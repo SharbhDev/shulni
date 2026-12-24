@@ -4,8 +4,184 @@
 //! (`sn-emit-wasm`, `wasm32`/`WASI 0.3`). `#![forbid(unsafe_code)]`, zero external crates.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write as _};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static DWARF_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NOFOLLOW: i32 = 0x20000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x800;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
+fn validate_safe_stem(stem: &str) -> Result<(), String> {
+    if stem.is_empty()
+        || stem == "."
+        || stem == ".."
+        || !stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(format!("Unsafe DWARF output stem '{stem}'."));
+    }
+    Ok(())
+}
+
+fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    fs::create_dir_all(dir)
+        .map_err(|e| format!("Failed creating out_dir '{}': {e}", dir.display()))?;
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(format!(
+            "Refusing to write under symlink or non-directory '{}'.",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
+fn check_target_not_symlink(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "Refusing to overwrite symlink or non-regular '{}'.",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Failed inspecting '{}': {err}", path.display())),
+    }
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    check_target_not_symlink(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let base = path.file_name().and_then(|s| s.to_str()).unwrap_or("dwarf");
+    let pid = std::process::id();
+    let mut opened = None;
+    for _ in 0..64u32 {
+        let seq = DWARF_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{base}.tmp.{pid}.{seq}"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600)
+                .custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+        }
+        match opts.open(&tmp) {
+            Ok(file) => {
+                opened = Some((tmp, file));
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(format!(
+                    "Failed creating temp file '{}': {err}",
+                    tmp.display()
+                ));
+            }
+        }
+    }
+    let Some((tmp, mut file)) = opened else {
+        return Err(format!(
+            "Failed allocating unique temp file for '{}'.",
+            path.display()
+        ));
+    };
+    let write_res = (|| -> Result<(), String> {
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("Failed stating temp file '{}': {e}", tmp.display()))?;
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "Temp file '{}' is not a regular file.",
+                tmp.display()
+            ));
+        }
+        file.write_all(bytes)
+            .map_err(|e| format!("Failed writing '{}': {e}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed syncing '{}': {e}", tmp.display()))?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = check_target_not_symlink(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Failed committing '{}' -> '{}': {err}",
+            tmp.display(),
+            path.display()
+        ));
+    }
+    Ok(())
+}
 
 /// One function debug entry feeding DWARF v5 `.debug_info` and `.debug_line`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -313,8 +489,8 @@ pub fn write_dwarf_v5_files(
     out_dir: &Path,
     stem: &str,
 ) -> Result<(), String> {
-    fs::create_dir_all(out_dir)
-        .map_err(|e| format!("Failed creating out_dir '{}': {e}", out_dir.display()))?;
+    validate_safe_stem(stem)?;
+    ensure_safe_dir_nofollow(out_dir)?;
     for (suffix, bytes) in [
         ("debug_str", &sections.debug_str),
         ("debug_abbrev", &sections.debug_abbrev),
@@ -322,7 +498,7 @@ pub fn write_dwarf_v5_files(
         ("debug_line", &sections.debug_line),
     ] {
         let path = out_dir.join(format!("{stem}.{suffix}"));
-        fs::write(&path, bytes).map_err(|e| format!("Failed writing '{}': {e}", path.display()))?;
+        write_atomic_nofollow(&path, bytes)?;
     }
     Ok(())
 }
@@ -574,4 +750,40 @@ pub fn format_wasm_trap_report(entry: &WasmSourceMapEntry) -> Result<String, Str
     );
     crate::c11::scrub_source_map_for_diagnostics(&report)?;
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn write_dwarf_v5_files_rejects_traversal_and_symlinks() -> Result<(), String> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("srx-sn-dwarf-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let sections = DwarfSections {
+            debug_str: vec![0],
+            debug_abbrev: vec![0],
+            debug_info: vec![0],
+            debug_line: vec![0],
+        };
+        assert!(write_dwarf_v5_files(&sections, &dir, "../escape").is_err());
+
+        #[cfg(unix)]
+        {
+            let outside = dir.join("outside.bin");
+            fs::write(&outside, b"keep").map_err(|e| e.to_string())?;
+            std::os::unix::fs::symlink(&outside, dir.join("mod.debug_str"))
+                .map_err(|e| e.to_string())?;
+            assert!(write_dwarf_v5_files(&sections, &dir, "mod").is_err());
+            assert_eq!(fs::read(&outside).map_err(|e| e.to_string())?, b"keep");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }
