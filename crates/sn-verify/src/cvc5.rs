@@ -22,6 +22,7 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 2_000;
 const MAX_STDOUT_BYTES: u64 = 64 * 1024;
 const VERSION_TIMEOUT_MS: u64 = 2_000;
 const MAX_VERSION_BYTES: u64 = 4 * 1024;
+const MAX_MODEL_DEPTH: usize = 64;
 
 /// Parsed response from one out-of-process `cvc5` invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,13 +58,18 @@ fn wait_with_bounded_stdout(
         buf
     });
 
-    if let Some(payload) = stdin_payload
+    let writer = if let Some(payload) = stdin_payload
         && let Some(mut stdin) = child.stdin.take()
     {
-        // Ignore BrokenPipe if the solver exits early before draining stdin.
-        let _ = stdin.write_all(payload);
-        drop(stdin);
-    }
+        let owned = payload.to_vec();
+        Some(thread::spawn(move || {
+            // Ignore BrokenPipe if the solver exits early before draining stdin.
+            let _ = stdin.write_all(&owned);
+            drop(stdin);
+        }))
+    } else {
+        None
+    };
 
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let status = loop {
@@ -84,6 +90,9 @@ fn wait_with_bounded_stdout(
             }
         }
     };
+    if let Some(handle) = writer {
+        let _ = handle.join();
+    }
     let bytes = reader.join().unwrap_or_default();
     match status {
         Some(st) => Ok((st, bytes)),
@@ -164,7 +173,7 @@ pub fn parse_smt2_model(output: &str) -> BTreeMap<String, i128> {
                 let mut pos = i + 5;
                 if let Some(after_sort) = skip_sexp(&tokens, pos) {
                     pos = after_sort;
-                    if let Some((val, after_val)) = parse_model_value(&tokens, pos) {
+                    if let Some((val, after_val)) = parse_model_value(&tokens, pos, 0) {
                         out.insert(name.clone(), val);
                         i = after_val;
                         continue;
@@ -228,19 +237,25 @@ fn skip_sexp(tokens: &[String], start: usize) -> Option<usize> {
     None
 }
 
-fn parse_model_value(tokens: &[String], start: usize) -> Option<(i128, usize)> {
+fn parse_model_value(tokens: &[String], start: usize, depth: usize) -> Option<(i128, usize)> {
+    if depth > MAX_MODEL_DEPTH {
+        return None;
+    }
     let tok = tokens.get(start)?;
     if tok == "(" {
         let op = tokens.get(start + 1)?.as_str();
         if op == "_" {
             let lit = tokens.get(start + 2)?;
             let bv_digits = lit.strip_prefix("bv")?;
+            if bv_digits.is_empty() || !bv_digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
             let u = bv_digits.parse::<u128>().ok()?;
             let close = skip_sexp(tokens, start)?;
             return Some((i128::from_le_bytes(u.to_le_bytes()), close));
         }
         if op == "bvneg" {
-            let (inner, _after) = parse_model_value(tokens, start + 2)?;
+            let (inner, _after) = parse_model_value(tokens, start + 2, depth + 1)?;
             let close = skip_sexp(tokens, start)?;
             return Some((inner.wrapping_neg(), close));
         }
@@ -253,10 +268,16 @@ fn parse_model_value(tokens: &[String], start: usize) -> Option<(i128, usize)> {
         return Some((0, start + 1));
     }
     if let Some(hex) = tok.strip_prefix("#x") {
+        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
         let u = u128::from_str_radix(hex, 16).ok()?;
         return Some((i128::from_le_bytes(u.to_le_bytes()), start + 1));
     }
     if let Some(bin) = tok.strip_prefix("#b") {
+        if bin.is_empty() || !bin.bytes().all(|b| b == b'0' || b == b'1') {
+            return None;
+        }
         let u = u128::from_str_radix(bin, 2).ok()?;
         return Some((i128::from_le_bytes(u.to_le_bytes()), start + 1));
     }
@@ -374,4 +395,32 @@ pub fn refine_function_with_v2(
         VerifyVerdict::Proved
     };
     v1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_smt2_model_bounds_bvneg_depth_and_rejects_signed_radices() {
+        let depth = MAX_MODEL_DEPTH + 32;
+        let deep = format!(
+            "sat\n(model (define-fun x () (_ BitVec 64) {}1{}))",
+            "(bvneg ".repeat(depth),
+            ")".repeat(depth)
+        );
+        assert!(parse_smt2_model(&deep).is_empty());
+
+        let signed = "sat\n(model\n\
+            (define-fun a () (_ BitVec 8) #x+10)\n\
+            (define-fun b () (_ BitVec 8) #b+10)\n\
+            (define-fun c () (_ BitVec 8) (_ bv+7 8))\n\
+            (define-fun ok () (_ BitVec 8) #x0a)\n\
+        )";
+        let model = parse_smt2_model(signed);
+        assert!(!model.contains_key("a"));
+        assert!(!model.contains_key("b"));
+        assert!(!model.contains_key("c"));
+        assert_eq!(model.get("ok"), Some(&10));
+    }
 }
