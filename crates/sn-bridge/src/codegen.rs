@@ -4,8 +4,186 @@
 
 use crate::schema::{self, BridgeSeamSpec, SRX_ABI_VERSION};
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write as _};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NOFOLLOW: i32 = 0x20000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x800;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
+fn validate_seam_filename(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(format!("Unsafe seam_name rejected: '{name}'."));
+    }
+    Ok(())
+}
+
+fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    fs::create_dir_all(dir).map_err(|e| format!("Failed creating '{}': {e}", dir.display()))?;
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(format!(
+            "Refusing to use symlink or non-directory '{}'.",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
+fn check_target_not_symlink(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "Refusing to overwrite symlink or non-regular path '{}'.",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Failed inspecting '{}': {err}", path.display())),
+    }
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        ensure_safe_dir_nofollow(parent)?;
+    }
+    check_target_not_symlink(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let base = path.file_name().and_then(|s| s.to_str()).unwrap_or("seam");
+    let pid = std::process::id();
+    let mut opened = None;
+    for _ in 0..64u32 {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{base}.tmp.{pid}.{seq}"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600)
+                .custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+        }
+        match opts.open(&tmp) {
+            Ok(file) => {
+                opened = Some((tmp, file));
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(format!(
+                    "Failed creating temp file '{}': {err}",
+                    tmp.display()
+                ));
+            }
+        }
+    }
+    let Some((tmp, mut file)) = opened else {
+        return Err(format!(
+            "Failed allocating unique temp file for '{}'.",
+            path.display()
+        ));
+    };
+    let write_res = (|| -> Result<(), String> {
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("Failed stating temp file '{}': {e}", tmp.display()))?;
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "Temp file '{}' is not a regular file.",
+                tmp.display()
+            ));
+        }
+        file.write_all(bytes)
+            .map_err(|e| format!("Failed writing '{}': {e}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed syncing '{}': {e}", tmp.display()))?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = check_target_not_symlink(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Failed committing '{}' -> '{}': {err}",
+            tmp.display(),
+            path.display()
+        ));
+    }
+    Ok(())
+}
 
 /// Generated artifacts for one validated [`BridgeSeamSpec`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,17 +381,70 @@ fn emit_rust_host_stub(spec: &BridgeSeamSpec) -> String {
 
 /// Writes `<seam>.sn`, `abi/<seam>.h`, and `<seam>_host.rs` under `out_dir`.
 pub fn write_emitted_seam(emitted: &EmittedSeam, out_dir: &Path) -> Result<(), String> {
+    validate_seam_filename(&emitted.seam_name)?;
+    ensure_safe_dir_nofollow(out_dir)?;
     let abi_dir = out_dir.join("abi");
-    fs::create_dir_all(&abi_dir)
-        .map_err(|e| format!("Failed creating '{}': {e}", abi_dir.display()))?;
+    ensure_safe_dir_nofollow(&abi_dir)?;
     let sn_path = out_dir.join(format!("{}.sn", emitted.seam_name));
     let h_path = abi_dir.join(format!("{}.h", emitted.seam_name));
     let rs_path = out_dir.join(format!("{}_host.rs", emitted.seam_name));
-    fs::write(&sn_path, &emitted.sn_source)
-        .map_err(|e| format!("Failed writing '{}': {e}", sn_path.display()))?;
-    fs::write(&h_path, &emitted.c11_header)
-        .map_err(|e| format!("Failed writing '{}': {e}", h_path.display()))?;
-    fs::write(&rs_path, &emitted.rust_host_stub)
-        .map_err(|e| format!("Failed writing '{}': {e}", rs_path.display()))?;
+    write_atomic_nofollow(&sn_path, emitted.sn_source.as_bytes())?;
+    write_atomic_nofollow(&h_path, emitted.c11_header.as_bytes())?;
+    write_atomic_nofollow(&rs_path, emitted.rust_host_stub.as_bytes())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "sn-bridge-codegen-{tag}-{}-{nanos}-{seq}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn write_emitted_seam_rejects_traversal_seam_name() {
+        let dir = unique_temp_dir("traversal");
+        let bad = EmittedSeam {
+            seam_name: "../evil".to_owned(),
+            sn_source: String::new(),
+            c11_header: String::new(),
+            rust_host_stub: String::new(),
+        };
+        assert!(write_emitted_seam(&bad, &dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_emitted_seam_rejects_symlink_abi_dir() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_temp_dir("symlink");
+        let outside = dir.join("outside");
+        let out = dir.join("out");
+        fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+        symlink(&outside, out.join("abi")).map_err(|e| e.to_string())?;
+        let seam = EmittedSeam {
+            seam_name: "demo_seam".to_owned(),
+            sn_source: "// sn\n".to_owned(),
+            c11_header: "// h\n".to_owned(),
+            rust_host_stub: "// rs\n".to_owned(),
+        };
+        assert!(write_emitted_seam(&seam, &out).is_err());
+        assert!(!outside.join("demo_seam.h").exists());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }
