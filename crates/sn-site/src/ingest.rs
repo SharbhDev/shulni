@@ -2,8 +2,131 @@ use crate::error::SiteError;
 use crate::theme::{ShulniTheme, load_brand_asset_dims, parse_shulni_toml};
 use srx_sn::guide;
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read};
 use std::path::Path;
+
+const MAX_INGEST_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_DIR_ENTRIES: usize = 4096;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+}
+
+fn is_real_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, SiteError> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(SiteError::SecurityViolation(format!(
+            "Path '{}' must be a regular non-symlink file.",
+            path.display()
+        )));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path)?;
+    let fmeta = file.metadata()?;
+    if !fmeta.file_type().is_file() {
+        return Err(SiteError::SecurityViolation(format!(
+            "Path '{}' is not a regular file.",
+            path.display()
+        )));
+    }
+    if fmeta.len() > max_bytes {
+        return Err(SiteError::BudgetExceeded(format!(
+            "File '{}' exceeds {max_bytes} B read limit.",
+            path.display()
+        )));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(SiteError::BudgetExceeded(format!(
+            "File '{}' exceeds {max_bytes} B read limit.",
+            path.display()
+        )));
+    }
+    String::from_utf8(buf).map_err(|e| {
+        SiteError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid UTF-8 in '{}': {e}", path.display()),
+        ))
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct GateEntry {
@@ -130,18 +253,22 @@ pub struct SiteData {
 }
 
 pub fn ingest_repo(repo_root: &Path) -> Result<SiteData, SiteError> {
-    let version = fs::read_to_string(repo_root.join("VERSION"))?
+    let version = read_regular_utf8_capped(&repo_root.join("VERSION"), MAX_INGEST_BYTES)?
         .trim()
         .to_owned();
-    let messaging_raw = fs::read_to_string(repo_root.join("brand/messaging.yaml"))?;
+    let messaging_raw =
+        read_regular_utf8_capped(&repo_root.join("brand/messaging.yaml"), MAX_INGEST_BYTES)?;
     let messaging = parse_messaging_yaml(&messaging_raw)?;
-    let changelog_md = fs::read_to_string(repo_root.join("CHANGELOG.md"))?;
-    let toml_raw = fs::read_to_string(repo_root.join("brand/themes/shulni.toml"))?;
+    let changelog_md = read_regular_utf8_capped(&repo_root.join("CHANGELOG.md"), MAX_INGEST_BYTES)?;
+    let toml_raw = read_regular_utf8_capped(
+        &repo_root.join("brand/themes/shulni.toml"),
+        MAX_INGEST_BYTES,
+    )?;
     let theme = parse_shulni_toml(&toml_raw)?;
     let brand_dims = load_brand_asset_dims(repo_root);
     let wallpapers = discover_wallpapers(repo_root);
 
-    let gates_raw = fs::read_to_string(repo_root.join(".srx/gates.yaml"))?;
+    let gates_raw = read_regular_utf8_capped(&repo_root.join(".srx/gates.yaml"), MAX_INGEST_BYTES)?;
     let gates = parse_gates_yaml(&gates_raw)?;
     if gates.primary.len() != 18 || gates.pqc.len() != 7 {
         return Err(SiteError::InvalidManifest(format!(
@@ -151,7 +278,10 @@ pub fn ingest_repo(repo_root: &Path) -> Result<SiteData, SiteError> {
         )));
     }
 
-    let tc_raw = fs::read_to_string(repo_root.join(".srx/c11-toolchains.yaml"))?;
+    let tc_raw = read_regular_utf8_capped(
+        &repo_root.join(".srx/c11-toolchains.yaml"),
+        MAX_INGEST_BYTES,
+    )?;
     let toolchains = parse_toolchains_yaml(&tc_raw)?;
     if toolchains.len() != 6 {
         return Err(SiteError::InvalidManifest(format!(
@@ -160,7 +290,10 @@ pub fn ingest_repo(repo_root: &Path) -> Result<SiteData, SiteError> {
         )));
     }
 
-    let tasks_raw = fs::read_to_string(repo_root.join("crates/srx-sn/bench/llm/tasks.yaml"))?;
+    let tasks_raw = read_regular_utf8_capped(
+        &repo_root.join("crates/srx-sn/bench/llm/tasks.yaml"),
+        MAX_INGEST_BYTES,
+    )?;
     let g2 = parse_g2_tasks_yaml(&tasks_raw)?;
     if g2.tasks.len() != 30 {
         return Err(SiteError::InvalidManifest(format!(
@@ -285,7 +418,7 @@ fn extract_quoted_items(line: &str, out: &mut Vec<String>) {
 }
 
 fn collect_workspace_crates(repo_root: &Path) -> Result<(String, Vec<CrateSummary>), SiteError> {
-    let root_text = fs::read_to_string(repo_root.join("Cargo.toml"))?;
+    let root_text = read_regular_utf8_capped(&repo_root.join("Cargo.toml"), MAX_INGEST_BYTES)?;
     let mut section = String::new();
     let mut in_members = false;
     let mut members = Vec::new();
@@ -329,10 +462,10 @@ fn collect_workspace_crates(repo_root: &Path) -> Result<(String, Vec<CrateSummar
     let mut out = Vec::with_capacity(members.len());
     for rel in members {
         let cargo_path = repo_root.join(&rel).join("Cargo.toml");
-        if !cargo_path.is_file() {
+        if !is_real_file(&cargo_path) {
             continue;
         }
-        let text = fs::read_to_string(&cargo_path)?;
+        let text = read_regular_utf8_capped(&cargo_path, MAX_INGEST_BYTES)?;
         let mut pkg_sec = String::new();
         let mut name = String::new();
         let mut license = ws_license.clone();
@@ -361,17 +494,29 @@ fn collect_workspace_crates(repo_root: &Path) -> Result<(String, Vec<CrateSummar
             name = rel.rsplit('/').next().unwrap_or(&rel).to_owned();
         }
         let lib_path = repo_root.join(&rel).join("src/lib.rs");
-        let no_std = fs::read_to_string(&lib_path)
+        let no_std = read_regular_utf8_capped(&lib_path, MAX_INGEST_BYTES)
             .map(|src| src.lines().take(20).any(|l| l.contains("#![no_std]")))
             .unwrap_or(false);
         let src_dir = repo_root.join(&rel).join("src");
         let mut modules = Vec::new();
-        if src_dir.is_dir() {
-            let mut entries: Vec<_> = fs::read_dir(&src_dir)?.filter_map(Result::ok).collect();
+        if is_real_dir(&src_dir) {
+            let mut entries = Vec::new();
+            for entry in fs::read_dir(&src_dir)? {
+                if entries.len() >= MAX_DIR_ENTRIES {
+                    return Err(SiteError::BudgetExceeded(format!(
+                        "Source directory '{}' exceeds {MAX_DIR_ENTRIES} entry cap.",
+                        src_dir.display()
+                    )));
+                }
+                if let Ok(e) = entry {
+                    entries.push(e);
+                }
+            }
             entries.sort_by_key(|e| e.file_name());
             for e in entries {
                 let p = e.path();
-                if p.extension().and_then(|x| x.to_str()) == Some("rs")
+                if is_real_file(&p)
+                    && p.extension().and_then(|x| x.to_str()) == Some("rs")
                     && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
                     && stem != "lib"
                     && stem != "main"
@@ -615,7 +760,7 @@ fn collect_docs(repo_root: &Path) -> Result<Vec<DocPage>, SiteError> {
 
     let mut out = Vec::with_capacity(entries.len());
     for &(slug, title, group, summary, rel_path) in entries {
-        let body_md = fs::read_to_string(repo_root.join(rel_path))?;
+        let body_md = read_regular_utf8_capped(&repo_root.join(rel_path), MAX_INGEST_BYTES)?;
         let source_dir = Path::new(rel_path)
             .parent()
             .and_then(Path::to_str)
@@ -902,14 +1047,14 @@ pub fn parse_g2_tasks_yaml(raw: &str) -> Result<G2Manifest, SiteError> {
 
 fn discover_wallpapers(repo_root: &Path) -> Vec<WallpaperEntry> {
     let dir = repo_root.join("brand/wallpapers");
-    if !dir.is_dir() {
+    if !is_real_dir(&dir) {
         return Vec::new();
     }
     let Ok(rd) = fs::read_dir(&dir) else {
         return Vec::new();
     };
     let mut entries = Vec::new();
-    for entry in rd.filter_map(Result::ok) {
+    for entry in rd.take(MAX_DIR_ENTRIES).filter_map(Result::ok) {
         let Ok(ft) = entry.file_type() else {
             continue;
         };
@@ -1000,5 +1145,40 @@ fn parse_wallpaper_entry(filename: String) -> WallpaperEntry {
         width,
         height,
         label,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn read_regular_utf8_capped_enforces_limit_and_rejects_symlinks() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-site-ingest-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(&dir).is_ok());
+
+        let file = dir.join("manifest.yaml");
+        assert!(fs::write(&file, "version: 1\n").is_ok());
+        assert_eq!(
+            read_regular_utf8_capped(&file, 64).ok().as_deref(),
+            Some("version: 1\n")
+        );
+        assert!(read_regular_utf8_capped(&file, 4).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = dir.join("link.yaml");
+            assert!(symlink(&file, &link).is_ok());
+            assert!(read_regular_utf8_capped(&link, 64).is_err());
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
