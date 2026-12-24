@@ -8,8 +8,10 @@ use crate::ir::{
 use crate::sha256::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Generated source-map entry linking emitted ISO C11 spans back to `.sn` source (`G7`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4792,6 +4794,168 @@ pub fn format_trap_report(entry: &SourceMapEntry) -> Result<String, String> {
     Ok(report)
 }
 
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn validate_artifact_stem(crate_name: &str) -> Result<(), String> {
+    if crate_name.is_empty()
+        || crate_name.len() > 128
+        || crate_name == "."
+        || crate_name == ".."
+        || crate_name
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c == '\0' || c.is_control())
+    {
+        return Err(format!(
+            "Invalid C11 artifact crate_name '{crate_name}': must be a safe single filename stem"
+        ));
+    }
+    Ok(())
+}
+
+fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(format!(
+                    "Output directory '{}' must be a regular non-symlink directory",
+                    dir.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Failed inspecting '{}': {e}", dir.display())),
+    }
+}
+
+fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "Artifact path '{}' must be a regular non-symlink file",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Failed inspecting '{}': {e}", path.display())),
+    }
+}
+
+fn write_regular_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    reject_symlink_or_nonfile(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    reject_symlink_dir(parent)?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("c11");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("Failed creating temp file '{}': {e}", tmp.display()))?;
+    let fmeta = file.metadata().map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed stating temp file '{}': {e}", tmp.display())
+    })?;
+    if !fmeta.file_type().is_file() {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Temp file '{}' is not a regular file",
+            tmp.display()
+        ));
+    }
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed writing '{}': {e}", path.display()));
+    }
+    drop(file);
+    if let Err(e) = reject_symlink_or_nonfile(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed replacing '{}': {e}", path.display())
+    })
+}
+
 /// Writes ephemeral `.c`/`.map.yaml` to `out_dir` and tracked `<crate>.h` to `abi_dir`.
 pub fn write_artifacts(
     artifacts: &C11Artifacts,
@@ -4799,26 +4963,27 @@ pub fn write_artifacts(
     abi_dir: &Path,
     crate_name: &str,
 ) -> Result<(), String> {
+    validate_artifact_stem(crate_name)?;
+    reject_symlink_dir(out_dir)?;
+    reject_symlink_dir(abi_dir)?;
     fs::create_dir_all(out_dir)
         .map_err(|e| format!("Failed creating out_dir '{}': {e}", out_dir.display()))?;
     fs::create_dir_all(abi_dir)
         .map_err(|e| format!("Failed creating abi_dir '{}': {e}", abi_dir.display()))?;
+    reject_symlink_dir(out_dir)?;
+    reject_symlink_dir(abi_dir)?;
     let c_path = out_dir.join(format!("{crate_name}.c"));
     let map_path = out_dir.join(format!("{crate_name}.map.yaml"));
     let h_path = abi_dir.join(format!("{crate_name}.h"));
-    fs::write(&c_path, &artifacts.c_source)
-        .map_err(|e| format!("Failed writing '{}': {e}", c_path.display()))?;
-    fs::write(&map_path, &artifacts.source_map_yaml)
-        .map_err(|e| format!("Failed writing '{}': {e}", map_path.display()))?;
-    fs::write(&h_path, &artifacts.header_source)
-        .map_err(|e| format!("Failed writing '{}': {e}", h_path.display()))?;
+    write_regular_atomic(&c_path, artifacts.c_source.as_bytes())?;
+    write_regular_atomic(&map_path, artifacts.source_map_yaml.as_bytes())?;
+    write_regular_atomic(&h_path, artifacts.header_source.as_bytes())?;
     if let Some(dwarf) = &artifacts.dwarf_sections {
         crate::dwarf::write_dwarf_v5_files(dwarf, out_dir, crate_name)?;
     }
     if let Some(shim) = &artifacts.trap_shim_c {
         let shim_path = out_dir.join("sn_trap_runtime.c");
-        fs::write(&shim_path, shim)
-            .map_err(|e| format!("Failed writing '{}': {e}", shim_path.display()))?;
+        write_regular_atomic(&shim_path, shim.as_bytes())?;
     }
     Ok(())
 }
@@ -5015,5 +5180,85 @@ mod tests {
             elapsed < std::time::Duration::from_secs(10),
             "redaction took {elapsed:?}"
         );
+    }
+
+    fn unique_temp_dir(tag: &str) -> std::path::PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "srx-sn-c11-{tag}-{}-{nanos}-{seq}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn write_artifacts_rejects_traversal_stems_and_writes_cleanly() {
+        let root = unique_temp_dir("ok");
+        let out_dir = root.join("out");
+        let abi_dir = root.join("abi");
+        let artifacts = C11Artifacts {
+            c_source: "int demo(void) { return 0; }\n".to_owned(),
+            header_source: "int demo(void);\n".to_owned(),
+            source_map_yaml: "schema_version: 2\n".to_owned(),
+            dwarf_sections: None,
+            trap_shim_c: Some("void sn_platform_trap(void) {}\n".to_owned()),
+        };
+        for bad in ["", ".", "..", "../escape", "a/b", "a\\b", "bad\0name"] {
+            assert!(
+                write_artifacts(&artifacts, &out_dir, &abi_dir, bad).is_err(),
+                "expected rejection for '{bad:?}'"
+            );
+        }
+        assert!(write_artifacts(&artifacts, &out_dir, &abi_dir, "demo").is_ok());
+        assert_eq!(
+            fs::read_to_string(out_dir.join("demo.c")).ok().as_deref(),
+            Some("int demo(void) { return 0; }\n")
+        );
+        assert_eq!(
+            fs::read_to_string(abi_dir.join("demo.h")).ok().as_deref(),
+            Some("int demo(void);\n")
+        );
+        assert_eq!(
+            fs::read_to_string(out_dir.join("sn_trap_runtime.c"))
+                .ok()
+                .as_deref(),
+            Some("void sn_platform_trap(void) {}\n")
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_artifacts_rejects_symlink_target_and_symlink_dirs() {
+        use std::os::unix::fs::symlink;
+
+        let root = unique_temp_dir("sym");
+        let out_dir = root.join("out");
+        let abi_dir = root.join("abi");
+        let _ = fs::create_dir_all(&out_dir);
+        let _ = fs::create_dir_all(&abi_dir);
+        let outside = root.join("outside.txt");
+        let _ = fs::write(&outside, b"keep");
+        let _ = symlink(&outside, abi_dir.join("demo.h"));
+
+        let artifacts = C11Artifacts {
+            c_source: "int demo(void) { return 0; }\n".to_owned(),
+            header_source: "int demo(void);\n".to_owned(),
+            source_map_yaml: "schema_version: 2\n".to_owned(),
+            dwarf_sections: None,
+            trap_shim_c: None,
+        };
+        assert!(write_artifacts(&artifacts, &out_dir, &abi_dir, "demo").is_err());
+        assert_eq!(fs::read(&outside).ok().as_deref(), Some(&b"keep"[..]));
+
+        let sym_abi = root.join("sym_abi");
+        let _ = symlink(&abi_dir, &sym_abi);
+        assert!(write_artifacts(&artifacts, &out_dir, &sym_abi, "fresh").is_err());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
