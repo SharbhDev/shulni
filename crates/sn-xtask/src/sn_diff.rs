@@ -3,11 +3,119 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fmt::Write as _;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const MAX_DIFF_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_DIFF_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "path '{}' must be a regular non-symlink file",
+            path.display()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    let fmeta = file.metadata().map_err(|e| e.to_string())?;
+    if !fmeta.file_type().is_file() {
+        return Err(format!("path '{}' is not a regular file", path.display()));
+    }
+    if fmeta.len() > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8 in '{}': {e}", path.display()))
+}
 
 const DEFAULT_SEED: u64 = 0x5EED_5401;
 const DEFAULT_SAMPLES: usize = 10_000;
@@ -299,7 +407,7 @@ fn make_verdict(
 }
 
 fn execute_diff(repo_root: &Path, args: &DiffArgs, start: Instant) -> Verdict {
-    let base_src = match fs::read_to_string(&args.baseline) {
+    let base_src = match read_regular_utf8_capped(&args.baseline, MAX_DIFF_SOURCE_BYTES) {
         Ok(s) => s,
         Err(e) => {
             return make_verdict(
@@ -313,7 +421,7 @@ fn execute_diff(repo_root: &Path, args: &DiffArgs, start: Instant) -> Verdict {
             );
         }
     };
-    let cand_src = match fs::read_to_string(&args.candidate) {
+    let cand_src = match read_regular_utf8_capped(&args.candidate, MAX_DIFF_SOURCE_BYTES) {
         Ok(s) => s,
         Err(e) => {
             return make_verdict(
@@ -1027,8 +1135,8 @@ fn run_with_timeout(bin: &Path, args: &[&str], work_dir: &Path, timeout_ms: u64)
             }
         }
     };
-    let stdout = fs::read_to_string(&out_path).unwrap_or_default();
-    let stderr = fs::read_to_string(&err_path).unwrap_or_default();
+    let stdout = read_regular_utf8_capped(&out_path, MAX_DIFF_OUTPUT_BYTES).unwrap_or_default();
+    let stderr = read_regular_utf8_capped(&err_path, MAX_DIFF_OUTPUT_BYTES).unwrap_or_default();
     RunOutcome::Finished {
         code: status.code(),
         stdout,
@@ -2899,8 +3007,10 @@ fn json_escape(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_contract_boundary_hints, parse_sn_file};
+    use super::{extract_contract_boundary_hints, parse_sn_file, read_regular_utf8_capped};
     use std::collections::BTreeMap;
+    use std::env;
+    use std::fs;
 
     #[test]
     fn parses_no_trap_trusted_extern_and_requires_else_separately() {
@@ -2946,5 +3056,32 @@ pub fn guarded_pair(x: U32) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 0 
                 "missing hint {expected} in {hints:?}"
             );
         }
+    }
+
+    #[test]
+    fn diff_reader_enforces_cap_and_rejects_symlinks() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = env::temp_dir().join(format!(
+            "sn-xtask-diff-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(&dir).is_ok());
+
+        let file = dir.join("base.sn");
+        assert!(fs::write(&file, "pub fn f() -> U64 ! {} { 1 }\n").is_ok());
+        assert!(read_regular_utf8_capped(&file, 64).is_ok());
+        assert!(read_regular_utf8_capped(&file, 4).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = dir.join("link.sn");
+            assert!(symlink(&file, &link).is_ok());
+            assert!(read_regular_utf8_capped(&link, 64).is_err());
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
