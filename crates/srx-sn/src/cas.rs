@@ -8,9 +8,191 @@ use crate::sha256::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
+
+const MAX_SIDECAR_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_SOURCE_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_CACHE_SCAN_DEPTH: usize = 16;
+const MAX_CACHE_SCAN_ENTRIES: usize = 16_384;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(format!(
+                    "Directory '{}' must be a regular non-symlink directory",
+                    dir.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Failed inspecting '{}': {e}", dir.display())),
+    }
+}
+
+fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "Path '{}' must be a regular non-symlink file",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Failed inspecting '{}': {e}", path.display())),
+    }
+}
+
+fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "Path '{}' must be a regular non-symlink file",
+            path.display()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Failed opening '{}': {e}", path.display()))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| format!("Failed stating '{}': {e}", path.display()))?;
+    if !fmeta.file_type().is_file() {
+        return Err(format!("Path '{}' is not a regular file", path.display()));
+    }
+    if fmeta.len() > max_bytes {
+        return Err(format!(
+            "File '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "File '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
+
+fn write_new_temp_file(tmp_path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let mut file = opts
+        .open(tmp_path)
+        .map_err(|e| format!("Failed creating temp file '{}': {e}", tmp_path.display()))?;
+    let fmeta = file.metadata().map_err(|e| {
+        let _ = fs::remove_file(tmp_path);
+        format!("Failed stating temp file '{}': {e}", tmp_path.display())
+    })?;
+    if !fmeta.file_type().is_file() {
+        drop(file);
+        let _ = fs::remove_file(tmp_path);
+        return Err(format!(
+            "Temp file '{}' is not a regular file",
+            tmp_path.display()
+        ));
+    }
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(tmp_path);
+        return Err(format!(
+            "Failed writing temp file '{}': {e}",
+            tmp_path.display()
+        ));
+    }
+    Ok(())
+}
 
 /// Current `edit-CAS` sidecar YAML schema version (`design/rfc-seam-contracts.md`).
 pub const SIDECAR_SCHEMA_VERSION: u32 = 3;
@@ -329,9 +511,15 @@ pub fn load_lease_sidecar(
     target_path: &Path,
 ) -> Result<Sidecar, CasError> {
     let path = lease_path_for(cache_dir, epoch, target_path);
-    let raw = fs::read_to_string(&path).map_err(|e| {
+    let bytes = read_regular_capped(&path, MAX_SIDECAR_BYTES).map_err(|e| {
         CasError::StaleHandle(format!(
-            "Missing lease sidecar '{}' for epoch {epoch}: {e}. Run cas-index.",
+            "Missing or invalid lease sidecar '{}' for epoch {epoch}: {e}. Run cas-index.",
+            path.display()
+        ))
+    })?;
+    let raw = String::from_utf8(bytes).map_err(|e| {
+        CasError::StaleHandle(format!(
+            "Invalid UTF-8 lease sidecar '{}': {e}. Run cas-index.",
             path.display()
         ))
     })?;
@@ -349,16 +537,25 @@ pub fn write_sidecar(
     sidecar: &Sidecar,
     max_bytes: u64,
 ) -> Result<PathBuf, String> {
+    static SIDECAR_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    reject_symlink_dir(cache_dir)?;
     let leases_dir = cache_dir.join("leases");
+    reject_symlink_dir(&leases_dir)?;
     fs::create_dir_all(&leases_dir)
         .map_err(|e| format!("Failed creating leases dir '{}': {e}", leases_dir.display()))?;
+    reject_symlink_dir(&leases_dir)?;
     let key = path_hash16(Path::new(&sidecar.file_path));
     let final_name = format!("{}_{key}.yaml", sidecar.prompt_epoch);
     let final_path = leases_dir.join(&final_name);
-    let tmp_path = leases_dir.join(format!(".{final_name}.tmp.{}", process::id()));
+    reject_symlink_or_nonfile(&final_path)?;
+    let seq = SIDECAR_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = leases_dir.join(format!(".{final_name}.tmp.{}.{seq}", process::id()));
     let body = render_sidecar_yaml(sidecar);
-    fs::write(&tmp_path, body)
-        .map_err(|e| format!("Failed writing temp sidecar '{}': {e}", tmp_path.display()))?;
+    write_new_temp_file(&tmp_path, body.as_bytes())?;
+    if let Err(e) = reject_symlink_or_nonfile(&final_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
     fs::rename(&tmp_path, &final_path).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
         format!("Failed renaming temp sidecar: {e}")
@@ -374,7 +571,7 @@ fn prune_retained_epochs(leases_dir: &Path, path_key: &str, max_epochs: usize) {
     };
     let suffix = format!("_{path_key}.yaml");
     let mut matching: Vec<(u64, PathBuf)> = Vec::new();
-    for entry in entries.flatten() {
+    for entry in entries.take(MAX_CACHE_SCAN_ENTRIES).flatten() {
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else {
             continue;
@@ -395,39 +592,69 @@ fn prune_retained_epochs(leases_dir: &Path, path_key: &str, max_epochs: usize) {
     matching.sort_by_key(|(ep, _)| *ep);
     let drop_count = matching.len() - max_epochs;
     for (_, path) in matching.into_iter().take(drop_count) {
-        let _ = fs::remove_file(path);
+        if fs::symlink_metadata(&path)
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+        {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
 fn collect_cache_files(
     dir: &Path,
     bucket: u8,
+    depth: usize,
+    visited: &mut usize,
     now: SystemTime,
     out: &mut Vec<(u8, SystemTime, u64, PathBuf)>,
     total: &mut u64,
 ) -> Result<(), String> {
-    if !dir.is_dir() {
+    if depth > MAX_CACHE_SCAN_DEPTH {
+        return Err(format!(
+            "Cache directory depth exceeded {MAX_CACHE_SCAN_DEPTH} at '{}'",
+            dir.display()
+        ));
+    }
+    let dir_meta = match fs::symlink_metadata(dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Failed inspecting '{}': {e}", dir.display())),
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
         return Ok(());
     }
     let entries = fs::read_dir(dir)
         .map_err(|e| format!("Failed reading cache dir '{}': {e}", dir.display()))?;
     for entry in entries.flatten() {
+        if *visited >= MAX_CACHE_SCAN_ENTRIES {
+            return Err(format!(
+                "Cache directory scan exceeded {MAX_CACHE_SCAN_ENTRIES} entries at '{}'",
+                dir.display()
+            ));
+        }
+        *visited += 1;
         let path = entry.path();
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
         if name_str == ".lock" {
             continue;
         }
-        let Ok(meta) = entry.metadata() else {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if meta.is_dir() {
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.file_type().is_dir() {
             let sub_bucket = match name_str.as_ref() {
                 "ir" => 1,
                 "leases" => 2,
                 _ => bucket,
             };
-            collect_cache_files(&path, sub_bucket, now, out, total)?;
+            collect_cache_files(&path, sub_bucket, depth + 1, visited, now, out, total)?;
+            continue;
+        }
+        if !meta.file_type().is_file() {
             continue;
         }
         let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
@@ -451,7 +678,8 @@ pub fn enforce_cache_cap(cache_dir: &Path, max_bytes: u64) -> Result<usize, Stri
     let now = SystemTime::now();
     let mut files: Vec<(u8, SystemTime, u64, PathBuf)> = Vec::new();
     let mut total = 0u64;
-    collect_cache_files(cache_dir, 2, now, &mut files, &mut total)?;
+    let mut visited = 0usize;
+    collect_cache_files(cache_dir, 2, 0, &mut visited, now, &mut files, &mut total)?;
     if total <= max_bytes {
         return Ok(0);
     }
@@ -461,7 +689,10 @@ pub fn enforce_cache_cap(cache_dir: &Path, max_bytes: u64) -> Result<usize, Stri
         if total <= max_bytes {
             break;
         }
-        if fs::remove_file(&path).is_ok() {
+        if fs::symlink_metadata(&path)
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+            && fs::remove_file(&path).is_ok()
+        {
             total = total.saturating_sub(len);
             evicted += 1;
         }
@@ -470,12 +701,14 @@ pub fn enforce_cache_cap(cache_dir: &Path, max_bytes: u64) -> Result<usize, Stri
 }
 
 fn sibling_temp_path(target: &Path, tag: &str, idx: usize) -> PathBuf {
+    static SIBLING_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SIBLING_SEQ.fetch_add(1, Ordering::Relaxed);
     let dir = target.parent().unwrap_or_else(|| Path::new("."));
     let base = target
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file.sn".to_owned());
-    dir.join(format!(".{base}.{tag}.tmp.{}.{idx}", process::id()))
+    dir.join(format!(".{base}.{tag}.tmp.{}.{idx}.{seq}", process::id()))
 }
 
 fn verify_locked_candidate_invariants(
@@ -689,8 +922,8 @@ pub fn validate_locked_candidate(
             target_file.display()
         )));
     }
-    let prev_bytes = fs::read(target_file)
-        .map_err(|e| CasError::Io(format!("Failed reading '{}': {e}", target_file.display())))?;
+    let prev_bytes =
+        read_regular_capped(target_file, MAX_SOURCE_FILE_BYTES).map_err(CasError::Io)?;
     let actual_hash = sha256_hex(&prev_bytes);
     if actual_hash != sidecar.file_hash {
         return Err(CasError::StaleHandle(format!(
@@ -806,25 +1039,33 @@ pub fn apply_batch_patch_with_config(
         return Ok(());
     }
 
+    reject_symlink_dir(cache_dir).map_err(CasError::LockFailed)?;
     fs::create_dir_all(cache_dir).map_err(|e| {
         CasError::LockFailed(format!(
             "Failed creating cache dir '{}': {e}",
             cache_dir.display()
         ))
     })?;
+    reject_symlink_dir(cache_dir).map_err(CasError::LockFailed)?;
     let lock_path = cache_dir.join(".lock");
-    let lock_file = OpenOptions::new()
+    reject_symlink_or_nonfile(&lock_path).map_err(CasError::LockFailed)?;
+    let mut lock_opts = OpenOptions::new();
+    lock_opts
         .create(true)
         .read(true)
         .write(true)
-        .truncate(false)
-        .open(&lock_path)
-        .map_err(|e| {
-            CasError::LockFailed(format!(
-                "Failed opening lockfile '{}': {e}",
-                lock_path.display()
-            ))
-        })?;
+        .truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        lock_opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let lock_file = lock_opts.open(&lock_path).map_err(|e| {
+        CasError::LockFailed(format!(
+            "Failed opening lockfile '{}': {e}",
+            lock_path.display()
+        ))
+    })?;
     lock_file.lock().map_err(|e| {
         CasError::LockFailed(format!(
             "Failed acquiring exclusive lock on '{}': {e}",
@@ -869,8 +1110,8 @@ pub fn apply_batch_patch_with_config(
             )));
         }
         let target = file_ops[0].0.clone();
-        let prev_bytes = fs::read(&target)
-            .map_err(|e| CasError::Io(format!("Failed reading '{}': {e}", target.display())))?;
+        let prev_bytes =
+            read_regular_capped(&target, MAX_SOURCE_FILE_BYTES).map_err(CasError::Io)?;
         let actual_hash = sha256_hex(&prev_bytes);
         if actual_hash != sidecar.file_hash {
             return Err(CasError::StaleHandle(format!(
@@ -962,8 +1203,14 @@ pub fn apply_batch_patch_with_config(
     // Phase A: stage every merged output into a sibling temp file.
     let mut staged: Vec<(PathBuf, PathBuf, Vec<u8>)> = Vec::with_capacity(prepared.len());
     for (idx, item) in prepared.into_iter().enumerate() {
+        if let Err(err) = reject_symlink_or_nonfile(&item.target) {
+            for (other_tmp, _, _) in staged {
+                let _ = fs::remove_file(other_tmp);
+            }
+            return Err(CasError::Io(err));
+        }
         let tmp = sibling_temp_path(&item.target, "patch", idx);
-        if let Err(err) = fs::write(&tmp, &item.merged_content) {
+        if let Err(err) = write_new_temp_file(&tmp, item.merged_content.as_bytes()) {
             let _ = fs::remove_file(&tmp);
             for (other_tmp, _, _) in staged {
                 let _ = fs::remove_file(other_tmp);
@@ -980,14 +1227,18 @@ pub fn apply_batch_patch_with_config(
     let mut committed: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     for idx in 0..staged.len() {
         let (ref tmp, ref target, ref prev_bytes) = staged[idx];
-        if let Err(err) = fs::rename(tmp, target) {
+        let commit_res = reject_symlink_or_nonfile(target)
+            .and_then(|()| fs::rename(tmp, target).map_err(|e| e.to_string()));
+        if let Err(err) = commit_res {
             for (rem_tmp, _, _) in staged.iter().skip(idx) {
                 let _ = fs::remove_file(rem_tmp);
             }
             for (ridx, (bpath, bdata)) in committed.into_iter().enumerate() {
                 let rtmp = sibling_temp_path(&bpath, "rollback", ridx);
-                if fs::write(&rtmp, &bdata).is_ok() {
-                    if fs::rename(&rtmp, &bpath).is_err() {
+                if write_new_temp_file(&rtmp, &bdata).is_ok() {
+                    if reject_symlink_or_nonfile(&bpath).is_err()
+                        || fs::rename(&rtmp, &bpath).is_err()
+                    {
                         let _ = fs::remove_file(&rtmp);
                     }
                 } else {
@@ -1043,4 +1294,62 @@ fn json_escape(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::UNIX_EPOCH;
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("srx-sn-cas-{tag}-{}-{nanos}-{seq}", process::id()))
+    }
+
+    #[test]
+    fn read_regular_capped_enforces_byte_limit() {
+        let dir = unique_temp_dir("cap");
+        let _ = fs::create_dir_all(&dir);
+        let file = dir.join("sample.sn");
+        let _ = fs::write(&file, b"0123456789");
+        assert!(read_regular_capped(&file, 10).is_ok());
+        assert!(read_regular_capped(&file, 9).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_sidecar_and_load_reject_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_temp_dir("sym");
+        let cache = dir.join("cache");
+        let leases = cache.join("leases");
+        let _ = fs::create_dir_all(&leases);
+        let outside = dir.join("outside.txt");
+        let _ = fs::write(&outside, b"keep");
+
+        let target = dir.join("demo.sn");
+        let sidecar_path = lease_path_for(&cache, 1, &target);
+        let _ = symlink(&outside, &sidecar_path);
+        assert!(load_lease_sidecar(&cache, 1, &target).is_err());
+
+        let sidecar = Sidecar {
+            schema_version: SIDECAR_SCHEMA_VERSION,
+            hash_alg: "sha256".to_owned(),
+            prompt_epoch: 1,
+            file_path: target.display().to_string(),
+            file_hash: sha256_hex(b""),
+            extern_attrs_hash: sha256_hex(b""),
+            functions: Vec::new(),
+        };
+        assert!(write_sidecar(&cache, &sidecar, MAX_CACHE_BYTES).is_err());
+        assert_eq!(fs::read(&outside).ok().as_deref(), Some(&b"keep"[..]));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
