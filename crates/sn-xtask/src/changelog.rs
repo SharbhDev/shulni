@@ -2,25 +2,196 @@
 
 use crate::{collect_files_with_ext, read_version};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const ALLOWED_SECTIONS: &[&str] = &["Added", "Changed", "Fixed", "Removed", "Security"];
+const MAX_CHANGELOG_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_FRAGMENT_BYTES: u64 = 512 * 1024;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn is_real_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+}
+
+fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "path '{}' must be a regular non-symlink file",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("failed inspecting '{}': {e}", path.display())),
+    }
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "path '{}' must be a regular non-symlink file",
+            path.display()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    let fmeta = file.metadata().map_err(|e| e.to_string())?;
+    if !fmeta.file_type().is_file() {
+        return Err(format!("path '{}' is not a regular file", path.display()));
+    }
+    if fmeta.len() > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8 in '{}': {e}", path.display()))
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    reject_symlink_or_nonfile(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("changelog");
+    let pid = std::process::id();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("failed creating temp file '{}': {e}", tmp.display()))?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed writing temp file '{}': {e}", tmp.display()));
+    }
+    drop(file);
+
+    if let Err(e) = reject_symlink_or_nonfile(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed replacing '{}': {e}", path.display()));
+    }
+    Ok(())
+}
 
 pub fn check(repo_root: &Path) -> Result<(), String> {
     let version = read_version(repo_root)?;
     let dir = repo_root.join("CHANGELOG.d");
     let mut errors = Vec::new();
 
-    if !dir.join("README.md").is_file() {
+    if !is_real_file(&dir.join("README.md")) {
         errors.push("Missing CHANGELOG.d/README.md.".to_owned());
     }
 
     let changelog_path = repo_root.join("CHANGELOG.md");
-    if !changelog_path.is_file() {
+    if !is_real_file(&changelog_path) {
         errors.push("Missing root CHANGELOG.md.".to_owned());
     } else {
-        let text = fs::read_to_string(&changelog_path)
+        let text = read_regular_utf8_capped(&changelog_path, MAX_CHANGELOG_BYTES)
             .map_err(|e| format!("Failed reading CHANGELOG.md: {e}"))?;
         let ver_header = format!("## [{version}]");
         if !text.contains(&ver_header) && !text.contains("## [Unreleased]") {
@@ -41,7 +212,7 @@ pub fn check(repo_root: &Path) -> Result<(), String> {
                 "CHANGELOG.d/{name}: name must match YYYYMMDD-<slug>.md (lowercase ASCII, digits, hyphens)."
             ));
         }
-        let body = fs::read_to_string(path)
+        let body = read_regular_utf8_capped(path, MAX_FRAGMENT_BYTES)
             .map_err(|e| format!("Failed reading 'CHANGELOG.d/{name}': {e}"))?;
         if let Err(msg) = parse_fragment_sections(&body) {
             errors.push(format!("CHANGELOG.d/{name}: {msg}"));
@@ -82,7 +253,7 @@ pub fn fold(repo_root: &Path) -> Result<(), String> {
                 "CHANGELOG.d/{name}: invalid fragment filename; expected YYYYMMDD-<slug>.md."
             ));
         }
-        let body = fs::read_to_string(path)
+        let body = read_regular_utf8_capped(path, MAX_FRAGMENT_BYTES)
             .map_err(|e| format!("Failed reading 'CHANGELOG.d/{name}': {e}"))?;
         let sections =
             parse_fragment_sections(&body).map_err(|msg| format!("CHANGELOG.d/{name}: {msg}"))?;
@@ -92,7 +263,7 @@ pub fn fold(repo_root: &Path) -> Result<(), String> {
     }
 
     let changelog_path = repo_root.join("CHANGELOG.md");
-    let existing = fs::read_to_string(&changelog_path)
+    let existing = read_regular_utf8_capped(&changelog_path, MAX_CHANGELOG_BYTES)
         .map_err(|e| format!("Failed reading CHANGELOG.md: {e}"))?;
 
     let mut block = String::from("## [Unreleased]\n");
@@ -135,8 +306,10 @@ pub fn fold(repo_root: &Path) -> Result<(), String> {
         format!("{}\n\n{block}", existing.trim_end())
     };
 
-    fs::write(&changelog_path, updated).map_err(|e| format!("Failed writing CHANGELOG.md: {e}"))?;
+    write_atomic_nofollow(&changelog_path, updated.as_bytes())
+        .map_err(|e| format!("Failed writing CHANGELOG.md: {e}"))?;
     for path in &fragments {
+        reject_symlink_or_nonfile(path)?;
         fs::remove_file(path)
             .map_err(|e| format!("Failed removing folded fragment '{}': {e}", path.display()))?;
     }
@@ -205,4 +378,62 @@ pub fn parse_fragment_sections(body: &str) -> Result<BTreeMap<String, Vec<String
         return Err("missing at least one '### <Section>' with a bullet item.".to_owned());
     }
     Ok(sections)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+
+    fn temp_dir(label: &str) -> std::path::PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = env::temp_dir().join(format!(
+            "sn-xtask-changelog-{label}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::create_dir_all(dir.join("CHANGELOG.d"));
+        dir
+    }
+
+    #[test]
+    fn check_and_fold_atomic_roundtrip_and_oversize_rejection() {
+        let dir = temp_dir("roundtrip");
+        assert!(fs::write(dir.join("VERSION"), "0.1.0\n").is_ok());
+        assert!(fs::write(dir.join("CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n").is_ok());
+        assert!(fs::write(dir.join("CHANGELOG.d/README.md"), "# Fragments\n").is_ok());
+        let frag = dir.join("CHANGELOG.d/20261224-test-fix.md");
+        assert!(fs::write(&frag, "### Fixed\n\n- Hardened changelog I/O.\n").is_ok());
+
+        assert!(check(&dir).is_ok());
+        assert!(fold(&dir).is_ok());
+        assert!(!frag.exists());
+        let body = fs::read_to_string(dir.join("CHANGELOG.md")).unwrap_or_default();
+        assert!(body.contains("Hardened changelog I/O."));
+
+        let oversize = "a".repeat((MAX_FRAGMENT_BYTES as usize) + 16);
+        let big = dir.join("CHANGELOG.d/20261224-oversize.md");
+        assert!(fs::write(&big, oversize).is_ok());
+        let err = check(&dir).err().unwrap_or_default();
+        assert!(err.contains("exceeds"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_changelog() {
+        use std::os::unix::fs::symlink;
+        let dir = temp_dir("symlink");
+        assert!(fs::write(dir.join("VERSION"), "0.1.0\n").is_ok());
+        assert!(fs::write(dir.join("CHANGELOG.d/README.md"), "# Fragments\n").is_ok());
+        let real = dir.join("real.md");
+        assert!(fs::write(&real, "# Changelog\n\n## [Unreleased]\n").is_ok());
+        assert!(symlink(&real, dir.join("CHANGELOG.md")).is_ok());
+
+        assert!(check(&dir).is_err());
+        assert!(write_atomic_nofollow(&dir.join("CHANGELOG.md"), b"new").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
