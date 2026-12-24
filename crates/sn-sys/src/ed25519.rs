@@ -138,6 +138,11 @@ impl ExtendedPoint {
         acc
     }
 
+    fn is_small_order(self) -> bool {
+        let eight = self.double().double().double();
+        ct_eq_bytes(&eight.to_bytes(), &Self::IDENTITY.to_bytes())
+    }
+
     fn to_bytes(self) -> [u8; 32] {
         let recip = self.z.invert();
         let x = self.x.mul(recip);
@@ -380,7 +385,13 @@ pub fn ed25519_verify(
     }
 
     let a_pt = ExtendedPoint::from_bytes(pk)?;
+    if a_pt.is_small_order() {
+        return Err(CryptoError::VerificationFailed);
+    }
     let r_pt = ExtendedPoint::from_bytes(&r_bytes)?;
+    if r_pt.is_small_order() {
+        return Err(CryptoError::VerificationFailed);
+    }
 
     let mut k_hasher = Sha512::new();
     k_hasher.update(&r_bytes);
@@ -408,4 +419,34 @@ pub fn ed25519_verify_compsig_leg(
     let mut m_prime_buf = [0u8; COMPSIG_M_PRIME_FIXED_BYTES + 64];
     let len = compsig_prehash_m_prime(msg, ctx.as_str().as_bytes(), r, &mut m_prime_buf)?;
     ed25519_verify(vk, &m_prime_buf[..len], sig)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ed25519_verify_rejects_identity_and_small_order_forgery_points() {
+        // Identity point (0, 1) has encoded form [1, 0, ..., 0]; with R = identity and s = 0,
+        // unguarded [s]B == R + [k]A accepts every message.
+        let mut identity_pk = [0u8; 32];
+        identity_pk[0] = 1;
+        let mut forged_sig = [0u8; 64];
+        forged_sig[0] = 1;
+        assert_eq!(
+            ed25519_verify(&identity_pk, b"any message", &forged_sig),
+            Err(CryptoError::VerificationFailed)
+        );
+
+        // Order-2 torsion point (0, -1) = p - 1 = [0xec, 0xff, ..., 0x7f]
+        let mut order2_pk = [0xffu8; 32];
+        order2_pk[0] = 0xec;
+        order2_pk[31] = 0x7f;
+        let mut order2_sig = [0u8; 64];
+        order2_sig[..32].copy_from_slice(&order2_pk);
+        assert_eq!(
+            ed25519_verify(&order2_pk, b"forged", &order2_sig),
+            Err(CryptoError::VerificationFailed)
+        );
+    }
 }
