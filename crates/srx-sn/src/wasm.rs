@@ -2303,15 +2303,21 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     self.label_depth += 2;
                     self.loop_stack.push(LoopFrame {
                         break_depth: outer_depth,
-                        continue_depth: outer_depth + 1,
+                        // `continue` exits the inner body block and runs the increment.
+                        continue_depth: outer_depth + 2,
                     });
                     self.emit_local_get(start_l);
                     self.emit_local_get(end_l);
                     self.code.push(if is_signed { 0x59 } else { 0x5A }); // i64.ge_s / i64.ge_u
                     self.emit_br_if(1);
+                    self.code.push(0x02); // block void (body; `continue` target)
+                    self.code.push(0x40);
+                    self.label_depth += 1;
                     self.scopes.push(BTreeMap::new());
                     let _ = self.lower_stmts(body, false, None);
                     self.scopes.pop();
+                    self.label_depth -= 1;
+                    self.code.push(0x0B); // end body block
                     self.emit_local_get(start_l);
                     self.emit_i64_const(1);
                     self.code.push(0x7C); // i64.add

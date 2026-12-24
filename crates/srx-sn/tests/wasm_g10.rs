@@ -2502,3 +2502,54 @@ fn qualified_enum_variant_paths_lower_to_their_variant_in_file_mode() -> Result<
     );
     Ok(())
 }
+
+#[test]
+fn g10_continue_in_for_range_runs_the_increment() -> Result<(), String> {
+    if !has_node() {
+        return Ok(());
+    }
+    let src = "\
+pub fn skip_two(n: U64) -> U64 ! {} {
+    let c: U64 = 0
+    for i in 0..n {
+        if i == 2 {
+            continue
+        }
+        c += 1
+    }
+    c
+}
+pub fn sum_odd(n: U64) -> U64 ! {} {
+    let s: U64 = 0
+    for i in 0..n {
+        if (i & 1) == 0 {
+            continue
+        }
+        s += i
+    }
+    s
+}
+pub fn first_from(n: U64, k: U64) -> U64 ! {} {
+    let r: U64 = 0
+    for i in 0..n {
+        if i < k {
+            continue
+        }
+        r = i
+        break
+    }
+    r
+}
+";
+    assert_c11_wasm_results(
+        "for_continue",
+        src,
+        &[
+            ("skip_two", "5ull", "5n", 4, true),
+            ("skip_two", "2ull", "2n", 2, true),
+            ("sum_odd", "6ull", "6n", 9, true),
+            ("first_from", "10ull, 4ull", "10n, 4n", 4, true),
+            ("first_from", "3ull, 4ull", "3n, 4n", 0, true),
+        ],
+    )
+}
