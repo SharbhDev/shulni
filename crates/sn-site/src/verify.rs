@@ -3,12 +3,138 @@ use crate::error::SiteError;
 use flate2::Compression;
 use flate2::GzBuilder;
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::io::Write;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const PAGE_GZIP_SOFT_WARN: usize = 61_440;
+const MAX_SITE_TEXT_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_SITE_ASSET_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_DIR_ENTRIES: usize = 4096;
+const MAX_WALK_DEPTH: usize = 32;
+const MAX_WALK_ENTRIES: usize = 16_384;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn is_real_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+}
+
+fn read_regular_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SiteError> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(SiteError::SecurityViolation(format!(
+            "Path '{}' must be a regular non-symlink file.",
+            path.display()
+        )));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path)?;
+    let fmeta = file.metadata()?;
+    if !fmeta.file_type().is_file() {
+        return Err(SiteError::SecurityViolation(format!(
+            "Path '{}' is not a regular file.",
+            path.display()
+        )));
+    }
+    if fmeta.len() > max_bytes {
+        return Err(SiteError::BudgetExceeded(format!(
+            "File '{}' exceeds {max_bytes} B read cap.",
+            path.display()
+        )));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(SiteError::BudgetExceeded(format!(
+            "File '{}' exceeds {max_bytes} B read cap.",
+            path.display()
+        )));
+    }
+    Ok(buf)
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, SiteError> {
+    let bytes = read_regular_bytes_capped(path, max_bytes)?;
+    String::from_utf8(bytes).map_err(|e| {
+        SiteError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid UTF-8 in '{}': {e}", path.display()),
+        ))
+    })
+}
+
 pub const PAGE_GZIP_HARD_CAP: usize = 153_600;
 pub const SITE_CSS_GZIP_HARD_CAP: usize = 32_768;
 pub const GH_PAGES_MAX_BYTES: u64 = 25 * 1024 * 1024;
@@ -76,19 +202,25 @@ fn verify_route_og_cards(out_dir: &Path) -> Result<(), SiteError> {
     let og_dir = out_dir.join("assets/og");
     for name in ["studio.png", "waves.png"] {
         let p = og_dir.join(name);
-        if !p.is_file() {
+        if !is_real_file(&p) {
             return Err(SiteError::InvalidManifest(format!(
                 "Missing required route OG card 'assets/og/{name}'."
             )));
         }
     }
-    for entry in fs::read_dir(&og_dir)? {
+    for (seen, entry) in fs::read_dir(&og_dir)?.enumerate() {
+        if seen >= MAX_DIR_ENTRIES {
+            return Err(SiteError::BudgetExceeded(format!(
+                "OG directory '{}' exceeds {MAX_DIR_ENTRIES} entry cap.",
+                og_dir.display()
+            )));
+        }
         let entry = entry?;
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("png") {
             continue;
         }
-        let bytes = fs::read(&path)?;
+        let bytes = read_regular_bytes_capped(&path, MAX_SITE_ASSET_BYTES)?;
         if bytes.is_empty() || bytes.len() > OG_CARD_HARD_CAP {
             return Err(SiteError::BudgetExceeded(format!(
                 "OG card '{}' size {} B is out of range (1..={OG_CARD_HARD_CAP} B).",
@@ -164,7 +296,7 @@ pub fn verify_site_all(
     let allow_island = target == SiteTarget::Website && island_active;
     let allow_flagship = target == SiteTarget::Website && flagship_active;
     let mut acc = WalkAcc::default();
-    walk_out(out_dir, out_dir, &mut acc)?;
+    walk_out(out_dir, out_dir, 0, &mut acc)?;
 
     let mut island_js_rels = Vec::new();
     let mut island_wasm_rels = Vec::new();
@@ -274,13 +406,19 @@ pub fn verify_site_all(
     if allow_arcade {
         let wasm_path = out_dir.join(ARCADE_WASM_REL);
         let boot_path = out_dir.join(ARCADE_BOOT_REL);
-        if !wasm_path.is_file() || !boot_path.is_file() {
+        if !is_real_file(&wasm_path) || !is_real_file(&boot_path) {
             return Err(SiteError::SecurityViolation(
                 "Arcade mode enabled but staged assets/arcade/ files are missing.".to_owned(),
             ));
         }
-        let wasm_gz = deterministic_gzip_len(&fs::read(&wasm_path)?)?;
-        let boot_gz = deterministic_gzip_len(&fs::read(&boot_path)?)?;
+        let wasm_gz = deterministic_gzip_len(&read_regular_bytes_capped(
+            &wasm_path,
+            MAX_SITE_ASSET_BYTES,
+        )?)?;
+        let boot_gz = deterministic_gzip_len(&read_regular_bytes_capped(
+            &boot_path,
+            MAX_SITE_ASSET_BYTES,
+        )?)?;
         if wasm_gz > ARCADE_WASM_GZIP_HARD_CAP {
             return Err(SiteError::BudgetExceeded(format!(
                 "{ARCADE_WASM_REL} gzip {wasm_gz} B exceeds {ARCADE_WASM_GZIP_HARD_CAP} B cap."
@@ -300,16 +438,16 @@ pub fn verify_site_all(
     match target {
         SiteTarget::Website => {
             let headers_path = out_dir.join("_headers");
-            if !headers_path.is_file() {
+            if !is_real_file(&headers_path) {
                 return Err(SiteError::SecurityViolation(
                     "website output missing Cloudflare _headers file.".to_owned(),
                 ));
             }
-            let headers = fs::read_to_string(&headers_path)?;
+            let headers = read_regular_utf8_capped(&headers_path, MAX_SITE_TEXT_BYTES)?;
             verify_cloudflare_headers_all(&headers, allow_arcade, allow_island, allow_flagship)?;
         }
         SiteTarget::GhPages => {
-            if !out_dir.join(".nojekyll").is_file() {
+            if !is_real_file(&out_dir.join(".nojekyll")) {
                 return Err(SiteError::SecurityViolation(
                     "gh-pages output missing .nojekyll.".to_owned(),
                 ));
@@ -323,8 +461,8 @@ pub fn verify_site_all(
     }
 
     let llms_full = out_dir.join("llms-full.txt");
-    if llms_full.is_file() {
-        let len = fs::metadata(&llms_full)?.len() as usize;
+    if is_real_file(&llms_full) {
+        let len = fs::symlink_metadata(&llms_full)?.len() as usize;
         if len > LLMS_FULL_MAX_BYTES {
             return Err(SiteError::BudgetExceeded(format!(
                 "llms-full.txt size {len} B exceeds {LLMS_FULL_MAX_BYTES} B cap."
@@ -335,8 +473,8 @@ pub fn verify_site_all(
     verify_route_og_cards(out_dir)?;
 
     let css_path = out_dir.join("assets/site.css");
-    if css_path.is_file() {
-        let css = fs::read_to_string(&css_path)?;
+    if is_real_file(&css_path) {
+        let css = read_regular_utf8_capped(&css_path, MAX_SITE_TEXT_BYTES)?;
         check_duplicate_keyframes(&css_path, &css)?;
         let gz_len = deterministic_gzip_len(css.as_bytes())?;
         if gz_len > SITE_CSS_GZIP_HARD_CAP {
@@ -352,7 +490,7 @@ pub fn verify_site_all(
     let mut seen_titles: HashMap<String, String> = HashMap::new();
 
     for path in &html_files {
-        let bytes = fs::read(path)?;
+        let bytes = read_regular_bytes_capped(path, MAX_SITE_ASSET_BYTES)?;
         let html = String::from_utf8_lossy(&bytes).into_owned();
         let lower = html.to_ascii_lowercase();
         let rel_out = path
@@ -508,8 +646,8 @@ pub fn verify_site_all(
     }
 
     let llms_txt_path = out_dir.join("llms.txt");
-    if llms_txt_path.is_file() {
-        let llms_txt = fs::read_to_string(&llms_txt_path)?;
+    if is_real_file(&llms_txt_path) {
+        let llms_txt = read_regular_utf8_capped(&llms_txt_path, MAX_SITE_TEXT_BYTES)?;
         for stale in ["Active Scaffold", "MIT License", "Pure-Rust display IR"] {
             if llms_txt.contains(stale) {
                 return Err(SiteError::SecurityViolation(format!(
@@ -782,7 +920,7 @@ fn verify_content_addressed_asset(
             "Asset '{rel}' must use a 12-hex content-address prefix."
         )));
     }
-    let bytes = fs::read(out_dir.join(rel))?;
+    let bytes = read_regular_bytes_capped(&out_dir.join(rel), MAX_SITE_ASSET_BYTES)?;
     let actual = crate::sha256_hex12(&bytes);
     if prefix != actual {
         return Err(SiteError::SecurityViolation(format!(
@@ -954,8 +1092,14 @@ fn verify_island_script_tag(
         .ok_or_else(|| SiteError::SecurityViolation("Missing studio JS integrity.".to_owned()))?;
     let wasm_sri = extract_attr("data-wasm-integrity=\"")
         .ok_or_else(|| SiteError::SecurityViolation("Missing studio WASM integrity.".to_owned()))?;
-    let expected_boot = crate::sha256_sri(&fs::read(out_dir.join(js_rel))?);
-    let expected_wasm = crate::sha256_sri(&fs::read(out_dir.join(wasm_rel))?);
+    let expected_boot = crate::sha256_sri(&read_regular_bytes_capped(
+        &out_dir.join(js_rel),
+        MAX_SITE_ASSET_BYTES,
+    )?);
+    let expected_wasm = crate::sha256_sri(&read_regular_bytes_capped(
+        &out_dir.join(wasm_rel),
+        MAX_SITE_ASSET_BYTES,
+    )?);
     if boot_sri != expected_boot {
         return Err(SiteError::SecurityViolation(format!(
             "Studio JS SRI mismatch: HTML has '{boot_sri}', disk is '{expected_boot}'."
@@ -1022,8 +1166,14 @@ fn verify_arcade_script_tag(
     let wasm_sri = extract_attr("data-wasm-integrity=\"").ok_or_else(|| {
         SiteError::SecurityViolation("Missing sn_arcade.wasm integrity.".to_owned())
     })?;
-    let expected_boot = crate::sha256_sri(&fs::read(out_dir.join(ARCADE_BOOT_REL))?);
-    let expected_wasm = crate::sha256_sri(&fs::read(out_dir.join(ARCADE_WASM_REL))?);
+    let expected_boot = crate::sha256_sri(&read_regular_bytes_capped(
+        &out_dir.join(ARCADE_BOOT_REL),
+        MAX_SITE_ASSET_BYTES,
+    )?);
+    let expected_wasm = crate::sha256_sri(&read_regular_bytes_capped(
+        &out_dir.join(ARCADE_WASM_REL),
+        MAX_SITE_ASSET_BYTES,
+    )?);
     if boot_sri != expected_boot {
         return Err(SiteError::SecurityViolation(format!(
             "boot.js SRI mismatch: HTML has '{boot_sri}', disk is '{expected_boot}'."
@@ -1064,18 +1214,53 @@ struct WalkAcc {
     wasm_files: Vec<String>,
     total_bytes: u64,
     html_files: Vec<PathBuf>,
+    entries_seen: usize,
 }
 
-fn walk_out(root: &Path, dir: &Path, acc: &mut WalkAcc) -> Result<(), SiteError> {
-    let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(Result::ok).collect();
+fn walk_out(root: &Path, dir: &Path, depth: usize, acc: &mut WalkAcc) -> Result<(), SiteError> {
+    if depth > MAX_WALK_DEPTH {
+        return Err(SiteError::BudgetExceeded(format!(
+            "Output tree exceeded {MAX_WALK_DEPTH} directory levels at '{}'.",
+            dir.display()
+        )));
+    }
+    let dir_meta = fs::symlink_metadata(dir)?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Err(SiteError::SecurityViolation(format!(
+            "Output directory '{}' must be a regular non-symlink directory.",
+            dir.display()
+        )));
+    }
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        if entries.len() >= MAX_DIR_ENTRIES {
+            return Err(SiteError::BudgetExceeded(format!(
+                "Output directory '{}' exceeds {MAX_DIR_ENTRIES} entry cap.",
+                dir.display()
+            )));
+        }
+        entries.push(entry?);
+    }
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
+        if acc.entries_seen >= MAX_WALK_ENTRIES {
+            return Err(SiteError::BudgetExceeded(format!(
+                "Output tree exceeded {MAX_WALK_ENTRIES} total entry cap."
+            )));
+        }
+        acc.entries_seen += 1;
         let path = entry.path();
-        let meta = entry.metadata()?;
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            return Err(SiteError::SecurityViolation(format!(
+                "Symlink '{}' is forbidden inside static site output.",
+                path.display()
+            )));
+        }
         if meta.is_dir() {
-            walk_out(root, &path, acc)?;
+            walk_out(root, &path, depth + 1, acc)?;
         } else if meta.is_file() {
-            acc.total_bytes += meta.len();
+            acc.total_bytes = acc.total_bytes.saturating_add(meta.len());
             let rel = path
                 .strip_prefix(root)
                 .unwrap_or(&path)
@@ -1361,5 +1546,43 @@ mod p0_tests {
         assert!(check_zone1_terms(p, "<p>Ugra-Shulini wing</p>").is_err());
         assert!(check_zone1_terms(p, "<p><code>Dakshinacara</code></p>").is_ok());
         assert!(check_zone1_terms(p, "<p>viewer-left emerald wing</p>").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn verify_walk_and_capped_read_reject_symlinks_and_oversize() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-site-verify-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(&dir).is_ok());
+
+        let file = dir.join("index.html");
+        assert!(fs::write(&file, b"<html>ok</html>").is_ok());
+        assert!(read_regular_bytes_capped(&file, 64).is_ok());
+        assert!(read_regular_bytes_capped(&file, 4).is_err());
+
+        let mut acc = WalkAcc::default();
+        assert!(walk_out(&dir, &dir, 0, &mut acc).is_ok());
+        assert_eq!(acc.html_files.len(), 1);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = dir.join("evil.html");
+            assert!(symlink(&file, &link).is_ok());
+            assert!(read_regular_bytes_capped(&link, 64).is_err());
+            let mut acc2 = WalkAcc::default();
+            assert!(walk_out(&dir, &dir, 0, &mut acc2).is_err());
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
