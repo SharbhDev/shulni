@@ -1,8 +1,197 @@
 //! Documentation, header, link, Mermaid, arXiv, ASD-STE100, and version checks.
 
 use crate::{collect_files_with_ext, read_version, to_posix};
-use std::fs;
+use std::fs::{self, DirEntry, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const MAX_DOC_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_DIR_ENTRIES: usize = 4096;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+}
+
+fn is_real_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+}
+
+fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "path '{}' must be a regular non-symlink file",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("failed inspecting '{}': {e}", path.display())),
+    }
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "path '{}' must be a regular non-symlink file",
+            path.display()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    let fmeta = file.metadata().map_err(|e| e.to_string())?;
+    if !fmeta.file_type().is_file() {
+        return Err(format!("path '{}' is not a regular file", path.display()));
+    }
+    if fmeta.len() > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8 in '{}': {e}", path.display()))
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    reject_symlink_or_nonfile(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("doc");
+    let pid = std::process::id();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("failed creating temp file '{}': {e}", tmp.display()))?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed writing temp file '{}': {e}", tmp.display()));
+    }
+    drop(file);
+
+    if let Err(e) = reject_symlink_or_nonfile(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed replacing '{}': {e}", path.display()));
+    }
+    Ok(())
+}
+
+fn read_dir_bounded(dir: &Path, label: &str, max_entries: usize) -> Result<Vec<DirEntry>, String> {
+    if !is_real_dir(dir) {
+        return Err(format!("{label} must be a regular non-symlink directory"));
+    }
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| format!("Failed reading {label}: {e}"))? {
+        if out.len() >= max_entries {
+            return Err(format!("{label} exceeds {max_entries} entry limit"));
+        }
+        let entry = entry.map_err(|e| format!("Failed iterating {label}: {e}"))?;
+        out.push(entry);
+    }
+    out.sort_by_key(DirEntry::file_name);
+    Ok(out)
+}
 
 const DOC_DIRS: &[&str] = &[
     "design",
@@ -122,11 +311,11 @@ pub fn sync(repo_root: &Path) -> Result<(), String> {
     let mut updated = 0usize;
     for rel in SYNC_TARGETS {
         let path = repo_root.join(rel);
-        if !path.is_file() {
+        if !is_real_file(&path) {
             continue;
         }
-        let current =
-            fs::read_to_string(&path).map_err(|e| format!("Failed reading '{rel}': {e}"))?;
+        let current = read_regular_utf8_capped(&path, MAX_DOC_BYTES)
+            .map_err(|e| format!("Failed reading '{rel}': {e}"))?;
         let next = apply_sync_blocks(
             &current,
             &version,
@@ -136,7 +325,8 @@ pub fn sync(repo_root: &Path) -> Result<(), String> {
             &crates,
         )?;
         if next != current {
-            fs::write(&path, next).map_err(|e| format!("Failed writing '{rel}': {e}"))?;
+            write_atomic_nofollow(&path, next.as_bytes())
+                .map_err(|e| format!("Failed writing '{rel}': {e}"))?;
             updated += 1;
         }
     }
@@ -164,7 +354,7 @@ pub fn check_with_options(repo_root: &Path, strict: bool) -> Result<(), String> 
     let mut files = Vec::new();
     for rel in ROOT_DOCS {
         let p = repo_root.join(rel);
-        if p.is_file() {
+        if is_real_file(&p) {
             files.push(p);
         } else if *rel == "DEFERRED.md" {
             // DEFERRED.md lands in Wave C; warn only if absent? Let's require once created or skip cleanly.
@@ -188,7 +378,7 @@ pub fn check_with_options(repo_root: &Path, strict: bool) -> Result<(), String> 
             .strip_prefix(repo_root)
             .map(to_posix)
             .unwrap_or_else(|_| to_posix(path));
-        let content = fs::read_to_string(path)
+        let content = read_regular_utf8_capped(path, MAX_DOC_BYTES)
             .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
         validate_markdown_doc(repo_root, path, &rel, &content, &version, &mut errors);
         if rel.starts_with("dossiers/")
@@ -199,9 +389,10 @@ pub fn check_with_options(repo_root: &Path, strict: bool) -> Result<(), String> 
         }
     }
 
-    if repo_root.join("fuzz/Cargo.toml").is_file() {
-        let fuzz_cargo = fs::read_to_string(repo_root.join("fuzz/Cargo.toml"))
-            .map_err(|e| format!("Failed reading fuzz/Cargo.toml: {e}"))?;
+    if is_real_file(&repo_root.join("fuzz/Cargo.toml")) {
+        let fuzz_cargo =
+            read_regular_utf8_capped(&repo_root.join("fuzz/Cargo.toml"), MAX_DOC_BYTES)
+                .map_err(|e| format!("Failed reading fuzz/Cargo.toml: {e}"))?;
         let expected = format!("version = \"{version}\"");
         if !fuzz_cargo.lines().any(|l| l.trim() == expected) {
             errors.push(format!(
@@ -210,8 +401,8 @@ pub fn check_with_options(repo_root: &Path, strict: bool) -> Result<(), String> 
         }
     }
 
-    if repo_root.join("DEFERRED.md").is_file() {
-        let deferred = fs::read_to_string(repo_root.join("DEFERRED.md"))
+    if is_real_file(&repo_root.join("DEFERRED.md")) {
+        let deferred = read_regular_utf8_capped(&repo_root.join("DEFERRED.md"), MAX_DOC_BYTES)
             .map_err(|e| format!("Failed reading DEFERRED.md: {e}"))?;
         if !deferred.contains("| ID |") {
             errors.push("DEFERRED.md missing register table header '| ID |'.".to_owned());
@@ -486,7 +677,7 @@ fn check_crate_versions(
     errors: &mut Vec<String>,
 ) -> Result<(), String> {
     let root_cargo = repo_root.join("Cargo.toml");
-    let root_text = fs::read_to_string(&root_cargo)
+    let root_text = read_regular_utf8_capped(&root_cargo, MAX_DOC_BYTES)
         .map_err(|e| format!("Failed reading root Cargo.toml: {e}"))?;
     let expected = format!("version = \"{version}\"");
     if !root_text.lines().any(|l| l.trim() == expected) {
@@ -496,25 +687,21 @@ fn check_crate_versions(
     }
 
     let crates_dir = repo_root.join("crates");
-    if !crates_dir.is_dir() {
+    if !crates_dir.exists() {
         return Ok(());
     }
-    let mut entries = fs::read_dir(&crates_dir)
-        .map_err(|e| format!("Failed reading crates/: {e}"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("Failed iterating crates/: {e}"))?;
-    entries.sort_by_key(|e| e.file_name());
+    let entries = read_dir_bounded(&crates_dir, "crates/", MAX_DIR_ENTRIES)?;
     for entry in entries {
         let cargo = entry.path().join("Cargo.toml");
-        if !cargo.is_file() {
+        if !is_real_file(&cargo) {
             continue;
         }
         let rel = cargo
             .strip_prefix(repo_root)
             .map(to_posix)
             .unwrap_or_else(|_| to_posix(&cargo));
-        let text =
-            fs::read_to_string(&cargo).map_err(|e| format!("Failed reading '{rel}': {e}"))?;
+        let text = read_regular_utf8_capped(&cargo, MAX_DOC_BYTES)
+            .map_err(|e| format!("Failed reading '{rel}': {e}"))?;
         let inherits = text.lines().any(|l| l.trim() == "version.workspace = true");
         let literal = text.lines().any(|l| l.trim() == expected);
         if !inherits && !literal {
@@ -532,7 +719,7 @@ fn check_root_configs(repo_root: &Path, errors: &mut Vec<String>) {
         match fs::symlink_metadata(&p) {
             Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() && meta.len() > 0 => {
                 if *rel == ".srx/allowed_signers"
-                    && let Ok(content) = fs::read_to_string(&p)
+                    && let Ok(content) = read_regular_utf8_capped(&p, MAX_DOC_BYTES)
                 {
                     if content.to_ascii_lowercase().contains("private key") {
                         errors.push(
@@ -575,8 +762,8 @@ fn check_no_shell_scripts(repo_root: &Path, errors: &mut Vec<String>) -> Result<
 fn check_research_artifacts(repo_root: &Path, errors: &mut Vec<String>) {
     for rel in ["research/references.bib", "research/receipts.jsonl"] {
         let p = repo_root.join(rel);
-        match fs::metadata(&p) {
-            Ok(meta) if meta.is_file() && meta.len() > 0 => {}
+        match fs::symlink_metadata(&p) {
+            Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() && meta.len() > 0 => {}
             _ => errors.push(format!("Missing or empty required research file '{rel}'.")),
         }
     }
@@ -664,7 +851,7 @@ pub fn parse_messaging_yaml(text: &str) -> Result<MessagingConfig, String> {
 
 pub fn load_messaging(repo_root: &Path) -> Result<MessagingConfig, String> {
     let path = repo_root.join("brand/messaging.yaml");
-    let raw = fs::read_to_string(&path)
+    let raw = read_regular_utf8_capped(&path, MAX_DOC_BYTES)
         .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
     parse_messaging_yaml(&raw)
 }
@@ -672,7 +859,7 @@ pub fn load_messaging(repo_root: &Path) -> Result<MessagingConfig, String> {
 pub fn load_workspace_crates(
     repo_root: &Path,
 ) -> Result<(String, Vec<WorkspaceCrateInfo>), String> {
-    let root_text = fs::read_to_string(repo_root.join("Cargo.toml"))
+    let root_text = read_regular_utf8_capped(&repo_root.join("Cargo.toml"), MAX_DOC_BYTES)
         .map_err(|e| format!("Failed reading Cargo.toml: {e}"))?;
     let mut section = String::new();
     let mut in_members = false;
@@ -715,10 +902,10 @@ pub fn load_workspace_crates(
     let mut crates = Vec::new();
     for rel in members {
         let cargo_path = repo_root.join(&rel).join("Cargo.toml");
-        if !cargo_path.is_file() {
+        if !is_real_file(&cargo_path) {
             continue;
         }
-        let text = fs::read_to_string(&cargo_path)
+        let text = read_regular_utf8_capped(&cargo_path, MAX_DOC_BYTES)
             .map_err(|e| format!("Failed reading '{rel}/Cargo.toml': {e}"))?;
         let mut pkg_sec = String::new();
         let mut name = String::new();
@@ -745,7 +932,7 @@ pub fn load_workspace_crates(
             }
         }
         let lib_path = repo_root.join(&rel).join("src/lib.rs");
-        let no_std = fs::read_to_string(&lib_path)
+        let no_std = read_regular_utf8_capped(&lib_path, MAX_DOC_BYTES)
             .map(|src| src.lines().take(20).any(|l| l.contains("#![no_std]")))
             .unwrap_or(false);
         if name.is_empty() {
@@ -910,7 +1097,7 @@ fn check_messaging_and_drift(
     let license_summary = format_license_summary(&ws_license, &crates);
 
     let license_path = repo_root.join("LICENSE");
-    if let Ok(license_text) = fs::read_to_string(&license_path)
+    if let Ok(license_text) = read_regular_utf8_capped(&license_path, MAX_DOC_BYTES)
         && ws_license == "Apache-2.0"
         && !license_text.contains("Apache License")
     {
@@ -919,10 +1106,11 @@ fn check_messaging_and_drift(
 
     for rel in SYNC_TARGETS {
         let p = repo_root.join(rel);
-        if !p.is_file() {
+        if !is_real_file(&p) {
             continue;
         }
-        let current = fs::read_to_string(&p).map_err(|e| format!("Failed reading '{rel}': {e}"))?;
+        let current = read_regular_utf8_capped(&p, MAX_DOC_BYTES)
+            .map_err(|e| format!("Failed reading '{rel}': {e}"))?;
         match apply_sync_blocks(
             &current,
             version,
@@ -948,10 +1136,11 @@ fn check_messaging_and_drift(
         "design/portal.md",
     ] {
         let p = repo_root.join(rel);
-        if !p.is_file() {
+        if !is_real_file(&p) {
             continue;
         }
-        let content = fs::read_to_string(&p).map_err(|e| format!("Failed reading '{rel}': {e}"))?;
+        let content = read_regular_utf8_capped(&p, MAX_DOC_BYTES)
+            .map_err(|e| format!("Failed reading '{rel}': {e}"))?;
         if ws_license == "Apache-2.0" {
             for bad in BANNED_LICENSE_DRIFT_APACHE {
                 if content.contains(bad) {
@@ -1031,5 +1220,39 @@ trinity:
             apply_sync_blocks(input, "0.0.1", &msg, "Apache-2.0", "`Apache-2.0`", &[]).is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn hardened_io_enforces_caps_and_bounds() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-xtask-docs-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(&dir).is_ok());
+        let file = dir.join("doc.md");
+        assert!(write_atomic_nofollow(&file, b"hello world").is_ok());
+        assert_eq!(
+            read_regular_utf8_capped(&file, 64).as_deref(),
+            Ok("hello world")
+        );
+        assert!(read_regular_utf8_capped(&file, 4).is_err());
+
+        let extra = dir.join("b.md");
+        assert!(write_atomic_nofollow(&extra, b"ok").is_ok());
+        assert!(read_dir_bounded(&dir, "tmp/", 1).is_err());
+        assert_eq!(read_dir_bounded(&dir, "tmp/", 4).map(|v| v.len()), Ok(2));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = dir.join("link.md");
+            assert!(symlink(&file, &link).is_ok());
+            assert!(read_regular_utf8_capped(&link, 64).is_err());
+            assert!(write_atomic_nofollow(&link, b"nope").is_err());
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
