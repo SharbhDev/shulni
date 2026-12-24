@@ -5,10 +5,183 @@ use srx_sn::{
     guide, inspect, ir, mcp, pkg, repomap, wasm,
 };
 use std::env;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
+
+const MAX_SN_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_MAP_DIR_ENTRIES: usize = 4096;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+}
+
+fn is_real_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+}
+
+fn reject_symlink_or_nonfile(path: &Path) -> Result<(), io::Error> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "path must be a regular non-symlink file",
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, io::Error> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path must be a regular non-symlink file",
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path)?;
+    let fmeta = file.metadata()?;
+    if !fmeta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is not a regular file",
+        ));
+    }
+    if fmeta.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("file exceeds {max_bytes} byte limit"),
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("file exceeds {max_bytes} byte limit"),
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    reject_symlink_or_nonfile(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("sn");
+    let pid = std::process::id();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let mut file = opts.open(&tmp)?;
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    drop(file);
+
+    if let Err(err) = reject_symlink_or_nonfile(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
 
 fn print_usage() {
     eprintln!(
@@ -66,7 +239,7 @@ fn cmd_fmt(args: &[String]) -> Result<(), (u8, String)> {
         return Err((3, "fmt requires at least one .sn path.".to_owned()));
     }
     for path in paths {
-        let src = fs::read_to_string(&path)
+        let src = read_regular_utf8_capped(&path, MAX_SN_FILE_BYTES)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
         let ast = frontend::parse_module(&path.display().to_string(), &src).map_err(|errs| {
             for d in &errs {
@@ -83,7 +256,7 @@ fn cmd_fmt(args: &[String]) -> Result<(), (u8, String)> {
                 return Err((1, format!("Unformatted file: {}", path.display())));
             }
         } else if formatted != src {
-            fs::write(&path, formatted)
+            write_atomic_nofollow(&path, formatted.as_bytes())
                 .map_err(|e| (3, format!("Failed writing '{}': {e}", path.display())))?;
         }
     }
@@ -235,7 +408,7 @@ fn cmd_check(args: &[String]) -> Result<(), (u8, String)> {
     }
     for path in paths {
         let start = Instant::now();
-        let src = fs::read_to_string(&path)
+        let src = read_regular_utf8_capped(&path, MAX_SN_FILE_BYTES)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
         let path_str = path.display().to_string();
         match check_source_with_config(&path_str, &src, &config) {
@@ -497,7 +670,7 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
         emit_trap_shim,
     };
     for path in paths {
-        let src = fs::read_to_string(&path)
+        let src = read_regular_utf8_capped(&path, MAX_SN_FILE_BYTES)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
         let module = check_source_with_config(&path.display().to_string(), &src, &config)
             .map_err(|_| (1, "Check failed before C11 emit.".to_owned()))?;
@@ -619,7 +792,7 @@ fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
     }
     if locked {
         let lock_path = loaded.root_dir.join("sn.lock");
-        let lock_raw = fs::read_to_string(&lock_path)
+        let lock_raw = read_regular_utf8_capped(&lock_path, MAX_SN_FILE_BYTES)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", lock_path.display())))?;
         pkg::verify_lockfile(&lock_raw, &loaded.lock).map_err(|e| (1, e))?;
     }
@@ -667,12 +840,12 @@ fn cmd_pkg_lock(args: &[String]) -> Result<(), (u8, String)> {
         })?;
     let lock_path = loaded.root_dir.join("sn.lock");
     if check_only {
-        let existing = fs::read_to_string(&lock_path)
+        let existing = read_regular_utf8_capped(&lock_path, MAX_SN_FILE_BYTES)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", lock_path.display())))?;
         pkg::verify_lockfile(&existing, &loaded.lock).map_err(|e| (1, e))?;
     } else {
         let rendered = pkg::render_lockfile(&loaded.lock);
-        fs::write(&lock_path, rendered)
+        write_atomic_nofollow(&lock_path, rendered.as_bytes())
             .map_err(|e| (3, format!("Failed writing '{}': {e}", lock_path.display())))?;
     }
     Ok(())
@@ -785,7 +958,7 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     })?;
     if locked {
         let lock_path = loaded.root_dir.join("sn.lock");
-        let lock_raw = fs::read_to_string(&lock_path)
+        let lock_raw = read_regular_utf8_capped(&lock_path, MAX_SN_FILE_BYTES)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", lock_path.display())))?;
         pkg::verify_lockfile(&lock_raw, &loaded.lock).map_err(|e| (1, e))?;
     }
@@ -918,7 +1091,7 @@ fn cmd_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
         emit_debug: debug_info,
     };
     for path in paths {
-        let src = fs::read_to_string(&path)
+        let src = read_regular_utf8_capped(&path, MAX_SN_FILE_BYTES)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
         let module = check_source_with_config(&path.display().to_string(), &src, &config)
             .map_err(|_| (1, "Check failed before WASM emit.".to_owned()))?;
@@ -1039,7 +1212,7 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
     })?;
     if locked {
         let lock_path = loaded.root_dir.join("sn.lock");
-        let lock_raw = fs::read_to_string(&lock_path)
+        let lock_raw = read_regular_utf8_capped(&lock_path, MAX_SN_FILE_BYTES)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", lock_path.display())))?;
         pkg::verify_lockfile(&lock_raw, &loaded.lock).map_err(|e| (1, e))?;
     }
@@ -1111,7 +1284,7 @@ fn cmd_cas_index(args: &[String]) -> Result<(), (u8, String)> {
     }
     config.cache_dir = Some(cache_dir.clone());
     for path in paths {
-        let src = fs::read_to_string(&path)
+        let src = read_regular_utf8_capped(&path, MAX_SN_FILE_BYTES)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
         let module = check_source_with_config(&path.display().to_string(), &src, &config)
             .map_err(|_| (1, "Check failed before indexing.".to_owned()))?;
@@ -1211,9 +1384,10 @@ fn parse_batch_manifest(raw: &str) -> Result<Vec<cas::PatchOp>, String> {
                     let expect_file_hash = json_str_field(obj, "expect_file_hash")
                         .ok_or_else(|| "Batch op missing expect_file_hash.".to_owned())?;
                     let new_content = if let Some(patch_path) = json_str_field(obj, "patch_file") {
-                        fs::read_to_string(&patch_path).map_err(|e| {
-                            format!("Failed reading batch patch_file '{patch_path}': {e}")
-                        })?
+                        read_regular_utf8_capped(Path::new(&patch_path), MAX_SN_FILE_BYTES)
+                            .map_err(|e| {
+                                format!("Failed reading batch patch_file '{patch_path}': {e}")
+                            })?
                     } else if let Some(inline) = json_str_field(obj, "new_content") {
                         inline
                     } else {
@@ -1341,7 +1515,7 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
         i += 1;
     }
     if let Some(manifest_path) = batch_manifest {
-        let raw = fs::read_to_string(&manifest_path).map_err(|e| {
+        let raw = read_regular_utf8_capped(&manifest_path, MAX_SN_FILE_BYTES).map_err(|e| {
             (
                 3,
                 format!("Failed reading '{}': {e}", manifest_path.display()),
@@ -1382,7 +1556,7 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
                 last_candidate = Some(cand);
             }
             if let Some(cand_src) = last_candidate {
-                return fs::write(&cand_path, cand_src).map_err(|e| {
+                return write_atomic_nofollow(&cand_path, cand_src.as_bytes()).map_err(|e| {
                     (
                         3,
                         format!("Failed writing candidate '{}': {e}", cand_path.display()),
@@ -1418,7 +1592,7 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
             diag_cap,
         ));
     };
-    let new_content = fs::read_to_string(&patch_file).map_err(|e| {
+    let new_content = read_regular_utf8_capped(&patch_file, MAX_SN_FILE_BYTES).map_err(|e| {
         (
             3,
             format!("Failed reading patch '{}': {e}", patch_file.display()),
@@ -1443,7 +1617,7 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
             lock_contracts,
         )
         .map_err(|err| format_cas_error(err, epoch, json, diag_cap))?;
-        return fs::write(&cand_path, cand_src).map_err(|e| {
+        return write_atomic_nofollow(&cand_path, cand_src.as_bytes()).map_err(|e| {
             (
                 3,
                 format!("Failed writing candidate '{}': {e}", cand_path.display()),
@@ -1549,21 +1723,46 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
         let Some(fault_kind) = srx_sn::fault::SnFaultKind::from_u8(fault_code) else {
             return Err((1, format!("Unknown SnFaultKind code {fault_code}.")));
         };
-        let mut map_files: Vec<PathBuf> = fs::read_dir(&dir)
+        if !is_real_dir(&dir) {
+            return Err((
+                3,
+                format!(
+                    "Map dir '{}' must be a regular non-symlink directory.",
+                    dir.display()
+                ),
+            ));
+        }
+        let mut map_files: Vec<PathBuf> = Vec::new();
+        for (dir_seen, entry) in fs::read_dir(&dir)
             .map_err(|e| {
                 (
                     3,
                     format!("Failed reading map dir '{}': {e}", dir.display()),
                 )
             })?
-            .filter_map(|e| e.ok().map(|ent| ent.path()))
-            .filter(|p| {
-                p.is_file()
-                    && p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|s| s.ends_with(".map.yaml"))
-            })
-            .collect();
+            .enumerate()
+        {
+            if dir_seen >= MAX_MAP_DIR_ENTRIES {
+                return Err((
+                    3,
+                    format!(
+                        "Map dir '{}' exceeds {MAX_MAP_DIR_ENTRIES} entry cap.",
+                        dir.display()
+                    ),
+                ));
+            }
+            let Ok(ent) = entry else {
+                continue;
+            };
+            let p = ent.path();
+            if is_real_file(&p)
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|s| s.ends_with(".map.yaml"))
+            {
+                map_files.push(p);
+            }
+        }
         map_files.sort();
         let mut expected_profile: Option<String> = None;
         let mut seen_mod_tags: std::collections::BTreeMap<u32, String> =
@@ -1572,7 +1771,7 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
             std::collections::BTreeMap::new();
         let mut matched: Option<c11::TrapSiteEntry> = None;
         for mp in map_files {
-            let yaml = fs::read_to_string(&mp)
+            let yaml = read_regular_utf8_capped(&mp, MAX_SN_FILE_BYTES)
                 .map_err(|e| (3, format!("Failed reading '{}': {e}", mp.display())))?;
             c11::scrub_source_map_for_diagnostics(&yaml).map_err(|e| (1, e))?;
             let parsed = c11::parse_source_map_v2_yaml(&yaml).map_err(|e| (1, e))?;
@@ -1655,7 +1854,7 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
             "map-trap requires --map <path.map.yaml> or --map-dir <dir>.".to_owned(),
         ));
     };
-    let yaml = fs::read_to_string(&map_path)
+    let yaml = read_regular_utf8_capped(&map_path, MAX_SN_FILE_BYTES)
         .map_err(|e| (3, format!("Failed reading '{}': {e}", map_path.display())))?;
     c11::scrub_source_map_for_diagnostics(&yaml).map_err(|e| (1, e))?;
     let is_wasm_map = yaml.contains("target: \"wasm32-wasi-0.3\"");
@@ -1793,7 +1992,7 @@ fn cmd_graph(args: &[String]) -> Result<(), (u8, String)> {
     let Some(path) = target else {
         return Err((3, "graph requires one .sn path.".to_owned()));
     };
-    let src = fs::read_to_string(&path)
+    let src = read_regular_utf8_capped(&path, MAX_SN_FILE_BYTES)
         .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
     let module =
         check_source_with_config(&path.display().to_string(), &src, &CompileConfig::default())
@@ -1859,7 +2058,7 @@ fn cmd_budget(args: &[String]) -> Result<(), (u8, String)> {
     }
     let mut loaded = Vec::with_capacity(paths.len());
     for path in paths {
-        let src = fs::read_to_string(&path)
+        let src = read_regular_utf8_capped(&path, MAX_SN_FILE_BYTES)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
         let module = check_source_with_config(&path.display().to_string(), &src, &config)
             .map_err(|_| (1, "Check failed before budget computation.".to_owned()))?;
@@ -1895,7 +2094,7 @@ fn cmd_fix_plan(args: &[String]) -> Result<(), (u8, String)> {
     let Some(path) = target else {
         return Err((3, "fix-plan requires one .sn path.".to_owned()));
     };
-    let src = fs::read_to_string(&path)
+    let src = read_regular_utf8_capped(&path, MAX_SN_FILE_BYTES)
         .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
     let path_str = path.display().to_string();
     let repairs = inspect::build_fix_plan(&path_str, &src);
@@ -2004,5 +2203,37 @@ fn main() -> ExitCode {
             eprintln!("ERROR: {msg}");
             ExitCode::from(code)
         }
+    }
+}
+
+#[cfg(test)]
+mod io_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn cli_io_enforces_caps_and_rejects_symlinks() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = env::temp_dir().join(format!(
+            "srx-sn-main-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(&dir).is_ok());
+
+        let file = dir.join("sample.sn");
+        assert!(write_atomic_nofollow(&file, b"pub fn main() -> U64 ! {} { 0 }\n").is_ok());
+        assert!(read_regular_utf8_capped(&file, 128).is_ok());
+        assert!(read_regular_utf8_capped(&file, 4).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = dir.join("link.sn");
+            assert!(symlink(&file, &link).is_ok());
+            assert!(read_regular_utf8_capped(&link, 128).is_err());
+            assert!(write_atomic_nofollow(&link, b"nope").is_err());
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
