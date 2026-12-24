@@ -14,8 +14,139 @@ use srx_sn::frontend::{BinOp, Diagnostic, Expr, Stmt, UnOp};
 use srx_sn::inspect::scrub_secret_text;
 use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr, TargetProfile};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn is_safe_single_filename(name: &str) -> bool {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains('\0') {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+}
+
+fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "path '{}' must be a regular non-symlink file",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("failed inspecting '{}': {e}", path.display())),
+    }
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    reject_symlink_or_nonfile(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("smt2");
+    let pid = std::process::id();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("failed creating temp file '{}': {e}", tmp.display()))?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed writing temp file '{}': {e}", tmp.display()));
+    }
+    drop(file);
+
+    if let Err(e) = reject_symlink_or_nonfile(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed replacing '{}': {e}", path.display()));
+    }
+    Ok(())
+}
 
 const MAX_STRUCT_DEPTH: usize = 8;
 
@@ -1465,15 +1596,80 @@ pub fn emit_package_smt2(
 
 /// Writes emitted `.smt2` scripts into `out_dir` in deterministic order.
 pub fn write_smt2_report(report: &Smt2EmitReport, out_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    if let Ok(meta) = fs::symlink_metadata(out_dir)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+    {
+        return Err(format!(
+            "smt2 out dir '{}' must be a regular non-symlink directory",
+            out_dir.display()
+        ));
+    }
     fs::create_dir_all(out_dir)
         .map_err(|e| format!("failed creating smt2 out dir '{}': {e}", out_dir.display()))?;
     let mut written = Vec::with_capacity(report.obligations.len());
     for obl in &report.obligations {
+        if !is_safe_single_filename(&obl.filename) {
+            return Err(format!("unsafe smt2 filename '{}' rejected", obl.filename));
+        }
         let path = out_dir.join(&obl.filename);
-        fs::write(&path, &obl.script)
+        write_atomic_nofollow(&path, obl.script.as_bytes())
             .map_err(|e| format!("failed writing '{}': {e}", path.display()))?;
         written.push(path);
     }
     written.sort();
     Ok(written)
+}
+
+#[cfg(test)]
+mod io_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn write_smt2_report_rejects_traversal_and_symlinks() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-verify-smt2-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(&dir).is_ok());
+
+        let bad_report = Smt2EmitReport {
+            obligations: vec![Smt2Obligation {
+                fn_name: "f".to_owned(),
+                kind: ObligationKind::DivZero,
+                line: 1,
+                col: 1,
+                filename: "../escape.smt2".to_owned(),
+                script: "(check-sat)\n".to_owned(),
+            }],
+            skipped_secret_fns: 0,
+            skipped_unsupported_obligations: 0,
+        };
+        assert!(write_smt2_report(&bad_report, &dir).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = dir.join("outside.smt2");
+            assert!(fs::write(&outside, "keep").is_ok());
+            assert!(symlink(&outside, dir.join("ok.smt2")).is_ok());
+            let link_report = Smt2EmitReport {
+                obligations: vec![Smt2Obligation {
+                    fn_name: "f".to_owned(),
+                    kind: ObligationKind::DivZero,
+                    line: 1,
+                    col: 1,
+                    filename: "ok.smt2".to_owned(),
+                    script: "(check-sat)\n".to_owned(),
+                }],
+                skipped_secret_fns: 0,
+                skipped_unsupported_obligations: 0,
+            };
+            assert!(write_smt2_report(&link_report, &dir).is_err());
+            assert_eq!(fs::read_to_string(&outside).ok().as_deref(), Some("keep"));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
