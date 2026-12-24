@@ -23,9 +23,210 @@ use crate::routes::{ArcadeAssets, IslandAssets, UrlResolver, emit_site};
 use crate::theme::{prune_unreferenced_brand_assets, write_theme_and_assets};
 use crate::verify::{deterministic_gzip_len, verify_site_full};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_STAGED_ASSET_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_HASH_ASSET_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_ASSET_SCAN_DEPTH: usize = 32;
+const MAX_ASSET_SCAN_ENTRIES: usize = 16_384;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), SiteError> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(SiteError::SecurityViolation(format!(
+                    "directory '{}' must be a regular non-symlink directory",
+                    dir.display()
+                )));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(SiteError::Io(e)),
+    }
+}
+
+pub(crate) fn reject_symlink_or_nonfile(path: &Path) -> Result<(), SiteError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(SiteError::SecurityViolation(format!(
+                    "path '{}' must be a regular non-symlink file",
+                    path.display()
+                )));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(SiteError::Io(e)),
+    }
+}
+
+pub(crate) fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SiteError> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(SiteError::SecurityViolation(format!(
+            "file '{}' must be a regular non-symlink file",
+            path.display()
+        )));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path)?;
+    let fmeta = file.metadata()?;
+    if !fmeta.file_type().is_file() {
+        return Err(SiteError::SecurityViolation(format!(
+            "file '{}' is not a regular file",
+            path.display()
+        )));
+    }
+    if fmeta.len() > max_bytes {
+        return Err(SiteError::BudgetExceeded(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        )));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(SiteError::BudgetExceeded(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        )));
+    }
+    Ok(buf)
+}
+
+pub(crate) fn write_regular_atomic(path: &Path, bytes: &[u8]) -> Result<(), SiteError> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    reject_symlink_or_nonfile(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    reject_symlink_dir(parent)?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("site");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let mut file = opts.open(&tmp)?;
+    let fmeta = match file.metadata() {
+        Ok(m) => m,
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(SiteError::Io(e));
+        }
+    };
+    if !fmeta.file_type().is_file() {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(SiteError::SecurityViolation(format!(
+            "temp file '{}' is not a regular file",
+            tmp.display()
+        )));
+    }
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(SiteError::Io(e));
+    }
+    drop(file);
+    if let Err(e) = reject_symlink_or_nonfile(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        SiteError::Io(e)
+    })
+}
+
+fn ensure_real_dir(dir: &Path) -> Result<(), SiteError> {
+    reject_symlink_dir(dir)?;
+    fs::create_dir_all(dir)?;
+    reject_symlink_dir(dir)
+}
 
 #[derive(Debug, Clone)]
 pub struct CheckReport {
@@ -72,26 +273,31 @@ pub fn sha256_sri(bytes: &[u8]) -> String {
 }
 
 fn stage_arcade_assets(arcade_dir: &Path, out_dir: &Path) -> Result<ArcadeAssets, SiteError> {
+    reject_symlink_dir(arcade_dir)?;
     let wasm_src = arcade_dir.join("sn_arcade.wasm");
     let boot_src = arcade_dir.join("boot.js");
-    if !wasm_src.is_file() {
+    if !fs::symlink_metadata(&wasm_src)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    {
         return Err(SiteError::InvalidManifest(format!(
             "Missing staged arcade WASM '{}'.",
             wasm_src.display()
         )));
     }
-    if !boot_src.is_file() {
+    if !fs::symlink_metadata(&boot_src)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    {
         return Err(SiteError::InvalidManifest(format!(
             "Missing staged arcade boot.js '{}'.",
             boot_src.display()
         )));
     }
-    let wasm_bytes = fs::read(&wasm_src)?;
-    let boot_bytes = fs::read(&boot_src)?;
+    let wasm_bytes = read_regular_capped(&wasm_src, MAX_STAGED_ASSET_BYTES)?;
+    let boot_bytes = read_regular_capped(&boot_src, MAX_STAGED_ASSET_BYTES)?;
     let dst_dir = out_dir.join("assets/arcade");
-    fs::create_dir_all(&dst_dir)?;
-    fs::write(dst_dir.join("sn_arcade.wasm"), &wasm_bytes)?;
-    fs::write(dst_dir.join("boot.js"), &boot_bytes)?;
+    ensure_real_dir(&dst_dir)?;
+    write_regular_atomic(&dst_dir.join("sn_arcade.wasm"), &wasm_bytes)?;
+    write_regular_atomic(&dst_dir.join("boot.js"), &boot_bytes)?;
     Ok(ArcadeAssets {
         wasm_sri: sha256_sri(&wasm_bytes),
         boot_sri: sha256_sri(&boot_bytes),
@@ -106,28 +312,33 @@ pub fn sha256_hex12(bytes: &[u8]) -> String {
 }
 
 fn stage_island_assets(island_dir: &Path, out_dir: &Path) -> Result<IslandAssets, SiteError> {
+    reject_symlink_dir(island_dir)?;
     let wasm_src = island_dir.join("sn_island.wasm");
     let boot_src = island_dir.join("boot.js");
-    if !wasm_src.is_file() {
+    if !fs::symlink_metadata(&wasm_src)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    {
         return Err(SiteError::InvalidManifest(format!(
             "Missing staged island WASM '{}'.",
             wasm_src.display()
         )));
     }
-    if !boot_src.is_file() {
+    if !fs::symlink_metadata(&boot_src)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    {
         return Err(SiteError::InvalidManifest(format!(
             "Missing staged island boot.js '{}'.",
             boot_src.display()
         )));
     }
-    let wasm_bytes = fs::read(&wasm_src)?;
-    let boot_bytes = fs::read(&boot_src)?;
+    let wasm_bytes = read_regular_capped(&wasm_src, MAX_STAGED_ASSET_BYTES)?;
+    let boot_bytes = read_regular_capped(&boot_src, MAX_STAGED_ASSET_BYTES)?;
     let wasm_name = format!("{}-sn_island.wasm", sha256_hex12(&wasm_bytes));
     let boot_name = format!("{}-sn_island.js", sha256_hex12(&boot_bytes));
     let dst_dir = out_dir.join("assets/islands");
-    fs::create_dir_all(&dst_dir)?;
-    fs::write(dst_dir.join(&wasm_name), &wasm_bytes)?;
-    fs::write(dst_dir.join(&boot_name), &boot_bytes)?;
+    ensure_real_dir(&dst_dir)?;
+    write_regular_atomic(&dst_dir.join(&wasm_name), &wasm_bytes)?;
+    write_regular_atomic(&dst_dir.join(&boot_name), &boot_bytes)?;
     Ok(IslandAssets {
         wasm_rel: format!("islands/{wasm_name}"),
         boot_rel: format!("islands/{boot_name}"),
@@ -143,10 +354,20 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
     let wave_bundle = waves::compile_wave_bundle(&opts.repo)?;
     let drills = drills::load_drills(&opts.repo)?;
 
-    if opts.out.exists() {
-        fs::remove_dir_all(&opts.out)?;
+    match fs::symlink_metadata(&opts.out) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(SiteError::SecurityViolation(format!(
+                    "output directory '{}' must be a regular non-symlink directory",
+                    opts.out.display()
+                )));
+            }
+            fs::remove_dir_all(&opts.out)?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(SiteError::Io(e)),
     }
-    fs::create_dir_all(&opts.out)?;
+    ensure_real_dir(&opts.out)?;
 
     write_theme_and_assets(&opts.repo, &opts.out, &data.theme, opts.target)?;
     crate::og::write_route_og_cards(&opts.out)?;
@@ -272,32 +493,124 @@ pub fn deploy_site(
 
 fn compute_asset_versions(assets_dir: &Path) -> Result<BTreeMap<String, String>, SiteError> {
     let mut out = BTreeMap::new();
-    collect_asset_hashes(assets_dir, assets_dir, &mut out)?;
+    let mut visited = 0usize;
+    collect_asset_hashes(assets_dir, assets_dir, 0, &mut visited, &mut out)?;
     Ok(out)
 }
 
 fn collect_asset_hashes(
     root: &Path,
     dir: &Path,
+    depth: usize,
+    visited: &mut usize,
     out: &mut BTreeMap<String, String>,
 ) -> Result<(), SiteError> {
-    if !dir.is_dir() {
+    if depth > MAX_ASSET_SCAN_DEPTH {
+        return Err(SiteError::BudgetExceeded(format!(
+            "asset scan depth exceeded {MAX_ASSET_SCAN_DEPTH} at '{}'",
+            dir.display()
+        )));
+    }
+    let dir_meta = match fs::symlink_metadata(dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(SiteError::Io(e)),
+    };
+    if dir_meta.file_type().is_symlink() {
+        return Err(SiteError::SecurityViolation(format!(
+            "asset directory '{}' must not be a symlink",
+            dir.display()
+        )));
+    }
+    if !dir_meta.file_type().is_dir() {
         return Ok(());
     }
-    let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(Result::ok).collect();
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        if *visited >= MAX_ASSET_SCAN_ENTRIES {
+            return Err(SiteError::BudgetExceeded(format!(
+                "asset scan exceeded {MAX_ASSET_SCAN_ENTRIES} entries at '{}'",
+                dir.display()
+            )));
+        }
+        *visited += 1;
+        entries.push(entry?);
+    }
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let path = entry.path();
-        if path.is_dir() {
-            collect_asset_hashes(root, &path, out)?;
-        } else if path.is_file()
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            return Err(SiteError::SecurityViolation(format!(
+                "asset entry '{}' must not be a symlink",
+                path.display()
+            )));
+        }
+        if meta.file_type().is_dir() {
+            collect_asset_hashes(root, &path, depth + 1, visited, out)?;
+        } else if meta.file_type().is_file()
             && let Ok(rel) = path.strip_prefix(root)
         {
             let key = rel.to_string_lossy().replace('\\', "/");
-            let bytes = fs::read(&path)?;
+            let bytes = read_regular_capped(&path, MAX_HASH_ASSET_BYTES)?;
             let hex = srx_sn::sha256::sha256_hex(&bytes);
             out.insert(key, hex.chars().take(12).collect());
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "sn-site-lib-{tag}-{}-{nanos}-{seq}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn read_regular_capped_and_write_regular_atomic_work_and_enforce_caps() {
+        let dir = unique_temp_dir("ok");
+        let _ = fs::create_dir_all(&dir);
+        let target = dir.join("asset.bin");
+        assert!(write_regular_atomic(&target, b"0123456789").is_ok());
+        assert_eq!(
+            read_regular_capped(&target, 16).ok().as_deref(),
+            Some(&b"0123456789"[..])
+        );
+        assert!(read_regular_capped(&target, 5).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_and_hashing_reject_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_temp_dir("sym");
+        let _ = fs::create_dir_all(&dir);
+        let outside = dir.join("outside.txt");
+        let _ = fs::write(&outside, b"keep");
+        let target = dir.join("link.bin");
+        let _ = symlink(&outside, &target);
+        assert!(write_regular_atomic(&target, b"overwrite").is_err());
+        assert_eq!(fs::read(&outside).ok().as_deref(), Some(&b"keep"[..]));
+        assert!(read_regular_capped(&target, 64).is_err());
+
+        let assets = dir.join("assets");
+        let _ = fs::create_dir_all(&assets);
+        let _ = symlink(&outside, assets.join("leak.js"));
+        assert!(compute_asset_versions(&assets).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
