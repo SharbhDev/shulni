@@ -1,8 +1,117 @@
 use crate::error::SiteError;
 use crate::markdown::html_escape;
 use crate::theme::icon;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read};
 use std::path::Path;
+
+const MAX_DRILL_BYTES: u64 = 1024 * 1024;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, io::Error> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path must be a regular non-symlink file",
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path)?;
+    let fmeta = file.metadata()?;
+    if !fmeta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is not a regular file",
+        ));
+    }
+    if fmeta.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("file exceeds {max_bytes} byte limit"),
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("file exceeds {max_bytes} byte limit"),
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
 
 #[derive(Debug, Clone)]
 pub struct DrillChoice {
@@ -41,7 +150,7 @@ pub fn load_drills(repo_root: &Path) -> Result<Vec<Drill>, SiteError> {
         "contracts.yaml",
     ] {
         let path = dir.join(name);
-        let raw = fs::read_to_string(&path).map_err(|e| {
+        let raw = read_regular_utf8_capped(&path, MAX_DRILL_BYTES).map_err(|e| {
             SiteError::InvalidManifest(format!("Failed reading drill '{}': {e}", path.display()))
         })?;
         let d = parse_drill_yaml(&raw)?;
@@ -262,4 +371,38 @@ pub fn render_drill_page(
     }
     html.push_str("</div>\n");
     html
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn drill_reader_enforces_cap_and_rejects_symlinks() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-site-drills-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(&dir).is_ok());
+        let file = dir.join("drill.yaml");
+        assert!(fs::write(&file, "slug: ok\n").is_ok());
+        assert_eq!(
+            read_regular_utf8_capped(&file, 64).ok().as_deref(),
+            Some("slug: ok\n")
+        );
+        assert!(read_regular_utf8_capped(&file, 4).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = dir.join("link.yaml");
+            assert!(symlink(&file, &link).is_ok());
+            assert!(read_regular_utf8_capped(&link, 64).is_err());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
