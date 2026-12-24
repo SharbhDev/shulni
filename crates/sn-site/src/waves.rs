@@ -1,7 +1,116 @@
 use crate::error::SiteError;
 use srx_sn::{c11, cas, check_source, sha256};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read};
 use std::path::Path;
+
+const MAX_WAVE_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, io::Error> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path must be a regular non-symlink file",
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path)?;
+    let fmeta = file.metadata()?;
+    if !fmeta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is not a regular file",
+        ));
+    }
+    if fmeta.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("file exceeds {max_bytes} byte limit"),
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("file exceeds {max_bytes} byte limit"),
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
 
 #[derive(Debug, Clone)]
 pub struct WaveModuleSpec {
@@ -166,7 +275,7 @@ fn compile_one_module(
     spec: &WaveModuleSpec,
 ) -> Result<CompiledWaveModule, SiteError> {
     let full_src = repo_root.join(spec.source_path);
-    let sn_source = fs::read_to_string(&full_src).map_err(|e| {
+    let sn_source = read_regular_utf8_capped(&full_src, MAX_WAVE_SOURCE_BYTES).map_err(|e| {
         SiteError::CompilerError(format!("Failed reading '{}': {e}", spec.source_path))
     })?;
     let module_ir = check_source(spec.source_path, &sn_source).map_err(|errs| {
@@ -189,7 +298,7 @@ fn compile_one_module(
     })?;
 
     let abi_parity = if let Some(abi_rel) = spec.abi_path {
-        let tracked = fs::read_to_string(repo_root.join(abi_rel))
+        let tracked = read_regular_utf8_capped(&repo_root.join(abi_rel), MAX_WAVE_SOURCE_BYTES)
             .map_err(|e| SiteError::CompilerError(format!("Failed reading '{abi_rel}': {e}")))?;
         if normalize_lf(&artifacts.header_source) != normalize_lf(&tracked) {
             return Err(SiteError::CompilerError(format!(
