@@ -4,11 +4,106 @@ use crate::analysis::DocumentState;
 use srx_sn::depot::{self, DepotIndex};
 use srx_sn::pkg;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 const MAX_ANCESTOR_DEPTH: usize = 8;
 const MAX_SCAN_DEPTH: usize = 3;
+const MAX_SCAN_ENTRIES_PER_DIR: usize = 4_096;
+const MAX_WORKSPACE_FILES: usize = 8_192;
+const MAX_SOURCE_FILE_BYTES: usize = 8 * 1024 * 1024;
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NOFOLLOW: i32 = 0x20000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x800;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
+fn is_regular_non_symlink_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+}
+
+fn is_regular_non_symlink_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+}
+
+fn read_regular_text_capped(path: &Path, max_bytes: usize) -> Option<String> {
+    let pre = fs::symlink_metadata(path).ok()?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() || pre.len() > max_bytes as u64 {
+        return None;
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts.open(path).ok()?;
+    let post = file.metadata().ok()?;
+    if !post.file_type().is_file() || post.len() > max_bytes as u64 {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if pre.dev() != post.dev() || pre.ino() != post.ino() {
+            return None;
+        }
+    }
+    let cap = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::with_capacity((post.len() as usize).min(max_bytes));
+    file.take(cap).read_to_end(&mut buf).ok()?;
+    if buf.len() > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
 
 /// Shared read-only view of open buffers, workspace root, and optional air-gapped depot.
 #[derive(Clone, Copy, Debug)]
@@ -41,7 +136,7 @@ pub fn path_to_file_uri(path: &Path) -> String {
 
 /// Walks up at most `MAX_ANCESTOR_DEPTH` ancestors from `doc_path` to locate `sn.toml`.
 pub fn find_package_manifest(doc_path: &Path) -> Option<PathBuf> {
-    let start = if doc_path.is_file() {
+    let start = if is_regular_non_symlink_file(doc_path) {
         doc_path.parent()?
     } else {
         doc_path.parent().unwrap_or(doc_path)
@@ -50,7 +145,7 @@ pub fn find_package_manifest(doc_path: &Path) -> Option<PathBuf> {
     for _ in 0..MAX_ANCESTOR_DEPTH {
         let dir = current?;
         let candidate = dir.join("sn.toml");
-        if candidate.is_file() {
+        if is_regular_non_symlink_file(&candidate) {
             return Some(normalize_path(&candidate));
         }
         current = dir.parent();
@@ -90,12 +185,13 @@ fn collect_pkg_recursive(
         return;
     };
     let src_dir = root_dir.join("src");
-    if src_dir.is_dir() {
+    if is_regular_non_symlink_dir(&src_dir) {
         collect_sn_dir(&src_dir, 0, files);
     } else {
         collect_sn_dir(root_dir, 0, files);
     }
-    let Ok(manifest_text) = fs::read_to_string(&norm_manifest) else {
+    let Some(manifest_text) = read_regular_text_capped(&norm_manifest, MAX_SOURCE_FILE_BYTES)
+    else {
         return;
     };
     let Ok(manifest) = pkg::parse_manifest(&manifest_text) else {
@@ -113,32 +209,44 @@ fn collect_pkg_recursive(
         } else {
             root_dir.join(&dep.path).join("sn.toml")
         };
-        if dep_manifest.is_file() {
+        if is_regular_non_symlink_file(&dep_manifest) {
             collect_pkg_recursive(&dep_manifest, depot, visited_manifests, files);
         }
     }
 }
 
 fn collect_sn_dir(dir: &Path, depth: usize, files: &mut BTreeSet<PathBuf>) {
-    if depth > 6 {
+    if depth > 6 || files.len() >= MAX_WORKSPACE_FILES || !is_regular_non_symlink_dir(dir) {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     let mut paths: Vec<PathBuf> = entries
+        .take(MAX_SCAN_ENTRIES_PER_DIR)
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .collect();
     paths.sort();
     for path in paths {
-        if path.is_dir() {
+        if files.len() >= MAX_WORKSPACE_FILES {
+            break;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.file_type().is_dir() {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if matches!(name, "target" | ".git" | "node_modules") {
                 continue;
             }
             collect_sn_dir(&path, depth + 1, files);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("sn") {
+        } else if meta.file_type().is_file()
+            && path.extension().and_then(|e| e.to_str()) == Some("sn")
+        {
             files.insert(normalize_path(&path));
         }
     }
@@ -152,23 +260,30 @@ pub fn discover_workspace_manifests(root: &Path) -> Vec<PathBuf> {
 }
 
 fn scan_manifests(dir: &Path, depth: usize, out: &mut BTreeSet<PathBuf>) {
-    if depth > MAX_SCAN_DEPTH {
+    if depth > MAX_SCAN_DEPTH
+        || out.len() >= MAX_WORKSPACE_FILES
+        || !is_regular_non_symlink_dir(dir)
+    {
         return;
     }
     let manifest = dir.join("sn.toml");
-    if manifest.is_file() {
+    if is_regular_non_symlink_file(&manifest) {
         out.insert(normalize_path(&manifest));
     }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     let mut subdirs: Vec<PathBuf> = entries
+        .take(MAX_SCAN_ENTRIES_PER_DIR)
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| p.is_dir())
+        .filter(|p| is_regular_non_symlink_dir(p))
         .collect();
     subdirs.sort();
     for sub in subdirs {
+        if out.len() >= MAX_WORKSPACE_FILES {
+            break;
+        }
         let name = sub.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if matches!(name, "target" | ".git" | "node_modules") {
             continue;
@@ -218,7 +333,7 @@ pub fn collect_workspace_sources_with_depot(
     let mut sources = BTreeMap::new();
     for manifest in manifests {
         for path in collect_package_files_with_depot(&manifest, scope.depot_dir) {
-            if let Ok(text) = fs::read_to_string(&path) {
+            if let Some(text) = read_regular_text_capped(&path, MAX_SOURCE_FILE_BYTES) {
                 sources.insert(path, text);
             }
         }
@@ -231,4 +346,36 @@ pub fn collect_workspace_sources_with_depot(
         sources.insert(normalize_path(Path::new(&doc.path)), doc.text.clone());
     }
     sources
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn read_regular_text_capped_enforces_cap_and_skips_symlinks() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("sn-lsp-ws-{}-{nanos}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let file = dir.join("a.sn");
+        let _ = fs::write(&file, "pub fn a() -> U32 ! {} { 1 }\n");
+        assert!(read_regular_text_capped(&file, 1024).is_some());
+        assert!(read_regular_text_capped(&file, 4).is_none());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.sn");
+            let _ = std::os::unix::fs::symlink(&file, &link);
+            assert!(read_regular_text_capped(&link, 1024).is_none());
+            let mut collected = BTreeSet::new();
+            collect_sn_dir(&dir, 0, &mut collected);
+            assert_eq!(collected.len(), 1);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
