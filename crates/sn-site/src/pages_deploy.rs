@@ -1,8 +1,8 @@
 use crate::error::SiteError;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,6 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const CF_API_BASE: &str = "https://api.cloudflare.com/client/v4";
 const MAX_FILES: usize = 20_000;
+const MAX_BUNDLE_DEPTH: usize = 32;
+const MAX_BUNDLE_SCAN_ENTRIES: usize = 32_768;
+const MAX_ASSET_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_BATCH_BYTES: usize = 12 * 1024 * 1024;
 const MAX_BATCH_ITEMS: usize = 500;
 const MAX_ERROR_BODY_CHARS: usize = 400;
@@ -400,18 +403,149 @@ pub fn content_type_for_path(rel_path: &str) -> &'static str {
     }
 }
 
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn read_regular_asset_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SiteError> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(SiteError::SecurityViolation(format!(
+            "Deploy asset '{}' must be a regular non-symlink file.",
+            path.display()
+        )));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path)?;
+    let fmeta = file.metadata()?;
+    if !fmeta.file_type().is_file() {
+        return Err(SiteError::SecurityViolation(format!(
+            "Deploy asset '{}' is not a regular file.",
+            path.display()
+        )));
+    }
+    if fmeta.len() > max_bytes {
+        return Err(SiteError::BudgetExceeded(format!(
+            "Deploy asset '{}' exceeds {max_bytes} byte limit.",
+            path.display()
+        )));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(SiteError::BudgetExceeded(format!(
+            "Deploy asset '{}' exceeds {max_bytes} byte limit.",
+            path.display()
+        )));
+    }
+    Ok(buf)
+}
+
 fn walk_bundle_files(
     root: &Path,
     dir: &Path,
+    depth: usize,
+    visited: &mut usize,
     files: &mut Vec<(String, PathBuf)>,
 ) -> Result<(), SiteError> {
-    let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(Result::ok).collect();
+    if depth > MAX_BUNDLE_DEPTH {
+        return Err(SiteError::BudgetExceeded(format!(
+            "Deploy bundle directory depth exceeded {MAX_BUNDLE_DEPTH} at '{}'.",
+            dir.display()
+        )));
+    }
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        if *visited >= MAX_BUNDLE_SCAN_ENTRIES {
+            return Err(SiteError::BudgetExceeded(format!(
+                "Deploy bundle scan exceeded {MAX_BUNDLE_SCAN_ENTRIES} entries at '{}'.",
+                dir.display()
+            )));
+        }
+        *visited += 1;
+        entries.push(entry?);
+    }
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let path = entry.path();
-        if path.is_dir() {
-            walk_bundle_files(root, &path, files)?;
-        } else if path.is_file() {
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            return Err(SiteError::SecurityViolation(format!(
+                "Deploy bundle entry '{}' must not be a symlink.",
+                path.display()
+            )));
+        }
+        if meta.file_type().is_dir() {
+            walk_bundle_files(root, &path, depth + 1, visited, files)?;
+        } else if meta.file_type().is_file() {
             let rel = path
                 .strip_prefix(root)
                 .map_err(|_| SiteError::DeployFailure("Failed to strip bundle root.".to_owned()))?
@@ -424,14 +558,21 @@ fn walk_bundle_files(
 }
 
 pub fn collect_deploy_bundle(dir: &Path) -> Result<DeployBundle, SiteError> {
-    if !dir.is_dir() {
-        return Err(SiteError::InvalidManifest(format!(
+    let dir_meta = fs::symlink_metadata(dir).map_err(|_| {
+        SiteError::InvalidManifest(format!(
             "Deploy directory '{}' does not exist.",
+            dir.display()
+        ))
+    })?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Err(SiteError::SecurityViolation(format!(
+            "Deploy directory '{}' must be a regular non-symlink directory.",
             dir.display()
         )));
     }
     let mut files = Vec::new();
-    walk_bundle_files(dir, dir, &mut files)?;
+    let mut visited = 0usize;
+    walk_bundle_files(dir, dir, 0, &mut visited, &mut files)?;
 
     let mut manifest = BTreeMap::new();
     let mut assets = BTreeMap::new();
@@ -447,7 +588,7 @@ pub fn collect_deploy_bundle(dir: &Path) -> Result<DeployBundle, SiteError> {
             redirects_path = Some(path);
             continue;
         }
-        let bytes = fs::read(&path)?;
+        let bytes = read_regular_asset_capped(&path, MAX_ASSET_BYTES)?;
         let (key, value_base64) = hash_pages_asset(&bytes, &rel);
         let content_type = content_type_for_path(&rel);
         let manifest_key = format!("/{rel}");
@@ -1015,5 +1156,36 @@ mod tests {
         assert!(validate_secret_token("bad\"token", "tok").is_err());
         assert!(validate_secret_token("bad\ntoken", "tok").is_err());
         assert!(validate_secret_token("bad\\token", "tok").is_err());
+    }
+
+    #[test]
+    fn collect_deploy_bundle_reads_regular_files_and_enforces_size_cap() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-site-deploy-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let idx = dir.join("index.html");
+        let _ = fs::write(&idx, b"<html>ok</html>");
+        assert!(collect_deploy_bundle(&dir).is_ok());
+        assert!(read_regular_asset_capped(&idx, 4).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = dir.join("outside.txt");
+            let _ = fs::write(&outside, b"secret");
+            let bundle = dir.join("bundle");
+            let _ = fs::create_dir_all(&bundle);
+            let _ = symlink(&outside, bundle.join("leak.html"));
+            assert!(collect_deploy_bundle(&bundle).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
