@@ -138,13 +138,9 @@ impl ModuleVerifyReport {
     }
 
     pub fn has_strict_no_trap_failure(&self) -> bool {
-        self.functions.iter().any(|f| {
-            f.is_no_trap
-                && matches!(
-                    f.verdict,
-                    VerifyVerdict::Refuted | VerifyVerdict::Unknown | VerifyVerdict::Unavailable
-                )
-        })
+        self.functions
+            .iter()
+            .any(|f| f.is_no_trap && f.verdict != VerifyVerdict::Proved)
     }
 
     pub fn no_trap_count(&self) -> usize {
@@ -386,6 +382,7 @@ fn elapsed_ms(start: Instant) -> u64 {
 }
 
 pub(crate) fn json_escape(input: &str) -> String {
+    use std::fmt::Write as _;
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {
@@ -394,8 +391,55 @@ pub(crate) fn json_escape(input: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
             c => out.push(c),
         }
     }
     out
+}
+
+#[cfg(test)]
+mod lib_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn strict_no_trap_fails_closed_on_unavailable_and_unsupported() {
+        for verdict in [
+            VerifyVerdict::Refuted,
+            VerifyVerdict::Unknown,
+            VerifyVerdict::Unavailable,
+            VerifyVerdict::Unsupported,
+        ] {
+            let report = ModuleVerifyReport {
+                functions: vec![FnVerifyReport {
+                    handle: "@fn:0".to_owned(),
+                    name: "f".to_owned(),
+                    lane: VerifyLane::V2,
+                    solver_rlimit: 1000,
+                    is_no_trap: true,
+                    verdict,
+                    proved: 0,
+                    refuted: 0,
+                    unknown: 1,
+                    verify_ms: 0,
+                    cache_hit: false,
+                    cex: String::new(),
+                    obligations: Vec::new(),
+                }],
+            };
+            assert!(
+                report.has_strict_no_trap_failure(),
+                "expected strict @no_trap failure for {verdict:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn json_escape_encodes_all_ascii_control_characters() {
+        let escaped = json_escape("a\0b\x08c\x1b[31md");
+        assert_eq!(escaped, "a\\u0000b\\u0008c\\u001b[31md");
+        assert!(escaped.chars().all(|c| (c as u32) >= 0x20));
+    }
 }
