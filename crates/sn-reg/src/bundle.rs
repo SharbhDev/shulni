@@ -4,12 +4,248 @@ use srx_sn::c11;
 use srx_sn::ir::TargetProfile;
 use srx_sn::pkg;
 use srx_sn::sha256::sha256_hex;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read as _, Write as _};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const BUNDLE_MAGIC: &str = "SN-BUNDLE-V1";
+const MAX_BUNDLE_FILES: u32 = 16_384;
+const MAX_PACKAGE_FILE_BYTES: usize = 16 * 1024 * 1024;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NOFOLLOW: i32 = 0x20000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x800;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
+fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    fs::create_dir_all(dir).map_err(|e| format!("Failed creating '{}': {e}", dir.display()))?;
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(format!(
+            "Refusing to use symlink or non-directory '{}'.",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
+fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let pre = fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+        return Err(format!(
+            "Refusing to read symlink or non-regular file '{}'.",
+            path.display()
+        ));
+    }
+    if pre.len() > max_bytes as u64 {
+        return Err(format!(
+            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
+            path.display(),
+            pre.len()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Failed opening '{}': {e}", path.display()))?;
+    let post = file
+        .metadata()
+        .map_err(|e| format!("Failed stating '{}': {e}", path.display()))?;
+    if !post.file_type().is_file() {
+        return Err(format!(
+            "Opened descriptor '{}' is not a regular file.",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if pre.dev() != post.dev() || pre.ino() != post.ino() {
+            return Err(format!(
+                "File '{}' changed identity while opening.",
+                path.display()
+            ));
+        }
+    }
+    if post.len() > max_bytes as u64 {
+        return Err(format!(
+            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
+            path.display(),
+            post.len()
+        ));
+    }
+    let cap = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::with_capacity((post.len() as usize).min(max_bytes));
+    file.take(cap)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
+    if buf.len() > max_bytes {
+        return Err(format!(
+            "File '{}' exceeded {max_bytes} byte cap while reading.",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
+
+fn check_target_not_symlink(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "Refusing to overwrite symlink or non-regular path '{}'.",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Failed inspecting '{}': {err}", path.display())),
+    }
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        ensure_safe_dir_nofollow(parent)?;
+    }
+    check_target_not_symlink(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let base = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("bundle");
+    let pid = std::process::id();
+    let mut opened = None;
+    for _ in 0..64u32 {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{base}.tmp.{pid}.{seq}"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600)
+                .custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+        }
+        match opts.open(&tmp) {
+            Ok(file) => {
+                opened = Some((tmp, file));
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(format!(
+                    "Failed creating temp file '{}': {err}",
+                    tmp.display()
+                ));
+            }
+        }
+    }
+    let Some((tmp, mut file)) = opened else {
+        return Err(format!(
+            "Failed allocating unique temp file for '{}'.",
+            path.display()
+        ));
+    };
+    let write_res = (|| -> Result<(), String> {
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("Failed stating temp file '{}': {e}", tmp.display()))?;
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "Temp file '{}' is not a regular file.",
+                tmp.display()
+            ));
+        }
+        file.write_all(bytes)
+            .map_err(|e| format!("Failed writing '{}': {e}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed syncing '{}': {e}", tmp.display()))?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = check_target_not_symlink(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Failed committing '{}' -> '{}': {err}",
+            tmp.display(),
+            path.display()
+        ));
+    }
+    Ok(())
+}
 
 /// One deterministic file stored inside an `SN-BUNDLE-V1` archive.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,8 +359,9 @@ pub fn pack_package(manifest_path: &Path, profile: TargetProfile) -> Result<Pack
     })?;
     let root_dir = &loaded.root_dir;
     let lock_path = root_dir.join("sn.lock");
-    let lock_text = fs::read_to_string(&lock_path)
-        .map_err(|e| format!("Failed reading '{}': {e}", lock_path.display()))?;
+    let lock_bytes = read_regular_file_capped(&lock_path, MAX_PACKAGE_FILE_BYTES)?;
+    let lock_text =
+        String::from_utf8(lock_bytes).map_err(|e| format!("sn.lock is not valid UTF-8: {e}"))?;
     pkg::verify_lockfile(&lock_text, &loaded.lock)?;
 
     // Ensure package compiles cleanly under the requested target profile.
@@ -141,8 +378,7 @@ pub fn pack_package(manifest_path: &Path, profile: TargetProfile) -> Result<Pack
         }
     };
 
-    let manifest_bytes = fs::read(manifest_path)
-        .map_err(|e| format!("Failed reading '{}': {e}", manifest_path.display()))?;
+    let manifest_bytes = read_regular_file_capped(manifest_path, MAX_PACKAGE_FILE_BYTES)?;
     let manifest_text = std::str::from_utf8(&manifest_bytes)
         .map_err(|e| format!("sn.toml is not valid UTF-8: {e}"))?;
     c11::scrub_source_map_for_diagnostics(manifest_text)?;
@@ -274,7 +510,13 @@ pub fn parse_and_verify_bundle(
         }
     }
 
-    let mut files = Vec::with_capacity(file_count as usize);
+    if file_count > MAX_BUNDLE_FILES {
+        return Err(format!(
+            "Bundle file_count {file_count} exceeds cap {MAX_BUNDLE_FILES}."
+        ));
+    }
+    let mut files = Vec::with_capacity((file_count as usize).min(256));
+    let mut seen_paths = BTreeSet::new();
     for _ in 0..file_count {
         let path_line = read_line_utf8(bytes, &mut pos)?;
         let rel_path = path_line
@@ -282,6 +524,9 @@ pub fn parse_and_verify_bundle(
             .ok_or_else(|| format!("Expected 'path=' in bundle, got '{path_line}'."))?
             .to_owned();
         validate_safe_rel_path(&rel_path)?;
+        if !seen_paths.insert(rel_path.clone()) {
+            return Err(format!("Duplicate path '{rel_path}' in bundle."));
+        }
 
         let len_line = read_line_utf8(bytes, &mut pos)?;
         let len_str = len_line
@@ -352,16 +597,88 @@ pub fn verify_and_unpack_bundle(
     dest_dir: &Path,
 ) -> Result<BundleSummary, String> {
     let (summary, files) = parse_and_verify_bundle(bytes, expected_sha256)?;
-    fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("Failed creating '{}': {e}", dest_dir.display()))?;
+    ensure_safe_dir_nofollow(dest_dir)?;
     for f in files {
-        let target = dest_dir.join(&f.rel_path);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed creating '{}': {e}", parent.display()))?;
+        let mut cur = dest_dir.to_path_buf();
+        let parts: Vec<&str> = f.rel_path.split('/').collect();
+        if let Some((_file_name, dirs)) = parts.split_last() {
+            for seg in dirs {
+                cur.push(seg);
+                ensure_safe_dir_nofollow(&cur)?;
+            }
         }
-        fs::write(&target, &f.bytes)
-            .map_err(|e| format!("Failed writing '{}': {e}", target.display()))?;
+        let target = dest_dir.join(&f.rel_path);
+        write_atomic_nofollow(&target, &f.bytes)?;
     }
     Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn unique_temp_dir(tag: &str) -> std::path::PathBuf {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "sn-reg-bundle-{tag}-{}-{nanos}-{seq}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn rejects_excessive_file_count_without_oom_and_duplicate_paths() {
+        let huge_header = format!(
+            "{BUNDLE_MAGIC}\nname=evil\nversion=0.1.0\nmanifest_sha256=0\nlock_sha256=0\nmcu_ready=true\nmodule_count=1\nfile_count=4294967295\n---\n"
+        );
+        let digest = sha256_hex(huge_header.as_bytes());
+        let err = parse_and_verify_bundle(huge_header.as_bytes(), &digest);
+        assert!(err.is_err());
+
+        let payload = b"x";
+        let p_hash = sha256_hex(payload);
+        let dup_bundle = format!(
+            "{BUNDLE_MAGIC}\nname=dup\nversion=0.1.0\nmanifest_sha256=0\nlock_sha256=0\nmcu_ready=true\nmodule_count=1\nfile_count=2\n---\npath=src/a.sn\nlen=1\nsha256={p_hash}\nx\npath=src/a.sn\nlen=1\nsha256={p_hash}\nx\n"
+        );
+        let dup_digest = sha256_hex(dup_bundle.as_bytes());
+        assert!(parse_and_verify_bundle(dup_bundle.as_bytes(), &dup_digest).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpack_rejects_symlink_parent_and_target() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_temp_dir("symlink");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let outside = dir.join("outside");
+        fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+        let dest = dir.join("dest");
+        fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+        symlink(&outside, dest.join("src")).map_err(|e| e.to_string())?;
+
+        let content = b"pub fn f() -> U32 ! {} { 1 }\n".to_vec();
+        let (bundle_bytes, digest) = encode_bundle(
+            "sym",
+            "0.1.0",
+            "0",
+            "0",
+            true,
+            1,
+            vec![BundleFile {
+                rel_path: "src/lib.sn".to_owned(),
+                sha256: sha256_hex(&content),
+                bytes: content,
+            }],
+        )?;
+        assert!(verify_and_unpack_bundle(&bundle_bytes, &digest, &dest).is_err());
+        assert!(!outside.join("lib.sn").exists());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }
