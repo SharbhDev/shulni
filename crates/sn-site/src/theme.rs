@@ -1,8 +1,245 @@
 use crate::cli::SiteTarget;
 use crate::error::SiteError;
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const MAX_THEME_DIR_ENTRIES: usize = 8_192;
+const MAX_THEME_SCAN_DEPTH: usize = 32;
+const MAX_BRAND_ASSET_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_SCAN_TEXT_BYTES: u64 = 8 * 1024 * 1024;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn reject_symlink_dir(dir: &Path) -> Result<(), SiteError> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(SiteError::SecurityViolation(format!(
+                    "directory '{}' must be a regular non-symlink directory",
+                    dir.display()
+                )));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(SiteError::Io(e)),
+    }
+}
+
+fn ensure_real_dir(dir: &Path) -> Result<(), SiteError> {
+    reject_symlink_dir(dir)?;
+    fs::create_dir_all(dir)?;
+    reject_symlink_dir(dir)
+}
+
+fn is_real_dir(dir: &Path) -> Result<bool, SiteError> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(SiteError::SecurityViolation(format!(
+                    "directory '{}' must not be a symlink",
+                    dir.display()
+                )));
+            }
+            Ok(meta.file_type().is_dir())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(SiteError::Io(e)),
+    }
+}
+
+fn reject_symlink_or_nonfile(path: &Path) -> Result<(), SiteError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(SiteError::SecurityViolation(format!(
+                    "path '{}' must be a regular non-symlink file",
+                    path.display()
+                )));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(SiteError::Io(e)),
+    }
+}
+
+fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SiteError> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(SiteError::SecurityViolation(format!(
+            "asset '{}' must be a regular non-symlink file",
+            path.display()
+        )));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path)?;
+    let fmeta = file.metadata()?;
+    if !fmeta.file_type().is_file() {
+        return Err(SiteError::SecurityViolation(format!(
+            "asset '{}' is not a regular file",
+            path.display()
+        )));
+    }
+    if fmeta.len() > max_bytes {
+        return Err(SiteError::BudgetExceeded(format!(
+            "asset '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        )));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(SiteError::BudgetExceeded(format!(
+            "asset '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        )));
+    }
+    Ok(buf)
+}
+
+fn write_regular_atomic(path: &Path, bytes: &[u8]) -> Result<(), SiteError> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    reject_symlink_or_nonfile(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    reject_symlink_dir(parent)?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("asset");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let mut file = opts.open(&tmp)?;
+    let fmeta = match file.metadata() {
+        Ok(m) => m,
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(SiteError::Io(e));
+        }
+    };
+    if !fmeta.file_type().is_file() {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(SiteError::SecurityViolation(format!(
+            "temp file '{}' is not a regular file",
+            tmp.display()
+        )));
+    }
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(SiteError::Io(e));
+    }
+    drop(file);
+    if let Err(e) = reject_symlink_or_nonfile(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        SiteError::Io(e)
+    })
+}
+
+fn copy_regular_asset(src: &Path, dst: &Path) -> Result<(), SiteError> {
+    let bytes = read_regular_capped(src, MAX_BRAND_ASSET_BYTES)?;
+    write_regular_atomic(dst, &bytes)
+}
+
+fn read_dir_bounded(dir: &Path) -> Result<Vec<fs::DirEntry>, SiteError> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        if entries.len() >= MAX_THEME_DIR_ENTRIES {
+            return Err(SiteError::BudgetExceeded(format!(
+                "directory '{}' exceeded {MAX_THEME_DIR_ENTRIES} entries",
+                dir.display()
+            )));
+        }
+        entries.push(entry?);
+    }
+    entries.sort_by_key(|e| e.file_name());
+    Ok(entries)
+}
 
 pub const BASE_CSS: &str = include_str!("../assets/base.css");
 pub const NX_CSS: &str = include_str!("../assets/nx.css");
@@ -483,8 +720,9 @@ pub fn write_theme_and_assets(
     target: SiteTarget,
     fonts_dir: Option<&Path>,
 ) -> Result<(), SiteError> {
+    reject_symlink_dir(out_dir)?;
     let assets_dir = out_dir.join("assets");
-    fs::create_dir_all(&assets_dir)?;
+    ensure_real_dir(&assets_dir)?;
     let mut css = String::new();
     if let Some(fdir) = fonts_dir {
         let (_emitted, font_css) = crate::webfont::stage_webfonts(fdir, &assets_dir)?;
@@ -498,37 +736,35 @@ pub fn write_theme_and_assets(
     css.push_str(NX_CSS);
     css.push('\n');
     css.push_str(ARCADE_CSS);
-    fs::write(assets_dir.join("site.css"), css)?;
+    write_regular_atomic(&assets_dir.join("site.css"), css.as_bytes())?;
 
     let brand_src = repo_root.join("brand/assets");
     let brand_dst = assets_dir.join("brand");
-    fs::create_dir_all(&brand_dst)?;
-    if brand_src.is_dir() {
-        let mut entries: Vec<_> = fs::read_dir(&brand_src)?.filter_map(Result::ok).collect();
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
+    ensure_real_dir(&brand_dst)?;
+    if is_real_dir(&brand_src)? {
+        for entry in read_dir_bounded(&brand_src)? {
             let path = entry.path();
-            if path.is_file() {
-                let ext_ok = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                    matches!(
-                        e.to_ascii_lowercase().as_str(),
-                        "svg" | "png" | "jpg" | "jpeg" | "webp" | "gif"
-                    )
-                });
-                if ext_ok {
-                    fs::copy(&path, brand_dst.join(entry.file_name()))?;
-                }
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                continue;
+            }
+            let ext_ok = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "svg" | "png" | "jpg" | "jpeg" | "webp" | "gif"
+                )
+            });
+            if ext_ok {
+                copy_regular_asset(&path, &brand_dst.join(entry.file_name()))?;
             }
         }
     }
 
     let print_src = repo_root.join("brand/print");
-    if print_src.is_dir() {
+    if is_real_dir(&print_src)? {
         let print_dst = assets_dir.join("print");
-        fs::create_dir_all(&print_dst)?;
-        let mut entries: Vec<_> = fs::read_dir(&print_src)?.filter_map(Result::ok).collect();
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
+        ensure_real_dir(&print_dst)?;
+        for entry in read_dir_bounded(&print_src)? {
             let Ok(ft) = entry.file_type() else {
                 continue;
             };
@@ -541,19 +777,17 @@ pub fn write_theme_and_assets(
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
             if is_svg {
-                fs::copy(&path, print_dst.join(entry.file_name()))?;
+                copy_regular_asset(&path, &print_dst.join(entry.file_name()))?;
             }
         }
     }
 
     if target == SiteTarget::Website {
         let wall_src = repo_root.join("brand/wallpapers");
-        if wall_src.is_dir() {
+        if is_real_dir(&wall_src)? {
             let wall_dst = assets_dir.join("wallpapers");
-            fs::create_dir_all(&wall_dst)?;
-            let mut entries: Vec<_> = fs::read_dir(&wall_src)?.filter_map(Result::ok).collect();
-            entries.sort_by_key(|e| e.file_name());
-            for entry in entries {
+            ensure_real_dir(&wall_dst)?;
+            for entry in read_dir_bounded(&wall_src)? {
                 let Ok(ft) = entry.file_type() else {
                     continue;
                 };
@@ -568,7 +802,7 @@ pub fn write_theme_and_assets(
                     )
                 });
                 if ext_ok {
-                    fs::copy(&path, wall_dst.join(entry.file_name()))?;
+                    copy_regular_asset(&path, &wall_dst.join(entry.file_name()))?;
                 }
             }
         }
@@ -578,15 +812,19 @@ pub fn write_theme_and_assets(
 
 /// Removes files in `out_dir/assets/brand` not referenced by any HTML or `assets/site.css`.
 pub fn prune_unreferenced_brand_assets(out_dir: &Path) -> Result<(), SiteError> {
+    if !is_real_dir(out_dir)? {
+        return Ok(());
+    }
     let brand_dir = out_dir.join("assets/brand");
-    if !brand_dir.is_dir() {
+    if !is_real_dir(&brand_dir)? {
         return Ok(());
     }
     let mut candidates = Vec::new();
-    for entry in fs::read_dir(&brand_dir)? {
-        let entry = entry?;
+    for entry in read_dir_bounded(&brand_dir)? {
         let path = entry.path();
-        if path.is_file()
+        let meta = fs::symlink_metadata(&path)?;
+        if !meta.file_type().is_symlink()
+            && meta.file_type().is_file()
             && let Some(name) = entry.file_name().to_str()
         {
             candidates.push((name.to_owned(), path));
@@ -596,9 +834,12 @@ pub fn prune_unreferenced_brand_assets(out_dir: &Path) -> Result<(), SiteError> 
         return Ok(());
     }
     let mut scan_files = Vec::new();
-    collect_html_files(out_dir, &mut scan_files)?;
+    let mut visited = 0usize;
+    collect_html_files(out_dir, 0, &mut visited, &mut scan_files)?;
     let css_path = out_dir.join("assets/site.css");
-    if css_path.is_file() {
+    if fs::symlink_metadata(&css_path)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    {
         scan_files.push(css_path);
     }
     let mut referenced = HashSet::new();
@@ -610,7 +851,10 @@ pub fn prune_unreferenced_brand_assets(out_dir: &Path) -> Result<(), SiteError> 
         if remaining.is_empty() {
             break;
         }
-        let Ok(content) = fs::read_to_string(&path) else {
+        let Ok(bytes) = read_regular_capped(&path, MAX_SCAN_TEXT_BYTES) else {
+            continue;
+        };
+        let Ok(content) = String::from_utf8(bytes) else {
             continue;
         };
         remaining.retain(|(name, needle)| {
@@ -630,13 +874,37 @@ pub fn prune_unreferenced_brand_assets(out_dir: &Path) -> Result<(), SiteError> 
     Ok(())
 }
 
-fn collect_html_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), SiteError> {
+fn collect_html_files(
+    dir: &Path,
+    depth: usize,
+    visited: &mut usize,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), SiteError> {
+    if depth > MAX_THEME_SCAN_DEPTH {
+        return Err(SiteError::BudgetExceeded(format!(
+            "HTML scan depth exceeded {MAX_THEME_SCAN_DEPTH} at '{}'",
+            dir.display()
+        )));
+    }
     for entry in fs::read_dir(dir)? {
+        if *visited >= MAX_THEME_DIR_ENTRIES {
+            return Err(SiteError::BudgetExceeded(format!(
+                "HTML scan exceeded {MAX_THEME_DIR_ENTRIES} entries at '{}'",
+                dir.display()
+            )));
+        }
+        *visited += 1;
         let entry = entry?;
         let path = entry.path();
-        if path.is_dir() {
-            collect_html_files(&path, out)?;
-        } else if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("html") {
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.file_type().is_dir() {
+            collect_html_files(&path, depth + 1, visited, out)?;
+        } else if meta.file_type().is_file()
+            && path.extension().and_then(|e| e.to_str()) == Some("html")
+        {
             out.push(path);
         }
     }
@@ -645,7 +913,7 @@ fn collect_html_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), SiteErro
 
 /// Inspects real pixel dimensions from PNG, JPEG, GIF, or SVG file bytes.
 pub fn read_image_dimensions(path: &Path) -> Option<(u32, u32)> {
-    let bytes = fs::read(path).ok()?;
+    let bytes = read_regular_capped(path, MAX_BRAND_ASSET_BYTES).ok()?;
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -741,12 +1009,16 @@ fn extract_svg_num(tag: &str, needle: &str) -> Option<u32> {
 pub fn load_brand_asset_dims(repo_root: &Path) -> BTreeMap<String, (u32, u32)> {
     let mut map = BTreeMap::new();
     let dir = repo_root.join("brand/assets");
+    if !is_real_dir(&dir).unwrap_or(false) {
+        return map;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return map;
     };
-    for entry in entries.filter_map(Result::ok) {
+    for entry in entries.take(MAX_THEME_DIR_ENTRIES).filter_map(Result::ok) {
         let path = entry.path();
-        if path.is_file()
+        if fs::symlink_metadata(&path)
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
             && let Some(name) = entry.file_name().to_str()
             && let Some(dims) = read_image_dimensions(&path)
         {
@@ -828,5 +1100,55 @@ pub fn icon(name: &str) -> &'static str {
         _ => {
             r#"<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/></svg>"#
         }
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "sn-site-theme-{tag}-{}-{nanos}-{seq}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn read_regular_capped_and_write_regular_atomic_work() {
+        let dir = unique_temp_dir("ok");
+        assert!(ensure_real_dir(&dir).is_ok());
+        let p = dir.join("site.css");
+        assert!(write_regular_atomic(&p, b"body{}").is_ok());
+        assert_eq!(
+            read_regular_capped(&p, 16).ok().as_deref(),
+            Some(&b"body{}"[..])
+        );
+        assert!(read_regular_capped(&p, 3).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn theme_helpers_reject_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_temp_dir("sym");
+        let _ = fs::create_dir_all(&dir);
+        let outside = dir.join("outside.txt");
+        let _ = fs::write(&outside, b"keep");
+        let link = dir.join("site.css");
+        let _ = symlink(&outside, &link);
+        assert!(write_regular_atomic(&link, b"overwrite").is_err());
+        assert_eq!(fs::read(&outside).ok().as_deref(), Some(&b"keep"[..]));
+        assert!(read_regular_capped(&link, 64).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
