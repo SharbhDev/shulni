@@ -237,6 +237,15 @@ pub const fn verify_abi_version(caller_abi: u32) -> Result<(), &'static str> {
     }
 }
 
+fn contains_secret_generic(ty_str: &str) -> bool {
+    let compact: String = ty_str
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    compact.contains("secret<")
+}
+
 /// Validates that `spec` obeys `specs/abi.md` granularity, pointer, and secret-opacity rules.
 pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
     let mut errs = Vec::new();
@@ -263,14 +272,16 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
                 s.name, spec.seam_name
             ));
         }
-        if s.name.contains("Secret") {
+        let struct_lower = s.name.to_ascii_lowercase();
+        if struct_lower.contains("secret") && !struct_lower.contains("no_secret") {
             errs.push(format!(
                 "Struct '{}' in seam '{}' cannot carry Secret<T> across normal arenas (SN-INV-01).",
                 s.name, spec.seam_name
             ));
         }
         for f in &s.fields {
-            if f.name.contains("secret") && !f.name.contains("no_secret") {
+            let field_lower = f.name.to_ascii_lowercase();
+            if field_lower.contains("secret") && !field_lower.contains("no_secret") {
                 errs.push(format!(
                     "Field '{}.{}' in seam '{}' looks like plaintext secret data in a normal arena.",
                     s.name, f.name, spec.seam_name
@@ -286,8 +297,9 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
                 op.name, spec.seam_name
             ));
         }
+        let op_lower = op.name.to_ascii_lowercase();
         for pat in PROHIBITED_OP_PATTERNS {
-            if op.name.contains(pat) {
+            if op_lower.contains(pat) {
                 errs.push(format!(
                     "Operation '{}' in seam '{}' matches prohibited pattern '{pat}'.",
                     op.name, spec.seam_name
@@ -302,7 +314,7 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
                         op.name, p.name
                     ));
                 }
-                if ty_str.contains("Secret<") {
+                if contains_secret_generic(ty_str) {
                     errs.push(format!(
                         "Parameter '{}.{}' passes Secret<T> across normal FoundationBridge seam.",
                         op.name, p.name
@@ -317,7 +329,7 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
             }
         }
         for ret_str in [op.ret_sn, op.ret_c, op.ret_rust] {
-            if ret_str.contains('*') || ret_str.contains('&') || ret_str.contains("Secret<") {
+            if ret_str.contains('*') || ret_str.contains('&') || contains_secret_generic(ret_str) {
                 errs.push(format!(
                     "Return type '{ret_str}' of '{}' violates FoundationBridge ABI safety.",
                     op.name
@@ -838,4 +850,45 @@ pub fn canonical_seams() -> Vec<BridgeSeamSpec> {
             ],
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_seam_spec_catches_case_and_whitespace_secret_and_op_bypasses() {
+        let bad = BridgeSeamSpec {
+            kind: BridgeCrate::TransportStream,
+            seam_name: "test_seam",
+            handle_type: "TestHandle",
+            prohibited_note: "none",
+            structs: vec![PodStructSpec {
+                name: "mysecret_box",
+                fields: vec![PodField {
+                    name: "apiSecretKey",
+                    ty: PodTy::U64,
+                }],
+            }],
+            ops: vec![BridgeOpSpec {
+                name: "Copy_Secret_Batch",
+                params: vec![BridgeParam {
+                    name: "payload",
+                    sn_ty: "Secret <U64>",
+                    c_ty: "uint64_t",
+                    rust_ty: "u64",
+                }],
+                ret_sn: "secret <U32>",
+                ret_c: "uint32_t",
+                ret_rust: "u32",
+                effects: vec!["Io"],
+                is_batched: true,
+            }],
+        };
+        let errs = validate_seam_spec(&bad).err().unwrap_or_default();
+        assert!(
+            errs.len() >= 5,
+            "expected all 5 case/whitespace bypasses rejected, got: {errs:?}"
+        );
+    }
 }
