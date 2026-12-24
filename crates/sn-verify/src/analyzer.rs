@@ -828,6 +828,16 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    /// The `Err` exit of `expr?` is a return site; its returned value is opaque.
+    fn check_ensures_at_try_exit(&mut self, env: &RelEnv) {
+        if env.unreachable {
+            return;
+        }
+        let mut err_env = env.clone();
+        err_env.invalidate_var("result");
+        self.check_ensures_at_return(&err_env, None);
+    }
+
     fn eval_stmts(
         &mut self,
         stmts: &[Stmt],
@@ -1369,9 +1379,11 @@ impl<'a> Analyzer<'a> {
                             self.rebind_mutated_prefix(env, &path);
                         }
                     }
+                    self.check_ensures_at_try_exit(env);
                     return ret;
                 }
                 let _ = self.eval_expr(env, inner);
+                self.check_ensures_at_try_exit(env);
                 (Interval::top(), None)
             }
             Expr::ArrayLit(items, _) => {

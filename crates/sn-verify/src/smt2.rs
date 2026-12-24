@@ -1031,6 +1031,10 @@ impl<'a> SmtEmitter<'a> {
                         }
                     }
                 }
+                // The `Err` exit of `expr?` is a return site with an opaque value.
+                let mut err_ctx = ctx.clone();
+                err_ctx.ssa.remove("result");
+                self.emit_ensures(&err_ctx, None);
             }
             Expr::Call { args, .. } => {
                 for a in args {

@@ -405,3 +405,44 @@ pub fn u8_neg_div(x: U8) -> I64 ! {} {
     );
     Ok(())
 }
+
+#[test]
+fn try_err_exit_emits_ensures_query() -> Result<(), String> {
+    let src = "\
+pub enum E {
+    A
+}
+
+pub fn g(n: U64) -> Result<U64, E> ! {} {
+    if n > 3 {
+        return Err(E::A)
+    }
+    Ok(n)
+}
+
+pub fn with_try(n: U64) -> Result<U64, E> ! {} ensures n < 4 {
+    let v = g(n)?
+    if n < 4 {
+        return Ok(v)
+    }
+    Ok(0)
+}
+";
+    let report = emit_source_smt2("try_ensures.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+    let scripts: Vec<&str> = report
+        .obligations
+        .iter()
+        .filter(|o| o.fn_name == "with_try" && o.kind == ObligationKind::Ensures)
+        .map(|o| o.script.as_str())
+        .collect();
+    assert_eq!(
+        scripts.len(),
+        3,
+        "expected `?`, `return`, and tail exits: {scripts:#?}"
+    );
+    for s in &scripts {
+        assert_valid_smt2(s);
+    }
+    Ok(())
+}

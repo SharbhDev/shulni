@@ -2238,3 +2238,60 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
     }
     Ok(())
 }
+
+#[test]
+fn v1_checks_ensures_at_try_err_exit() -> Result<(), String> {
+    let src = "\
+pub enum E {
+    A
+}
+
+pub fn g(n: U64) -> Result<U64, E> ! {} {
+    if n > 3 {
+        return Err(E::A)
+    }
+    Ok(n)
+}
+
+pub fn bad_call_try(n: U64) -> Result<U64, E> ! {} ensures n < 4 {
+    let v = g(n)?
+    if n < 4 {
+        return Ok(v)
+    }
+    while true {
+    }
+    Ok(0)
+}
+
+pub fn bad_var_try(r: Result<U64, E>, n: U64) -> Result<U64, E> ! {} ensures n < 4 {
+    let v = r?
+    if n < 4 {
+        return Ok(v)
+    }
+    while true {
+    }
+    Ok(0)
+}
+
+pub fn good_try(n: U64) -> Result<U64, E> ! {} requires n < 4 ensures n < 4 {
+    let v = g(n)?
+    Ok(v)
+}
+";
+    let report = verify_source("try_ensures.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    for name in ["bad_call_try", "bad_var_try"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "the `?` exit of '{name}' must be checked against `ensures`: {rep:#?}"
+        );
+    }
+    let good = report.find_fn("good_try").ok_or("missing good_try")?;
+    assert_eq!(good.verdict, VerifyVerdict::Proved, "got {good:#?}");
+    assert_eq!(good.proved, 2, "expected the `?` and `Ok` exits: {good:#?}");
+    Ok(())
+}
