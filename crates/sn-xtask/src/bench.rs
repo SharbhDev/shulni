@@ -10,11 +10,175 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+const MAX_BENCH_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_SU_DIR_ENTRIES: usize = 4096;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "path '{}' must be a regular non-symlink file",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("failed inspecting '{}': {e}", path.display())),
+    }
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "path '{}' must be a regular non-symlink file",
+            path.display()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    let fmeta = file.metadata().map_err(|e| e.to_string())?;
+    if !fmeta.file_type().is_file() {
+        return Err(format!("path '{}' is not a regular file", path.display()));
+    }
+    if fmeta.len() > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8 in '{}': {e}", path.display()))
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    reject_symlink_or_nonfile(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("bench");
+    let pid = std::process::id();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("failed creating temp file '{}': {e}", tmp.display()))?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed writing temp file '{}': {e}", tmp.display()));
+    }
+    drop(file);
+
+    if let Err(e) = reject_symlink_or_nonfile(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed replacing '{}': {e}", path.display()));
+    }
+    Ok(())
+}
 
 /// Pinned upstream `anomalyco/blood` reference commit (`MIT`, not vendored).
 pub const BLOOD_PINNED_SHA: &str = "5b22354522fbf5e11ea254f064f26bdf06eeab5a";
@@ -251,7 +415,7 @@ pub fn extract_task_verifiers(tasks_yaml: &str) -> BTreeSet<String> {
 }
 
 fn check_tasks_verifier_coverage(tasks_path: &Path) -> Result<(usize, usize), String> {
-    let text = fs::read_to_string(tasks_path).map_err(|e| {
+    let text = read_regular_utf8_capped(tasks_path, MAX_BENCH_FILE_BYTES).map_err(|e| {
         format!(
             "failed reading tasks manifest '{}': {e}",
             tasks_path.display()
@@ -341,7 +505,7 @@ fn run_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
         let Some(target) = file_path else {
             return Err("--verifier requires --file".to_owned());
         };
-        let src = fs::read_to_string(&target)
+        let src = read_regular_utf8_capped(&target, MAX_BENCH_FILE_BYTES)
             .map_err(|e| format!("failed reading '{}': {e}", target.display()))?;
         let (mut ok, detail_static) = crate::g2::verify_output(&label, &src);
         let mut detail = detail_static.to_owned();
@@ -555,7 +719,7 @@ fn run_fixtures(args: &[String]) -> Result<(), String> {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("failed creating dir '{}': {e}", parent.display()))?;
         }
-        fs::write(&path, &corpus)
+        write_atomic_nofollow(&path, corpus.as_bytes())
             .map_err(|e| format!("failed writing '{}': {e}", path.display()))?;
         let line_count = corpus.lines().count();
         let path_str = path.to_string_lossy();
@@ -776,12 +940,12 @@ fn eval_rp2350_sram_json(
 
     let mut su_text = String::new();
     if su_path.is_file() {
-        su_text = fs::read_to_string(&su_path).unwrap_or_default();
+        su_text = read_regular_utf8_capped(&su_path, MAX_BENCH_FILE_BYTES).unwrap_or_default();
     } else if let Ok(entries) = fs::read_dir(tmp.path()) {
-        for entry in entries.flatten() {
+        for entry in entries.take(MAX_SU_DIR_ENTRIES).flatten() {
             let p = entry.path();
             if p.extension().and_then(|e| e.to_str()) == Some("su")
-                && let Ok(text) = fs::read_to_string(&p)
+                && let Ok(text) = read_regular_utf8_capped(&p, MAX_BENCH_FILE_BYTES)
             {
                 su_text.push_str(&text);
                 su_text.push('\n');
@@ -1246,7 +1410,7 @@ fn run_g0(repo_root: &Path, args: &[String]) -> Result<(), String> {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("failed creating dir '{}': {e}", parent.display()))?;
         }
-        fs::write(&path, format!("{report}\n"))
+        write_atomic_nofollow(&path, format!("{report}\n").as_bytes())
             .map_err(|e| format!("failed writing '{}': {e}", path.display()))?;
     }
     println!("{report}");
@@ -1256,6 +1420,33 @@ fn run_g0(repo_root: &Path, args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bench_io_enforces_cap_and_rejects_symlinks() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-xtask-bench-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(&dir).is_ok());
+
+        let file = dir.join("report.json");
+        assert!(write_atomic_nofollow(&file, b"{\"status\":\"ok\"}\n").is_ok());
+        assert!(read_regular_utf8_capped(&file, 64).is_ok());
+        assert!(read_regular_utf8_capped(&file, 4).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = dir.join("link.json");
+            assert!(symlink(&file, &link).is_ok());
+            assert!(read_regular_utf8_capped(&link, 64).is_err());
+            assert!(write_atomic_nofollow(&link, b"nope").is_err());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn verify_all_20_labels_pass_and_reject() -> Result<(), String> {
