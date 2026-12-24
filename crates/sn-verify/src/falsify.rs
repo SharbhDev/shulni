@@ -365,8 +365,12 @@ impl<'a> Interp<'a> {
                             ));
                         }
                         let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
+                        let signed = self.expr_is_signed(lhs);
                         let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
-                        Ok(Val::Int(i128::from(lu.wrapping_shl(sh))))
+                        Ok(Val::Int(wrap_64_val(
+                            i128::from(lu.wrapping_shl(sh)),
+                            signed,
+                        )))
                     }
                     BinOp::Shr => {
                         let width = self.resolve_lhs_shift_width(lhs);
@@ -379,8 +383,14 @@ impl<'a> Interp<'a> {
                             ));
                         }
                         let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
+                        let signed = self.expr_is_signed(lhs);
                         let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
-                        Ok(Val::Int(i128::from(lu.wrapping_shr(sh))))
+                        let shifted = if signed {
+                            i128::from((lu as i64).wrapping_shr(sh))
+                        } else {
+                            i128::from(lu.wrapping_shr(sh))
+                        };
+                        Ok(Val::Int(shifted))
                     }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         let cmp_signed = self.expr_is_signed(lhs) || self.expr_is_signed(rhs);
@@ -880,7 +890,10 @@ fn apply_assign_bin(
             }
             let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
             let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
-            Ok(Val::Int(i128::from(lu.wrapping_shl(sh))))
+            Ok(Val::Int(wrap_64_val(
+                i128::from(lu.wrapping_shl(sh)),
+                signed,
+            )))
         }
         BinOp::Shr => {
             if ri < 0 || ri >= width {
@@ -888,7 +901,12 @@ fn apply_assign_bin(
             }
             let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
             let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
-            Ok(Val::Int(i128::from(lu.wrapping_shr(sh))))
+            let shifted = if signed {
+                i128::from((lu as i64).wrapping_shr(sh))
+            } else {
+                i128::from(lu.wrapping_shr(sh))
+            };
+            Ok(Val::Int(shifted))
         }
         _ => Err(Flow::Abort),
     }
@@ -1109,6 +1127,9 @@ fn check_ensures(
 ) -> Option<FalsificationHit> {
     let mut interp = Interp::new(module, func, consts, env.clone());
     if let Some(rv) = ret_val {
+        interp
+            .var_tys
+            .insert("result".to_owned(), func.ret_ty.clone());
         interp.env.insert("result".to_owned(), rv.clone());
     }
     for ct in &func.contracts {
@@ -1168,9 +1189,7 @@ fn run_one_input(
                 Err(Flow::Fault(kind, line, col, detail)) => {
                     let mut cex = format!("{kind} ({detail}) at {inputs_str}");
                     cex = scrub_secret_text(&cex);
-                    if cex.len() > MAX_CEX_LEN {
-                        cex.truncate(MAX_CEX_LEN);
-                    }
+                    truncate_utf8(&mut cex, MAX_CEX_LEN);
                     return Some(FalsificationHit {
                         kind,
                         line,
@@ -1183,9 +1202,7 @@ fn run_one_input(
             Err(Flow::Fault(kind, line, col, detail)) => {
                 let mut cex = format!("{kind} ({detail}) at {inputs_str}");
                 cex = scrub_secret_text(&cex);
-                if cex.len() > MAX_CEX_LEN {
-                    cex.truncate(MAX_CEX_LEN);
-                }
+                truncate_utf8(&mut cex, MAX_CEX_LEN);
                 return Some(FalsificationHit {
                     kind,
                     line,
@@ -1208,9 +1225,7 @@ fn run_one_input(
         Err(Flow::Fault(kind, line, col, detail)) => {
             let mut cex = format!("{kind} ({detail}) at {inputs_str}");
             cex = scrub_secret_text(&cex);
-            if cex.len() > MAX_CEX_LEN {
-                cex.truncate(MAX_CEX_LEN);
-            }
+            truncate_utf8(&mut cex, MAX_CEX_LEN);
             return Some(FalsificationHit {
                 kind,
                 line,
@@ -1223,9 +1238,7 @@ fn run_one_input(
     if let Some(mut hit) = check_ensures(module, func, consts, input_env, ret.as_ref()) {
         let mut cex = format!("{} at {inputs_str}", hit.cex);
         cex = scrub_secret_text(&cex);
-        if cex.len() > MAX_CEX_LEN {
-            cex.truncate(MAX_CEX_LEN);
-        }
+        truncate_utf8(&mut cex, MAX_CEX_LEN);
         hit.cex = cex;
         return Some(hit);
     }
@@ -1535,4 +1548,73 @@ pub fn replay_smt_model(
         env.insert(pname.clone(), val);
     }
     run_one_input(module, func, consts, &env)
+}
+
+fn truncate_utf8(s: &mut String, max_bytes: usize) {
+    if s.len() <= max_bytes {
+        return;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use srx_sn::ir::TargetProfile;
+
+    #[test]
+    fn truncate_utf8_never_splits_multibyte_chars() {
+        let mut s = "é".repeat(100);
+        truncate_utf8(&mut s, 159);
+        assert_eq!(s.len(), 158);
+        assert!(s.chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn signed_shifts_and_ensures_result_type_behave_soundly() {
+        let src = r#"
+fn ashr(x: I64) -> I64
+    requires x < 0
+    ensures (result >> 1) < 0
+{
+    return x >> 1;
+}
+
+fn shl_sign(x: I64) -> I64
+    requires x == 1
+    ensures result < 0
+{
+    return x << 63;
+}
+"#;
+        let module = srx_sn::check_source_with_profile("test.sn", src, TargetProfile::HostOsSlab)
+            .unwrap_or_else(|diags| panic!("check_source failed: {diags:?}"));
+        let consts = BTreeMap::new();
+
+        let ashr_fn = module
+            .functions
+            .iter()
+            .find(|f| f.name == "ashr")
+            .unwrap_or_else(|| panic!("missing ashr"));
+        let neg_env = BTreeMap::from([("x".to_owned(), Val::Int(-4))]);
+        assert!(
+            run_one_input(&module, ashr_fn, &consts, &neg_env).is_none(),
+            "signed arithmetic right shift of -4 >> 1 must remain negative (-2)"
+        );
+
+        let shl_fn = module
+            .functions
+            .iter()
+            .find(|f| f.name == "shl_sign")
+            .unwrap_or_else(|| panic!("missing shl_sign"));
+        let one_env = BTreeMap::from([("x".to_owned(), Val::Int(1))]);
+        assert!(
+            run_one_input(&module, shl_fn, &consts, &one_env).is_none(),
+            "signed left shift 1_i64 << 63 must wrap to i64::MIN (< 0)"
+        );
+    }
 }
