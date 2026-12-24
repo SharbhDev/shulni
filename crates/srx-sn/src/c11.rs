@@ -181,6 +181,7 @@ struct ModuleCtx<'a> {
     externs: BTreeMap<&'a str, &'a ExternIr>,
     functions: BTreeMap<&'a str, &'a FnIr>,
     consts: BTreeMap<&'a str, &'a ConstIr>,
+    enums: BTreeMap<&'a str, &'a EnumIr>,
     variant_tags: BTreeMap<&'a str, u64>,
     tagged_variants: BTreeMap<&'a str, (&'a EnumIr, usize)>,
 }
@@ -510,10 +511,12 @@ pub fn emit_c11_with_options(
         type_layouts.insert(s.name.clone(), (s.size, s.align));
     }
     let mut tagged_enums = BTreeMap::new();
+    let mut enums = BTreeMap::new();
     let mut variant_tags = BTreeMap::new();
     let mut tagged_variants = BTreeMap::new();
     for en in &module.enums {
         type_layouts.insert(en.name.clone(), (en.size, en.align));
+        enums.insert(en.name.as_str(), en);
         if en.has_payloads {
             tagged_enums.insert(en.name.as_str(), en);
         }
@@ -545,6 +548,7 @@ pub fn emit_c11_with_options(
         externs,
         functions,
         consts,
+        enums,
         variant_tags,
         tagged_variants,
     };
@@ -1984,7 +1988,7 @@ fn lower_yield_stmts(
             let simple_match = !is_composite_scr
                 && arms.iter().all(|a| {
                     a.binding.is_none()
-                        && (a.pat == "_" || ctx.resolve_pattern_u64(&a.pat).is_some())
+                        && (a.pat == "_" || ctx.resolve_pattern_u64(&a.pat, &scr_ty).is_some())
                 });
             if simple_match {
                 let mut arm_states = Vec::with_capacity(arms.len());
@@ -2018,7 +2022,7 @@ fn lower_yield_stmts(
                     if arm.pat == "_" {
                         continue;
                     }
-                    if let Some(val) = ctx.resolve_pattern_u64(&arm.pat) {
+                    if let Some(val) = ctx.resolve_pattern_u64(&arm.pat, &s_ty) {
                         let kw = if non_default_emitted == 0 {
                             "if"
                         } else {
@@ -2233,6 +2237,27 @@ fn emit_state_dispatch_with_trap(
 }
 
 impl<'a, 'b> FnLowerCtx<'a, 'b> {
+    /// Resolves a bare variant name against the expected enum type, if it has that variant.
+    fn expected_variant(
+        &self,
+        name: &str,
+        expected_ty: Option<&IrTy>,
+    ) -> Option<(&'b EnumIr, usize)> {
+        let Some(IrTy::Named(en_name)) = expected_ty else {
+            return None;
+        };
+        let en = self.mod_ctx.enums.get(en_name.as_str()).copied()?;
+        let idx = en.variants.iter().position(|v| v.name == name)?;
+        Some((en, idx))
+    }
+
+    fn enum_ty_hint(&self, ty: IrTy) -> Option<IrTy> {
+        match &ty {
+            IrTy::Named(n) if self.mod_ctx.enums.contains_key(n.as_str()) => Some(ty),
+            _ => None,
+        }
+    }
+
     fn fresh_tmp(&mut self) -> String {
         let id = self.next_tmp;
         self.next_tmp = self.next_tmp.wrapping_add(1);
@@ -3306,7 +3331,18 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     self.writeln(indent, &format!("{cty} {tmp} = {{0}};"));
                     return (tmp, opt_ty);
                 }
-                if let Some(&(en, idx)) = self.mod_ctx.tagged_variants.get(name.as_str()) {
+                let resolved = self.expected_variant(name, expected_ty);
+                let tagged = match resolved {
+                    Some((en, idx)) if en.has_payloads => Some((en, idx)),
+                    Some(_) => None,
+                    None => self.mod_ctx.tagged_variants.get(name.as_str()).copied(),
+                };
+                let unit_tag = match resolved {
+                    Some((en, idx)) if !en.has_payloads => u64::try_from(idx).ok(),
+                    Some(_) => None,
+                    None => self.mod_ctx.variant_tags.get(name.as_str()).copied(),
+                };
+                if let Some((en, idx)) = tagged {
                     let ety = IrTy::Named(en.name.clone());
                     let cty = c_type_name(&ety, self.mod_ctx);
                     let tmp = self.fresh_tmp();
@@ -3314,7 +3350,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     self.writeln(indent, &format!("{tmp}.tag = {idx}u;"));
                     return (tmp, ety);
                 }
-                if let Some(tag) = self.mod_ctx.variant_tags.get(name.as_str()) {
+                if let Some(tag) = unit_tag {
                     return (format!("(uint64_t){tag}ull"), IrTy::U64);
                 }
                 ("0u".to_owned(), IrTy::U64)
@@ -3566,8 +3602,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     (tmp, IrTy::U64)
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                    let (lval, lty) = self.lower_expr(lhs, indent);
-                    let (rval, rty) = self.lower_expr(rhs, indent);
+                    let lhint = self.enum_ty_hint(self.infer_expr_ty(rhs));
+                    let (lval, lty) = self.lower_expr_expected(lhs, indent, lhint.as_ref());
+                    let rhint = self.enum_ty_hint(self.infer_expr_ty(lhs));
+                    let (rval, rty) = self.lower_expr_expected(rhs, indent, rhint.as_ref());
                     let sym = op.as_str();
                     let cmp = if is_float_ty(&lty) || is_float_ty(&rty) {
                         format!("((double)({lval}) {sym} (double)({rval}))")
@@ -3677,7 +3715,11 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     }
                     return (tmp, res_ty);
                 }
-                if let Some(&(en, idx)) = self.mod_ctx.tagged_variants.get(callee.as_str()) {
+                let tagged = self
+                    .expected_variant(callee, expected_ty)
+                    .filter(|(en, _)| en.has_payloads)
+                    .or_else(|| self.mod_ctx.tagged_variants.get(callee.as_str()).copied());
+                if let Some((en, idx)) = tagged {
                     let ety = IrTy::Named(en.name.clone());
                     let cty = c_type_name(&ety, self.mod_ctx);
                     let tmp = self.fresh_tmp();
@@ -4146,7 +4188,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                 }
                                 has_default = true;
                                 "default:".to_owned()
-                            } else if let Some(val) = self.resolve_pattern_u64(&arm.pat) {
+                            } else if let Some(val) = self.resolve_pattern_u64(&arm.pat, &s_ty) {
                                 if is_u32 && val > u64::from(u32::MAX) {
                                     continue;
                                 }
@@ -4499,7 +4541,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
         }
     }
 
-    fn resolve_pattern_u64(&self, pat: &str) -> Option<u64> {
+    fn resolve_pattern_u64(&self, pat: &str, scrutinee_ty: &IrTy) -> Option<u64> {
+        if let Some((_, idx)) = self.expected_variant(pat, Some(scrutinee_ty)) {
+            return u64::try_from(idx).ok();
+        }
         if pat == "true" {
             return Some(1);
         }

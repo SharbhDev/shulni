@@ -1183,6 +1183,27 @@ struct FnEmitter<'a, 'b> {
 }
 
 impl<'a, 'b> FnEmitter<'a, 'b> {
+    /// Resolves a bare variant name against the expected enum type, if it has that variant.
+    fn expected_variant(
+        &self,
+        name: &str,
+        expected_ty: Option<&IrTy>,
+    ) -> Option<(&'b EnumIr, u32)> {
+        let Some(IrTy::Named(en_name)) = expected_ty else {
+            return None;
+        };
+        let en = self.mod_ctx.enums.get(en_name.as_str()).copied()?;
+        let idx = en.variants.iter().position(|v| v.name == name)?;
+        Some((en, u32::try_from(idx).ok()?))
+    }
+
+    fn enum_ty_hint(&self, ty: IrTy) -> Option<IrTy> {
+        match &ty {
+            IrTy::Named(n) if self.mod_ctx.enums.contains_key(n.as_str()) => Some(ty),
+            _ => None,
+        }
+    }
+
     fn alloc_local(&mut self, vt: ValType) -> u32 {
         let idx = self.next_local;
         self.next_local += 1;
@@ -2666,7 +2687,18 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     self.emit_coerce(&got, &c_ty);
                     return c_ty;
                 }
-                if let Some((en, tag)) = self.mod_ctx.tagged_variants.get(name.as_str()).copied() {
+                let resolved = self.expected_variant(name, expected_ty);
+                let tagged = match resolved {
+                    Some((en, tag)) if en.has_payloads => Some((en, tag)),
+                    Some(_) => None,
+                    None => self.mod_ctx.tagged_variants.get(name.as_str()).copied(),
+                };
+                let unit_tag = match resolved {
+                    Some((en, tag)) if !en.has_payloads => Some(tag),
+                    Some(_) => None,
+                    None => self.mod_ctx.unit_variant_tags.get(name.as_str()).copied(),
+                };
+                if let Some((en, tag)) = tagged {
                     let en_ty = IrTy::Named(en.name.clone());
                     let addr = self.alloc_stack_addr(&en_ty);
                     self.emit_memzero(addr, en.size);
@@ -2678,7 +2710,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     self.emit_local_get(addr);
                     return en_ty;
                 }
-                if let Some(&tag) = self.mod_ctx.unit_variant_tags.get(name.as_str()) {
+                if let Some(tag) = unit_tag {
                     self.emit_i32_const(tag as i32);
                     return IrTy::U32;
                 }
@@ -2713,6 +2745,13 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     self.code.push(0x0B); // end
                     self.label_depth -= 1;
                     IrTy::Bool
+                }
+                BinOp::Eq | BinOp::Ne => {
+                    let lhint = self.enum_ty_hint(self.infer_expr_ty(rhs));
+                    let lty = self.lower_expr_expected(lhs, lhint.as_ref());
+                    let rhint = self.enum_ty_hint(lty.clone());
+                    let rty = self.lower_expr_expected(rhs, rhint.as_ref());
+                    self.emit_binop_values(*op, &lty, &rty)
                 }
                 _ => {
                     let lty = self.lower_expr(lhs);
@@ -3594,7 +3633,11 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             self.emit_local_get(addr);
             return res_ty;
         }
-        if let Some((en, tag)) = self.mod_ctx.tagged_variants.get(callee).copied() {
+        let tagged = self
+            .expected_variant(callee, expected_ty)
+            .filter(|(en, _)| en.has_payloads)
+            .or_else(|| self.mod_ctx.tagged_variants.get(callee).copied());
+        if let Some((en, tag)) = tagged {
             let en_ty = IrTy::Named(en.name.clone());
             let addr = self.alloc_stack_addr(&en_ty);
             let pty_opt = en

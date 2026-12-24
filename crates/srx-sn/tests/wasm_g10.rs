@@ -2553,3 +2553,52 @@ pub fn first_from(n: U64, k: U64) -> U64 ! {} {
         ],
     )
 }
+
+#[test]
+fn g10_enums_that_share_variant_names_use_the_expected_enum() -> Result<(), String> {
+    if !has_node() {
+        return Ok(());
+    }
+    let src = "\
+enum Color { Red, Green }
+enum Light { Green, Red }
+fn light_code(l: Light) -> U64 ! {} {
+    match l { Green => 100, Red => 200 }
+}
+pub fn red_light(x: U64) -> U64 ! {} {
+    let l: Light = Red
+    light_code(l)
+}
+pub fn green_light(x: U64) -> U64 ! {} {
+    light_code(Green)
+}
+pub fn red_tag(x: U64) -> Light ! {} {
+    Red
+}
+pub fn color_red_tag(x: U64) -> Color ! {} {
+    Red
+}
+pub fn is_red(x: U64) -> Bool ! {} {
+    let l: Light = if x > 0 { Red } else { Green }
+    l == Red
+}
+pub fn red_is(x: U64) -> Bool ! {} {
+    let l: Light = if x > 0 { Red } else { Green }
+    Red == l
+}
+";
+    assert_c11_wasm_results(
+        "enum_shared",
+        src,
+        &[
+            ("red_light", "0ull", "0n", 200, true),
+            ("green_light", "0ull", "0n", 100, true),
+            ("red_tag", "0ull", "0n", 1, true),
+            ("color_red_tag", "0ull", "0n", 0, true),
+            ("is_red", "1ull", "1n", 1, true),
+            ("is_red", "0ull", "0n", 0, true),
+            ("red_is", "1ull", "1n", 1, true),
+            ("red_is", "0ull", "0n", 0, true),
+        ],
+    )
+}
