@@ -12,8 +12,94 @@ use srx_sn::pkg;
 use srx_sn::{CompileConfig, check_source_with_config};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
+
+const MAX_ANALYSIS_FILE_BYTES: usize = 8 * 1024 * 1024;
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NOFOLLOW: i32 = 0x20000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x800;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
+fn read_regular_text_capped(path: &Path, max_bytes: usize) -> Option<String> {
+    let pre = fs::symlink_metadata(path).ok()?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() || pre.len() > max_bytes as u64 {
+        return None;
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts.open(path).ok()?;
+    let post = file.metadata().ok()?;
+    if !post.file_type().is_file() || post.len() > max_bytes as u64 {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if pre.dev() != post.dev() || pre.ino() != post.ino() {
+            return None;
+        }
+    }
+    let cap = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::with_capacity((post.len() as usize).min(max_bytes));
+    file.take(cap).read_to_end(&mut buf).ok()?;
+    if buf.len() > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
 
 const KEYWORDS: &[&str] = &[
     "pub",
@@ -163,7 +249,8 @@ pub fn analyze_document_with_depot(
     };
     let ast = frontend::parse_module(&path, &text).ok();
     let use_pkg = ast.as_ref().is_some_and(|m| !m.uses.is_empty())
-        && fs::read_to_string(doc_path).ok().as_deref() == Some(text.as_str());
+        && read_regular_text_capped(doc_path, MAX_ANALYSIS_FILE_BYTES).as_deref()
+            == Some(text.as_str());
     let pkg_manifest = if use_pkg {
         workspace::find_package_manifest(doc_path)
     } else {
@@ -779,7 +866,8 @@ pub fn definition_json(doc: &DocumentState, line0: usize, col0: usize) -> Json {
                 && let Some(item_name) = u.path.last()
             {
                 let mod_file = parent.join(format!("{}.sn", u.path[u.path.len() - 2]));
-                if let Ok(sibling_src) = fs::read_to_string(&mod_file)
+                if let Some(sibling_src) =
+                    read_regular_text_capped(&mod_file, MAX_ANALYSIS_FILE_BYTES)
                     && let Ok(sibling_ast) =
                         frontend::parse_module(&mod_file.display().to_string(), &sibling_src)
                     && let Some(span) = find_local_decl_span(&sibling_ast, item_name)
