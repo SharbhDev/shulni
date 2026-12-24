@@ -424,32 +424,64 @@ fn parse_gfm_alert(text: &str) -> Option<(&'static str, &'static str, &'static s
     None
 }
 
+fn is_bidi_override(c: char) -> bool {
+    matches!(
+        c,
+        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+    )
+}
+
+fn is_url_ignorable(c: char) -> bool {
+    c.is_control()
+        || c.is_whitespace()
+        || is_bidi_override(c)
+        || matches!(c, '\u{200B}'..='\u{200D}' | '\u{FEFF}')
+}
+
+fn has_non_empty_http_host(url_lower: &str) -> bool {
+    let rest = url_lower
+        .strip_prefix("https://")
+        .or_else(|| url_lower.strip_prefix("http://"));
+    let Some(after_scheme) = rest else {
+        return false;
+    };
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty()
+}
+
 pub fn sanitize_href(
     raw: &str,
     source_dir: Option<&str>,
     base_path: &str,
     route_map: &BTreeMap<String, String>,
 ) -> String {
-    let stripped: String = raw
-        .chars()
-        .filter(|&c| c > '\u{0020}' && c != '\u{007f}')
-        .collect();
+    // Reject ASCII/C1 control chars, whitespace, zero-width, and BiDi overrides inside URLs.
+    let stripped: String = raw.chars().filter(|&c| !is_url_ignorable(c)).collect();
     let lower = stripped.to_ascii_lowercase();
-    if lower.starts_with("javascript:")
+    if stripped.contains('\\')
+        || stripped.starts_with("//")
+        || lower.starts_with("javascript:")
         || lower.starts_with("data:")
         || lower.starts_with("vbscript:")
         || lower.starts_with("file:")
         || lower.starts_with("blob:")
-        || stripped.starts_with("//")
+        || lower.starts_with("about:")
     {
         return "#".to_owned();
     }
-    if lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("mailto:")
-        || stripped.starts_with('#')
-    {
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return if has_non_empty_http_host(&lower) {
+            stripped
+        } else {
+            "#".to_owned()
+        };
+    }
+    if lower.starts_with("mailto:") || stripped.starts_with('#') {
         return stripped;
+    }
+    let before_delim = stripped.split(['/', '?', '#']).next().unwrap_or("");
+    if before_delim.contains(':') {
+        return "#".to_owned();
     }
     if let Some(dir) = source_dir {
         let (path_part, frag) = match stripped.split_once('#') {
@@ -508,7 +540,7 @@ fn rewrite_brand_asset(
     let file = clean
         .strip_prefix("brand/assets/")
         .or_else(|| clean.strip_prefix("assets/"))?;
-    if file.contains("..") || file.starts_with('/') || file.is_empty() {
+    if file.contains("..") || file.contains('\\') || file.starts_with('/') || file.is_empty() {
         return None;
     }
     let ext_ok = [".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif"]
@@ -778,4 +810,34 @@ fn extract_attr(tag: &str, attr: &str) -> Option<String> {
     let rest = &tag[start..];
     let end = rest.find('"')?;
     Some(rest[..end].to_owned())
+}
+
+#[cfg(test)]
+mod href_hardening_tests {
+    use super::sanitize_href;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn sanitize_href_blocks_backslash_bidi_unknown_schemes_and_empty_http_hosts() {
+        let routes = BTreeMap::new();
+        for bad in [
+            "//evil.example/phish",
+            "/\\evil.example/phish",
+            "\\\\evil.example/phish",
+            "about:blank",
+            "custom-scheme:payload",
+            "https://",
+            "http:///path",
+            "java\u{200b}script:alert(1)",
+            "\u{202e}javascript:alert(1)",
+        ] {
+            assert_eq!(sanitize_href(bad, Some("docs"), "", &routes), "#", "{bad}");
+            assert_eq!(sanitize_href(bad, None, "", &routes), "#", "{bad}");
+        }
+        assert_eq!(
+            sanitize_href("https://shulni.dev/docs/", None, "", &routes),
+            "https://shulni.dev/docs/"
+        );
+        assert_eq!(sanitize_href("#intro", None, "", &routes), "#intro");
+    }
 }
