@@ -4,8 +4,127 @@
 use core::fmt;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Read as _;
 use std::path::Path;
+
+const MAX_DEPOT_FILE_BYTES: usize = 16 * 1024 * 1024;
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NOFOLLOW: i32 = 0x20000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x800;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
+fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let pre = fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+        return Err(format!(
+            "Refusing to read symlink or non-regular file '{}'.",
+            path.display()
+        ));
+    }
+    if pre.len() > max_bytes as u64 {
+        return Err(format!(
+            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
+            path.display(),
+            pre.len()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Failed opening '{}': {e}", path.display()))?;
+    let post = file
+        .metadata()
+        .map_err(|e| format!("Failed stating '{}': {e}", path.display()))?;
+    if !post.file_type().is_file() {
+        return Err(format!(
+            "Opened descriptor '{}' is not a regular file.",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if pre.dev() != post.dev() || pre.ino() != post.ino() {
+            return Err(format!(
+                "File '{}' changed identity while opening.",
+                path.display()
+            ));
+        }
+    }
+    if post.len() > max_bytes as u64 {
+        return Err(format!(
+            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
+            path.display(),
+            post.len()
+        ));
+    }
+    let cap = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::with_capacity((post.len() as usize).min(max_bytes));
+    file.take(cap)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
+    if buf.len() > max_bytes {
+        return Err(format!(
+            "File '{}' exceeded {max_bytes} byte cap while reading.",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
 
 /// Sentinel stored in `.srx/c11-toolchains.yaml` before CI pins a binary SHA-256.
 pub const UNPINNED_DIGEST_SENTINEL: &str = "unpinned-host-dev";
@@ -702,9 +821,18 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
 
 /// Loads and validates `<depot_dir>/sn.depot.yaml`.
 pub fn load_depot_index(depot_dir: &Path) -> Result<DepotIndex, String> {
+    let dir_meta = fs::symlink_metadata(depot_dir)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", depot_dir.display()))?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Err(format!(
+            "Refusing to load symlink or non-directory depot '{}'.",
+            depot_dir.display()
+        ));
+    }
     let depot_path = depot_dir.join(DEPOT_INDEX_FILE);
-    let raw = fs::read_to_string(&depot_path)
-        .map_err(|e| format!("Failed reading '{}': {e}", depot_path.display()))?;
+    let raw_bytes = read_regular_file_capped(&depot_path, MAX_DEPOT_FILE_BYTES)?;
+    let raw = String::from_utf8(raw_bytes)
+        .map_err(|e| format!("Invalid UTF-8 in '{}': {e}", depot_path.display()))?;
     parse_depot_index(&raw)
 }
 
@@ -717,13 +845,11 @@ pub fn compute_materialized_bundle_sha256(
     mcu_ready: bool,
 ) -> Result<String, String> {
     let manifest_path = pkg_dir.join("sn.toml");
-    let manifest_bytes = fs::read(&manifest_path)
-        .map_err(|e| format!("Failed reading '{}': {e}", manifest_path.display()))?;
+    let manifest_bytes = read_regular_file_capped(&manifest_path, MAX_DEPOT_FILE_BYTES)?;
     let manifest_sha256 = crate::sha256::sha256_hex(&manifest_bytes);
 
     let lock_path = pkg_dir.join("sn.lock");
-    let lock_bytes = fs::read(&lock_path)
-        .map_err(|e| format!("Failed reading '{}': {e}", lock_path.display()))?;
+    let lock_bytes = read_regular_file_capped(&lock_path, MAX_DEPOT_FILE_BYTES)?;
     let lock_sha256 = crate::sha256::sha256_hex(&lock_bytes);
     let lock_text =
         std::str::from_utf8(&lock_bytes).map_err(|e| format!("sn.lock is not valid UTF-8: {e}"))?;
@@ -800,8 +926,7 @@ pub fn compute_materialized_bundle_sha256(
         }
         validate_safe_rel_path(&rel_path)?;
         let mod_file = pkg_dir.join(&rel_path);
-        let mod_bytes = fs::read(&mod_file)
-            .map_err(|e| format!("Failed reading '{}': {e}", mod_file.display()))?;
+        let mod_bytes = read_regular_file_capped(&mod_file, MAX_DEPOT_FILE_BYTES)?;
         let actual_sha = crate::sha256::sha256_hex(&mod_bytes);
         if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
             return Err(format!(
@@ -1032,4 +1157,36 @@ pub fn validate_change_bundle_id(change_id: &str) -> Result<(), DepotPolicyError
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn load_depot_index_rejects_oversized_and_symlink_paths() -> Result<(), String> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-sn-depot-test-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let big = dir.join(DEPOT_INDEX_FILE);
+        fs::write(&big, vec![b' '; MAX_DEPOT_FILE_BYTES + 1]).map_err(|e| e.to_string())?;
+        assert!(load_depot_index(&dir).is_err());
+
+        #[cfg(unix)]
+        {
+            let _ = fs::remove_file(&big);
+            let outside = dir.join("outside.yaml");
+            fs::write(&outside, "schema_version: 1\n").map_err(|e| e.to_string())?;
+            std::os::unix::fs::symlink(&outside, &big).map_err(|e| e.to_string())?;
+            assert!(load_depot_index(&dir).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }
