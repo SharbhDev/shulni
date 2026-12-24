@@ -2,10 +2,178 @@
 
 use crate::collect_files_with_ext;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const META_MARKER: &str = "<!-- srx:plan:meta -->";
+const MAX_PLAN_ITEM_BYTES: u64 = 512 * 1024;
+const MAX_PLAN_README_BYTES: u64 = 4 * 1024 * 1024;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+}
+
+fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "path '{}' must be a regular non-symlink file",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("failed inspecting '{}': {e}", path.display())),
+    }
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "path '{}' must be a regular non-symlink file",
+            path.display()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    let fmeta = file.metadata().map_err(|e| e.to_string())?;
+    if !fmeta.file_type().is_file() {
+        return Err(format!("path '{}' is not a regular file", path.display()));
+    }
+    if fmeta.len() > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8 in '{}': {e}", path.display()))
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    reject_symlink_or_nonfile(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("plan");
+    let pid = std::process::id();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("failed creating temp file '{}': {e}", tmp.display()))?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed writing temp file '{}': {e}", tmp.display()));
+    }
+    drop(file);
+
+    if let Err(e) = reject_symlink_or_nonfile(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed replacing '{}': {e}", path.display()));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct PlanItem {
@@ -42,7 +210,7 @@ pub fn load_plan(repo_root: &Path) -> Result<PlanModel, String> {
                 .and_then(|n| n.to_str())
                 .unwrap_or("unknown.md")
         );
-        let text = fs::read_to_string(&path)
+        let text = read_regular_utf8_capped(&path, MAX_PLAN_ITEM_BYTES)
             .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
         let item = parse_item(&rel, &text, "epic")?;
         if !seen_keys.insert(item.key.clone()) {
@@ -57,7 +225,7 @@ pub fn load_plan(repo_root: &Path) -> Result<PlanModel, String> {
                 .and_then(|n| n.to_str())
                 .unwrap_or("unknown.md")
         );
-        let text = fs::read_to_string(&path)
+        let text = read_regular_utf8_capped(&path, MAX_PLAN_ITEM_BYTES)
             .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
         let item = parse_item(&rel, &text, "task")?;
         if !seen_keys.insert(item.key.clone()) {
@@ -177,10 +345,11 @@ pub fn render_readme(template: &str, model: &PlanModel) -> Result<String, String
 pub fn sync(repo_root: &Path) -> Result<(), String> {
     let model = load_plan(repo_root)?;
     let readme_path = repo_root.join("plan/README.md");
-    let current = fs::read_to_string(&readme_path)
+    let current = read_regular_utf8_capped(&readme_path, MAX_PLAN_README_BYTES)
         .map_err(|e| format!("Failed reading plan/README.md: {e}"))?;
     let rendered = render_readme(&current, &model)?;
-    fs::write(&readme_path, rendered).map_err(|e| format!("Failed writing plan/README.md: {e}"))?;
+    write_atomic_nofollow(&readme_path, rendered.as_bytes())
+        .map_err(|e| format!("Failed writing plan/README.md: {e}"))?;
     println!(
         "OK: plan sync updated plan/README.md ({} epics, {} tasks).",
         model.epics.len(),
@@ -191,13 +360,13 @@ pub fn sync(repo_root: &Path) -> Result<(), String> {
 
 pub fn check(repo_root: &Path) -> Result<(), String> {
     let plan_dir = repo_root.join("plan");
-    if !plan_dir.is_dir() {
+    if !is_real_dir(&plan_dir) {
         println!("SKIP: plan/ directory not present yet.");
         return Ok(());
     }
     let model = load_plan(repo_root)?;
     let readme_path = plan_dir.join("README.md");
-    let current = fs::read_to_string(&readme_path)
+    let current = read_regular_utf8_capped(&readme_path, MAX_PLAN_README_BYTES)
         .map_err(|e| format!("Failed reading plan/README.md: {e}"))?;
     let expected = render_readme(&current, &model)?;
     if current != expected {
@@ -423,5 +592,85 @@ fn unquote(raw: &str) -> String {
         s.to_owned()
     } else {
         raw.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+
+    fn temp_dir(label: &str) -> std::path::PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = env::temp_dir().join(format!(
+            "sn-xtask-plan-{label}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::create_dir_all(dir.join("plan/epics"));
+        let _ = fs::create_dir_all(dir.join("plan/tasks"));
+        dir
+    }
+
+    const README_TEMPLATE: &str = "\
+<!-- srx:plan:start:summary -->
+old
+<!-- srx:plan:end:summary -->
+<!-- srx:plan:start:epics -->
+old
+<!-- srx:plan:end:epics -->
+<!-- srx:plan:start:dag -->
+old
+<!-- srx:plan:end:dag -->
+<!-- srx:plan:start:kanban -->
+old
+<!-- srx:plan:end:kanban -->
+";
+
+    const SAMPLE_EPIC: &str = "\
+<!-- srx:plan:meta -->
+```toml
+kind = \"epic\"
+key = \"EP-1\"
+title = \"Core\"
+status = \"in_progress\"
+priority = \"P0\"
+```
+";
+
+    #[test]
+    fn sync_and_check_roundtrip_and_oversize_rejection() {
+        let dir = temp_dir("roundtrip");
+        assert!(fs::write(dir.join("plan/README.md"), README_TEMPLATE).is_ok());
+        assert!(fs::write(dir.join("plan/epics/ep1.md"), SAMPLE_EPIC).is_ok());
+
+        assert!(sync(&dir).is_ok());
+        assert!(check(&dir).is_ok());
+
+        let big = format!(
+            "{SAMPLE_EPIC}\n{}",
+            "x".repeat((MAX_PLAN_ITEM_BYTES as usize) + 16)
+        );
+        assert!(fs::write(dir.join("plan/epics/ep1.md"), big).is_ok());
+        let err = load_plan(&dir).err().unwrap_or_default();
+        assert!(err.contains("exceeds"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_plan_readme() {
+        use std::os::unix::fs::symlink;
+        let dir = temp_dir("symlink");
+        let real = dir.join("real.md");
+        assert!(fs::write(&real, README_TEMPLATE).is_ok());
+        assert!(fs::write(dir.join("plan/epics/ep1.md"), SAMPLE_EPIC).is_ok());
+        assert!(symlink(&real, dir.join("plan/README.md")).is_ok());
+
+        assert!(check(&dir).is_err());
+        assert!(sync(&dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
