@@ -390,16 +390,37 @@ pub struct SchemaEnvelope {
     pub unknown_additive_fields: BTreeMap<String, String>,
 }
 
+/// Maximum byte size accepted by [`decode_additive_envelope`] (`64 KiB`).
+pub const MAX_ENVELOPE_BYTES: usize = 64 * 1024;
+
+/// Maximum key-value fields accepted by [`decode_additive_envelope`].
+pub const MAX_ENVELOPE_FIELDS: usize = 256;
+
+const fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn has_forbidden_envelope_chars(s: &str) -> bool {
+    s.chars().any(|c| c.is_control() || is_bidi_control(c))
+}
+
 /// Decodes a `key = value` schema envelope, preserving unknown additive keys safely.
 pub fn decode_additive_envelope(
     lines: &str,
     known_keys: &[&str],
     max_supported_version: u32,
 ) -> Result<SchemaEnvelope, BridgeStatus> {
+    if lines.len() > MAX_ENVELOPE_BYTES {
+        return Err(BridgeStatus::SchemaUnsupported);
+    }
     let known: BTreeSet<&str> = known_keys.iter().copied().collect();
     let mut schema_version: Option<u32> = None;
     let mut known_fields = BTreeMap::new();
     let mut unknown_additive_fields = BTreeMap::new();
+    let mut field_count = 0usize;
 
     for raw in lines.lines() {
         let line = raw.trim();
@@ -411,7 +432,17 @@ pub fn decode_additive_envelope(
         };
         let key = k.trim();
         let val = v.trim();
+        if key.is_empty() || has_forbidden_envelope_chars(key) || has_forbidden_envelope_chars(val)
+        {
+            return Err(BridgeStatus::SchemaUnsupported);
+        }
         if key == "schema_version" {
+            if schema_version.is_some()
+                || val.is_empty()
+                || !val.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(BridgeStatus::SchemaUnsupported);
+            }
             let parsed = val
                 .parse::<u32>()
                 .map_err(|_| BridgeStatus::SchemaUnsupported)?;
@@ -419,10 +450,24 @@ pub fn decode_additive_envelope(
                 return Err(BridgeStatus::SchemaUnsupported);
             }
             schema_version = Some(parsed);
-        } else if known.contains(key) {
-            known_fields.insert(key.to_owned(), val.to_owned());
         } else {
-            unknown_additive_fields.insert(key.to_owned(), val.to_owned());
+            field_count = field_count.saturating_add(1);
+            if field_count > MAX_ENVELOPE_FIELDS {
+                return Err(BridgeStatus::SchemaUnsupported);
+            }
+            if known.contains(key) {
+                if known_fields
+                    .insert(key.to_owned(), val.to_owned())
+                    .is_some()
+                {
+                    return Err(BridgeStatus::SchemaUnsupported);
+                }
+            } else if unknown_additive_fields
+                .insert(key.to_owned(), val.to_owned())
+                .is_some()
+            {
+                return Err(BridgeStatus::SchemaUnsupported);
+            }
         }
     }
 
@@ -432,4 +477,45 @@ pub fn decode_additive_envelope(
         known_fields,
         unknown_additive_fields,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_additive_envelope_rejects_signed_duplicate_empty_control_and_oversized() {
+        assert_eq!(
+            decode_additive_envelope("schema_version = +1\n", &[], 1),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        assert_eq!(
+            decode_additive_envelope("schema_version = 1\nschema_version = 1\n", &[], 2),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        assert_eq!(
+            decode_additive_envelope("schema_version = 1\n=val\n", &[], 1),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        assert_eq!(
+            decode_additive_envelope("schema_version = 1\nname = a\nname = b\n", &["name"], 1),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        assert_eq!(
+            decode_additive_envelope("schema_version = 1\nname = hi\u{202E}there\n", &["name"], 1),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        assert_eq!(
+            decode_additive_envelope("schema_version = 1\nname = bad\x1Bval\n", &["name"], 1),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        let mut too_many = String::from("schema_version = 1\n");
+        for i in 0..=MAX_ENVELOPE_FIELDS {
+            too_many.push_str(&format!("k{i} = v\n"));
+        }
+        assert_eq!(
+            decode_additive_envelope(&too_many, &[], 1),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+    }
 }
