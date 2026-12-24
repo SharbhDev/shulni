@@ -95,14 +95,36 @@ impl VerifySummary {
     }
 }
 
+const fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn sanitize_single_line_text(raw: &str) -> String {
+    scrub_secret_text(raw)
+        .chars()
+        .filter_map(|c| {
+            if matches!(c, '\n' | '\r' | '\t') {
+                Some(' ')
+            } else if c.is_control() || is_bidi_control(c) {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect()
+}
+
 /// Sanitizes an artifact path so zero host paths or secrets appear in SARIF (`K-INV-12`).
 pub fn sanitize_sarif_uri(raw: &str) -> String {
     let norm = raw.replace('\\', "/");
-    let has_host_prefix = norm.starts_with("/Users/")
-        || norm.starts_with("/home/")
-        || norm.starts_with("/tmp/")
-        || norm.starts_with("/var/folders/")
-        || (norm.len() >= 3 && norm.as_bytes()[1] == b':' && norm.as_bytes()[2] == b'/');
+    let has_host_prefix = norm.starts_with('/')
+        || (norm.len() >= 3
+            && norm.as_bytes()[0].is_ascii_alphabetic()
+            && norm.as_bytes()[1] == b':'
+            && norm.as_bytes()[2] == b'/');
     let candidate = if has_host_prefix {
         let mut anchored: Option<&str> = None;
         for anchor in ["/stdlib/", "/crates/", "/examples/", "/bench/", "/design/"] {
@@ -122,10 +144,7 @@ pub fn sanitize_sarif_uri(raw: &str) -> String {
     } else {
         norm.trim_start_matches("./").to_owned()
     };
-    let scrubbed = scrub_secret_text(&candidate)
-        .replace(['\n', '\r', '\t'], " ")
-        .trim()
-        .to_owned();
+    let scrubbed = sanitize_single_line_text(&candidate).trim().to_owned();
     if scrubbed.is_empty() {
         "module.sn".to_owned()
     } else {
@@ -155,7 +174,7 @@ fn push_result(
     line: usize,
     col: usize,
 ) {
-    let safe_msg = scrub_secret_text(message).replace(['\n', '\r', '\t'], " ");
+    let safe_msg = sanitize_single_line_text(message);
     let start_line = line.max(1);
     let start_col = col.max(1);
     results.push(format!(
@@ -308,4 +327,34 @@ pub fn to_sarif_multi(items: &[(&ModuleVerifyReport, &str)]) -> String {
 /// Renders a [`ModuleVerifyReport`] as a deterministic **SARIF 2.1.0** JSON document.
 pub fn to_sarif(report: &ModuleVerifyReport, artifact_uri: &str) -> String {
     to_sarif_multi(&[(report, artifact_uri)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_sarif_uri_strips_all_absolute_host_paths_controls_and_bidi() {
+        assert_eq!(
+            sanitize_sarif_uri("/private/tmp/secret-user/demo.sn"),
+            "demo.sn"
+        );
+        assert_eq!(
+            sanitize_sarif_uri("/root/workspace/crates/foo/src/lib.sn"),
+            "crates/foo/src/lib.sn"
+        );
+        assert_eq!(sanitize_sarif_uri("//corp-fs/share/secret.sn"), "secret.sn");
+        assert_eq!(
+            sanitize_sarif_uri(r"D:\Users\dev\crates\demo\main.sn"),
+            "crates/demo/main.sn"
+        );
+        assert_eq!(
+            sanitize_sarif_uri("stdlib/a\u{202E}b\x1B[31m.sn"),
+            "stdlib/ab[31m.sn"
+        );
+        assert_eq!(
+            sanitize_single_line_text("err\x1B\u{202E}\nnext"),
+            "err next"
+        );
+    }
 }
