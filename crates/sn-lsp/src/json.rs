@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 const MAX_JSON_DEPTH: usize = 128;
+const MAX_JSON_INPUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_JSON_NODES: usize = 500_000;
 
 /// Owned JSON value tree with deterministic sorted object keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,9 +73,16 @@ impl Json {
 
 /// Parses an RFC 8259 JSON document into a [`Json`] value tree.
 pub fn parse_json(input: &str) -> Result<Json, String> {
+    if input.len() > MAX_JSON_INPUT_BYTES {
+        return Err(format!(
+            "JSON input exceeds {MAX_JSON_INPUT_BYTES} byte limit ({} bytes).",
+            input.len()
+        ));
+    }
     let mut parser = Parser {
         bytes: input.as_bytes(),
         pos: 0,
+        nodes: 0,
     };
     let val = parser.parse_value(0)?;
     parser.skip_ws();
@@ -147,6 +156,7 @@ fn write_json_str(s: &str, out: &mut String) {
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    nodes: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -173,6 +183,12 @@ impl<'a> Parser<'a> {
     fn parse_value(&mut self, depth: usize) -> Result<Json, String> {
         if depth > MAX_JSON_DEPTH {
             return Err("JSON nesting depth exceeded maximum (128).".to_owned());
+        }
+        self.nodes = self.nodes.saturating_add(1);
+        if self.nodes > MAX_JSON_NODES {
+            return Err(format!(
+                "JSON node count exceeded maximum ({MAX_JSON_NODES})."
+            ));
         }
         self.skip_ws();
         let Some(b) = self.peek() else {
@@ -218,8 +234,12 @@ impl<'a> Parser<'a> {
             self.pos += 1;
         }
         let digits_start = self.pos;
-        while let Some(b'0'..=b'9') = self.peek() {
+        if self.peek() == Some(b'0') {
             self.pos += 1;
+        } else {
+            while let Some(b'0'..=b'9') = self.peek() {
+                self.pos += 1;
+            }
         }
         if self.pos == digits_start {
             return Err(format!("Expected digit at position {}.", self.pos));
@@ -265,6 +285,12 @@ impl<'a> Parser<'a> {
             let parsed = full
                 .parse::<f64>()
                 .map_err(|_| format!("Invalid JSON number '{full}'."))?;
+            if !parsed.is_finite()
+                || parsed < i64::MIN as f64
+                || parsed >= 9_223_372_036_854_775_808.0
+            {
+                return Err(format!("JSON number out of i64 range: '{full}'."));
+            }
             Ok(parsed as i64)
         } else {
             text.parse::<i64>()
@@ -317,10 +343,13 @@ impl<'a> Parser<'a> {
                         b'u' => {
                             let code = self.parse_hex4()?;
                             if (0xD800..=0xDBFF).contains(&code) {
-                                if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                let next_end = self.pos.checked_add(2).ok_or_else(|| {
+                                    "Missing low surrogate in JSON string.".to_owned()
+                                })?;
+                                if self.bytes.get(self.pos..next_end) != Some(b"\\u") {
                                     return Err("Missing low surrogate in JSON string.".to_owned());
                                 }
-                                self.pos += 2;
+                                self.pos = next_end;
                                 let low = self.parse_hex4()?;
                                 if !(0xDC00..=0xDFFF).contains(&low) {
                                     return Err("Invalid low surrogate in JSON string.".to_owned());
@@ -410,5 +439,32 @@ impl<'a> Parser<'a> {
                 _ => return Err(format!("Expected ',' or '}}' at position {}.", self.pos)),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_json_caps_nodes_and_rejects_leading_zeros_and_non_finite_floats() {
+        assert!(parse_json("01").is_err());
+        assert!(parse_json("-01").is_err());
+        assert!(parse_json("1e500").is_err());
+        assert!(parse_json("-1e500").is_err());
+        assert!(parse_json("1e20").is_err());
+        assert_eq!(parse_json("0").ok(), Some(Json::Number(0)));
+        assert_eq!(parse_json("1.5e2").ok(), Some(Json::Number(150)));
+
+        let mut huge = String::with_capacity(MAX_JSON_NODES * 2 + 16);
+        huge.push('[');
+        for i in 0..=MAX_JSON_NODES {
+            if i > 0 {
+                huge.push(',');
+            }
+            huge.push('0');
+        }
+        huge.push(']');
+        assert!(parse_json(&huge).is_err());
     }
 }
