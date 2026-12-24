@@ -6,10 +6,242 @@ use srx_sn::ir::TargetProfile;
 use srx_sn::pkg;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read as _, Write as _};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const DEPOT_FILENAME: &str = "sn.depot.yaml";
+const MAX_DEPOT_YAML_BYTES: usize = 16 * 1024 * 1024;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NOFOLLOW: i32 = 0x20000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x800;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
+fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    fs::create_dir_all(dir).map_err(|e| format!("Failed creating '{}': {e}", dir.display()))?;
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(format!(
+            "Refusing to use symlink or non-directory '{}'.",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
+fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let pre = fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+        return Err(format!(
+            "Refusing to read symlink or non-regular file '{}'.",
+            path.display()
+        ));
+    }
+    if pre.len() > max_bytes as u64 {
+        return Err(format!(
+            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
+            path.display(),
+            pre.len()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Failed opening '{}': {e}", path.display()))?;
+    let post = file
+        .metadata()
+        .map_err(|e| format!("Failed stating '{}': {e}", path.display()))?;
+    if !post.file_type().is_file() {
+        return Err(format!(
+            "Opened descriptor '{}' is not a regular file.",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if pre.dev() != post.dev() || pre.ino() != post.ino() {
+            return Err(format!(
+                "File '{}' changed identity while opening.",
+                path.display()
+            ));
+        }
+    }
+    if post.len() > max_bytes as u64 {
+        return Err(format!(
+            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
+            path.display(),
+            post.len()
+        ));
+    }
+    let cap = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::with_capacity((post.len() as usize).min(max_bytes));
+    file.take(cap)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
+    if buf.len() > max_bytes {
+        return Err(format!(
+            "File '{}' exceeded {max_bytes} byte cap while reading.",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
+
+fn check_target_not_symlink(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "Refusing to overwrite symlink or non-regular path '{}'.",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Failed inspecting '{}': {err}", path.display())),
+    }
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        ensure_safe_dir_nofollow(parent)?;
+    }
+    check_target_not_symlink(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let base = path.file_name().and_then(|s| s.to_str()).unwrap_or("depot");
+    let pid = std::process::id();
+    let mut opened = None;
+    for _ in 0..64u32 {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{base}.tmp.{pid}.{seq}"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600)
+                .custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+        }
+        match opts.open(&tmp) {
+            Ok(file) => {
+                opened = Some((tmp, file));
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(format!(
+                    "Failed creating temp file '{}': {err}",
+                    tmp.display()
+                ));
+            }
+        }
+    }
+    let Some((tmp, mut file)) = opened else {
+        return Err(format!(
+            "Failed allocating unique temp file for '{}'.",
+            path.display()
+        ));
+    };
+    let write_res = (|| -> Result<(), String> {
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("Failed stating temp file '{}': {e}", tmp.display()))?;
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "Temp file '{}' is not a regular file.",
+                tmp.display()
+            ));
+        }
+        file.write_all(bytes)
+            .map_err(|e| format!("Failed writing '{}': {e}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed syncing '{}': {e}", tmp.display()))?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = check_target_not_symlink(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Failed committing '{}' -> '{}': {err}",
+            tmp.display(),
+            path.display()
+        ));
+    }
+    Ok(())
+}
 
 /// One pinned package materialized inside an air-gapped offline depot.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,8 +414,7 @@ pub fn resolve_closure(
         }
     }
 
-    fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("Failed creating '{}': {e}", dest_dir.display()))?;
+    ensure_safe_dir_nofollow(dest_dir)?;
 
     let mut packages = Vec::with_capacity(topo_order.len());
     for pkg_name in &topo_order {
@@ -209,16 +440,24 @@ pub fn resolve_closure(
     };
     let rendered = render_depot_yaml(&depot);
     let depot_path = dest_dir.join(DEPOT_FILENAME);
-    fs::write(&depot_path, rendered)
-        .map_err(|e| format!("Failed writing '{}': {e}", depot_path.display()))?;
+    write_atomic_nofollow(&depot_path, rendered.as_bytes())?;
     Ok(depot)
 }
 
 /// Verifies every materialized package in `depot_dir` against `sn.depot.yaml` and `sn.lock`.
 pub fn verify_depot(depot_dir: &Path) -> Result<DepotManifest, String> {
+    let dir_meta = fs::symlink_metadata(depot_dir)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", depot_dir.display()))?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Err(format!(
+            "Refusing to verify symlink or non-directory depot '{}'.",
+            depot_dir.display()
+        ));
+    }
     let depot_path = depot_dir.join(DEPOT_FILENAME);
-    let raw = fs::read_to_string(&depot_path)
-        .map_err(|e| format!("Failed reading '{}': {e}", depot_path.display()))?;
+    let raw_bytes = read_regular_file_capped(&depot_path, MAX_DEPOT_YAML_BYTES)?;
+    let raw = String::from_utf8(raw_bytes)
+        .map_err(|e| format!("Invalid UTF-8 in '{}': {e}", depot_path.display()))?;
     let depot = parse_depot_yaml(&raw)?;
     if depot.schema_version != 1 {
         return Err(format!(
@@ -235,10 +474,27 @@ pub fn verify_depot(depot_dir: &Path) -> Result<DepotManifest, String> {
         if entry.dir_name.contains('/') {
             return Err(format!("Unsafe depot dir_name '{}'.", entry.dir_name));
         }
-        let manifest_path = depot_dir.join(&entry.dir_name).join("sn.toml");
-        if !manifest_path.is_file() {
+        let pkg_dir = depot_dir.join(&entry.dir_name);
+        let pkg_meta = fs::symlink_metadata(&pkg_dir)
+            .map_err(|e| format!("Failed inspecting '{}': {e}", pkg_dir.display()))?;
+        if pkg_meta.file_type().is_symlink() || !pkg_meta.file_type().is_dir() {
             return Err(format!(
+                "Refusing symlink or non-directory package dir '{}'.",
+                pkg_dir.display()
+            ));
+        }
+        let manifest_path = pkg_dir.join("sn.toml");
+        let manifest_meta = fs::symlink_metadata(&manifest_path).map_err(|_| {
+            format!(
                 "Missing materialized manifest '{}' for {}@{}.",
+                manifest_path.display(),
+                entry.name,
+                entry.version
+            )
+        })?;
+        if manifest_meta.file_type().is_symlink() || !manifest_meta.file_type().is_file() {
+            return Err(format!(
+                "Refusing symlink or non-regular manifest '{}' for {}@{}.",
                 manifest_path.display(),
                 entry.name,
                 entry.version
@@ -362,4 +618,58 @@ fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
         root_version,
         packages,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "sn-reg-resolver-{tag}-{}-{nanos}-{seq}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn verify_depot_rejects_missing_or_empty_depot() -> Result<(), String> {
+        let dir = unique_temp_dir("empty");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        fs::write(
+            dir.join(DEPOT_FILENAME),
+            "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n",
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(verify_depot(&dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_depot_rejects_symlink_depot_and_manifest() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_temp_dir("symlink");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let real_depot = dir.join("real");
+        fs::create_dir_all(&real_depot).map_err(|e| e.to_string())?;
+        let sym_depot = dir.join("sym_depot");
+        symlink(&real_depot, &sym_depot).map_err(|e| e.to_string())?;
+        assert!(verify_depot(&sym_depot).is_err());
+
+        let outside = dir.join("outside.yaml");
+        fs::write(&outside, "schema_version: 1\n").map_err(|e| e.to_string())?;
+        symlink(&outside, real_depot.join(DEPOT_FILENAME)).map_err(|e| e.to_string())?;
+        assert!(verify_depot(&real_depot).is_err());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }
