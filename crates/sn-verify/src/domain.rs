@@ -149,11 +149,12 @@ impl Interval {
         if self.is_empty() || other.is_empty() || other.contains(0) {
             return Self::top();
         }
-        let max_abs = other
+        let max_abs_u = other
             .lo
-            .saturating_abs()
-            .max(other.hi.saturating_abs())
+            .unsigned_abs()
+            .max(other.hi.unsigned_abs())
             .saturating_sub(1);
+        let max_abs = i128::try_from(max_abs_u).unwrap_or(i128::MAX);
         if self.lo >= 0 {
             Self::new(0, max_abs.min(self.hi))
         } else {
@@ -186,10 +187,20 @@ impl Interval {
         {
             return Self::top();
         }
-        let s_lo = u32::try_from(rhs.lo).unwrap_or(63);
-        let s_hi = u32::try_from(rhs.hi).unwrap_or(63);
-        let lo = self.lo.checked_shl(s_lo).unwrap_or(0);
-        let hi = self.hi.checked_shl(s_hi).unwrap_or(i128::MAX / 4);
+        let Ok(s_lo) = u32::try_from(rhs.lo) else {
+            return Self::top();
+        };
+        let Ok(s_hi) = u32::try_from(rhs.hi) else {
+            return Self::top();
+        };
+        let factor_lo = 1_i128 << s_lo;
+        let factor_hi = 1_i128 << s_hi;
+        let (Some(lo), Some(hi)) = (
+            self.lo.checked_mul(factor_lo),
+            self.hi.checked_mul(factor_hi),
+        ) else {
+            return Self::top();
+        };
         if lo <= hi {
             return Self::new(lo, hi);
         }
@@ -741,6 +752,18 @@ impl RelEnv {
                             }
                         }
                     }
+                } else if matches!(op, BinOp::Shl) {
+                    match self.expr_signedness(lhs, consts) {
+                        Some(signed) => {
+                            let (wrapped, _) = wrap_interval_64(iv, signed);
+                            iv = wrapped;
+                        }
+                        None => {
+                            if !iv.is_empty() && !(iv.lo >= 0 && iv.hi <= i128::from(i64::MAX)) {
+                                iv = Interval::new(i128::from(i64::MIN), i128::from(u64::MAX));
+                            }
+                        }
+                    }
                 }
                 (iv, form)
             }
@@ -1229,5 +1252,44 @@ pub fn expr_to_path(expr: &Expr) -> Option<String> {
             Some(format!("{base}.{name}"))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod soundness_tests {
+    use super::*;
+    use srx_sn::frontend::Span;
+
+    #[test]
+    fn iv_shl_does_not_unsoundly_wrap_high_bits() {
+        let lhs = Interval::new(0, (1_i128 << 65) + 1);
+        let rhs = Interval::singleton(63);
+        let shifted = lhs.iv_shl(rhs);
+        assert_eq!(shifted, Interval::top());
+    }
+
+    #[test]
+    fn iv_rem_covers_i128_max_when_divisor_includes_i128_min() {
+        let lhs = Interval::new(0, i128::MAX);
+        let rhs = Interval::new(i128::MIN, -1);
+        let rem = lhs.iv_rem(rhs);
+        assert!(rem.contains(i128::MAX % i128::MIN));
+    }
+
+    #[test]
+    fn eval_interval_signed_shl_preserves_negative_range() {
+        let mut env = RelEnv::default();
+        let i64_iv = Interval::new(i128::from(i64::MIN), i128::from(i64::MAX));
+        env.set_ty_bound("x", i64_iv);
+        env.set_var("x", Interval::new(-4, 4), None);
+        let sp = Span::single(1, 1);
+        let expr = Expr::Bin {
+            op: BinOp::Shl,
+            lhs: Box::new(Expr::Ident("x".to_owned(), sp)),
+            rhs: Box::new(Expr::Int(1, sp)),
+            span: sp,
+        };
+        let (iv, _) = env.eval_interval(&expr, &BTreeMap::new());
+        assert!(iv.contains(-8));
     }
 }
