@@ -6,8 +6,122 @@ use crate::ir::{self, ModuleIr};
 use crate::sha256::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
+
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_MODULE_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_LOCKFILE_BYTES: u64 = 4 * 1024 * 1024;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "path '{}' must be a regular non-symlink file",
+            path.display()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    let fmeta = file.metadata().map_err(|e| e.to_string())?;
+    if !fmeta.file_type().is_file() {
+        return Err(format!("path '{}' is not a regular file", path.display()));
+    }
+    if fmeta.len() > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let bytes = read_regular_capped(path, max_bytes)?;
+    String::from_utf8(bytes).map_err(|e| format!("invalid UTF-8: {e}"))
+}
 
 /// Dependency entry inside `[dependencies]` of `sn.toml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -369,7 +483,7 @@ fn load_dep_package(
         parent_pkg.root_dir.join(&dep_spec.path)
     };
     let dep_manifest_path = dep_root.join("sn.toml");
-    let raw = fs::read_to_string(&dep_manifest_path).map_err(|e| {
+    let raw = read_regular_utf8_capped(&dep_manifest_path, MAX_MANIFEST_BYTES).map_err(|e| {
         pkg_diag(
             "MOD_NOT_FOUND",
             caller_file,
@@ -783,15 +897,16 @@ pub fn load_package_with_overlays(
     };
     let depot_ref = depot_ctx.as_ref();
     let manifest_file_str = manifest_path.display().to_string();
-    let manifest_raw = fs::read_to_string(manifest_path).map_err(|e| {
-        vec![pkg_diag(
-            "MOD_MANIFEST",
-            &manifest_file_str,
-            Span::single(1, 1),
-            format!("Failed reading manifest '{}': {e}", manifest_path.display()),
-            FixKind::Mechanical,
-        )]
-    })?;
+    let manifest_raw =
+        read_regular_utf8_capped(manifest_path, MAX_MANIFEST_BYTES).map_err(|e| {
+            vec![pkg_diag(
+                "MOD_MANIFEST",
+                &manifest_file_str,
+                Span::single(1, 1),
+                format!("Failed reading manifest '{}': {e}", manifest_path.display()),
+                FixKind::Mechanical,
+            )]
+        })?;
     let manifest_sha256 = sha256_hex(manifest_raw.as_bytes());
     let manifest = parse_manifest(&manifest_raw).map_err(|e| {
         vec![pkg_diag(
@@ -839,7 +954,7 @@ pub fn load_package_with_overlays(
             .or_else(|| overlays.get(&file_path));
         let raw_source = match overlay_source {
             Some(s) => s.clone(),
-            None => match fs::read_to_string(&file_path) {
+            None => match read_regular_utf8_capped(&file_path, MAX_MODULE_SOURCE_BYTES) {
                 Ok(s) => s,
                 Err(e) => {
                     errs.push(pkg_diag(
@@ -1716,7 +1831,7 @@ pub fn check_package_with_overlays(
 /// Returns the `SHA-256` hex digest of `sn.lock` under `root_dir`, or `"none"` if absent.
 pub fn lockfile_digest_or_none(root_dir: &Path) -> String {
     let lock_path = root_dir.join("sn.lock");
-    match fs::read(&lock_path) {
+    match read_regular_capped(&lock_path, MAX_LOCKFILE_BYTES) {
         Ok(bytes) => sha256_hex(&bytes),
         Err(_) => "none".to_owned(),
     }
@@ -1777,4 +1892,54 @@ pub fn verify_lockfile(lock_text: &str, actual: &PackageLock) -> Result<(), Stri
         }
     }
     Err("sn.lock drift: module count or manifest hash changed.".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "srx-sn-pkg-{tag}-{}-{nanos}-{seq}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn read_regular_utf8_capped_enforces_byte_limit() {
+        let dir = unique_temp_dir("cap");
+        let _ = fs::create_dir_all(&dir);
+        let file = dir.join("sn.toml");
+        let _ = fs::write(&file, "name = \"demo\"\n");
+        assert!(read_regular_utf8_capped(&file, 64).is_ok());
+        assert!(read_regular_utf8_capped(&file, 4).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lockfile_and_manifest_reads_reject_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_temp_dir("sym");
+        let _ = fs::create_dir_all(&dir);
+        let outside = dir.join("outside.txt");
+        let _ = fs::write(&outside, "secret");
+        let pkg_dir = dir.join("pkg");
+        let _ = fs::create_dir_all(&pkg_dir);
+        let _ = symlink(&outside, pkg_dir.join("sn.lock"));
+        let _ = symlink(&outside, pkg_dir.join("sn.toml"));
+
+        assert_eq!(lockfile_digest_or_none(&pkg_dir), "none");
+        assert!(load_package(&pkg_dir.join("sn.toml")).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
