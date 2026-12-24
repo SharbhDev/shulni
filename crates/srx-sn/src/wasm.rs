@@ -9,8 +9,10 @@ use crate::frontend::{AssignOp, BinOp, Diagnostic, Effect, Expr, FixKind, Span, 
 use crate::ir::{ContractIr, ContractKind, EnumIr, ExternIr, FnIr, IrTy, ModuleIr, StructIr};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Binary WebAssembly, `WASI 0.3` `WIT` capability interface, and source-map artifacts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -726,23 +728,185 @@ pub fn emit_wasm_with_options(
     })
 }
 
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn validate_artifact_stem(crate_name: &str) -> Result<(), String> {
+    if crate_name.is_empty()
+        || crate_name.len() > 128
+        || crate_name == "."
+        || crate_name == ".."
+        || crate_name
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c == '\0' || c.is_control())
+    {
+        return Err(format!(
+            "Invalid wasm artifact crate_name '{crate_name}': must be a safe single filename stem"
+        ));
+    }
+    Ok(())
+}
+
+fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(format!(
+                    "Output directory '{}' must be a regular non-symlink directory",
+                    dir.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Failed inspecting '{}': {e}", dir.display())),
+    }
+}
+
+fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "Artifact path '{}' must be a regular non-symlink file",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Failed inspecting '{}': {e}", path.display())),
+    }
+}
+
+fn write_regular_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    reject_symlink_or_nonfile(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    reject_symlink_dir(parent)?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("wasm");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("Failed creating temp file '{}': {e}", tmp.display()))?;
+    let fmeta = file.metadata().map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed stating temp file '{}': {e}", tmp.display())
+    })?;
+    if !fmeta.file_type().is_file() {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Temp file '{}' is not a regular file",
+            tmp.display()
+        ));
+    }
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed writing '{}': {e}", path.display()));
+    }
+    drop(file);
+    if let Err(e) = reject_symlink_or_nonfile(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed replacing '{}': {e}", path.display())
+    })
+}
+
 /// Writes `.wasm`, `.wit`, and `.map.yaml` artifacts under `out_dir`.
 pub fn write_wasm_artifacts(
     artifacts: &WasmArtifacts,
     out_dir: &Path,
     crate_name: &str,
 ) -> Result<(), String> {
+    validate_artifact_stem(crate_name)?;
+    reject_symlink_dir(out_dir)?;
     fs::create_dir_all(out_dir)
         .map_err(|e| format!("Failed creating out_dir '{}': {e}", out_dir.display()))?;
+    reject_symlink_dir(out_dir)?;
     let wasm_path = out_dir.join(format!("{crate_name}.wasm"));
     let wit_path = out_dir.join(format!("{crate_name}.wit"));
     let map_path = out_dir.join(format!("{crate_name}.wasm.map.yaml"));
-    fs::write(&wasm_path, &artifacts.wasm_bytes)
-        .map_err(|e| format!("Failed writing '{}': {e}", wasm_path.display()))?;
-    fs::write(&wit_path, &artifacts.wit_source)
-        .map_err(|e| format!("Failed writing '{}': {e}", wit_path.display()))?;
-    fs::write(&map_path, &artifacts.source_map_yaml)
-        .map_err(|e| format!("Failed writing '{}': {e}", map_path.display()))?;
+    write_regular_atomic(&wasm_path, &artifacts.wasm_bytes)?;
+    write_regular_atomic(&wit_path, artifacts.wit_source.as_bytes())?;
+    write_regular_atomic(&map_path, artifacts.source_map_yaml.as_bytes())?;
     Ok(())
 }
 
@@ -3544,4 +3708,84 @@ fn lower_function<'a>(
 
     errs.extend(em.errors);
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "srx-sn-wasm-{tag}-{}-{nanos}-{seq}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn write_wasm_artifacts_rejects_traversal_stems_and_writes_cleanly() {
+        let dir = unique_temp_dir("ok");
+        let artifacts = WasmArtifacts {
+            wasm_bytes: vec![0x00, 0x61, 0x73, 0x6D],
+            wit_source: "package demo:app@0.1.0;\n".to_owned(),
+            source_map_yaml: "schema_version: 2\n".to_owned(),
+        };
+        for bad in ["", ".", "..", "../escape", "a/b", "a\\b", "bad\0name"] {
+            assert!(
+                write_wasm_artifacts(&artifacts, &dir, bad).is_err(),
+                "expected rejection for '{bad:?}'"
+            );
+        }
+        assert!(write_wasm_artifacts(&artifacts, &dir, "demo_mod").is_ok());
+        assert_eq!(
+            fs::read(dir.join("demo_mod.wasm")).ok().as_deref(),
+            Some(&[0x00, 0x61, 0x73, 0x6D][..])
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("demo_mod.wit")).ok().as_deref(),
+            Some("package demo:app@0.1.0;\n")
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("demo_mod.wasm.map.yaml"))
+                .ok()
+                .as_deref(),
+            Some("schema_version: 2\n")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_wasm_artifacts_rejects_symlink_target_and_symlink_dir() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_temp_dir("sym");
+        let _ = fs::create_dir_all(&dir);
+        let outside = dir.join("outside.txt");
+        let _ = fs::write(&outside, b"keep");
+        let out_dir = dir.join("out");
+        let _ = fs::create_dir_all(&out_dir);
+        let _ = symlink(&outside, out_dir.join("mod.wasm"));
+
+        let artifacts = WasmArtifacts {
+            wasm_bytes: vec![1, 2, 3],
+            wit_source: "wit".to_owned(),
+            source_map_yaml: "map".to_owned(),
+        };
+        assert!(write_wasm_artifacts(&artifacts, &out_dir, "mod").is_err());
+        assert_eq!(fs::read(&outside).ok().as_deref(), Some(&b"keep"[..]));
+
+        let sym_dir = dir.join("sym_out");
+        let _ = symlink(&out_dir, &sym_dir);
+        assert!(write_wasm_artifacts(&artifacts, &sym_dir, "fresh").is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
