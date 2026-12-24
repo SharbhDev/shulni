@@ -4,8 +4,253 @@ use crate::bundle::{self, BundleSummary};
 use srx_sn::ir::TargetProfile;
 use srx_sn::sha256::sha256_hex;
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const MAX_INDEX_YAML_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BUNDLE_BLOB_BYTES: usize = 64 * 1024 * 1024;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NOFOLLOW: i32 = 0x20000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0x800;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NONBLOCK: i32 = 0;
+
+fn validate_sha256_hex(sha256: &str) -> Result<(), String> {
+    if sha256.len() != 64
+        || !sha256
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(format!("Invalid SHA-256 digest '{sha256}'."));
+    }
+    Ok(())
+}
+
+fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    fs::create_dir_all(dir).map_err(|e| format!("Failed creating '{}': {e}", dir.display()))?;
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(format!(
+            "Refusing to use symlink or non-directory '{}'.",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
+fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let pre = fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+        return Err(format!(
+            "Refusing to read symlink or non-regular file '{}'.",
+            path.display()
+        ));
+    }
+    if pre.len() > max_bytes as u64 {
+        return Err(format!(
+            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
+            path.display(),
+            pre.len()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Failed opening '{}': {e}", path.display()))?;
+    let post = file
+        .metadata()
+        .map_err(|e| format!("Failed stating '{}': {e}", path.display()))?;
+    if !post.file_type().is_file() {
+        return Err(format!(
+            "Opened descriptor '{}' is not a regular file.",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if pre.dev() != post.dev() || pre.ino() != post.ino() {
+            return Err(format!(
+                "File '{}' changed identity while opening.",
+                path.display()
+            ));
+        }
+    }
+    if post.len() > max_bytes as u64 {
+        return Err(format!(
+            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
+            path.display(),
+            post.len()
+        ));
+    }
+    let cap = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::with_capacity((post.len() as usize).min(max_bytes));
+    file.take(cap)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
+    if buf.len() > max_bytes {
+        return Err(format!(
+            "File '{}' exceeded {max_bytes} byte cap while reading.",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
+
+fn check_target_not_symlink(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "Refusing to overwrite symlink or non-regular path '{}'.",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Failed inspecting '{}': {err}", path.display())),
+    }
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        ensure_safe_dir_nofollow(parent)?;
+    }
+    check_target_not_symlink(path)?;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let base_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("registry");
+    let pid = std::process::id();
+    let mut opened = None;
+    for _ in 0..64u32 {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = parent.join(format!(".{base_name}.tmp.{pid}.{seq}"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600)
+                .custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+        }
+        match opts.open(&tmp_path) {
+            Ok(file) => {
+                opened = Some((tmp_path, file));
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(format!(
+                    "Failed creating temp file '{}': {err}",
+                    tmp_path.display()
+                ));
+            }
+        }
+    }
+    let Some((tmp_path, mut file)) = opened else {
+        return Err(format!(
+            "Failed allocating unique temp file for '{}'.",
+            path.display()
+        ));
+    };
+    let write_res = (|| -> Result<(), String> {
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("Failed stating temp file '{}': {e}", tmp_path.display()))?;
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "Temp file '{}' is not a regular file.",
+                tmp_path.display()
+            ));
+        }
+        file.write_all(bytes)
+            .map_err(|e| format!("Failed writing '{}': {e}", tmp_path.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed syncing '{}': {e}", tmp_path.display()))?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = check_target_not_symlink(path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Failed committing '{}' -> '{}': {err}",
+            tmp_path.display(),
+            path.display()
+        ));
+    }
+    Ok(())
+}
 
 /// One immutable release entry in `index.yaml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,32 +294,37 @@ impl RegistryStore {
         self.root.join("index.yaml")
     }
 
-    fn blob_path(&self, sha256: &str) -> PathBuf {
-        self.root
+    fn blob_path(&self, sha256: &str) -> Result<PathBuf, String> {
+        validate_sha256_hex(sha256)?;
+        Ok(self
+            .root
             .join("blobs")
             .join("sha256")
-            .join(format!("{sha256}.bundle"))
+            .join(format!("{sha256}.bundle")))
     }
 
     /// Lists all published entries sorted deterministically by `(name, version)`.
     pub fn list(&self) -> Result<Vec<RegistryEntry>, String> {
         let path = self.index_path();
-        if !path.is_file() {
-            return Ok(Vec::new());
+        match fs::symlink_metadata(&path) {
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => {
+                return Err(format!("Failed inspecting '{}': {err}", path.display()));
+            }
         }
-        let raw = fs::read_to_string(&path)
-            .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
+        let bytes = read_regular_file_capped(&path, MAX_INDEX_YAML_BYTES)?;
+        let raw = String::from_utf8(bytes)
+            .map_err(|e| format!("Failed decoding UTF-8 in '{}': {e}", path.display()))?;
         parse_index_yaml(&raw)
     }
 
     fn save_index(&self, mut entries: Vec<RegistryEntry>) -> Result<(), String> {
         entries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.version.cmp(&b.version)));
-        fs::create_dir_all(&self.root)
-            .map_err(|e| format!("Failed creating '{}': {e}", self.root.display()))?;
+        ensure_safe_dir_nofollow(&self.root)?;
         let rendered = render_index_yaml(&entries);
         let path = self.index_path();
-        fs::write(&path, rendered)
-            .map_err(|e| format!("Failed writing '{}': {e}", path.display()))?;
+        write_atomic_nofollow(&path, rendered.as_bytes())?;
         Ok(())
     }
 
@@ -99,24 +349,27 @@ impl RegistryStore {
             ));
         }
 
-        let blob_path = self.blob_path(&packed.bundle_sha256);
-        if blob_path.is_file() {
-            let existing_bytes = fs::read(&blob_path)
-                .map_err(|e| format!("Failed reading '{}': {e}", blob_path.display()))?;
-            let actual = sha256_hex(&existing_bytes);
-            if actual != packed.bundle_sha256 {
+        let blob_path = self.blob_path(&packed.bundle_sha256)?;
+        match fs::symlink_metadata(&blob_path) {
+            Ok(_) => {
+                let existing_bytes = read_regular_file_capped(&blob_path, MAX_BUNDLE_BLOB_BYTES)?;
+                let actual = sha256_hex(&existing_bytes);
+                if actual != packed.bundle_sha256 {
+                    return Err(format!(
+                        "Existing blob '{}' failed integrity check (got {actual}).",
+                        blob_path.display()
+                    ));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                write_atomic_nofollow(&blob_path, &packed.bundle_bytes)?;
+            }
+            Err(err) => {
                 return Err(format!(
-                    "Existing blob '{}' failed integrity check (got {actual}).",
+                    "Failed inspecting '{}': {err}",
                     blob_path.display()
                 ));
             }
-        } else {
-            if let Some(parent) = blob_path.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed creating '{}': {e}", parent.display()))?;
-            }
-            fs::write(&blob_path, &packed.bundle_bytes)
-                .map_err(|e| format!("Failed writing '{}': {e}", blob_path.display()))?;
         }
 
         let entry = RegistryEntry {
@@ -151,9 +404,8 @@ impl RegistryStore {
                 "Package {name}@{version} is yanked (pass --allow-yanked to override)."
             ));
         }
-        let blob_path = self.blob_path(&entry.sha256);
-        let bytes = fs::read(&blob_path)
-            .map_err(|e| format!("Failed reading blob '{}': {e}", blob_path.display()))?;
+        let blob_path = self.blob_path(&entry.sha256)?;
+        let bytes = read_regular_file_capped(&blob_path, MAX_BUNDLE_BLOB_BYTES)?;
         Ok((entry, bytes))
     }
 
@@ -186,12 +438,18 @@ impl RegistryStore {
         let mut verified = 0usize;
         let mut failures = Vec::new();
         for entry in &entries {
-            let blob_path = self.blob_path(&entry.sha256);
-            let bytes = match fs::read(&blob_path) {
+            let blob_path = match self.blob_path(&entry.sha256) {
+                Ok(p) => p,
+                Err(err) => {
+                    failures.push(format!("{}@{}: {err}", entry.name, entry.version));
+                    continue;
+                }
+            };
+            let bytes = match read_regular_file_capped(&blob_path, MAX_BUNDLE_BLOB_BYTES) {
                 Ok(b) => b,
                 Err(e) => {
                     failures.push(format!(
-                        "{}@{}: missing blob ({e})",
+                        "{}@{}: missing or unsafe blob ({e})",
                         entry.name, entry.version
                     ));
                     continue;
@@ -303,4 +561,81 @@ fn parse_index_yaml(yaml: &str) -> Result<Vec<RegistryEntry>, String> {
         entries.push(last);
     }
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "sn-reg-store-{tag}-{}-{nanos}-{seq}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn rejects_path_traversal_and_malformed_sha256_in_index() -> Result<(), String> {
+        let root = unique_temp_dir("traversal");
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let crafted = "\
+schema_version: 1
+entries:
+  - name: \"evil\"
+    version: \"0.1.0\"
+    sha256: \"../../../../etc/passwd\"
+    manifest_sha256: \"0\"
+    lock_sha256: \"0\"
+    module_count: 1
+    mcu_ready: true
+    yanked: false
+";
+        fs::write(root.join("index.yaml"), crafted).map_err(|e| e.to_string())?;
+        let store = RegistryStore::open(root.clone());
+        let read_err = store.read_bundle_bytes("evil", "0.1.0", true);
+        assert!(read_err.is_err());
+        let audit = store.audit_all()?;
+        assert_eq!(audit.total_entries, 1);
+        assert_eq!(audit.verified, 0);
+        assert_eq!(audit.failures.len(), 1);
+        assert!(validate_sha256_hex("A".repeat(64).as_str()).is_err());
+        assert!(validate_sha256_hex("0".repeat(63).as_str()).is_err());
+        assert!(validate_sha256_hex("0".repeat(64).as_str()).is_ok());
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_index_and_symlink_blob() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let root = unique_temp_dir("symlink");
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let outside = root.join("outside.yaml");
+        fs::write(&outside, "schema_version: 1\nentries:\n").map_err(|e| e.to_string())?;
+        symlink(&outside, root.join("index.yaml")).map_err(|e| e.to_string())?;
+        let store = RegistryStore::open(root.clone());
+        assert!(store.list().is_err());
+        assert!(store.save_index(Vec::new()).is_err());
+
+        let _ = fs::remove_file(root.join("index.yaml"));
+        let digest = "a".repeat(64);
+        let index = format!(
+            "schema_version: 1\nentries:\n  - name: \"sym\"\n    version: \"0.1.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+        );
+        fs::write(root.join("index.yaml"), index).map_err(|e| e.to_string())?;
+        let blobs_dir = root.join("blobs").join("sha256");
+        fs::create_dir_all(&blobs_dir).map_err(|e| e.to_string())?;
+        symlink(&outside, blobs_dir.join(format!("{digest}.bundle"))).map_err(|e| e.to_string())?;
+        assert!(store.read_bundle_bytes("sym", "0.1.0", true).is_err());
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
 }
