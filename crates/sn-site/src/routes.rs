@@ -8,7 +8,6 @@ use crate::markdown::{html_escape, render_markdown_doc};
 use crate::theme::icon;
 use crate::waves::{CompiledWaveModule, WaveBundle};
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 const GH_PAGES_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
@@ -701,7 +700,7 @@ pub fn emit_site(
     let mut sitemap_urls = Vec::new();
     for (route, html) in &pages {
         if route == "/404.html" {
-            fs::write(out_dir.join("404.html"), html)?;
+            crate::manifest::write_regular_atomic(&out_dir.join("404.html"), html.as_bytes())?;
             continue;
         }
         let rel_dir = route.trim_matches('/');
@@ -710,8 +709,8 @@ pub fn emit_site(
         } else {
             out_dir.join(rel_dir)
         };
-        fs::create_dir_all(&dir)?;
-        fs::write(dir.join("index.html"), html)?;
+        crate::manifest::ensure_real_dir(&dir)?;
+        crate::manifest::write_regular_atomic(&dir.join("index.html"), html.as_bytes())?;
         sitemap_urls.push(match target {
             SiteTarget::Website => resolver.canonical(route),
             SiteTarget::GhPages => resolver.mirror_url(route),
@@ -730,9 +729,9 @@ pub fn emit_site(
     for (rel, content) in &static_files {
         let dest = out_dir.join(rel);
         if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)?;
+            crate::manifest::ensure_real_dir(parent)?;
         }
-        fs::write(&dest, content)?;
+        crate::manifest::write_regular_atomic(&dest, content.as_bytes())?;
     }
 
     Ok(pages.len())

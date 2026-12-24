@@ -3,7 +3,6 @@
 use crate::error::SiteError;
 use flate2::write::ZlibEncoder;
 use flate2::{Compression, Crc};
-use std::fs;
 use std::io::Write;
 use std::path::Path;
 
@@ -183,7 +182,7 @@ fn render_card(
 /// Writes deterministic `1200x630` OpenGraph PNG cards under `assets/og/`.
 pub fn write_route_og_cards(out_dir: &Path) -> Result<(), SiteError> {
     let dir = out_dir.join("assets/og");
-    fs::create_dir_all(&dir)?;
+    crate::manifest::ensure_real_dir(&dir)?;
     let studio = render_card(
         "SHULNI // LIVE COMPILER STUDIO",
         "SRX-SN WASM STUDIO",
@@ -195,7 +194,7 @@ pub fn write_route_og_cards(out_dir: &Path) -> Result<(), SiteError> {
             ("04 EMITTER", "ISO C11", ACCENT),
         ],
     )?;
-    fs::write(dir.join("studio.png"), studio)?;
+    crate::manifest::write_regular_atomic(&dir.join("studio.png"), &studio)?;
     let waves = render_card(
         "SHULNI // COMPILED WAVES",
         "WAVE GALLERY PROOFS",
@@ -207,13 +206,14 @@ pub fn write_route_og_cards(out_dir: &Path) -> Result<(), SiteError> {
             ("RUNTIME", "0 B JS", ACCENT),
         ],
     )?;
-    fs::write(dir.join("waves.png"), waves)?;
+    crate::manifest::write_regular_atomic(&dir.join("waves.png"), &waves)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn route_og_cards_are_deterministic_and_under_64k() {
