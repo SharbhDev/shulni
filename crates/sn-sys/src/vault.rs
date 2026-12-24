@@ -571,11 +571,10 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         salt: &[u8],
         info: &[u8],
     ) -> Result<Secret<AeadKey>, CryptoError> {
-        let shared_bytes =
+        let mut shared_bytes =
             *self.get_slot_bytes(shared.index(), shared.generation(), SlotKind::SharedSecret)?;
         let mut prk = hkdf_sha256_extract(salt, &shared_bytes);
-        let mut sb = shared_bytes;
-        zeroize_bytes(&mut sb);
+        zeroize_bytes(&mut shared_bytes);
         let mut key_out = [0u8; SLOT_SECRET_BYTES];
         let expand_res = hkdf_sha256_expand(&prk, info, &mut key_out);
         zeroize_bytes(&mut prk);
@@ -604,7 +603,8 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         if out.len() < need {
             return Err(CryptoError::BufferTooSmall);
         }
-        let key_bytes = *self.get_slot_bytes(key.index(), key.generation(), SlotKind::AeadKey)?;
+        let mut key_bytes =
+            *self.get_slot_bytes(key.index(), key.generation(), SlotKind::AeadKey)?;
         let mut nonce = [0u8; XCHACHA20_NONCE_BYTES];
         let nonce_res = self.entropy.fill_conditioned_bytes(&mut nonce);
         let res = match nonce_res {
@@ -622,8 +622,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
             }
             Err(e) => Err(e),
         };
-        let mut kb = key_bytes;
-        zeroize_bytes(&mut kb);
+        zeroize_bytes(&mut key_bytes);
         zeroize_bytes(&mut nonce);
         res
     }
@@ -682,7 +681,8 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         let mut hdr_wire = [0u8; PQC_ENVELOPE_HEADER_BYTES];
         hdr.encode(&mut hdr_wire)?;
 
-        let key_bytes = *self.get_slot_bytes(key.index(), key.generation(), SlotKind::AeadKey)?;
+        let mut key_bytes =
+            *self.get_slot_bytes(key.index(), key.generation(), SlotKind::AeadKey)?;
         let mut nonce = [0u8; XCHACHA20_NONCE_BYTES];
         let nonce_res = self.entropy.fill_conditioned_bytes(&mut nonce);
         let res = match nonce_res {
@@ -702,8 +702,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
             }
             Err(e) => Err(e),
         };
-        let mut kb = key_bytes;
-        zeroize_bytes(&mut kb);
+        zeroize_bytes(&mut key_bytes);
         zeroize_bytes(&mut nonce);
         res
     }
@@ -721,7 +720,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         self.check_aead_suite(suite)?;
         let ct_len = usize::try_from(hdr.ct_len).map_err(|_| CryptoError::VerificationFailed)?;
         let aad_len = usize::try_from(hdr.aad_len).map_err(|_| CryptoError::VerificationFailed)?;
-        if envelope.len() != PQC_ENVELOPE_HEADER_BYTES.saturating_add(ct_len)
+        if PQC_ENVELOPE_HEADER_BYTES.checked_add(ct_len) != Some(envelope.len())
             || aad.as_bytes().len() != aad_len
             || ct_len < XCHACHA20_NONCE_BYTES + XCHACHA20_TAG_BYTES
         {
@@ -771,7 +770,8 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         let mut hdr_wire = [0u8; PQC_ENVELOPE_HEADER_BYTES];
         hdr.encode(&mut hdr_wire)?;
 
-        let key_bytes = *self.get_slot_bytes(key.index(), key.generation(), SlotKind::AeadKey)?;
+        let mut key_bytes =
+            *self.get_slot_bytes(key.index(), key.generation(), SlotKind::AeadKey)?;
         let mut nonce = [0u8; XCHACHA20_NONCE_BYTES];
         let nonce_res = self.entropy.fill_conditioned_bytes(&mut nonce);
         let res = match nonce_res {
@@ -791,8 +791,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
             }
             Err(e) => Err(e),
         };
-        let mut kb = key_bytes;
-        zeroize_bytes(&mut kb);
+        zeroize_bytes(&mut key_bytes);
         zeroize_bytes(&mut nonce);
         res
     }
@@ -811,7 +810,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         self.check_aead_suite(suite)?;
         let ct_len = usize::try_from(hdr.ct_len).map_err(|_| CryptoError::VerificationFailed)?;
         let aad_len = usize::try_from(hdr.aad_len).map_err(|_| CryptoError::VerificationFailed)?;
-        if envelope.len() != PQC_ENVELOPE_HEADER_BYTES.saturating_add(ct_len)
+        if PQC_ENVELOPE_HEADER_BYTES.checked_add(ct_len) != Some(envelope.len())
             || aad.as_bytes().len() != aad_len
             || ct_len < XCHACHA20_NONCE_BYTES + XCHACHA20_TAG_BYTES
         {
@@ -864,7 +863,13 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
             return Err(CryptoError::VerificationFailed);
         }
         let mut raw = [0u8; SLOT_SECRET_BYTES];
-        let opened = self.open(suite, kek, aad, wrapped, &mut raw)?;
+        let opened = match self.open(suite, kek, aad, wrapped, &mut raw) {
+            Ok(n) => n,
+            Err(err) => {
+                zeroize_bytes(&mut raw);
+                return Err(err);
+            }
+        };
         if opened != SLOT_SECRET_BYTES {
             zeroize_bytes(&mut raw);
             return Err(CryptoError::VerificationFailed);
@@ -934,6 +939,16 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         let pk = xwing_keygen_deterministic(&seed);
         zeroize_bytes(&mut seed);
         Ok(pk)
+    }
+
+    fn zeroize_all_slots(&mut self) {
+        for slot in &mut self.slots {
+            zeroize_bytes(&mut slot.bytes);
+            slot.active = false;
+            slot.kind = SlotKind::Empty;
+            slot.generation = next_generation(slot.generation);
+        }
+        self.entropy.reset_and_reseed();
     }
 
     /// Verifies a verify-only FIPS 205 `SLH-DSA-SHAKE-192s` signature (`ADR-0010`).
@@ -1121,5 +1136,41 @@ impl<const SLOTS: usize> PqcEngine for McuStaticVault<SLOTS> {
         b: &Secret<SharedSecret>,
     ) -> Result<bool, CryptoError> {
         McuStaticVault::ct_eq_shared(self, a, b)
+    }
+}
+
+impl<const SLOTS: usize> Drop for McuStaticVault<SLOTS> {
+    fn drop(&mut self) {
+        self.zeroize_all_slots();
+    }
+}
+
+#[cfg(test)]
+mod vault_zeroize_tests {
+    use super::*;
+    use crate::entropy::STARTUP_HEALTH_SAMPLES;
+
+    #[test]
+    fn zeroize_all_slots_scrubs_active_keys_and_resets_entropy() -> Result<(), CryptoError> {
+        let mut vault = McuStaticVault::<4>::new(TargetProfile::McuRp2350, SiliconStepping::HostOs);
+        let mut samples = [0u8; STARTUP_HEALTH_SAMPLES];
+        for (i, b) in samples.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(41).wrapping_add(7);
+        }
+        vault.entropy_mut().feed_raw_slice(&samples)?;
+        let _k1 = vault.generate_aead_key()?;
+        let _k2 = vault.generate_seed32()?;
+        assert_eq!(vault.active_slots(), 2);
+        assert!(vault.slots[0].bytes.iter().any(|&b| b != 0));
+
+        vault.zeroize_all_slots();
+        assert_eq!(vault.active_slots(), 0);
+        for slot in &vault.slots {
+            assert_eq!(slot.bytes, [0u8; SLOT_SECRET_BYTES]);
+            assert!(!slot.active);
+            assert!(slot.kind == SlotKind::Empty);
+        }
+        assert!(!vault.entropy.is_ready());
+        Ok(())
     }
 }
