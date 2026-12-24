@@ -2198,3 +2198,43 @@ pub fn match_call_u8_shift_safe(x: U8) -> U64 ! {} {
     );
     Ok(())
 }
+
+#[test]
+fn v1_havocs_forwarded_mut_param_on_call() -> Result<(), String> {
+    let src = "\
+pub struct Ctr {
+    v: U64,
+}
+
+pub fn set_field(c: &mut Ctr) -> Unit ! {} {
+    c.v = 100
+}
+
+pub fn index_after_forward(c: &mut Ctr) -> U64 ! {} requires c.v < 4 {
+    let a: [U64; 4] = [1; 4]
+    set_field(c)
+    a[c.v]
+}
+
+pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v < 4 {
+    let a: [U64; 4] = [1; 4]
+    let acc: U64 = 0
+    for i in 0..n {
+        acc = acc + a[c.v]
+        set_field(c)
+    }
+    acc
+}
+";
+    let report = verify_source("mut_forward.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    for name in ["index_after_forward", "index_in_loop_with_forward"] {
+        let rep = report.find_fn(name).ok_or(format!("missing {name}"))?;
+        assert_ne!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "unsound proof across a call that gets a &mut parameter: {rep:#?}"
+        );
+    }
+    Ok(())
+}

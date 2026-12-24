@@ -104,6 +104,8 @@ struct Analyzer<'a> {
     consts: BTreeMap<String, i128>,
     var_tys: BTreeMap<String, IrTy>,
     mutated_params: BTreeSet<String>,
+    /// Names of the `&mut T` parameters; a call that gets one of them bare can write through it.
+    mut_ref_params: BTreeSet<String>,
     obligations: Vec<ObligationReport>,
     summaries: &'a BTreeMap<String, FnSummary>,
     direct_ret: Option<Interval>,
@@ -130,14 +132,16 @@ impl<'a> Analyzer<'a> {
                 consts.insert(c.name.clone(), v);
             }
         }
+        let mut_ref_params = mut_ref_params(func);
         let mut mutated_params = BTreeSet::new();
-        collect_mutated(&func.body, &mut mutated_params);
+        collect_mutated(&func.body, &mut_ref_params, &mut mutated_params);
         Self {
             module,
             func,
             consts,
             var_tys: BTreeMap::new(),
             mutated_params,
+            mut_ref_params,
             obligations: Vec::new(),
             summaries,
             direct_ret: None,
@@ -187,7 +191,7 @@ impl<'a> Analyzer<'a> {
             }
             let _ = self.eval_expr(&mut env, &ct.expr);
             let mut cond_muts = BTreeSet::new();
-            collect_expr_mutated(&ct.expr, &mut cond_muts);
+            collect_expr_mutated(&ct.expr, &self.mut_ref_params, &mut cond_muts);
             let mut fail_env = env.clone();
             fail_env.refine_cond(&ct.expr, false, &self.consts);
             for m in &cond_muts {
@@ -1040,7 +1044,7 @@ impl<'a> Analyzer<'a> {
                     let (hi_iv, hi_kept) =
                         convert_to_ty(raw_hi_iv, &loop_ty).unwrap_or((raw_hi_iv, true));
                     let mut mutated = BTreeSet::new();
-                    collect_mutated(body, &mut mutated);
+                    collect_mutated(body, &self.mut_ref_params, &mut mutated);
                     for m in &mutated {
                         self.rebind_mutated_prefix(&mut env, m);
                     }
@@ -1066,7 +1070,7 @@ impl<'a> Analyzer<'a> {
                         }
                         body_env.set_var(var, Interval::new(iter_lo, iter_hi), None);
                         let mut end_muts = BTreeSet::new();
-                        collect_expr_mutated(end, &mut end_muts);
+                        collect_expr_mutated(end, &self.mut_ref_params, &mut end_muts);
                         if lo_kept
                             && let Some(LinearForm::Alias(ls)) = lo_form
                             && !path_is_mutated(&ls, &mutated)
@@ -1090,10 +1094,10 @@ impl<'a> Analyzer<'a> {
                 }
                 Stmt::While { cond, body, .. } => {
                     let mut mutated = BTreeSet::new();
-                    collect_mutated(body, &mut mutated);
-                    collect_expr_mutated(cond, &mut mutated);
+                    collect_mutated(body, &self.mut_ref_params, &mut mutated);
+                    collect_expr_mutated(cond, &self.mut_ref_params, &mut mutated);
                     let mut cond_muts = BTreeSet::new();
-                    collect_expr_mutated(cond, &mut cond_muts);
+                    collect_expr_mutated(cond, &self.mut_ref_params, &mut cond_muts);
                     let mut pre_ivs = BTreeMap::new();
                     for m in &mutated {
                         pre_ivs.insert(m.clone(), env.interval_of(m));
@@ -1112,7 +1116,8 @@ impl<'a> Analyzer<'a> {
                         if let Some(ty_iv) = self.var_tys.get(m).and_then(Interval::from_ir_ty)
                             && let Some(pre) = pre_ivs.get(m).copied()
                             && !pre.is_empty()
-                            && let Some(dir) = check_monotone_var_updates(body, m)
+                            && let Some(dir) =
+                                check_monotone_var_updates(body, m, &self.mut_ref_params)
                         {
                             let cond_iv = probe_env.interval_of(m);
                             match dir {
@@ -1163,7 +1168,7 @@ impl<'a> Analyzer<'a> {
                     {
                         let _ = self.eval_expr(&mut env, cond);
                         let mut cond_muts = BTreeSet::new();
-                        collect_expr_mutated(cond, &mut cond_muts);
+                        collect_expr_mutated(cond, &self.mut_ref_params, &mut cond_muts);
                         let mut then_env = env.clone();
                         then_env.refine_cond(cond, true, &self.consts);
                         self.refine_result_pred(&mut then_env, cond, true);
@@ -1191,7 +1196,7 @@ impl<'a> Analyzer<'a> {
                         }
                     } else if let Expr::Loop { body, .. } = expr {
                         let mut mutated = BTreeSet::new();
-                        collect_mutated(body, &mut mutated);
+                        collect_mutated(body, &self.mut_ref_params, &mut mutated);
                         for m in &mutated {
                             self.rebind_mutated_prefix(&mut env, m);
                         }
@@ -1241,7 +1246,7 @@ impl<'a> Analyzer<'a> {
                 match op {
                     BinOp::And => {
                         let mut lhs_muts = BTreeSet::new();
-                        collect_expr_mutated(lhs, &mut lhs_muts);
+                        collect_expr_mutated(lhs, &self.mut_ref_params, &mut lhs_muts);
                         let mut refined = env.clone();
                         refined.refine_cond(lhs, true, &self.consts);
                         for m in &lhs_muts {
@@ -1249,14 +1254,14 @@ impl<'a> Analyzer<'a> {
                         }
                         let _ = self.eval_expr(&mut refined, rhs);
                         let mut rhs_muts = BTreeSet::new();
-                        collect_expr_mutated(rhs, &mut rhs_muts);
+                        collect_expr_mutated(rhs, &self.mut_ref_params, &mut rhs_muts);
                         for m in &rhs_muts {
                             self.rebind_mutated_prefix(env, m);
                         }
                     }
                     BinOp::Or => {
                         let mut lhs_muts = BTreeSet::new();
-                        collect_expr_mutated(lhs, &mut lhs_muts);
+                        collect_expr_mutated(lhs, &self.mut_ref_params, &mut lhs_muts);
                         let mut refined = env.clone();
                         refined.refine_cond(lhs, false, &self.consts);
                         for m in &lhs_muts {
@@ -1264,7 +1269,7 @@ impl<'a> Analyzer<'a> {
                         }
                         let _ = self.eval_expr(&mut refined, rhs);
                         let mut rhs_muts = BTreeSet::new();
-                        collect_expr_mutated(rhs, &mut rhs_muts);
+                        collect_expr_mutated(rhs, &self.mut_ref_params, &mut rhs_muts);
                         for m in &rhs_muts {
                             self.rebind_mutated_prefix(env, m);
                         }
@@ -1300,13 +1305,7 @@ impl<'a> Analyzer<'a> {
                     (Interval::top(), None)
                 };
                 for a in args {
-                    if let Expr::Borrow {
-                        is_mut: true,
-                        target,
-                        ..
-                    } = a
-                        && let Some(path) = borrow_mut_root(target)
-                    {
+                    if let Some(path) = call_arg_mut_root(a, &self.mut_ref_params) {
                         self.rebind_mutated_prefix(env, &path);
                     }
                 }
@@ -1342,23 +1341,11 @@ impl<'a> Analyzer<'a> {
                 } else {
                     (Interval::top(), None)
                 };
-                if let Expr::Borrow {
-                    is_mut: true,
-                    target,
-                    ..
-                } = receiver.as_ref()
-                    && let Some(path) = borrow_mut_root(target)
-                {
+                if let Some(path) = call_arg_mut_root(receiver, &self.mut_ref_params) {
                     self.rebind_mutated_prefix(env, &path);
                 }
                 for a in args {
-                    if let Expr::Borrow {
-                        is_mut: true,
-                        target,
-                        ..
-                    } = a
-                        && let Some(path) = borrow_mut_root(target)
-                    {
+                    if let Some(path) = call_arg_mut_root(a, &self.mut_ref_params) {
                         self.rebind_mutated_prefix(env, &path);
                     }
                 }
@@ -1378,13 +1365,7 @@ impl<'a> Analyzer<'a> {
                         (Interval::top(), None)
                     };
                     for a in args {
-                        if let Expr::Borrow {
-                            is_mut: true,
-                            target,
-                            ..
-                        } = a
-                            && let Some(path) = borrow_mut_root(target)
-                        {
+                        if let Some(path) = call_arg_mut_root(a, &self.mut_ref_params) {
                             self.rebind_mutated_prefix(env, &path);
                         }
                     }
@@ -1447,7 +1428,7 @@ impl<'a> Analyzer<'a> {
                     } else {
                         let _ = self.eval_expr(&mut arm_env, &arm.expr);
                     }
-                    collect_expr_mutated(&arm.expr, &mut mutated);
+                    collect_expr_mutated(&arm.expr, &self.mut_ref_params, &mut mutated);
                 }
                 for m in &mutated {
                     self.rebind_mutated_prefix(env, m);
@@ -1462,7 +1443,7 @@ impl<'a> Analyzer<'a> {
             } => {
                 let _ = self.eval_expr(env, cond);
                 let mut cond_muts = BTreeSet::new();
-                collect_expr_mutated(cond, &mut cond_muts);
+                collect_expr_mutated(cond, &self.mut_ref_params, &mut cond_muts);
                 let mut t_env = env.clone();
                 t_env.refine_cond(cond, true, &self.consts);
                 self.refine_result_pred(&mut t_env, cond, true);
@@ -1478,8 +1459,8 @@ impl<'a> Analyzer<'a> {
                 let _ = self.eval_stmts(then_body, t_env, false);
                 let _ = self.eval_stmts(else_body, e_env, false);
                 let mut mutated = BTreeSet::new();
-                collect_mutated(then_body, &mut mutated);
-                collect_mutated(else_body, &mut mutated);
+                collect_mutated(then_body, &self.mut_ref_params, &mut mutated);
+                collect_mutated(else_body, &self.mut_ref_params, &mut mutated);
                 for m in &mutated {
                     self.rebind_mutated_prefix(env, m);
                 }
@@ -1487,7 +1468,7 @@ impl<'a> Analyzer<'a> {
             }
             Expr::Loop { body, .. } => {
                 let mut mutated = BTreeSet::new();
-                collect_mutated(body, &mut mutated);
+                collect_mutated(body, &self.mut_ref_params, &mut mutated);
                 for m in &mutated {
                     self.rebind_mutated_prefix(env, m);
                 }
@@ -1706,18 +1687,22 @@ fn path_conflicts_with(path: &str, var: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('.'))
 }
 
-fn expr_mutates_var(expr: &Expr, var: &str) -> bool {
+fn expr_mutates_var(expr: &Expr, var: &str, mut_params: &BTreeSet<String>) -> bool {
     let mut mutated = BTreeSet::new();
-    collect_expr_mutated(expr, &mut mutated);
+    collect_expr_mutated(expr, mut_params, &mut mutated);
     path_is_mutated(var, &mutated)
 }
 
-fn scan_monotone_updates(stmts: &[Stmt], var: &str) -> Option<Option<MonoDir>> {
+fn scan_monotone_updates(
+    stmts: &[Stmt],
+    var: &str,
+    mut_params: &BTreeSet<String>,
+) -> Option<Option<MonoDir>> {
     let mut acc: Option<MonoDir> = None;
     for stmt in stmts {
         match stmt {
             Stmt::Let { name, value, .. } => {
-                if expr_mutates_var(value, var) || path_conflicts_with(name, var) {
+                if expr_mutates_var(value, var, mut_params) || path_conflicts_with(name, var) {
                     return None;
                 }
             }
@@ -1728,7 +1713,7 @@ fn scan_monotone_updates(stmts: &[Stmt], var: &str) -> Option<Option<MonoDir>> {
                 value,
                 ..
             } => {
-                if expr_mutates_var(value, var) {
+                if expr_mutates_var(value, var, mut_params) {
                     return None;
                 }
                 let path = if fields.is_empty() {
@@ -1807,14 +1792,17 @@ fn scan_monotone_updates(stmts: &[Stmt], var: &str) -> Option<Option<MonoDir>> {
                     format!("{name}.{}", fields.join("."))
                 };
                 if path_conflicts_with(&path, var)
-                    || expr_mutates_var(index, var)
-                    || expr_mutates_var(value, var)
+                    || expr_mutates_var(index, var, mut_params)
+                    || expr_mutates_var(value, var, mut_params)
                 {
                     return None;
                 }
             }
             Stmt::Return { value, .. } => {
-                if value.as_ref().is_some_and(|v| expr_mutates_var(v, var)) {
+                if value
+                    .as_ref()
+                    .is_some_and(|v| expr_mutates_var(v, var, mut_params))
+                {
                     return None;
                 }
             }
@@ -1825,24 +1813,24 @@ fn scan_monotone_updates(stmts: &[Stmt], var: &str) -> Option<Option<MonoDir>> {
                 body,
                 ..
             } => {
-                if expr_mutates_var(start, var)
-                    || expr_mutates_var(end, var)
+                if expr_mutates_var(start, var, mut_params)
+                    || expr_mutates_var(end, var, mut_params)
                     || path_conflicts_with(loop_var, var)
                 {
                     return None;
                 }
                 let mut inner_mut = BTreeSet::new();
-                collect_mutated(body, &mut inner_mut);
+                collect_mutated(body, mut_params, &mut inner_mut);
                 if path_is_mutated(var, &inner_mut) {
                     return None;
                 }
             }
             Stmt::While { cond, body, .. } => {
-                if expr_mutates_var(cond, var) {
+                if expr_mutates_var(cond, var, mut_params) {
                     return None;
                 }
                 let mut inner_mut = BTreeSet::new();
-                collect_mutated(body, &mut inner_mut);
+                collect_mutated(body, mut_params, &mut inner_mut);
                 if path_is_mutated(var, &inner_mut) {
                     return None;
                 }
@@ -1853,23 +1841,23 @@ fn scan_monotone_updates(stmts: &[Stmt], var: &str) -> Option<Option<MonoDir>> {
                 else_body,
                 ..
             }) => {
-                if expr_mutates_var(cond, var) {
+                if expr_mutates_var(cond, var, mut_params) {
                     return None;
                 }
-                let t = scan_monotone_updates(then_body, var)?;
-                let e = scan_monotone_updates(else_body, var)?;
+                let t = scan_monotone_updates(then_body, var, mut_params)?;
+                let e = scan_monotone_updates(else_body, var, mut_params)?;
                 let branch = combine_branch_mono(t, e)?;
                 acc = combine_seq_mono(acc, branch)?;
             }
             Stmt::Expr(Expr::Loop { body, .. }) => {
                 let mut inner_mut = BTreeSet::new();
-                collect_mutated(body, &mut inner_mut);
+                collect_mutated(body, mut_params, &mut inner_mut);
                 if path_is_mutated(var, &inner_mut) {
                     return None;
                 }
             }
             Stmt::Expr(other) => {
-                if expr_mutates_var(other, var) {
+                if expr_mutates_var(other, var, mut_params) {
                     return None;
                 }
             }
@@ -1879,8 +1867,12 @@ fn scan_monotone_updates(stmts: &[Stmt], var: &str) -> Option<Option<MonoDir>> {
     Some(acc)
 }
 
-fn check_monotone_var_updates(stmts: &[Stmt], var: &str) -> Option<MonoDir> {
-    scan_monotone_updates(stmts, var).flatten()
+fn check_monotone_var_updates(
+    stmts: &[Stmt],
+    var: &str,
+    mut_params: &BTreeSet<String>,
+) -> Option<MonoDir> {
+    scan_monotone_updates(stmts, var, mut_params).flatten()
 }
 
 fn detect_result_pred(func: &FnIr) -> Option<ResultPredKind> {
@@ -1974,53 +1966,88 @@ pub(crate) fn borrow_mut_root(target: &Expr) -> Option<String> {
     }
 }
 
-pub(crate) fn collect_expr_mutated(expr: &Expr, out: &mut BTreeSet<String>) {
+/// Returns the names of the `&mut T` parameters of `func`.
+///
+/// Only parameters can hold a `&mut` borrow, so a call that gets one of these
+/// names as a bare argument can write through it.
+pub(crate) fn mut_ref_params(func: &FnIr) -> BTreeSet<String> {
+    func.params
+        .iter()
+        .filter(|(_, ty, _)| matches!(ty, IrTy::Ref { is_mut: true, .. }))
+        .map(|(name, _, _)| name.clone())
+        .collect()
+}
+
+/// Returns the root path that a call can write through `arg`: the target of a
+/// `&mut x` borrow, or a `&mut T` parameter from `mut_params` passed on as is.
+pub(crate) fn call_arg_mut_root(arg: &Expr, mut_params: &BTreeSet<String>) -> Option<String> {
+    match arg {
+        Expr::Borrow {
+            is_mut: true,
+            target,
+            ..
+        } => borrow_mut_root(target),
+        Expr::Ident(name, _) if mut_params.contains(name) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+pub(crate) fn collect_expr_mutated(
+    expr: &Expr,
+    mut_params: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
     match expr {
         Expr::Borrow { is_mut, target, .. } => {
             if *is_mut && let Some(p) = borrow_mut_root(target) {
                 out.insert(p);
             }
-            collect_expr_mutated(target, out);
+            collect_expr_mutated(target, mut_params, out);
         }
         Expr::Bin { lhs, rhs, .. } => {
-            collect_expr_mutated(lhs, out);
-            collect_expr_mutated(rhs, out);
+            collect_expr_mutated(lhs, mut_params, out);
+            collect_expr_mutated(rhs, mut_params, out);
         }
         Expr::Unary { expr: inner, .. }
         | Expr::Field { target: inner, .. }
         | Expr::Try(inner, _)
-        | Expr::ArrayRepeat { value: inner, .. } => collect_expr_mutated(inner, out),
+        | Expr::ArrayRepeat { value: inner, .. } => collect_expr_mutated(inner, mut_params, out),
         Expr::Index { target, index, .. } => {
-            collect_expr_mutated(target, out);
-            collect_expr_mutated(index, out);
+            collect_expr_mutated(target, mut_params, out);
+            collect_expr_mutated(index, mut_params, out);
         }
         Expr::Call { args, .. } => {
             for a in args {
-                collect_expr_mutated(a, out);
+                if let Some(p) = call_arg_mut_root(a, mut_params) {
+                    out.insert(p);
+                }
+                collect_expr_mutated(a, mut_params, out);
             }
         }
         Expr::MethodCall { receiver, args, .. } => {
-            collect_expr_mutated(receiver, out);
-            for a in args {
-                collect_expr_mutated(a, out);
+            for a in std::iter::once(receiver.as_ref()).chain(args) {
+                if let Some(p) = call_arg_mut_root(a, mut_params) {
+                    out.insert(p);
+                }
+                collect_expr_mutated(a, mut_params, out);
             }
         }
         Expr::ArrayLit(items, _) => {
             for it in items {
-                collect_expr_mutated(it, out);
+                collect_expr_mutated(it, mut_params, out);
             }
         }
         Expr::StructLit { fields, .. } => {
             for (_, fe) in fields {
-                collect_expr_mutated(fe, out);
+                collect_expr_mutated(fe, mut_params, out);
             }
         }
         Expr::Match {
             scrutinee, arms, ..
         } => {
-            collect_expr_mutated(scrutinee, out);
+            collect_expr_mutated(scrutinee, mut_params, out);
             for arm in arms {
-                collect_expr_mutated(&arm.expr, out);
+                collect_expr_mutated(&arm.expr, mut_params, out);
             }
         }
         Expr::If {
@@ -2029,11 +2056,11 @@ pub(crate) fn collect_expr_mutated(expr: &Expr, out: &mut BTreeSet<String>) {
             else_body,
             ..
         } => {
-            collect_expr_mutated(cond, out);
-            collect_mutated(then_body, out);
-            collect_mutated(else_body, out);
+            collect_expr_mutated(cond, mut_params, out);
+            collect_mutated(then_body, mut_params, out);
+            collect_mutated(else_body, mut_params, out);
         }
-        Expr::Loop { body, .. } => collect_mutated(body, out),
+        Expr::Loop { body, .. } => collect_mutated(body, mut_params, out),
         _ => {}
     }
 }
@@ -2086,10 +2113,14 @@ fn expr_contains_break(expr: &Expr) -> bool {
     }
 }
 
-pub(crate) fn collect_mutated(stmts: &[Stmt], out: &mut BTreeSet<String>) {
+pub(crate) fn collect_mutated(
+    stmts: &[Stmt],
+    mut_params: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
     for stmt in stmts {
         match stmt {
-            Stmt::Let { value, .. } => collect_expr_mutated(value, out),
+            Stmt::Let { value, .. } => collect_expr_mutated(value, mut_params, out),
             Stmt::Assign {
                 name,
                 fields,
@@ -2101,7 +2132,7 @@ pub(crate) fn collect_mutated(stmts: &[Stmt], out: &mut BTreeSet<String>) {
                 } else {
                     out.insert(format!("{name}.{}", fields.join(".")));
                 }
-                collect_expr_mutated(value, out);
+                collect_expr_mutated(value, mut_params, out);
             }
             Stmt::IndexAssign {
                 name,
@@ -2115,26 +2146,26 @@ pub(crate) fn collect_mutated(stmts: &[Stmt], out: &mut BTreeSet<String>) {
                 } else {
                     out.insert(format!("{name}.{}", fields.join(".")));
                 }
-                collect_expr_mutated(index, out);
-                collect_expr_mutated(value, out);
+                collect_expr_mutated(index, mut_params, out);
+                collect_expr_mutated(value, mut_params, out);
             }
             Stmt::Return { value, .. } => {
                 if let Some(v) = value {
-                    collect_expr_mutated(v, out);
+                    collect_expr_mutated(v, mut_params, out);
                 }
             }
             Stmt::ForRange {
                 start, end, body, ..
             } => {
-                collect_expr_mutated(start, out);
-                collect_expr_mutated(end, out);
-                collect_mutated(body, out);
+                collect_expr_mutated(start, mut_params, out);
+                collect_expr_mutated(end, mut_params, out);
+                collect_mutated(body, mut_params, out);
             }
             Stmt::While { cond, body, .. } => {
-                collect_expr_mutated(cond, out);
-                collect_mutated(body, out);
+                collect_expr_mutated(cond, mut_params, out);
+                collect_mutated(body, mut_params, out);
             }
-            Stmt::Expr(expr) => collect_expr_mutated(expr, out),
+            Stmt::Expr(expr) => collect_expr_mutated(expr, mut_params, out),
             Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }
