@@ -92,7 +92,18 @@ pub fn sanitize_mermaid_block(raw: &str) -> Option<String> {
     }
     let mut kept = Vec::new();
     for line in raw.lines() {
-        if line.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
+        if line.chars().any(|c| {
+            (c.is_control() && c != '\t')
+                || matches!(
+                    c,
+                    '\u{202A}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{200E}'
+                        | '\u{200F}'
+                        | '\u{061C}'
+                        | '\u{FEFF}'
+                )
+        }) {
             continue;
         }
         let trimmed = line.trim();
@@ -560,5 +571,20 @@ fn truncate_label(s: &str, max_chars: usize) -> String {
         let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
         out.push('…');
         out
+    }
+}
+
+#[cfg(test)]
+mod bidi_control_tests {
+    use super::sanitize_mermaid_block;
+
+    #[test]
+    fn sanitize_mermaid_block_strips_bidi_bom_and_c1_control_lines() {
+        let input = "flowchart TD\nA[Safe] --> B[Ok]\nC[\u{202e}spoof] --> D\nE[\u{0085}c1] --> F\n\u{feff}G --> H";
+        let out = sanitize_mermaid_block(input).unwrap_or_default();
+        assert!(out.contains("A[Safe] --> B[Ok]"));
+        assert!(!out.contains("spoof"));
+        assert!(!out.contains("c1"));
+        assert!(!out.contains("G --> H"));
     }
 }
