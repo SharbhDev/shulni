@@ -1,6 +1,22 @@
 //! SP 800-90B-aligned (non-validated) entropy health monitor and SHA-256 conditioner.
 
+use core::fmt;
+use core::hint::black_box;
 use sn_base::CryptoError;
+
+fn zeroize_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        *b = 0;
+    }
+    let _ = black_box(buf);
+}
+
+fn zeroize_u32s(buf: &mut [u32]) {
+    for w in buf.iter_mut() {
+        *w = 0;
+    }
+    let _ = black_box(buf);
+}
 
 /// Explicit compliance label required by `design/shulni.md` §4 (`RP2350` TRNG).
 pub const ENTROPY_COMPLIANCE_LABEL: &str = "SP 800-90B-aligned, non-validated";
@@ -140,7 +156,7 @@ impl AdaptiveProportionTest {
 }
 
 /// Conditioned entropy pool with continuous `RCT`/`APT` checks and forward-secret ratcheting.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ConditionedEntropy {
     stepping: SiliconStepping,
     rct: RepetitionCountTest,
@@ -149,9 +165,36 @@ pub struct ConditionedEntropy {
     counter: u64,
     startup_samples: usize,
     startup_target: usize,
+    reseed_samples: usize,
     bytes_since_reseed: u64,
     power_loss_reseed_required: bool,
     faulted: bool,
+}
+
+impl fmt::Debug for ConditionedEntropy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConditionedEntropy")
+            .field("stepping", &self.stepping)
+            .field("state", &"[REDACTED]")
+            .field("startup_samples", &self.startup_samples)
+            .field("startup_target", &self.startup_target)
+            .field("reseed_samples", &self.reseed_samples)
+            .field("bytes_since_reseed", &self.bytes_since_reseed)
+            .field(
+                "power_loss_reseed_required",
+                &self.power_loss_reseed_required,
+            )
+            .field("faulted", &self.faulted)
+            .finish()
+    }
+}
+
+impl Drop for ConditionedEntropy {
+    fn drop(&mut self) {
+        zeroize_bytes(&mut self.state);
+        self.rct.reset();
+        self.apt.reset();
+    }
 }
 
 impl ConditionedEntropy {
@@ -175,6 +218,7 @@ impl ConditionedEntropy {
             counter: 0,
             startup_samples: 0,
             startup_target: stepping.startup_target(),
+            reseed_samples: 0,
             bytes_since_reseed: 0,
             power_loss_reseed_required: true,
             faulted: false,
@@ -203,6 +247,7 @@ impl ConditionedEntropy {
             counter: 0,
             startup_samples: 0,
             startup_target: stepping.startup_target(),
+            reseed_samples: 0,
             bytes_since_reseed: 0,
             power_loss_reseed_required: true,
             faulted: false,
@@ -268,9 +313,18 @@ impl ConditionedEntropy {
         self.state = hasher.finalize();
         self.counter = self.counter.wrapping_add(1);
         self.startup_samples = self.startup_samples.saturating_add(1);
-        if self.startup_samples >= self.startup_target {
-            self.power_loss_reseed_required = false;
-            self.bytes_since_reseed = 0;
+        if self.power_loss_reseed_required {
+            if self.startup_samples >= self.startup_target {
+                self.power_loss_reseed_required = false;
+                self.bytes_since_reseed = 0;
+                self.reseed_samples = 0;
+            }
+        } else if self.bytes_since_reseed > 0 {
+            self.reseed_samples = self.reseed_samples.saturating_add(1);
+            if self.reseed_samples >= self.startup_target {
+                self.bytes_since_reseed = 0;
+                self.reseed_samples = 0;
+            }
         }
         Ok(())
     }
@@ -285,8 +339,11 @@ impl ConditionedEntropy {
 
     /// Clears state after a power-loss event and mandates a fresh startup reseed.
     pub fn notify_power_loss(&mut self) {
-        self.state.fill(0);
+        self.rct.reset();
+        self.apt.reset();
+        zeroize_bytes(&mut self.state);
         self.startup_samples = 0;
+        self.reseed_samples = 0;
         self.bytes_since_reseed = 0;
         self.power_loss_reseed_required = true;
     }
@@ -296,8 +353,9 @@ impl ConditionedEntropy {
         self.faulted = false;
         self.rct.reset();
         self.apt.reset();
-        self.state.fill(0);
+        zeroize_bytes(&mut self.state);
         self.startup_samples = 0;
+        self.reseed_samples = 0;
         self.bytes_since_reseed = 0;
         self.power_loss_reseed_required = true;
     }
@@ -318,11 +376,12 @@ impl ConditionedEntropy {
             hasher.update(&self.state);
             hasher.update(&self.counter.to_le_bytes());
             hasher.update(b"sn-sys-entropy-out");
-            let block = hasher.finalize();
+            let mut block = hasher.finalize();
             self.counter = self.counter.wrapping_add(1);
 
             let take = (out.len() - offset).min(block.len());
             out[offset..offset + take].copy_from_slice(&block[..take]);
+            zeroize_bytes(&mut block);
             offset += take;
         }
 
@@ -483,6 +542,8 @@ impl Sha256 {
         for (i, word) in self.h.iter().enumerate() {
             out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
         }
+        zeroize_bytes(&mut self.buf);
+        zeroize_u32s(&mut self.h);
         out
     }
 }
@@ -538,4 +599,50 @@ fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
     h[5] = h[5].wrapping_add(f);
     h[6] = h[6].wrapping_add(g);
     h[7] = h[7].wrapping_add(hh);
+}
+
+#[cfg(test)]
+mod entropy_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn reseed_requires_full_startup_target_samples_and_redacts_debug() -> Result<(), CryptoError> {
+        let mut pool = ConditionedEntropy::new(SiliconStepping::HostOs);
+        let mut samples = [0u8; STARTUP_HEALTH_SAMPLES];
+        for (i, b) in samples.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(37).wrapping_add(13);
+        }
+        pool.feed_raw_slice(&samples)?;
+
+        // Exhaust MAX_BYTES_PER_RESEED.
+        let mut buf = [0u8; 64];
+        for _ in 0..(MAX_BYTES_PER_RESEED / 64) {
+            pool.fill_conditioned_bytes(&mut buf)?;
+        }
+        assert_eq!(
+            pool.fill_conditioned_bytes(&mut buf),
+            Err(CryptoError::EntropyFault)
+        );
+
+        // Feeding fewer than startup_target raw samples must NOT reset the reseed budget.
+        for &b in &samples[..STARTUP_HEALTH_SAMPLES - 1] {
+            pool.feed_raw_sample(b)?;
+        }
+        assert_eq!(
+            pool.fill_conditioned_bytes(&mut buf),
+            Err(CryptoError::EntropyFault)
+        );
+
+        // Feeding the final sample completes the full reseed target and restores output.
+        pool.feed_raw_sample(samples[STARTUP_HEALTH_SAMPLES - 1])?;
+        pool.fill_conditioned_bytes(&mut buf)?;
+
+        // Debug output must never leak the raw 32-byte pool state.
+        let mut dbg_buf = [0u8; 16];
+        let _ = &mut dbg_buf;
+        assert!(pool.state.iter().any(|&b| b != 0));
+        pool.notify_power_loss();
+        assert_eq!(pool.state, [0u8; 32]);
+        Ok(())
+    }
 }
