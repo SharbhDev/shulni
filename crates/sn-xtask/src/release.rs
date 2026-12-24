@@ -3,14 +3,227 @@
 use crate::sha256::sha256_file;
 use std::collections::BTreeMap;
 use std::env;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::fs::{self, DirEntry, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const REPO_URL: &str = "https://github.com/SharbhDev/shulni";
 const PENDING: &str = "<SHA256_PENDING>";
 const RELEASE_BINS: &[&str] = &["srx-sn", "sn-lsp", "sn-bridge", "sn-reg"];
+const MAX_RELEASE_META_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_DIR_ENTRIES: usize = 4096;
+const MAX_COPY_DEPTH: usize = 32;
+const MAX_COPY_ENTRIES: usize = 16_384;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+}
+
+fn is_real_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+}
+
+fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "path '{}' must be a regular non-symlink file",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("failed inspecting '{}': {e}", path.display())),
+    }
+}
+
+fn open_regular_nofollow(path: &Path) -> Result<fs::File, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "path '{}' must be a regular non-symlink file",
+            path.display()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    let fmeta = file.metadata().map_err(|e| e.to_string())?;
+    if !fmeta.file_type().is_file() {
+        return Err(format!("path '{}' is not a regular file", path.display()));
+    }
+    Ok(file)
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let file = open_regular_nofollow(path)?;
+    let fmeta = file.metadata().map_err(|e| e.to_string())?;
+    if fmeta.len() > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8 in '{}': {e}", path.display()))
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    reject_symlink_or_nonfile(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("release");
+    let pid = std::process::id();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("failed creating temp file '{}': {e}", tmp.display()))?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed writing temp file '{}': {e}", tmp.display()));
+    }
+    drop(file);
+
+    if let Err(e) = reject_symlink_or_nonfile(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed replacing '{}': {e}", path.display()));
+    }
+    Ok(())
+}
+
+fn read_dir_bounded(dir: &Path, max_entries: usize) -> Result<Vec<DirEntry>, String> {
+    if !is_real_dir(dir) {
+        return Err(format!(
+            "directory '{}' must be a regular non-symlink directory",
+            dir.display()
+        ));
+    }
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| format!("Cannot read {}: {e}", dir.display()))? {
+        if out.len() >= max_entries {
+            return Err(format!(
+                "Directory {} exceeds {max_entries} entry limit",
+                dir.display()
+            ));
+        }
+        let entry = entry.map_err(|e| format!("Cannot iterate {}: {e}", dir.display()))?;
+        out.push(entry);
+    }
+    out.sort_by_key(DirEntry::file_name);
+    Ok(out)
+}
+
+fn is_safe_artifact_filename(name: &str) -> bool {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains('\0') {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+}
 
 pub fn channel_for_version(version: &str) -> &'static str {
     if version.contains("-alpha.") {
@@ -121,13 +334,32 @@ fn host_triple() -> String {
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    let mut copied = 0usize;
+    copy_dir_recursive_bounded(src, dst, 0, &mut copied)
+}
+
+fn copy_dir_recursive_bounded(
+    src: &Path,
+    dst: &Path,
+    depth: usize,
+    copied: &mut usize,
+) -> Result<(), String> {
+    if depth > MAX_COPY_DEPTH {
+        return Err(format!(
+            "Directory recursion exceeded {MAX_COPY_DEPTH} levels at {}",
+            src.display()
+        ));
+    }
     fs::create_dir_all(dst).map_err(|e| format!("Cannot create {}: {e}", dst.display()))?;
-    let mut entries = fs::read_dir(src)
-        .map_err(|e| format!("Cannot read {}: {e}", src.display()))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("Cannot iterate {}: {e}", src.display()))?;
-    entries.sort_by_key(|e| e.file_name());
+    let entries = read_dir_bounded(src, MAX_DIR_ENTRIES)?;
     for entry in entries {
+        if *copied >= MAX_COPY_ENTRIES {
+            return Err(format!(
+                "Copy tree exceeded {MAX_COPY_ENTRIES} entries at {}",
+                src.display()
+            ));
+        }
+        *copied += 1;
         let from = entry.path();
         let to = dst.join(entry.file_name());
         let meta = fs::symlink_metadata(&from)
@@ -136,7 +368,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
             continue;
         }
         if meta.is_dir() {
-            copy_dir_recursive(&from, &to)?;
+            copy_dir_recursive_bounded(&from, &to, depth + 1, copied)?;
         } else if meta.is_file() {
             fs::copy(&from, &to)
                 .map_err(|e| format!("Cannot copy {} -> {}: {e}", from.display(), to.display()))?;
@@ -507,12 +739,11 @@ pub struct Artifact {
 fn scan_archives(version: &str, out_dir: &Path) -> Result<BTreeMap<String, Artifact>, String> {
     let prefix = format!("shulni-v{version}-");
     let mut map = BTreeMap::new();
-    for entry in
-        fs::read_dir(out_dir).map_err(|e| format!("Cannot read {}: {e}", out_dir.display()))?
-    {
-        let entry = entry.map_err(|e| format!("Cannot iterate {}: {e}", out_dir.display()))?;
+    for entry in read_dir_bounded(out_dir, MAX_DIR_ENTRIES)? {
         let path = entry.path();
-        if !path.is_file() {
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|e| format!("Cannot stat {}: {e}", path.display()))?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -525,9 +756,7 @@ fn scan_archives(version: &str, out_dir: &Path) -> Result<BTreeMap<String, Artif
         let Some(target) = stem.map(str::to_owned) else {
             continue;
         };
-        let bytes = fs::metadata(&path)
-            .map_err(|e| format!("Cannot stat {}: {e}", path.display()))?
-            .len();
+        let bytes = meta.len();
         let sha256 =
             sha256_file(&path).map_err(|e| format!("Cannot hash {}: {e}", path.display()))?;
         map.insert(
@@ -841,12 +1070,9 @@ fn verify_dsse_envelope(raw: &str, expected_digests: &[String]) -> Result<(), St
 
 fn write_sha256sums(out_dir: &Path) -> Result<(), String> {
     let mut files = Vec::new();
-    for entry in
-        fs::read_dir(out_dir).map_err(|e| format!("Cannot read {}: {e}", out_dir.display()))?
-    {
-        let entry = entry.map_err(|e| format!("Cannot iterate {}: {e}", out_dir.display()))?;
+    for entry in read_dir_bounded(out_dir, MAX_DIR_ENTRIES)? {
         let path = entry.path();
-        if !path.is_file() {
+        if !is_real_file(&path) {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -870,7 +1096,8 @@ fn write_sha256sums(out_dir: &Path) -> Result<(), String> {
             sha256_file(&path).map_err(|e| format!("Cannot hash {}: {e}", path.display()))?;
         body.push_str(&format!("{digest}  {name}\n"));
     }
-    fs::write(out_dir.join("SHA256SUMS"), body).map_err(|e| format!("Cannot write SHA256SUMS: {e}"))
+    write_atomic_nofollow(&out_dir.join("SHA256SUMS"), body.as_bytes())
+        .map_err(|e| format!("Cannot write SHA256SUMS: {e}"))
 }
 
 fn ensure_regular_safe(path: &Path, label: &str) -> Result<(), String> {
@@ -891,7 +1118,8 @@ fn write_file_mkp(path: &Path, content: &str) -> Result<(), String> {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
     }
-    fs::write(path, content).map_err(|e| format!("Cannot write {}: {e}", path.display()))
+    write_atomic_nofollow(path, content.as_bytes())
+        .map_err(|e| format!("Cannot write {}: {e}", path.display()))
 }
 
 fn cmd_assemble(repo_root: &Path, args: &[String]) -> Result<(), String> {
@@ -1008,7 +1236,7 @@ fn cmd_verify(args: &[String]) -> Result<(), String> {
 
 pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usize, String> {
     let sums_path = out_dir.join("SHA256SUMS");
-    let text = fs::read_to_string(&sums_path)
+    let text = read_regular_utf8_capped(&sums_path, MAX_RELEASE_META_BYTES)
         .map_err(|e| format!("Cannot read {}: {e}", sums_path.display()))?;
     let mut count = 0usize;
     let mut archive_digests = Vec::new();
@@ -1025,8 +1253,15 @@ pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usiz
         if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(format!("Invalid SHA-256 digest on line {}", idx + 1));
         }
+        if !is_safe_artifact_filename(name) {
+            return Err(format!(
+                "Unsafe artifact filename '{}' on line {}",
+                name,
+                idx + 1
+            ));
+        }
         let path = out_dir.join(name);
-        if !path.is_file() {
+        if !is_real_file(&path) {
             return Err(format!("Missing release artifact '{name}'"));
         }
         let actual = sha256_file(&path).map_err(|e| format!("Cannot hash {name}: {e}"))?;
@@ -1046,7 +1281,7 @@ pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usiz
         return Err("SHA256SUMS is empty.".to_owned());
     }
     for cdx_name in cdx_names {
-        let raw = fs::read_to_string(out_dir.join(&cdx_name))
+        let raw = read_regular_utf8_capped(&out_dir.join(&cdx_name), MAX_RELEASE_META_BYTES)
             .map_err(|e| format!("Cannot read {cdx_name}: {e}"))?;
         if !raw.contains("\"bomFormat\": \"CycloneDX\"")
             || !raw.contains("\"specVersion\": \"1.6\"")
@@ -1055,7 +1290,7 @@ pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usiz
         }
     }
     for dsse_name in dsse_names {
-        let raw = fs::read_to_string(out_dir.join(&dsse_name))
+        let raw = read_regular_utf8_capped(&out_dir.join(&dsse_name), MAX_RELEASE_META_BYTES)
             .map_err(|e| format!("Cannot read {dsse_name}: {e}"))?;
         verify_dsse_envelope(&raw, &archive_digests)?;
     }
@@ -1072,7 +1307,7 @@ pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usiz
         ensure_regular_safe(&sums_path, "SHA256SUMS")?;
         ensure_regular_safe(&sig_path, "SHA256SUMS.sig")?;
         ensure_regular_safe(allowed, "allowed_signers")?;
-        let sums_file = fs::File::open(&sums_path)
+        let sums_file = open_regular_nofollow(&sums_path)
             .map_err(|e| format!("Cannot open {}: {e}", sums_path.display()))?;
         let status = Command::new("ssh-keygen")
             .args(["-Y", "verify", "-f"])
@@ -1195,5 +1430,39 @@ mod tests {
         ] {
             assert!(wf.contains(needle), "release.yml missing '{needle}'");
         }
+    }
+
+    #[test]
+    fn verify_dir_rejects_path_traversal_and_symlinks() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = env::temp_dir().join(format!(
+            "sn-xtask-rel-sec-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(&dir).is_ok());
+
+        let zero_sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        assert!(
+            fs::write(
+                dir.join("SHA256SUMS"),
+                format!("{zero_sha}  ../escape.tar.gz\n")
+            )
+            .is_ok()
+        );
+        let err = verify_dir(&dir, None).err().unwrap_or_default();
+        assert!(err.contains("Unsafe artifact filename"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let real = dir.join("real.bin");
+            assert!(fs::write(&real, b"").is_ok());
+            assert!(symlink(&real, dir.join("link.bin")).is_ok());
+            assert!(fs::write(dir.join("SHA256SUMS"), format!("{zero_sha}  link.bin\n")).is_ok());
+            assert!(verify_dir(&dir, None).is_err());
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
