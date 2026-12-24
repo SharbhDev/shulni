@@ -1,8 +1,115 @@
 //! Git hook installer and pre-commit / commit-msg / pre-tool runners.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Read;
 use std::path::Path;
 use std::process::Command;
+
+const MAX_COMMIT_MSG_BYTES: u64 = 256 * 1024;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!(
+            "path '{}' must be a regular non-symlink file",
+            path.display()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    let fmeta = file.metadata().map_err(|e| e.to_string())?;
+    if !fmeta.file_type().is_file() {
+        return Err(format!("path '{}' is not a regular file", path.display()));
+    }
+    if fmeta.len() > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8: {e}"))
+}
 
 pub const HOOK_NAMES: &[&str] = &["pre-commit", "commit-msg"];
 
@@ -21,7 +128,9 @@ pub fn install_hooks(repo_root: &Path) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
         for name in HOOK_NAMES {
             let path = repo_root.join(".githooks").join(name);
-            if path.is_file() {
+            if fs::symlink_metadata(&path)
+                .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+            {
                 fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
                     .map_err(|e| format!("Cannot chmod 0755 {}: {e}", path.display()))?;
             }
@@ -82,7 +191,7 @@ pub fn commit_msg(repo_root: &Path, args: &[String]) -> Result<(), String> {
     } else {
         repo_root.join(msg_path)
     };
-    let content = fs::read_to_string(&path)
+    let content = read_regular_utf8_capped(&path, MAX_COMMIT_MSG_BYTES)
         .map_err(|e| format!("Failed reading commit message '{}': {e}", path.display()))?;
     validate_dco_message(&content)
 }
@@ -132,5 +241,36 @@ mod tests {
         assert!(validate_dco_message("feat: x\n# Signed-off-by: Dev <dev@example.com>\n").is_err());
         assert!(validate_dco_message("feat: x\n\nSigned-off-by: <dev@example.com>\n").is_err());
         assert!(validate_dco_message("feat: x\n\nSigned-off-by: Dev <invalid>\n").is_err());
+    }
+
+    #[test]
+    fn commit_msg_enforces_size_cap_and_rejects_symlinks() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("sn-xtask-hook-{}-{nanos}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let msg = dir.join("COMMIT_EDITMSG");
+        let _ = fs::write(&msg, "feat: ok\n\nSigned-off-by: Dev <dev@example.com>\n");
+        assert!(super::commit_msg(&dir, &["COMMIT_EDITMSG".to_owned()]).is_ok());
+
+        let big = dir.join("BIG_MSG");
+        let _ = fs::write(&big, vec![b'a'; (super::MAX_COMMIT_MSG_BYTES as usize) + 1]);
+        assert!(super::commit_msg(&dir, &["BIG_MSG".to_owned()]).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = dir.join("LINK_MSG");
+            let _ = symlink(&msg, &link);
+            assert!(super::commit_msg(&dir, &["LINK_MSG".to_owned()]).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
