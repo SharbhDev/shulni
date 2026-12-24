@@ -1,8 +1,24 @@
 //! Pure `#![no_std]`, zero-alloc FIPS 180-4 SHA-512, RFC 2104 HMAC-SHA256,
 //! RFC 5869 HKDF-SHA256, and `ADR-0010` composite `M'` pre-hash framing.
 
+use core::hint::black_box;
+
 use crate::entropy::{Sha256, sha256_digest};
 use sn_base::{COMPSIG_RAND_BYTES, CryptoError, encode_compsig_m_prime};
+
+fn zeroize_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        *b = 0;
+    }
+    let _ = black_box(buf);
+}
+
+fn zeroize_u64s(buf: &mut [u64]) {
+    for w in buf.iter_mut() {
+        *w = 0;
+    }
+    let _ = black_box(buf);
+}
 
 /// SHA-256 block size in bytes.
 const SHA256_BLOCK_BYTES: usize = 64;
@@ -170,6 +186,8 @@ impl Sha512 {
         for (i, word) in self.h.iter().enumerate() {
             out[i * 8..i * 8 + 8].copy_from_slice(&word.to_be_bytes());
         }
+        zeroize_bytes(&mut self.buf);
+        zeroize_u64s(&mut self.h);
         out
     }
 }
@@ -256,8 +274,9 @@ pub fn compsig_prehash_m_prime(
 fn prepare_hmac_key(key: &[u8]) -> ([u8; SHA256_BLOCK_BYTES], [u8; SHA256_BLOCK_BYTES]) {
     let mut k_pad = [0u8; SHA256_BLOCK_BYTES];
     if key.len() > SHA256_BLOCK_BYTES {
-        let hashed = sha256_digest(key);
+        let mut hashed = sha256_digest(key);
         k_pad[..32].copy_from_slice(&hashed);
+        zeroize_bytes(&mut hashed);
     } else {
         k_pad[..key.len()].copy_from_slice(key);
     }
@@ -267,22 +286,27 @@ fn prepare_hmac_key(key: &[u8]) -> ([u8; SHA256_BLOCK_BYTES], [u8; SHA256_BLOCK_
         ipad[i] ^= k_pad[i];
         opad[i] ^= k_pad[i];
     }
+    zeroize_bytes(&mut k_pad);
     (ipad, opad)
 }
 
 /// Computes RFC 2104 HMAC-SHA256 without heap allocation.
 #[must_use]
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let (ipad, opad) = prepare_hmac_key(key);
+    let (mut ipad, mut opad) = prepare_hmac_key(key);
     let mut inner = Sha256::new();
     inner.update(&ipad);
     inner.update(data);
-    let inner_digest = inner.finalize();
+    let mut inner_digest = inner.finalize();
+    zeroize_bytes(&mut ipad);
 
     let mut outer = Sha256::new();
     outer.update(&opad);
     outer.update(&inner_digest);
-    outer.finalize()
+    let out = outer.finalize();
+    zeroize_bytes(&mut opad);
+    zeroize_bytes(&mut inner_digest);
+    out
 }
 
 /// Computes RFC 5869 HKDF-SHA256 Extract (`salt` defaults to 32 zero bytes when empty).
@@ -300,7 +324,7 @@ pub fn hkdf_sha256_expand(prk: &[u8; 32], info: &[u8], out: &mut [u8]) -> Result
     if out.len() > HKDF_SHA256_MAX_OUTPUT_BYTES {
         return Err(CryptoError::BufferTooSmall);
     }
-    let (ipad, opad) = prepare_hmac_key(prk);
+    let (mut ipad, mut opad) = prepare_hmac_key(prk);
     let mut prev = [0u8; 32];
     let mut prev_len = 0usize;
     let mut pos = 0usize;
@@ -314,19 +338,24 @@ pub fn hkdf_sha256_expand(prk: &[u8; 32], info: &[u8], out: &mut [u8]) -> Result
         }
         inner.update(info);
         inner.update(&[counter]);
-        let inner_digest = inner.finalize();
+        let mut inner_digest = inner.finalize();
 
         let mut outer = Sha256::new();
         outer.update(&opad);
         outer.update(&inner_digest);
-        let block = outer.finalize();
+        let mut block = outer.finalize();
+        zeroize_bytes(&mut inner_digest);
 
         let take = (out.len() - pos).min(32);
         out[pos..pos + take].copy_from_slice(&block[..take]);
         pos += take;
         prev = block;
+        zeroize_bytes(&mut block);
         prev_len = 32;
         counter = counter.wrapping_add(1);
     }
+    zeroize_bytes(&mut ipad);
+    zeroize_bytes(&mut opad);
+    zeroize_bytes(&mut prev);
     Ok(())
 }
