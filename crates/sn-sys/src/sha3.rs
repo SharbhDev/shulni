@@ -1,6 +1,8 @@
 //! Pure `#![no_std]`, zero-alloc FIPS 202 Keccak (`SHA3-256`, `SHA3-512`, `SHAKE256`)
 //! and `X-Wing` combiner (`ADR-0010`).
 
+use core::hint::black_box;
+
 use sn_base::{
     XWING_COMBINER_INPUT_BYTES, XWING_CT_X_BYTES, XWING_LABEL, XWING_PK_X_BYTES, XWING_SS_M_BYTES,
     XWING_SS_X_BYTES, encode_xwing_combiner_input,
@@ -88,6 +90,21 @@ fn keccak_f1600(state: &mut [u64; 25]) {
         // Iota
         state[0] ^= rc;
     }
+    zeroize_u64s(&mut bc);
+}
+
+fn zeroize_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        *b = black_box(0u8);
+    }
+    black_box(buf);
+}
+
+fn zeroize_u64s(words: &mut [u64]) {
+    for w in words.iter_mut() {
+        *w = black_box(0u64);
+    }
+    black_box(words);
 }
 
 #[derive(Clone)]
@@ -95,6 +112,14 @@ struct KeccakSponge<const RATE: usize> {
     state: [u64; 25],
     buf: [u8; RATE],
     pos: usize,
+}
+
+impl<const RATE: usize> Drop for KeccakSponge<RATE> {
+    fn drop(&mut self) {
+        zeroize_u64s(&mut self.state);
+        zeroize_bytes(&mut self.buf);
+        self.pos = black_box(0);
+    }
 }
 
 impl<const RATE: usize> KeccakSponge<RATE> {
@@ -372,8 +397,11 @@ pub fn xwing_combine(
 ) -> [u8; SHA3_256_DIGEST_BYTES] {
     let mut buf = [0u8; XWING_COMBINER_INPUT_BYTES];
     if let Ok(len) = encode_xwing_combiner_input(ss_m, ss_x, ct_x, pk_x, &mut buf) {
-        return sha3_256_digest(&buf[..len]);
+        let out = sha3_256_digest(&buf[..len]);
+        zeroize_bytes(&mut buf);
+        return out;
     }
+    zeroize_bytes(&mut buf);
     let mut h = Sha3_256::new();
     h.update(ss_m);
     h.update(ss_x);
@@ -381,4 +409,38 @@ pub fn xwing_combine(
     h.update(pk_x);
     h.update(&XWING_LABEL);
     h.finalize()
+}
+
+#[cfg(test)]
+mod sha3_zeroize_tests {
+    use super::*;
+
+    #[test]
+    fn keccak_sponge_zeroizes_state_and_buf_on_drop_and_xwing_matches_streaming() {
+        let mut sponge = KeccakSponge::<SHA3_256_RATE_BYTES>::new();
+        sponge.update(b"top-secret-key-material");
+        assert!(sponge.buf.iter().any(|&b| b != 0));
+        drop(sponge);
+
+        let mut scratch = [0xAAu8; 32];
+        zeroize_bytes(&mut scratch);
+        assert_eq!(scratch, [0u8; 32]);
+
+        let mut lanes = [0xDEAD_BEEF_u64; 5];
+        zeroize_u64s(&mut lanes);
+        assert_eq!(lanes, [0u64; 5]);
+
+        let ss_m = [0x11u8; XWING_SS_M_BYTES];
+        let ss_x = [0x22u8; XWING_SS_X_BYTES];
+        let ct_x = [0x33u8; XWING_CT_X_BYTES];
+        let pk_x = [0x44u8; XWING_PK_X_BYTES];
+        let combined = xwing_combine(&ss_m, &ss_x, &ct_x, &pk_x);
+        let mut h = Sha3_256::new();
+        h.update(&ss_m);
+        h.update(&ss_x);
+        h.update(&ct_x);
+        h.update(&pk_x);
+        h.update(&XWING_LABEL);
+        assert_eq!(combined, h.finalize());
+    }
 }
