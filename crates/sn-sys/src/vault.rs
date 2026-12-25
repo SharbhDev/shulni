@@ -4,6 +4,7 @@
 //! boundary except sealed under `XChaCha20-Poly1305` with internal conditioned nonces.
 
 use core::hint::black_box;
+use core::sync::atomic::{Ordering, compiler_fence};
 
 use sn_base::{
     Aad, AeadKey, COMPSIG_M_PRIME_FIXED_BYTES, COMPSIG_RAND_BYTES, CryptoError, CryptoSuite,
@@ -69,11 +70,13 @@ impl VaultSlot {
     };
 }
 
+#[inline(never)]
 fn zeroize_bytes(buf: &mut [u8]) {
     for b in buf.iter_mut() {
         *b = 0;
     }
     let _ = black_box(buf);
+    compiler_fence(Ordering::SeqCst);
 }
 
 fn next_generation(current: u32) -> u32 {
@@ -123,6 +126,17 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
             }
         }
         count
+    }
+
+    /// Zeroizes all secret slots, advances generations, and clears entropy state (`G17.3`).
+    pub fn zeroize_all(&mut self) {
+        for slot in &mut self.slots {
+            zeroize_bytes(&mut slot.bytes);
+            slot.kind = SlotKind::Empty;
+            slot.active = false;
+            slot.generation = next_generation(slot.generation);
+        }
+        self.entropy.notify_power_loss();
     }
 
     fn alloc_slot<T>(
@@ -1121,5 +1135,43 @@ impl<const SLOTS: usize> PqcEngine for McuStaticVault<SLOTS> {
         b: &Secret<SharedSecret>,
     ) -> Result<bool, CryptoError> {
         McuStaticVault::ct_eq_shared(self, a, b)
+    }
+}
+
+impl<const SLOTS: usize> Drop for McuStaticVault<SLOTS> {
+    fn drop(&mut self) {
+        self.zeroize_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entropy::STARTUP_HEALTH_SAMPLES;
+
+    #[test]
+    fn vault_zeroize_all_leaves_zero_residual_bytes() -> Result<(), CryptoError> {
+        let mut vault =
+            McuStaticVault::<8>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+        let mut samples = [0u8; STARTUP_HEALTH_SAMPLES];
+        for (i, b) in samples.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(37).wrapping_add(13);
+        }
+        vault.entropy_mut().feed_raw_slice(&samples)?;
+        let (_pk, _sk) = vault.generate_xwing_keypair()?;
+        let (_vk, _csk) =
+            vault.keygen(CryptoSuite::MlDsa65Ed25519Sha512, TargetProfile::McuRp2350)?;
+        assert_eq!(vault.active_slots(), 2);
+        assert!(vault.slots.iter().any(|s| s.bytes.iter().any(|&b| b != 0)));
+
+        vault.zeroize_all();
+        assert_eq!(vault.active_slots(), 0);
+        for slot in &vault.slots {
+            assert!(slot.bytes.iter().all(|&b| b == 0));
+            assert!(!slot.active);
+            assert!(slot.kind == SlotKind::Empty);
+        }
+        assert!(!vault.entropy.is_ready());
+        Ok(())
     }
 }
