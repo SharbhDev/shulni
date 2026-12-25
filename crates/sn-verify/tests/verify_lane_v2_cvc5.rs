@@ -1650,3 +1650,100 @@ pub fn vac_v2(x: U64) -> U64 ! {} requires x > 10 requires x < 5 ensures result 
     assert!(f.to_jsonl().contains("\"vacuous\":true"));
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_if_match_signed_for_and_mut_param_ensures_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+pub fn if_else_signed_for_oob(flag: Bool, a: [U64; 5]) -> U64 ! {} {
+    for i in (if flag { 0 } else { -5 })..5 {
+        return a[i]
+    }
+    0
+}
+
+pub fn mut_param_ensures_bug(x: U64) -> U64 ! {} requires x == 1 ensures result == x {
+    let x: U64 = 0
+    return 1
+}
+";
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver.clone()),
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("v2_12_soundness.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+    for name in ["if_else_signed_for_oob", "mut_param_ensures_bug"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "SOUNDNESS BUG: V2 proved {name}: {f:#?}"
+        );
+    }
+
+    let smt = sn_verify::emit_source_smt2(
+        "v2_12_soundness.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+    for name in ["if_else_signed_for_oob", "mut_param_ensures_bug"] {
+        let obls: Vec<_> = smt
+            .obligations
+            .iter()
+            .filter(|o| o.fn_name == name)
+            .collect();
+        assert!(!obls.is_empty(), "expected SMT queries for {name}");
+        let answers: Vec<_> = obls
+            .iter()
+            .map(|o| {
+                sn_verify::cvc5::run_smt2_query(
+                    &solver,
+                    &o.script,
+                    sn_verify::DEFAULT_RLIMIT,
+                    sn_verify::DEFAULT_TIMEOUT_MS,
+                )
+            })
+            .collect();
+        assert!(
+            answers
+                .iter()
+                .any(|a| matches!(a, sn_verify::SolverAnswer::Sat(_))),
+            "expected Sat from live solver for {name}, got {answers:?}"
+        );
+    }
+
+    let unk_src = "\
+pub fn if_unknown_let_for_oob(flag: Bool, a: [U64; 5]) -> U64 ! {} {
+    for i in (if flag { let t: I64 = -5; t } else { 0 })..5 {
+        return a[i]
+    }
+    0
+}
+";
+    let unk_rep = verify_source("v2_12_unk_let.sn", unk_src, &cfg).map_err(|d| format!("{d:?}"))?;
+    let unk_fn = unk_rep
+        .find_fn("if_unknown_let_for_oob")
+        .ok_or("missing if_unknown_let_for_oob")?;
+    assert_ne!(
+        unk_fn.verdict,
+        VerifyVerdict::Proved,
+        "SOUNDNESS BUG: V2 proved if_unknown_let_for_oob: {unk_fn:#?}"
+    );
+    let unk_smt = sn_verify::emit_source_smt2(
+        "v2_12_unk_let.sn",
+        unk_src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+    assert!(
+        unk_smt.skipped_unsupported_obligations > 0,
+        "expected skipped obligation for unknown let-branch for-range start"
+    );
+    Ok(())
+}

@@ -288,7 +288,7 @@ impl Val {
 }
 
 enum Flow {
-    Return(Option<Val>),
+    Return,
     Break,
     Continue,
     Fault(&'static str, usize, usize, String),
@@ -297,6 +297,7 @@ enum Flow {
 
 struct Interp<'a> {
     module: &'a ModuleIr,
+    func: &'a FnIr,
     consts: &'a BTreeMap<String, i128>,
     var_tys: BTreeMap<String, IrTy>,
     env: BTreeMap<String, Val>,
@@ -307,7 +308,7 @@ struct Interp<'a> {
 impl<'a> Interp<'a> {
     fn new(
         module: &'a ModuleIr,
-        func: &FnIr,
+        func: &'a FnIr,
         consts: &'a BTreeMap<String, i128>,
         env: BTreeMap<String, Val>,
     ) -> Self {
@@ -317,12 +318,86 @@ impl<'a> Interp<'a> {
         }
         Self {
             module,
+            func,
             consts,
             var_tys,
             env,
             steps: 0,
             cells: 0,
         }
+    }
+
+    fn coerce_ret_val(&self, val: Val) -> Val {
+        if let Val::Int(raw) = val
+            && let Some(casted) = interpret_model_int(raw, &self.func.ret_ty)
+        {
+            casted
+        } else {
+            val
+        }
+    }
+
+    fn check_ensures_here(&mut self, ret_val: Option<&Val>) -> Result<(), Flow> {
+        if !self
+            .func
+            .contracts
+            .iter()
+            .any(|c| c.kind == ContractKind::Ensures)
+        {
+            return Ok(());
+        }
+        let prev_val = self.env.remove("result");
+        let prev_ty = self.var_tys.remove("result");
+        if let Some(rv) = ret_val {
+            self.var_tys
+                .insert("result".to_owned(), self.func.ret_ty.clone());
+            self.env.insert("result".to_owned(), rv.clone());
+        }
+        let mut outcome = Ok(());
+        for ct in &self.func.contracts {
+            if ct.kind == ContractKind::Ensures {
+                match self.eval_expr(&ct.expr) {
+                    Ok(v) if v.as_bool() == Some(true) => {}
+                    Ok(_) => {
+                        outcome = Err(Flow::Fault(
+                            "OBL_ENSURES",
+                            ct.span.line,
+                            ct.span.col,
+                            format!(
+                                "ensures violated with result={}",
+                                ret_val.map_or_else(|| "()".to_owned(), Val::fmt_short)
+                            ),
+                        ));
+                        break;
+                    }
+                    Err(Flow::Fault(k, l, c, d)) => {
+                        outcome = Err(Flow::Fault(k, l, c, d));
+                        break;
+                    }
+                    Err(_) => {
+                        outcome = Err(Flow::Abort);
+                        break;
+                    }
+                }
+            }
+        }
+        match prev_val {
+            Some(v) => {
+                self.env.insert("result".to_owned(), v);
+            }
+            None => {
+                self.env.remove("result");
+            }
+        }
+        match prev_ty {
+            Some(t) => {
+                self.var_tys.insert("result".to_owned(), t);
+            }
+            None => {
+                self.var_tys.remove("result");
+            }
+        }
+        outcome
     }
 
     fn resolve_lhs_shift_width(&self, expr: &Expr) -> i128 {
@@ -629,6 +704,14 @@ impl<'a> Interp<'a> {
     }
 
     fn eval_block_val(&mut self, stmts: &[Stmt]) -> Result<Val, Flow> {
+        self.eval_block_val_inner(stmts, false)
+    }
+
+    fn eval_block_val_inner(
+        &mut self,
+        stmts: &[Stmt],
+        check_tail_ensures: bool,
+    ) -> Result<Val, Flow> {
         let mut last = Val::Int(0);
         let mut shadowed: BTreeMap<String, (Option<Val>, Option<IrTy>)> = BTreeMap::new();
         let mut result: Result<Val, Flow> = Ok(Val::Int(0));
@@ -686,6 +769,17 @@ impl<'a> Interp<'a> {
                         break;
                     }
                 },
+            }
+        }
+        if check_tail_ensures && !failed {
+            let ret = if self.func.ret_ty == IrTy::Unit {
+                None
+            } else {
+                Some(self.coerce_ret_val(last.clone()))
+            };
+            if let Err(f) = self.check_ensures_here(ret.as_ref()) {
+                result = Err(f);
+                failed = true;
             }
         }
         for (name, (prev_val, prev_ty)) in shadowed {
@@ -819,10 +913,14 @@ impl<'a> Interp<'a> {
             }
             Stmt::Return { value, .. } => {
                 let rv = match value {
-                    Some(e) => Some(self.eval_expr(e)?),
+                    Some(e) => {
+                        let v = self.eval_expr(e)?;
+                        Some(self.coerce_ret_val(v))
+                    }
                     None => None,
                 };
-                Err(Flow::Return(rv))
+                self.check_ensures_here(rv.as_ref())?;
+                Err(Flow::Return)
             }
             Stmt::Break(_) => Err(Flow::Break),
             Stmt::Continue(_) => Err(Flow::Continue),
@@ -995,20 +1093,57 @@ fn resolve_expr_ty(
             then_body,
             else_body,
             ..
-        } => then_body
-            .last()
-            .and_then(|s| match s {
-                Stmt::Expr(e) => resolve_expr_ty(var_tys, module, e),
-                _ => None,
-            })
-            .or_else(|| {
-                else_body.last().and_then(|s| match s {
-                    Stmt::Expr(e) => resolve_expr_ty(var_tys, module, e),
+        } => {
+            if else_body.is_empty() {
+                return None;
+            }
+            let is_exit = |body: &[Stmt]| {
+                matches!(
+                    body.last(),
+                    Some(Stmt::Return { .. } | Stmt::Break(_) | Stmt::Continue(_))
+                )
+            };
+            let tail_ty = |body: &[Stmt]| -> Option<IrTy> {
+                if body.len() > 1 && body.iter().any(|s| matches!(s, Stmt::Let { .. })) {
+                    return None;
+                }
+                match body.last() {
+                    Some(Stmt::Expr(e)) => resolve_expr_ty(var_tys, module, e),
                     _ => None,
-                })
-            }),
+                }
+            };
+            match (is_exit(then_body), is_exit(else_body)) {
+                (true, true) => None,
+                (true, false) => tail_ty(else_body),
+                (false, true) => tail_ty(then_body),
+                (false, false) => match (tail_ty(then_body), tail_ty(else_body)) {
+                    (Some(ta), Some(tb)) => {
+                        if matches!(ta, IrTy::Unit) {
+                            Some(tb)
+                        } else if matches!(tb, IrTy::Unit) {
+                            Some(ta)
+                        } else if (is_signed_ir_ty(&ta) || is_signed_ir_ty(&tb))
+                            && is_int_ir_ty(&ta)
+                            && is_int_ir_ty(&tb)
+                        {
+                            Some(IrTy::I64)
+                        } else {
+                            Some(ta)
+                        }
+                    }
+                    _ => None,
+                },
+            }
+        }
         _ => None,
     }
+}
+
+fn is_int_ir_ty(ty: &IrTy) -> bool {
+    matches!(
+        crate::analyzer::unwrap_ref_ty(ty),
+        IrTy::U8 | IrTy::U16 | IrTy::U32 | IrTy::U64 | IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64
+    )
 }
 
 fn is_signed_ir_ty(ty: &IrTy) -> bool {
@@ -1319,42 +1454,6 @@ fn check_requires(
     true
 }
 
-fn check_ensures(
-    module: &ModuleIr,
-    func: &FnIr,
-    consts: &BTreeMap<String, i128>,
-    env: &BTreeMap<String, Val>,
-    ret_val: Option<&Val>,
-) -> Option<FalsificationHit> {
-    let mut interp = Interp::new(module, func, consts, env.clone());
-    if let Some(rv) = ret_val {
-        interp
-            .var_tys
-            .insert("result".to_owned(), func.ret_ty.clone());
-        interp.env.insert("result".to_owned(), rv.clone());
-    }
-    for ct in &func.contracts {
-        if ct.kind == ContractKind::Ensures {
-            match interp.eval_expr(&ct.expr) {
-                Ok(v) if v.as_bool() == Some(true) => {}
-                Ok(_) => {
-                    return Some(FalsificationHit {
-                        kind: "OBL_ENSURES",
-                        line: ct.span.line,
-                        col: ct.span.col,
-                        cex: format!(
-                            "ensures violated with result={}",
-                            ret_val.map_or_else(|| "()".to_owned(), Val::fmt_short)
-                        ),
-                    });
-                }
-                Err(_) => return None,
-            }
-        }
-    }
-    None
-}
-
 fn format_inputs(func: &FnIr, env: &BTreeMap<String, Val>) -> String {
     let parts: Vec<String> = func
         .params
@@ -1414,36 +1513,21 @@ fn run_one_input(
             Err(_) => return None,
         }
     }
-    let ret = match interp.eval_block_val(&func.body) {
-        Ok(v) => {
-            if func.ret_ty == IrTy::Unit {
-                None
-            } else {
-                Some(v)
-            }
-        }
-        Err(Flow::Return(rv)) => rv,
+    match interp.eval_block_val_inner(&func.body, true) {
+        Ok(_) | Err(Flow::Return) => None,
         Err(Flow::Fault(kind, line, col, detail)) => {
             let mut cex = format!("{kind} ({detail}) at {inputs_str}");
             cex = scrub_secret_text(&cex);
             truncate_utf8(&mut cex, MAX_CEX_LEN);
-            return Some(FalsificationHit {
+            Some(FalsificationHit {
                 kind,
                 line,
                 col,
                 cex,
-            });
+            })
         }
-        Err(_) => return None,
-    };
-    if let Some(mut hit) = check_ensures(module, func, consts, input_env, ret.as_ref()) {
-        let mut cex = format!("{} at {inputs_str}", hit.cex);
-        cex = scrub_secret_text(&cex);
-        truncate_utf8(&mut cex, MAX_CEX_LEN);
-        hit.cex = cex;
-        return Some(hit);
+        Err(_) => None,
     }
-    None
 }
 
 fn stmts_contain_shift(stmts: &[Stmt]) -> bool {

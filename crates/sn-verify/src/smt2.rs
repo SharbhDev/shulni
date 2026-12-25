@@ -566,6 +566,70 @@ impl<'a> SmtEmitter<'a> {
                     _ => None,
                 }
             }
+            Expr::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                if else_body.is_empty() {
+                    return None;
+                }
+                let is_exit = |body: &[Stmt]| {
+                    matches!(
+                        body.last(),
+                        Some(Stmt::Return { .. } | Stmt::Break(_) | Stmt::Continue(_))
+                    )
+                };
+                let tail_sort = |body: &[Stmt]| -> Option<SmtSort> {
+                    if body.len() > 1 && body.iter().any(|s| matches!(s, Stmt::Let { .. })) {
+                        return None;
+                    }
+                    match body.last() {
+                        Some(Stmt::Expr(e)) => self.infer_expr_sort(ctx, e),
+                        _ => None,
+                    }
+                };
+                match (is_exit(then_body), is_exit(else_body)) {
+                    (true, true) => None,
+                    (true, false) => tail_sort(else_body),
+                    (false, true) => tail_sort(then_body),
+                    (false, false) => unify_smt_sorts(tail_sort(then_body), tail_sort(else_body)),
+                }
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                if arms.is_empty() {
+                    return None;
+                }
+                let scrut_ty = self.resolve_expr_ty(ctx, scrutinee);
+                let mut acc: Option<SmtSort> = None;
+                for (idx, arm) in arms.iter().enumerate() {
+                    let arm_sort = if let Some(b) = &arm.binding {
+                        let mut arm_ctx = ctx.clone();
+                        arm_ctx.remove_prefix(b);
+                        if let Some(b_ty) = scrut_ty
+                            .as_ref()
+                            .and_then(|st| match_arm_binding_ty(self.module, st, arm))
+                        {
+                            arm_ctx.var_tys.insert(b.clone(), b_ty.clone());
+                            if let Some(sort) = SmtSort::from_ir_ty(unwrap_ref_ty(&b_ty)) {
+                                arm_ctx.ssa.insert(b.clone(), (b.clone(), sort));
+                            }
+                        }
+                        self.infer_expr_sort(&arm_ctx, &arm.expr)
+                    } else {
+                        self.infer_expr_sort(ctx, &arm.expr)
+                    };
+                    acc = if idx == 0 {
+                        arm_sort
+                    } else {
+                        unify_smt_sorts(acc, arm_sort)
+                    };
+                    acc?;
+                }
+                acc
+            }
             _ => None,
         }
     }
@@ -1298,18 +1362,14 @@ impl<'a> SmtEmitter<'a> {
                     let s_enc = self.encode_expr(ctx, start);
                     self.walk_expr(ctx, end);
                     let e_enc = self.encode_expr(ctx, end);
-                    let is_signed = matches!(
-                        s_enc.as_ref().map(|t| t.sort),
-                        Some(SmtSort::Bv { signed: true, .. })
-                    ) || matches!(
-                        e_enc.as_ref().map(|t| t.sort),
-                        Some(SmtSort::Bv { signed: true, .. })
-                    ) || self
-                        .infer_expr_sort(ctx, start)
-                        .is_some_and(|s| matches!(s, SmtSort::Bv { signed: true, .. }))
-                        || self
-                            .infer_expr_sort(ctx, end)
-                            .is_some_and(|s| matches!(s, SmtSort::Bv { signed: true, .. }));
+                    let start_sort = s_enc
+                        .as_ref()
+                        .map(|t| t.sort)
+                        .or_else(|| self.infer_expr_sort(ctx, start));
+                    let end_sort = e_enc
+                        .as_ref()
+                        .map(|t| t.sort)
+                        .or_else(|| self.infer_expr_sort(ctx, end));
                     let mut mutated = BTreeSet::new();
                     collect_mutated(body, &self.mut_ref_params, &mut mutated);
                     for m in &mutated {
@@ -1317,28 +1377,35 @@ impl<'a> SmtEmitter<'a> {
                     }
                     let mut b_ctx = ctx.clone();
                     b_ctx.remove_prefix(var);
-                    let loop_sort = SmtSort::Bv {
-                        bits: 64,
-                        signed: is_signed,
-                    };
-                    let loop_ty = if is_signed { IrTy::I64 } else { IrTy::U64 };
-                    let (ge_op, lt_op) = if is_signed {
-                        ("bvsge", "bvslt")
-                    } else {
-                        ("bvuge", "bvult")
-                    };
-                    let iv_sym = b_ctx.fresh_sym(var, loop_sort);
-                    b_ctx.var_tys.insert(var.clone(), loop_ty);
-                    b_ctx.ssa.insert(var.clone(), (iv_sym.clone(), loop_sort));
-                    if let Some(ref st) = s_enc
-                        && let Some(sc) = coerce_term_to_sort(st, loop_sort)
+                    if matches!(start_sort, Some(SmtSort::Bv { .. }))
+                        && matches!(end_sort, Some(SmtSort::Bv { .. }))
                     {
-                        b_ctx.asserts.push(format!("({ge_op} {iv_sym} {sc})"));
-                    }
-                    if let Some(ref et) = e_enc
-                        && let Some(ec) = coerce_term_to_sort(et, loop_sort)
-                    {
-                        b_ctx.asserts.push(format!("({lt_op} {iv_sym} {ec})"));
+                        let is_signed =
+                            matches!(start_sort, Some(SmtSort::Bv { signed: true, .. }))
+                                || matches!(end_sort, Some(SmtSort::Bv { signed: true, .. }));
+                        let loop_sort = SmtSort::Bv {
+                            bits: 64,
+                            signed: is_signed,
+                        };
+                        let loop_ty = if is_signed { IrTy::I64 } else { IrTy::U64 };
+                        let (ge_op, lt_op) = if is_signed {
+                            ("bvsge", "bvslt")
+                        } else {
+                            ("bvuge", "bvult")
+                        };
+                        let iv_sym = b_ctx.fresh_sym(var, loop_sort);
+                        b_ctx.var_tys.insert(var.clone(), loop_ty);
+                        b_ctx.ssa.insert(var.clone(), (iv_sym.clone(), loop_sort));
+                        if let Some(ref st) = s_enc
+                            && let Some(sc) = coerce_term_to_sort(st, loop_sort)
+                        {
+                            b_ctx.asserts.push(format!("({ge_op} {iv_sym} {sc})"));
+                        }
+                        if let Some(ref et) = e_enc
+                            && let Some(ec) = coerce_term_to_sort(et, loop_sort)
+                        {
+                            b_ctx.asserts.push(format!("({lt_op} {iv_sym} {ec})"));
+                        }
                     }
                     let _ = self.walk_stmts(body, &mut b_ctx, false);
                 }
@@ -1580,6 +1647,35 @@ fn is_narrow_u32_div_rem(op: BinOp, lhs_sort: SmtSort, rhs: &Expr) -> bool {
     matches!(op, BinOp::Div | BinOp::Rem)
         && matches!(lhs_sort, SmtSort::Bv { bits, signed: false } if bits <= 32)
         && matches!(rhs, Expr::Int(k, _) if *k > 0 && *k <= u64::from(u32::MAX))
+}
+
+fn unify_smt_sorts(a: Option<SmtSort>, b: Option<SmtSort>) -> Option<SmtSort> {
+    let (Some(sa), Some(sb)) = (a, b) else {
+        return None;
+    };
+    match (sa, sb) {
+        (SmtSort::Bool, SmtSort::Bool) => Some(SmtSort::Bool),
+        (
+            SmtSort::Bv {
+                bits: ab,
+                signed: as_,
+            },
+            SmtSort::Bv { signed: bs, .. },
+        ) => {
+            if as_ || bs {
+                Some(SmtSort::Bv {
+                    bits: 64,
+                    signed: true,
+                })
+            } else {
+                Some(SmtSort::Bv {
+                    bits: ab,
+                    signed: false,
+                })
+            }
+        }
+        _ => None,
+    }
 }
 
 fn unify_bv_pair(lt: &EncTerm, rt: &EncTerm) -> Option<(String, String, SmtSort)> {

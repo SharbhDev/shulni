@@ -2241,8 +2241,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.15");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.12");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.16");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.13");
 
     let src = "\
 @trusted_extern
@@ -2445,6 +2445,108 @@ pub fn uses_ent() -> U64 ! {Entropy} {
             f.verdict,
             VerifyVerdict::Unsupported,
             "expected {name} Unsupported, got {f:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_param_shadow_summary_if_signed_for_and_return_site_ensures_soundness() -> Result<(), String> {
+    let src = "\
+fn shadow_param_nz(x: U32) -> U32 ! {} ensures result == x {
+    let x: U32 = 0
+    return 0
+}
+
+pub fn call_shadow_param_ensures(a: U32) -> U32 ! {} requires a > 0 {
+    let r: U32 = shadow_param_nz(a)
+    10 / r
+}
+
+fn shadow_param_ok_lt(x: U32) -> Result<U32, U32> ! {} {
+    let x: U32 = 100
+    let y: U32 = 50
+    if y < x {
+        return Ok(y)
+    }
+    Err(1)
+}
+
+pub fn call_shadow_param_ok_diff(a: [U64; 4]) -> Result<U64, U32> ! {} {
+    let i: U32 = shadow_param_ok_lt(4)?
+    Ok(a[i])
+}
+
+pub fn if_else_signed_for_oob(flag: Bool, a: [U64; 5]) -> U64 ! {} {
+    for i in (if flag { 0 } else { -5 })..5 {
+        return a[i]
+    }
+    0
+}
+
+pub fn match_arm_signed_for_oob(r: Result<U64, U64>, a: [U64; 5]) -> U64 ! {} {
+    for i in (match r {
+        Ok(v) => v,
+        Err(_) => -5,
+    })..5 {
+        return a[i]
+    }
+    0
+}
+
+pub fn mut_param_ensures_valid(x: U64) -> U64 ! {} ensures result == x {
+    let x: U64 = 1
+    return 1
+}
+
+pub fn mut_param_ensures_bug(x: U64) -> U64 ! {} requires x == 1 ensures result == x {
+    let x: U64 = 0
+    return 1
+}
+
+pub fn ret_u8_wrap_valid(x: U8) -> U8 ! {} requires x == 255 ensures result == 0 {
+    x + 1
+}
+
+pub fn ret_u8_wrap_bug(x: U8) -> U8 ! {} requires x == 255 ensures result > 0 {
+    x + 1
+}
+";
+    let rep = verify_source("v1_15_soundness.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "call_shadow_param_ensures",
+        "call_shadow_param_ok_diff",
+        "match_arm_signed_for_oob",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "SOUNDNESS BUG: V1 proved {name}: {f:#?}"
+        );
+    }
+
+    for name in [
+        "if_else_signed_for_oob",
+        "mut_param_ensures_bug",
+        "ret_u8_wrap_bug",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted, got {f:#?}"
+        );
+    }
+
+    for name in ["mut_param_ensures_valid", "ret_u8_wrap_valid"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved without false refutation, got {f:#?}"
         );
     }
     Ok(())

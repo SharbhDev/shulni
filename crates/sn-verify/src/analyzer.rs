@@ -107,6 +107,8 @@ struct Analyzer<'a> {
     consts: BTreeMap<String, i128>,
     var_tys: BTreeMap<String, IrTy>,
     mutated_params: BTreeSet<String>,
+    /// Names bound by `let`, `for`, or `match` arms anywhere in the function body.
+    shadowed_params: BTreeSet<String>,
     /// Names of the `&mut T` parameters; a call that gets one of them bare can write through it.
     mut_ref_params: BTreeSet<String>,
     obligations: Vec<ObligationReport>,
@@ -138,12 +140,15 @@ impl<'a> Analyzer<'a> {
         let mut_ref_params = mut_ref_params(func);
         let mut mutated_params = BTreeSet::new();
         collect_mutated(&func.body, &mut_ref_params, &mut mutated_params);
+        let mut shadowed_params = BTreeSet::new();
+        collect_bound_names(&func.body, &mut shadowed_params);
         Self {
             module,
             func,
             consts,
             var_tys: BTreeMap::new(),
             mutated_params,
+            shadowed_params,
             mut_ref_params,
             obligations: Vec::new(),
             summaries,
@@ -165,6 +170,10 @@ impl<'a> Analyzer<'a> {
         self.mutated_params
             .iter()
             .any(|m| m == pname || m.starts_with(&prefix))
+    }
+
+    fn is_param_rebound_or_mutated(&self, pname: &str) -> bool {
+        self.is_param_mutated(pname) || self.shadowed_params.contains(pname)
     }
 
     fn init_env(&mut self) -> RelEnv {
@@ -337,7 +346,9 @@ impl<'a> Analyzer<'a> {
     fn record_ok_param_facts(&mut self, env: &RelEnv, ret_arg: Option<&Expr>) {
         let mut cur_handles = BTreeMap::new();
         for (pidx, (pname, pty, _)) in self.func.params.iter().enumerate() {
-            if !matches!(unwrap_ref_ty(pty), IrTy::Handle(_)) || self.is_param_mutated(pname) {
+            if !matches!(unwrap_ref_ty(pty), IrTy::Handle(_))
+                || self.is_param_rebound_or_mutated(pname)
+            {
                 continue;
             }
             let hk = handle_idx_key(pname);
@@ -367,7 +378,7 @@ impl<'a> Analyzer<'a> {
                     continue;
                 }
                 for (pidx, (pname, _, _)) in self.func.params.iter().enumerate() {
-                    if self.is_param_mutated(pname) {
+                    if self.is_param_rebound_or_mutated(pname) {
                         continue;
                     }
                     let suffix = if b == pname {
@@ -752,17 +763,6 @@ impl<'a> Analyzer<'a> {
         });
     }
 
-    fn is_signed_expr(&self, expr: &Expr) -> bool {
-        self.resolve_ty(expr)
-            .or_else(|| self.infer_expr_ty(expr))
-            .is_some_and(|t| {
-                matches!(
-                    unwrap_ref_ty(&t),
-                    IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64
-                )
-            })
-    }
-
     fn record_shift(&mut self, env: &RelEnv, lhs: &Expr, rhs: &Expr, line: usize, col: usize) {
         let lhs_ty = self.resolve_ty(lhs).or_else(|| self.infer_expr_ty(lhs));
         let Some(width) = lhs_ty.as_ref().map(shift_bit_width) else {
@@ -1048,24 +1048,68 @@ impl<'a> Analyzer<'a> {
                     body,
                     ..
                 } => {
-                    let is_signed = self.is_signed_expr(start) || self.is_signed_expr(end);
-                    let loop_ty = if is_signed { IrTy::I64 } else { IrTy::U64 };
+                    let start_ty = self.resolve_ty(start).or_else(|| self.infer_expr_ty(start));
+                    let end_ty = self.resolve_ty(end).or_else(|| self.infer_expr_ty(end));
                     let (raw_lo_iv, lo_form) = self.eval_expr(&mut env, start);
                     let (raw_hi_iv, hi_form) = self.eval_expr(&mut env, end);
-                    let (lo_iv, lo_kept) =
-                        convert_to_ty(raw_lo_iv, &loop_ty).unwrap_or((raw_lo_iv, true));
-                    let (hi_iv, hi_kept) =
-                        convert_to_ty(raw_hi_iv, &loop_ty).unwrap_or((raw_hi_iv, true));
                     let mut mutated = BTreeSet::new();
                     collect_mutated(body, &self.mut_ref_params, &mut mutated);
                     for m in &mutated {
                         self.rebind_mutated_prefix(&mut env, m);
                     }
                     let mut body_env = env.clone();
-                    let iter_lo = lo_iv.lo;
-                    let iter_hi = hi_iv.hi.saturating_sub(1);
-                    if iter_lo > iter_hi {
-                        body_env.unreachable = true;
+                    if let (Some(st), Some(et)) = (start_ty.as_ref(), end_ty.as_ref())
+                        && is_int_ir_ty(st)
+                        && is_int_ir_ty(et)
+                    {
+                        let is_signed = is_signed_ir_ty(st) || is_signed_ir_ty(et);
+                        let loop_ty = if is_signed { IrTy::I64 } else { IrTy::U64 };
+                        let (lo_iv, lo_kept) =
+                            convert_to_ty(raw_lo_iv, &loop_ty).unwrap_or((raw_lo_iv, true));
+                        let (hi_iv, hi_kept) =
+                            convert_to_ty(raw_hi_iv, &loop_ty).unwrap_or((raw_hi_iv, true));
+                        let iter_lo = lo_iv.lo;
+                        let iter_hi = hi_iv.hi.saturating_sub(1);
+                        if iter_lo > iter_hi {
+                            body_env.unreachable = true;
+                        } else {
+                            let dot_prefix = format!("{var}.");
+                            let saved_tys: Vec<(String, IrTy)> = self
+                                .var_tys
+                                .iter()
+                                .filter(|(k, _)| *k == var || k.starts_with(&dot_prefix))
+                                .map(|(k, t)| (k.clone(), t.clone()))
+                                .collect();
+                            self.var_tys
+                                .retain(|k, _| k != var && !k.starts_with(&dot_prefix));
+                            self.var_tys.insert(var.clone(), loop_ty.clone());
+                            body_env.clear_ty_bounds(var);
+                            if let Some(t_iv) = Interval::from_ir_ty(&loop_ty) {
+                                body_env.set_ty_bound(var, t_iv);
+                            }
+                            body_env.set_var(var, Interval::new(iter_lo, iter_hi), None);
+                            let mut end_muts = BTreeSet::new();
+                            collect_expr_mutated(end, &self.mut_ref_params, &mut end_muts);
+                            if lo_kept
+                                && let Some(LinearForm::Alias(ls)) = lo_form
+                                && !path_is_mutated(&ls, &mutated)
+                                && !path_is_mutated(&ls, &end_muts)
+                            {
+                                body_env.add_diff(&ls, var, 0);
+                            }
+                            if hi_kept
+                                && let Some(LinearForm::Alias(hs)) = hi_form
+                                && !path_is_mutated(&hs, &mutated)
+                            {
+                                body_env.add_diff(var, &hs, -1);
+                            }
+                            let _ = self.eval_stmts(body, body_env, false);
+                            self.var_tys
+                                .retain(|k, _| k != var && !k.starts_with(&dot_prefix));
+                            for (k, ty) in saved_tys {
+                                self.var_tys.insert(k, ty);
+                            }
+                        }
                     } else {
                         let dot_prefix = format!("{var}.");
                         let saved_tys: Vec<(String, IrTy)> = self
@@ -1076,27 +1120,8 @@ impl<'a> Analyzer<'a> {
                             .collect();
                         self.var_tys
                             .retain(|k, _| k != var && !k.starts_with(&dot_prefix));
-                        self.var_tys.insert(var.clone(), loop_ty.clone());
                         body_env.clear_ty_bounds(var);
-                        if let Some(t_iv) = Interval::from_ir_ty(&loop_ty) {
-                            body_env.set_ty_bound(var, t_iv);
-                        }
-                        body_env.set_var(var, Interval::new(iter_lo, iter_hi), None);
-                        let mut end_muts = BTreeSet::new();
-                        collect_expr_mutated(end, &self.mut_ref_params, &mut end_muts);
-                        if lo_kept
-                            && let Some(LinearForm::Alias(ls)) = lo_form
-                            && !path_is_mutated(&ls, &mutated)
-                            && !path_is_mutated(&ls, &end_muts)
-                        {
-                            body_env.add_diff(&ls, var, 0);
-                        }
-                        if hi_kept
-                            && let Some(LinearForm::Alias(hs)) = hi_form
-                            && !path_is_mutated(&hs, &mutated)
-                        {
-                            body_env.add_diff(var, &hs, -1);
-                        }
+                        body_env.set_var(var, Interval::top(), None);
                         let _ = self.eval_stmts(body, body_env, false);
                         self.var_tys
                             .retain(|k, _| k != var && !k.starts_with(&dot_prefix));
@@ -1617,32 +1642,62 @@ impl<'a> Analyzer<'a> {
             Expr::Match {
                 scrutinee, arms, ..
             } => {
-                if let Some(IrTy::Result(ok, _)) = self.resolve_ty(scrutinee)
-                    && arms.iter().any(|a| {
-                        (a.pat == "Ok" || a.pat.ends_with("::Ok"))
-                            && a.binding.is_some()
-                            && matches!(&a.expr, Expr::Ident(n, _) if Some(n) == a.binding.as_ref())
-                    })
-                {
-                    return Some(*ok);
+                if arms.is_empty() {
+                    return None;
                 }
-                arms.iter().find_map(|a| self.infer_expr_ty(&a.expr))
+                let scrut_ty = self
+                    .resolve_ty(scrutinee)
+                    .or_else(|| self.infer_expr_ty(scrutinee));
+                let mut acc: Option<IrTy> = None;
+                for (idx, arm) in arms.iter().enumerate() {
+                    let arm_ty = if let Some(b) = &arm.binding {
+                        let bound_ty = scrut_ty
+                            .as_ref()
+                            .and_then(|st| match_arm_binding_ty(self.module, st, arm));
+                        if matches!(&arm.expr, Expr::Ident(n, _) if n == b) {
+                            bound_ty
+                        } else if expr_mentions_ident(&arm.expr, b) {
+                            None
+                        } else {
+                            self.infer_expr_ty(&arm.expr)
+                        }
+                    } else {
+                        self.infer_expr_ty(&arm.expr)
+                    };
+                    acc = if idx == 0 {
+                        arm_ty
+                    } else {
+                        unify_inferred_ir_tys(acc, arm_ty)
+                    };
+                    acc.as_ref()?;
+                }
+                acc
             }
             Expr::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                let tail_then = then_body.last().and_then(|s| match s {
-                    Stmt::Expr(e) => self.infer_expr_ty(e),
-                    _ => None,
-                });
-                tail_then.or_else(|| {
-                    else_body.last().and_then(|s| match s {
-                        Stmt::Expr(e) => self.infer_expr_ty(e),
+                if else_body.is_empty() {
+                    return None;
+                }
+                let t_exit = block_always_exits_tail(then_body);
+                let e_exit = block_always_exits_tail(else_body);
+                let tail_ty = |body: &[Stmt]| -> Option<IrTy> {
+                    if body.iter().any(|s| matches!(s, Stmt::Let { .. })) && body.len() > 1 {
+                        return None;
+                    }
+                    match body.last() {
+                        Some(Stmt::Expr(e)) => self.infer_expr_ty(e),
                         _ => None,
-                    })
-                })
+                    }
+                };
+                match (t_exit, e_exit) {
+                    (true, true) => None,
+                    (true, false) => tail_ty(else_body),
+                    (false, true) => tail_ty(then_body),
+                    (false, false) => unify_inferred_ir_tys(tail_ty(then_body), tail_ty(else_body)),
+                }
             }
             _ => None,
         }
@@ -2186,6 +2241,144 @@ pub(crate) fn collect_mutated(
     }
 }
 
+fn is_int_ir_ty(ty: &IrTy) -> bool {
+    matches!(
+        unwrap_ref_ty(ty),
+        IrTy::U8 | IrTy::U16 | IrTy::U32 | IrTy::U64 | IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64
+    )
+}
+
+fn is_signed_ir_ty(ty: &IrTy) -> bool {
+    matches!(
+        unwrap_ref_ty(ty),
+        IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64
+    )
+}
+
+fn block_always_exits_tail(stmts: &[Stmt]) -> bool {
+    matches!(
+        stmts.last(),
+        Some(Stmt::Return { .. } | Stmt::Break(_) | Stmt::Continue(_))
+    )
+}
+
+fn unify_inferred_ir_tys(a: Option<IrTy>, b: Option<IrTy>) -> Option<IrTy> {
+    let (Some(ta), Some(tb)) = (a, b) else {
+        return None;
+    };
+    if matches!(ta, IrTy::Unit) {
+        return Some(tb);
+    }
+    if matches!(tb, IrTy::Unit) {
+        return Some(ta);
+    }
+    if (is_signed_ir_ty(&ta) || is_signed_ir_ty(&tb)) && is_int_ir_ty(&ta) && is_int_ir_ty(&tb) {
+        return Some(IrTy::I64);
+    }
+    Some(ta)
+}
+
+fn collect_bound_names(stmts: &[Stmt], out: &mut BTreeSet<String>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                out.insert(name.clone());
+                collect_expr_bound_names(value, out);
+            }
+            Stmt::Assign { value, .. } => collect_expr_bound_names(value, out),
+            Stmt::IndexAssign { index, value, .. } => {
+                collect_expr_bound_names(index, out);
+                collect_expr_bound_names(value, out);
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    collect_expr_bound_names(v, out);
+                }
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                out.insert(var.clone());
+                collect_expr_bound_names(start, out);
+                collect_expr_bound_names(end, out);
+                collect_bound_names(body, out);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_expr_bound_names(cond, out);
+                collect_bound_names(body, out);
+            }
+            Stmt::Expr(expr) => collect_expr_bound_names(expr, out),
+            Stmt::Break(_) | Stmt::Continue(_) => {}
+        }
+    }
+}
+
+fn collect_expr_bound_names(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Bin { lhs, rhs, .. } => {
+            collect_expr_bound_names(lhs, out);
+            collect_expr_bound_names(rhs, out);
+        }
+        Expr::Unary { expr: inner, .. }
+        | Expr::Field { target: inner, .. }
+        | Expr::Borrow { target: inner, .. }
+        | Expr::Try(inner, _)
+        | Expr::ArrayRepeat { value: inner, .. } => collect_expr_bound_names(inner, out),
+        Expr::Index { target, index, .. } => {
+            collect_expr_bound_names(target, out);
+            collect_expr_bound_names(index, out);
+        }
+        Expr::Call { args, .. } => {
+            for a in args {
+                collect_expr_bound_names(a, out);
+            }
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            collect_expr_bound_names(receiver, out);
+            for a in args {
+                collect_expr_bound_names(a, out);
+            }
+        }
+        Expr::ArrayLit(items, _) => {
+            for it in items {
+                collect_expr_bound_names(it, out);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, fe) in fields {
+                collect_expr_bound_names(fe, out);
+            }
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_expr_bound_names(scrutinee, out);
+            for arm in arms {
+                if let Some(b) = &arm.binding {
+                    out.insert(b.clone());
+                }
+                collect_expr_bound_names(&arm.expr, out);
+            }
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            collect_expr_bound_names(cond, out);
+            collect_bound_names(then_body, out);
+            collect_bound_names(else_body, out);
+        }
+        Expr::Loop { body, .. } => collect_bound_names(body, out),
+        _ => {}
+    }
+}
+
 /// Models the implicit conversion of a value in `iv` to the scalar type `ty`.
 ///
 /// Backend Tier 1 lowers integer arithmetic with 64-bit wraparound and lowers a
@@ -2458,7 +2651,7 @@ fn build_summaries_pass(
         let mutated_param_names: BTreeSet<String> = func
             .params
             .iter()
-            .filter(|(pname, _, _)| analyzer.is_param_mutated(pname))
+            .filter(|(pname, _, _)| analyzer.is_param_rebound_or_mutated(pname))
             .map(|(pname, _, _)| pname.clone())
             .collect();
         let proved_ensures = if all_ensures_proved {
