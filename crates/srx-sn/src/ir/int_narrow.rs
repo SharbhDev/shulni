@@ -257,6 +257,7 @@ mod tests {
             tagged_variant_payloads: BTreeMap::new(),
             enum_variants: BTreeMap::new(),
             extern_rets: BTreeMap::new(),
+            allow_secret_externs: BTreeSet::new(),
             fn_rets: BTreeMap::new(),
             fn_sigs: BTreeMap::new(),
             known_types: BTreeSet::new(),
