@@ -33,15 +33,15 @@ In classical Indian iconography (*Akasha Bhairava Kalpa*, *Shulini Kalpa*, Chola
 | Asset | Format & Ratio | Role & Clear-Space Rule |
 | :--- | :--- | :--- |
 | `./assets/hero.jpg` | JPEG, `16:9` | Official Shulni hero banner. Full container width, dark frame only. |
-| `./assets/foundry-hero.jpg` | JPEG, `16:9` | Register-A 3D emerald-obsidian and optical-glass foundry render. |
+| `./assets/foundry-hero.jpg` | JPEG, `16:9` | Hybrid Wave 5 + Cobra 3D foundry render: emerald-obsidian titanium monolith, frosted glass wings, Trishula on top, crescent moon, crystal cobra, and zero base. |
 | `./assets/lockup-dark.svg` | SVG, `520×128` | Horizontal crest and `SHULNI` wordmark lockup for dark backgrounds. |
 | `./assets/lockup-light.svg` | SVG, `520×128` | Horizontal crest and `SHULNI` wordmark lockup for light backgrounds. |
 | `./assets/face.jpg` | JPEG, `3:4` | Dark-oil close-up face card portrait. Centered portrait card. |
 | `./assets/trinity-banner.jpg` | JPEG, `16:9` | Sharbh Trika banner (`Shulni` viewer-left, `Sharbh` center, `Prangri` viewer-right). |
 | `./assets/social-banner.jpg` | JPEG, `16:9` | Social and OpenGraph banner (`1200×630` safe crop). |
-| `./assets/social-preview.png` | PNG, `1280×640` | GitHub repository social preview card and default `shulni.dev` `og:image` / `twitter:image`. |
+| `./assets/social-preview.png` | PNG, `1280×640` | GitHub repository social preview card and default `shulni.dev` `og:image` / `twitter:image` (Hybrid Wave 5 + Cobra foundry render with matching squircle icon). |
 | `./assets/emblem.jpg` | JPEG, `1:1` | Detailed crest artwork (`96–160 px` with `20%` margin). |
-| `./assets/icon.jpg` | JPEG, `1:1` | App icon (`16`, `32`, `64`, `128`, `512 px`). |
+| `./assets/icon.jpg` | JPEG, `1:1` | Hybrid Wave 5 + Cobra app icon and `shulni.dev` navbar mark (`brand/mark.svg` stays the favicon and vector mark). |
 | `./assets/mark.svg` | SVG, `256×256` | Geometric mark: left emerald wing blades, right-biased Trishula, upright crescent moon. |
 | `./assets/mono.svg` | SVG, `256×256` | Monochrome `currentColor` tray and CLI badge mark (`20%` clear space, no glow `< 24 px`). |
 

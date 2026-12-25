@@ -156,7 +156,7 @@ Excluded tooling crates live outside the default workspace: `crates/sn-xtask`, `
 <!-- srx:sync:end:trinity_matrix -->
 
 <p align="center">
-  <img src="./brand/assets/foundry-hero.jpg" alt="Shulni Register A precision foundry 3D render in emerald obsidian glass and machined titanium" width="100%" />
+  <img src="./brand/assets/foundry-hero.jpg" alt="Shulni Hybrid Wave 5 + Cobra 3D foundry render in emerald obsidian titanium, frosted glass wings, Trishula on top, crescent moon, crystal cobra, and zero base" width="100%" />
 </p>
 
 <p align="center">
@@ -168,7 +168,7 @@ Excluded tooling crates live outside the default workspace: `crates/sn-xtask`, `
 </p>
 
 <p align="center">
-  <img src="./brand/assets/social-preview.png" alt="Shulni (.sn) social preview card: Explicit systems code with zero hidden state. Register A precision foundry 3D emblem on deep emerald grid canvas." width="100%" />
+  <img src="./brand/assets/social-preview.png" alt="Shulni (.sn) social preview card: Explicit systems code with zero hidden state. Hybrid Wave 5 + Cobra 3D foundry emblem and matching squircle icon on deep emerald grid canvas." width="100%" />
 </p>
 
 **Shulni** (`SHOOL-nee`) applies focused discipline to systems code: explicit effects, bounded arenas, and static checks before execution. See [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md) for artwork and token rules.
