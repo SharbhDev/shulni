@@ -167,12 +167,21 @@ fn reactor_10000_cancels_draining_backpressure_and_stuck_fd_escalation() -> Resu
     );
     assert_eq!(reactor.slab_exhausted_events(), 1);
 
-    // Sweep escalates only expired draining slots and advances their generations.
+    // Sweep escalates expired draining slots into two-phase quarantine until complete_escalated_fd.
     let mut escalated = [0u32; 4];
     let count1 = reactor.sweep_stuck_drains(1_100, &mut escalated);
     assert_eq!(count1, 1);
     assert_eq!(escalated[0], 10);
     assert_eq!(reactor.stuck_fd_escalations(), 1);
+    assert_eq!(reactor.escalated_count(), 1);
+    assert!(!reactor.has_unreported_escalations());
+    assert_eq!(reactor.draining_count(), 2);
+    assert_eq!(
+        reactor.complete_io(l0),
+        Err(ReactorError::Lease(LeaseError::NotLive))
+    );
+    assert_eq!(reactor.complete_escalated_fd(10), 1);
+    assert_eq!(reactor.escalated_count(), 0);
     assert_eq!(
         reactor.complete_io(l0),
         Err(ReactorError::Lease(LeaseError::StaleGeneration))
@@ -182,10 +191,70 @@ fn reactor_10000_cancels_draining_backpressure_and_stuck_fd_escalation() -> Resu
     assert_eq!(count2, 1);
     assert_eq!(escalated[0], 20);
     assert_eq!(reactor.stuck_fd_escalations(), 2);
+    assert_eq!(reactor.complete_escalated_fd(20), 1);
 
     reactor.complete_io(l2)?;
     assert_eq!(reactor.live_count(), 0);
     assert_eq!(reactor.draining_count(), 0);
+    assert_eq!(reactor.escalated_count(), 0);
+    Ok(())
+}
+
+#[test]
+fn reactor_two_phase_escalation_edge_cases() -> Result<(), ReactorError> {
+    let mut reactor = CoreReactor::<6>::new(4, IdleWaitMode::WfiWfeTickless);
+
+    // 1. (0, 0) deadline escalates at now_ns = 0.
+    let l_zero = reactor.submit_io(7)?;
+    reactor.cancel_io(l_zero, 0, 0)?;
+    // Duplicate cancel_io returns NotLive.
+    assert_eq!(
+        reactor.cancel_io(l_zero, 0, 100),
+        Err(ReactorError::Lease(LeaseError::NotLive))
+    );
+    // Empty output slice leaves escalation pending.
+    assert_eq!(reactor.sweep_stuck_drains(0, &mut []), 0);
+    assert!(reactor.has_unreported_escalations());
+    assert_eq!(reactor.escalated_count(), 1);
+    assert_eq!(
+        reactor.complete_io(l_zero),
+        Err(ReactorError::Lease(LeaseError::NotLive))
+    );
+    let mut one = [0u32; 1];
+    assert_eq!(reactor.sweep_stuck_drains(0, &mut one), 1);
+    assert_eq!(one[0], 7);
+    assert!(!reactor.has_unreported_escalations());
+    assert_eq!(reactor.complete_escalated_fd(7), 1);
+    assert_eq!(reactor.complete_escalated_fd(7), 0);
+
+    // 2. u64::MAX saturating deadline escalates only at u64::MAX.
+    let l_max = reactor.submit_io(99)?;
+    reactor.cancel_io(l_max, u64::MAX - 5, 100)?;
+    assert_eq!(reactor.sweep_stuck_drains(u64::MAX - 1, &mut one), 0);
+    assert_eq!(reactor.sweep_stuck_drains(u64::MAX, &mut one), 1);
+    assert_eq!(one[0], 99);
+    assert_eq!(reactor.complete_escalated_fd(99), 1);
+
+    // 3. Deduplicated shared fd_id and truncated replay across sweeps.
+    let s0 = reactor.submit_io(42)?;
+    let s1 = reactor.submit_io(43)?;
+    let s2 = reactor.submit_io(42)?;
+    reactor.cancel_io(s0, 10, 5)?;
+    reactor.cancel_io(s1, 10, 5)?;
+    reactor.cancel_io(s2, 10, 5)?;
+    assert_eq!(reactor.sweep_stuck_drains(20, &mut one), 1);
+    assert_eq!(one[0], 42);
+    assert!(reactor.has_unreported_escalations());
+    assert_eq!(reactor.escalated_count(), 3);
+    // Second sweep reports the remaining distinct fd_id (43).
+    assert_eq!(reactor.sweep_stuck_drains(20, &mut one), 1);
+    assert_eq!(one[0], 43);
+    assert!(!reactor.has_unreported_escalations());
+    // Closing fd 42 releases both quarantined slots.
+    assert_eq!(reactor.complete_escalated_fd(42), 2);
+    assert_eq!(reactor.complete_escalated_fd(43), 1);
+    assert_eq!(reactor.draining_count(), 0);
+    assert_eq!(reactor.escalated_count(), 0);
     Ok(())
 }
 

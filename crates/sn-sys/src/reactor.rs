@@ -125,11 +125,20 @@ impl BlockFfiPools {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlotDrainState {
+    Idle,
+    Draining,
+    EscalatedPending,
+    EscalatedReported,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct ReactorSlotMeta {
     fd_id: u32,
     cancel_deadline_ns: Option<u64>,
     lease_raw: u64,
+    state: SlotDrainState,
 }
 
 impl ReactorSlotMeta {
@@ -137,6 +146,7 @@ impl ReactorSlotMeta {
         fd_id: 0,
         cancel_deadline_ns: None,
         lease_raw: 0,
+        state: SlotDrainState::Idle,
     };
 }
 
@@ -146,6 +156,7 @@ pub struct CoreReactor<const SLOTS: usize> {
     pool: SlabPool<SLOTS>,
     meta: [ReactorSlotMeta; SLOTS],
     wait_mode: IdleWaitMode,
+    escalated_count: usize,
     stuck_fd_escalations: u32,
     slab_exhausted_events: u32,
     post_free_writes: u32,
@@ -159,6 +170,7 @@ impl<const SLOTS: usize> CoreReactor<SLOTS> {
             pool: SlabPool::new(draining_cap),
             meta: [ReactorSlotMeta::EMPTY; SLOTS],
             wait_mode,
+            escalated_count: 0,
             stuck_fd_escalations: 0,
             slab_exhausted_events: 0,
             post_free_writes: 0,
@@ -195,6 +207,20 @@ impl<const SLOTS: usize> CoreReactor<SLOTS> {
         self.pool.draining_count()
     }
 
+    /// Returns the number of escalated slots awaiting `complete_escalated_fd`.
+    #[must_use]
+    pub const fn escalated_count(&self) -> usize {
+        self.escalated_count
+    }
+
+    /// Returns `true` if any escalated slot has not yet been emitted by `sweep_stuck_drains`.
+    #[must_use]
+    pub fn has_unreported_escalations(&self) -> bool {
+        self.meta
+            .iter()
+            .any(|slot| slot.state == SlotDrainState::EscalatedPending)
+    }
+
     /// Returns total stuck-drain FD escalations performed.
     #[must_use]
     pub const fn stuck_fd_escalations(&self) -> u32 {
@@ -229,17 +255,21 @@ impl<const SLOTS: usize> CoreReactor<SLOTS> {
             fd_id,
             cancel_deadline_ns: None,
             lease_raw: lease.raw(),
+            state: SlotDrainState::Idle,
         };
         Ok(lease)
     }
 
-    /// Moves `lease` into bounded `Draining` quarantine with an escalation deadline.
+    /// Moves a `Live` `lease` into bounded `Draining` quarantine with an escalation deadline.
     pub fn cancel_io(
         &mut self,
         lease: BufLease,
         now_ns: u64,
         drain_timeout_ns: u64,
     ) -> Result<(), ReactorError> {
+        if self.pool.state_of(lease)? != LeaseState::Live {
+            return Err(ReactorError::Lease(LeaseError::NotLive));
+        }
         if let Err(err) = self.pool.begin_drain(lease) {
             if err == LeaseError::SlabExhausted {
                 self.slab_exhausted_events = self.slab_exhausted_events.saturating_add(1);
@@ -248,47 +278,98 @@ impl<const SLOTS: usize> CoreReactor<SLOTS> {
         }
         let idx = usize::try_from(lease.index()).map_err(|_| LeaseError::InvalidSlot)?;
         self.meta[idx].cancel_deadline_ns = Some(now_ns.saturating_add(drain_timeout_ns));
+        self.meta[idx].state = SlotDrainState::Draining;
         Ok(())
     }
 
-    /// Completes a `Live` or `Draining` I/O lease and advances its generation counter.
+    /// Completes a `Live` or non-escalated `Draining` I/O lease and advances its generation.
     pub fn complete_io(&mut self, lease: BufLease) -> Result<(), ReactorError> {
-        match self.pool.state_of(lease)? {
+        let pool_state = self.pool.state_of(lease)?;
+        let idx = usize::try_from(lease.index()).map_err(|_| LeaseError::InvalidSlot)?;
+        if matches!(
+            self.meta[idx].state,
+            SlotDrainState::EscalatedPending | SlotDrainState::EscalatedReported
+        ) {
+            return Err(ReactorError::Lease(LeaseError::NotLive));
+        }
+        match pool_state {
             LeaseState::Live => self.pool.release_live(lease)?,
             LeaseState::Draining => self.pool.complete_drain(lease)?,
             LeaseState::Free => return Err(ReactorError::Lease(LeaseError::NotLive)),
         }
-        let idx = usize::try_from(lease.index()).map_err(|_| LeaseError::InvalidSlot)?;
         self.meta[idx] = ReactorSlotMeta::EMPTY;
         Ok(())
     }
 
-    /// Escalates expired `Draining` slots, advances their generations, and emits `fd_id`s.
+    /// Escalates expired `Draining` slots into quarantine and emits deduplicated `fd_id`s.
+    ///
+    /// Slots remain quarantined in `Draining` until the host confirms FD closure via
+    /// [`Self::complete_escalated_fd`].
     pub fn sweep_stuck_drains(&mut self, now_ns: u64, escalated_fds_out: &mut [u32]) -> usize {
-        let mut escalated = 0usize;
+        // Pass 1: mark every expired Draining slot EscalatedPending.
         for idx in 0..SLOTS {
             let slot_meta = self.meta[idx];
-            let Some(lease) = BufLease::from_raw(slot_meta.lease_raw) else {
+            if slot_meta.state != SlotDrainState::Draining {
                 continue;
-            };
+            }
             let Some(deadline_ns) = slot_meta.cancel_deadline_ns else {
                 continue;
             };
             if now_ns < deadline_ns {
                 continue;
             }
-            if matches!(self.pool.state_of(lease), Ok(LeaseState::Draining))
+            if let Some(lease) = BufLease::from_raw(slot_meta.lease_raw)
+                && matches!(self.pool.state_of(lease), Ok(LeaseState::Draining))
+            {
+                self.meta[idx].state = SlotDrainState::EscalatedPending;
+                self.stuck_fd_escalations = self.stuck_fd_escalations.saturating_add(1);
+                self.escalated_count = self.escalated_count.saturating_add(1);
+            }
+        }
+
+        // Pass 2: emit deduplicated fd_ids up to escalated_fds_out.len().
+        let mut written = 0usize;
+        for slot in &mut self.meta {
+            if slot.state != SlotDrainState::EscalatedPending {
+                continue;
+            }
+            let fd_id = slot.fd_id;
+            if escalated_fds_out[..written].contains(&fd_id) {
+                slot.state = SlotDrainState::EscalatedReported;
+                continue;
+            }
+            if written < escalated_fds_out.len() {
+                escalated_fds_out[written] = fd_id;
+                written += 1;
+                slot.state = SlotDrainState::EscalatedReported;
+            }
+        }
+        written
+    }
+
+    /// Releases all escalated slots owned by `fd_id` after the host confirms FD closure.
+    pub fn complete_escalated_fd(&mut self, fd_id: u32) -> usize {
+        let mut released = 0usize;
+        for idx in 0..SLOTS {
+            let slot_meta = self.meta[idx];
+            if slot_meta.fd_id != fd_id {
+                continue;
+            }
+            if !matches!(
+                slot_meta.state,
+                SlotDrainState::EscalatedPending | SlotDrainState::EscalatedReported
+            ) {
+                continue;
+            }
+            if let Some(lease) = BufLease::from_raw(slot_meta.lease_raw)
                 && self.pool.complete_drain(lease).is_ok()
             {
                 self.meta[idx] = ReactorSlotMeta::EMPTY;
-                self.stuck_fd_escalations = self.stuck_fd_escalations.saturating_add(1);
-                if escalated < escalated_fds_out.len() {
-                    escalated_fds_out[escalated] = slot_meta.fd_id;
-                }
-                escalated += 1;
+                self.escalated_count = self.escalated_count.saturating_sub(1);
+                released += 1;
             }
         }
-        escalated
+        released
     }
 }
 
