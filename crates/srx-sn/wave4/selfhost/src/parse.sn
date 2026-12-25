@@ -1761,7 +1761,8 @@ fn is_bracket_assign(t: &TokBuf, open_pos: U32) -> Bool {
                 }
                 depth -= 1
                 if depth == 0 {
-                    return peek_at(t, pos + 1) == TK_EQ
+                    let nt = peek_at(t, pos + 1)
+                    return nt == TK_EQ || compound_assign_binop(nt) != 0
                 }
             }
         }
@@ -2075,7 +2076,9 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                 return ERR_PARSE_SYNTAX
             }
             a.pos += 1
-            if peek(t, a) != TK_EQ {
+            let op_tok = peek(t, a)
+            let bop = compound_assign_binop(op_tok)
+            if op_tok != TK_EQ && bop == 0 {
                 return ERR_PARSE_SYNTAX
             }
             a.pos += 1
@@ -2083,7 +2086,24 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
             if is_err_u32(rhs_r) {
                 return err_of(rhs_r)
             }
-            let pe = push_stmt_full(a, ST_INDEX_ASSIGN, nst, nln, nh, 0, 0, 0, unwrap_u32(idx_r), unwrap_u32(rhs_r))
+            let idx_id = unwrap_u32(idx_r)
+            let rhs_id = unwrap_u32(rhs_r)
+            if bop != 0 {
+                let vr = push_expr(a, EX_VAR, 0, 0, 0, nst, nln, nh, 0, 0)
+                if is_err_u32(vr) {
+                    return err_of(vr)
+                }
+                let ir = push_expr(a, EX_INDEX, 0, unwrap_u32(vr), idx_id, 0, 0, 0, 0, 0)
+                if is_err_u32(ir) {
+                    return err_of(ir)
+                }
+                let br = push_expr(a, EX_BIN, bop, unwrap_u32(ir), rhs_id, 0, 0, 0, 0, 0)
+                if is_err_u32(br) {
+                    return err_of(br)
+                }
+                rhs_id = unwrap_u32(br)
+            }
+            let pe = push_stmt_full(a, ST_INDEX_ASSIGN, nst, nln, nh, 0, 0, 0, idx_id, rhs_id)
             if pe != 0 {
                 return pe
             }
@@ -2169,7 +2189,9 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                 return ERR_PARSE_SYNTAX
             }
             a.pos += 1
-            if peek(t, a) != TK_EQ {
+            let op_tok = peek(t, a)
+            let bop = compound_assign_binop(op_tok)
+            if op_tok != TK_EQ && bop == 0 {
                 return ERR_PARSE_SYNTAX
             }
             a.pos += 1
@@ -2177,7 +2199,28 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
             if is_err_u32(rhs_r) {
                 return err_of(rhs_r)
             }
-            let pe = push_stmt_full(a, ST_FIELD_INDEX_ASSIGN, t.starts[p], t.lens[p], t.hashes[p], t.starts[fp], t.lens[fp], t.hashes[fp], unwrap_u32(idx_r), unwrap_u32(rhs_r))
+            let idx_id = unwrap_u32(idx_r)
+            let rhs_id = unwrap_u32(rhs_r)
+            if bop != 0 {
+                let vr = push_expr(a, EX_VAR, 0, 0, 0, t.starts[p], t.lens[p], t.hashes[p], 0, 0)
+                if is_err_u32(vr) {
+                    return err_of(vr)
+                }
+                let fr = push_expr(a, EX_FIELD, 0, unwrap_u32(vr), 0, t.starts[fp], t.lens[fp], t.hashes[fp], 0, 0)
+                if is_err_u32(fr) {
+                    return err_of(fr)
+                }
+                let ir = push_expr(a, EX_INDEX, 0, unwrap_u32(fr), idx_id, 0, 0, 0, 0, 0)
+                if is_err_u32(ir) {
+                    return err_of(ir)
+                }
+                let br = push_expr(a, EX_BIN, bop, unwrap_u32(ir), rhs_id, 0, 0, 0, 0, 0)
+                if is_err_u32(br) {
+                    return err_of(br)
+                }
+                rhs_id = unwrap_u32(br)
+            }
+            let pe = push_stmt_full(a, ST_FIELD_INDEX_ASSIGN, t.starts[p], t.lens[p], t.hashes[p], t.starts[fp], t.lens[fp], t.hashes[fp], idx_id, rhs_id)
             if pe != 0 {
                 return pe
             }

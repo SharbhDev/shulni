@@ -6,13 +6,13 @@ manifest_sha256 = "46516b2cbf1efef0697350fdc95a6725e9a11bdc110b3f6b03b2f48283772
 [[module]]
 name = "check"
 path = "src/check.sn"
-sha256 = "a374706af524fd8b44c02b2d3e41bd9c1e47c1f654757b12ec999a4332fbb303"
+sha256 = "a5db0a80c21e321c73f256c0d9d1ace1a5a2eb844602b0e62cb75bbb2bb54584"
 imports = ["lex", "parse"]
 
 [[module]]
 name = "emit"
 path = "src/emit.sn"
-sha256 = "cc82861e2fc808ced131dbb45d93f27496edc30bc83688661b4faa774f2bf797"
+sha256 = "9cc696500ca5e49700b6d6e8a9353a21717faf62e28b8b3adde8dad7bbd0f68b"
 imports = ["lex", "parse"]
 
 [[module]]
@@ -24,11 +24,11 @@ imports = []
 [[module]]
 name = "parse"
 path = "src/parse.sn"
-sha256 = "4a50680894bd0d566b4a52536a590350c809adcdacf5bcf16460fb4cd7a2c623"
+sha256 = "295514a314b46341d7fad78d7b59d72a3d5af777f10ccb68bfe9dffe7d63f8d6"
 imports = ["lex"]
 
 [[module]]
 name = "stage2_core"
 path = "src/lib.sn"
-sha256 = "a0ef83065bc0a8157590d098aac10ebac31ffcf58087c2fa59968db2507f85cf"
+sha256 = "610d6a76829ff0c128c7e2a8a164d51c58dec7f94250b75d6f7223be06a60f57"
 imports = ["check", "emit", "lex", "parse"]

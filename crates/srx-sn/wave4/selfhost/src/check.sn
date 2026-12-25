@@ -39,6 +39,7 @@ use parse::PAT_NONE
 use parse::PAT_OK
 use parse::PAT_SOME
 use parse::PAT_WILD
+use parse::REQ_CAP
 use parse::STRUCT_CAP
 use parse::ST_ASSIGN
 use parse::ST_BLOCK_END
@@ -548,65 +549,94 @@ fn var_mutated_in_fn(a: &AstBuf, fi: U32, ln: U32, h: U64) -> Bool {
     false
 }
 
-fn req_proves_nonzero(a: &AstBuf, fi: U32, rhs_id: U32) -> Bool {
-    if a.ex_kind[rhs_id] != EX_VAR {
+fn req_proves_bound(a: &AstBuf, fi: U32, rhs_id: U32, want_lt64: Bool) -> Bool {
+    let ri0: U32 = rhs_id % EXPR_CAP
+    if a.ex_kind[ri0] != EX_VAR {
         return false
     }
-    let vln = a.ex_name_ln[rhs_id]
-    let vh = a.ex_name_h[rhs_id]
+    let vln = a.ex_name_ln[ri0]
+    let vh = a.ex_name_h[ri0]
     if var_mutated_in_fn(a, fi, vln, vh) {
         return false
     }
+    let fii: U32 = fi % FN_CAP
+    let cur_mod = a.fn_mod[fii]
     let ri: U32 = 0
-    let req_base = a.fn_req_st[fi]
-    while ri < a.fn_req_cnt[fi] {
+    let req_base = a.fn_req_st[fii]
+    while ri < a.fn_req_cnt[fii] {
         let stk: [U32; 16] = [0; 16]
         let sp: U32 = 1
-        stk[0] = a.req_cond[req_base + ri]
+        stk[0] = a.req_cond[(req_base + ri) % REQ_CAP]
         while sp > 0 {
             sp -= 1
-            let cid = stk[sp]
+            let cid: U32 = stk[sp & 15] % EXPR_CAP
             if a.ex_kind[cid] == EX_BIN {
                 let op = a.ex_op[cid]
-                let lhs = a.ex_lhs[cid]
-                let rhs = a.ex_rhs[cid]
+                let li: U32 = a.ex_lhs[cid] % EXPR_CAP
+                let rii: U32 = a.ex_rhs[cid] % EXPR_CAP
                 if op == TK_ANDAND {
                     if sp + 2 <= 16 {
-                        stk[sp] = lhs
-                        stk[sp + 1] = rhs
+                        stk[sp & 15] = li
+                        stk[sp + 1 & 15] = rii
                         sp += 2
                     }
                 } else {
-                    if op == TK_NE {
-                        if a.ex_kind[lhs] == EX_VAR && a.ex_name_ln[lhs] == vln && a.ex_name_h[lhs] == vh && a.ex_kind[rhs] == EX_INT && a.ex_val[rhs] == 0 {
+                    let lhs_is_v = a.ex_kind[li] == EX_VAR && a.ex_name_ln[li] == vln && a.ex_name_h[li] == vh
+                    let rhs_is_v = a.ex_kind[rii] == EX_VAR && a.ex_name_ln[rii] == vln && a.ex_name_h[rii] == vh
+                    let lhs_is_c = a.ex_kind[li] == EX_INT
+                    let lhs_c: U64 = 0
+                    if lhs_is_c {
+                        lhs_c = a.ex_val[li]
+                    } else {
+                        if a.ex_kind[li] == EX_VAR {
+                            let lci = resolve_const(a, cur_mod, a.ex_name_ln[li], a.ex_name_h[li])
+                            if lci != 255 {
+                                lhs_is_c = true
+                                lhs_c = a.cn_val[lci % CONST_CAP]
+                            }
+                        }
+                    }
+                    let rhs_is_c = a.ex_kind[rii] == EX_INT
+                    let rhs_c: U64 = 0
+                    if rhs_is_c {
+                        rhs_c = a.ex_val[rii]
+                    } else {
+                        if a.ex_kind[rii] == EX_VAR {
+                            let rci = resolve_const(a, cur_mod, a.ex_name_ln[rii], a.ex_name_h[rii])
+                            if rci != 255 {
+                                rhs_is_c = true
+                                rhs_c = a.cn_val[rci % CONST_CAP]
+                            }
+                        }
+                    }
+                    if want_lt64 {
+                        if op == TK_LT && lhs_is_v && rhs_is_c && rhs_c <= 64 {
                             return true
                         }
-                        if a.ex_kind[rhs] == EX_VAR && a.ex_name_ln[rhs] == vln && a.ex_name_h[rhs] == vh && a.ex_kind[lhs] == EX_INT && a.ex_val[lhs] == 0 {
+                        if op == TK_LE && lhs_is_v && rhs_is_c && rhs_c <= 63 {
+                            return true
+                        }
+                        if op == TK_GT && lhs_is_c && lhs_c <= 64 && rhs_is_v {
+                            return true
+                        }
+                        if op == TK_GE && lhs_is_c && lhs_c <= 63 && rhs_is_v {
                             return true
                         }
                     } else {
-                        if op == TK_GT {
-                            if a.ex_kind[lhs] == EX_VAR && a.ex_name_ln[lhs] == vln && a.ex_name_h[lhs] == vh && a.ex_kind[rhs] == EX_INT {
-                                return true
-                            }
-                        } else {
-                            if op == TK_GE {
-                                if a.ex_kind[lhs] == EX_VAR && a.ex_name_ln[lhs] == vln && a.ex_name_h[lhs] == vh && a.ex_kind[rhs] == EX_INT && a.ex_val[rhs] >= 1 {
-                                    return true
-                                }
-                            } else {
-                                if op == TK_LT {
-                                    if a.ex_kind[lhs] == EX_INT && a.ex_kind[rhs] == EX_VAR && a.ex_name_ln[rhs] == vln && a.ex_name_h[rhs] == vh {
-                                        return true
-                                    }
-                                } else {
-                                    if op == TK_LE {
-                                        if a.ex_kind[lhs] == EX_INT && a.ex_val[lhs] >= 1 && a.ex_kind[rhs] == EX_VAR && a.ex_name_ln[rhs] == vln && a.ex_name_h[rhs] == vh {
-                                            return true
-                                        }
-                                    }
-                                }
-                            }
+                        if op == TK_NE && (lhs_is_v && rhs_is_c && rhs_c == 0 || rhs_is_v && lhs_is_c && lhs_c == 0) {
+                            return true
+                        }
+                        if op == TK_GT && lhs_is_v && rhs_is_c {
+                            return true
+                        }
+                        if op == TK_GE && lhs_is_v && rhs_is_c && rhs_c >= 1 {
+                            return true
+                        }
+                        if op == TK_LT && lhs_is_c && rhs_is_v {
+                            return true
+                        }
+                        if op == TK_LE && lhs_is_c && lhs_c >= 1 && rhs_is_v {
+                            return true
                         }
                     }
                 }
@@ -1032,15 +1062,30 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], v
             if a.fn_is_no_trap[fi] {
                 let bop = a.ex_op[idx]
                 if bop == TK_SLASH || bop == TK_PERCENT {
-                    let rhs_id = a.ex_rhs[idx]
-                    let is_nz_lit = a.ex_kind[rhs_id] == EX_INT && a.ex_val[rhs_id] != 0
-                    if !is_nz_lit && !req_proves_nonzero(a, fi, rhs_id) {
+                    let rhs_id = a.ex_rhs[idx % EXPR_CAP]
+                    let ri: U32 = rhs_id % EXPR_CAP
+                    let is_nz_const = a.ex_kind[ri] == EX_INT && a.ex_val[ri] != 0
+                    if !is_nz_const && a.ex_kind[ri] == EX_VAR {
+                        let rci = resolve_const(a, cur_mod, a.ex_name_ln[ri], a.ex_name_h[ri])
+                        if rci != 255 && a.cn_val[rci % CONST_CAP] != 0 {
+                            is_nz_const = true
+                        }
+                    }
+                    if !is_nz_const && !req_proves_bound(a, fi, rhs_id, false) {
                         return ERR_NO_TRAP_OP
                     }
                 }
                 if bop == TK_SHL || bop == TK_SHR {
-                    let rhs_id = a.ex_rhs[idx]
-                    if a.ex_kind[rhs_id] != EX_INT || a.ex_val[rhs_id] >= 64 {
+                    let rhs_id = a.ex_rhs[idx % EXPR_CAP]
+                    let ri: U32 = rhs_id % EXPR_CAP
+                    let is_lt64_const = a.ex_kind[ri] == EX_INT && a.ex_val[ri] < 64
+                    if !is_lt64_const && a.ex_kind[ri] == EX_VAR {
+                        let rci = resolve_const(a, cur_mod, a.ex_name_ln[ri], a.ex_name_h[ri])
+                        if rci != 255 && a.cn_val[rci % CONST_CAP] < 64 {
+                            is_lt64_const = true
+                        }
+                    }
+                    if !is_lt64_const && !req_proves_bound(a, fi, rhs_id, true) {
                         return ERR_NO_TRAP_OP
                     }
                 }

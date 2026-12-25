@@ -110,6 +110,17 @@ fn put_slice(o: &mut OutBuf, s: &SrcBuf, st: U32, ln: U32) -> Unit {
     }
 }
 
+fn put_var_ident(o: &mut OutBuf, s: &SrcBuf, st: U32, ln: U32) -> Unit {
+    if ln == 6 && s.bytes[st % SRC_CAP] == 115 && s.bytes[(st + 1) % SRC_CAP] == 105 && s.bytes[(st + 2) % SRC_CAP] == 103 && s.bytes[(st + 3) % SRC_CAP] == 110 && s.bytes[(st + 4) % SRC_CAP] == 101 && s.bytes[(st + 5) % SRC_CAP] == 100 {
+        put_byte(o, 115)
+        put_byte(o, 110)
+        put_byte(o, 95)
+        put_byte(o, 118)
+        put_byte(o, 95)
+    }
+    put_slice(o, s, st, ln)
+}
+
 fn put_u64(o: &mut OutBuf, val: U64) -> Unit {
     let digits: [U8; 24] = [0; 24]
     let n: U32 = 0
@@ -2069,10 +2080,10 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                                                                         put_byte(o, 95)
                                                                         put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
                                                                     } else {
-                                                                        put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                                                                        put_var_ident(o, s, a.ex_name_st[val], a.ex_name_ln[val])
                                                                     }
                                                                 } else {
-                                                                    put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                                                                    put_var_ident(o, s, a.ex_name_st[val], a.ex_name_ln[val])
                                                                 }
                                                             }
                                                         } else {
@@ -2508,7 +2519,7 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32) -> Unit {
             if a.p_ref_kind[gp] != 0 {
                 put_byte(o, 42)
             }
-            put_slice(o, s, a.p_name_st[gp], a.p_name_ln[gp])
+            put_var_ident(o, s, a.p_name_st[gp], a.p_name_ln[gp])
             pi += 1
         }
     }
