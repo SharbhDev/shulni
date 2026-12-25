@@ -737,9 +737,42 @@ fn levenshtein(a: &str, b: &str) -> usize {
     prev[bc.len()]
 }
 
+const MAX_GUIDE_SUGGEST_QUERY_BYTES: usize = 64;
+const MAX_GUIDE_ERR_TOPIC_CHARS: usize = 64;
+
+const fn is_bidi_or_invisible(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn sanitize_topic_for_error(raw: &str) -> String {
+    raw.chars()
+        .filter(|&c| !c.is_control() && !is_bidi_or_invisible(c))
+        .take(MAX_GUIDE_ERR_TOPIC_CHARS)
+        .collect()
+}
+
 /// Suggests the closest supported guide topic for a misspelled or prefixed query.
 pub fn suggest_guide_topic(raw: &str) -> Option<&'static str> {
-    let lower = raw.trim().to_ascii_lowercase();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_GUIDE_SUGGEST_QUERY_BYTES {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
     let stripped = lower
         .strip_prefix("sn-base::")
         .or_else(|| lower.strip_prefix("sn_base::"))
@@ -754,8 +787,12 @@ pub fn suggest_guide_topic(raw: &str) -> Option<&'static str> {
     if let Some(&pref) = GUIDE_TOPICS.iter().find(|t| t.starts_with(stripped)) {
         return Some(pref);
     }
+    let stripped_chars = stripped.chars().count();
     let mut best: Option<(&'static str, usize)> = None;
     for &topic in &GUIDE_TOPICS {
+        if stripped_chars.abs_diff(topic.len()) > 3 {
+            continue;
+        }
         let d = levenshtein(stripped, topic);
         if d <= 3 {
             match best {
@@ -939,13 +976,44 @@ example: |
         }
         _ => {
             let valid = GUIDE_TOPICS.join(", ");
+            let safe_key = sanitize_topic_for_error(key);
             return match suggest_guide_topic(key) {
                 Some(hint) => Err(format!(
-                    "Unknown guide topic '{key}'. Did you mean '{hint}'? Valid topics: {valid}."
+                    "Unknown guide topic '{safe_key}'. Did you mean '{hint}'? Valid topics: {valid}."
                 )),
-                None => Err(format!("Unknown guide topic '{key}'. Valid topics: {valid}.")),
+                None => Err(format!(
+                    "Unknown guide topic '{safe_key}'. Valid topics: {valid}."
+                )),
             };
         }
     };
     Ok(card)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggest_guide_topic_bounds_oversized_queries_and_keeps_typos() {
+        let huge = "a".repeat(100_000);
+        assert_eq!(suggest_guide_topic(&huge), None);
+        assert_eq!(suggest_guide_topic("cripto"), Some("crypto"));
+        assert_eq!(suggest_guide_topic("sn-base::slc"), Some("slice"));
+        assert_eq!(suggest_guide_topic("sn_sys::react"), Some("reactor"));
+    }
+
+    #[test]
+    fn render_guide_card_sanitizes_and_bounds_unknown_topic_errors() {
+        let dirty = format!("bad\x1b[31m\u{202E}\u{200B}\u{E0001}{}", "z".repeat(100));
+        let err = match render_guide_card(&dirty) {
+            Err(e) => e,
+            Ok(_) => panic!("expected unknown topic error"),
+        };
+        assert!(!err.contains('\x1b'));
+        assert!(!err.contains('\u{202E}'));
+        assert!(!err.contains('\u{200B}'));
+        assert!(!err.contains('\u{E0001}'));
+        assert!(err.len() < 256, "error message should stay bounded: {err}");
+    }
 }
