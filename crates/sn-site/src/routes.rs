@@ -1371,7 +1371,7 @@ fn render_home(
 <section>\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA</div><h2>Three Repositories, Clear Boundaries</h2></div><div class=\"btn-row\"><a class=\"btn\" href=\"{}\">Wordmark Lockups</a><a class=\"btn\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh ADE {}</a></div></div>\n\
 <div class=\"home-brand-showcase\">\
-<figure class=\"media-frame\"><a href=\"{brand_href}\"><img src=\"{foundry_url}\" alt=\"Shulni Register A precision foundry 3D render\" width=\"1344\" height=\"756\" loading=\"lazy\"></a><figcaption class=\"media-caption\"><span>Register A &middot; Emerald Foundry 3D</span><a href=\"{brand_href}\">Brand Studio &rarr;</a></figcaption></figure>\
+<figure class=\"media-frame\"><a href=\"{brand_href}\"><img src=\"{foundry_url}\" alt=\"Shulni 3D crystal-serpent emerald obsidian foundry sculpture\" width=\"1344\" height=\"756\" loading=\"lazy\"></a><figcaption class=\"media-caption\"><span>Emerald Foundry &middot; 3D Crystal-Serpent</span><a href=\"{brand_href}\">Brand Studio &rarr;</a></figcaption></figure>\
 <figure class=\"media-frame media-frame--lockup\"><a href=\"{lockups_href}\"><img class=\"svg-dark\" src=\"{lockup_dark_url}\" alt=\"Shulni horizontal wordmark lockup\" width=\"520\" height=\"128\" loading=\"lazy\"><img class=\"svg-light\" src=\"{lockup_light_url}\" alt=\"Shulni horizontal wordmark lockup\" width=\"520\" height=\"128\" loading=\"lazy\"></a><figcaption class=\"media-caption\"><span>Wordmark Lockup &middot; Light / Dark</span><a href=\"{lockups_href}\">Download SVG &rarr;</a></figcaption></figure>\
 </div>\n\
 <div class=\"grid grid-3\">\
@@ -1385,18 +1385,18 @@ fn render_home(
 <section>\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">VERIFIED COMPILER CAPABILITIES</div><h2>Built Today Across Verification, Depots, and C11 Parity</h2></div></div>\
 <div class=\"grid grid-2\">\
-<div class=\"card\"><div class=\"eyebrow\">01 &middot; STDLIB SEAM PROOFS</div><h3><code>@no_trap</code> Seam Proofs (4/4 Stdlib)</h3><p class=\"muted\">Compile-time no-panic checks and <code>requires-else</code> guards across <code>sn-base</code>, <code>sn-sys</code>, <code>sharbh-core</code>, and <code>prangri-core</code>.</p></div>\
-<div class=\"card\"><div class=\"eyebrow\">02 &middot; FORMAL CHECKS &amp; CI</div><h3>SMT Verification and <code>SARIF 2.1.0</code></h3><p class=\"muted\">Built-in pure-Rust verifier (<code>cargo xtask verify stdlib --summary</code>) plus optional out-of-process <code>cvc5</code> with <code>.v2</code> cache and zero-dependency <code>SARIF 2.1.0</code> output.</p></div>\
-<div class=\"card\"><div class=\"eyebrow\">03 &middot; OFFLINE &amp; SECRETS</div><h3>Air-Gapped Depots and <code>PQC_ENVELOPE_V2</code></h3><p class=\"muted\">Offline <code>--depot</code> resolution, <code>SN-BUNDLE-V1</code> verified archives, <code>DTN</code> preemption pools, <code>BLE GATT</code> contracts, and opaque <code>SN-INV-01</code> secrets.</p></div>\
-<div class=\"card\"><div class=\"eyebrow\">04 &middot; C11 LOWERING</div><h3>Blood <code>-O3</code> C11 Parity and Live Studio</h3><p class=\"muted\">Native <code>uint32</code> loop and switch lowering, C11 differential soundness checks, and <code>G2 Run 4</code> benchmark receipts.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">01 &middot; STDLIB SEAM PROOFS</div><h3><code>@no_trap</code> Proofs &amp; <code>?</code> Exit Checks</h3><p class=\"muted\">Compile-time no-panic checks across 4/4 stdlib packages fail closed on non-<code>Proved</code> verdicts and enforce <code>ensures</code> at <code>?</code> <code>Err</code> exits.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">02 &middot; SELF-HOST &amp; G15 FIXES</div><h3>Verbatim Self-Compile &amp; <code>srx-sn fix</code></h3><p class=\"muted\">Wave 4 self-compiles <code>lex</code>, <code>math</code>, <code>cas</code>, and <code>stage2/{{parser,emitter,checker}}</code> with 52-sample Tier 1/2 parity. <code>srx-sn fix</code> applies mechanical <code>G15</code> repairs.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">03 &middot; OFFLINE &amp; PQC</div><h3>Air-Gapped Depots &amp; PQC Zeroization</h3><p class=\"muted\">Offline <code>--depot</code>, <code>SN-BUNDLE-V1</code>, and <code>SN-INV-01</code> <code>PQC_ENVELOPE_V2</code> pair with <code>sn-sys</code> X25519/X-Wing/ML-DSA-65 zeroization and weak-key rejection.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">04 &middot; C11 LOWERING &amp; SMT</div><h3>Blood <code>-O3</code> Parity &amp; <code>SARIF 2.1.0</code></h3><p class=\"muted\">Native <code>uint32</code> lowering, <code>G2 Run 4</code> receipts, pure-Rust verifier (<code>cargo xtask verify stdlib --summary</code>), and optional <code>cvc5</code> Lane V2.</p></div>\
 </div>\n\
 </section>\n\
 <section id=\"quick-start\" class=\"repro-section\"><div class=\"card\"><h2>Quick Start</h2>\
 <p class=\"muted\">Build the compiler workspace, check all four stdlib packages, and verify this static site with Rust stable (no Node or npm).</p>\
 <div class=\"code-frame cli-card\"><div class=\"code-head\"><span class=\"code-lang\">shell</span><span class=\"cli-hint\">Click command to select</span></div>\
 <pre><code><span class=\"cli-line\"><span class=\"cli-cmd\">git clone https://github.com/SharbhDev/shulni.git &amp;&amp; cd shulni</span></span>\n\
-<span class=\"cli-line\"><span class=\"cli-cmd\">cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn &amp;&amp; cargo xtask verify stdlib --summary</span></span>\n\
-<span class=\"cli-line\"><span class=\"cli-cmd\">cargo test --workspace &amp;&amp; cargo xtask site check</span></span></code></pre></div>\
+<span class=\"cli-line\"><span class=\"cli-cmd\">cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn &amp;&amp; cargo run -p srx-sn -- fix --json crates/srx-sn/probes/blood/main.sn</span></span>\n\
+<span class=\"cli-line\"><span class=\"cli-cmd\">cargo xtask verify stdlib --summary &amp;&amp; cargo xtask site check</span></span></code></pre></div>\
 </div></section>\n",
         html_escape(&resolver.asset("brand/mark.svg")),
         html_escape(&m.hero_eyebrow),
@@ -1857,7 +1857,7 @@ fn render_waves_hub(bundle: &WaveBundle, resolver: &UrlResolver) -> String {
 <div class=\"eyebrow\">{} BUILD-TIME COMPILED GALLERY &middot; 0 B JS SNAPSHOTS</div>\n\
 <h1>Pre-Compiled .sn &rarr; ISO C11 Gallery</h1>\n\
 <p class=\"lead\">Every module below compiles through <code>srx_sn::check_source</code> and <code>c11::emit_c11</code> during site generation. Tracked <code>abi/*.h</code> headers pass byte-for-byte parity checks.</p>\n\
-<div class=\"alert alert-note\"><span class=\"alert-head\">{} <strong>Wave 2 Location:</strong></span> Wave 2 (<code>srx-sbc</code> KMS/DRM GUI) lives at <a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">prangri.dev</a> (<a href=\"https://github.com/SharbhDev/prangri\" rel=\"noopener noreferrer\">SharbhDev/prangri</a>). This gallery covers Waves 0, 1, 3, and 4 inside <code>SharbhDev/shulni</code>.</div>\n\
+<div class=\"alert alert-note\"><span class=\"alert-head\">{} <strong>Wave 2 Location:</strong></span> Wave 2 (<code>srx-sbc</code> KMS/DRM GUI) lives at <a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">prangri.dev</a> (<a href=\"https://github.com/SharbhDev/prangri\" rel=\"noopener noreferrer\">SharbhDev/prangri</a>). This gallery covers Waves 0, 1, 3, and 4 inside <code>SharbhDev/shulni</code>, including Wave 4 verbatim self-compilation of <code>lex.sn</code>, <code>math.sn</code>, <code>cas.sn</code>, and <code>wave4/stage2/{{parser,emitter,checker}}.sn</code> (full 3-OS <code>Stage 2a == Stage 2b</code> remains <code>v0.4.0</code>).</div>\n\
 {flow_svg}\
 <div class=\"btn-row\"><a class=\"btn btn-primary\" href=\"{}\">{} Negative-Invariant Proofs ({}) {}</a></div>\n\
 <div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Wave</th><th>Module</th><th>LOC</th><th>Fns</th><th>Effects</th><th>Max Frame</th><th>ABI Parity</th></tr></thead><tbody>\n",
@@ -2865,7 +2865,7 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
         ),
         (
             "foundry-hero.jpg",
-            "Register A — Emerald Foundry 3D",
+            "Emerald Foundry — 3D Crystal-Serpent",
             "gallery-img--wide",
             false,
             false,

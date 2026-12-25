@@ -59,9 +59,9 @@
 Zero hidden state makes `.sn` code statically bounded for small hardware and predictable for small local models:
 
 1. **Arenas, Explicit Effects, and `@no_trap` Proofs:** Lexical arenas, `Handle<T>` slots, and `4/4` `@no_trap` and `requires-else` stdlib seam guards (`sn-base`, `sn-sys`, `sharbh-core`, `prangri-core`). Test rules directly in the browser [Compiler Studio](https://shulni.dev/learn/studio/).
-2. **ISO C11, WASI 0.3, and Blood `-O3` Parity:** The compiler emits strict ISO C11 (native `uint32` loop/switch lowering, tracked `abi/*.h`, `G2 Run 4` Blood `-O3` receipts) and `WASI 0.3` with C11 differential soundness checks.
-3. **SMT Formal Verification and `SARIF 2.1.0`:** Built-in pure-Rust verifier (`cargo xtask verify stdlib --summary`) runs with zero external tools. Optional `Verify Lane V2` invokes out-of-process `cvc5` with an incremental `.v2` cache and zero-dependency `SARIF 2.1.0` output.
-4. **Air-Gapped Depots, `PQC_ENVELOPE_V2`, and Local AI Patches:** Offline `--depot sn.depot.yaml` resolution, `SN-BUNDLE-V1` verified bundles, `DTN` preemption pools, `BLE GATT` contracts, `SN-INV-01` `PQC_ENVELOPE_V2` secret opacity, and `@fn:k` edit-CAS leases with `sn-lsp`.
+2. **ISO C11, WASI 0.3, and Verbatim Self-Compilation:** The compiler emits strict ISO C11 (`uint32` loop/switch lowering, tracked `abi/*.h`, `G2 Run 4` Blood `-O3` receipts) and `WASI 0.3` with differential soundness checks. Wave 4 self-compiles `lex.sn`, `math.sn`, `cas.sn`, and `wave4/stage2/{parser,emitter,checker}.sn` with `EX_IF` value expressions and `52`-sample Tier 1/2 parity (`Stage 2a == Stage 2b` across 3 OS targets stays `v0.4.0`).
+3. **SMT Formal Verification, `G15` Auto-Fixes, and `SARIF 2.1.0`:** Pure-Rust verifier (`cargo xtask verify stdlib --summary`) and optional `cvc5` Lane V2 enforce `ensures` at `?` `Err` exits and fail closed on non-`Proved` `@no_trap` verdicts. `srx-sn fix` repairs `let mut` and `-> ()` findings mechanically under hardened `G15` guide rules.
+4. **Air-Gapped Depots, PQC Zeroization, and Local AI Patches:** Offline `--depot sn.depot.yaml`, `SN-BUNDLE-V1`, `DTN` pools, `BLE GATT`, `SN-INV-01` `PQC_ENVELOPE_V2` opacity, and `sn-sys` X25519/X-Wing/ML-DSA-65 zeroization with weak-key rejection pair with `@fn:k` edit-CAS leases and `sn-lsp`.
 
 ---
 
@@ -108,9 +108,10 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# Check and emit strict ISO C11 for a probe (Built Today · Zero External Tools)
+# Check, emit strict ISO C11, or apply G15 mechanical auto-fixes (Built Today · Zero External Tools)
 cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn
 cargo run -p srx-sn -- emit-c11 --out-dir target/sn/blood --abi-dir target/sn/blood/abi crates/srx-sn/probes/blood/main.sn
+cargo run -p srx-sn -- fix --json crates/srx-sn/probes/blood/main.sn
 
 # Run formal verification on all 4 stdlib/ packages (Built Today · Zero External Tools)
 cargo xtask verify stdlib --summary
