@@ -36,11 +36,11 @@ imports = []
 [[module]]
 name = "slice"
 path = "src/slice.sn"
-sha256 = "1113485ce08f7144ebbea649d84ee92a25dbfea34dd61c3e137a2a2fda119ce0"
+sha256 = "141747e50a2c328d420c831cb0ba22e55e55c9d8705fa8edb10064e0653ea228"
 imports = []
 
 [[module]]
 name = "sn_base"
 path = "src/lib.sn"
-sha256 = "6dd4fe777a69ed5f8069e24a402d6175bf2c4f665b7beceaa5f703cdeaac8e68"
+sha256 = "cf0fad86a87d51ed28bf548a3f1177a274ff1d022847f1368db91546d003b0a1"
 imports = ["crypto", "inline_buf", "inline_str", "lease", "math", "slice"]

@@ -27,7 +27,11 @@ pub fn arena_new(arena_id: U32) -> FrameArena256 ! {} {
 
 @no_trap
 pub fn arena_remaining(a: &FrameArena256) -> U32 ! {} {
-    FRAME_ARENA_256_CAP - a.cursor
+    if a.cursor >= FRAME_ARENA_256_CAP {
+        0
+    } else {
+        FRAME_ARENA_256_CAP - a.cursor
+    }
 }
 
 @no_trap
@@ -51,7 +55,7 @@ pub fn arena_alloc_zeroed(a: &mut FrameArena256, len: U32) -> Result<ArenaSlice,
 @no_trap
 pub fn arena_validate_slice(a: &FrameArena256, s: ArenaSlice) -> Result<U32, SliceError> ! {} requires s.arena_id == a.arena_id else Err(SliceError::WrongArena) requires s.offset <= 4294967295 - s.len else Err(SliceError::SizeOverflow) {
     let end = s.offset + s.len
-    if end > a.cursor {
+    if end > a.cursor || end > FRAME_ARENA_256_CAP {
         return Err(SliceError::OutOfBounds)
     }
     Ok(end)

@@ -230,6 +230,14 @@ pub fn sn_base_self_test() -> U32 ! {} {
     if arena_remaining(&arena) != 256 {
         return 15
     }
+    let bad_arena = FrameArena256 { arena_id: 7, cursor: 300, buf: [0; 256] }
+    if arena_remaining(&bad_arena) != 0 {
+        return 15
+    }
+    let bad_slice = ArenaSlice { arena_id: 7, offset: 256, len: 4, reserved: 0 }
+    if !is_err_slice_u32(arena_validate_slice(&bad_arena, bad_slice)) {
+        return 15
+    }
     let pool = slab_new(2)
     let r_h0 = slab_acquire(&mut pool)
     if is_err_lease_handle(r_h0) {
