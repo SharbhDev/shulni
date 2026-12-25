@@ -30,10 +30,14 @@ pub const MAX_PROPAGATION_STEPS: U32 = 65536
 
 @no_trap
 pub fn split_pane_extent(total: U32, first_fixed: U32, gap: U32) -> SplitResult ! {} {
-    let used = first_fixed + gap
-    if used >= total {
+    let f64: U64 = first_fixed
+    let g64: U64 = gap
+    let tot64: U64 = total
+    let used64: U64 = f64 + g64
+    if used64 >= tot64 {
         return SplitResult { first_extent: total, second_extent: 0 }
     }
+    let used: U32 = used64 & 4294967295
     SplitResult { first_extent: first_fixed, second_extent: total - used }
 }
 

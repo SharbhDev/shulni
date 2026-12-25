@@ -378,7 +378,14 @@ pub fn prangri_core_parity_suite() -> U32 ! {} {
     if viewport_thumb_height(500, 50000) != MIN_THUMB_HEIGHT_PX {
         return 100
     }
-    if tv_overscan_margin_px(1920) != 96 {
+    if tv_overscan_margin_px(1920) != 96 || tv_overscan_margin_px(1000000000) != 50000000 {
+        return 101
+    }
+    let sp_ov = split_pane_extent(1000, 4294967290, 10)
+    if sp_ov.first_extent != 1000 || sp_ov.second_extent != 0 {
+        return 101
+    }
+    if viewport_thumb_height(8, 100) != 8 || viewport_thumb_height(5000000000, 10000000000) != 2500000000 {
         return 101
     }
     let cap = safety_capsule_new(RiskTier::High, true, true)

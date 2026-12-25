@@ -18,7 +18,7 @@ imports = []
 [[module]]
 name = "layout"
 path = "src/layout.sn"
-sha256 = "1917fa4405d08bf93794bcaaa3aeda486411de1d3372754986d47bffeef693b3"
+sha256 = "751ff0df9eb93b1c79ffe97b693c580267c7126043028f04c4c72d4b289d3845"
 imports = []
 
 [[module]]
@@ -30,7 +30,7 @@ imports = []
 [[module]]
 name = "prangri_core"
 path = "src/lib.sn"
-sha256 = "7a78045c7007e80b07b85b1ce894b5396e8b046959ca6209b91e358acf50cb44"
+sha256 = "70e6f5ba79ced79535c7a47f484e85840f0769dc9ca11b33732ae3050dda77a4"
 imports = ["core", "diff", "layout", "platform", "render", "sbc", "seam", "shell", "web", "widgets"]
 
 [[module]]
@@ -54,7 +54,7 @@ imports = []
 [[module]]
 name = "shell"
 path = "src/shell.sn"
-sha256 = "53444eb962d57afc842332108522e86e1452928ff570622812538d7c808da14b"
+sha256 = "b9c00a480e9d7121ba18f410e220e250119af1ccbbe45109672d1d5f2d3316bb"
 imports = []
 
 [[module]]
@@ -72,5 +72,5 @@ imports = []
 [[module]]
 name = "widgets"
 path = "src/widgets.sn"
-sha256 = "2bfc38a808fc27bc14f9460cbb5b4ce4149336c62e2c648f605adfe74f06eab7"
+sha256 = "ac7c590d5c1e11a430b93f13db88ce7e0b1b8c2b79da105feacfd0689124d04d"
 imports = []
