@@ -1,18 +1,7 @@
 //! SP 800-90B-aligned (non-validated) entropy health monitor and SHA-256 conditioner.
 
-use core::hint::black_box;
-use core::sync::atomic::{Ordering, compiler_fence};
-
+use crate::wipe::{zeroize_bytes, zeroize_u32s};
 use sn_base::CryptoError;
-
-#[inline(never)]
-fn zeroize_bytes(buf: &mut [u8]) {
-    for b in buf.iter_mut() {
-        *b = 0;
-    }
-    let _ = black_box(buf);
-    compiler_fence(Ordering::SeqCst);
-}
 
 /// Explicit compliance label required by `design/shulni.md` §4 (`RP2350` TRNG).
 pub const ENTROPY_COMPLIANCE_LABEL: &str = "SP 800-90B-aligned, non-validated";
@@ -552,6 +541,21 @@ fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
     h[7] = h[7].wrapping_add(hh);
 }
 
+impl Sha256 {
+    fn wipe(&mut self) {
+        zeroize_u32s(&mut self.h);
+        zeroize_bytes(&mut self.buf);
+        self.buf_len = 0;
+        self.total_bits = 0;
+    }
+}
+
+impl Drop for Sha256 {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
 impl Drop for ConditionedEntropy {
     fn drop(&mut self) {
         zeroize_bytes(&mut self.state);
@@ -587,5 +591,22 @@ mod tests {
         assert!(pool.state.iter().all(|&b| b == 0));
         assert!(!pool.is_ready());
         Ok(())
+    }
+
+    #[test]
+    fn sha256_drop_clears_state_and_buffer() {
+        let mut h = Sha256::new();
+        h.update(b"sensitive-key-material");
+        assert!(h.buf.iter().any(|&b| b != 0));
+        drop(h);
+
+        let mut h2 = Sha256::new();
+        h2.update(b"secret");
+        h2.buf_len = 6;
+        h2.wipe();
+        assert!(h2.h.iter().all(|&w| w == 0));
+        assert!(h2.buf.iter().all(|&b| b == 0));
+        assert_eq!(h2.buf_len, 0);
+        assert_eq!(h2.total_bits, 0);
     }
 }

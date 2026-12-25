@@ -1,6 +1,5 @@
 //! Pure `#![no_std]`, zero-alloc, constant-time RFC 7748 `X25519` over `GF(2^255 - 19)`.
 
-use core::hint::black_box;
 use sn_base::{CryptoError, ct_eq_bytes};
 
 pub const X25519_KEY_BYTES: usize = 32;
@@ -27,10 +26,7 @@ fn read_u64_le(bytes: &[u8; 32], off: usize) -> u64 {
 }
 
 pub(crate) fn zeroize(buf: &mut [u8]) {
-    for b in buf.iter_mut() {
-        *b = 0;
-    }
-    let _ = black_box(buf);
+    crate::wipe::zeroize_bytes(buf);
 }
 
 /// Field element mod `2^255 - 19` in 5×51-bit radix.
@@ -264,8 +260,7 @@ impl Fe25519 {
     }
 
     pub(crate) fn zeroize(&mut self) {
-        self.0.fill(0);
-        let _ = black_box(&mut self.0);
+        crate::wipe::zeroize_u64s(&mut self.0);
     }
 
     pub(crate) fn ct_select(choice: u64, a: Self, b: Self) -> Self {

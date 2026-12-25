@@ -3,8 +3,7 @@
 //! Secret key bytes live strictly inside fixed vault slots and never cross the API
 //! boundary except sealed under `XChaCha20-Poly1305` with internal conditioned nonces.
 
-use core::hint::black_box;
-use core::sync::atomic::{Ordering, compiler_fence};
+use crate::wipe::zeroize_bytes;
 
 use sn_base::{
     Aad, AeadKey, COMPSIG_M_PRIME_FIXED_BYTES, COMPSIG_RAND_BYTES, CryptoError, CryptoSuite,
@@ -68,15 +67,6 @@ impl VaultSlot {
         kind: SlotKind::Empty,
         active: false,
     };
-}
-
-#[inline(never)]
-fn zeroize_bytes(buf: &mut [u8]) {
-    for b in buf.iter_mut() {
-        *b = 0;
-    }
-    let _ = black_box(buf);
-    compiler_fence(Ordering::SeqCst);
 }
 
 fn next_generation(current: u32) -> u32 {

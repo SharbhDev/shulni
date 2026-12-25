@@ -168,10 +168,30 @@ fn g17_3_vault_and_entropy_zeroize_on_drop_and_unwind() -> Result<(), CryptoErro
         assert_eq!(scoped.active_slots(), 1);
     }
 
+    // Exercise Drop on hashers under normal scope exit and unwind.
+    {
+        let mut h256 = sn_sys::Sha256::new();
+        h256.update(b"g17_3-sha256");
+        let mut h512 = sn_sys::Sha512::new();
+        h512.update(b"g17_3-sha512");
+        let mut h3_256 = sn_sys::Sha3_256::new();
+        h3_256.update(b"g17_3-sha3-256");
+        let mut h3_512 = sn_sys::Sha3_512::new();
+        h3_512.update(b"g17_3-sha3-512");
+        let mut xof128 = sn_sys::Shake128::new();
+        xof128.update(b"g17_3-shake128");
+        let mut xof256 = sn_sys::Shake256::new();
+        xof256.update(b"g17_3-shake256");
+    }
+
     // Exercise Drop under panic unwind.
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut unwinding =
             McuStaticVault::<8>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+        let mut h256 = sn_sys::Sha256::new();
+        h256.update(b"unwind-sha256");
+        let mut h3 = sn_sys::Sha3_256::new();
+        h3.update(b"unwind-sha3");
         if seed_healthy(&mut unwinding).is_ok() {
             let _ = unwinding.generate_xwing_keypair();
             panic!("g17_3 unwind check");
@@ -254,20 +274,31 @@ fn g17_3_4_prestrip_archive_has_zero_slhdsa_sign_and_keeps_zeroize() -> Result<(
         String::from_utf8_lossy(&nm_out.stderr)
     );
     let syms = String::from_utf8_lossy(&nm_out.stdout);
-    let mut found_zeroize = false;
+    let required = [
+        "zeroize_bytes",
+        "zeroize_u16s",
+        "zeroize_u32s",
+        "zeroize_i32s",
+        "zeroize_u64s",
+    ];
+    let mut found = [false; 5];
     for line in syms.lines() {
         let lower = line.to_ascii_lowercase();
         assert!(
             !(lower.contains("slhdsa") && lower.contains("sign")),
             "G17.4 forbidden SLH-DSA sign symbol found: {line}"
         );
-        if line.contains("zeroize_bytes") {
-            found_zeroize = true;
+        for (idx, name) in required.iter().enumerate() {
+            if line.contains(name) {
+                found[idx] = true;
+            }
         }
     }
-    assert!(
-        found_zeroize,
-        "G17.3 expected zeroize_bytes symbol retained under -C opt-level=2 -C lto=off"
-    );
+    for (idx, name) in required.iter().enumerate() {
+        assert!(
+            found[idx],
+            "G17.3 expected {name} symbol retained under -C opt-level=2 -C lto=off"
+        );
+    }
     Ok(())
 }

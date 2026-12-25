@@ -126,24 +126,15 @@ const fn build_zetas() -> [u32; N] {
 const ZETAS: [u32; N] = build_zetas();
 
 fn zeroize_bytes(buf: &mut [u8]) {
-    for b in buf.iter_mut() {
-        *b = 0;
-    }
-    let _ = black_box(buf);
+    crate::wipe::zeroize_bytes(buf);
 }
 
 fn zeroize_poly(p: &mut Poly) {
-    for c in p.iter_mut() {
-        *c = 0;
-    }
-    let _ = black_box(p);
+    crate::wipe::zeroize_u32s(p);
 }
 
 fn zeroize_i32_poly(p: &mut [i32; N]) {
-    for c in p.iter_mut() {
-        *c = 0;
-    }
-    let _ = black_box(p);
+    crate::wipe::zeroize_i32s(p);
 }
 
 fn zeroize_polys<const M: usize>(ps: &mut [Poly; M]) {

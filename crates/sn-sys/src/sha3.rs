@@ -372,7 +372,9 @@ pub fn xwing_combine(
 ) -> [u8; SHA3_256_DIGEST_BYTES] {
     let mut buf = [0u8; XWING_COMBINER_INPUT_BYTES];
     if let Ok(len) = encode_xwing_combiner_input(ss_m, ss_x, ct_x, pk_x, &mut buf) {
-        return sha3_256_digest(&buf[..len]);
+        let out = sha3_256_digest(&buf[..len]);
+        crate::wipe::zeroize_bytes(&mut buf);
+        return out;
     }
     let mut h = Sha3_256::new();
     h.update(ss_m);
@@ -381,4 +383,34 @@ pub fn xwing_combine(
     h.update(pk_x);
     h.update(&XWING_LABEL);
     h.finalize()
+}
+
+impl<const RATE: usize> KeccakSponge<RATE> {
+    fn wipe(&mut self) {
+        crate::wipe::zeroize_u64s(&mut self.state);
+        crate::wipe::zeroize_bytes(&mut self.buf);
+        self.pos = 0;
+    }
+}
+
+impl<const RATE: usize> Drop for KeccakSponge<RATE> {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keccak_sponge_drop_clears_state_and_buf() {
+        let mut s = KeccakSponge::<SHA3_256_RATE_BYTES>::new();
+        s.update(b"sensitive-keccak-input");
+        assert!(s.buf.iter().any(|&b| b != 0));
+        s.wipe();
+        assert!(s.state.iter().all(|&w| w == 0));
+        assert!(s.buf.iter().all(|&b| b == 0));
+        assert_eq!(s.pos, 0);
+    }
 }

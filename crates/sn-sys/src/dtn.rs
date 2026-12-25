@@ -1,7 +1,6 @@
 //! Pure `#![no_std]`, zero-alloc hybrid `X-Wing` (`ML-KEM-768` + `X25519`) +
 //! RFC 8439 `ChaCha20-Poly1305` proximity DTN envelope sealing and telemetry contract.
 
-use core::hint::black_box;
 use sn_base::{CryptoError, ct_eq_bytes};
 
 use crate::aead::{
@@ -55,10 +54,7 @@ pub const DTN_TRANSPORT_L2CAP_COC: u8 = 2;
 const DTN_HKDF_INFO_PREFIX: &[u8] = b"srx.sn.dtn.xwing.chacha20poly1305.v1";
 
 fn zeroize(buf: &mut [u8]) {
-    for b in buf.iter_mut() {
-        *b = 0;
-    }
-    let _ = black_box(buf);
+    crate::wipe::zeroize_bytes(buf);
 }
 
 fn derive_dtn_aead_key(

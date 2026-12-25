@@ -1,15 +1,14 @@
 //! Pure `#![no_std]`, zero-alloc FIPS 203 `ML-KEM-768` and full hybrid `X-Wing` KEM
 //! (`ML-KEM-768` + `X25519` + `SHA3-256` combiner per `ADR-0010`).
 
-use core::hint::black_box;
-
 use sn_base::{CryptoError, ct_eq_bytes};
 
 use crate::sha3::{
     SHA3_256_DIGEST_BYTES, SHA3_512_DIGEST_BYTES, Sha3_512, Shake128, Shake256, sha3_256_digest,
     shake256_xof, xwing_combine,
 };
-use crate::x25519::{X25519_KEY_BYTES, x25519, x25519_basepoint, x25519_checked, zeroize};
+use crate::wipe::zeroize_bytes as zeroize;
+use crate::x25519::{X25519_KEY_BYTES, x25519, x25519_basepoint, x25519_checked};
 
 pub const MLKEM768_EK_BYTES: usize = sn_base::MLKEM768_EK_BYTES;
 pub const MLKEM768_DK_BYTES: usize = 2400;
@@ -68,10 +67,7 @@ const GAMMAS: [u16; 128] = [
 ];
 
 fn zeroize_poly(p: &mut Poly) {
-    for c in p.iter_mut() {
-        *c = 0;
-    }
-    let _ = black_box(p);
+    crate::wipe::zeroize_u16s(p);
 }
 
 #[inline]

@@ -15,6 +15,7 @@ pub mod sha3;
 pub mod slhdsa;
 pub mod spsc;
 pub mod vault;
+pub(crate) mod wipe;
 pub mod x25519;
 
 pub use aead::{

@@ -1,7 +1,6 @@
 //! Pure `#![no_std]`, zero-alloc RFC 8439 `ChaCha20-Poly1305`, `HChaCha20`,
 //! and `XChaCha20-Poly1305` AEAD (`ADR-0010`).
 
-use core::hint::black_box;
 use sn_base::{CryptoError, XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES, ct_eq_bytes};
 
 pub const CHACHA20_KEY_BYTES: usize = 32;
@@ -17,10 +16,7 @@ fn read_u32_le(bytes: &[u8], off: usize) -> u32 {
 }
 
 fn zeroize(buf: &mut [u8]) {
-    for b in buf.iter_mut() {
-        *b = 0;
-    }
-    let _ = black_box(buf);
+    crate::wipe::zeroize_bytes(buf);
 }
 
 #[inline]
