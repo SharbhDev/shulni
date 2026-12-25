@@ -7,8 +7,9 @@
 //! emitted ISO C11 output under strict `-std=c11 -pedantic-errors -Wall -Wextra -Werror`, and
 //! self-compiles verbatim `lex.sn` core functions, `stdlib/sn-base/src/math.sn`,
 //! `wave4/stage2/{cas,parser,emitter,checker}.sn`, and the full 4-module
-//! `lex.sn + parse.sn + check.sn + emit.sn` compiler with deterministic SHA-256 and
-//! byte-exact Stage 1 vs Stage 2 `emit_c11_buf` parity.
+//! `lex.sn + parse.sn + check.sn + emit.sn` compiler with deterministic SHA-256,
+//! byte-exact Stage 1 vs Stage 2 `emit_c11_buf` parity, and a `Stage 2a -> Stage 2b == Stage 2c`
+//! bootstrap fixed point.
 
 use std::fs;
 use std::path::PathBuf;
@@ -2516,6 +2517,192 @@ int main(int argc, char **argv) {
             "missing '{needle}' in self-compiled lpce_1.c"
         );
     }
+
+    // Prove the 3-stage self-hosting fixed point: Stage 1 -> Stage 2a -> Stage 2b == Stage 2c.
+    let lpce_host_src = format!(
+        "mod lex {{\n{host_lex}\n}}\nmod parse {{\n{host_parse}\n}}\nmod check {{\n{live_check_src}\n}}\nmod emit {{\n{host_emit}\n}}\n"
+    );
+    let lpce_host_in = out_dir.join("lpce_host.sn");
+    let stage2b_c = out_dir.join("stage2b.c");
+    let stage2c_c = out_dir.join("stage2c.c");
+    let lpce_from_2b_c = out_dir.join("lpce_from_2b.c");
+    fs::write(&lpce_host_in, &lpce_host_src).map_err(|e| e.to_string())?;
+
+    let r2b = Command::new(&host_bin)
+        .arg(&lpce_host_in)
+        .arg(&stage2b_c)
+        .output()
+        .map_err(|e| format!("run stage2a on lpce_host.sn: {e}"))?;
+    assert!(
+        r2b.status.success(),
+        "stage2a failed compiling host-scaled 4-module compiler ({:?}): {}",
+        r2b.status.code(),
+        String::from_utf8_lossy(&r2b.stderr)
+    );
+
+    let stage2b_driver = out_dir.join("stage2b_driver.c");
+    fs::write(
+        &stage2b_driver,
+        r#"
+#define _CRT_SECURE_NO_WARNINGS 1
+#include "stage2b.c"
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(int argc, char **argv) {
+    if (argc != 3) return 1;
+    srx_lex__SrcBuf_t *src = (srx_lex__SrcBuf_t *)calloc(1u, sizeof(*src));
+    srx_lex__TokBuf_t *toks = (srx_lex__TokBuf_t *)calloc(1u, sizeof(*toks));
+    srx_parse__AstBuf_t *ast = (srx_parse__AstBuf_t *)calloc(1u, sizeof(*ast));
+    srx_emit__OutBuf_t *out = (srx_emit__OutBuf_t *)calloc(1u, sizeof(*out));
+    FILE *fin = NULL;
+    FILE *fout = NULL;
+    int ch = 0;
+    uint32_t rc = 0u;
+    if (!src || !toks || !ast || !out) {
+        free(src); free(toks); free(ast); free(out);
+        return 2;
+    }
+    fin = fopen(argv[1], "rb");
+    if (!fin) {
+        free(src); free(toks); free(ast); free(out);
+        return 3;
+    }
+    while ((ch = fgetc(fin)) != EOF) {
+        if (src->len >= 393216u) {
+            fclose(fin);
+            free(src); free(toks); free(ast); free(out);
+            return 4;
+        }
+        src->bytes[src->len] = (uint8_t)ch;
+        src->len += 1u;
+    }
+    fclose(fin);
+    rc = sn_lex__lex_all(src, toks);
+    if (rc == 0u) rc = sn_parse__parse_module(toks, ast);
+    if (rc == 0u) rc = sn_check__check_module(ast);
+    if (rc == 0u) rc = sn_emit__emit_c11_buf(src, ast, out);
+    if (rc != 0u || out->overflow) {
+        fprintf(stderr, "stage2b compile(%s) failed: rc=%u ovf=%u (toks=%u fns=%u stmts=%u exprs=%u cargs=%u out=%u)\n",
+            argv[1], rc, (unsigned)out->overflow, toks->count, ast->fn_count, ast->st_count, ast->ex_count, ast->ca_count, out->len);
+        free(src); free(toks); free(ast); free(out);
+        return 5;
+    }
+    fout = fopen(argv[2], "wb");
+    if (!fout) {
+        free(src); free(toks); free(ast); free(out);
+        return 6;
+    }
+    if (fwrite(out->bytes, 1u, (size_t)out->len, fout) != (size_t)out->len) {
+        fclose(fout);
+        free(src); free(toks); free(ast); free(out);
+        return 7;
+    }
+    fclose(fout);
+    free(src); free(toks); free(ast); free(out);
+    return 0;
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let stage2b_bin = out_dir.join(if is_msvc { "stage2b.exe" } else { "stage2b" });
+    compile_c11_opt(
+        &cc,
+        is_msvc,
+        &out_dir,
+        &out_dir,
+        &["stage2b_driver.c"],
+        &stage2b_bin,
+        true,
+        true,
+    )?;
+
+    let r2c = Command::new(&stage2b_bin)
+        .arg(&lpce_host_in)
+        .arg(&stage2c_c)
+        .output()
+        .map_err(|e| format!("run stage2b on lpce_host.sn: {e}"))?;
+    assert!(
+        r2c.status.success(),
+        "stage2b failed compiling host-scaled 4-module compiler ({:?}): {}",
+        r2c.status.code(),
+        String::from_utf8_lossy(&r2c.stderr)
+    );
+    let stage2b_bytes = fs::read(&stage2b_c).map_err(|e| e.to_string())?;
+    let stage2c_bytes = fs::read(&stage2c_c).map_err(|e| e.to_string())?;
+    assert!(!stage2b_bytes.is_empty(), "empty stage2b.c");
+    assert_eq!(
+        srx_sn::sha256::sha256_hex(&stage2b_bytes),
+        srx_sn::sha256::sha256_hex(&stage2c_bytes),
+        "Stage 2a -> Stage 2b == Stage 2c SHA-256 bootstrap fixed-point mismatch!"
+    );
+
+    let r2b_unscaled = Command::new(&stage2b_bin)
+        .arg(&lpce_in)
+        .arg(&lpce_from_2b_c)
+        .output()
+        .map_err(|e| format!("run stage2b on lpce_modules.sn: {e}"))?;
+    assert!(
+        r2b_unscaled.status.success(),
+        "stage2b failed compiling unscaled lpce_modules.sn ({:?}): {}",
+        r2b_unscaled.status.code(),
+        String::from_utf8_lossy(&r2b_unscaled.stderr)
+    );
+    let lpce_from_2b_bytes = fs::read(&lpce_from_2b_c).map_err(|e| e.to_string())?;
+    assert_eq!(
+        srx_sn::sha256::sha256_hex(&c1_bytes),
+        srx_sn::sha256::sha256_hex(&lpce_from_2b_bytes),
+        "Stage 2a vs Stage 2b SHA-256 mismatch on unscaled verbatim 4-module compiler!"
+    );
+
+    // Compile and execute a real .sn program using the bootstrapped Stage 2b compiler.
+    let s2b_prog_in = out_dir.join("s2b_prog.sn");
+    let s2b_prog_c = out_dir.join("s2b_prog.c");
+    let s2b_prog_harness = out_dir.join("s2b_prog_harness.c");
+    fs::write(
+        &s2b_prog_in,
+        "struct Acc { val: U32, bonus: U32 }\n@no_trap pub fn compute(x: U32, hi: U32) -> U32 ! {} { let lim: U32 = if x > hi { hi } else { x } let acc = Acc { val: lim, bonus: 7 } let out: U32 = acc.val out += acc.bonus out }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let r_prog = Command::new(&stage2b_bin)
+        .arg(&s2b_prog_in)
+        .arg(&s2b_prog_c)
+        .output()
+        .map_err(|e| format!("run stage2b on s2b_prog.sn: {e}"))?;
+    assert!(
+        r_prog.status.success(),
+        "stage2b failed compiling s2b_prog.sn ({:?}): {}",
+        r_prog.status.code(),
+        String::from_utf8_lossy(&r_prog.stderr)
+    );
+    fs::write(
+        &s2b_prog_harness,
+        "#include <stdint.h>\nuint32_t sn_compute(uint32_t x, uint32_t hi);\nint main(void) {\n    if (sn_compute(10u, 32u) != 17u) return 1;\n    if (sn_compute(99u, 32u) != 39u) return 2;\n    return 0;\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let s2b_prog_bin = out_dir.join(if is_msvc {
+        "s2b_prog_exec.exe"
+    } else {
+        "s2b_prog_exec"
+    });
+    compile_c11(
+        &cc,
+        is_msvc,
+        &out_dir,
+        &out_dir,
+        &["s2b_prog.c", "s2b_prog_harness.c"],
+        &s2b_prog_bin,
+        true,
+    )?;
+    let r_exec = Command::new(&s2b_prog_bin)
+        .output()
+        .map_err(|e| format!("run s2b_prog_exec: {e}"))?;
+    assert!(
+        r_exec.status.success(),
+        "bootstrapped Stage 2b emitted C11 execution failed ({:?}): {}",
+        r_exec.status.code(),
+        String::from_utf8_lossy(&r_exec.stderr)
+    );
 
     // Build Stage 1 (stage2_core.c) vs Stage 2 (lpc_1.c) pipeline runners under strict C11+UBSan.
     let (_loaded_core, ir_core) = srx_sn::pkg::check_package_with_profile(
