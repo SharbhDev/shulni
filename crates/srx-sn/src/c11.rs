@@ -3843,10 +3843,18 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     for (fname, fval) in fields {
                         let fdesc = s.fields.iter().find(|f| f.name == *fname);
                         let fty_opt = fdesc.map(|f| &f.ty);
-                        let (vexpr, vty) = self.lower_expr_expected(fval, indent, fty_opt);
                         if let Some(fd) = fdesc {
+                            if let Expr::ArrayRepeat { value, len, .. } = fval
+                                && matches!(fd.ty, IrTy::Array(_, alen) if alen == *len)
+                                && matches!(value.as_ref(), Expr::Int(0, _) | Expr::Bool(false, _))
+                            {
+                                continue;
+                            }
+                            let (vexpr, vty) = self.lower_expr_expected(fval, indent, fty_opt);
                             let coerced = self.coerce_val(&vexpr, &vty, &fd.ty);
                             self.writeln(indent, &format!("{tmp}.{fname} = {coerced};"));
+                        } else {
+                            let _ = self.lower_expr_expected(fval, indent, fty_opt);
                         }
                     }
                     (tmp, IrTy::Named(name.clone()))
@@ -4445,27 +4453,27 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 index,
                 span,
             } => {
-                if let Expr::Ident(vname, _) = target.as_ref()
-                    && let Some((cname, IrTy::Ref { inner, .. })) = self.lookup_var(vname)
-                    && let IrTy::Array(elem_ty, len) = *inner
-                {
-                    let (ival, ity) = self.lower_expr(index, indent);
-                    self.refuse_float_to_int(&ity, &IrTy::U64);
-                    let idx_tmp = self.fresh_tmp();
-                    self.writeln(indent, &format!("uint64_t {idx_tmp} = (uint64_t)({ival});"));
-                    let trap = self.trap_stmt(SnFaultKind::Bounds, *span);
-                    self.writeln(indent, &format!("if ({idx_tmp} >= {len}u) {{ {trap} }}"));
-                    if len == 0 || matches!(elem_ty.as_ref(), IrTy::Unit) {
-                        return ("0u".to_owned(), IrTy::Unit);
+                if self.is_stable_array_lvalue(target) {
+                    let (bptr, bty) = self.lower_lvalue_ptr(target, indent);
+                    if let IrTy::Array(elem_ty, len) = bty {
+                        let (ival, ity) = self.lower_expr(index, indent);
+                        self.refuse_float_to_int(&ity, &IrTy::U64);
+                        let idx_tmp = self.fresh_tmp();
+                        self.writeln(indent, &format!("uint64_t {idx_tmp} = (uint64_t)({ival});"));
+                        let trap = self.trap_stmt(SnFaultKind::Bounds, *span);
+                        self.writeln(indent, &format!("if ({idx_tmp} >= {len}u) {{ {trap} }}"));
+                        if len == 0 || matches!(elem_ty.as_ref(), IrTy::Unit) {
+                            return ("0u".to_owned(), IrTy::Unit);
+                        }
+                        self.ensure_body_ty(&elem_ty);
+                        let e_cty = c_type_name(&elem_ty, self.mod_ctx);
+                        let out_tmp = self.fresh_tmp();
+                        self.writeln(
+                            indent,
+                            &format!("{e_cty} {out_tmp} = ({bptr})->data[(size_t){idx_tmp}];"),
+                        );
+                        return (out_tmp, (*elem_ty).clone());
                     }
-                    self.ensure_body_ty(&elem_ty);
-                    let e_cty = c_type_name(&elem_ty, self.mod_ctx);
-                    let out_tmp = self.fresh_tmp();
-                    self.writeln(
-                        indent,
-                        &format!("{e_cty} {out_tmp} = ({cname})->data[(size_t){idx_tmp}];"),
-                    );
-                    return (out_tmp, (*elem_ty).clone());
                 }
                 let (tval, tty) = self.lower_expr(target, indent);
                 let (ival, ity) = self.lower_expr(index, indent);
@@ -4492,6 +4500,19 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 }
             }
         }
+    }
+
+    fn is_stable_lvalue(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Ident(name, _) => self.lookup_var(name).is_some(),
+            Expr::Field { target, .. } => self.is_stable_lvalue(target),
+            Expr::Index { target, .. } => self.is_stable_lvalue(target),
+            _ => false,
+        }
+    }
+
+    fn is_stable_array_lvalue(&self, e: &Expr) -> bool {
+        self.is_stable_lvalue(e) && matches!(self.infer_expr_ty(e), IrTy::Array(..))
     }
 
     fn lower_lvalue_ptr(&mut self, target: &Expr, indent: usize) -> (String, IrTy) {
