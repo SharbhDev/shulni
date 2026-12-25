@@ -7,6 +7,20 @@ use std::sync::Mutex;
 
 static ENGINE: Mutex<Option<ArcadeEngine>> = Mutex::new(None);
 
+fn with_engine<T>(fallback: T, f: impl FnOnce(&mut ArcadeEngine) -> T) -> T {
+    match ENGINE.lock() {
+        Ok(mut guard) => match guard.as_mut() {
+            Some(engine) => f(engine),
+            None => fallback,
+        },
+        Err(poisoned) => {
+            let mut guard = poisoned.into_inner();
+            *guard = None;
+            fallback
+        }
+    }
+}
+
 /// Initialize the singleton arcade engine for `game_id`.
 // SAFETY: Exports a flat scalar-only C ABI symbol with zero pointer arguments.
 #[allow(unsafe_code)]
@@ -22,11 +36,16 @@ pub extern "C" fn arcade_init(
         Ok(e) => e,
         Err(rc) => return rc,
     };
-    let mut guard = match ENGINE.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    *guard = Some(engine);
+    match ENGINE.lock() {
+        Ok(mut guard) => {
+            *guard = Some(engine);
+        }
+        Err(poisoned) => {
+            let mut guard = poisoned.into_inner();
+            *guard = Some(engine);
+            ENGINE.clear_poison();
+        }
+    }
     RC_OK
 }
 
@@ -35,14 +54,7 @@ pub extern "C" fn arcade_init(
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn arcade_resize(width: u32, height: u32) -> u32 {
-    let mut guard = match ENGINE.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    match guard.as_mut() {
-        Some(engine) => engine.resize(width, height),
-        None => RC_UNINIT,
-    }
+    with_engine(RC_UNINIT, |engine| engine.resize(width, height))
 }
 
 /// Advance simulation by `dt_us` microseconds.
@@ -50,14 +62,7 @@ pub extern "C" fn arcade_resize(width: u32, height: u32) -> u32 {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn arcade_tick(dt_us: u32) -> u32 {
-    let mut guard = match ENGINE.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    match guard.as_mut() {
-        Some(engine) => engine.tick(dt_us),
-        None => RC_UNINIT,
-    }
+    with_engine(RC_UNINIT, |engine| engine.tick(dt_us))
 }
 
 /// Encode the current frame command buffer and return its byte length or error code.
@@ -65,17 +70,7 @@ pub extern "C" fn arcade_tick(dt_us: u32) -> u32 {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn arcade_render() -> u32 {
-    let mut guard = match ENGINE.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    match guard.as_mut() {
-        Some(engine) => match engine.render() {
-            Ok(len) => len,
-            Err(rc) => rc,
-        },
-        None => RC_UNINIT,
-    }
+    with_engine(RC_UNINIT, |engine| engine.render().unwrap_or_else(|rc| rc))
 }
 
 /// Return a const pointer to the command buffer in WASM linear memory.
@@ -83,14 +78,7 @@ pub extern "C" fn arcade_render() -> u32 {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn arcade_cmd_ptr() -> *const u8 {
-    let guard = match ENGINE.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    match guard.as_ref() {
-        Some(engine) => engine.cmd_ptr(),
-        None => ptr::null(),
-    }
+    with_engine(ptr::null(), |engine| engine.cmd_ptr())
 }
 
 /// Return a mutable pointer to the fixed 64-byte input buffer in WASM linear memory.
@@ -98,14 +86,7 @@ pub extern "C" fn arcade_cmd_ptr() -> *const u8 {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn arcade_input_ptr() -> *mut u8 {
-    let mut guard = match ENGINE.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    match guard.as_mut() {
-        Some(engine) => engine.input_ptr(),
-        None => ptr::null_mut(),
-    }
+    with_engine(ptr::null_mut(), |engine| engine.input_ptr())
 }
 
 #[cfg(test)]
@@ -116,8 +97,22 @@ mod tests {
         RC_INVALID_GAME,
     };
 
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn reset_engine() {
+        let mut guard = match ENGINE.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *guard = None;
+        ENGINE.clear_poison();
+    }
+
     #[test]
     fn abi_rejects_invalid_game_and_initializes_all_six_games() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_engine();
+
         assert_eq!(arcade_init(0, 20_000, 640, 480, 0), RC_INVALID_GAME);
         assert_eq!(arcade_init(7, 20_000, 640, 480, 0), RC_INVALID_GAME);
         assert_eq!(arcade_init(99, 20_000, 640, 480, 0), RC_INVALID_GAME);
@@ -136,5 +131,41 @@ mod tests {
             assert!(!arcade_cmd_ptr().is_null());
             assert!(!arcade_input_ptr().is_null());
         }
+
+        reset_engine();
+    }
+
+    #[test]
+    fn poisoned_engine_fails_closed_until_valid_reinit() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_engine();
+
+        assert_eq!(arcade_init(GAME_ID_EFFECTS, 20_000, 640, 480, 0), RC_OK);
+        let caught = std::panic::catch_unwind(|| {
+            let mut guard = match ENGINE.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            *guard = ArcadeEngine::new(GAME_ID_EFFECTS, 20_000, 640, 480, 0).ok();
+            panic!("simulated panic while holding ENGINE");
+        });
+        assert!(caught.is_err());
+        assert!(ENGINE.is_poisoned());
+
+        assert_eq!(arcade_resize(800, 600), RC_UNINIT);
+        assert_eq!(arcade_tick(16_667), RC_UNINIT);
+        assert_eq!(arcade_render(), RC_UNINIT);
+        assert!(arcade_cmd_ptr().is_null());
+        assert!(arcade_input_ptr().is_null());
+
+        assert_eq!(arcade_init(99, 20_000, 640, 480, 0), RC_INVALID_GAME);
+        assert_eq!(arcade_tick(16_667), RC_UNINIT);
+
+        assert_eq!(arcade_init(GAME_ID_EFFECTS, 20_000, 640, 480, 0), RC_OK);
+        assert!(!ENGINE.is_poisoned());
+        assert_eq!(arcade_tick(16_667), RC_OK);
+        assert!(arcade_render() >= 32);
+
+        reset_engine();
     }
 }
