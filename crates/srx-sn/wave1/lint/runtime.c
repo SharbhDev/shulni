@@ -201,7 +201,12 @@ typedef struct str_list {
 
 static void str_list_push(str_list_t *list, char *val) {
     if (list->len == list->cap) {
-        size_t next = list->cap == 0u ? 16u : list->cap * 2u;
+        size_t next = 0u;
+        if (list->cap > (SIZE_MAX / sizeof(char *)) / 2u) {
+            fprintf(stderr, "srx-lint: allocation overflow\n");
+            exit(2);
+        }
+        next = list->cap == 0u ? 16u : list->cap * 2u;
         list->items = (char **)xrealloc(list->items, next * sizeof(char *));
         list->cap = next;
     }
@@ -245,7 +250,12 @@ typedef struct glossary {
 
 static void glossary_push_repl(glossary_t *g, char *forbidden, char *replacement) {
     if (g->repls_len == g->repls_cap) {
-        size_t next = g->repls_cap == 0u ? 16u : g->repls_cap * 2u;
+        size_t next = 0u;
+        if (g->repls_cap > (SIZE_MAX / sizeof(term_repl_t)) / 2u) {
+            fprintf(stderr, "srx-lint: allocation overflow\n");
+            exit(2);
+        }
+        next = g->repls_cap == 0u ? 16u : g->repls_cap * 2u;
         g->repls = (term_repl_t *)xrealloc(g->repls, next * sizeof(term_repl_t));
         g->repls_cap = next;
     }
@@ -299,7 +309,12 @@ typedef struct diag_list {
 
 static void diag_push(diag_list_t *list, diag_t d) {
     if (list->len == list->cap) {
-        size_t next = list->cap == 0u ? 32u : list->cap * 2u;
+        size_t next = 0u;
+        if (list->cap > (SIZE_MAX / sizeof(diag_t)) / 2u) {
+            fprintf(stderr, "srx-lint: allocation overflow\n");
+            exit(2);
+        }
+        next = list->cap == 0u ? 32u : list->cap * 2u;
         list->items = (diag_t *)xrealloc(list->items, next * sizeof(diag_t));
         list->cap = next;
     }
@@ -431,6 +446,7 @@ static int decode_hex_32(const char *hex, unsigned char out[32]) {
 /* --- File reading --- */
 
 static char *read_file_all(const char *path, size_t max_bytes, size_t *out_len) {
+    const size_t hard_cap = (max_bytes > 0u) ? max_bytes : (64u * 1024u * 1024u);
     FILE *fp = fopen(path, "rb");
     size_t cap = 4096u;
     size_t len = 0u;
@@ -442,17 +458,32 @@ static char *read_file_all(const char *path, size_t max_bytes, size_t *out_len) 
     for (;;) {
         size_t n = fread(buf + len, 1u, cap - len, fp);
         len += n;
-        if (max_bytes > 0u && len > max_bytes) {
+        if (len > hard_cap) {
             fclose(fp);
             free(buf);
             *out_len = len;
             return NULL;
         }
         if (n == 0u) {
+            if (ferror(fp)) {
+                fclose(fp);
+                free(buf);
+                *out_len = 0u;
+                return NULL;
+            }
             break;
         }
         if (len == cap) {
+            if (cap > (SIZE_MAX - 1u) / 2u || cap > hard_cap) {
+                fclose(fp);
+                free(buf);
+                *out_len = len;
+                return NULL;
+            }
             cap *= 2u;
+            if (cap > hard_cap + 1u) {
+                cap = hard_cap + 1u;
+            }
             buf = (char *)xrealloc(buf, cap + 1u);
         }
     }
@@ -500,6 +531,10 @@ static char *parse_toml_string(const char **pp, const char *end) {
             else { ch = esc; }
         }
         if (len + 1u >= cap) {
+            if (cap > SIZE_MAX / 2u) {
+                free(buf);
+                return NULL;
+            }
             cap *= 2u;
             buf = (char *)xrealloc(buf, cap);
         }
