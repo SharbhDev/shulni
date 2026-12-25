@@ -263,6 +263,11 @@ impl Fe25519 {
         ct_eq_bytes(&self.to_bytes(), &[0u8; 32])
     }
 
+    pub(crate) fn zeroize(&mut self) {
+        self.0.fill(0);
+        let _ = black_box(&mut self.0);
+    }
+
     pub(crate) fn ct_select(choice: u64, a: Self, b: Self) -> Self {
         let mask = 0u64.wrapping_sub(choice);
         Self([
@@ -333,7 +338,16 @@ pub fn x25519(scalar: &[u8; X25519_KEY_BYTES], u_coord: &[u8; X25519_KEY_BYTES])
     cswap(swap, &mut z2, &mut z3);
     zeroize(&mut k);
 
-    x2.mul(z2.invert()).to_bytes()
+    let mut inv_z2 = z2.invert();
+    let mut res = x2.mul(inv_z2);
+    let out = res.to_bytes();
+    x2.zeroize();
+    z2.zeroize();
+    x3.zeroize();
+    z3.zeroize();
+    inv_z2.zeroize();
+    res.zeroize();
+    out
 }
 
 /// Derives an `X25519` public key from a private scalar.
@@ -342,14 +356,31 @@ pub fn x25519_basepoint(scalar: &[u8; X25519_KEY_BYTES]) -> [u8; X25519_KEY_BYTE
     x25519(scalar, &X25519_BASEPOINT)
 }
 
-/// Computes `X25519` and rejects low-order all-zero outputs in constant time.
+/// Computes `X25519` and rejects all-zero scalars and low-order all-zero outputs in constant time.
 pub fn x25519_checked(
     scalar: &[u8; X25519_KEY_BYTES],
     peer_pk: &[u8; X25519_KEY_BYTES],
 ) -> Result<[u8; X25519_KEY_BYTES], CryptoError> {
+    if ct_eq_bytes(scalar, &[0u8; X25519_KEY_BYTES]) {
+        return Err(CryptoError::VerificationFailed);
+    }
     let ss = x25519(scalar, peer_pk);
     if ct_eq_bytes(&ss, &[0u8; X25519_KEY_BYTES]) {
         return Err(CryptoError::VerificationFailed);
     }
     Ok(ss)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x25519_checked_rejects_all_zero_scalar() {
+        let zero = [0u8; X25519_KEY_BYTES];
+        assert_eq!(
+            x25519_checked(&zero, &X25519_BASEPOINT),
+            Err(CryptoError::VerificationFailed)
+        );
+    }
 }
