@@ -409,10 +409,12 @@ impl<'a> FloatCheck<'a> {
                 let ret_ty: &'a IrTy = self.ret_ty;
                 if let (IrTy::Result(_, err_ty), IrTy::Result(_, ret_err)) =
                     (self.ty(inner), ret_ty)
-                    && is_ir_float(&err_ty)
-                    && self.ty_ctx.has_int_repr(ret_err)
                 {
-                    self.float_to_int(&err_ty, ret_err, *span);
+                    if is_ir_float(&err_ty) && self.ty_ctx.has_int_repr(ret_err) {
+                        self.float_to_int(&err_ty, ret_err, *span);
+                    } else if matches!(*err_ty, IrTy::Bool) && is_ir_int(ret_err) {
+                        self.bool_to_int(ret_err, *span);
+                    }
                 }
                 if let IrTy::Result(_, ret_err) = ret_ty
                     && let Some(fault) = self.env().try_narrowing(inner, ret_err)
@@ -468,6 +470,16 @@ impl<'a> FloatCheck<'a> {
                     UnOp::Not | UnOp::BitNot if is_ir_float(&operand_ty) => {
                         self.float_op(op.as_str(), &operand_ty, *span);
                     }
+                    UnOp::Neg | UnOp::BitNot if matches!(operand_ty, IrTy::Bool) => {
+                        self.diag(
+                            "IR_BOOL_TO_INT",
+                            *span,
+                            format!(
+                                "Operator '{}' does not accept a Bool operand. Use 'if' to select an integer value.",
+                                op.as_str()
+                            ),
+                        );
+                    }
                     UnOp::Not | UnOp::BitNot | UnOp::Neg => {}
                 }
             }
@@ -506,7 +518,14 @@ impl<'a> FloatCheck<'a> {
                 self.float_to_int(&value_ty, target, e.span());
             }
         }
-        let operator_reports_bool = matches!(e, Expr::Bin { op, .. } if rejects_bool(*op));
+        let operator_reports_bool = matches!(e, Expr::Bin { op, .. } if rejects_bool(*op))
+            || matches!(
+                e,
+                Expr::Unary {
+                    op: UnOp::Neg | UnOp::BitNot,
+                    ..
+                }
+            );
         if let Some(target) = expected
             && is_ir_int(target)
             && !operator_reports_bool
@@ -568,9 +587,93 @@ impl<'a> FloatCheck<'a> {
                 if let Some(payload) = self.ty_ctx.tagged_variant_payloads.get(callee) {
                     return (idx == 0).then(|| payload.clone());
                 }
+                if let Some((en, var)) = callee.split_once("::")
+                    && self
+                        .ty_ctx
+                        .tagged_variants
+                        .get(var)
+                        .is_some_and(|owner| owner == en)
+                    && let Some(payload) = self.ty_ctx.tagged_variant_payloads.get(var)
+                {
+                    return (idx == 0).then(|| payload.clone());
+                }
                 let (params, _) = self.ty_ctx.fn_sigs.get(callee)?;
                 params.get(idx).map(|(param_ty, _)| param_ty.clone())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::check_source;
+
+    fn diag_codes(name: &str, src: &str) -> Vec<String> {
+        check_source(&format!("{name}.sn"), src)
+            .err()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| d.code)
+            .collect()
+    }
+
+    #[test]
+    fn qualified_tagged_variant_enforces_float_and_bool_payload_checks() {
+        let float_src = "pub enum Shape {
+    Empty,
+    Circle(I32),
+}
+pub fn f(x: F64) -> I32 ! {} {
+    let s = Shape::Circle(x)
+    0
+}
+";
+        assert_eq!(
+            diag_codes("qual_float", float_src),
+            vec!["IR_FLOAT_TO_INT".to_owned()]
+        );
+
+        let bool_src = "pub enum Shape {
+    Empty,
+    Circle(I32),
+}
+pub fn f(ok: Bool) -> I32 ! {} {
+    let s = Shape::Circle(ok)
+    0
+}
+";
+        assert_eq!(
+            diag_codes("qual_bool", bool_src),
+            vec!["IR_BOOL_TO_INT".to_owned()]
+        );
+    }
+
+    #[test]
+    fn unary_neg_and_try_bool_error_emit_bool_to_int() {
+        let neg_src = "pub fn f(ok: Bool) -> I32 ! {} {
+    -ok
+}
+";
+        assert_eq!(
+            diag_codes("unary_neg_bool", neg_src),
+            vec!["IR_BOOL_TO_INT".to_owned()]
+        );
+
+        let try_src = "fn step(ok: Bool) -> Result<I32, Bool> ! {} {
+    if ok {
+        Ok(1)
+    } else {
+        Err(ok)
+    }
+}
+pub fn f(ok: Bool) -> Result<I32, I32> ! {} {
+    let v: I32 = step(ok)?
+    Ok(v)
+}
+";
+        assert_eq!(
+            diag_codes("try_bool_err", try_src),
+            vec!["IR_BOOL_TO_INT".to_owned()]
+        );
     }
 }
