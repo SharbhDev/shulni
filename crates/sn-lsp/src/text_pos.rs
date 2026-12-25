@@ -171,16 +171,18 @@ impl ColumnCursor {
 
     /// Returns the LSP column of byte offset `byte` in `line`.
     ///
-    /// `byte` must be a char boundary. An offset before the previous one restarts the
-    /// count from the line start.
+    /// Out-of-bounds or mid-character byte offsets are clamped down to the nearest
+    /// valid UTF-8 char boundary so cursor state never desynchronizes. An offset before
+    /// the previous one restarts the count from the line start.
     pub fn column(&mut self, line: &str, byte: usize) -> u32 {
-        if byte < self.byte {
+        let target = floor_char_boundary(line, byte);
+        if target < self.byte {
             *self = Self::new(self.encoding);
         }
         self.units += line
-            .get(self.byte..byte)
+            .get(self.byte..target)
             .map_or(0, |seg| self.encoding.units(seg));
-        self.byte = byte;
+        self.byte = target;
         u32::try_from(self.units).unwrap_or(u32::MAX)
     }
 }
@@ -329,5 +331,19 @@ mod tests {
         assert_eq!(cursor.column(line, 8), 4);
         assert_eq!(cursor.column(line, 4), 2);
         assert_eq!(cursor.column(line, 9), 5);
+    }
+
+    #[test]
+    fn column_cursor_clamps_non_boundary_and_out_of_bounds_offsets() {
+        let line = "é😀x";
+        for enc in ENCODINGS {
+            let mut cur = ColumnCursor::new(enc);
+            assert_eq!(cur.column(line, 1), units(enc, line, 1));
+            assert_eq!(cur.column(line, 2), units(enc, line, 2));
+            assert_eq!(cur.column(line, 4), units(enc, line, 4));
+            assert_eq!(cur.column(line, 6), units(enc, line, 6));
+            assert_eq!(cur.column(line, 999), units(enc, line, 999));
+            assert_eq!(cur.column(line, 6), units(enc, line, 6));
+        }
     }
 }
