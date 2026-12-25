@@ -57,13 +57,17 @@ fn wait_with_bounded_stdout(
         buf
     });
 
-    if let Some(payload) = stdin_payload
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        // Ignore BrokenPipe if the solver exits early before draining stdin.
-        let _ = stdin.write_all(payload);
-        drop(stdin);
-    }
+    let writer = match (stdin_payload, child.stdin.take()) {
+        (Some(payload), Some(mut stdin)) => {
+            let owned = payload.to_vec();
+            Some(thread::spawn(move || {
+                // Ignore BrokenPipe if the solver exits early before draining stdin.
+                let _ = stdin.write_all(&owned);
+                drop(stdin);
+            }))
+        }
+        _ => None,
+    };
 
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let status = loop {
@@ -84,6 +88,9 @@ fn wait_with_bounded_stdout(
             }
         }
     };
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
     let bytes = reader.join().unwrap_or_default();
     match status {
         Some(st) => Ok((st, bytes)),
@@ -176,14 +183,18 @@ pub fn parse_smt2_model(output: &str) -> BTreeMap<String, i128> {
     let mut i = 0usize;
     while i + 5 < tokens.len() {
         if tokens[i] == "(" && tokens[i + 1] == "define-fun" {
-            let name = &tokens[i + 2];
+            let raw_name = tokens[i + 2].as_str();
+            let name = raw_name
+                .strip_prefix('|')
+                .and_then(|s| s.strip_suffix('|'))
+                .unwrap_or(raw_name);
             if tokens[i + 3] == "(" && tokens[i + 4] == ")" {
                 // Skip sort S-expression.
                 let mut pos = i + 5;
                 if let Some(after_sort) = skip_sexp(&tokens, pos) {
                     pos = after_sort;
                     if let Some((val, after_val)) = parse_model_value(&tokens, pos) {
-                        out.insert(name.clone(), val);
+                        out.insert(name.to_owned(), val);
                         i = after_val;
                         continue;
                     }
@@ -282,6 +293,13 @@ fn parse_model_value(tokens: &[String], start: usize) -> Option<(i128, usize)> {
     Some((val, start + 1))
 }
 
+/// Result of refining `Verify Lane V1` obligations with `Verify Lane V2`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct V2RefineOutcome {
+    pub analysis: FnAnalysis,
+    pub cacheable: bool,
+}
+
 /// Refines `unknown` obligations from `Verify Lane V1` using out-of-process `cvc5`.
 ///
 /// An obligation upgrades to `Proved` only when every emitted path query returns `Unsat`.
@@ -289,13 +307,32 @@ fn parse_model_value(tokens: &[String], start: usize) -> Option<(i128, usize)> {
 pub fn refine_function_with_v2(
     module: &ModuleIr,
     func: &FnIr,
-    mut v1: FnAnalysis,
+    v1: FnAnalysis,
     cvc5_bin: &Path,
     rlimit: u64,
     timeout_ms: u64,
 ) -> FnAnalysis {
+    refine_function_with_v2_outcome(module, func, v1, cvc5_bin, rlimit, timeout_ms).analysis
+}
+
+/// Same as [`refine_function_with_v2`], plus whether the verdict is safe to cache.
+///
+/// Returns `cacheable: false` if any solver query timed out or failed to launch,
+/// or if the resulting verdict is [`VerifyVerdict::Unavailable`].
+pub fn refine_function_with_v2_outcome(
+    module: &ModuleIr,
+    func: &FnIr,
+    mut v1: FnAnalysis,
+    cvc5_bin: &Path,
+    rlimit: u64,
+    timeout_ms: u64,
+) -> V2RefineOutcome {
     if v1.verdict != VerifyVerdict::Unknown {
-        return v1;
+        let cacheable = v1.verdict != VerifyVerdict::Unavailable;
+        return V2RefineOutcome {
+            analysis: v1,
+            cacheable,
+        };
     }
     let unknown_coords: BTreeSet<(&'static str, usize, usize)> = v1
         .obligations
@@ -304,13 +341,19 @@ pub fn refine_function_with_v2(
         .map(|o| (o.kind.as_str(), o.line, o.col))
         .collect();
     if unknown_coords.is_empty() {
-        return v1;
+        return V2RefineOutcome {
+            analysis: v1,
+            cacheable: true,
+        };
     }
 
     let smt_res = emit_function_smt2(module, func, Some(unknown_coords));
     let queries = smt_res.obligations;
     if queries.is_empty() {
-        return v1;
+        return V2RefineOutcome {
+            analysis: v1,
+            cacheable: true,
+        };
     }
 
     let mut consts = BTreeMap::new();
@@ -327,14 +370,18 @@ pub fn refine_function_with_v2(
             .or_insert(0) += 1;
     }
 
+    let mut had_transient_failure = false;
+    let mut saw_non_unavailable = false;
     let mut unsat_per_coord: BTreeMap<(&'static str, usize, usize), usize> = BTreeMap::new();
     for q in &queries {
         let coord = (q.kind.as_str(), q.line, q.col);
         match run_smt2_query(cvc5_bin, &q.script, rlimit, timeout_ms) {
             SolverAnswer::Unsat => {
+                saw_non_unavailable = true;
                 *unsat_per_coord.entry(coord).or_insert(0) += 1;
             }
             SolverAnswer::Sat(model) => {
+                saw_non_unavailable = true;
                 if let Some(hit) = falsify::replay_smt_model(module, func, &consts, &model) {
                     for obl in &mut v1.obligations {
                         if obl.status == ObligationStatus::Unknown
@@ -349,7 +396,16 @@ pub fn refine_function_with_v2(
                     break;
                 }
             }
-            SolverAnswer::Unknown | SolverAnswer::Timeout | SolverAnswer::Unavailable(_) => {}
+            SolverAnswer::Unknown => {
+                saw_non_unavailable = true;
+            }
+            SolverAnswer::Timeout => {
+                saw_non_unavailable = true;
+                had_transient_failure = true;
+            }
+            SolverAnswer::Unavailable(_) => {
+                had_transient_failure = true;
+            }
         }
     }
 
@@ -391,5 +447,12 @@ pub fn refine_function_with_v2(
     } else {
         VerifyVerdict::Proved
     };
-    v1
+    if v1.verdict == VerifyVerdict::Unknown && had_transient_failure && !saw_non_unavailable {
+        v1.verdict = VerifyVerdict::Unavailable;
+    }
+    let cacheable = !had_transient_failure && v1.verdict != VerifyVerdict::Unavailable;
+    V2RefineOutcome {
+        analysis: v1,
+        cacheable,
+    }
 }

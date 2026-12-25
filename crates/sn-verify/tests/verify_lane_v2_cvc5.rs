@@ -1523,3 +1523,109 @@ pub fn match_call_u8_shift_safe(x: U8) -> U64 ! {} {
     }
     Ok(())
 }
+
+#[test]
+fn parses_pipe_quoted_smt2_model_symbols() {
+    let model = "\
+sat
+(model
+  (define-fun |x| () (_ BitVec 64) #x000000000000002a)
+  (define-fun |y| () Bool true)
+)
+";
+    let parsed = parse_smt2_model(model);
+    assert_eq!(parsed.get("x"), Some(&42));
+    assert_eq!(parsed.get("y"), Some(&1));
+}
+
+#[cfg(unix)]
+#[test]
+fn v2_timeout_does_not_poison_v2_cache() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new("timeout-no-cache")?;
+    let marker = tmp.path.join("ready.marker");
+    let cache_dir = tmp.path.join("cache");
+    let solver = tmp.path.join("fake-cvc5");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"fake-cvc5 1.0\"\n  exit 0\nfi\nif [ ! -f \"{}\" ]; then\n  exec sleep 2\nfi\necho \"unsat\"\n",
+        marker.display()
+    );
+    fs::write(&solver, script).map_err(|e| e.to_string())?;
+    let mut perms = fs::metadata(&solver)
+        .map_err(|e| e.to_string())?
+        .permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&solver, perms).map_err(|e| e.to_string())?;
+
+    let src = "\
+pub struct Buf4 {
+    len: U32,
+    data: [U64; 4],
+}
+
+pub fn unk_fn(b: &Buf4, i: U32) -> U64 ! {} requires i < b.len {
+    b.data[i]
+}
+";
+    let cfg_timeout = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver.clone()),
+        cache_dir: Some(cache_dir.clone()),
+        timeout_ms: 120,
+        ..VerifyConfig::default()
+    };
+    let r1 = verify_source("t.sn", src, &cfg_timeout).map_err(|d| format!("{d:?}"))?;
+    let f1 = r1.find_fn("unk_fn").ok_or("missing unk_fn")?;
+    assert_eq!(f1.verdict, VerifyVerdict::Unknown, "got {f1:#?}");
+    assert!(!f1.cache_hit);
+
+    fs::write(&marker, "ok").map_err(|e| e.to_string())?;
+
+    let cfg_ok = VerifyConfig {
+        timeout_ms: 2_000,
+        ..cfg_timeout
+    };
+    let r2 = verify_source("t.sn", src, &cfg_ok).map_err(|d| format!("{d:?}"))?;
+    let f2 = r2.find_fn("unk_fn").ok_or("missing unk_fn")?;
+    assert_eq!(f2.verdict, VerifyVerdict::Proved, "got {f2:#?}");
+    assert!(
+        !f2.cache_hit,
+        "timeout verdict must not have been written to .v2 cache"
+    );
+
+    let r3 = verify_source("t.sn", src, &cfg_ok).map_err(|d| format!("{d:?}"))?;
+    let f3 = r3.find_fn("unk_fn").ok_or("missing unk_fn")?;
+    assert_eq!(f3.verdict, VerifyVerdict::Proved, "got {f3:#?}");
+    assert!(f3.cache_hit, "proved verdict must hit .v2 cache on rerun");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn v2_nonblocking_stdin_respects_timeout_on_stalled_solver() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new("stalled-stdin")?;
+    let solver = tmp.path.join("stalled-cvc5");
+    fs::write(&solver, "#!/bin/sh\nexec sleep 5\n").map_err(|e| e.to_string())?;
+    let mut perms = fs::metadata(&solver)
+        .map_err(|e| e.to_string())?
+        .permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&solver, perms).map_err(|e| e.to_string())?;
+
+    let payload = format!(
+        "(set-logic QF_BV)\n{}\n(check-sat)\n",
+        ";".repeat(192 * 1024)
+    );
+    let start = Instant::now();
+    let ans = sn_verify::cvc5::run_smt2_query(&solver, &payload, sn_verify::DEFAULT_RLIMIT, 150);
+    let elapsed = start.elapsed();
+    assert_eq!(ans, sn_verify::SolverAnswer::Timeout, "got {ans:?}");
+    assert!(
+        elapsed < Duration::from_millis(3_000),
+        "stalled stdin solver exceeded timeout bound: took {elapsed:?}"
+    );
+    Ok(())
+}

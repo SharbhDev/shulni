@@ -255,7 +255,7 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
                 let mod_sum =
                     summaries.get_or_insert_with(|| analyzer::build_module_summaries(module));
                 let v1 = analyzer::analyze_function_with_summaries(module, func, mod_sum);
-                let res = cvc5::refine_function_with_v2(
+                let outcome = cvc5::refine_function_with_v2_outcome(
                     module,
                     func,
                     v1,
@@ -263,7 +263,10 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
                     eff_rlimit,
                     config.timeout_ms,
                 );
-                if let Some(dir) = &config.cache_dir {
+                let res = outcome.analysis;
+                if outcome.cacheable
+                    && let Some(dir) = &config.cache_dir
+                {
                     let entry = cache::CachedVerdict {
                         is_no_trap,
                         verdict: res.verdict.as_str().to_owned(),
