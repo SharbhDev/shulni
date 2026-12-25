@@ -405,7 +405,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "selfhost_parity_suite failed: %u\n", suite);
         return 10;
     }
-    if (argc == 24) {
+    if (argc == 26) {
         if (dump_sample(1u, argv[1]) != 0) return 11;
         if (dump_sample(2u, argv[2]) != 0) return 12;
         if (dump_sample(3u, argv[3]) != 0) return 13;
@@ -429,8 +429,10 @@ int main(int argc, char **argv) {
         if (dump_sample(48u, argv[21]) != 0) return 31;
         if (dump_sample(49u, argv[22]) != 0) return 32;
         if (dump_sample(51u, argv[23]) != 0) return 33;
+        if (dump_sample(53u, argv[24]) != 0) return 34;
+        if (dump_sample(54u, argv[25]) != 0) return 35;
     }
-    for (uint32_t id = 1u; id <= 52u; id += 1u) {
+    for (uint32_t id = 1u; id <= 54u; id += 1u) {
         uint32_t code = sn_stage2_sample_compile_code(id);
         uint32_t len = sn_stage2_sample_out_len(id);
         uint64_t dig = sn_stage2_sample_out_digest(id);
@@ -474,6 +476,8 @@ int main(int argc, char **argv) {
         let s48 = out_dir.join("emitted_ten_fn_chain.c");
         let s49 = out_dir.join("emitted_safe_div_req.c");
         let s51 = out_dir.join("emitted_if_expr_align.c");
+        let s53 = out_dir.join("emitted_struct_result_try.c");
+        let s54 = out_dir.join("emitted_struct_option_none.c");
         let run = Command::new(&bin)
             .arg(&s1)
             .arg(&s2)
@@ -498,6 +502,8 @@ int main(int argc, char **argv) {
             .arg(&s48)
             .arg(&s49)
             .arg(&s51)
+            .arg(&s53)
+            .arg(&s54)
             .output()
             .map_err(|e| format!("run stage2 c11: {e}"))?;
         assert!(
@@ -526,7 +532,7 @@ int main(int argc, char **argv) {
                 .map_err(|e| e.to_string())?;
             c11_digests.push((code, len, dig));
         }
-        assert_eq!(c11_digests.len(), 52);
+        assert_eq!(c11_digests.len(), 54);
 
         // Compile & execute the actual ISO C11 emitted BY the pure-.sn Stage 2 compiler!
         let check_dir = dir.join("emitted_check");
@@ -555,6 +561,14 @@ int main(int argc, char **argv) {
         let emitted_s48 = fs::read_to_string(&s48).map_err(|e| e.to_string())?;
         let emitted_s49 = fs::read_to_string(&s49).map_err(|e| e.to_string())?;
         let emitted_s51 = fs::read_to_string(&s51).map_err(|e| e.to_string())?;
+        let emitted_s53 = fs::read_to_string(&s53).map_err(|e| e.to_string())?;
+        let emitted_s54 = fs::read_to_string(&s54).map_err(|e| e.to_string())?;
+        assert!(
+            emitted_s53.contains("srx_res_Pair_t")
+                && emitted_s53.contains("(void)_chk;")
+                && emitted_s54.contains("srx_opt_PairOpt_t"),
+            "missing expected s53/s54 C11 output:\ns53:\n{emitted_s53}\ns54:\n{emitted_s54}"
+        );
         assert!(
             emitted_s51.contains("sn_align_up_gt1")
                 && emitted_s51.contains("sn_if_expr_eval")
@@ -662,6 +676,8 @@ int main(int argc, char **argv) {
         fs::write(check_dir.join("s48.c"), &emitted_s48).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s49.c"), &emitted_s49).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s51.c"), &emitted_s51).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s53.c"), &emitted_s53).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s54.c"), &emitted_s54).map_err(|e| e.to_string())?;
         fs::write(
             &harness,
             r#"
@@ -692,6 +708,15 @@ uint64_t sn_f9(uint64_t x);
 srx_res_t sn_safe_div_req(uint64_t a, uint64_t b);
 uint32_t sn_align_up_gt1(uint32_t off, uint32_t align);
 uint32_t sn_if_expr_eval(uint32_t x, uint32_t y);
+typedef struct { uint32_t x; uint32_t y; } srx_Pair_t;
+typedef struct { uint8_t is_ok; srx_Pair_t val; uint64_t err; } srx_res_Pair_t;
+typedef struct { uint32_t v; } srx_PairOpt_t;
+typedef struct { uint8_t is_some; srx_PairOpt_t val; } srx_opt_PairOpt_t;
+typedef struct { uint8_t is_some; uint64_t val; } srx_opt_t;
+srx_res_Pair_t sn_make_pair(uint32_t a, uint32_t b);
+srx_res_t sn_sum_pair_try(uint32_t a, uint32_t b);
+srx_opt_PairOpt_t sn_opt_pair(uint32_t x);
+srx_opt_t sn_opt_pair_val(uint32_t x);
 int main(void) {
     if (sn_add2(19ULL, 23ULL) != 42ULL) return 1;
     if (sn_sum_to(100ULL) != 5050ULL) return 2;
@@ -746,6 +771,26 @@ int main(void) {
     if (sn_if_expr_eval(10u, 3u) != 12u) return 47;
     if (sn_if_expr_eval(5u, 5u) != 8u) return 48;
     if (sn_if_expr_eval(2u, 7u) != 8u) return 49;
+    {
+        srx_res_Pair_t mp_ok = sn_make_pair(3u, 4u);
+        srx_res_Pair_t mp_err = sn_make_pair(100u, 4u);
+        srx_res_t sp_ok = sn_sum_pair_try(3u, 4u);
+        srx_res_t sp_e1 = sn_sum_pair_try(100u, 4u);
+        srx_res_t sp_e2 = sn_sum_pair_try(3u, 100u);
+        srx_opt_PairOpt_t op_n = sn_opt_pair(0u);
+        srx_opt_PairOpt_t op_s = sn_opt_pair(7u);
+        srx_opt_t ov_n = sn_opt_pair_val(0u);
+        srx_opt_t ov_s = sn_opt_pair_val(7u);
+        if (!mp_ok.is_ok || mp_ok.val.x != 3u || mp_ok.val.y != 4u) return 50;
+        if (mp_err.is_ok || mp_err.err != 1ULL) return 51;
+        if (!sp_ok.is_ok || sp_ok.val != 7ULL) return 52;
+        if (sp_e1.is_ok || sp_e1.val != 1ULL) return 53;
+        if (sp_e2.is_ok || sp_e2.val != 1ULL) return 54;
+        if (op_n.is_some) return 55;
+        if (!op_s.is_some || op_s.val.v != 12u) return 56;
+        if (ov_n.is_some) return 57;
+        if (!ov_s.is_some || ov_s.val != 12ULL) return 58;
+    }
     return 0;
 }
 "#,
@@ -781,6 +826,8 @@ int main(void) {
                 "s48.c",
                 "s49.c",
                 "s51.c",
+                "s53.c",
+                "s54.c",
                 "harness.c",
             ],
             &check_bin,
@@ -1156,7 +1203,7 @@ int main(void) {
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         let js = format!(
-            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=52;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
+            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=54;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
         );
         let out = Command::new("node")
             .args(["-e", &js])
@@ -1316,6 +1363,17 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
 
     let mut host_parse = fs::read_to_string(live_src_dir.join("parse.sn"))
         .map_err(|e| format!("read parse.sn: {e}"))?;
+    scale_ast_group(
+        &mut host_parse,
+        "VARIANT_CAP",
+        &[
+            ("ev_name_st", "U32", "0"),
+            ("ev_name_ln", "U32", "0"),
+            ("ev_name_h", "U64", "0"),
+        ],
+        32,
+        128,
+    )?;
     scale_ast_group(
         &mut host_parse,
         "CONST_CAP",
@@ -2077,6 +2135,324 @@ int main(void) {
         "self-compiled checker.sn C11 execution failed ({:?}): {}",
         checker_exec.status.code(),
         String::from_utf8_lossy(&checker_exec.stderr)
+    );
+
+    // 100% verbatim Stage 2 self-compilation & strict C11+UBSan execution of
+    // wave4/stage2/lexer.sn (completing 5/5 wave4/stage2/*.sn).
+    let _lexer_c = compile_twice("lexer")?;
+    let lexer_harness = out_dir.join("lexer_harness.c");
+    fs::write(
+        &lexer_harness,
+        r#"
+#include <stdint.h>
+typedef struct srx_LexStepPod {
+    uint32_t kind;
+    uint32_t advance;
+    uint8_t is_forbidden;
+    uint8_t is_effect;
+    uint16_t pad0;
+} srx_LexStepPod_t;
+uint8_t sn_lex_is_ws_inline(uint8_t b);
+uint8_t sn_lex_is_newline(uint8_t b);
+uint8_t sn_lex_is_digit(uint8_t b);
+uint8_t sn_lex_is_hex_digit(uint8_t b);
+uint8_t sn_lex_is_radix_prefix(uint8_t b);
+uint8_t sn_lex_is_radix_digit(uint8_t b, uint8_t radix);
+uint8_t sn_lex_is_ident_start(uint8_t b);
+uint8_t sn_lex_is_ident_cont(uint8_t b);
+uint64_t sn_lex_poly131_step(uint64_t acc, uint8_t byte);
+uint8_t sn_lex_is_forbidden_kw(uint32_t len, uint64_t poly);
+uint8_t sn_lex_is_effect_ident(uint32_t len, uint64_t poly);
+srx_LexStepPod_t sn_lex_punct_step3(uint8_t b0, uint8_t b1, uint8_t b2);
+srx_LexStepPod_t sn_lex_punct_step(uint8_t b0, uint8_t b1);
+uint64_t sn_lex_stream_mix(uint64_t acc, uint32_t kind, uint32_t len, uint64_t tok_poly);
+int main(void) {
+    srx_LexStepPod_t st;
+    if (!sn_lex_is_ws_inline(' ') || !sn_lex_is_ws_inline('\t') || !sn_lex_is_ws_inline('\r') || sn_lex_is_ws_inline('\n')) return 1;
+    if (!sn_lex_is_newline('\n') || sn_lex_is_newline(' ')) return 2;
+    if (!sn_lex_is_digit('0') || !sn_lex_is_digit('9') || sn_lex_is_digit('a')) return 3;
+    if (!sn_lex_is_hex_digit('f') || !sn_lex_is_hex_digit('F') || !sn_lex_is_hex_digit('5') || sn_lex_is_hex_digit('g')) return 4;
+    if (!sn_lex_is_radix_prefix('x') || !sn_lex_is_radix_prefix('B') || !sn_lex_is_radix_prefix('o') || sn_lex_is_radix_prefix('d')) return 5;
+    if (!sn_lex_is_radix_digit('a', 16u) || sn_lex_is_radix_digit('8', 8u) || !sn_lex_is_radix_digit('1', 2u) || sn_lex_is_radix_digit('2', 2u)) return 6;
+    if (!sn_lex_is_ident_start('_') || !sn_lex_is_ident_start('Z') || sn_lex_is_ident_start('0')) return 7;
+    if (!sn_lex_is_ident_cont('0') || !sn_lex_is_ident_cont('k') || sn_lex_is_ident_cont('-')) return 8;
+    if (sn_lex_poly131_step(sn_lex_poly131_step(0ULL, 'I'), 'o') != 9674ULL) return 9;
+    if (!sn_lex_is_forbidden_kw(5u, 28827113792ULL) || sn_lex_is_forbidden_kw(5u, 1ULL)) return 10;
+    if (!sn_lex_is_effect_ident(2u, 9674ULL) || !sn_lex_is_effect_ident(5u, 24975926813ULL) || sn_lex_is_effect_ident(2u, 1ULL)) return 11;
+    st = sn_lex_punct_step3('<', '<', '=');
+    if (st.kind != 48u || st.advance != 3u) return 12;
+    st = sn_lex_punct_step3('>', '>', '=');
+    if (st.kind != 49u || st.advance != 3u) return 13;
+    st = sn_lex_punct_step('-', '>');
+    if (st.kind != 15u || st.advance != 2u) return 14;
+    st = sn_lex_punct_step('.', '.');
+    if (st.kind != 50u || st.advance != 2u) return 15;
+    st = sn_lex_punct_step('{', ' ');
+    if (st.kind != 3u || st.advance != 1u) return 16;
+    st = sn_lex_punct_step('$', ' ');
+    if (st.kind != 33u || st.advance != 0u) return 17;
+    if (sn_lex_stream_mix(0ULL, 1u, 2u, 9674ULL) != 9693ULL) return 18;
+    return 0;
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let lexer_bin = out_dir.join(if is_msvc {
+        "lexer_exec.exe"
+    } else {
+        "lexer_exec"
+    });
+    compile_c11(
+        &cc,
+        is_msvc,
+        &out_dir,
+        &abi_dir,
+        &["stage2_lexer_1.c", "lexer_harness.c"],
+        &lexer_bin,
+        true,
+    )?;
+    let lexer_exec = Command::new(&lexer_bin)
+        .output()
+        .map_err(|e| format!("run lexer_exec: {e}"))?;
+    assert!(
+        lexer_exec.status.success(),
+        "self-compiled lexer.sn C11 execution failed ({:?}): {}",
+        lexer_exec.status.code(),
+        String::from_utf8_lossy(&lexer_exec.stderr)
+    );
+
+    // 100% verbatim Stage 2 self-compilation & strict C11+UBSan execution of
+    // stdlib/sn-base/src/slice.sn and stdlib/sn-base/src/crypto.sn.
+    let sn_base_dir = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or("missing repo root")?
+        .join("stdlib/sn-base/src");
+    let compile_path_twice =
+        |label: &str, in_path: &std::path::Path| -> Result<std::path::PathBuf, String> {
+            let c1 = out_dir.join(format!("stage2_{label}_1.c"));
+            let c2 = out_dir.join(format!("stage2_{label}_2.c"));
+            for out_c in [&c1, &c2] {
+                let r = Command::new(&host_bin)
+                    .arg(in_path)
+                    .arg(out_c)
+                    .output()
+                    .map_err(|e| format!("run stage2_host on {label}.sn: {e}"))?;
+                assert!(
+                    r.status.success(),
+                    "stage2_host failed compiling {label}.sn ({:?}): {}",
+                    r.status.code(),
+                    String::from_utf8_lossy(&r.stderr)
+                );
+            }
+            let b1 = fs::read(&c1).map_err(|e| e.to_string())?;
+            let b2 = fs::read(&c2).map_err(|e| e.to_string())?;
+            assert!(!b1.is_empty(), "empty stage2_{label}_1.c");
+            assert_eq!(
+                srx_sn::sha256::sha256_hex(&b1),
+                srx_sn::sha256::sha256_hex(&b2),
+                "non-deterministic SHA-256 on repeated {label}.sn self-compilation"
+            );
+            Ok(c1)
+        };
+
+    let _slice_c = compile_path_twice("slice", &sn_base_dir.join("slice.sn"))?;
+    let slice_harness = out_dir.join("slice_harness.c");
+    fs::write(
+        &slice_harness,
+        r#"
+#include <stdint.h>
+typedef struct srx_ArenaSlice {
+    uint32_t arena_id;
+    uint32_t offset;
+    uint32_t len;
+    uint32_t reserved;
+} srx_ArenaSlice_t;
+typedef struct srx_FrameArena256 {
+    uint32_t arena_id;
+    uint32_t cursor;
+    uint8_t buf[256];
+} srx_FrameArena256_t;
+typedef struct { uint8_t is_ok; uint64_t val; } srx_res_t;
+typedef struct { uint8_t is_ok; srx_ArenaSlice_t val; uint64_t err; } srx_res_ArenaSlice_t;
+srx_FrameArena256_t sn_arena_new(uint32_t arena_id);
+uint32_t sn_arena_remaining(const srx_FrameArena256_t *a);
+void sn_arena_reset(srx_FrameArena256_t *a);
+srx_res_ArenaSlice_t sn_arena_alloc_zeroed(srx_FrameArena256_t *a, uint32_t len);
+srx_res_t sn_arena_validate_slice(const srx_FrameArena256_t *a, srx_ArenaSlice_t s);
+srx_res_t sn_arena_write_byte(srx_FrameArena256_t *a, srx_ArenaSlice_t s, uint32_t idx, uint8_t val);
+srx_res_t sn_arena_read_byte(const srx_FrameArena256_t *a, srx_ArenaSlice_t s, uint32_t idx);
+int main(void) {
+    srx_FrameArena256_t ar = sn_arena_new(7u);
+    srx_res_ArenaSlice_t sl_r;
+    srx_ArenaSlice_t sl;
+    srx_res_ArenaSlice_t bad_r;
+    srx_ArenaSlice_t wrong_id = { 9u, 0u, 4u, 0u };
+    srx_ArenaSlice_t ovf = { 7u, 4294967294u, 8u, 0u };
+    srx_ArenaSlice_t oob = { 7u, 8u, 16u, 0u };
+    srx_res_t vr;
+    if (sn_arena_remaining(&ar) != 256u) return 1;
+    sl_r = sn_arena_alloc_zeroed(&ar, 16u);
+    if (!sl_r.is_ok || sl_r.val.arena_id != 7u || sl_r.val.offset != 0u || sl_r.val.len != 16u) return 2;
+    if (sn_arena_remaining(&ar) != 240u) return 3;
+    sl = sl_r.val;
+    bad_r = sn_arena_alloc_zeroed(&ar, 250u);
+    if (bad_r.is_ok || bad_r.err != 0ULL) return 4;
+    vr = sn_arena_validate_slice(&ar, sl);
+    if (!vr.is_ok || vr.val != 16ULL) return 5;
+    vr = sn_arena_validate_slice(&ar, wrong_id);
+    if (vr.is_ok || vr.val != 1ULL) return 6;
+    vr = sn_arena_validate_slice(&ar, ovf);
+    if (vr.is_ok || vr.val != 3ULL) return 7;
+    vr = sn_arena_validate_slice(&ar, oob);
+    if (vr.is_ok || vr.val != 2ULL) return 8;
+    vr = sn_arena_write_byte(&ar, sl, 5u, 0xABu);
+    if (!vr.is_ok) return 9;
+    vr = sn_arena_read_byte(&ar, sl, 5u);
+    if (!vr.is_ok || vr.val != 0xABULL) return 10;
+    vr = sn_arena_read_byte(&ar, sl, 16u);
+    if (vr.is_ok || vr.val != 2ULL) return 11;
+    sn_arena_reset(&ar);
+    if (sn_arena_remaining(&ar) != 256u) return 12;
+    return 0;
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let slice_bin = out_dir.join(if is_msvc {
+        "slice_exec.exe"
+    } else {
+        "slice_exec"
+    });
+    compile_c11(
+        &cc,
+        is_msvc,
+        &out_dir,
+        &abi_dir,
+        &["stage2_slice_1.c", "slice_harness.c"],
+        &slice_bin,
+        true,
+    )?;
+    let slice_exec = Command::new(&slice_bin)
+        .output()
+        .map_err(|e| format!("run slice_exec: {e}"))?;
+    assert!(
+        slice_exec.status.success(),
+        "self-compiled slice.sn C11 execution failed ({:?}): {}",
+        slice_exec.status.code(),
+        String::from_utf8_lossy(&slice_exec.stderr)
+    );
+
+    let _crypto_c = compile_path_twice("crypto", &sn_base_dir.join("crypto.sn"))?;
+    let crypto_harness = out_dir.join("crypto_harness.c");
+    fs::write(
+        &crypto_harness,
+        r#"
+#include <stdint.h>
+typedef struct srx_PqcSuiteMeta {
+    uint32_t abi_version;
+    uint32_t client_share_bytes;
+    uint32_t server_share_bytes;
+    uint32_t xwing_label_len;
+    uint8_t xwing_label[6];
+    uint8_t reserved[2];
+} srx_PqcSuiteMeta_t;
+typedef struct srx_PqcEnvelopeHeader {
+    uint8_t magic[4];
+    uint16_t version;
+    uint16_t suite_id;
+    uint64_t key_id;
+    uint32_t aad_len;
+    uint32_t ct_len;
+} srx_PqcEnvelopeHeader_t;
+typedef struct srx_PqcVersionFloor {
+    uint16_t min_version;
+} srx_PqcVersionFloor_t;
+typedef struct { uint8_t is_ok; uint64_t val; } srx_res_t;
+typedef struct { uint8_t is_ok; srx_PqcVersionFloor_t val; uint64_t err; } srx_res_PqcVersionFloor_t;
+srx_PqcSuiteMeta_t sn_suite_metadata(void);
+uint16_t sn_suite_wire_id(uint32_t suite);
+srx_res_t sn_suite_from_wire_id(uint16_t id);
+srx_res_t sn_validate_suite_for_profile(uint32_t suite, uint32_t profile);
+srx_res_t sn_validate_sign_suite(uint32_t suite, uint32_t profile);
+srx_res_t sn_validate_x25519_mlkem768_shares(uint32_t client_len, uint32_t server_len);
+srx_PqcEnvelopeHeader_t sn_envelope_header_new(uint32_t suite, uint64_t key_id, uint32_t aad_len, uint32_t ct_len);
+srx_res_t sn_envelope_header_validate(const srx_PqcEnvelopeHeader_t *hdr, uint32_t profile);
+srx_PqcVersionFloor_t sn_version_floor_new_v1(void);
+srx_res_PqcVersionFloor_t sn_version_floor_from_persisted(uint16_t min_version);
+uint16_t sn_version_floor_min(const srx_PqcVersionFloor_t *floor);
+uint16_t sn_version_floor_latch_v2(srx_PqcVersionFloor_t *floor);
+uint16_t sn_version_floor_observe_caps(srx_PqcVersionFloor_t *floor, uint64_t cap_flags);
+srx_res_t sn_version_floor_check(const srx_PqcVersionFloor_t *floor, uint16_t version);
+srx_PqcEnvelopeHeader_t sn_envelope_header_new_v2(uint32_t suite, uint64_t key_id, uint32_t aad_len, uint32_t ct_len);
+srx_res_t sn_envelope_header_validate_with_floor(const srx_PqcEnvelopeHeader_t *hdr, uint32_t profile, const srx_PqcVersionFloor_t *floor);
+srx_res_t sn_validate_slhdsa_192s_wire(uint32_t pk_len, uint32_t sig_len, uint32_t ctx_len);
+srx_res_t sn_validate_compsig_wire(uint32_t vk_len, uint32_t sig_len, uint32_t ctx_len);
+int main(void) {
+    srx_PqcSuiteMeta_t meta = sn_suite_metadata();
+    srx_PqcEnvelopeHeader_t h1 = sn_envelope_header_new(0u, 99ULL, 8u, 64u);
+    srx_PqcEnvelopeHeader_t h2 = sn_envelope_header_new_v2(1u, 100ULL, 8u, 64u);
+    srx_PqcVersionFloor_t fl = sn_version_floor_new_v1();
+    srx_res_PqcVersionFloor_t flr;
+    srx_res_t r;
+    if (meta.abi_version != 1u || meta.client_share_bytes != 1216u || meta.server_share_bytes != 1120u || meta.xwing_label_len != 6u) return 1;
+    if (sn_suite_wire_id(0u) != 1u || sn_suite_wire_id(5u) != 6u) return 2;
+    r = sn_suite_from_wire_id(2u);
+    if (!r.is_ok || r.val != 1ULL) return 3;
+    r = sn_suite_from_wire_id(99u);
+    if (r.is_ok || r.val != 6ULL) return 4;
+    if (!sn_validate_suite_for_profile(5u, 0u).is_ok) return 5;
+    if (sn_validate_suite_for_profile(5u, 1u).is_ok) return 6;
+    if (sn_validate_sign_suite(3u, 0u).is_ok) return 7;
+    if (!sn_validate_sign_suite(2u, 0u).is_ok) return 8;
+    if (!sn_validate_x25519_mlkem768_shares(1216u, 1120u).is_ok) return 9;
+    if (sn_validate_x25519_mlkem768_shares(1215u, 1120u).is_ok) return 10;
+    r = sn_envelope_header_validate(&h1, 1u);
+    if (!r.is_ok || r.val != 0ULL) return 11;
+    flr = sn_version_floor_from_persisted(2u);
+    if (!flr.is_ok || flr.val.min_version != 2u) return 12;
+    flr = sn_version_floor_from_persisted(9u);
+    if (flr.is_ok || flr.err != 8ULL) return 13;
+    if (sn_version_floor_min(&fl) != 1u) return 14;
+    if (sn_version_floor_observe_caps(&fl, 0ULL) != 1u) return 15;
+    if (sn_version_floor_observe_caps(&fl, 131072ULL) != 2u) return 16;
+    if (sn_version_floor_check(&fl, 1u).is_ok) return 17;
+    if (!sn_version_floor_check(&fl, 2u).is_ok) return 18;
+    if (sn_envelope_header_validate_with_floor(&h1, 0u, &fl).is_ok) return 19;
+    r = sn_envelope_header_validate_with_floor(&h2, 1u, &fl);
+    if (!r.is_ok || r.val != 1ULL) return 20;
+    if (sn_version_floor_latch_v2(&fl) != 2u) return 21;
+    if (!sn_validate_slhdsa_192s_wire(48u, 16224u, 255u).is_ok) return 22;
+    if (sn_validate_slhdsa_192s_wire(48u, 16224u, 256u).is_ok) return 23;
+    if (!sn_validate_compsig_wire(1984u, 3405u, 16u).is_ok) return 24;
+    if (sn_validate_compsig_wire(1984u, 3404u, 16u).is_ok) return 25;
+    return 0;
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let crypto_bin = out_dir.join(if is_msvc {
+        "crypto_exec.exe"
+    } else {
+        "crypto_exec"
+    });
+    compile_c11(
+        &cc,
+        is_msvc,
+        &out_dir,
+        &abi_dir,
+        &["stage2_crypto_1.c", "crypto_harness.c"],
+        &crypto_bin,
+        true,
+    )?;
+    let crypto_exec = Command::new(&crypto_bin)
+        .output()
+        .map_err(|e| format!("run crypto_exec: {e}"))?;
+    assert!(
+        crypto_exec.status.success(),
+        "self-compiled crypto.sn C11 execution failed ({:?}): {}",
+        crypto_exec.status.code(),
+        String::from_utf8_lossy(&crypto_exec.stderr)
     );
 
     let _ = fs::remove_dir_all(&dir);

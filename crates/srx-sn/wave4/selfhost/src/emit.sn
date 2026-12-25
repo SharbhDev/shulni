@@ -275,13 +275,149 @@ fn put_opt_ty_kw(o: &mut OutBuf) -> Unit {
     }
 }
 
+fn put_struct_wrap_ty(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, si: U32, is_opt: Bool, add_space: Bool) -> Unit {
+    let rp: [U8; 8] = [115, 114, 120, 95, 114, 101, 115, 95]
+    let op: [U8; 8] = [115, 114, 120, 95, 111, 112, 116, 95]
+    let i: U32 = 0
+    while i < 8 {
+        if is_opt {
+            put_byte(o, op[i])
+        } else {
+            put_byte(o, rp[i])
+        }
+        i += 1
+    }
+    put_mod_prefix(o, s, a, a.sd_mod[si % STRUCT_CAP])
+    put_slice(o, s, a.sd_name_st[si % STRUCT_CAP], a.sd_name_ln[si % STRUCT_CAP])
+    put_byte(o, 95)
+    put_byte(o, 116)
+    if add_space {
+        put_byte(o, 32)
+    }
+}
+
+fn put_struct_wrap_typedefs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
+    let r1: [U8; 32] = [116, 121, 112, 101, 100, 101, 102, 32, 115, 116, 114, 117, 99, 116, 32, 123, 32, 117, 105, 110, 116, 56, 95, 116, 32, 105, 115, 95, 111, 107, 59, 32]
+    let r2: [U8; 21] = [118, 97, 108, 59, 32, 117, 105, 110, 116, 54, 52, 95, 116, 32, 101, 114, 114, 59, 32, 125, 32]
+    let o1: [U8; 34] = [116, 121, 112, 101, 100, 101, 102, 32, 115, 116, 114, 117, 99, 116, 32, 123, 32, 117, 105, 110, 116, 56, 95, 116, 32, 105, 115, 95, 115, 111, 109, 101, 59, 32]
+    let o2: [U8; 7] = [118, 97, 108, 59, 32, 125, 32]
+    let slim: U32 = a.sd_count
+    if slim > STRUCT_CAP {
+        slim = STRUCT_CAP
+    }
+    let flim: U32 = a.fn_count
+    if flim > FN_CAP {
+        flim = FN_CAP
+    }
+    let si: U32 = 0
+    while si < slim {
+        let need_res = false
+        let need_opt = false
+        let fi: U32 = 0
+        while fi < flim {
+            let fii: U32 = fi % FN_CAP
+            let fm = a.fn_mod[fii]
+            let rw = a.fn_ret_wrap[fii]
+            if rw != WRAP_NONE && a.fn_ret_ty_ln[fii] > 0 && find_struct_idx(a, fm, a.fn_ret_ty_ln[fii], a.fn_ret_ty_h[fii]) == si {
+                if rw == WRAP_RESULT {
+                    need_res = true
+                } else {
+                    need_opt = true
+                }
+            }
+            let pst = a.fn_p_st[fii]
+            let pcnt = a.fn_p_cnt[fii]
+            let pi: U32 = 0
+            while pi < pcnt {
+                let gp: U32 = (pst + pi) % PARAM_CAP
+                let pw = a.p_wrap[gp]
+                if pw != WRAP_NONE && a.p_ty_ln[gp] > 0 && find_struct_idx(a, fm, a.p_ty_ln[gp], a.p_ty_h[gp]) == si {
+                    if pw == WRAP_RESULT {
+                        need_res = true
+                    } else {
+                        need_opt = true
+                    }
+                }
+                pi += 1
+            }
+            let sst = a.fn_s_st[fii]
+            let scnt = a.fn_s_cnt[fii]
+            let li: U32 = 0
+            while li < scnt {
+                let gs: U32 = (sst + li) % STMT_CAP
+                if a.st_kind[gs] == ST_LET && a.st_wrap[gs] != WRAP_NONE {
+                    let lw = a.st_wrap[gs]
+                    if a.st_ty_ln[gs] > 0 && find_struct_idx(a, fm, a.st_ty_ln[gs], a.st_ty_h[gs]) == si {
+                        if lw == WRAP_RESULT {
+                            need_res = true
+                        } else {
+                            need_opt = true
+                        }
+                    }
+                }
+                li += 1
+            }
+            fi += 1
+        }
+        if need_res {
+            let i: U32 = 0
+            while i < 32 {
+                put_byte(o, r1[i])
+                i += 1
+            }
+            put_struct_ty_name(o, s, a, si)
+            let j: U32 = 0
+            while j < 21 {
+                put_byte(o, r2[j])
+                j += 1
+            }
+            put_struct_wrap_ty(o, s, a, si, false, false)
+            put_byte(o, 59)
+            put_byte(o, 10)
+        }
+        if need_opt {
+            let i: U32 = 0
+            while i < 34 {
+                put_byte(o, o1[i])
+                i += 1
+            }
+            put_struct_ty_name(o, s, a, si)
+            let j: U32 = 0
+            while j < 7 {
+                put_byte(o, o2[j])
+                j += 1
+            }
+            put_struct_wrap_ty(o, s, a, si, true, false)
+            put_byte(o, 59)
+            put_byte(o, 10)
+        }
+        si += 1
+    }
+}
+
 fn put_wrap_type_name(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, m: U32, wrap: U32, ty_ln: U32, ty_h: U64) -> Unit {
     if wrap == WRAP_RESULT {
-        put_res_ty_kw(o)
+        let rsi: U32 = 255
+        if ty_ln > 0 {
+            rsi = find_struct_idx(a, m, ty_ln, ty_h)
+        }
+        if rsi != 255 {
+            put_struct_wrap_ty(o, s, a, rsi, false, true)
+        } else {
+            put_res_ty_kw(o)
+        }
         return
     }
     if wrap == WRAP_OPTION {
-        put_opt_ty_kw(o)
+        let osi: U32 = 255
+        if ty_ln > 0 {
+            osi = find_struct_idx(a, m, ty_ln, ty_h)
+        }
+        if osi != 255 {
+            put_struct_wrap_ty(o, s, a, osi, true, true)
+        } else {
+            put_opt_ty_kw(o)
+        }
         return
     }
     put_type_name(o, s, a, m, ty_ln, ty_h)
@@ -597,8 +733,18 @@ fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 
         } else {
             if k == EX_CALL {
                 let callee = find_fn_idx(a, m, a.ex_name_ln[ci], a.ex_name_h[ci])
-                if callee != 255 && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+                if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
                     bsi = find_struct_idx(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
+                }
+            } else {
+                if k == EX_TRY {
+                    let ti: U32 = a.ex_lhs[ci] % EXPR_CAP
+                    if a.ex_kind[ti] == EX_CALL {
+                        let callee = find_fn_idx(a, m, a.ex_name_ln[ti], a.ex_name_h[ti])
+                        if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+                            bsi = find_struct_idx(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
+                        }
+                    }
                 }
             }
         }
@@ -772,8 +918,17 @@ fn emit_expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64
     }
     if k == EX_CALL {
         let callee = find_fn_idx(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
-        if callee != 255 && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+        if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
             return find_enum_idx(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
+        }
+    }
+    if k == EX_TRY {
+        let ti: U32 = a.ex_lhs[ei] % EXPR_CAP
+        if a.ex_kind[ti] == EX_CALL {
+            let callee = find_fn_idx(a, m, a.ex_name_ln[ti], a.ex_name_h[ti])
+            if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+                return find_enum_idx(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
+            }
         }
     }
     if k == EX_FIELD {
@@ -1123,6 +1278,24 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
         let cur_bln = b_ln[sp]
         let cur_bh = b_h[sp]
         let cur_bsc = b_sc[sp]
+        if tag == 24 {
+            let sfx: [U8; 4] = [41, 32, 125, 41]
+            let qi: U32 = 0
+            while qi < 4 {
+                put_byte(o, sfx[qi])
+                qi += 1
+            }
+            continue
+        }
+        if tag == 23 {
+            let sfx: [U8; 17] = [41, 44, 32, 46, 101, 114, 114, 32, 61, 32, 48, 85, 76, 76, 32, 125, 41]
+            let qi: U32 = 0
+            while qi < 17 {
+                put_byte(o, sfx[qi])
+                qi += 1
+            }
+            continue
+        }
         if tag == 22 {
             let sfx: [U8; 6] = [41, 91, 48, 93, 41, 41]
             let qi: U32 = 0
@@ -1248,7 +1421,80 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                 continue
             }
             if uk == EX_WRAP {
-                let wop = a.ex_op[val]
+                let vi: U32 = val % EXPR_CAP
+                let fii: U32 = fi % FN_CAP
+                let wop = a.ex_op[vi]
+                let wsi: U32 = 255
+                if (wop == 1 || wop == 3) && a.ex_argc[vi] >= 1 {
+                    let li: U32 = a.ex_lhs[vi] % EXPR_CAP
+                    if a.ex_kind[li] == EX_STRUCT_LIT {
+                        wsi = find_struct_idx(a, a.fn_mod[fii], a.ex_name_ln[li], a.ex_name_h[li])
+                    }
+                }
+                if wsi == 255 {
+                    let rw = a.fn_ret_wrap[fii]
+                    if ((wop == 1 || wop == 2) && rw == WRAP_RESULT || (wop == 3 || wop == 4) && rw == WRAP_OPTION) && a.fn_ret_ty_ln[fii] > 0 {
+                        wsi = find_struct_idx(a, a.fn_mod[fii], a.fn_ret_ty_ln[fii], a.fn_ret_ty_h[fii])
+                    }
+                }
+                if wsi != 255 {
+                    if wop == 4 {
+                        let nb: [U8; 19] = [41, 123, 32, 46, 105, 115, 95, 115, 111, 109, 101, 32, 61, 32, 48, 117, 32, 125, 41]
+                        put_byte(o, 40)
+                        put_byte(o, 40)
+                        put_struct_wrap_ty(o, s, a, wsi, true, false)
+                        let qi: U32 = 0
+                        while qi < 19 {
+                            put_byte(o, nb[qi])
+                            qi += 1
+                        }
+                        continue
+                    }
+                    put_byte(o, 40)
+                    put_byte(o, 40)
+                    if wop == 1 {
+                        let pfx: [U8; 24] = [41, 123, 32, 46, 105, 115, 95, 111, 107, 32, 61, 32, 49, 117, 44, 32, 46, 118, 97, 108, 32, 61, 32, 40]
+                        put_struct_wrap_ty(o, s, a, wsi, false, false)
+                        let qi: U32 = 0
+                        while qi < 24 {
+                            put_byte(o, pfx[qi])
+                            qi += 1
+                        }
+                    } else {
+                        if wop == 2 {
+                            let pfx: [U8; 34] = [41, 123, 32, 46, 105, 115, 95, 111, 107, 32, 61, 32, 48, 117, 44, 32, 46, 101, 114, 114, 32, 61, 32, 40, 117, 105, 110, 116, 54, 52, 95, 116, 41, 40]
+                            put_struct_wrap_ty(o, s, a, wsi, false, false)
+                            let qi: U32 = 0
+                            while qi < 34 {
+                                put_byte(o, pfx[qi])
+                                qi += 1
+                            }
+                        } else {
+                            let pfx: [U8; 26] = [41, 123, 32, 46, 105, 115, 95, 115, 111, 109, 101, 32, 61, 32, 49, 117, 44, 32, 46, 118, 97, 108, 32, 61, 32, 40]
+                            put_struct_wrap_ty(o, s, a, wsi, true, false)
+                            let qi: U32 = 0
+                            while qi < 26 {
+                                put_byte(o, pfx[qi])
+                                qi += 1
+                            }
+                        }
+                    }
+                    if sp + 2 <= 384 {
+                        if wop == 1 {
+                            tags[sp] = 23
+                        } else {
+                            tags[sp] = 24
+                        }
+                        vals[sp] = 0
+                        tags[sp + 1] = 0
+                        vals[sp + 1] = a.ex_lhs[vi]
+                        b_ln[sp + 1] = cur_bln
+                        b_h[sp + 1] = cur_bh
+                        b_sc[sp + 1] = cur_bsc
+                        sp += 2
+                    }
+                    continue
+                }
                 if wop == 4 {
                     let nb: [U8; 22] = [40, 115, 114, 120, 95, 111, 112, 116, 95, 116, 41, 123, 32, 48, 117, 44, 32, 48, 85, 76, 76, 32]
                     let qi: U32 = 0
@@ -1263,7 +1509,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                     tags[sp] = 21
                     vals[sp] = 0
                     tags[sp + 1] = 0
-                    vals[sp + 1] = a.ex_lhs[val]
+                    vals[sp + 1] = a.ex_lhs[vi]
                     b_ln[sp + 1] = cur_bln
                     b_h[sp + 1] = cur_bh
                     b_sc[sp + 1] = cur_bsc
@@ -2010,14 +2256,35 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, 
             continue
         }
         if k == EX_TRY && hc[1] < 16 {
-            let wrap = a.fn_ret_wrap[fi]
+            let fii: U32 = fi % FN_CAP
+            let wrap = a.fn_ret_wrap[fii]
+            let inner_i: U32 = a.ex_lhs[id % EXPR_CAP] % EXPR_CAP
+            let csi: U32 = 255
+            if a.ex_kind[inner_i] == EX_CALL {
+                let callee = find_fn_idx(a, a.fn_mod[fii], a.ex_name_ln[inner_i], a.ex_name_h[inner_i])
+                if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+                    csi = find_struct_idx(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
+                }
+            }
+            let fsi: U32 = 255
+            if wrap != WRAP_NONE && a.fn_ret_ty_ln[fii] > 0 {
+                fsi = find_struct_idx(a, a.fn_mod[fii], a.fn_ret_ty_ln[fii], a.fn_ret_ty_h[fii])
+            }
             let tid = hc[0]
             hc[0] = tid + 1
             put_indent(o, depth)
             if wrap == WRAP_RESULT {
-                put_res_ty_kw(o)
+                if csi != 255 {
+                    put_struct_wrap_ty(o, s, a, csi, false, true)
+                } else {
+                    put_res_ty_kw(o)
+                }
             } else {
-                put_opt_ty_kw(o)
+                if csi != 255 {
+                    put_struct_wrap_ty(o, s, a, csi, true, true)
+                } else {
+                    put_opt_ty_kw(o)
+                }
             }
             let pfx: [U8; 8] = [115, 114, 120, 95, 116, 114, 121, 95]
             let qi: U32 = 0
@@ -2029,42 +2296,110 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, 
             put_byte(o, 32)
             put_byte(o, 61)
             put_byte(o, 32)
-            put_expr(o, s, a, fi, a.ex_lhs[id], try_ex, try_tmp, hc[1], ms_ex, ms_tmp, hc[2])
+            put_expr(o, s, a, fi, a.ex_lhs[id % EXPR_CAP], try_ex, try_tmp, hc[1], ms_ex, ms_tmp, hc[2])
             put_byte(o, 59)
             put_byte(o, 10)
             put_indent(o, depth)
             if wrap == WRAP_RESULT {
                 let g1: [U8; 13] = [105, 102, 32, 40, 33, 115, 114, 120, 95, 116, 114, 121, 95]
-                let g2: [U8; 27] = [46, 105, 115, 95, 111, 107, 41, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 115, 114, 120, 95, 116, 114, 121, 95, 0, 0]
                 let gi: U32 = 0
                 while gi < 13 {
                     put_byte(o, g1[gi])
                     gi += 1
                 }
                 put_u32_dec(o, tid)
-                let gj: U32 = 0
-                while gj < 25 {
-                    put_byte(o, g2[gj])
-                    gj += 1
+                if fsi == 255 && csi == 255 {
+                    let g2: [U8; 25] = [46, 105, 115, 95, 111, 107, 41, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 115, 114, 120, 95, 116, 114, 121, 95]
+                    let gj: U32 = 0
+                    while gj < 25 {
+                        put_byte(o, g2[gj])
+                        gj += 1
+                    }
+                    put_u32_dec(o, tid)
+                    put_byte(o, 59)
+                    put_byte(o, 32)
+                    put_byte(o, 125)
+                    put_byte(o, 10)
+                } else {
+                    if fsi == 255 {
+                        let g2: [U8; 42] = [46, 105, 115, 95, 111, 107, 41, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 40, 115, 114, 120, 95, 114, 101, 115, 95, 116, 41, 123, 32, 48, 117, 44, 32, 115, 114, 120, 95, 116, 114, 121, 95]
+                        let gj: U32 = 0
+                        while gj < 42 {
+                            put_byte(o, g2[gj])
+                            gj += 1
+                        }
+                        put_u32_dec(o, tid)
+                        let g3: [U8; 8] = [46, 101, 114, 114, 32, 125, 59, 32]
+                        let gk: U32 = 0
+                        while gk < 8 {
+                            put_byte(o, g3[gk])
+                            gk += 1
+                        }
+                        put_byte(o, 125)
+                        put_byte(o, 10)
+                    } else {
+                        let g2: [U8; 18] = [46, 105, 115, 95, 111, 107, 41, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 40]
+                        let gj: U32 = 0
+                        while gj < 18 {
+                            put_byte(o, g2[gj])
+                            gj += 1
+                        }
+                        put_struct_wrap_ty(o, s, a, fsi, false, false)
+                        let g3: [U8; 23] = [41, 123, 32, 46, 105, 115, 95, 111, 107, 32, 61, 32, 48, 117, 44, 32, 46, 101, 114, 114, 32, 61, 32]
+                        let gk: U32 = 0
+                        while gk < 23 {
+                            put_byte(o, g3[gk])
+                            gk += 1
+                        }
+                        let gm: U32 = 0
+                        while gm < 8 {
+                            put_byte(o, pfx[gm])
+                            gm += 1
+                        }
+                        put_u32_dec(o, tid)
+                        let g4: [U8; 9] = [46, 101, 114, 114, 32, 125, 59, 32, 125]
+                        let g4v: [U8; 9] = [46, 118, 97, 108, 32, 125, 59, 32, 125]
+                        let gl: U32 = 0
+                        while gl < 9 {
+                            if csi != 255 {
+                                put_byte(o, g4[gl])
+                            } else {
+                                put_byte(o, g4v[gl])
+                            }
+                            gl += 1
+                        }
+                        put_byte(o, 10)
+                    }
                 }
-                put_u32_dec(o, tid)
-                put_byte(o, 59)
-                put_byte(o, 32)
-                put_byte(o, 125)
-                put_byte(o, 10)
             } else {
                 let g1: [U8; 13] = [105, 102, 32, 40, 33, 115, 114, 120, 95, 116, 114, 121, 95]
-                let g2: [U8; 45] = [46, 105, 115, 95, 115, 111, 109, 101, 41, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 40, 115, 114, 120, 95, 111, 112, 116, 95, 116, 41, 123, 32, 48, 117, 44, 32, 48, 85, 76, 76, 32, 125, 59, 32, 125]
                 let gi: U32 = 0
                 while gi < 13 {
                     put_byte(o, g1[gi])
                     gi += 1
                 }
                 put_u32_dec(o, tid)
-                let gj: U32 = 0
-                while gj < 45 {
-                    put_byte(o, g2[gj])
-                    gj += 1
+                if fsi == 255 {
+                    let g2: [U8; 45] = [46, 105, 115, 95, 115, 111, 109, 101, 41, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 40, 115, 114, 120, 95, 111, 112, 116, 95, 116, 41, 123, 32, 48, 117, 44, 32, 48, 85, 76, 76, 32, 125, 59, 32, 125]
+                    let gj: U32 = 0
+                    while gj < 45 {
+                        put_byte(o, g2[gj])
+                        gj += 1
+                    }
+                } else {
+                    let g2: [U8; 20] = [46, 105, 115, 95, 115, 111, 109, 101, 41, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 40]
+                    let gj: U32 = 0
+                    while gj < 20 {
+                        put_byte(o, g2[gj])
+                        gj += 1
+                    }
+                    put_struct_wrap_ty(o, s, a, fsi, true, false)
+                    let g3: [U8; 21] = [41, 123, 32, 46, 105, 115, 95, 115, 111, 109, 101, 32, 61, 32, 48, 117, 32, 125, 59, 32, 125]
+                    let gk: U32 = 0
+                    while gk < 21 {
+                        put_byte(o, g3[gk])
+                        gk += 1
+                    }
                 }
                 put_byte(o, 10)
             }
@@ -2188,6 +2523,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
     put_consts(o, s, a)
     put_enums(o, s, a)
     put_structs(o, s, a)
+    put_struct_wrap_typedefs(o, s, a)
     let fi: U32 = 0
     while fi < a.fn_count {
         put_sig(o, s, a, fi)
@@ -2384,6 +2720,42 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                         if wty == WRAP_NONE {
                             sty = emit_expr_struct_ty(a, a.fn_mod[bi], a.st_expr[gs], &lvln, &lvh, &lvsty, lvcnt)
                             ety = emit_expr_enum_ty(a, a.fn_mod[bi], a.st_expr[gs], &lvln, &lvh, &lvsty, &lvety, lvcnt)
+                        } else {
+                            let w_cur = a.st_expr[gs]
+                            let w_hops: U32 = 0
+                            while w_hops < 4 {
+                                let w_hi: U32 = w_cur % EXPR_CAP
+                                if a.ex_kind[w_hi] != EX_IF {
+                                    break
+                                }
+                                w_cur = a.ex_rhs[w_hi]
+                                w_hops += 1
+                            }
+                            let w_ei: U32 = w_cur % EXPR_CAP
+                            let w_k = a.ex_kind[w_ei]
+                            if w_k == EX_CALL {
+                                let w_cal = find_fn_idx(a, a.fn_mod[bi], a.ex_name_ln[w_ei], a.ex_name_h[w_ei])
+                                if w_cal != 255 && a.fn_ret_wrap[w_cal % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[w_cal % FN_CAP] > 0 {
+                                    sty = find_struct_idx(a, a.fn_mod[w_cal % FN_CAP], a.fn_ret_ty_ln[w_cal % FN_CAP], a.fn_ret_ty_h[w_cal % FN_CAP])
+                                }
+                            } else {
+                                if w_k == EX_WRAP {
+                                    let w_op = a.ex_op[w_ei]
+                                    if (w_op == 1 || w_op == 3) && a.ex_argc[w_ei] >= 1 {
+                                        sty = emit_expr_struct_ty(a, a.fn_mod[bi], a.ex_lhs[w_ei], &lvln, &lvh, &lvsty, lvcnt)
+                                    }
+                                } else {
+                                    if w_k == EX_VAR {
+                                        if emit_var_wrap_ty(&lvln, &lvh, &lvwrap, lvcnt, a.ex_name_ln[w_ei], a.ex_name_h[w_ei]) != WRAP_NONE {
+                                            sty = emit_var_struct_ty(&lvln, &lvh, &lvsty, lvcnt, a.ex_name_ln[w_ei], a.ex_name_h[w_ei])
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        if alen == 0 && wty != WRAP_NONE && a.st_ty_ln[gs] > 0 {
+                            sty = find_struct_idx(a, a.fn_mod[bi], a.st_ty_ln[gs], a.st_ty_h[gs])
                         }
                     }
                 }
@@ -2465,10 +2837,18 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                 } else {
                     put_indent(o, depth)
                     if wty == WRAP_RESULT {
-                        put_res_ty_kw(o)
+                        if sty != 255 {
+                            put_struct_wrap_ty(o, s, a, sty, false, true)
+                        } else {
+                            put_res_ty_kw(o)
+                        }
                     } else {
                         if wty == WRAP_OPTION {
-                            put_opt_ty_kw(o)
+                            if sty != 255 {
+                                put_struct_wrap_ty(o, s, a, sty, true, true)
+                            } else {
+                                put_opt_ty_kw(o)
+                            }
                         } else {
                             if sty != 255 {
                                 put_struct_ty_name(o, s, a, sty)
@@ -2488,6 +2868,18 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     put_expr(o, s, a, bi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2])
                     put_byte(o, 59)
                     put_byte(o, 10)
+                    if a.st_name_ln[gs] > 0 && s.bytes[a.st_name_st[gs] % SRC_CAP] == 95 {
+                        let vd: [U8; 6] = [40, 118, 111, 105, 100, 41]
+                        put_indent(o, depth)
+                        let vdi: U32 = 0
+                        while vdi < 6 {
+                            put_byte(o, vd[vdi])
+                            vdi += 1
+                        }
+                        put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
+                        put_byte(o, 59)
+                        put_byte(o, 10)
+                    }
                 }
             } else {
                 if sk == ST_INDEX_ASSIGN {

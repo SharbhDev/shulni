@@ -447,8 +447,18 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], 
         } else {
             if k == EX_CALL {
                 let callee = resolve_fn(a, m, a.ex_name_ln[ci], a.ex_name_h[ci])
-                if callee != 255 && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+                if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
                     bsi = resolve_struct(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
+                }
+            } else {
+                if k == EX_TRY {
+                    let ti: U32 = a.ex_lhs[ci] % EXPR_CAP
+                    if a.ex_kind[ti] == EX_CALL {
+                        let callee = resolve_fn(a, m, a.ex_name_ln[ti], a.ex_name_h[ti])
+                        if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+                            bsi = resolve_struct(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
+                        }
+                    }
                 }
             }
         }
@@ -632,8 +642,17 @@ fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vs
     }
     if k == EX_CALL {
         let callee = resolve_fn(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
-        if callee != 255 && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+        if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
             return resolve_enum(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
+        }
+    }
+    if k == EX_TRY {
+        let ti: U32 = a.ex_lhs[ei] % EXPR_CAP
+        if a.ex_kind[ti] == EX_CALL {
+            let callee = resolve_fn(a, m, a.ex_name_ln[ti], a.ex_name_h[ti])
+            if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+                return resolve_enum(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
+            }
         }
     }
     if k == EX_FIELD {

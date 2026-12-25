@@ -1904,11 +1904,18 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                     tln = t.lens[tp]
                     th = t.hashes[tp]
                     a.pos = tp + 1
+                    let inner_p: U32 = a.pos + 1
                     let lwr = parse_wrap_type_args(t, a, tln, th)
                     if is_err_u32(lwr) {
                         return err_of(lwr)
                     }
                     let_wrap = unwrap_u32(lwr)
+                    if let_wrap != WRAP_NONE {
+                        let ip: U32 = inner_p % TOK_CAP
+                        tst = t.starts[ip]
+                        tln = t.lens[ip]
+                        th = t.hashes[ip]
+                    }
                 }
             }
             if peek(t, a) != TK_EQ {
@@ -2672,11 +2679,19 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
                 a.p_ty_h[pi] = t.hashes[ptp]
                 a.p_arr_len[pi] = 0
                 a.pos = ptp + 1
+                let p_inner: U32 = a.pos + 1
                 let pwr = parse_wrap_type_args(t, a, t.lens[ptp], t.hashes[ptp])
                 if is_err_u32(pwr) {
                     return err_of(pwr)
                 }
-                a.p_wrap[pi] = unwrap_u32(pwr)
+                let pwrap = unwrap_u32(pwr)
+                a.p_wrap[pi] = pwrap
+                if pwrap != WRAP_NONE {
+                    let pip: U32 = p_inner % TOK_CAP
+                    a.p_ty_st[pi] = t.starts[pip]
+                    a.p_ty_ln[pi] = t.lens[pip]
+                    a.p_ty_h[pi] = t.hashes[pip]
+                }
             }
             if peek(t, a) == TK_COMMA {
                 a.pos += 1
@@ -2701,11 +2716,18 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
             rty_ln = t.lens[rtp]
             rty_h = t.hashes[rtp]
             a.pos = rtp + 1
+            let r_inner: U32 = a.pos + 1
             let rwr = parse_wrap_type_args(t, a, rty_ln, rty_h)
             if is_err_u32(rwr) {
                 return err_of(rwr)
             }
             rty_wrap = unwrap_u32(rwr)
+            if rty_wrap != WRAP_NONE {
+                let rip: U32 = r_inner % TOK_CAP
+                rty_st = t.starts[rip]
+                rty_ln = t.lens[rip]
+                rty_h = t.hashes[rip]
+            }
             has_ret = true
         }
         let has_eff = false
