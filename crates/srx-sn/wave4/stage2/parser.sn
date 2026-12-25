@@ -54,6 +54,15 @@ pub enum SecretOpKind {
 }
 
 @no_trap
+fn sat_inc_u32(v: U32) -> U32 ! {} {
+    if v == 4294967295 {
+        4294967295
+    } else {
+        v + 1
+    }
+}
+
+@no_trap
 pub fn parse_state_init() -> ParseStatePod ! {} {
     ParseStatePod { mode: 0, brace_depth: 0, paren_depth: 0, error_code: ParseOk }
 }
@@ -64,7 +73,11 @@ pub fn parse_step_delim(st: ParseStatePod, delim: U32) -> ParseStatePod ! {} {
         st
     } else {
         if delim == DelimLBrace {
-            ParseStatePod { mode: st.mode, brace_depth: st.brace_depth + 1, paren_depth: st.paren_depth, error_code: ParseOk }
+            if st.brace_depth == 4294967295 {
+                ParseStatePod { mode: st.mode, brace_depth: st.brace_depth, paren_depth: st.paren_depth, error_code: ParseUnbalancedBrace }
+            } else {
+                ParseStatePod { mode: st.mode, brace_depth: st.brace_depth + 1, paren_depth: st.paren_depth, error_code: ParseOk }
+            }
         } else {
             if delim == DelimRBrace {
                 if st.brace_depth == 0 {
@@ -74,7 +87,11 @@ pub fn parse_step_delim(st: ParseStatePod, delim: U32) -> ParseStatePod ! {} {
                 }
             } else {
                 if delim == DelimLParen {
-                    ParseStatePod { mode: st.mode, brace_depth: st.brace_depth, paren_depth: st.paren_depth + 1, error_code: ParseOk }
+                    if st.paren_depth == 4294967295 {
+                        ParseStatePod { mode: st.mode, brace_depth: st.brace_depth, paren_depth: st.paren_depth, error_code: ParseUnbalancedParen }
+                    } else {
+                        ParseStatePod { mode: st.mode, brace_depth: st.brace_depth, paren_depth: st.paren_depth + 1, error_code: ParseOk }
+                    }
                 } else {
                     if delim == DelimRParen {
                         if st.paren_depth == 0 {
@@ -140,7 +157,7 @@ pub fn parse_effect_push(m: EffectMaskPod, eff_ord: U8) -> EffectMaskPod ! {} {
         let is_yield = eff_ord == 1 || eff_ord == 3 || eff_ord == 6 || eff_ord == 7
         let next_crypto = m.has_crypto || is_crypto
         let next_yield = m.has_yielding || is_yield
-        let next_bits = m.bits + bit
+        let next_bits = m.bits | bit
         let next_last = if m.bits == 0 || eff_ord > m.last_ord {
             eff_ord
         } else {
@@ -158,16 +175,16 @@ pub fn parse_counts_init() -> ItemCountsPod ! {} {
 @no_trap
 pub fn parse_count_decl(c: ItemCountsPod, kind: U32) -> ItemCountsPod ! {} {
     if kind == DeclStruct {
-        ItemCountsPod { structs: c.structs + 1, enums: c.enums, extern_fns: c.extern_fns, fns: c.fns }
+        ItemCountsPod { structs: sat_inc_u32(c.structs), enums: c.enums, extern_fns: c.extern_fns, fns: c.fns }
     } else {
         if kind == DeclEnum {
-            ItemCountsPod { structs: c.structs, enums: c.enums + 1, extern_fns: c.extern_fns, fns: c.fns }
+            ItemCountsPod { structs: c.structs, enums: sat_inc_u32(c.enums), extern_fns: c.extern_fns, fns: c.fns }
         } else {
             if kind == DeclExternFn {
-                ItemCountsPod { structs: c.structs, enums: c.enums, extern_fns: c.extern_fns + 1, fns: c.fns }
+                ItemCountsPod { structs: c.structs, enums: c.enums, extern_fns: sat_inc_u32(c.extern_fns), fns: c.fns }
             } else {
                 if kind == DeclFn {
-                    ItemCountsPod { structs: c.structs, enums: c.enums, extern_fns: c.extern_fns, fns: c.fns + 1 }
+                    ItemCountsPod { structs: c.structs, enums: c.enums, extern_fns: c.extern_fns, fns: sat_inc_u32(c.fns) }
                 } else {
                     c
                 }

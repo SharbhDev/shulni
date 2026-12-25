@@ -79,8 +79,22 @@ static int run_self_tests(void) {
     eff = sn_parse_effect_init();
     eff = sn_parse_effect_push(eff, 4u);
     eff = sn_parse_effect_push(eff, 4u);
-    if (eff.sorted_ok) {
-        fprintf(stderr, "duplicate effect not rejected\n");
+    if (eff.sorted_ok || eff.bits != 16u) {
+        fprintf(stderr, "duplicate effect not rejected or corrupted bits=%u\n", eff.bits);
+        return 1;
+    }
+
+    /* Negative: delimiter depth overflow fails closed instead of wrapping to 0. */
+    srx_ParseStatePod_t deep_b = { 0u, UINT32_MAX, 0u, SRX_PARSEERRCODE_PARSEOK };
+    deep_b = sn_parse_step_delim(deep_b, SRX_DELIMTOK_DELIMLBRACE);
+    if (sn_parse_finalize_delims(deep_b) != SRX_PARSEERRCODE_PARSEUNBALANCEDBRACE) {
+        fprintf(stderr, "brace depth overflow not rejected\n");
+        return 1;
+    }
+    srx_ParseStatePod_t deep_p = { 0u, 0u, UINT32_MAX, SRX_PARSEERRCODE_PARSEOK };
+    deep_p = sn_parse_step_delim(deep_p, SRX_DELIMTOK_DELIMLPAREN);
+    if (sn_parse_finalize_delims(deep_p) != SRX_PARSEERRCODE_PARSEUNBALANCEDPAREN) {
+        fprintf(stderr, "paren depth overflow not rejected\n");
         return 1;
     }
 
@@ -100,6 +114,12 @@ static int run_self_tests(void) {
     counts = sn_parse_count_decl(counts, SRX_DECLKIND_DECLFN);
     if (counts.structs != 1u || counts.enums != 1u || counts.extern_fns != 1u || counts.fns != 1u) {
         fprintf(stderr, "decl count mismatch\n");
+        return 1;
+    }
+    srx_ItemCountsPod_t max_c = { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    max_c = sn_parse_count_decl(max_c, SRX_DECLKIND_DECLFN);
+    if (max_c.fns != UINT32_MAX) {
+        fprintf(stderr, "decl count overflow wrapped\n");
         return 1;
     }
     return 0;
