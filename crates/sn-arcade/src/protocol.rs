@@ -143,8 +143,16 @@ impl InputState {
             lane_click: buf[1],
             preset_choice: buf[2],
             options: buf[3],
-            aim_x: if aim_x.is_finite() { aim_x } else { 0.0 },
-            aim_y: if aim_y.is_finite() { aim_y } else { 0.0 },
+            aim_x: if aim_x.is_finite() {
+                aim_x.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            },
+            aim_y: if aim_y.is_finite() {
+                aim_y.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            },
             gamepad_buttons,
         }
     }
@@ -158,4 +166,25 @@ pub fn push_u32(out: &mut Vec<u8>, v: u32) {
 /// Helper to push little-endian `f32` into a bounded byte buffer.
 pub fn push_f32(out: &mut Vec<u8>, v: f32) {
     out.extend_from_slice(&v.to_le_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_state_decode_clamps_aim_coords_and_zeroes_non_finite() {
+        let mut buf = [0u8; INPUT_BUF_LEN];
+        buf[4..8].copy_from_slice(&1e20_f32.to_le_bytes());
+        buf[8..12].copy_from_slice(&(-5.5_f32).to_le_bytes());
+        let st = InputState::decode(&buf);
+        assert_eq!(st.aim_x, 1.0);
+        assert_eq!(st.aim_y, -1.0);
+
+        buf[4..8].copy_from_slice(&f32::NAN.to_le_bytes());
+        buf[8..12].copy_from_slice(&f32::INFINITY.to_le_bytes());
+        let nf = InputState::decode(&buf);
+        assert_eq!(nf.aim_x, 0.0);
+        assert_eq!(nf.aim_y, 0.0);
+    }
 }
