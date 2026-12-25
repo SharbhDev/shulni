@@ -24,6 +24,8 @@ typedef struct LexStats {
     uint64_t stream_digest;
 } LexStats_t;
 
+static const size_t MAX_STAGE2_FILE_BYTES = 16u * 1024u * 1024u;
+
 static uint8_t *read_entire_file(const char *path, size_t *out_len) {
     FILE *fp = fopen(path, "rb");
     uint8_t *buf = NULL;
@@ -42,7 +44,15 @@ static uint8_t *read_entire_file(const char *path, size_t *out_len) {
         size_t got = 0u;
         if (avail == 0u) {
             uint8_t *grown = NULL;
+            if (cap >= MAX_STAGE2_FILE_BYTES || cap > (SIZE_MAX - 1u) / 2u) {
+                free(buf);
+                fclose(fp);
+                return NULL;
+            }
             cap *= 2u;
+            if (cap > MAX_STAGE2_FILE_BYTES) {
+                cap = MAX_STAGE2_FILE_BYTES;
+            }
             grown = (uint8_t *)realloc(buf, cap + 1u);
             if (grown == NULL) {
                 free(buf);
@@ -55,6 +65,20 @@ static uint8_t *read_entire_file(const char *path, size_t *out_len) {
         got = fread(buf + len, 1u, avail, fp);
         len += got;
         if (got < avail) {
+            if (ferror(fp)) {
+                free(buf);
+                fclose(fp);
+                return NULL;
+            }
+            break;
+        }
+        if (len == MAX_STAGE2_FILE_BYTES) {
+            int extra = fgetc(fp);
+            if (extra != EOF) {
+                free(buf);
+                fclose(fp);
+                return NULL;
+            }
             if (ferror(fp)) {
                 free(buf);
                 fclose(fp);
