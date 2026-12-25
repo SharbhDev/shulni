@@ -18,7 +18,7 @@ use sn_sys::{
     ed25519_sign, ed25519_verify, mlkem768_decapsulate, mlkem768_encapsulate_deterministic,
     mlkem768_keygen_deterministic, x25519, x25519_mlkem768_client_decap,
     x25519_mlkem768_client_keygen_deterministic, x25519_mlkem768_server_encap_deterministic,
-    xchacha20_poly1305_open, xchacha20_poly1305_seal, xwing_decapsulate,
+    xchacha20_poly1305_open, xchacha20_poly1305_seal, xwing_combine, xwing_decapsulate,
     xwing_encapsulate_deterministic, xwing_keygen_deterministic,
 };
 
@@ -132,30 +132,20 @@ where
     let mut rng = XorShift64(seed);
     let mut class_a = Vec::with_capacity(samples);
     let mut class_b = Vec::with_capacity(samples);
-    let mut rem_a = samples;
-    let mut rem_b = samples;
-
-    while rem_a > 0 || rem_b > 0 {
-        let choose_a = if rem_a == 0 {
-            false
-        } else if rem_b == 0 {
-            true
-        } else {
-            rng.next_bool()
-        };
-
-        prepare(state, choose_a);
-        let start = Instant::now();
-        for _ in 0..batch {
-            op(state);
-        }
-        let ns = start.elapsed().as_nanos() as u64;
-        if choose_a {
-            class_a.push(ns);
-            rem_a -= 1;
-        } else {
-            class_b.push(ns);
-            rem_b -= 1;
+    for _ in 0..samples {
+        let a_first = rng.next_bool();
+        for choose_a in [a_first, !a_first] {
+            prepare(state, choose_a);
+            let start = Instant::now();
+            for _ in 0..batch {
+                op(state);
+            }
+            let ns = start.elapsed().as_nanos() as u64;
+            if choose_a {
+                class_a.push(ns);
+            } else {
+                class_b.push(ns);
+            }
         }
     }
 
@@ -668,5 +658,59 @@ fn g17_2_compsig_verify_non_short_circuit_constant_time() {
     assert!(
         med < T_THRESHOLD,
         "G17.2 compsig_verify non-short-circuit check exceeded constant-time threshold |t| < {T_THRESHOLD} (median |t|={med:.3})"
+    );
+}
+
+#[test]
+#[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture --test-threads=1"]
+fn g17_2_ct_eq_32b_tag_constant_time() {
+    let samples = samples_per_class();
+    let mut state = ([0x5Au8; 32], [0x5Au8; 32]);
+
+    let med = median_abs_t(
+        "ct_eq_bytes_32b_tag",
+        samples,
+        128,
+        &mut state,
+        |(_, b), is_a| {
+            b[0] = if is_a { 0x5A } else { 0x5B };
+        },
+        |(a, b)| {
+            let _ = black_box(ct_eq_bytes(black_box(a), black_box(b)));
+        },
+    );
+    assert!(
+        med < T_THRESHOLD,
+        "G17.2 ct_eq_bytes (32B tag) exceeded constant-time threshold |t| < {T_THRESHOLD} (median |t|={med:.3})"
+    );
+}
+
+#[test]
+#[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture --test-threads=1"]
+fn g17_2_xwing_combine_constant_time() {
+    let samples = samples_per_class();
+    let mut state = ([0x00u8; 32], [0x00u8; 32], [0x33u8; 32], [0x44u8; 32]);
+
+    let med = median_abs_t(
+        "xwing_combine",
+        samples,
+        32,
+        &mut state,
+        |(ss_m, ss_x, _, _), is_a| {
+            ss_m.fill(if is_a { 0x00 } else { 0xA5 });
+            ss_x.fill(if is_a { 0x00 } else { 0x5A });
+        },
+        |(ss_m, ss_x, ct_x, pk_x)| {
+            let _ = black_box(xwing_combine(
+                black_box(ss_m),
+                black_box(ss_x),
+                black_box(ct_x),
+                black_box(pk_x),
+            ));
+        },
+    );
+    assert!(
+        med < T_THRESHOLD,
+        "G17.2 xwing_combine exceeded constant-time threshold |t| < {T_THRESHOLD} (median |t|={med:.3})"
     );
 }
