@@ -166,8 +166,48 @@ impl Backend {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Suite {
+    Default,
+    EditXyz,
+}
+
+impl Suite {
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim() {
+            "default" => Ok(Self::Default),
+            "edit-xyz" | "edit_xyz" => Ok(Self::EditXyz),
+            other => Err(format!(
+                "Unknown G2 suite '{other}'. Expected 'default' or 'edit-xyz'."
+            )),
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::EditXyz => "edit-xyz",
+        }
+    }
+
+    const fn tasks_rel_path(self) -> &'static str {
+        match self {
+            Self::Default => "crates/srx-sn/bench/llm/tasks.yaml",
+            Self::EditXyz => "crates/srx-sn/bench/llm/edit_tasks.yaml",
+        }
+    }
+
+    const fn expected_count(self) -> usize {
+        match self {
+            Self::Default => 30,
+            Self::EditXyz => 10,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Config {
+    suite: Suite,
     backend: Backend,
     model: String,
     endpoint: String,
@@ -195,6 +235,7 @@ fn default_arms() -> Vec<Arm> {
 
 fn parse_args(args: &[String]) -> Result<Config, String> {
     let mut cfg = Config {
+        suite: Suite::Default,
         backend: Backend::Ollama,
         model: DEFAULT_MODEL.to_owned(),
         endpoint: DEFAULT_ENDPOINT.to_owned(),
@@ -217,6 +258,13 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
             "--count-bpe-only" => cfg.count_bpe_only = true,
             "--with-bpe" => cfg.with_bpe = true,
             "--grammar-sn" => cfg.grammar_sn = true,
+            "--suite" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "g2 --suite requires 'default' or 'edit-xyz'.".to_owned())?;
+                cfg.suite = Suite::parse(raw)?;
+            }
             "--backend" => {
                 i += 1;
                 let raw = args.get(i).ok_or_else(|| {
@@ -331,15 +379,16 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
 /// Entry point for `cargo xtask g2`.
 pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let cfg = parse_args(args)?;
-    let tasks_path = repo_root.join("crates/srx-sn/bench/llm/tasks.yaml");
+    let tasks_path = repo_root.join(cfg.suite.tasks_rel_path());
     let tasks_raw = fs::read_to_string(&tasks_path)
         .map_err(|e| format!("Failed reading '{}': {e}", tasks_path.display()))?;
     let all_tasks = parse_tasks_yaml(&tasks_raw)?;
 
     if cfg.self_test {
-        run_self_test(&all_tasks)?;
+        run_self_test_for_suite(cfg.suite, &all_tasks)?;
         println!(
-            "{{\"status\":\"ok\",\"self_test\":\"passed\",\"tasks\":{},\"verifiers\":20}}",
+            "{{\"status\":\"ok\",\"suite\":\"{}\",\"self_test\":\"passed\",\"tasks\":{},\"verifiers\":22}}",
+            cfg.suite.as_str(),
             all_tasks.len()
         );
         return Ok(());
@@ -1444,6 +1493,25 @@ fn has_forbidden_kw(src: &str) -> Option<&'static str> {
 /// Executes one of the 20 `tasks.yaml` verifiers without external runtimes.
 pub fn verify_output(label: &str, src: &str) -> (bool, &'static str) {
     match label {
+        "edit_preserve_sig" => {
+            let has_fn = src.contains("fn ");
+            let has_sig = src.contains("->");
+            let has_effect = src.contains("! {") || src.contains("!{");
+            let no_forbidden = has_forbidden_kw(src).is_none();
+            (
+                has_fn && has_sig && has_effect && no_forbidden,
+                "checked preserved function signature and explicit effect row",
+            )
+        }
+        "edit_add_requires" => {
+            let has_req = src.contains("requires ");
+            let has_fn = src.contains("fn ");
+            let no_widened_io = !src.contains("! {Io}") && !src.contains("!{Io}");
+            (
+                has_fn && has_req && no_widened_io,
+                "checked requires contract added without widening to Io effect",
+            )
+        }
         "abi_size_offset" => (
             src.contains("sizeof") && src.contains("offsetof") && src.contains("_Static_assert"),
             "checked C11 sizeof/offsetof static assertions",
@@ -1811,7 +1879,8 @@ fn render_receipt_json(
     let mut out = String::new();
     let _ = write!(
         out,
-        "{{\"status\":\"ok\",\"model\":\"{}\",\"seeds\":{},\"max_repair_turns\":{},\"wall_ms\":{},\"bpe\":[",
+        "{{\"status\":\"ok\",\"suite\":\"{}\",\"model\":\"{}\",\"seeds\":{},\"max_repair_turns\":{},\"wall_ms\":{},\"bpe\":[",
+        cfg.suite.as_str(),
         json_escape_inner(&cfg.model),
         cfg.seeds,
         cfg.max_repair_turns,
@@ -1919,6 +1988,40 @@ fn render_receipt_json(
 // ---------------------------------------------------------------------------
 // Offline self-test & unit tests
 // ---------------------------------------------------------------------------
+
+fn run_self_test_for_suite(suite: Suite, tasks: &[TaskSpec]) -> Result<(), String> {
+    let expected = suite.expected_count();
+    if tasks.len() != expected {
+        return Err(format!(
+            "Expected {expected} tasks in {}, found {}.",
+            suite.tasks_rel_path(),
+            tasks.len()
+        ));
+    }
+    if suite == Suite::Default {
+        run_self_test(tasks)?;
+    }
+    for (name, good, bad) in [
+        (
+            "edit_preserve_sig",
+            "pub fn f(x: U32) -> U32 ! {} { x }",
+            "pub fn f(x: U32) { x }",
+        ),
+        (
+            "edit_add_requires",
+            "pub fn div_safe(a: U64, b: U64) -> U64 ! {} requires b > 0 { a / b }",
+            "pub fn div_safe(a: U64, b: U64) -> U64 ! {Io} { a / b }",
+        ),
+    ] {
+        if !verify_output(name, good).0 {
+            return Err(format!("Verifier '{name}' rejected good fixture."));
+        }
+        if verify_output(name, bad).0 {
+            return Err(format!("Verifier '{name}' accepted bad fixture."));
+        }
+    }
+    Ok(())
+}
 
 fn run_self_test(tasks: &[TaskSpec]) -> Result<(), String> {
     if tasks.len() != 30 {
@@ -2061,6 +2164,10 @@ mod tests {
             .map_err(|e| e.to_string())?;
         let tasks = parse_tasks_yaml(&raw)?;
         run_self_test(&tasks)?;
+        let edit_raw = fs::read_to_string(root.join("crates/srx-sn/bench/llm/edit_tasks.yaml"))
+            .map_err(|e| e.to_string())?;
+        let edit_tasks = parse_tasks_yaml(&edit_raw)?;
+        run_self_test_for_suite(Suite::EditXyz, &edit_tasks)?;
         let crypto = extract_crypto_index_slice(
             "schema_version: 1\nsn-base-crypto:\n  suite: [XWing]\n  note: \"ok\"\nother:\n  x: 1\n",
         );

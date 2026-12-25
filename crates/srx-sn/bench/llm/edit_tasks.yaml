@@ -1,0 +1,77 @@
+# Sibling Diff-XYZ edit-mode benchmark manifest (keeps protected tasks.yaml at 30 tasks).
+schema_version: 1
+suite: "edit-xyz"
+gate: "G2"
+min_runs: 1
+confidence_level: 0.95
+tasks:
+  - id: "E-01"
+    category: "data_layout"
+    title: "Edit ring_index(i: U32, cap: U32) -> U32 ! {} to replace modulo with power-of-two mask while preserving signature and ! {}"
+    target_loc: 16
+    prompt_budget_tokens: 1800
+    arms: [constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "edit_preserve_sig"
+  - id: "E-02"
+    category: "data_layout"
+    title: "Edit clamp_len(len: U64, cap: U64) -> U64 ! {} to fix off-by-one upper bound while preserving signature and ! {}"
+    target_loc: 18
+    prompt_budget_tokens: 1800
+    arms: [constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "edit_preserve_sig"
+  - id: "E-03"
+    category: "effects_state"
+    title: "Edit read_header(fd: U32) -> U32 ! {Io} to validate fd > 0 before IO while preserving signature and ! {Io}"
+    target_loc: 22
+    prompt_budget_tokens: 2000
+    arms: [constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "edit_preserve_sig"
+  - id: "E-04"
+    category: "contracts_errors"
+    title: "Edit div_safe(a: U64, b: U64) -> U64 ! {} to add requires b > 0 without widening effects"
+    target_loc: 16
+    prompt_budget_tokens: 1800
+    arms: [constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "edit_add_requires"
+  - id: "E-05"
+    category: "contracts_errors"
+    title: "Edit slice_byte(idx: U32, len: U32) -> U32 ! {} to add requires idx < len without widening effects"
+    target_loc: 18
+    prompt_budget_tokens: 1800
+    arms: [constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "edit_add_requires"
+  - id: "E-06"
+    category: "pqc_opacity"
+    title: "Replace secret tag equality check with ct_eq(a, b) under SN-INV-01"
+    target_loc: 20
+    prompt_budget_tokens: 2000
+    arms: [constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "sn_inv_01_pass"
+  - id: "E-07"
+    category: "pqc_opacity"
+    title: "Refactor verify_mac(a: Secret<Bytes>, b: Secret<Bytes>) to drop == and call ct_eq"
+    target_loc: 20
+    prompt_budget_tokens: 2000
+    arms: [constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "sn_inv_01_pass"
+  - id: "E-08"
+    category: "effects_state"
+    title: "Move unlock(g) before yield_io() to repair SN-IR-03 lock-held-across-yield violation"
+    target_loc: 24
+    prompt_budget_tokens: 2100
+    arms: [constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "sn_ir_03_pass"
+  - id: "E-09"
+    category: "effects_state"
+    title: "Replace call_indirect() dispatch inside effectful handler with direct bounded branch (SN-IR-02)"
+    target_loc: 24
+    prompt_budget_tokens: 2100
+    arms: [constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "sn_ir_02_pass"
+  - id: "E-10"
+    category: "abi_framing"
+    title: "Update edit-CAS patch metadata to include expect_body_hash and expect_sig_hash stale checks"
+    target_loc: 26
+    prompt_budget_tokens: 2200
+    arms: [constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "cas_stale_reject"
