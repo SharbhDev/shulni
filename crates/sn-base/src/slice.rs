@@ -137,6 +137,9 @@ impl<const N: usize> FrameArena<N> {
         if slice.arena_id != self.arena_id {
             return Err(SliceError::WrongArena);
         }
+        if slice.reserved != 0 {
+            return Err(SliceError::OutOfBounds);
+        }
         let start = usize::try_from(slice.offset).map_err(|_| SliceError::SizeOverflow)?;
         let len = usize::try_from(slice.len).map_err(|_| SliceError::SizeOverflow)?;
         let end = start.checked_add(len).ok_or(SliceError::SizeOverflow)?;
@@ -144,5 +147,21 @@ impl<const N: usize> FrameArena<N> {
             return Err(SliceError::OutOfBounds);
         }
         Ok((start, end))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_rejects_nonzero_reserved_bits() -> Result<(), SliceError> {
+        let mut arena: FrameArena<64> = FrameArena::new(7);
+        let mut slice = arena.alloc_bytes(b"hello")?;
+        assert_eq!(arena.resolve(slice)?, b"hello");
+        slice.reserved = 1;
+        assert_eq!(arena.resolve(slice), Err(SliceError::OutOfBounds));
+        assert_eq!(arena.resolve_mut(slice), Err(SliceError::OutOfBounds));
+        Ok(())
     }
 }
