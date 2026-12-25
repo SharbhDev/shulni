@@ -54,6 +54,13 @@ jobs:
           cargo xtask verify check --strict-no-trap --summary crates/srx-sn/probes/rp2350/main.sn
           cargo xtask verify check --strict-no-trap --summary crates/srx-sn/wave1/lint/rules.sn
           cargo xtask verify check --strict-no-trap --summary crates/srx-sn/wave1/proto/proto.sn
+          cargo xtask verify check --strict-no-trap --summary crates/srx-sn/wave3/runtime/runtime.sn
+          cargo xtask verify check --strict-no-trap --summary crates/srx-sn/wave4/stage2/cas.sn
+          cargo xtask verify check --strict-no-trap --summary crates/srx-sn/wave4/stage2/checker.sn
+          cargo xtask verify check --strict-no-trap --summary crates/srx-sn/wave4/stage2/emitter.sn
+          cargo xtask verify check --strict-no-trap --summary crates/srx-sn/wave4/stage2/lexer.sn
+          cargo xtask verify check --strict-no-trap --summary crates/srx-sn/wave4/stage2/parser.sn
+          cargo xtask verify pkg-check --strict-no-trap --summary crates/srx-sn/wave4/selfhost/sn.toml
           cargo xtask docs check
           cargo xtask plan check
           cargo xtask agents check
