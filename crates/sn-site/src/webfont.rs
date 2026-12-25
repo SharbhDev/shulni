@@ -6,10 +6,12 @@ use crate::error::SiteError;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use srx_sn::sha256::sha256_bytes;
+use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::fs;
-use std::io::Write;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Hard budget ceiling for all emitted WOFF 1.0 files under `assets/fonts/` (`1.5 MiB`).
 pub const MAX_WEBFONT_TOTAL_BYTES: u64 = 1_572_864;
@@ -47,6 +49,144 @@ struct SfntTableEntry<'a> {
     raw: &'a [u8],
 }
 
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn ensure_real_dir(dir: &Path) -> Result<(), SiteError> {
+    if let Ok(meta) = fs::symlink_metadata(dir)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+    {
+        return Err(SiteError::SecurityViolation(format!(
+            "Refusing to use non-directory or symlink '{}'.",
+            dir.display()
+        )));
+    }
+    fs::create_dir_all(dir)?;
+    let meta = fs::symlink_metadata(dir)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(SiteError::SecurityViolation(format!(
+            "Refusing to use non-directory or symlink '{}'.",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+fn write_regular_atomic(path: &Path, data: &[u8]) -> Result<(), SiteError> {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(SiteError::SecurityViolation(format!(
+            "Refusing to overwrite non-regular file or symlink '{}'.",
+            path.display()
+        )));
+    }
+    let parent = path.parent().ok_or_else(|| {
+        SiteError::InvalidManifest(format!(
+            "Path '{}' has no parent directory.",
+            path.display()
+        ))
+    })?;
+    ensure_real_dir(parent)?;
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(".webfont-tmp-{}-{seq}", std::process::id());
+    let tmp_path = parent.join(tmp_name);
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow());
+    }
+    let write_res = (|| -> Result<(), SiteError> {
+        let mut f = opts.open(&tmp_path)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(SiteError::SecurityViolation(format!(
+            "Refusing to replace non-regular file or symlink '{}'.",
+            path.display()
+        )));
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(SiteError::Io(err));
+    }
+    Ok(())
+}
+
 fn read_regular_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SiteError> {
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -62,7 +202,31 @@ fn read_regular_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Sit
             meta.len()
         )));
     }
-    Ok(fs::read(path)?)
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path)?;
+    let fmeta = file.metadata()?;
+    if !fmeta.file_type().is_file() {
+        return Err(SiteError::SecurityViolation(format!(
+            "Refusing to read non-regular file '{}'.",
+            path.display()
+        )));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(SiteError::BudgetExceeded(format!(
+            "File '{}' exceeds {max_bytes} B cap.",
+            path.display()
+        )));
+    }
+    Ok(buf)
 }
 
 fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, SiteError> {
@@ -86,8 +250,10 @@ fn read_u32_be(data: &[u8], off: usize) -> Result<u32, SiteError> {
     Ok(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
-fn align4(n: usize) -> usize {
-    (n + 3) & !3
+fn align4(n: usize) -> Result<usize, SiteError> {
+    n.checked_add(3)
+        .map(|v| v & !3)
+        .ok_or_else(|| SiteError::InvalidManifest("WOFF 4-byte alignment overflow.".to_owned()))
 }
 
 /// Encodes a valid SFNT/TTF binary deterministically into W3C WOFF 1.0 (`font/woff`).
@@ -140,6 +306,15 @@ pub fn encode_ttf_to_woff1(ttf: &[u8]) -> Result<Vec<u8>, SiteError> {
             raw: &ttf[offset..end],
         });
     }
+    let mut seen_tags = HashSet::with_capacity(num_tables);
+    for t in &tables {
+        if !seen_tags.insert(t.tag) {
+            return Err(SiteError::InvalidManifest(format!(
+                "Duplicate SFNT table tag `{}`.",
+                String::from_utf8_lossy(&t.tag)
+            )));
+        }
+    }
     tables.sort_by_key(|t| t.tag);
 
     let mut total_sfnt_size = dir_end;
@@ -147,7 +322,7 @@ pub fn encode_ttf_to_woff1(ttf: &[u8]) -> Result<Vec<u8>, SiteError> {
     for entry in &tables {
         let orig_len = entry.raw.len();
         total_sfnt_size = total_sfnt_size
-            .checked_add(align4(orig_len))
+            .checked_add(align4(orig_len)?)
             .ok_or_else(|| SiteError::InvalidManifest("WOFF totalSfntSize overflow.".to_owned()))?;
         let mut enc = ZlibEncoder::new(Vec::new(), Compression::best());
         enc.write_all(entry.raw)?;
@@ -167,29 +342,49 @@ pub fn encode_ttf_to_woff1(ttf: &[u8]) -> Result<Vec<u8>, SiteError> {
     for (entry, stored) in &payloads {
         let comp_len = stored.len();
         let orig_len = entry.raw.len();
+        let cur_offset_u32 = u32::try_from(cur_offset).map_err(|_| {
+            SiteError::InvalidManifest("WOFF payload offset exceeds u32::MAX.".to_owned())
+        })?;
+        let comp_len_u32 = u32::try_from(comp_len).map_err(|_| {
+            SiteError::InvalidManifest("WOFF compressed table size exceeds u32::MAX.".to_owned())
+        })?;
+        let orig_len_u32 = u32::try_from(orig_len).map_err(|_| {
+            SiteError::InvalidManifest("WOFF original table size exceeds u32::MAX.".to_owned())
+        })?;
         dir_bytes.extend_from_slice(&entry.tag);
-        dir_bytes.extend_from_slice(&(cur_offset as u32).to_be_bytes());
-        dir_bytes.extend_from_slice(&(comp_len as u32).to_be_bytes());
-        dir_bytes.extend_from_slice(&(orig_len as u32).to_be_bytes());
+        dir_bytes.extend_from_slice(&cur_offset_u32.to_be_bytes());
+        dir_bytes.extend_from_slice(&comp_len_u32.to_be_bytes());
+        dir_bytes.extend_from_slice(&orig_len_u32.to_be_bytes());
         dir_bytes.extend_from_slice(&entry.checksum.to_be_bytes());
         data_bytes.extend_from_slice(stored);
-        let pad = align4(comp_len) - comp_len;
+        let aligned_comp = align4(comp_len)?;
+        let pad = aligned_comp - comp_len;
         if pad > 0 {
             data_bytes.resize(data_bytes.len() + pad, 0);
         }
-        cur_offset = cur_offset.checked_add(comp_len + pad).ok_or_else(|| {
+        cur_offset = cur_offset.checked_add(aligned_comp).ok_or_else(|| {
             SiteError::InvalidManifest("WOFF payload offset overflow.".to_owned())
         })?;
     }
 
-    let total_len = data_start + data_bytes.len();
+    let total_len = data_start
+        .checked_add(data_bytes.len())
+        .ok_or_else(|| SiteError::InvalidManifest("WOFF total length overflow.".to_owned()))?;
+    let total_len_u32 = u32::try_from(total_len).map_err(|_| {
+        SiteError::InvalidManifest("WOFF total length exceeds u32::MAX.".to_owned())
+    })?;
+    let total_sfnt_u32 = u32::try_from(total_sfnt_size).map_err(|_| {
+        SiteError::InvalidManifest("WOFF totalSfntSize exceeds u32::MAX.".to_owned())
+    })?;
+    let num_tables_u16 = u16::try_from(num_tables)
+        .map_err(|_| SiteError::InvalidManifest("WOFF numTables exceeds u16::MAX.".to_owned()))?;
     let mut out = Vec::with_capacity(total_len);
     out.extend_from_slice(&WOFF_SIGNATURE.to_be_bytes());
     out.extend_from_slice(&flavor.to_be_bytes());
-    out.extend_from_slice(&(total_len as u32).to_be_bytes());
-    out.extend_from_slice(&(num_tables as u16).to_be_bytes());
+    out.extend_from_slice(&total_len_u32.to_be_bytes());
+    out.extend_from_slice(&num_tables_u16.to_be_bytes());
     out.extend_from_slice(&0u16.to_be_bytes());
-    out.extend_from_slice(&(total_sfnt_size as u32).to_be_bytes());
+    out.extend_from_slice(&total_sfnt_u32.to_be_bytes());
     out.extend_from_slice(&1u16.to_be_bytes());
     out.extend_from_slice(&0u16.to_be_bytes());
     out.extend_from_slice(&0u32.to_be_bytes());
@@ -214,14 +409,52 @@ fn validate_single_subset_filename(name: &str) -> Result<(), SiteError> {
     if name.is_empty()
         || name.len() > 128
         || !name.ends_with(".ttf")
-        || name.contains('/')
-        || name.contains('\\')
+        || name.starts_with('.')
         || name.contains("..")
-        || name.contains('\0')
-        || name.chars().any(char::is_control)
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     {
         return Err(SiteError::SecurityViolation(format!(
             "Unsafe webfont subset filename '{name}'."
+        )));
+    }
+    Ok(())
+}
+
+fn validate_css_font_family(family: &str) -> Result<(), SiteError> {
+    if family.is_empty()
+        || family.len() > 128
+        || !family
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_' | b'.'))
+    {
+        return Err(SiteError::SecurityViolation(format!(
+            "Unsafe CSS font-family '{family}'."
+        )));
+    }
+    Ok(())
+}
+
+fn validate_css_unicode_range(range: &str) -> Result<(), SiteError> {
+    if range.is_empty()
+        || range.len() > 512
+        || !range.split(',').all(|seg| {
+            let trimmed = seg.trim();
+            let Some(rest) = trimmed
+                .strip_prefix("U+")
+                .or_else(|| trimmed.strip_prefix("u+"))
+            else {
+                return false;
+            };
+            !rest.is_empty()
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() || matches!(b, b'-' | b'?'))
+        })
+    {
+        return Err(SiteError::SecurityViolation(format!(
+            "Unsafe CSS unicode-range '{range}'."
         )));
     }
     Ok(())
@@ -257,6 +490,7 @@ fn parse_web_manifest(text: &str) -> Result<Vec<ManifestSubsetEntry>, SiteError>
         let fam = family
             .take()
             .ok_or_else(|| SiteError::InvalidManifest(format!("'{fname}' missing family.")))?;
+        validate_css_font_family(&fam)?;
         let wt = weight
             .take()
             .ok_or_else(|| SiteError::InvalidManifest(format!("'{fname}' missing weight.")))?;
@@ -271,6 +505,7 @@ fn parse_web_manifest(text: &str) -> Result<Vec<ManifestSubsetEntry>, SiteError>
         let ur = range.take().ok_or_else(|| {
             SiteError::InvalidManifest(format!("'{fname}' missing unicode_range."))
         })?;
+        validate_css_unicode_range(&ur)?;
         let sh = sha
             .take()
             .ok_or_else(|| SiteError::InvalidManifest(format!("'{fname}' missing sha256.")))?;
@@ -351,7 +586,7 @@ pub fn stage_webfonts(
     let entries = parse_web_manifest(&manifest_text)?;
 
     let out_fonts_dir = out_assets_dir.join("fonts");
-    fs::create_dir_all(&out_fonts_dir)?;
+    ensure_real_dir(&out_fonts_dir)?;
 
     let mut emitted = Vec::with_capacity(entries.len());
     let mut css = String::from("/* --- Self-hosted Apache-2.0 WOFF 1.0 webfonts --- */\n");
@@ -372,7 +607,7 @@ pub fn stage_webfonts(
         let stem = e.filename.trim_end_matches(".ttf");
         let out_name = format!("{stem}-{hash8}.woff");
         let out_path = out_fonts_dir.join(&out_name);
-        fs::write(&out_path, &woff)?;
+        write_regular_atomic(&out_path, &woff)?;
 
         total_woff_bytes = total_woff_bytes.saturating_add(woff.len() as u64);
         if total_woff_bytes > MAX_WEBFONT_TOTAL_BYTES {
@@ -459,5 +694,57 @@ mod tests {
         assert!(encode_ttf_to_woff1(&[0u8; 16]).is_err());
         assert!(validate_single_subset_filename("../evil.ttf").is_err());
         assert!(parse_web_manifest("license = \"OFL-1.1\"\n[[subset]]\n").is_err());
+    }
+
+    #[test]
+    fn manifest_blocks_css_injection_and_duplicate_sfnt_tags() {
+        assert!(validate_single_subset_filename("evil');background:url(x).ttf").is_err());
+        assert!(validate_single_subset_filename(".hidden.ttf").is_err());
+        assert!(validate_single_subset_filename("sharbh-mono_400.ttf").is_ok());
+
+        assert!(validate_css_font_family("Sharbh Mono").is_ok());
+        assert!(validate_css_font_family("Sharbh\"; } body { color: red; } /*").is_err());
+        assert!(validate_css_unicode_range("U+0020-007F, U+2500-257F").is_ok());
+        assert!(validate_css_unicode_range("U+0020; } * { display:none }").is_err());
+
+        let bad_manifest = concat!(
+            "[[subset]]\n",
+            "filename = \"a.ttf\"\n",
+            "family = \"Bad\"; } * { color:red }\"\n",
+            "weight = 400\n",
+            "style = \"normal\"\n",
+            "unicode_range = \"U+0020-007F\"\n",
+            "sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"\n"
+        );
+        assert!(parse_web_manifest(bad_manifest).is_err());
+
+        let mut dup_sfnt = minimal_sfnt();
+        dup_sfnt[28..32].copy_from_slice(b"head");
+        assert!(encode_ttf_to_woff1(&dup_sfnt).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn webfont_io_rejects_symlinks() {
+        use std::os::unix::fs::symlink;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-site-webfont-sym-{}-{nanos}",
+            std::process::id()
+        ));
+        assert!(ensure_real_dir(&dir).is_ok());
+        let target = dir.join("outside.bin");
+        assert!(write_regular_atomic(&target, b"keep").is_ok());
+        let link = dir.join("link.woff");
+        assert!(symlink(&target, &link).is_ok());
+        assert!(read_regular_bytes_capped(&link, 1024).is_err());
+        assert!(write_regular_atomic(&link, b"overwrite").is_err());
+        assert_eq!(fs::read(&target).ok().as_deref(), Some(&b"keep"[..]));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
