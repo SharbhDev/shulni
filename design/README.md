@@ -29,6 +29,7 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 | [rfc-verify-lane-v1.md](./rfc-verify-lane-v1.md) | Implemented | Isolated pure-Rust `Verify Lane V1` interval and difference-bound prover (`crates/sn-verify`). |
 | [rfc-verify-lane-v2.md](./rfc-verify-lane-v2.md) | Proposed | Optional out-of-process `cvc5` `SMT-LIB 2.6` (`QF_BV`) `Verify Lane V2` proof-replay RFC. |
 | [rfc-seam-contracts.md](./rfc-seam-contracts.md) | Implemented | Additive `v0.3.0` `requires ... else` C-ABI guards, `O(AST)` `@no_trap` lint, and multi-TU `sn_platform_trap` telemetry. |
+| [rfc-zero-churn-hardening.md](./rfc-zero-churn-hardening.md) | Draft | Pre-`v0.3.0` opt-in `allowed_effects`/`allow_extern` ceilings, `extern fn` takeover fix, `CoreReactor` `complete_escalated_fd`, and `sn-verify` shrinking/vacuity. |
 
 ## Related Directories
 
