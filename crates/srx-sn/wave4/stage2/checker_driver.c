@@ -176,10 +176,17 @@ typedef struct TokVec {
     size_t cap;
 } TokVec;
 
+static const size_t MAX_STAGE2_CHECKER_FILE_BYTES = 16u * 1024u * 1024u;
+
 static int tok_push(TokVec *v, Tok t) {
     if (v->len == v->cap) {
-        size_t next_cap = (v->cap == 0u) ? 256u : (v->cap * 2u);
-        Tok *grown = (Tok *)realloc(v->items, next_cap * sizeof(Tok));
+        size_t next_cap = 0u;
+        Tok *grown = NULL;
+        if (v->cap > (SIZE_MAX / sizeof(Tok)) / 2u) {
+            return 1;
+        }
+        next_cap = (v->cap == 0u) ? 256u : (v->cap * 2u);
+        grown = (Tok *)realloc(v->items, next_cap * sizeof(Tok));
         if (grown == NULL) {
             return 1;
         }
@@ -208,7 +215,15 @@ static uint8_t *read_file_bytes(const char *path, size_t *out_len) {
         size_t got = 0u;
         if (avail == 0u) {
             uint8_t *grown = NULL;
+            if (cap >= MAX_STAGE2_CHECKER_FILE_BYTES || cap > (SIZE_MAX - 1u) / 2u) {
+                free(buf);
+                fclose(fp);
+                return NULL;
+            }
             cap *= 2u;
+            if (cap > MAX_STAGE2_CHECKER_FILE_BYTES) {
+                cap = MAX_STAGE2_CHECKER_FILE_BYTES;
+            }
             grown = (uint8_t *)realloc(buf, cap + 1u);
             if (grown == NULL) {
                 free(buf);
@@ -222,6 +237,15 @@ static uint8_t *read_file_bytes(const char *path, size_t *out_len) {
         len += got;
         if (got < avail) {
             if (ferror(fp)) {
+                free(buf);
+                fclose(fp);
+                return NULL;
+            }
+            break;
+        }
+        if (len == MAX_STAGE2_CHECKER_FILE_BYTES) {
+            int extra = fgetc(fp);
+            if (extra != EOF || ferror(fp)) {
                 free(buf);
                 fclose(fp);
                 return NULL;
