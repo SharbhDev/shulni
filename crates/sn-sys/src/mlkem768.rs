@@ -604,9 +604,24 @@ pub fn xwing_encapsulate_deterministic(
     eseed_m.copy_from_slice(&eseed[..32]);
     eseed_x.copy_from_slice(&eseed[32..64]);
 
-    let (ct_m, mut ss_m) = mlkem768_encapsulate_deterministic(&ek_m, &eseed_m)?;
+    let (ct_m, mut ss_m) = match mlkem768_encapsulate_deterministic(&ek_m, &eseed_m) {
+        Ok(pair) => pair,
+        Err(err) => {
+            zeroize(&mut eseed_m);
+            zeroize(&mut eseed_x);
+            return Err(err);
+        }
+    };
+    let mut ss_x = match x25519_checked(&eseed_x, &pk_x) {
+        Ok(ss) => ss,
+        Err(err) => {
+            zeroize(&mut eseed_m);
+            zeroize(&mut eseed_x);
+            zeroize(&mut ss_m);
+            return Err(err);
+        }
+    };
     let ct_x = x25519_basepoint(&eseed_x);
-    let mut ss_x = x25519(&eseed_x, &pk_x);
     let ss = xwing_combine(&ss_m, &ss_x, &ct_x, &pk_x);
 
     let mut ct = [0u8; XWING_CT_BYTES];
@@ -739,4 +754,32 @@ pub fn x25519_mlkem768_client_decap(
     zeroize(&mut pq_ss);
     zeroize(&mut x_ss);
     Ok(ss)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xwing_encapsulate_rejects_low_order_x25519_peer_key_and_bad_ek() {
+        let seed = [0x42u8; XWING_SEED_BYTES];
+        let eseed = [0x24u8; XWING_ENCAP_SEED_BYTES];
+        let mut pk = xwing_keygen_deterministic(&seed);
+
+        // Zeroing the X25519 public key tail yields a low-order peer point.
+        pk[MLKEM768_EK_BYTES..].fill(0);
+        assert_eq!(
+            xwing_encapsulate_deterministic(&pk, &eseed),
+            Err(CryptoError::VerificationFailed)
+        );
+
+        // Non-canonical ML-KEM-768 coefficient (0xFFF >= 3329) must also fail closed.
+        let mut bad_ek_pk = xwing_keygen_deterministic(&seed);
+        bad_ek_pk[0] = 0xFF;
+        bad_ek_pk[1] = 0xFF;
+        assert_eq!(
+            xwing_encapsulate_deterministic(&bad_ek_pk, &eseed),
+            Err(CryptoError::VerificationFailed)
+        );
+    }
 }
