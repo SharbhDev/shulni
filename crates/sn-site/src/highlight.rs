@@ -381,6 +381,9 @@ fn highlight_ebnf_rhs(out: &mut String, rhs: &str) {
                 i += 1;
             }
             push_span(out, "syn-str", &slice(&chars, start, i));
+        } else if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+            push_span(out, "syn-cmt", &slice(&chars, i, chars.len()));
+            break;
         } else if ch == '/' && i + 1 < chars.len() && chars[i + 1] != '/' {
             let start = i;
             i += 1;
@@ -457,8 +460,22 @@ fn highlight_rust(code: &str) -> String {
         if ch == '#' && i + 1 < chars.len() && (chars[i + 1] == '[' || chars[i + 1] == '!') {
             let start = i;
             let mut depth = 0i32;
+            let mut in_str = false;
             while i < chars.len() {
-                if chars[i] == '[' {
+                if in_str {
+                    if chars[i] == '\\' && i + 1 < chars.len() {
+                        i += 2;
+                        continue;
+                    }
+                    if chars[i] == '"' {
+                        in_str = false;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if chars[i] == '"' {
+                    in_str = true;
+                } else if chars[i] == '[' {
                     depth += 1;
                 } else if chars[i] == ']' {
                     depth -= 1;
@@ -755,4 +772,22 @@ fn highlight_scalar(out: &mut String, val: &str) {
 
 fn slice(chars: &[char], start: usize, end: usize) -> String {
     chars[start..end].iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn highlight_ebnf_renders_inline_double_slash_as_comment() {
+        let html = highlight_code("ebnf", "rule: IDENT // inline note");
+        assert!(html.contains("<span class=\"syn-cmt\">// inline note</span>"));
+        assert!(!html.contains("<span class=\"syn-num\">/ inline note</span>"));
+    }
+
+    #[test]
+    fn highlight_rust_preserves_closing_bracket_inside_attribute_string() {
+        let html = highlight_code("rust", "#[doc = \"a]b\"]\nfn f() {}");
+        assert!(html.contains("<span class=\"syn-prop\">#[doc = &quot;a]b&quot;]</span>"));
+    }
 }
