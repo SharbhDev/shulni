@@ -5,7 +5,7 @@
 * **Status:** Active Ledger
 * **Standard:** ASD-STE100 Issue 9
 
-All `23` dossiers use live-verified `T1`–`T3` sources (`T0` unverified LLM memory is banned).
+All `24` dossiers use live-verified `T1`–`T3` sources (`T0` unverified LLM memory is banned).
 
 | Slug | Primary Upstream URL | Verified Date | License Status | Hygiene Note |
 | :--- | :--- | :--- | :--- | :--- |
@@ -32,3 +32,4 @@ All `23` dossiers use live-verified `T1`–`T3` sources (`T0` unverified LLM mem
 | `mog` | `https://github.com/voltropy/mog` | `2026-12-26` | `MIT` | `main` (no tag), `149` stars, pushed `2026-03-09`; pure-Rust `rqbe` backend. |
 | `fstar-karamel` | `https://github.com/FStarLang/FStar` | `2026-12-26` | `Apache-2.0` | `v2026.12.20` (`3,178` stars) + `karamel` `v0.9.6.0` (`532` stars, `Apache-2.0`). |
 | `effekt-lang` | `https://github.com/effekt-lang/effekt` | `2026-12-26` | `MIT` | `v0.90.0`, `491` stars, pushed `2026-12-22`; lexical effect handlers. |
+| `cleverlang` | `https://github.com/cleverlang/cleverlang` | `2026-12-26` | `Apache-2.0 WITH LLVM-exception` | `v0.4.3`, `94` stars, pushed `2026-12-25`; manifest `caps`, 2nd-class borrows, Lean 4 `law` proofs. |

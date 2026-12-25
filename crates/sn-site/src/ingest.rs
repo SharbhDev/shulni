@@ -695,9 +695,9 @@ fn collect_docs(repo_root: &Path) -> Result<Vec<DocPage>, SiteError> {
         ),
         (
             "dossiers/index",
-            "Peer Language Dossier Catalog (23)",
+            "Peer Language Dossier Catalog (24)",
             "Landscape",
-            "Index of 23 live-verified agentic and systems/effect peer-language dossiers.",
+            "Index of 24 live-verified agentic and systems/effect peer-language dossiers.",
             "dossiers/README.md",
         ),
         (

@@ -16,7 +16,7 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 | [roadmap.md](./roadmap.md) | Active | Dual-gate SemVer roadmap (`v0.0.1` to `v1.0.0`), honest `v0.0.1` audit, `G0`–`G17` crosswalk. |
 | [gtm.md](./gtm.md) | Active | 4-phase Go-To-Market strategy, C11 leaf wedge, KPIs, and pivot triggers. |
 | [business.md](./business.md) | Proposed | Act-2 business model, `Apache-2.0` (`LLVM-exception`) boundary, `M4`-gated pricing, and commercial risk frameworks. |
-| [landscape.md](./landscape.md) | Active | 24-language competitive verdict matrix, category SWOT, and STRIDE comparison. |
+| [landscape.md](./landscape.md) | Active | 25-language competitive verdict matrix, category SWOT, and STRIDE comparison. |
 | [workflows.md](./workflows.md) | Active | Agentic compiler workflows, worktrees, `.agents/` doors, and 3-OS C11 matrix. |
 | [journeys.md](./journeys.md) | Active | Five end-to-end journeys (`Prangri`, `Sharbh`, `RP2350`, C11 leaf, local agent). |
 | [portal.md](./portal.md) | Active | Dual-target `sn-site` portal architecture, zero-JS CSP, and `sn-arcade` airlock. |
@@ -36,7 +36,7 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 * [principles/README.md](../principles/README.md) — 12-principle normative constitution (`SN-P01` to `SN-P12`).
 * [plan/README.md](../plan/README.md) — Git-native backlog, epics, tasks, and Mermaid DAG.
 * [features/README.md](../features/README.md) — Feature freeze, refused anti-features, and sensible defaults.
-* [dossiers/README.md](../dossiers/README.md) — 23 live-verified agentic and systems language dossiers.
+* [dossiers/README.md](../dossiers/README.md) — 24 live-verified agentic and systems language dossiers.
 * [research/README.md](../research/README.md) — Verified `T1`–`T5` academic literature catalog.
 * [brand/DESIGN.md](../brand/DESIGN.md) — Dual-Register Brand Grammar and typography rules.
 * [specs/README.md](../specs/README.md) — Normative compiler, memory, ABI, and WASI specs.

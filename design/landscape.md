@@ -6,9 +6,9 @@
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Dossier Catalog](../dossiers/README.md) | [Primary Sources](../dossiers/sources.md) | [Vision & SWOT](./vision.md) | [GTM Strategy](./gtm.md)
 
-This matrix compares **Shulni (`sn` / `.sn`)** against `23` live-verified contemporary agentic languages and systems/effect baselines. All `23/23` dossiers now satisfy all `6/6` analytical frameworks (`SWOT`, `STRIDE`, `TCO`, `JTBD`, `FMEA`, `GTM`) plus `Toolchain and Agent Workflow Contract`, enforced by `cargo xtask docs check` in [dossiers/README.md](../dossiers/README.md).
+This matrix compares **Shulni (`sn` / `.sn`)** against `24` live-verified contemporary agentic languages and systems/effect baselines. All `24/24` dossiers now satisfy all `6/6` analytical frameworks (`SWOT`, `STRIDE`, `TCO`, `JTBD`, `FMEA`, `GTM`) plus `Toolchain and Agent Workflow Contract`, enforced by `cargo xtask docs check` in [dossiers/README.md](../dossiers/README.md).
 
-## 1. Master 24-Language Comparison Matrix
+## 1. Master 25-Language Comparison Matrix
 
 | Language | Hardware Floor | Memory Model | Effects / Caps | Agent Protocol | Proofs / Checks | PQC Opacity | License | Verdict |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -36,6 +36,7 @@ This matrix compares **Shulni (`sn` / `.sn`)** against `23` live-verified contem
 | **Ante** | Experimental | Own. + `&shared mut` | Algebraic effects | CLI | Shape stability | None | `MIT` | `Supersede` |
 | **F* / KaRaMeL** | Extracted C11/Wasm | Low* region/mem | Dependent eff. | Proof tool + `Z3` | `Z3` + proof erasure | Manual | `Apache-2.0` | `Foundation` |
 | **Effekt** | `LLVM` Machine IR | Value/cap | Lexical handlers | Research CLI | Effect safety | None | `MIT` | `Supersede` |
+| **CleverLang `0.4.3`** | Native (Lean 4/C++/Node) | 2nd-class (no `'a`) | Explicit `caps` | `clever prove` cex | SAT/SMT + Lean 4 LRAT | `Secret<T>` CT types | `Apache-2.0 + LLVM` | `Supersede` |
 
 ## 2. Category SWOT Summary (Contemporary Agentic Languages)
 
@@ -50,11 +51,11 @@ This matrix compares **Shulni (`sn` / `.sn`)** against `23` live-verified contem
 
 * **Supply-chain & license isolation (`SN-P01`):** Exclude `Relaxed SSPL` (`MoonBit`), `GPL-3.0` (`LLMLang`), and un-audited preview exceptions (`Rattle`) from compiler linkage.
 * **Human auditability (`SN-P12`):** Reject JSON-only (`X07`) and De Bruijn (`LLMLang`) syntax that hides malicious patches from PR reviewers.
-* **Cryptographic opacity (`SN-P02`):** None of the `23` peers enforces compiler-level `Secret<T>` opacity plus external `-fno-lto` archive isolation by default.
+* **Cryptographic opacity (`SN-P02`):** None of the `24` peers enforces compiler-level `Secret<T>` opacity plus external `-fno-lto` archive isolation by default.
 
 ## 4. Peer Group 1 vs. Peer Group 2 GTM and Toolchain Synthesis
 
 | Peer Group | Members | Dominant GTM Wedge | Toolchain Pattern | Shulni Adoption Decision |
 | :--- | :--- | :--- | :--- | :--- |
-| **Peer Group 1: Contemporary Agentic** (`13`) | `Rattle`, `Zero`, `Blood`, `MoonBit`, `Fire`, `Mojo`, `With`, `X07`, `LLMLang`, `Semaprax`, `NanoLang`, `Blood (jkindrix)`, `Mog` | `SKILL.md` packs, semantic graphs, JSON CLIs, or pure-Rust `rqbe` wedges | Often heavy (`LLVM`, Node/TS, MLIR, `Z3`) or non-OSI (`SSPL`, `GPL-3.0`) | Adopt JSON introspection, `SKILL.md`, and `SHA-256` digest hygiene in zero-dep `Apache-2.0` Rust (`sn-base`: `Apache-2.0 WITH LLVM-exception`); reject heavy host runtimes and opaque JSON/De Bruijn source text. |
+| **Peer Group 1: Contemporary Agentic** (`14`) | `Rattle`, `Zero`, `Blood`, `MoonBit`, `Fire`, `Mojo`, `With`, `X07`, `LLMLang`, `Semaprax`, `NanoLang`, `Blood (jkindrix)`, `Mog`, `CleverLang` | `SKILL.md` packs, semantic graphs, JSON CLIs, or pure-Rust `rqbe` wedges | Often heavy (`LLVM`, Node/TS, MLIR, `Z3`) or non-OSI (`SSPL`, `GPL-3.0`) | Adopt JSON introspection, `SKILL.md`, and `SHA-256` digest hygiene in zero-dep `Apache-2.0` Rust (`sn-base`: `Apache-2.0 WITH LLVM-exception`); reject heavy host runtimes and opaque JSON/De Bruijn source text. |
 | **Peer Group 2: Systems, Effect & Linear** (`10`) | `Rust`, `Zig`, `C11/C23`, `Koka`, `Austral`, `Vale`, `Hylo`, `Ante`, `F*/KaRaMeL`, `Effekt` | Incremental C interop (`zig cc`, `KaRaMeL`), peer-reviewed papers, or safety essays | Mature sanitizers, LSPs, or compact C emitters | Reuse `Rust` (`FoundationBridge`) and strict `ISO C11` (`Backend Tier 1`); combine non-storable borrows (`Austral`), zero-`'a` MVS (`Hylo`), generational `Handle<T>` (`Vale`), and single-shot effects (`Koka`). |
