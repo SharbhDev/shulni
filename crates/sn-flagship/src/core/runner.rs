@@ -99,7 +99,7 @@ pub struct RunnerGame<W: WorldPack> {
 
 impl<W: WorldPack> RunnerGame<W> {
     pub fn new(world: W, utc_day: u32, options: u32) -> Self {
-        let seed = (u64::from(utc_day)).wrapping_mul(0x517C_C1B7_2722_0A95) ^ 0x4D45_5452_4F;
+        let seed = (u64::from(utc_day)).wrapping_mul(0x517C_C1B7_2722_0A95) ^ 0x004D_4554_524F;
         let scarf = [ScarfNode {
             pos: Vec3::new(0.0, 1.45, 0.25),
             prev: Vec3::new(0.0, 1.45, 0.25),
@@ -305,11 +305,11 @@ impl<W: WorldPack> RunnerGame<W> {
         self.scarf[0].pos = head;
         self.scarf[0].prev = head;
         let wind = Vec3::new((self.time_s * 5.2).sin() * 0.8, -2.4, self.speed * 0.9);
-        for i in 1..4 {
-            let vel = self.scarf[i].pos.sub(self.scarf[i].prev).scale(0.84);
-            let next = self.scarf[i].pos.add(vel).add(wind.scale(dt_s * dt_s));
-            self.scarf[i].prev = self.scarf[i].pos;
-            self.scarf[i].pos = next;
+        for node in self.scarf.iter_mut().skip(1) {
+            let vel = node.pos.sub(node.prev).scale(0.84);
+            let next = node.pos.add(vel).add(wind.scale(dt_s * dt_s));
+            node.prev = node.pos;
+            node.pos = next;
         }
         for _ in 0..2 {
             for i in 1..4 {
@@ -746,7 +746,7 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
         let light_proj = Mat4::ortho(-12.0, 12.0, -18.0, 18.0, 2.0, 62.0);
         frame.light_vp = light_proj.mul(light_view);
 
-        let scroll = (self.distance % 8.4) as f32;
+        let scroll = self.distance % 8.4;
         let rail_col = self.world.runner_rail_color();
         let train_col = self.world.runner_train_color();
         // Repeating wet concrete trackbed slabs + steel rails + switch junctions.

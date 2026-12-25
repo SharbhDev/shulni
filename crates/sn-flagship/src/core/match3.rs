@@ -66,7 +66,7 @@ impl<W: WorldPack> Match3Game<W> {
         let clamped_stage = stage.min(11);
         let seed = (u64::from(utc_day)).wrapping_mul(0x9E37_79B9_7F4A_7C15)
             ^ (u64::from(clamped_stage) * 0xBF58_476D_1CE4_E5B9)
-            ^ 0x5641_554C_54;
+            ^ 0x0056_4155_4C54;
         let mut g = Self {
             world,
             size,
@@ -202,7 +202,7 @@ impl<W: WorldPack> Match3Game<W> {
         // Check combo-on-combo between two special gems immediately.
         if a.special != SpecialKind::None && b.special != SpecialKind::None {
             self.moves_left -= 1;
-            self.resolve_special_combo(r0, c0, a.special, r1, c1, b.special, audio);
+            self.resolve_special_combo((r0, c0, a.special), (r1, c1, b.special), audio);
             self.apply_gravity_and_refill();
             self.resolve_cascades(audio);
             self.finish_turn();
@@ -247,14 +247,12 @@ impl<W: WorldPack> Match3Game<W> {
 
     fn resolve_special_combo(
         &mut self,
-        r0: usize,
-        c0: usize,
-        sa: SpecialKind,
-        r1: usize,
-        c1: usize,
-        sb: SpecialKind,
+        a: (usize, usize, SpecialKind),
+        b: (usize, usize, SpecialKind),
         audio: &mut Vec<u8>,
     ) {
+        let (r0, c0, sa) = a;
+        let (r1, c1, sb) = b;
         let mut to_clear = Vec::new();
         match (sa, sb) {
             (SpecialKind::PrismBomb, SpecialKind::PrismBomb) => {

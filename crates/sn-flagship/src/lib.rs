@@ -32,6 +32,7 @@ mod tests {
         let boot = emit_boot_js();
         assert!(!boot.contains(".style.") && !boot.contains("innerHTML"));
         assert!(boot.contains("dataset.grid"));
+        assert!(boot.contains("querySelector('script[data-game-id][data-wasm]')"));
         assert!(matches!(
             FlagshipEngine::new(ShulniWorld, 99, 20_812, 960, 540, 0),
             Err(RC_INVALID_GAME)

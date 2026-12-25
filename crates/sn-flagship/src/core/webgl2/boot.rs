@@ -19,7 +19,7 @@ pub fn emit_boot_js() -> String {
     let o_drw = offset_of!(FlagshipHeader, draw_calls);
     format!(
         r#"(function(){{"use strict";
-const D=document,$=id=>D.getElementById(id),sc=D.currentScript;
+const D=document,$=id=>D.getElementById(id),sc=D.currentScript||D.querySelector('script[data-game-id][data-wasm]');
 if(!sc)return;
 const gid=+(sc.dataset.gameId||1),wasmUrl=sc.dataset.wasm||"",wasmSri=sc.dataset.wasmSri||"";
 const cv=$("fs-canvas"),root=$("fs-root");

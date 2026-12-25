@@ -25,6 +25,8 @@ on:
       - "crates/sn-arcade-sys/**"
       - "crates/sn-island/**"
       - "crates/sn-island-sys/**"
+      - "crates/sn-flagship/**"
+      - "crates/sn-flagship-sys/**"
       - ".github/workflows/website.yml"
   workflow_dispatch:
   repository_dispatch:
@@ -63,6 +65,8 @@ jobs:
             crates/sn-arcade-sys
             crates/sn-island
             crates/sn-island-sys
+            crates/sn-flagship
+            crates/sn-flagship-sys
 
       - name: Run sn-site tests
         run: cargo test --manifest-path crates/sn-site/Cargo.toml
@@ -80,6 +84,13 @@ jobs:
           cargo build --manifest-path crates/sn-island-sys/Cargo.toml --target wasm32-unknown-unknown --release
           cp crates/sn-island-sys/target/wasm32-unknown-unknown/release/sn_island_sys.wasm target/island/sn_island.wasm
           cargo run --release --manifest-path crates/sn-island/Cargo.toml --bin sn-island-boot -- --out target/island/boot.js
+
+      - name: Build sn-flagship WASM and boot.js
+        run: |
+          mkdir -p target/flagship
+          cargo build --manifest-path crates/sn-flagship-sys/Cargo.toml --target wasm32-unknown-unknown --release
+          cp crates/sn-flagship-sys/target/wasm32-unknown-unknown/release/sn_flagship_sys.wasm target/flagship/sn_flagship.wasm
+          cargo run --release --manifest-path crates/sn-flagship/Cargo.toml --bin sn-flagship-boot -- --out target/flagship/boot.js
 
       - name: Checkout Sharbh font generator (sparse)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -106,6 +117,7 @@ jobs:
             --base-path / \
             --arcade-dir target/arcade \
             --island-dir target/island \
+            --flagship-dir target/flagship \
             --fonts-dir target/web-fonts
 
       - name: Verify emitted Cloudflare config files
@@ -118,6 +130,11 @@ jobs:
           ls dist/website/assets/fonts/*.woff >/dev/null
           ls dist/website/assets/islands/*-sn_island.wasm
           ls dist/website/assets/islands/*-sn_island.js
+          test -f dist/website/learn/forge/index.html
+          test -f dist/website/learn/crucible/index.html
+          test -f dist/website/assets/flagship.css
+          ls dist/website/assets/flagship/*-sn_flagship.wasm
+          ls dist/website/assets/flagship/*-sn_flagship.js
 
       - name: Upload website artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -212,7 +229,7 @@ jobs:
             echo "ERROR: build-manifest.json did not match git_sha=${GITHUB_SHA}"
             exit 1
           fi
-          for path in "/" "/investors/" "/showcase/" "/waves/" "/waves/blood/" "/waves/stage2-lexer/" "/waves/invariants/" "/reference/" "/gates/" "/docs/" "/docs/search/" "/docs/specs/sn/" "/learn/" "/learn/studio/" "/learn/effects/" "/learn/arena/" "/learn/secrets/" "/learn/cas/" "/learn/ffi/" "/learn/pqc/" "/assets/arcade/boot.js" "/assets/arcade/sn_arcade.wasm" "/brand/" "/llms.txt" "/llms-full.txt" "/spec/stdlib-index.yaml" "/spec/grammar.lark" "/rss.xml" "/sitemap.xml" "/robots.txt"; do
+          for path in "/" "/investors/" "/showcase/" "/waves/" "/waves/blood/" "/waves/stage2-lexer/" "/waves/invariants/" "/reference/" "/gates/" "/docs/" "/docs/search/" "/docs/specs/sn/" "/learn/" "/learn/studio/" "/learn/effects/" "/learn/arena/" "/learn/secrets/" "/learn/cas/" "/learn/ffi/" "/learn/pqc/" "/learn/forge/" "/learn/crucible/" "/assets/flagship.css" "/assets/arcade/boot.js" "/assets/arcade/sn_arcade.wasm" "/brand/" "/llms.txt" "/llms-full.txt" "/spec/stdlib-index.yaml" "/spec/grammar.lark" "/rss.xml" "/sitemap.xml" "/robots.txt"; do
             code="000"
             for route_try in 1 2 3 4 5 6; do
               code=$(curl -sS --retry 5 --retry-delay 2 --retry-all-errors -o /dev/null -w "%{http_code}" "${base}${path}")
@@ -251,12 +268,32 @@ jobs:
           echo "$inv_headers" | grep -iq "media-src https://sharbh.dev"
           showcase_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/showcase/")
           echo "$showcase_headers" | grep -iq "script-src 'none'"
-          for apath in "/learn/studio/" "/learn/effects/" "/learn/arena/" "/learn/secrets/" "/learn/cas/" "/learn/ffi/" "/learn/pqc/"; do
+          for apath in "/learn/studio/" "/learn/effects/" "/learn/arena/" "/learn/secrets/" "/learn/cas/" "/learn/ffi/" "/learn/pqc/" "/learn/forge/" "/learn/crucible/"; do
             arcade_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}${apath}")
             echo "$arcade_headers" | grep -iq "wasm-unsafe-eval"
           done
           studio_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/learn/studio/")
           echo "$studio_headers" | grep -iq "worker-src 'none'"
+          for fpath in "/learn/forge/" "/learn/crucible/"; do
+            fs_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}${fpath}")
+            echo "$fs_headers" | grep -iq "worker-src 'none'"
+          done
+          for fs_path in dist/website/assets/flagship/*-sn_flagship.wasm dist/website/assets/flagship/*-sn_flagship.js; do
+            [ -f "$fs_path" ] || continue
+            fs_file="$(basename "$fs_path")"
+            fs_code="000"
+            for fs_try in 1 2 3 4 5 6; do
+              fs_code=$(curl -sS --retry 5 --retry-delay 2 --retry-all-errors -o /dev/null -w "%{http_code}" "${base}/assets/flagship/${fs_file}")
+              echo "${base}/assets/flagship/${fs_file} -> HTTP ${fs_code} (attempt ${fs_try})"
+              if [ "$fs_code" -eq 200 ]; then
+                break
+              fi
+              sleep 5
+            done
+            test "$fs_code" -eq 200
+            fs_hdrs=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/assets/flagship/${fs_file}")
+            echo "$fs_hdrs" | grep -iq "immutable"
+          done
           for isl_path in dist/website/assets/islands/*-sn_island.wasm dist/website/assets/islands/*-sn_island.js; do
             [ -f "$isl_path" ] || continue
             isl="$(basename "$isl_path")"

@@ -104,6 +104,8 @@ jobs:
             crates/sn-arcade-sys
             crates/sn-island
             crates/sn-island-sys
+            crates/sn-flagship
+            crates/sn-flagship-sys
 
       - name: Check sn-site, arcade, and island formatting
         run: |
@@ -112,6 +114,8 @@ jobs:
           cargo fmt --manifest-path crates/sn-arcade-sys/Cargo.toml -- --check
           cargo fmt --manifest-path crates/sn-island/Cargo.toml -- --check
           cargo fmt --manifest-path crates/sn-island-sys/Cargo.toml -- --check
+          cargo fmt --manifest-path crates/sn-flagship/Cargo.toml -- --check
+          cargo fmt --manifest-path crates/sn-flagship-sys/Cargo.toml -- --check
 
       - name: Run sn-site, arcade, and island clippy (host and wasm32)
         run: |
@@ -122,6 +126,9 @@ jobs:
           cargo clippy --manifest-path crates/sn-island/Cargo.toml --all-targets -- -D warnings
           cargo clippy --manifest-path crates/sn-island-sys/Cargo.toml --all-targets -- -D warnings
           cargo clippy --manifest-path crates/sn-island-sys/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy --manifest-path crates/sn-flagship/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path crates/sn-flagship-sys/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path crates/sn-flagship-sys/Cargo.toml --target wasm32-unknown-unknown --lib -- -D warnings
 
       - name: Run sn-site, arcade, and island tests
         run: |
@@ -129,6 +136,8 @@ jobs:
           cargo test --manifest-path crates/sn-arcade-sys/Cargo.toml
           cargo test --manifest-path crates/sn-island/Cargo.toml
           cargo test --manifest-path crates/sn-island-sys/Cargo.toml
+          cargo test --manifest-path crates/sn-flagship/Cargo.toml
+          cargo test --manifest-path crates/sn-flagship-sys/Cargo.toml
           cargo test --manifest-path crates/sn-site/Cargo.toml
 
       - name: Build sn-arcade WASM and boot.js
@@ -145,10 +154,17 @@ jobs:
           cp crates/sn-island-sys/target/wasm32-unknown-unknown/release/sn_island_sys.wasm target/island/sn_island.wasm
           cargo run --release --manifest-path crates/sn-island/Cargo.toml --bin sn-island-boot -- --out target/island/boot.js
 
-      - name: Verify dual-target static site builds (slim, arcade, and island)
+      - name: Build sn-flagship WASM and boot.js
+        run: |
+          mkdir -p target/flagship
+          cargo build --manifest-path crates/sn-flagship-sys/Cargo.toml --target wasm32-unknown-unknown --release
+          cp crates/sn-flagship-sys/target/wasm32-unknown-unknown/release/sn_flagship_sys.wasm target/flagship/sn_flagship.wasm
+          cargo run --release --manifest-path crates/sn-flagship/Cargo.toml --bin sn-flagship-boot -- --out target/flagship/boot.js
+
+      - name: Verify dual-target static site builds (slim, arcade, island, and flagship)
         run: |
           cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target website --verify-target gh-pages
-          cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target website --verify-target gh-pages --arcade-dir target/arcade --island-dir target/island
+          cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target website --verify-target gh-pages --arcade-dir target/arcade --island-dir target/island --flagship-dir target/flagship
 
   supply-chain:
     runs-on: ubuntu-latest
@@ -219,6 +235,22 @@ jobs:
           arguments: --config deny.toml
           command-arguments: ""
           manifest-path: crates/sn-island-sys/Cargo.toml
+
+      - name: Check sn-flagship workspace against deny.toml
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: crates/sn-flagship/Cargo.toml
+
+      - name: Check sn-flagship-sys workspace against deny.toml
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: crates/sn-flagship-sys/Cargo.toml
 
   provenance:
     uses: SharbhDev/.github/.github/workflows/reusable-provenance.yml@60f94c3b86e02cbf44efe76e8b26c6605d9ef1ba # reusable-provenance
