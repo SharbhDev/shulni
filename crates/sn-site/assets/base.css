@@ -602,7 +602,7 @@ tr:last-child td { border-bottom: 0; }
 .filter-bar { display: flex; flex-wrap: wrap; gap: 0.42rem; margin: 0.8rem 0; }
 .filter-pill {
   display: inline-flex; align-items: center; cursor: pointer; font-size: 0.8rem; font-weight: 680;
-  padding: 0.3rem 0.72rem; border-radius: var(--sn-r-pill);
+  padding: 0.3rem 0.72rem; border-radius: var(--sn-r-pill); text-decoration: none;
   border: 1px solid var(--sn-border); background: var(--sn-elevated); color: var(--sn-prose);
 }
 .filter-pill:hover { border-color: var(--sn-border-strong); color: var(--sn-ink); }
