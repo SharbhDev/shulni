@@ -337,7 +337,7 @@ fn page_shell(
         html_escape(&ctx.resolver.asset("brand/mark.svg")),
         html_escape(&ctx.resolver.asset("site.css")),
         html_escape(&ctx.resolver.href("/")),
-        html_escape(&ctx.resolver.asset("brand/icon.jpg")),
+        html_escape(&ctx.resolver.asset("brand/mark.svg")),
         html_escape(ctx.version),
         html_escape(ctx.nav_maturity),
         icon("sun"),
