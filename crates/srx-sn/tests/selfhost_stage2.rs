@@ -405,7 +405,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "selfhost_parity_suite failed: %u\n", suite);
         return 10;
     }
-    if (argc == 28) {
+    if (argc == 30) {
         if (dump_sample(1u, argv[1]) != 0) return 11;
         if (dump_sample(2u, argv[2]) != 0) return 12;
         if (dump_sample(3u, argv[3]) != 0) return 13;
@@ -433,8 +433,10 @@ int main(int argc, char **argv) {
         if (dump_sample(54u, argv[25]) != 0) return 35;
         if (dump_sample(55u, argv[26]) != 0) return 36;
         if (dump_sample(57u, argv[27]) != 0) return 37;
+        if (dump_sample(58u, argv[28]) != 0) return 38;
+        if (dump_sample(59u, argv[29]) != 0) return 39;
     }
-    for (uint32_t id = 1u; id <= 57u; id += 1u) {
+    for (uint32_t id = 1u; id <= 60u; id += 1u) {
         uint32_t code = sn_stage2_sample_compile_code(id);
         uint32_t len = sn_stage2_sample_out_len(id);
         uint64_t dig = sn_stage2_sample_out_digest(id);
@@ -482,6 +484,8 @@ int main(int argc, char **argv) {
         let s54 = out_dir.join("emitted_struct_option_none.c");
         let s55 = out_dir.join("emitted_notrap_shift_const_fidx.c");
         let s57 = out_dir.join("emitted_signed_neg.c");
+        let s58 = out_dir.join("emitted_multiseg_use_let_if.c");
+        let s59 = out_dir.join("emitted_field_borrow_mut.c");
         let run = Command::new(&bin)
             .arg(&s1)
             .arg(&s2)
@@ -510,6 +514,8 @@ int main(int argc, char **argv) {
             .arg(&s54)
             .arg(&s55)
             .arg(&s57)
+            .arg(&s58)
+            .arg(&s59)
             .output()
             .map_err(|e| format!("run stage2 c11: {e}"))?;
         assert!(
@@ -538,7 +544,7 @@ int main(int argc, char **argv) {
                 .map_err(|e| e.to_string())?;
             c11_digests.push((code, len, dig));
         }
-        assert_eq!(c11_digests.len(), 57);
+        assert_eq!(c11_digests.len(), 60);
 
         // Compile & execute the actual ISO C11 emitted BY the pure-.sn Stage 2 compiler!
         let check_dir = dir.join("emitted_check");
@@ -571,6 +577,14 @@ int main(int argc, char **argv) {
         let emitted_s54 = fs::read_to_string(&s54).map_err(|e| e.to_string())?;
         let emitted_s55 = fs::read_to_string(&s55).map_err(|e| e.to_string())?;
         let emitted_s57 = fs::read_to_string(&s57).map_err(|e| e.to_string())?;
+        let emitted_s58 = fs::read_to_string(&s58).map_err(|e| e.to_string())?;
+        let emitted_s59 = fs::read_to_string(&s59).map_err(|e| e.to_string())?;
+        assert!(
+            emitted_s58.contains("sn_lif_eval")
+                && emitted_s58.contains("SRX_dep__K")
+                && emitted_s59.contains("sn_fborrow_eval"),
+            "missing expected s58/s59 C11 output:\ns58:\n{emitted_s58}\ns59:\n{emitted_s59}"
+        );
         assert!(
             emitted_s55.contains("sn_shift_mod_bump"),
             "missing expected s55 C11 output:\ns55:\n{emitted_s55}"
@@ -701,6 +715,8 @@ int main(int argc, char **argv) {
         fs::write(check_dir.join("s54.c"), &emitted_s54).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s55.c"), &emitted_s55).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s57.c"), &emitted_s57).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s58.c"), &emitted_s58).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s59.c"), &emitted_s59).map_err(|e| e.to_string())?;
         fs::write(
             &harness,
             r#"
@@ -742,6 +758,8 @@ srx_opt_PairOpt_t sn_opt_pair(uint32_t x);
 srx_opt_t sn_opt_pair_val(uint32_t x);
 uint32_t sn_shift_mod_bump(uint32_t x, uint32_t bit);
 int64_t sn_signed_eval(int8_t a, int32_t b, int64_t c);
+uint64_t sn_lif_eval(uint64_t x);
+uint64_t sn_fborrow_eval(uint64_t x);
 int main(void) {
     if (sn_add2(19ULL, 23ULL) != 42ULL) return 1;
     if (sn_sum_to(100ULL) != 5050ULL) return 2;
@@ -821,6 +839,10 @@ int main(void) {
     if (sn_signed_eval(10, 4, 2) != 9) return 61;
     if (sn_signed_eval(-10, 4, 2) != 15) return 62;
     if (sn_signed_eval(1, -20, 5) != 27) return 63;
+    if (sn_lif_eval(0ULL) != 0ULL) return 64;
+    if (sn_lif_eval(3ULL) != 6ULL) return 65;
+    if (sn_lif_eval(10ULL) != 17ULL) return 66;
+    if (sn_fborrow_eval(41ULL) != 42ULL) return 67;
     return 0;
 }
 "#,
@@ -860,6 +882,8 @@ int main(void) {
                 "s54.c",
                 "s55.c",
                 "s57.c",
+                "s58.c",
+                "s59.c",
                 "harness.c",
             ],
             &check_bin,
@@ -1235,7 +1259,7 @@ int main(void) {
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         let js = format!(
-            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=57;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
+            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=60;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
         );
         let out = Command::new("node")
             .args(["-e", &js])
@@ -1419,6 +1443,20 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
         ],
         32,
         128,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "FIELD_CAP",
+        &[
+            ("sf_name_st", "U32", "0"),
+            ("sf_name_ln", "U32", "0"),
+            ("sf_name_h", "U64", "0"),
+            ("sf_ty_ln", "U32", "0"),
+            ("sf_ty_h", "U64", "0"),
+            ("sf_arr_len", "U32", "0"),
+        ],
+        32,
+        64,
     )?;
     scale_ast_group(
         &mut host_parse,
@@ -2975,6 +3013,276 @@ int main(void) {
     if (!sn_web_validate_relay_dial(0u, 1u).is_ok || sn_web_validate_relay_dial(1u, 1u).is_ok) return 3;
     if (!sn_web_check_bundle_budget(1024u, 512u) || sn_web_check_bundle_budget(3000000u, 512u)) return 4;
     if (!sn_web_check_tv_soak(72u, 1000ULL) || sn_web_check_tv_soak(71u, 1000ULL)) return 5;
+    return 0;
+}
+"#,
+    )?;
+
+    // 5 additional verbatim production kernels (27 total, completing 10/10 prangri-core).
+    let sn_sys_dir = repo_root.join("stdlib/sn-sys/src");
+    let run_multi_kernel = |label: &str,
+                            dep_mod: &str,
+                            dep_path: &std::path::Path,
+                            target_path: &std::path::Path,
+                            harness_c: &str|
+     -> Result<(), String> {
+        let dep_src = fs::read_to_string(dep_path)
+            .map_err(|e| format!("read {}: {e}", dep_path.display()))?;
+        let target_src = fs::read_to_string(target_path)
+            .map_err(|e| format!("read {}: {e}", target_path.display()))?;
+        let combined = format!("mod {dep_mod} {{\n{dep_src}\n}}\n\n{target_src}\n");
+        let combined_path = out_dir.join(format!("combined_{label}.sn"));
+        fs::write(&combined_path, &combined).map_err(|e| e.to_string())?;
+        run_kernel(label, &combined_path, harness_c)
+    };
+
+    run_kernel(
+        "spsc",
+        &sn_sys_dir.join("spsc.sn"),
+        r#"
+#include <stdint.h>
+typedef struct srx_SpscRing16 {
+    uint64_t buf[16];
+    uint32_t head;
+    uint32_t tail;
+    uint32_t len;
+} srx_SpscRing16_t;
+typedef struct { uint8_t is_ok; uint64_t val; } srx_res_t;
+typedef struct { uint8_t is_some; uint64_t val; } srx_opt_t;
+srx_SpscRing16_t sn_spsc_new(void);
+uint32_t sn_spsc_len(const srx_SpscRing16_t *r);
+uint8_t sn_spsc_is_empty(const srx_SpscRing16_t *r);
+uint8_t sn_spsc_is_full(const srx_SpscRing16_t *r);
+srx_res_t sn_spsc_push(srx_SpscRing16_t *r, uint64_t value);
+srx_opt_t sn_spsc_pop(srx_SpscRing16_t *r);
+int main(void) {
+    srx_SpscRing16_t r = sn_spsc_new();
+    uint32_t i = 0u;
+    if (!sn_spsc_is_empty(&r) || sn_spsc_is_full(&r) || sn_spsc_len(&r) != 0u) return 1;
+    if (sn_spsc_pop(&r).is_some) return 2;
+    for (i = 0u; i < 16u; i += 1u) {
+        if (!sn_spsc_push(&r, (uint64_t)(100u + i)).is_ok) return 3;
+    }
+    if (!sn_spsc_is_full(&r) || sn_spsc_len(&r) != 16u) return 4;
+    if (sn_spsc_push(&r, 999ULL).is_ok) return 5;
+    for (i = 0u; i < 16u; i += 1u) {
+        srx_opt_t v = sn_spsc_pop(&r);
+        if (!v.is_some || v.val != (uint64_t)(100u + i)) return 6;
+    }
+    if (!sn_spsc_is_empty(&r) || sn_spsc_pop(&r).is_some) return 7;
+    if (!sn_spsc_push(&r, 42ULL).is_ok) return 8;
+    if (sn_spsc_pop(&r).val != 42ULL) return 9;
+    return 0;
+}
+"#,
+    )?;
+
+    run_kernel(
+        "widgets",
+        &prangri_core_dir.join("widgets.sn"),
+        r#"
+#include <stdint.h>
+typedef struct srx_SafetyCapsuleState {
+    uint32_t tier;
+    uint8_t cvd_safe;
+    uint8_t minimized;
+    uint8_t esc_hint_visible;
+    uint8_t pending_approval;
+} srx_SafetyCapsuleState_t;
+uint64_t sn_viewport_thumb_height(uint64_t viewport_h, uint64_t total_h);
+uint32_t sn_tv_overscan_margin_px(uint32_t extent_px);
+srx_SafetyCapsuleState_t sn_safety_capsule_new(uint32_t tier, uint8_t cvd_safe, uint8_t pending_approval);
+uint8_t sn_safety_handle_esc(srx_SafetyCapsuleState_t *c);
+void sn_safety_minimize_explicit(srx_SafetyCapsuleState_t *c);
+uint32_t sn_safety_risk_code(uint32_t tier);
+int main(void) {
+    srx_SafetyCapsuleState_t c = sn_safety_capsule_new(2u, 1u, 1u);
+    if (sn_viewport_thumb_height(0ULL, 100ULL) != 0ULL) return 1;
+    if (sn_viewport_thumb_height(100ULL, 1000ULL) != 16ULL) return 2;
+    if (sn_viewport_thumb_height(200ULL, 400ULL) != 100ULL) return 3;
+    if (sn_viewport_thumb_height(5000000000ULL, 10000000000ULL) != 2500000000ULL) return 4;
+    if (sn_tv_overscan_margin_px(1920u) != 96u) return 5;
+    if (sn_safety_handle_esc(&c) || !c.esc_hint_visible || c.minimized) return 6;
+    c.pending_approval = 0u;
+    if (!sn_safety_handle_esc(&c) || !c.minimized) return 7;
+    c.minimized = 0u;
+    c.esc_hint_visible = 1u;
+    sn_safety_minimize_explicit(&c);
+    if (!c.minimized || c.esc_hint_visible) return 8;
+    if (sn_safety_risk_code(0u) != 0u || sn_safety_risk_code(3u) != 3u) return 9;
+    return 0;
+}
+"#,
+    )?;
+
+    run_multi_kernel(
+        "sbc",
+        "math",
+        &sn_base_dir.join("math.sn"),
+        &prangri_core_dir.join("sbc.sn"),
+        r#"
+#include <stdint.h>
+typedef struct srx_SwapchainSpec {
+    uint32_t width;
+    uint32_t height;
+    uint32_t bytes_per_px;
+    uint32_t stride_bytes;
+    uint32_t buffer_bytes;
+    uint32_t double_buffer_bytes;
+} srx_SwapchainSpec_t;
+typedef struct { uint8_t is_ok; srx_SwapchainSpec_t val; uint64_t err; } srx_res_SwapchainSpec_t;
+typedef struct srx_DirtyRowSpan {
+    uint32_t x0;
+    uint32_t x1;
+    uint8_t dirty;
+} srx_DirtyRowSpan_t;
+typedef struct srx_FrameSwapState {
+    uint32_t front_slot;
+    uint32_t back_slot;
+    uint8_t in_flight;
+    uint64_t presents;
+} srx_FrameSwapState_t;
+typedef struct { uint8_t is_ok; uint64_t val; } srx_res_t;
+uint8_t sn_sbc_blitter_within_1080p(uint32_t width, uint32_t height);
+uint32_t sn_sbc_format_bpp(uint32_t fmt);
+srx_res_SwapchainSpec_t sn_sbc_compute_swapchain(uint32_t width, uint32_t height, uint32_t fmt);
+uint32_t sn_sbc_pack_rgb565(uint32_t r, uint32_t g, uint32_t b);
+srx_DirtyRowSpan_t sn_sbc_coalesce_span(srx_DirtyRowSpan_t cur, uint32_t x0, uint32_t x1);
+srx_FrameSwapState_t sn_sbc_swap_init(void);
+srx_res_t sn_sbc_swap_acquire_back(srx_FrameSwapState_t *s);
+srx_res_t sn_sbc_swap_present(srx_FrameSwapState_t *s);
+int main(void) {
+    srx_res_SwapchainSpec_t sc;
+    srx_DirtyRowSpan_t sp = { 0u, 0u, 0u };
+    srx_FrameSwapState_t sw = sn_sbc_swap_init();
+    srx_res_t r;
+    if (!sn_sbc_blitter_within_1080p(1920u, 1080u) || sn_sbc_blitter_within_1080p(1921u, 1080u)) return 1;
+    if (sn_sbc_format_bpp(0u) != 1u || sn_sbc_format_bpp(3u) != 4u) return 2;
+    if (sn_sbc_compute_swapchain(0u, 100u, 1u).is_ok) return 3;
+    if (sn_sbc_compute_swapchain(2000u, 100u, 1u).is_ok) return 4;
+    sc = sn_sbc_compute_swapchain(320u, 240u, 1u);
+    if (!sc.is_ok || sc.val.stride_bytes != 640u || sc.val.double_buffer_bytes != 307200u) return 5;
+    if (sn_sbc_pack_rgb565(255u, 255u, 255u) != 65535u || sn_sbc_pack_rgb565(0u, 0u, 0u) != 0u) return 6;
+    sp = sn_sbc_coalesce_span(sp, 10u, 20u);
+    sp = sn_sbc_coalesce_span(sp, 5u, 30u);
+    if (!sp.dirty || sp.x0 != 5u || sp.x1 != 30u) return 7;
+    if (sn_sbc_swap_present(&sw).is_ok) return 8;
+    r = sn_sbc_swap_acquire_back(&sw);
+    if (!r.is_ok || r.val != 1ULL) return 9;
+    if (sn_sbc_swap_acquire_back(&sw).is_ok) return 10;
+    r = sn_sbc_swap_present(&sw);
+    if (!r.is_ok || r.val != 1ULL || sw.presents != 1ULL) return 11;
+    return 0;
+}
+"#,
+    )?;
+
+    run_multi_kernel(
+        "entropy",
+        "crypto",
+        &sn_base_dir.join("crypto.sn"),
+        &sn_sys_dir.join("entropy.sn"),
+        r#"
+#include <stdint.h>
+typedef struct srx_EntropyHealth {
+    uint32_t stepping;
+    uint32_t rct_cutoff;
+    uint8_t rct_has_last;
+    uint8_t rct_last;
+    uint32_t rct_run_len;
+    uint32_t apt_cutoff;
+    uint8_t apt_has_ref;
+    uint8_t apt_ref;
+    uint32_t apt_window_count;
+    uint32_t apt_matches;
+    uint32_t startup_samples;
+    uint32_t startup_target;
+    uint64_t bytes_since_reseed;
+    uint8_t power_loss_reseed_required;
+    uint8_t faulted;
+} srx_EntropyHealth_t;
+typedef struct { uint8_t is_ok; srx_EntropyHealth_t val; uint64_t err; } srx_res_EntropyHealth_t;
+typedef struct { uint8_t is_ok; uint64_t val; } srx_res_t;
+uint32_t sn_stepping_startup_target(uint32_t s);
+srx_EntropyHealth_t sn_entropy_new(uint32_t stepping);
+srx_res_EntropyHealth_t sn_entropy_with_cutoffs(uint32_t stepping, uint32_t rct_cutoff, uint32_t apt_cutoff);
+uint8_t sn_entropy_is_ready(const srx_EntropyHealth_t *e);
+srx_res_t sn_entropy_feed_raw_sample(srx_EntropyHealth_t *e, uint8_t sample);
+void sn_entropy_notify_power_loss(srx_EntropyHealth_t *e);
+void sn_entropy_reset_and_reseed(srx_EntropyHealth_t *e);
+srx_res_t sn_entropy_consume_budget(srx_EntropyHealth_t *e, uint64_t out_len);
+int main(void) {
+    srx_EntropyHealth_t e = sn_entropy_new(0u);
+    srx_res_EntropyHealth_t bad = sn_entropy_with_cutoffs(0u, 1u, 100u);
+    uint32_t i = 0u;
+    if (sn_stepping_startup_target(1u) != 128u || sn_stepping_startup_target(2u) != 64u) return 1;
+    if (bad.is_ok || sn_entropy_with_cutoffs(0u, 10u, 999u).is_ok) return 2;
+    if (sn_entropy_is_ready(&e) || sn_entropy_consume_budget(&e, 16ULL).is_ok) return 3;
+    for (i = 0u; i < 64u; i += 1u) {
+        if (!sn_entropy_feed_raw_sample(&e, (uint8_t)(i & 255u)).is_ok) return 4;
+    }
+    if (!sn_entropy_is_ready(&e)) return 5;
+    if (!sn_entropy_consume_budget(&e, 64ULL).is_ok) return 6;
+    if (sn_entropy_consume_budget(&e, 70000ULL).is_ok || sn_entropy_is_ready(&e)) return 7;
+    sn_entropy_notify_power_loss(&e);
+    if (sn_entropy_is_ready(&e)) return 8;
+    for (i = 0u; i < 31u; i += 1u) {
+        srx_res_t r = sn_entropy_feed_raw_sample(&e, 7u);
+        if (i == 30u && r.is_ok) return 9;
+    }
+    if (!e.faulted || sn_entropy_feed_raw_sample(&e, 1u).is_ok) return 10;
+    sn_entropy_reset_and_reseed(&e);
+    if (e.faulted || sn_entropy_is_ready(&e)) return 11;
+    return 0;
+}
+"#,
+    )?;
+
+    run_multi_kernel(
+        "pty",
+        "spsc",
+        &sn_sys_dir.join("spsc.sn"),
+        &sharbh_core_dir.join("pty.sn"),
+        r#"
+#include <stdint.h>
+typedef struct srx_spsc__SpscRing16 {
+    uint64_t buf[16];
+    uint32_t head;
+    uint32_t tail;
+    uint32_t len;
+} srx_spsc__SpscRing16_t;
+typedef struct srx_PtyTerm16 {
+    uint32_t cols;
+    uint32_t rows;
+    uint32_t cursor_col;
+    uint32_t cursor_row;
+    srx_spsc__SpscRing16_t tx_ring;
+    uint32_t dropped_ctl;
+} srx_PtyTerm16_t;
+typedef struct { uint8_t is_ok; srx_PtyTerm16_t val; uint64_t err; } srx_res_PtyTerm16_t;
+typedef struct { uint8_t is_ok; uint64_t val; } srx_res_t;
+typedef struct { uint8_t is_some; uint64_t val; } srx_opt_t;
+srx_res_PtyTerm16_t sn_pty_new(uint32_t cols, uint32_t rows);
+srx_res_t sn_pty_resize(srx_PtyTerm16_t *p, uint32_t cols, uint32_t rows);
+srx_res_t sn_pty_enqueue_byte(srx_PtyTerm16_t *p, uint8_t byte);
+srx_opt_t sn_pty_drain_next(srx_PtyTerm16_t *p);
+int main(void) {
+    srx_res_PtyTerm16_t pr = sn_pty_new(80u, 24u);
+    srx_PtyTerm16_t p;
+    srx_opt_t d;
+    if (sn_pty_new(0u, 24u).is_ok || sn_pty_new(80u, 300u).is_ok) return 1;
+    if (!pr.is_ok) return 2;
+    p = pr.val;
+    if (!sn_pty_enqueue_byte(&p, 0u).is_ok || p.dropped_ctl != 1u) return 3;
+    if (!sn_pty_enqueue_byte(&p, 'A').is_ok || p.cursor_col != 1u) return 4;
+    if (!sn_pty_enqueue_byte(&p, '\n').is_ok || p.cursor_col != 0u || p.cursor_row != 1u) return 5;
+    if (!sn_pty_enqueue_byte(&p, 'B').is_ok || p.cursor_col != 1u) return 6;
+    if (!sn_pty_enqueue_byte(&p, '\r').is_ok || p.cursor_col != 0u) return 7;
+    if (!sn_pty_resize(&p, 10u, 1u).is_ok || p.cursor_row != 0u) return 8;
+    d = sn_pty_drain_next(&p);
+    if (!d.is_some || d.val != (uint64_t)'A') return 9;
+    d = sn_pty_drain_next(&p);
+    if (!d.is_some || d.val != (uint64_t)'\n') return 10;
     return 0;
 }
 "#,

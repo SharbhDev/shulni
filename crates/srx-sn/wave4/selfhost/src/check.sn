@@ -829,11 +829,18 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], v
             continue
         }
         if k == EX_BORROW {
-            let base = a.ex_lhs[idx]
-            if a.ex_kind[base] != EX_VAR {
+            let base = a.ex_lhs[idx % EXPR_CAP]
+            let root_v = base
+            let b_hop: U32 = 0
+            while b_hop < 4 && a.ex_kind[root_v % EXPR_CAP] == EX_FIELD {
+                root_v = a.ex_lhs[root_v % EXPR_CAP]
+                b_hop += 1
+            }
+            let rv: U32 = root_v % EXPR_CAP
+            if a.ex_kind[rv] != EX_VAR {
                 return ERR_UNDEF_VAR
             }
-            if a.ex_op[idx] == 2 && var_ref_kind(vln, vh, vref, vcnt, a.ex_name_ln[base], a.ex_name_h[base]) == 1 {
+            if a.ex_op[idx % EXPR_CAP] == 2 && var_ref_kind(vln, vh, vref, vcnt, a.ex_name_ln[rv], a.ex_name_h[rv]) == 1 {
                 return ERR_IMMUT_REF_MUT
             }
             if sp < 256 {
@@ -1151,12 +1158,18 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], v
                 }
                 if ai < 16 {
                     if a.ex_kind[arg] == EX_BORROW {
-                        let inner = a.ex_lhs[arg]
-                        if a.ex_kind[inner] == EX_VAR {
+                        let inner = a.ex_lhs[arg % EXPR_CAP]
+                        let bh: U32 = 0
+                        while bh < 4 && a.ex_kind[inner % EXPR_CAP] == EX_FIELD {
+                            inner = a.ex_lhs[inner % EXPR_CAP]
+                            bh += 1
+                        }
+                        let ii: U32 = inner % EXPR_CAP
+                        if a.ex_kind[ii] == EX_VAR {
                             b_ok[ai] = true
-                            b_ln[ai] = a.ex_name_ln[inner]
-                            b_h[ai] = a.ex_name_h[inner]
-                            b_mut[ai] = a.ex_op[arg] == 2
+                            b_ln[ai] = a.ex_name_ln[ii]
+                            b_h[ai] = a.ex_name_h[ii]
+                            b_mut[ai] = a.ex_op[arg % EXPR_CAP] == 2
                         }
                     } else {
                         if wr > 0 && a.ex_kind[arg] == EX_VAR {
