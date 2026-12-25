@@ -14,6 +14,8 @@ exclude = [
     "crates/sn-verify",
     "crates/sn-arcade",
     "crates/sn-arcade-sys",
+    "crates/sn-flagship",
+    "crates/sn-flagship-sys",
     "crates/sn-island",
     "crates/sn-island-sys",
     "fuzz",

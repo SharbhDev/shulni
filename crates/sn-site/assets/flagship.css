@@ -1,0 +1,140 @@
+/* Route-scoped static styles for Tier-2 Flagship Arcade (/learn/play/metro, /learn/play/vault). */
+.fs-root {
+  display: grid;
+  gap: 1rem;
+  margin-block: 1rem 2rem;
+}
+
+.fs-stage {
+  border: 1px solid var(--border, #2b3545);
+  border-radius: 12px;
+  background: var(--surface-1, #0b1018);
+  padding: 0.75rem;
+}
+
+.fs-canvas-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  min-height: 280px;
+  max-height: 70vh;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #070b12;
+  touch-action: none;
+}
+
+.fs-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.fs-result {
+  display: none;
+  position: absolute;
+  inset: auto 0.75rem 0.75rem 0.75rem;
+  padding: 0.65rem 0.9rem;
+  border-radius: 8px;
+  font-weight: 600;
+  text-align: center;
+  background: #0b1018;
+  border: 1px solid #f59e0b;
+  color: #f8fafc;
+}
+
+.fs-root.fs-over .fs-result--over,
+.fs-root.fs-win .fs-result--win {
+  display: block;
+}
+
+.fs-root.fs-board .fs-canvas-wrap {
+  box-shadow: 0 0 0 2px #22d3ee;
+}
+
+.fs-root.fs-magnet .fs-canvas-wrap {
+  box-shadow: 0 0 0 2px #facc15;
+}
+
+.fs-hud {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-block: 0.65rem 0.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.fs-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.fs-metrics span {
+  border: 1px solid var(--border, #2b3545);
+  border-radius: 999px;
+  padding: 0.2rem 0.7rem;
+  font-size: 0.9rem;
+}
+
+.fs-status {
+  margin: 0.25rem 0 0;
+  color: var(--muted, #9fb0c6);
+  min-height: 1.4em;
+}
+
+.fs-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block-start: 0.65rem;
+}
+
+.fs-hidden {
+  display: none;
+}
+
+.fs-drawer {
+  border: 1px solid var(--border, #2b3545);
+  border-radius: 10px;
+  padding: 0.65rem 0.9rem;
+  background: var(--surface-2, #101723);
+}
+
+.fs-drawer summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.fs-telemetry {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 0.5rem;
+  margin-block: 0.65rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.fs-telemetry div {
+  border: 1px solid var(--border, #2b3545);
+  border-radius: 8px;
+  padding: 0.35rem 0.55rem;
+}
+
+.fs-telemetry dt {
+  font-size: 0.75rem;
+  color: var(--muted, #9fb0c6);
+}
+
+.fs-telemetry dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.fs-grid-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 0.9rem;
+  margin-block: 0.75rem;
+}

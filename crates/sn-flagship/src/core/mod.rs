@@ -1,0 +1,10 @@
+//! Byte-identical engine core synced across Trinity repositories.
+
+pub mod match3;
+pub mod math;
+pub mod mesh;
+pub mod protocol;
+pub mod runner;
+pub mod scene;
+pub mod sim;
+pub mod webgl2;

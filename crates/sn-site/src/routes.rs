@@ -11,9 +11,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 const GH_PAGES_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; media-src 'none'; font-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
-const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; media-src 'none'; font-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Cross-Origin-Opener-Policy: same-origin\n  Strict-Transport-Security: max-age=31536000\n  Permissions-Policy: bluetooth=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/assets/*\n  Cache-Control: public, max-age=300, must-revalidate\n\n/assets/fonts/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/islands/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n";
+const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; media-src 'none'; font-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Cross-Origin-Opener-Policy: same-origin\n  Strict-Transport-Security: max-age=31536000\n  Permissions-Policy: bluetooth=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/assets/*\n  Cache-Control: public, max-age=300, must-revalidate\n\n/assets/fonts/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/islands/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/flagship/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n";
 const WEBSITE_HEADERS_ARCADE_SECTION: &str = "\n/learn/effects/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/arena/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/secrets/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/cas/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/ffi/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/pqc/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_HEADERS_ISLAND_SECTION: &str = "\n/learn/studio/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
+const WEBSITE_HEADERS_FLAGSHIP_SECTION: &str = "\n/learn/forge/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/crucible/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_REDIRECTS: &str = "/explorer /waves/ 301\n/explorer/* /waves/:splat 301\n/specs/sn /docs/specs/sn/ 301\n/adr/0001 /docs/adr/0001-stage1-c11/ 301\n/play/effects /learn/effects/ 301\n/play/effects/* /learn/effects/ 301\n/play/arena /learn/arena/ 301\n/play/arena/* /learn/arena/ 301\n/play/secrets /learn/secrets/ 301\n/play/secrets/* /learn/secrets/ 301\n/play/cas /learn/cas/ 301\n/play/cas/* /learn/cas/ 301\n/play/ffi /learn/ffi/ 301\n/play/ffi/* /learn/ffi/ 301\n/play/pqc /learn/pqc/ 301\n/play/pqc/* /learn/pqc/ 301\n";
 
 #[derive(Debug, Clone)]
@@ -26,6 +27,16 @@ pub struct ArcadeAssets {
 
 #[derive(Debug, Clone)]
 pub struct IslandAssets {
+    pub wasm_rel: String,
+    pub boot_rel: String,
+    pub wasm_sri: String,
+    pub boot_sri: String,
+    pub wasm_gzip_bytes: usize,
+    pub boot_js_gzip_bytes: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct FlagshipAssets {
     pub wasm_rel: String,
     pub boot_rel: String,
     pub wasm_sri: String,
@@ -398,6 +409,7 @@ pub fn emit_site(
     git_sha: &str,
     arcade: Option<&ArcadeAssets>,
     island: Option<&IslandAssets>,
+    flagship: Option<&FlagshipAssets>,
     out_dir: &Path,
 ) -> Result<usize, SiteError> {
     let mut pages: BTreeMap<String, String> = BTreeMap::new();
@@ -446,6 +458,9 @@ pub fn emit_site(
             }
             if island.is_some() {
                 headers.push_str(WEBSITE_HEADERS_ISLAND_SECTION);
+            }
+            if flagship.is_some() {
+                headers.push_str(WEBSITE_HEADERS_FLAGSHIP_SECTION);
             }
             static_files.insert("_headers".to_owned(), headers);
             static_files.insert("_redirects".to_owned(), WEBSITE_REDIRECTS.to_owned());
@@ -594,6 +609,44 @@ pub fn emit_site(
                 "Event-driven pure-Rust srx-sn compiler studio emitting strict ISO C11, ABI headers, edit-CAS YAML, and diagnostics.",
                 &studio_body,
             );
+        }
+    }
+    for &(slug, gid, title, desc) in &[
+        (
+            "forge",
+            1u32,
+            "FOUNDRY RAIL",
+            "Tier-2 3-lane WebGL2 PBR endless runner for Shulni.",
+        ),
+        (
+            "crucible",
+            2u32,
+            "ALLOY CRUCIBLE",
+            "Tier-2 refractive 8x8 WebGL2 PBR match-3 for Shulni.",
+        ),
+    ] {
+        let route = format!("/learn/{slug}/");
+        let fs_active = flagship.is_some() && target == SiteTarget::Website;
+        let body = render_flagship_body(slug, fs_active, resolver);
+        if let Some(assets) = flagship
+            && target == SiteTarget::Website
+        {
+            let script = format!(
+                "<script type=\"module\" src=\"{}\" integrity=\"{}\" crossorigin=\"anonymous\" data-game-id=\"{gid}\" data-grid=\"8\" data-wasm=\"{}\" data-wasm-sri=\"{}\"></script>\n",
+                html_escape(&resolver.asset(&assets.boot_rel)),
+                html_escape(&assets.boot_sri),
+                html_escape(&resolver.asset(&assets.wasm_rel)),
+                html_escape(&assets.wasm_sri),
+            );
+            let mut h = page_shell(&ctx, &route, title, desc, &body, &script, true);
+            let fcss = format!(
+                "<link rel=\"stylesheet\" href=\"{}\">\n</head>",
+                html_escape(&resolver.asset("flagship.css"))
+            );
+            h = h.replacen("</head>", &fcss, 1);
+            pending_arcade_pages.push((route, h));
+        } else {
+            insert(&route, title, desc, &body);
         }
     }
     for d in drills {
@@ -2503,6 +2556,94 @@ fn render_studio_page(bundle: &WaveBundle, island_enabled: bool, resolver: &UrlR
     )
 }
 
+fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> String {
+    let (title, lead, genre_tag, start_lbl, controls_note, ma_l, mb_l, alt_slug, alt_lbl) = if slug
+        == "crucible"
+    {
+        (
+            "FOUNDRY: ALLOY CRUCIBLE",
+            "Refractive crystal Match-3 with containment seals, taint blockers, and special combo chains.",
+            "Match-3 (8x8)",
+            "Ignite Crucible",
+            "Drag or tap two adjacent alloys. Clear seals and reach the crucible score target.",
+            "Moves",
+            "Seals",
+            "forge",
+            "Switch to FOUNDRY RAIL",
+        )
+    } else {
+        (
+            "FOUNDRY RAIL",
+            "3-lane Endless Runner with 12-bone rig, Verlet scarf, hoverboard, and magnet.",
+            "Endless Runner",
+            "Ignite Rail",
+            "Arrows/WASD or swipe lanes. Space jumps, Down rolls, B activates Hoverboard.",
+            "Dist",
+            "Orbs",
+            "crucible",
+            "Switch to ALLOY CRUCIBLE",
+        )
+    };
+    let pills = if enabled {
+        "<span class=\"status-pill status-pill--accent\">WebGL2 PBR WASM</span> <span class=\"status-pill status-pill--info\">SHA-256 SRI</span>"
+    } else {
+        "<span class=\"status-pill status-pill--accent\">0 B JS Preview</span> <span class=\"status-pill status-pill--info\">Build with --flagship-dir</span>"
+    };
+    let body = if enabled {
+        format!(
+            "<div id=\"fs-root\" class=\"fs-root\">\n\
+<section class=\"fs-stage\" aria-label=\"{title} Flagship Stage\">\n\
+<div class=\"fs-canvas-wrap\"><canvas id=\"fs-canvas\" class=\"fs-canvas\" width=\"960\" height=\"540\"></canvas>\n\
+<div class=\"fs-result fs-result--win\" role=\"status\">STAGE CLEARED &mdash; Next Stage or Copy Share Card</div>\n\
+<div class=\"fs-result fs-result--over\" role=\"status\">RUN ENDED &mdash; Press R or Restart</div></div>\n\
+<div class=\"fs-hud\" aria-live=\"polite\"><div class=\"fs-metrics\">\
+<span>Score <strong id=\"fs-score\">0</strong></span>\
+<span><span id=\"fs-ma-l\">{ma_l}</span> <strong id=\"fs-ma\">0</strong></span>\
+<span><span id=\"fs-mb-l\">{mb_l}</span> <strong id=\"fs-mb\">0</strong></span>\
+</div><span class=\"status-pill status-pill--warn\">Daily Seed (UTC)</span></div>\n\
+<p id=\"fs-status\" class=\"fs-status\" aria-live=\"polite\">{controls_note}</p>\n\
+<div class=\"fs-controls\">\
+<button type=\"button\" id=\"fs-start\" class=\"btn btn-primary\">{start_lbl}</button>\
+<button type=\"button\" id=\"fs-mute\" class=\"btn\" aria-pressed=\"false\">Mute (M)</button>\
+<button type=\"button\" id=\"fs-cvd\" class=\"btn\" aria-pressed=\"false\">CVD-Safe</button>\
+<button type=\"button\" id=\"fs-restart\" class=\"btn\">Restart (R)</button>\
+<button type=\"button\" id=\"fs-next\" class=\"btn\">Next Stage</button>\
+<button type=\"button\" id=\"fs-share\" class=\"btn\">Copy Share Card</button>\
+</div></section>\n\
+<details class=\"fs-drawer\"><summary>Under the Hood &mdash; Live WebGL2 PBR Telemetry</summary>\n\
+<dl class=\"fs-telemetry\">\
+<div><dt>Instanced Draws</dt><dd id=\"fs-tel-draws\">&mdash;</dd></div>\
+<div><dt>Startup Bake</dt><dd id=\"fs-tel-bake\">&mdash;</dd></div>\
+<div><dt>Frame p90</dt><dd id=\"fs-tel-p90\">&mdash;</dd></div>\
+<div><dt>Active DPR</dt><dd id=\"fs-tel-dpr\">&mdash;</dd></div>\
+<div><dt>Shadow Map</dt><dd id=\"fs-tel-sh\">&mdash;</dd></div>\
+<div><dt>HDR Format</dt><dd id=\"fs-tel-fmt\">&mdash;</dd></div>\
+</dl>\n\
+<p class=\"muted\">Pure-Rust zero-dependency <code>sn-flagship</code> engine (<code>Apache-2.0</code>). Source: <a href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\">SharbhDev/shulni</a>.</p>\n\
+</details></div>\n"
+        )
+    } else {
+        format!(
+            "<section class=\"card\"><p>{controls_note}</p><p class=\"muted\">Static zero-JS preview mode. Pass <code>--flagship-dir target/flagship</code> to <code>sn-site build</code> to enable the airlocked WebGL2 PBR runtime.</p></section>\n"
+        )
+    };
+    format!(
+        "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / <a href=\"{}\">Learn</a> / {title}</p>\n\
+<div class=\"eyebrow\">{} TIER-2 FLAGSHIP &middot; {genre_tag}</div>\n\
+<h1>{title}</h1>\n\
+<p class=\"lead\">{lead}</p>\n\
+<div class=\"game-meta\">{pills}</div>\n\
+{body}\
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Learn Hub</a> <a class=\"btn\" href=\"{}\">{alt_lbl} {}</a></p>\n",
+        resolver.href("/"),
+        resolver.href("/learn/"),
+        icon("zap"),
+        resolver.href("/learn/"),
+        resolver.href(&format!("/learn/{alt_slug}/")),
+        icon("arrow-right"),
+    )
+}
+
 fn swap_og_image(html: &mut String, resolver: &UrlResolver, rel: &str) {
     let old = match resolver.asset_versions.get("brand/social-banner.jpg") {
         Some(ver) => format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg?v={ver}"),
@@ -2554,13 +2695,21 @@ fn render_learn_hub(
             resolver.href("/waves/invariants/"),
         )
     };
+    let flagship_cards = format!(
+        "<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TIER-2 FLAGSHIP &middot; RUNNER</div><h3>FOUNDRY RAIL</h3><p class=\"muted\">3-lane WebGL2 PBR endless runner with 12-bone rig, Verlet scarf, hoverboard, and magnet.</p></div><span class=\"card-foot\">Open FOUNDRY RAIL {}</span></a>\n\
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TIER-2 FLAGSHIP &middot; MATCH-3 (8x8)</div><h3>ALLOY CRUCIBLE</h3><p class=\"muted\">Refractive 8x8 WebGL2 PBR match-3 with containment seals, taint blockers, and combo chains.</p></div><span class=\"card-foot\">Open ALLOY CRUCIBLE {}</span></a>\n",
+        resolver.href("/learn/forge/"),
+        icon("arrow-right"),
+        resolver.href("/learn/crucible/"),
+        icon("arrow-right"),
+    );
     let mut s = format!(
         "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Learn</p>\n\
 <div class=\"eyebrow\">{} {count} SHULNI INTERACTIVE LABS &middot; {total_rounds} ROUNDS</div>\n\
 <h1>Learn Shulni by Compiler Rule</h1>\n\
 <p class=\"lead\">{lead}</p>\n\
 <div class=\"grid grid-2\">\n\
-{studio_card}",
+{studio_card}{flagship_cards}",
         resolver.href("/"),
         icon("compass"),
     );

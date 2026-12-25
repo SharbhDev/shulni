@@ -59,6 +59,7 @@ pub struct BuildOptions {
     pub base_path: String,
     pub arcade_dir: Option<PathBuf>,
     pub island_dir: Option<PathBuf>,
+    pub flagship_dir: Option<PathBuf>,
     pub fonts_dir: Option<PathBuf>,
 }
 
@@ -69,6 +70,7 @@ pub struct CheckOptions {
     pub out: Option<PathBuf>,
     pub arcade_dir: Option<PathBuf>,
     pub island_dir: Option<PathBuf>,
+    pub flagship_dir: Option<PathBuf>,
     pub fonts_dir: Option<PathBuf>,
 }
 
@@ -83,8 +85,8 @@ pub enum Command {
 
 pub fn usage_text() -> &'static str {
     "Usage:
-  sn-site build --target website|gh-pages --repo <dir> --out <dir> [--origin <url>] [--base-path <path>] [--arcade-dir <dir>] [--island-dir <dir>] [--fonts-dir <dir>]
-  sn-site check --repo <dir> [--verify-target website|gh-pages ...] [--out <dir>] [--arcade-dir <dir>] [--island-dir <dir>] [--fonts-dir <dir>]
+  sn-site build --target website|gh-pages --repo <dir> --out <dir> [--origin <url>] [--base-path <path>] [--arcade-dir <dir>] [--island-dir <dir>] [--flagship-dir <dir>] [--fonts-dir <dir>]
+  sn-site check --repo <dir> [--verify-target website|gh-pages ...] [--out <dir>] [--arcade-dir <dir>] [--island-dir <dir>] [--flagship-dir <dir>] [--fonts-dir <dir>]
   sn-site deploy --dir <dir> --project <name> [--branch <name>] [--account-id <id>] [--commit-hash <sha>] [--dry-run]
   sn-site --help | --version"
 }
@@ -124,6 +126,7 @@ fn parse_build(args: &[String]) -> Result<Command, SiteError> {
     let mut base_path: Option<String> = None;
     let mut arcade_dir: Option<PathBuf> = None;
     let mut island_dir: Option<PathBuf> = None;
+    let mut flagship_dir: Option<PathBuf> = None;
     let mut fonts_dir: Option<PathBuf> = None;
 
     let mut i = 0;
@@ -138,6 +141,7 @@ fn parse_build(args: &[String]) -> Result<Command, SiteError> {
             "--base-path" => base_path = Some(next_value(args, &mut i, flag)?),
             "--arcade-dir" => arcade_dir = Some(PathBuf::from(next_value(args, &mut i, flag)?)),
             "--island-dir" => island_dir = Some(PathBuf::from(next_value(args, &mut i, flag)?)),
+            "--flagship-dir" => flagship_dir = Some(PathBuf::from(next_value(args, &mut i, flag)?)),
             "--fonts-dir" => fonts_dir = Some(PathBuf::from(next_value(args, &mut i, flag)?)),
             other => {
                 return Err(SiteError::CliUsage(format!(
@@ -151,6 +155,13 @@ fn parse_build(args: &[String]) -> Result<Command, SiteError> {
     let resolved_out =
         out.ok_or_else(|| SiteError::CliUsage("build requires '--out <dir>'.".to_owned()))?;
 
+    if target == SiteTarget::GhPages && flagship_dir.is_some() {
+        return Err(SiteError::CliUsage(
+            "gh-pages target is strictly 0 B JS / 0 B WASM and cannot use --flagship-dir."
+                .to_owned(),
+        ));
+    }
+
     Ok(Command::Build(BuildOptions {
         target,
         repo,
@@ -159,6 +170,7 @@ fn parse_build(args: &[String]) -> Result<Command, SiteError> {
         base_path: base_path.unwrap_or_else(|| target.default_base_path().to_owned()),
         arcade_dir,
         island_dir,
+        flagship_dir,
         fonts_dir,
     }))
 }
@@ -169,6 +181,7 @@ fn parse_check(args: &[String]) -> Result<Command, SiteError> {
     let mut out: Option<PathBuf> = None;
     let mut arcade_dir: Option<PathBuf> = None;
     let mut island_dir: Option<PathBuf> = None;
+    let mut flagship_dir: Option<PathBuf> = None;
     let mut fonts_dir: Option<PathBuf> = None;
 
     let mut i = 0;
@@ -183,6 +196,7 @@ fn parse_check(args: &[String]) -> Result<Command, SiteError> {
             "--out" => out = Some(PathBuf::from(next_value(args, &mut i, flag)?)),
             "--arcade-dir" => arcade_dir = Some(PathBuf::from(next_value(args, &mut i, flag)?)),
             "--island-dir" => island_dir = Some(PathBuf::from(next_value(args, &mut i, flag)?)),
+            "--flagship-dir" => flagship_dir = Some(PathBuf::from(next_value(args, &mut i, flag)?)),
             "--fonts-dir" => fonts_dir = Some(PathBuf::from(next_value(args, &mut i, flag)?)),
             other => {
                 return Err(SiteError::CliUsage(format!(
@@ -203,6 +217,7 @@ fn parse_check(args: &[String]) -> Result<Command, SiteError> {
         out,
         arcade_dir,
         island_dir,
+        flagship_dir,
         fonts_dir,
     }))
 }

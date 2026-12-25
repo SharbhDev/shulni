@@ -35,6 +35,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         base_path: "/".to_owned(),
         arcade_dir: None,
         island_dir: None,
+        flagship_dir: None,
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
@@ -284,6 +285,7 @@ fn gh_pages_target_rewrites_base_path_and_keeps_canonical_origin() -> Result<(),
         base_path: "/shulni".to_owned(),
         arcade_dir: None,
         island_dir: None,
+        flagship_dir: None,
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
@@ -392,6 +394,7 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
         base_path: "/shulni".to_owned(),
         arcade_dir: Some(stage.clone()),
         island_dir: None,
+        flagship_dir: None,
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
@@ -409,6 +412,7 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
         base_path: "/".to_owned(),
         arcade_dir: Some(stage.clone()),
         island_dir: None,
+        flagship_dir: None,
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
@@ -561,6 +565,7 @@ fn dual_targets_surface_wallpapers_appropriately() -> Result<(), String> {
         base_path: "/".to_owned(),
         arcade_dir: None,
         island_dir: None,
+        flagship_dir: None,
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
@@ -615,6 +620,7 @@ fn dual_targets_surface_wallpapers_appropriately() -> Result<(), String> {
         base_path: "/shulni".to_owned(),
         arcade_dir: None,
         island_dir: None,
+        flagship_dir: None,
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
@@ -643,6 +649,7 @@ fn search_directory_covers_docs_crates_gates_and_g2_with_zero_js() -> Result<(),
         base_path: "/".to_owned(),
         arcade_dir: None,
         island_dir: None,
+        flagship_dir: None,
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
@@ -688,6 +695,7 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
         base_path: "/".to_owned(),
         arcade_dir: None,
         island_dir: None,
+        flagship_dir: None,
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
@@ -741,6 +749,7 @@ fn standardized_nx_components_render_zero_js_on_shulni_site() -> Result<(), Stri
         base_path: "/".to_owned(),
         arcade_dir: None,
         island_dir: None,
+        flagship_dir: None,
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
@@ -779,6 +788,7 @@ fn island_studio_airlock_pins_content_addressed_sri_and_blocks_tampering() -> Re
         base_path: "/".to_owned(),
         arcade_dir: None,
         island_dir: None,
+        flagship_dir: None,
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
@@ -815,6 +825,7 @@ fn island_studio_airlock_pins_content_addressed_sri_and_blocks_tampering() -> Re
         base_path: "/".to_owned(),
         arcade_dir: None,
         island_dir: Some(stage.clone()),
+        flagship_dir: None,
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
@@ -864,6 +875,7 @@ fn island_studio_airlock_pins_content_addressed_sri_and_blocks_tampering() -> Re
         base_path: "/".to_owned(),
         arcade_dir: None,
         island_dir: Some(big_stage.clone()),
+        flagship_dir: None,
         fonts_dir: None,
     });
     assert!(big_res.is_err());
@@ -889,6 +901,7 @@ fn home_and_readme_surface_verified_capabilities_and_gate_studio_cta() -> Result
         base_path: "/shulni/".to_owned(),
         arcade_dir: None,
         island_dir: None,
+        flagship_dir: None,
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
@@ -967,6 +980,7 @@ fn webfonts_woff1_csp_and_mono_promotion_verify_cleanly() -> Result<(), String> 
             base_path: target.default_base_path().to_owned(),
             arcade_dir: None,
             island_dir: None,
+            flagship_dir: None,
             fonts_dir: Some(fonts_dir.clone()),
         })
         .map_err(|e| e.to_string())?;
@@ -992,5 +1006,79 @@ fn webfonts_woff1_csp_and_mono_promotion_verify_cleanly() -> Result<(), String> 
         let _ = fs::remove_dir_all(&out);
     }
     let _ = fs::remove_dir_all(&fonts_dir);
+    Ok(())
+}
+
+#[test]
+fn flagship_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
+    let cli_bad = sn_site::cli::parse_args(&[
+        "build".to_owned(),
+        "--target".to_owned(),
+        "gh-pages".to_owned(),
+        "--repo".to_owned(),
+        ".".to_owned(),
+        "--out".to_owned(),
+        "out".to_owned(),
+        "--flagship-dir".to_owned(),
+        "stage".to_owned(),
+    ]);
+    assert!(cli_bad.is_err(), "gh-pages must reject --flagship-dir");
+
+    let repo = repo_root();
+    let stage = temp_out("flagship-stage");
+    fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
+    let wasm = b"\x00asm\x01\x00\x00\x00sn-flagship-test";
+    let boot = b"export const boot = 1;\n";
+    fs::write(stage.join("sn_flagship.wasm"), wasm).map_err(|e| e.to_string())?;
+    fs::write(stage.join("boot.js"), boot).map_err(|e| e.to_string())?;
+
+    let out = temp_out("flagship-web");
+    let m = build_site(&BuildOptions {
+        target: SiteTarget::Website,
+        repo: repo.clone(),
+        out: out.clone(),
+        origin: "https://shulni.dev".to_owned(),
+        base_path: "/".to_owned(),
+        arcade_dir: None,
+        island_dir: None,
+        flagship_dir: Some(stage.clone()),
+        fonts_dir: None,
+    })
+    .map_err(|e| e.to_string())?;
+    assert_eq!(m.js_file_count, 1);
+    assert_eq!(m.wasm_file_count, 1);
+    assert!(out.join("assets/flagship.css").is_file());
+
+    let hub = fs::read_to_string(out.join("learn/index.html")).map_err(|e| e.to_string())?;
+    assert!(!hub.to_ascii_lowercase().contains("<script"));
+    assert!(hub.contains("/learn/forge/"));
+    assert!(hub.contains("/learn/crucible/"));
+
+    let forge =
+        fs::read_to_string(out.join("learn/forge/index.html")).map_err(|e| e.to_string())?;
+    let crucible =
+        fs::read_to_string(out.join("learn/crucible/index.html")).map_err(|e| e.to_string())?;
+    let wasm_sri = sn_site::sha256_sri(wasm);
+    let boot_sri = sn_site::sha256_sri(boot);
+    assert!(forge.contains("data-game-id=\"1\""));
+    assert!(forge.contains("data-grid=\"8\""));
+    assert!(forge.contains(&wasm_sri));
+    assert!(forge.contains(&boot_sri));
+    assert!(crucible.contains("data-game-id=\"2\""));
+    assert!(crucible.contains("data-grid=\"8\""));
+    assert!(crucible.contains(&wasm_sri));
+    assert!(crucible.contains(&boot_sri));
+
+    let wasm_name = format!("{}-sn_flagship.wasm", sn_site::sha256_hex12(wasm));
+    let mut bad = wasm.to_vec();
+    bad[0] ^= 0xff;
+    fs::write(out.join("assets/flagship").join(wasm_name), bad).map_err(|e| e.to_string())?;
+    assert!(
+        sn_site::verify::verify_site_all(&repo, &out, SiteTarget::Website, "/", false, false, true)
+            .is_err()
+    );
+
+    let _ = fs::remove_dir_all(&stage);
+    let _ = fs::remove_dir_all(&out);
     Ok(())
 }

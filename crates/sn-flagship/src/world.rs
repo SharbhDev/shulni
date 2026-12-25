@@ -1,0 +1,99 @@
+//! Shulni-specific `WorldPack` (`forge` foundry runner + `crucible` 8x8 Match-3).
+
+use crate::core::sim::WorldPack;
+
+/// Clean-room Shulni biome definitions for `forge` and `crucible`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ShulniWorld;
+
+impl WorldPack for ShulniWorld {
+    fn runner_title(self) -> &'static str {
+        "FOUNDRY RAIL"
+    }
+
+    fn match3_title(self) -> &'static str {
+        "ALLOY CRUCIBLE"
+    }
+
+    fn runner_bg_fog(self) -> [f32; 3] {
+        [0.09, 0.05, 0.04]
+    }
+
+    fn runner_light(self) -> [f32; 3] {
+        [1.0, 0.78, 0.48]
+    }
+
+    fn runner_rail_color(self) -> [f32; 3] {
+        [0.82, 0.62, 0.34]
+    }
+
+    fn runner_train_color(self) -> [f32; 3] {
+        [0.28, 0.24, 0.30]
+    }
+
+    fn runner_courier_armor(self) -> [f32; 3] {
+        [0.90, 0.76, 0.56]
+    }
+
+    fn runner_courier_visor(self) -> [f32; 3] {
+        [1.0, 0.52, 0.14]
+    }
+
+    fn runner_scarf_color(self) -> [f32; 3] {
+        [0.98, 0.80, 0.22]
+    }
+
+    fn runner_puddle_strength(self) -> f32 {
+        0.64
+    }
+
+    fn match3_grid_size(self) -> usize {
+        8
+    }
+
+    fn match3_gem_palette(self, cvd_safe: bool) -> [[f32; 3]; 6] {
+        if cvd_safe {
+            [
+                [0.98, 0.94, 0.96],
+                [0.00, 0.45, 0.70],
+                [0.95, 0.62, 0.00],
+                [0.00, 0.64, 0.44],
+                [0.86, 0.54, 0.80],
+                [0.18, 0.22, 0.30],
+            ]
+        } else {
+            [
+                [0.98, 0.42, 0.14], // Molten copper
+                [0.18, 0.56, 0.98], // Cobalt sapphire
+                [0.98, 0.82, 0.22], // Brass amber
+                [0.22, 0.80, 0.56], // Verdigris jade
+                [0.78, 0.38, 0.92], // Tempered violet
+                [0.90, 0.92, 0.96], // Brushed steel
+            ]
+        }
+    }
+
+    fn match3_board_color(self) -> [f32; 3] {
+        [0.10, 0.07, 0.07]
+    }
+
+    fn match3_seal_color(self) -> [f32; 3] {
+        [0.96, 0.68, 0.18]
+    }
+
+    fn match3_taint_color(self) -> [f32; 3] {
+        [0.72, 0.16, 0.14]
+    }
+
+    fn runner_caption_start(self) -> &'static str {
+        "Swipe or use Arrows/WASD. Space rides updrafts, Down rolls, B deploys Board."
+    }
+
+    fn match3_caption_start(self) -> &'static str {
+        "Drag or tap adjacent ingots. Clear crucible seals and beat the heat target."
+    }
+
+    fn runner_easter_egg_label(self) -> &'static str {
+        "SN-04"
+    }
+}

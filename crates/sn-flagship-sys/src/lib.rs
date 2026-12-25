@@ -1,0 +1,95 @@
+//! Minimal `cdylib` C-ABI leaf exporting the 6 `sn-flagship` WASM functions.
+
+use sn_flagship::core::protocol as p;
+use sn_flagship::{FlagshipEngine, ShulniWorld};
+use std::ptr;
+use std::sync::Mutex;
+
+static ENGINE: Mutex<Option<FlagshipEngine<ShulniWorld>>> = Mutex::new(None);
+
+fn with_engine<T>(fallback: T, f: impl FnOnce(&mut FlagshipEngine<ShulniWorld>) -> T) -> T {
+    match ENGINE.lock() {
+        Ok(mut guard) => guard.as_mut().map_or(fallback, f),
+        Err(poisoned) => {
+            *poisoned.into_inner() = None;
+            fallback
+        }
+    }
+}
+
+/// Initialize the singleton flagship engine (`1 = forge`, `2 = crucible`).
+// SAFETY: Exports a flat scalar-only C ABI symbol with zero pointer arguments.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn flagship_init(
+    game_id: u32,
+    utc_day: u32,
+    width: u32,
+    height: u32,
+    flags: u32,
+) -> u32 {
+    let engine = match FlagshipEngine::new(ShulniWorld, game_id, utc_day, width, height, flags) {
+        Ok(e) => e,
+        Err(rc) => return rc,
+    };
+    match ENGINE.lock() {
+        Ok(mut guard) => *guard = Some(engine),
+        Err(poisoned) => {
+            *poisoned.into_inner() = Some(engine);
+            ENGINE.clear_poison();
+        }
+    }
+    p::RC_OK
+}
+
+// SAFETY: Exports a flat scalar-only C ABI symbol.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn flagship_resize(width: u32, height: u32) -> u32 {
+    with_engine(p::RC_UNINIT, |e| e.resize(width, height))
+}
+
+// SAFETY: Exports a flat scalar-only C ABI symbol.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn flagship_tick(dt_us: u32) -> u32 {
+    with_engine(p::RC_UNINIT, |e| e.tick(dt_us))
+}
+
+// SAFETY: Exports a flat scalar-only C ABI symbol.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn flagship_render() -> u32 {
+    with_engine(p::RC_UNINIT, |e| e.render().unwrap_or_else(|rc| rc))
+}
+
+// SAFETY: Pointer stays valid until the next `flagship_render` call in single-threaded WASM.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn flagship_cmd_ptr() -> *const u8 {
+    with_engine(ptr::null(), |e| e.cmd_ptr())
+}
+
+// SAFETY: Pointer targets the fixed-size input array owned by the initialized engine.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn flagship_input_ptr() -> *mut u8 {
+    with_engine(ptr::null_mut(), |e| e.input_ptr())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abi_rejects_invalid_game_and_initializes_forge_and_crucible() {
+        assert_eq!(flagship_init(99, 20_812, 960, 540, 0), p::RC_INVALID_GAME);
+        for gid in [p::GAME_ID_METRO, p::GAME_ID_VAULT] {
+            assert_eq!(flagship_init(gid, 20_812, 960, 540, 0), p::RC_OK);
+            assert_eq!(flagship_tick(16_667), p::RC_OK);
+            assert!(flagship_render() > 1_000);
+            assert!(!flagship_cmd_ptr().is_null());
+            assert!(!flagship_input_ptr().is_null());
+        }
+    }
+}

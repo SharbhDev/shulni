@@ -1,0 +1,214 @@
+//! Engine-neutral render scene schema reusable by WebGL2 and future Prangri native hosts.
+
+use crate::core::math::{Mat4, Vec3};
+use crate::core::protocol::MeshId;
+
+/// Packed 80-byte instanced draw payload (column-major model matrix + PBR color/material).
+#[derive(Debug, Clone, Copy)]
+pub struct InstanceDraw {
+    pub mesh: MeshId,
+    pub model: [f32; 16],
+    /// `[r, g, b, emissive_strength]`
+    pub color: [f32; 4],
+}
+
+impl InstanceDraw {
+    pub const fn new(mesh: MeshId, model: Mat4, rgb: [f32; 3], emissive: f32) -> Self {
+        Self {
+            mesh,
+            model: model.0,
+            color: [rgb[0], rgb[1], rgb[2], emissive],
+        }
+    }
+
+    pub fn pack_80(&self) -> [f32; 20] {
+        let m = self.model;
+        let c = self.color;
+        [
+            m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13],
+            m[14], m[15], c[0], c[1], c[2], c[3],
+        ]
+    }
+}
+
+/// Refractive polyhedral gem draw rendered in Pass 3 (Match-3 only).
+#[derive(Debug, Clone, Copy)]
+pub struct RefractiveGemDraw {
+    pub mesh: MeshId,
+    pub model: [f32; 16],
+    /// `[r, g, b, tint_density]`
+    pub color: [f32; 4],
+}
+
+impl RefractiveGemDraw {
+    pub const fn new(mesh: MeshId, model: Mat4, rgb: [f32; 3], density: f32) -> Self {
+        Self {
+            mesh,
+            model: model.0,
+            color: [rgb[0], rgb[1], rgb[2], density],
+        }
+    }
+
+    pub fn pack_80(&self) -> [f32; 20] {
+        let m = self.model;
+        let c = self.color;
+        [
+            m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13],
+            m[14], m[15], c[0], c[1], c[2], c[3],
+        ]
+    }
+}
+
+/// Small additive particle rendered as instanced bevel cube or orb.
+#[derive(Debug, Clone, Copy)]
+pub struct ParticleDraw {
+    pub pos: Vec3,
+    pub scale: f32,
+    pub rgb: [f32; 3],
+    pub emissive: f32,
+}
+
+/// Camera and lighting description for one frame.
+#[derive(Debug, Clone, Copy)]
+pub struct CameraDesc {
+    pub eye: Vec3,
+    pub target: Vec3,
+    pub up: Vec3,
+    pub fov_y_rad: f32,
+    pub near: f32,
+    pub far: f32,
+}
+
+impl Default for CameraDesc {
+    fn default() -> Self {
+        Self {
+            eye: Vec3::new(0.0, 5.2, 8.8),
+            target: Vec3::new(0.0, 1.4, -8.0),
+            up: Vec3::new(0.0, 1.0, 0.0),
+            fov_y_rad: 0.96,
+            near: 0.5,
+            far: 90.0,
+        }
+    }
+}
+
+/// Post-processing parameters consumed by Pass 4 (Bloom + ACES + IGN dither).
+#[derive(Debug, Clone, Copy)]
+pub struct PostFxParams {
+    pub bloom_threshold: f32,
+    pub bloom_strength: f32,
+    pub exposure: f32,
+    pub vignette: f32,
+    pub flash_intensity: f32,
+    pub reduced_motion: bool,
+    pub is_match3: bool,
+}
+
+impl Default for PostFxParams {
+    fn default() -> Self {
+        Self {
+            bloom_threshold: 0.85,
+            bloom_strength: 0.35,
+            exposure: 1.08,
+            vignette: 0.38,
+            flash_intensity: 0.0,
+            reduced_motion: false,
+            is_match3: false,
+        }
+    }
+}
+
+/// Complete engine-neutral frame emitted by `FlagshipGame::build_scene`.
+#[derive(Debug, Clone)]
+pub struct SceneFrame {
+    pub time_s: f32,
+    pub camera: CameraDesc,
+    pub light_dir: Vec3,
+    pub light_color: [f32; 3],
+    pub fog_color: [f32; 3],
+    pub fog_density: f32,
+    pub puddle_strength: f32,
+    pub light_vp: Mat4,
+    pub instances: Vec<InstanceDraw>,
+    pub refractive: Vec<RefractiveGemDraw>,
+    pub particles: Vec<ParticleDraw>,
+    pub post_fx: PostFxParams,
+}
+
+impl Default for SceneFrame {
+    fn default() -> Self {
+        Self {
+            time_s: 0.0,
+            camera: CameraDesc::default(),
+            light_dir: Vec3::new(-0.42, 0.82, 0.38).normalize(),
+            light_color: [1.0, 0.96, 0.88],
+            fog_color: [0.05, 0.08, 0.14],
+            fog_density: 0.018,
+            puddle_strength: 0.72,
+            light_vp: Mat4::identity(),
+            instances: Vec::with_capacity(256),
+            refractive: Vec::with_capacity(96),
+            particles: Vec::with_capacity(96),
+            post_fx: PostFxParams::default(),
+        }
+    }
+}
+
+impl SceneFrame {
+    pub fn clear(&mut self) {
+        self.instances.clear();
+        self.refractive.clear();
+        self.particles.clear();
+    }
+}
+
+/// Minimal HUD payload serialized to JSON for static-class DOM updates.
+#[derive(Debug, Clone)]
+pub struct HudSnapshot {
+    pub title: &'static str,
+    pub date_utc: String,
+    pub score: i64,
+    pub metric_a_label: &'static str,
+    pub metric_a: i64,
+    pub metric_b_label: &'static str,
+    pub metric_b: i64,
+    pub status: &'static str,
+    pub game_over: bool,
+    pub victory: bool,
+    pub board_active: bool,
+    pub magnet_active: bool,
+    pub share_line: String,
+}
+
+impl HudSnapshot {
+    pub fn to_json(&self) -> String {
+        let esc = |s: &str| {
+            let mut out = String::with_capacity(s.len());
+            for ch in s.chars() {
+                match ch {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\n' | '\r' => out.push(' '),
+                    c => out.push(c),
+                }
+            }
+            out
+        };
+        format!(
+            "{{\"title\":\"{}\",\"date\":\"{}\",\"score\":{},\"mlA\":\"{}\",\"mA\":{},\"mlB\":\"{}\",\"mB\":{},\"status\":\"{}\",\"over\":{},\"win\":{},\"board\":{},\"magnet\":{},\"share\":\"{}\"}}",
+            esc(self.title),
+            esc(&self.date_utc),
+            self.score,
+            esc(self.metric_a_label),
+            self.metric_a,
+            esc(self.metric_b_label),
+            self.metric_b,
+            esc(self.status),
+            self.game_over,
+            self.victory,
+            self.board_active,
+            self.magnet_active,
+            esc(&self.share_line),
+        )
+    }
+}
