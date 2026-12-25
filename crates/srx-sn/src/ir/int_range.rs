@@ -94,8 +94,13 @@ fn folded(op: BinOp, l: &IntVal, r: &IntVal) -> Option<IntVal> {
         BinOp::Mul => corners(i128::checked_mul),
         BinOp::Shl if l.lo >= 0 => {
             let k = literal_shift(r)?;
-            let hi = l.hi.checked_mul(1_i128.checked_shl(k)?)?;
-            Some(IntVal::range(l.lo << k, hi))
+            if k >= 127 {
+                return None;
+            }
+            let factor = 1_i128.checked_shl(k)?;
+            let lo = l.lo.checked_mul(factor)?;
+            let hi = l.hi.checked_mul(factor)?;
+            Some(IntVal::range(lo, hi))
         }
         _ => None,
     }
@@ -143,5 +148,28 @@ pub(super) fn bin_val(op: BinOp, l: Option<IntVal>, r: Option<IntVal>) -> Option
                 _ => typed,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shl_shift_by_127_does_not_flip_sign_or_invert_interval() {
+        let lhs = IntVal::range(0, 1);
+        let rhs = IntVal::range(127, 127);
+        assert_eq!(bin_val(BinOp::Shl, Some(lhs), Some(rhs)), None);
+
+        let large_lo = IntVal::range(1 << 100, 1 << 100);
+        let shift_40 = IntVal::range(40, 40);
+        assert_eq!(bin_val(BinOp::Shl, Some(large_lo), Some(shift_40)), None);
+
+        let ok = bin_val(
+            BinOp::Shl,
+            Some(IntVal::range(1, 3)),
+            Some(IntVal::range(4, 4)),
+        );
+        assert_eq!(ok, Some(IntVal::range(16, 48)));
     }
 }
