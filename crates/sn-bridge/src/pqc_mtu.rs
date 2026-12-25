@@ -127,6 +127,52 @@ pub fn build_x25519_mlkem768_client_hello(
     record
 }
 
+fn is_all_zero(bytes: &[u8]) -> bool {
+    let mut acc = 0u8;
+    for &b in bytes {
+        acc |= b;
+    }
+    core::hint::black_box(acc) == 0
+}
+
+fn is_invisible_or_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn normalize_for_canary_scan(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            if matches!(chars.peek(), Some('[')) {
+                let _ = chars.next();
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if is_invisible_or_bidi(ch) {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// Parses and validates the `X25519MLKEM768` (`1,216 B`) `key_share` from a `ClientHello` record.
 pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeStatus> {
     if record.len() < 9 || record[0] != 0x16 || record[1] != 0x03 || record[2] != 0x01 {
@@ -176,6 +222,9 @@ pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeSta
         return Err(BridgeStatus::SchemaUnsupported);
     }
 
+    let mut seen_key_share_ext = false;
+    let mut matched_share: Option<&[u8]> = None;
+
     while pos < ext_end {
         let ext_type = read_u16_be(record, pos).ok_or(BridgeStatus::SchemaUnsupported)?;
         let ext_len = read_u16_be(record, pos + 2).ok_or(BridgeStatus::SchemaUnsupported)?;
@@ -188,9 +237,10 @@ pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeSta
         }
 
         if ext_type == 0x0033 {
-            if ext_len < 2 {
+            if seen_key_share_ext || ext_len < 2 {
                 return Err(BridgeStatus::SchemaUnsupported);
             }
+            seen_key_share_ext = true;
             let list_len = read_u16_be(record, pos).ok_or(BridgeStatus::SchemaUnsupported)?;
             if list_len.saturating_add(2) != ext_len {
                 return Err(BridgeStatus::SchemaUnsupported);
@@ -211,12 +261,18 @@ pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeSta
                     return Err(BridgeStatus::SchemaUnsupported);
                 }
                 if group == usize::from(TLS_GROUP_X25519_MLKEM768) {
+                    if matched_share.is_some() {
+                        return Err(BridgeStatus::SchemaUnsupported);
+                    }
                     let share = record
                         .get(spos..key_end)
                         .ok_or(BridgeStatus::SchemaUnsupported)?;
                     validate_x25519_mlkem768_shares(share.len(), X25519MLKEM768_SERVER_SHARE_BYTES)
                         .map_err(|_| BridgeStatus::SchemaUnsupported)?;
-                    return Ok(share);
+                    if is_all_zero(&share[..1184]) || is_all_zero(&share[1184..]) {
+                        return Err(BridgeStatus::SchemaUnsupported);
+                    }
+                    matched_share = Some(share);
                 }
                 spos = key_end;
             }
@@ -224,7 +280,7 @@ pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeSta
         pos = data_end;
     }
 
-    Err(BridgeStatus::SchemaUnsupported)
+    matched_share.ok_or(BridgeStatus::SchemaUnsupported)
 }
 
 /// Splits a `ClientHello` payload into MTU-sized segments respecting transport overhead.
@@ -233,10 +289,10 @@ pub fn segment_client_hello(payload: &[u8], mtu: usize) -> Result<Vec<Vec<u8>>, 
         return Err(BridgeStatus::SchemaUnsupported);
     }
     let max_seg = mtu - TRANSPORT_HEADER_OVERHEAD;
-    let segments: Vec<Vec<u8>> = payload.chunks(max_seg).map(|c| c.to_vec()).collect();
-    if segments.len() > MAX_BATCH_OPS {
+    if payload.len().div_ceil(max_seg) > MAX_BATCH_OPS {
         return Err(BridgeStatus::BatchTooLarge);
     }
+    let segments: Vec<Vec<u8>> = payload.chunks(max_seg).map(|c| c.to_vec()).collect();
     Ok(segments)
 }
 
@@ -274,20 +330,42 @@ pub fn transfer_client_hello_over_host<const SLOTS: usize>(
     Ok((segments.len(), reassembled))
 }
 
+fn starts_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    haystack
+        .get(..needle.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle))
+}
+
+fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    for (idx, _) in haystack.char_indices() {
+        if starts_with_ignore_ascii_case(&haystack[idx..], needle) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
 /// Returns `true` when `text` contains any unredacted `K-INV-12` canary prefix.
 pub fn contains_secret_canary(text: &str) -> bool {
-    SECRET_CANARY_PREFIXES.iter().any(|p| text.contains(p))
+    let normalized = normalize_for_canary_scan(text);
+    SECRET_CANARY_PREFIXES
+        .iter()
+        .any(|p| find_ignore_ascii_case(&normalized, p).is_some())
 }
 
 /// Scrubs `K-INV-12` canary prefixes and PEM blocks from telemetry strings.
 pub fn scrub_telemetry_record(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
+    let normalized = normalize_for_canary_scan(raw);
+    let mut out = String::with_capacity(normalized.len());
     let mut cursor = 0usize;
-    while cursor < raw.len() {
-        let rest = &raw[cursor..];
+    while cursor < normalized.len() {
+        let rest = &normalized[cursor..];
         let mut matched: Option<&str> = None;
         for prefix in SECRET_CANARY_PREFIXES {
-            if rest.starts_with(prefix) {
+            if starts_with_ignore_ascii_case(rest, prefix) {
                 matched = Some(prefix);
                 break;
             }
@@ -295,7 +373,7 @@ pub fn scrub_telemetry_record(raw: &str) -> String {
         if let Some(prefix) = matched {
             let after_prefix = &rest[prefix.len()..];
             let skip = if prefix == "-----BEGIN " {
-                if let Some(end_idx) = after_prefix.find("-----END ") {
+                if let Some(end_idx) = find_ignore_ascii_case(after_prefix, "-----END ") {
                     let tail = &after_prefix[end_idx + "-----END ".len()..];
                     if let Some(close_dashes) = tail.find("-----") {
                         prefix.len() + end_idx + "-----END ".len() + close_dashes + 5
@@ -327,4 +405,50 @@ pub fn scrub_telemetry_record(raw: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod pqc_mtu_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_all_zero_key_share_components() {
+        let mut zero_x25519 = [0x42u8; X25519MLKEM768_CLIENT_SHARE_BYTES];
+        zero_x25519[1184..].fill(0);
+        let rec1 = build_x25519_mlkem768_client_hello("api.sharbh.dev", &zero_x25519, 0);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&rec1),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        let mut zero_mlkem = [0x42u8; X25519MLKEM768_CLIENT_SHARE_BYTES];
+        zero_mlkem[..1184].fill(0);
+        let rec2 = build_x25519_mlkem768_client_hello("api.sharbh.dev", &zero_mlkem, 0);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&rec2),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        let good = [0x42u8; X25519MLKEM768_CLIENT_SHARE_BYTES];
+        let rec_ok = build_x25519_mlkem768_client_hello("api.sharbh.dev", &good, 0);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&rec_ok),
+            Ok(good.as_slice())
+        );
+    }
+
+    #[test]
+    fn scrubs_ansi_invisible_and_lowercase_canaries() {
+        let obf = "leak=srx-pqc-sk1:\u{200b}deadbeef and \x1b[31mghp_\x1b[0msecret123";
+        assert!(contains_secret_canary(obf));
+        let scrubbed = scrub_telemetry_record(obf);
+        assert!(!contains_secret_canary(&scrubbed));
+        assert!(!scrubbed.contains("deadbeef"));
+        assert!(!scrubbed.contains("secret123"));
+
+        let pem = "-----begin private key-----\nSECRET\n-----end private key-----";
+        assert!(contains_secret_canary(pem));
+        let scrubbed_pem = scrub_telemetry_record(pem);
+        assert!(!scrubbed_pem.contains("SECRET"));
+    }
 }
