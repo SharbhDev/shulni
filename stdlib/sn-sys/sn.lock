@@ -6,7 +6,7 @@ manifest_sha256 = "de17a703e531074c087939e292400e10f296307b59372d11dabd936f68a88
 [[module]]
 name = "entropy"
 path = "src/entropy.sn"
-sha256 = "91faf00562085c2300a07366095f01eeda48839443052758c13f7865ef98df8f"
+sha256 = "d8e06e8a81f7f04599b88dfe512d6857a55f297a34a83457f8c4b67315c04527"
 imports = ["sn_base::crypto"]
 
 [[module]]
@@ -36,7 +36,7 @@ imports = []
 [[module]]
 name = "sn_sys"
 path = "src/lib.sn"
-sha256 = "26de27218fcd7e8f4f792ba088d7a4067f4a4adf01a6b1e85cdc5a2aec4a0b23"
+sha256 = "1027eadc5ebe1e270507ef04d8f0a0e9cc2aeae790d81838be69f60b93dc850e"
 imports = ["entropy", "reactor", "sn_base::crypto", "sn_base::math", "spsc", "vault"]
 
 [[module]]

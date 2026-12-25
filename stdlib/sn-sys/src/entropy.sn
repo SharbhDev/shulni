@@ -91,8 +91,10 @@ pub fn entropy_feed_raw_sample(e: &mut EntropyHealth, sample: U8) -> Result<U32,
         e.apt_window_count = 0
         e.apt_matches = 0
     }
-    e.startup_samples += 1
-    if e.startup_samples >= e.startup_target {
+    if e.startup_samples < e.startup_target {
+        e.startup_samples += 1
+    }
+    if e.power_loss_reseed_required && e.startup_samples >= e.startup_target {
         e.power_loss_reseed_required = false
         e.bytes_since_reseed = 0
     }
@@ -125,6 +127,8 @@ pub fn entropy_consume_budget(e: &mut EntropyHealth, out_len: U64) -> Result<U32
         return Err(CryptoError::EntropyFault)
     }
     if out_len > MAX_BYTES_PER_RESEED || e.bytes_since_reseed > MAX_BYTES_PER_RESEED - out_len {
+        e.startup_samples = 0
+        e.bytes_since_reseed = 0
         e.power_loss_reseed_required = true
         return Err(CryptoError::EntropyFault)
     }

@@ -218,6 +218,12 @@ pub fn sn_sys_parity_suite() -> U32 ! {} {
     if !is_err_entropy(entropy_consume_budget(&mut ent_a2, 65536)) {
         return 25
     }
+    if entropy_is_ready(&ent_a2) {
+        return 25
+    }
+    if is_err_entropy(entropy_feed_raw_sample(&mut ent_a2, 42)) || entropy_is_ready(&ent_a2) {
+        return 25
+    }
     entropy_notify_power_loss(&mut ent_a2)
     if entropy_is_ready(&ent_a2) {
         return 26
