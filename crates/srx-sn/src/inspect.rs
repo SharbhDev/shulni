@@ -97,6 +97,18 @@ pub struct RepairItem {
     pub message: String,
 }
 
+fn is_invisible_or_bidi(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 fn json_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -106,13 +118,28 @@ fn json_escape(input: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
+            c if (c as u32) < 0x20 || c == '\u{007F}' || ('\u{0080}'..='\u{009F}').contains(&c) => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c if is_invisible_or_bidi(c) => {
+                let code = c as u32;
+                if code <= 0xFFFF {
+                    let _ = write!(out, "\\u{code:04x}");
+                } else {
+                    let adj = code - 0x1_0000;
+                    let hi = 0xD800 + (adj >> 10);
+                    let lo = 0xDC00 + (adj & 0x3FF);
+                    let _ = write!(out, "\\u{hi:04x}\\u{lo:04x}");
+                }
             }
             c => out.push(c),
         }
     }
     out
+}
+
+fn json_scrub_escape(input: &str) -> String {
+    json_escape(&scrub_secret_text(input))
 }
 
 pub fn scrub_secret_text(raw: &str) -> String {
@@ -126,7 +153,7 @@ fn write_str_array(out: &mut String, items: &[String]) {
             out.push(',');
         }
         out.push('"');
-        out.push_str(&json_escape(item));
+        out.push_str(&json_scrub_escape(item));
         out.push('"');
     }
     out.push(']');
@@ -146,7 +173,7 @@ pub fn render_graph_json(module: &ModuleIr) -> String {
     let _ = write!(
         out,
         "{{\"schema_version\":1,\"abi_version\":1,\"file\":\"{}\",\"no_trap_fns\":{},\"requires_guard_fns\":{},\"trap_sites_checked\":{},\"structs\":[",
-        json_escape(&module.module_path),
+        json_scrub_escape(&module.module_path),
         module.no_trap_fns,
         module.requires_guard_fns,
         module.trap_sites_checked
@@ -158,7 +185,7 @@ pub fn render_graph_json(module: &ModuleIr) -> String {
         let _ = write!(
             out,
             "{{\"name\":\"{}\",\"is_pub\":{},\"size_bytes\":{},\"align_bytes\":{},\"field_count\":{}}}",
-            json_escape(&s.name),
+            json_scrub_escape(&s.name),
             s.is_pub,
             s.size,
             s.align,
@@ -173,7 +200,7 @@ pub fn render_graph_json(module: &ModuleIr) -> String {
         let _ = write!(
             out,
             "{{\"name\":\"{}\",\"is_pub\":{},\"variant_count\":{}}}",
-            json_escape(&en.name),
+            json_scrub_escape(&en.name),
             en.is_pub,
             en.variants.len()
         );
@@ -183,7 +210,11 @@ pub fn render_graph_json(module: &ModuleIr) -> String {
         if idx > 0 {
             out.push(',');
         }
-        let _ = write!(out, "{{\"name\":\"{}\",\"effects\":", json_escape(&ex.name));
+        let _ = write!(
+            out,
+            "{{\"name\":\"{}\",\"effects\":",
+            json_scrub_escape(&ex.name)
+        );
         write_str_array(&mut out, &effect_names(ex.effects));
         out.push('}');
     }
@@ -196,7 +227,7 @@ pub fn render_graph_json(module: &ModuleIr) -> String {
             out,
             "{{\"handle\":\"@fn:{}\",\"name\":\"{}\",\"is_pub\":{},\"is_crypto_leaf\":{},\"is_no_trap\":{},\"effects\":",
             f.id,
-            json_escape(&f.name),
+            json_scrub_escape(&f.name),
             f.is_pub,
             f.attrs.is_crypto_leaf,
             f.attrs.is_no_trap
@@ -218,8 +249,8 @@ pub fn render_graph_json(module: &ModuleIr) -> String {
         let _ = write!(
             out,
             "[\"{}\",\"{}\"]",
-            json_escape(caller),
-            json_escape(callee)
+            json_scrub_escape(caller),
+            json_scrub_escape(callee)
         );
     }
     out.push_str("]}");
@@ -372,7 +403,7 @@ pub fn render_budget_json(
         budget.crypto_arena_bytes,
         budget.rp2350_estimated_sram_bytes,
         budget.max_fn_frame_bytes,
-        json_escape(&budget.max_fn_name),
+        json_scrub_escape(&budget.max_fn_name),
         budget.no_trap_fns,
         budget.requires_guard_fns,
         budget.trap_sites_checked,
@@ -387,7 +418,7 @@ pub fn render_budget_json(
         let _ = write!(
             out,
             "{{\"file\":\"{}\",\"loc\":{},\"bytes\":{},\"estimated_tokens\":{},\"fn_count\":{},\"struct_bytes\":{},\"total_frame_bytes\":{},\"max_fn_frame_bytes\":{},\"max_fn_name\":\"{}\",\"no_trap_fns\":{},\"requires_guard_fns\":{},\"trap_sites_checked\":{}}}",
-            json_escape(&f.file),
+            json_scrub_escape(&f.file),
             f.loc,
             f.bytes,
             f.estimated_tokens,
@@ -395,7 +426,7 @@ pub fn render_budget_json(
             f.struct_bytes,
             f.total_frame_bytes,
             f.max_fn_frame_bytes,
-            json_escape(&f.max_fn_name),
+            json_scrub_escape(&f.max_fn_name),
             f.no_trap_fns,
             f.requires_guard_fns,
             f.trap_sites_checked
@@ -504,7 +535,7 @@ pub fn render_fix_plan_json(file: &str, items: &[RepairItem]) -> String {
     let _ = write!(
         out,
         "{{\"schema_version\":1,\"abi_version\":1,\"file\":\"{}\",\"status\":\"{status}\",\"auto_fixable_count\":{auto_fixable_count},\"human_approval_count\":{human_approval_count},\"repairs\":[",
-        json_escape(file)
+        json_scrub_escape(file)
     );
     for (idx, item) in items.iter().enumerate() {
         if idx > 0 {
@@ -519,7 +550,7 @@ pub fn render_fix_plan_json(file: &str, items: &[RepairItem]) -> String {
             json_escape(&item.code),
             item.line,
             item.col,
-            json_escape(&item.fn_name),
+            json_scrub_escape(&item.fn_name),
             json_escape(&item.handle),
             item.fix_kind.as_str(),
             json_escape(&item.action),
@@ -528,4 +559,72 @@ pub fn render_fix_plan_json(file: &str, items: &[RepairItem]) -> String {
     }
     out.push_str("]}");
     out
+}
+
+#[cfg(test)]
+mod inspect_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn json_escape_escapes_del_c1_bidi_line_seps_and_tags() {
+        let escaped = json_escape("a\u{007F}\u{0085}\u{2028}\u{202E}\u{E0001}b");
+        assert!(!escaped.contains('\u{007F}'));
+        assert!(!escaped.contains('\u{0085}'));
+        assert!(!escaped.contains('\u{2028}'));
+        assert!(!escaped.contains('\u{202E}'));
+        assert!(!escaped.contains('\u{E0001}'));
+        assert!(escaped.contains("\\u007f"));
+        assert!(escaped.contains("\\u2028"));
+        assert!(escaped.contains("\\u202e"));
+        assert!(escaped.contains("\\udb40\\udc01"));
+    }
+
+    #[test]
+    fn fix_plan_and_budget_json_scrub_secret_tokens_in_file_paths() {
+        let secret_path = "dir/ghp_1234567890abcdefghijklmnop/app.sn";
+        let plan = render_fix_plan_json(secret_path, &[]);
+        assert!(!plan.contains("ghp_1234567890abcdefghijklmnop"));
+        assert!(plan.contains("[REDACTED"));
+
+        let budget = CorpusBudget {
+            files: vec![FileBudget {
+                file: secret_path.to_owned(),
+                loc: 1,
+                bytes: 10,
+                estimated_tokens: 3,
+                fn_count: 0,
+                struct_bytes: 0,
+                total_frame_bytes: 0,
+                max_fn_frame_bytes: 0,
+                max_fn_name: String::new(),
+                no_trap_fns: 0,
+                requires_guard_fns: 0,
+                trap_sites_checked: 0,
+            }],
+            total_loc: 1,
+            total_bytes: 10,
+            total_estimated_tokens: 3,
+            total_struct_bytes: 0,
+            total_frame_bytes: 0,
+            max_fn_frame_bytes: 0,
+            max_fn_name: String::new(),
+            no_trap_fns: 0,
+            requires_guard_fns: 0,
+            trap_sites_checked: 0,
+            rp2350_sram_limit_bytes: RP2350_STATIC_SRAM_BYTES,
+            within_rp2350_sram: true,
+            advisory: true,
+            core0_frame_bytes: 0,
+            core1_frame_bytes: 0,
+            dual_isr_bytes: DEFAULT_DUAL_ISR_BYTES,
+            spsc_ring_bytes: 0,
+            static_data_bss_bytes: 0,
+            crypto_arena_bytes: MCU_CRYPTO_ARENA_MAX_BYTES,
+            rp2350_estimated_sram_bytes: DEFAULT_DUAL_ISR_BYTES + MCU_CRYPTO_ARENA_MAX_BYTES,
+        };
+        let (json, ok) = render_budget_json(&budget, None, None);
+        assert!(ok);
+        assert!(!json.contains("ghp_1234567890abcdefghijklmnop"));
+        assert!(json.contains("[REDACTED"));
+    }
 }
