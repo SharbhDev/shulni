@@ -42,7 +42,7 @@ This document locks the planned feature contract through `v1.0.0` (`SN-FF-*`) an
 | `SN-FF-028` | `Backend Tier 2` `wasm32`/`WASI 0.3` emitter (`sn-emit-wasm`, `G10`) | `v0.3.0` | Implemented (`t-v03-wasm-backend`) |
 | `SN-FF-029` | Coarse-grained `FoundationBridge` codegen & host dispatch seams | `v0.3.0` | Implemented (`crates/sn-bridge`) |
 | `SN-FF-030` | Host `Sharbh` ADE core (`srxd`, `srx-pty`, `srx-editor`, `srx-agent`, `srx-vcs`, `srx-lint`) | `v0.3.0` | In Progress (`stdlib/sharbh-core` 7 ADE kernels incl. `srx-kit` live) |
-| `SN-FF-031` | Full `Stage 2a == Stage 2b` self-host (`G8`), `sn-lsp`, DWARF v5 | `v0.4.0` | In Progress (`sn-lsp` workspace-wide, DWARF v5 / `name` sections, and 50-sample `wave4/selfhost` with proof-guided `@no_trap` divisors, unqualified unit enum variants, verbatim `stdlib/sn-base/src/math.sn`, `wave4/stage2/cas.sn`, and `lex.sn` core self-compilation live; full `Stage 2a==2b` deferred in `SN-DEF-008`) |
+| `SN-FF-031` | Full `Stage 2a == Stage 2b` self-host (`G8`), `sn-lsp`, DWARF v5 | `v0.4.0` | In Progress (`sn-lsp` workspace-wide, DWARF v5 / `name` sections, and 52-sample `wave4/selfhost` with `EX_IF` expressions, generalized `>`/`>=` `@no_trap` divisor proofs, and verbatim self-compilation of `lex.sn`, `math.sn`, and `wave4/stage2/{cas,parser,emitter,checker}.sn`; full `Stage 2a==2b` deferred in `SN-DEF-008`) |
 | `SN-FF-032` | Public `v1.0.0` freeze, `SHA-256` registry, `72 h` soak, SBOM/attestation | `v1.0.0` | In Progress (`crates/sn-reg`, `srx-sn --depot`, `sn-lsp --depot` air-gapped `sn.depot.yaml` workflow, CycloneDX `1.6` + DSSE release, `9` fuzz targets, and 6-crate soak CI live; `72 h` soak and `10M` libFuzzer runs planned) |
 
 ## 2. Refused Anti-Features (`SN-AF-001` to `SN-AF-012`)

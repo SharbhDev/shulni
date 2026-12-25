@@ -34,6 +34,7 @@ use parse::EX_BORROW
 use parse::EX_CALL
 use parse::EX_ENUM_VAL
 use parse::EX_FIELD
+use parse::EX_IF
 use parse::EX_INDEX
 use parse::EX_INT
 use parse::EX_MATCH
@@ -225,7 +226,17 @@ fn emit_var_wrap_ty(ln_arr: &[U32; 32], h_arr: &[U64; 32], w_arr: &[U32; 32], cn
 }
 
 fn emit_expr_wrap_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vwrap: &[U32; 32], vcnt: U32) -> U32 {
-    let ei: U32 = ex % EXPR_CAP
+    let cur = ex
+    let hops: U32 = 0
+    while hops < 4 {
+        let hi_i: U32 = cur % EXPR_CAP
+        if a.ex_kind[hi_i] != EX_IF {
+            break
+        }
+        cur = a.ex_rhs[hi_i]
+        hops += 1
+    }
+    let ei: U32 = cur % EXPR_CAP
     let k = a.ex_kind[ei]
     if k == EX_WRAP {
         let op = a.ex_op[ei]
@@ -554,6 +565,15 @@ fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 
     let fchain: [U32; 4] = [0; 4]
     let fsp: U32 = 0
     let cur = ex
+    let hops: U32 = 0
+    while hops < 4 {
+        let hi_i: U32 = cur % EXPR_CAP
+        if a.ex_kind[hi_i] != EX_IF {
+            break
+        }
+        cur = a.ex_rhs[hi_i]
+        hops += 1
+    }
     while fsp < 4 {
         let step_i: U32 = cur % EXPR_CAP
         if a.ex_kind[step_i] != EX_FIELD {
@@ -728,7 +748,17 @@ fn emit_find_unqualified_variant_enum(a: &AstBuf, m: U32, ln: U32, h: U64) -> U3
 }
 
 fn emit_expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vsty: &[U32; 32], vety: &[U32; 32], vcnt: U32) -> U32 {
-    let ei: U32 = ex % EXPR_CAP
+    let cur = ex
+    let hops: U32 = 0
+    while hops < 4 {
+        let hi_i: U32 = cur % EXPR_CAP
+        if a.ex_kind[hi_i] != EX_IF {
+            break
+        }
+        cur = a.ex_rhs[hi_i]
+        hops += 1
+    }
+    let ei: U32 = cur % EXPR_CAP
     let k = a.ex_kind[ei]
     if k == EX_ENUM_VAL {
         return find_enum_idx(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
@@ -1265,6 +1295,41 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                     tags[sp + 3] = 1
                     vals[sp + 3] = 40
                     sp += 4
+                }
+                continue
+            }
+            if uk == EX_IF {
+                if sp + 10 <= 384 {
+                    tags[sp] = 1
+                    vals[sp] = 41
+                    tags[sp + 1] = 1
+                    vals[sp + 1] = 41
+                    tags[sp + 2] = 0
+                    vals[sp + 2] = a.ex_argc[val]
+                    b_ln[sp + 2] = cur_bln
+                    b_h[sp + 2] = cur_bh
+                    b_sc[sp + 2] = cur_bsc
+                    tags[sp + 3] = 1
+                    vals[sp + 3] = 40
+                    tags[sp + 4] = 8
+                    vals[sp + 4] = 0
+                    tags[sp + 5] = 0
+                    vals[sp + 5] = a.ex_rhs[val]
+                    b_ln[sp + 5] = cur_bln
+                    b_h[sp + 5] = cur_bh
+                    b_sc[sp + 5] = cur_bsc
+                    tags[sp + 6] = 7
+                    vals[sp + 6] = 0
+                    tags[sp + 7] = 0
+                    vals[sp + 7] = a.ex_lhs[val]
+                    b_ln[sp + 7] = cur_bln
+                    b_h[sp + 7] = cur_bh
+                    b_sc[sp + 7] = cur_bsc
+                    tags[sp + 8] = 1
+                    vals[sp + 8] = 40
+                    tags[sp + 9] = 1
+                    vals[sp + 9] = 40
+                    sp += 10
                 }
                 continue
             }
@@ -1920,7 +1985,7 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, 
                                     }
                                 }
                             } else {
-                                if k == EX_MATCH {
+                                if k == EX_MATCH || k == EX_IF {
                                     if sp < 128 {
                                         st_id[sp] = a.ex_lhs[id]
                                         st_vis[sp] = 0

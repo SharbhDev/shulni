@@ -1,5 +1,7 @@
 use lex::TK_ANDAND
+use lex::TK_GE
 use lex::TK_GT
+use lex::TK_LE
 use lex::TK_LT
 use lex::TK_NE
 use lex::TK_PERCENT
@@ -17,6 +19,7 @@ use parse::EX_BORROW
 use parse::EX_CALL
 use parse::EX_ENUM_VAL
 use parse::EX_FIELD
+use parse::EX_IF
 use parse::EX_INDEX
 use parse::EX_INT
 use parse::EX_MATCH
@@ -412,6 +415,15 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], 
     let fchain: [U32; 4] = [0; 4]
     let fsp: U32 = 0
     let cur = ex
+    let hops: U32 = 0
+    while hops < 4 {
+        let hi_i: U32 = cur % EXPR_CAP
+        if a.ex_kind[hi_i] != EX_IF {
+            break
+        }
+        cur = a.ex_rhs[hi_i]
+        hops += 1
+    }
     while fsp < 4 {
         let step_i: U32 = cur % EXPR_CAP
         if a.ex_kind[step_i] != EX_FIELD {
@@ -564,13 +576,25 @@ fn req_proves_nonzero(a: &AstBuf, fi: U32, rhs_id: U32) -> Bool {
                         }
                     } else {
                         if op == TK_GT {
-                            if a.ex_kind[lhs] == EX_VAR && a.ex_name_ln[lhs] == vln && a.ex_name_h[lhs] == vh && a.ex_kind[rhs] == EX_INT && a.ex_val[rhs] == 0 {
+                            if a.ex_kind[lhs] == EX_VAR && a.ex_name_ln[lhs] == vln && a.ex_name_h[lhs] == vh && a.ex_kind[rhs] == EX_INT {
                                 return true
                             }
                         } else {
-                            if op == TK_LT {
-                                if a.ex_kind[lhs] == EX_INT && a.ex_val[lhs] == 0 && a.ex_kind[rhs] == EX_VAR && a.ex_name_ln[rhs] == vln && a.ex_name_h[rhs] == vh {
+                            if op == TK_GE {
+                                if a.ex_kind[lhs] == EX_VAR && a.ex_name_ln[lhs] == vln && a.ex_name_h[lhs] == vh && a.ex_kind[rhs] == EX_INT && a.ex_val[rhs] >= 1 {
                                     return true
+                                }
+                            } else {
+                                if op == TK_LT {
+                                    if a.ex_kind[lhs] == EX_INT && a.ex_kind[rhs] == EX_VAR && a.ex_name_ln[rhs] == vln && a.ex_name_h[rhs] == vh {
+                                        return true
+                                    }
+                                } else {
+                                    if op == TK_LE {
+                                        if a.ex_kind[lhs] == EX_INT && a.ex_val[lhs] >= 1 && a.ex_kind[rhs] == EX_VAR && a.ex_name_ln[rhs] == vln && a.ex_name_h[rhs] == vh {
+                                            return true
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -584,7 +608,17 @@ fn req_proves_nonzero(a: &AstBuf, fi: U32, rhs_id: U32) -> Bool {
 }
 
 fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vsty: &[U32; 32], vety: &[U32; 32], vcnt: U32) -> U32 {
-    let ei: U32 = ex % EXPR_CAP
+    let cur = ex
+    let hops: U32 = 0
+    while hops < 4 {
+        let hi_i: U32 = cur % EXPR_CAP
+        if a.ex_kind[hi_i] != EX_IF {
+            break
+        }
+        cur = a.ex_rhs[hi_i]
+        hops += 1
+    }
+    let ei: U32 = cur % EXPR_CAP
     let k = a.ex_kind[ei]
     if k == EX_ENUM_VAL {
         return resolve_enum(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
@@ -634,7 +668,17 @@ fn var_wrap_ty(ln_arr: &[U32; 32], h_arr: &[U64; 32], w_arr: &[U32; 32], cnt: U3
 }
 
 fn expr_wrap_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vwrap: &[U32; 32], vcnt: U32) -> U32 {
-    let ei: U32 = ex % EXPR_CAP
+    let cur = ex
+    let hops: U32 = 0
+    while hops < 4 {
+        let hi_i: U32 = cur % EXPR_CAP
+        if a.ex_kind[hi_i] != EX_IF {
+            break
+        }
+        cur = a.ex_rhs[hi_i]
+        hops += 1
+    }
+    let ei: U32 = cur % EXPR_CAP
     let k = a.ex_kind[ei]
     if k == EX_WRAP {
         let op = a.ex_op[ei]
@@ -708,6 +752,21 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
                 stk_bln[sp] = cur_bln
                 stk_bh[sp] = cur_bh
                 sp += 1
+            }
+            continue
+        }
+        if k == EX_IF {
+            if sp + 3 <= 128 {
+                stack[sp] = a.ex_argc[idx]
+                stk_bln[sp] = cur_bln
+                stk_bh[sp] = cur_bh
+                stack[sp + 1] = a.ex_rhs[idx]
+                stk_bln[sp + 1] = cur_bln
+                stk_bh[sp + 1] = cur_bh
+                stack[sp + 2] = a.ex_lhs[idx]
+                stk_bln[sp + 2] = cur_bln
+                stk_bh[sp + 2] = cur_bh
+                sp += 3
             }
             continue
         }

@@ -288,6 +288,8 @@ pub const EX_TRY: U32 = 15
 
 pub const EX_ARR_LIT: U32 = 16
 
+pub const EX_IF: U32 = 17
+
 pub const WRAP_NONE: U32 = 0
 
 pub const WRAP_RESULT: U32 = 1
@@ -359,6 +361,12 @@ const OP_INDEX: U32 = 904
 const OP_MATCH_SCRUT: U32 = 905
 
 const OP_MATCH_ARM: U32 = 906
+
+const OP_IF_COND: U32 = 907
+
+const OP_IF_THEN: U32 = 908
+
+const OP_IF_ELSE: U32 = 909
 
 const BK_FN: U32 = 1
 
@@ -624,6 +632,10 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
     let m_cur_enh: U64 = 0
     let m_cur_vast: U32 = 0
     let m_cur_valn: U32 = 0
+    let isp: U32 = 0
+    let if_cond: [U32; 4] = [0; 4]
+    let if_then: [U32; 4] = [0; 4]
+    let if_phase: [U32; 4] = [0; 4]
     let expect_primary = true
     loop {
         let k = peek(t, a)
@@ -743,6 +755,20 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 msp = 1
                 m_in_scrut = true
                 op_stk[osp] = OP_MATCH_SCRUT
+                osp += 1
+                expect_primary = true
+                continue
+            }
+            if k == TK_KW_IF {
+                if isp >= 4 || osp >= 32 {
+                    return Err(ERR_PARSE_CAP)
+                }
+                a.pos += 1
+                if_cond[isp] = 0
+                if_then[isp] = 0
+                if_phase[isp] = 1
+                isp += 1
+                op_stk[osp] = OP_IF_COND
                 osp += 1
                 expect_primary = true
                 continue
@@ -1015,7 +1041,7 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
             }
             return Err(ERR_PARSE_SYNTAX)
         }
-        if k == TK_LBRACE && m_in_scrut {
+        if k == TK_LBRACE && (m_in_scrut || isp > 0 && if_phase[isp - 1] == 1) {
             while osp > 0 && op_stk[osp - 1] < OP_LPAREN {
                 let top = op_stk[osp - 1]
                 osp -= 1
@@ -1025,7 +1051,22 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 }
                 vsp = unwrap_u32(rr)
             }
-            if osp == 0 || op_stk[osp - 1] != OP_MATCH_SCRUT || vsp == 0 {
+            if osp == 0 || vsp == 0 {
+                return Err(ERR_PARSE_SYNTAX)
+            }
+            if op_stk[osp - 1] == OP_IF_COND {
+                if isp == 0 || if_phase[isp - 1] != 1 {
+                    return Err(ERR_PARSE_SYNTAX)
+                }
+                if_cond[isp - 1] = val_stk[vsp - 1]
+                vsp -= 1
+                if_phase[isp - 1] = 2
+                op_stk[osp - 1] = OP_IF_THEN
+                a.pos += 1
+                expect_primary = true
+                continue
+            }
+            if op_stk[osp - 1] != OP_MATCH_SCRUT {
                 return Err(ERR_PARSE_SYNTAX)
             }
             op_stk[osp - 1] = OP_MATCH_ARM
@@ -1411,7 +1452,7 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
             expect_primary = true
             continue
         }
-        if k == TK_RBRACE && (slsp > 0 || msp > 0 && !m_in_scrut) {
+        if k == TK_RBRACE && (slsp > 0 || msp > 0 && !m_in_scrut || isp > 0 && (if_phase[isp - 1] == 2 || if_phase[isp - 1] == 3)) {
             while osp > 0 && op_stk[osp - 1] < OP_LPAREN {
                 let top = op_stk[osp - 1]
                 osp -= 1
@@ -1423,6 +1464,63 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
             }
             if osp == 0 || vsp == 0 {
                 return Err(ERR_PARSE_SYNTAX)
+            }
+            if op_stk[osp - 1] == OP_IF_THEN {
+                if isp == 0 || if_phase[isp - 1] != 2 {
+                    return Err(ERR_PARSE_SYNTAX)
+                }
+                if_then[isp - 1] = val_stk[vsp - 1]
+                vsp -= 1
+                a.pos += 1
+                if peek(t, a) != TK_KW_ELSE {
+                    return Err(ERR_PARSE_SYNTAX)
+                }
+                a.pos += 1
+                if peek(t, a) == TK_LBRACE {
+                    a.pos += 1
+                    if_phase[isp - 1] = 3
+                    op_stk[osp - 1] = OP_IF_ELSE
+                    expect_primary = true
+                    continue
+                }
+                if peek(t, a) == TK_KW_IF {
+                    if_phase[isp - 1] = 4
+                    op_stk[osp - 1] = OP_IF_ELSE
+                    expect_primary = true
+                    continue
+                }
+                return Err(ERR_PARSE_SYNTAX)
+            }
+            if op_stk[osp - 1] == OP_IF_ELSE {
+                if isp == 0 || if_phase[isp - 1] != 3 {
+                    return Err(ERR_PARSE_SYNTAX)
+                }
+                a.pos += 1
+                osp -= 1
+                let else_ex = val_stk[vsp - 1]
+                vsp -= 1
+                isp -= 1
+                let ir = push_expr(a, EX_IF, 0, if_cond[isp], if_then[isp], 0, 0, 0, 0, else_ex)
+                if is_err_u32(ir) {
+                    return ir
+                }
+                let cur_if = unwrap_u32(ir)
+                while isp > 0 && if_phase[isp - 1] == 4 && osp > 0 && op_stk[osp - 1] == OP_IF_ELSE {
+                    osp -= 1
+                    isp -= 1
+                    let pr = push_expr(a, EX_IF, 0, if_cond[isp], if_then[isp], 0, 0, 0, 0, cur_if)
+                    if is_err_u32(pr) {
+                        return pr
+                    }
+                    cur_if = unwrap_u32(pr)
+                }
+                if vsp >= 32 {
+                    return Err(ERR_PARSE_CAP)
+                }
+                val_stk[vsp] = cur_if
+                vsp += 1
+                expect_primary = false
+                continue
             }
             if op_stk[osp - 1] == OP_MATCH_ARM {
                 if a.ma_count >= MATCH_ARM_CAP {
