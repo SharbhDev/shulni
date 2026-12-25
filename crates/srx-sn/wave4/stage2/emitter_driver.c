@@ -100,6 +100,26 @@ static int run_self_tests(void) {
         return 1;
     }
 
+    /* Overflow saturation in alignment, layout push, and frame byte totals. */
+    if (sn_emit_align_up(UINT32_MAX - 1u, 8u) != UINT32_MAX) {
+        fprintf(stderr, "emit_align_up overflow wrapped\n");
+        return 1;
+    }
+    srx_EmitLayoutPod_t max_lay = { UINT32_MAX - 2u, 4u, UINT32_MAX, 0u };
+    max_lay = sn_emit_layout_push_field(max_lay, SRX_SNTYPEKIND_TYU64);
+    if (max_lay.size != UINT32_MAX || max_lay.field_count != UINT32_MAX) {
+        fprintf(stderr, "emit_layout_push_field overflow wrapped\n");
+        return 1;
+    }
+    srx_EmitFramePod_t max_fr = sn_emit_frame_init(1u, 0u);
+    max_fr = sn_emit_frame_push_local(max_fr, UINT32_MAX - 8u);
+    max_fr = sn_emit_frame_push_local(max_fr, 64u);
+    max_fr = sn_emit_frame_overlap_subframe(max_fr, 128u);
+    if (max_fr.frame_bytes != UINT32_MAX || sn_emit_frame_total_bytes(max_fr) != UINT32_MAX) {
+        fprintf(stderr, "emit_frame overflow wrapped\n");
+        return 1;
+    }
+
     /* 4. Negative and boundary lowering guards. */
     if (sn_emit_validate_fn_lowering(0u, 1023u, 127u, 1u, 0u) != SRX_EMITERRCODE_EMITOK
         || sn_emit_validate_fn_lowering(0u, 0u, 0u, 2u, 0u) != SRX_EMITERRCODE_EMITABIVERSIONMISMATCH
