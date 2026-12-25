@@ -18,7 +18,7 @@ imports = ["lex", "parse"]
 [[module]]
 name = "lex"
 path = "src/lex.sn"
-sha256 = "d8fb4749a57fc933a2ca37db640f778f1d457bc44dac2922e3f6e065ec20a791"
+sha256 = "bd0a2e585d4c495ee540c918f0ba06013cb70b33ccd77ee6cba17245a2404f00"
 imports = []
 
 [[module]]

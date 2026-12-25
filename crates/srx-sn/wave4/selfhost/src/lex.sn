@@ -448,11 +448,16 @@ fn push_tok(t: &mut TokBuf, kind: U32, start: U32, len: U32, h: U64, val: U64) -
 
 pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
     t.count = 0
+    let limit: U32 = if s.len > SRC_CAP {
+        SRC_CAP
+    } else {
+        s.len
+    }
     let i: U32 = 0
-    while i < s.len {
+    while i < limit {
         let b0 = s.bytes[i]
         let b1: U8 = 0
-        if i + 1 < s.len {
+        if i + 1 < limit {
             b1 = s.bytes[i + 1]
         }
         if is_ws(b0) {
@@ -460,7 +465,7 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
             continue
         }
         if b0 == 47 && b1 == 47 {
-            while i < s.len && s.bytes[i] != 10 {
+            while i < limit && s.bytes[i] != 10 {
                 i += 1
             }
             continue
@@ -468,7 +473,7 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
         if is_alpha(b0) {
             let st = i
             let h: U64 = 0
-            while i < s.len && is_alnum(s.bytes[i]) {
+            while i < limit && is_alnum(s.bytes[i]) {
                 h = m61_hash_step(h, s.bytes[i])
                 i += 1
             }
@@ -486,10 +491,10 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
         if is_digit(b0) {
             let st = i
             let v: U64 = 0
-            if b0 == 48 && i + 1 < s.len && (s.bytes[i + 1] == 120 || s.bytes[i + 1] == 88) {
+            if b0 == 48 && i + 1 < limit && (s.bytes[i + 1] == 120 || s.bytes[i + 1] == 88) {
                 i += 2
                 let ndig: U32 = 0
-                while i < s.len {
+                while i < limit {
                     if s.bytes[i] == 95 {
                         i += 1
                         continue
@@ -497,6 +502,9 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
                     let hd = hex_digit_val(s.bytes[i])
                     if hd == 255 {
                         break
+                    }
+                    if v > 1152921504606846975 {
+                        return ERR_LEX_OVERFLOW
                     }
                     let hdv: U64 = hd
                     v = v * 16 + hdv
@@ -507,16 +515,19 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
                     return ERR_LEX_CHAR
                 }
             } else {
-                if b0 == 48 && i + 1 < s.len && (s.bytes[i + 1] == 98 || s.bytes[i + 1] == 66) {
+                if b0 == 48 && i + 1 < limit && (s.bytes[i + 1] == 98 || s.bytes[i + 1] == 66) {
                     i += 2
                     let ndig: U32 = 0
-                    while i < s.len {
+                    while i < limit {
                         if s.bytes[i] == 95 {
                             i += 1
                             continue
                         }
                         if s.bytes[i] != 48 && s.bytes[i] != 49 {
                             break
+                        }
+                        if v > 9223372036854775807 {
+                            return ERR_LEX_OVERFLOW
                         }
                         let bd: U64 = s.bytes[i] - 48
                         v = v * 2 + bd
@@ -527,12 +538,15 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
                         return ERR_LEX_CHAR
                     }
                 } else {
-                    while i < s.len && (is_digit(s.bytes[i]) || s.bytes[i] == 95) {
+                    while i < limit && (is_digit(s.bytes[i]) || s.bytes[i] == 95) {
                         if s.bytes[i] == 95 {
                             i += 1
                             continue
                         }
                         let d: U64 = s.bytes[i] - 48
+                        if v > 1844674407370955161 || v == 1844674407370955161 && d > 5 {
+                            return ERR_LEX_OVERFLOW
+                        }
                         v = v * 10 + d
                         i += 1
                     }
@@ -653,5 +667,5 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
         }
         i += adv
     }
-    push_tok(t, TK_EOF, s.len, 0, 0, 0)
+    push_tok(t, TK_EOF, limit, 0, 0, 0)
 }
