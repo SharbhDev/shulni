@@ -188,7 +188,7 @@ pub fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
         diff |= a[i] ^ b[i];
         i += 1;
     }
-    diff == 0
+    core::hint::black_box(diff) == 0
 }
 
 pub const PQC_ENVELOPE_MAGIC: [u8; 4] = *b"SRXP";
@@ -299,8 +299,14 @@ impl PqcEnvelopeHeader {
         }
     }
 
-    /// Encodes the header into 24 deterministic little-endian bytes.
+    /// Encodes a validated header into 24 deterministic little-endian bytes.
     pub fn encode(&self, out: &mut [u8]) -> Result<usize, CryptoError> {
+        if self.magic != PQC_ENVELOPE_MAGIC
+            || (self.version != PQC_ENVELOPE_VERSION_V1 && self.version != PQC_ENVELOPE_VERSION_V2)
+        {
+            return Err(CryptoError::InvalidEnvelopeVersion);
+        }
+        let _ = CryptoSuite::from_wire_id(self.suite_id)?;
         if out.len() < PQC_ENVELOPE_HEADER_BYTES {
             return Err(CryptoError::BufferTooSmall);
         }
@@ -509,7 +515,11 @@ impl<'a> DomainTag<'a> {
     /// Validates and wraps a printable ASCII domain tag (`1..=64` bytes).
     pub const fn new(tag: &'a str) -> Result<Self, CryptoError> {
         let bytes = tag.as_bytes();
-        if bytes.is_empty() || bytes.len() > 64 {
+        if bytes.is_empty()
+            || bytes.len() > 64
+            || bytes[0] == b' '
+            || bytes[bytes.len() - 1] == b' '
+        {
             return Err(CryptoError::InvalidDomainTag);
         }
         let mut i = 0usize;
@@ -689,4 +699,48 @@ pub trait PqcEngine {
         a: &Secret<SharedSecret>,
         b: &Secret<SharedSecret>,
     ) -> Result<bool, CryptoError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn envelope_header_encode_rejects_invalid_magic_version_or_suite() {
+        let mut out = [0u8; PQC_ENVELOPE_HEADER_BYTES];
+        let mut bad_magic = PqcEnvelopeHeader::new(CryptoSuite::XWing, 1, 0, 16);
+        bad_magic.magic = *b"BAD!";
+        assert_eq!(
+            bad_magic.encode(&mut out),
+            Err(CryptoError::InvalidEnvelopeVersion)
+        );
+
+        let mut bad_ver = PqcEnvelopeHeader::new(CryptoSuite::XWing, 1, 0, 16);
+        bad_ver.version = 99;
+        assert_eq!(
+            bad_ver.encode(&mut out),
+            Err(CryptoError::InvalidEnvelopeVersion)
+        );
+
+        let mut bad_suite = PqcEnvelopeHeader::new(CryptoSuite::XWing, 1, 0, 16);
+        bad_suite.suite_id = 0;
+        assert_eq!(
+            bad_suite.encode(&mut out),
+            Err(CryptoError::DowngradeRejected)
+        );
+    }
+
+    #[test]
+    fn domain_tag_rejects_leading_and_trailing_spaces() {
+        assert_eq!(
+            DomainTag::new(" leading"),
+            Err(CryptoError::InvalidDomainTag)
+        );
+        assert_eq!(
+            DomainTag::new("trailing "),
+            Err(CryptoError::InvalidDomainTag)
+        );
+        assert_eq!(DomainTag::new("   "), Err(CryptoError::InvalidDomainTag));
+        assert!(DomainTag::new("srx.domain.v1").is_ok());
+    }
 }
