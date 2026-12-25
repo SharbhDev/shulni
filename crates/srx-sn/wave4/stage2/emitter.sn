@@ -88,12 +88,24 @@ pub fn emit_ty_align(ty_kind: U32) -> U32 ! {} {
 }
 
 @no_trap
+fn sat_add_u32(a: U32, b: U32) -> U32 ! {} {
+    let a64: U64 = a
+    let b64: U64 = b
+    let sum: U64 = a64 + b64
+    if sum > 4294967295 {
+        4294967295
+    } else {
+        sum & 4294967295
+    }
+}
+
+@no_trap
 pub fn emit_align_up(offset: U32, align: U32) -> U32 ! {} requires align > 1 else offset {
     let rem = offset % align
     if rem == 0 {
         offset
     } else {
-        offset + align - rem
+        sat_add_u32(offset, align - rem)
     }
 }
 
@@ -117,7 +129,7 @@ pub fn emit_layout_push_field(layout: EmitLayoutPod, ty_kind: U32) -> EmitLayout
     } else {
         layout.align
     }
-    EmitLayoutPod { size: off + f_size, align: next_align, field_count: layout.field_count + 1, pad0: 0 }
+    EmitLayoutPod { size: sat_add_u32(off, f_size), align: next_align, field_count: sat_add_u32(layout.field_count, 1), pad0: 0 }
 }
 
 @no_trap
@@ -138,7 +150,7 @@ pub fn emit_frame_init(has_yield: Bool, is_crypto_leaf: Bool) -> EmitFramePod ! 
 
 @no_trap
 pub fn emit_frame_push_local(frame: EmitFramePod, bytes: U32) -> EmitFramePod ! {} {
-    EmitFramePod { frame_bytes: frame.frame_bytes + bytes, union_max_bytes: frame.union_max_bytes, has_yield: frame.has_yield, is_crypto_leaf: frame.is_crypto_leaf, pad0: 0, switch_cases: frame.switch_cases }
+    EmitFramePod { frame_bytes: sat_add_u32(frame.frame_bytes, bytes), union_max_bytes: frame.union_max_bytes, has_yield: frame.has_yield, is_crypto_leaf: frame.is_crypto_leaf, pad0: 0, switch_cases: frame.switch_cases }
 }
 
 @no_trap
@@ -153,7 +165,7 @@ pub fn emit_frame_overlap_subframe(frame: EmitFramePod, callee_bytes: U32) -> Em
 
 @no_trap
 pub fn emit_frame_total_bytes(frame: EmitFramePod) -> U32 ! {} {
-    frame.frame_bytes + frame.union_max_bytes
+    sat_add_u32(frame.frame_bytes, frame.union_max_bytes)
 }
 
 @no_trap
