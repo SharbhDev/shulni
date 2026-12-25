@@ -447,34 +447,165 @@ fn mechanical_edits_for_diagnostic(d: &frontend::Diagnostic, src: &str) -> Vec<T
     }]
 }
 
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn byte_to_line_col(src: &str, byte_offset: usize) -> (usize, usize) {
+    let mut line = 1usize;
+    let mut col = 1usize;
+    for b in src.as_bytes().iter().take(byte_offset.min(src.len())) {
+        if *b == b'\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
+}
+
+/// Scanner-aware pre-parse mechanical repairs for high-frequency Rust-transfer syntax traps.
+///
+/// Skips `//` line comments and `"..."` string literals so prose and literals stay unchanged.
+pub fn build_preparse_mechanical_repairs(src: &str) -> Vec<RepairItem> {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut repairs = Vec::new();
+
+    while i < len {
+        // Skip // line comments.
+        if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Skip double-quoted string literals (respecting backslash escapes).
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(len);
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+
+        // 1. `let mut <ident>` -> `let <ident>`
+        if bytes[i..].starts_with(b"let") {
+            let left_ok = i == 0 || !is_ident_byte(bytes[i - 1]);
+            let after_let = i + 3;
+            let right_let_ok = after_let < len && bytes[after_let].is_ascii_whitespace();
+            if left_ok && right_let_ok {
+                let mut j = after_let;
+                while j < len && matches!(bytes[j], b' ' | b'\t') {
+                    j += 1;
+                }
+                if bytes[j..].starts_with(b"mut") {
+                    let after_mut = j + 3;
+                    if after_mut < len && matches!(bytes[after_mut], b' ' | b'\t') {
+                        let mut k = after_mut;
+                        while k < len && matches!(bytes[k], b' ' | b'\t') {
+                            k += 1;
+                        }
+                        if k < len && is_ident_byte(bytes[k]) {
+                            let (line, col) = byte_to_line_col(src, i);
+                            repairs.push(RepairItem {
+                                code: "MECH_LET_MUT".to_owned(),
+                                line,
+                                col,
+                                fn_name: String::new(),
+                                handle: "@file".to_owned(),
+                                fix_kind: FixKind::Mechanical,
+                                action: "remove_mut_keyword".to_owned(),
+                                message: "Remove 'mut' from let binding (bindings are mutable by default)."
+                                    .to_owned(),
+                                edits: vec![TextEdit {
+                                    start_byte: i,
+                                    end_byte: k,
+                                    replacement: "let ".to_owned(),
+                                    applicability: "machine_applicable",
+                                }],
+                            });
+                            i = k;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. `-> ()` -> `-> Unit`
+        if bytes[i..].starts_with(b"->") {
+            let mut j = i + 2;
+            while j < len && matches!(bytes[j], b' ' | b'\t') {
+                j += 1;
+            }
+            if bytes[j..].starts_with(b"()") {
+                let end = j + 2;
+                let (line, col) = byte_to_line_col(src, i);
+                repairs.push(RepairItem {
+                    code: "MECH_UNIT_TYPE".to_owned(),
+                    line,
+                    col,
+                    fn_name: String::new(),
+                    handle: "@file".to_owned(),
+                    fix_kind: FixKind::Mechanical,
+                    action: "replace_unit_type".to_owned(),
+                    message: "Replace '-> ()' return type with '-> Unit'.".to_owned(),
+                    edits: vec![TextEdit {
+                        start_byte: i,
+                        end_byte: end,
+                        replacement: "-> Unit".to_owned(),
+                        applicability: "machine_applicable",
+                    }],
+                });
+                i = end;
+                continue;
+            }
+        }
+
+        i += 1;
+    }
+
+    repairs
+}
+
 /// Builds a non-destructive repair plan covering syntax, formatting, and IR invariants.
 pub fn build_fix_plan(file: &str, src: &str) -> Vec<RepairItem> {
     let ast = match frontend::parse_module(file, src) {
         Ok(ast) => ast,
         Err(errs) => {
-            return errs
-                .into_iter()
-                .enumerate()
-                .map(|(idx, d)| {
-                    let action = if matches!(d.fix_kind, FixKind::Mechanical) {
-                        "syntax_repair"
-                    } else {
-                        "manual_review"
-                    };
-                    let edits = mechanical_edits_for_diagnostic(&d, src);
-                    RepairItem {
-                        code: d.code,
-                        line: d.span.line,
-                        col: d.span.col,
-                        fn_name: d.fn_name,
-                        handle: format!("@fn:{idx}"),
-                        fix_kind: d.fix_kind,
-                        action: action.to_owned(),
-                        message: d.message,
-                        edits,
-                    }
-                })
-                .collect();
+            let mut repairs = build_preparse_mechanical_repairs(src);
+            for (idx, d) in errs.into_iter().enumerate() {
+                let action = if matches!(d.fix_kind, FixKind::Mechanical) {
+                    "syntax_repair"
+                } else {
+                    "manual_review"
+                };
+                let edits = mechanical_edits_for_diagnostic(&d, src);
+                repairs.push(RepairItem {
+                    code: d.code,
+                    line: d.span.line,
+                    col: d.span.col,
+                    fn_name: d.fn_name,
+                    handle: format!("@fn:{idx}"),
+                    fix_kind: d.fix_kind,
+                    action: action.to_owned(),
+                    message: d.message,
+                    edits,
+                });
+            }
+            return repairs;
         }
     };
 
@@ -760,5 +891,26 @@ mod tests {
         let json = render_fix_plan_json("secret.sn", &items);
         assert!(json.contains("[REDACTED:K-INV-12]"));
         assert!(!json.contains("canary123456"));
+    }
+
+    #[test]
+    fn preparse_mechanical_fixes_repair_let_mut_and_unit_skipping_strings_and_comments()
+    -> Result<(), String> {
+        let broken = "\
+// let mut ignored: U64 = 0 -> ()
+pub fn noop(x: U64) -> () ! {} {
+    let mut acc: U64 = x
+    let note: Str = \"let mut kept -> ()\"
+    acc += 1
+}
+";
+        let (fixed, applied, _skipped) = apply_mechanical_fixes("trap.sn", broken)?;
+        assert!(applied >= 2, "expected >= 2 edits, got {applied}");
+        assert!(fixed.contains("// let mut ignored: U64 = 0 -> ()"));
+        assert!(fixed.contains("\"let mut kept -> ()\""));
+        assert!(fixed.contains("-> Unit"));
+        assert!(!fixed.contains("let mut acc"));
+        crate::check_source("trap.sn", &fixed).map_err(|e| format!("{e:?}"))?;
+        Ok(())
     }
 }

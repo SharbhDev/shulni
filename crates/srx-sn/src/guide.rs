@@ -45,8 +45,10 @@ rules:
   effect_fn: \"@no_trap pub fn read_id(fd: U32) -> U32 ! {Io} requires fd > 0 else 0 ensures result >= 0 { fd }\"
   effect_rule: \"Use ! {} for pure fns; inside ! {...} ONLY list from [Alloc, BlockFfi, Entropy, Io, PqcKem, PqcSign, Task, Timer], then write { body }\"
   bindings_rule: \"Variables are mutable by default: write let x: U64 = 0, NEVER let mut x = 0\"
+  contracts_rule: \"requires/ensures predicates MUST be pure expressions (operators/fields/idents only; NEVER call functions or methods inside requires/ensures)\"
+  extern_rule: \"extern fn declarations have NO { body }; @allow_secret is valid ONLY on bodyless extern fn\"
   imports_rule: \"Standalone .sn files need no use; import ONLY exact listed sn_base/sn_sys items one per line (NEVER invent sn_sys::drm, ArenaSlice::new, or Bytes::new; NEVER import builtins Secret/Handle/Bytes; NEVER write use a::{b, c})\"
-  types_rule: \"ArenaSlice, FrameArena, SlabPool are non-generic builtins; declare other custom struct/enum/const locally or import via use; NEVER write &[T], [T], (), tuples, or lowercase types (u8/u32/bool); @allow_secret is valid ONLY on extern fn\"
+  types_rule: \"ArenaSlice, FrameArena, SlabPool are non-generic builtins; declare other custom struct/enum/const locally or import via use; NEVER write () or (A, B) tuples (use Unit); NEVER write [T] or &[T] (use [T; N] or ArenaSlice); NEVER write 'as' casts or lowercase types (u8/u32/bool)\"
   methods_rule: \"Only Handle<T> has methods (.index(), .generation(), .is_valid()); use free functions or match, NEVER .len(), .is_ok(), .is_err(), .unwrap()\"
   no_trap_rule: \"Mark a fn @no_trap ONLY when every callee is also @no_trap (omit @no_trap when calling extern or helper fns)\"
   forbidden: [async, await, unsafe, macro, dyn, yield, goto, setjmp]
@@ -898,6 +900,7 @@ schema_version: 1
 topic: crypto
 crate: sn-base
 summary: \"PQC suite metadata and SN-INV-01 affine Secret<T> guard rails (Secret<T> and ct_eq are builtins; never import them).\"
+invariants: \"@allow_secret applies ONLY to bodyless extern fn declarations; NEVER add { body } to extern fn.\"
 ",
             );
             for line in CRYPTO_INDEX_LINES {
@@ -909,6 +912,7 @@ summary: \"PQC suite metadata and SN-INV-01 affine Secret<T> guard rails (Secret
 example: |
   @allow_secret
   extern fn kem_op(h: Secret<Bytes>) -> U64 ! {PqcKem}
+
   pub fn eq(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool ! {} { ct_eq(a, b) }
 ",
             );

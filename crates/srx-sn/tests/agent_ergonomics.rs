@@ -119,3 +119,48 @@ pub fn bad() -> U64 ! {} {
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn fix_cli_repairs_let_mut_and_unit_return_into_checkable_sn() -> Result<(), String> {
+    let dir = unique_dir("preparse");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join("rusty.sn");
+    let src = "\
+// let mut comment: U64 = 0 -> ()
+pub fn demo(x: U64) -> () ! {} {
+    let mut y: U64 = x
+    let s: Str = \"let mut str -> ()\"
+    y += 1
+}
+";
+    fs::write(&file, src).map_err(|e| e.to_string())?;
+
+    let fix_out = Command::new(srx_sn_bin())
+        .args(["fix", "--json"])
+        .arg(&file)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(fix_out.status.success());
+    let fix_str = String::from_utf8_lossy(&fix_out.stdout);
+    assert!(fix_str.contains("\"changed\":true"));
+
+    let updated = fs::read_to_string(&file).map_err(|e| e.to_string())?;
+    assert!(updated.contains("// let mut comment: U64 = 0 -> ()"));
+    assert!(updated.contains("\"let mut str -> ()\""));
+    assert!(updated.contains("-> Unit"));
+    assert!(!updated.contains("let mut y"));
+
+    let check_out = Command::new(srx_sn_bin())
+        .args(["check"])
+        .arg(&file)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        check_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
