@@ -1,21 +1,48 @@
+pub enum AgentPhase {
+    Idle,
+    Planning,
+    Executing,
+    AwaitingApproval,
+    Completed,
+    Halted,
+}
+
 pub struct AgentSession {
     session_id: U64,
     remaining_fuel: U32,
     policy_allow_mask: U64,
     committed_batches: U32,
+    phase: AgentPhase,
+    journal_seq: U32,
 }
 
 pub enum AgentError {
     BatchTooLarge,
     PolicyDenied,
     FuelExhausted,
+    InvalidTransition,
+    JournalFull,
+    JournalSequenceMismatch,
 }
 
 pub const MAX_CAS_BATCH_K: U32 = 4
+pub const MAX_JOURNAL_STEPS: U32 = 256
 
 @no_trap
 pub fn agent_new(session_id: U64, fuel: U32, policy_allow_mask: U64) -> AgentSession ! {} {
-    AgentSession { session_id: session_id, remaining_fuel: fuel, policy_allow_mask: policy_allow_mask, committed_batches: 0 }
+    AgentSession { session_id: session_id, remaining_fuel: fuel, policy_allow_mask: policy_allow_mask, committed_batches: 0, phase: AgentPhase::Idle, journal_seq: 0 }
+}
+
+@no_trap
+pub fn agent_phase_code(p: AgentPhase) -> U32 ! {} {
+    match p {
+        AgentPhase::Idle => 0,
+        AgentPhase::Planning => 1,
+        AgentPhase::Executing => 2,
+        AgentPhase::AwaitingApproval => 3,
+        AgentPhase::Completed => 4,
+        AgentPhase::Halted => 5,
+    }
 }
 
 @no_trap
@@ -32,4 +59,32 @@ pub fn agent_commit_cas_batch(a: &mut AgentSession, batch_k: U32, fuel_cost: U32
     a.remaining_fuel -= fuel_cost
     a.committed_batches += 1
     Ok(a.committed_batches)
+}
+
+@no_trap
+pub fn agent_transition_phase(a: &mut AgentSession, next_phase: AgentPhase) -> Result<U32, AgentError> ! {} {
+    let cur = agent_phase_code(a.phase)
+    let nxt = agent_phase_code(next_phase)
+    let ok = if cur == 0 {
+        nxt == 1 || nxt == 5
+    } else if cur == 1 {
+        nxt == 2 || nxt == 5
+    } else if cur == 2 {
+        nxt == 3 || nxt == 4 || nxt == 5
+    } else if cur == 3 {
+        nxt == 2 || nxt == 5
+    } else {
+        false
+    }
+    if !ok {
+        return Err(AgentError::InvalidTransition)
+    }
+    a.phase = next_phase
+    Ok(nxt)
+}
+
+@no_trap
+pub fn agent_record_journal_step(a: &mut AgentSession, expected_seq: U32) -> Result<U32, AgentError> ! {} requires expected_seq == a.journal_seq else Err(AgentError::JournalSequenceMismatch) requires a.journal_seq < MAX_JOURNAL_STEPS else Err(AgentError::JournalFull) {
+    a.journal_seq += 1
+    Ok(a.journal_seq)
 }

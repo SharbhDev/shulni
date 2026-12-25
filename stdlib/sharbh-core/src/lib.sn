@@ -1,9 +1,14 @@
 pub use agent::AgentError
+pub use agent::AgentPhase
 pub use agent::AgentSession
 pub use agent::MAX_CAS_BATCH_K
+pub use agent::MAX_JOURNAL_STEPS
 pub use agent::agent_authorize_tool
 pub use agent::agent_commit_cas_batch
 pub use agent::agent_new
+pub use agent::agent_phase_code
+pub use agent::agent_record_journal_step
+pub use agent::agent_transition_phase
 pub use editor::EDITOR_MAX_BATCH
 pub use editor::EditorBufferState
 pub use editor::EditorEditOp
@@ -199,6 +204,21 @@ pub fn sharbh_core_parity_suite() -> U32 ! {} {
     }
     if agent.remaining_fuel != 75 || agent.committed_batches != 1 {
         return 44
+    }
+    if !is_err_agent(agent_transition_phase(&mut agent, AgentPhase::Executing)) {
+        return 45
+    }
+    if is_err_agent(agent_transition_phase(&mut agent, AgentPhase::Planning)) {
+        return 46
+    }
+    if is_err_agent(agent_transition_phase(&mut agent, AgentPhase::Executing)) {
+        return 47
+    }
+    if is_err_agent(agent_record_journal_step(&mut agent, 0)) {
+        return 48
+    }
+    if !is_err_agent(agent_record_journal_step(&mut agent, 0)) {
+        return 49
     }
     let vcs = vcs_new()
     if !is_err_vcs(vcs_open_worktree(&mut vcs, 1, 1)) {
