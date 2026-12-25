@@ -41,10 +41,28 @@ uint64_t timer_tick(void) {
 
 static uint64_t now_ns(void) {
     struct timespec ts;
-    if (timespec_get(&ts, TIME_UTC) == 0) {
+    uint64_t sec = 0u;
+    uint64_t nsec = 0u;
+    if (timespec_get(&ts, TIME_UTC) == 0 || ts.tv_sec < 0 || ts.tv_nsec < 0) {
         return 0u;
     }
-    return ((uint64_t)ts.tv_sec * 1000000000ull) + (uint64_t)ts.tv_nsec;
+    sec = (uint64_t)ts.tv_sec;
+    nsec = (uint64_t)ts.tv_nsec;
+    if (sec > (UINT64_MAX - nsec) / 1000000000ull) {
+        return UINT64_MAX;
+    }
+    return (sec * 1000000000ull) + nsec;
+}
+
+static size_t pct_idx(size_t count, unsigned pct) {
+    uint64_t idx = ((uint64_t)count * (uint64_t)pct) / 100ull;
+    if (count == 0u) {
+        return 0u;
+    }
+    if (idx >= (uint64_t)count) {
+        return count - 1u;
+    }
+    return (size_t)idx;
 }
 
 #if defined(SRX_ENABLE_ARM64_CYCLES) && defined(__aarch64__) && !defined(__STRICT_ANSI__)
@@ -87,6 +105,12 @@ int main(void) {
                 (unsigned long long)g_emitted,
                 (unsigned long long)g_ticks);
         return 1;
+    }
+
+    if ((uint64_t)(SRX_BENCH_ITERS) == 0ull ||
+        (uint64_t)(SRX_BENCH_ITERS) > (uint64_t)(SIZE_MAX / sizeof(uint64_t))) {
+        fprintf(stderr, "invalid SRX_BENCH_ITERS\n");
+        return 2;
     }
 
     c11_ns = (uint64_t *)malloc((size_t)SRX_BENCH_ITERS * sizeof(uint64_t));
@@ -135,15 +159,16 @@ int main(void) {
     qsort(sn_ns, (size_t)SRX_BENCH_ITERS, sizeof(uint64_t), cmp_u64);
 
     {
-        uint64_t c_p50 = c11_ns[((size_t)SRX_BENCH_ITERS * 50u) / 100u];
-        uint64_t c_p95 = c11_ns[((size_t)SRX_BENCH_ITERS * 95u) / 100u];
-        uint64_t c_p99 = c11_ns[((size_t)SRX_BENCH_ITERS * 99u) / 100u];
-        uint64_t w_p50 = sw_ns[((size_t)SRX_BENCH_ITERS * 50u) / 100u];
-        uint64_t w_p95 = sw_ns[((size_t)SRX_BENCH_ITERS * 95u) / 100u];
-        uint64_t w_p99 = sw_ns[((size_t)SRX_BENCH_ITERS * 99u) / 100u];
-        uint64_t s_p50 = sn_ns[((size_t)SRX_BENCH_ITERS * 50u) / 100u];
-        uint64_t s_p95 = sn_ns[((size_t)SRX_BENCH_ITERS * 95u) / 100u];
-        uint64_t s_p99 = sn_ns[((size_t)SRX_BENCH_ITERS * 99u) / 100u];
+        size_t iters = (size_t)SRX_BENCH_ITERS;
+        uint64_t c_p50 = c11_ns[pct_idx(iters, 50u)];
+        uint64_t c_p95 = c11_ns[pct_idx(iters, 95u)];
+        uint64_t c_p99 = c11_ns[pct_idx(iters, 99u)];
+        uint64_t w_p50 = sw_ns[pct_idx(iters, 50u)];
+        uint64_t w_p95 = sw_ns[pct_idx(iters, 95u)];
+        uint64_t w_p99 = sw_ns[pct_idx(iters, 99u)];
+        uint64_t s_p50 = sn_ns[pct_idx(iters, 50u)];
+        uint64_t s_p95 = sn_ns[pct_idx(iters, 95u)];
+        uint64_t s_p99 = sn_ns[pct_idx(iters, 99u)];
         double overhead_pct = (c_p50 > 0u)
                                   ? (((double)s_p50 - (double)c_p50) * 100.0) / (double)c_p50
                                   : 0.0;
