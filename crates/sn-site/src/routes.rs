@@ -123,6 +123,14 @@ struct ShellCtx<'a> {
     light_theme_color: String,
 }
 
+#[derive(Default, Clone, Copy)]
+struct ShellMeta<'a> {
+    og_image: Option<&'a str>,
+    extra_head: &'a str,
+    extra_script: &'a str,
+    arcade_active: bool,
+}
+
 fn page_shell(
     ctx: &ShellCtx<'_>,
     route: &str,
@@ -132,6 +140,34 @@ fn page_shell(
     extra_script: &str,
     arcade_active: bool,
 ) -> String {
+    page_shell_with_meta(
+        ctx,
+        route,
+        title,
+        description,
+        body_html,
+        ShellMeta {
+            extra_script,
+            arcade_active,
+            ..ShellMeta::default()
+        },
+    )
+}
+
+fn page_shell_with_meta(
+    ctx: &ShellCtx<'_>,
+    route: &str,
+    title: &str,
+    description: &str,
+    body_html: &str,
+    meta: ShellMeta<'_>,
+) -> String {
+    let ShellMeta {
+        og_image: og_rel,
+        extra_head,
+        extra_script,
+        arcade_active,
+    } = meta;
     let nav_items: &[(&str, &str)] = &[
         ("/waves/", "Waves"),
         ("/reference/", "Reference"),
@@ -198,9 +234,20 @@ fn page_shell(
             format!("<a href=\"{investors_href}\" rel=\"noopener noreferrer\">Investors</a>")
         }
     };
-    let og_image = match ctx.resolver.asset_versions.get("brand/social-preview.png") {
-        Some(ver) => format!("{CANONICAL_ORIGIN}/assets/brand/social-preview.png?v={ver}"),
-        None => format!("{CANONICAL_ORIGIN}/assets/brand/social-preview.png"),
+    let (og_image, og_width, og_height) = match og_rel {
+        Some(rel) => (
+            format!("{CANONICAL_ORIGIN}{}", ctx.resolver.asset(rel)),
+            "1200",
+            "630",
+        ),
+        None => (
+            match ctx.resolver.asset_versions.get("brand/social-preview.png") {
+                Some(ver) => format!("{CANONICAL_ORIGIN}/assets/brand/social-preview.png?v={ver}"),
+                None => format!("{CANONICAL_ORIGIN}/assets/brand/social-preview.png"),
+            },
+            "1280",
+            "640",
+        ),
     };
 
     format!(
@@ -220,15 +267,15 @@ fn page_shell(
 <meta property=\"og:url\" content=\"{}\">\n\
 <meta property=\"og:type\" content=\"website\">\n\
 <meta property=\"og:image\" content=\"{}\">\n\
-<meta property=\"og:image:width\" content=\"1280\">\n\
-<meta property=\"og:image:height\" content=\"640\">\n\
+<meta property=\"og:image:width\" content=\"{og_width}\">\n\
+<meta property=\"og:image:height\" content=\"{og_height}\">\n\
 <meta property=\"og:image:alt\" content=\"{}\">\n\
 <meta name=\"twitter:card\" content=\"summary_large_image\">\n\
 <meta name=\"twitter:image\" content=\"{}\">\n\
 <link rel=\"alternate\" type=\"application/rss+xml\" title=\"Shulni Changelog\" href=\"{}\">\n\
 <link rel=\"icon\" type=\"image/svg+xml\" href=\"{}\">\n\
 <link rel=\"stylesheet\" href=\"{}\">\n\
-</head>\n<body>\n\
+{extra_head}</head>\n<body>\n\
 <a class=\"skip-link\" href=\"#content\">Skip to content</a>\n\
 <input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-light\">\
 <input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-auto\" checked>\
@@ -442,6 +489,7 @@ pub fn emit_site(
         light_theme_color,
     };
 
+    let mut pending_arcade_pages: Vec<(String, String)> = Vec::new();
     let mut insert = |route: &str, title: &str, desc: &str, body: &str| {
         pages.insert(
             route.to_owned(),
@@ -501,12 +549,20 @@ pub fn emit_site(
     );
 
     // Waves hub + 10 module pages + negative-invariant gallery
-    insert(
-        "/waves/",
-        "Pre-Compiled Wave Gallery",
-        "Build-time verified .sn to ISO C11 lowering across Waves 0, 1, 3, and 4.",
-        &render_waves_hub(bundle, resolver),
-    );
+    pending_arcade_pages.push((
+        "/waves/".to_owned(),
+        page_shell_with_meta(
+            &ctx,
+            "/waves/",
+            "Pre-Compiled Wave Gallery",
+            "Build-time verified .sn to ISO C11 lowering across Waves 0, 1, 3, and 4.",
+            &render_waves_hub(bundle, resolver),
+            ShellMeta {
+                og_image: Some("og/waves.png"),
+                ..ShellMeta::default()
+            },
+        ),
+    ));
     for m in &bundle.modules {
         insert(
             &format!("/waves/{}/", m.slug),
@@ -573,7 +629,6 @@ pub fn emit_site(
         "Live Rust-WASM Shulni compiler studio, WebGL2 games, and pure-CSS drills for Shulni.",
         &render_learn_hub(drills, arcade_enabled, island_enabled, resolver),
     );
-    let mut pending_arcade_pages: Vec<(String, String)> = Vec::new();
     {
         let studio_body = render_studio_page(bundle, island.is_some(), resolver);
         if let Some(assets) = island
@@ -588,27 +643,35 @@ pub fn emit_site(
             );
             pending_arcade_pages.push((
                 "/learn/studio/".to_owned(),
-                {
-                    let mut h = page_shell(
-                        &ctx,
-                        "/learn/studio/",
-                        "Live Shulni Compiler Studio",
-                        "Event-driven pure-Rust srx-sn compiler studio emitting strict ISO C11, ABI headers, edit-CAS YAML, and diagnostics.",
-                        &studio_body,
-                        &script,
-                        true,
-                    );
-                    swap_og_image(&mut h, resolver, "og/studio.png");
-                    h
-                },
+                page_shell_with_meta(
+                    &ctx,
+                    "/learn/studio/",
+                    "Live Shulni Compiler Studio",
+                    "Event-driven pure-Rust srx-sn compiler studio emitting strict ISO C11, ABI headers, edit-CAS YAML, and diagnostics.",
+                    &studio_body,
+                    ShellMeta {
+                        og_image: Some("og/studio.png"),
+                        extra_script: &script,
+                        arcade_active: true,
+                        ..ShellMeta::default()
+                    },
+                ),
             ));
         } else {
-            insert(
-                "/learn/studio/",
-                "Live Shulni Compiler Studio",
-                "Event-driven pure-Rust srx-sn compiler studio emitting strict ISO C11, ABI headers, edit-CAS YAML, and diagnostics.",
-                &studio_body,
-            );
+            pending_arcade_pages.push((
+                "/learn/studio/".to_owned(),
+                page_shell_with_meta(
+                    &ctx,
+                    "/learn/studio/",
+                    "Live Shulni Compiler Studio",
+                    "Event-driven pure-Rust srx-sn compiler studio emitting strict ISO C11, ABI headers, edit-CAS YAML, and diagnostics.",
+                    &studio_body,
+                    ShellMeta {
+                        og_image: Some("og/studio.png"),
+                        ..ShellMeta::default()
+                    },
+                ),
+            ));
         }
     }
     for &(slug, gid, title, desc) in &[
@@ -638,12 +701,23 @@ pub fn emit_site(
                 html_escape(&resolver.asset(&assets.wasm_rel)),
                 html_escape(&assets.wasm_sri),
             );
-            let mut h = page_shell(&ctx, &route, title, desc, &body, &script, true);
             let fcss = format!(
-                "<link rel=\"stylesheet\" href=\"{}\">\n</head>",
+                "<link rel=\"stylesheet\" href=\"{}\">\n",
                 html_escape(&resolver.asset("flagship.css"))
             );
-            h = h.replacen("</head>", &fcss, 1);
+            let h = page_shell_with_meta(
+                &ctx,
+                &route,
+                title,
+                desc,
+                &body,
+                ShellMeta {
+                    extra_head: &fcss,
+                    extra_script: &script,
+                    arcade_active: true,
+                    ..ShellMeta::default()
+                },
+            );
             pending_arcade_pages.push((route, h));
         } else {
             insert(&route, title, desc, &body);
@@ -721,12 +795,6 @@ pub fn emit_site(
     drop(insert);
     for (route, html) in pending_arcade_pages {
         pages.insert(route, html);
-    }
-    if let Some(html) = pages.get_mut("/waves/") {
-        swap_og_image(html, resolver, "og/waves.png");
-    }
-    if let Some(html) = pages.get_mut("/learn/studio/") {
-        swap_og_image(html, resolver, "og/studio.png");
     }
 
     // Machine endpoints
@@ -2642,29 +2710,6 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
         resolver.href(&format!("/learn/{alt_slug}/")),
         icon("arrow-right"),
     )
-}
-
-fn swap_og_image(html: &mut String, resolver: &UrlResolver, rel: &str) {
-    let old = match resolver.asset_versions.get("brand/social-banner.jpg") {
-        Some(ver) => format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg?v={ver}"),
-        None => format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg"),
-    };
-    let old_prev = match resolver.asset_versions.get("brand/social-preview.png") {
-        Some(ver) => format!("{CANONICAL_ORIGIN}/assets/brand/social-preview.png?v={ver}"),
-        None => format!("{CANONICAL_ORIGIN}/assets/brand/social-preview.png"),
-    };
-    let new = format!("{CANONICAL_ORIGIN}{}", resolver.asset(rel));
-    *html = html
-        .replace(&old_prev, &new)
-        .replace(&old, &new)
-        .replace(
-            "<meta property=\"og:image:width\" content=\"1280\">",
-            "<meta property=\"og:image:width\" content=\"1200\">",
-        )
-        .replace(
-            "<meta property=\"og:image:height\" content=\"640\">",
-            "<meta property=\"og:image:height\" content=\"630\">",
-        );
 }
 
 fn render_learn_hub(
