@@ -128,14 +128,14 @@ impl BlockFfiPools {
 #[derive(Clone, Copy, Debug)]
 struct ReactorSlotMeta {
     fd_id: u32,
-    cancel_deadline_ns: u64,
+    cancel_deadline_ns: Option<u64>,
     lease_raw: u64,
 }
 
 impl ReactorSlotMeta {
     const EMPTY: Self = Self {
         fd_id: 0,
-        cancel_deadline_ns: 0,
+        cancel_deadline_ns: None,
         lease_raw: 0,
     };
 }
@@ -227,7 +227,7 @@ impl<const SLOTS: usize> CoreReactor<SLOTS> {
         let idx = usize::try_from(lease.index()).map_err(|_| LeaseError::InvalidSlot)?;
         self.meta[idx] = ReactorSlotMeta {
             fd_id,
-            cancel_deadline_ns: 0,
+            cancel_deadline_ns: None,
             lease_raw: lease.raw(),
         };
         Ok(lease)
@@ -247,7 +247,7 @@ impl<const SLOTS: usize> CoreReactor<SLOTS> {
             return Err(ReactorError::Lease(err));
         }
         let idx = usize::try_from(lease.index()).map_err(|_| LeaseError::InvalidSlot)?;
-        self.meta[idx].cancel_deadline_ns = now_ns.saturating_add(drain_timeout_ns);
+        self.meta[idx].cancel_deadline_ns = Some(now_ns.saturating_add(drain_timeout_ns));
         Ok(())
     }
 
@@ -271,7 +271,10 @@ impl<const SLOTS: usize> CoreReactor<SLOTS> {
             let Some(lease) = BufLease::from_raw(slot_meta.lease_raw) else {
                 continue;
             };
-            if slot_meta.cancel_deadline_ns == 0 || now_ns < slot_meta.cancel_deadline_ns {
+            let Some(deadline_ns) = slot_meta.cancel_deadline_ns else {
+                continue;
+            };
+            if now_ns < deadline_ns {
                 continue;
             }
             if matches!(self.pool.state_of(lease), Ok(LeaseState::Draining))
@@ -286,5 +289,27 @@ impl<const SLOTS: usize> CoreReactor<SLOTS> {
             }
         }
         escalated
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sweep_stuck_drains_escalates_zero_timestamp_zero_timeout_cancel() -> Result<(), ReactorError>
+    {
+        let mut reactor: CoreReactor<4> = CoreReactor::new(2, IdleWaitMode::WfiWfeTickless);
+        let lease = reactor.submit_io(77)?;
+        reactor.cancel_io(lease, 0, 0)?;
+        assert_eq!(reactor.draining_count(), 1);
+
+        let mut escalated = [0u32; 4];
+        let count = reactor.sweep_stuck_drains(0, &mut escalated);
+        assert_eq!(count, 1);
+        assert_eq!(escalated[0], 77);
+        assert_eq!(reactor.draining_count(), 0);
+        assert_eq!(reactor.stuck_fd_escalations(), 1);
+        Ok(())
     }
 }
