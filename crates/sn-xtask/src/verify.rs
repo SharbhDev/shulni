@@ -68,6 +68,13 @@ pub fn print_usage() {
     println!("  --strict-no-trap        Exit 1 if any @no_trap function is unknown or refuted");
 }
 
+fn validate_path_flag(flag: &str, val: &str) -> Result<PathBuf, String> {
+    if val.is_empty() || val.contains('\0') || val.starts_with('-') {
+        return Err(format!("Invalid {flag} path value '{val}'."));
+    }
+    Ok(PathBuf::from(val))
+}
+
 pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
     let Some(first) = args.first().map(String::as_str) else {
         return Err("Missing verify subcommand (expected check, pkg-check, or stdlib).".to_owned());
@@ -156,7 +163,7 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 let Some(val) = args.get(i) else {
                     return Err("Missing value for --cvc5.".to_owned());
                 };
-                cvc5 = Some(PathBuf::from(val));
+                cvc5 = Some(validate_path_flag("--cvc5", val)?);
             }
             "--rlimit" => {
                 i += 1;
@@ -166,6 +173,9 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 let n = val
                     .parse::<u64>()
                     .map_err(|_| format!("Invalid --rlimit value '{val}'."))?;
+                if n == 0 {
+                    return Err("Invalid --rlimit value '0' (must be > 0).".to_owned());
+                }
                 rlimit = Some(n);
             }
             "--timeout-ms" => {
@@ -176,6 +186,9 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 let n = val
                     .parse::<u64>()
                     .map_err(|_| format!("Invalid --timeout-ms value '{val}'."))?;
+                if n == 0 {
+                    return Err("Invalid --timeout-ms value '0' (must be > 0).".to_owned());
+                }
                 timeout_ms = Some(n);
             }
             "--cache-dir" => {
@@ -183,14 +196,14 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 let Some(val) = args.get(i) else {
                     return Err("Missing value for --cache-dir.".to_owned());
                 };
-                cache_dir = Some(PathBuf::from(val));
+                cache_dir = Some(validate_path_flag("--cache-dir", val)?);
             }
             "--out-dir" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err("Missing value for --out-dir.".to_owned());
                 };
-                out_dir = Some(PathBuf::from(val));
+                out_dir = Some(validate_path_flag("--out-dir", val)?);
             }
             "-h" | "--help" => {
                 return Ok(VerifyArgs {
@@ -210,6 +223,9 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 return Err(format!("Unknown verify flag: '{other}'."));
             }
             path => {
+                if path.is_empty() || path.contains('\0') {
+                    return Err(format!("Invalid target path argument '{path}'."));
+                }
                 if target.is_some() {
                     return Err(format!("Unexpected extra argument: '{path}'."));
                 }
@@ -643,5 +659,11 @@ mod tests {
         assert!(parse_args(&strs(&["check", "a.sn", "--bogus"])).is_err());
         assert!(parse_args(&strs(&["check", "a.sn", "--cache-dir"])).is_err());
         assert!(parse_args(&strs(&["unknown", "a.sn"])).is_err());
+        assert!(parse_args(&strs(&["check", "a.sn", "--rlimit", "0"])).is_err());
+        assert!(parse_args(&strs(&["check", "a.sn", "--timeout-ms", "0"])).is_err());
+        assert!(parse_args(&strs(&["check", "a.sn", "--cvc5", "--json"])).is_err());
+        assert!(parse_args(&strs(&["check", "a.sn", "--cache-dir", ""])).is_err());
+        assert!(parse_args(&strs(&["emit-smt2", "a.sn", "--out-dir", "-bad"])).is_err());
+        assert!(parse_args(&strs(&["check", "a\0b.sn"])).is_err());
     }
 }
