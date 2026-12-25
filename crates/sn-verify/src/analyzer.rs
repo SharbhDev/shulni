@@ -1511,9 +1511,30 @@ fn merge_mono_dir(cur: &mut Option<MonoDir>, next: MonoDir) -> bool {
     }
 }
 
+fn path_affects_var(mutated: &str, var: &str) -> bool {
+    mutated == var
+        || var
+            .strip_prefix(mutated)
+            .is_some_and(|rest| rest.starts_with('.'))
+        || mutated
+            .strip_prefix(var)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
+fn expr_mutates_var(expr: &Expr, var: &str) -> bool {
+    let mut muts = BTreeSet::new();
+    collect_expr_mutated(expr, &mut muts);
+    muts.iter().any(|m| path_affects_var(m, var))
+}
+
 fn scan_monotone_updates(stmts: &[Stmt], var: &str, out: &mut Option<MonoDir>) -> bool {
     for stmt in stmts {
         match stmt {
+            Stmt::Let { value, .. } => {
+                if expr_mutates_var(value, var) {
+                    return false;
+                }
+            }
             Stmt::Assign {
                 name,
                 fields,
@@ -1521,12 +1542,18 @@ fn scan_monotone_updates(stmts: &[Stmt], var: &str, out: &mut Option<MonoDir>) -
                 value,
                 ..
             } => {
+                if expr_mutates_var(value, var) {
+                    return false;
+                }
                 let path = if fields.is_empty() {
                     name.clone()
                 } else {
                     format!("{name}.{}", fields.join("."))
                 };
                 if path != var {
+                    if path_affects_var(&path, var) {
+                        return false;
+                    }
                     continue;
                 }
                 let step = match op.to_bin_op() {
@@ -1585,26 +1612,71 @@ fn scan_monotone_updates(stmts: &[Stmt], var: &str, out: &mut Option<MonoDir>) -
                     return false;
                 }
             }
-            Stmt::ForRange { body, .. } | Stmt::While { body, .. } => {
-                if !scan_monotone_updates(body, var, out) {
+            Stmt::IndexAssign {
+                name,
+                fields,
+                index,
+                value,
+                ..
+            } => {
+                let path = if fields.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name}.{}", fields.join("."))
+                };
+                if path_affects_var(&path, var)
+                    || expr_mutates_var(index, var)
+                    || expr_mutates_var(value, var)
+                {
+                    return false;
+                }
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value
+                    && expr_mutates_var(v, var)
+                {
+                    return false;
+                }
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                if expr_mutates_var(start, var)
+                    || expr_mutates_var(end, var)
+                    || !scan_monotone_updates(body, var, out)
+                {
+                    return false;
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                if expr_mutates_var(cond, var) || !scan_monotone_updates(body, var, out) {
                     return false;
                 }
             }
             Stmt::Expr(Expr::If {
+                cond,
                 then_body,
                 else_body,
                 ..
             }) => {
-                if !scan_monotone_updates(then_body, var, out)
+                if expr_mutates_var(cond, var)
+                    || !scan_monotone_updates(then_body, var, out)
                     || !scan_monotone_updates(else_body, var, out)
                 {
                     return false;
                 }
             }
-            Stmt::Expr(Expr::Loop { body, .. }) if !scan_monotone_updates(body, var, out) => {
-                return false;
+            Stmt::Expr(Expr::Loop { body, .. }) => {
+                if !scan_monotone_updates(body, var, out) {
+                    return false;
+                }
             }
-            _ => {}
+            Stmt::Expr(other) => {
+                if expr_mutates_var(other, var) {
+                    return false;
+                }
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }
     true
@@ -2194,4 +2266,83 @@ fn path_is_mutated(path: &str, mutated: &BTreeSet<String>) -> bool {
             || m.strip_prefix(path)
                 .is_some_and(|rest| rest.starts_with('.'))
     })
+}
+
+#[cfg(test)]
+mod monotone_soundness_tests {
+    use super::VerifyVerdict;
+    use crate::{VerifyConfig, verify_source};
+
+    fn analyze_fn(src: &str, name: &str) -> VerifyVerdict {
+        let Ok(report) = verify_source("mono_sound.sn", src, &VerifyConfig::default()) else {
+            panic!("test source must parse and lower");
+        };
+        let Some(func) = report.functions.iter().find(|f| f.name == name) else {
+            panic!("expected function {name}");
+        };
+        func.verdict
+    }
+
+    #[test]
+    fn while_loop_mut_borrow_disables_monotone_lower_bound() {
+        let src = r#"
+struct Cell {
+    v: U64,
+}
+
+fn zero_out(p: &mut Cell) -> U32 ! {} {
+    p.v = 0;
+    0
+}
+
+pub fn bad_div(s: &mut Cell) -> U64 ! {} {
+    s.v = 10;
+    let acc: U64 = 0;
+    while s.v < 20 {
+        let _z = zero_out(&mut s);
+        acc = 100 / s.v;
+        s.v += 1;
+    }
+    acc
+}
+"#;
+        assert_ne!(analyze_fn(src, "bad_div"), VerifyVerdict::Proved);
+    }
+
+    #[test]
+    fn while_loop_parent_struct_overwrite_disables_monotone_field_bound() {
+        let src = r#"
+struct Counter {
+    x: U64,
+}
+
+fn bad_struct_div() -> U64 {
+    let c: Counter = Counter { x: 10 };
+    let acc: U64 = 0;
+    while c.x < 20 {
+        c = Counter { x: 0 };
+        acc = 100 / c.x;
+        c.x += 1;
+    }
+    acc
+}
+"#;
+        assert_ne!(analyze_fn(src, "bad_struct_div"), VerifyVerdict::Proved);
+    }
+
+    #[test]
+    fn genuine_monotone_while_loop_remains_proved() {
+        let src = r#"
+fn good_div() -> U64 {
+    let i: U64 = 10;
+    let acc: U64 = 0;
+    while i < 20 {
+        acc = 100 / i;
+        i += 1;
+    }
+    acc
+}
+"#;
+        assert_eq!(analyze_fn(src, "good_div"), VerifyVerdict::Proved);
+    }
 }
