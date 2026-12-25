@@ -10,8 +10,8 @@ use crate::waves::{CompiledWaveModule, WaveBundle};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-const GH_PAGES_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
-const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self' https://sharbh.dev; font-src 'self'; media-src https://sharbh.dev; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/investors/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self' https://sharbh.dev; font-src 'self'; media-src https://sharbh.dev; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/assets/*\n  Cache-Control: public, max-age=300, must-revalidate\n\n/assets/fonts/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/islands/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n";
+const GH_PAGES_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; media-src 'none'; font-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
+const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; media-src 'none'; font-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Cross-Origin-Opener-Policy: same-origin\n  Strict-Transport-Security: max-age=31536000\n  Permissions-Policy: bluetooth=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/assets/*\n  Cache-Control: public, max-age=300, must-revalidate\n\n/assets/fonts/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/islands/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n";
 const WEBSITE_HEADERS_ARCADE_SECTION: &str = "\n/learn/effects/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/arena/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/secrets/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/cas/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/ffi/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/pqc/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_HEADERS_ISLAND_SECTION: &str = "\n/learn/studio/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_REDIRECTS: &str = "/explorer /waves/ 301\n/explorer/* /waves/:splat 301\n/specs/sn /docs/specs/sn/ 301\n/adr/0001 /docs/adr/0001-stage1-c11/ 301\n/play/effects /learn/effects/ 301\n/play/effects/* /learn/effects/ 301\n/play/arena /learn/arena/ 301\n/play/arena/* /learn/arena/ 301\n/play/secrets /learn/secrets/ 301\n/play/secrets/* /learn/secrets/ 301\n/play/cas /learn/cas/ 301\n/play/cas/* /learn/cas/ 301\n/play/ffi /learn/ffi/ 301\n/play/ffi/* /learn/ffi/ 301\n/play/pqc /learn/pqc/ 301\n/play/pqc/* /learn/pqc/ 301\n";
@@ -151,14 +151,9 @@ fn page_shell(
         nav_links.push_str(&format!("<a href=\"{url}\"{current}{rel_attr}>{label}</a>"));
         mobile_links.push_str(&format!("<a href=\"{url}\"{current}{rel_attr}>{label}</a>"));
     }
-    nav_links
-        .push_str("<a href=\"https://market.shulni.dev/\" rel=\"noopener noreferrer\">Market</a>");
     mobile_links.push_str(
-        "<a href=\"https://hub.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Hub</a>\
-<a href=\"https://market.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Marketplace</a>\
-<a href=\"https://app.shulni.dev/\" rel=\"noopener noreferrer\">Shulni App</a>\
-<a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (ADE)</a>\
-<a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">Prangri (GUI)</a>",
+        "<a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (ADE)</a>\
+<a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">Prangri (UI)</a>",
     );
     mobile_links.push_str(
         "<a href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\">GitHub Source</a>",
@@ -295,12 +290,9 @@ fn page_shell(
 <li><a href=\"{}\">Invariant Proofs</a></li>\
 </ul></div>\
 <div class=\"footer-col\"><h4>Sharbh Trika</h4><ul>\
-<li><a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (sr)</a></li>\
-<li><a href=\"https://shulni.dev/\" rel=\"noopener noreferrer\">Shulni (sn)</a></li>\
-<li><a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">Prangri (pn)</a></li>\
-<li><a href=\"https://hub.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Hub</a></li>\
-<li><a href=\"https://market.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Marketplace</a></li>\
-<li><a href=\"https://app.shulni.dev/\" rel=\"noopener noreferrer\">Shulni App</a></li>\
+<li><a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh</a></li>\
+<li><a href=\"https://shulni.dev/\" rel=\"noopener noreferrer\">Shulni</a></li>\
+<li><a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">Prangri</a></li>\
 <li>{investors_link}</li>\
 <li><a href=\"https://sharbh.dev/contain/\" rel=\"noopener noreferrer\">Attack vs. Contain</a></li>\
 <li><a href=\"https://sharbh.dev/benchmarks/\" rel=\"noopener noreferrer\">Benchmarks</a></li>\
@@ -468,7 +460,7 @@ pub fn emit_site(
             static_files.insert(".nojekyll".to_owned(), String::new());
             static_files.insert(
                 "robots.txt".to_owned(),
-                "User-agent: *\nDisallow: /\n".to_owned(),
+                "User-agent: *\nAllow: /\n".to_owned(),
             );
         }
     }
@@ -1163,7 +1155,7 @@ fn render_home(
     drill_count: usize,
     arcade_enabled: bool,
     island_enabled: bool,
-    target: SiteTarget,
+    _target: SiteTarget,
     resolver: &UrlResolver,
 ) -> String {
     let blood = bundle.modules.first();
@@ -1199,17 +1191,7 @@ fn render_home(
         "This build ships 0 B JS and 0 B WASM on every route under <code>script-src 'none'</code>."
             .to_owned()
     };
-    let pitch_section = if target == SiteTarget::Website {
-        let brief_href = resolver.href("/investors/");
-        render_pitch_walkthrough_section(
-            "pitch",
-            "https://sharbh.dev/investors/#labs",
-            "Open 10-Slide Deck",
-            Some((&brief_href, "Shulni Investor Brief")),
-        )
-    } else {
-        String::new()
-    };
+    let pitch_section = String::new();
 
     let (third_cta_href, third_cta_label) = if island_enabled {
         (
@@ -1262,16 +1244,16 @@ fn render_home(
 <label class=\"eff-pill\" for=\"eff-secret\">Secret&lt;T&gt;</label>\
 </div><button type=\"button\" class=\"btn btn-sm\" popovertarget=\"pop-sn-effects\">Inspect Effect Rules</button></div>\
 <div class=\"eff-panels\">\
-<div class=\"eff-panel eff-panel-pure\"><strong><code>fn add(a: i32, b: i32) -&gt; i32</code> (Zero Effects)</strong><p>Deterministic, cacheable, and safe for compile-time contract checks. Cannot read files, allocate heap memory, or leak secrets.</p></div>\
-<div class=\"eff-panel eff-panel-io\"><strong><code>fn send(msg: Bytes) -&gt; Result&lt;u32&gt; ! net</code></strong><p>Callers must declare or handle <code>! net</code> in their signature. Undeclared I/O fails static checking before C11 or WASI emission.</p></div>\
-<div class=\"eff-panel eff-panel-arena\"><strong><code>fn layout(a: &amp;mut Arena) -&gt; Handle&lt;Node&gt; ! alloc(a)</code></strong><p>Lexical arenas reclaim all frame memory in O(1) with zero garbage collector and zero dangling borrows across strict ISO C11 boundaries.</p></div>\
-<div class=\"eff-panel eff-panel-secret\"><strong><code>fn seal(k: Secret&lt;Key&gt;, pt: Bytes) -&gt; Ct ! crypto</code></strong><p><code>Secret&lt;T&gt;</code> cannot be logged, formatted, or branch-inspected. Keys stay isolated in non-LTO archives for constant-time safety.</p></div>\
+<div class=\"eff-panel eff-panel-pure\"><strong><code>pub fn add(a: I32, b: I32) -&gt; I32 ! {{}}</code> (No Effects)</strong><p>Deterministic, cacheable, and safe for compile-time contract checks. Cannot read files, allocate heap memory, or leak secrets.</p></div>\
+<div class=\"eff-panel eff-panel-io\"><strong><code>pub fn dispatch_batch(rounds: U32, seed: U64) -&gt; U64 ! {{Io, Timer}}</code></strong><p>Callers must declare or handle <code>! {{Io, Timer}}</code> in their signature. Undeclared I/O fails static checking before C11 or WASI emission.</p></div>\
+<div class=\"eff-panel eff-panel-arena\"><strong><code>pub fn vault_keygen_handle(v: &amp;mut McuVault8, suite: CryptoSuite, task_id: U32) -&gt; Result&lt;Handle&lt;U64&gt;, CryptoError&gt; ! {{Alloc}}</code></strong><p>Lexical arenas reclaim frame memory in O(1) with no garbage collector and no dangling borrows across strict ISO C11 boundaries.</p></div>\
+<div class=\"eff-panel eff-panel-secret\"><strong><code>pub fn vault_authorize_sign(v: &amp;McuVault8, handle: Handle&lt;U64&gt;, suite: CryptoSuite) -&gt; Result&lt;U32, CryptoError&gt; ! {{PqcSign}}</code></strong><p>Opaque secret handles cannot be logged, formatted, or branch-inspected. Keys stay isolated in non-LTO archives for constant-time safety.</p></div>\
 </div>\
 <div id=\"pop-sn-effects\" class=\"proof-popover\" popover>\
 <div class=\"pop-head\"><strong>How Shulni Effect Rows Work</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"pop-sn-effects\" popovertargetaction=\"hide\">Esc</button></div>\
-<p>Every public function lists its exact capabilities after <code>!</code>. Code reviewers and local coding agents can see immediately whether a patch touches disk, network, arenas, or secret keys.</p>\
-</div></div></div>\\
-<p class=\"stage-note\">Build-time verified snapshot from <code>srx-sn</code>. {runtime_note}</p>\
+<p>Every public function lists its exact capabilities inside <code>! {{ ... }}</code>. Reviewers and local agents see immediately whether a patch touches I/O, timers, arenas, or secret keys.</p>\
+</div></div></div>\
+<p class=\"stage-note\">Build-time verified snapshot from the Shulni compiler. {runtime_note}</p>\
 </div></div>\n\
 </section>\n\
 <section class=\"telemetry-rail\"><div class=\"rail-grid\">\
@@ -1421,26 +1403,13 @@ fn render_pitch_walkthrough_section(
     format!(
         "<section id=\"{section_id}\" class=\"pitch-embed\" aria-label=\"Sharbh Trika Presentation Walkthrough\">\n\
 <div class=\"card\">\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA &middot; INFORMATIONAL THESIS</div><h2>Narrated Presentation Walkthrough</h2><p class=\"muted\">Informational thesis only &mdash; pre-revenue and pre-incorporation at <code>0.0.1</code>. Audio provenance: Kokoro-82M INT8 (Apache-2.0) local neural narration.</p></div><div class=\"btn-row\">{secondary_html}<a class=\"btn\" href=\"{}\" rel=\"noopener noreferrer\">{}</a></div></div>\n\
-<figure class=\"pitch-media\">\n\
-<video class=\"pitch-video\" controls preload=\"none\" crossorigin=\"anonymous\" poster=\"https://sharbh.dev/assets/pitch/media/4d62a1e37dd698e0021bdd02d0040f802c1da0ff4b4a06cd57abf384e3741725-poster.png\">\n\
-<source src=\"https://sharbh.dev/assets/pitch/media/e6c770862c7c1d597bf72bff3560aee0c7462ed892a448ab8686f4f2d5f50e5d-sharbh-pitch.mp4\" type=\"video/mp4\">\n\
-<track kind=\"captions\" src=\"https://sharbh.dev/assets/pitch/media/a9dce047d506b00d11a0448f23cffbc004b9811a41da9e558de4e7d791436054-captions.vtt\" srclang=\"en\" label=\"English\" default>\n\
-</video>\n\
-</figure>\n\
-<div class=\"pitch-media\">\n\
-<audio class=\"pitch-audio\" controls preload=\"none\">\n\
-<source src=\"https://sharbh.dev/assets/pitch/media/e0dff8329416279f8a1897751463cd28f692e37aa78b7cb9ad51c85080869ce1-sharbh-pitch.m4a\" type=\"audio/mp4\">\n\
-<source src=\"https://sharbh.dev/assets/pitch/media/5b2476879917d1fc8ca918a0b954556b4528fdc51aea4d663723eb21867bcaa9-sharbh-pitch.opus\" type=\"audio/ogg; codecs=opus\">\n\
-</audio>\n\
-</div>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA &middot; INFORMATIONAL THESIS</div><h2>Presentation Walkthrough</h2><p class=\"muted\">Informational thesis only &mdash; pre-revenue and pre-incorporation at <code>0.0.1</code>. Media stays hosted solely on <code>sharbh.dev</code> so this site loads zero external origins.</p></div><div class=\"btn-row\">{secondary_html}<a class=\"btn\" href=\"{}\" rel=\"noopener noreferrer\">{}</a></div></div>\n\
 <p class=\"pitch-links\">Signed release <code>pitch-v0.0.1-r5</code> (<code>a2999564e6a4</code>): \
 <a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r5/sharbh-pitch-0.0.1.pptx\" rel=\"noopener noreferrer\">PowerPoint (.pptx)</a> &middot; \
 <a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r5/sharbh-pitch-0.0.1.pdf\" rel=\"noopener noreferrer\">Tagged PDF (.pdf)</a> &middot; \
 <a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r5/SHA256SUMS\" rel=\"noopener noreferrer\">SHA256SUMS</a> &middot; \
 <a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r5/SHA256SUMS.sig\" rel=\"noopener noreferrer\">SHA256SUMS.sig</a></p>\n\
-<p class=\"pitch-links\">Verify without trust: <a href=\"https://sharbh.dev/contain/\" rel=\"noopener noreferrer\">Attack vs. Contain</a> &middot; <a href=\"https://sharbh.dev/benchmarks/\" rel=\"noopener noreferrer\">Benchmarks</a> &middot; <a href=\"https://sharbh.dev/docs/guides/proof/\" rel=\"noopener noreferrer\">Containment Proof</a> &middot; <a href=\"https://sharbh.dev/docs/guides/diligence/\" rel=\"noopener noreferrer\">90-Second Diligence</a></p>\n\
-<p class=\"pitch-links\">Run offline in 10 seconds: <code>srx scan --path .</code> &middot; <code>srx wrap --dry-run -- claude</code> &middot; <code>srx demo</code></p>\n\
+<p class=\"pitch-links\">Verify without trust: <a href=\"https://sharbh.dev/contain/\" rel=\"noopener noreferrer\">Attack vs. Contain</a> &middot; <a href=\"https://sharbh.dev/benchmarks/\" rel=\"noopener noreferrer\">Benchmarks</a> &middot; <a href=\"https://sharbh.dev/investors/#labs\" rel=\"noopener noreferrer\">Interactive Web Deck</a></p>\n\
 </div>\n\
 </section>\n",
         html_escape(cta_href),
@@ -2943,7 +2912,7 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
 <div class=\"guardrail-card guardrail-card--dont\"><h4>Do Not</h4><ul><li>Do not spell Shulini or Shoolini in product or brand copy.</li><li>Do not rotate, stretch, or add drop shadows to SVG marks.</li><li>Do not place text or UI badges inside raster artwork.</li><li>Do not ship <code>brand/drafts/</code> or <code>brand/social/</code> in public sites.</li></ul></div>\n\
 </div>\n\
 <h2 id=\"origin\">Why the Name Shulni?</h2>\n\
-<div class=\"card prose\"><p>In classical Indian iconography, <strong>Shulini</strong> (<em>Ugra-Shulini</em>) forms the first wing of Sharabheshwara. In the Sharbh Trika, Shulni represents the Right-Hand Path (<em>Dakshinacara</em>): strict ISO C11 output, zero heap surprises, and deterministic compilation across every target.</p>\
+<div class=\"card prose\"><p><strong>Shulni</strong> (<code>SHOOL-nee</code>) derives from a classical root of focused discipline. In the Sharbh Trika, Shulni is the viewer-left emerald wing: strict ISO C11 output, bounded arenas, and deterministic compilation across every target.</p>\
 <p class=\"muted\">Trika brand kits: <a href=\"https://sharbh.dev/brand/\" rel=\"noopener noreferrer\">sharbh.dev/brand/</a> &middot; <a href=\"https://prangri.dev/brand/\" rel=\"noopener noreferrer\">prangri.dev/brand/</a>. Exploration drafts and social media packs are excluded from public site builds.</p></div>\n"
     ));
     s
@@ -2971,7 +2940,7 @@ fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
         resolver.canonical("/docs/"),
     );
     s.push_str(&format!(
-        "\n## Sharbh Trika\n- [Sharbh (sharbh.dev)](https://sharbh.dev/): {}\n- [Shulni (shulni.dev)](https://shulni.dev/): {}\n- [Prangri (prangri.dev)](https://prangri.dev/): {}\n- [Sharbh Hub (hub.sharbh.dev)](https://hub.sharbh.dev/): Static signed Sharbh catalog\n- [Sharbh Marketplace (market.sharbh.dev)](https://market.sharbh.dev/): Zero-JS Sharbh catalog discovery\n- [Sharbh App (app.sharbh.dev)](https://app.sharbh.dev/): Sharbh zero-trust web workspace\n- [Shulni Hub (hub.shulni.dev)](https://hub.shulni.dev/): Static signed Shulni catalog\n- [Shulni Marketplace (market.shulni.dev)](https://market.shulni.dev/): Zero-JS Shulni catalog discovery\n- [Shulni App (app.shulni.dev)](https://app.shulni.dev/): Shulni compiler companion portal\n- [Prangri Hub (hub.prangri.dev)](https://hub.prangri.dev/): Static signed Prangri catalog\n- [Prangri Marketplace (market.prangri.dev)](https://market.prangri.dev/): Zero-JS Prangri catalog discovery\n- [Prangri App (app.prangri.dev)](https://app.prangri.dev/): Prangri UI workbench portal\n",
+        "\n## Sharbh Trika\n- [Sharbh (sharbh.dev)](https://sharbh.dev/): {}\n- [Shulni (shulni.dev)](https://shulni.dev/): {}\n- [Prangri (prangri.dev)](https://prangri.dev/): {}\n",
         m.trinity_sharbh, m.trinity_shulni, m.trinity_prangri
     ));
     s.push_str("\n## Documentation\n");

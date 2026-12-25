@@ -12,7 +12,7 @@ spacing_unit_px: 4
 ---
 # Shulni Visual Design System (`./brand/`)
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
 * **Status:** Active Specification
 * **Standard:** ASD-STE100 Issue 9
@@ -22,7 +22,7 @@ This document defines the visual grammar, color tokens, typography rules, and ac
 
 ## 1. Unified Emerald Brand Grammar
 
-Shulni aligns its emblem artwork and editorial UI around **Emerald Obsidian** (dark) and **Mint-Emerald Frost** (light) to match the Sharbh Trika right wing (`brand/assets/mark.svg`):
+Shulni aligns its emblem artwork and editorial UI around **Emerald Obsidian** (dark) and **Mint-Emerald Frost** (light) to match the Sharbh Trika viewer-left emerald wing (`brand/assets/mark.svg`):
 
 | Register | Palette Anchors | Role & Surfaces |
 | :--- | :--- | :--- |

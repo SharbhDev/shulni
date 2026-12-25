@@ -1,12 +1,12 @@
 # Shulni Standardized Iconography Specification
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
 * **Status:** Active Standard
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Verbal Identity Kit](./VOICE.md) | [Design System](./DESIGN.md) | [Tokens Manifest](./tokens.toml) | [Social Kit](./social/README.md) | [Vision](../design/vision.md)
 
-This document defines the canonical visual grammar for **Shulni (`sn` / `.sn`)**, the Right Wing (*Dakshinacara*) of the Sharbh Trika. *Shulini* refers to the classical Sanskrit iconography; **Shulni** names the language, repository, CLI, and brand.
+This document defines the canonical visual grammar for **Shulni (`sn` / `.sn`)**, the viewer-left emerald wing of the Sharbh Trika. *Shulini* refers to the classical Sanskrit iconography; **Shulni** names the language, repository, CLI, and brand.
 
 ## 1. Classical *Ugra-Shulini* Visual Canon
 

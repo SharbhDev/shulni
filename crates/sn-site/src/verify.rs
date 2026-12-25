@@ -8,6 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub const PAGE_GZIP_SOFT_WARN: usize = 61_440;
 pub const PAGE_GZIP_HARD_CAP: usize = 153_600;
 pub const SITE_CSS_GZIP_HARD_CAP: usize = 32_768;
 pub const GH_PAGES_MAX_BYTES: u64 = 25 * 1024 * 1024;
@@ -304,6 +305,11 @@ pub fn verify_site_full(
             "src=\"javascript:",
             "action=\"javascript:",
             "formaction=\"javascript:",
+            "vbscript:",
+            "data:text/html",
+            "<base",
+            "<embed",
+            "srcdoc=",
             "<iframe",
             "<object",
             "onerror=",
@@ -317,6 +323,16 @@ pub fn verify_site_full(
                     path.display()
                 )));
             }
+        }
+        check_pre_ga_links(path, &lower)?;
+        if is_zone1_front_door(&rel_out) {
+            check_zone1_terms(path, &html)?;
+        }
+        if lower.contains("&#64;") {
+            return Err(SiteError::SecurityViolation(format!(
+                "{}: entity-encoded email '&#64;' detected outside email_off review.",
+                path.display()
+            )));
         }
         if !html.contains("<!--email_off-->") {
             return Err(SiteError::SecurityViolation(format!(
@@ -333,9 +349,7 @@ pub fn verify_site_full(
             )));
         }
 
-        let allow_sharbh_pitch_media = target == SiteTarget::Website
-            && (rel_out == "index.html" || rel_out == "investors/index.html");
-        check_external_assets(path, &html, allow_sharbh_pitch_media)?;
+        check_external_assets(path, &html)?;
         check_img_dimensions(path, &html)?;
         check_ids_and_labels(path, &html)?;
         check_internal_links(out_dir, path, &html, base_path, &mut broken)?;
@@ -343,6 +357,11 @@ pub fn verify_site_full(
         let gz_len = deterministic_gzip_len(&bytes)?;
         if gz_len > max_gzip {
             max_gzip = gz_len;
+        }
+        if gz_len > PAGE_GZIP_SOFT_WARN && gz_len <= PAGE_GZIP_HARD_CAP {
+            eprintln!(
+                "WARN: {rel_out} gzip size {gz_len} B exceeds {PAGE_GZIP_SOFT_WARN} B soft budget."
+            );
         }
         if gz_len > PAGE_GZIP_HARD_CAP {
             return Err(SiteError::BudgetExceeded(format!(
@@ -853,11 +872,52 @@ fn walk_out(root: &Path, dir: &Path, acc: &mut WalkAcc) -> Result<(), SiteError>
     Ok(())
 }
 
-fn check_external_assets(
-    path: &Path,
-    html: &str,
-    allow_sharbh_pitch_media: bool,
-) -> Result<(), SiteError> {
+fn check_pre_ga_links(path: &Path, lower_html: &str) -> Result<(), SiteError> {
+    for prefix in [
+        "href=\"https://app.",
+        "href=\"https://hub.",
+        "href=\"https://market.",
+        "href=\"https://sharbh.shop",
+    ] {
+        if lower_html.contains(prefix) {
+            return Err(SiteError::SecurityViolation(format!(
+                "{}: forbidden pre-GA clickable origin '{prefix}'.",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn is_zone1_front_door(rel_out: &str) -> bool {
+    matches!(
+        rel_out,
+        "index.html" | "brand/index.html" | "investors/index.html"
+    )
+}
+
+fn check_zone1_terms(path: &Path, html: &str) -> Result<(), SiteError> {
+    let text = strip_style_svg_and_code(html);
+    for banned in [
+        "Ugra-Shulini",
+        "Maha-Pratyangira",
+        "Sharabheshwara",
+        "Dakshinacara",
+        "Vamacara",
+        "Aghora",
+        "Mundamala",
+    ] {
+        if text.contains(banned) {
+            return Err(SiteError::SecurityViolation(format!(
+                "{}: Zone-1 forbidden term '{banned}' detected.",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn check_external_assets(path: &Path, html: &str) -> Result<(), SiteError> {
     for attr in ["src=\"", "srcset=\""] {
         let mut rest = html;
         while let Some(pos) = rest.find(attr) {
@@ -865,10 +925,7 @@ fn check_external_assets(
             let Some(end) = after.find('"') else { break };
             let val = &after[..end];
             let lower = val.to_ascii_lowercase();
-            if (lower.starts_with("http://") || lower.starts_with("https://"))
-                && !(allow_sharbh_pitch_media
-                    && val.starts_with("https://sharbh.dev/assets/pitch/media/"))
-            {
+            if lower.starts_with("http://") || lower.starts_with("https://") {
                 return Err(SiteError::SecurityViolation(format!(
                     "{}: external asset reference '{val}'.",
                     path.display()
@@ -1062,4 +1119,27 @@ fn contains_whole_word(haystack: &str, needle: &str) -> bool {
         i = abs + needle.len();
     }
     false
+}
+
+#[cfg(test)]
+mod p0_tests {
+    use super::*;
+
+    #[test]
+    fn pre_ga_links_reject_clickable_and_allow_plain_text() {
+        let p = Path::new("index.html");
+        assert!(check_pre_ga_links(p, "<a href=\"https://app.shulni.dev/\">App</a>").is_err());
+        assert!(check_pre_ga_links(p, "<a href=\"https://hub.shulni.dev/\">Hub</a>").is_err());
+        assert!(check_pre_ga_links(p, "<a href=\"https://market.shulni.dev/\">Mkt</a>").is_err());
+        assert!(check_pre_ga_links(p, "<a href=\"https://sharbh.shop/\">Shop</a>").is_err());
+        assert!(check_pre_ga_links(p, "<p>https://app.shulni.dev/ (Planned)</p>").is_ok());
+    }
+
+    #[test]
+    fn zone1_terms_reject_front_door_leaks_and_allow_code() {
+        let p = Path::new("brand/index.html");
+        assert!(check_zone1_terms(p, "<p>Ugra-Shulini wing</p>").is_err());
+        assert!(check_zone1_terms(p, "<p><code>Dakshinacara</code></p>").is_ok());
+        assert!(check_zone1_terms(p, "<p>viewer-left emerald wing</p>").is_ok());
+    }
 }

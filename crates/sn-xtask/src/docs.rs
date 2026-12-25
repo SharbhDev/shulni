@@ -1036,7 +1036,7 @@ fn render_sync_block(
             m.trinity_sharbh, m.canonical_url, m.trinity_shulni, m.trinity_prangri
         )),
         "license_footer" => Some(format!(
-            "{license_summary} — Copyright 2026 Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`). Zero CLA required. Permissive Cargo dependencies only ([LICENSE](./LICENSE))."
+            "{license_summary} (the `LLVM-exception` on `sn-base` does not imply an LLVM backend) — Copyright 2026 Sarvex Jatasra (`sarvex.jatasra@gmail.com`). Zero CLA required. Permissive Cargo dependencies only ([LICENSE](./LICENSE))."
         )),
         _ => None,
     }

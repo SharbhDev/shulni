@@ -66,12 +66,15 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "learn/contracts/index.html must remain strictly zero-JS"
     );
     let headers = fs::read_to_string(out.join("_headers")).map_err(|e| e.to_string())?;
-    assert!(headers.contains("\n/investors/*\n"));
+    assert!(!headers.contains("https://sharbh.dev"));
+    assert!(headers.contains("media-src 'none'"));
+    assert!(headers.contains("Cross-Origin-Opener-Policy: same-origin"));
+    assert!(headers.contains("Strict-Transport-Security: max-age=31536000"));
+    assert!(headers.contains("bluetooth=()"));
     let investors_html =
         fs::read_to_string(out.join("investors/index.html")).map_err(|e| e.to_string())?;
     for needle in [
-        "<video",
-        "crossorigin=\"anonymous\"",
+        "https://sharbh.dev/investors/#labs",
         "investors@sharbh.dev",
         "pitch-v0.0.1-r5",
         "id=\"proof-strip\"",
@@ -86,6 +89,8 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
             "investors/index.html missing {needle}"
         );
     }
+    assert!(!investors_html.contains("<video"));
+    assert!(!investors_html.contains("<audio"));
     assert!(out.join("spec/stdlib-index.yaml").is_file());
     assert!(out.join("spec/grammar.lark").is_file());
 
@@ -199,12 +204,11 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     for url in [
         "https://sharbh.dev/contain/",
         "https://sharbh.dev/benchmarks/",
-        "https://sharbh.dev/docs/guides/proof/",
-        "https://sharbh.dev/docs/guides/diligence/",
+        "href=\"/investors/\"",
     ] {
         assert!(
             home_html.contains(url),
-            "index.html missing Sharbh funnel link {url}"
+            "index.html missing Sharbh footer link {url}"
         );
     }
     for cmd in [
@@ -213,10 +217,13 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "srx demo",
     ] {
         assert!(
-            home_html.contains(cmd),
-            "index.html missing Sharbh wedge command {cmd}"
+            !home_html.contains(cmd),
+            "index.html must not embed Sharbh command {cmd}"
         );
     }
+    assert!(!home_html.contains("market.shulni.dev"));
+    assert!(!home_html.contains("hub.shulni.dev"));
+    assert!(!home_html.contains("app.shulni.dev"));
     assert!(
         home_html.contains("href=\"/brand/\">Brand</a>"),
         "top nav missing Brand link"

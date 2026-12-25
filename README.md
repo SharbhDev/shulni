@@ -6,7 +6,7 @@
   </picture>
 </p>
 
-<p align="center"><sub>Author: Sarvex ☠ Jatasra · Version: `0.0.1` · Status: Active Canon · Standard: ASD-STE100 Issue 9</sub></p>
+<p align="center"><sub>Author: Sarvex Jatasra · Version: `0.0.1` · Status: Active Canon · Standard: ASD-STE100 Issue 9</sub></p>
 
 <!-- srx:sync:start:one_liner -->
 <p align="center">
@@ -46,7 +46,11 @@
 <p align="center"><sub>Live <code>srx-sn</code> session on <code>probes/rp2350/main.sn</code> — static check, RP2350 SRAM budget, and strict ISO C11 output.</sub></p>
 
 > [!NOTE]
-> **Runtime note (`VERSION 0.0.1`):** Documentation and core routes on [shulni.dev](https://shulni.dev/) ship `0 B` JS and `0 B` WASM under `script-src 'none'`. The sandboxed in-browser [Compiler Studio](https://shulni.dev/learn/studio/) (`sn-island`) runs locally under `connect-src 'self'` with `SHA-256` SRI, and six interactive labs under `/learn/` load SRI-pinned WebGL2 WASM. The mirror at [sharbhdev.github.io/shulni](https://sharbhdev.github.io/shulni) ships `0 B` JS and `0 B` WASM on every route.
+> **0.0.1 Trust Strip (`VERSION 0.0.1`):**
+> * **License:** `Apache-2.0` (`sn-base`: `Apache-2.0 WITH LLVM-exception`; does not imply an LLVM backend).
+> * **Privacy:** Zero cookies, zero trackers, zero accounts. Core routes on [shulni.dev](https://shulni.dev/) and all routes on [sharbhdev.github.io/shulni](https://sharbhdev.github.io/shulni) ship `0 B` JS and `0 B` WASM under `script-src 'none'`. The sandboxed [Compiler Studio](https://shulni.dev/learn/studio/) and six labs under `/learn/` load SRI-pinned WASM on `shulni.dev`.
+> * **Inspect today (`<60s`, no install):** Open [shulni.dev/waves/](https://shulni.dev/waves/) or [shulni.dev/gates/](https://shulni.dev/gates/) to read built C11 and gate outputs.
+> * **Build from source (minutes, Rust `1.92.0+`):** Run `cargo run -p srx-sn -- emit-c11 --out-dir target/sn/blood --abi-dir target/sn/blood/abi crates/srx-sn/probes/blood/main.sn`.
 
 ---
 
@@ -155,7 +159,7 @@ Excluded tooling crates live outside the default workspace: `crates/sn-xtask`, `
 </p>
 
 <p align="center">
-  <img src="./brand/assets/hero.jpg" alt="Shulni: Eight-armed luminous fair-emerald winged guardian soaring upward with emerald eagle wings, viewer-left silver crescent moon, hooded cobra, short ivory Mundamala, and four uniform crowned companions" width="100%" />
+  <img src="./brand/assets/hero.jpg" alt="Shulni: Eight-armed luminous fair-emerald winged guardian rising upward with emerald eagle wings, viewer-left silver crescent moon, hooded cobra, short ivory bead garland, and four uniform crowned companions" width="100%" />
 </p>
 
 <p align="center">
@@ -166,7 +170,7 @@ Excluded tooling crates live outside the default workspace: `crates/sn-xtask`, `
   <img src="./brand/assets/social-preview.png" alt="Shulni (.sn) social preview card: Declare every effect. Compile to strict ISO C11. Circular winged emerald Trishula emblem on deep emerald grid canvas." width="100%" />
 </p>
 
-In classical Indian iconography, **Shulini** carries the trident and represents focused discipline. **Shulni** (`SHOOL-nee`) applies that discipline to systems programming: strict order, static verification, and clear invariants before execution. See [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md) for artwork and token rules.
+**Shulni** (`SHOOL-nee`) applies focused discipline to systems code: explicit effects, bounded arenas, and static checks before execution. See [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md) for artwork and token rules.
 
 ---
 
@@ -186,38 +190,9 @@ In classical Indian iconography, **Shulini** carries the trident and represents 
 ## License and Author
 
 <!-- srx:sync:start:license_footer -->
-`Apache-2.0` (`sn-base`: `Apache-2.0 WITH LLVM-exception`) — Copyright 2026 Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`). Zero CLA required. Permissive Cargo dependencies only ([LICENSE](./LICENSE)).
+`Apache-2.0` (`sn-base`: `Apache-2.0 WITH LLVM-exception`) (the `LLVM-exception` on `sn-base` does not imply an LLVM backend) — Copyright 2026 Sarvex Jatasra (`sarvex.jatasra@gmail.com`). Zero CLA required. Permissive Cargo dependencies only ([LICENSE](./LICENSE)).
 <!-- srx:sync:end:license_footer -->
 
 * **Community:** [SECURITY.md](./SECURITY.md) · [CONDUCT.md](./CONDUCT.md) · [SUPPORT.md](./SUPPORT.md) · [GOVERNANCE.md](./GOVERNANCE.md) · [MAINTAINERS.md](./MAINTAINERS.md) · [CHANGELOG.md](./CHANGELOG.md).
 * **Brand and rules:** [AGENTS.md](./AGENTS.md) · [principles/README.md](./principles/README.md) · [adr/README.md](./adr/README.md) · [brand/DESIGN.md](./brand/DESIGN.md) · [brand/VOICE.md](./brand/VOICE.md).
-* **Presentation video, audio, and thesis deck (informational only):** Pre-revenue and pre-incorporation at `0.0.1`. Signed release [`pitch-v0.0.1-r5`](https://github.com/SharbhDev/sharbh/releases/tag/pitch-v0.0.1-r5) · Audio provenance: Kokoro-82M INT8 (Apache-2.0) local neural narration.
-
-https://github.com/user-attachments/assets/2a4a2815-9c7b-4dc9-84e3-d514aa394561
-
-<p align="center">
-  <a href="https://sharbh.dev/assets/pitch/media/e6c770862c7c1d597bf72bff3560aee0c7462ed892a448ab8686f4f2d5f50e5d-sharbh-pitch.mp4"><strong>Watch 1080p Video (.mp4)</strong></a> &middot;
-  <a href="https://sharbh.dev/assets/pitch/media/e0dff8329416279f8a1897751463cd28f692e37aa78b7cb9ad51c85080869ce1-sharbh-pitch.m4a">Listen Audio (.m4a)</a> &middot;
-  <a href="https://sharbh.dev/assets/pitch/media/5b2476879917d1fc8ca918a0b954556b4528fdc51aea4d663723eb21867bcaa9-sharbh-pitch.opus">Listen Audio (.opus)</a> &middot;
-  <a href="https://sharbh.dev/assets/pitch/media/a9dce047d506b00d11a0448f23cffbc004b9811a41da9e558de4e7d791436054-captions.vtt">Captions (.vtt)</a> &middot;
-  <a href="https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r5/sharbh-pitch-0.0.1.pptx">PowerPoint (.pptx)</a> &middot;
-  <a href="https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r5/sharbh-pitch-0.0.1.pdf">Tagged PDF (.pdf)</a> &middot;
-  <a href="https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r5/SHA256SUMS">SHA256SUMS</a> &middot;
-  <a href="https://sharbh.dev/investors/#labs">Interactive Web Deck</a>
-</p>
-
-<details>
-<summary><strong>Preview all 10 slides (Register A SVGs)</strong></summary>
-
-<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-01-light.svg" /><img alt="Slide 01 of 10" src="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-01.svg" width="720" /></picture></p>
-<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-02-light.svg" /><img alt="Slide 02 of 10" src="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-02.svg" width="720" /></picture></p>
-<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-03-light.svg" /><img alt="Slide 03 of 10" src="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-03.svg" width="720" /></picture></p>
-<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-04-light.svg" /><img alt="Slide 04 of 10" src="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-04.svg" width="720" /></picture></p>
-<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-05-light.svg" /><img alt="Slide 05 of 10" src="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-05.svg" width="720" /></picture></p>
-<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-06-light.svg" /><img alt="Slide 06 of 10" src="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-06.svg" width="720" /></picture></p>
-<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-07-light.svg" /><img alt="Slide 07 of 10" src="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-07.svg" width="720" /></picture></p>
-<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-08-light.svg" /><img alt="Slide 08 of 10" src="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-08.svg" width="720" /></picture></p>
-<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-09-light.svg" /><img alt="Slide 09 of 10" src="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-09.svg" width="720" /></picture></p>
-<p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-10-light.svg" /><img alt="Slide 10 of 10" src="https://raw.githubusercontent.com/SharbhDev/sharbh/main/pitch/assets/slide-10.svg" width="720" /></picture></p>
-
-</details>
+* **Sharbh Trika thesis deck (informational only):** Pre-revenue and pre-incorporation at `0.0.1`. Read the deck on [sharbh.dev/investors/#labs](https://sharbh.dev/investors/#labs) or download signed release [`pitch-v0.0.1-r5`](https://github.com/SharbhDev/sharbh/releases/tag/pitch-v0.0.1-r5).
