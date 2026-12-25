@@ -209,23 +209,23 @@ fn put_wrap_typedefs(o: &mut OutBuf, a: &AstBuf) -> Unit {
     }
 }
 
-fn emit_var_wrap_ty(ln_arr: &[U32; 32], h_arr: &[U64; 32], w_arr: &[U32; 32], cnt: U32, ln: U32, h: U64) -> U32 {
-    let lim: U32 = if cnt > 32 {
-        32
+fn emit_var_wrap_ty(ln_arr: &[U32; 64], h_arr: &[U64; 64], w_arr: &[U32; 64], cnt: U32, ln: U32, h: U64) -> U32 {
+    let lim: U32 = if cnt > 64 {
+        64
     } else {
         cnt
     }
     let i: U32 = 0
     while i < lim {
-        if ln_arr[i & 31] == ln && h_arr[i & 31] == h {
-            return w_arr[i & 31]
+        if ln_arr[i & 63] == ln && h_arr[i & 63] == h {
+            return w_arr[i & 63]
         }
         i += 1
     }
     WRAP_NONE
 }
 
-fn emit_expr_wrap_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vwrap: &[U32; 32], vcnt: U32) -> U32 {
+fn emit_expr_wrap_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vwrap: &[U32; 64], vcnt: U32) -> U32 {
     let cur = ex
     let hops: U32 = 0
     while hops < 4 {
@@ -531,16 +531,16 @@ fn fn_param_ref_kind(a: &AstBuf, fi: U32, ln: U32, h: U64) -> U32 {
     0
 }
 
-fn emit_var_struct_ty(ln_arr: &[U32; 32], h_arr: &[U64; 32], sty_arr: &[U32; 32], cnt: U32, ln: U32, h: U64) -> U32 {
-    let lim: U32 = if cnt > 32 {
-        32
+fn emit_var_struct_ty(ln_arr: &[U32; 64], h_arr: &[U64; 64], sty_arr: &[U32; 64], cnt: U32, ln: U32, h: U64) -> U32 {
+    let lim: U32 = if cnt > 64 {
+        64
     } else {
         cnt
     }
     let i: U32 = 0
     while i < lim {
-        if ln_arr[i & 31] == ln && h_arr[i & 31] == h {
-            return sty_arr[i & 31]
+        if ln_arr[i & 63] == ln && h_arr[i & 63] == h {
+            return sty_arr[i & 63]
         }
         i += 1
     }
@@ -561,7 +561,7 @@ fn emit_find_struct_field(a: &AstBuf, si: U32, ln: U32, h: U64) -> U32 {
     255
 }
 
-fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vsty: &[U32; 32], vcnt: U32) -> U32 {
+fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vcnt: U32) -> U32 {
     let fchain: [U32; 4] = [0; 4]
     let fsp: U32 = 0
     let cur = ex
@@ -747,7 +747,7 @@ fn emit_find_unqualified_variant_enum(a: &AstBuf, m: U32, ln: U32, h: U64) -> U3
     255
 }
 
-fn emit_expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vsty: &[U32; 32], vety: &[U32; 32], vcnt: U32) -> U32 {
+fn emit_expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vety: &[U32; 64], vcnt: U32) -> U32 {
     let cur = ex
     let hops: U32 = 0
     while hops < 4 {
@@ -1108,11 +1108,11 @@ fn find_hoist_tmp(exs: &[U32; 16], tmps: &[U32; 16], cnt: U32, node: U32) -> U32
 }
 
 fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: &[U32; 16], try_tmp: &[U32; 16], try_cnt: U32, ms_ex: &[U32; 16], ms_tmp: &[U32; 16], ms_cnt: U32) -> Unit {
-    let tags: [U32; 384] = [0; 384]
-    let vals: [U32; 384] = [0; 384]
-    let b_ln: [U32; 384] = [0; 384]
-    let b_h: [U64; 384] = [0; 384]
-    let b_sc: [U32; 384] = [0; 384]
+    let tags: [U32; 512] = [0; 512]
+    let vals: [U32; 512] = [0; 512]
+    let b_ln: [U32; 512] = [0; 512]
+    let b_h: [U64; 512] = [0; 512]
+    let b_sc: [U32; 512] = [0; 512]
     let sp: U32 = 1
     tags[0] = 0
     vals[0] = root
@@ -1259,7 +1259,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                     put_byte(o, 125)
                     continue
                 }
-                if sp + 3 <= 384 {
+                if sp + 3 <= 512 {
                     tags[sp] = 21
                     vals[sp] = 0
                     tags[sp + 1] = 0
@@ -1282,7 +1282,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                 continue
             }
             if uk == EX_VAR && cur_bln > 0 && a.ex_name_ln[val] == cur_bln && a.ex_name_h[val] == cur_bh {
-                if sp + 4 <= 384 {
+                if sp + 4 <= 512 {
                     tags[sp] = 15
                     vals[sp] = 0
                     tags[sp + 1] = 0
@@ -1299,7 +1299,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                 continue
             }
             if uk == EX_IF {
-                if sp + 10 <= 384 {
+                if sp + 10 <= 512 {
                     tags[sp] = 1
                     vals[sp] = 41
                     tags[sp + 1] = 1
@@ -1334,7 +1334,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                 continue
             }
             if uk == EX_UNARY {
-                if sp + 4 <= 384 {
+                if sp + 4 <= 512 {
                     tags[sp] = 1
                     vals[sp] = 41
                     tags[sp + 1] = 1
@@ -1356,7 +1356,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
             }
             if uk == EX_BORROW {
                 let bbase = a.ex_lhs[val]
-                if sp + 4 <= 384 {
+                if sp + 4 <= 512 {
                     if a.ex_kind[bbase] == EX_VAR && fn_var_is_arr(a, fi, a.ex_name_ln[bbase], a.ex_name_h[bbase]) {
                         tags[sp] = 22
                         vals[sp] = 0
@@ -1392,7 +1392,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                 put_byte(o, 32)
                 let ac = a.ex_argc[val]
                 let ca_st = a.ex_lhs[val]
-                if sp + ac * 2 + 2 <= 384 {
+                if sp + ac * 2 + 2 <= 512 {
                     tags[sp] = 1
                     vals[sp] = 125
                     tags[sp + 1] = 1
@@ -1451,7 +1451,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                 continue
             }
             if uk == EX_INDEX {
-                if sp + 6 <= 384 {
+                if sp + 6 <= 512 {
                     tags[sp] = 1
                     vals[sp] = 93
                     tags[sp + 1] = 0
@@ -1475,7 +1475,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                 continue
             }
             if uk == EX_FIELD {
-                if sp + 4 <= 384 {
+                if sp + 4 <= 512 {
                     let fbase = a.ex_lhs[val]
                     let ftag: U32 = 4
                     if a.ex_kind[fbase] == EX_VAR && fn_param_ref_kind(a, fi, a.ex_name_ln[fbase], a.ex_name_h[fbase]) != 0 {
@@ -1497,7 +1497,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                 continue
             }
             if uk == EX_BIN {
-                if sp + 5 <= 384 {
+                if sp + 5 <= 512 {
                     tags[sp] = 1
                     vals[sp] = 41
                     tags[sp + 1] = 0
@@ -1534,7 +1534,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                 put_byte(o, 40)
                 let ac = a.ex_argc[val]
                 let ca_st = a.ex_lhs[val]
-                if sp + ac * 2 + 1 <= 384 {
+                if sp + ac * 2 + 1 <= 512 {
                     tags[sp] = 1
                     vals[sp] = 41
                     sp += 1
@@ -1576,7 +1576,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                 put_byte(o, 32)
                 let ist = a.ex_lhs[val]
                 let ac = a.ex_argc[val]
-                if sp + 2 + ac * 3 <= 384 {
+                if sp + 2 + ac * 3 <= 512 {
                     tags[sp] = 1
                     vals[sp] = 125
                     tags[sp + 1] = 1
@@ -1620,7 +1620,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                         }
                     }
                     if eff_ac == 1 {
-                        if sp + 1 <= 384 {
+                        if sp + 1 <= 512 {
                             tags[sp] = 0
                             vals[sp] = a.ma_expr[arm_st]
                             if a.ma_va_ln[arm_st] > 0 {
@@ -1635,7 +1635,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                             sp += 1
                         }
                     } else {
-                        if eff_ac >= 2 && sp + eff_ac * 13 <= 384 {
+                        if eff_ac >= 2 && sp + eff_ac * 13 <= 512 {
                             let ci: U32 = 0
                             while ci < eff_ac - 1 {
                                 tags[sp] = 1
@@ -1858,13 +1858,13 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                                                                         }
                                                                     }
                                                                     if eff_ac == 1 {
-                                                                        if sp + 1 <= 384 {
+                                                                        if sp + 1 <= 512 {
                                                                             tags[sp] = 0
                                                                             vals[sp] = a.ma_expr[arm_st]
                                                                             sp += 1
                                                                         }
                                                                     } else {
-                                                                        if eff_ac >= 2 && sp + eff_ac * 8 <= 384 {
+                                                                        if eff_ac >= 2 && sp + eff_ac * 8 <= 512 {
                                                                             let ci: U32 = 0
                                                                             while ci < eff_ac - 1 {
                                                                                 tags[sp] = 1
@@ -1921,8 +1921,8 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
 }
 
 fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, depth: U32, hc: &mut [U32; 3], try_ex: &mut [U32; 16], try_tmp: &mut [U32; 16], ms_ex: &mut [U32; 16], ms_tmp: &mut [U32; 16]) -> Unit {
-    let st_id: [U32; 128] = [0; 128]
-    let st_vis: [U32; 128] = [0; 128]
+    let st_id: [U32; 256] = [0; 256]
+    let st_vis: [U32; 256] = [0; 256]
     let sp: U32 = 1
     st_id[0] = root
     st_vis[0] = 0
@@ -1932,13 +1932,13 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, 
         let vis = st_vis[sp]
         let k = a.ex_kind[id]
         if vis == 0 {
-            if sp < 128 {
+            if sp < 256 {
                 st_id[sp] = id
                 st_vis[sp] = 1
                 sp += 1
             }
             if k == EX_BIN || k == EX_INDEX {
-                if sp + 2 <= 128 {
+                if sp + 2 <= 256 {
                     st_id[sp] = a.ex_rhs[id]
                     st_vis[sp] = 0
                     st_id[sp + 1] = a.ex_lhs[id]
@@ -1947,7 +1947,7 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, 
                 }
             } else {
                 if k == EX_UNARY || k == EX_BORROW || k == EX_FIELD || k == EX_TRY || k == EX_ARR_REPEAT {
-                    if sp < 128 {
+                    if sp < 256 {
                         st_id[sp] = a.ex_lhs[id]
                         st_vis[sp] = 0
                         sp += 1
@@ -1955,7 +1955,7 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, 
                 } else {
                     if k == EX_WRAP {
                         let ac = a.ex_argc[id]
-                        if ac >= 1 && sp < 64 {
+                        if ac >= 1 && sp < 256 {
                             st_id[sp] = a.ex_lhs[id]
                             st_vis[sp] = 0
                             sp += 1
@@ -1966,7 +1966,7 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, 
                             let ai = a.ex_argc[id]
                             while ai > 0 {
                                 ai -= 1
-                                if sp < 128 {
+                                if sp < 256 {
                                     st_id[sp] = a.ca_expr[ca_st + ai]
                                     st_vis[sp] = 0
                                     sp += 1
@@ -1978,18 +1978,28 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, 
                                 let ki = a.ex_argc[id]
                                 while ki > 0 {
                                     ki -= 1
-                                    if sp < 128 {
+                                    if sp < 256 {
                                         st_id[sp] = a.si_expr[ist + ki]
                                         st_vis[sp] = 0
                                         sp += 1
                                     }
                                 }
                             } else {
-                                if k == EX_MATCH || k == EX_IF {
-                                    if sp < 128 {
+                                if k == EX_MATCH {
+                                    if sp < 256 {
                                         st_id[sp] = a.ex_lhs[id]
                                         st_vis[sp] = 0
                                         sp += 1
+                                    }
+                                } else {
+                                    if k == EX_IF && sp + 3 <= 256 {
+                                        st_id[sp] = a.ex_argc[id]
+                                        st_vis[sp] = 0
+                                        st_id[sp + 1] = a.ex_rhs[id]
+                                        st_vis[sp + 1] = 0
+                                        st_id[sp + 2] = a.ex_lhs[id]
+                                        st_vis[sp + 2] = 0
+                                        sp += 3
                                     }
                                 }
                             }
@@ -2233,18 +2243,18 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
             }
             ri += 1
         }
-        let lvln: [U32; 32] = [0; 32]
-        let lvh: [U64; 32] = [0; 32]
-        let lvsty: [U32; 32] = [255; 32]
-        let lvety: [U32; 32] = [255; 32]
-        let lvwrap: [U32; 32] = [0; 32]
+        let lvln: [U32; 64] = [0; 64]
+        let lvh: [U64; 64] = [0; 64]
+        let lvsty: [U32; 64] = [255; 64]
+        let lvety: [U32; 64] = [255; 64]
+        let lvwrap: [U32; 64] = [0; 64]
         let lvcnt: U32 = 0
         let lscope: [U32; 64] = [0; 64]
         let lsp: U32 = 0
         let lpi: U32 = 0
         while lpi < a.fn_p_cnt[bi] {
             let gp = a.fn_p_st[bi] + lpi
-            if lvcnt < 32 {
+            if lvcnt < 64 {
                 lvln[lvcnt] = a.p_name_ln[gp]
                 lvh[lvcnt] = a.p_name_h[gp]
                 if a.p_arr_len[gp] == 0 && a.p_ty_ln[gp] > 0 && a.p_wrap[gp] == WRAP_NONE {
@@ -2377,7 +2387,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                         }
                     }
                 }
-                if lvcnt < 32 {
+                if lvcnt < 64 {
                     lvln[lvcnt] = a.st_name_ln[gs]
                     lvh[lvcnt] = a.st_name_h[gs]
                     lvsty[lvcnt] = sty
@@ -2657,7 +2667,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                                     lscope[lsp] = lvcnt
                                                     lsp += 1
                                                 }
-                                                if lvcnt < 32 {
+                                                if lvcnt < 64 {
                                                     lvln[lvcnt] = a.st_name_ln[gs]
                                                     lvh[lvcnt] = a.st_name_h[gs]
                                                     lvsty[lvcnt] = 255

@@ -617,7 +617,7 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
     let sl_cur_h: U64 = 0
     let asp: U32 = 0
     let arr_cnt: [U32; 4] = [0; 4]
-    let arr_elems: [U32; 64] = [0; 64]
+    let arr_elems: [U32; 256] = [0; 256]
     let idx_depth: U32 = 0
     let msp: U32 = 0
     let m_in_scrut = false
@@ -1013,10 +1013,10 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 asp -= 1
                 a.pos += 1
                 let ec = arr_cnt[asp]
-                if ec >= 16 {
+                if ec >= 64 {
                     return Err(ERR_PARSE_CAP)
                 }
-                arr_elems[asp * 16 + ec] = val_stk[vsp - 1]
+                arr_elems[asp * 64 + ec] = val_stk[vsp - 1]
                 vsp -= 1
                 ec += 1
                 if a.ca_count + ec > CALL_ARG_CAP {
@@ -1025,7 +1025,7 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 let ca_st = a.ca_count
                 let ei: U32 = 0
                 while ei < ec {
-                    a.ca_expr[ca_st + ei] = arr_elems[asp * 16 + ei]
+                    a.ca_expr[ca_st + ei] = arr_elems[asp * 64 + ei]
                     ei += 1
                 }
                 a.ca_count = ca_st + ec
@@ -1395,10 +1395,10 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 }
                 let aidx = asp - 1
                 let acnt = arr_cnt[aidx]
-                if acnt >= 16 {
+                if acnt >= 64 {
                     return Err(ERR_PARSE_CAP)
                 }
-                arr_elems[aidx * 16 + acnt] = val_stk[vsp - 1]
+                arr_elems[aidx * 64 + acnt] = val_stk[vsp - 1]
                 vsp -= 1
                 acnt += 1
                 arr_cnt[aidx] = acnt
@@ -1413,7 +1413,7 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                     let ca_st = a.ca_count
                     let ei: U32 = 0
                     while ei < acnt {
-                        a.ca_expr[ca_st + ei] = arr_elems[aidx * 16 + ei]
+                        a.ca_expr[ca_st + ei] = arr_elems[aidx * 64 + ei]
                         ei += 1
                     }
                     a.ca_count = ca_st + acnt
@@ -1746,6 +1746,31 @@ fn promote_tail_returns(a: &mut AstBuf, s_st: U32, s_end: U32) -> Unit {
     }
 }
 
+fn is_bracket_assign(t: &TokBuf, open_pos: U32) -> Bool {
+    let pos = open_pos
+    let depth: U32 = 0
+    let steps: U32 = 0
+    while pos < t.count && steps < 256 {
+        let tk = peek_at(t, pos)
+        if tk == TK_LBRACKET {
+            depth += 1
+        } else {
+            if tk == TK_RBRACKET {
+                if depth == 0 {
+                    return false
+                }
+                depth -= 1
+                if depth == 0 {
+                    return peek_at(t, pos + 1) == TK_EQ
+                }
+            }
+        }
+        pos += 1
+        steps += 1
+    }
+    false
+}
+
 fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
     if peek(t, a) != TK_LBRACE {
         return ERR_PARSE_SYNTAX
@@ -2029,7 +2054,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
             bsp += 1
             continue
         }
-        if k == TK_IDENT && peek_at(t, a.pos + 1) == TK_LBRACKET {
+        if k == TK_IDENT && peek_at(t, a.pos + 1) == TK_LBRACKET && is_bracket_assign(t, a.pos + 1) {
             let p = a.pos
             let nst = t.starts[p]
             let nln = t.lens[p]
@@ -2125,7 +2150,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
             }
             continue
         }
-        if k == TK_IDENT && peek_at(t, a.pos + 1) == TK_DOT && peek_at(t, a.pos + 2) == TK_IDENT && peek_at(t, a.pos + 3) == TK_LBRACKET {
+        if k == TK_IDENT && peek_at(t, a.pos + 1) == TK_DOT && peek_at(t, a.pos + 2) == TK_IDENT && peek_at(t, a.pos + 3) == TK_LBRACKET && is_bracket_assign(t, a.pos + 3) {
             let p = a.pos
             let fp = p + 2
             a.pos = p + 4

@@ -5,8 +5,9 @@
 //! `Backend Tier 2` (`wasm32` / `WASI 0.3`), asserts identical `(code, out_len, m61_digest)`
 //! across all 50 samples (22 valid programs + 28 static errors), compiles & executes the
 //! emitted ISO C11 output under strict `-std=c11 -pedantic-errors -Wall -Wextra -Werror`, and
-//! self-compiles verbatim `lex.sn` core functions, `stdlib/sn-base/src/math.sn`, and
-//! `wave4/stage2/cas.sn` with deterministic SHA-256 parity.
+//! self-compiles verbatim `lex.sn` core functions, `stdlib/sn-base/src/math.sn`,
+//! `wave4/stage2/{cas,parser,emitter,checker}.sn`, and the 3-module
+//! `lex.sn + parse.sn + check.sn` pipeline with deterministic SHA-256 parity.
 
 use std::fs;
 use std::path::PathBuf;
@@ -54,6 +55,20 @@ fn compile_c11(
     out_bin: &std::path::Path,
     ubsan: bool,
 ) -> Result<(), String> {
+    compile_c11_opt(cc, is_msvc, dir, abi_dir, sources, out_bin, ubsan, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_c11_opt(
+    cc: &str,
+    is_msvc: bool,
+    dir: &std::path::Path,
+    abi_dir: &std::path::Path,
+    sources: &[&str],
+    out_bin: &std::path::Path,
+    ubsan: bool,
+    opt: bool,
+) -> Result<(), String> {
     let mut cmd = Command::new(cc);
     cmd.current_dir(dir);
     if is_msvc {
@@ -64,8 +79,11 @@ fn compile_c11(
             "/WX",
             "/permissive-",
             "/D_CRT_SECURE_NO_WARNINGS",
-        ])
-        .arg(format!("/I{}", abi_dir.display()));
+        ]);
+        if opt {
+            cmd.arg("/O2");
+        }
+        cmd.arg(format!("/I{}", abi_dir.display()));
         for s in sources {
             cmd.arg(s);
         }
@@ -78,6 +96,9 @@ fn compile_c11(
             "-Wextra",
             "-Werror",
         ]);
+        if opt {
+            cmd.arg("-O1");
+        }
         if ubsan {
             cmd.arg("-fsanitize=undefined");
         }
@@ -2055,6 +2076,622 @@ int main(void) {
         checker_exec.status.code(),
         String::from_utf8_lossy(&checker_exec.stderr)
     );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn selfhost_stage2_host_compiles_lex_parse_check_and_matches_stage1() -> Result<(), String> {
+    let Some((cc, is_msvc)) = detect_c11_cc() else {
+        return Ok(());
+    };
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let live_pkg_dir = manifest_dir.join("wave4/selfhost");
+    let live_src_dir = live_pkg_dir.join("src");
+    let live_lex_src =
+        fs::read_to_string(live_src_dir.join("lex.sn")).map_err(|e| format!("read lex.sn: {e}"))?;
+    let live_parse_src = fs::read_to_string(live_src_dir.join("parse.sn"))
+        .map_err(|e| format!("read parse.sn: {e}"))?;
+    let live_check_src = fs::read_to_string(live_src_dir.join("check.sn"))
+        .map_err(|e| format!("read check.sn: {e}"))?;
+    let live_emit_src = fs::read_to_string(live_src_dir.join("emit.sn"))
+        .map_err(|e| format!("read emit.sn: {e}"))?;
+
+    let dir = temp_dir("lpc_selfhost");
+    let host_pkg_dir = dir.join("stage2_host_lpc");
+    let host_src_dir = host_pkg_dir.join("src");
+    fs::create_dir_all(&host_src_dir).map_err(|e| e.to_string())?;
+    fs::write(
+        host_pkg_dir.join("sn.toml"),
+        "[package]\nname = \"stage2_host_lpc\"\nversion = \"0.4.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let mut host_lex = live_lex_src.clone();
+    replace_exact_once(
+        &mut host_lex,
+        "pub const SRC_CAP: U32 = 4096",
+        "pub const SRC_CAP: U32 = 262144",
+        "SRC_CAP",
+    )?;
+    replace_exact_once(
+        &mut host_lex,
+        "bytes: [U8; 4096]",
+        "bytes: [U8; 262144]",
+        "SrcBuf.bytes",
+    )?;
+    replace_exact_once(
+        &mut host_lex,
+        "bytes: [0; 4096]",
+        "bytes: [0; 262144]",
+        "src_new",
+    )?;
+    replace_exact_once(
+        &mut host_lex,
+        "pub const TOK_CAP: U32 = 1024",
+        "pub const TOK_CAP: U32 = 49152",
+        "TOK_CAP",
+    )?;
+    for &(name, ty) in &[
+        ("kinds", "U32"),
+        ("starts", "U32"),
+        ("lens", "U32"),
+        ("hashes", "U64"),
+        ("vals", "U64"),
+    ] {
+        replace_exact_once(
+            &mut host_lex,
+            &format!("{name}: [{ty}; 1024]"),
+            &format!("{name}: [{ty}; 49152]"),
+            name,
+        )?;
+        replace_exact_once(
+            &mut host_lex,
+            &format!("{name}: [0; 1024]"),
+            &format!("{name}: [0; 49152]"),
+            name,
+        )?;
+    }
+
+    let mut host_parse = live_parse_src.clone();
+    scale_ast_group(
+        &mut host_parse,
+        "IMP_CAP",
+        &[
+            ("imp_from_mod", "U32", "0"),
+            ("imp_mod_ln", "U32", "0"),
+            ("imp_mod_h", "U64", "0"),
+            ("imp_item_ln", "U32", "0"),
+            ("imp_item_h", "U64", "0"),
+            ("imp_alias_ln", "U32", "0"),
+            ("imp_alias_h", "U64", "0"),
+            ("imp_is_pub", "Bool", "false"),
+        ],
+        32,
+        240,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "CONST_CAP",
+        &[
+            ("cn_name_st", "U32", "0"),
+            ("cn_name_ln", "U32", "0"),
+            ("cn_name_h", "U64", "0"),
+            ("cn_mod", "U32", "0"),
+            ("cn_is_pub", "Bool", "false"),
+            ("cn_val", "U64", "0"),
+        ],
+        32,
+        240,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "FIELD_CAP",
+        &[
+            ("sf_name_st", "U32", "0"),
+            ("sf_name_ln", "U32", "0"),
+            ("sf_name_h", "U64", "0"),
+            ("sf_ty_ln", "U32", "0"),
+            ("sf_ty_h", "U64", "0"),
+            ("sf_arr_len", "U32", "0"),
+        ],
+        32,
+        160,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "INIT_CAP",
+        &[
+            ("si_name_st", "U32", "0"),
+            ("si_name_ln", "U32", "0"),
+            ("si_name_h", "U64", "0"),
+            ("si_expr", "U32", "0"),
+        ],
+        64,
+        160,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "FN_CAP",
+        &[
+            ("fn_name_st", "U32", "0"),
+            ("fn_name_ln", "U32", "0"),
+            ("fn_name_h", "U64", "0"),
+            ("fn_mod", "U32", "0"),
+            ("fn_is_pub", "Bool", "false"),
+            ("fn_is_no_trap", "Bool", "false"),
+            ("fn_is_extern", "Bool", "false"),
+            ("fn_is_trusted_extern", "Bool", "false"),
+            ("fn_is_crypto_leaf", "Bool", "false"),
+            ("fn_is_allow_secret", "Bool", "false"),
+            ("fn_has_ret", "Bool", "false"),
+            ("fn_ret_is_unit", "Bool", "false"),
+            ("fn_ret_ty_st", "U32", "0"),
+            ("fn_ret_ty_ln", "U32", "0"),
+            ("fn_ret_ty_h", "U64", "0"),
+            ("fn_ret_wrap", "U32", "0"),
+            ("fn_has_eff", "Bool", "false"),
+            ("fn_eff_mask", "U32", "0"),
+            ("fn_p_st", "U32", "0"),
+            ("fn_p_cnt", "U32", "0"),
+            ("fn_req_st", "U32", "0"),
+            ("fn_req_cnt", "U32", "0"),
+            ("fn_s_st", "U32", "0"),
+            ("fn_s_cnt", "U32", "0"),
+        ],
+        32,
+        128,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "PARAM_CAP",
+        &[
+            ("p_name_st", "U32", "0"),
+            ("p_name_ln", "U32", "0"),
+            ("p_name_h", "U64", "0"),
+            ("p_ty_st", "U32", "0"),
+            ("p_ty_ln", "U32", "0"),
+            ("p_ty_h", "U64", "0"),
+            ("p_ref_kind", "U32", "0"),
+            ("p_wrap", "U32", "0"),
+            ("p_arr_len", "U32", "0"),
+        ],
+        64,
+        512,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "MATCH_ARM_CAP",
+        &[
+            ("ma_pat_kind", "U32", "0"),
+            ("ma_pat_val", "U64", "0"),
+            ("ma_en_st", "U32", "0"),
+            ("ma_en_ln", "U32", "0"),
+            ("ma_en_h", "U64", "0"),
+            ("ma_va_st", "U32", "0"),
+            ("ma_va_ln", "U32", "0"),
+            ("ma_expr", "U32", "0"),
+        ],
+        32,
+        64,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "STMT_CAP",
+        &[
+            ("st_kind", "U32", "0"),
+            ("st_name_st", "U32", "0"),
+            ("st_name_ln", "U32", "0"),
+            ("st_name_h", "U64", "0"),
+            ("st_ty_st", "U32", "0"),
+            ("st_ty_ln", "U32", "0"),
+            ("st_ty_h", "U64", "0"),
+            ("st_wrap", "U32", "0"),
+            ("st_arr_len", "U32", "0"),
+            ("st_expr", "U32", "0"),
+            ("st_expr2", "U32", "0"),
+        ],
+        256,
+        6144,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "EXPR_CAP",
+        &[
+            ("ex_kind", "U32", "0"),
+            ("ex_op", "U32", "0"),
+            ("ex_lhs", "U32", "0"),
+            ("ex_rhs", "U32", "0"),
+            ("ex_name_st", "U32", "0"),
+            ("ex_name_ln", "U32", "0"),
+            ("ex_name_h", "U64", "0"),
+            ("ex_val", "U64", "0"),
+            ("ex_argc", "U32", "0"),
+        ],
+        512,
+        16384,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "CALL_ARG_CAP",
+        &[("ca_expr", "U32", "0")],
+        256,
+        2048,
+    )?;
+
+    let mut host_emit = live_emit_src;
+    replace_exact_once(
+        &mut host_emit,
+        "pub const OUT_CAP: U32 = 16384",
+        "pub const OUT_CAP: U32 = 524288",
+        "OUT_CAP",
+    )?;
+    replace_exact_once(
+        &mut host_emit,
+        "bytes: [U8; 16384]",
+        "bytes: [U8; 524288]",
+        "OutBuf.bytes",
+    )?;
+    replace_exact_once(
+        &mut host_emit,
+        "bytes: [0; 16384]",
+        "bytes: [0; 524288]",
+        "out_new",
+    )?;
+
+    let host_lib = "\
+use check::check_module
+use emit::OutBuf
+use emit::emit_c11_buf
+use lex::SrcBuf
+use lex::TokBuf
+use lex::lex_all
+use parse::AstBuf
+use parse::parse_module
+
+pub fn stage2_compile(src: &SrcBuf, toks: &mut TokBuf, ast: &mut AstBuf, out: &mut OutBuf) -> U32 ! {} {
+    let le = lex_all(src, toks)
+    if le != 0 {
+        return le
+    }
+    let pe = parse_module(toks, ast)
+    if pe != 0 {
+        return pe
+    }
+    let ce = check_module(ast)
+    if ce != 0 {
+        return ce
+    }
+    emit_c11_buf(src, ast, out)
+}
+";
+    fs::write(host_src_dir.join("lex.sn"), &host_lex).map_err(|e| e.to_string())?;
+    fs::write(host_src_dir.join("parse.sn"), &host_parse).map_err(|e| e.to_string())?;
+    fs::write(host_src_dir.join("check.sn"), &live_check_src).map_err(|e| e.to_string())?;
+    fs::write(host_src_dir.join("emit.sn"), &host_emit).map_err(|e| e.to_string())?;
+    fs::write(host_src_dir.join("lib.sn"), host_lib).map_err(|e| e.to_string())?;
+
+    let (_loaded, ir_host) = srx_sn::pkg::check_package_with_profile(
+        &host_pkg_dir.join("sn.toml"),
+        srx_sn::ir::TargetProfile::HostOsSlab,
+    )
+    .map_err(|e| format!("check stage2_host_lpc: {e:?}"))?;
+
+    let out_dir = dir.join("c11");
+    let abi_dir = out_dir.join("abi");
+    let host_art = srx_sn::c11::emit_c11(&ir_host, "stage2_host_lpc")
+        .map_err(|e| format!("emit_c11 stage2_host_lpc: {e:?}"))?;
+    srx_sn::c11::write_artifacts(&host_art, &out_dir, &abi_dir, "stage2_host_lpc")?;
+
+    let driver = out_dir.join("driver.c");
+    fs::write(
+        &driver,
+        r#"
+#define _CRT_SECURE_NO_WARNINGS 1
+#include "stage2_host_lpc.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(int argc, char **argv) {
+    if (argc != 3) return 1;
+    srx_lex__SrcBuf_t *src = (srx_lex__SrcBuf_t *)calloc(1u, sizeof(*src));
+    srx_lex__TokBuf_t *toks = (srx_lex__TokBuf_t *)calloc(1u, sizeof(*toks));
+    srx_parse__AstBuf_t *ast = (srx_parse__AstBuf_t *)calloc(1u, sizeof(*ast));
+    srx_emit__OutBuf_t *out = (srx_emit__OutBuf_t *)calloc(1u, sizeof(*out));
+    FILE *fin = NULL;
+    FILE *fout = NULL;
+    int ch = 0;
+    uint32_t rc = 0u;
+    if (!src || !toks || !ast || !out) {
+        free(src); free(toks); free(ast); free(out);
+        return 2;
+    }
+    fin = fopen(argv[1], "rb");
+    if (!fin) {
+        free(src); free(toks); free(ast); free(out);
+        return 3;
+    }
+    while ((ch = fgetc(fin)) != EOF) {
+        if (src->len >= 262144u) {
+            fclose(fin);
+            free(src); free(toks); free(ast); free(out);
+            return 4;
+        }
+        src->bytes.data[src->len] = (uint8_t)ch;
+        src->len += 1u;
+    }
+    fclose(fin);
+    rc = sn_stage2_compile(src, toks, ast, out);
+    if (rc != 0u) {
+        fprintf(stderr,
+            "stage2_host_lpc compile(%s) failed: rc=%u (len=%u toks=%u mods=%u imps=%u consts=%u structs=%u fields=%u inits=%u fns=%u params=%u stmts=%u exprs=%u cargs=%u out=%u ovf=%u)\n",
+            argv[1], rc, src->len, toks->count, ast->mod_count, ast->imp_count, ast->cn_count,
+            ast->sd_count, ast->sf_count, ast->si_count, ast->fn_count, ast->p_count,
+            ast->st_count, ast->ex_count, ast->ca_count, out->len, (unsigned)out->overflow);
+        free(src); free(toks); free(ast); free(out);
+        return 5;
+    }
+    if (out->overflow) {
+        fprintf(stderr, "stage2_host_lpc output overflow on %s (len=%u)\n", argv[1], out->len);
+        free(src); free(toks); free(ast); free(out);
+        return 6;
+    }
+    fout = fopen(argv[2], "wb");
+    if (!fout) {
+        free(src); free(toks); free(ast); free(out);
+        return 7;
+    }
+    if (fwrite(out->bytes.data, 1u, (size_t)out->len, fout) != (size_t)out->len) {
+        fclose(fout);
+        free(src); free(toks); free(ast); free(out);
+        return 8;
+    }
+    fclose(fout);
+    free(src); free(toks); free(ast); free(out);
+    return 0;
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let host_bin = out_dir.join(if is_msvc {
+        "stage2_host_lpc.exe"
+    } else {
+        "stage2_host_lpc"
+    });
+    compile_c11_opt(
+        &cc,
+        is_msvc,
+        &out_dir,
+        &abi_dir,
+        &["stage2_host_lpc.c", "driver.c"],
+        &host_bin,
+        true,
+        true,
+    )?;
+
+    // Assemble the live 3-module source (lex + parse + check) in memory.
+    let lpc_src = format!(
+        "mod lex {{\n{live_lex_src}\n}}\nmod parse {{\n{live_parse_src}\n}}\nmod check {{\n{live_check_src}\n}}\n"
+    );
+    let lpc_in = out_dir.join("lpc_modules.sn");
+    let lpc_c1 = out_dir.join("lpc_1.c");
+    let lpc_c2 = out_dir.join("lpc_2.c");
+    fs::write(&lpc_in, &lpc_src).map_err(|e| e.to_string())?;
+
+    for out_c in [&lpc_c1, &lpc_c2] {
+        let r = Command::new(&host_bin)
+            .arg(&lpc_in)
+            .arg(out_c)
+            .output()
+            .map_err(|e| format!("run stage2_host_lpc on lpc_modules.sn: {e}"))?;
+        assert!(
+            r.status.success(),
+            "stage2_host_lpc failed compiling lex+parse+check ({:?}): {}",
+            r.status.code(),
+            String::from_utf8_lossy(&r.stderr)
+        );
+    }
+    let c1_bytes = fs::read(&lpc_c1).map_err(|e| e.to_string())?;
+    let c2_bytes = fs::read(&lpc_c2).map_err(|e| e.to_string())?;
+    assert!(!c1_bytes.is_empty(), "empty lpc_1.c");
+    assert_eq!(
+        srx_sn::sha256::sha256_hex(&c1_bytes),
+        srx_sn::sha256::sha256_hex(&c2_bytes),
+        "non-deterministic SHA-256 on repeated 3-module lex+parse+check self-compilation"
+    );
+    let c1_text = String::from_utf8_lossy(&c1_bytes);
+    for needle in [
+        "sn_lex__lex_all",
+        "sn_parse__parse_module",
+        "sn_check__check_module",
+        "typedef struct srx_parse__AstBuf",
+    ] {
+        assert!(
+            c1_text.contains(needle),
+            "missing '{needle}' in self-compiled lpc_1.c"
+        );
+    }
+
+    // Build Stage 1 (stage2_core.c) vs Stage 2 (lpc_1.c) pipeline runners under strict C11+UBSan.
+    let (_loaded_core, ir_core) = srx_sn::pkg::check_package_with_profile(
+        &live_pkg_dir.join("sn.toml"),
+        srx_sn::ir::TargetProfile::McuStaticVault,
+    )
+    .map_err(|e| format!("check stage2_core: {e:?}"))?;
+    let s1_dir = dir.join("s1_runner");
+    let s1_abi = s1_dir.join("abi");
+    let s1_art = srx_sn::c11::emit_c11(&ir_core, "stage2_core")
+        .map_err(|e| format!("emit_c11 stage2_core: {e:?}"))?;
+    srx_sn::c11::write_artifacts(&s1_art, &s1_dir, &s1_abi, "stage2_core")?;
+
+    let mut lex_slice = String::new();
+    for line in live_lex_src.lines() {
+        if lex_slice.len() + line.len() + 1 > 3800 {
+            break;
+        }
+        lex_slice.push_str(line);
+        lex_slice.push('\n');
+    }
+    let slice_path = dir.join("lex_slice.sn");
+    fs::write(&slice_path, &lex_slice).map_err(|e| e.to_string())?;
+
+    let shared_main = r#"
+static void run_case(const char *label, const uint8_t *data, uint32_t len) {
+    LEX_SRC_T *src = (LEX_SRC_T *)calloc(1u, sizeof(*src));
+    LEX_TOK_T *tok = (LEX_TOK_T *)calloc(1u, sizeof(*tok));
+    PARSE_AST_T *ast = (PARSE_AST_T *)calloc(1u, sizeof(*ast));
+    uint32_t lrc = 0u;
+    uint32_t prc = 0u;
+    uint32_t crc = 0u;
+    if (!src || !tok || !ast || len > 4096u) {
+        free(src); free(tok); free(ast);
+        printf("%s:oom\n", label);
+        return;
+    }
+    COPY_SRC(src, data, len);
+    src->len = len;
+    lrc = sn_lex__lex_all(src, tok);
+    if (lrc == 0u) {
+        prc = sn_parse__parse_module(tok, ast);
+        if (prc == 0u) {
+            crc = sn_check__check_module(ast);
+        }
+    }
+    printf("%s:%u,%u,%u,%u,%u,%u,%u\n", label, lrc, tok->count, prc, ast->fn_count, ast->st_count, ast->ex_count, crc);
+    free(src); free(tok); free(ast);
+}
+
+int main(int argc, char **argv) {
+    const char *cases[] = {
+        "pub fn add2(a: U64, b: U64) -> U64 ! {} { a + b }",
+        "@no_trap pub fn clamp(x: U32, hi: U32) -> U32 ! {} { let lim: U32 = if x > hi { hi } else { x } lim }",
+        "struct Pair { x: U32, y: U32 } pub fn sum_p(p: Pair) -> U32 ! {} { let v: U32 = p.x v += p.y v }",
+        "enum Mode { A, B } pub fn pick(m: Mode) -> U64 ! {} { match m { Mode::A => 1, Mode::B => 2 } }",
+        "fn helper(x: U64) -> Result<U64, U64> ! {} { Ok(x + 1) } pub fn run(x: U64) -> Result<U64, U64> ! {} { let v = helper(x)? Ok(v) }",
+        "pub fn f() -> U32 ! {} { async 0 }",
+        "extern fn tick() -> U64 ! {Timer} pub fn bad_eff() -> U64 ! {} { tick() }",
+        "fn rec(x: U64) -> U64 ! {Io} { rec(x) }",
+        "@no_trap pub fn bad_nt(a: U64, b: U64) -> U64 ! {} { a / b }",
+        "struct B { v: U64 } fn t2(a: &mut B, b: &B) -> U64 ! {} { a.v + b.v } pub fn bad_alias() -> U64 ! {} { let x = B { v: 1 } t2(&mut x, &x) }",
+        "enum M { A, B } pub fn bad_match(m: M) -> U64 ! {} { match m { M::A => 1 } }",
+        "@crypto_leaf pub fn bad_leaf() -> U64 ! {} { 1 }",
+        "@no_trap extern fn bad_ext() -> U64 ! {}"
+    };
+    const char *names[] = {
+        "add2", "clamp_if_expr", "struct_compound", "enum_match", "result_try",
+        "err_forbidden_kw", "err_effect_leak", "err_effect_rec", "err_no_trap_div",
+        "err_borrow_alias", "err_non_exhaustive", "err_crypto_leaf", "err_extern_untrusted"
+    };
+    uint32_t ci = 0u;
+    uint8_t *buf = NULL;
+    FILE *fp = NULL;
+    long sz = 0;
+    if (argc != 2) return 1;
+    for (ci = 0u; ci < 13u; ci += 1u) {
+        run_case(names[ci], (const uint8_t *)cases[ci], (uint32_t)strlen(cases[ci]));
+    }
+    fp = fopen(argv[1], "rb");
+    if (!fp) return 2;
+    buf = (uint8_t *)calloc(1u, 4096u);
+    if (!buf) { fclose(fp); return 3; }
+    sz = (long)fread(buf, 1u, 4096u, fp);
+    fclose(fp);
+    if (sz <= 0 || sz > 4096) { free(buf); return 4; }
+    run_case("lex_slice", buf, (uint32_t)sz);
+    free(buf);
+    return 0;
+}
+"#;
+
+    let s1_runner_c = s1_dir.join("runner.c");
+    fs::write(
+        &s1_runner_c,
+        format!(
+            "#define _CRT_SECURE_NO_WARNINGS 1\n#include \"stage2_core.h\"\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#define LEX_SRC_T srx_lex__SrcBuf_t\n#define LEX_TOK_T srx_lex__TokBuf_t\n#define PARSE_AST_T srx_parse__AstBuf_t\n#define COPY_SRC(s, d, n) memcpy((s)->bytes.data, (d), (size_t)(n))\n{shared_main}"
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    let s1_bin = s1_dir.join(if is_msvc { "s1_lpc.exe" } else { "s1_lpc" });
+    compile_c11(
+        &cc,
+        is_msvc,
+        &s1_dir,
+        &s1_abi,
+        &["stage2_core.c", "runner.c"],
+        &s1_bin,
+        true,
+    )?;
+
+    let s2_runner_c = out_dir.join("s2_runner.c");
+    fs::write(
+        &s2_runner_c,
+        format!(
+            "#define _CRT_SECURE_NO_WARNINGS 1\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\ntypedef struct srx_lex__SrcBuf {{ uint8_t bytes[4096]; uint32_t len; }} srx_lex__SrcBuf_t;\ntypedef struct srx_lex__TokBuf {{ uint32_t kinds[1024]; uint32_t starts[1024]; uint32_t lens[1024]; uint64_t hashes[1024]; uint64_t vals[1024]; uint32_t count; }} srx_lex__TokBuf_t;\ntypedef struct srx_parse__AstBuf {{ uint32_t mod_name_st[8]; uint32_t mod_name_ln[8]; uint64_t mod_name_h[8]; uint32_t mod_count; uint32_t imp_from_mod[32]; uint32_t imp_mod_ln[32]; uint64_t imp_mod_h[32]; uint32_t imp_item_ln[32]; uint64_t imp_item_h[32]; uint32_t imp_alias_ln[32]; uint64_t imp_alias_h[32]; uint8_t imp_is_pub[32]; uint32_t imp_count; uint32_t en_name_st[8]; uint32_t en_name_ln[8]; uint64_t en_name_h[8]; uint32_t en_mod[8]; uint8_t en_is_pub[8]; uint32_t en_v_st[8]; uint32_t en_v_cnt[8]; uint32_t en_count; uint32_t ev_name_st[32]; uint32_t ev_name_ln[32]; uint64_t ev_name_h[32]; uint32_t ev_count; uint32_t ma_pat_kind[32]; uint64_t ma_pat_val[32]; uint32_t ma_en_st[32]; uint32_t ma_en_ln[32]; uint64_t ma_en_h[32]; uint32_t ma_va_st[32]; uint32_t ma_va_ln[32]; uint32_t ma_expr[32]; uint32_t ma_count; uint32_t cn_name_st[32]; uint32_t cn_name_ln[32]; uint64_t cn_name_h[32]; uint32_t cn_mod[32]; uint8_t cn_is_pub[32]; uint64_t cn_val[32]; uint32_t cn_count; uint32_t sd_name_st[8]; uint32_t sd_name_ln[8]; uint64_t sd_name_h[8]; uint32_t sd_mod[8]; uint8_t sd_is_pub[8]; uint32_t sd_f_st[8]; uint32_t sd_f_cnt[8]; uint32_t sd_count; uint32_t sf_name_st[32]; uint32_t sf_name_ln[32]; uint64_t sf_name_h[32]; uint32_t sf_ty_ln[32]; uint64_t sf_ty_h[32]; uint32_t sf_arr_len[32]; uint32_t sf_count; uint32_t si_name_st[64]; uint32_t si_name_ln[64]; uint64_t si_name_h[64]; uint32_t si_expr[64]; uint32_t si_count; uint32_t fn_name_st[32]; uint32_t fn_name_ln[32]; uint64_t fn_name_h[32]; uint32_t fn_mod[32]; uint8_t fn_is_pub[32]; uint8_t fn_is_no_trap[32]; uint8_t fn_is_extern[32]; uint8_t fn_is_trusted_extern[32]; uint8_t fn_is_crypto_leaf[32]; uint8_t fn_is_allow_secret[32]; uint8_t fn_has_ret[32]; uint8_t fn_ret_is_unit[32]; uint32_t fn_ret_ty_st[32]; uint32_t fn_ret_ty_ln[32]; uint64_t fn_ret_ty_h[32]; uint32_t fn_ret_wrap[32]; uint8_t fn_has_eff[32]; uint32_t fn_eff_mask[32]; uint32_t fn_p_st[32]; uint32_t fn_p_cnt[32]; uint32_t fn_req_st[32]; uint32_t fn_req_cnt[32]; uint32_t fn_s_st[32]; uint32_t fn_s_cnt[32]; uint32_t fn_count; uint32_t req_cond[32]; uint32_t req_else[32]; uint8_t req_has_else[32]; uint32_t req_count; uint32_t p_name_st[64]; uint32_t p_name_ln[64]; uint64_t p_name_h[64]; uint32_t p_ty_st[64]; uint32_t p_ty_ln[64]; uint64_t p_ty_h[64]; uint32_t p_ref_kind[64]; uint32_t p_wrap[64]; uint32_t p_arr_len[64]; uint32_t p_count; uint32_t st_kind[256]; uint32_t st_name_st[256]; uint32_t st_name_ln[256]; uint64_t st_name_h[256]; uint32_t st_ty_st[256]; uint32_t st_ty_ln[256]; uint64_t st_ty_h[256]; uint32_t st_wrap[256]; uint32_t st_arr_len[256]; uint32_t st_expr[256]; uint32_t st_expr2[256]; uint32_t st_count; uint32_t ex_kind[512]; uint32_t ex_op[512]; uint32_t ex_lhs[512]; uint32_t ex_rhs[512]; uint32_t ex_name_st[512]; uint32_t ex_name_ln[512]; uint64_t ex_name_h[512]; uint64_t ex_val[512]; uint32_t ex_argc[512]; uint32_t ex_count; uint32_t ca_expr[256]; uint32_t ca_count; uint8_t uses_result; uint8_t uses_option; uint32_t pos; }} srx_parse__AstBuf_t;\nuint32_t sn_lex__lex_all(const srx_lex__SrcBuf_t *s, srx_lex__TokBuf_t *t);\nuint32_t sn_parse__parse_module(const srx_lex__TokBuf_t *t, srx_parse__AstBuf_t *a);\nuint32_t sn_check__check_module(const srx_parse__AstBuf_t *a);\n#define LEX_SRC_T srx_lex__SrcBuf_t\n#define LEX_TOK_T srx_lex__TokBuf_t\n#define PARSE_AST_T srx_parse__AstBuf_t\n#define COPY_SRC(s, d, n) memcpy((s)->bytes, (d), (size_t)(n))\n{shared_main}"
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    let s2_bin = out_dir.join(if is_msvc { "s2_lpc.exe" } else { "s2_lpc" });
+    compile_c11(
+        &cc,
+        is_msvc,
+        &out_dir,
+        &out_dir,
+        &["lpc_1.c", "s2_runner.c"],
+        &s2_bin,
+        true,
+    )?;
+
+    let s1_out = Command::new(&s1_bin)
+        .arg(&slice_path)
+        .output()
+        .map_err(|e| format!("run s1_lpc: {e}"))?;
+    let s2_out = Command::new(&s2_bin)
+        .arg(&slice_path)
+        .output()
+        .map_err(|e| format!("run s2_lpc: {e}"))?;
+    assert!(
+        s1_out.status.success(),
+        "s1_lpc failed ({:?}): {}",
+        s1_out.status.code(),
+        String::from_utf8_lossy(&s1_out.stderr)
+    );
+    assert!(
+        s2_out.status.success(),
+        "s2_lpc failed ({:?}): {}",
+        s2_out.status.code(),
+        String::from_utf8_lossy(&s2_out.stderr)
+    );
+    let s1_stdout = String::from_utf8_lossy(&s1_out.stdout);
+    let s2_stdout = String::from_utf8_lossy(&s2_out.stdout);
+    assert_eq!(
+        s1_stdout, s2_stdout,
+        "Stage 1 vs Stage 2 (lex+parse+check) pipeline parity mismatch!\nStage 1:\n{s1_stdout}\nStage 2:\n{s2_stdout}"
+    );
+    for valid in [
+        "add2",
+        "clamp_if_expr",
+        "struct_compound",
+        "enum_match",
+        "result_try",
+    ] {
+        let prefix = format!("{valid}:");
+        let line = s1_stdout
+            .lines()
+            .find(|l| l.starts_with(&prefix))
+            .ok_or_else(|| format!("missing output line for valid case {valid}"))?;
+        let fields: Vec<&str> = line[prefix.len()..].split(',').collect();
+        assert_eq!(
+            fields.len(),
+            7,
+            "unexpected field count for valid case {valid}: {line}"
+        );
+        assert!(
+            fields[0] == "0" && fields[2] == "0" && fields[6] == "0",
+            "valid case {valid} did not pass lex+parse+check cleanly: {line}"
+        );
+    }
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())
