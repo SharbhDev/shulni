@@ -958,7 +958,7 @@ schema_version: 1
 topic: reactor
 crate: sn-sys
 summary: \"Tickless CoreReactor16 and partitioned Net/Fs/Db BlockFfiPools (G12).\"
-apis: [\"PERIODIC_IDLE_TIMERS: U32\", \"SQPOLL_ENABLED: Bool\", \"block_pools_new(U32,U32,U32)->BlockFfiPools\", \"block_pools_acquire(&mut BlockFfiPools, BlockPoolKind)->Result<U32,ReactorError>\", \"block_pools_release(&mut BlockFfiPools, BlockPoolKind)\", \"reactor_new(U32, IdleWaitMode)->CoreReactor16\", \"reactor_submit_io(&mut CoreReactor16, U32)->Result<Handle<U64>,ReactorError>\", \"reactor_cancel_io(&mut CoreReactor16, Handle<U64>, U64, U64)\", \"reactor_complete_io(&mut CoreReactor16, Handle<U64>)\", \"reactor_sweep_stuck_drains(&mut CoreReactor16, U64, &mut [U32;16])->U32\"]
+apis: [\"PERIODIC_IDLE_TIMERS: U32\", \"SQPOLL_ENABLED: Bool\", \"block_pools_new(U32,U32,U32)->BlockFfiPools\", \"block_pools_acquire(&mut BlockFfiPools, BlockPoolKind)->Result<U32,ReactorError>\", \"block_pools_release(&mut BlockFfiPools, BlockPoolKind)\", \"reactor_new(U32, IdleWaitMode)->CoreReactor16\", \"reactor_submit_io(&mut CoreReactor16, U32)->Result<Handle<U64>,ReactorError>\", \"reactor_cancel_io(&mut CoreReactor16, Handle<U64>, U64, U64)\", \"reactor_complete_io(&mut CoreReactor16, Handle<U64>)\", \"reactor_sweep_stuck_drains(&mut CoreReactor16, U64, &mut [U32;16])->U32\", \"reactor_sweep_stuck_drains_capped(&mut CoreReactor16, U64, &mut [U32;16], U32)->U32\", \"reactor_complete_escalated_fd(&mut CoreReactor16, U32)->U32\", \"reactor_escalated_count(&CoreReactor16)->U32\", \"reactor_has_unreported_escalations(&CoreReactor16)->Bool\"]
 variants: \"IdleWaitMode(WfiWfeTickless|EpollKqueueIocpWait); BlockPoolKind(Net|Fs|Db)\"
 example: |
   use sn_sys::reactor::IdleWaitMode

@@ -22,7 +22,9 @@ pub struct CoreReactor16 {
     fd_ids: [U32; 16],
     cancel_deadlines_ns: [U64; 16],
     lease_raws: [Handle<U64>; 16],
+    slot_states: [U8; 16],
     wait_mode: IdleWaitMode,
+    escalated_count: U32,
     stuck_fd_escalations: U32,
     slab_exhausted_events: U32,
     post_free_writes: U32,
@@ -52,6 +54,14 @@ pub enum ReactorError {
 pub const PERIODIC_IDLE_TIMERS: U32 = 0
 
 pub const SQPOLL_ENABLED: Bool = false
+
+const SLOT_IDLE: U8 = 0
+
+const SLOT_DRAINING: U8 = 1
+
+const SLOT_ESCALATED_PENDING: U8 = 2
+
+const SLOT_ESCALATED_REPORTED: U8 = 3
 
 @no_trap
 fn map_lease_err(err: LeaseError) -> ReactorError {
@@ -140,7 +150,7 @@ pub fn block_pools_active(p: &BlockFfiPools, kind: BlockPoolKind) -> U32 ! {} {
 
 @no_trap
 pub fn reactor_new(draining_cap: U32, wait_mode: IdleWaitMode) -> CoreReactor16 ! {} {
-    CoreReactor16 { pool: slab_new(draining_cap), fd_ids: [0; 16], cancel_deadlines_ns: [0; 16], lease_raws: [Handle::new(0, 0); 16], wait_mode: wait_mode, stuck_fd_escalations: 0, slab_exhausted_events: 0, post_free_writes: 0 }
+    CoreReactor16 { pool: slab_new(draining_cap), fd_ids: [0; 16], cancel_deadlines_ns: [0; 16], lease_raws: [Handle::new(0, 0); 16], slot_states: [0; 16], wait_mode: wait_mode, escalated_count: 0, stuck_fd_escalations: 0, slab_exhausted_events: 0, post_free_writes: 0 }
 }
 
 @no_trap
@@ -180,12 +190,14 @@ fn reactor_bind_slot(r: &mut CoreReactor16, idx: U32, fd_id: U32, lease: Handle<
     r.fd_ids[idx] = fd_id
     r.cancel_deadlines_ns[idx] = 0
     r.lease_raws[idx] = lease
+    r.slot_states[idx] = SLOT_IDLE
     Ok(0)
 }
 
 @no_trap
 fn reactor_set_deadline(r: &mut CoreReactor16, idx: U32, deadline: U64) -> Result<U32, ReactorError> ! {} requires idx < 16 else Err(ReactorError::InvalidSlot) {
     r.cancel_deadlines_ns[idx] = deadline
+    r.slot_states[idx] = SLOT_DRAINING
     Ok(0)
 }
 
@@ -194,13 +206,54 @@ fn reactor_clear_slot(r: &mut CoreReactor16, idx: U32) -> Result<U32, ReactorErr
     r.fd_ids[idx] = 0
     r.cancel_deadlines_ns[idx] = 0
     r.lease_raws[idx] = Handle::new(0, 0)
+    r.slot_states[idx] = SLOT_IDLE
     Ok(0)
+}
+
+@no_trap
+fn reactor_slot_is_escalated(r: &CoreReactor16, idx: U32) -> Bool ! {} requires idx < 16 else false {
+    let st = r.slot_states[idx]
+    st == SLOT_ESCALATED_PENDING || st == SLOT_ESCALATED_REPORTED
 }
 
 @no_trap
 fn out_fds_set(out_fds: &mut [U32; 16], idx: U32, fd: U32) -> U32 ! {} requires idx < 16 else 0 {
     out_fds[idx] = fd
     1
+}
+
+@no_trap
+fn out_fds_contains(out_fds: &[U32; 16], len: U32, target: U32) -> Bool ! {} {
+    for i in 0..16 {
+        if i < len && out_fds[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+@no_trap
+fn reactor_mark_expired_drains(r: &mut CoreReactor16, now_ns: U64) -> U32 ! {} {
+    let marked = 0
+    for idx in 0..16 {
+        let lease = r.lease_raws[idx]
+        if r.slot_states[idx] == SLOT_DRAINING && lease.is_valid() && now_ns >= r.cancel_deadlines_ns[idx] {
+            let st_ok = match slab_state_of(&r.pool, lease) {
+                Ok(s) => match s {
+                    LeaseState::Draining => true,
+                    _ => false,
+                },
+                Err(_e) => false,
+            }
+            if st_ok {
+                r.slot_states[idx] = SLOT_ESCALATED_PENDING
+                r.stuck_fd_escalations += 1
+                r.escalated_count += 1
+                marked += 1
+            }
+        }
+    }
+    marked
 }
 
 @no_trap
@@ -227,6 +280,24 @@ pub fn reactor_submit_io(r: &mut CoreReactor16, fd_id: U32) -> Result<Handle<U64
 
 @no_trap
 pub fn reactor_cancel_io(r: &mut CoreReactor16, lease: Handle<U64>, now_ns: U64, drain_timeout_ns: U64) -> Result<U32, ReactorError> ! {} {
+    let st_res = slab_state_of(&r.pool, lease)
+    if is_lease_err_state(st_res) {
+        let err = match st_res {
+            Ok(_v) => LeaseError::InvalidSlot,
+            Err(e) => e,
+        }
+        return Err(map_lease_err(err))
+    }
+    let is_live = match st_res {
+        Ok(s) => match s {
+            LeaseState::Live => true,
+            _ => false,
+        },
+        Err(_e) => false,
+    }
+    if !is_live {
+        return Err(ReactorError::NotLive)
+    }
     let res = slab_begin_drain(&mut r.pool, lease)
     if is_lease_err_u32(res) {
         let err = match res {
@@ -258,6 +329,10 @@ pub fn reactor_complete_io(r: &mut CoreReactor16, lease: Handle<U64>) -> Result<
         }
         return Err(map_lease_err(err))
     }
+    let idx = lease.index()
+    if reactor_slot_is_escalated(r, idx) {
+        return Err(ReactorError::NotLive)
+    }
     let st = match st_res {
         Ok(s) => s,
         Err(_e) => LeaseState::Free,
@@ -285,37 +360,91 @@ pub fn reactor_complete_io(r: &mut CoreReactor16, lease: Handle<U64>) -> Result<
         }
         return Err(map_lease_err(err))
     }
-    let idx = lease.index()
     reactor_clear_slot(r, idx)
 }
 
 @no_trap
-pub fn reactor_sweep_stuck_drains(r: &mut CoreReactor16, now_ns: U64, out_fds: &mut [U32; 16]) -> U32 ! {} {
-    let escalated = 0
+pub fn reactor_escalated_count(r: &CoreReactor16) -> U32 ! {} {
+    r.escalated_count
+}
+
+@no_trap
+pub fn reactor_has_unreported_escalations(r: &CoreReactor16) -> Bool ! {} {
     for idx in 0..16 {
-        let lease = r.lease_raws[idx]
-        let deadline = r.cancel_deadlines_ns[idx]
-        if lease.is_valid() && deadline > 0 && now_ns >= deadline {
-            let st_ok = match slab_state_of(&r.pool, lease) {
-                Ok(s) => match s {
-                    LeaseState::Draining => true,
-                    _ => false,
-                },
-                Err(_e) => false,
-            }
-            if st_ok {
-                let done_ok = !is_lease_err_u32(slab_complete_drain(&mut r.pool, lease))
-                if done_ok {
-                    let fd = r.fd_ids[idx]
-                    r.fd_ids[idx] = 0
-                    r.cancel_deadlines_ns[idx] = 0
-                    r.lease_raws[idx] = Handle::new(0, 0)
-                    r.stuck_fd_escalations += 1
-                    let _w = out_fds_set(out_fds, escalated, fd)
-                    escalated += 1
+        if r.slot_states[idx] == SLOT_ESCALATED_PENDING {
+            return true
+        }
+    }
+    false
+}
+
+@no_trap
+pub fn reactor_sweep_stuck_drains_capped(r: &mut CoreReactor16, now_ns: U64, out_fds: &mut [U32; 16], max_out: U32) -> U32 ! {} {
+    let _marked = reactor_mark_expired_drains(r, now_ns)
+    let cap = if max_out > 16 {
+        16
+    } else {
+        max_out
+    }
+    let written = 0
+    for idx in 0..16 {
+        if r.slot_states[idx] == SLOT_ESCALATED_PENDING {
+            let fd = r.fd_ids[idx]
+            if out_fds_contains(out_fds, written, fd) {
+                r.slot_states[idx] = SLOT_ESCALATED_REPORTED
+            } else {
+                if written < cap {
+                    let _w = out_fds_set(out_fds, written, fd)
+                    written += 1
+                    r.slot_states[idx] = SLOT_ESCALATED_REPORTED
                 }
             }
         }
     }
-    escalated
+    written
+}
+
+@no_trap
+pub fn reactor_sweep_stuck_drains(r: &mut CoreReactor16, now_ns: U64, out_fds: &mut [U32; 16]) -> U32 ! {} {
+    let _marked = reactor_mark_expired_drains(r, now_ns)
+    let written = 0
+    for idx in 0..16 {
+        if r.slot_states[idx] == SLOT_ESCALATED_PENDING {
+            let fd = r.fd_ids[idx]
+            if out_fds_contains(out_fds, written, fd) {
+                r.slot_states[idx] = SLOT_ESCALATED_REPORTED
+            } else {
+                if written < 16 {
+                    let _w = out_fds_set(out_fds, written, fd)
+                    written += 1
+                    r.slot_states[idx] = SLOT_ESCALATED_REPORTED
+                }
+            }
+        }
+    }
+    written
+}
+
+@no_trap
+pub fn reactor_complete_escalated_fd(r: &mut CoreReactor16, fd_id: U32) -> U32 ! {} {
+    let released = 0
+    for idx in 0..16 {
+        let st = r.slot_states[idx]
+        let is_esc = st == SLOT_ESCALATED_PENDING || st == SLOT_ESCALATED_REPORTED
+        if is_esc && r.fd_ids[idx] == fd_id {
+            let lease = r.lease_raws[idx]
+            let done_ok = !is_lease_err_u32(slab_complete_drain(&mut r.pool, lease))
+            if done_ok {
+                r.fd_ids[idx] = 0
+                r.cancel_deadlines_ns[idx] = 0
+                r.lease_raws[idx] = Handle::new(0, 0)
+                r.slot_states[idx] = SLOT_IDLE
+                if r.escalated_count > 0 {
+                    r.escalated_count -= 1
+                }
+                released += 1
+            }
+        }
+    }
+    released
 }

@@ -24,10 +24,14 @@ pub use reactor::block_pools_active
 pub use reactor::block_pools_new
 pub use reactor::block_pools_release
 pub use reactor::reactor_cancel_io
+pub use reactor::reactor_complete_escalated_fd
 pub use reactor::reactor_complete_io
+pub use reactor::reactor_escalated_count
+pub use reactor::reactor_has_unreported_escalations
 pub use reactor::reactor_new
 pub use reactor::reactor_submit_io
 pub use reactor::reactor_sweep_stuck_drains
+pub use reactor::reactor_sweep_stuck_drains_capped
 use sn_base::crypto::CryptoError
 use sn_base::crypto::CryptoSuite
 use sn_base::crypto::TargetProfile
@@ -289,6 +293,9 @@ pub fn sn_sys_parity_suite() -> U32 ! {} {
     if is_err_reactor(reactor_cancel_io(&mut reactor, l1, 1000, 500)) {
         return 51
     }
+    if !is_err_reactor(reactor_cancel_io(&mut reactor, l1, 1000, 500)) {
+        return 51
+    }
     let escalated_fds: [U32; 16] = [0; 16]
     if reactor_sweep_stuck_drains(&mut reactor, 1499, &mut escalated_fds) != 0 {
         return 52
@@ -299,8 +306,64 @@ pub fn sn_sys_parity_suite() -> U32 ! {} {
     if escalated_fds[0] != 77 || reactor.stuck_fd_escalations != 1 || reactor.post_free_writes != 0 {
         return 54
     }
+    if reactor_escalated_count(&reactor) != 1 || reactor_has_unreported_escalations(&reactor) {
+        return 54
+    }
     if !is_err_reactor(reactor_complete_io(&mut reactor, l1)) {
         return 55
+    }
+    if reactor_complete_escalated_fd(&mut reactor, 77) != 1 || reactor_escalated_count(&reactor) != 0 {
+        return 56
+    }
+    if !is_err_reactor(reactor_complete_io(&mut reactor, l1)) {
+        return 57
+    }
+    let r2 = reactor_new(4, IdleWaitMode::WfiWfeTickless)
+    let r_lzero = reactor_submit_io(&mut r2, 9)
+    if is_err_reactor_handle(r_lzero) {
+        return 58
+    }
+    let l_zero = match r_lzero {
+        Ok(h) => h,
+        Err(_e) => Handle::new(0, 0),
+    }
+    if is_err_reactor(reactor_cancel_io(&mut r2, l_zero, 0, 0)) {
+        return 58
+    }
+    let out2: [U32; 16] = [0; 16]
+    if reactor_sweep_stuck_drains_capped(&mut r2, 0, &mut out2, 0) != 0 || !reactor_has_unreported_escalations(&r2) {
+        return 58
+    }
+    if reactor_sweep_stuck_drains_capped(&mut r2, 0, &mut out2, 16) != 1 || out2[0] != 9 || reactor_has_unreported_escalations(&r2) {
+        return 58
+    }
+    if reactor_complete_escalated_fd(&mut r2, 9) != 1 {
+        return 58
+    }
+    let r_sa = reactor_submit_io(&mut r2, 42)
+    if is_err_reactor_handle(r_sa) {
+        return 59
+    }
+    let sa = match r_sa {
+        Ok(h) => h,
+        Err(_e) => Handle::new(0, 0),
+    }
+    let r_sb = reactor_submit_io(&mut r2, 42)
+    if is_err_reactor_handle(r_sb) {
+        return 59
+    }
+    let sb = match r_sb {
+        Ok(h) => h,
+        Err(_e) => Handle::new(0, 0),
+    }
+    if is_err_reactor(reactor_cancel_io(&mut r2, sa, 10, 5)) || is_err_reactor(reactor_cancel_io(&mut r2, sb, 10, 5)) {
+        return 59
+    }
+    if reactor_sweep_stuck_drains(&mut r2, 20, &mut out2) != 1 || out2[0] != 42 {
+        return 59
+    }
+    if reactor_complete_escalated_fd(&mut r2, 42) != 2 || reactor_escalated_count(&r2) != 0 {
+        return 59
     }
     let vault = vault_new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4)
     if vault_is_ready(&vault) || !is_err_crypto_handle(vault_keygen_handle(&mut vault, CryptoSuite::MlDsa65Ed25519Sha512, 1)) {

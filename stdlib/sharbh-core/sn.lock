@@ -54,7 +54,7 @@ imports = []
 [[module]]
 name = "sn_sys::reactor"
 path = "sn_sys/src/reactor.sn"
-sha256 = "4d42058805eb012a00569ef9534412df073bb8a6fc524d23cfe4735a267dcb84"
+sha256 = "d1dbf54ef0d93ff48c46b023bb3edbdf056dbe7b9c03103e6b75d6332dbda4c5"
 imports = ["sn_base::lease"]
 
 [[module]]

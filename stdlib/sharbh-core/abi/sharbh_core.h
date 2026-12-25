@@ -286,25 +286,34 @@ typedef struct srx_arr_handle_u64_16 {
 } srx_arr_handle_u64_16_t;
 _Static_assert(sizeof(srx_arr_handle_u64_16_t) == 128u, "srx_arr_handle_u64_16_t size");
 
+typedef struct srx_arr_u8_16 {
+    uint8_t data[16u];
+} srx_arr_u8_16_t;
+_Static_assert(sizeof(srx_arr_u8_16_t) == 16u, "srx_arr_u8_16_t size");
+
 typedef struct srx_sn_sys__reactor__CoreReactor16 {
     srx_sn_base__lease__SlabPool16_t pool;
     srx_arr_u32_16_t fd_ids;
     srx_arr_u64_16_t cancel_deadlines_ns;
     srx_arr_handle_u64_16_t lease_raws;
+    srx_arr_u8_16_t slot_states;
     uint64_t wait_mode;
+    uint32_t escalated_count;
     uint32_t stuck_fd_escalations;
     uint32_t slab_exhausted_events;
     uint32_t post_free_writes;
 } srx_sn_sys__reactor__CoreReactor16_t;
-_Static_assert(sizeof(srx_sn_sys__reactor__CoreReactor16_t) == 488u, "srx_sn_sys__reactor__CoreReactor16_t size");
+_Static_assert(sizeof(srx_sn_sys__reactor__CoreReactor16_t) == 504u, "srx_sn_sys__reactor__CoreReactor16_t size");
 _Static_assert(offsetof(srx_sn_sys__reactor__CoreReactor16_t, pool) == 0u, "srx_sn_sys__reactor__CoreReactor16_t.pool");
 _Static_assert(offsetof(srx_sn_sys__reactor__CoreReactor16_t, fd_ids) == 140u, "srx_sn_sys__reactor__CoreReactor16_t.fd_ids");
 _Static_assert(offsetof(srx_sn_sys__reactor__CoreReactor16_t, cancel_deadlines_ns) == 208u, "srx_sn_sys__reactor__CoreReactor16_t.cancel_deadlines_ns");
 _Static_assert(offsetof(srx_sn_sys__reactor__CoreReactor16_t, lease_raws) == 336u, "srx_sn_sys__reactor__CoreReactor16_t.lease_raws");
-_Static_assert(offsetof(srx_sn_sys__reactor__CoreReactor16_t, wait_mode) == 464u, "srx_sn_sys__reactor__CoreReactor16_t.wait_mode");
-_Static_assert(offsetof(srx_sn_sys__reactor__CoreReactor16_t, stuck_fd_escalations) == 472u, "srx_sn_sys__reactor__CoreReactor16_t.stuck_fd_escalations");
-_Static_assert(offsetof(srx_sn_sys__reactor__CoreReactor16_t, slab_exhausted_events) == 476u, "srx_sn_sys__reactor__CoreReactor16_t.slab_exhausted_events");
-_Static_assert(offsetof(srx_sn_sys__reactor__CoreReactor16_t, post_free_writes) == 480u, "srx_sn_sys__reactor__CoreReactor16_t.post_free_writes");
+_Static_assert(offsetof(srx_sn_sys__reactor__CoreReactor16_t, slot_states) == 464u, "srx_sn_sys__reactor__CoreReactor16_t.slot_states");
+_Static_assert(offsetof(srx_sn_sys__reactor__CoreReactor16_t, wait_mode) == 480u, "srx_sn_sys__reactor__CoreReactor16_t.wait_mode");
+_Static_assert(offsetof(srx_sn_sys__reactor__CoreReactor16_t, escalated_count) == 488u, "srx_sn_sys__reactor__CoreReactor16_t.escalated_count");
+_Static_assert(offsetof(srx_sn_sys__reactor__CoreReactor16_t, stuck_fd_escalations) == 492u, "srx_sn_sys__reactor__CoreReactor16_t.stuck_fd_escalations");
+_Static_assert(offsetof(srx_sn_sys__reactor__CoreReactor16_t, slab_exhausted_events) == 496u, "srx_sn_sys__reactor__CoreReactor16_t.slab_exhausted_events");
+_Static_assert(offsetof(srx_sn_sys__reactor__CoreReactor16_t, post_free_writes) == 500u, "srx_sn_sys__reactor__CoreReactor16_t.post_free_writes");
 
 typedef struct srx_srxd__DaemonState16 {
     srx_sn_base__lease__SlabPool16_t pool;
@@ -491,7 +500,11 @@ _Static_assert(sizeof(srx_res_handle_u64_sn_sys__reactor__ReactorError_t) == 16u
 srx_res_handle_u64_sn_sys__reactor__ReactorError_t sn_sn_sys__reactor__reactor_submit_io(srx_sn_sys__reactor__CoreReactor16_t * sn_v_r, uint32_t sn_v_fd_id);
 srx_res_u32_sn_sys__reactor__ReactorError_t sn_sn_sys__reactor__reactor_cancel_io(srx_sn_sys__reactor__CoreReactor16_t * sn_v_r, uint64_t sn_v_lease, uint64_t sn_v_now_ns, uint64_t sn_v_drain_timeout_ns);
 srx_res_u32_sn_sys__reactor__ReactorError_t sn_sn_sys__reactor__reactor_complete_io(srx_sn_sys__reactor__CoreReactor16_t * sn_v_r, uint64_t sn_v_lease);
+uint32_t sn_sn_sys__reactor__reactor_escalated_count(const srx_sn_sys__reactor__CoreReactor16_t * sn_v_r);
+uint8_t sn_sn_sys__reactor__reactor_has_unreported_escalations(const srx_sn_sys__reactor__CoreReactor16_t * sn_v_r);
+uint32_t sn_sn_sys__reactor__reactor_sweep_stuck_drains_capped(srx_sn_sys__reactor__CoreReactor16_t * sn_v_r, uint64_t sn_v_now_ns, srx_arr_u32_16_t * sn_v_out_fds, uint32_t sn_v_max_out);
 uint32_t sn_sn_sys__reactor__reactor_sweep_stuck_drains(srx_sn_sys__reactor__CoreReactor16_t * sn_v_r, uint64_t sn_v_now_ns, srx_arr_u32_16_t * sn_v_out_fds);
+uint32_t sn_sn_sys__reactor__reactor_complete_escalated_fd(srx_sn_sys__reactor__CoreReactor16_t * sn_v_r, uint32_t sn_v_fd_id);
 srx_srxd__DaemonState16_t sn_srxd__daemon_new(void);
 typedef struct srx_res_u32_srxd__DaemonError {
     uint8_t is_ok;
