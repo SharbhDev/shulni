@@ -21,6 +21,9 @@ _Static_assert(sizeof(srx_spsc_t) <= 262144u, "SRAM <= 256 KiB");
 
 void srx_spsc_init(srx_spsc_t *q) {
     size_t i = 0u;
+    if (q == NULL) {
+        return;
+    }
     atomic_init(&q->head, 0u);
     atomic_init(&q->tail, 0u);
     for (i = 0u; i < SRX_SPSC_CAP; ++i) {
@@ -29,9 +32,15 @@ void srx_spsc_init(srx_spsc_t *q) {
 }
 
 int srx_spsc_try_push(srx_spsc_t *q, uint64_t value) {
-    uint32_t head = atomic_load_explicit(&q->head, memory_order_relaxed);
-    uint32_t tail = atomic_load_explicit(&q->tail, memory_order_acquire);
-    uint32_t next = (head + 1u) & SRX_SPSC_MASK;
+    uint32_t head = 0u;
+    uint32_t tail = 0u;
+    uint32_t next = 0u;
+    if (q == NULL) {
+        return 0;
+    }
+    head = atomic_load_explicit(&q->head, memory_order_relaxed) & SRX_SPSC_MASK;
+    tail = atomic_load_explicit(&q->tail, memory_order_acquire) & SRX_SPSC_MASK;
+    next = (head + 1u) & SRX_SPSC_MASK;
     if (next == tail) {
         return 0;
     }
@@ -41,8 +50,13 @@ int srx_spsc_try_push(srx_spsc_t *q, uint64_t value) {
 }
 
 int srx_spsc_try_pop(srx_spsc_t *q, uint64_t *out) {
-    uint32_t tail = atomic_load_explicit(&q->tail, memory_order_relaxed);
-    uint32_t head = atomic_load_explicit(&q->head, memory_order_acquire);
+    uint32_t tail = 0u;
+    uint32_t head = 0u;
+    if (q == NULL || out == NULL) {
+        return 0;
+    }
+    tail = atomic_load_explicit(&q->tail, memory_order_relaxed) & SRX_SPSC_MASK;
+    head = atomic_load_explicit(&q->head, memory_order_acquire) & SRX_SPSC_MASK;
     if (tail == head) {
         return 0;
     }
@@ -66,7 +80,13 @@ int main(void) {
     uint32_t i = 0u;
     uint64_t expected_sum = 0u;
     uint64_t actual_sum = 0u;
+    srx_spsc_init(NULL);
     srx_spsc_init(&g_ring);
+    if (srx_spsc_try_push(NULL, 1u) != 0 || srx_spsc_try_pop(NULL, &expected_sum) != 0 ||
+        srx_spsc_try_pop(&g_ring, NULL) != 0) {
+        fprintf(stderr, "spsc null guard failed\n");
+        return 1;
+    }
     for (i = 0u; i < SRX_SPSC_OPS; ++i) {
         uint64_t val = (uint64_t)i + 1u;
         uint64_t got = 0u;
