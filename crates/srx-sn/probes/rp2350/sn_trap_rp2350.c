@@ -66,15 +66,25 @@ void sn_platform_trap(uint32_t fault_kind_word, uint32_t site_id) {
 #endif
 }
 
+static void sn_trap_clear_record_volatile(void) {
+    volatile uint32_t *vp = (volatile uint32_t *)&sn_trap_record;
+    vp[0] = 0u;
+    vp[1] = 0u;
+    vp[2] = 0u;
+    vp[3] = 0u;
+    atomic_thread_fence(memory_order_release);
+}
+
 int sn_trap_read_and_clear_boot_record(
     uint32_t watchdog_reason,
     uint32_t *out_fault_kind_word,
     uint32_t *out_site_id) {
     int valid = 0;
-    uint32_t magic = sn_trap_record.magic;
-    uint32_t fw = sn_trap_record.fault_kind_word;
-    uint32_t sid = sn_trap_record.site_id;
-    uint32_t sum = sn_trap_record.checksum;
+    uint32_t magic = *(volatile const uint32_t *)&sn_trap_record.magic;
+    atomic_thread_fence(memory_order_acquire);
+    uint32_t fw = *(volatile const uint32_t *)&sn_trap_record.fault_kind_word;
+    uint32_t sid = *(volatile const uint32_t *)&sn_trap_record.site_id;
+    uint32_t sum = *(volatile const uint32_t *)&sn_trap_record.checksum;
     if (watchdog_reason != 0u && magic == SN_TRAP_MAGIC &&
         sum == sn_trap_checksum(magic, fw, sid)) {
         if (out_fault_kind_word != (uint32_t *)0) {
@@ -85,7 +95,7 @@ int sn_trap_read_and_clear_boot_record(
         }
         valid = 1;
     }
-    sn_trap_record.magic = 0u;
+    sn_trap_clear_record_volatile();
     atomic_store_explicit(&sn_trap_lock, 0u, memory_order_release);
     return valid;
 }
