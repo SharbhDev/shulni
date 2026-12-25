@@ -6,7 +6,7 @@ manifest_sha256 = "8099eed8a5993d64385fa2dddbb906be69204035f214783aacd997d269ed0
 [[module]]
 name = "agent"
 path = "src/agent.sn"
-sha256 = "d62a099d1120cfff5424e4a70fa55e61efe104854b382699ee5c732895d15890"
+sha256 = "c2dc0e25a73544589a59e943996a65a11871c9a586a102a7018149190dd1e2f6"
 imports = []
 
 [[module]]
@@ -36,7 +36,7 @@ imports = ["sn_sys::spsc"]
 [[module]]
 name = "sharbh_core"
 path = "src/lib.sn"
-sha256 = "78d84aa6d15a691354bf81a69afd3db747cb0e433868b951565584318523fd05"
+sha256 = "96ea10b24ecb3003c83706e56c486530231e19f69bad5786c46077b9b21fa753"
 imports = ["agent", "editor", "kit", "lint", "pty", "sn_sys::spsc", "srxd", "vcs"]
 
 [[module]]

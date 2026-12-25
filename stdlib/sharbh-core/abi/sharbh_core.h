@@ -15,10 +15,22 @@ typedef struct srx_slice {
 _Static_assert(sizeof(srx_slice_t) == 16u, "srx_slice_t size");
 _Static_assert(offsetof(srx_slice_t, offset) == 4u, "srx_slice_t offset");
 
+enum srx_agent__AgentPhase {
+    SRX_AGENT__AGENTPHASE_AGENT__IDLE = 0u,
+    SRX_AGENT__AGENTPHASE_AGENT__PLANNING = 1u,
+    SRX_AGENT__AGENTPHASE_AGENT__EXECUTING = 2u,
+    SRX_AGENT__AGENTPHASE_AGENT__AWAITINGAPPROVAL = 3u,
+    SRX_AGENT__AGENTPHASE_AGENT__COMPLETED = 4u,
+    SRX_AGENT__AGENTPHASE_AGENT__HALTED = 5u
+};
+
 enum srx_agent__AgentError {
     SRX_AGENT__AGENTERROR_AGENT__BATCHTOOLARGE = 0u,
     SRX_AGENT__AGENTERROR_AGENT__POLICYDENIED = 1u,
-    SRX_AGENT__AGENTERROR_AGENT__FUELEXHAUSTED = 2u
+    SRX_AGENT__AGENTERROR_AGENT__FUELEXHAUSTED = 2u,
+    SRX_AGENT__AGENTERROR_AGENT__INVALIDTRANSITION = 3u,
+    SRX_AGENT__AGENTERROR_AGENT__JOURNALFULL = 4u,
+    SRX_AGENT__AGENTERROR_AGENT__JOURNALSEQUENCEMISMATCH = 5u
 };
 
 enum srx_editor__EditorError {
@@ -126,12 +138,16 @@ typedef struct srx_agent__AgentSession {
     uint32_t remaining_fuel;
     uint64_t policy_allow_mask;
     uint32_t committed_batches;
+    uint64_t phase;
+    uint32_t journal_seq;
 } srx_agent__AgentSession_t;
-_Static_assert(sizeof(srx_agent__AgentSession_t) == 32u, "srx_agent__AgentSession_t size");
+_Static_assert(sizeof(srx_agent__AgentSession_t) == 48u, "srx_agent__AgentSession_t size");
 _Static_assert(offsetof(srx_agent__AgentSession_t, session_id) == 0u, "srx_agent__AgentSession_t.session_id");
 _Static_assert(offsetof(srx_agent__AgentSession_t, remaining_fuel) == 8u, "srx_agent__AgentSession_t.remaining_fuel");
 _Static_assert(offsetof(srx_agent__AgentSession_t, policy_allow_mask) == 16u, "srx_agent__AgentSession_t.policy_allow_mask");
 _Static_assert(offsetof(srx_agent__AgentSession_t, committed_batches) == 24u, "srx_agent__AgentSession_t.committed_batches");
+_Static_assert(offsetof(srx_agent__AgentSession_t, phase) == 32u, "srx_agent__AgentSession_t.phase");
+_Static_assert(offsetof(srx_agent__AgentSession_t, journal_seq) == 40u, "srx_agent__AgentSession_t.journal_seq");
 
 typedef struct srx_editor__EditorEditOp {
     uint32_t start_byte;
@@ -317,6 +333,7 @@ _Static_assert(offsetof(srx_vcs__VcsGraph16_t, commit_count) == 68u, "srx_vcs__V
 _Static_assert(offsetof(srx_vcs__VcsGraph16_t, require_ssh_sign) == 72u, "srx_vcs__VcsGraph16_t.require_ssh_sign");
 
 srx_agent__AgentSession_t sn_agent__agent_new(uint64_t sn_v_session_id, uint32_t sn_v_fuel, uint64_t sn_v_policy_allow_mask);
+uint32_t sn_agent__agent_phase_code(uint64_t sn_v_p);
 typedef struct srx_res_u32_agent__AgentError {
     uint8_t is_ok;
     union {
@@ -328,6 +345,8 @@ _Static_assert(sizeof(srx_res_u32_agent__AgentError_t) == 16u, "srx_res_u32_agen
 
 srx_res_u32_agent__AgentError_t sn_agent__agent_authorize_tool(const srx_agent__AgentSession_t * sn_v_a, uint32_t sn_v_tool_bit);
 srx_res_u32_agent__AgentError_t sn_agent__agent_commit_cas_batch(srx_agent__AgentSession_t * sn_v_a, uint32_t sn_v_batch_k, uint32_t sn_v_fuel_cost);
+srx_res_u32_agent__AgentError_t sn_agent__agent_transition_phase(srx_agent__AgentSession_t * sn_v_a, uint64_t sn_v_next_phase);
+srx_res_u32_agent__AgentError_t sn_agent__agent_record_journal_step(srx_agent__AgentSession_t * sn_v_a, uint32_t sn_v_expected_seq);
 srx_editor__EditorBufferState_t sn_editor__editor_new(uint32_t sn_v_initial_bytes, uint32_t sn_v_initial_lines);
 typedef struct srx_res_editor__EditorViewport_editor__EditorError {
     uint8_t is_ok;

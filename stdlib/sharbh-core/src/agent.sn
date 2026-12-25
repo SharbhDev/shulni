@@ -1,12 +1,3 @@
-pub enum AgentPhase {
-    Idle,
-    Planning,
-    Executing,
-    AwaitingApproval,
-    Completed,
-    Halted,
-}
-
 pub struct AgentSession {
     session_id: U64,
     remaining_fuel: U32,
@@ -14,6 +5,15 @@ pub struct AgentSession {
     committed_batches: U32,
     phase: AgentPhase,
     journal_seq: U32,
+}
+
+pub enum AgentPhase {
+    Idle,
+    Planning,
+    Executing,
+    AwaitingApproval,
+    Completed,
+    Halted,
 }
 
 pub enum AgentError {
@@ -26,6 +26,7 @@ pub enum AgentError {
 }
 
 pub const MAX_CAS_BATCH_K: U32 = 4
+
 pub const MAX_JOURNAL_STEPS: U32 = 256
 
 @no_trap
@@ -69,14 +70,20 @@ pub fn agent_transition_phase(a: &mut AgentSession, next_phase: AgentPhase) -> R
     let nxt = agent_phase_code(next_phase)
     let ok = if cur == 0 {
         nxt == 1 || nxt == 5
-    } else if cur == 1 {
-        nxt == 2 || nxt == 5
-    } else if cur == 2 {
-        nxt == 3 || nxt == 4 || nxt == 5
-    } else if cur == 3 {
-        nxt == 2 || nxt == 5
     } else {
-        false
+        if cur == 1 {
+            nxt == 2 || nxt == 5
+        } else {
+            if cur == 2 {
+                nxt == 3 || nxt == 4 || nxt == 5
+            } else {
+                if cur == 3 {
+                    nxt == 2 || nxt == 5
+                } else {
+                    false
+                }
+            }
+        }
     }
     if !ok {
         return Err(AgentError::InvalidTransition)
