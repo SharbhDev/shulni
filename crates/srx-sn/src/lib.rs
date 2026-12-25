@@ -30,6 +30,8 @@ pub struct CompileConfig {
     pub cache_dir: Option<PathBuf>,
     pub depot_dir: Option<PathBuf>,
     pub enable_ir_cache: bool,
+    pub strict_caps: bool,
+    pub workspace_root: Option<PathBuf>,
 }
 
 /// Compiles one `.sn` source buffer through `frontend` and `ir` validation.

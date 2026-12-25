@@ -9,5 +9,7 @@ pub use bundle::{
     BundleFile, BundleSummary, PackedBundle, pack_package, validate_safe_rel_path,
     verify_and_unpack_bundle,
 };
-pub use resolver::{DepotEntry, DepotManifest, resolve_closure, verify_depot};
+pub use resolver::{
+    DepotEntry, DepotManifest, resolve_closure, verify_depot, verify_depot_with_strict_caps,
+};
 pub use store::{AuditReport, RegistryEntry, RegistryStore};

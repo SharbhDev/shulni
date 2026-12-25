@@ -684,18 +684,45 @@ fn unquote_depot_yaml(raw: &str) -> String {
     }
 }
 
-fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
+/// Rejects empty, backslash, NUL, or newline characters in manifest dependency paths.
+/// Containment policy (absolute paths, `..`, symlinks) is enforced by `pkg.rs`.
+pub fn validate_manifest_dep_path_syntax(rel: &str) -> Result<(), String> {
     if rel.is_empty() {
-        return Err("Depot path must not be empty.".to_owned());
+        return Err("Path must not be empty.".to_owned());
     }
-    if rel.starts_with('/') || rel.contains('\\') || rel.contains('\0') || rel.contains(':') {
-        return Err(format!("Unsafe depot path rejected: '{rel}'."));
+    if rel.contains('\\') || rel.contains('\0') {
+        return Err(format!("Unsafe path rejected: '{rel}'."));
     }
     if rel.contains('\n') || rel.contains('\r') {
-        return Err(format!("Control character in depot path: '{rel}'."));
+        return Err(format!("Control character in path: '{rel}'."));
+    }
+    Ok(())
+}
+
+/// Rejects empty, absolute, backslash, drive-prefixed, control-char, or empty-segment paths.
+/// Allows relative `..` segments syntactically; callers enforce canonical root containment.
+pub fn validate_path_hygiene(rel: &str) -> Result<(), String> {
+    if rel.is_empty() {
+        return Err("Path must not be empty.".to_owned());
+    }
+    if rel.starts_with('/') || rel.contains('\\') || rel.contains('\0') || rel.contains(':') {
+        return Err(format!("Unsafe path rejected: '{rel}'."));
+    }
+    if rel.contains('\n') || rel.contains('\r') {
+        return Err(format!("Control character in path: '{rel}'."));
     }
     for seg in rel.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." {
+        if seg.is_empty() {
+            return Err(format!("Empty path segment rejected: '{rel}'."));
+        }
+    }
+    Ok(())
+}
+
+fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
+    validate_path_hygiene(rel)?;
+    for seg in rel.split('/') {
+        if seg == "." || seg == ".." {
             return Err(format!(
                 "Path traversal or empty segment rejected: '{rel}'."
             ));

@@ -476,3 +476,113 @@ fn sn_reg_resolved_depot_compiles_external_consumer_via_srx_sn_depot_dir() -> Re
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn strict_index_yaml_schema_and_bool_validation() -> Result<(), String> {
+    let dir = temp_dir("index-yaml");
+    let store = RegistryStore::open(dir.clone());
+    let parse = |yaml: &str| -> Result<Vec<sn_reg::store::RegistryEntry>, String> {
+        fs::write(dir.join("index.yaml"), yaml).map_err(|e| e.to_string())?;
+        store.list()
+    };
+
+    // Missing schema_version rejected.
+    assert!(parse("entries:\n").is_err());
+    // Wrong schema_version rejected.
+    assert!(parse("schema_version: 2\nentries:\n").is_err());
+    // Duplicate schema_version rejected.
+    assert!(parse("schema_version: 1\nschema_version: 1\nentries:\n").is_err());
+    // In-entry schema_version rejected.
+    let in_entry = "\
+schema_version: 1
+entries:
+  - name: \"pkg\"
+    version: \"0.1.0\"
+    sha256: \"0\"
+    manifest_sha256: \"0\"
+    lock_sha256: \"0\"
+    module_count: 1
+    mcu_ready: true
+    yanked: false
+    schema_version: 1
+";
+    assert!(parse(in_entry).is_err());
+    // Non-boolean mcu_ready / yanked rejected.
+    let bad_mcu = in_entry
+        .replace("    schema_version: 1\n", "")
+        .replace("mcu_ready: true", "mcu_ready: yes");
+    assert!(parse(&bad_mcu).is_err());
+    let bad_yanked = in_entry
+        .replace("    schema_version: 1\n", "")
+        .replace("yanked: false", "yanked: maybe");
+    assert!(parse(&bad_yanked).is_err());
+    // Valid index accepted.
+    let valid = in_entry.replace("    schema_version: 1\n", "");
+    assert_eq!(parse(&valid)?.len(), 1);
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn verify_depot_with_strict_caps_rejects_unauthorized_effects() -> Result<(), String> {
+    let dir = temp_dir("strict-depot");
+    let dep_dir = dir.join("io_dep");
+    let app_dir = dir.join("app_pkg");
+    fs::create_dir_all(dep_dir.join("src")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(app_dir.join("src")).map_err(|e| e.to_string())?;
+
+    fs::write(
+        dep_dir.join("sn.toml"),
+        "[package]\nname = \"io_dep\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        dep_dir.join("src/lib.sn"),
+        "extern fn tick(x: U64) -> U64 ! {Io}\npub fn do_io(x: U64) -> U64 ! {Io} { tick(x) }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let loaded_dep = pkg::load_package(&dep_dir.join("sn.toml")).map_err(|e| format!("{e:?}"))?;
+    fs::write(
+        dep_dir.join("sn.lock"),
+        pkg::render_lockfile(&loaded_dep.lock),
+    )
+    .map_err(|e| e.to_string())?;
+
+    fs::write(
+        app_dir.join("sn.toml"),
+        "[package]\nname = \"app_pkg\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\nio_dep = { path = \"../io_dep\" }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        app_dir.join("src/lib.sn"),
+        "use io_dep::do_io\npub fn run(x: U64) -> U64 ! {Io} { do_io(x) }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let loaded_app = pkg::load_package(&app_dir.join("sn.toml")).map_err(|e| format!("{e:?}"))?;
+    fs::write(
+        app_dir.join("sn.lock"),
+        pkg::render_lockfile(&loaded_app.lock),
+    )
+    .map_err(|e| e.to_string())?;
+
+    let store = RegistryStore::open(dir.join("reg"));
+    let _ = store.publish(&dep_dir.join("sn.toml"), TargetProfile::HostOsSlab)?;
+    let _ = store.publish(&app_dir.join("sn.toml"), TargetProfile::HostOsSlab)?;
+
+    let depot_dir = dir.join("depot");
+    let _ = sn_reg::resolver::resolve_closure(&store, "app_pkg", "0.1.0", &depot_dir, false)?;
+
+    // Non-strict verify_depot preserves compatibility and SN-BUNDLE-V1 hashes.
+    let ok = sn_reg::resolver::verify_depot(&depot_dir)?;
+    assert_eq!(ok.packages.len(), 2);
+
+    // Strict verification rejects unauthorized Io/extern in dependency.
+    let strict_err = sn_reg::resolver::verify_depot_with_strict_caps(&depot_dir, true);
+    assert!(
+        strict_err.is_err(),
+        "expected strict_caps depot verification failure"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

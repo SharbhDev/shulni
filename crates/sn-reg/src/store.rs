@@ -505,16 +505,46 @@ fn render_index_yaml(entries: &[RegistryEntry]) -> String {
     out
 }
 
+fn parse_strict_yaml_bool(key: &str, raw: &str) -> Result<bool, String> {
+    match raw.trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(format!(
+            "Invalid boolean for {key} in index.yaml: expected 'true' or 'false', got '{other}'."
+        )),
+    }
+}
+
 fn parse_index_yaml(yaml: &str) -> Result<Vec<RegistryEntry>, String> {
     let mut entries = Vec::new();
     let mut cur: Option<RegistryEntry> = None;
+    let mut schema_version: Option<u32> = None;
     for raw_line in yaml.lines() {
         let trimmed = raw_line.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with('#')
-            || trimmed.starts_with("schema_version:")
-            || trimmed == "entries:"
-        {
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "entries:" {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("schema_version:") {
+            if cur.is_some() {
+                return Err(
+                    "index.yaml schema_version must appear at top level before entries.".to_owned(),
+                );
+            }
+            if schema_version.is_some() {
+                return Err("Duplicate schema_version in index.yaml.".to_owned());
+            }
+            let ver = rest.trim().parse::<u32>().map_err(|e| {
+                format!(
+                    "Malformed schema_version '{}' in index.yaml: {e}",
+                    rest.trim()
+                )
+            })?;
+            if ver != 1 {
+                return Err(format!(
+                    "Unsupported index.yaml schema_version: expected 1, got {ver}."
+                ));
+            }
+            schema_version = Some(ver);
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("- name:") {
@@ -550,15 +580,18 @@ fn parse_index_yaml(yaml: &str) -> Result<Vec<RegistryEntry>, String> {
                 .parse::<u32>()
                 .map_err(|e| format!("Bad module_count '{rest}': {e}"))?;
         } else if let Some(rest) = trimmed.strip_prefix("mcu_ready:") {
-            entry.mcu_ready = rest.trim() == "true";
+            entry.mcu_ready = parse_strict_yaml_bool("mcu_ready", rest)?;
         } else if let Some(rest) = trimmed.strip_prefix("yanked:") {
-            entry.yanked = rest.trim() == "true";
+            entry.yanked = parse_strict_yaml_bool("yanked", rest)?;
         } else {
             return Err(format!("Unknown index.yaml key: '{trimmed}'."));
         }
     }
     if let Some(last) = cur.take() {
         entries.push(last);
+    }
+    if schema_version != Some(1) {
+        return Err("Missing index.yaml schema_version: expected 1.".to_owned());
     }
     Ok(entries)
 }

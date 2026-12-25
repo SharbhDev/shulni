@@ -11,7 +11,7 @@ fn print_usage() {
     println!("  publish --registry <dir> <sn.toml> [--profile host|rp2350]");
     println!("  fetch --registry <dir> <name> <version> --out <dir> [--allow-yanked]");
     println!("  resolve --registry <dir> <name> <version> --out <dir> [--allow-yanked]");
-    println!("  verify-depot --dir <dir>");
+    println!("  verify-depot --dir <dir> [--strict-caps]");
     println!("  list --registry <dir>");
     println!("  audit --registry <dir>");
     println!("  yank --registry <dir> <name> <version>");
@@ -240,18 +240,21 @@ fn run() -> Result<(), String> {
         }
         "verify-depot" => {
             let mut dir: Option<PathBuf> = None;
+            let mut strict_caps = false;
             let mut i = 1usize;
             while i < args.len() {
                 if args[i] == "--dir" {
                     i += 1;
                     dir = args.get(i).map(PathBuf::from);
+                } else if args[i] == "--strict-caps" {
+                    strict_caps = true;
                 } else {
                     return Err(format!("Unknown verify-depot argument '{}'.", args[i]));
                 }
                 i += 1;
             }
             let dir = dir.ok_or("verify-depot requires --dir <dir>.")?;
-            let depot = resolver::verify_depot(&dir)?;
+            let depot = resolver::verify_depot_with_strict_caps(&dir, strict_caps)?;
             println!(
                 "OK: verified depot {}@{} ({} packages).",
                 depot.root_name,

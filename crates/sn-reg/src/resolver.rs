@@ -446,6 +446,14 @@ pub fn resolve_closure(
 
 /// Verifies every materialized package in `depot_dir` against `sn.depot.yaml` and `sn.lock`.
 pub fn verify_depot(depot_dir: &Path) -> Result<DepotManifest, String> {
+    verify_depot_with_strict_caps(depot_dir, false)
+}
+
+/// Verifies every materialized package in `depot_dir` and checks root-anchored capability ceilings.
+pub fn verify_depot_with_strict_caps(
+    depot_dir: &Path,
+    strict_caps: bool,
+) -> Result<DepotManifest, String> {
     let dir_meta = fs::symlink_metadata(depot_dir)
         .map_err(|e| format!("Failed inspecting '{}': {e}", depot_dir.display()))?;
     if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
@@ -520,6 +528,35 @@ pub fn verify_depot(depot_dir: &Path) -> Result<DepotManifest, String> {
             ));
         }
     }
+
+    let root_entry = depot
+        .packages
+        .iter()
+        .find(|e| e.name == depot.root_name && e.version == depot.root_version)
+        .ok_or_else(|| {
+            format!(
+                "Root package '{}@{}' missing from sn.depot.yaml.",
+                depot.root_name, depot.root_version
+            )
+        })?;
+    let root_manifest = depot_dir.join(&root_entry.dir_name).join("sn.toml");
+    let config = srx_sn::CompileConfig {
+        depot_dir: Some(depot_dir.to_path_buf()),
+        strict_caps,
+        ..srx_sn::CompileConfig::default()
+    };
+    srx_sn::pkg::check_package_with_config(&root_manifest, &config).map_err(|errs| {
+        let msgs: Vec<String> = errs
+            .iter()
+            .map(|d| format!("[{}] {}: {}", d.code, d.file, d.message))
+            .collect();
+        format!(
+            "Depot capability/check failed for {}@{}: {}",
+            depot.root_name,
+            depot.root_version,
+            msgs.join("; ")
+        )
+    })?;
     Ok(depot)
 }
 

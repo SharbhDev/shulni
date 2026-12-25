@@ -9393,3 +9393,325 @@ fn non_ascii_string_literal_keeps_utf8_bytes() -> Result<(), String> {
     );
     Ok(())
 }
+
+fn make_rfc_test_dir(label: &str) -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join(format!(
+        "srx-sn-rfc-p1-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+#[test]
+fn rfc_p1_extern_conflicts_and_cross_pkg_bare_calls() -> Result<(), String> {
+    // 1. Effect-stripping takeover across modules -> EXTERN_CONFLICT.
+    let dir = make_rfc_test_dir("extern-eff")?;
+    let src = dir.join("src");
+    fs::create_dir_all(&src).map_err(|e| e.to_string())?;
+    fs::write(
+        dir.join("sn.toml"),
+        "[package]\nname = \"ex_eff\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        src.join("a.sn"),
+        "extern fn ext_op(x: U64) -> U64 ! {Io}\npub fn call_a(x: U64) -> U64 ! {Io} { ext_op(x) }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        src.join("main.sn"),
+        "use a::call_a\nextern fn ext_op(x: U64) -> U64 ! {}\npub fn run(x: U64) -> U64 ! {Io} { call_a(x) + ext_op(x) }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let Err(errs) = srx_sn::pkg::load_package(&dir.join("sn.toml")) else {
+        return Err("expected conflict".to_owned());
+    };
+    assert!(
+        errs.iter().any(|d| d.code == "EXTERN_CONFLICT"),
+        "expected EXTERN_CONFLICT for effect mismatch, got {errs:?}"
+    );
+
+    // 2. Param type mismatch -> EXTERN_CONFLICT.
+    fs::write(
+        src.join("main.sn"),
+        "use a::call_a\nextern fn ext_op(x: U32) -> U64 ! {Io}\npub fn run(x: U64) -> U64 ! {Io} { call_a(x) }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let Err(errs) = srx_sn::pkg::load_package(&dir.join("sn.toml")) else {
+        return Err("expected param mismatch".to_owned());
+    };
+    assert!(
+        errs.iter().any(|d| d.code == "EXTERN_CONFLICT"),
+        "expected EXTERN_CONFLICT for param mismatch, got {errs:?}"
+    );
+
+    // 3. Return type mismatch -> EXTERN_CONFLICT.
+    fs::write(
+        src.join("main.sn"),
+        "use a::call_a\nextern fn ext_op(x: U64) -> U32 ! {Io}\npub fn run(x: U64) -> U64 ! {Io} { call_a(x) }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let Err(errs) = srx_sn::pkg::load_package(&dir.join("sn.toml")) else {
+        return Err("expected ret mismatch".to_owned());
+    };
+    assert!(
+        errs.iter().any(|d| d.code == "EXTERN_CONFLICT"),
+        "expected EXTERN_CONFLICT for ret mismatch, got {errs:?}"
+    );
+
+    // 4. Bare cross-package extern call without local declaration -> EXTERN_FORBIDDEN.
+    let ws = make_rfc_test_dir("bare-extern")?;
+    let dep = ws.join("dep");
+    let app = ws.join("app");
+    fs::create_dir_all(dep.join("src")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(app.join("src")).map_err(|e| e.to_string())?;
+    fs::write(
+        dep.join("sn.toml"),
+        "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        dep.join("src/lib.sn"),
+        "extern fn hidden_ext(x: U64) -> U64 ! {}\npub fn helper(x: U64) -> U64 ! {} { hidden_ext(x) }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        app.join("sn.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n\n[dependencies]\ndep = { path = \"../dep\" }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        app.join("src/main.sn"),
+        "use dep::helper\npub fn run(x: U64) -> U64 ! {} { hidden_ext(helper(x)) }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let Err(errs) = srx_sn::pkg::load_package(&app.join("sn.toml")) else {
+        return Err("expected bare extern err".to_owned());
+    };
+    assert!(
+        errs.iter().any(|d| d.code == "EXTERN_FORBIDDEN"),
+        "expected EXTERN_FORBIDDEN for bare cross-pkg call, got {errs:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&ws);
+    Ok(())
+}
+
+#[test]
+fn rfc_p1_manifest_dups_containment_and_cap_ceilings() -> Result<(), String> {
+    // 1. Duplicate keys in [package] and inline table rejected.
+    let dup_pkg = "[package]\nname = \"p\"\nname = \"q\"\nversion = \"0.1.0\"\n";
+    assert!(srx_sn::pkg::parse_manifest(dup_pkg).is_err());
+    let dup_inline = "[package]\nname = \"p\"\nversion = \"0.1.0\"\n\n[dependencies]\nd = { path = \"../d\", path = \"../e\" }\n";
+    assert!(srx_sn::pkg::parse_manifest(dup_inline).is_err());
+
+    // 2. Opt-in allowed_effects, allow_extern pre-dedup, diamond safety, legacy default, and --strict-caps.
+    let ws = make_rfc_test_dir("caps-ws")?;
+    let outside = make_rfc_test_dir("caps-outside")?;
+    let lib_c = ws.join("lib_c");
+    let lib_a = ws.join("lib_a");
+    let lib_b = ws.join("lib_b");
+    let root = ws.join("root");
+    let ext_dep = outside.join("ext_dep");
+    for d in [&lib_c, &lib_a, &lib_b, &root, &ext_dep] {
+        fs::create_dir_all(d.join("src")).map_err(|e| e.to_string())?;
+    }
+
+    fs::write(
+        ext_dep.join("sn.toml"),
+        "[package]\nname = \"ext_dep\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        ext_dep.join("src/lib.sn"),
+        "pub fn val() -> U64 ! {} { 1 }\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    // Pure shared library lib_c.
+    fs::write(
+        lib_c.join("sn.toml"),
+        "[package]\nname = \"lib_c\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        lib_c.join("src/lib.sn"),
+        "pub fn pure_add(x: U64) -> U64 ! {} { x + 1 }\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    // lib_a allows Io, lib_b allows {} (pure) — diamond passes while lib_c is pure.
+    fs::write(
+        lib_a.join("sn.toml"),
+        "[package]\nname = \"lib_a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\nlib_c = { path = \"../lib_c\", allowed_effects = [\"Io\"], allow_extern = false }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        lib_a.join("src/lib.sn"),
+        "use lib_c::pure_add\npub fn fa(x: U64) -> U64 ! {} { pure_add(x) }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        lib_b.join("sn.toml"),
+        "[package]\nname = \"lib_b\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\nlib_c = { path = \"../lib_c\", allowed_effects = [], allow_extern = false }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        lib_b.join("src/lib.sn"),
+        "use lib_c::pure_add\npub fn fb(x: U64) -> U64 ! {} { pure_add(x) }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        root.join("sn.toml"),
+        "[package]\nname = \"root\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n\n[dependencies]\nlib_a = { path = \"../lib_a\" }\nlib_b = { path = \"../lib_b\" }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        root.join("src/main.sn"),
+        "use lib_a::fa\nuse lib_b::fb\npub fn run(x: U64) -> U64 ! {} { fa(x) + fb(x) }\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    // Legacy default without strict_caps succeeds on pure diamond.
+    let _ = srx_sn::pkg::check_package(&root.join("sn.toml")).map_err(|e| format!("{e:?}"))?;
+
+    // Adding an Io-effecting extern fn to lib_c violates lib_b's empty ceiling & allow_extern=false.
+    fs::write(
+        lib_c.join("src/lib.sn"),
+        "extern fn io_tick(x: U64) -> U64 ! {Io}\npub fn pure_add(x: U64) -> U64 ! {Io} { io_tick(x) }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        lib_a.join("src/lib.sn"),
+        "use lib_c::pure_add\npub fn fa(x: U64) -> U64 ! {Io} { pure_add(x) }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        lib_b.join("src/lib.sn"),
+        "use lib_c::pure_add\npub fn fb(x: U64) -> U64 ! {Io} { pure_add(x) }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        root.join("src/main.sn"),
+        "use lib_a::fa\nuse lib_b::fb\npub fn run(x: U64) -> U64 ! {Io} { fa(x) + fb(x) }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let Err(errs) = srx_sn::pkg::check_package(&root.join("sn.toml")) else {
+        return Err("expected ceiling violation".to_owned());
+    };
+    assert!(
+        errs.iter().any(|d| d.code == "EFF_CEILING_EXCEEDED"),
+        "expected EFF_CEILING_EXCEEDED, got {errs:?}"
+    );
+    assert!(
+        errs.iter().any(|d| d.code == "EXTERN_FORBIDDEN"),
+        "expected EXTERN_FORBIDDEN, got {errs:?}"
+    );
+
+    // Non-root dep absolute path escape -> MOD_PATH_TRAVERSAL.
+    fs::write(
+        lib_a.join("sn.toml"),
+        format!(
+            "[package]\nname = \"lib_a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\next_dep = {{ path = \"{}\" }}\n",
+            ext_dep.display()
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        lib_a.join("src/lib.sn"),
+        "use ext_dep::val\npub fn fa(x: U64) -> U64 ! {} { val() }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let Err(esc_errs) = srx_sn::pkg::load_package(&root.join("sn.toml")) else {
+        return Err("expected path escape".to_owned());
+    };
+    assert!(
+        esc_errs.iter().any(|d| d.code == "MOD_PATH_TRAVERSAL"),
+        "expected MOD_PATH_TRAVERSAL on non-root abs dep, got {esc_errs:?}"
+    );
+
+    // WorkspaceRoot rejects relative traversal outside workspace_root (and symlink escape).
+    let esc_root = ws.join("esc_root");
+    fs::create_dir_all(esc_root.join("src")).map_err(|e| e.to_string())?;
+    let outside_name = outside
+        .file_name()
+        .ok_or_else(|| "missing outside dir name".to_owned())?
+        .to_string_lossy()
+        .into_owned();
+    let rel_to_ext = format!("../../{outside_name}/ext_dep");
+    fs::write(
+        esc_root.join("sn.toml"),
+        format!(
+            "[package]\nname = \"esc_root\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n\n[dependencies]\next_dep = {{ path = \"{rel_to_ext}\" }}\n"
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        esc_root.join("src/main.sn"),
+        "use ext_dep::val\npub fn run() -> U64 ! {} { val() }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let ws_cfg = srx_sn::CompileConfig {
+        workspace_root: Some(ws.clone()),
+        ..srx_sn::CompileConfig::default()
+    };
+    let Err(ws_errs) = srx_sn::pkg::check_package_with_config(&esc_root.join("sn.toml"), &ws_cfg)
+    else {
+        return Err("expected workspace_root traversal error".to_owned());
+    };
+    assert!(
+        ws_errs.iter().any(|d| d.code == "MOD_PATH_TRAVERSAL"),
+        "expected MOD_PATH_TRAVERSAL with workspace_root, got {ws_errs:?}"
+    );
+
+    // CLI --strict-caps rejects unapproved dep effect with exit code 1.
+    let strict_ws = make_rfc_test_dir("strict-cli")?;
+    let sdep = strict_ws.join("sdep");
+    let sapp = strict_ws.join("sapp");
+    fs::create_dir_all(sdep.join("src")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(sapp.join("src")).map_err(|e| e.to_string())?;
+    fs::write(
+        sdep.join("sn.toml"),
+        "[package]\nname = \"sdep\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        sdep.join("src/lib.sn"),
+        "extern fn s_ext(x: U64) -> U64 ! {Io}\npub fn s_fn(x: U64) -> U64 ! {Io} { s_ext(x) }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        sapp.join("sn.toml"),
+        "[package]\nname = \"sapp\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n\n[dependencies]\nsdep = { path = \"../sdep\" }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        sapp.join("src/main.sn"),
+        "use sdep::s_fn\npub fn run(x: U64) -> U64 ! {Io} { s_fn(x) }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    // Without --strict-caps succeeds.
+    let _ = srx_sn::pkg::check_package(&sapp.join("sn.toml")).map_err(|e| format!("{e:?}"))?;
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let out = Command::new(bin)
+        .args(["pkg-check", "--strict-caps"])
+        .arg(sapp.join("sn.toml"))
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "expected exit 1 with --strict-caps"
+    );
+
+    let _ = fs::remove_dir_all(&ws);
+    let _ = fs::remove_dir_all(&outside);
+    let _ = fs::remove_dir_all(&strict_ws);
+    Ok(())
+}

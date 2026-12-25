@@ -1,10 +1,10 @@
 //! `sn.toml` package manifest parser, deterministic multi-file module loader,
 //! visibility checker, hygienic module merger, and `SHA-256` `sn.lock` lockfile.
 
-use crate::frontend::{self, Diagnostic, Expr, FixKind, ItemAttrs, Module, Span, Stmt, Ty};
-use crate::ir::{self, ModuleIr};
+use crate::frontend::{self, Diagnostic, Effect, Expr, FixKind, Module, Span, Stmt, Ty};
+use crate::ir::{self, EffectSet, ModuleIr};
 use crate::sha256::sha256_hex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Read as _;
@@ -128,6 +128,8 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, Strin
 pub struct DepSpec {
     pub name: String,
     pub path: String,
+    pub allowed_effects: Option<EffectSet>,
+    pub allow_extern: Option<bool>,
 }
 
 /// Parsed `sn.toml` package manifest.
@@ -136,6 +138,8 @@ pub struct PackageManifest {
     pub name: String,
     pub version: String,
     pub entry: String,
+    pub allowed_effects: Option<EffectSet>,
+    pub allow_extern: Option<bool>,
     pub dependencies: BTreeMap<String, DepSpec>,
 }
 
@@ -170,6 +174,36 @@ pub struct PackageLock {
     pub modules: Vec<LockEntry>,
 }
 
+/// Per-package ceiling metadata captured during loading for post-IR validation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PkgCeilingMeta {
+    pub manifest_path: PathBuf,
+    pub is_root: bool,
+    pub allowed_effects: Option<EffectSet>,
+    pub allow_extern: Option<bool>,
+}
+
+/// One resolved dependency edge (`importer -> dep`) with importer-declared ceilings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DepEdge {
+    pub importer_pkg: String,
+    pub dep_pkg: String,
+    pub importer_manifest_path: PathBuf,
+    pub allowed_effects: Option<EffectSet>,
+    pub allow_extern: Option<bool>,
+}
+
+/// Package capability graph captured before `extern fn` deduplication.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PackageCapMeta {
+    pub pkg_meta: BTreeMap<String, PkgCeilingMeta>,
+    pub dep_edges: Vec<DepEdge>,
+    pub mod_pkg_key: BTreeMap<String, String>,
+    pub mod_file_path: BTreeMap<String, String>,
+    /// Per-package declared externs: `(file_str, extern_name, span, normalized_effects)`.
+    pub pkg_declared_externs: BTreeMap<String, Vec<(String, String, Span, EffectSet)>>,
+}
+
 /// Fully resolved, visibility-checked, and hygienically merged package.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadedPackage {
@@ -180,6 +214,7 @@ pub struct LoadedPackage {
     pub merged_module: Module,
     pub merged_source: String,
     pub lock: PackageLock,
+    pub cap_meta: PackageCapMeta,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,6 +242,7 @@ struct ModuleExports {
 #[derive(Clone, Debug)]
 struct PackageInfo {
     manifest: PackageManifest,
+    manifest_path: PathBuf,
     root_dir: PathBuf,
     is_root: bool,
 }
@@ -289,12 +325,107 @@ fn is_safe_rel_path(raw: &str) -> bool {
     true
 }
 
+fn parse_toml_bool(key: &str, val: &str, line_no: usize) -> Result<bool, String> {
+    match val.trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(format!(
+            "Invalid boolean '{other}' for '{key}' at line {line_no} (expected true or false)."
+        )),
+    }
+}
+
+fn split_top_level_commas(input: &str) -> Result<Vec<&str>, String> {
+    let mut parts = Vec::new();
+    let mut in_quote = false;
+    let mut escaped = false;
+    let mut bracket_depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in input.char_indices() {
+        if in_quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quote = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_quote = true,
+            '[' => bracket_depth += 1,
+            ']' => {
+                if bracket_depth == 0 {
+                    return Err("Unmatched ']' in TOML value.".to_owned());
+                }
+                bracket_depth -= 1;
+            }
+            ',' if bracket_depth == 0 => {
+                parts.push(&input[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if in_quote {
+        return Err("Unterminated string in TOML value.".to_owned());
+    }
+    if bracket_depth != 0 {
+        return Err("Unclosed '[' in TOML value.".to_owned());
+    }
+    parts.push(&input[start..]);
+    Ok(parts)
+}
+
+fn parse_allowed_effects(val: &str, line_no: usize) -> Result<EffectSet, String> {
+    let trimmed = val.trim();
+    let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+        return Err(format!(
+            "Expected single-line array for 'allowed_effects' at line {line_no}."
+        ));
+    };
+    let inner = inner.trim();
+    if inner.is_empty() {
+        return Ok(EffectSet(0));
+    }
+    let mut effects = EffectSet(0);
+    let parts = split_top_level_commas(inner)?;
+    for (idx, raw_item) in parts.iter().enumerate() {
+        let item = raw_item.trim();
+        if item.is_empty() {
+            if idx + 1 == parts.len() {
+                continue;
+            }
+            return Err(format!(
+                "Empty element in 'allowed_effects' array at line {line_no}."
+            ));
+        }
+        let name = unquote_toml_str(item)?;
+        let Some(eff) = Effect::parse(&name) else {
+            return Err(format!(
+                "Unknown effect '{name}' in 'allowed_effects' at line {line_no}."
+            ));
+        };
+        if effects.contains(eff) {
+            return Err(format!(
+                "Duplicate effect '{name}' in 'allowed_effects' at line {line_no}."
+            ));
+        }
+        effects.insert(eff);
+    }
+    Ok(effects)
+}
+
 /// Parses a `sn.toml` package manifest.
 pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
     let mut section = String::new();
+    let mut seen_pkg_keys: BTreeSet<String> = BTreeSet::new();
     let mut name: Option<String> = None;
     let mut version: Option<String> = None;
     let mut entry: Option<String> = None;
+    let mut allowed_effects: Option<EffectSet> = None;
+    let mut allow_extern: Option<bool> = None;
     let mut dependencies = BTreeMap::new();
 
     for (line_idx, raw_line) in src.lines().enumerate() {
@@ -317,49 +448,96 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
         let key = k.trim();
         let val = v.trim();
         match section.as_str() {
-            "package" => match key {
-                "name" => name = Some(unquote_toml_str(val)?),
-                "version" => version = Some(unquote_toml_str(val)?),
-                "entry" => entry = Some(unquote_toml_str(val)?),
-                other => {
+            "package" => {
+                if !seen_pkg_keys.insert(key.to_owned()) {
                     return Err(format!(
-                        "Unknown [package] key '{other}' at line {line_no}."
+                        "Duplicate [package] key '{key}' at line {line_no}."
                     ));
                 }
-            },
+                match key {
+                    "name" => name = Some(unquote_toml_str(val)?),
+                    "version" => version = Some(unquote_toml_str(val)?),
+                    "entry" => entry = Some(unquote_toml_str(val)?),
+                    "allowed_effects" => {
+                        allowed_effects = Some(parse_allowed_effects(val, line_no)?)
+                    }
+                    "allow_extern" => allow_extern = Some(parse_toml_bool(key, val, line_no)?),
+                    other => {
+                        return Err(format!(
+                            "Unknown [package] key '{other}' at line {line_no}."
+                        ));
+                    }
+                }
+            }
             "dependencies" => {
                 if !is_valid_pkg_name(key) {
                     return Err(format!(
                         "Invalid dependency name '{key}' at line {line_no}."
                     ));
                 }
-                let dep_path =
-                    if let Some(inner) = val.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-                        let Some((ik, iv)) = inner.trim().split_once('=') else {
+                if dependencies.contains_key(key) {
+                    return Err(format!("Duplicate dependency '{key}' at line {line_no}."));
+                }
+                let mut dep_path: Option<String> = None;
+                let mut dep_allowed_effects: Option<EffectSet> = None;
+                let mut dep_allow_extern: Option<bool> = None;
+                if let Some(inner) = val.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                    let mut seen_inline: BTreeSet<String> = BTreeSet::new();
+                    let parts = split_top_level_commas(inner.trim())?;
+                    for (pidx, part) in parts.iter().enumerate() {
+                        let entry_str = part.trim();
+                        if entry_str.is_empty() {
+                            if pidx + 1 == parts.len() && !seen_inline.is_empty() {
+                                continue;
+                            }
+                            return Err(format!(
+                                "Empty entry in inline table for dependency '{key}' at line {line_no}."
+                            ));
+                        }
+                        let Some((ik, iv)) = entry_str.split_once('=') else {
                             return Err(format!(
                                 "Invalid inline table for dependency '{key}' at line {line_no}."
                             ));
                         };
-                        if ik.trim() != "path" {
+                        let ikey = ik.trim();
+                        if !seen_inline.insert(ikey.to_owned()) {
                             return Err(format!(
-                                "Unsupported dependency key '{}' for '{key}' at line {line_no}.",
-                                ik.trim()
+                                "Duplicate key '{ikey}' for dependency '{key}' at line {line_no}."
                             ));
                         }
-                        unquote_toml_str(iv)?
-                    } else {
-                        unquote_toml_str(val)?
-                    };
-                if dep_path.is_empty() {
-                    return Err(format!(
-                        "Empty path for dependency '{key}' at line {line_no}."
-                    ));
+                        match ikey {
+                            "path" => dep_path = Some(unquote_toml_str(iv)?),
+                            "allowed_effects" => {
+                                dep_allowed_effects = Some(parse_allowed_effects(iv, line_no)?)
+                            }
+                            "allow_extern" => {
+                                dep_allow_extern = Some(parse_toml_bool(ikey, iv, line_no)?)
+                            }
+                            other => {
+                                return Err(format!(
+                                    "Unsupported dependency key '{other}' for '{key}' at line {line_no}."
+                                ));
+                            }
+                        }
+                    }
+                } else {
+                    dep_path = Some(unquote_toml_str(val)?);
                 }
+                let Some(dep_path) = dep_path else {
+                    return Err(format!(
+                        "Dependency '{key}' missing required 'path' key at line {line_no}."
+                    ));
+                };
+                crate::depot::validate_manifest_dep_path_syntax(&dep_path).map_err(|e| {
+                    format!("Invalid path for dependency '{key}' at line {line_no}: {e}")
+                })?;
                 dependencies.insert(
                     key.to_owned(),
                     DepSpec {
                         name: key.to_owned(),
                         path: dep_path,
+                        allowed_effects: dep_allowed_effects,
+                        allow_extern: dep_allow_extern,
                     },
                 );
             }
@@ -388,6 +566,8 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
         name: pkg_name,
         version: pkg_version,
         entry: pkg_entry,
+        allowed_effects,
+        allow_extern,
         dependencies,
     })
 }
@@ -435,12 +615,19 @@ struct DepotLoadCtx<'a> {
     require_mcu_ready: bool,
 }
 
+enum ContainmentPolicy {
+    Depot(PathBuf),
+    WorkspaceRoot(PathBuf),
+    LocalDefault { allowed_roots: Vec<PathBuf> },
+}
+
 #[allow(clippy::result_large_err)]
 fn load_dep_package(
     parent_pkg: &PackageInfo,
     dep_name: &str,
     packages: &mut BTreeMap<String, PackageInfo>,
     depot: Option<&DepotLoadCtx<'_>>,
+    containment: &mut ContainmentPolicy,
     span: Span,
     caller_file: &str,
 ) -> Result<String, Diagnostic> {
@@ -480,9 +667,107 @@ fn load_dep_package(
         }
         ctx.depot_dir.join(&entry.dir_name)
     } else {
+        match containment {
+            ContainmentPolicy::WorkspaceRoot(_)
+                if dep_spec.path.starts_with('/') || dep_spec.path.contains(':') =>
+            {
+                return Err(pkg_diag(
+                    "MOD_PATH_TRAVERSAL",
+                    caller_file,
+                    span,
+                    format!(
+                        "Dependency '{dep_name}' path '{}' must be relative inside workspace root.",
+                        dep_spec.path
+                    ),
+                    FixKind::CapabilityChange,
+                ));
+            }
+            ContainmentPolicy::LocalDefault { .. }
+                if !parent_pkg.is_root
+                    && (dep_spec.path.starts_with('/') || dep_spec.path.contains(':')) =>
+            {
+                return Err(pkg_diag(
+                    "MOD_PATH_TRAVERSAL",
+                    caller_file,
+                    span,
+                    format!(
+                        "Non-root dependency '{dep_name}' path '{}' must be relative.",
+                        dep_spec.path
+                    ),
+                    FixKind::CapabilityChange,
+                ));
+            }
+            _ => {}
+        }
         parent_pkg.root_dir.join(&dep_spec.path)
     };
-    let dep_manifest_path = dep_root.join("sn.toml");
+    let canonical_root = fs::canonicalize(&dep_root).map_err(|e| {
+        pkg_diag(
+            "MOD_NOT_FOUND",
+            caller_file,
+            span,
+            format!(
+                "Failed reading dependency directory '{}': {e}",
+                dep_root.display()
+            ),
+            FixKind::Mechanical,
+        )
+    })?;
+    match containment {
+        ContainmentPolicy::Depot(depot_root) => {
+            if !canonical_root.starts_with(depot_root.as_path()) {
+                return Err(pkg_diag(
+                    "DEPOT_TAMPER",
+                    caller_file,
+                    span,
+                    format!(
+                        "Dependency '{dep_name}' path '{}' escapes allowed root '{}'.",
+                        canonical_root.display(),
+                        depot_root.display()
+                    ),
+                    FixKind::CapabilityChange,
+                ));
+            }
+        }
+        ContainmentPolicy::WorkspaceRoot(ws_root) => {
+            if !canonical_root.starts_with(ws_root.as_path()) {
+                return Err(pkg_diag(
+                    "MOD_PATH_TRAVERSAL",
+                    caller_file,
+                    span,
+                    format!(
+                        "Dependency '{dep_name}' path '{}' escapes allowed root '{}'.",
+                        canonical_root.display(),
+                        ws_root.display()
+                    ),
+                    FixKind::CapabilityChange,
+                ));
+            }
+        }
+        ContainmentPolicy::LocalDefault { allowed_roots } => {
+            if parent_pkg.is_root {
+                let dep_parent = canonical_root
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| canonical_root.clone());
+                if !allowed_roots.iter().any(|r| r == &dep_parent) {
+                    allowed_roots.push(dep_parent);
+                }
+            } else if !allowed_roots.iter().any(|r| canonical_root.starts_with(r)) {
+                return Err(pkg_diag(
+                    "MOD_PATH_TRAVERSAL",
+                    caller_file,
+                    span,
+                    format!(
+                        "Dependency '{dep_name}' path '{}' escapes allowed roots.",
+                        canonical_root.display()
+                    ),
+                    FixKind::CapabilityChange,
+                ));
+            }
+        }
+    }
+    let dep_manifest_path = canonical_root.join("sn.toml");
     let raw = read_regular_utf8_capped(&dep_manifest_path, MAX_MANIFEST_BYTES).map_err(|e| {
         pkg_diag(
             "MOD_NOT_FOUND",
@@ -531,11 +816,11 @@ fn load_dep_package(
             ));
         }
     }
-    let canonical_root = fs::canonicalize(&dep_root).unwrap_or(dep_root);
     packages.insert(
         dep_name.to_owned(),
         PackageInfo {
             manifest,
+            manifest_path: dep_manifest_path,
             root_dir: canonical_root,
             is_root: false,
         },
@@ -783,6 +1068,7 @@ fn resolve_target_module(
     owner_pkg_key: &str,
     packages: &mut BTreeMap<String, PackageInfo>,
     depot: Option<&DepotLoadCtx<'_>>,
+    containment: &mut ContainmentPolicy,
     span: Span,
     caller_file: &str,
 ) -> Result<Option<ResolvedTarget>, Diagnostic> {
@@ -793,7 +1079,15 @@ fn resolve_target_module(
         return Ok(None);
     };
     let (target_pkg_key, rel_segs) = if owner_pkg.manifest.dependencies.contains_key(&segs[0]) {
-        let dep_key = load_dep_package(&owner_pkg, &segs[0], packages, depot, span, caller_file)?;
+        let dep_key = load_dep_package(
+            &owner_pkg,
+            &segs[0],
+            packages,
+            depot,
+            containment,
+            span,
+            caller_file,
+        )?;
         (dep_key, &segs[1..])
     } else {
         (owner_pkg_key.to_owned(), segs)
@@ -876,6 +1170,16 @@ pub fn load_package_with_overlays(
     require_mcu_ready: bool,
     overlays: &BTreeMap<PathBuf, String>,
 ) -> Result<LoadedPackage, Vec<Diagnostic>> {
+    load_package_with_overlays_and_root(manifest_path, depot_dir, require_mcu_ready, overlays, None)
+}
+
+fn load_package_with_overlays_and_root(
+    manifest_path: &Path,
+    depot_dir: Option<&Path>,
+    require_mcu_ready: bool,
+    overlays: &BTreeMap<PathBuf, String>,
+    workspace_root: Option<&Path>,
+) -> Result<LoadedPackage, Vec<Diagnostic>> {
     let depot_ctx = match depot_dir {
         Some(dir) => {
             let index = crate::depot::load_depot_index(dir).map_err(|e| {
@@ -923,14 +1227,30 @@ pub fn load_package_with_overlays(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let root_dir = fs::canonicalize(raw_root_dir).unwrap_or_else(|_| raw_root_dir.to_path_buf());
+    let mut containment = if let Some(dir) = depot_dir {
+        ContainmentPolicy::Depot(fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()))
+    } else if let Some(ws) = workspace_root {
+        ContainmentPolicy::WorkspaceRoot(fs::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf()))
+    } else {
+        let seed = root_dir
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| root_dir.clone());
+        ContainmentPolicy::LocalDefault {
+            allowed_roots: vec![seed],
+        }
+    };
     let root_pkg_name = manifest.name.clone();
     let entry_path = root_dir.join(&manifest.entry);
+    let canonical_manifest_path =
+        fs::canonicalize(manifest_path).unwrap_or_else(|_| manifest_path.to_path_buf());
 
     let mut packages = BTreeMap::new();
     packages.insert(
         root_pkg_name.clone(),
         PackageInfo {
             manifest: manifest.clone(),
+            manifest_path: canonical_manifest_path,
             root_dir: root_dir.clone(),
             is_root: true,
         },
@@ -938,6 +1258,7 @@ pub fn load_package_with_overlays(
 
     let mut loaded_map: BTreeMap<String, LoadedModule> = BTreeMap::new();
     let mut mod_pkg_key: BTreeMap<String, String> = BTreeMap::new();
+    let mut mod_file_path: BTreeMap<String, String> = BTreeMap::new();
     let mut queue: Vec<(String, String, PathBuf)> =
         vec![(root_pkg_name.clone(), root_pkg_name.clone(), entry_path)];
     let mut errs = Vec::new();
@@ -947,8 +1268,29 @@ pub fn load_package_with_overlays(
             continue;
         }
         let file_str = file_path.display().to_string();
-        let canonical_file = fs::canonicalize(&file_path).ok();
-        let overlay_source = canonical_file
+        let canonical_file_opt = fs::canonicalize(&file_path).ok();
+        if let Some(pkg) = packages.get(&owner_pkg_key) {
+            let canonical_file = canonical_file_opt.as_deref().unwrap_or(file_path.as_path());
+            if !canonical_file.starts_with(&pkg.root_dir) {
+                errs.push(pkg_diag(
+                    if depot_ref.is_some() {
+                        "DEPOT_TAMPER"
+                    } else {
+                        "MOD_PATH_TRAVERSAL"
+                    },
+                    &file_str,
+                    Span::single(1, 1),
+                    format!(
+                        "Module file '{}' escapes package root '{}'.",
+                        canonical_file.display(),
+                        pkg.root_dir.display()
+                    ),
+                    FixKind::CapabilityChange,
+                ));
+                continue;
+            }
+        }
+        let overlay_source = canonical_file_opt
             .as_ref()
             .and_then(|p| overlays.get(p))
             .or_else(|| overlays.get(&file_path));
@@ -985,6 +1327,7 @@ pub fn load_package_with_overlays(
                 &owner_pkg_key,
                 &mut packages,
                 depot_ref,
+                &mut containment,
                 u.span,
                 &file_str,
             ) {
@@ -1012,6 +1355,7 @@ pub fn load_package_with_overlays(
                 &owner_pkg_key,
                 &mut packages,
                 depot_ref,
+                &mut containment,
                 span,
                 &file_str,
             ) {
@@ -1033,6 +1377,7 @@ pub fn load_package_with_overlays(
             .map(|p| format_module_rel_path(p, &file_path))
             .unwrap_or_else(|| normalize_rel_path(&file_path, &root_dir));
         let imports: Vec<String> = imports_set.into_iter().collect();
+        mod_file_path.insert(mod_path.clone(), file_str);
         mod_pkg_key.insert(mod_path.clone(), owner_pkg_key);
         loaded_map.insert(
             mod_path.clone(),
@@ -1058,13 +1403,20 @@ pub fn load_package_with_overlays(
         return Err(errs);
     }
 
+    let all_extern_names: BTreeSet<String> = loaded_map
+        .values()
+        .flat_map(|lm| lm.ast.externs.iter().map(|e| e.name.clone()))
+        .collect();
+
     // Build per-module exports and hygienically rewrite ASTs in topological order.
     let mut exports_map: BTreeMap<String, ModuleExports> = BTreeMap::new();
     let mut merged = Module {
         file: format!("{}.sn", manifest.name),
         ..Module::default()
     };
-    let mut seen_externs: BTreeMap<String, ItemAttrs> = BTreeMap::new();
+    let mut seen_externs: BTreeMap<String, (String, frontend::ExternDecl)> = BTreeMap::new();
+    let mut pkg_declared_externs: BTreeMap<String, Vec<(String, String, Span, EffectSet)>> =
+        BTreeMap::new();
 
     for mod_path in &module_order {
         let Some(lm) = loaded_map.get(mod_path) else {
@@ -1169,6 +1521,7 @@ pub fn load_package_with_overlays(
                 owner_pkg_key,
                 &mut packages,
                 depot_ref,
+                &mut containment,
                 u.span,
                 &file_str,
             );
@@ -1238,6 +1591,7 @@ pub fn load_package_with_overlays(
                 owner_pkg_key,
                 &mut packages,
                 depot_ref,
+                &mut containment,
                 span,
                 &file_str,
             );
@@ -1323,27 +1677,50 @@ pub fn load_package_with_overlays(
             rewriter.rewrite_expr(&mut c2.value);
             merged.consts.push(c2);
         }
+        let mod_declared_externs: BTreeSet<String> =
+            lm.ast.externs.iter().map(|e| e.name.clone()).collect();
+        let mod_local_fns: BTreeSet<String> =
+            lm.ast.functions.iter().map(|f| f.name.clone()).collect();
         for ex in &lm.ast.externs {
-            if let Some(prev) = seen_externs.get(&ex.name) {
-                if *prev != ex.attrs {
+            let ex_effects = EffectSet::from_slice(&ex.effects);
+            pkg_declared_externs
+                .entry(owner_pkg_key.clone())
+                .or_default()
+                .push((file_str.clone(), ex.name.clone(), ex.span, ex_effects));
+            let mut ex2 = ex.clone();
+            for p in &mut ex2.params {
+                rewriter.rewrite_ty(&mut p.ty);
+            }
+            rewriter.rewrite_ty(&mut ex2.ret_ty);
+            if let Some((prev_mod, prev_ex)) = seen_externs.get(&ex.name) {
+                let prev_effects = EffectSet::from_slice(&prev_ex.effects);
+                let prev_params: Vec<&Ty> = prev_ex.params.iter().map(|p| &p.ty).collect();
+                let cur_params: Vec<&Ty> = ex2.params.iter().map(|p| &p.ty).collect();
+                let mismatch = if prev_ex.attrs != ex2.attrs {
+                    Some(("SYN_ATTR", "attributes"))
+                } else if prev_effects != ex_effects {
+                    Some(("EXTERN_CONFLICT", "effects"))
+                } else if prev_params != cur_params {
+                    Some(("EXTERN_CONFLICT", "parameter types"))
+                } else if prev_ex.ret_ty != ex2.ret_ty {
+                    Some(("EXTERN_CONFLICT", "return type"))
+                } else {
+                    None
+                };
+                if let Some((code, field)) = mismatch {
                     errs.push(pkg_diag(
-                        "SYN_ATTR",
+                        code,
                         &file_str,
                         ex.span,
                         format!(
-                            "Conflicting attributes on extern fn '{}' across modules.",
-                            ex.name
+                            "Conflicting {field} on extern fn '{}' between modules '{prev_mod}' and '{}'.",
+                            ex.name, lm.module_path
                         ),
-                        FixKind::Mechanical,
+                        FixKind::CapabilityChange,
                     ));
                 }
             } else {
-                seen_externs.insert(ex.name.clone(), ex.attrs);
-                let mut ex2 = ex.clone();
-                for p in &mut ex2.params {
-                    rewriter.rewrite_ty(&mut p.ty);
-                }
-                rewriter.rewrite_ty(&mut ex2.ret_ty);
+                seen_externs.insert(ex.name.clone(), (lm.module_path.clone(), ex2.clone()));
                 merged.externs.push(ex2);
             }
         }
@@ -1351,6 +1728,34 @@ pub fn load_package_with_overlays(
             let mut f2 = f.clone();
             f2.origin_module = lm.module_path.clone();
             f2.name = format!("{prefix}{}", f.name);
+            let mut bare_calls = Vec::new();
+            collect_bare_calls_in_stmts(&f.body, &mut bare_calls);
+            for ct in &f.contracts {
+                collect_bare_calls_in_expr(&ct.expr, &mut bare_calls);
+                if let Some(ref fb) = ct.fallback {
+                    collect_bare_calls_in_expr(fb, &mut bare_calls);
+                }
+            }
+            for (callee, cspan) in bare_calls {
+                if all_extern_names.contains(&callee)
+                    && !mod_declared_externs.contains(&callee)
+                    && !mod_local_fns.contains(&callee)
+                    && !rewriter.call_map.contains_key(&callee)
+                {
+                    let mut d = pkg_diag(
+                        "EXTERN_FORBIDDEN",
+                        &file_str,
+                        cspan,
+                        format!(
+                            "Module '{}' calls extern fn '{callee}' without declaring it.",
+                            lm.module_path
+                        ),
+                        FixKind::CapabilityChange,
+                    );
+                    d.fn_name = f2.name.clone();
+                    errs.push(d);
+                }
+            }
             rewriter.local_scopes.push(BTreeSet::new());
             for tp in &f2.type_params {
                 if let Some(sc) = rewriter.local_scopes.last_mut() {
@@ -1390,6 +1795,34 @@ pub fn load_package_with_overlays(
             rewriter.rewrite_ty(&mut imp2.target_ty);
             for m in &mut imp2.methods {
                 m.origin_module = lm.module_path.clone();
+                let mut bare_calls = Vec::new();
+                collect_bare_calls_in_stmts(&m.body, &mut bare_calls);
+                for ct in &m.contracts {
+                    collect_bare_calls_in_expr(&ct.expr, &mut bare_calls);
+                    if let Some(ref fb) = ct.fallback {
+                        collect_bare_calls_in_expr(fb, &mut bare_calls);
+                    }
+                }
+                for (callee, cspan) in bare_calls {
+                    if all_extern_names.contains(&callee)
+                        && !mod_declared_externs.contains(&callee)
+                        && !mod_local_fns.contains(&callee)
+                        && !rewriter.call_map.contains_key(&callee)
+                    {
+                        let mut d = pkg_diag(
+                            "EXTERN_FORBIDDEN",
+                            &file_str,
+                            cspan,
+                            format!(
+                                "Module '{}' calls extern fn '{callee}' without declaring it.",
+                                lm.module_path
+                            ),
+                            FixKind::CapabilityChange,
+                        );
+                        d.fn_name = m.name.clone();
+                        errs.push(d);
+                    }
+                }
                 rewriter.local_scopes.push(BTreeSet::new());
                 for p in &mut m.params {
                     rewriter.rewrite_ty(&mut p.ty);
@@ -1447,6 +1880,38 @@ pub fn load_package_with_overlays(
         modules: lock_modules,
     };
 
+    let mut pkg_meta = BTreeMap::new();
+    let mut dep_edges = Vec::new();
+    for (pkg_key, pinfo) in &packages {
+        pkg_meta.insert(
+            pkg_key.clone(),
+            PkgCeilingMeta {
+                manifest_path: pinfo.manifest_path.clone(),
+                is_root: pinfo.is_root,
+                allowed_effects: pinfo.manifest.allowed_effects,
+                allow_extern: pinfo.manifest.allow_extern,
+            },
+        );
+        for (dep_name, dep_spec) in &pinfo.manifest.dependencies {
+            if packages.contains_key(dep_name) {
+                dep_edges.push(DepEdge {
+                    importer_pkg: pkg_key.clone(),
+                    dep_pkg: dep_name.clone(),
+                    importer_manifest_path: pinfo.manifest_path.clone(),
+                    allowed_effects: dep_spec.allowed_effects,
+                    allow_extern: dep_spec.allow_extern,
+                });
+            }
+        }
+    }
+    let cap_meta = PackageCapMeta {
+        pkg_meta,
+        dep_edges,
+        mod_pkg_key,
+        mod_file_path,
+        pkg_declared_externs,
+    };
+
     Ok(LoadedPackage {
         manifest,
         root_dir,
@@ -1455,6 +1920,7 @@ pub fn load_package_with_overlays(
         merged_module: merged,
         merged_source,
         lock,
+        cap_meta,
     })
 }
 
@@ -1803,6 +2269,300 @@ pub fn check_package_with_profile(
     check_package_with_config(manifest_path, &config)
 }
 
+fn collect_bare_calls_in_expr(expr: &Expr, out: &mut Vec<(String, Span)>) {
+    match expr {
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) | Expr::Ident(_, _) => {}
+        Expr::Call {
+            callee, args, span, ..
+        } => {
+            if !callee.contains("::") {
+                out.push((callee.clone(), *span));
+            }
+            for a in args {
+                collect_bare_calls_in_expr(a, out);
+            }
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            collect_bare_calls_in_expr(receiver, out);
+            for a in args {
+                collect_bare_calls_in_expr(a, out);
+            }
+        }
+        Expr::Field { target, .. } => collect_bare_calls_in_expr(target, out),
+        Expr::Index { target, index, .. } => {
+            collect_bare_calls_in_expr(target, out);
+            collect_bare_calls_in_expr(index, out);
+        }
+        Expr::ArrayLit(elems, _) => {
+            for e in elems {
+                collect_bare_calls_in_expr(e, out);
+            }
+        }
+        Expr::ArrayRepeat { value, .. } => collect_bare_calls_in_expr(value, out),
+        Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_bare_calls_in_expr(v, out);
+            }
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            collect_bare_calls_in_expr(lhs, out);
+            collect_bare_calls_in_expr(rhs, out);
+        }
+        Expr::Unary { expr, .. } | Expr::Borrow { target: expr, .. } | Expr::Try(expr, _) => {
+            collect_bare_calls_in_expr(expr, out);
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            collect_bare_calls_in_expr(cond, out);
+            collect_bare_calls_in_stmts(then_body, out);
+            collect_bare_calls_in_stmts(else_body, out);
+        }
+        Expr::Loop { body, .. } => collect_bare_calls_in_stmts(body, out),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_bare_calls_in_expr(scrutinee, out);
+            for arm in arms {
+                collect_bare_calls_in_expr(&arm.expr, out);
+            }
+        }
+    }
+}
+
+fn collect_bare_calls_in_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>) {
+    for st in stmts {
+        match st {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } => {
+                collect_bare_calls_in_expr(value, out);
+            }
+            Stmt::IndexAssign { index, value, .. } => {
+                collect_bare_calls_in_expr(index, out);
+                collect_bare_calls_in_expr(value, out);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_bare_calls_in_expr(cond, out);
+                collect_bare_calls_in_stmts(body, out);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_bare_calls_in_expr(start, out);
+                collect_bare_calls_in_expr(end, out);
+                collect_bare_calls_in_stmts(body, out);
+            }
+            Stmt::Return { value: Some(e), .. } | Stmt::Expr(e) => {
+                collect_bare_calls_in_expr(e, out);
+            }
+            Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
+        }
+    }
+}
+
+fn format_effects(eff: EffectSet) -> String {
+    let names: Vec<&str> = eff.to_vec().into_iter().map(Effect::as_str).collect();
+    if names.is_empty() {
+        "{}".to_owned()
+    } else {
+        format!("{{{}}}", names.join(", "))
+    }
+}
+
+struct CeilingCheckCtx<'a> {
+    cap_meta: &'a PackageCapMeta,
+    ir: &'a ModuleIr,
+    fn_by_name: BTreeMap<&'a str, &'a ir::FnIr>,
+    extern_names: BTreeSet<&'a str>,
+}
+
+fn check_ceiling_for_pkg(
+    ctx: &CeilingCheckCtx<'_>,
+    pkg_key: &str,
+    enforcing_manifest: &Path,
+    allowed_effects: Option<EffectSet>,
+    allow_extern: Option<bool>,
+    check_transitive_externs: bool,
+    errs: &mut Vec<Diagnostic>,
+) {
+    let cap_meta = ctx.cap_meta;
+    let ir = ctx.ir;
+    let manifest_disp = enforcing_manifest.display();
+    let declared_externs = cap_meta.pkg_declared_externs.get(pkg_key);
+
+    if let Some(allowed) = allowed_effects {
+        for f in &ir.functions {
+            let Some(owner) = cap_meta.mod_pkg_key.get(&f.origin_module) else {
+                continue;
+            };
+            if owner != pkg_key {
+                continue;
+            }
+            let mut actual = f.declared_effects;
+            actual.union_with(f.inferred_effects);
+            let excess = EffectSet(actual.0 & !allowed.0);
+            if !excess.is_empty() {
+                let file = cap_meta
+                    .mod_file_path
+                    .get(&f.origin_module)
+                    .cloned()
+                    .unwrap_or_else(|| ir.module_path.clone());
+                let mut d = pkg_diag(
+                    "EFF_CEILING_EXCEEDED",
+                    &file,
+                    f.span,
+                    format!(
+                        "Function '{}' in package '{pkg_key}' uses forbidden effect(s) {} (ceiling in '{manifest_disp}': {}).",
+                        f.name,
+                        format_effects(excess),
+                        format_effects(allowed)
+                    ),
+                    FixKind::CapabilityChange,
+                );
+                d.fn_name = f.name.clone();
+                errs.push(d);
+            }
+        }
+        if let Some(exts) = declared_externs {
+            for (file_str, ex_name, span, ex_eff) in exts {
+                let excess = EffectSet(ex_eff.0 & !allowed.0);
+                if !excess.is_empty() {
+                    errs.push(pkg_diag(
+                        "EFF_CEILING_EXCEEDED",
+                        file_str,
+                        *span,
+                        format!(
+                            "extern fn '{ex_name}' in package '{pkg_key}' declares forbidden effect(s) {} (ceiling in '{manifest_disp}': {}).",
+                            format_effects(excess),
+                            format_effects(allowed)
+                        ),
+                        FixKind::CapabilityChange,
+                    ));
+                }
+            }
+        }
+    }
+
+    if allow_extern == Some(false) {
+        if let Some(exts) = declared_externs {
+            for (file_str, ex_name, span, _) in exts {
+                errs.push(pkg_diag(
+                    "EXTERN_FORBIDDEN",
+                    file_str,
+                    *span,
+                    format!(
+                        "extern fn '{ex_name}' in package '{pkg_key}' is forbidden by allow_extern = false in '{manifest_disp}'."
+                    ),
+                    FixKind::CapabilityChange,
+                ));
+            }
+        }
+        if check_transitive_externs {
+            for f in &ir.functions {
+                let Some(owner) = cap_meta.mod_pkg_key.get(&f.origin_module) else {
+                    continue;
+                };
+                if owner != pkg_key {
+                    continue;
+                }
+                let mut queue: VecDeque<&str> = VecDeque::new();
+                let mut visited: BTreeSet<&str> = BTreeSet::new();
+                for callee in &f.body_callees {
+                    queue.push_back(callee.as_str());
+                }
+                let mut hit_extern: Option<&str> = None;
+                while let Some(callee) = queue.pop_front() {
+                    if !visited.insert(callee) {
+                        continue;
+                    }
+                    if ctx.extern_names.contains(callee) {
+                        hit_extern = Some(callee);
+                        break;
+                    }
+                    if let Some(target_fn) = ctx.fn_by_name.get(callee) {
+                        for next in &target_fn.body_callees {
+                            queue.push_back(next.as_str());
+                        }
+                    }
+                }
+                if let Some(ex_name) = hit_extern {
+                    let file = cap_meta
+                        .mod_file_path
+                        .get(&f.origin_module)
+                        .cloned()
+                        .unwrap_or_else(|| ir.module_path.clone());
+                    let mut d = pkg_diag(
+                        "EXTERN_FORBIDDEN",
+                        &file,
+                        f.span,
+                        format!(
+                            "Function '{}' in package '{pkg_key}' reaches extern fn '{ex_name}', forbidden by allow_extern = false in '{manifest_disp}'.",
+                            f.name
+                        ),
+                        FixKind::CapabilityChange,
+                    );
+                    d.fn_name = f.name.clone();
+                    errs.push(d);
+                }
+            }
+        }
+    }
+}
+
+fn check_package_capabilities(
+    loaded: &LoadedPackage,
+    ir: &ModuleIr,
+    strict_caps: bool,
+) -> Result<(), Vec<Diagnostic>> {
+    let ctx = CeilingCheckCtx {
+        cap_meta: &loaded.cap_meta,
+        ir,
+        fn_by_name: ir.functions.iter().map(|f| (f.name.as_str(), f)).collect(),
+        extern_names: ir.externs.iter().map(|e| e.name.as_str()).collect(),
+    };
+    let mut errs = Vec::new();
+
+    for (pkg_key, meta) in &loaded.cap_meta.pkg_meta {
+        if meta.allowed_effects.is_some() || meta.allow_extern.is_some() {
+            check_ceiling_for_pkg(
+                &ctx,
+                pkg_key,
+                &meta.manifest_path,
+                meta.allowed_effects,
+                meta.allow_extern,
+                false,
+                &mut errs,
+            );
+        }
+    }
+
+    for edge in &loaded.cap_meta.dep_edges {
+        let edge_effects = edge.allowed_effects.or(if strict_caps {
+            Some(EffectSet(0))
+        } else {
+            None
+        });
+        let edge_extern = edge
+            .allow_extern
+            .or(if strict_caps { Some(false) } else { None });
+        if edge_effects.is_some() || edge_extern.is_some() {
+            check_ceiling_for_pkg(
+                &ctx,
+                &edge.dep_pkg,
+                &edge.importer_manifest_path,
+                edge_effects,
+                edge_extern,
+                true,
+                &mut errs,
+            );
+        }
+    }
+
+    if errs.is_empty() { Ok(()) } else { Err(errs) }
+}
+
 /// Loads, checks visibility/cycles, merges modules, and validates IR under [`crate::CompileConfig`].
 pub fn check_package_with_config(
     manifest_path: &Path,
@@ -1818,13 +2578,15 @@ pub fn check_package_with_overlays(
     overlays: &BTreeMap<PathBuf, String>,
 ) -> Result<(LoadedPackage, ModuleIr), Vec<Diagnostic>> {
     let require_mcu = matches!(config.target_profile, ir::TargetProfile::McuStaticVault);
-    let loaded = load_package_with_overlays(
+    let loaded = load_package_with_overlays_and_root(
         manifest_path,
         config.depot_dir.as_deref(),
         require_mcu,
         overlays,
+        config.workspace_root.as_deref(),
     )?;
     let ir = ir::lower_and_check_with_config(&loaded.merged_module, &loaded.merged_source, config)?;
+    check_package_capabilities(&loaded, &ir, config.strict_caps)?;
     Ok((loaded, ir))
 }
 

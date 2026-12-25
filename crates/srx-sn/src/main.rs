@@ -539,6 +539,7 @@ fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
         match arg {
             "--json" => json = true,
             "--locked" => locked = true,
+            "--strict-caps" => config.strict_caps = true,
             "--profile" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
