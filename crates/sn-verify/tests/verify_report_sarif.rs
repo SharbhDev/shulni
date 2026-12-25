@@ -324,3 +324,66 @@ pub fn vac(x: U64) -> U64 ! {} requires x > 10 requires x < 2 {
     );
     Ok(())
 }
+
+#[test]
+fn sarif_reports_unsupported_no_trap_and_strips_arbitrary_abs_paths() -> Result<(), String> {
+    assert_eq!(
+        sn_verify::report::sanitize_sarif_uri("/github/workspace/stdlib/sn-base/sn.toml"),
+        "stdlib/sn-base/sn.toml"
+    );
+    assert_eq!(
+        sn_verify::report::sanitize_sarif_uri("/Volumes/Build/project/app.sn"),
+        "app.sn"
+    );
+    assert_eq!(
+        sn_verify::report::sanitize_sarif_uri("/opt/ci/crates/sn-verify/test.sn"),
+        "crates/sn-verify/test.sn"
+    );
+    assert_eq!(
+        sn_verify::report::sanitize_sarif_uri("/nix/store/abc-src/main.sn"),
+        "main.sn"
+    );
+    assert_eq!(
+        sn_verify::report::sanitize_sarif_uri("D:\\work\\secret\\file.sn"),
+        "file.sn"
+    );
+
+    let src = "\
+@no_trap
+pub fn nt_sec(k: Option<Secret<Bytes>>) -> U64 ! {} {
+    1
+}
+
+@crypto_leaf
+pub fn sec_leaf(x: U64) -> U64 ! {} {
+    x
+}
+";
+    let rep = verify_source("opaque_nt.sn", src, &VerifyConfig::default())
+        .map_err(|e| format!("{e:?}"))?;
+    let sarif = rep.to_sarif("/github/workspace/crates/sn-verify/opaque_nt.sn");
+    assert_balanced_json(&sarif);
+    assert!(
+        sarif.contains("\"uri\":\"crates/sn-verify/opaque_nt.sn\""),
+        "unexpected uri in:\n{sarif}"
+    );
+    assert!(
+        !sarif.contains("/github/workspace"),
+        "host path leaked in:\n{sarif}"
+    );
+    assert!(
+        sarif.contains("\"id\":\"SN_VERIFY_UNSUPPORTED_NO_TRAP\""),
+        "missing rule def in:\n{sarif}"
+    );
+    assert!(
+        sarif.contains("\"ruleId\":\"SN_VERIFY_UNSUPPORTED_NO_TRAP\"")
+            && sarif.contains("\"level\":\"warning\"")
+            && sarif.contains("nt_sec"),
+        "missing @no_trap unsupported warning in:\n{sarif}"
+    );
+    assert!(
+        !sarif.contains("sec_leaf"),
+        "non-@no_trap @crypto_leaf must stay silent in:\n{sarif}"
+    );
+    Ok(())
+}

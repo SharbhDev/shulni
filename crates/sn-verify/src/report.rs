@@ -118,13 +118,7 @@ impl VerifySummary {
 /// Sanitizes an artifact path so zero host paths or secrets appear in SARIF (`K-INV-12`).
 pub fn sanitize_sarif_uri(raw: &str) -> String {
     let norm = raw.replace('\\', "/");
-    let has_host_prefix = norm.starts_with("/Users/")
-        || norm.starts_with("/home/")
-        || norm.starts_with("/tmp/")
-        || norm.starts_with("/var/folders/")
-        || norm.starts_with("/private/var/folders/")
-        || norm.starts_with("/private/tmp/")
-        || norm.starts_with("/root/")
+    let has_host_prefix = norm.starts_with('/')
         || (norm.len() >= 3 && norm.as_bytes()[1] == b':' && norm.as_bytes()[2] == b'/');
     let candidate = if has_host_prefix {
         let mut anchored: Option<&str> = None;
@@ -209,6 +203,21 @@ fn collect_sarif_results(
                 "warning",
                 &format!(
                     "{} ({}): cvc5 unavailable for Verify Lane V2",
+                    f.name, f.handle
+                ),
+                &uri,
+                1,
+                1,
+            );
+            continue;
+        }
+        if f.is_no_trap && f.verdict == VerifyVerdict::Unsupported {
+            push_result(
+                results,
+                "SN_VERIFY_UNSUPPORTED_NO_TRAP",
+                "warning",
+                &format!(
+                    "{} ({}): @no_trap function is unsupported or opaque",
                     f.name, f.handle
                 ),
                 &uri,
@@ -317,6 +326,11 @@ pub fn to_sarif_multi(items: &[(&ModuleVerifyReport, &str)]) -> String {
             "SN_VERIFY_VACUOUS_REQUIRES",
             "VacuousRequires",
             "Plain requires preconditions are unsatisfiable (vacuous).",
+        ),
+        (
+            "SN_VERIFY_UNSUPPORTED_NO_TRAP",
+            "UnsupportedNoTrap",
+            "Function marked @no_trap is opaque or unsupported and cannot be proved.",
         ),
     ];
 

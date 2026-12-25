@@ -407,7 +407,7 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
         }
         VerifyAction::Stdlib => {
             let manifest = build_sn_verify(repo_root)?;
-            if parsed.sarif {
+            if parsed.sarif || parsed.summary || parsed.json {
                 let pkg_manifests: Vec<PathBuf> = STDLIB_MANIFESTS
                     .iter()
                     .map(|rel| repo_root.join(rel))

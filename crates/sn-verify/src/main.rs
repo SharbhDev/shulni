@@ -209,7 +209,7 @@ fn main() -> ExitCode {
                 }
             }
             Err(msg) => {
-                eprintln!("error: {msg}");
+                eprintln!("error: {}", scrub_secret_text(&msg));
                 ExitCode::from(1)
             }
         };
