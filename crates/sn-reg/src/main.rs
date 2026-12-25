@@ -6,6 +6,46 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+#[derive(Debug, PartialEq, Eq)]
+enum RegCommand {
+    Version,
+    Help,
+    Publish {
+        registry: PathBuf,
+        manifest: PathBuf,
+        profile: TargetProfile,
+    },
+    Fetch {
+        registry: PathBuf,
+        name: String,
+        version: String,
+        out_dir: PathBuf,
+        allow_yanked: bool,
+    },
+    Resolve {
+        registry: PathBuf,
+        name: String,
+        version: String,
+        out_dir: PathBuf,
+        allow_yanked: bool,
+    },
+    VerifyDepot {
+        dir: PathBuf,
+        strict_caps: bool,
+    },
+    List {
+        registry: PathBuf,
+    },
+    Audit {
+        registry: PathBuf,
+    },
+    Yank {
+        registry: PathBuf,
+        name: String,
+        version: String,
+    },
+}
+
 fn print_usage() {
     println!("Usage: sn-reg <command> [args]");
     println!("  publish --registry <dir> <sn.toml> [--profile host|rp2350]");
@@ -28,110 +68,362 @@ fn parse_profile(raw: &str) -> Result<TargetProfile, String> {
     }
 }
 
-fn run() -> Result<(), String> {
-    let args: Vec<String> = env::args().skip(1).collect();
+fn set_flag_value(
+    slot: &mut Option<String>,
+    cmd: &str,
+    flag: &str,
+    val: String,
+) -> Result<(), String> {
+    if slot.is_some() {
+        return Err(format!("Duplicate {cmd} flag '{flag}'."));
+    }
+    if val.is_empty() {
+        return Err(format!("{cmd} {flag} requires a non-empty value."));
+    }
+    *slot = Some(val);
+    Ok(())
+}
+
+fn set_bool_flag(slot: &mut bool, cmd: &str, flag: &str) -> Result<(), String> {
+    if *slot {
+        return Err(format!("Duplicate {cmd} flag '{flag}'."));
+    }
+    *slot = true;
+    Ok(())
+}
+
+fn take_next_flag_value(
+    args: &[String],
+    idx: &mut usize,
+    cmd: &str,
+    flag: &str,
+) -> Result<String, String> {
+    *idx += 1;
+    let Some(val) = args.get(*idx) else {
+        return Err(format!("{cmd} {flag} requires a value."));
+    };
+    Ok(val.clone())
+}
+
+fn parse_two_positionals(
+    cmd: &str,
+    mut positional: Vec<String>,
+) -> Result<(String, String), String> {
+    if positional.len() != 2 {
+        return Err(format!("{cmd} requires <name> <version>."));
+    }
+    let version = positional
+        .pop()
+        .ok_or_else(|| format!("{cmd} requires <version>."))?;
+    let name = positional
+        .pop()
+        .ok_or_else(|| format!("{cmd} requires <name>."))?;
+    if name.is_empty() || version.is_empty() {
+        return Err(format!("{cmd} requires non-empty <name> and <version>."));
+    }
+    Ok((name, version))
+}
+
+fn parse_cli_args(args: &[String]) -> Result<RegCommand, String> {
     let Some(cmd) = args.first().map(String::as_str) else {
-        print_usage();
         return Err("Missing command.".to_owned());
     };
     match cmd {
         "--version" | "-V" => {
-            println!("sn-reg {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
+            if args.len() != 1 {
+                return Err(format!("Unexpected arguments alongside '{cmd}'."));
+            }
+            Ok(RegCommand::Version)
         }
         "--help" | "-h" | "help" => {
-            print_usage();
-            Ok(())
+            if args.len() != 1 {
+                return Err(format!("Unexpected arguments alongside '{cmd}'."));
+            }
+            Ok(RegCommand::Help)
         }
         "publish" => {
-            let mut reg: Option<PathBuf> = None;
-            let mut manifest: Option<PathBuf> = None;
-            let mut profile = TargetProfile::HostOsSlab;
+            let mut reg: Option<String> = None;
+            let mut profile_raw: Option<String> = None;
+            let mut positional = Vec::new();
             let mut i = 1usize;
             while i < args.len() {
                 match args[i].as_str() {
                     "--registry" => {
-                        i += 1;
-                        reg = args.get(i).map(PathBuf::from);
+                        let val = take_next_flag_value(args, &mut i, "publish", "--registry")?;
+                        set_flag_value(&mut reg, "publish", "--registry", val)?;
+                    }
+                    other if other.starts_with("--registry=") => {
+                        let val = other
+                            .strip_prefix("--registry=")
+                            .unwrap_or_default()
+                            .to_owned();
+                        set_flag_value(&mut reg, "publish", "--registry", val)?;
                     }
                     "--profile" => {
-                        i += 1;
-                        let val = args
-                            .get(i)
-                            .ok_or("publish --profile requires 'host' or 'rp2350'.")?;
-                        profile = parse_profile(val)?;
+                        let val = take_next_flag_value(args, &mut i, "publish", "--profile")?;
+                        set_flag_value(&mut profile_raw, "publish", "--profile", val)?;
+                    }
+                    other if other.starts_with("--profile=") => {
+                        let val = other
+                            .strip_prefix("--profile=")
+                            .unwrap_or_default()
+                            .to_owned();
+                        set_flag_value(&mut profile_raw, "publish", "--profile", val)?;
                     }
                     other if other.starts_with('-') => {
                         return Err(format!("Unknown publish flag '{other}'."));
                     }
-                    p => manifest = Some(PathBuf::from(p)),
+                    p => positional.push(p.to_owned()),
                 }
                 i += 1;
             }
-            let reg = reg.ok_or("publish requires --registry <dir>.")?;
-            let manifest = manifest.ok_or("publish requires a path to sn.toml.")?;
-            let entry = RegistryStore::open(reg).publish(&manifest, profile)?;
-            println!(
-                "published {}@{} sha256={} modules={} mcu_ready={}",
-                entry.name, entry.version, entry.sha256, entry.module_count, entry.mcu_ready
-            );
-            Ok(())
+            let registry = PathBuf::from(reg.ok_or("publish requires --registry <dir>.")?);
+            if positional.len() != 1 || positional[0].is_empty() {
+                return Err("publish requires a single non-empty path to sn.toml.".to_owned());
+            }
+            let manifest = PathBuf::from(&positional[0]);
+            let profile = match profile_raw.as_deref() {
+                Some(raw) => parse_profile(raw)?,
+                None => TargetProfile::HostOsSlab,
+            };
+            Ok(RegCommand::Publish {
+                registry,
+                manifest,
+                profile,
+            })
         }
-        "fetch" => {
-            let mut reg: Option<PathBuf> = None;
-            let mut out_dir: Option<PathBuf> = None;
+        "fetch" | "resolve" => {
+            let mut reg: Option<String> = None;
+            let mut out_dir: Option<String> = None;
             let mut allow_yanked = false;
             let mut positional = Vec::new();
             let mut i = 1usize;
             while i < args.len() {
                 match args[i].as_str() {
                     "--registry" => {
-                        i += 1;
-                        reg = args.get(i).map(PathBuf::from);
+                        let val = take_next_flag_value(args, &mut i, cmd, "--registry")?;
+                        set_flag_value(&mut reg, cmd, "--registry", val)?;
+                    }
+                    other if other.starts_with("--registry=") => {
+                        let val = other
+                            .strip_prefix("--registry=")
+                            .unwrap_or_default()
+                            .to_owned();
+                        set_flag_value(&mut reg, cmd, "--registry", val)?;
                     }
                     "--out" => {
-                        i += 1;
-                        out_dir = args.get(i).map(PathBuf::from);
+                        let val = take_next_flag_value(args, &mut i, cmd, "--out")?;
+                        set_flag_value(&mut out_dir, cmd, "--out", val)?;
                     }
-                    "--allow-yanked" => allow_yanked = true,
+                    other if other.starts_with("--out=") => {
+                        let val = other.strip_prefix("--out=").unwrap_or_default().to_owned();
+                        set_flag_value(&mut out_dir, cmd, "--out", val)?;
+                    }
+                    "--allow-yanked" => set_bool_flag(&mut allow_yanked, cmd, "--allow-yanked")?,
                     other if other.starts_with('-') => {
-                        return Err(format!("Unknown fetch flag '{other}'."));
+                        return Err(format!("Unknown {cmd} flag '{other}'."));
                     }
                     p => positional.push(p.to_owned()),
                 }
                 i += 1;
             }
-            let reg = reg.ok_or("fetch requires --registry <dir>.")?;
-            let out_dir = out_dir.ok_or("fetch requires --out <dir>.")?;
-            if positional.len() != 2 {
-                return Err("fetch requires <name> <version>.".to_owned());
+            let registry =
+                PathBuf::from(reg.ok_or_else(|| format!("{cmd} requires --registry <dir>."))?);
+            let out_dir =
+                PathBuf::from(out_dir.ok_or_else(|| format!("{cmd} requires --out <dir>."))?);
+            let (name, version) = parse_two_positionals(cmd, positional)?;
+            if cmd == "fetch" {
+                Ok(RegCommand::Fetch {
+                    registry,
+                    name,
+                    version,
+                    out_dir,
+                    allow_yanked,
+                })
+            } else {
+                Ok(RegCommand::Resolve {
+                    registry,
+                    name,
+                    version,
+                    out_dir,
+                    allow_yanked,
+                })
             }
-            let summary = RegistryStore::open(reg).fetch(
-                &positional[0],
-                &positional[1],
-                &out_dir,
-                allow_yanked,
-            )?;
+        }
+        "list" | "audit" => {
+            let mut reg: Option<String> = None;
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--registry" => {
+                        let val = take_next_flag_value(args, &mut i, cmd, "--registry")?;
+                        set_flag_value(&mut reg, cmd, "--registry", val)?;
+                    }
+                    other if other.starts_with("--registry=") => {
+                        let val = other
+                            .strip_prefix("--registry=")
+                            .unwrap_or_default()
+                            .to_owned();
+                        set_flag_value(&mut reg, cmd, "--registry", val)?;
+                    }
+                    other => {
+                        return Err(format!("Unknown {cmd} argument '{other}'."));
+                    }
+                }
+                i += 1;
+            }
+            let registry =
+                PathBuf::from(reg.ok_or_else(|| format!("{cmd} requires --registry <dir>."))?);
+            if cmd == "list" {
+                Ok(RegCommand::List { registry })
+            } else {
+                Ok(RegCommand::Audit { registry })
+            }
+        }
+        "yank" => {
+            let mut reg: Option<String> = None;
+            let mut positional = Vec::new();
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--registry" => {
+                        let val = take_next_flag_value(args, &mut i, "yank", "--registry")?;
+                        set_flag_value(&mut reg, "yank", "--registry", val)?;
+                    }
+                    other if other.starts_with("--registry=") => {
+                        let val = other
+                            .strip_prefix("--registry=")
+                            .unwrap_or_default()
+                            .to_owned();
+                        set_flag_value(&mut reg, "yank", "--registry", val)?;
+                    }
+                    other if other.starts_with('-') => {
+                        return Err(format!("Unknown yank flag '{other}'."));
+                    }
+                    p => positional.push(p.to_owned()),
+                }
+                i += 1;
+            }
+            let registry = PathBuf::from(reg.ok_or("yank requires --registry <dir>.")?);
+            let (name, version) = parse_two_positionals("yank", positional)?;
+            Ok(RegCommand::Yank {
+                registry,
+                name,
+                version,
+            })
+        }
+        "verify-depot" => {
+            let mut dir: Option<String> = None;
+            let mut strict_caps = false;
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--dir" => {
+                        let val = take_next_flag_value(args, &mut i, "verify-depot", "--dir")?;
+                        set_flag_value(&mut dir, "verify-depot", "--dir", val)?;
+                    }
+                    other if other.starts_with("--dir=") => {
+                        let val = other.strip_prefix("--dir=").unwrap_or_default().to_owned();
+                        set_flag_value(&mut dir, "verify-depot", "--dir", val)?;
+                    }
+                    "--strict-caps" => {
+                        set_bool_flag(&mut strict_caps, "verify-depot", "--strict-caps")?;
+                    }
+                    other => {
+                        return Err(format!("Unknown verify-depot argument '{other}'."));
+                    }
+                }
+                i += 1;
+            }
+            let dir = PathBuf::from(dir.ok_or("verify-depot requires --dir <dir>.")?);
+            Ok(RegCommand::VerifyDepot { dir, strict_caps })
+        }
+        other => Err(format!("Unknown command '{other}'.")),
+    }
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let parsed = match parse_cli_args(&args) {
+        Ok(cmd) => cmd,
+        Err(err) => {
+            if args.is_empty() || err.starts_with("Unknown command") {
+                print_usage();
+            }
+            return Err(err);
+        }
+    };
+    match parsed {
+        RegCommand::Version => {
+            println!("sn-reg {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        RegCommand::Help => {
+            print_usage();
+            Ok(())
+        }
+        RegCommand::Publish {
+            registry,
+            manifest,
+            profile,
+        } => {
+            let entry = RegistryStore::open(registry).publish(&manifest, profile)?;
+            println!(
+                "published {}@{} sha256={} modules={} mcu_ready={}",
+                entry.name, entry.version, entry.sha256, entry.module_count, entry.mcu_ready
+            );
+            Ok(())
+        }
+        RegCommand::Fetch {
+            registry,
+            name,
+            version,
+            out_dir,
+            allow_yanked,
+        } => {
+            let summary =
+                RegistryStore::open(registry).fetch(&name, &version, &out_dir, allow_yanked)?;
             println!(
                 "fetched {}@{} sha256={} files={}",
                 summary.name, summary.version, summary.bundle_sha256, summary.file_count
             );
             Ok(())
         }
-        "list" => {
-            let mut reg: Option<PathBuf> = None;
-            let mut i = 1usize;
-            while i < args.len() {
-                if args[i] == "--registry" {
-                    i += 1;
-                    reg = args.get(i).map(PathBuf::from);
-                } else {
-                    return Err(format!("Unknown list argument '{}'.", args[i]));
-                }
-                i += 1;
-            }
-            let reg = reg.ok_or("list requires --registry <dir>.")?;
-            for e in RegistryStore::open(reg).list()? {
+        RegCommand::Resolve {
+            registry,
+            name,
+            version,
+            out_dir,
+            allow_yanked,
+        } => {
+            let depot = resolver::resolve_closure(
+                &RegistryStore::open(registry),
+                &name,
+                &version,
+                &out_dir,
+                allow_yanked,
+            )?;
+            println!(
+                "resolved {}@{} packages={} depot={}",
+                depot.root_name,
+                depot.root_version,
+                depot.packages.len(),
+                out_dir.join("sn.depot.yaml").display()
+            );
+            Ok(())
+        }
+        RegCommand::VerifyDepot { dir, strict_caps } => {
+            let depot = resolver::verify_depot_with_strict_caps(&dir, strict_caps)?;
+            println!(
+                "OK: verified depot {}@{} ({} packages).",
+                depot.root_name,
+                depot.root_version,
+                depot.packages.len()
+            );
+            Ok(())
+        }
+        RegCommand::List { registry } => {
+            for e in RegistryStore::open(registry).list()? {
                 println!(
                     "{}@{} sha256={} mcu_ready={} yanked={}",
                     e.name, e.version, e.sha256, e.mcu_ready, e.yanked
@@ -139,20 +431,8 @@ fn run() -> Result<(), String> {
             }
             Ok(())
         }
-        "audit" => {
-            let mut reg: Option<PathBuf> = None;
-            let mut i = 1usize;
-            while i < args.len() {
-                if args[i] == "--registry" {
-                    i += 1;
-                    reg = args.get(i).map(PathBuf::from);
-                } else {
-                    return Err(format!("Unknown audit argument '{}'.", args[i]));
-                }
-                i += 1;
-            }
-            let reg = reg.ok_or("audit requires --registry <dir>.")?;
-            let report = RegistryStore::open(reg).audit_all()?;
+        RegCommand::Audit { registry } => {
+            let report = RegistryStore::open(registry).audit_all()?;
             if !report.failures.is_empty() {
                 for f in &report.failures {
                     eprintln!("AUDIT FAIL: {f}");
@@ -168,104 +448,14 @@ fn run() -> Result<(), String> {
             );
             Ok(())
         }
-        "yank" => {
-            let mut reg: Option<PathBuf> = None;
-            let mut positional = Vec::new();
-            let mut i = 1usize;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--registry" => {
-                        i += 1;
-                        reg = args.get(i).map(PathBuf::from);
-                    }
-                    other if other.starts_with('-') => {
-                        return Err(format!("Unknown yank flag '{other}'."));
-                    }
-                    p => positional.push(p.to_owned()),
-                }
-                i += 1;
-            }
-            let reg = reg.ok_or("yank requires --registry <dir>.")?;
-            if positional.len() != 2 {
-                return Err("yank requires <name> <version>.".to_owned());
-            }
-            RegistryStore::open(reg).yank(&positional[0], &positional[1])?;
-            println!("yanked {}@{}", positional[0], positional[1]);
+        RegCommand::Yank {
+            registry,
+            name,
+            version,
+        } => {
+            RegistryStore::open(registry).yank(&name, &version)?;
+            println!("yanked {name}@{version}");
             Ok(())
-        }
-        "resolve" => {
-            let mut reg: Option<PathBuf> = None;
-            let mut out_dir: Option<PathBuf> = None;
-            let mut allow_yanked = false;
-            let mut positional = Vec::new();
-            let mut i = 1usize;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--registry" => {
-                        i += 1;
-                        reg = args.get(i).map(PathBuf::from);
-                    }
-                    "--out" => {
-                        i += 1;
-                        out_dir = args.get(i).map(PathBuf::from);
-                    }
-                    "--allow-yanked" => allow_yanked = true,
-                    other if other.starts_with('-') => {
-                        return Err(format!("Unknown resolve flag '{other}'."));
-                    }
-                    p => positional.push(p.to_owned()),
-                }
-                i += 1;
-            }
-            let reg = reg.ok_or("resolve requires --registry <dir>.")?;
-            let out_dir = out_dir.ok_or("resolve requires --out <dir>.")?;
-            if positional.len() != 2 {
-                return Err("resolve requires <name> <version>.".to_owned());
-            }
-            let depot = resolver::resolve_closure(
-                &RegistryStore::open(reg),
-                &positional[0],
-                &positional[1],
-                &out_dir,
-                allow_yanked,
-            )?;
-            println!(
-                "resolved {}@{} packages={} depot={}",
-                depot.root_name,
-                depot.root_version,
-                depot.packages.len(),
-                out_dir.join("sn.depot.yaml").display()
-            );
-            Ok(())
-        }
-        "verify-depot" => {
-            let mut dir: Option<PathBuf> = None;
-            let mut strict_caps = false;
-            let mut i = 1usize;
-            while i < args.len() {
-                if args[i] == "--dir" {
-                    i += 1;
-                    dir = args.get(i).map(PathBuf::from);
-                } else if args[i] == "--strict-caps" {
-                    strict_caps = true;
-                } else {
-                    return Err(format!("Unknown verify-depot argument '{}'.", args[i]));
-                }
-                i += 1;
-            }
-            let dir = dir.ok_or("verify-depot requires --dir <dir>.")?;
-            let depot = resolver::verify_depot_with_strict_caps(&dir, strict_caps)?;
-            println!(
-                "OK: verified depot {}@{} ({} packages).",
-                depot.root_name,
-                depot.root_version,
-                depot.packages.len()
-            );
-            Ok(())
-        }
-        other => {
-            print_usage();
-            Err(format!("Unknown command '{other}'."))
         }
     }
 }
@@ -277,5 +467,166 @@ fn main() -> ExitCode {
             eprintln!("ERROR: {msg}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn parses_all_nine_commands_including_equals_syntax() {
+        assert_eq!(
+            parse_cli_args(&args(&["--version"])),
+            Ok(RegCommand::Version)
+        );
+        assert_eq!(parse_cli_args(&args(&["--help"])), Ok(RegCommand::Help));
+        assert_eq!(
+            parse_cli_args(&args(&[
+                "publish",
+                "--registry=reg",
+                "pkg/sn.toml",
+                "--profile=rp2350",
+            ])),
+            Ok(RegCommand::Publish {
+                registry: PathBuf::from("reg"),
+                manifest: PathBuf::from("pkg/sn.toml"),
+                profile: TargetProfile::McuStaticVault,
+            })
+        );
+        assert_eq!(
+            parse_cli_args(&args(&[
+                "fetch",
+                "--registry",
+                "reg",
+                "demo",
+                "1.0.0",
+                "--out=out",
+                "--allow-yanked",
+            ])),
+            Ok(RegCommand::Fetch {
+                registry: PathBuf::from("reg"),
+                name: "demo".to_owned(),
+                version: "1.0.0".to_owned(),
+                out_dir: PathBuf::from("out"),
+                allow_yanked: true,
+            })
+        );
+        assert_eq!(
+            parse_cli_args(&args(&[
+                "resolve",
+                "--registry=reg",
+                "demo",
+                "1.0.0",
+                "--out",
+                "out",
+            ])),
+            Ok(RegCommand::Resolve {
+                registry: PathBuf::from("reg"),
+                name: "demo".to_owned(),
+                version: "1.0.0".to_owned(),
+                out_dir: PathBuf::from("out"),
+                allow_yanked: false,
+            })
+        );
+        assert_eq!(
+            parse_cli_args(&args(&["verify-depot", "--dir=depot", "--strict-caps"])),
+            Ok(RegCommand::VerifyDepot {
+                dir: PathBuf::from("depot"),
+                strict_caps: true,
+            })
+        );
+        assert_eq!(
+            parse_cli_args(&args(&["list", "--registry=reg"])),
+            Ok(RegCommand::List {
+                registry: PathBuf::from("reg"),
+            })
+        );
+        assert_eq!(
+            parse_cli_args(&args(&["audit", "--registry", "reg"])),
+            Ok(RegCommand::Audit {
+                registry: PathBuf::from("reg"),
+            })
+        );
+        assert_eq!(
+            parse_cli_args(&args(&["yank", "--registry=reg", "demo", "1.0.0"])),
+            Ok(RegCommand::Yank {
+                registry: PathBuf::from("reg"),
+                name: "demo".to_owned(),
+                version: "1.0.0".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_trailing_duplicate_empty_missing_and_extra_args() {
+        assert!(parse_cli_args(&args(&["--version", "extra"])).is_err());
+        assert!(parse_cli_args(&args(&["--help", "--bogus"])).is_err());
+        assert!(
+            parse_cli_args(&args(&[
+                "publish",
+                "--registry",
+                "a",
+                "--registry",
+                "b",
+                "sn.toml"
+            ]))
+            .is_err()
+        );
+        assert!(parse_cli_args(&args(&["publish", "--registry=", "sn.toml"])).is_err());
+        assert!(parse_cli_args(&args(&["publish", "--registry"])).is_err());
+        assert!(
+            parse_cli_args(&args(&[
+                "publish",
+                "--registry",
+                "a",
+                "one.toml",
+                "two.toml"
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_cli_args(&args(&[
+                "fetch",
+                "--registry",
+                "r",
+                "a",
+                "1.0",
+                "--out",
+                "o",
+                "--allow-yanked",
+                "--allow-yanked"
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_cli_args(&args(&[
+                "fetch",
+                "--registry",
+                "r",
+                "",
+                "1.0",
+                "--out",
+                "o"
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_cli_args(&args(&[
+                "verify-depot",
+                "--dir",
+                "d",
+                "--strict-caps",
+                "--strict-caps"
+            ]))
+            .is_err()
+        );
+        assert!(parse_cli_args(&args(&["verify-depot", "--dir", "d", "extra"])).is_err());
+        assert!(parse_cli_args(&args(&["list", "--registry", "r", "extra"])).is_err());
+        assert!(parse_cli_args(&args(&["audit", "--registry", "r", "extra"])).is_err());
     }
 }

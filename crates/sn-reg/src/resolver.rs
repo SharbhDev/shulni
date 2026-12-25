@@ -342,14 +342,26 @@ impl ResolveCtx<'_> {
             chain.push(pkg_name.to_owned());
             return Err(format!("Dependency cycle detected: {}", chain.join(" -> ")));
         }
-        if self.resolved.contains_key(pkg_name) {
+        if let Some(existing) = self.resolved.get(pkg_name) {
+            if existing.entry.version != pkg_version || existing.dir_name != dir_name {
+                return Err(format!(
+                    "Dependency conflict for '{pkg_name}': resolved {}@{} in '{}', requested {}@{} in '{}'.",
+                    existing.entry.version,
+                    existing.dir_name,
+                    existing.entry.name,
+                    pkg_version,
+                    dir_name,
+                    pkg_name
+                ));
+            }
             return Ok(());
         }
 
         let (entry, bundle_bytes) =
             self.store
                 .read_bundle_bytes(pkg_name, pkg_version, self.allow_yanked)?;
-        let (_, files) = bundle::parse_and_verify_bundle(&bundle_bytes, &entry.sha256)?;
+        let (summary, files) = bundle::parse_and_verify_bundle(&bundle_bytes, &entry.sha256)?;
+        crate::store::verify_entry_matches_summary(&entry, &summary)?;
         let manifest_bytes = files
             .iter()
             .find(|f| f.rel_path == "sn.toml")
@@ -478,6 +490,7 @@ pub fn verify_depot_with_strict_caps(
     }
 
     for entry in &depot.packages {
+        crate::store::validate_sha256_hex(&entry.sha256)?;
         bundle::validate_safe_rel_path(&entry.dir_name)?;
         if entry.dir_name.contains('/') {
             return Err(format!("Unsafe depot dir_name '{}'.", entry.dir_name));
@@ -525,6 +538,12 @@ pub fn verify_depot_with_strict_caps(
             return Err(format!(
                 "Metadata mismatch in '{}': expected {}@{}, found {}@{}.",
                 entry.dir_name, entry.name, entry.version, packed.name, packed.version
+            ));
+        }
+        if packed.mcu_ready != entry.mcu_ready {
+            return Err(format!(
+                "mcu_ready mismatch for materialized {}@{}: expected {}, found {}.",
+                entry.name, entry.version, entry.mcu_ready, packed.mcu_ready
             ));
         }
     }
@@ -585,12 +604,117 @@ fn render_depot_yaml(depot: &DepotManifest) -> String {
     out
 }
 
+fn parse_strict_depot_bool(key: &str, raw: &str) -> Result<bool, String> {
+    match raw.trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(format!(
+            "Invalid boolean for {key} in sn.depot.yaml: expected 'true' or 'false', got '{other}'."
+        )),
+    }
+}
+
+fn validate_depot_scalar(field: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err(format!("sn.depot.yaml field '{field}' must not be empty."));
+    }
+    if value.contains('\n') || value.contains('\r') || value.contains('\0') || value.contains('"') {
+        return Err(format!(
+            "Invalid character rejected in sn.depot.yaml field '{field}'."
+        ));
+    }
+    Ok(())
+}
+
+struct PartialDepotEntry {
+    name: String,
+    version: Option<String>,
+    dir_name: Option<String>,
+    sha256: Option<String>,
+    mcu_ready: Option<bool>,
+}
+
+impl PartialDepotEntry {
+    fn new(name: String) -> Result<Self, String> {
+        validate_depot_scalar("name", &name)?;
+        Ok(Self {
+            name,
+            version: None,
+            dir_name: None,
+            sha256: None,
+            mcu_ready: None,
+        })
+    }
+
+    fn set_unique<T>(slot: &mut Option<T>, field: &str, value: T) -> Result<(), String> {
+        if slot.is_some() {
+            return Err(format!("Duplicate '{field}' key in sn.depot.yaml entry."));
+        }
+        *slot = Some(value);
+        Ok(())
+    }
+
+    fn finalize(self) -> Result<DepotEntry, String> {
+        let version = self
+            .version
+            .ok_or_else(|| format!("Missing 'version' for depot entry '{}'.", self.name))?;
+        let dir_name = self
+            .dir_name
+            .ok_or_else(|| format!("Missing 'dir_name' for depot entry '{}'.", self.name))?;
+        let sha256 = self
+            .sha256
+            .ok_or_else(|| format!("Missing 'sha256' for depot entry '{}'.", self.name))?;
+        let mcu_ready = self
+            .mcu_ready
+            .ok_or_else(|| format!("Missing 'mcu_ready' for depot entry '{}'.", self.name))?;
+        Ok(DepotEntry {
+            name: self.name,
+            version,
+            dir_name,
+            sha256,
+            mcu_ready,
+        })
+    }
+}
+
+fn push_unique_depot_entry(
+    packages: &mut Vec<DepotEntry>,
+    seen_names: &mut BTreeSet<String>,
+    seen_releases: &mut BTreeSet<(String, String)>,
+    seen_dirs: &mut BTreeSet<String>,
+    entry: DepotEntry,
+) -> Result<(), String> {
+    if !seen_names.insert(entry.name.clone()) {
+        return Err(format!(
+            "Duplicate package name '{}' in sn.depot.yaml.",
+            entry.name
+        ));
+    }
+    if !seen_releases.insert((entry.name.clone(), entry.version.clone())) {
+        return Err(format!(
+            "Duplicate package '{}@{}' in sn.depot.yaml.",
+            entry.name, entry.version
+        ));
+    }
+    if !seen_dirs.insert(entry.dir_name.clone()) {
+        return Err(format!(
+            "Duplicate depot dir_name '{}' in sn.depot.yaml.",
+            entry.dir_name
+        ));
+    }
+    packages.push(entry);
+    Ok(())
+}
+
 fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
-    let mut schema_version = 0u32;
-    let mut root_name = String::new();
-    let mut root_version = String::new();
+    let mut schema_version: Option<u32> = None;
+    let mut root_name: Option<String> = None;
+    let mut root_version: Option<String> = None;
     let mut packages = Vec::new();
-    let mut cur: Option<DepotEntry> = None;
+    let mut seen_names = BTreeSet::new();
+    let mut seen_releases = BTreeSet::new();
+    let mut seen_dirs = BTreeSet::new();
+    let mut cur: Option<PartialDepotEntry> = None;
 
     for raw_line in yaml.lines() {
         let trimmed = raw_line.trim();
@@ -600,55 +724,90 @@ fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
         if let Some(rest) = trimmed.strip_prefix("schema_version:")
             && cur.is_none()
         {
-            schema_version = rest
+            if schema_version.is_some() {
+                return Err("Duplicate schema_version in sn.depot.yaml.".to_owned());
+            }
+            let ver = rest
                 .trim()
                 .parse::<u32>()
                 .map_err(|e| format!("Bad schema_version '{rest}': {e}"))?;
+            if ver != 1 {
+                return Err(format!("Unsupported sn.depot.yaml schema_version {ver}."));
+            }
+            schema_version = Some(ver);
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("root_name:")
             && cur.is_none()
         {
-            root_name = unquote_yaml(rest);
+            if root_name.is_some() {
+                return Err("Duplicate root_name in sn.depot.yaml.".to_owned());
+            }
+            let val = unquote_yaml(rest);
+            validate_depot_scalar("root_name", &val)?;
+            root_name = Some(val);
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("root_version:")
             && cur.is_none()
         {
-            root_version = unquote_yaml(rest);
+            if root_version.is_some() {
+                return Err("Duplicate root_version in sn.depot.yaml.".to_owned());
+            }
+            let val = unquote_yaml(rest);
+            validate_depot_scalar("root_version", &val)?;
+            root_version = Some(val);
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("- name:") {
             if let Some(prev) = cur.take() {
-                packages.push(prev);
+                push_unique_depot_entry(
+                    &mut packages,
+                    &mut seen_names,
+                    &mut seen_releases,
+                    &mut seen_dirs,
+                    prev.finalize()?,
+                )?;
             }
-            cur = Some(DepotEntry {
-                name: unquote_yaml(rest),
-                version: String::new(),
-                dir_name: String::new(),
-                sha256: String::new(),
-                mcu_ready: false,
-            });
+            cur = Some(PartialDepotEntry::new(unquote_yaml(rest))?);
             continue;
         }
         let Some(entry) = cur.as_mut() else {
             return Err(format!("Unexpected line in sn.depot.yaml: '{trimmed}'."));
         };
         if let Some(rest) = trimmed.strip_prefix("version:") {
-            entry.version = unquote_yaml(rest);
+            let val = unquote_yaml(rest);
+            validate_depot_scalar("version", &val)?;
+            PartialDepotEntry::set_unique(&mut entry.version, "version", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("dir_name:") {
-            entry.dir_name = unquote_yaml(rest);
+            let val = unquote_yaml(rest);
+            validate_depot_scalar("dir_name", &val)?;
+            PartialDepotEntry::set_unique(&mut entry.dir_name, "dir_name", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("sha256:") {
-            entry.sha256 = unquote_yaml(rest);
+            let val = unquote_yaml(rest);
+            validate_depot_scalar("sha256", &val)?;
+            PartialDepotEntry::set_unique(&mut entry.sha256, "sha256", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("mcu_ready:") {
-            entry.mcu_ready = rest.trim() == "true";
+            let val = parse_strict_depot_bool("mcu_ready", rest)?;
+            PartialDepotEntry::set_unique(&mut entry.mcu_ready, "mcu_ready", val)?;
         } else {
             return Err(format!("Unknown sn.depot.yaml key: '{trimmed}'."));
         }
     }
     if let Some(last) = cur.take() {
-        packages.push(last);
+        push_unique_depot_entry(
+            &mut packages,
+            &mut seen_names,
+            &mut seen_releases,
+            &mut seen_dirs,
+            last.finalize()?,
+        )?;
     }
+    let schema_version =
+        schema_version.ok_or_else(|| "Missing schema_version in sn.depot.yaml.".to_owned())?;
+    let root_name = root_name.ok_or_else(|| "Missing root_name in sn.depot.yaml.".to_owned())?;
+    let root_version =
+        root_version.ok_or_else(|| "Missing root_version in sn.depot.yaml.".to_owned())?;
     Ok(DepotManifest {
         schema_version,
         root_name,
@@ -706,6 +865,81 @@ mod tests {
         fs::write(&outside, "schema_version: 1\n").map_err(|e| e.to_string())?;
         symlink(&outside, real_depot.join(DEPOT_FILENAME)).map_err(|e| e.to_string())?;
         assert!(verify_depot(&real_depot).is_err());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_depot_yaml_rejects_malformed_booleans_duplicates_and_missing_fields() {
+        let sha = "a".repeat(64);
+        let bad_bool = format!(
+            "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: yes\n"
+        );
+        assert!(parse_depot_yaml(&bad_bool).is_err());
+
+        let dup_top = format!(
+            "schema_version: 1\nschema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_yaml(&dup_top).is_err());
+
+        let dup_entry_key = format!(
+            "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    version: \"0.2.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_yaml(&dup_entry_key).is_err());
+
+        let missing_entry_key = format!(
+            "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n"
+        );
+        assert!(parse_depot_yaml(&missing_entry_key).is_err());
+
+        let dup_dir = format!(
+            "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"same\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n  - name: \"b\"\n    version: \"0.1.0\"\n    dir_name: \"same\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_yaml(&dup_dir).is_err());
+
+        let dup_name = format!(
+            "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a1\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a2\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_yaml(&dup_name).is_err());
+    }
+
+    #[test]
+    fn verify_depot_rejects_flipped_mcu_ready_and_duplicate_entry() -> Result<(), String> {
+        let dir = unique_temp_dir("mcu-tamper");
+        let pkg_dir = dir.join("tiny");
+        let src_dir = pkg_dir.join("src");
+        fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+        let manifest = "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\n";
+        let lib = "pub fn answer() -> U32 ! {} { 42 }\n";
+        fs::write(pkg_dir.join("sn.toml"), manifest).map_err(|e| e.to_string())?;
+        fs::write(src_dir.join("lib.sn"), lib).map_err(|e| e.to_string())?;
+        let loaded = pkg::load_package(&pkg_dir.join("sn.toml")).map_err(|e| format!("{e:?}"))?;
+        fs::write(pkg_dir.join("sn.lock"), pkg::render_lockfile(&loaded.lock))
+            .map_err(|e| e.to_string())?;
+        let packed = bundle::pack_package(&pkg_dir.join("sn.toml"), TargetProfile::HostOsSlab)?;
+        assert!(packed.mcu_ready);
+
+        let good_yaml = format!(
+            "schema_version: 1\nroot_name: \"tiny\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"tiny\"\n    version: \"0.1.0\"\n    dir_name: \"tiny\"\n    sha256: \"{}\"\n    mcu_ready: true\n",
+            packed.bundle_sha256
+        );
+        fs::write(dir.join(DEPOT_FILENAME), good_yaml).map_err(|e| e.to_string())?;
+        assert!(verify_depot(&dir).is_ok());
+
+        let flipped_yaml = format!(
+            "schema_version: 1\nroot_name: \"tiny\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"tiny\"\n    version: \"0.1.0\"\n    dir_name: \"tiny\"\n    sha256: \"{}\"\n    mcu_ready: false\n",
+            packed.bundle_sha256
+        );
+        fs::write(dir.join(DEPOT_FILENAME), flipped_yaml).map_err(|e| e.to_string())?;
+        assert!(verify_depot(&dir).is_err());
+
+        let dup_yaml = format!(
+            "schema_version: 1\nroot_name: \"tiny\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"tiny\"\n    version: \"0.1.0\"\n    dir_name: \"tiny\"\n    sha256: \"{}\"\n    mcu_ready: true\n  - name: \"tiny\"\n    version: \"0.1.0\"\n    dir_name: \"tiny2\"\n    sha256: \"{}\"\n    mcu_ready: true\n",
+            packed.bundle_sha256, packed.bundle_sha256
+        );
+        fs::write(dir.join(DEPOT_FILENAME), dup_yaml).map_err(|e| e.to_string())?;
+        assert!(verify_depot(&dir).is_err());
+
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

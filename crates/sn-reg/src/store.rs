@@ -3,6 +3,7 @@
 use crate::bundle::{self, BundleSummary};
 use srx_sn::ir::TargetProfile;
 use srx_sn::sha256::sha256_hex;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read as _, Write as _};
@@ -64,7 +65,7 @@ const UNIX_O_NONBLOCK: i32 = 0x0004;
 ))]
 const UNIX_O_NONBLOCK: i32 = 0;
 
-fn validate_sha256_hex(sha256: &str) -> Result<(), String> {
+pub(crate) fn validate_sha256_hex(sha256: &str) -> Result<(), String> {
     if sha256.len() != 64
         || !sha256
             .bytes()
@@ -320,6 +321,13 @@ impl RegistryStore {
     }
 
     fn save_index(&self, mut entries: Vec<RegistryEntry>) -> Result<(), String> {
+        for e in &entries {
+            validate_yaml_scalar("name", &e.name, false)?;
+            validate_yaml_scalar("version", &e.version, false)?;
+            validate_yaml_scalar("sha256", &e.sha256, false)?;
+            validate_yaml_scalar("manifest_sha256", &e.manifest_sha256, true)?;
+            validate_yaml_scalar("lock_sha256", &e.lock_sha256, true)?;
+        }
         entries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.version.cmp(&b.version)));
         ensure_safe_dir_nofollow(&self.root)?;
         let rendered = render_index_yaml(&entries);
@@ -409,7 +417,7 @@ impl RegistryStore {
         Ok((entry, bytes))
     }
 
-    /// Fetches, verifies `SHA-256`, and unpacks `name@version` into `dest_dir`.
+    /// Fetches, verifies `SHA-256` and index metadata, and unpacks `name@version` into `dest_dir`.
     pub fn fetch(
         &self,
         name: &str,
@@ -418,6 +426,8 @@ impl RegistryStore {
         allow_yanked: bool,
     ) -> Result<BundleSummary, String> {
         let (entry, bytes) = self.read_bundle_bytes(name, version, allow_yanked)?;
+        let (summary, _) = bundle::parse_and_verify_bundle(&bytes, &entry.sha256)?;
+        verify_entry_matches_summary(&entry, &summary)?;
         bundle::verify_and_unpack_bundle(&bytes, &entry.sha256, dest_dir)
     }
 
@@ -456,16 +466,10 @@ impl RegistryStore {
                 }
             };
             match bundle::parse_and_verify_bundle(&bytes, &entry.sha256) {
-                Ok((summary, _)) => {
-                    if summary.name != entry.name || summary.version != entry.version {
-                        failures.push(format!(
-                            "{}@{}: metadata mismatch ({}@{})",
-                            entry.name, entry.version, summary.name, summary.version
-                        ));
-                    } else {
-                        verified += 1;
-                    }
-                }
+                Ok((summary, _)) => match verify_entry_matches_summary(entry, &summary) {
+                    Ok(()) => verified += 1,
+                    Err(err) => failures.push(format!("{}@{}: {err}", entry.name, entry.version)),
+                },
                 Err(err) => {
                     failures.push(format!("{}@{}: {err}", entry.name, entry.version));
                 }
@@ -477,6 +481,56 @@ impl RegistryStore {
             failures,
         })
     }
+}
+
+/// Verifies all indexed metadata fields match the authenticated bundle header.
+pub(crate) fn verify_entry_matches_summary(
+    entry: &RegistryEntry,
+    summary: &BundleSummary,
+) -> Result<(), String> {
+    if summary.name != entry.name || summary.version != entry.version {
+        return Err(format!(
+            "metadata mismatch: expected {}@{}, bundle has {}@{}",
+            entry.name, entry.version, summary.name, summary.version
+        ));
+    }
+    if summary.manifest_sha256 != entry.manifest_sha256 {
+        return Err(format!(
+            "manifest_sha256 mismatch: expected {}, bundle has {}",
+            entry.manifest_sha256, summary.manifest_sha256
+        ));
+    }
+    if summary.lock_sha256 != entry.lock_sha256 {
+        return Err(format!(
+            "lock_sha256 mismatch: expected {}, bundle has {}",
+            entry.lock_sha256, summary.lock_sha256
+        ));
+    }
+    if summary.module_count != entry.module_count {
+        return Err(format!(
+            "module_count mismatch: expected {}, bundle has {}",
+            entry.module_count, summary.module_count
+        ));
+    }
+    if summary.mcu_ready != entry.mcu_ready {
+        return Err(format!(
+            "mcu_ready mismatch: expected {}, bundle has {}",
+            entry.mcu_ready, summary.mcu_ready
+        ));
+    }
+    Ok(())
+}
+
+fn validate_yaml_scalar(field: &str, value: &str, allow_empty: bool) -> Result<(), String> {
+    if !allow_empty && value.is_empty() {
+        return Err(format!("index.yaml field '{field}' must not be empty."));
+    }
+    if value.contains('\n') || value.contains('\r') || value.contains('\0') || value.contains('"') {
+        return Err(format!(
+            "Invalid character rejected in index.yaml field '{field}'."
+        ));
+    }
+    Ok(())
 }
 
 fn unquote_yaml(raw: &str) -> String {
@@ -515,9 +569,88 @@ fn parse_strict_yaml_bool(key: &str, raw: &str) -> Result<bool, String> {
     }
 }
 
+struct PartialRegistryEntry {
+    name: String,
+    version: Option<String>,
+    sha256: Option<String>,
+    manifest_sha256: Option<String>,
+    lock_sha256: Option<String>,
+    module_count: Option<u32>,
+    mcu_ready: Option<bool>,
+    yanked: Option<bool>,
+}
+
+impl PartialRegistryEntry {
+    fn new(name: String) -> Result<Self, String> {
+        validate_yaml_scalar("name", &name, false)?;
+        Ok(Self {
+            name,
+            version: None,
+            sha256: None,
+            manifest_sha256: None,
+            lock_sha256: None,
+            module_count: None,
+            mcu_ready: None,
+            yanked: None,
+        })
+    }
+
+    fn set_unique<T>(slot: &mut Option<T>, field: &str, value: T) -> Result<(), String> {
+        if slot.is_some() {
+            return Err(format!("Duplicate '{field}' key in index.yaml entry."));
+        }
+        *slot = Some(value);
+        Ok(())
+    }
+
+    fn finalize(self) -> Result<RegistryEntry, String> {
+        let version = self
+            .version
+            .ok_or_else(|| format!("Missing 'version' for index.yaml entry '{}'.", self.name))?;
+        let sha256 = self
+            .sha256
+            .ok_or_else(|| format!("Missing 'sha256' for index.yaml entry '{}'.", self.name))?;
+        let manifest_sha256 = self.manifest_sha256.ok_or_else(|| {
+            format!(
+                "Missing 'manifest_sha256' for index.yaml entry '{}'.",
+                self.name
+            )
+        })?;
+        let lock_sha256 = self.lock_sha256.ok_or_else(|| {
+            format!(
+                "Missing 'lock_sha256' for index.yaml entry '{}'.",
+                self.name
+            )
+        })?;
+        let module_count = self.module_count.ok_or_else(|| {
+            format!(
+                "Missing 'module_count' for index.yaml entry '{}'.",
+                self.name
+            )
+        })?;
+        let mcu_ready = self
+            .mcu_ready
+            .ok_or_else(|| format!("Missing 'mcu_ready' for index.yaml entry '{}'.", self.name))?;
+        let yanked = self
+            .yanked
+            .ok_or_else(|| format!("Missing 'yanked' for index.yaml entry '{}'.", self.name))?;
+        Ok(RegistryEntry {
+            name: self.name,
+            version,
+            sha256,
+            manifest_sha256,
+            lock_sha256,
+            module_count,
+            mcu_ready,
+            yanked,
+        })
+    }
+}
+
 fn parse_index_yaml(yaml: &str) -> Result<Vec<RegistryEntry>, String> {
     let mut entries = Vec::new();
-    let mut cur: Option<RegistryEntry> = None;
+    let mut seen_releases = BTreeSet::new();
+    let mut cur: Option<PartialRegistryEntry> = None;
     let mut schema_version: Option<u32> = None;
     for raw_line in yaml.lines() {
         let trimmed = raw_line.trim();
@@ -549,46 +682,62 @@ fn parse_index_yaml(yaml: &str) -> Result<Vec<RegistryEntry>, String> {
         }
         if let Some(rest) = trimmed.strip_prefix("- name:") {
             if let Some(prev) = cur.take() {
-                entries.push(prev);
+                let finalized = prev.finalize()?;
+                if !seen_releases.insert((finalized.name.clone(), finalized.version.clone())) {
+                    return Err(format!(
+                        "Duplicate release entry '{}@{}' in index.yaml.",
+                        finalized.name, finalized.version
+                    ));
+                }
+                entries.push(finalized);
             }
-            cur = Some(RegistryEntry {
-                name: unquote_yaml(rest),
-                version: String::new(),
-                sha256: String::new(),
-                manifest_sha256: String::new(),
-                lock_sha256: String::new(),
-                module_count: 0,
-                mcu_ready: false,
-                yanked: false,
-            });
+            cur = Some(PartialRegistryEntry::new(unquote_yaml(rest))?);
             continue;
         }
         let Some(entry) = cur.as_mut() else {
             return Err(format!("Unexpected line in index.yaml: '{trimmed}'."));
         };
         if let Some(rest) = trimmed.strip_prefix("version:") {
-            entry.version = unquote_yaml(rest);
+            let val = unquote_yaml(rest);
+            validate_yaml_scalar("version", &val, false)?;
+            PartialRegistryEntry::set_unique(&mut entry.version, "version", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("sha256:") {
-            entry.sha256 = unquote_yaml(rest);
+            let val = unquote_yaml(rest);
+            validate_yaml_scalar("sha256", &val, false)?;
+            PartialRegistryEntry::set_unique(&mut entry.sha256, "sha256", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("manifest_sha256:") {
-            entry.manifest_sha256 = unquote_yaml(rest);
+            let val = unquote_yaml(rest);
+            validate_yaml_scalar("manifest_sha256", &val, true)?;
+            PartialRegistryEntry::set_unique(&mut entry.manifest_sha256, "manifest_sha256", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("lock_sha256:") {
-            entry.lock_sha256 = unquote_yaml(rest);
+            let val = unquote_yaml(rest);
+            validate_yaml_scalar("lock_sha256", &val, true)?;
+            PartialRegistryEntry::set_unique(&mut entry.lock_sha256, "lock_sha256", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("module_count:") {
-            entry.module_count = rest
+            let val = rest
                 .trim()
                 .parse::<u32>()
                 .map_err(|e| format!("Bad module_count '{rest}': {e}"))?;
+            PartialRegistryEntry::set_unique(&mut entry.module_count, "module_count", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("mcu_ready:") {
-            entry.mcu_ready = parse_strict_yaml_bool("mcu_ready", rest)?;
+            let val = parse_strict_yaml_bool("mcu_ready", rest)?;
+            PartialRegistryEntry::set_unique(&mut entry.mcu_ready, "mcu_ready", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("yanked:") {
-            entry.yanked = parse_strict_yaml_bool("yanked", rest)?;
+            let val = parse_strict_yaml_bool("yanked", rest)?;
+            PartialRegistryEntry::set_unique(&mut entry.yanked, "yanked", val)?;
         } else {
             return Err(format!("Unknown index.yaml key: '{trimmed}'."));
         }
     }
     if let Some(last) = cur.take() {
-        entries.push(last);
+        let finalized = last.finalize()?;
+        if !seen_releases.insert((finalized.name.clone(), finalized.version.clone())) {
+            return Err(format!(
+                "Duplicate release entry '{}@{}' in index.yaml.",
+                finalized.name, finalized.version
+            ));
+        }
+        entries.push(finalized);
     }
     if schema_version != Some(1) {
         return Err("Missing index.yaml schema_version: expected 1.".to_owned());
@@ -670,5 +819,80 @@ entries:
         assert!(store.read_bundle_bytes("sym", "0.1.0", true).is_err());
         let _ = fs::remove_dir_all(&root);
         Ok(())
+    }
+
+    #[test]
+    fn fetch_and_audit_reject_index_to_bundle_substitution_and_metadata_mismatch()
+    -> Result<(), String> {
+        let root = unique_temp_dir("substitution");
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let payload = b"pub fn ok() -> U32 ! {} { 1 }\n".to_vec();
+        let (bytes, sha) = bundle::encode_bundle(
+            "good",
+            "1.0.0",
+            "mhash",
+            "lhash",
+            true,
+            1,
+            vec![bundle::BundleFile {
+                rel_path: "src/lib.sn".to_owned(),
+                sha256: sha256_hex(&payload),
+                bytes: payload,
+            }],
+        )?;
+        let blobs_dir = root.join("blobs").join("sha256");
+        fs::create_dir_all(&blobs_dir).map_err(|e| e.to_string())?;
+        fs::write(blobs_dir.join(format!("{sha}.bundle")), &bytes).map_err(|e| e.to_string())?;
+
+        // Claim the valid blob belongs to evil@1.0.0.
+        let substituted_index = format!(
+            "schema_version: 1\nentries:\n  - name: \"evil\"\n    version: \"1.0.0\"\n    sha256: \"{sha}\"\n    manifest_sha256: \"mhash\"\n    lock_sha256: \"lhash\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+        );
+        fs::write(root.join("index.yaml"), substituted_index).map_err(|e| e.to_string())?;
+        let store = RegistryStore::open(root.clone());
+        let dest = root.join("unpacked_evil");
+        assert!(store.fetch("evil", "1.0.0", &dest, false).is_err());
+        assert!(
+            !dest.exists(),
+            "fetch must fail before creating destination directory"
+        );
+        let audit = store.audit_all()?;
+        assert_eq!(audit.verified, 0);
+        assert_eq!(audit.failures.len(), 1);
+
+        // Correct name/version, tampered mcu_ready/manifest_sha256/module_count.
+        for (mhash, mod_cnt, mcu) in [("wrong", 1, true), ("mhash", 2, true), ("mhash", 1, false)] {
+            let bad_meta = format!(
+                "schema_version: 1\nentries:\n  - name: \"good\"\n    version: \"1.0.0\"\n    sha256: \"{sha}\"\n    manifest_sha256: \"{mhash}\"\n    lock_sha256: \"lhash\"\n    module_count: {mod_cnt}\n    mcu_ready: {mcu}\n    yanked: false\n"
+            );
+            fs::write(root.join("index.yaml"), bad_meta).map_err(|e| e.to_string())?;
+            assert!(store.fetch("good", "1.0.0", &dest, false).is_err());
+            assert!(!dest.exists());
+            let rpt = store.audit_all()?;
+            assert_eq!(rpt.verified, 0);
+            assert_eq!(rpt.failures.len(), 1);
+        }
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_index_yaml_rejects_duplicates_and_missing_fields() {
+        let digest = "a".repeat(64);
+        let dup_release = format!(
+            "schema_version: 1\nentries:\n  - name: \"a\"\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n  - name: \"a\"\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+        );
+        assert!(parse_index_yaml(&dup_release).is_err());
+
+        let dup_key = format!(
+            "schema_version: 1\nentries:\n  - name: \"a\"\n    version: \"1.0.0\"\n    version: \"2.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+        );
+        assert!(parse_index_yaml(&dup_key).is_err());
+
+        let missing_key = format!(
+            "schema_version: 1\nentries:\n  - name: \"a\"\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n"
+        );
+        assert!(parse_index_yaml(&missing_key).is_err());
     }
 }

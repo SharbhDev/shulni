@@ -303,6 +303,36 @@ pub fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_bundle_header_value(field: &str, value: &str, allow_empty: bool) -> Result<(), String> {
+    if !allow_empty && value.is_empty() {
+        return Err(format!("Bundle header field '{field}' must not be empty."));
+    }
+    if value.contains('\n') || value.contains('\r') || value.contains('\0') {
+        return Err(format!(
+            "Control character rejected in bundle header field '{field}'."
+        ));
+    }
+    Ok(())
+}
+
+fn parse_strict_bundle_bool(field: &str, raw: &str) -> Result<bool, String> {
+    match raw {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(format!(
+            "Invalid boolean for bundle header field '{field}': expected 'true' or 'false', got '{other}'."
+        )),
+    }
+}
+
+fn set_unique_header<T>(slot: &mut Option<T>, field: &str, value: T) -> Result<(), String> {
+    if slot.is_some() {
+        return Err(format!("Duplicate bundle header field '{field}'."));
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
 /// Serializes metadata and files into a canonical `SN-BUNDLE-V1` byte stream.
 pub fn encode_bundle(
     name: &str,
@@ -313,9 +343,20 @@ pub fn encode_bundle(
     module_count: u32,
     mut files: Vec<BundleFile>,
 ) -> Result<(Vec<u8>, String), String> {
+    validate_bundle_header_value("name", name, false)?;
+    validate_bundle_header_value("version", version, false)?;
+    validate_bundle_header_value("manifest_sha256", manifest_sha256, true)?;
+    validate_bundle_header_value("lock_sha256", lock_sha256, true)?;
     files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    let mut seen_paths = BTreeSet::new();
     for f in &files {
         validate_safe_rel_path(&f.rel_path)?;
+        if !seen_paths.insert(f.rel_path.as_str()) {
+            return Err(format!(
+                "Duplicate path '{}' while encoding bundle.",
+                f.rel_path
+            ));
+        }
         let actual = sha256_hex(&f.bytes);
         if actual != f.sha256 {
             return Err(format!(
@@ -475,40 +516,61 @@ pub fn parse_and_verify_bundle(
             "Invalid bundle magic '{magic}', expected '{BUNDLE_MAGIC}'."
         ));
     }
-    let mut name = String::new();
-    let mut version = String::new();
-    let mut manifest_sha256 = String::new();
-    let mut lock_sha256 = String::new();
-    let mut mcu_ready = false;
-    let mut module_count = 0u32;
-    let mut file_count = 0u32;
+    let mut name: Option<String> = None;
+    let mut version: Option<String> = None;
+    let mut manifest_sha256: Option<String> = None;
+    let mut lock_sha256: Option<String> = None;
+    let mut mcu_ready: Option<bool> = None;
+    let mut module_count: Option<u32> = None;
+    let mut file_count: Option<u32> = None;
     loop {
         let line = read_line_utf8(bytes, &mut pos)?;
         if line == "---" {
             break;
         }
         if let Some(v) = line.strip_prefix("name=") {
-            name = v.to_owned();
+            validate_bundle_header_value("name", v, false)?;
+            set_unique_header(&mut name, "name", v.to_owned())?;
         } else if let Some(v) = line.strip_prefix("version=") {
-            version = v.to_owned();
+            validate_bundle_header_value("version", v, false)?;
+            set_unique_header(&mut version, "version", v.to_owned())?;
         } else if let Some(v) = line.strip_prefix("manifest_sha256=") {
-            manifest_sha256 = v.to_owned();
+            validate_bundle_header_value("manifest_sha256", v, true)?;
+            set_unique_header(&mut manifest_sha256, "manifest_sha256", v.to_owned())?;
         } else if let Some(v) = line.strip_prefix("lock_sha256=") {
-            lock_sha256 = v.to_owned();
+            validate_bundle_header_value("lock_sha256", v, true)?;
+            set_unique_header(&mut lock_sha256, "lock_sha256", v.to_owned())?;
         } else if let Some(v) = line.strip_prefix("mcu_ready=") {
-            mcu_ready = v == "true";
+            let parsed = parse_strict_bundle_bool("mcu_ready", v)?;
+            set_unique_header(&mut mcu_ready, "mcu_ready", parsed)?;
         } else if let Some(v) = line.strip_prefix("module_count=") {
-            module_count = v
+            let parsed = v
                 .parse::<u32>()
                 .map_err(|e| format!("Bad module_count '{v}': {e}"))?;
+            set_unique_header(&mut module_count, "module_count", parsed)?;
         } else if let Some(v) = line.strip_prefix("file_count=") {
-            file_count = v
+            let parsed = v
                 .parse::<u32>()
                 .map_err(|e| format!("Bad file_count '{v}': {e}"))?;
+            set_unique_header(&mut file_count, "file_count", parsed)?;
         } else {
             return Err(format!("Unknown bundle header field '{line}'."));
         }
     }
+
+    let name = name.ok_or_else(|| "Missing required bundle header field 'name'.".to_owned())?;
+    let version =
+        version.ok_or_else(|| "Missing required bundle header field 'version'.".to_owned())?;
+    let manifest_sha256 = manifest_sha256
+        .ok_or_else(|| "Missing required bundle header field 'manifest_sha256'.".to_owned())?;
+    let lock_sha256 = lock_sha256
+        .ok_or_else(|| "Missing required bundle header field 'lock_sha256'.".to_owned())?;
+    let mcu_ready =
+        mcu_ready.ok_or_else(|| "Missing required bundle header field 'mcu_ready'.".to_owned())?;
+    let module_count = module_count
+        .ok_or_else(|| "Missing required bundle header field 'module_count'.".to_owned())?;
+    let file_count = file_count
+        .ok_or_else(|| "Missing required bundle header field 'file_count'.".to_owned())?;
 
     if file_count > MAX_BUNDLE_FILES {
         return Err(format!(
@@ -680,5 +742,59 @@ mod tests {
         assert!(!outside.join("lib.sn").exists());
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn encode_rejects_header_injection_and_duplicate_paths() {
+        let payload = b"pub fn ok() -> U32 ! {} { 1 }\n".to_vec();
+        let p_hash = sha256_hex(&payload);
+        let one_file = || {
+            vec![BundleFile {
+                rel_path: "src/lib.sn".to_owned(),
+                sha256: p_hash.clone(),
+                bytes: payload.clone(),
+            }]
+        };
+
+        assert!(encode_bundle("bad\nname=evil", "0.1.0", "0", "0", true, 1, one_file()).is_err());
+        assert!(encode_bundle("bad", "0.1.0\r", "0", "0", true, 1, one_file()).is_err());
+        assert!(encode_bundle("bad", "0.1.0", "0\0", "0", true, 1, one_file()).is_err());
+        assert!(encode_bundle("", "0.1.0", "0", "0", true, 1, one_file()).is_err());
+        assert!(encode_bundle("bad", "", "0", "0", true, 1, one_file()).is_err());
+
+        let dup_files = vec![
+            BundleFile {
+                rel_path: "src/lib.sn".to_owned(),
+                sha256: p_hash.clone(),
+                bytes: payload.clone(),
+            },
+            BundleFile {
+                rel_path: "src/lib.sn".to_owned(),
+                sha256: p_hash,
+                bytes: payload,
+            },
+        ];
+        assert!(encode_bundle("dup", "0.1.0", "0", "0", true, 1, dup_files).is_err());
+    }
+
+    #[test]
+    fn parse_rejects_invalid_bool_missing_and_duplicate_headers() {
+        let bad_bool = format!(
+            "{BUNDLE_MAGIC}\nname=a\nversion=0.1.0\nmanifest_sha256=0\nlock_sha256=0\nmcu_ready=yes\nmodule_count=1\nfile_count=0\n---\n"
+        );
+        let h_bool = sha256_hex(bad_bool.as_bytes());
+        assert!(parse_and_verify_bundle(bad_bool.as_bytes(), &h_bool).is_err());
+
+        let missing_field = format!(
+            "{BUNDLE_MAGIC}\nname=a\nversion=0.1.0\nmanifest_sha256=0\nmcu_ready=true\nmodule_count=1\nfile_count=0\n---\n"
+        );
+        let h_missing = sha256_hex(missing_field.as_bytes());
+        assert!(parse_and_verify_bundle(missing_field.as_bytes(), &h_missing).is_err());
+
+        let dup_field = format!(
+            "{BUNDLE_MAGIC}\nname=a\nname=b\nversion=0.1.0\nmanifest_sha256=0\nlock_sha256=0\nmcu_ready=true\nmodule_count=1\nfile_count=0\n---\n"
+        );
+        let h_dup = sha256_hex(dup_field.as_bytes());
+        assert!(parse_and_verify_bundle(dup_field.as_bytes(), &h_dup).is_err());
     }
 }
