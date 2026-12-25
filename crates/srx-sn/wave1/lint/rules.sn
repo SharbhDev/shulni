@@ -45,7 +45,7 @@ pub fn ste_should_skip_line(in_fence: Bool, first_non_ws: U8) -> Bool ! {} {
 
 @no_trap
 pub fn ste_is_procedural_bullet(first_byte: U8, second_byte: U8) -> Bool ! {} {
-    first_byte == 45 || first_byte == 42 && second_byte == 32
+    (first_byte == 45 || first_byte == 42) && second_byte == 32
 }
 
 @no_trap
