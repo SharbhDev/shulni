@@ -202,7 +202,7 @@ impl<W: WorldPack> Match3Game<W> {
         // Check combo-on-combo between two special gems immediately.
         if a.special != SpecialKind::None && b.special != SpecialKind::None {
             self.moves_left -= 1;
-            self.resolve_special_combo((r0, c0, a.special), (r1, c1, b.special), audio);
+            self.resolve_special_combo((r0, c0), a.special, (r1, c1), b.special, audio);
             self.apply_gravity_and_refill();
             self.resolve_cascades(audio);
             self.finish_turn();
@@ -247,12 +247,14 @@ impl<W: WorldPack> Match3Game<W> {
 
     fn resolve_special_combo(
         &mut self,
-        a: (usize, usize, SpecialKind),
-        b: (usize, usize, SpecialKind),
+        a: (usize, usize),
+        sa: SpecialKind,
+        b: (usize, usize),
+        sb: SpecialKind,
         audio: &mut Vec<u8>,
     ) {
-        let (r0, c0, sa) = a;
-        let (r1, c1, sb) = b;
+        let (r0, c0) = a;
+        let (r1, c1) = b;
         let mut to_clear = Vec::new();
         match (sa, sb) {
             (SpecialKind::PrismBomb, SpecialKind::PrismBomb) => {
