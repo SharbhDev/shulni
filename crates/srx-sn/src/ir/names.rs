@@ -75,14 +75,31 @@ impl NameCheck<'_> {
             || self.is_imported(name)
     }
 
-    fn is_callee(&self, name: &str) -> bool {
-        BUILTIN_CALLEES.contains(&name)
-            || self.ty_ctx.fn_sigs.contains_key(name)
-            || self.ty_ctx.tagged_variants.contains_key(name)
+    fn is_tagged_variant(&self, name: &str) -> bool {
+        self.ty_ctx.tagged_variants.contains_key(name)
             || name.split_once("::").is_some_and(|(en, var)| {
                 self.ty_ctx.tagged_variants.get(var) == Some(&en.to_owned())
             })
+    }
+
+    fn is_callee(&self, name: &str) -> bool {
+        BUILTIN_CALLEES.contains(&name)
+            || self.ty_ctx.fn_sigs.contains_key(name)
+            || self.is_tagged_variant(name)
             || self.is_imported(name)
+    }
+
+    fn is_match_pat(&self, pat: &str, has_binding: bool) -> bool {
+        if has_binding {
+            return matches!(pat, "Some" | "Ok" | "Err")
+                || self.is_tagged_variant(pat)
+                || self.is_imported(pat);
+        }
+        matches!(pat, "_" | "true" | "false" | "None" | "Some" | "Ok" | "Err")
+            || (!pat.is_empty() && pat.bytes().all(|b| b.is_ascii_digit()))
+            || self.is_variant(pat)
+            || self.ty_ctx.consts_ty.contains_key(pat)
+            || self.is_imported(pat)
     }
 
     fn unknown(&mut self, code: &str, span: Span, message: String) {
@@ -215,7 +232,31 @@ impl NameCheck<'_> {
                 }
             }
             Expr::ArrayRepeat { value, .. } => self.expr(value),
-            Expr::StructLit { fields, .. } => {
+            Expr::StructLit {
+                name, fields, span, ..
+            } => {
+                if let Some(declared_fields) = self.ty_ctx.struct_fields.get(name) {
+                    for (field_name, _) in fields {
+                        if !declared_fields.contains_key(field_name) {
+                            self.unknown(
+                                "IR_UNKNOWN_IDENT",
+                                *span,
+                                format!("Unknown field '{field_name}' on struct '{name}'."),
+                            );
+                        }
+                    }
+                } else if !self.ty_ctx.known_types.contains(name)
+                    && !self.is_imported(name)
+                    && !name.contains("InlineStr")
+                    && !name.contains("InlineBuf")
+                    && !name.contains("Aes256GcmSivHostOnly")
+                {
+                    self.unknown(
+                        "IR_UNKNOWN_IDENT",
+                        *span,
+                        format!("Unknown struct '{name}'."),
+                    );
+                }
                 for (_, value) in fields {
                     self.expr(value);
                 }
@@ -237,10 +278,19 @@ impl NameCheck<'_> {
             }
             Expr::Loop { body, .. } => self.block(body),
             Expr::Match {
-                scrutinee, arms, ..
+                scrutinee,
+                arms,
+                span,
             } => {
                 self.expr(scrutinee);
                 for arm in arms {
+                    if !self.is_match_pat(&arm.pat, arm.binding.is_some()) {
+                        self.unknown(
+                            "IR_UNKNOWN_IDENT",
+                            *span,
+                            format!("Unknown match pattern '{}'.", arm.pat),
+                        );
+                    }
                     self.scopes
                         .push(arm.binding.iter().cloned().collect::<BTreeSet<_>>());
                     self.expr(&arm.expr);
@@ -248,5 +298,88 @@ impl NameCheck<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::check_source;
+
+    fn codes(name: &str, src: &str) -> Vec<String> {
+        check_source(&format!("{name}.sn"), src)
+            .err()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| d.code)
+            .collect()
+    }
+
+    #[test]
+    fn rejects_unknown_struct_and_unknown_struct_field() {
+        let unknown_struct = "pub fn f(a: I32) -> I32 ! {} { let p = Missing { x: a }
+ a }
+";
+        assert!(
+            codes("unknown_struct", unknown_struct)
+                .iter()
+                .any(|c| c == "IR_UNKNOWN_IDENT")
+        );
+
+        let unknown_field = "pub struct P { x: I32 }
+pub fn f(a: I32) -> I32 ! {} { let p = P { y: a }
+ a }
+";
+        assert!(
+            codes("unknown_field", unknown_field)
+                .iter()
+                .any(|c| c == "IR_UNKNOWN_IDENT")
+        );
+
+        let valid_struct = "pub struct P { x: I32 }
+pub fn f(a: I32) -> I32 ! {} { let p = P { x: a }
+ a }
+";
+        assert!(codes("valid_struct", valid_struct).is_empty());
+    }
+
+    #[test]
+    fn rejects_unknown_match_arm_patterns() {
+        let bad_unit_pat = "pub enum Mode { Off, On }
+pub fn f(m: Mode) -> I32 ! {} {
+    match m {
+        Mode::Typo => 1,
+        _ => 0,
+    }
+}
+";
+        assert!(
+            codes("bad_unit_pat", bad_unit_pat)
+                .iter()
+                .any(|c| c == "IR_UNKNOWN_IDENT")
+        );
+
+        let bad_payload_pat = "pub enum Mode { Off, On }
+pub fn f(m: Mode) -> I32 ! {} {
+    match m {
+        Mode::On(x) => x,
+        _ => 0,
+    }
+}
+";
+        assert!(
+            codes("bad_payload_pat", bad_payload_pat)
+                .iter()
+                .any(|c| c == "IR_UNKNOWN_IDENT")
+        );
+
+        let valid_pat = "pub enum Shape { Empty, Circle(I32) }
+pub fn f(s: Shape) -> I32 ! {} {
+    match s {
+        Circle(r) => r,
+        Empty => 0,
+    }
+}
+";
+        assert!(codes("valid_pat", valid_pat).is_empty());
     }
 }
