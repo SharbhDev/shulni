@@ -346,3 +346,15 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 * `srx-sn` splits `>>` in nested generic types, supports compound assignments (`+=` through `>>=`), and supports mutable struct field paths with `SN-INV-01` checks.
 * Stage 2 `lexer.sn` adds `lex_punct_step3` for full bitwise and compound operator parity (`45` tokens), and `checker.sn` uses native bitwise operations with zero ABI drift.
 * `srx-sn` supports radix (`0x`, `0b`, `0o`) and underscore integer literals, `for` range loops, and Stage 2 `TokDotDot` lexer parity (`46` tokens).
+
+---
+
+## 12. Differential Verification and `[T1:SHULNI]` Diagnostics (`ADR-0008`)
+
+`crates/sn-xtask/src/sn_diff.rs` compares Shulni SSA IR evaluation against strict ISO C11 (`-std=c11 -pedantic-errors -Werror`) output per proposed [ADR-0008](../adr/0008-testing.md) and [Sharbh ADR-0028](https://github.com/SharbhDev/sharbh/blob/main/adr/0028-testing.md).
+
+* **Target and compiler tags:** Every run records target triple and compiler version.
+* **OS-gated `ASAN`:** Pass `ASAN_OPTIONS=detect_leaks=0` on targets without leak detection. Omit `ASAN` on `MSVC`.
+* **Timeout bound:** Cap each differential test case at `10 s`.
+* **`[T1:SHULNI]` reproducer:** On mismatch or timeout, emit one diagnostic block under `20` lines naming `[T1:SHULNI]`, fixture path, target triple, compiler tag, expected versus observed output, and replay command.
+* **Preserved boundaries:** Keep `hook pre-tool`, `.srx/gates.yaml` (`18` core and `7` adoption gates), and `.srx/tasks.yaml` (`30` tasks) unchanged.

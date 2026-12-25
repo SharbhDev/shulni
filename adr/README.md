@@ -16,3 +16,4 @@ This directory stores sequential Architecture Decision Records named `NNNN-<slug
 | [ADR-0005](./0005-trinity-authority.md) | Trinity Repository Authority and Dual-Gate Governance | **Accepted** | `shulni`/`sharbh`/`prangri` split, `plan/`, `sn-xtask` |
 | [ADR-0006](./0006-airgap-proximity.md) | Air-Gap Offline Artifacts and Proximity Mesh Boundaries | **Accepted** | `.srx-depot/` mapping, `OQ-1`/`G8`/`G17`, `RP2350`, `sn-sys` BLE |
 | [ADR-0007](./0007-seam-contracts.md) | Seam Contracts (`requires ... else`), `@no_trap`, and Fault Telemetry | **Accepted** | `requires ... else`, `@no_trap`, `Sidecar` v3, `SnFaultKind`, `RP2350` `.noinit` |
+| [ADR-0008](./0008-testing.md) | Trika TDD Adoption and Differential Verification | **Proposed** | `sn_diff.rs` SSA IR vs. C11, OS-gated `ASAN`, `10 s` timeout, `[T1:SHULNI]` |

@@ -54,6 +54,11 @@ terms = [
   "sn-bridge",
   "LLGuidance",
   "llms.txt",
+  "CiTier",
+  "TddReplay",
+  "Red-First",
+  "ASAN",
+  "MSVC",
 ]
 
 [technical_verbs]
