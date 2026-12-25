@@ -95,7 +95,7 @@ If any path skips encoding for an obligation coordinate, `Verify Lane V2` blocks
 * **`SN-INV-01` opacity:** Functions marked `@crypto_leaf` or touching `Secret<T>` never emit `.smt2` text or spawn `cvc5`. They return `unsupported`.
 * **Subprocess isolation:** Solvers run via `Command::new` with zero shell invocation. When `--cvc5` points to a `z3` binary, the runner passes `-smt2 -in rlimit=<N> sat.random_seed=0`. Queries travel over stdin pipes with zero temp files unless `--emit-smt2` is set.
 * **Output cap and hygiene:** Stdout caps at `64 KiB`. Every diagnostic or model string passes `srx_sn::inspect::scrub_secret_text` (`K-INV-12`) before printing.
-* **Isolated `V2` cache:** Cache version `sn-verify-v2.14` hashes `(VERIFIER_VERSION_V2, solver_version, rlimit, source_hash, sig_hash, contract_hash, body_hash, dep_env_hash, no_trap)`. Entries save to `<key>.v2` using temporary files and atomic rename so `.v1` and `.v2` entries never collide.
+* **Isolated `V2` cache:** Cache version `sn-verify-v2.15` hashes `(VERIFIER_VERSION_V2, solver_version, rlimit, source_hash, sig_hash, contract_hash, body_hash, dep_env_hash, no_trap)`. Entries save to `<key>.v2` using temporary files and atomic rename so `.v1` and `.v2` entries never collide.
 
 ---
 
@@ -121,7 +121,7 @@ Each `--json` line keeps all `V1` fields and adds `"lane"` and `"solver_rlimit"`
 
 1. **Phase 1 (Implemented — Zero-solver export):** Pure-Rust `crates/sn-verify/src/smt2.rs` and `emit-smt2` export deterministic `.smt2` queries. CI requires zero solver binary.
 2. **Phase 2 (Implemented — Optional `cvc5` runner):** Pure-Rust `crates/sn-verify/src/cvc5.rs` adds `--rlimit`, wall-clock kill, `falsify.rs` replay, `K-INV-12` scrubbing, and `<key>.v2` caching.
-3. **Phase 3 (Implemented — `10,000`-program soundness gate):** `crates/sn-verify/src/soundness.rs` and `cargo xtask verify soundness --count 10000` run batched `Backend Tier 1` ISO C11 + UBSan execution with stratified live `cvc5`/`z3` cross-checking. The live run executed `10,000` programs (`7,500` proved, `2,500` buggy, `66` case kinds, `20` C11 + UBSan batches, `132` solver-checked functions, `164` `QF_BV` queries) with `0` disagreements in `18,300` ms. A `500`-program regression test runs in `crates/sn-verify/tests/verify_soundness_c11.rs`. All `161` `stdlib/` `QF_BV` obligations return `unsat` under live `z3`.
+3. **Phase 3 (Implemented — `10,000`-program soundness gate):** `crates/sn-verify/src/soundness.rs` and `cargo xtask verify soundness --count 10000` run batched `Backend Tier 1` ISO C11 + UBSan execution with stratified live `cvc5`/`z3` cross-checking. The live run executed `10,000` programs (`7,500` proved, `2,500` buggy, `70` case kinds, `20` C11 + UBSan batches, `140` solver-checked functions, `180` `QF_BV` queries) with `0` disagreements in `17,629` ms. A `500`-program regression test runs in `crates/sn-verify/tests/verify_soundness_c11.rs`. All `201` `stdlib/` obligations pass `V1` and `V2` (`z3`) `--strict-no-trap` verification.
 
 ---
 

@@ -14,7 +14,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 66;
+const CASE_KIND_COUNT: usize = 70;
 
 const PRELUDE_FN_COUNT: usize = 8;
 const PRELUDE: &str = "\
@@ -221,6 +221,8 @@ enum CaseKind {
     ShiftU16Guarded,
     ShiftU32Guarded,
     ShiftU64Guarded,
+    ShiftI64LogicalShrGuarded,
+    ShiftI64ShlReturnCoerceGuarded,
     DivI32Guarded,
     DivI64Guarded,
     ArrIdxU32Guarded,
@@ -281,6 +283,8 @@ enum CaseKind {
     BuggyTryErrEnsuresViolation,
     BuggyV1VacuousRequiresDiv,
     BuggyV2BitwiseVacuousRequiresDiv,
+    BuggySignedShlU64EqDiv,
+    BuggySignedShrLogicalBranchDiv,
 }
 
 impl CaseKind {
@@ -339,6 +343,8 @@ impl CaseKind {
                 | Self::BuggyTryErrEnsuresViolation
                 | Self::BuggyV1VacuousRequiresDiv
                 | Self::BuggyV2BitwiseVacuousRequiresDiv
+                | Self::BuggySignedShlU64EqDiv
+                | Self::BuggySignedShrLogicalBranchDiv
         )
     }
 }
@@ -378,12 +384,23 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             CaseKind::ShiftU32Guarded,
         ),
-        5 => (
-            format!(
-                "pub fn {fn_name}(x: U64, s: U64) -> U64 ! {{}} requires s < 64 {{\n    x >> s\n}}\n"
-            ),
-            CaseKind::ShiftU64Guarded,
-        ),
+        5 => {
+            if (idx / 16).is_multiple_of(2) {
+                (
+                    format!(
+                        "pub fn {fn_name}(x: U64, s: U64) -> U64 ! {{}} requires s < 64 {{\n    x >> s\n}}\n"
+                    ),
+                    CaseKind::ShiftU64Guarded,
+                )
+            } else {
+                (
+                    format!(
+                        "pub fn {fn_name}(x: I64) -> I64 ! {{}} requires x < 0 ensures result >= 0 {{\n    x >> 1\n}}\n"
+                    ),
+                    CaseKind::ShiftI64LogicalShrGuarded,
+                )
+            }
+        }
         6 => (
             format!(
                 "pub fn {fn_name}(a: I32, b: I32) -> I32 ! {{}} requires b != 0 && a > -1000 {{\n    a / b\n}}\n"
@@ -430,12 +447,23 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 )
             }
         }
-        10 => (
-            format!(
-                "pub fn {fn_name}(lim: U32) -> U64 ! {{}} requires lim <= {arr_len} {{\n    let a: [U64; {arr_len}] = [3; {arr_len}]\n    let acc: U64 = 0\n    for i in 0..lim {{\n        acc = acc + a[i]\n    }}\n    acc\n}}\n"
-            ),
-            CaseKind::ForSumGuarded,
-        ),
+        10 => {
+            if (idx / 16).is_multiple_of(2) {
+                (
+                    format!(
+                        "pub fn {fn_name}(lim: U32) -> U64 ! {{}} requires lim <= {arr_len} {{\n    let a: [U64; {arr_len}] = [3; {arr_len}]\n    let acc: U64 = 0\n    for i in 0..lim {{\n        acc = acc + a[i]\n    }}\n    acc\n}}\n"
+                    ),
+                    CaseKind::ForSumGuarded,
+                )
+            } else {
+                (
+                    format!(
+                        "pub fn {fn_name}(x: I64) -> I64 ! {{}} requires x == 1 ensures result < 0 {{\n    x << 63\n}}\n"
+                    ),
+                    CaseKind::ShiftI64ShlReturnCoerceGuarded,
+                )
+            }
+        }
         11 => {
             let cap = 100 + (idx as u64) * 3;
             let twice = cap * 2;
@@ -446,7 +474,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::EnsuresAddGuarded,
             )
         }
-        12 => match (idx / 16) % 8 {
+        12 => match (idx / 16) % 9 {
             0 => (
                 format!("pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} {{\n    a / b\n}}\n"),
                 CaseKind::BuggyDiv,
@@ -487,6 +515,12 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyShadowParamOkDiffIdx,
             ),
+            7 => (
+                format!(
+                    "pub fn {fn_name}(x: I64, d: U64) -> U64 ! {{}} requires x >= -4 && x <= -1 {{\n    if (x << 1) == 18446744073709551608 {{\n        return 1 / d\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggySignedShlU64EqDiv,
+            ),
             _ => (
                 format!(
                     "pub fn {fn_name}(b: &mut BoxVal) -> U32 ! {{}} requires b.val > 0 {{\n    let _z = reset_box(b)\n    100 / b.val\n}}\n"
@@ -494,7 +528,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyForwardedMutParamDiv,
             ),
         },
-        13 => match (idx / 16) % 8 {
+        13 => match (idx / 16) % 9 {
             0 => (
                 format!(
                     "pub fn {fn_name}(x: U32, s: U32) -> U64 ! {{}} requires s < 40 {{\n    x << s\n}}\n"
@@ -536,6 +570,12 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                     "pub fn {fn_name}(flag: Bool, a: [U64; 5]) -> U64 ! {{}} {{\n    for i in (if flag {{ 0 }} else {{ -5 }})..5 {{\n        return a[i]\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyIfSignedForRangeIdx,
+            ),
+            7 => (
+                format!(
+                    "pub fn {fn_name}(x: I64, d: U64) -> U64 ! {{}} requires x < 0 {{\n    if (x >> 1) >= 1 {{\n        return 1 / d\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggySignedShrLogicalBranchDiv,
             ),
             _ => (
                 format!(
@@ -796,6 +836,14 @@ fn append_driver_call(drv: &mut String, idx: usize, name: &str, kind: CaseKind) 
             drv.push_str(&format!(
                 "    sink ^= sn_{name}(UINT64_MAX, 0u);\n    sink ^= sn_{name}(UINT64_MAX, 63u);\n    sink ^= sn_{name}(42u, 17u);\n"
             ));
+        }
+        CaseKind::ShiftI64LogicalShrGuarded => {
+            drv.push_str(&format!(
+                "    sink ^= (uint64_t)sn_{name}(-1);\n    sink ^= (uint64_t)sn_{name}(-4);\n    sink ^= (uint64_t)sn_{name}(INT64_MIN);\n"
+            ));
+        }
+        CaseKind::ShiftI64ShlReturnCoerceGuarded => {
+            drv.push_str(&format!("    sink ^= (uint64_t)sn_{name}(1);\n"));
         }
         CaseKind::DivI32Guarded => {
             drv.push_str(&format!(
@@ -1117,7 +1165,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 66);
+    debug_assert_eq!(CASE_KIND_COUNT, 70);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,

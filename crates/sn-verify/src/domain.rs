@@ -467,7 +467,9 @@ impl RelEnv {
                 }
                 LinearForm::AddConst(src, k) => {
                     self.add_diff(name, src, *k);
-                    self.add_diff(src, name, k.saturating_neg());
+                    if let Some(neg_k) = k.checked_neg() {
+                        self.add_diff(src, name, neg_k);
+                    }
                 }
                 LinearForm::AddVars(a, b) => {
                     if let Some(cap) = self.get_sum_upper(a, b) {
@@ -619,7 +621,7 @@ impl RelEnv {
                             Interval::new(0, 1)
                         }
                     }
-                    UnOp::BitNot => Interval::top(),
+                    UnOp::BitNot => Interval::new(0, i128::from(u64::MAX)),
                 };
                 (out, None)
             }
@@ -641,7 +643,7 @@ impl RelEnv {
                     },
                     BinOp::Sub => match (lf, rf) {
                         (Some(LinearForm::Alias(a)), None) if ri.lo == ri.hi => {
-                            Some(LinearForm::AddConst(a, ri.lo.saturating_neg()))
+                            ri.lo.checked_neg().map(|k| LinearForm::AddConst(a, k))
                         }
                         _ => None,
                     },
@@ -711,7 +713,7 @@ impl RelEnv {
                     | BinOp::Ge
                     | BinOp::And
                     | BinOp::Or => Interval::new(0, 1),
-                    BinOp::BitOr | BinOp::BitXor => Interval::top(),
+                    BinOp::BitOr | BinOp::BitXor => Interval::new(0, i128::from(u64::MAX)),
                 };
                 if matches!(op, BinOp::Add)
                     && let Some(LinearForm::AddVars(a, b)) = &form
@@ -749,18 +751,6 @@ impl RelEnv {
                             if !iv.is_empty() && !(iv.lo >= 0 && iv.hi <= i128::from(i64::MAX)) {
                                 iv = Interval::new(i128::from(i64::MIN), i128::from(u64::MAX));
                                 form = None;
-                            }
-                        }
-                    }
-                } else if matches!(op, BinOp::Shl) {
-                    match self.expr_signedness(lhs, consts) {
-                        Some(signed) => {
-                            let (wrapped, _) = wrap_interval_64(iv, signed);
-                            iv = wrapped;
-                        }
-                        None => {
-                            if !iv.is_empty() && !(iv.lo >= 0 && iv.hi <= i128::from(i64::MAX)) {
-                                iv = Interval::new(i128::from(i64::MIN), i128::from(u64::MAX));
                             }
                         }
                     }
@@ -924,6 +914,9 @@ impl RelEnv {
         if cmp_signed != Some(false)
             && (li.hi > i128::from(i64::MAX) || ri.hi > i128::from(i64::MAX))
         {
+            return;
+        }
+        if cmp_signed == Some(false) && (li.lo < 0 || ri.lo < 0) {
             return;
         }
 
@@ -1110,6 +1103,10 @@ impl RelEnv {
                 }
             }
             BinOp::Le => {
+                if !li.is_empty() && !ri.is_empty() && li.lo > ri.hi {
+                    self.unreachable = true;
+                    return;
+                }
                 if let Some(lp) = &lpath {
                     self.tighten(lp, Interval::new(i128::MIN / 4, ri.hi));
                 }
@@ -1121,6 +1118,10 @@ impl RelEnv {
                 }
             }
             BinOp::Lt => {
+                if !li.is_empty() && !ri.is_empty() && li.lo >= ri.hi {
+                    self.unreachable = true;
+                    return;
+                }
                 if let Some(lp) = &lpath {
                     self.tighten(lp, Interval::new(i128::MIN / 4, ri.hi.saturating_sub(1)));
                 }
@@ -1277,11 +1278,11 @@ mod soundness_tests {
     }
 
     #[test]
-    fn eval_interval_signed_shl_preserves_negative_range() {
+    fn eval_interval_signed_shl_matches_u64_backend_semantics() {
         let mut env = RelEnv::default();
         let i64_iv = Interval::new(i128::from(i64::MIN), i128::from(i64::MAX));
         env.set_ty_bound("x", i64_iv);
-        env.set_var("x", Interval::new(-4, 4), None);
+        env.set_var("x", Interval::new(-4, -1), None);
         let sp = Span::single(1, 1);
         let expr = Expr::Bin {
             op: BinOp::Shl,
@@ -1290,6 +1291,11 @@ mod soundness_tests {
             span: sp,
         };
         let (iv, _) = env.eval_interval(&expr, &BTreeMap::new());
-        assert!(iv.contains(-8));
+        let expected = i128::from((-4_i64 as u64).wrapping_shl(1));
+        assert!(iv.contains(expected), "expected {expected} in {iv:?}");
+        assert!(
+            !iv.contains(-8),
+            "unsigned 64-bit shift must not contain -8: {iv:?}"
+        );
     }
 }

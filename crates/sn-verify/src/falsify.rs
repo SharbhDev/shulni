@@ -651,12 +651,8 @@ impl<'a> Interp<'a> {
                             ));
                         }
                         let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
-                        let signed = self.expr_is_signed(lhs);
                         let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
-                        Ok(Val::Int(wrap_64_val(
-                            i128::from(lu.wrapping_shl(sh)),
-                            signed,
-                        )))
+                        Ok(Val::Int(i128::from(lu.wrapping_shl(sh))))
                     }
                     BinOp::Shr => {
                         let width = self.resolve_lhs_shift_width(lhs);
@@ -669,14 +665,8 @@ impl<'a> Interp<'a> {
                             ));
                         }
                         let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
-                        let signed = self.expr_is_signed(lhs);
                         let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
-                        let shifted = if signed {
-                            i128::from((lu as i64).wrapping_shr(sh))
-                        } else {
-                            i128::from(lu.wrapping_shr(sh))
-                        };
-                        Ok(Val::Int(shifted))
+                        Ok(Val::Int(i128::from(lu.wrapping_shr(sh))))
                     }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         let cmp_signed = self.expr_is_signed(lhs) || self.expr_is_signed(rhs);
@@ -1053,6 +1043,14 @@ fn resolve_expr_ty(
                 _ => None,
             }
         }
+        Expr::ArrayLit(items, _) => items
+            .first()
+            .and_then(|e| resolve_expr_ty(var_tys, module, e))
+            .map(|el| IrTy::Array(Box::new(el), items.len())),
+        Expr::ArrayRepeat { value, len, .. } => {
+            resolve_expr_ty(var_tys, module, value).map(|el| IrTy::Array(Box::new(el), *len))
+        }
+        Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
         Expr::Unary { op: UnOp::Neg, .. } => Some(IrTy::I64),
         Expr::Unary {
             op: UnOp::BitNot, ..
@@ -1236,10 +1234,7 @@ fn apply_assign_bin(
             }
             let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
             let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
-            Ok(Val::Int(wrap_64_val(
-                i128::from(lu.wrapping_shl(sh)),
-                signed,
-            )))
+            Ok(Val::Int(i128::from(lu.wrapping_shl(sh))))
         }
         BinOp::Shr => {
             if ri < 0 || ri >= width {
@@ -1247,12 +1242,7 @@ fn apply_assign_bin(
             }
             let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
             let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
-            let shifted = if signed {
-                i128::from((lu as i64).wrapping_shr(sh))
-            } else {
-                i128::from(lu.wrapping_shr(sh))
-            };
-            Ok(Val::Int(shifted))
+            Ok(Val::Int(i128::from(lu.wrapping_shr(sh))))
         }
         _ => Err(Flow::Abort),
     }
@@ -1322,6 +1312,22 @@ fn collect_expr_ints(expr: &Expr, out: &mut Vec<i128>) {
         Expr::Bin { lhs, rhs, .. } => {
             collect_expr_ints(lhs, out);
             collect_expr_ints(rhs, out);
+        }
+        Expr::Unary {
+            op: UnOp::Neg,
+            expr: inner,
+            ..
+        } => {
+            if let Expr::Int(v, _) = inner.as_ref() {
+                let iv = -i128::from(*v);
+                for cand in [iv.saturating_sub(1), iv, iv.saturating_add(1)] {
+                    if !out.contains(&cand) && out.len() < 48 {
+                        out.push(cand);
+                    }
+                }
+            } else {
+                collect_expr_ints(inner, out);
+            }
         }
         Expr::Unary { expr: inner, .. } => collect_expr_ints(inner, out),
         _ => {}
@@ -1877,7 +1883,14 @@ mod tests {
     #[test]
     fn signed_shifts_and_ensures_result_type_behave_soundly() {
         let src = r#"
-fn ashr(x: I64) -> I64
+fn lshr_signed(x: I64) -> I64
+    requires x < 0
+    ensures result >= 0 && (result >> 1) >= 0
+{
+    return x >> 1;
+}
+
+fn bad_ashr(x: I64) -> I64
     requires x < 0
     ensures (result >> 1) < 0
 {
@@ -1890,20 +1903,37 @@ fn shl_sign(x: I64) -> I64
 {
     return x << 63;
 }
+
+fn shl_u64_cmp(x: I64) -> U64
+    requires x == -4
+    ensures (x << 1) == 18446744073709551608
+{
+    0
+}
 "#;
         let module = srx_sn::check_source_with_profile("test.sn", src, TargetProfile::HostOsSlab)
             .unwrap_or_else(|diags| panic!("check_source failed: {diags:?}"));
         let consts = BTreeMap::new();
 
-        let ashr_fn = module
+        let neg_env = BTreeMap::from([("x".to_owned(), Val::Int(-4))]);
+        let lshr_fn = module
             .functions
             .iter()
-            .find(|f| f.name == "ashr")
-            .unwrap_or_else(|| panic!("missing ashr"));
-        let neg_env = BTreeMap::from([("x".to_owned(), Val::Int(-4))]);
+            .find(|f| f.name == "lshr_signed")
+            .unwrap_or_else(|| panic!("missing lshr_signed"));
         assert!(
-            run_one_input(&module, ashr_fn, &consts, &neg_env).is_none(),
-            "signed arithmetic right shift of -4 >> 1 must remain negative (-2)"
+            run_one_input(&module, lshr_fn, &consts, &neg_env).is_none(),
+            "logical right shift of -4_i64 >> 1 must be non-negative (0x7fff_ffff_ffff_fffe)"
+        );
+
+        let bad_ashr_fn = module
+            .functions
+            .iter()
+            .find(|f| f.name == "bad_ashr")
+            .unwrap_or_else(|| panic!("missing bad_ashr"));
+        assert!(
+            run_one_input(&module, bad_ashr_fn, &consts, &neg_env).is_some(),
+            "arithmetic right shift assumption must be refuted under logical shift semantics"
         );
 
         let shl_fn = module
@@ -1914,7 +1944,17 @@ fn shl_sign(x: I64) -> I64
         let one_env = BTreeMap::from([("x".to_owned(), Val::Int(1))]);
         assert!(
             run_one_input(&module, shl_fn, &consts, &one_env).is_none(),
-            "signed left shift 1_i64 << 63 must wrap to i64::MIN (< 0)"
+            "left shift 1_i64 << 63 coerced to I64 return must be i64::MIN (< 0)"
+        );
+
+        let shl_cmp_fn = module
+            .functions
+            .iter()
+            .find(|f| f.name == "shl_u64_cmp")
+            .unwrap_or_else(|| panic!("missing shl_u64_cmp"));
+        assert!(
+            run_one_input(&module, shl_cmp_fn, &consts, &neg_env).is_none(),
+            "left shift (-4_i64) << 1 must compare as u64 (18446744073709551608)"
         );
     }
 }

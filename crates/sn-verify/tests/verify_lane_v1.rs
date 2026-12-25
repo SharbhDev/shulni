@@ -1798,8 +1798,8 @@ pub fn bitnot_u8_gt_255_trap(x: U8) -> U64 ! {} {
         .ok_or("missing bitnot_u64_not_negative")?;
     assert_eq!(
         u64_nn.verdict,
-        VerifyVerdict::Unknown,
-        "expected bitnot_u64_not_negative unknown (no false refutation), got {u64_nn:#?}"
+        VerifyVerdict::Proved,
+        "expected bitnot_u64_not_negative proved (unsigned 64-bit ~x cannot be < 0), got {u64_nn:#?}"
     );
 
     let u8_gt = report
@@ -1866,8 +1866,8 @@ pub fn i64_bitand_not_negative(a: I64, b: I64) -> U64 ! {} {
         .ok_or("missing i64_bitand_not_negative")?;
     assert_eq!(
         i64_ba.verdict,
-        VerifyVerdict::Unknown,
-        "expected i64_bitand_not_negative unknown (no false refutation), got {i64_ba:#?}"
+        VerifyVerdict::Proved,
+        "expected i64_bitand_not_negative proved (unsigned 64-bit a & b cannot be < 0), got {i64_ba:#?}"
     );
     Ok(())
 }
@@ -2245,8 +2245,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.17");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.14");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.18");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.15");
 
     let src = "\
 @trusted_extern
@@ -2638,5 +2638,66 @@ pub fn secret_in_requires_else(x: U64) -> U64 ! {} requires x > 0 else secret_fa
         smt.skipped_secret_fns, 5,
         "expected all 5 functions (4 pub + secret_fallback) skipped as secret"
     );
+    Ok(())
+}
+
+#[test]
+fn v1_signed_shift_matches_u64_c11_and_wasm_semantics() -> Result<(), String> {
+    let src = "\
+pub fn signed_shl_u64_eq_div(x: I64, d: U64) -> U64 ! {} requires x >= -4 && x <= -1 {
+    if (x << 1) == 18446744073709551608 {
+        return 1 / d
+    }
+    0
+}
+
+pub fn signed_shr_logical_branch_div(x: I64, d: U64) -> U64 ! {} requires x < 0 {
+    if (x >> 1) >= 1 {
+        return 1 / d
+    }
+    0
+}
+
+pub fn signed_shr_logical_nonneg(x: I64) -> I64 ! {} requires x < 0 ensures result >= 0 {
+    x >> 1
+}
+
+pub fn signed_shl_return_i64_neg(x: I64) -> I64 ! {} requires x == 1 ensures result < 0 {
+    x << 63
+}
+
+pub fn signed_shr_assign_logical() -> I64 ! {} ensures result >= 0 {
+    let y: I64 = -4
+    y >>= 1
+    y
+}
+
+pub fn bitwise_u64_nonneg(x: I64, y: I64) -> Bool ! {} ensures (~x) >= 0 && (x | y) >= 0 && (x ^ y) >= 0 {
+    true
+}
+";
+    let rep = verify_source("shift_u64_parity.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+    for name in ["signed_shl_u64_eq_div", "signed_shr_logical_branch_div"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted under unsigned 64-bit shift semantics, got {f:#?}"
+        );
+    }
+    for name in [
+        "signed_shr_logical_nonneg",
+        "signed_shl_return_i64_neg",
+        "signed_shr_assign_logical",
+        "bitwise_u64_nonneg",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved, got {f:#?}"
+        );
+    }
     Ok(())
 }
