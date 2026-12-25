@@ -67,9 +67,13 @@ impl ArcadeEngine {
         self.input_buf.as_mut_ptr()
     }
 
-    /// Return const pointer to the command buffer.
+    /// Return const pointer to the command buffer, or null when empty.
     pub fn cmd_ptr(&self) -> *const u8 {
-        self.cmd_buf.as_ptr()
+        if self.cmd_buf.is_empty() {
+            core::ptr::null()
+        } else {
+            self.cmd_buf.as_ptr()
+        }
     }
 
     /// Advance fixed 60 Hz simulation accumulator by `dt_us` microseconds.
@@ -112,16 +116,24 @@ impl ArcadeEngine {
         self.audio_events.clear();
 
         let cmd_start = self.cmd_buf.len();
-        if self.dirty_gpu {
+        let was_dirty = self.dirty_gpu;
+        if was_dirty {
             self.cmd_buf.push(CmdOp::UploadShaders as u8);
-            push_u32(&mut self.cmd_buf, VS_SRC.len() as u32);
-            push_u32(&mut self.cmd_buf, FS_SRC.len() as u32);
+            let vs_len = u32::try_from(VS_SRC.len()).map_err(|_| {
+                self.cmd_buf.clear();
+                RC_OVERFLOW
+            })?;
+            let fs_len = u32::try_from(FS_SRC.len()).map_err(|_| {
+                self.cmd_buf.clear();
+                RC_OVERFLOW
+            })?;
+            push_u32(&mut self.cmd_buf, vs_len);
+            push_u32(&mut self.cmd_buf, fs_len);
             self.cmd_buf.extend_from_slice(VS_SRC.as_bytes());
             self.cmd_buf.extend_from_slice(FS_SRC.as_bytes());
             for m in &self.meshes {
                 m.encode_upload(&mut self.cmd_buf);
             }
-            self.dirty_gpu = false;
         }
 
         let aspect = (self.width as f32) / (self.height.max(1) as f32);
@@ -134,16 +146,45 @@ impl ArcadeEngine {
         let hud_bytes = hud_json.len();
 
         if self.cmd_buf.len() > CMD_BUF_CAP {
+            self.dirty_gpu = was_dirty;
+            self.cmd_buf.clear();
             return Err(RC_OVERFLOW);
         }
+
+        let cmd_bytes_u32 = u32::try_from(cmd_bytes).map_err(|_| {
+            self.dirty_gpu = was_dirty;
+            self.cmd_buf.clear();
+            RC_OVERFLOW
+        })?;
+        let audio_count_u32 = u32::try_from(audio_count).map_err(|_| {
+            self.dirty_gpu = was_dirty;
+            self.cmd_buf.clear();
+            RC_OVERFLOW
+        })?;
+        let hud_offset_u32 = u32::try_from(hud_offset).map_err(|_| {
+            self.dirty_gpu = was_dirty;
+            self.cmd_buf.clear();
+            RC_OVERFLOW
+        })?;
+        let hud_bytes_u32 = u32::try_from(hud_bytes).map_err(|_| {
+            self.dirty_gpu = was_dirty;
+            self.cmd_buf.clear();
+            RC_OVERFLOW
+        })?;
+        let total_len_u32 = u32::try_from(self.cmd_buf.len()).map_err(|_| {
+            self.dirty_gpu = was_dirty;
+            self.cmd_buf.clear();
+            RC_OVERFLOW
+        })?;
+        self.dirty_gpu = false;
 
         let header = ArcadeHeader {
             magic: ARCADE_MAGIC,
             abi_version: ARCADE_ABI_VERSION,
-            cmd_bytes: cmd_bytes as u32,
-            audio_event_count: audio_count as u32,
-            hud_offset: hud_offset as u32,
-            hud_bytes: hud_bytes as u32,
+            cmd_bytes: cmd_bytes_u32,
+            audio_event_count: audio_count_u32,
+            hud_offset: hud_offset_u32,
+            hud_bytes: hud_bytes_u32,
             flags: self.game.header_flags(),
             draw_calls,
         };
@@ -160,7 +201,7 @@ impl ArcadeEngine {
         for (i, w) in words.iter().enumerate() {
             self.cmd_buf[i * 4..(i + 1) * 4].copy_from_slice(&w.to_le_bytes());
         }
-        Ok(self.cmd_buf.len() as u32)
+        Ok(total_len_u32)
     }
 }
 
@@ -716,5 +757,15 @@ mod tests {
         pr.victory = false;
         out.clear();
         assert!(pr.emit_draw_commands(&mut out, 16.0 / 9.0) > 0);
+    }
+
+    #[test]
+    fn cmd_ptr_is_null_before_render_and_non_null_after() {
+        let mut e = ArcadeEngine::new(GAME_ID_EFFECTS, 20_809, 800, 600, 0)
+            .unwrap_or_else(|err| panic!("init failed: {err}"));
+        assert!(e.cmd_ptr().is_null());
+        let len = e.render().unwrap_or_else(|err| panic!("render: {err}"));
+        assert!(len > HEADER_SIZE as u32);
+        assert!(!e.cmd_ptr().is_null());
     }
 }
