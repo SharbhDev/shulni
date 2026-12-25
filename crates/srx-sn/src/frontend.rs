@@ -859,16 +859,16 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             col += 1;
             let mut s = String::new();
             let mut closed = false;
-            while i < bytes.len() {
-                let c = bytes[i] as char;
+            while let Some(c) = src[i..].chars().next() {
                 if c == '"' {
                     i += 1;
                     col += 1;
                     closed = true;
                     break;
                 }
-                if c == '\\' && i + 1 < bytes.len() {
-                    let esc = bytes[i + 1] as char;
+                if c == '\\'
+                    && let Some(esc) = src[i + 1..].chars().next()
+                {
                     let mapped = match esc {
                         'n' => '\n',
                         'r' => '\r',
@@ -878,8 +878,13 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                         other => other,
                     };
                     s.push(mapped);
-                    i += 2;
-                    col += 2;
+                    i += 1 + esc.len_utf8();
+                    if esc == '\n' {
+                        line += 1;
+                        col = 1;
+                    } else {
+                        col += 2;
+                    }
                 } else {
                     if c == '\n' {
                         line += 1;
@@ -888,7 +893,7 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                         col += 1;
                     }
                     s.push(c);
-                    i += 1;
+                    i += c.len_utf8();
                 }
             }
             if !closed {
@@ -1017,15 +1022,38 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             });
             continue;
         }
+        let bad_ch = src[i..].chars().next().unwrap_or(ch);
+        let bad_len = bad_ch.len_utf8();
+        let display_ch = if bad_ch.is_control()
+            || matches!(
+                bad_ch,
+                '\u{00AD}'
+                    | '\u{034F}'
+                    | '\u{061C}'
+                    | '\u{115F}'..='\u{1160}'
+                    | '\u{17B4}'..='\u{17B5}'
+                    | '\u{180E}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2060}'..='\u{206F}'
+                    | '\u{3164}'
+                    | '\u{FEFF}'
+                    | '\u{FFA0}'
+                    | '\u{E0000}'..='\u{E007F}'
+            ) {
+            bad_ch.escape_default().to_string()
+        } else {
+            bad_ch.to_string()
+        };
         errs.push(diag(
             "LEX_BAD_CHAR",
             file,
-            Span::with_bytes(span.line, span.col, line, start_byte, start_byte + 1),
+            Span::with_bytes(span.line, span.col, line, start_byte, start_byte + bad_len),
             "",
-            &format!("Unexpected character '{ch}'."),
+            &format!("Unexpected character '{display_ch}'."),
             FixKind::Mechanical,
         ));
-        i += 1;
+        i += bad_len;
         col += 1;
     }
 
@@ -3720,5 +3748,50 @@ fn fmt_expr(expr: &Expr, out: &mut String, indent: usize) {
             }
             out.push('}');
         }
+    }
+}
+
+#[cfg(test)]
+mod utf8_lex_tests {
+    use super::{Expr, Stmt, format_module, parse_module};
+
+    #[test]
+    fn utf8_string_literals_round_trip_without_mojibake() {
+        let src = "fn greet() -> Str {\n    \"café — नमस्ते\"\n}\n";
+        let Ok(module) = parse_module("utf8.sn", src) else {
+            panic!("valid utf-8 string literal must parse");
+        };
+        let Some(func) = module.functions.first() else {
+            panic!("expected function");
+        };
+        let Some(Stmt::Expr(Expr::Str(lit, _))) = func.body.first() else {
+            panic!("expected string expression");
+        };
+        assert_eq!(lit, "café — नमस्ते");
+
+        let formatted = format_module(&module);
+        assert!(formatted.contains("\"café — नमस्ते\""));
+        let Ok(reparsed) = parse_module("utf8.sn", &formatted) else {
+            panic!("formatted utf-8 module must reparse");
+        };
+        assert_eq!(reparsed.functions.len(), 1);
+    }
+
+    #[test]
+    fn multibyte_bad_char_emits_single_valid_utf8_span_and_escapes_invisible() {
+        let src = "fn f() -> U64 { €\u{202E} }\n";
+        let Err(diags) = parse_module("bad.sn", src) else {
+            panic!("unexpected multibyte chars must fail lexing");
+        };
+        assert_eq!(diags.len(), 2);
+        assert_eq!(diags[0].code, "LEX_BAD_CHAR");
+        assert_eq!(&src[diags[0].span.start_byte..diags[0].span.end_byte], "€");
+        assert_eq!(diags[1].code, "LEX_BAD_CHAR");
+        assert_eq!(
+            &src[diags[1].span.start_byte..diags[1].span.end_byte],
+            "\u{202E}"
+        );
+        assert!(!diags[1].message.contains('\u{202E}'));
+        assert!(diags[1].message.contains("\\u{202e}"));
     }
 }
