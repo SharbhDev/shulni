@@ -30,17 +30,16 @@ on:
       - ".github/workflows/website.yml"
   workflow_dispatch:
   repository_dispatch:
-    types: [sharbh-fonts-updated]
-
-concurrency:
-  group: website
-  cancel-in-progress: false
+    types: [sharbh-fonts-updated, sharbh-brand-updated]
 
 permissions:
   contents: read
 
 jobs:
   build:
+    concurrency:
+      group: website-build-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -155,6 +154,9 @@ jobs:
 
   deploy:
     needs: [build]
+    concurrency:
+      group: website-deploy
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     environment:
       name: website

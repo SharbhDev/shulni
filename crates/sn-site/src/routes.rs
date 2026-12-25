@@ -1329,7 +1329,7 @@ fn render_home(
 
     format!(
         "<section class=\"hero-center\">\n\
-<img class=\"hero-mark\" src=\"{}\" alt=\"Shulni geometric mark\" width=\"76\" height=\"76\">\n\
+<img class=\"hero-mark\" src=\"{}\" alt=\"Shulni Hybrid Wave 5 + Cobra emblem\" width=\"76\" height=\"76\">\n\
 <div class=\"hero-pills\"><span class=\"eyebrow\">{}</span><span class=\"status-pill status-pill--info\"><span class=\"beacon-dot\"></span>v{} &middot; {}</span></div>\n\
 <h1 class=\"gradient-text\">{}</h1>\n\
 <p class=\"lead\">{}</p>\n\
@@ -1466,7 +1466,7 @@ fn render_home(
 <span class=\"cli-line\"><span class=\"cli-cmd\">cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn &amp;&amp; cargo run -p srx-sn -- fix --json crates/srx-sn/probes/blood/main.sn</span></span>\n\
 <span class=\"cli-line\"><span class=\"cli-cmd\">cargo xtask verify stdlib --summary &amp;&amp; cargo xtask site check</span></span></code></pre></div>\
 </div></section>\n",
-        html_escape(&resolver.asset("brand/mark.svg")),
+        html_escape(&resolver.asset("brand/icon.jpg")),
         html_escape(&m.hero_eyebrow),
         html_escape(&data.version),
         html_escape(&m.maturity),
