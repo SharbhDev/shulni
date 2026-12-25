@@ -1613,6 +1613,7 @@ pub fn lower_and_check_with_config(
         let mut next_val = 0u32;
         let mut let_candidates: Vec<(String, Span, IrTy)> = Vec::new();
         let fn_ret_ir = IrTy::from_surface(&f.ret_ty);
+        let fn_ret_is_secret = f.ret_ty.contains_secret();
         for p in &f.params {
             if matches!(IrTy::from_surface(&p.ty), IrTy::LockGuard)
                 && let Some(ls) = lock_scopes.last_mut()
@@ -1765,6 +1766,7 @@ pub fn lower_and_check_with_config(
                     &module.file,
                     &f.name,
                     &fn_ret_ir,
+                    fn_ret_is_secret,
                     &secrets,
                     &ref_params,
                     &mut fb_locks,
@@ -1854,7 +1856,8 @@ pub fn lower_and_check_with_config(
             );
         }
 
-        for st in &f.body {
+        let body_len = f.body.len();
+        for (st_idx, st) in f.body.iter().enumerate() {
             match st {
                 Stmt::Let {
                     name,
@@ -1900,6 +1903,7 @@ pub fn lower_and_check_with_config(
                         &module.file,
                         &f.name,
                         &fn_ret_ir,
+                        fn_ret_is_secret,
                         &secrets,
                         &ref_params,
                         &mut lock_scopes,
@@ -1962,6 +1966,7 @@ pub fn lower_and_check_with_config(
                         &module.file,
                         &f.name,
                         &fn_ret_ir,
+                        fn_ret_is_secret,
                         &secrets,
                         &ref_params,
                         &mut lock_scopes,
@@ -2015,6 +2020,7 @@ pub fn lower_and_check_with_config(
                         &module.file,
                         &f.name,
                         &fn_ret_ir,
+                        fn_ret_is_secret,
                         &secrets,
                         &ref_params,
                         &mut lock_scopes,
@@ -2033,6 +2039,7 @@ pub fn lower_and_check_with_config(
                         &module.file,
                         &f.name,
                         &fn_ret_ir,
+                        fn_ret_is_secret,
                         &secrets,
                         &ref_params,
                         &mut lock_scopes,
@@ -2047,6 +2054,7 @@ pub fn lower_and_check_with_config(
                         &mut errs,
                     );
                     if secrets.contains(name)
+                        || expr_contains_secret(index, &secrets, &locals_scope, &ty_ctx)
                         || expr_contains_secret(value, &secrets, &locals_scope, &ty_ctx)
                     {
                         errs.push(make_diag(
@@ -2055,7 +2063,7 @@ pub fn lower_and_check_with_config(
                             *span,
                             &f.name,
                             format!(
-                                "Indexing or assigning Secret<T> variable '{name}' is forbidden (SN-INV-01)."
+                                "Indexing or assigning Secret<T> variable '{name}' or using a Secret<T> index is forbidden (SN-INV-01)."
                             ),
                             FixKind::PqcUnsafe,
                         ));
@@ -2067,6 +2075,7 @@ pub fn lower_and_check_with_config(
                         &module.file,
                         &f.name,
                         &fn_ret_ir,
+                        fn_ret_is_secret,
                         &secrets,
                         &ref_params,
                         &mut lock_scopes,
@@ -2098,6 +2107,7 @@ pub fn lower_and_check_with_config(
                         &module.file,
                         &f.name,
                         &fn_ret_ir,
+                        fn_ret_is_secret,
                         &mut nested_secrets,
                         &ref_params,
                         &mut lock_scopes,
@@ -2126,6 +2136,7 @@ pub fn lower_and_check_with_config(
                         &module.file,
                         &f.name,
                         &fn_ret_ir,
+                        fn_ret_is_secret,
                         &secrets,
                         &ref_params,
                         &mut lock_scopes,
@@ -2144,6 +2155,7 @@ pub fn lower_and_check_with_config(
                         &module.file,
                         &f.name,
                         &fn_ret_ir,
+                        fn_ret_is_secret,
                         &secrets,
                         &ref_params,
                         &mut lock_scopes,
@@ -2187,6 +2199,7 @@ pub fn lower_and_check_with_config(
                         &module.file,
                         &f.name,
                         &fn_ret_ir,
+                        fn_ret_is_secret,
                         &mut loop_secrets,
                         &ref_params,
                         &mut lock_scopes,
@@ -2203,13 +2216,27 @@ pub fn lower_and_check_with_config(
                     lock_scopes.pop();
                     locals_scope.pop();
                 }
-                Stmt::Return { value, .. } => {
+                Stmt::Return { value, span } => {
                     if let Some(e) = value {
+                        if !fn_ret_is_secret
+                            && expr_contains_secret(e, &secrets, &locals_scope, &ty_ctx)
+                        {
+                            errs.push(make_diag(
+                                "SN_INV_01",
+                                &module.file,
+                                *span,
+                                &f.name,
+                                "Returning Secret<T> from a non-secret function is forbidden (SN-INV-01)."
+                                    .to_owned(),
+                                FixKind::PqcUnsafe,
+                            ));
+                        }
                         check_expr(
                             e,
                             &module.file,
                             &f.name,
                             &fn_ret_ir,
+                            fn_ret_is_secret,
                             &secrets,
                             &ref_params,
                             &mut lock_scopes,
@@ -2236,11 +2263,27 @@ pub fn lower_and_check_with_config(
                     ));
                 }
                 Stmt::Expr(e) => {
+                    if st_idx + 1 == body_len
+                        && !matches!(fn_ret_ir, IrTy::Unit)
+                        && !fn_ret_is_secret
+                        && expr_contains_secret(e, &secrets, &locals_scope, &ty_ctx)
+                    {
+                        errs.push(make_diag(
+                            "SN_INV_01",
+                            &module.file,
+                            span_of_expr(e),
+                            &f.name,
+                            "Returning Secret<T> from a non-secret function is forbidden (SN-INV-01)."
+                                .to_owned(),
+                            FixKind::PqcUnsafe,
+                        ));
+                    }
                     check_expr(
                         e,
                         &module.file,
                         &f.name,
                         &fn_ret_ir,
+                        fn_ret_is_secret,
                         &secrets,
                         &ref_params,
                         &mut lock_scopes,
@@ -3057,6 +3100,7 @@ fn check_nested_stmts(
     file: &str,
     fn_name: &str,
     fn_ret_ty: &IrTy,
+    fn_ret_is_secret: bool,
     secrets: &mut BTreeSet<String>,
     ref_params: &BTreeMap<String, bool>,
     lock_scopes: &mut Vec<BTreeSet<String>>,
@@ -3116,6 +3160,7 @@ fn check_nested_stmts(
                     file,
                     fn_name,
                     fn_ret_ty,
+                    fn_ret_is_secret,
                     secrets,
                     ref_params,
                     lock_scopes,
@@ -3171,6 +3216,7 @@ fn check_nested_stmts(
                     file,
                     fn_name,
                     fn_ret_ty,
+                    fn_ret_is_secret,
                     secrets,
                     ref_params,
                     lock_scopes,
@@ -3224,6 +3270,7 @@ fn check_nested_stmts(
                     file,
                     fn_name,
                     fn_ret_ty,
+                    fn_ret_is_secret,
                     secrets,
                     ref_params,
                     lock_scopes,
@@ -3242,6 +3289,7 @@ fn check_nested_stmts(
                     file,
                     fn_name,
                     fn_ret_ty,
+                    fn_ret_is_secret,
                     secrets,
                     ref_params,
                     lock_scopes,
@@ -3256,6 +3304,7 @@ fn check_nested_stmts(
                     errs,
                 );
                 if secrets.contains(name)
+                    || expr_contains_secret(index, secrets, locals_scope, ty_ctx)
                     || expr_contains_secret(value, secrets, locals_scope, ty_ctx)
                 {
                     errs.push(make_diag(
@@ -3264,7 +3313,7 @@ fn check_nested_stmts(
                         *span,
                         fn_name,
                         format!(
-                            "Indexing or assigning Secret<T> variable '{name}' is forbidden (SN-INV-01)."
+                            "Indexing or assigning Secret<T> variable '{name}' or using a Secret<T> index is forbidden (SN-INV-01)."
                         ),
                         FixKind::PqcUnsafe,
                     ));
@@ -3276,6 +3325,7 @@ fn check_nested_stmts(
                     file,
                     fn_name,
                     fn_ret_ty,
+                    fn_ret_is_secret,
                     secrets,
                     ref_params,
                     lock_scopes,
@@ -3307,6 +3357,7 @@ fn check_nested_stmts(
                     file,
                     fn_name,
                     fn_ret_ty,
+                    fn_ret_is_secret,
                     &mut loop_secrets,
                     ref_params,
                     lock_scopes,
@@ -3335,6 +3386,7 @@ fn check_nested_stmts(
                     file,
                     fn_name,
                     fn_ret_ty,
+                    fn_ret_is_secret,
                     secrets,
                     ref_params,
                     lock_scopes,
@@ -3353,6 +3405,7 @@ fn check_nested_stmts(
                     file,
                     fn_name,
                     fn_ret_ty,
+                    fn_ret_is_secret,
                     secrets,
                     ref_params,
                     lock_scopes,
@@ -3396,6 +3449,7 @@ fn check_nested_stmts(
                     file,
                     fn_name,
                     fn_ret_ty,
+                    fn_ret_is_secret,
                     &mut loop_secrets,
                     ref_params,
                     lock_scopes,
@@ -3412,13 +3466,25 @@ fn check_nested_stmts(
                 lock_scopes.pop();
                 locals_scope.pop();
             }
-            Stmt::Return { value, .. } => {
+            Stmt::Return { value, span } => {
                 if let Some(e) = value {
+                    if !fn_ret_is_secret && expr_contains_secret(e, secrets, locals_scope, ty_ctx) {
+                        errs.push(make_diag(
+                            "SN_INV_01",
+                            file,
+                            *span,
+                            fn_name,
+                            "Returning Secret<T> from a non-secret function is forbidden (SN-INV-01)."
+                                .to_owned(),
+                            FixKind::PqcUnsafe,
+                        ));
+                    }
                     check_expr(
                         e,
                         file,
                         fn_name,
                         fn_ret_ty,
+                        fn_ret_is_secret,
                         secrets,
                         ref_params,
                         lock_scopes,
@@ -3452,6 +3518,7 @@ fn check_nested_stmts(
                     file,
                     fn_name,
                     fn_ret_ty,
+                    fn_ret_is_secret,
                     secrets,
                     ref_params,
                     lock_scopes,
@@ -3476,6 +3543,7 @@ fn check_expr(
     file: &str,
     fn_name: &str,
     fn_ret_ty: &IrTy,
+    fn_ret_is_secret: bool,
     secrets: &BTreeSet<String>,
     ref_params: &BTreeMap<String, bool>,
     lock_scopes: &mut Vec<BTreeSet<String>>,
@@ -3653,6 +3721,7 @@ fn check_expr(
                     file,
                     fn_name,
                     fn_ret_ty,
+                    fn_ret_is_secret,
                     secrets,
                     ref_params,
                     lock_scopes,
@@ -3704,6 +3773,7 @@ fn check_expr(
                 file,
                 fn_name,
                 fn_ret_ty,
+                fn_ret_is_secret,
                 secrets,
                 ref_params,
                 lock_scopes,
@@ -3723,6 +3793,7 @@ fn check_expr(
                     file,
                     fn_name,
                     fn_ret_ty,
+                    fn_ret_is_secret,
                     secrets,
                     ref_params,
                     lock_scopes,
@@ -3744,6 +3815,7 @@ fn check_expr(
                 file,
                 fn_name,
                 fn_ret_ty,
+                fn_ret_is_secret,
                 secrets,
                 ref_params,
                 lock_scopes,
@@ -3763,13 +3835,16 @@ fn check_expr(
             index,
             span,
         } => {
-            if expr_contains_secret(target, secrets, locals_scope, ty_ctx) {
+            if expr_contains_secret(target, secrets, locals_scope, ty_ctx)
+                || expr_contains_secret(index, secrets, locals_scope, ty_ctx)
+            {
                 errs.push(make_diag(
                     "SN_INV_01",
                     file,
                     *span,
                     fn_name,
-                    "Indexing or slicing Secret<T> is forbidden (SN-INV-01).".to_owned(),
+                    "Indexing or slicing Secret<T> or indexing by Secret<T> is forbidden (SN-INV-01)."
+                        .to_owned(),
                     FixKind::PqcUnsafe,
                 ));
             }
@@ -3778,6 +3853,7 @@ fn check_expr(
                 file,
                 fn_name,
                 fn_ret_ty,
+                fn_ret_is_secret,
                 secrets,
                 ref_params,
                 lock_scopes,
@@ -3796,6 +3872,7 @@ fn check_expr(
                 file,
                 fn_name,
                 fn_ret_ty,
+                fn_ret_is_secret,
                 secrets,
                 ref_params,
                 lock_scopes,
@@ -3827,6 +3904,7 @@ fn check_expr(
                     file,
                     fn_name,
                     fn_ret_ty,
+                    fn_ret_is_secret,
                     secrets,
                     ref_params,
                     lock_scopes,
@@ -3858,6 +3936,7 @@ fn check_expr(
                 file,
                 fn_name,
                 fn_ret_ty,
+                fn_ret_is_secret,
                 secrets,
                 ref_params,
                 lock_scopes,
@@ -3902,6 +3981,7 @@ fn check_expr(
                     file,
                     fn_name,
                     fn_ret_ty,
+                    fn_ret_is_secret,
                     secrets,
                     ref_params,
                     lock_scopes,
@@ -3944,6 +4024,7 @@ fn check_expr(
                 file,
                 fn_name,
                 fn_ret_ty,
+                fn_ret_is_secret,
                 secrets,
                 ref_params,
                 lock_scopes,
@@ -3962,6 +4043,7 @@ fn check_expr(
                 file,
                 fn_name,
                 fn_ret_ty,
+                fn_ret_is_secret,
                 secrets,
                 ref_params,
                 lock_scopes,
@@ -3992,6 +4074,7 @@ fn check_expr(
                 file,
                 fn_name,
                 fn_ret_ty,
+                fn_ret_is_secret,
                 secrets,
                 ref_params,
                 lock_scopes,
@@ -4041,6 +4124,7 @@ fn check_expr(
                 file,
                 fn_name,
                 fn_ret_ty,
+                fn_ret_is_secret,
                 secrets,
                 ref_params,
                 lock_scopes,
@@ -4100,6 +4184,7 @@ fn check_expr(
                 file,
                 fn_name,
                 fn_ret_ty,
+                fn_ret_is_secret,
                 secrets,
                 ref_params,
                 lock_scopes,
@@ -4135,6 +4220,7 @@ fn check_expr(
                 file,
                 fn_name,
                 fn_ret_ty,
+                fn_ret_is_secret,
                 secrets,
                 ref_params,
                 lock_scopes,
@@ -4156,6 +4242,7 @@ fn check_expr(
                 file,
                 fn_name,
                 fn_ret_ty,
+                fn_ret_is_secret,
                 &mut then_secrets,
                 ref_params,
                 lock_scopes,
@@ -4179,6 +4266,7 @@ fn check_expr(
                 file,
                 fn_name,
                 fn_ret_ty,
+                fn_ret_is_secret,
                 &mut else_secrets,
                 ref_params,
                 lock_scopes,
@@ -4204,6 +4292,7 @@ fn check_expr(
                 file,
                 fn_name,
                 fn_ret_ty,
+                fn_ret_is_secret,
                 &mut loop_secrets,
                 ref_params,
                 lock_scopes,
@@ -4241,6 +4330,7 @@ fn check_expr(
                 file,
                 fn_name,
                 fn_ret_ty,
+                fn_ret_is_secret,
                 secrets,
                 ref_params,
                 lock_scopes,
@@ -4280,6 +4370,7 @@ fn check_expr(
                     file,
                     fn_name,
                     fn_ret_ty,
+                    fn_ret_is_secret,
                     secrets,
                     ref_params,
                     lock_scopes,
@@ -5084,6 +5175,7 @@ fn canonical_stmts(stmts: &[Stmt]) -> String {
             }
             Stmt::IndexAssign {
                 name,
+                fields,
                 index,
                 op,
                 value,
@@ -5091,6 +5183,10 @@ fn canonical_stmts(stmts: &[Stmt]) -> String {
             } => {
                 out.push_str("iasg:");
                 out.push_str(name);
+                for f in fields {
+                    out.push('.');
+                    out.push_str(f);
+                }
                 out.push('[');
                 canonical_expr(index, &mut out);
                 out.push(']');
@@ -7107,4 +7203,155 @@ fn tarjan_sccs(functions: &[FnIr]) -> Vec<Vec<String>> {
         }
     }
     st.sccs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frontend::parse_module;
+
+    fn lower_src(src: &str) -> Result<ModuleIr, Vec<Diagnostic>> {
+        let m = parse_module("ir_unit_test.sn", src)?;
+        lower_and_check(&m, src)
+    }
+
+    #[test]
+    fn rejects_secret_index_read_under_sn_inv_01() {
+        let src = concat!(
+            "pub fn lookup(table: [U64; 4], idx: Secret<U64>) -> U64 ! {} {\n",
+            "    table[idx]\n",
+            "}\n",
+        );
+        let err = match lower_src(src) {
+            Ok(_) => panic!("expected SN_INV_01 for secret array index read"),
+            Err(errs) => errs,
+        };
+        assert!(
+            err.iter().any(|d| d.code == "SN_INV_01"),
+            "expected SN_INV_01, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_secret_index_assign_top_level_and_nested_under_sn_inv_01() {
+        let top_src = concat!(
+            "pub fn write_top(table: &mut [U64; 4], idx: Secret<U64>) -> Unit ! {} {\n",
+            "    table[idx] = 1\n",
+            "}\n",
+        );
+        let top_err = match lower_src(top_src) {
+            Ok(_) => panic!("expected SN_INV_01 for top-level secret index assign"),
+            Err(errs) => errs,
+        };
+        assert!(
+            top_err.iter().any(|d| d.code == "SN_INV_01"),
+            "expected SN_INV_01, got: {top_err:?}"
+        );
+
+        let nested_src = concat!(
+            "pub fn write_nested(table: &mut [U64; 4], idx: Secret<U64>, cond: Bool) -> Unit ! {} {\n",
+            "    if cond {\n",
+            "        table[idx] = 1\n",
+            "    }\n",
+            "}\n",
+        );
+        let nested_err = match lower_src(nested_src) {
+            Ok(_) => panic!("expected SN_INV_01 for nested secret index assign"),
+            Err(errs) => errs,
+        };
+        assert!(
+            nested_err.iter().any(|d| d.code == "SN_INV_01"),
+            "expected SN_INV_01, got: {nested_err:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_returning_secret_from_non_secret_function() {
+        let explicit_ret = concat!(
+            "pub fn leak_ret(s: Secret<U64>) -> U64 ! {} {\n",
+            "    return s\n",
+            "}\n",
+        );
+        let ret_err = match lower_src(explicit_ret) {
+            Ok(_) => panic!("expected SN_INV_01 for explicit secret return"),
+            Err(errs) => errs,
+        };
+        assert!(
+            ret_err.iter().any(|d| d.code == "SN_INV_01"),
+            "expected SN_INV_01, got: {ret_err:?}"
+        );
+
+        let nested_ret = concat!(
+            "pub fn leak_nested(s: Secret<U64>, cond: Bool) -> U64 ! {} {\n",
+            "    if cond {\n",
+            "        return s\n",
+            "    }\n",
+            "    0\n",
+            "}\n",
+        );
+        let nested_err = match lower_src(nested_ret) {
+            Ok(_) => panic!("expected SN_INV_01 for nested secret return"),
+            Err(errs) => errs,
+        };
+        assert!(
+            nested_err.iter().any(|d| d.code == "SN_INV_01"),
+            "expected SN_INV_01, got: {nested_err:?}"
+        );
+
+        let tail_ret = concat!(
+            "pub fn leak_tail(s: Secret<U64>) -> U64 ! {} {\n",
+            "    s\n",
+            "}\n",
+        );
+        let tail_err = match lower_src(tail_ret) {
+            Ok(_) => panic!("expected SN_INV_01 for tail secret return"),
+            Err(errs) => errs,
+        };
+        assert!(
+            tail_err.iter().any(|d| d.code == "SN_INV_01"),
+            "expected SN_INV_01, got: {tail_err:?}"
+        );
+
+        let ok_ct = concat!(
+            "pub fn check_ct(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool ! {} {\n",
+            "    return ct_eq(a, b)\n",
+            "}\n",
+        );
+        assert!(lower_src(ok_ct).is_ok());
+
+        let ok_secret_ret = concat!(
+            "pub fn pass_through(s: Secret<U64>) -> Secret<U64> ! {} {\n",
+            "    return s\n",
+            "}\n",
+        );
+        assert!(lower_src(ok_secret_ret).is_ok());
+    }
+
+    #[test]
+    fn index_assign_field_path_changes_body_hash() {
+        let src_a = concat!(
+            "struct Pair { a: [U64; 2], b: [U64; 2] }\n",
+            "pub fn set_slot(p: &mut Pair) -> Unit ! {} {\n",
+            "    p.a[0] = 1\n",
+            "}\n",
+        );
+        let src_b = concat!(
+            "struct Pair { a: [U64; 2], b: [U64; 2] }\n",
+            "pub fn set_slot(p: &mut Pair) -> Unit ! {} {\n",
+            "    p.b[0] = 1\n",
+            "}\n",
+        );
+        let ir_a = match lower_src(src_a) {
+            Ok(ir) => ir,
+            Err(errs) => panic!("unexpected error lowering src_a: {errs:?}"),
+        };
+        let ir_b = match lower_src(src_b) {
+            Ok(ir) => ir,
+            Err(errs) => panic!("unexpected error lowering src_b: {errs:?}"),
+        };
+        assert_ne!(
+            ir_a.functions[0].body_hash, ir_b.functions[0].body_hash,
+            "body_hash must distinguish field paths on indexed assignments"
+        );
+    }
 }
