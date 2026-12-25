@@ -139,6 +139,13 @@ fn zeroize_poly(p: &mut Poly) {
     let _ = black_box(p);
 }
 
+fn zeroize_i32_poly(p: &mut [i32; N]) {
+    for c in p.iter_mut() {
+        *c = 0;
+    }
+    let _ = black_box(p);
+}
+
 fn zeroize_polys<const M: usize>(ps: &mut [Poly; M]) {
     for p in ps.iter_mut() {
         zeroize_poly(p);
@@ -756,6 +763,9 @@ pub fn mldsa65_sign_deterministic(
     if ctx.len() > MLDSA65_MAX_CTX_BYTES {
         return Err(CryptoError::InvalidDomainTag);
     }
+    if is_all_zero(sk) {
+        return Err(CryptoError::VerificationFailed);
+    }
 
     let mut rho = [0u8; RHO_BYTES];
     let mut k_key = [0u8; KEY_BYTES];
@@ -912,7 +922,9 @@ pub fn mldsa65_sign_deterministic(
                 r0_r[j] = decompose(d).1;
             }
             zeroize_poly(&mut cs2_r);
-            if poly_norm_i32_exceeds(&r0_r, GAMMA2 - BETA) {
+            let r0_exceeds = poly_norm_i32_exceeds(&r0_r, GAMMA2 - BETA);
+            zeroize_i32_poly(&mut r0_r);
+            if r0_exceeds {
                 zeroize_poly(&mut w_minus_cs2);
                 row_ok = false;
                 break;
@@ -974,6 +986,9 @@ pub fn mldsa65_verify(
 ) -> Result<(), CryptoError> {
     if ctx.len() > MLDSA65_MAX_CTX_BYTES {
         return Err(CryptoError::InvalidDomainTag);
+    }
+    if is_all_zero(vk) || is_all_zero(sig) {
+        return Err(CryptoError::VerificationFailed);
     }
 
     let mut rho = [0u8; RHO_BYTES];
@@ -1217,4 +1232,39 @@ pub fn compsig_verify_with_oid(
 ) -> Result<(), CryptoError> {
     validate_compsig_oid(oid)?;
     compsig_verify(vk, msg, ctx, sig)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_all_zero_secret_key_public_key_and_signature() {
+        let zero_sk = [0u8; MLDSA65_SK_BYTES];
+        let zero_vk = [0u8; MLDSA65_VK_BYTES];
+        let zero_sig = [0u8; MLDSA65_SIG_BYTES];
+        let rnd = [0u8; MLDSA65_RND_BYTES];
+
+        assert_eq!(
+            mldsa65_sign_deterministic(&zero_sk, b"msg", b"ctx", &rnd),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert_eq!(
+            mldsa65_verify(&zero_vk, b"msg", b"ctx", &zero_sig),
+            Err(CryptoError::VerificationFailed)
+        );
+        let (vk, sk) = mldsa65_keygen_deterministic(&[0x42u8; MLDSA65_SEED_BYTES]);
+        assert_eq!(
+            mldsa65_verify(&vk, b"msg", b"ctx", &zero_sig),
+            Err(CryptoError::VerificationFailed)
+        );
+        let sig = mldsa65_sign_deterministic(&sk, b"msg", b"ctx", &rnd);
+        assert!(sig.is_ok());
+        if let Ok(valid_sig) = sig {
+            assert_eq!(
+                mldsa65_verify(&zero_vk, b"msg", b"ctx", &valid_sig),
+                Err(CryptoError::VerificationFailed)
+            );
+        }
+    }
 }
