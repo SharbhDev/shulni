@@ -7,6 +7,20 @@ use srx_sn::{c11, cas, check_source};
 
 pub const MAX_INPUT_BYTES: usize = 16_384;
 
+fn has_disallowed_source_char(src: &str) -> bool {
+    src.chars().any(|c| {
+        c == '\0'
+            || matches!(
+                c,
+                '\u{061C}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+    })
+}
+
 /// Event-driven compiler studio with a fixed input scratch buffer.
 #[derive(Debug, Clone)]
 pub struct CompilerStudio {
@@ -38,6 +52,13 @@ impl CompilerStudio {
     ///
     /// Returns `1` on compile success, `2` on expected diagnostic rejection, `0` on bad input.
     pub fn compile(&mut self, in_len: usize, out_mode: u32) -> u32 {
+        if out_mode > 3 {
+            self.output = b"Unsupported output mode (expected 0..=3).".to_vec();
+            self.status = "ERROR (unsupported output mode) · 0 Hz idle"
+                .as_bytes()
+                .to_vec();
+            return 0;
+        }
         if in_len > self.input.len() {
             self.output = b"Input exceeds 16384 B cap.".to_vec();
             self.status = "ERROR (input too large) · 0 Hz idle".as_bytes().to_vec();
@@ -48,6 +69,13 @@ impl CompilerStudio {
             self.status = "ERROR (invalid UTF-8) · 0 Hz idle".as_bytes().to_vec();
             return 0;
         };
+        if has_disallowed_source_char(src) {
+            self.output = b"Input contains disallowed NUL or BiDi control characters.".to_vec();
+            self.status = "ERROR (disallowed control character) · 0 Hz idle"
+                .as_bytes()
+                .to_vec();
+            return 0;
+        }
 
         let module_ir = match check_source("studio.sn", src) {
             Ok(ir) => ir,
@@ -264,5 +292,23 @@ mod tests {
         assert!(!js.contains("setInterval"));
         assert!(!js.contains("innerHTML"));
         assert!(!js.contains("eval("));
+    }
+
+    #[test]
+    fn rejects_unsupported_output_mode_nul_bytes_and_bidi_controls() {
+        let src = "pub fn ok(a: I64) -> I64 ! {} { a }\n";
+        let (rc_mode, out_mode, st_mode) = run_snippet(src, 99);
+        assert_eq!(rc_mode, 0);
+        assert!(out_mode.contains("Unsupported output mode"));
+        assert!(st_mode.contains("ERROR"));
+
+        let (rc_nul, out_nul, _) = run_snippet("pub fn f() -> I64 ! {} { 0 }\0", 0);
+        assert_eq!(rc_nul, 0);
+        assert!(out_nul.contains("NUL or BiDi"));
+
+        let (rc_bidi, out_bidi, _) =
+            run_snippet("pub fn f() -> I64 ! {} { /* \u{202E} */ 0 }\n", 0);
+        assert_eq!(rc_bidi, 0);
+        assert!(out_bidi.contains("NUL or BiDi"));
     }
 }
