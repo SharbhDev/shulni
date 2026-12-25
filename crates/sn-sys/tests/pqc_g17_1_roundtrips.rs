@@ -12,15 +12,16 @@ use sn_sys::{
     CHACHA20_KEY_BYTES, CHACHA20_NONCE_BYTES, COMPSIG_KEYGEN_SEED_BYTES, COMPSIG_SIG_BYTES,
     COMPSIG_SIGN_RAND_BYTES, DTN_XWING_OVERHEAD_BYTES, ED25519_SEED_BYTES, MLDSA65_RND_BYTES,
     MLDSA65_SEED_BYTES, MLDSA65_VK_BYTES, MLKEM768_CT_BYTES, MLKEM768_EK_BYTES,
-    MLKEM768_ENCAP_SEED_BYTES, MLKEM768_SEED_BYTES, MLKEM768_SS_BYTES, X25519_KEY_BYTES,
-    XWING_ENCAP_SEED_BYTES, XWING_SEED_BYTES, compsig_keypair_from_seed64,
-    compsig_sign_deterministic, compsig_verify, dtn_xwing_open_into, dtn_xwing_seal_into,
-    ed25519_public_key, ed25519_sign, ed25519_verify, mldsa65_keygen_deterministic,
-    mldsa65_sign_deterministic, mldsa65_verify, mlkem768_decapsulate,
-    mlkem768_encapsulate_deterministic, mlkem768_keygen_deterministic, x25519, x25519_basepoint,
-    x25519_checked, x25519_mlkem768_client_decap, x25519_mlkem768_client_keygen_deterministic,
-    x25519_mlkem768_server_encap_deterministic, xchacha20_poly1305_open, xchacha20_poly1305_seal,
-    xwing_decapsulate, xwing_encapsulate_deterministic, xwing_keygen_deterministic,
+    MLKEM768_ENCAP_SEED_BYTES, MLKEM768_SEED_BYTES, MLKEM768_SS_BYTES, SLHDSA_SHAKE_192S_PK_BYTES,
+    SLHDSA_SHAKE_192S_SIG_BYTES, X25519_KEY_BYTES, XWING_ENCAP_SEED_BYTES, XWING_SEED_BYTES,
+    compsig_keypair_from_seed64, compsig_sign_deterministic, compsig_verify, dtn_xwing_open_into,
+    dtn_xwing_seal_into, ed25519_public_key, ed25519_sign, ed25519_verify,
+    mldsa65_keygen_deterministic, mldsa65_sign_deterministic, mldsa65_verify, mlkem768_decapsulate,
+    mlkem768_encapsulate_deterministic, mlkem768_keygen_deterministic, slhdsa_shake_192s_verify,
+    x25519, x25519_basepoint, x25519_checked, x25519_mlkem768_client_decap,
+    x25519_mlkem768_client_keygen_deterministic, x25519_mlkem768_server_encap_deterministic,
+    xchacha20_poly1305_open, xchacha20_poly1305_seal, xwing_decapsulate,
+    xwing_encapsulate_deterministic, xwing_keygen_deterministic,
 };
 
 #[derive(Clone, Copy)]
@@ -657,6 +658,111 @@ fn g17_1_openssl_differential_oracle_cross_check() -> Result<(), String> {
             .map_err(|_| "unexpected ML-DSA-65 sig length".to_owned())?;
         mldsa65_verify(&raw_vk, msg, &[], raw_sig)
             .map_err(|e| format!("sn-sys failed verifying OpenSSL ML-DSA-65 sig: {e:?}"))?;
+    }
+
+    // 5. SLH-DSA-SHAKE-192s (FIPS 205, OID 2.16.840.1.101.3.4.3.28) OpenSSL -> sn-sys verify.
+    if openssl_has_algo("-signature-algorithms", "SLH-DSA-SHAKE-192s") {
+        let sk_path = tmp.path.join("ossl_slhdsa_sk.pem");
+        let pk_der_path = tmp.path.join("ossl_slhdsa_pk.der");
+        let msg_path = tmp.path.join("ossl_slhdsa_msg.bin");
+        let sig_path = tmp.path.join("ossl_slhdsa_sig.bin");
+        let msg = b"shulni-g17-1-slhdsa-shake-192s-oracle";
+        let ctx = b"srx.g17.1";
+        fs::write(&msg_path, msg).map_err(|e| e.to_string())?;
+
+        let keygen = Command::new("openssl")
+            .args([
+                "genpkey",
+                "-algorithm",
+                "SLH-DSA-SHAKE-192s",
+                "-out",
+                &sk_path.to_string_lossy(),
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(
+            keygen.status.success(),
+            "openssl SLH-DSA-SHAKE-192s keygen failed: {}",
+            String::from_utf8_lossy(&keygen.stderr)
+        );
+        let pubout = Command::new("openssl")
+            .args([
+                "pkey",
+                "-in",
+                &sk_path.to_string_lossy(),
+                "-pubout",
+                "-outform",
+                "DER",
+                "-out",
+                &pk_der_path.to_string_lossy(),
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(pubout.status.success(), "openssl SLH-DSA pubout failed");
+        let spki = fs::read(&pk_der_path).map_err(|e| e.to_string())?;
+        const SLHDSA_SPKI_PREFIX: [u8; 18] = [
+            0x30, 0x40, 0x30, 0x0B, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03,
+            0x1C, 0x03, 0x31, 0x00,
+        ];
+        assert_eq!(
+            spki.len(),
+            SLHDSA_SPKI_PREFIX.len() + SLHDSA_SHAKE_192S_PK_BYTES,
+            "unexpected SLH-DSA-SHAKE-192s SPKI length"
+        );
+        assert_eq!(
+            &spki[..SLHDSA_SPKI_PREFIX.len()],
+            &SLHDSA_SPKI_PREFIX,
+            "SLH-DSA-SHAKE-192s SPKI OID mismatch"
+        );
+        let raw_pk: [u8; SLHDSA_SHAKE_192S_PK_BYTES] = spki[SLHDSA_SPKI_PREFIX.len()..]
+            .try_into()
+            .map_err(|_| "unexpected SLH-DSA pk length".to_owned())?;
+
+        let sign = Command::new("openssl")
+            .args([
+                "pkeyutl",
+                "-sign",
+                "-rawin",
+                "-inkey",
+                &sk_path.to_string_lossy(),
+                "-pkeyopt",
+                "context-string:srx.g17.1",
+                "-in",
+                &msg_path.to_string_lossy(),
+                "-out",
+                &sig_path.to_string_lossy(),
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(
+            sign.status.success(),
+            "openssl SLH-DSA-SHAKE-192s sign failed: {}",
+            String::from_utf8_lossy(&sign.stderr)
+        );
+        let sig_vec = fs::read(&sig_path).map_err(|e| e.to_string())?;
+        let raw_sig: [u8; SLHDSA_SHAKE_192S_SIG_BYTES] = sig_vec
+            .try_into()
+            .map_err(|_| "unexpected SLH-DSA sig length".to_owned())?;
+
+        slhdsa_shake_192s_verify(&raw_pk, msg, ctx, &raw_sig)
+            .map_err(|e| format!("sn-sys failed verifying OpenSSL SLH-DSA sig: {e:?}"))?;
+
+        let mut bad_msg = *msg;
+        bad_msg[0] ^= 0x01;
+        assert_eq!(
+            slhdsa_shake_192s_verify(&raw_pk, &bad_msg, ctx, &raw_sig),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert_eq!(
+            slhdsa_shake_192s_verify(&raw_pk, msg, b"wrong.ctx", &raw_sig),
+            Err(CryptoError::VerificationFailed)
+        );
+        let mut bad_sig = raw_sig;
+        bad_sig[bad_sig.len() - 1] ^= 0x01;
+        assert_eq!(
+            slhdsa_shake_192s_verify(&raw_pk, msg, ctx, &bad_sig),
+            Err(CryptoError::VerificationFailed)
+        );
     }
 
     let _ = MLKEM768_EK_BYTES;
