@@ -35,6 +35,9 @@ flowchart LR
 | **Agent Rules & Doors (`.agents/`)** | `cargo xtask agents render`, `cargo xtask agents check`. |
 | **Static Site (`sn-site`)** | `cargo xtask site check` (verifies `website` and `gh-pages`, gzip caps, `llms-full.txt`, STE-100 copy, zero broken links). |
 | **Cross-Repo ABI Seams (`abi/*.h`)** | Run `cargo xtask sn parity-lint`, `parity-proto`, `parity-sbc`, `parity-runtime`, and `bootstrap-stage2` from `SharbhDev/sharbh`. |
+| **`G2` Agentic Benchmark & `G15` Token Caps** | `cargo xtask g2 --count-bpe-only --model qwen2.5-coder:7b --srx-sn target/release/srx-sn`, `cargo xtask g2 --suite default\|edit-xyz --backend llama-server --grammar-sn --seeds 3`. |
+
+Agents inspect, repair, and connect to `srx-sn` with `srx-sn repo-map`, `srx-sn fix`, `srx-sn mcp`, and `--max-diagnostics` / `--no-diag-cap` (see [specs/sn.md](../specs/sn.md)).
 
 ## 3. Canonical `.agents/` Doors
 

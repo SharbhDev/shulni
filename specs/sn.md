@@ -211,6 +211,7 @@ Raw hashes never enter LLM-visible JSONL lines (prevents hash hallucination on `
 
 * **`fix_kind` values:** `mechanical`, `signature_widening`, `capability_change`, `contract_change`, `stale_handle`, `split_required`, `pqc_unsafe`.
 * **Safety rule:** Any `pqc_unsafe`, `capability_change`, `contract_change`, or `signature_widening` suggestion sets `auto_fixable: false` and `requires_human_approval: true`.
+* **Bounded diagnostic capping:** JSONL output caps at `8` diagnostics (`--max-diagnostics <n>`) and `4,096` bytes (`4 KiB`) by default. Pass `--no-diag-cap` or `--max-diagnostics 0` to disable count capping. When output exceeds either limit, `srx-sn` appends an `"op":"truncated"` sentinel record with `omitted`, `total`, `max_diagnostics`, `max_bytes`, and `note`.
 
 ---
 
@@ -221,15 +222,16 @@ Raw hashes never enter LLM-visible JSONL lines (prevents hash hallucination on `
 | Subcommand | Contract |
 | :--- | :--- |
 | `srx-sn fmt [--check] <path...>` | Formats `.sn` files canonically. `--check` exits `1` on diff without writes. |
-| `srx-sn check [--json] [--profile host\|rp2350] <path...>` | Runs `frontend` and `ir` checks (`SN-IR-01`..`05`). `--json` emits hash-free JSONL diagnostics with `@fn:k` handles. |
+| `srx-sn fix [--dry-run] [--json] <path...>` | Applies only `FixKind::Mechanical` edits atomically. Rejects signature, capability, contract, and secret edits. |
+| `srx-sn check [--json] [--profile host\|rp2350] [--max-diagnostics <n>] [--no-diag-cap] <path...>` | Runs `frontend` and `ir` checks (`SN-IR-01`..`05`). `--json` emits hash-free JSONL diagnostics with `@fn:k` handles. |
 | `srx-sn emit-c11 --out-dir <dir> --abi-dir <dir> [--profile host\|rp2350] [--contracts erase\|trap] [--trap-sink inline\|platform] [--emit-trap-shim] <path...>` | Emits ephemeral `.c`/`.map.yaml` v2 into `--out-dir` and `<crate>.h` into `--abi-dir`. Defaults to `--contracts=erase`; `--trap-sink` defaults to `platform` on `rp2350`. |
 | `srx-sn emit-wasm --out-dir <dir> [--profile host\|rp2350] [--contracts erase\|trap] [--preset sbc-tight\|desktop-cli] <path...>` | Emits linear-memory `wasm32` `.wasm`, `WASI 0.3` `.wit`, and `.wasm.map.yaml` into `--out-dir` (`Backend Tier 2`). |
-| `srx-sn pkg-check [--json] [--locked] [--profile host\|rp2350] <sn.toml>` | Loads package graph, checks visibility and cycles, and validates IR under target profile. |
+| `srx-sn pkg-check [--json] [--locked] [--profile host\|rp2350] [--max-diagnostics <n>] [--no-diag-cap] <sn.toml>` | Loads package graph, checks visibility and cycles, and validates IR under target profile. |
 | `srx-sn pkg-lock [--check] <sn.toml>` | Writes or verifies deterministic `SHA-256` `sn.lock`. |
 | `srx-sn pkg-emit-c11 [--locked] [--profile host\|rp2350] [--trap-sink inline\|platform] [--emit-trap-shim] --out-dir <dir> --abi-dir <dir> <sn.toml>` | Checks package, rejects `mod_tag_24` collisions, and emits strict ISO C11 plus `ModuleSeam` header. |
 | `srx-sn pkg-emit-wasm --out-dir <dir> [--locked] [--profile host\|rp2350] [--contracts erase\|trap] [--preset sbc-tight\|desktop-cli] <sn.toml>` | Checks a package (with optional `sn.lock` verification) and emits `Backend Tier 2` `.wasm`/`.wit` artifacts. |
 | `srx-sn cas-index [--profile host\|rp2350] --cache-dir <dir> --epoch <n> <path...>` | Rebuilds v3 lease sidecars under `--cache-dir/leases/`. |
-| `srx-sn cas-patch --cache-dir <dir> --epoch <n> (--handle <@fn:k> --patch-file <path> \| --batch-manifest <json>) [--lock-contracts] [--emit-candidate <path>] [--json]` | Verifies lease and optional contract lock before atomic `K <= 4` swap under file lock. `--emit-candidate` writes merged output without target edits. |
+| `srx-sn cas-patch --cache-dir <dir> --epoch <n> (--handle <@fn:k> --patch-file <path> \| --batch-manifest <json>) [--lock-contracts] [--emit-candidate <path>] [--json] [--max-diagnostics <n>] [--no-diag-cap]` | Verifies lease and optional contract lock before atomic `K <= 4` swap under file lock. `--emit-candidate` writes merged output without target edits. |
 | `srx-sn map-trap (--map <path> <--symbol <sym> \| --line <n>> \| --map-dir <dir> --fault <hex> --site <hex>)` | Maps a C11 trap symbol, line, or fault/site pair to `.sn` coordinates and scrubs secrets. |
 | `srx-sn stdlib-index [--max-tokens <n>]` | Prints the compact `sn-base`/`sn-sys` stdlib index and enforces the `<= 2,000`-token budget (`G15`). |
 | `srx-sn guide <topic>` | Prints a pull-only YAML guide card (`<= 400` tokens) with a runnable example; exits `3` with fuzzy hint on unknown topic. |
@@ -237,6 +239,8 @@ Raw hashes never enter LLM-visible JSONL lines (prevents hash hallucination on `
 | `srx-sn graph [--json] <path>` | Emits machine-readable types, effects, frames, and call edges. |
 | `srx-sn budget [--json] [--profile host\|rp2350] [--max-frame-bytes <n>] [--max-sram-bytes <n>] <path...>` | Emits advisory static SRAM and token estimates including `24 KiB` `CryptoArena`. |
 | `srx-sn fix-plan [--json] <path>` | Emits typed non-destructive repair plan JSON. |
+| `srx-sn repo-map [--json] [--seed <path>] [--max-tokens <n>] <path...>` | Builds a deterministic integer-ranked symbol map bounded by `--max-tokens`. |
+| `srx-sn mcp [--cache-dir <dir>]` | Runs the zero-dependency `stdio` JSON-RPC 2.0 MCP server with `K-INV-12` secret redaction and plain-English approval summaries. |
 
 * **Exit codes:** `0` = pass; `1` = syntax, type, effect, or contract check error; `2` = stale `edit-CAS` handle, `K > 4` rejection, or `--lock-contracts` drift; `3` = internal or I/O error.
 
