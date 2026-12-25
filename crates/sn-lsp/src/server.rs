@@ -10,6 +10,12 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
+/// Maximum number of simultaneously open documents tracked by [`LspServer`].
+pub const MAX_OPEN_DOCUMENTS: usize = 512;
+
+/// Maximum UTF-8 byte size permitted for a single open document buffer.
+pub const MAX_DOCUMENT_BYTES: usize = transport::MAX_LSP_MESSAGE_BYTES;
+
 /// In-memory and stdio-capable Shulni LSP server.
 #[derive(Debug)]
 pub struct LspServer {
@@ -261,6 +267,11 @@ impl LspServer {
                 ) else {
                     return Vec::new();
                 };
+                if text.len() > MAX_DOCUMENT_BYTES
+                    || (!self.docs.contains_key(uri) && self.docs.len() >= MAX_OPEN_DOCUMENTS)
+                {
+                    return Vec::new();
+                }
                 let version = td.get("version").and_then(Json::as_i64).unwrap_or(1);
                 let state = self.analyze(uri, version, text.to_owned());
                 let notif =
@@ -287,6 +298,9 @@ impl LspServer {
                 else {
                     return Vec::new();
                 };
+                if !self.docs.contains_key(uri) && self.docs.len() >= MAX_OPEN_DOCUMENTS {
+                    return Vec::new();
+                }
                 let mut current_text = self
                     .docs
                     .get(uri)
@@ -296,13 +310,20 @@ impl LspServer {
                     let Some(new_text) = ch.get("text").and_then(Json::as_str) else {
                         continue;
                     };
+                    if new_text.len() > MAX_DOCUMENT_BYTES {
+                        return Vec::new();
+                    }
                     let range = parse_range(ch.get("range"));
-                    current_text = analysis::apply_text_change(
+                    let next_text = analysis::apply_text_change(
                         &current_text,
                         range,
                         new_text,
                         self.position_encoding,
                     );
+                    if next_text.len() > MAX_DOCUMENT_BYTES {
+                        return Vec::new();
+                    }
+                    current_text = next_text;
                 }
                 let state = self.analyze(uri, version, current_text);
                 let notif =
@@ -326,6 +347,11 @@ impl LspServer {
                 let Some(text) = saved_text else {
                     return Vec::new();
                 };
+                if text.len() > MAX_DOCUMENT_BYTES
+                    || (!self.docs.contains_key(uri) && self.docs.len() >= MAX_OPEN_DOCUMENTS)
+                {
+                    return Vec::new();
+                }
                 let version = self.docs.get(uri).map(|d| d.version).unwrap_or(1);
                 let state = self.analyze(uri, version, text);
                 let notif =
@@ -624,7 +650,7 @@ fn publish_diagnostics(uri: &str, version: Option<i64>, diagnostics: Json) -> St
 
 #[cfg(test)]
 mod tests {
-    use super::fit_message_limit;
+    use super::{LspServer, MAX_DOCUMENT_BYTES, MAX_OPEN_DOCUMENTS, fit_message_limit};
     use crate::json::{self, Json};
     use crate::transport::MAX_LSP_MESSAGE_BYTES;
 
@@ -664,5 +690,43 @@ mod tests {
         let big = "x".repeat(MAX_LSP_MESSAGE_BYTES + 1);
         let id = Json::s("i".repeat(MAX_LSP_MESSAGE_BYTES));
         assert_eq!(fit_message_limit(big, Some(&id)), None);
+    }
+
+    #[test]
+    fn did_open_enforces_open_document_cap_and_allows_updates() {
+        let mut srv = LspServer::default();
+        for i in 0..MAX_OPEN_DOCUMENTS {
+            let msg = format!(
+                r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"file:///d{i}.sn","version":1,"text":"pub fn f() -> U64 ! {{}} {{ 1 }}"}}}}}}"#
+            );
+            assert!(!srv.handle_message(&msg).is_empty());
+        }
+        assert_eq!(srv.docs.len(), MAX_OPEN_DOCUMENTS);
+        let overflow = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///overflow.sn","version":1,"text":"pub fn f() -> U64 ! {} { 1 }"}}}"#;
+        assert!(srv.handle_message(overflow).is_empty());
+        assert_eq!(srv.docs.len(), MAX_OPEN_DOCUMENTS);
+        assert!(!srv.docs.contains_key("file:///overflow.sn"));
+
+        let update_existing = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///d0.sn","version":2,"text":"pub fn f() -> U64 ! {} { 2 }"}}}"#;
+        assert!(!srv.handle_message(update_existing).is_empty());
+        assert_eq!(srv.docs.len(), MAX_OPEN_DOCUMENTS);
+    }
+
+    #[test]
+    fn did_change_rejects_buffer_growth_past_document_cap() {
+        let mut srv = LspServer::default();
+        let half = "a".repeat((MAX_DOCUMENT_BYTES / 2) + 16);
+        let open = format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"file:///grow.sn","version":1,"text":"{half}"}}}}}}"#
+        );
+        assert!(!srv.handle_message(&open).is_empty());
+        let grow = format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/didChange","params":{{"textDocument":{{"uri":"file:///grow.sn","version":2}},"contentChanges":[{{"range":{{"start":{{"line":0,"character":0}},"end":{{"line":0,"character":0}}}},"text":"{half}"}}]}}}}"#
+        );
+        assert!(srv.handle_message(&grow).is_empty());
+        assert_eq!(
+            srv.docs.get("file:///grow.sn").map(|d| d.text.len()),
+            Some(half.len())
+        );
     }
 }
