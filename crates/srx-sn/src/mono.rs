@@ -512,6 +512,10 @@ impl<'a> MonoCtx<'a> {
         span: Span,
         depth: usize,
     ) -> String {
+        if depth > MAX_MONO_DEPTH {
+            self.report_depth_once(span, || format!("struct '{}'", s_decl.name));
+            return s_decl.name.clone();
+        }
         let arg_key = args.iter().map(mangle_ty).collect::<Vec<_>>().join("__");
         let map_key = (s_decl.name.clone(), arg_key.clone());
         if let Some(existing) = self.done_structs.get(&map_key) {
@@ -560,6 +564,10 @@ impl<'a> MonoCtx<'a> {
         span: Span,
         depth: usize,
     ) -> String {
+        if depth > MAX_MONO_DEPTH {
+            self.report_depth_once(span, || format!("enum '{}'", e_decl.name));
+            return e_decl.name.clone();
+        }
         let arg_key = args.iter().map(mangle_ty).collect::<Vec<_>>().join("__");
         let map_key = (e_decl.name.clone(), arg_key.clone());
         if let Some(existing) = self.done_enums.get(&map_key) {
@@ -1123,6 +1131,13 @@ impl<'a> MonoCtx<'a> {
                             Vec::new()
                         };
                         if !e_args.is_empty() {
+                            if !self.validate_type_args(prefix, &e_decl.type_params, &e_args, *span)
+                            {
+                                for a in args.iter_mut() {
+                                    let _ = self.rewrite_expr(a, subst, scopes, None, depth);
+                                }
+                                return Ty::Named(prefix.to_owned());
+                            }
                             let concrete_enum =
                                 self.instantiate_enum(e_decl, &e_args, *span, depth + 1);
                             let vm = self
@@ -1240,6 +1255,12 @@ impl<'a> MonoCtx<'a> {
                         Vec::new()
                     };
                     if !s_args.is_empty() {
+                        if !self.validate_type_args(name, &s_decl.type_params, &s_args, *span) {
+                            for (_, fval) in fields.iter_mut() {
+                                let _ = self.rewrite_expr(fval, subst, scopes, None, depth);
+                            }
+                            return Ty::Named(name.clone());
+                        }
                         let concrete_s = self.instantiate_struct(s_decl, &s_args, *span, depth + 1);
                         let fmap = self
                             .concrete_struct_fields
@@ -1905,4 +1926,100 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, Vec<Diagnostic>> {
         functions: ctx.out_fns,
         impls: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod mono_validation_tests {
+    use super::monomorphize_module;
+    use crate::frontend::parse_module;
+
+    fn mono_err_codes(src: &str) -> Vec<String> {
+        let Ok(module) = parse_module("mono_val.sn", src) else {
+            panic!("test source must parse");
+        };
+        match monomorphize_module(&module) {
+            Ok(_) => Vec::new(),
+            Err(diags) => diags.into_iter().map(|d| d.code).collect(),
+        }
+    }
+
+    #[test]
+    fn struct_literal_turbofish_enforces_arity_and_bounds() {
+        let bad_arity = r#"
+struct Pair<A, B> {
+    a: A,
+    b: B,
+}
+
+fn make() -> U64 {
+    let _p = Pair::<U64> { a: 1, b: 2 };
+    0
+}
+"#;
+        let codes = mono_err_codes(bad_arity);
+        assert!(
+            codes.iter().any(|c| c == "GEN_ARITY"),
+            "expected GEN_ARITY, got {codes:?}"
+        );
+
+        let bad_bound = r#"
+interface Hashable {
+    fn tag(self: Self) -> U64;
+}
+
+struct Boxed<T: Hashable> {
+    v: T,
+}
+
+fn make() -> U64 {
+    let _b = Boxed::<U64> { v: 7 };
+    0
+}
+"#;
+        let codes = mono_err_codes(bad_bound);
+        assert!(
+            codes.iter().any(|c| c == "GEN_BOUND_UNSAT"),
+            "expected GEN_BOUND_UNSAT, got {codes:?}"
+        );
+    }
+
+    #[test]
+    fn enum_constructor_turbofish_enforces_arity_and_bounds() {
+        let bad_arity = r#"
+enum Either<L, R> {
+    Left(L),
+    Right(R),
+}
+
+fn make() -> U64 {
+    let _e = Either::<U64>::Left(1);
+    0
+}
+"#;
+        let codes = mono_err_codes(bad_arity);
+        assert!(
+            codes.iter().any(|c| c == "GEN_ARITY"),
+            "expected GEN_ARITY, got {codes:?}"
+        );
+
+        let bad_bound = r#"
+interface Hashable {
+    fn tag(self: Self) -> U64;
+}
+
+enum Holder<T: Hashable> {
+    One(T),
+}
+
+fn make() -> U64 {
+    let _h = Holder::<U64>::One(9);
+    0
+}
+"#;
+        let codes = mono_err_codes(bad_bound);
+        assert!(
+            codes.iter().any(|c| c == "GEN_BOUND_UNSAT"),
+            "expected GEN_BOUND_UNSAT, got {codes:?}"
+        );
+    }
 }
