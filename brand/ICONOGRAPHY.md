@@ -33,17 +33,17 @@ In classical Indian iconography (*Akasha Bhairava Kalpa*, *Shulini Kalpa*, Chola
 | Asset | Format & Ratio | Role & Clear-Space Rule |
 | :--- | :--- | :--- |
 | `./assets/hero.jpg` | JPEG, `16:9` | Official Shulni hero banner. Full container width, dark frame only. |
-| `./assets/foundry-hero.jpg` | JPEG, `16:9` | Register-A 3D emerald-obsidian and optical-glass foundry render. |
+| `./assets/foundry-hero.jpg` | JPEG, `16:9` | Floating crystal-serpent Foundry 3D sculpture: Trishula on top with emerald inlay, wide silver crescent moon, emerald crystal cobra (`Naga`), zero base. |
 | `./assets/lockup-dark.svg` | SVG, `520×128` | Horizontal crest and `SHULNI` wordmark lockup for dark backgrounds. |
 | `./assets/lockup-light.svg` | SVG, `520×128` | Horizontal crest and `SHULNI` wordmark lockup for light backgrounds. |
 | `./assets/face.jpg` | JPEG, `3:4` | Dark-oil close-up face card portrait. Centered portrait card. |
 | `./assets/trinity-banner.jpg` | JPEG, `16:9` | Sharbh Trika banner (`Shulni` viewer-left, `Sharbh` center, `Prangri` viewer-right). |
-| `./assets/social-banner.jpg` | JPEG, `16:9` | Social and OpenGraph banner (`1200×630` safe crop). |
-| `./assets/social-preview.png` | PNG, `1280×640` | GitHub repository social preview card. |
+| `./assets/social-banner.jpg` | JPEG, `16:9` | Legacy OpenGraph banner (`1200×630` safe crop). |
+| `./assets/social-preview.png` | PNG, `1280×640` | GitHub repository card and default `shulni.dev` OpenGraph image (`og:image` / `twitter:image`). |
 | `./assets/emblem.jpg` | JPEG, `1:1` | Detailed crest artwork (`96–160 px` with `20%` margin). |
-| `./assets/icon.jpg` | JPEG, `1:1` | App icon (`16`, `32`, `64`, `128`, `512 px`). |
-| `./assets/mark.svg` | SVG, `256×256` | Geometric mark: left emerald wing blades, right-biased Trishula, upright crescent moon. |
-| `./assets/mono.svg` | SVG, `256×256` | Monochrome `currentColor` tray and CLI badge mark (`20%` clear space, no glow `< 24 px`). |
+| `./assets/icon.jpg` | JPEG, `1:1` | Standardized 3D app and `shulni.dev` navbar icon cropped from `foundry-hero.jpg` (zero base, full wingtips). |
+| `./assets/mark.svg` | SVG, `256×256` | Pure-vector 3D faceted mark: Trishula on top with emerald inlay, wide silver crescent, emerald crystal cobra, left emerald wing blades, zero base. |
+| `./assets/mono.svg` | SVG, `256×256` | Monochrome `currentColor` tray and CLI badge mark (Trishula on top, crescent, cobra, zero base). |
 
 Platform-sized exports live in [brand/social/README.md](./social/README.md). Desktop, ultrawide, and mobile wallpapers live in [brand/wallpapers/README.md](./wallpapers/README.md). Print-flattened Register A vector masters (`mark-dark.svg`, `mark-light.svg`, `sticker-diecut.svg`) live in [brand/print/README.md](./print/README.md). Archived visual explorations stay in `brand/drafts/` (never linked in production pages).
 

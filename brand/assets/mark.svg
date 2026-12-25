@@ -1,68 +1,128 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Shulni geometric mark: left emerald wing blades, right-biased Trishula, and upright crescent moon">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Shulni 3D geometric mark: floating brushed-titanium Trishula on top with emerald inlay, wide upright silver crescent moon, faceted emerald crystal hooded cobra (Naga), and left emerald crystal wing blades">
   <defs>
     <linearGradient id="shulni-bg" x1="0%" y1="0%" x2="0%" y2="100%">
       <stop offset="0%" stop-color="#0B241A" />
       <stop offset="100%" stop-color="#05130D" />
     </linearGradient>
-    <linearGradient id="shulni-rim" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#6EE7B7" stop-opacity="0.72" />
-      <stop offset="50%" stop-color="#047857" stop-opacity="0.75" />
+    <linearGradient id="shulni-rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6EE7B7" stop-opacity="0.78" />
+      <stop offset="50%" stop-color="#047857" stop-opacity="0.72" />
       <stop offset="100%" stop-color="#0B241A" stop-opacity="0.65" />
     </linearGradient>
-    <radialGradient id="shulni-glow" cx="50%" cy="48%" r="46%">
-      <stop offset="0%" stop-color="#10B981" stop-opacity="0.24" />
-      <stop offset="58%" stop-color="#047857" stop-opacity="0.10" />
+    <radialGradient id="shulni-glow" cx="44%" cy="48%" r="48%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.28" />
+      <stop offset="58%" stop-color="#047857" stop-opacity="0.12" />
       <stop offset="100%" stop-color="#05130D" stop-opacity="0" />
     </radialGradient>
-    <linearGradient id="shulni-wing" x1="15%" y1="0%" x2="90%" y2="100%">
-      <stop offset="0%" stop-color="#A7F3D0" />
-      <stop offset="46%" stop-color="#10B981" />
-      <stop offset="100%" stop-color="#047857" />
+    <linearGradient id="sn-sthi" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="60%" stop-color="#E2E8F0" />
+      <stop offset="100%" stop-color="#CBD5E1" />
     </linearGradient>
-    <linearGradient id="shulni-steel" x1="0%" y1="0%" x2="0%" y2="100%">
+    <linearGradient id="sn-stlo" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#94A3B8" />
+      <stop offset="65%" stop-color="#64748B" />
+      <stop offset="100%" stop-color="#475569" />
+    </linearGradient>
+    <linearGradient id="sn-moon-hi" x1="0%" y1="0%" x2="0%" y2="100%">
       <stop offset="0%" stop-color="#FFFFFF" />
       <stop offset="55%" stop-color="#E2E8F0" />
-      <stop offset="100%" stop-color="#64748B" />
+      <stop offset="100%" stop-color="#94A3B8" />
     </linearGradient>
-    <linearGradient id="shulni-crescent" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" />
-      <stop offset="100%" stop-color="#E2E8F0" />
+    <linearGradient id="sn-moon-lo" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#CBD5E1" />
+      <stop offset="100%" stop-color="#475569" />
+    </linearGradient>
+    <linearGradient id="sn-em-hi" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#A7F3D0" />
+      <stop offset="100%" stop-color="#6EE7B7" />
+    </linearGradient>
+    <linearGradient id="sn-em-mid" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+    <linearGradient id="sn-em-lo" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#059669" />
+      <stop offset="100%" stop-color="#047857" />
     </linearGradient>
   </defs>
 
-  <!-- Sculpted emerald-obsidian squircle tile -->
   <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#shulni-bg)" stroke="url(#shulni-rim)" stroke-width="2" />
   <rect x="16" y="16" width="224" height="224" rx="50" fill="url(#shulni-glow)" />
-
-  <!-- Subtle top inner glass specular highlight -->
   <path d="M66 15 H190" stroke="#6EE7B7" stroke-opacity="0.42" stroke-width="1.5" stroke-linecap="round" />
 
-  <!-- Left two swept emerald eagle-wing blades -->
-  <g fill="url(#shulni-wing)">
-    <path d="M126 142 C100 120 76 96 58 68 C70 108 92 138 120 158 Z" />
-    <path d="M124 166 C98 152 78 134 66 114 C78 144 98 168 124 180 Z" opacity="0.90" />
+  <!-- Layer 1: Four multi-faceted vivid emerald crystal eagle wing blades left -->
+  <g>
+    <polygon points="38,56 110,112 100,120" fill="url(#sn-em-hi)" />
+    <polygon points="38,56 100,120 80,104" fill="url(#sn-em-lo)" />
+    <polygon points="32,96 108,130 102,138" fill="url(#sn-em-hi)" />
+    <polygon points="32,96 102,138 72,126" fill="url(#sn-em-mid)" />
+    <polygon points="44,136 114,148 108,156" fill="url(#sn-em-mid)" />
+    <polygon points="44,136 108,156 78,152" fill="url(#sn-em-lo)" />
+    <polygon points="66,168 122,164 116,172" fill="url(#sn-em-mid)" />
+    <polygon points="66,168 116,172 92,176" fill="url(#sn-em-lo)" />
   </g>
 
-  <!-- Right-biased brushed-steel Trishula (x=148 center, single right outer tine) -->
-  <g fill="url(#shulni-steel)">
-    <!-- Vertical tapered shaft and diamond spear tip -->
-    <path d="M148 34 L158 68 L151.5 64 L151.5 198 L148 218 L144.5 198 L144.5 64 L138 68 Z" />
-    <!-- Single sweeping right outer trident tine -->
-    <path d="M152 114 C172 114 184 102 186 82 L188 58 L175 78 C174 96 166 106 152 106 Z" />
-    <!-- Crossbar collar -->
-    <rect x="137" y="106" width="22" height="6" rx="3" />
+  <!-- Layer 2: Wide bold 3D-beveled upright silver Crescent Moon (Chandra, centered on spine x=144) -->
+  <g>
+    <path d="M92,72 C92,120 114,149 144,149 C174,149 196,120 196,72 C189,110 170,132 144,132 C118,132 99,110 92,72 Z" fill="url(#sn-moon-lo)" />
+    <path d="M92,72 C95,115 116,141 144,141 C172,141 193,115 196,72 C189,108 170,130 144,130 C118,130 99,108 92,72 Z" fill="url(#sn-moon-hi)" />
   </g>
 
-  <!-- Upright silver crescent moon cradling the lower shaft -->
-  <path
-    d="M116 134
-       C120 156 132 169 148 169
-       C164 169 176 156 180 134
-       C179 160 166 177 148 177
-       C130 177 117 160 116 134 Z"
-    fill="url(#shulni-crescent)"
-    stroke="#34D399"
-    stroke-opacity="0.55"
-    stroke-width="1"
-  />
+  <!-- Layer 3: Rear faceted emerald crystal coils -->
+  <g stroke="#05130D" stroke-width="1" stroke-linejoin="round">
+    <polygon points="120,178 144,170 144,184 122,192" fill="url(#sn-em-lo)" />
+    <polygon points="168,174 144,170 144,184 166,188" fill="url(#sn-em-lo)" />
+    <polygon points="122,192 144,184 144,196 128,202" fill="url(#sn-em-mid)" />
+    <polygon points="166,188 144,184 144,196 160,202" fill="url(#sn-em-mid)" />
+  </g>
+
+  <!-- Layer 4: Vertical brushed-titanium lower shaft and floating ferrule (ZERO base) -->
+  <g>
+    <polygon points="140.5,104 144,104 144,208 140.5,208" fill="url(#sn-sthi)" />
+    <polygon points="144,104 147.5,104 147.5,208 144,208" fill="url(#sn-stlo)" />
+    <polygon points="138,208 144,205 144,228" fill="url(#sn-sthi)" />
+    <polygon points="144,205 150,208 144,228" fill="url(#sn-stlo)" />
+    <rect x="138.5" y="206" width="11" height="3.5" rx="1.5" fill="url(#sn-sthi)" />
+  </g>
+
+  <!-- Layer 5: Sculpted angular faceted emerald crystal hooded cobra (Naga) -->
+  <g stroke="#05130D" stroke-width="1.1" stroke-linejoin="round">
+    <polygon points="144,133 130,140 121,154 130,167 144,162" fill="url(#sn-em-mid)" />
+    <polygon points="144,133 130,140 135,150 144,147" fill="url(#sn-em-hi)" />
+    <polygon points="121,154 135,150 130,167" fill="url(#sn-em-lo)" />
+    <polygon points="135,150 144,147 144,162 130,167" fill="url(#sn-em-hi)" />
+    <polygon points="144,133 158,140 167,154 158,167 144,162" fill="url(#sn-em-mid)" />
+    <polygon points="144,133 158,140 153,150 144,147" fill="url(#sn-em-hi)" />
+    <polygon points="167,154 153,150 158,167" fill="url(#sn-em-lo)" />
+    <polygon points="153,150 144,147 144,162 158,167" fill="url(#sn-em-hi)" />
+    <polygon points="144,134 136,141 144,148 144,141" fill="#6EE7B7" />
+    <polygon points="144,134 152,141 144,148 144,141" fill="#34D399" />
+    <polygon points="144,139 140,143 144,148 148,143" fill="#05130D" />
+    <circle cx="139.5" cy="142.5" r="1.6" fill="#A7F3D0" stroke="none" />
+    <circle cx="148.5" cy="142.5" r="1.6" fill="#A7F3D0" stroke="none" />
+    <polygon points="130,167 144,162 144,173 124,179" fill="url(#sn-em-hi)" />
+    <polygon points="124,179 144,173 156,180 136,188" fill="url(#sn-em-mid)" />
+    <polygon points="144,173 158,167 168,179 154,186" fill="url(#sn-em-hi)" />
+    <polygon points="154,186 168,179 164,195 146,194" fill="url(#sn-em-mid)" />
+    <polygon points="146,194 164,195 150,205 135,200" fill="url(#sn-em-lo)" />
+    <polygon points="135,200 150,205 132,212 126,203" fill="url(#sn-em-hi)" />
+    <polygon points="126,203 132,212 124,217" fill="url(#sn-em-lo)" />
+  </g>
+
+  <!-- Layer 6: 3-Prong Brushed-Titanium TRIDENT (Trishula) ALWAYS ON TOP with emerald diamond inlay -->
+  <g>
+    <polygon points="144,20 132,66 144,58" fill="url(#sn-sthi)" />
+    <polygon points="144,20 156,66 144,58" fill="url(#sn-stlo)" />
+    <polygon points="140,56 144,58 144,108 140,108" fill="url(#sn-sthi)" />
+    <polygon points="144,58 148,56 148,108 144,108" fill="url(#sn-stlo)" />
+    <path d="M142,102 C122,102 111,88 110,64 L112,44 L122,66 C121,82 128,92 142,92 Z" fill="url(#sn-sthi)" />
+    <path d="M146,102 C166,102 177,88 178,64 L176,44 L166,66 C167,82 160,92 146,92 Z" fill="url(#sn-stlo)" />
+    <rect x="131" y="96" width="26" height="5" rx="2.5" fill="url(#sn-sthi)" />
+    <rect x="133" y="102" width="22" height="4.5" rx="2" fill="url(#sn-stlo)" />
+    <!-- Faceted glowing emerald diamond inlaid in central Trishula collar -->
+    <polygon points="144,56 151,69 144,82 137,69" fill="#05130D" />
+    <polygon points="144,58 149.5,69 144,80 144,69" fill="#10B981" />
+    <polygon points="144,58 138.5,69 144,80 144,69" fill="#A7F3D0" />
+  </g>
 </svg>

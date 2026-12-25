@@ -187,9 +187,9 @@ fn page_shell(
             format!("<a href=\"{investors_href}\" rel=\"noopener noreferrer\">Investors</a>")
         }
     };
-    let og_image = match ctx.resolver.asset_versions.get("brand/social-banner.jpg") {
-        Some(ver) => format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg?v={ver}"),
-        None => format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg"),
+    let og_image = match ctx.resolver.asset_versions.get("brand/social-preview.png") {
+        Some(ver) => format!("{CANONICAL_ORIGIN}/assets/brand/social-preview.png?v={ver}"),
+        None => format!("{CANONICAL_ORIGIN}/assets/brand/social-preview.png"),
     };
 
     format!(
@@ -209,8 +209,8 @@ fn page_shell(
 <meta property=\"og:url\" content=\"{}\">\n\
 <meta property=\"og:type\" content=\"website\">\n\
 <meta property=\"og:image\" content=\"{}\">\n\
-<meta property=\"og:image:width\" content=\"1200\">\n\
-<meta property=\"og:image:height\" content=\"630\">\n\
+<meta property=\"og:image:width\" content=\"1280\">\n\
+<meta property=\"og:image:height\" content=\"640\">\n\
 <meta property=\"og:image:alt\" content=\"{}\">\n\
 <meta name=\"twitter:card\" content=\"summary_large_image\">\n\
 <meta name=\"twitter:image\" content=\"{}\">\n\
@@ -326,7 +326,7 @@ fn page_shell(
         html_escape(&ctx.resolver.asset("brand/mark.svg")),
         html_escape(&ctx.resolver.asset("site.css")),
         html_escape(&ctx.resolver.href("/")),
-        html_escape(&ctx.resolver.asset("brand/mark.svg")),
+        html_escape(&ctx.resolver.asset("brand/icon.jpg")),
         html_escape(ctx.version),
         html_escape(ctx.nav_maturity),
         icon("sun"),
@@ -2508,8 +2508,22 @@ fn swap_og_image(html: &mut String, resolver: &UrlResolver, rel: &str) {
         Some(ver) => format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg?v={ver}"),
         None => format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg"),
     };
+    let old_prev = match resolver.asset_versions.get("brand/social-preview.png") {
+        Some(ver) => format!("{CANONICAL_ORIGIN}/assets/brand/social-preview.png?v={ver}"),
+        None => format!("{CANONICAL_ORIGIN}/assets/brand/social-preview.png"),
+    };
     let new = format!("{CANONICAL_ORIGIN}{}", resolver.asset(rel));
-    *html = html.replace(&old, &new);
+    *html = html
+        .replace(&old_prev, &new)
+        .replace(&old, &new)
+        .replace(
+            "<meta property=\"og:image:width\" content=\"1280\">",
+            "<meta property=\"og:image:width\" content=\"1200\">",
+        )
+        .replace(
+            "<meta property=\"og:image:height\" content=\"640\">",
+            "<meta property=\"og:image:height\" content=\"630\">",
+        );
 }
 
 fn render_learn_hub(

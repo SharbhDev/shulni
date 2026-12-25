@@ -1,12 +1,38 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Shulni geometric emblem on light substrate">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Shulni 3D faceted crystal emblem on light substrate">
   <g>
-    <path d="M126 142 C100 120 76 96 58 68 C70 108 92 138 120 158 Z" fill="#059669" />
-    <path d="M124 166 C98 152 78 134 66 114 C78 144 98 168 124 180 Z" fill="#047857" />
+    <polygon points="38,56 110,112 100,120" fill="#059669" />
+    <polygon points="38,56 100,120 80,104" fill="#064E3B" />
+    <polygon points="32,96 108,130 102,138" fill="#10B981" />
+    <polygon points="32,96 102,138 72,126" fill="#047857" />
+    <polygon points="44,136 114,148 108,156" fill="#047857" />
+    <polygon points="44,136 108,156 78,152" fill="#064E3B" />
+    <polygon points="66,168 122,164 116,172" fill="#047857" />
+    <polygon points="66,168 116,172 92,176" fill="#064E3B" />
   </g>
-  <g fill="#062016">
-    <path d="M148 34 L158 68 L151.5 64 L151.5 198 L148 218 L144.5 198 L144.5 64 L138 68 Z" />
-    <path d="M152 114 C172 114 184 102 186 82 L188 58 L175 78 C174 96 166 106 152 106 Z" />
-    <rect x="137" y="106" width="22" height="6" rx="3" />
-    <path d="M116 134 C120 156 132 169 148 169 C164 169 176 156 180 134 C179 160 166 177 148 177 C130 177 117 160 116 134 Z" />
+  <path d="M92,72 C92,120 114,149 144,149 C174,149 196,120 196,72 C189,110 170,132 144,132 C118,132 99,110 92,72 Z" fill="#475569" />
+  <path d="M92,72 C95,115 116,141 144,141 C172,141 193,115 196,72 C189,108 170,130 144,130 C118,130 99,108 92,72 Z" fill="#062016" />
+  <polygon points="140.5,104 144,104 144,208 140.5,208" fill="#062016" />
+  <polygon points="144,104 147.5,104 147.5,208 144,208" fill="#475569" />
+  <polygon points="138,208 144,205 144,228" fill="#062016" />
+  <polygon points="144,205 150,208 144,228" fill="#475569" />
+  <g stroke="#ECFDF5" stroke-width="1" stroke-linejoin="round">
+    <polygon points="144,133 130,140 121,154 130,167 144,162" fill="#047857" />
+    <polygon points="135,150 144,147 144,162 130,167" fill="#059669" />
+    <polygon points="144,133 158,140 167,154 158,167 144,162" fill="#064E3B" />
+    <polygon points="153,150 144,147 144,162 158,167" fill="#10B981" />
+    <polygon points="144,139 140,143 144,148 148,143" fill="#062016" />
+    <polygon points="130,167 144,162 144,173 124,179" fill="#059669" />
+    <polygon points="144,173 158,167 168,179 154,186" fill="#047857" />
+    <polygon points="154,186 168,179 164,195 146,194" fill="#064E3B" />
+    <polygon points="146,194 164,195 150,205 135,200" fill="#064E3B" />
+    <polygon points="135,200 150,205 132,212 126,203" fill="#059669" />
   </g>
+  <polygon points="144,20 132,66 144,58" fill="#062016" />
+  <polygon points="144,20 156,66 144,58" fill="#475569" />
+  <path d="M142,102 C122,102 111,88 110,64 L112,44 L122,66 C121,82 128,92 142,92 Z" fill="#062016" />
+  <path d="M146,102 C166,102 177,88 178,64 L176,44 L166,66 C167,82 160,92 146,92 Z" fill="#475569" />
+  <rect x="131" y="96" width="26" height="5" rx="2.5" fill="#062016" />
+  <polygon points="144,56 151,69 144,82 137,69" fill="#ECFDF5" />
+  <polygon points="144,58 149.5,69 144,80 144,69" fill="#047857" />
+  <polygon points="144,58 138.5,69 144,80 144,69" fill="#10B981" />
 </svg>
