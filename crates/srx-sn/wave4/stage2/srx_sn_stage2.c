@@ -302,6 +302,8 @@ static uint64_t poly_ascii(const char *s, uint32_t *out_len) {
     return acc;
 }
 
+static const size_t MAX_STAGE2_CLI_FILE_BYTES = 16u * 1024u * 1024u;
+
 static uint8_t *read_file_bytes(const char *path, size_t *out_len) {
     FILE *fp = fopen(path, "rb");
     uint8_t *buf = NULL;
@@ -320,7 +322,15 @@ static uint8_t *read_file_bytes(const char *path, size_t *out_len) {
         size_t got = 0u;
         if (avail == 0u) {
             uint8_t *grown = NULL;
+            if (cap >= MAX_STAGE2_CLI_FILE_BYTES || cap > (SIZE_MAX - 1u) / 2u) {
+                free(buf);
+                fclose(fp);
+                return NULL;
+            }
             cap *= 2u;
+            if (cap > MAX_STAGE2_CLI_FILE_BYTES) {
+                cap = MAX_STAGE2_CLI_FILE_BYTES;
+            }
             grown = (uint8_t *)realloc(buf, cap + 1u);
             if (grown == NULL) {
                 free(buf);
@@ -340,6 +350,15 @@ static uint8_t *read_file_bytes(const char *path, size_t *out_len) {
             }
             break;
         }
+        if (len == MAX_STAGE2_CLI_FILE_BYTES) {
+            int extra = fgetc(fp);
+            if (extra != EOF || ferror(fp)) {
+                free(buf);
+                fclose(fp);
+                return NULL;
+            }
+            break;
+        }
     }
     fclose(fp);
     buf[len] = 0u;
@@ -348,14 +367,22 @@ static uint8_t *read_file_bytes(const char *path, size_t *out_len) {
 }
 
 static int sb_reserve(StrBuf *sb, size_t extra) {
-    size_t need = sb->len + extra + 1u;
+    size_t need = 0u;
     size_t next = 0u;
     char *grown = NULL;
+    if (extra >= SIZE_MAX - sb->len) {
+        return 1;
+    }
+    need = sb->len + extra + 1u;
     if (need <= sb->cap) {
         return 0;
     }
     next = (sb->cap == 0u) ? 512u : sb->cap;
     while (next < need) {
+        if (next > SIZE_MAX / 2u) {
+            next = need;
+            break;
+        }
         next *= 2u;
     }
     grown = (char *)realloc(sb->data, next);
@@ -404,8 +431,13 @@ static int sb_append_upper(StrBuf *sb, const char *s, size_t n) {
 
 static int tok_push(TokVec *v, Tok t) {
     if (v->len == v->cap) {
-        size_t next_cap = (v->cap == 0u) ? 256u : (v->cap * 2u);
-        Tok *grown = (Tok *)realloc(v->items, next_cap * sizeof(Tok));
+        size_t next_cap = 0u;
+        Tok *grown = NULL;
+        if (v->cap > (SIZE_MAX / sizeof(Tok)) / 2u) {
+            return 1;
+        }
+        next_cap = (v->cap == 0u) ? 256u : (v->cap * 2u);
+        grown = (Tok *)realloc(v->items, next_cap * sizeof(Tok));
         if (grown == NULL) {
             return 1;
         }
