@@ -1,5 +1,216 @@
 use std::process::ExitCode;
 
+#[derive(Debug, PartialEq, Eq)]
+enum CliAction<'a> {
+    Help,
+    DocsSync,
+    DocsCheck { strict: bool },
+    ChangelogCheck,
+    ChangelogFold,
+    PlanSync,
+    PlanCheck,
+    AgentsRender,
+    AgentsCheck,
+    Flow(&'a [String]),
+    GatesCheck,
+    SiteCheck,
+    Release(&'a [String]),
+    SnDiff(&'a [String]),
+    Verify(&'a [String]),
+    G2(&'a [String]),
+    Bench(&'a [String]),
+    InstallHooks,
+    HookPreCommit,
+    HookCommitMsg(&'a [String]),
+    HookPreTool,
+}
+
+const fn is_invisible_or_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn sanitize_err_token(raw: &str) -> String {
+    const MAX_CHARS: usize = 64;
+    let mut out = String::new();
+    for (count, ch) in raw.chars().enumerate() {
+        if count >= MAX_CHARS {
+            out.push_str("...");
+            break;
+        }
+        if ch.is_control() || is_invisible_or_bidi(ch) {
+            out.push_str(&format!("\\u{{{:04X}}}", ch as u32));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn reject_extra_args(cmd: &str, extra: &[String]) -> Result<(), String> {
+    if let Some(first) = extra.first() {
+        return Err(format!(
+            "Unexpected argument '{}' for `{cmd}`.",
+            sanitize_err_token(first)
+        ));
+    }
+    Ok(())
+}
+
+fn parse_docs_check_args(extra: &[String]) -> Result<bool, String> {
+    let mut strict = false;
+    for arg in extra {
+        if arg == "--strict" {
+            if strict {
+                return Err("Duplicate `--strict` flag for `docs check`.".to_owned());
+            }
+            strict = true;
+        } else {
+            return Err(format!(
+                "Unknown argument '{}' for `docs check` (expected optional `--strict`).",
+                sanitize_err_token(arg)
+            ));
+        }
+    }
+    Ok(strict)
+}
+
+fn parse_cli_args(args: &[String]) -> Result<CliAction<'_>, String> {
+    let Some(cmd) = args.first().map(String::as_str) else {
+        return Err("Missing command.".to_owned());
+    };
+    let rest = &args[1..];
+    match cmd {
+        "-h" | "--help" | "help" => {
+            reject_extra_args(cmd, rest)?;
+            Ok(CliAction::Help)
+        }
+        "docs" => match rest.first().map(String::as_str) {
+            Some("sync") => {
+                reject_extra_args("docs sync", &rest[1..])?;
+                Ok(CliAction::DocsSync)
+            }
+            Some("check") => {
+                let strict = parse_docs_check_args(&rest[1..])?;
+                Ok(CliAction::DocsCheck { strict })
+            }
+            Some(other) => Err(format!(
+                "Unknown docs subcommand: '{}'.",
+                sanitize_err_token(other)
+            )),
+            None => Err("Missing docs subcommand (expected `sync` or `check`).".to_owned()),
+        },
+        "changelog" => match rest.first().map(String::as_str) {
+            Some("check") => {
+                reject_extra_args("changelog check", &rest[1..])?;
+                Ok(CliAction::ChangelogCheck)
+            }
+            Some("fold") => {
+                reject_extra_args("changelog fold", &rest[1..])?;
+                Ok(CliAction::ChangelogFold)
+            }
+            Some(other) => Err(format!(
+                "Unknown changelog subcommand: '{}'.",
+                sanitize_err_token(other)
+            )),
+            None => Err("Missing changelog subcommand (expected `check` or `fold`).".to_owned()),
+        },
+        "plan" => match rest.first().map(String::as_str) {
+            Some("sync") => {
+                reject_extra_args("plan sync", &rest[1..])?;
+                Ok(CliAction::PlanSync)
+            }
+            Some("check") => {
+                reject_extra_args("plan check", &rest[1..])?;
+                Ok(CliAction::PlanCheck)
+            }
+            Some(other) => Err(format!(
+                "Unknown plan subcommand: '{}'.",
+                sanitize_err_token(other)
+            )),
+            None => Err("Missing plan subcommand (expected `sync` or `check`).".to_owned()),
+        },
+        "agents" => match rest.first().map(String::as_str) {
+            Some("render") => {
+                reject_extra_args("agents render", &rest[1..])?;
+                Ok(CliAction::AgentsRender)
+            }
+            Some("check") => {
+                reject_extra_args("agents check", &rest[1..])?;
+                Ok(CliAction::AgentsCheck)
+            }
+            Some(other) => Err(format!(
+                "Unknown agents subcommand: '{}'.",
+                sanitize_err_token(other)
+            )),
+            None => Err("Missing agents subcommand (expected `render` or `check`).".to_owned()),
+        },
+        "flow" => Ok(CliAction::Flow(rest)),
+        "gates" => match rest.first().map(String::as_str) {
+            Some("check") => {
+                reject_extra_args("gates check", &rest[1..])?;
+                Ok(CliAction::GatesCheck)
+            }
+            Some(other) => Err(format!(
+                "Unknown gates subcommand: '{}'.",
+                sanitize_err_token(other)
+            )),
+            None => Err("Missing gates subcommand (expected `check`).".to_owned()),
+        },
+        "site" => match rest.first().map(String::as_str) {
+            Some("check") => {
+                reject_extra_args("site check", &rest[1..])?;
+                Ok(CliAction::SiteCheck)
+            }
+            Some(other) => Err(format!(
+                "Unknown site subcommand: '{}'.",
+                sanitize_err_token(other)
+            )),
+            None => Err("Missing site subcommand (expected `check`).".to_owned()),
+        },
+        "release" => Ok(CliAction::Release(rest)),
+        "sn-diff" => Ok(CliAction::SnDiff(rest)),
+        "verify" => Ok(CliAction::Verify(rest)),
+        "g2" => Ok(CliAction::G2(rest)),
+        "bench" => Ok(CliAction::Bench(rest)),
+        "install-hooks" => {
+            reject_extra_args("install-hooks", rest)?;
+            Ok(CliAction::InstallHooks)
+        }
+        "hook" => match rest.first().map(String::as_str) {
+            Some("pre-commit") => {
+                reject_extra_args("hook pre-commit", &rest[1..])?;
+                Ok(CliAction::HookPreCommit)
+            }
+            Some("commit-msg") => Ok(CliAction::HookCommitMsg(&rest[1..])),
+            Some("pre-tool") => {
+                reject_extra_args("hook pre-tool", &rest[1..])?;
+                Ok(CliAction::HookPreTool)
+            }
+            Some(other) => Err(format!(
+                "Unknown hook subcommand: '{}'.",
+                sanitize_err_token(other)
+            )),
+            None => Err(
+                "Missing hook subcommand (expected `pre-commit`, `commit-msg`, or `pre-tool`)."
+                    .to_owned(),
+            ),
+        },
+        other => Err(format!("Unknown command: '{}'.", sanitize_err_token(other))),
+    }
+}
+
 fn print_usage() {
     println!("Usage: cargo xtask <command> [args]");
     println!(
@@ -56,64 +267,42 @@ fn print_usage() {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let Some(cmd) = args.first().map(String::as_str) else {
-        print_usage();
-        return Err("Missing command.".to_owned());
-    };
-    let root = sn_xtask::detect_repo_root()?;
-    match cmd {
-        "docs" => match args.get(1).map(String::as_str) {
-            Some("sync") => sn_xtask::docs::sync(&root),
-            Some("check") => {
-                let strict = args.iter().skip(2).any(|a| a == "--strict");
-                sn_xtask::docs::check_with_options(&root, strict)
+    let action = match parse_cli_args(&args) {
+        Ok(action) => action,
+        Err(err) => {
+            if args.is_empty() || err.starts_with("Unknown command:") {
+                print_usage();
             }
-            other => Err(format!("Unknown docs subcommand: {other:?}")),
-        },
-        "changelog" => match args.get(1).map(String::as_str) {
-            Some("check") => sn_xtask::changelog::check(&root),
-            Some("fold") => sn_xtask::changelog::fold(&root),
-            other => Err(format!("Unknown changelog subcommand: {other:?}")),
-        },
-        "plan" => match args.get(1).map(String::as_str) {
-            Some("sync") => sn_xtask::plan::sync(&root),
-            Some("check") => sn_xtask::plan::check(&root),
-            other => Err(format!("Unknown plan subcommand: {other:?}")),
-        },
-        "agents" => match args.get(1).map(String::as_str) {
-            Some("render") => sn_xtask::agents::render(&root),
-            Some("check") => sn_xtask::agents::check(&root),
-            other => Err(format!("Unknown agents subcommand: {other:?}")),
-        },
-        "flow" => sn_xtask::flow::run(&root, &args[1..]),
-        "gates" => match args.get(1).map(String::as_str) {
-            Some("check") => sn_xtask::gates::check(&root),
-            other => Err(format!("Unknown gates subcommand: {other:?}")),
-        },
-        "site" => match args.get(1).map(String::as_str) {
-            Some("check") => sn_xtask::site::check(&root),
-            other => Err(format!("Unknown site subcommand: {other:?}")),
-        },
-        "release" => sn_xtask::release::run(&root, &args[1..]),
-        "sn-diff" => sn_xtask::sn_diff::run(&root, &args[1..]),
-        "verify" => sn_xtask::verify::run(&root, &args[1..]),
-        "g2" => sn_xtask::g2::run(&root, &args[1..]),
-        "bench" => sn_xtask::bench::run(&root, &args[1..]),
-        "install-hooks" => sn_xtask::hook::install_hooks(&root),
-        "hook" => match args.get(1).map(String::as_str) {
-            Some("pre-commit") => sn_xtask::hook::pre_commit(&root),
-            Some("commit-msg") => sn_xtask::hook::commit_msg(&root, &args[2..]),
-            Some("pre-tool") => sn_xtask::hook::pre_tool(),
-            other => Err(format!("Unknown hook subcommand: {other:?}")),
-        },
-        "-h" | "--help" | "help" => {
-            print_usage();
-            Ok(())
+            return Err(err);
         }
-        other => {
-            print_usage();
-            Err(format!("Unknown command: '{other}'."))
-        }
+    };
+    if action == CliAction::Help {
+        print_usage();
+        return Ok(());
+    }
+    let root = sn_xtask::detect_repo_root()?;
+    match action {
+        CliAction::Help => Ok(()),
+        CliAction::DocsSync => sn_xtask::docs::sync(&root),
+        CliAction::DocsCheck { strict } => sn_xtask::docs::check_with_options(&root, strict),
+        CliAction::ChangelogCheck => sn_xtask::changelog::check(&root),
+        CliAction::ChangelogFold => sn_xtask::changelog::fold(&root),
+        CliAction::PlanSync => sn_xtask::plan::sync(&root),
+        CliAction::PlanCheck => sn_xtask::plan::check(&root),
+        CliAction::AgentsRender => sn_xtask::agents::render(&root),
+        CliAction::AgentsCheck => sn_xtask::agents::check(&root),
+        CliAction::Flow(sub) => sn_xtask::flow::run(&root, sub),
+        CliAction::GatesCheck => sn_xtask::gates::check(&root),
+        CliAction::SiteCheck => sn_xtask::site::check(&root),
+        CliAction::Release(sub) => sn_xtask::release::run(&root, sub),
+        CliAction::SnDiff(sub) => sn_xtask::sn_diff::run(&root, sub),
+        CliAction::Verify(sub) => sn_xtask::verify::run(&root, sub),
+        CliAction::G2(sub) => sn_xtask::g2::run(&root, sub),
+        CliAction::Bench(sub) => sn_xtask::bench::run(&root, sub),
+        CliAction::InstallHooks => sn_xtask::hook::install_hooks(&root),
+        CliAction::HookPreCommit => sn_xtask::hook::pre_commit(&root),
+        CliAction::HookCommitMsg(sub) => sn_xtask::hook::commit_msg(&root, sub),
+        CliAction::HookPreTool => sn_xtask::hook::pre_tool(),
     }
 }
 
@@ -124,5 +313,87 @@ fn main() -> ExitCode {
             eprintln!("ERROR: {msg}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CliAction, parse_cli_args};
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|v| (*v).to_owned()).collect()
+    }
+
+    #[test]
+    fn parses_valid_zero_arg_and_strict_commands() {
+        assert_eq!(parse_cli_args(&s(&["--help"])), Ok(CliAction::Help));
+        assert_eq!(
+            parse_cli_args(&s(&["docs", "sync"])),
+            Ok(CliAction::DocsSync)
+        );
+        assert_eq!(
+            parse_cli_args(&s(&["docs", "check"])),
+            Ok(CliAction::DocsCheck { strict: false })
+        );
+        assert_eq!(
+            parse_cli_args(&s(&["docs", "check", "--strict"])),
+            Ok(CliAction::DocsCheck { strict: true })
+        );
+        assert_eq!(
+            parse_cli_args(&s(&["install-hooks"])),
+            Ok(CliAction::InstallHooks)
+        );
+        assert_eq!(
+            parse_cli_args(&s(&["hook", "pre-commit"])),
+            Ok(CliAction::HookPreCommit)
+        );
+        let flow_args = s(&["flow", "status", "--json"]);
+        assert_eq!(
+            parse_cli_args(&flow_args),
+            Ok(CliAction::Flow(&flow_args[1..]))
+        );
+    }
+
+    #[test]
+    fn rejects_trailing_arguments_on_zero_arg_subcommands() {
+        let cases: &[&[&str]] = &[
+            &["--help", "extra"],
+            &["docs", "sync", "extra"],
+            &["changelog", "check", "extra"],
+            &["changelog", "fold", "extra"],
+            &["plan", "sync", "extra"],
+            &["plan", "check", "extra"],
+            &["agents", "render", "extra"],
+            &["agents", "check", "extra"],
+            &["gates", "check", "extra"],
+            &["site", "check", "extra"],
+            &["install-hooks", "extra"],
+            &["hook", "pre-commit", "extra"],
+            &["hook", "pre-tool", "extra"],
+        ];
+        for args in cases {
+            assert!(
+                parse_cli_args(&s(args)).is_err(),
+                "expected error for {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_and_duplicate_docs_check_flags() {
+        assert!(parse_cli_args(&s(&["docs", "check", "--strcit"])).is_err());
+        assert!(parse_cli_args(&s(&["docs", "check", "--strict", "--strict"])).is_err());
+    }
+
+    #[test]
+    fn sanitizes_control_and_bidi_characters_in_errors() {
+        let err = match parse_cli_args(&s(&["\x1b[31m\u{202E}bad"])) {
+            Err(e) => e,
+            Ok(other) => panic!("expected error, got {other:?}"),
+        };
+        assert!(!err.contains('\x1b'));
+        assert!(!err.contains('\u{202E}'));
+        assert!(err.contains("\\u{001B}"));
+        assert!(err.contains("\\u{202E}"));
     }
 }
