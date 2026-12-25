@@ -6,7 +6,7 @@ use crate::core::protocol::{
     IN_STAGE_NEXT, IN_SWAP, InputState, MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{HudSnapshot, InstanceDraw, ParticleDraw, RefractiveGemDraw, SceneFrame};
-use crate::core::sim::{FlagshipGame, WorldPack};
+use crate::core::sim::{FlagshipGame, Match3Mutator, WorldPack};
 
 pub const MAX_GRID: usize = 9;
 pub const GEM_MESHES: [MeshId; 6] = [
@@ -33,6 +33,10 @@ pub struct Cell {
     pub special: SpecialKind,
     pub sealed: bool,
     pub tainted: bool,
+    /// Shulni `crucible` heavy alloy ingot that drops to the bottom row for extraction.
+    pub ingot: bool,
+    /// Prangri `prism` chromatic mirror cell that refracts a perpendicular cross-beam.
+    pub mirror: bool,
 }
 
 /// Pure-Rust Match-3 simulation supporting 8x8 and 9x9 grids with full combo matrix.
@@ -47,6 +51,10 @@ pub struct Match3Game<W: WorldPack> {
     pub moves_left: i32,
     pub target_score: i64,
     pub seals_left: i32,
+    pub ingots_left: i32,
+    pub conveyor_row: Option<usize>,
+    pub mirror_beams_fired: u32,
+    pub beam_flash: Vec<(usize, usize, f32)>,
     pub cascade_mult: i32,
     pub cvd_safe: bool,
     pub reduced_motion: bool,
@@ -78,6 +86,10 @@ impl<W: WorldPack> Match3Game<W> {
             moves_left: 18 + i32::from(clamped_stage % 4) * 2,
             target_score: 2_000 + i64::from(clamped_stage) * 650,
             seals_left: 0,
+            ingots_left: 0,
+            conveyor_row: None,
+            mirror_beams_fired: 0,
+            beam_flash: Vec::with_capacity(8),
             cascade_mult: 1,
             cvd_safe: options & OPT_CVD_SAFE != 0,
             reduced_motion: options & OPT_REDUCED_MOTION != 0,
@@ -127,30 +139,87 @@ impl<W: WorldPack> Match3Game<W> {
                     special: SpecialKind::None,
                     sealed: false,
                     tainted: false,
+                    ingot: false,
+                    mirror: false,
                 });
             }
         }
     }
 
     fn place_stage_features(&mut self) {
-        let seals = (2 + usize::from(self.stage / 2)).min(8);
-        for s in 0..seals {
-            let r = 2 + (s % (self.size - 4));
-            let c = 1 + ((s * 3 + usize::from(self.stage)) % (self.size - 2));
-            let id = self.idx(r, c);
-            if let Some(cell) = self.grid[id].as_mut() {
-                cell.sealed = true;
+        match self.world.match3_mutator() {
+            Match3Mutator::ContainmentTaint => {
+                let seals = (2 + usize::from(self.stage / 2)).min(8);
+                for s in 0..seals {
+                    let r = 2 + (s % (self.size - 4));
+                    let c = 1 + ((s * 3 + usize::from(self.stage)) % (self.size - 2));
+                    let id = self.idx(r, c);
+                    if let Some(cell) = self.grid[id].as_mut() {
+                        cell.sealed = true;
+                    }
+                }
+                let taint_id = self.idx(self.size - 2, self.size / 2);
+                if let Some(cell) = self.grid[taint_id].as_mut() {
+                    cell.tainted = true;
+                }
             }
-        }
-        let taint_id = self.idx(self.size - 2, self.size / 2);
-        if let Some(cell) = self.grid[taint_id].as_mut() {
-            cell.tainted = true;
+            Match3Mutator::ConveyorIngot => {
+                let conv = self.size / 2;
+                self.conveyor_row = Some(conv);
+                let ingots = 2 + usize::from(self.stage / 3).min(2);
+                for i in 0..ingots {
+                    let r = i % 2;
+                    let c = (1 + i * 2 + usize::from(self.stage)) % self.size;
+                    let id = self.idx(r, c);
+                    if let Some(cell) = self.grid[id].as_mut() {
+                        cell.ingot = true;
+                        cell.sealed = false;
+                        cell.special = SpecialKind::None;
+                    }
+                }
+                let seals = 1 + usize::from(self.stage / 3).min(3);
+                for s in 0..seals {
+                    let mut r = 2 + (s % (self.size - 3));
+                    if r == conv {
+                        r = (r + 1).min(self.size - 2);
+                    }
+                    let c = (1 + s * 3) % self.size;
+                    let id = self.idx(r, c);
+                    if let Some(cell) = self.grid[id].as_mut()
+                        && !cell.ingot
+                    {
+                        cell.sealed = true;
+                    }
+                }
+            }
+            Match3Mutator::MirrorBeams => {
+                let seals = 2 + usize::from(self.stage / 2).min(4);
+                for s in 0..seals {
+                    let r = 2 + (s % (self.size - 4));
+                    let c = 1 + ((s * 3 + usize::from(self.stage)) % (self.size - 2));
+                    let id = self.idx(r, c);
+                    if let Some(cell) = self.grid[id].as_mut() {
+                        cell.sealed = true;
+                    }
+                }
+                let mirrors = 3 + usize::from(self.stage % 3);
+                for m in 0..mirrors {
+                    let r = 1 + ((m * 2 + 1) % (self.size - 2));
+                    let c = 1 + ((m * 3 + 2) % (self.size - 2));
+                    let id = self.idx(r, c);
+                    if let Some(cell) = self.grid[id].as_mut() {
+                        cell.mirror = true;
+                        cell.sealed = false;
+                    }
+                }
+            }
         }
         self.recount_seals();
     }
 
     fn recount_seals(&mut self) {
         self.seals_left = self.grid.iter().flatten().filter(|c| c.sealed).count() as i32;
+        self.ingots_left = self.grid.iter().flatten().filter(|c| c.ingot).count() as i32;
     }
 
     fn emit_burst(&mut self, r: usize, c: usize, color: [f32; 3], count: usize) {
@@ -351,10 +420,35 @@ impl<W: WorldPack> Match3Game<W> {
 
     fn clear_coords(&mut self, coords: &[(usize, usize)], audio: &mut Vec<u8>) {
         let palette = self.world.match3_gem_palette(self.cvd_safe);
+        let is_mirrors = self.world.match3_mutator() == Match3Mutator::MirrorBeams;
+        let mut queue: Vec<(usize, usize)> = coords.to_vec();
+        if is_mirrors && coords.len() >= 4 {
+            for &(r, c) in coords {
+                for (dr, dc) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
+                    let nr = r as isize + dr;
+                    let nc = c as isize + dc;
+                    if nr >= 0 && nr < self.size as isize && nc >= 0 && nc < self.size as isize {
+                        let nid = self.idx(nr as usize, nc as usize);
+                        if self.grid[nid].is_some_and(|x| x.mirror) {
+                            queue.push((nr as usize, nc as usize));
+                        }
+                    }
+                }
+            }
+        }
+        let mut fired: Vec<(usize, usize)> = Vec::new();
         let mut cleared = 0i64;
-        for &(r, c) in coords {
+        let mut qi = 0usize;
+        while qi < queue.len() {
+            let (r, c) = queue[qi];
+            qi += 1;
             let id = self.idx(r, c);
             if let Some(cell) = self.grid[id].take() {
+                if cell.ingot {
+                    // Ingots cannot be destroyed by matches; keep intact so gravity extracts them.
+                    self.grid[id] = Some(cell);
+                    continue;
+                }
                 cleared += 1;
                 let rgb = palette[usize::from(cell.color.min(5))];
                 self.emit_burst(r, c, rgb, 3);
@@ -369,6 +463,18 @@ impl<W: WorldPack> Match3Game<W> {
                         }
                     }
                 }
+                if is_mirrors && cell.mirror && !fired.contains(&(r, c)) {
+                    fired.push((r, c));
+                    self.beam_flash.push((r, c, 0.38));
+                    self.mirror_beams_fired += 1;
+                    self.score += 180;
+                    self.emit_burst(r, c, [0.36, 0.94, 1.0], 6);
+                    self.caption = "Chromatic mirror split! Cross-beam refracted.";
+                    for k in 0..self.size {
+                        queue.push((r, k));
+                        queue.push((k, c));
+                    }
+                }
             }
         }
         if cleared > 0 {
@@ -380,16 +486,18 @@ impl<W: WorldPack> Match3Game<W> {
     fn find_match_groups(&self) -> Vec<Vec<(usize, usize)>> {
         let n = self.size;
         let mut groups = Vec::new();
-        // Horizontal runs.
+        // Horizontal runs (skip inert ingots).
         for r in 0..n {
             let mut c = 0;
             while c < n {
-                let Some(start) = self.grid[self.idx(r, c)] else {
+                let Some(start) = self.grid[self.idx(r, c)].filter(|x| !x.ingot) else {
                     c += 1;
                     continue;
                 };
                 let mut end = c + 1;
-                while end < n && self.grid[self.idx(r, end)].is_some_and(|x| x.color == start.color)
+                while end < n
+                    && self.grid[self.idx(r, end)]
+                        .is_some_and(|x| !x.ingot && x.color == start.color)
                 {
                     end += 1;
                 }
@@ -399,16 +507,18 @@ impl<W: WorldPack> Match3Game<W> {
                 c = end;
             }
         }
-        // Vertical runs.
+        // Vertical runs (skip inert ingots).
         for c in 0..n {
             let mut r = 0;
             while r < n {
-                let Some(start) = self.grid[self.idx(r, c)] else {
+                let Some(start) = self.grid[self.idx(r, c)].filter(|x| !x.ingot) else {
                     r += 1;
                     continue;
                 };
                 let mut end = r + 1;
-                while end < n && self.grid[self.idx(end, c)].is_some_and(|x| x.color == start.color)
+                while end < n
+                    && self.grid[self.idx(end, c)]
+                        .is_some_and(|x| !x.ingot && x.color == start.color)
                 {
                     end += 1;
                 }
@@ -472,6 +582,8 @@ impl<W: WorldPack> Match3Game<W> {
                 special: kind,
                 sealed: false,
                 tainted: false,
+                ingot: false,
+                mirror: false,
             });
             self.caption = match kind {
                 SpecialKind::PrismBomb => "Prism Bomb forged! Match 5 reward.",
@@ -481,28 +593,80 @@ impl<W: WorldPack> Match3Game<W> {
         }
     }
 
-    fn apply_gravity_and_refill(&mut self) {
+    fn extract_bottom_ingots(&mut self, audio: &mut Vec<u8>) -> bool {
+        if self.world.match3_mutator() != Match3Mutator::ConveyorIngot {
+            return false;
+        }
         let n = self.size;
+        let mut extracted = false;
         for c in 0..n {
-            let mut write_r = n as isize - 1;
-            for r in (0..n).rev() {
-                let src = r * n + c;
-                if let Some(cell) = self.grid[src] {
-                    self.grid[src] = None;
-                    let dst = (write_r as usize) * n + c;
-                    self.grid[dst] = Some(cell);
+            let id = self.idx(n - 1, c);
+            if self.grid[id].is_some_and(|x| x.ingot) {
+                self.grid[id] = None;
+                self.score += 450;
+                self.emit_burst(n - 1, c, [0.98, 0.78, 0.22], 8);
+                audio.push(AudioCue::StageClear as u8);
+                self.caption = "Alloy ingot extracted! Conveyor advancing.";
+                extracted = true;
+            }
+        }
+        if extracted {
+            self.recount_seals();
+        }
+        extracted
+    }
+
+    pub fn advance_conveyor_row(&mut self, audio: &mut Vec<u8>) {
+        let Some(row) = self.conveyor_row else {
+            return;
+        };
+        let n = self.size;
+        let last = self.grid[self.idx(row, n - 1)];
+        for c in (1..n).rev() {
+            let src = self.idx(row, c - 1);
+            let dst = self.idx(row, c);
+            if self.grid[src].is_none_or(|x| !x.sealed) && self.grid[dst].is_none_or(|x| !x.sealed)
+            {
+                self.grid[dst] = self.grid[src];
+            }
+        }
+        let first = self.idx(row, 0);
+        if self.grid[first].is_none_or(|x| !x.sealed) && last.is_none_or(|x| !x.sealed) {
+            self.grid[first] = last;
+        }
+        self.resolve_cascades(audio);
+    }
+
+    pub fn apply_gravity_and_refill(&mut self) {
+        let n = self.size;
+        let mut dummy_audio = Vec::new();
+        for _ in 0..n {
+            for c in 0..n {
+                let mut write_r = n as isize - 1;
+                for r in (0..n).rev() {
+                    let src = r * n + c;
+                    if let Some(cell) = self.grid[src] {
+                        self.grid[src] = None;
+                        let dst = (write_r as usize) * n + c;
+                        self.grid[dst] = Some(cell);
+                        write_r -= 1;
+                    }
+                }
+                while write_r >= 0 {
+                    let id = self.idx(write_r as usize, c);
+                    self.grid[id] = Some(Cell {
+                        color: self.rng.next_range(6) as u8,
+                        special: SpecialKind::None,
+                        sealed: false,
+                        tainted: false,
+                        ingot: false,
+                        mirror: false,
+                    });
                     write_r -= 1;
                 }
             }
-            while write_r >= 0 {
-                let id = self.idx(write_r as usize, c);
-                self.grid[id] = Some(Cell {
-                    color: self.rng.next_range(6) as u8,
-                    special: SpecialKind::None,
-                    sealed: false,
-                    tainted: false,
-                });
-                write_r -= 1;
+            if !self.extract_bottom_ingots(&mut dummy_audio) {
+                break;
             }
         }
     }
@@ -521,8 +685,12 @@ impl<W: WorldPack> Match3Game<W> {
     }
 
     fn finish_turn(&mut self) {
+        let mut conv_audio = Vec::new();
+        if self.world.match3_mutator() == Match3Mutator::ConveyorIngot {
+            self.advance_conveyor_row(&mut conv_audio);
+        }
         self.recount_seals();
-        if self.score >= self.target_score && self.seals_left == 0 {
+        if self.score >= self.target_score && self.seals_left == 0 && self.ingots_left == 0 {
             self.victory = true;
             self.caption = "Vault cleared! Press Next Stage or Copy Share Card.";
             return;
@@ -532,8 +700,9 @@ impl<W: WorldPack> Match3Game<W> {
             self.caption = "Out of moves. Press R to retry daily board.";
             return;
         }
-        // Slowly spread taint if left uncleared on even turns.
-        if self.moves_left % 4 == 0
+        // Slowly spread taint only in ContainmentTaint biome.
+        if self.world.match3_mutator() == Match3Mutator::ContainmentTaint
+            && self.moves_left % 4 == 0
             && let Some(pos) = self.grid.iter().position(|c| c.is_some_and(|x| x.tainted))
         {
             let r = pos / self.size;
@@ -636,6 +805,10 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
             p.2 -= dt_s;
         }
         self.particles.retain(|p| p.2 > 0.0);
+        for bf in &mut self.beam_flash {
+            bf.2 -= dt_s;
+        }
+        self.beam_flash.retain(|bf| bf.2 > 0.0);
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
@@ -679,6 +852,16 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
         let seal_col = self.world.match3_seal_color();
         let taint_col = self.world.match3_taint_color();
         let half = (self.size as f32 - 1.0) * 0.5;
+        if let Some(conv) = self.conveyor_row {
+            let cy = (half - conv as f32) * 1.08;
+            let width = self.size as f32 * 1.10;
+            frame.instances.push(InstanceDraw::new(
+                MeshId::BevelCube,
+                Mat4::trs([0.0, cy, -0.22], [width, 0.22, 0.14]),
+                [0.92, 0.68, 0.20],
+                0.72,
+            ));
+        }
         for r in 0..self.size {
             for c in 0..self.size {
                 let x = (c as f32 - half) * 1.08;
@@ -708,6 +891,29 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                         taint_col,
                         0.55,
                     ));
+                }
+                if cell.mirror {
+                    frame.instances.push(InstanceDraw::new(
+                        MeshId::BevelCube,
+                        Mat4::trrs(
+                            [x, y, -0.02],
+                            0.0,
+                            0.0,
+                            core::f32::consts::FRAC_PI_4,
+                            [0.84, 0.84, 0.16],
+                        ),
+                        [0.40, 0.94, 1.0],
+                        0.85,
+                    ));
+                }
+                if cell.ingot {
+                    frame.instances.push(InstanceDraw::new(
+                        MeshId::BevelCube,
+                        Mat4::trs([x, y, 0.16], [0.84, 0.62, 0.42]),
+                        [0.98, 0.76, 0.20],
+                        0.65,
+                    ));
+                    continue;
                 }
                 let rgb = palette[usize::from(cell.color.min(5))];
                 let mesh = GEM_MESHES[usize::from(cell.color.min(5))];
@@ -739,6 +945,24 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                 ));
             }
         }
+        for &(br, bc, bt) in &self.beam_flash {
+            let bx = (bc as f32 - half) * 1.08;
+            let by = (half - br as f32) * 1.08;
+            let span = self.size as f32 * 1.08;
+            let w = (bt * 0.45).max(0.08);
+            frame.instances.push(InstanceDraw::new(
+                MeshId::BevelCube,
+                Mat4::trs([0.0, by, 0.42], [span, w, 0.14]),
+                [0.24, 0.94, 1.0],
+                1.65,
+            ));
+            frame.instances.push(InstanceDraw::new(
+                MeshId::BevelCube,
+                Mat4::trs([bx, 0.0, 0.42], [w, span, 0.14]),
+                [0.98, 0.34, 0.78],
+                1.65,
+            ));
+        }
         for p in &self.particles {
             frame.particles.push(ParticleDraw {
                 pos: p.0,
@@ -751,14 +975,19 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
 
     fn hud(&self) -> HudSnapshot {
         let date = format_utc_day(self.utc_day);
+        let (mb_label, mb_val) = if self.world.match3_mutator() == Match3Mutator::ConveyorIngot {
+            ("Goals", i64::from(self.seals_left + self.ingots_left))
+        } else {
+            ("Seals", i64::from(self.seals_left))
+        };
         HudSnapshot {
             title: self.world.match3_title(),
             date_utc: date.clone(),
             score: self.score,
             metric_a_label: "Moves",
             metric_a: i64::from(self.moves_left),
-            metric_b_label: "Seals",
-            metric_b: i64::from(self.seals_left),
+            metric_b_label: mb_label,
+            metric_b: mb_val,
             status: self.caption,
             game_over: self.game_over,
             victory: self.victory,

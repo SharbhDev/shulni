@@ -49,4 +49,72 @@ mod tests {
         let m = Match3Game::new(ShulniWorld, 20_812, 0, 0);
         assert_eq!(m.size, 8);
     }
+
+    #[test]
+    fn foundry_thermal_updraft_crane_and_conveyor_ingot_work() {
+        use crate::core::protocol::{IN_ROLL, InputState};
+        use crate::core::runner::{Obstacle, ObstacleKind, RunnerGame};
+        use crate::core::sim::FlagshipGame;
+
+        let mut r = RunnerGame::new(ShulniWorld, 20_812, 0);
+        r.obstacles.clear();
+        r.obstacles.push(Obstacle {
+            kind: ObstacleKind::ThermalUpdraft,
+            lane: 1,
+            z: 0.0,
+            len: 3.4,
+            phase: 0.0,
+            triggered: false,
+        });
+        let s0 = r.score;
+        r.tick(0.016, InputState::default(), &mut Vec::new());
+        assert!(r.player_vy > 12.8, "updraft must boost jump above normal");
+        assert!(r.score >= s0 + 40);
+
+        // Crane ladle is dodgeable by rolling under it.
+        let mut r2 = RunnerGame::new(ShulniWorld, 20_812, 0);
+        r2.obstacles.clear();
+        r2.obstacles.push(Obstacle {
+            kind: ObstacleKind::CraneLadle,
+            lane: 1,
+            z: 0.0,
+            len: 1.4,
+            phase: 0.0,
+            triggered: false,
+        });
+        r2.tick(
+            0.016,
+            InputState {
+                actions: IN_ROLL,
+                ..InputState::default()
+            },
+            &mut Vec::new(),
+        );
+        assert!(!r2.game_over);
+
+        // Conveyor row shifts right and bottom-row alloy ingot extracts on gravity.
+        let mut m = Match3Game::new(ShulniWorld, 20_812, 0, 0);
+        let conv = match m.conveyor_row {
+            Some(row) => row,
+            None => panic!("expected conveyor row"),
+        };
+        let orig_first = m.grid[m.idx(conv, 0)];
+        m.advance_conveyor_row(&mut Vec::new());
+        assert_eq!(
+            m.grid[m.idx(conv, 1)].map(|c| c.color),
+            orig_first.map(|c| c.color)
+        );
+        let bot = m.idx(m.size - 1, 0);
+        let mut cell = match m.grid[bot] {
+            Some(c) => c,
+            None => panic!("expected bottom cell"),
+        };
+        cell.ingot = true;
+        cell.sealed = false;
+        m.grid[bot] = Some(cell);
+        let s_before = m.score;
+        m.ingots_left = 1;
+        m.apply_gravity_and_refill();
+        assert!(m.score >= s_before + 450);
+    }
 }

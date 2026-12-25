@@ -1,6 +1,6 @@
 //! Shulni-specific `WorldPack` (`forge` foundry runner + `crucible` 8x8 Match-3).
 
-use crate::core::sim::WorldPack;
+use crate::core::sim::{Match3Mutator, RunnerMutator, WorldPack};
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -13,6 +13,14 @@ impl WorldPack for ShulniWorld {
 
     fn match3_title(self) -> &'static str {
         "ALLOY CRUCIBLE"
+    }
+
+    fn runner_mutator(self) -> RunnerMutator {
+        RunnerMutator::FoundryThermal
+    }
+
+    fn match3_mutator(self) -> Match3Mutator {
+        Match3Mutator::ConveyorIngot
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {

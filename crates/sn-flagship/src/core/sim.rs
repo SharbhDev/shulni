@@ -3,10 +3,34 @@
 use crate::core::protocol::InputState;
 use crate::core::scene::{HudSnapshot, SceneFrame};
 
-/// Biome palette, geometry accents, and copy supplied per Trinity repository.
+/// Repo-owned mechanical mutator for the 3-lane Endless Runner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunnerMutator {
+    /// Sharbh `metro`: energized switch-track junctions with rail boost strips.
+    SwitchTracks,
+    /// Shulni `forge`: molten thermal updraft jump-chains and swinging crane ladles.
+    FoundryThermal,
+    /// Prangri `skyrail`: elevated shattering glass deck panels.
+    ShatterSkyway,
+}
+
+/// Repo-owned mechanical mutator for the Match-3 board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Match3Mutator {
+    /// Sharbh `vault`: locked containment seals and spreading taint blockers.
+    ContainmentTaint,
+    /// Shulni `crucible`: shifting brass conveyor row and falling alloy ingots.
+    ConveyorIngot,
+    /// Prangri `prism`: chromatic mirror beam splitters across the 9x9 grid.
+    MirrorBeams,
+}
+
+/// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
     fn match3_title(self) -> &'static str;
+    fn runner_mutator(self) -> RunnerMutator;
+    fn match3_mutator(self) -> Match3Mutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];

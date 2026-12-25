@@ -7,7 +7,7 @@ use crate::core::protocol::{
     OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{HudSnapshot, InstanceDraw, ParticleDraw, SceneFrame};
-use crate::core::sim::{FlagshipGame, WorldPack};
+use crate::core::sim::{FlagshipGame, RunnerMutator, WorldPack};
 
 pub const LANE_X: [f32; 3] = [-2.55, 0.0, 2.55];
 const GRAVITY: f32 = 34.0;
@@ -28,6 +28,14 @@ pub enum ObstacleKind {
     HighBarrier,
     Train,
     Ramp,
+    /// Sharbh `metro` energized switch-track junction strip.
+    SwitchBoost,
+    /// Shulni `forge` molten vent launching high thermal jump-chains.
+    ThermalUpdraft,
+    /// Shulni `forge` oscillating overhead foundry crane ladle.
+    CraneLadle,
+    /// Prangri `skyrail` elevated glass deck panel that cracks and shatters after contact.
+    GlassPanel,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -36,6 +44,8 @@ pub struct Obstacle {
     pub lane: u8,
     pub z: f32,
     pub len: f32,
+    pub phase: f32,
+    pub triggered: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,18 +171,24 @@ impl<W: WorldPack> RunnerGame<W> {
                     lane: ramp_lane,
                     z: z0,
                     len: 7.2,
+                    phase: 0.0,
+                    triggered: false,
                 });
                 self.obstacles.push(Obstacle {
                     kind: ObstacleKind::Train,
                     lane: ramp_lane,
                     z: z0 - 9.0,
                     len: 8.2,
+                    phase: 0.0,
+                    triggered: false,
                 });
                 self.obstacles.push(Obstacle {
                     kind: ObstacleKind::Train,
                     lane: block_lane,
                     z: z0 - 6.0,
                     len: 8.2,
+                    phase: 0.0,
+                    triggered: false,
                 });
                 for i in 0..5 {
                     self.pickups.push(Pickup {
@@ -182,6 +198,47 @@ impl<W: WorldPack> RunnerGame<W> {
                         z: z0 - 5.5 - (i as f32) * 1.8,
                         taken: false,
                     });
+                }
+                match self.world.runner_mutator() {
+                    RunnerMutator::FoundryThermal => {
+                        self.obstacles.push(Obstacle {
+                            kind: ObstacleKind::ThermalUpdraft,
+                            lane: open_lane,
+                            z: z0 + 1.5,
+                            len: 3.4,
+                            phase: 0.0,
+                            triggered: false,
+                        });
+                        for i in 0..3 {
+                            self.pickups.push(Pickup {
+                                kind: PickupKind::Orb,
+                                lane: open_lane,
+                                y: 4.2,
+                                z: z0 - 2.0 - (i as f32) * 2.2,
+                                taken: false,
+                            });
+                        }
+                    }
+                    RunnerMutator::ShatterSkyway => {
+                        self.obstacles.push(Obstacle {
+                            kind: ObstacleKind::GlassPanel,
+                            lane: ramp_lane,
+                            z: z0 - 15.8,
+                            len: 6.4,
+                            phase: 0.38,
+                            triggered: false,
+                        });
+                        for i in 0..3 {
+                            self.pickups.push(Pickup {
+                                kind: PickupKind::Orb,
+                                lane: ramp_lane,
+                                y: TRAIN_ROOF_Y + 0.9,
+                                z: z0 - 14.0 - (i as f32) * 1.8,
+                                taken: false,
+                            });
+                        }
+                    }
+                    RunnerMutator::SwitchTracks => {}
                 }
                 self.chunk_z -= 20.0;
             }
@@ -201,6 +258,8 @@ impl<W: WorldPack> RunnerGame<W> {
                         lane,
                         z: z0,
                         len: 0.9,
+                        phase: 0.0,
+                        triggered: false,
                     });
                 }
                 for i in 0..4 {
@@ -212,6 +271,16 @@ impl<W: WorldPack> RunnerGame<W> {
                         taken: false,
                     });
                 }
+                if self.world.runner_mutator() == RunnerMutator::FoundryThermal {
+                    self.obstacles.push(Obstacle {
+                        kind: ObstacleKind::CraneLadle,
+                        lane: 1,
+                        z: z0 - 6.0,
+                        len: 1.4,
+                        phase: self.rng.next_f32() * core::f32::consts::TAU,
+                        triggered: false,
+                    });
+                }
                 self.chunk_z -= 16.0;
             }
             2 => {
@@ -221,12 +290,16 @@ impl<W: WorldPack> RunnerGame<W> {
                     lane: open_lane,
                     z: z0,
                     len: 0.9,
+                    phase: 0.0,
+                    triggered: false,
                 });
                 self.obstacles.push(Obstacle {
                     kind: ObstacleKind::Train,
                     lane: (open_lane + 1) % 3,
                     z: z0 - 3.0,
                     len: 8.2,
+                    phase: 0.0,
+                    triggered: false,
                 });
                 self.pickups.push(Pickup {
                     kind: PickupKind::Magnet,
@@ -235,6 +308,29 @@ impl<W: WorldPack> RunnerGame<W> {
                     z: z0,
                     taken: false,
                 });
+                match self.world.runner_mutator() {
+                    RunnerMutator::FoundryThermal => {
+                        self.obstacles.push(Obstacle {
+                            kind: ObstacleKind::ThermalUpdraft,
+                            lane: open_lane,
+                            z: z0 + 1.5,
+                            len: 3.4,
+                            phase: 0.0,
+                            triggered: false,
+                        });
+                    }
+                    RunnerMutator::ShatterSkyway => {
+                        self.obstacles.push(Obstacle {
+                            kind: ObstacleKind::GlassPanel,
+                            lane: (open_lane + 2) % 3,
+                            z: z0 - 4.0,
+                            len: 6.4,
+                            phase: 0.38,
+                            triggered: false,
+                        });
+                    }
+                    RunnerMutator::SwitchTracks => {}
+                }
                 self.chunk_z -= 18.0;
             }
             _ => {
@@ -254,7 +350,32 @@ impl<W: WorldPack> RunnerGame<W> {
                     lane: (orb_lane + 2) % 3,
                     z: z0 - 4.0,
                     len: 0.9,
+                    phase: 0.0,
+                    triggered: false,
                 });
+                match self.world.runner_mutator() {
+                    RunnerMutator::SwitchTracks => {
+                        self.obstacles.push(Obstacle {
+                            kind: ObstacleKind::SwitchBoost,
+                            lane: orb_lane,
+                            z: z0 - 2.0,
+                            len: 4.5,
+                            phase: 0.0,
+                            triggered: false,
+                        });
+                    }
+                    RunnerMutator::FoundryThermal => {
+                        self.obstacles.push(Obstacle {
+                            kind: ObstacleKind::CraneLadle,
+                            lane: 1,
+                            z: z0 - 6.0,
+                            len: 1.4,
+                            phase: self.rng.next_f32() * core::f32::consts::TAU,
+                            triggered: false,
+                        });
+                    }
+                    RunnerMutator::ShatterSkyway => {}
+                }
                 self.chunk_z -= 17.0;
             }
         }
@@ -279,6 +400,12 @@ impl<W: WorldPack> RunnerGame<W> {
                         // Slopes linearly from z = +half (0.0) to z = -half (TRAIN_ROOF_Y).
                         let t = ((half - (-ob.z)) / ob.len).clamp(0.0, 1.0);
                         h = h.max(t * TRAIN_ROOF_Y);
+                    }
+                    ObstacleKind::GlassPanel
+                        if (!ob.triggered || ob.phase > 0.0)
+                            && self.player_y >= TRAIN_ROOF_Y - 0.55 =>
+                    {
+                        h = h.max(TRAIN_ROOF_Y);
                     }
                     _ => {}
                 }
@@ -634,14 +761,35 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
             }
         }
 
-        // Obstacle collision check at z == 0.
+        // Obstacle collision & biome mutator trigger check at z == 0.
         let mut hit = false;
-        for ob in &self.obstacles {
-            if ob.lane != self.lane {
-                continue;
+        let mut glass_shattered: Option<f32> = None;
+        let mut boost_spark = false;
+        let mut thermal_spark = false;
+        let mut thermal_launch = false;
+        for ob in &mut self.obstacles {
+            if ob.kind == ObstacleKind::GlassPanel && ob.triggered && ob.phase > 0.0 {
+                ob.phase -= dt_s;
+                if ob.phase <= 0.0 {
+                    ob.phase = 0.0;
+                    glass_shattered = Some(LANE_X[usize::from(ob.lane)]);
+                }
             }
             let half = ob.len * 0.5;
             if ob.z + half < -0.35 || ob.z - half > 0.35 {
+                continue;
+            }
+            if ob.kind == ObstacleKind::CraneLadle {
+                let ladle_x = (self.time_s * 2.1 + ob.phase).sin() * 2.55;
+                if (ladle_x - self.lane_x).abs() < 1.05
+                    && self.roll_t <= 0.0
+                    && self.player_y < 2.35
+                {
+                    hit = true;
+                }
+                continue;
+            }
+            if ob.lane != self.lane {
                 continue;
             }
             match ob.kind {
@@ -660,8 +808,60 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                         hit = true;
                     }
                 }
-                ObstacleKind::Ramp => {}
+                ObstacleKind::SwitchBoost => {
+                    if !ob.triggered {
+                        ob.triggered = true;
+                        boost_spark = true;
+                    }
+                }
+                ObstacleKind::ThermalUpdraft => {
+                    if !ob.triggered && self.player_y < 1.2 {
+                        ob.triggered = true;
+                        thermal_launch = true;
+                        thermal_spark = true;
+                    }
+                }
+                ObstacleKind::GlassPanel => {
+                    if !ob.triggered && self.grounded && (self.player_y - TRAIN_ROOF_Y).abs() < 0.35
+                    {
+                        ob.triggered = true;
+                        self.caption = "Glass deck cracking! Vault across lanes.";
+                    }
+                }
+                ObstacleKind::Ramp | ObstacleKind::CraneLadle => {}
             }
+        }
+        if let Some(sx) = glass_shattered {
+            self.score += 60;
+            self.emit_sparks(Vec3::new(sx, TRAIN_ROOF_Y, 0.0), [0.24, 0.88, 1.0], 8);
+            audio.push(AudioCue::Pickup as u8);
+            self.caption = "Glass deck shattered behind courier!";
+        }
+        if boost_spark {
+            self.score += 50;
+            self.emit_sparks(
+                Vec3::new(self.lane_x, self.player_y + 0.4, 0.0),
+                [0.98, 0.76, 0.22],
+                6,
+            );
+            audio.push(AudioCue::Pickup as u8);
+            self.caption = "Switch junction locked. Rail boost engaged.";
+        }
+        if thermal_launch {
+            self.player_vy = JUMP_VEL * 1.42;
+            self.grounded = false;
+            self.coyote_t = 0.0;
+            self.roll_t = 0.0;
+            self.score += 40;
+            self.caption = "Thermal updraft! Chaining high foundry arc.";
+            audio.push(AudioCue::Jump as u8);
+        }
+        if thermal_spark {
+            self.emit_sparks(
+                Vec3::new(self.lane_x, self.player_y + 0.5, 0.0),
+                [1.0, 0.48, 0.14],
+                8,
+            );
         }
         if hit {
             self.trigger_hit(false, audio);
@@ -790,21 +990,85 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                 ));
             }
         }
-        // Obstacles.
+        // Obstacles & biome mutators.
         for ob in &self.obstacles {
             let x = LANE_X[usize::from(ob.lane)];
-            let (mesh, col, em) = match ob.kind {
-                ObstacleKind::Train => (MeshId::TrainCar, train_col, 0.14),
-                ObstacleKind::Ramp => (MeshId::Ramp, [0.92, 0.68, 0.20], 0.18),
-                ObstacleKind::LowBarrier => (MeshId::LowBarrier, [0.96, 0.34, 0.18], 0.40),
-                ObstacleKind::HighBarrier => (MeshId::HighBarrier, [0.96, 0.26, 0.32], 0.42),
-            };
-            frame.instances.push(InstanceDraw::new(
-                mesh,
-                Mat4::translation(x, 0.0, ob.z),
-                col,
-                em,
-            ));
+            match ob.kind {
+                ObstacleKind::SwitchBoost => {
+                    let em = if ob.triggered { 0.18 } else { 1.15 };
+                    frame.instances.push(InstanceDraw::new(
+                        MeshId::Rail,
+                        Mat4::trrs([x - 0.36, 0.04, ob.z], 0.28, 0.0, 0.0, [0.75, 1.0, 0.55]),
+                        [0.98, 0.78, 0.22],
+                        em,
+                    ));
+                    frame.instances.push(InstanceDraw::new(
+                        MeshId::Rail,
+                        Mat4::trrs([x + 0.36, 0.04, ob.z], -0.28, 0.0, 0.0, [0.75, 1.0, 0.55]),
+                        [0.98, 0.78, 0.22],
+                        em,
+                    ));
+                }
+                ObstacleKind::ThermalUpdraft => {
+                    frame.instances.push(InstanceDraw::new(
+                        MeshId::BevelCube,
+                        Mat4::trs([x, 0.06, ob.z], [1.7, 0.12, ob.len]),
+                        [1.0, 0.44, 0.12],
+                        1.35,
+                    ));
+                    let pulse = 0.6 + (self.time_s * 7.5 + ob.z).sin().abs() * 0.6;
+                    frame.instances.push(InstanceDraw::new(
+                        MeshId::BevelCube,
+                        Mat4::trs([x, 0.45 * pulse, ob.z], [0.9, 0.9 * pulse, 1.6]),
+                        [1.0, 0.78, 0.24],
+                        1.5,
+                    ));
+                }
+                ObstacleKind::CraneLadle => {
+                    let ladle_x = (self.time_s * 2.1 + ob.phase).sin() * 2.55;
+                    frame.instances.push(InstanceDraw::new(
+                        MeshId::BevelCube,
+                        Mat4::trs([ladle_x, 1.65, ob.z], [1.55, 0.92, 1.15]),
+                        [0.96, 0.52, 0.16],
+                        0.95,
+                    ));
+                    frame.instances.push(InstanceDraw::new(
+                        MeshId::CapsuleLimb,
+                        Mat4::trs([ladle_x, 3.6, ob.z], [0.22, 3.1, 0.22]),
+                        [0.52, 0.46, 0.42],
+                        0.15,
+                    ));
+                }
+                ObstacleKind::GlassPanel => {
+                    if !ob.triggered || ob.phase > 0.0 {
+                        let (col, em) = if ob.triggered {
+                            ([0.98, 0.42, 0.48], 1.1)
+                        } else {
+                            ([0.28, 0.88, 1.0], 0.55)
+                        };
+                        frame.instances.push(InstanceDraw::new(
+                            MeshId::BevelCube,
+                            Mat4::trs([x, TRAIN_ROOF_Y - 0.14, ob.z], [2.1, 0.18, ob.len]),
+                            col,
+                            em,
+                        ));
+                    }
+                }
+                _ => {
+                    let (mesh, col, em) = match ob.kind {
+                        ObstacleKind::Train => (MeshId::TrainCar, train_col, 0.14),
+                        ObstacleKind::Ramp => (MeshId::Ramp, [0.92, 0.68, 0.20], 0.18),
+                        ObstacleKind::LowBarrier => (MeshId::LowBarrier, [0.96, 0.34, 0.18], 0.40),
+                        _ => (MeshId::HighBarrier, [0.96, 0.26, 0.32], 0.42),
+                    };
+                    frame.instances.push(InstanceDraw::new(
+                        mesh,
+                        Mat4::translation(x, 0.0, ob.z),
+                        col,
+                        em,
+                    ));
+                }
+            }
         }
         // Pickups.
         for pk in &self.pickups {
