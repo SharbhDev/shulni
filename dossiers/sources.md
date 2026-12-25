@@ -5,7 +5,7 @@
 * **Status:** Active Ledger
 * **Standard:** ASD-STE100 Issue 9
 
-All `15` dossiers use live-verified `T1`–`T3` sources (`T0` unverified LLM memory is banned).
+All `23` dossiers use live-verified `T1`–`T3` sources (`T0` unverified LLM memory is banned).
 
 | Slug | Primary Upstream URL | Verified Date | License Status | Hygiene Note |
 | :--- | :--- | :--- | :--- | :--- |
@@ -24,3 +24,11 @@ All `15` dossiers use live-verified `T1`–`T3` sources (`T0` unverified LLM mem
 | `koka` | `https://github.com/koka-lang/koka` | `2026-12-22` | `Apache-2.0` | Row effects & Perceus papers verified. |
 | `austral` | `https://github.com/austral/austral` | `2026-12-22` | `Apache-2.0 WITH LLVM-exception` | Second-class borrows study. |
 | `vale` | `https://github.com/ValeLang/Vale` | `2026-12-22` | `Apache-2.0` | Archived; successor `valen-lang/Valen`. |
+| `semaprax` | `https://github.com/wavect/semaprax` | `2026-12-25` | `Apache-2.0` | Active Beta (`v0.10.x`/`v0.11.x`); C11 and Core Wasm peer. |
+| `nanolang` | `https://github.com/jordanhubbard/nanolang` | `2026-12-25` | `Apache-2.0` | `4.x`/`5.0` line; mandatory `shadow` tests and Coq core proof. |
+| `blood-jkindrix` | `https://github.com/jkindrix/blood` | `2026-12-25` | `MIT` | Distinct from `anomalyco/blood`; self-hosting LLVM compiler. |
+| `hylo` | `https://github.com/hylo-lang/hylo-new` | `2026-12-25` | `Apache-2.0` | Formerly Val; Mutable Value Semantics without `'a`. |
+| `ante` | `https://github.com/jfecher/ante` | `2026-12-25` | `MIT` | Experimental shape-stability and algebraic effects. |
+| `mog` | `https://github.com/voltropy/mog` | `2026-12-25` | `MIT` | Pure-Rust `rqbe` backend and host-gated capability runtime. |
+| `fstar-karamel` | `https://github.com/FStarLang/FStar` | `2026-12-25` | `Apache-2.0` | Paired with `FStarLang/karamel` (`Apache-2.0 / MIT`). |
+| `effekt-lang` | `https://github.com/effekt-lang` | `2026-12-25` | `MIT` | Lexical effect handlers targeting LLVM `Machine` IR. |
