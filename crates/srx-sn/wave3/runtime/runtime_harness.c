@@ -184,6 +184,31 @@ static int check_g12_10000_midflight_cancels(void) {
             return 1;
         }
     }
+
+    /* U32 wraparound hardening: active + draining overflow, generation wrap skips 0, counters saturate. */
+    {
+        srx_SlabStatePod_t wrap_slab = {8u, UINT32_MAX, 1u, 4u, UINT32_MAX, UINT32_MAX, UINT32_MAX, 0u};
+        if (sn_rt_slab_can_acquire(wrap_slab)) {
+            fprintf(stderr, "rt_slab_can_acquire wrapped active_count + draining_count\n");
+            return 1;
+        }
+        srx_SlabStatePod_t exh = sn_rt_slab_acquire(wrap_slab);
+        if (exh.slab_exhausted_count != UINT32_MAX) {
+            fprintf(stderr, "slab_exhausted_count wrapped on overflow\n");
+            return 1;
+        }
+        srx_SlabStatePod_t gen_slab = {8u, 0u, 0u, 4u, UINT32_MAX, 0u, UINT32_MAX, 0u};
+        gen_slab = sn_rt_slab_acquire(gen_slab);
+        if (gen_slab.next_generation != 1u) {
+            fprintf(stderr, "next_generation wrapped to 0 instead of 1: %u\n", gen_slab.next_generation);
+            return 1;
+        }
+        gen_slab = sn_rt_slab_record_escalation(gen_slab);
+        if (gen_slab.stuck_fd_escalations != UINT32_MAX) {
+            fprintf(stderr, "stuck_fd_escalations wrapped\n");
+            return 1;
+        }
+    }
     return 0;
 }
 

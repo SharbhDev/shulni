@@ -112,25 +112,46 @@ pub fn rt_slab_init(capacity: U32, draining_cap: U32) -> SlabStatePod ! {} {
 }
 
 @no_trap
+fn sat_inc_u32(v: U32) -> U32 ! {} {
+    if v == 4294967295 {
+        4294967295
+    } else {
+        v + 1
+    }
+}
+
+@no_trap
+fn next_nonzero_gen(g: U32) -> U32 ! {} {
+    if g == 4294967295 {
+        1
+    } else {
+        g + 1
+    }
+}
+
+@no_trap
 pub fn rt_slab_can_acquire(slab: SlabStatePod) -> Bool ! {} {
-    slab.active_count + slab.draining_count < slab.capacity
+    let act: U64 = slab.active_count
+    let drn: U64 = slab.draining_count
+    let cap: U64 = slab.capacity
+    act + drn < cap
 }
 
 @no_trap
 pub fn rt_slab_acquire(slab: SlabStatePod) -> SlabStatePod ! {} {
     if rt_slab_can_acquire(slab) {
-        SlabStatePod { capacity: slab.capacity, active_count: slab.active_count + 1, draining_count: slab.draining_count, draining_cap: slab.draining_cap, next_generation: slab.next_generation + 1, slab_exhausted_count: slab.slab_exhausted_count, stuck_fd_escalations: slab.stuck_fd_escalations, post_free_writes: slab.post_free_writes }
+        SlabStatePod { capacity: slab.capacity, active_count: sat_inc_u32(slab.active_count), draining_count: slab.draining_count, draining_cap: slab.draining_cap, next_generation: next_nonzero_gen(slab.next_generation), slab_exhausted_count: slab.slab_exhausted_count, stuck_fd_escalations: slab.stuck_fd_escalations, post_free_writes: slab.post_free_writes }
     } else {
-        SlabStatePod { capacity: slab.capacity, active_count: slab.active_count, draining_count: slab.draining_count, draining_cap: slab.draining_cap, next_generation: slab.next_generation, slab_exhausted_count: slab.slab_exhausted_count + 1, stuck_fd_escalations: slab.stuck_fd_escalations, post_free_writes: slab.post_free_writes }
+        SlabStatePod { capacity: slab.capacity, active_count: slab.active_count, draining_count: slab.draining_count, draining_cap: slab.draining_cap, next_generation: slab.next_generation, slab_exhausted_count: sat_inc_u32(slab.slab_exhausted_count), stuck_fd_escalations: slab.stuck_fd_escalations, post_free_writes: slab.post_free_writes }
     }
 }
 
 @no_trap
 pub fn rt_slab_begin_drain(slab: SlabStatePod) -> SlabStatePod ! {} {
     if slab.active_count > 0 && slab.draining_count < slab.draining_cap {
-        SlabStatePod { capacity: slab.capacity, active_count: slab.active_count - 1, draining_count: slab.draining_count + 1, draining_cap: slab.draining_cap, next_generation: slab.next_generation, slab_exhausted_count: slab.slab_exhausted_count, stuck_fd_escalations: slab.stuck_fd_escalations, post_free_writes: slab.post_free_writes }
+        SlabStatePod { capacity: slab.capacity, active_count: slab.active_count - 1, draining_count: sat_inc_u32(slab.draining_count), draining_cap: slab.draining_cap, next_generation: slab.next_generation, slab_exhausted_count: slab.slab_exhausted_count, stuck_fd_escalations: slab.stuck_fd_escalations, post_free_writes: slab.post_free_writes }
     } else {
-        SlabStatePod { capacity: slab.capacity, active_count: slab.active_count, draining_count: slab.draining_count, draining_cap: slab.draining_cap, next_generation: slab.next_generation, slab_exhausted_count: slab.slab_exhausted_count + 1, stuck_fd_escalations: slab.stuck_fd_escalations, post_free_writes: slab.post_free_writes }
+        SlabStatePod { capacity: slab.capacity, active_count: slab.active_count, draining_count: slab.draining_count, draining_cap: slab.draining_cap, next_generation: slab.next_generation, slab_exhausted_count: sat_inc_u32(slab.slab_exhausted_count), stuck_fd_escalations: slab.stuck_fd_escalations, post_free_writes: slab.post_free_writes }
     }
 }
 
@@ -150,7 +171,7 @@ pub fn rt_slab_record_escalation(slab: SlabStatePod) -> SlabStatePod ! {} {
     } else {
         0
     }
-    SlabStatePod { capacity: slab.capacity, active_count: slab.active_count, draining_count: next_draining, draining_cap: slab.draining_cap, next_generation: slab.next_generation, slab_exhausted_count: slab.slab_exhausted_count, stuck_fd_escalations: slab.stuck_fd_escalations + 1, post_free_writes: slab.post_free_writes }
+    SlabStatePod { capacity: slab.capacity, active_count: slab.active_count, draining_count: next_draining, draining_cap: slab.draining_cap, next_generation: slab.next_generation, slab_exhausted_count: slab.slab_exhausted_count, stuck_fd_escalations: sat_inc_u32(slab.stuck_fd_escalations), post_free_writes: slab.post_free_writes }
 }
 
 @no_trap
