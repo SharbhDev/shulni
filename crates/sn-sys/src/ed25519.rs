@@ -6,7 +6,8 @@ use sn_base::{
 };
 
 use crate::digest::{Sha512, compsig_prehash_m_prime, sha512_digest};
-use crate::x25519::{Fe25519, zeroize};
+use crate::wipe::{zeroize_bytes, zeroize_u64s};
+use crate::x25519::Fe25519;
 
 pub const ED25519_SEED_BYTES: usize = 32;
 pub const ED25519_PUBLIC_KEY_BYTES: usize = 32;
@@ -79,6 +80,13 @@ impl ExtendedPoint {
             z: Fe25519::ct_select(choice, a.z, b.z),
             t: Fe25519::ct_select(choice, a.t, b.t),
         }
+    }
+
+    fn zeroize(&mut self) {
+        self.x.zeroize();
+        self.y.zeroize();
+        self.z.zeroize();
+        self.t.zeroize();
     }
 
     /// Extended twisted Edwards doubling (`dbl-2008-hwcd`).
@@ -218,7 +226,7 @@ fn sub_l_if_gte(rem: &mut [u64; 4]) {
         let (d0, b0) = rem[i].overflowing_sub(SCALAR_L[i]);
         let (d1, b1) = d0.overflowing_sub(borrow);
         diff[i] = d1;
-        borrow = u64::from(b0 || b1);
+        borrow = u64::from(b0) | u64::from(b1);
     }
     let mask = 0u64.wrapping_sub(1 - borrow);
     for i in 0..4 {
@@ -232,7 +240,7 @@ fn is_canonical_scalar(s: &[u8; 32]) -> bool {
     for i in 0..4 {
         let (d0, b0) = limbs[i].overflowing_sub(SCALAR_L[i]);
         let (_, b1) = d0.overflowing_sub(borrow);
-        borrow = u64::from(b0 || b1);
+        borrow = u64::from(b0) | u64::from(b1);
     }
     borrow == 1
 }
@@ -258,6 +266,7 @@ fn reduce_u512_mod_l(limbs: &[u64; 8]) -> [u8; 32] {
     for i in 0..4 {
         out[i * 8..i * 8 + 8].copy_from_slice(&rem[i].to_le_bytes());
     }
+    zeroize_u64s(&mut rem);
     out
 }
 
@@ -266,13 +275,15 @@ fn reduce_scalar_64(bytes: &[u8; 64]) -> [u8; 32] {
     for (i, slot) in limbs.iter_mut().enumerate() {
         *slot = read_u64_le_slice(bytes, i * 8);
     }
-    reduce_u512_mod_l(&limbs)
+    let out = reduce_u512_mod_l(&limbs);
+    zeroize_u64s(&mut limbs);
+    out
 }
 
 fn scalar_mul_add(a: &[u8; 32], b: &[u8; 32], c: &[u8; 32]) -> [u8; 32] {
-    let al = bytes_to_u64x4(a);
-    let bl = bytes_to_u64x4(b);
-    let cl = bytes_to_u64x4(c);
+    let mut al = bytes_to_u64x4(a);
+    let mut bl = bytes_to_u64x4(b);
+    let mut cl = bytes_to_u64x4(c);
     let mut acc = [0u64; 8];
 
     for i in 0..4 {
@@ -282,12 +293,10 @@ fn scalar_mul_add(a: &[u8; 32], b: &[u8; 32], c: &[u8; 32]) -> [u8; 32] {
             acc[i + j] = prod as u64;
             carry = prod >> 64;
         }
-        let mut k = i + 4;
-        while carry != 0 && k < 8 {
-            let sum = u128::from(acc[k]) + carry;
-            acc[k] = sum as u64;
+        for slot in &mut acc[(i + 4)..8] {
+            let sum = u128::from(*slot) + carry;
+            *slot = sum as u64;
             carry = sum >> 64;
-            k += 1;
         }
     }
 
@@ -303,7 +312,12 @@ fn scalar_mul_add(a: &[u8; 32], b: &[u8; 32], c: &[u8; 32]) -> [u8; 32] {
         carry = sum >> 64;
     }
 
-    reduce_u512_mod_l(&acc)
+    let out = reduce_u512_mod_l(&acc);
+    zeroize_u64s(&mut al);
+    zeroize_u64s(&mut bl);
+    zeroize_u64s(&mut cl);
+    zeroize_u64s(&mut acc);
+    out
 }
 
 fn clamp_scalar(s: &mut [u8; 32]) {
@@ -319,9 +333,11 @@ pub fn ed25519_public_key(seed: &[u8; ED25519_SEED_BYTES]) -> [u8; ED25519_PUBLI
     let mut s = [0u8; 32];
     s.copy_from_slice(&h[..32]);
     clamp_scalar(&mut s);
-    let pk = ExtendedPoint::basepoint().scalar_mul(&s).to_bytes();
-    zeroize(&mut h);
-    zeroize(&mut s);
+    let mut pt = ExtendedPoint::basepoint().scalar_mul(&s);
+    let pk = pt.to_bytes();
+    pt.zeroize();
+    zeroize_bytes(&mut h);
+    zeroize_bytes(&mut s);
     pk
 }
 
@@ -335,33 +351,38 @@ pub fn ed25519_sign(seed: &[u8; ED25519_SEED_BYTES], msg: &[u8]) -> [u8; ED25519
     let mut prefix = [0u8; 32];
     prefix.copy_from_slice(&h[32..64]);
 
-    let pk = ExtendedPoint::basepoint().scalar_mul(&s).to_bytes();
+    let mut pk_pt = ExtendedPoint::basepoint().scalar_mul(&s);
+    let pk = pk_pt.to_bytes();
+    pk_pt.zeroize();
 
     let mut r_hasher = Sha512::new();
     r_hasher.update(&prefix);
     r_hasher.update(msg);
     let mut r_hash = r_hasher.finalize();
     let mut r = reduce_scalar_64(&r_hash);
-    let r_enc = ExtendedPoint::basepoint().scalar_mul(&r).to_bytes();
+    let mut r_pt = ExtendedPoint::basepoint().scalar_mul(&r);
+    let r_enc = r_pt.to_bytes();
+    r_pt.zeroize();
 
     let mut k_hasher = Sha512::new();
     k_hasher.update(&r_enc);
     k_hasher.update(&pk);
     k_hasher.update(msg);
     let mut k_hash = k_hasher.finalize();
-    let k = reduce_scalar_64(&k_hash);
+    let mut k = reduce_scalar_64(&k_hash);
 
     let s_sig = scalar_mul_add(&k, &s, &r);
     let mut sig = [0u8; ED25519_SIGNATURE_BYTES];
     sig[..32].copy_from_slice(&r_enc);
     sig[32..64].copy_from_slice(&s_sig);
 
-    zeroize(&mut h);
-    zeroize(&mut s);
-    zeroize(&mut prefix);
-    zeroize(&mut r_hash);
-    zeroize(&mut r);
-    zeroize(&mut k_hash);
+    zeroize_bytes(&mut h);
+    zeroize_bytes(&mut s);
+    zeroize_bytes(&mut prefix);
+    zeroize_bytes(&mut r_hash);
+    zeroize_bytes(&mut r);
+    zeroize_bytes(&mut k_hash);
+    zeroize_bytes(&mut k);
     sig
 }
 
@@ -408,4 +429,42 @@ pub fn ed25519_verify_compsig_leg(
     let mut m_prime_buf = [0u8; COMPSIG_M_PRIME_FIXED_BYTES + 64];
     let len = compsig_prehash_m_prime(msg, ctx.as_str().as_bytes(), r, &mut m_prime_buf)?;
     ed25519_verify(vk, &m_prime_buf[..len], sig)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scalar_mul_add_constant_time_carry_propagation_matches_mod_l() {
+        let zero = [0u8; 32];
+        assert_eq!(scalar_mul_add(&zero, &zero, &zero), zero);
+
+        // (2^256 - 1)^2 + (2^256 - 1) = (2^256 - 1) * 2^256.
+        let max_s = [0xFFu8; 32];
+        let expected_limbs = [0u64, 0, 0, 0, u64::MAX, u64::MAX, u64::MAX, u64::MAX];
+        assert_eq!(
+            scalar_mul_add(&max_s, &max_s, &max_s),
+            reduce_u512_mod_l(&expected_limbs)
+        );
+
+        let low = [
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+        ];
+        let high_carry = [
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0xFF, 0x7F,
+        ];
+        assert_eq!(
+            scalar_mul_add(&high_carry, &max_s, &low),
+            scalar_mul_add(&max_s, &high_carry, &low)
+        );
+        assert_eq!(
+            scalar_mul_add(&high_carry, &low, &max_s),
+            scalar_mul_add(&low, &high_carry, &max_s)
+        );
+    }
 }

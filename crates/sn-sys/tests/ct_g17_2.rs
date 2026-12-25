@@ -7,14 +7,19 @@ use core::hint::black_box;
 use std::time::Instant;
 
 use sn_base::{
-    CryptoError, Secret, SharedSecret, TargetProfile, XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES,
-    ct_eq_bytes,
+    COMPSIG_RAND_BYTES, CryptoError, Secret, SharedSecret, TargetProfile, XCHACHA20_NONCE_BYTES,
+    XCHACHA20_TAG_BYTES, ct_eq_bytes,
 };
 use sn_sys::{
-    CHACHA20_KEY_BYTES, MLKEM768_ENCAP_SEED_BYTES, MLKEM768_SEED_BYTES, McuStaticVault,
-    SiliconStepping, X25519_BASEPOINT, X25519_KEY_BYTES, mlkem768_decapsulate,
-    mlkem768_encapsulate_deterministic, mlkem768_keygen_deterministic, x25519,
-    xchacha20_poly1305_open, xchacha20_poly1305_seal,
+    CHACHA20_KEY_BYTES, COMPSIG_KEYGEN_SEED_BYTES, COMPSIG_SIGN_RAND_BYTES, ED25519_SEED_BYTES,
+    MLDSA65_SIG_BYTES, MLKEM768_ENCAP_SEED_BYTES, MLKEM768_SEED_BYTES, McuStaticVault,
+    SiliconStepping, X25519_BASEPOINT, X25519_KEY_BYTES, XWING_ENCAP_SEED_BYTES, XWING_SEED_BYTES,
+    compsig_keypair_from_seed64, compsig_sign_deterministic, compsig_verify, ed25519_public_key,
+    ed25519_sign, ed25519_verify, mlkem768_decapsulate, mlkem768_encapsulate_deterministic,
+    mlkem768_keygen_deterministic, x25519, x25519_mlkem768_client_decap,
+    x25519_mlkem768_client_keygen_deterministic, x25519_mlkem768_server_encap_deterministic,
+    xchacha20_poly1305_open, xchacha20_poly1305_seal, xwing_decapsulate,
+    xwing_encapsulate_deterministic, xwing_keygen_deterministic,
 };
 
 const DEFAULT_SAMPLES_PER_CLASS: usize = 4_000;
@@ -472,5 +477,196 @@ fn g17_2_mcu_static_vault_ct_eq_constant_time() {
     assert!(
         med < T_THRESHOLD,
         "G17.2 McuStaticVault::ct_eq_shared exceeded constant-time threshold |t| < {T_THRESHOLD} (median |t|={med:.3})"
+    );
+}
+
+#[test]
+#[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture --test-threads=1"]
+fn g17_2_ed25519_sign_constant_time() {
+    let samples = samples_per_class();
+    let seed_a = [0x00u8; ED25519_SEED_BYTES];
+    let seed_b = [0xFFu8; ED25519_SEED_BYTES];
+    let msg = [0x3Cu8; 64];
+
+    let pk_a = ed25519_public_key(&seed_a);
+    let pk_b = ed25519_public_key(&seed_b);
+    let sig_a = ed25519_sign(&seed_a, &msg);
+    let sig_b = ed25519_sign(&seed_b, &msg);
+    assert_eq!(ed25519_verify(&pk_a, &msg, &sig_a), Ok(()));
+    assert_eq!(ed25519_verify(&pk_b, &msg, &sig_b), Ok(()));
+
+    let mut state = (seed_a, msg);
+    let med = median_abs_t(
+        "ed25519_sign_64b",
+        samples,
+        1,
+        &mut state,
+        |(seed, _), is_a| {
+            seed.fill(if is_a { 0x00 } else { 0xFF });
+        },
+        |(seed, msg_buf)| {
+            let _ = black_box(ed25519_sign(black_box(seed), black_box(msg_buf)));
+        },
+    );
+    assert!(
+        med < T_THRESHOLD,
+        "G17.2 ed25519_sign exceeded constant-time threshold |t| < {T_THRESHOLD} (median |t|={med:.3})"
+    );
+}
+
+#[test]
+#[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture --test-threads=1"]
+fn g17_2_xwing_decapsulate_implicit_reject_constant_time() {
+    let samples = samples_per_class();
+    let seed = [0x31u8; XWING_SEED_BYTES];
+    let eseed = [0x42u8; XWING_ENCAP_SEED_BYTES];
+    let pk = xwing_keygen_deterministic(&seed);
+    let (ct, ss_valid) = match xwing_encapsulate_deterministic(&pk, &eseed) {
+        Ok(pair) => pair,
+        Err(err) => panic!("xwing_encapsulate_deterministic failed: {err:?}"),
+    };
+    let mut bad_ct = ct;
+    bad_ct[0] ^= 0x01;
+    let ss_good = xwing_decapsulate(&seed, &ct);
+    let ss_bad = xwing_decapsulate(&seed, &bad_ct);
+    assert_eq!(ss_good, ss_valid);
+    assert_ne!(ss_good, ss_bad);
+
+    let orig_ct0 = ct[0];
+    let mut state = (seed, ct, orig_ct0);
+    let med = median_abs_t(
+        "xwing_decapsulate_implicit_reject",
+        samples,
+        1,
+        &mut state,
+        |(_, ct_buf, orig0), is_a| {
+            ct_buf[0] = if is_a { *orig0 } else { *orig0 ^ 0x01 };
+        },
+        |(seed_buf, ct_buf, _)| {
+            let _ = black_box(xwing_decapsulate(black_box(seed_buf), black_box(ct_buf)));
+        },
+    );
+    assert!(
+        med < T_THRESHOLD,
+        "G17.2 xwing_decapsulate exceeded constant-time threshold |t| < {T_THRESHOLD} (median |t|={med:.3})"
+    );
+}
+
+#[test]
+#[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture --test-threads=1"]
+fn g17_2_x25519_mlkem768_decap_implicit_reject_constant_time() {
+    let samples = samples_per_class();
+    let mlkem_seed64 = [0x17u8; MLKEM768_SEED_BYTES];
+    let client_x_sk = [0x28u8; X25519_KEY_BYTES];
+    let server_x_sk = [0x39u8; X25519_KEY_BYTES];
+    let encap_seed32 = [0x4Au8; MLKEM768_ENCAP_SEED_BYTES];
+
+    let (client_share, mlkem_dk) =
+        x25519_mlkem768_client_keygen_deterministic(&mlkem_seed64, &client_x_sk);
+    let (server_share, ss_expected) = match x25519_mlkem768_server_encap_deterministic(
+        &client_share,
+        &encap_seed32,
+        &server_x_sk,
+    ) {
+        Ok(pair) => pair,
+        Err(err) => panic!("x25519_mlkem768_server_encap_deterministic failed: {err:?}"),
+    };
+
+    let mut bad_server_share = server_share;
+    bad_server_share[0] ^= 0x01;
+    let ss_good = match x25519_mlkem768_client_decap(&mlkem_dk, &client_x_sk, &server_share) {
+        Ok(ss) => ss,
+        Err(err) => panic!("x25519_mlkem768_client_decap valid failed: {err:?}"),
+    };
+    let ss_bad = match x25519_mlkem768_client_decap(&mlkem_dk, &client_x_sk, &bad_server_share) {
+        Ok(ss) => ss,
+        Err(err) => panic!("x25519_mlkem768_client_decap tampered failed: {err:?}"),
+    };
+    assert_eq!(ss_good, ss_expected);
+    assert_ne!(ss_good, ss_bad);
+
+    let orig0 = server_share[0];
+    let mut state = (mlkem_dk, client_x_sk, server_share, orig0);
+    let med = median_abs_t(
+        "x25519_mlkem768_decap_implicit_reject",
+        samples,
+        1,
+        &mut state,
+        |(_, _, share_buf, orig), is_a| {
+            share_buf[0] = if is_a { *orig } else { *orig ^ 0x01 };
+        },
+        |(dk_buf, x_sk_buf, share_buf, _)| {
+            let _ = black_box(x25519_mlkem768_client_decap(
+                black_box(dk_buf),
+                black_box(x_sk_buf),
+                black_box(share_buf),
+            ));
+        },
+    );
+    assert!(
+        med < T_THRESHOLD,
+        "G17.2 x25519_mlkem768_client_decap exceeded constant-time threshold |t| < {T_THRESHOLD} (median |t|={med:.3})"
+    );
+}
+
+#[test]
+#[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture --test-threads=1"]
+fn g17_2_compsig_verify_non_short_circuit_constant_time() {
+    const MLDSA65_C_TILDE_BYTES: usize = 48;
+    const Z_TAMPER_OFFSET: usize = COMPSIG_RAND_BYTES + MLDSA65_C_TILDE_BYTES;
+    const ED_S_TAMPER_OFFSET: usize = COMPSIG_RAND_BYTES + MLDSA65_SIG_BYTES + 32;
+
+    let samples = samples_per_class();
+    let seed64 = [0x51u8; COMPSIG_KEYGEN_SEED_BYTES];
+    let rand64 = [0x62u8; COMPSIG_SIGN_RAND_BYTES];
+    let ctx = b"shulni.g17.2.ct";
+    let msg = [0x55u8; 64];
+
+    let (vk, sk) = compsig_keypair_from_seed64(&seed64);
+    let sig = match compsig_sign_deterministic(&sk, &msg, ctx, &rand64) {
+        Ok(s) => s,
+        Err(err) => panic!("compsig_sign_deterministic failed: {err:?}"),
+    };
+    assert_eq!(compsig_verify(&vk, &msg, ctx, &sig), Ok(()));
+
+    let mut sig_bad_mldsa = sig;
+    sig_bad_mldsa[Z_TAMPER_OFFSET] ^= 0x01;
+    assert_eq!(
+        compsig_verify(&vk, &msg, ctx, &sig_bad_mldsa),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    let mut sig_bad_ed = sig;
+    sig_bad_ed[ED_S_TAMPER_OFFSET] ^= 0x01;
+    assert_eq!(
+        compsig_verify(&vk, &msg, ctx, &sig_bad_ed),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    let orig_z0 = sig[Z_TAMPER_OFFSET];
+    let orig_ed_s0 = sig[ED_S_TAMPER_OFFSET];
+    let mut state = (vk, msg, ctx, sig, orig_z0, orig_ed_s0);
+
+    let med = median_abs_t(
+        "compsig_verify_non_short_circuit",
+        samples,
+        1,
+        &mut state,
+        |(_, _, _, sig_buf, z0, ed_s0), is_a| {
+            sig_buf[Z_TAMPER_OFFSET] = if is_a { *z0 ^ 0x01 } else { *z0 };
+            sig_buf[ED_S_TAMPER_OFFSET] = if is_a { *ed_s0 } else { *ed_s0 ^ 0x01 };
+        },
+        |(vk_buf, msg_buf, ctx_buf, sig_buf, _, _)| {
+            let _ = black_box(compsig_verify(
+                black_box(vk_buf),
+                black_box(msg_buf),
+                black_box(*ctx_buf),
+                black_box(sig_buf),
+            ));
+        },
+    );
+    assert!(
+        med < T_THRESHOLD,
+        "G17.2 compsig_verify non-short-circuit check exceeded constant-time threshold |t| < {T_THRESHOLD} (median |t|={med:.3})"
     );
 }
