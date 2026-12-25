@@ -8,7 +8,7 @@
 * **Source:** [voltropy/mog](https://github.com/voltropy/mog)
 * **License:** `MIT`
 * **Shulni Verdict:** **`Interop`**
-* **Verified Snapshot:** `voltropy/mog` | Active | verified `2026-12-25`
+* **Verified Snapshot:** `voltropy/mog` | `main` (no release tag) | `149` stars | pushed `2026-03-09` | verified `2026-12-26`
 
 ## Surface Audit
 
@@ -34,7 +34,7 @@ flowchart LR
 
 ## Release Evolution & Empirical Metrics
 
-* Active `MIT` project demonstrating LLVM-free Rust compilation via `rqbe`. Exact GitHub star count not recorded in snapshot.
+* Active `MIT` project on `main` (`149` stars, pushed `2026-03-09`, no release tag) demonstrating LLVM-free Rust compilation via `rqbe`.
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
 ## Toolchain and Agent Workflow Contract

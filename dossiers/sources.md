@@ -24,11 +24,11 @@ All `23` dossiers use live-verified `T1`–`T3` sources (`T0` unverified LLM mem
 | `koka` | `https://github.com/koka-lang/koka` | `2026-12-22` | `Apache-2.0` | Row effects & Perceus papers verified. |
 | `austral` | `https://github.com/austral/austral` | `2026-12-22` | `Apache-2.0 WITH LLVM-exception` | Second-class borrows study. |
 | `vale` | `https://github.com/ValeLang/Vale` | `2026-12-22` | `Apache-2.0` | Archived; successor `valen-lang/Valen`. |
-| `semaprax` | `https://github.com/wavect/semaprax` | `2026-12-25` | `Apache-2.0` | Active Beta (`v0.10.x`/`v0.11.x`); C11 and Core Wasm peer. |
-| `nanolang` | `https://github.com/jordanhubbard/nanolang` | `2026-12-25` | `Apache-2.0` | `4.x`/`5.0` line; mandatory `shadow` tests and Coq core proof. |
-| `blood-jkindrix` | `https://github.com/jkindrix/blood` | `2026-12-25` | `MIT` | Distinct from `anomalyco/blood`; self-hosting LLVM compiler. |
-| `hylo` | `https://github.com/hylo-lang/hylo-new` | `2026-12-25` | `Apache-2.0` | Formerly Val; Mutable Value Semantics without `'a`. |
-| `ante` | `https://github.com/jfecher/ante` | `2026-12-25` | `MIT` | Experimental shape-stability and algebraic effects. |
-| `mog` | `https://github.com/voltropy/mog` | `2026-12-25` | `MIT` | Pure-Rust `rqbe` backend and host-gated capability runtime. |
-| `fstar-karamel` | `https://github.com/FStarLang/FStar` | `2026-12-25` | `Apache-2.0` | Paired with `FStarLang/karamel` (`Apache-2.0 / MIT`). |
-| `effekt-lang` | `https://github.com/effekt-lang` | `2026-12-25` | `MIT` | Lexical effect handlers targeting LLVM `Machine` IR. |
+| `semaprax` | `https://github.com/wavect/semaprax` | `2026-12-26` | `Apache-2.0` | `v0.13.0`, `26` stars, pushed `2026-12-25`; C11 and Core Wasm peer. |
+| `nanolang` | `https://github.com/jordanhubbard/nanolang` | `2026-12-26` | `Apache-2.0` | `v5.1.0`, `646` stars, pushed `2026-12-25`; `shadow` tests and Coq core proof. |
+| `blood-jkindrix` | `https://github.com/jkindrix/blood` | `2026-12-26` | `Apache-2.0` | `main` (no tag), `141` stars, pushed `2026-12-12`; distinct from `anomalyco/blood`. |
+| `hylo` | `https://github.com/hylo-lang/hylo-new` | `2026-12-26` | `Apache-2.0` | `v0.1.0`, `135` stars, pushed `2026-12-25`; formerly Val, MVS without `'a`. |
+| `ante` | `https://github.com/jfecher/ante` | `2026-12-26` | `MIT` | `master` (no tag), `2,397` stars, pushed `2026-12-23`; shape stability + effects. |
+| `mog` | `https://github.com/voltropy/mog` | `2026-12-26` | `MIT` | `main` (no tag), `149` stars, pushed `2026-03-09`; pure-Rust `rqbe` backend. |
+| `fstar-karamel` | `https://github.com/FStarLang/FStar` | `2026-12-26` | `Apache-2.0` | `v2026.12.20` (`3,178` stars) + `karamel` `v0.9.6.0` (`532` stars, `Apache-2.0`). |
+| `effekt-lang` | `https://github.com/effekt-lang/effekt` | `2026-12-26` | `MIT` | `v0.90.0`, `491` stars, pushed `2026-12-22`; lexical effect handlers. |

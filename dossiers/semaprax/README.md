@@ -8,7 +8,7 @@
 * **Source:** [wavect/semaprax](https://github.com/wavect/semaprax)
 * **License:** `Apache-2.0`
 * **Shulni Verdict:** **`Supersede`**
-* **Verified Snapshot:** `wavect/semaprax` | Active Beta (`v0.10.x`/`v0.11.x`) | verified `2026-12-25`
+* **Verified Snapshot:** `wavect/semaprax` | `v0.13.0` | `26` stars | pushed `2026-12-25` | verified `2026-12-26`
 
 ## Surface Audit
 
@@ -33,7 +33,7 @@ flowchart LR
 
 ## Release Evolution & Empirical Metrics
 
-* Active Beta release line (`v0.10.x`/`v0.11.x`). Exact GitHub star count not recorded in snapshot.
+* Active Beta release `v0.13.0` (`26` stars, pushed `2026-12-25`).
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
 ## Toolchain and Agent Workflow Contract

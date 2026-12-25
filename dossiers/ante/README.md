@@ -8,7 +8,7 @@
 * **Source:** [jfecher/ante](https://github.com/jfecher/ante)
 * **License:** `MIT`
 * **Shulni Verdict:** **`Supersede`**
-* **Verified Snapshot:** `jfecher/ante` | Active experimental | verified `2026-12-25`
+* **Verified Snapshot:** `jfecher/ante` | `master` (no release tag) | `2,397` stars | pushed `2026-12-23` | verified `2026-12-26`
 
 ## Surface Audit
 
@@ -33,7 +33,7 @@ flowchart LR
 
 ## Release Evolution & Empirical Metrics
 
-* Active experimental compiler under `MIT`. Exact GitHub star count not recorded in snapshot.
+* Active experimental compiler on `master` (`2,397` stars, pushed `2026-12-23`, no release tag) under `MIT`.
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
 ## Toolchain and Agent Workflow Contract

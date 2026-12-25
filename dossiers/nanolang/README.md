@@ -8,7 +8,7 @@
 * **Source:** [jordanhubbard/nanolang](https://github.com/jordanhubbard/nanolang)
 * **License:** `Apache-2.0`
 * **Shulni Verdict:** **`Supersede`**
-* **Verified Snapshot:** `jordanhubbard/nanolang` | `4.x`/`5.0` line | verified `2026-12-25`
+* **Verified Snapshot:** `jordanhubbard/nanolang` | `v5.1.0` | `646` stars | pushed `2026-12-25` | verified `2026-12-26`
 
 ## Surface Audit
 
@@ -34,7 +34,7 @@ flowchart LR
 
 ## Release Evolution & Empirical Metrics
 
-* Active `4.x`/`5.0` release line with zero-axiom Coq core proofs. Exact GitHub star count not recorded in snapshot.
+* Active release `v5.1.0` (`646` stars, pushed `2026-12-25`) with zero-axiom Coq core proofs.
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
 ## Toolchain and Agent Workflow Contract

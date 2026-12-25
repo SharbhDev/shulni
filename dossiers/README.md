@@ -23,7 +23,7 @@ This catalog indexes `23` live-verified Tier-1 dossiers covering contemporary pe
 | [llmlang](./llmlang/README.md) | `paulprogrammer/llmlang` | `GPL-3.0` (+ exc.) | `Disqualified` | Alien De Bruijn syntax collapses `MultiPL-E`; `GPL-3.0` barred. |
 | [semaprax](./semaprax/README.md) | `wavect/semaprax` | `Apache-2.0` | `Supersede` | Plain-text `.spx` + semantic graph lowering to C11 and Core Wasm. |
 | [nanolang](./nanolang/README.md) | `jordanhubbard/nanolang` | `Apache-2.0` | `Supersede` | Mandatory `shadow` tests + Coq core proof; Shulni skips VM runtime. |
-| [blood-jkindrix](./blood-jkindrix/README.md) | `jkindrix/blood` | `MIT` | `Supersede` | Algebraic effects + gen memory + LLVM (distinct from `anomalyco/blood`). |
+| [blood-jkindrix](./blood-jkindrix/README.md) | `jkindrix/blood` | `Apache-2.0` | `Supersede` | Algebraic effects + gen memory + LLVM (distinct from `anomalyco/blood`). |
 | [mog](./mog/README.md) | `voltropy/mog` | `MIT` | `Interop` | Pure-Rust `rqbe` backend + ~`6k` LOC cap-gated embedded runtime. |
 
 ## Group 2 — Systems, Effect, Linear & Formal Baselines (`10`)

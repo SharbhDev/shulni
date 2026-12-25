@@ -30,7 +30,7 @@ This matrix compares **Shulni (`sn` / `.sn`)** against `23` live-verified contem
 | **Vale** | Archived | Gen refs + single | Regions (proto) | Archived | Runtime gen check | None | `Apache-2.0` | `Disqualified` |
 | **Semaprax** | C11 + Core Wasm | Ownership/borrow | Graph revs | Versioned semantic graph | Static checks | None | `Apache-2.0` | `Supersede` |
 | **NanoLang** | C + NanoVM v2 | Static | Inline `shadow` | Unambiguous grammar | Coq core proof | None | `Apache-2.0` | `Supersede` |
-| **Blood (`jkindrix`)** | `LLVM` | Gen mem + affine | Algebraic effects | Content-addressed builds | Static typing | None | `MIT` | `Supersede` |
+| **Blood (`jkindrix`)** | `LLVM` | Gen mem + affine | Algebraic effects | Content-addressed builds | Static typing | None | `Apache-2.0` | `Supersede` |
 | **Mog** | Embedded host | Flat safe runtime | Host-gated caps | Tiny spec + `rqbe` | Static cap checks | None | `MIT` | `Interop` |
 | **Hylo** | `LLVM` | MVS (zero `'a`) | None | Projection bundles | Static uniqueness | None | `Apache-2.0` | `Foundation` |
 | **Ante** | Experimental | Own. + `&shared mut` | Algebraic effects | CLI | Shape stability | None | `MIT` | `Supersede` |

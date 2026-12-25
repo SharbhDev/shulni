@@ -8,7 +8,7 @@
 * **Source:** [hylo-lang/hylo-new](https://github.com/hylo-lang/hylo-new)
 * **License:** `Apache-2.0`
 * **Shulni Verdict:** **`Foundation`**
-* **Verified Snapshot:** `hylo-lang/hylo-new` | Active experimental (formerly Val) | verified `2026-12-25`
+* **Verified Snapshot:** `hylo-lang/hylo-new` | `v0.1.0` | `135` stars | pushed `2026-12-25` | verified `2026-12-26`
 
 ## Surface Audit
 
@@ -34,7 +34,7 @@ flowchart LR
 
 ## Release Evolution & Empirical Metrics
 
-* Active experimental rewrite (`hylo-new`, formerly Val) under `Apache-2.0`. Exact GitHub star count not recorded in snapshot.
+* Active experimental release `v0.1.0` (`135` stars, pushed `2026-12-25`, formerly Val) under `Apache-2.0`.
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
 ## Toolchain and Agent Workflow Contract

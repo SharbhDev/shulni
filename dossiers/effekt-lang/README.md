@@ -5,10 +5,10 @@
 * **Status:** Active Tier-1 Dossier
 * **Standard:** ASD-STE100 Issue 9
 * **Category:** Systems, Effect, Linear & Formal Baselines
-* **Source:** [effekt-lang](https://github.com/effekt-lang)
+* **Source:** [effekt-lang/effekt](https://github.com/effekt-lang/effekt)
 * **License:** `MIT`
 * **Shulni Verdict:** **`Supersede`**
-* **Verified Snapshot:** `effekt-lang` | Active | verified `2026-12-25`
+* **Verified Snapshot:** `effekt-lang/effekt` | `v0.90.0` | `491` stars | pushed `2026-12-22` | verified `2026-12-26`
 
 ## Surface Audit
 
@@ -33,7 +33,7 @@ flowchart LR
 
 ## Release Evolution & Empirical Metrics
 
-* Active `MIT` research language exploring lexical effect safety. Exact GitHub star count not recorded in snapshot.
+* Active `MIT` release `v0.90.0` (`491` stars, pushed `2026-12-22`) exploring lexical effect safety.
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
 ## Toolchain and Agent Workflow Contract

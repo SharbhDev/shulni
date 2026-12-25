@@ -6,11 +6,11 @@
 * **Standard:** ASD-STE100 Issue 9
 * **Category:** Contemporary Agentic & AI-Native Systems Languages
 * **Source:** [jkindrix/blood](https://github.com/jkindrix/blood)
-* **License:** `MIT`
+* **License:** `Apache-2.0`
 * **Shulni Verdict:** **`Supersede`**
-* **Verified Snapshot:** `jkindrix/blood` | Pre-release self-hosting | verified `2026-12-25`
+* **Verified Snapshot:** `jkindrix/blood` | `main` (no release tag) | `141` stars | pushed `2026-12-12` | verified `2026-12-26`
 
-> **Disambiguation:** This dossier tracks `jkindrix/blood` (`MIT`). It is completely distinct from `anomalyco/blood`, tracked in [dossiers/blood/README.md](../blood/README.md).
+> **Disambiguation:** This dossier tracks `jkindrix/blood` (`Apache-2.0`). It is completely distinct from `anomalyco/blood`, tracked in [dossiers/blood/README.md](../blood/README.md).
 
 ## Surface Audit
 
@@ -35,7 +35,7 @@ flowchart LR
 
 ## Release Evolution & Empirical Metrics
 
-* Pre-release self-hosting compiler under `MIT`. Exact GitHub star count not recorded in snapshot.
+* Pre-release self-hosting compiler on `main` (`141` stars, pushed `2026-12-12`, `Apache-2.0`, no release tag).
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
 ## Toolchain and Agent Workflow Contract
@@ -49,7 +49,7 @@ flowchart LR
 ### SWOT Analysis
 | Quadrant | Assessment |
 | :--- | :--- |
-| **Strengths** | `MIT` license; self-hosting; generational memory plus algebraic effects; content-addressed builds. |
+| **Strengths** | `Apache-2.0` license; self-hosting; generational memory plus algebraic effects; content-addressed builds. |
 | **Weaknesses** | Heavy LLVM dependency; pre-release status; multiple dispatch complicates local LLM reasoning. |
 | **Opportunities** | Strong conceptual benchmark for safe effectful systems languages. |
 | **Threats** | Frequent name collision with `anomalyco/blood` confuses evaluators and models. |
@@ -75,11 +75,11 @@ flowchart LR
 
 ### Go-to-Market (GTM) Strategy
 * **Adoption Wedge:** Self-hosting research compiler unifying Koka, Vale, and Unison concepts.
-* **Distribution and Governance:** Open-source `MIT` GitHub repository.
+* **Distribution and Governance:** Open-source `Apache-2.0` GitHub repository.
 * **Shulni Lesson:** Disambiguate colliding project names explicitly with `<name>-<org>` dossier slugs.
 
 ## How Shulni Surpasses or Uses This
 
-1. **What makes it effective today:** Unifies algebraic effects, generational memory, affine types, and content-addressed builds in a self-hosting `MIT` compiler.
+1. **What makes it effective today:** Unifies algebraic effects, generational memory, affine types, and content-addressed builds in a self-hosting `Apache-2.0` compiler.
 2. **How Shulni outperforms or replaces it in pure Rust / `.sn`:** Shulni drops LLVM, multiple dispatch, and multi-shot continuations to run on `256 KiB` `RP2350` MCUs with `edit-CAS` leases and `SN-INV-01` PQC opacity.
 3. **Structural weaknesses Shulni refuses to inherit:** Heavy LLVM toolchain weight, ambiguous multiple dispatch, and name collision risk.

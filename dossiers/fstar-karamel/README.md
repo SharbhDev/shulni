@@ -6,9 +6,9 @@
 * **Standard:** ASD-STE100 Issue 9
 * **Category:** Systems, Effect, Linear & Formal Baselines
 * **Source:** [FStarLang/FStar](https://github.com/FStarLang/FStar) · [FStarLang/karamel](https://github.com/FStarLang/karamel)
-* **License:** `Apache-2.0` (`F*`); `Apache-2.0 / MIT` (`KaRaMeL`)
+* **License:** `Apache-2.0` (`F*` and `KaRaMeL`)
 * **Shulni Verdict:** **`Foundation`**
-* **Verified Snapshot:** `FStarLang/FStar` + `FStarLang/karamel` | Active | verified `2026-12-25`
+* **Verified Snapshot:** `FStarLang/FStar` (`v2026.12.20`, `3,178` stars, pushed `2026-12-25`) + `FStarLang/karamel` (`v0.9.6.0`, `532` stars, pushed `2026-12-22`) | verified `2026-12-26`
 
 ## Surface Audit
 
@@ -35,7 +35,7 @@ flowchart LR
 
 ## Release Evolution & Empirical Metrics
 
-* Mature active ecosystem powering high-assurance extracted C11 libraries. Exact GitHub star count not recorded in snapshot.
+* Active ecosystem: `F*` `v2026.12.20` (`3,178` stars, pushed `2026-12-25`) and `KaRaMeL` `v0.9.6.0` (`532` stars, pushed `2026-12-22`).
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
 ## Toolchain and Agent Workflow Contract
@@ -75,7 +75,7 @@ flowchart LR
 
 ### Go-to-Market (GTM) Strategy
 * **Adoption Wedge:** Extracted verified C11 libraries embedded directly inside production stacks.
-* **Distribution and Governance:** Open-source `Apache-2.0` (`F*`) and `Apache-2.0 / MIT` (`KaRaMeL`) repositories.
+* **Distribution and Governance:** Open-source `Apache-2.0` (`F*` and `KaRaMeL`) repositories.
 * **Shulni Lesson:** Separate fast deterministic `Tier 0` checking from slow optional proof discharge while erasing checks cleanly in C11 and Wasm.
 
 ## How Shulni Surpasses or Uses This
