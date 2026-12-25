@@ -259,11 +259,13 @@ fn main() -> ExitCode {
         let report = match smt_res {
             Ok(r) => r,
             Err(diags) => {
-                let msg = diags
-                    .into_iter()
-                    .map(|d| d.message)
-                    .collect::<Vec<_>>()
-                    .join("; ");
+                let msg = scrub_secret_text(
+                    &diags
+                        .into_iter()
+                        .map(|d| d.message)
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                );
                 eprintln!("error: {msg}");
                 return ExitCode::from(2);
             }
@@ -295,11 +297,13 @@ fn main() -> ExitCode {
         let report = match cmd {
             "check" => run_check(target_path, &config),
             "pkg-check" => verify_package(target_path, &config).map_err(|diags| {
-                diags
-                    .into_iter()
-                    .map(|d| d.message)
-                    .collect::<Vec<_>>()
-                    .join("; ")
+                scrub_secret_text(
+                    &diags
+                        .into_iter()
+                        .map(|d| d.message)
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                )
             }),
             other => {
                 eprintln!("error: unknown subcommand '{other}'");
@@ -341,8 +345,9 @@ fn main() -> ExitCode {
                     println!("{}", f.to_jsonl());
                 } else {
                     let tag = if f.is_no_trap { " [no_trap]" } else { "" };
+                    let vac = if f.vacuous { " [vacuous]" } else { "" };
                     println!(
-                        "{} {}{tag}: {} (proved={}, refuted={}, unknown={}, cache_hit={}){}",
+                        "{} {}{tag}{vac}: {} (proved={}, refuted={}, unknown={}, cache_hit={}){}",
                         f.handle,
                         f.name,
                         f.verdict.as_str(),
@@ -372,10 +377,12 @@ fn run_check(path: &Path, config: &VerifyConfig) -> Result<sn_verify::ModuleVeri
     let src = read_regular_sn_file(path)?;
     let label = path.display().to_string();
     verify_source(&label, &src, config).map_err(|diags| {
-        diags
-            .into_iter()
-            .map(|d| d.message)
-            .collect::<Vec<_>>()
-            .join("; ")
+        scrub_secret_text(
+            &diags
+                .into_iter()
+                .map(|d| d.message)
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
     })
 }

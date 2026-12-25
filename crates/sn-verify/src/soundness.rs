@@ -4,7 +4,7 @@
 
 use crate::cvc5::{DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, SolverAnswer, run_smt2_query};
 use crate::smt2::emit_source_smt2;
-use crate::{VerifyConfig, VerifyVerdict, verify_source};
+use crate::{VerifyConfig, VerifyLane, VerifyVerdict, verify_source};
 use srx_sn::c11::{C11Options, ContractMode, emit_c11_with_options};
 use srx_sn::ir::TargetProfile;
 use std::collections::BTreeMap;
@@ -14,9 +14,9 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 62;
+const CASE_KIND_COUNT: usize = 66;
 
-const PRELUDE_FN_COUNT: usize = 7;
+const PRELUDE_FN_COUNT: usize = 8;
 const PRELUDE: &str = "\
 pub struct BoxVal {
     val: U32,
@@ -58,6 +58,13 @@ fn shadow_param_ok_lt(x: U32) -> Result<U32, U32> ! {} {
     let y: U32 = 50
     if y < x {
         return Ok(y)
+    }
+    Err(1)
+}
+
+fn fail_gt3(n: U64) -> Result<U64, U32> ! {} {
+    if n < 4 {
+        return Ok(n)
     }
     Err(1)
 }
@@ -270,6 +277,10 @@ enum CaseKind {
     BuggyShadowParamOkDiffIdx,
     BuggyIfSignedForRangeIdx,
     BuggyMutParamEnsuresTrap,
+    BuggyForwardedMutParamDiv,
+    BuggyTryErrEnsuresViolation,
+    BuggyV1VacuousRequiresDiv,
+    BuggyV2BitwiseVacuousRequiresDiv,
 }
 
 impl CaseKind {
@@ -324,6 +335,10 @@ impl CaseKind {
                 | Self::BuggyShadowParamOkDiffIdx
                 | Self::BuggyIfSignedForRangeIdx
                 | Self::BuggyMutParamEnsuresTrap
+                | Self::BuggyForwardedMutParamDiv
+                | Self::BuggyTryErrEnsuresViolation
+                | Self::BuggyV1VacuousRequiresDiv
+                | Self::BuggyV2BitwiseVacuousRequiresDiv
         )
     }
 }
@@ -431,7 +446,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::EnsuresAddGuarded,
             )
         }
-        12 => match (idx / 16) % 7 {
+        12 => match (idx / 16) % 8 {
             0 => (
                 format!("pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} {{\n    a / b\n}}\n"),
                 CaseKind::BuggyDiv,
@@ -466,14 +481,20 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyShadowParamEnsuresDiv,
             ),
-            _ => (
+            6 => (
                 format!(
                     "pub fn {fn_name}(a: [U64; 4]) -> Result<U64, U32> ! {{}} {{\n    let i: U32 = shadow_param_ok_lt(4)?\n    Ok(a[i])\n}}\n"
                 ),
                 CaseKind::BuggyShadowParamOkDiffIdx,
             ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal) -> U32 ! {{}} requires b.val > 0 {{\n    let _z = reset_box(b)\n    100 / b.val\n}}\n"
+                ),
+                CaseKind::BuggyForwardedMutParamDiv,
+            ),
         },
-        13 => match (idx / 16) % 7 {
+        13 => match (idx / 16) % 8 {
             0 => (
                 format!(
                     "pub fn {fn_name}(x: U32, s: U32) -> U64 ! {{}} requires s < 40 {{\n    x << s\n}}\n"
@@ -510,14 +531,20 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyOrLhsMutDiv,
             ),
-            _ => (
+            6 => (
                 format!(
                     "pub fn {fn_name}(flag: Bool, a: [U64; 5]) -> U64 ! {{}} {{\n    for i in (if flag {{ 0 }} else {{ -5 }})..5 {{\n        return a[i]\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyIfSignedForRangeIdx,
             ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(n: U64) -> Result<U64, U32> ! {{}} ensures n < 4 {{\n    let v = fail_gt3(n)?\n    Ok(v)\n}}\n"
+                ),
+                CaseKind::BuggyTryErrEnsuresViolation,
+            ),
         },
-        14 => match (idx / 16) % 7 {
+        14 => match (idx / 16) % 9 {
             0 => (
                 format!(
                     "pub fn {fn_name}(x: U16, s: U32) -> U64 ! {{}} requires s < 20 {{\n    x << s\n}}\n"
@@ -554,11 +581,23 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyMatchCallU8Shift,
             ),
-            _ => (
+            6 => (
                 format!(
                     "pub fn {fn_name}(x: U64) -> U64 ! {{}} requires x == 1 ensures result == x {{\n    let x: U64 = 0\n    return 1\n}}\n"
                 ),
                 CaseKind::BuggyMutParamEnsuresTrap,
+            ),
+            7 => (
+                format!(
+                    "pub fn {fn_name}(x: U64) -> U64 ! {{}} requires x > 10 requires x < 5 {{\n    10 / 0\n}}\n"
+                ),
+                CaseKind::BuggyV1VacuousRequiresDiv,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(x: U64) -> U64 ! {{}} requires (x ^ 1) == x {{\n    10 / 0\n}}\n"
+                ),
+                CaseKind::BuggyV2BitwiseVacuousRequiresDiv,
             ),
         },
         _ => match (idx / 16) % 27 {
@@ -873,6 +912,13 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                         "SOUNDNESS BUG: V1 proved buggy function {name} (idx={idx}): {rep:#?}"
                     ));
                 }
+                if *kind == CaseKind::BuggyV1VacuousRequiresDiv
+                    && (!rep.vacuous || rep.verdict != VerifyVerdict::Unknown)
+                {
+                    return Err(format!(
+                        "expected V1 vacuous requires on {name} (idx={idx}), got {rep:#?}"
+                    ));
+                }
                 total_buggy = total_buggy.saturating_add(1);
             } else {
                 if rep.verdict != VerifyVerdict::Proved {
@@ -888,18 +934,20 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
         if let Some(ref solver) = config.solver_path
             && config.solver_samples_per_kind > 0
         {
-            let mut kind_by_fn: BTreeMap<String, CaseKind> = BTreeMap::new();
-            for (_idx, name, _src, kind) in &cases {
+            let mut kind_by_fn: BTreeMap<String, (CaseKind, &str)> = BTreeMap::new();
+            for (_idx, name, src, kind) in &cases {
                 let count = seen_by_kind.entry(*kind).or_insert(0);
                 if *count < config.solver_samples_per_kind {
-                    kind_by_fn.insert(name.clone(), *kind);
+                    kind_by_fn.insert(name.clone(), (*kind, src.as_str()));
                     *count = count.saturating_add(1);
                 }
             }
             if !kind_by_fn.is_empty() {
                 let mut queries_by_fn: BTreeMap<String, Vec<SolverAnswer>> = BTreeMap::new();
                 for obl in &smt_report.obligations {
-                    if kind_by_fn.contains_key(&obl.fn_name) {
+                    if let Some((kind, _)) = kind_by_fn.get(&obl.fn_name)
+                        && *kind != CaseKind::BuggyV2BitwiseVacuousRequiresDiv
+                    {
                         let ans =
                             run_smt2_query(solver, &obl.script, config.rlimit, config.timeout_ms);
                         solver_queries = solver_queries.saturating_add(1);
@@ -909,7 +957,38 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                             .push(ans);
                     }
                 }
-                for (fn_name, kind) in &kind_by_fn {
+                for (fn_name, (kind, fn_src)) in &kind_by_fn {
+                    if *kind == CaseKind::BuggyV1VacuousRequiresDiv {
+                        if queries_by_fn.contains_key(fn_name) {
+                            return Err(format!(
+                                "batch {batch_idx}: emit_source_smt2 must skip V1 vacuous {fn_name}"
+                            ));
+                        }
+                        solver_checked_fns = solver_checked_fns.saturating_add(1);
+                        continue;
+                    }
+                    if *kind == CaseKind::BuggyV2BitwiseVacuousRequiresDiv {
+                        let v2_cfg = VerifyConfig {
+                            lane: VerifyLane::V2,
+                            cvc5_path: Some(solver.clone()),
+                            rlimit: config.rlimit,
+                            timeout_ms: config.timeout_ms,
+                            ..VerifyConfig::default()
+                        };
+                        let v2_rep = verify_source(&format!("{fn_name}.sn"), fn_src, &v2_cfg)
+                            .map_err(|d| format!("batch {batch_idx} v2 failed: {d:?}"))?;
+                        let v2_fn = v2_rep
+                            .find_fn(fn_name)
+                            .ok_or_else(|| format!("batch {batch_idx}: missing v2 {fn_name}"))?;
+                        if !v2_fn.vacuous || v2_fn.verdict != VerifyVerdict::Unknown {
+                            return Err(format!(
+                                "SOUNDNESS BUG: V2 failed to mark bitwise vacuous {fn_name}: {v2_fn:#?}"
+                            ));
+                        }
+                        solver_checked_fns = solver_checked_fns.saturating_add(1);
+                        solver_queries = solver_queries.saturating_add(1);
+                        continue;
+                    }
                     let answers = queries_by_fn.get(fn_name).ok_or_else(|| {
                         format!("batch {batch_idx}: missing SMT queries for sampled {fn_name}")
                     })?;
@@ -1038,7 +1117,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 62);
+    debug_assert_eq!(CASE_KIND_COUNT, 66);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,

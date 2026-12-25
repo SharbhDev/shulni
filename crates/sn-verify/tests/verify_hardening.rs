@@ -250,3 +250,51 @@ fn sarif_uri_sanitizes_macos_private_paths_and_fallback_rules() {
     assert!(sarif.contains("\"ruleId\":\"OBL_ENSURES\""));
     assert!(!sarif.contains("/private/"));
 }
+
+#[test]
+fn cli_text_reports_vacuous_and_scrubs_error_diagnostics() -> Result<(), String> {
+    let tmp = TempDir::new("cli-hygiene")?;
+    let bin = env!("CARGO_BIN_EXE_sn-verify");
+
+    let vac_sn = tmp.path.join("vac.sn");
+    fs::write(
+        &vac_sn,
+        "pub fn vac_cli(x: U64) -> U64 ! {} requires x > 10 requires x < 5 {\n    10 / 0\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let vac_out = Command::new(bin)
+        .args(["check"])
+        .arg(&vac_sn)
+        .output()
+        .map_err(|e| format!("spawn failed: {e}"))?;
+    assert_eq!(vac_out.status.code(), Some(0));
+    let vac_stdout = String::from_utf8_lossy(&vac_out.stdout);
+    assert!(
+        vac_stdout.contains("[vacuous]") && vac_stdout.contains("unknown"),
+        "expected [vacuous] and unknown in stdout, got: {vac_stdout}"
+    );
+
+    let secret_tok = "ghp_1234567890abcdef1234567890abcdef1234";
+    let bad_sn = tmp.path.join("bad.sn");
+    fs::write(
+        &bad_sn,
+        format!("pub fn bad() -> U64 ! {{}} {{\n    let x: U64 = {secret_tok}\n    x\n}}\n"),
+    )
+    .map_err(|e| e.to_string())?;
+    let bad_out = Command::new(bin)
+        .args(["check"])
+        .arg(&bad_sn)
+        .output()
+        .map_err(|e| format!("spawn failed: {e}"))?;
+    assert_eq!(bad_out.status.code(), Some(2));
+    let bad_stderr = String::from_utf8_lossy(&bad_out.stderr);
+    assert!(
+        !bad_stderr.contains(secret_tok),
+        "secret token leaked into stderr: {bad_stderr}"
+    );
+    assert!(
+        bad_stderr.contains("[REDACTED:K-INV-12]"),
+        "expected [REDACTED:K-INV-12] in stderr, got: {bad_stderr}"
+    );
+    Ok(())
+}
