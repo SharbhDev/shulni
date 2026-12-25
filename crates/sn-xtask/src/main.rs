@@ -13,6 +13,7 @@ enum CliAction<'a> {
     AgentsCheck,
     Flow(&'a [String]),
     GatesCheck,
+    GatesCheckBootstrapReceipts { dir: String, min_os: usize },
     SiteCheck,
     Release(&'a [String]),
     SnDiff(&'a [String]),
@@ -66,6 +67,64 @@ fn reject_extra_args(cmd: &str, extra: &[String]) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn parse_gates_bootstrap_receipts(args: &[String]) -> Result<CliAction<'_>, String> {
+    let mut dir: Option<String> = None;
+    let mut min_os: Option<usize> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--min-os" {
+            if min_os.is_some() {
+                return Err(
+                    "Duplicate `--min-os` flag for `gates check-bootstrap-receipts`.".to_owned(),
+                );
+            }
+            let Some(val) = args.get(i + 1) else {
+                return Err(
+                    "Missing value for `--min-os` in `gates check-bootstrap-receipts`.".to_owned(),
+                );
+            };
+            let parsed = val.parse::<usize>().map_err(|_| {
+                format!(
+                    "Invalid `--min-os` value '{}' (expected positive integer).",
+                    sanitize_err_token(val)
+                )
+            })?;
+            if parsed == 0 {
+                return Err("`--min-os` must be at least 1.".to_owned());
+            }
+            min_os = Some(parsed);
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            return Err(format!(
+                "Unknown flag '{}' for `gates check-bootstrap-receipts`.",
+                sanitize_err_token(arg)
+            ));
+        }
+        if dir.is_some() {
+            return Err(format!(
+                "Unexpected extra argument '{}' for `gates check-bootstrap-receipts`.",
+                sanitize_err_token(arg)
+            ));
+        }
+        if arg.trim().is_empty() || arg.contains('\0') {
+            return Err(
+                "Invalid receipts directory path for `gates check-bootstrap-receipts`.".to_owned(),
+            );
+        }
+        dir = Some(arg.clone());
+        i += 1;
+    }
+    let dir = dir
+        .ok_or_else(|| "Missing <dir> argument for `gates check-bootstrap-receipts`.".to_owned())?;
+    Ok(CliAction::GatesCheckBootstrapReceipts {
+        dir,
+        min_os: min_os.unwrap_or(3),
+    })
 }
 
 fn parse_docs_check_args(extra: &[String]) -> Result<bool, String> {
@@ -162,6 +221,7 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction<'_>, String> {
                 reject_extra_args("gates check", &rest[1..])?;
                 Ok(CliAction::GatesCheck)
             }
+            Some("check-bootstrap-receipts") => parse_gates_bootstrap_receipts(&rest[1..]),
             Some(other) => Err(format!(
                 "Unknown gates subcommand: '{}'.",
                 sanitize_err_token(other)
@@ -243,6 +303,10 @@ fn print_usage() {
     println!(
         "  gates check             Validate .srx/gates.yaml, .srx/c11-toolchains.yaml, and G2 tasks.yaml"
     );
+    println!("  gates check-bootstrap-receipts <dir> [--min-os <n>]");
+    println!(
+        "                          Verify cross-OS Stage 2a==2b==2c SHA-256 bootstrap receipts"
+    );
     println!(
         "  site check              Verify sn-site dual-target static builds (website and gh-pages)"
     );
@@ -293,6 +357,12 @@ fn run() -> Result<(), String> {
         CliAction::AgentsCheck => sn_xtask::agents::check(&root),
         CliAction::Flow(sub) => sn_xtask::flow::run(&root, sub),
         CliAction::GatesCheck => sn_xtask::gates::check(&root),
+        CliAction::GatesCheckBootstrapReceipts { dir, min_os } => {
+            let msg =
+                sn_xtask::gates::check_bootstrap_receipts(std::path::Path::new(&dir), min_os)?;
+            println!("{msg}");
+            Ok(())
+        }
         CliAction::SiteCheck => sn_xtask::site::check(&root),
         CliAction::Release(sub) => sn_xtask::release::run(&root, sub),
         CliAction::SnDiff(sub) => sn_xtask::sn_diff::run(&root, sub),
@@ -383,6 +453,56 @@ mod tests {
     fn rejects_unknown_and_duplicate_docs_check_flags() {
         assert!(parse_cli_args(&s(&["docs", "check", "--strcit"])).is_err());
         assert!(parse_cli_args(&s(&["docs", "check", "--strict", "--strict"])).is_err());
+        assert_eq!(
+            parse_cli_args(&s(&[
+                "gates",
+                "check-bootstrap-receipts",
+                "target/receipts"
+            ])),
+            Ok(CliAction::GatesCheckBootstrapReceipts {
+                dir: "target/receipts".to_owned(),
+                min_os: 3
+            })
+        );
+        assert_eq!(
+            parse_cli_args(&s(&[
+                "gates",
+                "check-bootstrap-receipts",
+                "target/receipts",
+                "--min-os",
+                "1"
+            ])),
+            Ok(CliAction::GatesCheckBootstrapReceipts {
+                dir: "target/receipts".to_owned(),
+                min_os: 1
+            })
+        );
+        assert!(parse_cli_args(&s(&["gates", "check-bootstrap-receipts"])).is_err());
+        assert!(
+            parse_cli_args(&s(&[
+                "gates",
+                "check-bootstrap-receipts",
+                "dir",
+                "--min-os",
+                "0"
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_cli_args(&s(&[
+                "gates",
+                "check-bootstrap-receipts",
+                "dir",
+                "--min-os",
+                "1",
+                "--min-os",
+                "2"
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_cli_args(&s(&["gates", "check-bootstrap-receipts", "dir", "extra"])).is_err()
+        );
     }
 
     #[test]

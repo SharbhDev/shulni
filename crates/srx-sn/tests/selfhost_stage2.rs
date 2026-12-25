@@ -3007,9 +3007,10 @@ int main(int argc, char **argv) {
     let stage2b_bytes = fs::read(&stage2b_c).map_err(|e| e.to_string())?;
     let stage2c_bytes = fs::read(&stage2c_c).map_err(|e| e.to_string())?;
     assert!(!stage2b_bytes.is_empty(), "empty stage2b.c");
+    let stage2b_sha = srx_sn::sha256::sha256_hex(&stage2b_bytes);
+    let stage2c_sha = srx_sn::sha256::sha256_hex(&stage2c_bytes);
     assert_eq!(
-        srx_sn::sha256::sha256_hex(&stage2b_bytes),
-        srx_sn::sha256::sha256_hex(&stage2c_bytes),
+        stage2b_sha, stage2c_sha,
         "Stage 2a -> Stage 2b == Stage 2c SHA-256 bootstrap fixed-point mismatch!"
     );
 
@@ -3025,11 +3026,29 @@ int main(int argc, char **argv) {
         String::from_utf8_lossy(&r2b_unscaled.stderr)
     );
     let lpce_from_2b_bytes = fs::read(&lpce_from_2b_c).map_err(|e| e.to_string())?;
+    let unscaled_2a_sha = srx_sn::sha256::sha256_hex(&c1_bytes);
+    let unscaled_2b_sha = srx_sn::sha256::sha256_hex(&lpce_from_2b_bytes);
     assert_eq!(
-        srx_sn::sha256::sha256_hex(&c1_bytes),
-        srx_sn::sha256::sha256_hex(&lpce_from_2b_bytes),
+        unscaled_2a_sha, unscaled_2b_sha,
         "Stage 2a vs Stage 2b SHA-256 mismatch on unscaled verbatim 4-module compiler!"
     );
+
+    if let Ok(receipt_path) = std::env::var("SRX_SN_STAGE2_RECEIPT_PATH")
+        && !receipt_path.trim().is_empty()
+    {
+        let rpath = PathBuf::from(receipt_path.trim());
+        if let Some(parent) = rpath.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| format!("create receipt dir: {e}"))?;
+        }
+        let receipt = format!(
+            "schema_version=1\nos={}\narch={}\nstage2b_sha256={stage2b_sha}\nstage2c_sha256={stage2c_sha}\nunscaled_2a_sha256={unscaled_2a_sha}\nunscaled_2b_sha256={unscaled_2b_sha}\n",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+        fs::write(&rpath, receipt).map_err(|e| format!("write bootstrap receipt: {e}"))?;
+    }
 
     // Compile and execute a real .sn program using the bootstrapped Stage 2b compiler.
     let s2b_prog_in = out_dir.join("s2b_prog.sn");

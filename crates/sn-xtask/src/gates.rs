@@ -359,6 +359,284 @@ fn inspect_gates(raw: &str, repo_root: &Path) -> (usize, usize, Vec<String>, Vec
     (primary, pqc, bad_statuses, missing_evidence)
 }
 
+const MAX_BOOTSTRAP_RECEIPT_BYTES: u64 = 65_536;
+const REQUIRED_BOOTSTRAP_OSES: &[&str] = &["linux", "macos", "windows"];
+
+#[derive(Debug, PartialEq, Eq)]
+struct BootstrapReceipt {
+    os: String,
+    arch: String,
+    stage2b_sha256: String,
+    stage2c_sha256: String,
+    unscaled_2a_sha256: String,
+    unscaled_2b_sha256: String,
+}
+
+fn is_lower_sha256_hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn is_bootstrap_receipt_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| name.starts_with("bootstrap-") && name.ends_with(".txt"))
+}
+
+fn parse_bootstrap_receipt(path: &Path, raw: &str) -> Result<BootstrapReceipt, String> {
+    let mut schema_version: Option<String> = None;
+    let mut os: Option<String> = None;
+    let mut arch: Option<String> = None;
+    let mut stage2b_sha256: Option<String> = None;
+    let mut stage2c_sha256: Option<String> = None;
+    let mut unscaled_2a_sha256: Option<String> = None;
+    let mut unscaled_2b_sha256: Option<String> = None;
+
+    for (idx, line) in raw.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((key, val)) = trimmed.split_once('=') else {
+            return Err(format!(
+                "Invalid receipt line {} in {} (expected key=value).",
+                idx + 1,
+                path.display()
+            ));
+        };
+        let key = key.trim();
+        let val = val.trim();
+        if val.is_empty() {
+            return Err(format!("Empty value for '{key}' in {}.", path.display()));
+        }
+        let slot = match key {
+            "schema_version" => &mut schema_version,
+            "os" => &mut os,
+            "arch" => &mut arch,
+            "stage2b_sha256" => &mut stage2b_sha256,
+            "stage2c_sha256" => &mut stage2c_sha256,
+            "unscaled_2a_sha256" => &mut unscaled_2a_sha256,
+            "unscaled_2b_sha256" => &mut unscaled_2b_sha256,
+            other => {
+                return Err(format!(
+                    "Unknown key '{other}' in bootstrap receipt {}.",
+                    path.display()
+                ));
+            }
+        };
+        if slot.is_some() {
+            return Err(format!(
+                "Duplicate key '{key}' in bootstrap receipt {}.",
+                path.display()
+            ));
+        }
+        *slot = Some(val.to_owned());
+    }
+
+    let sv =
+        schema_version.ok_or_else(|| format!("Missing 'schema_version' in {}.", path.display()))?;
+    if sv != "1" {
+        return Err(format!(
+            "Unsupported bootstrap receipt schema_version '{sv}' in {}.",
+            path.display()
+        ));
+    }
+    let os = os.ok_or_else(|| format!("Missing 'os' in {}.", path.display()))?;
+    let arch = arch.ok_or_else(|| format!("Missing 'arch' in {}.", path.display()))?;
+    let stage2b_sha256 =
+        stage2b_sha256.ok_or_else(|| format!("Missing 'stage2b_sha256' in {}.", path.display()))?;
+    let stage2c_sha256 =
+        stage2c_sha256.ok_or_else(|| format!("Missing 'stage2c_sha256' in {}.", path.display()))?;
+    let unscaled_2a_sha256 = unscaled_2a_sha256
+        .ok_or_else(|| format!("Missing 'unscaled_2a_sha256' in {}.", path.display()))?;
+    let unscaled_2b_sha256 = unscaled_2b_sha256
+        .ok_or_else(|| format!("Missing 'unscaled_2b_sha256' in {}.", path.display()))?;
+
+    for (label, digest) in [
+        ("stage2b_sha256", &stage2b_sha256),
+        ("stage2c_sha256", &stage2c_sha256),
+        ("unscaled_2a_sha256", &unscaled_2a_sha256),
+        ("unscaled_2b_sha256", &unscaled_2b_sha256),
+    ] {
+        if !is_lower_sha256_hex(digest) {
+            return Err(format!(
+                "Invalid SHA-256 hex for '{label}' in {}.",
+                path.display()
+            ));
+        }
+    }
+
+    Ok(BootstrapReceipt {
+        os,
+        arch,
+        stage2b_sha256,
+        stage2c_sha256,
+        unscaled_2a_sha256,
+        unscaled_2b_sha256,
+    })
+}
+
+fn collect_bootstrap_receipt_paths(dir: &Path) -> Result<Vec<std::path::PathBuf>, String> {
+    if !is_real_dir(dir) {
+        return Err(format!(
+            "Bootstrap receipts directory does not exist or is a symlink: {}.",
+            dir.display()
+        ));
+    }
+    let mut visited = 0usize;
+    let mut top = Vec::new();
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("Failed to read receipts dir {}: {e}", dir.display()))?;
+    for entry in entries {
+        if visited >= MAX_GATE_SCAN_ENTRIES {
+            return Err(format!(
+                "Exceeded scan limit ({MAX_GATE_SCAN_ENTRIES}) in {}.",
+                dir.display()
+            ));
+        }
+        visited += 1;
+        let entry = entry.map_err(|e| format!("Failed to read dir entry: {e}"))?;
+        top.push(entry.path());
+    }
+    top.sort();
+
+    let mut found = Vec::new();
+    for path in top {
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|e| format!("Failed to stat {}: {e}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            if is_bootstrap_receipt_name(&path) {
+                return Err(format!(
+                    "Refusing symlink bootstrap receipt: {}.",
+                    path.display()
+                ));
+            }
+            continue;
+        }
+        if meta.is_file() {
+            if is_bootstrap_receipt_name(&path) {
+                found.push(path);
+            }
+            continue;
+        }
+        if meta.is_dir() {
+            let sub_entries = fs::read_dir(&path)
+                .map_err(|e| format!("Failed to read subdir {}: {e}", path.display()))?;
+            let mut sub_paths = Vec::new();
+            for sub in sub_entries {
+                if visited >= MAX_GATE_SCAN_ENTRIES {
+                    return Err(format!(
+                        "Exceeded scan limit ({MAX_GATE_SCAN_ENTRIES}) in {}.",
+                        dir.display()
+                    ));
+                }
+                visited += 1;
+                let sub = sub.map_err(|e| format!("Failed to read subdir entry: {e}"))?;
+                sub_paths.push(sub.path());
+            }
+            sub_paths.sort();
+            for sub_path in sub_paths {
+                let sub_meta = fs::symlink_metadata(&sub_path)
+                    .map_err(|e| format!("Failed to stat {}: {e}", sub_path.display()))?;
+                if sub_meta.file_type().is_symlink() {
+                    if is_bootstrap_receipt_name(&sub_path) {
+                        return Err(format!(
+                            "Refusing symlink bootstrap receipt: {}.",
+                            sub_path.display()
+                        ));
+                    }
+                    continue;
+                }
+                if sub_meta.is_file() && is_bootstrap_receipt_name(&sub_path) {
+                    found.push(sub_path);
+                }
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+pub fn check_bootstrap_receipts(dir: &Path, min_os: usize) -> Result<String, String> {
+    if min_os == 0 {
+        return Err("--min-os must be at least 1.".to_owned());
+    }
+    let paths = collect_bootstrap_receipt_paths(dir)?;
+    if paths.is_empty() {
+        return Err(format!(
+            "No bootstrap-*.txt receipts found in {}.",
+            dir.display()
+        ));
+    }
+
+    let mut receipts = Vec::new();
+    let mut seen_os = std::collections::BTreeSet::new();
+    for path in &paths {
+        let raw = read_regular_utf8_capped(path, MAX_BOOTSTRAP_RECEIPT_BYTES)?;
+        let r = parse_bootstrap_receipt(path, &raw)?;
+        if r.stage2b_sha256 != r.stage2c_sha256 {
+            return Err(format!(
+                "Within-OS fixed-point mismatch for {} ({}): stage2b={} != stage2c={}.",
+                r.os, r.arch, r.stage2b_sha256, r.stage2c_sha256
+            ));
+        }
+        if r.unscaled_2a_sha256 != r.unscaled_2b_sha256 {
+            return Err(format!(
+                "Within-OS unscaled parity mismatch for {} ({}): stage2a={} != stage2b={}.",
+                r.os, r.arch, r.unscaled_2a_sha256, r.unscaled_2b_sha256
+            ));
+        }
+        if !seen_os.insert(r.os.clone()) {
+            return Err(format!("Duplicate bootstrap receipt for OS '{}'.", r.os));
+        }
+        receipts.push(r);
+    }
+
+    if receipts.len() < min_os {
+        return Err(format!(
+            "Expected at least {min_os} distinct OS bootstrap receipts, found {}.",
+            receipts.len()
+        ));
+    }
+    if min_os == 3 {
+        for req in REQUIRED_BOOTSTRAP_OSES {
+            if !seen_os.contains(*req) {
+                return Err(format!(
+                    "Missing required bootstrap receipt for OS '{req}'."
+                ));
+            }
+        }
+    }
+
+    let expected_stage2b = &receipts[0].stage2b_sha256;
+    let expected_unscaled = &receipts[0].unscaled_2a_sha256;
+    for r in &receipts[1..] {
+        if r.stage2b_sha256 != *expected_stage2b {
+            return Err(format!(
+                "Cross-OS stage2b_sha256 mismatch: {} has {}, {} has {}.",
+                receipts[0].os, expected_stage2b, r.os, r.stage2b_sha256
+            ));
+        }
+        if r.unscaled_2a_sha256 != *expected_unscaled {
+            return Err(format!(
+                "Cross-OS unscaled_2a_sha256 mismatch: {} has {}, {} has {}.",
+                receipts[0].os, expected_unscaled, r.os, r.unscaled_2a_sha256
+            ));
+        }
+    }
+
+    let os_list: Vec<&str> = seen_os.iter().map(String::as_str).collect();
+    let msg = format!(
+        "OK: bootstrap parity check passed ({} OS(es): {}, stage2b={}, unscaled={}).",
+        receipts.len(),
+        os_list.join(","),
+        expected_stage2b,
+        expected_unscaled
+    );
+    Ok(msg)
+}
+
 #[cfg(test)]
 mod zero_entitlement_tests {
     use super::check_zero_entitlement_boundary;
@@ -430,6 +708,130 @@ mod zero_entitlement_tests {
             let link = dir.join("link.yaml");
             symlink(&f, &link)?;
             assert!(super::read_regular_utf8_capped(&link, 64).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn check_bootstrap_receipts_enforces_fixpoint_and_3os_parity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::check_bootstrap_receipts;
+
+        let dir = std::env::temp_dir().join(format!(
+            "sn-bootstrap-receipts-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        fs::create_dir_all(&dir)?;
+
+        let sha_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let sha_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let sha_c = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+        let mk = |os: &str, arch: &str, s2b: &str, s2c: &str, u2a: &str, u2b: &str| {
+            format!(
+                "schema_version=1\nos={os}\narch={arch}\nstage2b_sha256={s2b}\nstage2c_sha256={s2c}\nunscaled_2a_sha256={u2a}\nunscaled_2b_sha256={u2b}\n"
+            )
+        };
+
+        // 1. 3-OS matching receipts pass (including 1-level nested artifact directory).
+        let nested = dir.join("bootstrap-receipt-Windows");
+        fs::create_dir_all(&nested)?;
+        fs::write(
+            dir.join("bootstrap-Linux.txt"),
+            mk("linux", "x86_64", sha_a, sha_a, sha_b, sha_b),
+        )?;
+        fs::write(
+            dir.join("bootstrap-macOS.txt"),
+            mk("macos", "aarch64", sha_a, sha_a, sha_b, sha_b),
+        )?;
+        let win_file = nested.join("bootstrap-Windows.txt");
+        fs::write(
+            &win_file,
+            mk("windows", "x86_64", sha_a, sha_a, sha_b, sha_b),
+        )?;
+        let ok_msg = check_bootstrap_receipts(&dir, 3)?;
+        assert!(ok_msg.contains("3 OS(es): linux,macos,windows"));
+
+        // 2. Single-OS --min-os 1 passes.
+        let one_dir = dir.join("one");
+        fs::create_dir_all(&one_dir)?;
+        fs::write(
+            one_dir.join("bootstrap-macOS.txt"),
+            mk("macos", "aarch64", sha_a, sha_a, sha_b, sha_b),
+        )?;
+        assert!(check_bootstrap_receipts(&one_dir, 1).is_ok());
+
+        // 3. Cross-OS stage2b_sha256 mismatch fails.
+        let xos_dir = dir.join("xos");
+        fs::create_dir_all(&xos_dir)?;
+        fs::write(
+            xos_dir.join("bootstrap-Linux.txt"),
+            mk("linux", "x86_64", sha_a, sha_a, sha_b, sha_b),
+        )?;
+        fs::write(
+            xos_dir.join("bootstrap-macOS.txt"),
+            mk("macos", "aarch64", sha_c, sha_c, sha_b, sha_b),
+        )?;
+        fs::write(
+            xos_dir.join("bootstrap-Windows.txt"),
+            mk("windows", "x86_64", sha_a, sha_a, sha_b, sha_b),
+        )?;
+        assert!(check_bootstrap_receipts(&xos_dir, 3).is_err());
+
+        // 4. Within-OS stage2b_sha256 != stage2c_sha256 fails.
+        let fp_dir = dir.join("fp");
+        fs::create_dir_all(&fp_dir)?;
+        fs::write(
+            fp_dir.join("bootstrap-Linux.txt"),
+            mk("linux", "x86_64", sha_a, sha_c, sha_b, sha_b),
+        )?;
+        assert!(check_bootstrap_receipts(&fp_dir, 1).is_err());
+
+        // 5. Missing required OS when min_os == 3 fails.
+        let two_dir = dir.join("two");
+        fs::create_dir_all(&two_dir)?;
+        fs::write(
+            two_dir.join("bootstrap-Linux.txt"),
+            mk("linux", "x86_64", sha_a, sha_a, sha_b, sha_b),
+        )?;
+        fs::write(
+            two_dir.join("bootstrap-macOS.txt"),
+            mk("macos", "aarch64", sha_a, sha_a, sha_b, sha_b),
+        )?;
+        assert!(check_bootstrap_receipts(&two_dir, 3).is_err());
+
+        // 6. Duplicate OS and invalid hex fail.
+        let dup_dir = dir.join("dup");
+        fs::create_dir_all(&dup_dir)?;
+        fs::write(
+            dup_dir.join("bootstrap-a.txt"),
+            mk("linux", "x86_64", sha_a, sha_a, sha_b, sha_b),
+        )?;
+        fs::write(
+            dup_dir.join("bootstrap-b.txt"),
+            mk("linux", "aarch64", sha_a, sha_a, sha_b, sha_b),
+        )?;
+        assert!(check_bootstrap_receipts(&dup_dir, 1).is_err());
+
+        let bad_dir = dir.join("bad");
+        fs::create_dir_all(&bad_dir)?;
+        fs::write(
+            bad_dir.join("bootstrap-Linux.txt"),
+            mk("linux", "x86_64", "NOTHEX", "NOTHEX", sha_b, sha_b),
+        )?;
+        assert!(check_bootstrap_receipts(&bad_dir, 1).is_err());
+
+        // 7. Symlink receipt fails closed.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let sym_dir = dir.join("sym");
+            fs::create_dir_all(&sym_dir)?;
+            let target = dir.join("bootstrap-Linux.txt");
+            symlink(&target, sym_dir.join("bootstrap-Linux.txt"))?;
+            assert!(check_bootstrap_receipts(&sym_dir, 1).is_err());
         }
 
         let _ = fs::remove_dir_all(&dir);
