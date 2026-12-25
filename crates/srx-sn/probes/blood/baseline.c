@@ -79,11 +79,31 @@ static int srx_blood_cmp_u64(const void *a, const void *b) {
 
 static uint64_t srx_blood_now_ns(void) {
     struct timespec ts;
-    if (timespec_get(&ts, TIME_UTC) == 0) {
+    uint64_t sec = 0u;
+    uint64_t nsec = 0u;
+    if (timespec_get(&ts, TIME_UTC) == 0 || ts.tv_sec < 0 || ts.tv_nsec < 0) {
         return 0u;
     }
-    return ((uint64_t)ts.tv_sec * 1000000000ull) + (uint64_t)ts.tv_nsec;
+    sec = (uint64_t)ts.tv_sec;
+    nsec = (uint64_t)ts.tv_nsec;
+    if (sec > (UINT64_MAX - nsec) / 1000000000ull) {
+        return UINT64_MAX;
+    }
+    return (sec * 1000000000ull) + nsec;
 }
+
+static size_t srx_blood_pct_idx(size_t count, unsigned pct) {
+    uint64_t idx = ((uint64_t)count * (uint64_t)pct) / 100ull;
+    if (count == 0u) {
+        return 0u;
+    }
+    if (idx >= (uint64_t)count) {
+        return count - 1u;
+    }
+    return (size_t)idx;
+}
+
+_Static_assert((uint64_t)(SRX_BENCH_ITERS) > 0ull, "SRX_BENCH_ITERS must be positive");
 
 int main(void) {
     volatile uint64_t sink = 0u;
@@ -101,9 +121,9 @@ int main(void) {
     }
     qsort(samples, SRX_BENCH_ITERS, sizeof(samples[0]), srx_blood_cmp_u64);
     printf("c11_baseline p50=%lluns p95=%lluns p99=%lluns iters=%u rounds=%u sink=0x%016llx\n",
-           (unsigned long long)samples[(SRX_BENCH_ITERS * 50u) / 100u],
-           (unsigned long long)samples[(SRX_BENCH_ITERS * 95u) / 100u],
-           (unsigned long long)samples[(SRX_BENCH_ITERS * 99u) / 100u],
+           (unsigned long long)samples[srx_blood_pct_idx((size_t)SRX_BENCH_ITERS, 50u)],
+           (unsigned long long)samples[srx_blood_pct_idx((size_t)SRX_BENCH_ITERS, 95u)],
+           (unsigned long long)samples[srx_blood_pct_idx((size_t)SRX_BENCH_ITERS, 99u)],
            (unsigned)SRX_BENCH_ITERS,
            (unsigned)SRX_BENCH_ROUNDS,
            (unsigned long long)sink);
