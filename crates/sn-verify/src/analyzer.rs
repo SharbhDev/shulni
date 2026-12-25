@@ -2515,17 +2515,48 @@ fn ty_contains_secret(module: &ModuleIr, ty: &IrTy, visited: &mut BTreeSet<Strin
 
 fn expr_contains_secret_ty(module: &ModuleIr, expr: &Expr) -> bool {
     match expr {
+        Expr::StructLit { name, fields, .. } => {
+            ty_contains_secret(module, &IrTy::Named(name.clone()), &mut BTreeSet::new())
+                || fields
+                    .iter()
+                    .any(|(_, fe)| expr_contains_secret_ty(module, fe))
+        }
         Expr::If {
+            cond,
             then_body,
             else_body,
             ..
         } => {
-            stmts_contain_secret_ty(module, then_body) || stmts_contain_secret_ty(module, else_body)
+            expr_contains_secret_ty(module, cond)
+                || stmts_contain_secret_ty(module, then_body)
+                || stmts_contain_secret_ty(module, else_body)
         }
         Expr::Loop { body, .. } => stmts_contain_secret_ty(module, body),
-        Expr::Match { arms, .. } => arms
-            .iter()
-            .any(|arm| expr_contains_secret_ty(module, &arm.expr)),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            expr_contains_secret_ty(module, scrutinee)
+                || arms
+                    .iter()
+                    .any(|arm| expr_contains_secret_ty(module, &arm.expr))
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            expr_contains_secret_ty(module, lhs) || expr_contains_secret_ty(module, rhs)
+        }
+        Expr::Unary { expr: inner, .. }
+        | Expr::Field { target: inner, .. }
+        | Expr::Borrow { target: inner, .. }
+        | Expr::Try(inner, _)
+        | Expr::ArrayRepeat { value: inner, .. } => expr_contains_secret_ty(module, inner),
+        Expr::Index { target, index, .. } => {
+            expr_contains_secret_ty(module, target) || expr_contains_secret_ty(module, index)
+        }
+        Expr::Call { args, .. } => args.iter().any(|a| expr_contains_secret_ty(module, a)),
+        Expr::MethodCall { receiver, args, .. } => {
+            expr_contains_secret_ty(module, receiver)
+                || args.iter().any(|a| expr_contains_secret_ty(module, a))
+        }
+        Expr::ArrayLit(items, _) => items.iter().any(|it| expr_contains_secret_ty(module, it)),
         _ => false,
     }
 }
@@ -2543,13 +2574,29 @@ fn stmts_contain_secret_ty(module: &ModuleIr, stmts: &[Stmt]) -> bool {
                     return true;
                 }
             }
-            Stmt::While { body, .. } | Stmt::ForRange { body, .. } => {
-                if stmts_contain_secret_ty(module, body) {
+            Stmt::While { cond, body, .. } => {
+                if expr_contains_secret_ty(module, cond) || stmts_contain_secret_ty(module, body) {
                     return true;
                 }
             }
-            Stmt::Assign { value, .. } | Stmt::IndexAssign { value, .. } => {
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                if expr_contains_secret_ty(module, start)
+                    || expr_contains_secret_ty(module, end)
+                    || stmts_contain_secret_ty(module, body)
+                {
+                    return true;
+                }
+            }
+            Stmt::Assign { value, .. } => {
                 if expr_contains_secret_ty(module, value) {
+                    return true;
+                }
+            }
+            Stmt::IndexAssign { index, value, .. } => {
+                if expr_contains_secret_ty(module, index) || expr_contains_secret_ty(module, value)
+                {
                     return true;
                 }
             }
@@ -2569,6 +2616,95 @@ fn stmts_contain_secret_ty(module: &ModuleIr, stmts: &[Stmt]) -> bool {
     false
 }
 
+fn collect_stmts_callees(stmts: &[Stmt], out: &mut BTreeSet<String>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } => {
+                collect_expr_callees(value, out);
+            }
+            Stmt::IndexAssign { index, value, .. } => {
+                collect_expr_callees(index, out);
+                collect_expr_callees(value, out);
+            }
+            Stmt::Return { value: Some(v), .. } | Stmt::Expr(v) => {
+                collect_expr_callees(v, out);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_expr_callees(cond, out);
+                collect_stmts_callees(body, out);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_expr_callees(start, out);
+                collect_expr_callees(end, out);
+                collect_stmts_callees(body, out);
+            }
+            Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
+        }
+    }
+}
+
+fn collect_expr_callees(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            out.insert(callee.clone());
+            for a in args {
+                collect_expr_callees(a, out);
+            }
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            collect_expr_callees(receiver, out);
+            for a in args {
+                collect_expr_callees(a, out);
+            }
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            collect_expr_callees(lhs, out);
+            collect_expr_callees(rhs, out);
+        }
+        Expr::Unary { expr: inner, .. }
+        | Expr::Field { target: inner, .. }
+        | Expr::Borrow { target: inner, .. }
+        | Expr::Try(inner, _)
+        | Expr::ArrayRepeat { value: inner, .. } => collect_expr_callees(inner, out),
+        Expr::Index { target, index, .. } => {
+            collect_expr_callees(target, out);
+            collect_expr_callees(index, out);
+        }
+        Expr::ArrayLit(items, _) => {
+            for it in items {
+                collect_expr_callees(it, out);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, fe) in fields {
+                collect_expr_callees(fe, out);
+            }
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_expr_callees(scrutinee, out);
+            for arm in arms {
+                collect_expr_callees(&arm.expr, out);
+            }
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            collect_expr_callees(cond, out);
+            collect_stmts_callees(then_body, out);
+            collect_stmts_callees(else_body, out);
+        }
+        Expr::Loop { body, .. } => collect_stmts_callees(body, out),
+        _ => {}
+    }
+}
+
 fn fn_has_direct_secret(module: &ModuleIr, func: &FnIr) -> bool {
     func.attrs.is_crypto_leaf
         || func.ret_is_secret
@@ -2579,6 +2715,12 @@ fn fn_has_direct_secret(module: &ModuleIr, func: &FnIr) -> bool {
             .params
             .iter()
             .any(|(_, ty, is_sec)| *is_sec || ty_contains_secret(module, ty, &mut BTreeSet::new()))
+        || func.contracts.iter().any(|c| {
+            expr_contains_secret_ty(module, &c.expr)
+                || c.fallback
+                    .as_ref()
+                    .is_some_and(|fb| expr_contains_secret_ty(module, fb))
+        })
         || stmts_contain_secret_ty(module, &func.body)
 }
 
@@ -2602,7 +2744,14 @@ pub(crate) fn is_opaque_secret_fn(module: &ModuleIr, func: &FnIr) -> bool {
         if fn_has_direct_secret(module, cur) {
             return true;
         }
-        for callee in &cur.body_callees {
+        let mut contract_callees = BTreeSet::new();
+        for c in &cur.contracts {
+            collect_expr_callees(&c.expr, &mut contract_callees);
+            if let Some(fb) = &c.fallback {
+                collect_expr_callees(fb, &mut contract_callees);
+            }
+        }
+        for callee in cur.body_callees.iter().chain(contract_callees.iter()) {
             if let Some(ext) = module.externs.iter().find(|e| &e.name == callee)
                 && extern_has_secret(module, ext)
             {
@@ -2621,6 +2770,13 @@ pub(crate) fn is_opaque_secret_fn(module: &ModuleIr, func: &FnIr) -> bool {
         }
     }
     false
+}
+
+/// Returns `true` when `Verify Lane V1` proves plain `requires` unsatisfiable.
+pub(crate) fn is_vacuous_requires_v1(module: &ModuleIr, func: &FnIr) -> bool {
+    let empty = BTreeMap::new();
+    let mut analyzer = Analyzer::new(module, func, &empty);
+    analyzer.init_env().unreachable
 }
 
 fn build_summaries_pass(

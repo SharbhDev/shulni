@@ -446,3 +446,26 @@ pub fn with_try(n: U64) -> Result<U64, E> ! {} ensures n < 4 {
     }
     Ok(())
 }
+
+#[test]
+fn emit_smt2_all_skips_v1_vacuous_functions() -> Result<(), String> {
+    let src = "\
+pub fn vac_div(x: U64) -> U64 ! {} requires x > 10 requires x < 5 {
+    10 / 0
+}
+";
+    let report =
+        sn_verify::emit_source_smt2("vac.sn", src, srx_sn::ir::TargetProfile::default(), false)
+            .map_err(|d| format!("emit_source_smt2 failed: {d:?}"))?;
+    assert_eq!(
+        report.obligations.len(),
+        0,
+        "vacuous function must emit 0 .smt2 queries, got {:?}",
+        report.obligations
+    );
+    assert!(
+        report.skipped_unsupported_obligations >= 1,
+        "expected skipped_unsupported_obligations >= 1, got {report:#?}"
+    );
+    Ok(())
+}

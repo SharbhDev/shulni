@@ -6,7 +6,8 @@
 use crate::analyzer::{
     ObligationKind, ObligationStatus, analyze_function_with_summaries, build_module_summaries,
     build_path_expr, call_arg_mut_root, collect_expr_mutated, collect_mutated, eval_const_i128,
-    is_opaque_secret_fn, match_arm_binding_ty, mut_ref_params, stmts_contain_break, unwrap_ref_ty,
+    is_opaque_secret_fn, is_vacuous_requires_v1, match_arm_binding_ty, mut_ref_params,
+    stmts_contain_break, unwrap_ref_ty,
 };
 use crate::domain::expr_to_path;
 use crate::json_escape;
@@ -1790,6 +1791,52 @@ pub(crate) fn emit_function_smt2(
     }
 }
 
+/// Emits a `QF_BV` precondition satisfiability check for plain `requires`.
+pub(crate) fn emit_requires_sat_smt2(module: &ModuleIr, func: &FnIr) -> Option<String> {
+    if !func
+        .contracts
+        .iter()
+        .any(|c| c.kind == ContractKind::Requires && c.fallback.is_none())
+    {
+        return None;
+    }
+    let emitter = SmtEmitter::new(module, func, None);
+    let mut ctx = FnCtx::new();
+    for (pname, pty, _) in &func.params {
+        emitter.declare_ty(&mut ctx, pname, pty, 0);
+    }
+    for ct in &func.contracts {
+        if ct.kind == ContractKind::Requires
+            && ct.fallback.is_none()
+            && let Some(req_t) = emitter.encode_expr(&mut ctx, &ct.expr)
+            && req_t.sort == SmtSort::Bool
+        {
+            ctx.asserts.push(req_t.expr);
+        }
+    }
+    if ctx.asserts.is_empty() {
+        return None;
+    }
+    let safe_fn = scrub_secret_text(&func.name).replace(['\n', '\r'], " ");
+    let mut script = String::new();
+    script.push_str("; Shulni Verify Lane V2 (QF_BV) precondition satisfiability check\n");
+    script.push_str(&format!(
+        "; fn: {safe_fn} | kind: SN_VERIFY_VACUOUS_REQUIRES\n"
+    ));
+    script.push_str("(set-logic QF_BV)\n");
+    for decl in &ctx.decls {
+        script.push_str(decl);
+        script.push('\n');
+    }
+    for asrt in &ctx.asserts {
+        script.push_str("(assert ");
+        script.push_str(asrt);
+        script.push_str(")\n");
+    }
+    script.push_str("(check-sat)\n");
+    Some(script)
+}
+
 /// Emits `SMT-LIB 2.6` (`QF_BV`) queries for a lowered [`ModuleIr`].
 pub fn emit_module_smt2(module: &ModuleIr, only_unknown: bool) -> Smt2EmitReport {
     let mut report = Smt2EmitReport::default();
@@ -1797,6 +1844,11 @@ pub fn emit_module_smt2(module: &ModuleIr, only_unknown: bool) -> Smt2EmitReport
     for func in &module.functions {
         if is_opaque_secret_fn(module, func) {
             report.skipped_secret_fns = report.skipped_secret_fns.saturating_add(1);
+            continue;
+        }
+        if is_vacuous_requires_v1(module, func) {
+            report.skipped_unsupported_obligations =
+                report.skipped_unsupported_obligations.saturating_add(1);
             continue;
         }
         let target_unknown = if let Some(ref mod_sum) = summaries {

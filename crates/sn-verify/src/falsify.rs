@@ -35,9 +35,13 @@ fn collect_shrink_leaves(
     param: &str,
     ty: &IrTy,
     val: &Val,
+    depth: usize,
     steps: &mut Vec<ShrinkStep>,
     out: &mut Vec<ShrinkLeaf>,
 ) {
+    if depth >= MAX_TY_DEPTH || out.len() >= SHRINK_ATTEMPT_BUDGET {
+        return;
+    }
     match (crate::analyzer::unwrap_ref_ty(ty), val) {
         (IrTy::Bool, Val::Bool(_)) => out.push(ShrinkLeaf {
             param: param.to_owned(),
@@ -53,17 +57,23 @@ fn collect_shrink_leaves(
         }
         (IrTy::Array(elem_ty, _), Val::Arr(items)) => {
             for (idx, item) in items.iter().enumerate() {
+                if out.len() >= SHRINK_ATTEMPT_BUDGET {
+                    break;
+                }
                 steps.push(ShrinkStep::Index(idx));
-                collect_shrink_leaves(module, param, elem_ty, item, steps, out);
+                collect_shrink_leaves(module, param, elem_ty, item, depth + 1, steps, out);
                 steps.pop();
             }
         }
         (IrTy::Named(sname), Val::Struct(fields)) => {
             if let Some(st) = module.structs.iter().find(|s| &s.name == sname) {
                 for f in &st.fields {
+                    if out.len() >= SHRINK_ATTEMPT_BUDGET {
+                        break;
+                    }
                     if let Some(fval) = fields.get(&f.name) {
                         steps.push(ShrinkStep::Field(f.name.clone()));
-                        collect_shrink_leaves(module, param, &f.ty, fval, steps, out);
+                        collect_shrink_leaves(module, param, &f.ty, fval, depth + 1, steps, out);
                         steps.pop();
                     }
                 }
@@ -117,7 +127,7 @@ fn shrink_hit(
     for (pname, pty, _) in &func.params {
         if let Some(val) = env.get(pname) {
             let mut steps = Vec::new();
-            collect_shrink_leaves(module, pname, pty, val, &mut steps, &mut leaves);
+            collect_shrink_leaves(module, pname, pty, val, 0, &mut steps, &mut leaves);
         }
     }
     if leaves.is_empty() {

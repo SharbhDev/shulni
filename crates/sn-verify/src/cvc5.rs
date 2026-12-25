@@ -4,11 +4,13 @@
 //! bounded `--rlimit` and wall-clock timeouts, a `64 KiB` stdout cap, `K-INV-12`
 //! hygiene scrubbing, and concrete `falsify.rs` model replay.
 
-use crate::analyzer::{FnAnalysis, ObligationStatus, VerifyVerdict, eval_const_i128};
+use crate::analyzer::{
+    FnAnalysis, ObligationKind, ObligationReport, ObligationStatus, VerifyVerdict, eval_const_i128,
+};
 use crate::falsify;
-use crate::smt2::emit_function_smt2;
+use crate::smt2::{emit_function_smt2, emit_requires_sat_smt2};
 use srx_sn::inspect::scrub_secret_text;
-use srx_sn::ir::{FnIr, ModuleIr};
+use srx_sn::ir::{ContractKind, FnIr, ModuleIr};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -354,6 +356,57 @@ pub fn refine_function_with_v2_outcome(
             analysis: v1,
             cacheable: true,
         };
+    }
+
+    if let Some(req_script) = emit_requires_sat_smt2(module, func) {
+        match run_smt2_query(cvc5_bin, &req_script, rlimit, timeout_ms) {
+            SolverAnswer::Sat(_) => {}
+            SolverAnswer::Unsat => {
+                let (line, col) = func
+                    .contracts
+                    .iter()
+                    .find(|c| c.kind == ContractKind::Requires && c.fallback.is_none())
+                    .map(|c| (c.span.line, c.span.col))
+                    .unwrap_or((func.span.line, func.span.col));
+                v1.vacuous = true;
+                v1.verdict = VerifyVerdict::Unknown;
+                v1.proved = 0;
+                v1.refuted = 0;
+                v1.unknown = 1;
+                v1.cex.clear();
+                v1.obligations = vec![ObligationReport {
+                    kind: ObligationKind::VacuousRequires,
+                    line,
+                    col,
+                    status: ObligationStatus::Unknown,
+                    detail: "plain requires preconditions are unsatisfiable in QF_BV (vacuous)"
+                        .to_owned(),
+                }];
+                return V2RefineOutcome {
+                    analysis: v1,
+                    cacheable: true,
+                };
+            }
+            SolverAnswer::Unknown => {
+                return V2RefineOutcome {
+                    analysis: v1,
+                    cacheable: true,
+                };
+            }
+            SolverAnswer::Timeout => {
+                return V2RefineOutcome {
+                    analysis: v1,
+                    cacheable: false,
+                };
+            }
+            SolverAnswer::Unavailable(_) => {
+                v1.verdict = VerifyVerdict::Unavailable;
+                return V2RefineOutcome {
+                    analysis: v1,
+                    cacheable: false,
+                };
+            }
+        }
     }
 
     let mut consts = BTreeMap::new();

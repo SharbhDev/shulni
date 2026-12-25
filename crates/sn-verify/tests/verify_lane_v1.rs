@@ -2241,8 +2241,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.16");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.13");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.17");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.14");
 
     let src = "\
 @trusted_extern
@@ -2549,5 +2549,90 @@ pub fn ret_u8_wrap_bug(x: U8) -> U8 ! {} requires x == 255 ensures result > 0 {
             "expected {name} Proved without false refutation, got {f:#?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn sn_inv_01_secret_walk_covers_nested_exprs_conditions_and_struct_lits() -> Result<(), String> {
+    let src = "\
+pub struct Wrap {
+    x: U64,
+}
+
+pub fn secret_in_bin_if(flag: Bool) -> U64 ! {} {
+    1 + if flag {
+        let k: Option<Secret<Bytes>> = None
+        1
+    } else {
+        2
+    }
+}
+
+pub fn secret_in_cond(flag: Bool) -> U64 ! {} {
+    if (if flag {
+        let k: Option<Secret<Bytes>> = None
+        true
+    } else {
+        false
+    }) {
+        return 1
+    }
+    0
+}
+
+pub fn secret_in_struct_lit(flag: Bool) -> U64 ! {} {
+    let _w = Wrap {
+        x: if flag {
+            let k: Option<Secret<Bytes>> = None
+            1
+        } else {
+            0
+        },
+    }
+    0
+}
+
+fn secret_fallback() -> U64 ! {} {
+    let k: Option<Secret<Bytes>> = None
+    0
+}
+
+pub fn secret_in_requires_else(x: U64) -> U64 ! {} requires x > 0 else secret_fallback() {
+    x
+}
+";
+    let rep = verify_source("secret_walk.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+    for name in [
+        "secret_in_bin_if",
+        "secret_in_cond",
+        "secret_in_struct_lit",
+        "secret_in_requires_else",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Unsupported,
+            "expected {name} Unsupported under SN-INV-01, got {f:#?}"
+        );
+    }
+
+    let smt = sn_verify::emit_source_smt2(
+        "secret_walk.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("emit_source_smt2 failed: {d:?}"))?;
+    assert_eq!(
+        smt.obligations.len(),
+        0,
+        "expected 0 .smt2 queries for secret functions, got {:?}",
+        smt.obligations
+    );
+    assert_eq!(
+        smt.skipped_secret_fns, 5,
+        "expected all 5 functions (4 pub + secret_fallback) skipped as secret"
+    );
     Ok(())
 }

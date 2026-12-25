@@ -37,7 +37,11 @@ fn main() {
 
     match stem {
         "mock_cvc5_unsat" => {
-            println!("unsat");
+            if stdin_buf.contains("SN_VERIFY_VACUOUS_REQUIRES") {
+                println!("sat");
+            } else {
+                println!("unsat");
+            }
         }
         "mock_cvc5_sat_valid" => {
             println!("sat");
@@ -1548,7 +1552,7 @@ fn v2_timeout_does_not_poison_v2_cache() -> Result<(), String> {
     let cache_dir = tmp.path.join("cache");
     let solver = tmp.path.join("fake-cvc5");
     let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"fake-cvc5 1.0\"\n  exit 0\nfi\nif [ ! -f \"{}\" ]; then\n  exec sleep 2\nfi\necho \"unsat\"\n",
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"fake-cvc5 1.0\"\n  exit 0\nfi\nif [ ! -f \"{}\" ]; then\n  exec sleep 2\nfi\nif grep -q \"SN_VERIFY_VACUOUS_REQUIRES\"; then\n  echo \"sat\"\nelse\n  echo \"unsat\"\nfi\n",
         marker.display()
     );
     fs::write(&solver, script).map_err(|e| e.to_string())?;
@@ -1745,5 +1749,63 @@ pub fn if_unknown_let_for_oob(flag: Bool, a: [U64; 5]) -> U64 ! {} {
         unk_smt.skipped_unsupported_obligations > 0,
         "expected skipped obligation for unknown let-branch for-range start"
     );
+    Ok(())
+}
+
+#[test]
+fn v2_live_solver_detects_bitwise_vacuous_requires_and_blocks_proof() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let tmp = TempDir::new("bitwise-vacuous")?;
+    let src = "\
+pub fn bitwise_vacuous_div(x: U64) -> U64 ! {} requires (x ^ 1) == x {
+    10 / 0
+}
+
+pub fn bitwise_ok(x: U64) -> U64 ! {} requires (x | 1) != 0 {
+    10 / (x | 1)
+}
+";
+    let v1_rep = verify_source("bw_vac_v1.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("v1 check failed: {d:?}"))?;
+    let v1_vac = v1_rep
+        .find_fn("bitwise_vacuous_div")
+        .ok_or("missing bitwise_vacuous_div in v1")?;
+    assert_eq!(v1_vac.verdict, VerifyVerdict::Unknown);
+    assert!(!v1_vac.vacuous);
+
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        cache_dir: Some(tmp.path.join("cache")),
+        ..VerifyConfig::default()
+    };
+    let r1 = verify_source("bw_vac.sn", src, &cfg).map_err(|d| format!("v2 r1 failed: {d:?}"))?;
+    let vac1 = r1
+        .find_fn("bitwise_vacuous_div")
+        .ok_or("missing bitwise_vacuous_div in v2 r1")?;
+    assert_eq!(
+        vac1.verdict,
+        VerifyVerdict::Unknown,
+        "bitwise vacuous requires must NOT prove: {vac1:#?}"
+    );
+    assert!(vac1.vacuous, "expected vacuous=true, got {vac1:#?}");
+    assert!(vac1.to_jsonl().contains("\"vacuous\":true"));
+    assert!(!vac1.cache_hit);
+
+    let ok1 = r1
+        .find_fn("bitwise_ok")
+        .ok_or("missing bitwise_ok in v2 r1")?;
+    assert_eq!(ok1.verdict, VerifyVerdict::Proved, "got {ok1:#?}");
+    assert!(!ok1.vacuous);
+
+    let r2 = verify_source("bw_vac.sn", src, &cfg).map_err(|d| format!("v2 r2 failed: {d:?}"))?;
+    let vac2 = r2
+        .find_fn("bitwise_vacuous_div")
+        .ok_or("missing bitwise_vacuous_div in v2 r2")?;
+    assert_eq!(vac2.verdict, VerifyVerdict::Unknown);
+    assert!(vac2.vacuous);
+    assert!(vac2.cache_hit, "expected cached vacuous V2 verdict");
     Ok(())
 }
