@@ -30,6 +30,8 @@ pub fn agent_authorize_tool(a: &AgentSession, tool_bit: U32) -> Result<U32, Agen
 @no_trap
 pub fn agent_commit_cas_batch(a: &mut AgentSession, batch_k: U32, fuel_cost: U32) -> Result<U32, AgentError> ! {} requires batch_k > 0 && batch_k <= MAX_CAS_BATCH_K else Err(AgentError::BatchTooLarge) requires fuel_cost <= a.remaining_fuel else Err(AgentError::FuelExhausted) {
     a.remaining_fuel -= fuel_cost
-    a.committed_batches += 1
+    if a.committed_batches < 4294967295 {
+        a.committed_batches += 1
+    }
     Ok(a.committed_batches)
 }
