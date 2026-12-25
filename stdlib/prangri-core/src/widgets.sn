@@ -20,17 +20,38 @@ pub const MIN_THUMB_HEIGHT_PX: U64 = 16
 pub const TV_OVERSCAN_PERCENT: U32 = 5
 
 @no_trap
+fn safe_div_u64(num: U64, den: U64) -> U64 ! {} requires den > 0 else num {
+    num / den
+}
+
+@no_trap
 pub fn viewport_thumb_height(viewport_h: U64, total_h: U64) -> U64 ! {} requires viewport_h > 0 && total_h > 0 && total_h > viewport_h else viewport_h {
-    let raw = viewport_h * viewport_h / total_h
-    if raw < MIN_THUMB_HEIGHT_PX {
-        return MIN_THUMB_HEIGHT_PX
+    let min_h: U64 = if viewport_h < MIN_THUMB_HEIGHT_PX {
+        viewport_h
+    } else {
+        MIN_THUMB_HEIGHT_PX
+    }
+    let raw: U64 = if viewport_h > 4294967295 {
+        let q = total_h / viewport_h
+        safe_div_u64(viewport_h, q)
+    } else {
+        viewport_h * viewport_h / total_h
+    }
+    if raw < min_h {
+        return min_h
+    }
+    if raw > viewport_h {
+        return viewport_h
     }
     raw
 }
 
 @no_trap
 pub fn tv_overscan_margin_px(extent_px: U32) -> U32 ! {} {
-    extent_px * TV_OVERSCAN_PERCENT / 100
+    let e64: U64 = extent_px
+    let pct64: U64 = TV_OVERSCAN_PERCENT
+    let m64: U64 = e64 * pct64 / 100
+    m64 & 4294967295
 }
 
 @no_trap

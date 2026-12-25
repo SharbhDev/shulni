@@ -26,6 +26,8 @@ pub fn shell_record_gate(t: &mut GateTracker, gate_idx: U32, passed: Bool) -> Re
     if passed {
         t.pass_mask = t.pass_mask | bit
     } else {
+        let keep: U32 = 4294967295 ^ bit
+        t.pass_mask = t.pass_mask & keep
         t.failed_count += 1
         t.hard_fail = true
         return Err(ShellError::HardFailBreached)
