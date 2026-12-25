@@ -30,7 +30,9 @@ pub fn vcs_open_worktree(g: &mut VcsGraph16, slot: U32, parent: U32) -> Result<U
 
 @no_trap
 pub fn vcs_record_commit(g: &mut VcsGraph16, signed: Bool, is_main: Bool, force_push: Bool) -> Result<U32, VcsError> ! {} requires !g.require_ssh_sign || signed else Err(VcsError::UnsignedCommit) requires !(is_main && force_push) else Err(VcsError::ForcePushMainDenied) {
-    g.commit_count += 1
+    if g.commit_count < 4294967295 {
+        g.commit_count += 1
+    }
     Ok(g.commit_count)
 }
 

@@ -42,7 +42,9 @@ pub fn editor_apply_edit(b: &mut EditorBufferState, op: EditorEditOp) -> Result<
     if op.lines_delta <= 4294967295 - b.line_count {
         b.line_count += op.lines_delta
     }
-    b.revision += 1
+    if b.revision < 18446744073709551615 {
+        b.revision += 1
+    }
     b.dirty = true
     Ok(EditorViewport { first_line: 0, line_count: b.line_count, byte_len: b.byte_len, revision: b.revision })
 }

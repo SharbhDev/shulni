@@ -47,7 +47,9 @@ pub fn pty_resize(p: &mut PtyTerm16, cols: U32, rows: U32) -> Result<U32, PtyErr
 @no_trap
 pub fn pty_enqueue_byte(p: &mut PtyTerm16, byte: U8) -> Result<U32, PtyError> ! {} {
     if byte == 0 || byte == 127 {
-        p.dropped_ctl += 1
+        if p.dropped_ctl < 4294967295 {
+            p.dropped_ctl += 1
+        }
         return Ok(0)
     }
     if is_ring_err(spsc_push(&mut p.tx_ring, byte)) {
@@ -55,7 +57,7 @@ pub fn pty_enqueue_byte(p: &mut PtyTerm16, byte: U8) -> Result<U32, PtyError> ! 
     }
     if byte == 10 {
         p.cursor_col = 0
-        if p.cursor_row + 1 < p.rows {
+        if p.rows > 0 && p.cursor_row < p.rows - 1 {
             p.cursor_row += 1
         }
     } else {
@@ -63,7 +65,7 @@ pub fn pty_enqueue_byte(p: &mut PtyTerm16, byte: U8) -> Result<U32, PtyError> ! 
             p.cursor_col = 0
         } else {
             if byte >= 32 {
-                if p.cursor_col + 1 < p.cols {
+                if p.cols > 0 && p.cursor_col < p.cols - 1 {
                     p.cursor_col += 1
                 }
             }

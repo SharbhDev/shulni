@@ -243,5 +243,24 @@ pub fn sharbh_core_parity_suite() -> U32 ! {} {
     if !caught_sec {
         return 62
     }
+    let sat_pty = PtyTerm16 { cols: 80, rows: 24, cursor_col: 4294967295, cursor_row: 4294967295, tx_ring: sn_sys::spsc::spsc_new(), dropped_ctl: 4294967295 }
+    if is_err_pty_u32(pty_enqueue_byte(&mut sat_pty, 0)) || sat_pty.dropped_ctl != 4294967295 {
+        return 70
+    }
+    if is_err_pty_u32(pty_enqueue_byte(&mut sat_pty, 10)) || sat_pty.cursor_row != 4294967295 {
+        return 71
+    }
+    let sat_buf = EditorBufferState { byte_len: 10, line_count: 1, revision: 18446744073709551615, dirty: false }
+    if is_err_editor(editor_apply_edit(&mut sat_buf, EditorEditOp { start_byte: 0, end_byte: 0, insert_len: 1, lines_delta: 0 })) || sat_buf.revision != 18446744073709551615 {
+        return 72
+    }
+    let sat_agent = AgentSession { session_id: 1, remaining_fuel: 10, policy_allow_mask: 1, committed_batches: 4294967295 }
+    if is_err_agent(agent_commit_cas_batch(&mut sat_agent, 1, 1)) || sat_agent.committed_batches != 4294967295 {
+        return 73
+    }
+    let sat_vcs = VcsGraph16 { active_mask: 0, parent_idx: [0; 16], commit_count: 4294967295, require_ssh_sign: true }
+    if is_err_vcs(vcs_record_commit(&mut sat_vcs, true, false, false)) || sat_vcs.commit_count != 4294967295 {
+        return 74
+    }
     0
 }

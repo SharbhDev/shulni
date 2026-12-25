@@ -6,13 +6,13 @@ manifest_sha256 = "8099eed8a5993d64385fa2dddbb906be69204035f214783aacd997d269ed0
 [[module]]
 name = "agent"
 path = "src/agent.sn"
-sha256 = "0c2d69388c7fd16b95d9e3fc9456edd7efd2a219d0613c86b873ed95b36851d1"
+sha256 = "d62a099d1120cfff5424e4a70fa55e61efe104854b382699ee5c732895d15890"
 imports = []
 
 [[module]]
 name = "editor"
 path = "src/editor.sn"
-sha256 = "ba4d98bca6c26edd970905e1530233ea8548a5f47d863074f413f50a20e094b9"
+sha256 = "03892c63e848b6dccc27fe7656bc207447645cf50ec28f4d7e51e2e6ae0846c2"
 imports = []
 
 [[module]]
@@ -30,13 +30,13 @@ imports = []
 [[module]]
 name = "pty"
 path = "src/pty.sn"
-sha256 = "525f9eb69a8db35c62807459a4fff7ea34f75ccbc2fede0a2fdb00cd9c6454d8"
+sha256 = "8ebb6281d0214f23ca22f3822f3690595c1824d849ebb5980922a0648c81e616"
 imports = ["sn_sys::spsc"]
 
 [[module]]
 name = "sharbh_core"
 path = "src/lib.sn"
-sha256 = "9318d5925a4379efe6be769b7c2e08dac70efd4080ca21514f40d2b81845a905"
+sha256 = "78d84aa6d15a691354bf81a69afd3db747cb0e433868b951565584318523fd05"
 imports = ["agent", "editor", "kit", "lint", "pty", "sn_sys::spsc", "srxd", "vcs"]
 
 [[module]]
@@ -66,11 +66,11 @@ imports = []
 [[module]]
 name = "srxd"
 path = "src/srxd.sn"
-sha256 = "3bf327c03a54b28d2793fb22f663b3c0889d0fb10fdeca6a38407e6cbceadf21"
+sha256 = "81e17468846d4ee5fb3ba24065e9a891b8fa7affe37cba7b8bf1fd2848f499d0"
 imports = ["sn_base::lease", "sn_base::math", "sn_sys::reactor"]
 
 [[module]]
 name = "vcs"
 path = "src/vcs.sn"
-sha256 = "c3817280aa8ad7875fc643505754e4814c89f10607d103d560f755844c24b6fd"
+sha256 = "6ae497fa1cfde644b7be40ca9bd2bd1dc298c933048e3a4a0126c1855c4eb956"
 imports = []

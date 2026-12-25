@@ -83,8 +83,12 @@ pub fn daemon_open_session(d: &mut DaemonState16, caller_abi: U32, kind: U32) ->
     }
     let idx = h.index()
     let _k = daemon_set_kind(d, idx, kind)?
-    d.active_sessions += 1
-    d.total_accepted += 1
+    if d.active_sessions < 4294967295 {
+        d.active_sessions += 1
+    }
+    if d.total_accepted < 18446744073709551615 {
+        d.total_accepted += 1
+    }
     Ok(h)
 }
 
