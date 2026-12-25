@@ -1,6 +1,7 @@
 //! Pure `#![no_std]`, zero-alloc RFC 8439 `ChaCha20-Poly1305`, `HChaCha20`,
 //! and `XChaCha20-Poly1305` AEAD (`ADR-0010`).
 
+use core::hint::black_box;
 use sn_base::{CryptoError, XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES, ct_eq_bytes};
 
 pub const CHACHA20_KEY_BYTES: usize = 32;
@@ -8,6 +9,8 @@ pub const CHACHA20_NONCE_BYTES: usize = 12;
 pub const HCHACHA20_NONCE_BYTES: usize = 16;
 pub const POLY1305_KEY_BYTES: usize = 32;
 pub const POLY1305_TAG_BYTES: usize = XCHACHA20_TAG_BYTES;
+/// Maximum RFC 8439 plaintext/ciphertext length before the 32-bit block counter wraps to `0`.
+pub const MAX_CHACHA20_PLAINTEXT_BYTES: u64 = (u32::MAX as u64) * 64;
 
 const CHACHA_CONSTANTS: [u32; 4] = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574];
 
@@ -17,6 +20,10 @@ fn read_u32_le(bytes: &[u8], off: usize) -> u32 {
 
 fn zeroize(buf: &mut [u8]) {
     crate::wipe::zeroize_bytes(buf);
+}
+
+fn zeroize_u32s(buf: &mut [u32]) {
+    crate::wipe::zeroize_u32s(buf);
 }
 
 #[inline]
@@ -60,7 +67,7 @@ pub fn chacha20_block(
     counter: u32,
     nonce: &[u8; CHACHA20_NONCE_BYTES],
 ) -> [u8; 64] {
-    let initial = [
+    let mut initial = [
         CHACHA_CONSTANTS[0],
         CHACHA_CONSTANTS[1],
         CHACHA_CONSTANTS[2],
@@ -86,6 +93,8 @@ pub fn chacha20_block(
         let off = i * 4;
         out[off..off + 4].copy_from_slice(&sum);
     }
+    zeroize_u32s(&mut initial);
+    zeroize_u32s(&mut work);
     out
 }
 
@@ -118,6 +127,7 @@ pub fn hchacha20(key: &[u8; CHACHA20_KEY_BYTES], nonce: &[u8; HCHACHA20_NONCE_BY
     for i in 0..4 {
         out[16 + i * 4..16 + i * 4 + 4].copy_from_slice(&state[12 + i].to_le_bytes());
     }
+    zeroize_u32s(&mut state);
     out
 }
 
@@ -149,6 +159,17 @@ struct Poly1305 {
     h: [u32; 5],
     buf: [u8; 16],
     buf_len: usize,
+}
+
+impl Drop for Poly1305 {
+    fn drop(&mut self) {
+        zeroize_u32s(&mut self.r);
+        zeroize_u32s(&mut self.s);
+        zeroize_u32s(&mut self.pad);
+        zeroize_u32s(&mut self.h);
+        zeroize(&mut self.buf);
+        self.buf_len = black_box(0);
+    }
 }
 
 impl Poly1305 {
@@ -239,8 +260,9 @@ impl Poly1305 {
             self.buf_len += take;
             data = &data[take..];
             if self.buf_len == 16 {
-                let block = self.buf;
+                let mut block = self.buf;
                 self.process_block(&block, false);
+                zeroize(&mut block);
                 self.buf_len = 0;
             }
         }
@@ -264,6 +286,7 @@ impl Poly1305 {
                 i += 1;
             }
             self.process_block(&last, true);
+            zeroize(&mut last);
         }
 
         let mut h0 = self.h[0];
@@ -351,8 +374,11 @@ fn compute_aead_tag(
     aad_prefix: &[u8],
     aad_body: &[u8],
     ct: &[u8],
-) -> [u8; POLY1305_TAG_BYTES] {
-    let aad_len = aad_prefix.len().saturating_add(aad_body.len());
+) -> Result<[u8; POLY1305_TAG_BYTES], CryptoError> {
+    let aad_len = aad_prefix
+        .len()
+        .checked_add(aad_body.len())
+        .ok_or(CryptoError::BufferTooSmall)?;
     let mut mac = Poly1305::new(otk);
     mac.update(aad_prefix);
     mac.update(aad_body);
@@ -361,7 +387,7 @@ fn compute_aead_tag(
     mac.update_pad16(ct.len());
     mac.update(&(aad_len as u64).to_le_bytes());
     mac.update(&(ct.len() as u64).to_le_bytes());
-    mac.finalize()
+    Ok(mac.finalize())
 }
 
 pub(crate) fn chacha20_poly1305_seal_parts(
@@ -372,6 +398,9 @@ pub(crate) fn chacha20_poly1305_seal_parts(
     plaintext: &[u8],
     out: &mut [u8],
 ) -> Result<usize, CryptoError> {
+    if (plaintext.len() as u64) > MAX_CHACHA20_PLAINTEXT_BYTES {
+        return Err(CryptoError::BufferTooSmall);
+    }
     let need = plaintext
         .len()
         .checked_add(POLY1305_TAG_BYTES)
@@ -386,8 +415,15 @@ pub(crate) fn chacha20_poly1305_seal_parts(
 
     out[..plaintext.len()].copy_from_slice(plaintext);
     chacha20_xor(key, 1, nonce, &mut out[..plaintext.len()]);
-    let tag = compute_aead_tag(&otk, aad_prefix, aad_body, &out[..plaintext.len()]);
+    let tag_res = compute_aead_tag(&otk, aad_prefix, aad_body, &out[..plaintext.len()]);
     zeroize(&mut otk);
+    let tag = match tag_res {
+        Ok(t) => t,
+        Err(err) => {
+            zeroize(&mut out[..plaintext.len()]);
+            return Err(err);
+        }
+    };
     out[plaintext.len()..need].copy_from_slice(&tag);
     Ok(need)
 }
@@ -404,6 +440,9 @@ pub(crate) fn chacha20_poly1305_open_parts(
         return Err(CryptoError::VerificationFailed);
     }
     let ct_len = ciphertext_and_tag.len() - POLY1305_TAG_BYTES;
+    if (ct_len as u64) > MAX_CHACHA20_PLAINTEXT_BYTES {
+        return Err(CryptoError::BufferTooSmall);
+    }
     if out.len() < ct_len {
         return Err(CryptoError::BufferTooSmall);
     }
@@ -415,8 +454,9 @@ pub(crate) fn chacha20_poly1305_open_parts(
     otk.copy_from_slice(&otk_block[..POLY1305_KEY_BYTES]);
     zeroize(&mut otk_block);
 
-    let expected = compute_aead_tag(&otk, aad_prefix, aad_body, ct);
+    let expected_res = compute_aead_tag(&otk, aad_prefix, aad_body, ct);
     zeroize(&mut otk);
+    let expected = expected_res?;
 
     if !ct_eq_bytes(&expected, tag) {
         zeroize(&mut out[..ct_len]);
@@ -519,4 +559,34 @@ pub fn xchacha20_poly1305_open(
     out: &mut [u8],
 ) -> Result<usize, CryptoError> {
     xchacha20_poly1305_open_parts(key, nonce, b"", aad, ciphertext_and_tag, out)
+}
+
+#[cfg(test)]
+mod aead_zeroize_tests {
+    use super::*;
+
+    #[test]
+    fn zeroize_helpers_and_xchacha_split_aad_roundtrip() -> Result<(), CryptoError> {
+        let mut bytes = [0xA5u8; 32];
+        zeroize(&mut bytes);
+        assert_eq!(bytes, [0u8; 32]);
+
+        let mut words = [0xDEAD_BEEF_u32; 8];
+        zeroize_u32s(&mut words);
+        assert_eq!(words, [0u32; 8]);
+
+        let key = [0x42u8; CHACHA20_KEY_BYTES];
+        let nonce = [0x24u8; XCHACHA20_NONCE_BYTES];
+        let msg = b"shulni aead zeroize test";
+        let mut ct = [0u8; 64];
+        let written = xchacha20_poly1305_seal_parts(&key, &nonce, b"pre:", b"body", msg, &mut ct)?;
+        assert_eq!(written, msg.len() + POLY1305_TAG_BYTES);
+
+        let mut pt = [0u8; 64];
+        let opened =
+            xchacha20_poly1305_open_parts(&key, &nonce, b"pre:", b"body", &ct[..written], &mut pt)?;
+        assert_eq!(&pt[..opened], msg);
+        assert_eq!(MAX_CHACHA20_PLAINTEXT_BYTES, (u32::MAX as u64) * 64);
+        Ok(())
+    }
 }
