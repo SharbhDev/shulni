@@ -389,8 +389,10 @@ mod tests {
         let count = reactor.sweep_stuck_drains(0, &mut escalated);
         assert_eq!(count, 1);
         assert_eq!(escalated[0], 77);
-        assert_eq!(reactor.draining_count(), 0);
+        assert_eq!(reactor.draining_count(), 1);
         assert_eq!(reactor.stuck_fd_escalations(), 1);
+        assert_eq!(reactor.complete_escalated_fd(77), 1);
+        assert_eq!(reactor.draining_count(), 0);
         Ok(())
     }
 }
