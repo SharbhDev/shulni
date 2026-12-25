@@ -151,14 +151,14 @@ impl<const SLOTS: usize> SlabPool<SLOTS> {
 
     /// Moves a `Live` slot into `Draining` quarantine, enforcing `draining_cap`.
     pub fn begin_drain(&mut self, lease: BufLease) -> Result<(), LeaseError> {
+        let idx = self.check_slot_gen(lease)?;
+        if self.slots[idx].state != LeaseState::Live {
+            return Err(LeaseError::NotLive);
+        }
         if self.draining_count >= self.draining_cap {
             return Err(LeaseError::SlabExhausted);
         }
-        let idx = self.check_slot_gen(lease)?;
         let entry = &mut self.slots[idx];
-        if entry.state != LeaseState::Live {
-            return Err(LeaseError::NotLive);
-        }
         entry.state = LeaseState::Draining;
         self.live_count = self.live_count.saturating_sub(1);
         self.draining_count = self.draining_count.saturating_add(1);
@@ -210,4 +210,32 @@ impl<const SLOTS: usize> SlabPool<SLOTS> {
 const fn next_generation(current: u32) -> u32 {
     let next = current.wrapping_add(1);
     if next == 0 { 1 } else { next }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn begin_drain_reports_invalid_stale_and_non_live_even_when_quarantine_full()
+    -> Result<(), LeaseError> {
+        let mut pool: SlabPool<3> = SlabPool::new(1);
+        let l0 = pool.acquire()?;
+        let l1 = pool.acquire()?;
+        let l2 = pool.acquire()?;
+        pool.begin_drain(l0)?;
+        pool.release_live(l1)?;
+
+        // Already draining lease must report NotLive, not SlabExhausted.
+        assert_eq!(pool.begin_drain(l0), Err(LeaseError::NotLive));
+        // Released (stale generation) lease must report StaleGeneration, not SlabExhausted.
+        assert_eq!(pool.begin_drain(l1), Err(LeaseError::StaleGeneration));
+        // Out-of-range slot must report InvalidSlot, not SlabExhausted.
+        if let Some(bad) = BufLease::from_parts(99, 1) {
+            assert_eq!(pool.begin_drain(bad), Err(LeaseError::InvalidSlot));
+        }
+        // Valid Live lease still reports SlabExhausted when quarantine is full.
+        assert_eq!(pool.begin_drain(l2), Err(LeaseError::SlabExhausted));
+        Ok(())
+    }
 }
