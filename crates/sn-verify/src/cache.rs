@@ -2,12 +2,131 @@
 
 use srx_sn::inspect::scrub_secret_text;
 use srx_sn::sha256::sha256_hex;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const VERIFIER_VERSION: &str = "sn-verify-v1.11";
 pub const VERIFIER_VERSION_V2: &str = "sn-verify-v2.8";
+const MAX_CACHE_ENTRY_BYTES: u64 = 64 * 1024;
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn is_valid_cache_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 128
+        && !key.starts_with('-')
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "cache path '{}' must be a regular non-symlink file",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("failed inspecting '{}': {e}", path.display())),
+    }
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return None;
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts.open(path).ok()?;
+    let fmeta = file.metadata().ok()?;
+    if !fmeta.file_type().is_file() || fmeta.len() > max_bytes {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .ok()?;
+    if (buf.len() as u64) > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
 
 /// Multi-input provenance record stored per cached function verdict.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,8 +189,11 @@ pub fn store_v2(cache_dir: &Path, key: &str, entry: &CachedVerdict) -> Result<()
 }
 
 fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
+    if !is_valid_cache_key(key) {
+        return None;
+    }
     let path = cache_dir.join(format!("{key}.{ext}"));
-    let text = fs::read_to_string(path).ok()?;
+    let text = read_regular_utf8_capped(&path, MAX_CACHE_ENTRY_BYTES)?;
     let mut is_no_trap: Option<bool> = None;
     let mut verdict: Option<String> = None;
     let mut proved = 0usize;
@@ -108,6 +230,18 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
 }
 
 fn store_ext(cache_dir: &Path, key: &str, ext: &str, entry: &CachedVerdict) -> Result<(), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    if !is_valid_cache_key(key) {
+        return Err(format!("invalid cache key '{key}'"));
+    }
+    if let Ok(meta) = fs::symlink_metadata(cache_dir)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+    {
+        return Err(format!(
+            "cache dir '{}' must be a regular non-symlink directory",
+            cache_dir.display()
+        ));
+    }
     fs::create_dir_all(cache_dir)
         .map_err(|e| format!("failed creating cache dir '{}': {e}", cache_dir.display()))?;
     let safe_cex = scrub_secret_text(&entry.cex).replace(['\n', '\r'], " ");
@@ -115,13 +249,84 @@ fn store_ext(cache_dir: &Path, key: &str, ext: &str, entry: &CachedVerdict) -> R
         "no_trap={}\nverdict={}\nproved={}\nrefuted={}\nunknown={}\ncex={safe_cex}\n",
         entry.is_no_trap, entry.verdict, entry.proved, entry.refuted, entry.unknown
     );
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = cache_dir.join(format!("{key}.{ext}.{}.{nanos}.tmp", std::process::id()));
     let dst = cache_dir.join(format!("{key}.{ext}"));
-    fs::write(&tmp, body).map_err(|e| format!("failed writing cache temp file: {e}"))?;
-    fs::rename(&tmp, &dst).map_err(|e| format!("failed renaming cache file: {e}"))?;
+    reject_symlink_or_nonfile(&dst)?;
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = cache_dir.join(format!(".{key}.{ext}.tmp.{}.{seq}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("failed creating cache temp file: {e}"))?;
+    if let Err(e) = file
+        .write_all(body.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed writing cache temp file: {e}"));
+    }
+    drop(file);
+    if let Err(e) = reject_symlink_or_nonfile(&dst) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, &dst) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed renaming cache file: {e}"));
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn cache_rejects_traversal_keys_oversize_and_symlinks() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-verify-cache-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(&dir).is_ok());
+
+        let sample = CachedVerdict {
+            is_no_trap: true,
+            verdict: "proved".to_owned(),
+            proved: 1,
+            refuted: 0,
+            unknown: 0,
+            cex: String::new(),
+        };
+        assert!(store(&dir, "../escape", &sample).is_err());
+        assert_eq!(load(&dir, "../escape"), None);
+
+        let key = "0123456789abcdef";
+        assert!(store(&dir, key, &sample).is_ok());
+        assert_eq!(load(&dir, key), Some(sample.clone()));
+
+        let big = "a".repeat((MAX_CACHE_ENTRY_BYTES as usize) + 32);
+        assert!(fs::write(dir.join(format!("{key}.v1")), big).is_ok());
+        assert_eq!(load(&dir, key), None);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let real = dir.join("real.v1");
+            assert!(fs::write(&real, "no_trap=true\nverdict=proved\n").is_ok());
+            let link_key = "fedcba9876543210";
+            assert!(symlink(&real, dir.join(format!("{link_key}.v1"))).is_ok());
+            assert_eq!(load(&dir, link_key), None);
+            assert!(store(&dir, link_key, &sample).is_err());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
