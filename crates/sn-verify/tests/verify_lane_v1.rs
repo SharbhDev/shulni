@@ -2240,6 +2240,114 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 }
 
 #[test]
+fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.15");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.12");
+
+    let src = "\
+@trusted_extern
+extern fn trust_op(x: U64) -> U64 ! {}
+
+@crypto_leaf
+pub fn leaf_op(x: U64) -> U64 ! {} {
+    x
+}
+
+pub fn calls_leaf(x: U64) -> U64 ! {} {
+    leaf_op(x)
+}
+
+pub fn vacuous_fn(x: U64) -> U64 ! {} requires x > 10 requires x < 5 ensures result == 0 {
+    x + 1
+}
+
+pub fn shrink_div(a: U64, b: U64) -> U64 ! {} {
+    if a > 100 && b > 50 {
+        return a / 0
+    }
+    a + b
+}
+
+pub fn calls_trusted(x: U64) -> U64 ! {} {
+    trust_op(x)
+}
+";
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "sn-verify-rfc-p3-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let cfg = VerifyConfig {
+        cache_dir: Some(tmp_dir.clone()),
+        ..VerifyConfig::default()
+    };
+    let rep1 = verify_source("rfc_p3.sn", src, &cfg).map_err(|e| format!("{e:?}"))?;
+
+    // Transitive @crypto_leaf caller is marked Unsupported (SN-INV-01).
+    let caller = rep1.find_fn("calls_leaf").ok_or("missing calls_leaf")?;
+    assert_eq!(caller.verdict, VerifyVerdict::Unsupported);
+
+    // Vacuous requires returns Unknown with vacuous=true and SN_VERIFY_VACUOUS_REQUIRES.
+    let vac = rep1.find_fn("vacuous_fn").ok_or("missing vacuous_fn")?;
+    assert_eq!(vac.verdict, VerifyVerdict::Unknown);
+    assert!(vac.vacuous);
+    assert_eq!(vac.proved, 0);
+    assert_eq!(vac.refuted, 0);
+    assert_eq!(vac.unknown, 1);
+    assert!(
+        vac.obligations
+            .iter()
+            .any(|o| o.kind == sn_verify::ObligationKind::VacuousRequires)
+    );
+    assert!(vac.to_jsonl().contains("\"vacuous\":true"));
+
+    // Trust counters populated from ModuleIr.
+    assert_eq!(rep1.trusted_extern_fns, 1);
+    assert_eq!(rep1.crypto_leaf_fns, 1);
+    assert_eq!(rep1.assumed_requires_fns, 1);
+
+    // Deterministic counterexample shrinking finds minimal (a=101, b=51).
+    let sh1 = rep1.find_fn("shrink_div").ok_or("missing shrink_div")?;
+    assert_eq!(sh1.verdict, VerifyVerdict::Refuted);
+    assert!(
+        sh1.cex.contains("a=101, b=51"),
+        "expected shrunk counterexample a=101, b=51, got '{}'",
+        sh1.cex
+    );
+
+    // Second run hits cache and preserves vacuous=true.
+    let rep2 = verify_source("rfc_p3.sn", src, &cfg).map_err(|e| format!("{e:?}"))?;
+    let vac2 = rep2
+        .find_fn("vacuous_fn")
+        .ok_or("missing cached vacuous_fn")?;
+    assert!(vac2.cache_hit);
+    assert!(vac2.vacuous);
+    assert_eq!(vac2.verdict, VerifyVerdict::Unknown);
+
+    let sh2 = rep2
+        .find_fn("shrink_div")
+        .ok_or("missing cached shrink_div")?;
+    assert_eq!(sh1.cex, sh2.cex);
+
+    // Legacy cache record omitting `vacuous=` defaults to false.
+    let legacy_key = "0000000000000000000000000000000000000000000000000000000000000001";
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    std::fs::write(
+        tmp_dir.join(format!("{legacy_key}.v1")),
+        "no_trap=false\nverdict=unknown\nproved=0\nrefuted=0\nunknown=1\ncex=\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let loaded = sn_verify::cache::load(&tmp_dir, legacy_key).ok_or("legacy load failed")?;
+    assert!(!loaded.vacuous);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    Ok(())
+}
+
+#[test]
 fn v1_checks_ensures_at_try_err_exit() -> Result<(), String> {
     let src = "\
 pub enum E {
@@ -2293,5 +2401,51 @@ pub fn good_try(n: U64) -> Result<U64, E> ! {} requires n < 4 ensures n < 4 {
     let good = report.find_fn("good_try").ok_or("missing good_try")?;
     assert_eq!(good.verdict, VerifyVerdict::Proved, "got {good:#?}");
     assert_eq!(good.proved, 2, "expected the `?` and `Ok` exits: {good:#?}");
+    Ok(())
+}
+
+#[test]
+fn rfc_p3_opaque_secret_covers_struct_and_let_and_pqc_effect() -> Result<(), String> {
+    let src = "\
+pub fn takes_opt_sec(w: Option<Secret<Bytes>>) -> U64 ! {} {
+    1
+}
+
+pub fn calls_opt_sec(w: Option<Secret<Bytes>>) -> U64 ! {} {
+    takes_opt_sec(w)
+}
+
+extern fn kem_op(x: U64) -> U64 ! {PqcKem}
+
+pub fn uses_pqc(x: U64) -> U64 ! {PqcKem} {
+    kem_op(x)
+}
+
+pub fn calls_pqc(x: U64) -> U64 ! {PqcKem} {
+    uses_pqc(x)
+}
+
+extern fn ent_op() -> U64 ! {Entropy}
+
+pub fn uses_ent() -> U64 ! {Entropy} {
+    ent_op()
+}
+";
+    let rep = verify_source("secret_trans.sn", src, &VerifyConfig::default())
+        .map_err(|e| format!("{e:?}"))?;
+    for name in [
+        "takes_opt_sec",
+        "calls_opt_sec",
+        "uses_pqc",
+        "calls_pqc",
+        "uses_ent",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Unsupported,
+            "expected {name} Unsupported, got {f:#?}"
+        );
+    }
     Ok(())
 }

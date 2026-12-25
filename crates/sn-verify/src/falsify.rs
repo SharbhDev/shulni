@@ -15,6 +15,207 @@ const MAX_TY_DEPTH: usize = 8;
 const PRNG_SAMPLES: usize = 256;
 const PRNG_SEED: u64 = 0x5EED_CAFE_0001;
 const MAX_CEX_LEN: usize = 160;
+const SHRINK_ATTEMPT_BUDGET: usize = 128;
+
+#[derive(Clone, Debug)]
+enum ShrinkStep {
+    Field(String),
+    Index(usize),
+}
+
+#[derive(Clone, Debug)]
+struct ShrinkLeaf {
+    param: String,
+    steps: Vec<ShrinkStep>,
+    ty: IrTy,
+}
+
+fn collect_shrink_leaves(
+    module: &ModuleIr,
+    param: &str,
+    ty: &IrTy,
+    val: &Val,
+    steps: &mut Vec<ShrinkStep>,
+    out: &mut Vec<ShrinkLeaf>,
+) {
+    match (crate::analyzer::unwrap_ref_ty(ty), val) {
+        (IrTy::Bool, Val::Bool(_)) => out.push(ShrinkLeaf {
+            param: param.to_owned(),
+            steps: steps.clone(),
+            ty: IrTy::Bool,
+        }),
+        (inner_ty, Val::Int(_)) if crate::domain::Interval::from_ir_ty(inner_ty).is_some() => {
+            out.push(ShrinkLeaf {
+                param: param.to_owned(),
+                steps: steps.clone(),
+                ty: inner_ty.clone(),
+            });
+        }
+        (IrTy::Array(elem_ty, _), Val::Arr(items)) => {
+            for (idx, item) in items.iter().enumerate() {
+                steps.push(ShrinkStep::Index(idx));
+                collect_shrink_leaves(module, param, elem_ty, item, steps, out);
+                steps.pop();
+            }
+        }
+        (IrTy::Named(sname), Val::Struct(fields)) => {
+            if let Some(st) = module.structs.iter().find(|s| &s.name == sname) {
+                for f in &st.fields {
+                    if let Some(fval) = fields.get(&f.name) {
+                        steps.push(ShrinkStep::Field(f.name.clone()));
+                        collect_shrink_leaves(module, param, &f.ty, fval, steps, out);
+                        steps.pop();
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn get_leaf_val<'a>(env: &'a BTreeMap<String, Val>, leaf: &ShrinkLeaf) -> Option<&'a Val> {
+    let mut cur = env.get(&leaf.param)?;
+    for step in &leaf.steps {
+        cur = match (step, cur) {
+            (ShrinkStep::Field(name), Val::Struct(fields)) => fields.get(name)?,
+            (ShrinkStep::Index(idx), Val::Arr(items)) => items.get(*idx)?,
+            _ => return None,
+        };
+    }
+    Some(cur)
+}
+
+fn set_leaf_val(env: &mut BTreeMap<String, Val>, leaf: &ShrinkLeaf, next: Val) -> bool {
+    let Some(mut cur) = env.get_mut(&leaf.param) else {
+        return false;
+    };
+    for step in &leaf.steps {
+        cur = match (step, cur) {
+            (ShrinkStep::Field(name), Val::Struct(fields)) => match fields.get_mut(name) {
+                Some(v) => v,
+                None => return false,
+            },
+            (ShrinkStep::Index(idx), Val::Arr(items)) => match items.get_mut(*idx) {
+                Some(v) => v,
+                None => return false,
+            },
+            _ => return false,
+        };
+    }
+    *cur = next;
+    true
+}
+
+fn shrink_hit(
+    module: &ModuleIr,
+    func: &FnIr,
+    consts: &BTreeMap<String, i128>,
+    env: &BTreeMap<String, Val>,
+    initial_hit: FalsificationHit,
+) -> FalsificationHit {
+    let mut leaves = Vec::new();
+    for (pname, pty, _) in &func.params {
+        if let Some(val) = env.get(pname) {
+            let mut steps = Vec::new();
+            collect_shrink_leaves(module, pname, pty, val, &mut steps, &mut leaves);
+        }
+    }
+    if leaves.is_empty() {
+        return initial_hit;
+    }
+
+    let mut best_env = env.clone();
+    let mut best_hit = initial_hit;
+    let mut attempts = 0usize;
+
+    let same_fault = |cand: &FalsificationHit, best: &FalsificationHit| {
+        cand.kind == best.kind && cand.line == best.line && cand.col == best.col
+    };
+
+    // Pass 1: zero-first pass across all params, struct fields, and array elements.
+    for leaf in &leaves {
+        if attempts >= SHRINK_ATTEMPT_BUDGET {
+            break;
+        }
+        let Some(cur_val) = get_leaf_val(&best_env, leaf) else {
+            continue;
+        };
+        let zero_val = match (&leaf.ty, cur_val) {
+            (IrTy::Bool, Val::Bool(true)) => Val::Bool(false),
+            (ty, Val::Int(v)) if *v != 0 => {
+                if let Some(iv) = crate::domain::Interval::from_ir_ty(ty) {
+                    Val::Int(0_i128.clamp(iv.lo, iv.hi))
+                } else {
+                    continue;
+                }
+            }
+            _ => continue,
+        };
+        let mut cand_env = best_env.clone();
+        if !set_leaf_val(&mut cand_env, leaf, zero_val) {
+            continue;
+        }
+        attempts += 1;
+        if let Some(hit) = run_one_input(module, func, consts, &cand_env)
+            && same_fault(&hit, &best_hit)
+        {
+            best_env = cand_env;
+            best_hit = hit;
+        }
+    }
+
+    // Pass 2: round-robin binary search toward 0 for non-zero integer leaves.
+    let mut states: Vec<(usize, i128, i128, i128, i128)> = Vec::new();
+    for (idx, leaf) in leaves.iter().enumerate() {
+        if leaf.ty == IrTy::Bool {
+            continue;
+        }
+        let Some(iv) = crate::domain::Interval::from_ir_ty(&leaf.ty) else {
+            continue;
+        };
+        if let Some(Val::Int(v)) = get_leaf_val(&best_env, leaf)
+            && *v != 0
+        {
+            states.push((idx, 0_i128.clamp(iv.lo, iv.hi), *v, iv.lo, iv.hi));
+        }
+    }
+
+    while attempts < SHRINK_ATTEMPT_BUDGET && !states.is_empty() {
+        let mut progressed = false;
+        let mut next_states = Vec::with_capacity(states.len());
+        for (leaf_idx, safe_lo, fail_hi, ty_lo, ty_hi) in states {
+            if attempts >= SHRINK_ATTEMPT_BUDGET {
+                next_states.push((leaf_idx, safe_lo, fail_hi, ty_lo, ty_hi));
+                continue;
+            }
+            let mid = (safe_lo + (fail_hi - safe_lo) / 2).clamp(ty_lo, ty_hi);
+            if mid == safe_lo || mid == fail_hi {
+                continue;
+            }
+            progressed = true;
+            let mut cand_env = best_env.clone();
+            if !set_leaf_val(&mut cand_env, &leaves[leaf_idx], Val::Int(mid)) {
+                continue;
+            }
+            attempts += 1;
+            if let Some(hit) = run_one_input(module, func, consts, &cand_env)
+                && same_fault(&hit, &best_hit)
+            {
+                best_env = cand_env;
+                best_hit = hit;
+                next_states.push((leaf_idx, safe_lo, mid, ty_lo, ty_hi));
+            } else {
+                next_states.push((leaf_idx, mid, fail_hi, ty_lo, ty_hi));
+            }
+        }
+        if !progressed {
+            break;
+        }
+        states = next_states;
+    }
+
+    best_hit
+}
 
 #[derive(Clone, Debug)]
 pub struct FalsificationHit {
@@ -1313,7 +1514,10 @@ pub fn try_falsify(
     func: &FnIr,
     consts: &BTreeMap<String, i128>,
 ) -> Option<FalsificationHit> {
-    if !func.declared_effects.is_empty() || !func.inferred_effects.is_empty() {
+    if crate::analyzer::is_opaque_secret_fn(module, func)
+        || !func.declared_effects.is_empty()
+        || !func.inferred_effects.is_empty()
+    {
         return None;
     }
     if func.params.is_empty() {
@@ -1378,7 +1582,7 @@ pub fn try_falsify(
         }
         for e in &envs {
             if let Some(hit) = run_one_input(module, func, consts, e) {
-                return Some(hit);
+                return Some(shrink_hit(module, func, consts, e, hit));
             }
         }
     }
@@ -1411,7 +1615,7 @@ pub fn try_falsify(
                 }
             }
             if ok && let Some(hit) = run_one_input(module, func, consts, &env) {
-                return Some(hit);
+                return Some(shrink_hit(module, func, consts, &env, hit));
             }
         }
     }
@@ -1425,7 +1629,7 @@ pub fn try_falsify(
             env.insert(pname.clone(), v);
         }
         if let Some(hit) = run_one_input(module, func, consts, &env) {
-            return Some(hit);
+            return Some(shrink_hit(module, func, consts, &env, hit));
         }
     }
     None
@@ -1536,7 +1740,8 @@ pub fn replay_smt_model(
     consts: &BTreeMap<String, i128>,
     assignments: &BTreeMap<String, i128>,
 ) -> Option<FalsificationHit> {
-    if !func.declared_effects.is_empty()
+    if crate::analyzer::is_opaque_secret_fn(module, func)
+        || !func.declared_effects.is_empty()
         || !func.inferred_effects.is_empty()
         || !inputs_fit_budget(module, func)
     {
@@ -1547,7 +1752,8 @@ pub fn replay_smt_model(
         let val = build_val_from_model(module, pty, pname, assignments, 0)?;
         env.insert(pname.clone(), val);
     }
-    run_one_input(module, func, consts, &env)
+    let hit = run_one_input(module, func, consts, &env)?;
+    Some(shrink_hit(module, func, consts, &env, hit))
 }
 
 fn truncate_utf8(s: &mut String, max_bytes: usize) {

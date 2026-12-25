@@ -1699,7 +1699,7 @@ pub fn emit_module_smt2(module: &ModuleIr, only_unknown: bool) -> Smt2EmitReport
     let mut report = Smt2EmitReport::default();
     let summaries = only_unknown.then(|| build_module_summaries(module));
     for func in &module.functions {
-        if is_opaque_secret_fn(func) {
+        if is_opaque_secret_fn(module, func) {
             report.skipped_secret_fns = report.skipped_secret_fns.saturating_add(1);
             continue;
         }

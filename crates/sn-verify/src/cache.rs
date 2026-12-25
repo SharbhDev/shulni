@@ -9,8 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_CACHE_BYTES: u64 = 16 * 1024;
 
-pub const VERIFIER_VERSION: &str = "sn-verify-v1.14";
-pub const VERIFIER_VERSION_V2: &str = "sn-verify-v2.11";
+pub const VERIFIER_VERSION: &str = "sn-verify-v1.15";
+pub const VERIFIER_VERSION_V2: &str = "sn-verify-v2.12";
 
 fn is_valid_cache_key(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -31,6 +31,7 @@ pub struct CachedVerdict {
     pub proved: usize,
     pub refuted: usize,
     pub unknown: usize,
+    pub vacuous: bool,
     pub cex: String,
 }
 
@@ -110,6 +111,7 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
     let mut proved = 0usize;
     let mut refuted = 0usize;
     let mut unknown = 0usize;
+    let mut vacuous = false;
     let mut cex = String::new();
     for line in text.lines() {
         if let Some(v) = line.strip_prefix("no_trap=") {
@@ -129,6 +131,12 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
             refuted = v.parse::<usize>().ok()?;
         } else if let Some(v) = line.strip_prefix("unknown=") {
             unknown = v.parse::<usize>().ok()?;
+        } else if let Some(v) = line.strip_prefix("vacuous=") {
+            vacuous = match v {
+                "true" => true,
+                "false" => false,
+                _ => return None,
+            };
         } else if let Some(v) = line.strip_prefix("cex=") {
             cex = scrub_secret_text(v).replace(['\n', '\r'], " ");
         }
@@ -139,6 +147,7 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
         proved,
         refuted,
         unknown,
+        vacuous,
         cex,
     })
 }
@@ -166,8 +175,8 @@ fn store_ext(cache_dir: &Path, key: &str, ext: &str, entry: &CachedVerdict) -> R
     }
     let safe_cex = scrub_secret_text(&entry.cex).replace(['\n', '\r'], " ");
     let body = format!(
-        "no_trap={}\nverdict={}\nproved={}\nrefuted={}\nunknown={}\ncex={safe_cex}\n",
-        entry.is_no_trap, entry.verdict, entry.proved, entry.refuted, entry.unknown
+        "no_trap={}\nverdict={}\nproved={}\nrefuted={}\nunknown={}\nvacuous={}\ncex={safe_cex}\n",
+        entry.is_no_trap, entry.verdict, entry.proved, entry.refuted, entry.unknown, entry.vacuous
     );
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

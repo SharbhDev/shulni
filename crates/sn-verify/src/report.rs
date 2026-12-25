@@ -15,6 +15,10 @@ pub struct VerifySummary {
     pub unknown_fns: usize,
     pub unsupported_fns: usize,
     pub unavailable_fns: usize,
+    pub vacuous_fns: usize,
+    pub trusted_extern_fns: usize,
+    pub crypto_leaf_fns: usize,
+    pub assumed_requires_fns: usize,
     pub no_trap_fns: usize,
     pub no_trap_proved_fns: usize,
     pub obligations_proved: usize,
@@ -26,9 +30,17 @@ pub struct VerifySummary {
 
 impl VerifySummary {
     pub fn from_report(report: &ModuleVerifyReport) -> Self {
-        let mut s = Self::default();
+        let mut s = Self {
+            trusted_extern_fns: report.trusted_extern_fns,
+            crypto_leaf_fns: report.crypto_leaf_fns,
+            assumed_requires_fns: report.assumed_requires_fns,
+            ..Self::default()
+        };
         for f in &report.functions {
             s.total_fns += 1;
+            if f.vacuous {
+                s.vacuous_fns += 1;
+            }
             match f.verdict {
                 VerifyVerdict::Proved => s.proved_fns += 1,
                 VerifyVerdict::Refuted => s.refuted_fns += 1,
@@ -56,13 +68,17 @@ impl VerifySummary {
     pub fn to_text(&self, label: &str) -> String {
         let safe_label = sanitize_sarif_uri(label);
         format!(
-            "summary[{safe_label}]: fns={} (proved={}, refuted={}, unknown={}, unsupported={}, unavailable={}) no_trap={}/{} obligations=(proved={}, refuted={}, unknown={}) cache_hits={} time_ms={}",
+            "summary[{safe_label}]: fns={} (proved={}, refuted={}, unknown={}, unsupported={}, unavailable={}, vacuous={}) trust=(trusted_extern={}, crypto_leaf={}, assumed_requires={}) no_trap={}/{} obligations=(proved={}, refuted={}, unknown={}) cache_hits={} time_ms={}",
             self.total_fns,
             self.proved_fns,
             self.refuted_fns,
             self.unknown_fns,
             self.unsupported_fns,
             self.unavailable_fns,
+            self.vacuous_fns,
+            self.trusted_extern_fns,
+            self.crypto_leaf_fns,
+            self.assumed_requires_fns,
             self.no_trap_proved_fns,
             self.no_trap_fns,
             self.obligations_proved,
@@ -76,7 +92,7 @@ impl VerifySummary {
     pub fn to_json(&self, label: &str) -> String {
         let safe_label = sanitize_sarif_uri(label);
         format!(
-            "{{\"target\":\"{}\",\"total_fns\":{},\"proved_fns\":{},\"refuted_fns\":{},\"unknown_fns\":{},\"unsupported_fns\":{},\"unavailable_fns\":{},\"no_trap_fns\":{},\"no_trap_proved_fns\":{},\"obligations_proved\":{},\"obligations_refuted\":{},\"obligations_unknown\":{},\"cache_hits\":{},\"total_verify_ms\":{}}}",
+            "{{\"target\":\"{}\",\"total_fns\":{},\"proved_fns\":{},\"refuted_fns\":{},\"unknown_fns\":{},\"unsupported_fns\":{},\"unavailable_fns\":{},\"vacuous_fns\":{},\"trusted_extern_fns\":{},\"crypto_leaf_fns\":{},\"assumed_requires_fns\":{},\"no_trap_fns\":{},\"no_trap_proved_fns\":{},\"obligations_proved\":{},\"obligations_refuted\":{},\"obligations_unknown\":{},\"cache_hits\":{},\"total_verify_ms\":{}}}",
             json_escape(&safe_label),
             self.total_fns,
             self.proved_fns,
@@ -84,6 +100,10 @@ impl VerifySummary {
             self.unknown_fns,
             self.unsupported_fns,
             self.unavailable_fns,
+            self.vacuous_fns,
+            self.trusted_extern_fns,
+            self.crypto_leaf_fns,
+            self.assumed_requires_fns,
             self.no_trap_fns,
             self.no_trap_proved_fns,
             self.obligations_proved,
@@ -137,6 +157,9 @@ pub fn sanitize_sarif_uri(raw: &str) -> String {
 }
 
 fn infer_fallback_rule(f: &FnVerifyReport) -> &'static str {
+    if f.vacuous {
+        return "SN_VERIFY_VACUOUS_REQUIRES";
+    }
     let cex = f.cex.as_str();
     if cex.contains("OBL_BOUNDS") || cex.contains("index=") {
         "OBL_BOUNDS"
@@ -216,7 +239,11 @@ fn collect_sarif_results(
                     emitted_for_fn = true;
                 }
                 ObligationStatus::Unknown => {
-                    let level = if f.is_no_trap { "warning" } else { "note" };
+                    let level = if f.is_no_trap || f.vacuous {
+                        "warning"
+                    } else {
+                        "note"
+                    };
                     push_result(
                         results,
                         obl.kind.as_str(),
@@ -233,6 +260,8 @@ fn collect_sarif_results(
         if !emitted_for_fn && matches!(f.verdict, VerifyVerdict::Refuted | VerifyVerdict::Unknown) {
             let (level, label) = if f.verdict == VerifyVerdict::Refuted {
                 ("error", "refuted")
+            } else if f.vacuous {
+                ("warning", "vacuous requires")
             } else if f.is_no_trap {
                 ("warning", "unproved @no_trap")
             } else {
@@ -283,6 +312,11 @@ pub fn to_sarif_multi(items: &[(&ModuleVerifyReport, &str)]) -> String {
             "SN_VERIFY_UNAVAILABLE",
             "VerifyLaneV2Unavailable",
             "Optional cvc5 binary is unavailable for Verify Lane V2 refinement.",
+        ),
+        (
+            "SN_VERIFY_VACUOUS_REQUIRES",
+            "VacuousRequires",
+            "Plain requires preconditions are unsatisfiable (vacuous).",
         ),
     ];
 

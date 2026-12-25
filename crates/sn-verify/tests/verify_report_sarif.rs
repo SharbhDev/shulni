@@ -277,3 +277,50 @@ fn sarif_multi_merges_multiple_packages_with_repo_relative_uris() -> Result<(), 
     );
     Ok(())
 }
+
+#[test]
+fn rfc_p3_sarif_and_summary_expose_vacuous_and_trust_counts() -> Result<(), String> {
+    let src = "\
+@trusted_extern
+extern fn ext_u(x: U64) -> U64 ! {}
+
+@crypto_leaf
+pub fn sec_leaf(x: U64) -> U64 ! {} { x }
+
+pub fn vac(x: U64) -> U64 ! {} requires x > 10 requires x < 2 {
+    ext_u(x)
+}
+";
+    let rep = verify_source("vac_sarif.sn", src, &VerifyConfig::default())
+        .map_err(|e| format!("{e:?}"))?;
+    let summary = rep.summary();
+    assert_eq!(summary.vacuous_fns, 1);
+    assert_eq!(summary.trusted_extern_fns, 1);
+    assert_eq!(summary.crypto_leaf_fns, 1);
+    assert_eq!(summary.assumed_requires_fns, 1);
+
+    let text = summary.to_text("vac_sarif.sn");
+    assert!(text.contains("vacuous=1"), "got: {text}");
+    assert!(text.contains("trusted_extern=1"), "got: {text}");
+    assert!(text.contains("crypto_leaf=1"), "got: {text}");
+    assert!(text.contains("assumed_requires=1"), "got: {text}");
+
+    let json = summary.to_json("vac_sarif.sn");
+    assert!(json.contains("\"vacuous_fns\":1"), "got: {json}");
+    assert!(json.contains("\"trusted_extern_fns\":1"), "got: {json}");
+    assert!(json.contains("\"crypto_leaf_fns\":1"), "got: {json}");
+    assert!(json.contains("\"assumed_requires_fns\":1"), "got: {json}");
+
+    let sarif = rep.to_sarif("vac_sarif.sn");
+    assert_balanced_json(&sarif);
+    assert!(
+        sarif.contains("\"id\":\"SN_VERIFY_VACUOUS_REQUIRES\""),
+        "missing rule def: {sarif}"
+    );
+    assert!(
+        sarif.contains("\"ruleId\":\"SN_VERIFY_VACUOUS_REQUIRES\"")
+            && sarif.contains("\"level\":\"warning\""),
+        "missing warning finding: {sarif}"
+    );
+    Ok(())
+}

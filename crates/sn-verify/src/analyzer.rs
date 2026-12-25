@@ -2,7 +2,7 @@
 
 use crate::domain::{Interval, LinearForm, RelEnv, expr_to_path, wrap_interval_64};
 use crate::falsify;
-use srx_sn::frontend::{BinOp, Expr, MatchArm, Stmt, UnOp};
+use srx_sn::frontend::{BinOp, Effect, Expr, MatchArm, Stmt, UnOp};
 use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,6 +13,7 @@ pub enum ObligationKind {
     DivOverflow,
     ShiftRange,
     Ensures,
+    VacuousRequires,
 }
 
 impl ObligationKind {
@@ -22,6 +23,7 @@ impl ObligationKind {
             Self::DivZero | Self::DivOverflow => "OBL_DIV",
             Self::ShiftRange => "OBL_SHIFT",
             Self::Ensures => "OBL_ENSURES",
+            Self::VacuousRequires => "SN_VERIFY_VACUOUS_REQUIRES",
         }
     }
 }
@@ -69,6 +71,7 @@ pub struct FnAnalysis {
     pub proved: usize,
     pub refuted: usize,
     pub unknown: usize,
+    pub vacuous: bool,
     pub cex: String,
     pub obligations: Vec<ObligationReport>,
 }
@@ -2274,14 +2277,157 @@ fn subst_expr(
     }
 }
 
-pub(crate) fn is_opaque_secret_fn(func: &FnIr) -> bool {
+fn has_secret_effect(effects: srx_sn::ir::EffectSet) -> bool {
+    effects.contains(Effect::PqcKem)
+        || effects.contains(Effect::PqcSign)
+        || effects.contains(Effect::Entropy)
+}
+
+fn ty_contains_secret(module: &ModuleIr, ty: &IrTy, visited: &mut BTreeSet<String>) -> bool {
+    match ty {
+        IrTy::SecretHandle => true,
+        IrTy::Handle(inner)
+        | IrTy::Option(inner)
+        | IrTy::Array(inner, _)
+        | IrTy::Ref { inner, .. } => ty_contains_secret(module, inner, visited),
+        IrTy::Result(ok, err) => {
+            ty_contains_secret(module, ok, visited) || ty_contains_secret(module, err, visited)
+        }
+        IrTy::Named(name) => {
+            if !visited.insert(name.clone()) {
+                return false;
+            }
+            if let Some(st) = module.structs.iter().find(|s| &s.name == name)
+                && st
+                    .fields
+                    .iter()
+                    .any(|f| ty_contains_secret(module, &f.ty, visited))
+            {
+                return true;
+            }
+            if let Some(en) = module.enums.iter().find(|e| &e.name == name)
+                && en
+                    .variants
+                    .iter()
+                    .filter_map(|v| v.payload.as_ref())
+                    .any(|p| ty_contains_secret(module, p, visited))
+            {
+                return true;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn expr_contains_secret_ty(module: &ModuleIr, expr: &Expr) -> bool {
+    match expr {
+        Expr::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            stmts_contain_secret_ty(module, then_body) || stmts_contain_secret_ty(module, else_body)
+        }
+        Expr::Loop { body, .. } => stmts_contain_secret_ty(module, body),
+        Expr::Match { arms, .. } => arms
+            .iter()
+            .any(|arm| expr_contains_secret_ty(module, &arm.expr)),
+        _ => false,
+    }
+}
+
+fn stmts_contain_secret_ty(module: &ModuleIr, stmts: &[Stmt]) -> bool {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Let { ty, value, .. } => {
+                if let Some(t) = ty
+                    && ty_contains_secret(module, &IrTy::from_surface(t), &mut BTreeSet::new())
+                {
+                    return true;
+                }
+                if expr_contains_secret_ty(module, value) {
+                    return true;
+                }
+            }
+            Stmt::While { body, .. } | Stmt::ForRange { body, .. } => {
+                if stmts_contain_secret_ty(module, body) {
+                    return true;
+                }
+            }
+            Stmt::Assign { value, .. } | Stmt::IndexAssign { value, .. } => {
+                if expr_contains_secret_ty(module, value) {
+                    return true;
+                }
+            }
+            Stmt::Return { value: Some(v), .. } => {
+                if expr_contains_secret_ty(module, v) {
+                    return true;
+                }
+            }
+            Stmt::Expr(e) => {
+                if expr_contains_secret_ty(module, e) {
+                    return true;
+                }
+            }
+            Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
+        }
+    }
+    false
+}
+
+fn fn_has_direct_secret(module: &ModuleIr, func: &FnIr) -> bool {
     func.attrs.is_crypto_leaf
         || func.ret_is_secret
-        || matches!(func.ret_ty, IrTy::SecretHandle)
+        || has_secret_effect(func.declared_effects)
+        || has_secret_effect(func.inferred_effects)
+        || ty_contains_secret(module, &func.ret_ty, &mut BTreeSet::new())
         || func
             .params
             .iter()
-            .any(|(_, ty, is_sec)| *is_sec || matches!(ty, IrTy::SecretHandle))
+            .any(|(_, ty, is_sec)| *is_sec || ty_contains_secret(module, ty, &mut BTreeSet::new()))
+        || stmts_contain_secret_ty(module, &func.body)
+}
+
+fn extern_has_secret(module: &ModuleIr, ext: &srx_sn::ir::ExternIr) -> bool {
+    ext.attrs.is_crypto_leaf
+        || has_secret_effect(ext.effects)
+        || ty_contains_secret(module, &ext.ret_ty, &mut BTreeSet::new())
+        || ext
+            .params
+            .iter()
+            .any(|(_, ty)| ty_contains_secret(module, ty, &mut BTreeSet::new()))
+}
+
+pub(crate) fn is_opaque_secret_fn(module: &ModuleIr, func: &FnIr) -> bool {
+    let mut visited: BTreeSet<&str> = BTreeSet::new();
+    let mut stack: Vec<&FnIr> = vec![func];
+    while let Some(cur) = stack.pop() {
+        if !visited.insert(cur.name.as_str()) {
+            continue;
+        }
+        if fn_has_direct_secret(module, cur) {
+            return true;
+        }
+        for callee in &cur.body_callees {
+            if let Some(ext) = module.externs.iter().find(|e| &e.name == callee)
+                && extern_has_secret(module, ext)
+            {
+                return true;
+            }
+            if let Some(eff) = module.extern_effects.get(callee)
+                && has_secret_effect(*eff)
+            {
+                return true;
+            }
+            if let Some(cf) = module.functions.iter().find(|f| &f.name == callee)
+                && !visited.contains(cf.name.as_str())
+            {
+                stack.push(cf);
+            }
+        }
+    }
+    false
 }
 
 fn build_summaries_pass(
@@ -2290,7 +2436,7 @@ fn build_summaries_pass(
 ) -> BTreeMap<String, FnSummary> {
     let mut out = BTreeMap::new();
     for func in &module.functions {
-        if is_opaque_secret_fn(func)
+        if is_opaque_secret_fn(module, func)
             || !func.declared_effects.is_empty()
             || !func.inferred_effects.is_empty()
         {
@@ -2298,6 +2444,9 @@ fn build_summaries_pass(
         }
         let mut analyzer = Analyzer::new(module, func, prev);
         let init_env = analyzer.init_env();
+        if init_env.unreachable {
+            continue;
+        }
         let body_env = analyzer.eval_requires_else_guards(init_env);
         let _ = analyzer.eval_stmts(&func.body, body_env, true);
 
@@ -2411,12 +2560,13 @@ pub(crate) fn analyze_function_with_summaries(
     func: &FnIr,
     summaries: &ModuleSummaries,
 ) -> FnAnalysis {
-    if is_opaque_secret_fn(func) {
+    if is_opaque_secret_fn(module, func) {
         return FnAnalysis {
             verdict: VerifyVerdict::Unsupported,
             proved: 0,
             refuted: 0,
             unknown: 0,
+            vacuous: false,
             cex: String::new(),
             obligations: Vec::new(),
         };
@@ -2424,6 +2574,29 @@ pub(crate) fn analyze_function_with_summaries(
 
     let mut analyzer = Analyzer::new(module, func, &summaries.0);
     let init_env = analyzer.init_env();
+    if init_env.unreachable {
+        let (line, col) = func
+            .contracts
+            .iter()
+            .find(|c| c.kind == ContractKind::Requires && c.fallback.is_none())
+            .map(|c| (c.span.line, c.span.col))
+            .unwrap_or((func.span.line, func.span.col));
+        return FnAnalysis {
+            verdict: VerifyVerdict::Unknown,
+            proved: 0,
+            refuted: 0,
+            unknown: 1,
+            vacuous: true,
+            cex: String::new(),
+            obligations: vec![ObligationReport {
+                kind: ObligationKind::VacuousRequires,
+                line,
+                col,
+                status: ObligationStatus::Unknown,
+                detail: "plain requires preconditions are unsatisfiable (vacuous)".to_owned(),
+            }],
+        };
+    }
     let body_env = analyzer.eval_requires_else_guards(init_env);
     let _ = analyzer.eval_stmts(&func.body, body_env, true);
 
@@ -2489,6 +2662,7 @@ pub(crate) fn analyze_function_with_summaries(
         proved,
         refuted,
         unknown,
+        vacuous: false,
         cex,
         obligations: analyzer.obligations,
     }

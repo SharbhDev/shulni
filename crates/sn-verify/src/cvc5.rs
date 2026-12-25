@@ -327,7 +327,7 @@ pub fn refine_function_with_v2_outcome(
     rlimit: u64,
     timeout_ms: u64,
 ) -> V2RefineOutcome {
-    if v1.verdict != VerifyVerdict::Unknown {
+    if v1.vacuous || v1.verdict != VerifyVerdict::Unknown {
         let cacheable = v1.verdict != VerifyVerdict::Unavailable;
         return V2RefineOutcome {
             analysis: v1,

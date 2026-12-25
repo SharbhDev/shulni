@@ -43,6 +43,7 @@ fn sample_entry(cex: &str) -> CachedVerdict {
         proved: 0,
         refuted: 1,
         unknown: 0,
+        vacuous: false,
         cex: cex.to_owned(),
     }
 }
@@ -225,6 +226,7 @@ fn sarif_uri_sanitizes_macos_private_paths_and_fallback_rules() {
         proved: 0,
         refuted: 1,
         unknown: 0,
+        vacuous: false,
         verify_ms: 0,
         cache_hit: true,
         cex: cex.to_owned(),
@@ -237,6 +239,9 @@ fn sarif_uri_sanitizes_macos_private_paths_and_fallback_rules() {
             mk_rep("f_shift", "OBL_SHIFT failure"),
             mk_rep("f_ensures", "OBL_ENSURES failure"),
         ],
+        trusted_extern_fns: 0,
+        crypto_leaf_fns: 0,
+        assumed_requires_fns: 0,
     };
     let sarif = to_sarif(&report, "/private/var/folders/a/b/c.sn");
     assert!(sarif.contains("\"ruleId\":\"OBL_BOUNDS\""));

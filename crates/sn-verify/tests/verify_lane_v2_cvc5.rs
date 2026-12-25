@@ -1629,3 +1629,24 @@ fn v2_nonblocking_stdin_respects_timeout_on_stalled_solver() -> Result<(), Strin
     );
     Ok(())
 }
+
+#[test]
+fn rfc_p3_v2_preserves_vacuous_without_degrading_to_unavailable() -> Result<(), String> {
+    let src = "\
+pub fn vac_v2(x: U64) -> U64 ! {} requires x > 10 requires x < 5 ensures result == 0 {
+    x + 1
+}
+";
+    let tmp = TempDir::new("vac-v2")?;
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(tmp.path.join("no-cvc5")),
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("vac_v2.sn", src, &cfg).map_err(|e| format!("{e:?}"))?;
+    let f = rep.find_fn("vac_v2").ok_or("missing vac_v2")?;
+    assert_eq!(f.verdict, VerifyVerdict::Unknown);
+    assert!(f.vacuous);
+    assert!(f.to_jsonl().contains("\"vacuous\":true"));
+    Ok(())
+}

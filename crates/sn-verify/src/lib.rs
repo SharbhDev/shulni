@@ -81,6 +81,7 @@ pub struct FnVerifyReport {
     pub proved: usize,
     pub refuted: usize,
     pub unknown: usize,
+    pub vacuous: bool,
     pub verify_ms: u64,
     pub cache_hit: bool,
     pub cex: String,
@@ -93,7 +94,7 @@ impl FnVerifyReport {
         let safe_cex = scrub_secret_text(&self.cex).replace(['\n', '\r', '\t'], " ");
         if self.lane == VerifyLane::V2 {
             format!(
-                "{{\"h\":\"{}\",\"fn\":\"{}\",\"lane\":\"v2\",\"solver_rlimit\":{},\"no_trap\":{},\"verdict\":\"{}\",\"proved\":{},\"refuted\":{},\"unknown\":{},\"verify_ms\":{},\"cache_hit\":{},\"cex\":\"{}\"}}",
+                "{{\"h\":\"{}\",\"fn\":\"{}\",\"lane\":\"v2\",\"solver_rlimit\":{},\"no_trap\":{},\"verdict\":\"{}\",\"proved\":{},\"refuted\":{},\"unknown\":{},\"vacuous\":{},\"verify_ms\":{},\"cache_hit\":{},\"cex\":\"{}\"}}",
                 json_escape(&self.handle),
                 json_escape(&self.name),
                 self.solver_rlimit,
@@ -102,13 +103,14 @@ impl FnVerifyReport {
                 self.proved,
                 self.refuted,
                 self.unknown,
+                self.vacuous,
                 self.verify_ms,
                 self.cache_hit,
                 json_escape(&safe_cex),
             )
         } else {
             format!(
-                "{{\"h\":\"{}\",\"fn\":\"{}\",\"no_trap\":{},\"verdict\":\"{}\",\"proved\":{},\"refuted\":{},\"unknown\":{},\"verify_ms\":{},\"cache_hit\":{},\"cex\":\"{}\"}}",
+                "{{\"h\":\"{}\",\"fn\":\"{}\",\"no_trap\":{},\"verdict\":\"{}\",\"proved\":{},\"refuted\":{},\"unknown\":{},\"vacuous\":{},\"verify_ms\":{},\"cache_hit\":{},\"cex\":\"{}\"}}",
                 json_escape(&self.handle),
                 json_escape(&self.name),
                 self.is_no_trap,
@@ -116,6 +118,7 @@ impl FnVerifyReport {
                 self.proved,
                 self.refuted,
                 self.unknown,
+                self.vacuous,
                 self.verify_ms,
                 self.cache_hit,
                 json_escape(&safe_cex),
@@ -128,6 +131,9 @@ impl FnVerifyReport {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleVerifyReport {
     pub functions: Vec<FnVerifyReport>,
+    pub trusted_extern_fns: usize,
+    pub crypto_leaf_fns: usize,
+    pub assumed_requires_fns: usize,
 }
 
 impl ModuleVerifyReport {
@@ -241,6 +247,7 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
                         proved: hit.proved,
                         refuted: hit.refuted,
                         unknown: hit.unknown,
+                        vacuous: hit.vacuous,
                         verify_ms: elapsed_ms(start),
                         cache_hit: true,
                         cex: hit.cex,
@@ -269,6 +276,7 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
                         proved: res.proved,
                         refuted: res.refuted,
                         unknown: res.unknown,
+                        vacuous: res.vacuous,
                         cex: res.cex.clone(),
                     };
                     let _ = cache::store_v2(dir, &key, &entry);
@@ -283,6 +291,7 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
                     proved: res.proved,
                     refuted: res.refuted,
                     unknown: res.unknown,
+                    vacuous: res.vacuous,
                     verify_ms: elapsed_ms(start),
                     cache_hit: false,
                     cex: res.cex,
@@ -293,7 +302,7 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
                 let mod_sum =
                     summaries.get_or_insert_with(|| analyzer::build_module_summaries(module));
                 let mut res = analyzer::analyze_function_with_summaries(module, func, mod_sum);
-                if res.verdict == VerifyVerdict::Unknown {
+                if res.verdict == VerifyVerdict::Unknown && !res.vacuous {
                     res.verdict = VerifyVerdict::Unavailable;
                 }
                 reports.push(FnVerifyReport {
@@ -306,6 +315,7 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
                     proved: res.proved,
                     refuted: res.refuted,
                     unknown: res.unknown,
+                    vacuous: res.vacuous,
                     verify_ms: elapsed_ms(start),
                     cache_hit: false,
                     cex: res.cex,
@@ -337,6 +347,7 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
                 proved: hit.proved,
                 refuted: hit.refuted,
                 unknown: hit.unknown,
+                vacuous: hit.vacuous,
                 verify_ms: elapsed_ms(start),
                 cache_hit: true,
                 cex: hit.cex,
@@ -354,6 +365,7 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
                 proved: res.proved,
                 refuted: res.refuted,
                 unknown: res.unknown,
+                vacuous: res.vacuous,
                 cex: res.cex.clone(),
             };
             let _ = cache::store(dir, &key, &entry);
@@ -368,13 +380,43 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
             proved: res.proved,
             refuted: res.refuted,
             unknown: res.unknown,
+            vacuous: res.vacuous,
             verify_ms: elapsed_ms(start),
             cache_hit: false,
             cex: res.cex,
             obligations: res.obligations,
         });
     }
-    ModuleVerifyReport { functions: reports }
+    let trusted_extern_fns = module
+        .externs
+        .iter()
+        .filter(|e| e.attrs.is_trusted_extern)
+        .count();
+    let crypto_leaf_fns = module
+        .functions
+        .iter()
+        .filter(|f| f.attrs.is_crypto_leaf)
+        .count()
+        + module
+            .externs
+            .iter()
+            .filter(|e| e.attrs.is_crypto_leaf)
+            .count();
+    let assumed_requires_fns = module
+        .functions
+        .iter()
+        .filter(|f| {
+            f.contracts
+                .iter()
+                .any(|c| c.kind == srx_sn::ir::ContractKind::Requires && c.fallback.is_none())
+        })
+        .count();
+    ModuleVerifyReport {
+        functions: reports,
+        trusted_extern_fns,
+        crypto_leaf_fns,
+        assumed_requires_fns,
+    }
 }
 
 fn elapsed_ms(start: Instant) -> u64 {
@@ -423,11 +465,15 @@ mod lib_hardening_tests {
                     proved: 0,
                     refuted: 0,
                     unknown: 1,
+                    vacuous: false,
                     verify_ms: 0,
                     cache_hit: false,
                     cex: String::new(),
                     obligations: Vec::new(),
                 }],
+                trusted_extern_fns: 0,
+                crypto_leaf_fns: 0,
+                assumed_requires_fns: 0,
             };
             assert!(
                 report.has_strict_no_trap_failure(),
