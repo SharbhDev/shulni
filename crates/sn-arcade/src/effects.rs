@@ -760,7 +760,7 @@ impl EffectsGame {
                 0
             };
             self.focus = (self.focus + 25 + fb).min(100);
-            if self.streak % 10 == 0 {
+            if self.streak.is_multiple_of(10) {
                 self.score += 300;
                 self.focus = 100;
                 for sl in 0..3u8 {
@@ -1589,7 +1589,7 @@ impl EffectsGame {
                     );
                     if !self.reduced_motion {
                         for s in [-1.0f32, 1.0] {
-                            let a = t * 4.5 + if s > 0.0 { 3.14159 } else { 0.0 };
+                            let a = t * 4.5 + if s > 0.0 { core::f32::consts::PI } else { 0.0 };
                             let (ox, oz) = (pt[0] + a.cos() * 1.45, p.z + a.sin() * 1.45);
                             draw(
                                 MeshId::SpikedOctahedron,
