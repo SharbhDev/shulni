@@ -168,7 +168,11 @@ pub fn dtn_xwing_seal_into(
     plaintext: &[u8],
     out: &mut [u8],
 ) -> Result<usize, CryptoError> {
-    if plaintext.is_empty() {
+    if plaintext.is_empty()
+        || *envelope_id == [0u8; 16]
+        || *nonce == [0u8; CHACHA20_NONCE_BYTES]
+        || *encap_seed == [0u8; XWING_ENCAP_SEED_BYTES]
+    {
         return Err(CryptoError::VerificationFailed);
     }
     let need = plaintext
@@ -219,6 +223,9 @@ pub fn dtn_xwing_open_into(
     envelope_id.copy_from_slice(&header[1..17]);
     let mut nonce = [0u8; CHACHA20_NONCE_BYTES];
     nonce.copy_from_slice(&header[17..29]);
+    if envelope_id == [0u8; 16] || nonce == [0u8; CHACHA20_NONCE_BYTES] {
+        return Err(CryptoError::VerificationFailed);
+    }
     let mut ct = [0u8; XWING_CT_BYTES];
     ct.copy_from_slice(&header[29..DTN_XWING_HEADER_BYTES]);
 
@@ -357,7 +364,8 @@ impl<const CAP: usize> SnDtnSpoolRing<CAP> {
 
     /// Inserts a validated slot, suppressing replays/tombstones and protecting local-origin slots.
     pub fn insert(&mut self, slot: SnDtnSpoolSlot, now_ns: i64) -> Result<bool, CryptoError> {
-        if slot.bundle_id == [0u8; 32]
+        if now_ns < 0
+            || slot.bundle_id == [0u8; 32]
             || slot.payload_len == 0
             || slot.max_hops == 0
             || slot.max_hops > SN_DTN_MAX_HOPS
@@ -1075,4 +1083,59 @@ pub fn sn_base45_decode_into(input: &[u8], out: &mut [u8]) -> Result<usize, Cryp
         out_idx += 1;
     }
     Ok(out_idx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mlkem768::xwing_keygen_deterministic;
+
+    #[test]
+    fn seal_and_spool_reject_all_zero_ids_nonces_seeds_and_negative_clocks() {
+        let pk = xwing_keygen_deterministic(&[0x17u8; XWING_SEED_BYTES]);
+        let encap = [0x42u8; XWING_ENCAP_SEED_BYTES];
+        let env_id = [0xA5u8; 16];
+        let nonce = [0x33u8; CHACHA20_NONCE_BYTES];
+        let mut out = [0u8; 2_048];
+
+        assert_eq!(
+            dtn_xwing_seal_into(&pk, &encap, &[0u8; 16], &nonce, b"a", b"hi", &mut out),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert_eq!(
+            dtn_xwing_seal_into(
+                &pk,
+                &encap,
+                &env_id,
+                &[0u8; CHACHA20_NONCE_BYTES],
+                b"a",
+                b"hi",
+                &mut out
+            ),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert_eq!(
+            dtn_xwing_seal_into(
+                &pk,
+                &[0u8; XWING_ENCAP_SEED_BYTES],
+                &env_id,
+                &nonce,
+                b"a",
+                b"hi",
+                &mut out
+            ),
+            Err(CryptoError::VerificationFailed)
+        );
+
+        let mut ring: SnDtnSpoolRing<4> = SnDtnSpoolRing::new();
+        let slot = SnDtnSpoolSlot {
+            bundle_id: [0x11u8; 32],
+            payload_len: 16,
+            hop_count: 0,
+            max_hops: 2,
+            expires_ns: 100,
+            local_origin: true,
+        };
+        assert_eq!(ring.insert(slot, -1), Err(CryptoError::VerificationFailed));
+    }
 }
