@@ -107,7 +107,10 @@ impl Env<'_> {
                 let inner = self.int_val(expr)?;
                 let typed = inner.ty.clone().and_then(IntVal::of_ty);
                 match (op, typed) {
-                    (UnOp::Neg, None) => Some(IntVal::range(-inner.hi, -inner.lo)),
+                    (UnOp::Neg, None) => Some(IntVal::range(
+                        inner.hi.checked_neg()?,
+                        inner.lo.checked_neg()?,
+                    )),
                     // The negation of a signed value has its type. The pass does not
                     // check the negation of an unsigned value.
                     (UnOp::Neg, Some(t)) if t.lo < 0 => Some(t),
@@ -166,9 +169,10 @@ impl Env<'_> {
     /// The fact for the variable of `for _ in start..end`.
     pub(super) fn for_binding(&self, start: &Expr, end: &Expr) -> Binding {
         match (self.int_val(start), self.int_val(end)) {
-            (Some(s), Some(e)) if s.is_literal() && e.is_literal() => {
-                Binding::Range(IntVal::range(s.lo, s.lo.max(e.hi - 1)))
-            }
+            (Some(s), Some(e)) if s.is_literal() && e.is_literal() => match e.hi.checked_sub(1) {
+                Some(hi) => Binding::Range(IntVal::range(s.lo, s.lo.max(hi))),
+                None => Binding::Inexact,
+            },
             (Some(s), Some(e)) => typed_join(&s, &e).map_or(Binding::Inexact, Binding::Range),
             _ => Binding::Inexact,
         }
@@ -235,4 +239,47 @@ fn narrow_message(from: &IrTy, to: &IrTy) -> String {
     format!(
         "Implicit integer conversion from {from:?} to {to:?} can change the value. Use a target type that holds every {from:?} value{hint}."
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frontend::Span;
+    use crate::ir::TargetProfile;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn neg_and_for_binding_handle_i128_min_without_panic() {
+        let ty_ctx = IrTypeCtx {
+            consts_ty: BTreeMap::new(),
+            struct_fields: BTreeMap::new(),
+            tagged_variants: BTreeMap::new(),
+            tagged_variant_payloads: BTreeMap::new(),
+            enum_variants: BTreeMap::new(),
+            extern_rets: BTreeMap::new(),
+            fn_rets: BTreeMap::new(),
+            fn_sigs: BTreeMap::new(),
+            known_types: BTreeSet::new(),
+            profile: TargetProfile::HostOsSlab,
+        };
+        let scopes = vec![BTreeMap::from([("x".to_owned(), IrTy::I64)])];
+        let bindings = vec![BTreeMap::from([(
+            "x".to_owned(),
+            Binding::Range(IntVal::range(i128::MIN, i128::MIN)),
+        )])];
+        let env = Env {
+            scopes: &scopes,
+            bindings: &bindings,
+            ty_ctx: &ty_ctx,
+        };
+        let span = Span::single(1, 1);
+        let x = Expr::Ident("x".to_owned(), span);
+        let neg_x = Expr::Unary {
+            op: UnOp::Neg,
+            expr: Box::new(x.clone()),
+            span,
+        };
+        assert_eq!(env.int_val(&neg_x), None);
+        assert_eq!(env.for_binding(&Expr::Int(0, span), &x), Binding::Inexact);
+    }
 }
