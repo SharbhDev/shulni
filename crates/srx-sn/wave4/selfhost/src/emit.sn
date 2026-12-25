@@ -1,3 +1,4 @@
+use lex::SRC_CAP
 use lex::SrcBuf
 use lex::TK_AMP
 use lex::TK_ANDAND
@@ -22,6 +23,9 @@ use lex::TK_TILDE
 use lex::m61_hash_step
 use lex::scalar_ty_code
 use parse::AstBuf
+use parse::CONST_CAP
+use parse::ENUM_CAP
+use parse::EXPR_CAP
 use parse::EX_ARR_LIT
 use parse::EX_ARR_REPEAT
 use parse::EX_BIN
@@ -38,6 +42,11 @@ use parse::EX_TRY
 use parse::EX_UNARY
 use parse::EX_VAR
 use parse::EX_WRAP
+use parse::FIELD_CAP
+use parse::FN_CAP
+use parse::IMP_CAP
+use parse::MOD_CAP
+use parse::PARAM_CAP
 use parse::PAT_ENUM
 use parse::PAT_ERR
 use parse::PAT_INT
@@ -45,6 +54,8 @@ use parse::PAT_NONE
 use parse::PAT_OK
 use parse::PAT_SOME
 use parse::PAT_WILD
+use parse::STMT_CAP
+use parse::STRUCT_CAP
 use parse::ST_ASSIGN
 use parse::ST_BLOCK_END
 use parse::ST_BREAK
@@ -60,6 +71,7 @@ use parse::ST_LET
 use parse::ST_LOOP_START
 use parse::ST_RETURN
 use parse::ST_WHILE_START
+use parse::VARIANT_CAP
 use parse::WRAP_NONE
 use parse::WRAP_OPTION
 use parse::WRAP_RESULT
@@ -92,7 +104,7 @@ fn put_byte(o: &mut OutBuf, b: U8) -> Unit {
 fn put_slice(o: &mut OutBuf, s: &SrcBuf, st: U32, ln: U32) -> Unit {
     let i: U32 = 0
     while i < ln {
-        put_byte(o, s.bytes[st + i])
+        put_byte(o, s.bytes[(st + i) % SRC_CAP])
         i += 1
     }
 }
@@ -108,15 +120,15 @@ fn put_u64(o: &mut OutBuf, val: U64) -> Unit {
         put_byte(o, 76)
         return
     }
-    while v > 0 {
+    while v > 0 && n < 24 {
         let d: U8 = v % 10 + 48
-        digits[n] = d
+        digits[n % 24] = d
         n += 1
         v = v / 10
     }
     while n > 0 {
         n -= 1
-        put_byte(o, digits[n])
+        put_byte(o, digits[n % 24])
     }
     put_byte(o, 85)
     put_byte(o, 76)
@@ -150,15 +162,15 @@ fn put_u32_dec(o: &mut OutBuf, val: U32) -> Unit {
     let digits: [U8; 12] = [0; 12]
     let n: U32 = 0
     let v = val
-    while v > 0 {
+    while v > 0 && n < 12 {
         let d: U8 = v % 10 + 48
-        digits[n] = d
+        digits[n % 12] = d
         n += 1
         v = v / 10
     }
     while n > 0 {
         n -= 1
-        put_byte(o, digits[n])
+        put_byte(o, digits[n % 12])
     }
 }
 
@@ -213,21 +225,22 @@ fn emit_var_wrap_ty(ln_arr: &[U32; 32], h_arr: &[U64; 32], w_arr: &[U32; 32], cn
 }
 
 fn emit_expr_wrap_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vwrap: &[U32; 32], vcnt: U32) -> U32 {
-    let k = a.ex_kind[ex]
+    let ei: U32 = ex % EXPR_CAP
+    let k = a.ex_kind[ei]
     if k == EX_WRAP {
-        let op = a.ex_op[ex]
+        let op = a.ex_op[ei]
         if op == 1 || op == 2 {
             return WRAP_RESULT
         }
         return WRAP_OPTION
     }
     if k == EX_VAR {
-        return emit_var_wrap_ty(vln, vh, vwrap, vcnt, a.ex_name_ln[ex], a.ex_name_h[ex])
+        return emit_var_wrap_ty(vln, vh, vwrap, vcnt, a.ex_name_ln[ei], a.ex_name_h[ei])
     }
     if k == EX_CALL {
-        let callee = find_fn_idx(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
+        let callee = find_fn_idx(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
         if callee != 255 {
-            return a.fn_ret_wrap[callee]
+            return a.fn_ret_wrap[callee % FN_CAP]
         }
     }
     WRAP_NONE
@@ -280,16 +293,20 @@ fn put_sn_prefix(o: &mut OutBuf) -> Unit {
 
 fn put_mod_prefix(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, m: U32) -> Unit {
     if m > 0 && m < a.mod_count {
-        put_slice(o, s, a.mod_name_st[m], a.mod_name_ln[m])
+        put_slice(o, s, a.mod_name_st[m % MOD_CAP], a.mod_name_ln[m % MOD_CAP])
         put_byte(o, 95)
         put_byte(o, 95)
     }
 }
 
 fn emit_find_mod(a: &AstBuf, ln: U32, h: U64) -> U32 {
+    let lim: U32 = a.mod_count
+    if lim > MOD_CAP {
+        lim = MOD_CAP
+    }
     let i: U32 = 1
-    while i < a.mod_count {
-        if a.mod_name_ln[i] == ln && a.mod_name_h[i] == h {
+    while i < lim {
+        if a.mod_name_ln[i % MOD_CAP] == ln && a.mod_name_h[i % MOD_CAP] == h {
             return i
         }
         i += 1
@@ -298,9 +315,13 @@ fn emit_find_mod(a: &AstBuf, ln: U32, h: U64) -> U32 {
 }
 
 fn emit_find_struct_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
+    let lim: U32 = a.sd_count
+    if lim > STRUCT_CAP {
+        lim = STRUCT_CAP
+    }
     let i: U32 = 0
-    while i < a.sd_count {
-        if a.sd_mod[i] == m && a.sd_name_ln[i] == ln && a.sd_name_h[i] == h {
+    while i < lim {
+        if a.sd_mod[i % STRUCT_CAP] == m && a.sd_name_ln[i % STRUCT_CAP] == ln && a.sd_name_h[i % STRUCT_CAP] == h {
             return i
         }
         i += 1
@@ -309,6 +330,10 @@ fn emit_find_struct_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
 }
 
 fn find_struct_idx(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
+    let imp_lim: U32 = a.imp_count
+    if imp_lim > IMP_CAP {
+        imp_lim = IMP_CAP
+    }
     let cur_m = m
     let cur_ln = ln
     let cur_h = h
@@ -320,15 +345,16 @@ fn find_struct_idx(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
         }
         let found = false
         let k: U32 = 0
-        while k < a.imp_count {
-            if a.imp_from_mod[k] == cur_m && a.imp_alias_ln[k] == cur_ln && a.imp_alias_h[k] == cur_h && (hop == 0 || a.imp_is_pub[k]) {
-                let tm = emit_find_mod(a, a.imp_mod_ln[k], a.imp_mod_h[k])
+        while k < imp_lim {
+            let ki: U32 = k % IMP_CAP
+            if a.imp_from_mod[ki] == cur_m && a.imp_alias_ln[ki] == cur_ln && a.imp_alias_h[ki] == cur_h && (hop == 0 || a.imp_is_pub[ki]) {
+                let tm = emit_find_mod(a, a.imp_mod_ln[ki], a.imp_mod_h[ki])
                 if tm == 255 {
                     return 255
                 }
                 cur_m = tm
-                cur_ln = a.imp_item_ln[k]
-                cur_h = a.imp_item_h[k]
+                cur_ln = a.imp_item_ln[ki]
+                cur_h = a.imp_item_h[ki]
                 found = true
                 break
             }
@@ -343,9 +369,13 @@ fn find_struct_idx(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
 }
 
 fn emit_find_fn_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
+    let lim: U32 = a.fn_count
+    if lim > FN_CAP {
+        lim = FN_CAP
+    }
     let i: U32 = 0
-    while i < a.fn_count {
-        if a.fn_mod[i] == m && a.fn_name_ln[i] == ln && a.fn_name_h[i] == h {
+    while i < lim {
+        if a.fn_mod[i % FN_CAP] == m && a.fn_name_ln[i % FN_CAP] == ln && a.fn_name_h[i % FN_CAP] == h {
             return i
         }
         i += 1
@@ -354,6 +384,10 @@ fn emit_find_fn_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
 }
 
 fn find_fn_idx(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
+    let imp_lim: U32 = a.imp_count
+    if imp_lim > IMP_CAP {
+        imp_lim = IMP_CAP
+    }
     let cur_m = m
     let cur_ln = ln
     let cur_h = h
@@ -365,15 +399,16 @@ fn find_fn_idx(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
         }
         let found = false
         let k: U32 = 0
-        while k < a.imp_count {
-            if a.imp_from_mod[k] == cur_m && a.imp_alias_ln[k] == cur_ln && a.imp_alias_h[k] == cur_h && (hop == 0 || a.imp_is_pub[k]) {
-                let tm = emit_find_mod(a, a.imp_mod_ln[k], a.imp_mod_h[k])
+        while k < imp_lim {
+            let ki: U32 = k % IMP_CAP
+            if a.imp_from_mod[ki] == cur_m && a.imp_alias_ln[ki] == cur_ln && a.imp_alias_h[ki] == cur_h && (hop == 0 || a.imp_is_pub[ki]) {
+                let tm = emit_find_mod(a, a.imp_mod_ln[ki], a.imp_mod_h[ki])
                 if tm == 255 {
                     return 255
                 }
                 cur_m = tm
-                cur_ln = a.imp_item_ln[k]
-                cur_h = a.imp_item_h[k]
+                cur_ln = a.imp_item_ln[ki]
+                cur_h = a.imp_item_h[ki]
                 found = true
                 break
             }
@@ -388,9 +423,13 @@ fn find_fn_idx(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
 }
 
 fn emit_find_const_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
+    let lim: U32 = a.cn_count
+    if lim > CONST_CAP {
+        lim = CONST_CAP
+    }
     let i: U32 = 0
-    while i < a.cn_count {
-        if a.cn_mod[i] == m && a.cn_name_ln[i] == ln && a.cn_name_h[i] == h {
+    while i < lim {
+        if a.cn_mod[i % CONST_CAP] == m && a.cn_name_ln[i % CONST_CAP] == ln && a.cn_name_h[i % CONST_CAP] == h {
             return i
         }
         i += 1
@@ -399,6 +438,10 @@ fn emit_find_const_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
 }
 
 fn emit_resolve_const(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
+    let imp_lim: U32 = a.imp_count
+    if imp_lim > IMP_CAP {
+        imp_lim = IMP_CAP
+    }
     let cur_m = m
     let cur_ln = ln
     let cur_h = h
@@ -410,15 +453,16 @@ fn emit_resolve_const(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
         }
         let found = false
         let k: U32 = 0
-        while k < a.imp_count {
-            if a.imp_from_mod[k] == cur_m && a.imp_alias_ln[k] == cur_ln && a.imp_alias_h[k] == cur_h && (hop == 0 || a.imp_is_pub[k]) {
-                let tm = emit_find_mod(a, a.imp_mod_ln[k], a.imp_mod_h[k])
+        while k < imp_lim {
+            let ki: U32 = k % IMP_CAP
+            if a.imp_from_mod[ki] == cur_m && a.imp_alias_ln[ki] == cur_ln && a.imp_alias_h[ki] == cur_h && (hop == 0 || a.imp_is_pub[ki]) {
+                let tm = emit_find_mod(a, a.imp_mod_ln[ki], a.imp_mod_h[ki])
                 if tm == 255 {
                     return 255
                 }
                 cur_m = tm
-                cur_ln = a.imp_item_ln[k]
-                cur_h = a.imp_item_h[k]
+                cur_ln = a.imp_item_ln[ki]
+                cur_h = a.imp_item_h[ki]
                 found = true
                 break
             }
@@ -433,23 +477,27 @@ fn emit_resolve_const(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
 }
 
 fn fn_var_is_arr(a: &AstBuf, fi: U32, ln: U32, h: U64) -> Bool {
-    let pst = a.fn_p_st[fi]
-    let pcnt = a.fn_p_cnt[fi]
+    let pst = a.fn_p_st[fi % FN_CAP]
+    let pcnt = a.fn_p_cnt[fi % FN_CAP]
     let pi: U32 = 0
     while pi < pcnt {
-        let gp = pst + pi
+        let gp = (pst + pi) % PARAM_CAP
         if a.p_name_ln[gp] == ln && a.p_name_h[gp] == h && a.p_arr_len[gp] > 0 {
             return true
         }
         pi += 1
     }
-    let sst = a.fn_s_st[fi]
-    let scnt = a.fn_s_cnt[fi]
+    let sst = a.fn_s_st[fi % FN_CAP]
+    let scnt = a.fn_s_cnt[fi % FN_CAP]
     let si: U32 = 0
     while si < scnt {
-        let gs = sst + si
+        let gs: U32 = (sst + si) % STMT_CAP
         if a.st_kind[gs] == ST_LET && a.st_name_ln[gs] == ln && a.st_name_h[gs] == h {
-            if a.st_arr_len[gs] > 0 || a.ex_kind[a.st_expr[gs]] == EX_ARR_REPEAT || a.ex_kind[a.st_expr[gs]] == EX_ARR_LIT {
+            if a.st_arr_len[gs] > 0 {
+                return true
+            }
+            let exi: U32 = a.st_expr[gs] % EXPR_CAP
+            if exi < EXPR_CAP && (a.ex_kind[exi] == EX_ARR_REPEAT || a.ex_kind[exi] == EX_ARR_LIT) {
                 return true
             }
         }
@@ -459,11 +507,11 @@ fn fn_var_is_arr(a: &AstBuf, fi: U32, ln: U32, h: U64) -> Bool {
 }
 
 fn fn_param_ref_kind(a: &AstBuf, fi: U32, ln: U32, h: U64) -> U32 {
-    let pst = a.fn_p_st[fi]
-    let pcnt = a.fn_p_cnt[fi]
+    let pst = a.fn_p_st[fi % FN_CAP]
+    let pcnt = a.fn_p_cnt[fi % FN_CAP]
     let i: U32 = 0
     while i < pcnt {
-        let gp = pst + i
+        let gp = (pst + i) % PARAM_CAP
         if a.p_name_ln[gp] == ln && a.p_name_h[gp] == h {
             return a.p_ref_kind[gp]
         }
@@ -489,11 +537,11 @@ fn emit_var_struct_ty(ln_arr: &[U32; 32], h_arr: &[U64; 32], sty_arr: &[U32; 32]
 }
 
 fn emit_find_struct_field(a: &AstBuf, si: U32, ln: U32, h: U64) -> U32 {
-    let st = a.sd_f_st[si]
-    let cnt = a.sd_f_cnt[si]
+    let st = a.sd_f_st[si % STRUCT_CAP]
+    let cnt = a.sd_f_cnt[si % STRUCT_CAP]
     let i: U32 = 0
     while i < cnt {
-        let gi = st + i
+        let gi = (st + i) % FIELD_CAP
         if a.sf_name_ln[gi] == ln && a.sf_name_h[gi] == h {
             return i
         }
@@ -506,42 +554,50 @@ fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 
     let fchain: [U32; 4] = [0; 4]
     let fsp: U32 = 0
     let cur = ex
-    while a.ex_kind[cur] == EX_FIELD && fsp < 4 {
-        fchain[fsp] = cur
+    while fsp < 4 {
+        let step_i: U32 = cur % EXPR_CAP
+        if a.ex_kind[step_i] != EX_FIELD {
+            break
+        }
+        fchain[fsp & 3] = cur
         fsp += 1
-        cur = a.ex_lhs[cur]
+        cur = a.ex_lhs[step_i]
     }
-    if a.ex_kind[cur] == EX_FIELD {
+    let ci: U32 = cur % EXPR_CAP
+    if a.ex_kind[ci] == EX_FIELD {
         return 255
     }
-    let k = a.ex_kind[cur]
+    let k = a.ex_kind[ci]
     let bsi: U32 = 255
     if k == EX_STRUCT_LIT {
-        bsi = find_struct_idx(a, m, a.ex_name_ln[cur], a.ex_name_h[cur])
+        bsi = find_struct_idx(a, m, a.ex_name_ln[ci], a.ex_name_h[ci])
     } else {
         if k == EX_VAR {
-            bsi = emit_var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[cur], a.ex_name_h[cur])
+            bsi = emit_var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[ci], a.ex_name_h[ci])
         } else {
             if k == EX_CALL {
-                let callee = find_fn_idx(a, m, a.ex_name_ln[cur], a.ex_name_h[cur])
-                if callee != 255 && a.fn_ret_ty_ln[callee] > 0 {
-                    bsi = find_struct_idx(a, a.fn_mod[callee], a.fn_ret_ty_ln[callee], a.fn_ret_ty_h[callee])
+                let callee = find_fn_idx(a, m, a.ex_name_ln[ci], a.ex_name_h[ci])
+                if callee != 255 && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+                    bsi = find_struct_idx(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
                 }
             }
         }
     }
     while fsp > 0 && bsi != 255 {
         fsp -= 1
-        let fnid = fchain[fsp]
+        let fnid: U32 = fchain[fsp & 3] % EXPR_CAP
+        if fnid >= EXPR_CAP {
+            return 255
+        }
         let sfi = emit_find_struct_field(a, bsi, a.ex_name_ln[fnid], a.ex_name_h[fnid])
         if sfi == 255 {
             return 255
         }
-        let gfi = a.sd_f_st[bsi] + sfi
-        if a.sf_arr_len[gfi] > 0 {
+        let gfi: U32 = (a.sd_f_st[bsi % STRUCT_CAP] + sfi) % FIELD_CAP
+        if gfi >= FIELD_CAP || a.sf_arr_len[gfi] > 0 {
             return 255
         }
-        bsi = find_struct_idx(a, a.sd_mod[bsi], a.sf_ty_ln[gfi], a.sf_ty_h[gfi])
+        bsi = find_struct_idx(a, a.sd_mod[bsi % STRUCT_CAP], a.sf_ty_ln[gfi], a.sf_ty_h[gfi])
     }
     bsi
 }
@@ -551,17 +607,21 @@ fn put_struct_ty_name(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, si: U32) -> Unit {
     put_byte(o, 114)
     put_byte(o, 120)
     put_byte(o, 95)
-    put_mod_prefix(o, s, a, a.sd_mod[si])
-    put_slice(o, s, a.sd_name_st[si], a.sd_name_ln[si])
+    put_mod_prefix(o, s, a, a.sd_mod[si % STRUCT_CAP])
+    put_slice(o, s, a.sd_name_st[si % STRUCT_CAP], a.sd_name_ln[si % STRUCT_CAP])
     put_byte(o, 95)
     put_byte(o, 116)
     put_byte(o, 32)
 }
 
 fn emit_find_enum_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
+    let lim: U32 = a.en_count
+    if lim > ENUM_CAP {
+        lim = ENUM_CAP
+    }
     let i: U32 = 0
-    while i < a.en_count {
-        if a.en_mod[i] == m && a.en_name_ln[i] == ln && a.en_name_h[i] == h {
+    while i < lim {
+        if a.en_mod[i % ENUM_CAP] == m && a.en_name_ln[i % ENUM_CAP] == ln && a.en_name_h[i % ENUM_CAP] == h {
             return i
         }
         i += 1
@@ -570,6 +630,10 @@ fn emit_find_enum_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
 }
 
 fn find_enum_idx(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
+    let imp_lim: U32 = a.imp_count
+    if imp_lim > IMP_CAP {
+        imp_lim = IMP_CAP
+    }
     let cur_m = m
     let cur_ln = ln
     let cur_h = h
@@ -581,15 +645,16 @@ fn find_enum_idx(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
         }
         let found = false
         let k: U32 = 0
-        while k < a.imp_count {
-            if a.imp_from_mod[k] == cur_m && a.imp_alias_ln[k] == cur_ln && a.imp_alias_h[k] == cur_h && (hop == 0 || a.imp_is_pub[k]) {
-                let tm = emit_find_mod(a, a.imp_mod_ln[k], a.imp_mod_h[k])
+        while k < imp_lim {
+            let ki: U32 = k % IMP_CAP
+            if a.imp_from_mod[ki] == cur_m && a.imp_alias_ln[ki] == cur_ln && a.imp_alias_h[ki] == cur_h && (hop == 0 || a.imp_is_pub[ki]) {
+                let tm = emit_find_mod(a, a.imp_mod_ln[ki], a.imp_mod_h[ki])
                 if tm == 255 {
                     return 255
                 }
                 cur_m = tm
-                cur_ln = a.imp_item_ln[k]
-                cur_h = a.imp_item_h[k]
+                cur_ln = a.imp_item_ln[ki]
+                cur_h = a.imp_item_h[ki]
                 found = true
                 break
             }
@@ -663,31 +728,32 @@ fn emit_find_unqualified_variant_enum(a: &AstBuf, m: U32, ln: U32, h: U64) -> U3
 }
 
 fn emit_expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vsty: &[U32; 32], vety: &[U32; 32], vcnt: U32) -> U32 {
-    let k = a.ex_kind[ex]
+    let ei: U32 = ex % EXPR_CAP
+    let k = a.ex_kind[ei]
     if k == EX_ENUM_VAL {
-        return find_enum_idx(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
+        return find_enum_idx(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
     }
     if k == EX_VAR {
-        let ve = emit_var_struct_ty(vln, vh, vety, vcnt, a.ex_name_ln[ex], a.ex_name_h[ex])
+        let ve = emit_var_struct_ty(vln, vh, vety, vcnt, a.ex_name_ln[ei], a.ex_name_h[ei])
         if ve != 255 {
             return ve
         }
-        return emit_find_unqualified_variant_enum(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
+        return emit_find_unqualified_variant_enum(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
     }
     if k == EX_CALL {
-        let callee = find_fn_idx(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
-        if callee != 255 && a.fn_ret_ty_ln[callee] > 0 {
-            return find_enum_idx(a, a.fn_mod[callee], a.fn_ret_ty_ln[callee], a.fn_ret_ty_h[callee])
+        let callee = find_fn_idx(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
+        if callee != 255 && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+            return find_enum_idx(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
         }
     }
     if k == EX_FIELD {
-        let bsi = emit_expr_struct_ty(a, m, a.ex_lhs[ex], vln, vh, vsty, vcnt)
+        let bsi = emit_expr_struct_ty(a, m, a.ex_lhs[ei], vln, vh, vsty, vcnt)
         if bsi != 255 {
-            let sfi = emit_find_struct_field(a, bsi, a.ex_name_ln[ex], a.ex_name_h[ex])
+            let sfi = emit_find_struct_field(a, bsi, a.ex_name_ln[ei], a.ex_name_h[ei])
             if sfi != 255 {
-                let gfi = a.sd_f_st[bsi] + sfi
-                if a.sf_arr_len[gfi] == 0 {
-                    return find_enum_idx(a, a.sd_mod[bsi], a.sf_ty_ln[gfi], a.sf_ty_h[gfi])
+                let gfi: U32 = (a.sd_f_st[bsi % STRUCT_CAP] + sfi) % FIELD_CAP
+                if gfi < FIELD_CAP && a.sf_arr_len[gfi] == 0 {
+                    return find_enum_idx(a, a.sd_mod[bsi % STRUCT_CAP], a.sf_ty_ln[gfi], a.sf_ty_h[gfi])
                 }
             }
         }
@@ -700,8 +766,8 @@ fn put_enum_ty_name(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, ei: U32) -> Unit {
     put_byte(o, 114)
     put_byte(o, 120)
     put_byte(o, 95)
-    put_mod_prefix(o, s, a, a.en_mod[ei])
-    put_slice(o, s, a.en_name_st[ei], a.en_name_ln[ei])
+    put_mod_prefix(o, s, a, a.en_mod[ei % ENUM_CAP])
+    put_slice(o, s, a.en_name_st[ei % ENUM_CAP], a.en_name_ln[ei % ENUM_CAP])
     put_byte(o, 95)
     put_byte(o, 116)
     put_byte(o, 32)
@@ -758,32 +824,38 @@ fn put_type_name(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, m: U32, ty_ln: U32, ty_
 fn put_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
     let td: [U8; 21] = [116, 121, 112, 101, 100, 101, 102, 32, 117, 105, 110, 116, 51, 50, 95, 116, 32, 115, 114, 120, 95]
     let df: [U8; 12] = [35, 100, 101, 102, 105, 110, 101, 32, 83, 82, 88, 95]
+    let en_lim: U32 = a.en_count
+    if en_lim > ENUM_CAP {
+        en_lim = ENUM_CAP
+    }
     let ei: U32 = 0
-    while ei < a.en_count {
+    while ei < en_lim {
+        let eii: U32 = ei % ENUM_CAP
         let ti: U32 = 0
         while ti < 21 {
-            put_byte(o, td[ti])
+            put_byte(o, td[ti % 21])
             ti += 1
         }
-        put_mod_prefix(o, s, a, a.en_mod[ei])
-        put_slice(o, s, a.en_name_st[ei], a.en_name_ln[ei])
+        put_mod_prefix(o, s, a, a.en_mod[eii])
+        put_slice(o, s, a.en_name_st[eii], a.en_name_ln[eii])
         put_byte(o, 95)
         put_byte(o, 116)
         put_byte(o, 59)
         put_byte(o, 10)
-        let vst = a.en_v_st[ei]
-        let vcnt = a.en_v_cnt[ei]
+        let vst = a.en_v_st[eii]
+        let vcnt = a.en_v_cnt[eii]
         let vi: U32 = 0
         while vi < vcnt {
             let di: U32 = 0
             while di < 12 {
-                put_byte(o, df[di])
+                put_byte(o, df[di % 12])
                 di += 1
             }
-            put_mod_prefix(o, s, a, a.en_mod[ei])
-            put_slice(o, s, a.en_name_st[ei], a.en_name_ln[ei])
+            put_mod_prefix(o, s, a, a.en_mod[eii])
+            put_slice(o, s, a.en_name_st[eii], a.en_name_ln[eii])
             put_byte(o, 95)
-            put_slice(o, s, a.ev_name_st[vst + vi], a.ev_name_ln[vst + vi])
+            let evi: U32 = (vst + vi) % VARIANT_CAP
+            put_slice(o, s, a.ev_name_st[evi], a.ev_name_ln[evi])
             put_byte(o, 32)
             let digits: [U8; 12] = [0; 12]
             let n: U32 = 0
@@ -791,15 +863,15 @@ fn put_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
             if v == 0 {
                 put_byte(o, 48)
             } else {
-                while v > 0 {
+                while v > 0 && n < 12 {
                     let d: U8 = v % 10 + 48
-                    digits[n] = d
+                    digits[n % 12] = d
                     n += 1
                     v = v / 10
                 }
                 while n > 0 {
                     n -= 1
-                    put_byte(o, digits[n])
+                    put_byte(o, digits[n % 12])
                 }
             }
             put_byte(o, 117)
@@ -813,59 +885,70 @@ fn put_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
 
 fn put_consts(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
     let def: [U8; 8] = [35, 100, 101, 102, 105, 110, 101, 32]
+    let cn_lim: U32 = a.cn_count
+    if cn_lim > CONST_CAP {
+        cn_lim = CONST_CAP
+    }
     let ci: U32 = 0
-    while ci < a.cn_count {
-        if a.cn_mod[ci] == 0 && a.cn_name_ln[ci] == 15 && a.cn_name_h[ci] == 249345283273674273 && a.cn_val[ci] == 1 {
+    while ci < cn_lim {
+        let cii: U32 = ci % CONST_CAP
+        if a.cn_mod[cii] == 0 && a.cn_name_ln[cii] == 15 && a.cn_name_h[cii] == 249345283273674273 && a.cn_val[cii] == 1 {
             ci += 1
             continue
         }
         let di: U32 = 0
         while di < 8 {
-            put_byte(o, def[di])
+            put_byte(o, def[di & 7])
             di += 1
         }
-        if a.cn_mod[ci] > 0 {
+        if a.cn_mod[cii] > 0 {
             put_byte(o, 83)
             put_byte(o, 82)
             put_byte(o, 88)
             put_byte(o, 95)
-            put_mod_prefix(o, s, a, a.cn_mod[ci])
+            put_mod_prefix(o, s, a, a.cn_mod[cii])
         }
-        put_slice(o, s, a.cn_name_st[ci], a.cn_name_ln[ci])
+        put_slice(o, s, a.cn_name_st[cii], a.cn_name_ln[cii])
         put_byte(o, 32)
-        put_u64(o, a.cn_val[ci])
+        put_u64(o, a.cn_val[cii])
         put_byte(o, 10)
         ci += 1
     }
-    if a.cn_count > 0 {
+    if cn_lim > 0 {
         put_byte(o, 10)
     }
 }
 
 fn put_structs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
     let td: [U8; 19] = [116, 121, 112, 101, 100, 101, 102, 32, 115, 116, 114, 117, 99, 116, 32, 115, 114, 120, 95]
+    let sd_lim: U32 = a.sd_count
+    if sd_lim > STRUCT_CAP {
+        sd_lim = STRUCT_CAP
+    }
     let sdi: U32 = 0
-    while sdi < a.sd_count {
+    while sdi < sd_lim {
+        let sdii: U32 = sdi % STRUCT_CAP
         let ti: U32 = 0
         while ti < 19 {
-            put_byte(o, td[ti])
+            put_byte(o, td[ti % 19])
             ti += 1
         }
-        put_mod_prefix(o, s, a, a.sd_mod[sdi])
-        put_slice(o, s, a.sd_name_st[sdi], a.sd_name_ln[sdi])
+        put_mod_prefix(o, s, a, a.sd_mod[sdii])
+        put_slice(o, s, a.sd_name_st[sdii], a.sd_name_ln[sdii])
         put_byte(o, 32)
         put_byte(o, 123)
         put_byte(o, 10)
-        let fst = a.sd_f_st[sdi]
-        let fcnt = a.sd_f_cnt[sdi]
+        let fst = a.sd_f_st[sdii]
+        let fcnt = a.sd_f_cnt[sdii]
         let fi: U32 = 0
         while fi < fcnt {
+            let sfi: U32 = (fst + fi) % FIELD_CAP
             put_indent(o, 1)
-            put_type_name(o, s, a, a.sd_mod[sdi], a.sf_ty_ln[fst + fi], a.sf_ty_h[fst + fi])
-            put_slice(o, s, a.sf_name_st[fst + fi], a.sf_name_ln[fst + fi])
-            if a.sf_arr_len[fst + fi] > 0 {
+            put_type_name(o, s, a, a.sd_mod[sdii], a.sf_ty_ln[sfi], a.sf_ty_h[sfi])
+            put_slice(o, s, a.sf_name_st[sfi], a.sf_name_ln[sfi])
+            if a.sf_arr_len[sfi] > 0 {
                 put_byte(o, 91)
-                put_u32_dec(o, a.sf_arr_len[fst + fi])
+                put_u32_dec(o, a.sf_arr_len[sfi])
                 put_byte(o, 93)
             }
             put_byte(o, 59)
@@ -878,8 +961,8 @@ fn put_structs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
         put_byte(o, 114)
         put_byte(o, 120)
         put_byte(o, 95)
-        put_mod_prefix(o, s, a, a.sd_mod[sdi])
-        put_slice(o, s, a.sd_name_st[sdi], a.sd_name_ln[sdi])
+        put_mod_prefix(o, s, a, a.sd_mod[sdii])
+        put_slice(o, s, a.sd_name_st[sdii], a.sd_name_ln[sdii])
         put_byte(o, 95)
         put_byte(o, 116)
         put_byte(o, 59)
@@ -1579,7 +1662,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
             }
         }
         if tag == 1 {
-            let b: U8 = val
+            let b: U8 = val & 255
             put_byte(o, b)
         } else {
             if tag == 2 {
@@ -1958,7 +2041,8 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, 
 }
 
 fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32) -> Unit {
-    if a.fn_is_extern[fi] {
+    let fii: U32 = fi % FN_CAP
+    if a.fn_is_extern[fii] {
         let ek: [U8; 7] = [101, 120, 116, 101, 114, 110, 32]
         let ei: U32 = 0
         while ei < 7 {
@@ -1966,36 +2050,38 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32) -> Unit {
             ei += 1
         }
     }
-    if a.fn_ret_is_unit[fi] {
+    if a.fn_ret_is_unit[fii] {
         put_byte(o, 118)
         put_byte(o, 111)
         put_byte(o, 105)
         put_byte(o, 100)
         put_byte(o, 32)
     } else {
-        put_wrap_type_name(o, s, a, a.fn_mod[fi], a.fn_ret_wrap[fi], a.fn_ret_ty_ln[fi], a.fn_ret_ty_h[fi])
+        put_wrap_type_name(o, s, a, a.fn_mod[fii], a.fn_ret_wrap[fii], a.fn_ret_ty_ln[fii], a.fn_ret_ty_h[fii])
     }
-    if a.fn_is_extern[fi] {
-        put_slice(o, s, a.fn_name_st[fi], a.fn_name_ln[fi])
+    if a.fn_is_extern[fii] {
+        put_slice(o, s, a.fn_name_st[fii], a.fn_name_ln[fii])
     } else {
         put_sn_prefix(o)
-        put_mod_prefix(o, s, a, a.fn_mod[fi])
-        put_slice(o, s, a.fn_name_st[fi], a.fn_name_ln[fi])
+        put_mod_prefix(o, s, a, a.fn_mod[fii])
+        put_slice(o, s, a.fn_name_st[fii], a.fn_name_ln[fii])
     }
     put_byte(o, 40)
-    if a.fn_p_cnt[fi] == 0 {
+    let pst: U32 = a.fn_p_st[fii]
+    let pcnt: U32 = a.fn_p_cnt[fii]
+    if pcnt == 0 {
         put_byte(o, 118)
         put_byte(o, 111)
         put_byte(o, 105)
         put_byte(o, 100)
     } else {
         let pi: U32 = 0
-        while pi < a.fn_p_cnt[fi] {
+        while pi < pcnt {
             if pi > 0 {
                 put_byte(o, 44)
                 put_byte(o, 32)
             }
-            let gp = a.fn_p_st[fi] + pi
+            let gp = (pst + pi) % PARAM_CAP
             if a.p_ref_kind[gp] == 1 {
                 put_byte(o, 99)
                 put_byte(o, 111)
@@ -2005,9 +2091,9 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32) -> Unit {
                 put_byte(o, 32)
             }
             if a.p_arr_len[gp] > 0 {
-                put_type_name(o, s, a, a.fn_mod[fi], a.p_ty_ln[gp], a.p_ty_h[gp])
+                put_type_name(o, s, a, a.fn_mod[fii], a.p_ty_ln[gp], a.p_ty_h[gp])
             } else {
-                put_wrap_type_name(o, s, a, a.fn_mod[fi], a.p_wrap[gp], a.p_ty_ln[gp], a.p_ty_h[gp])
+                put_wrap_type_name(o, s, a, a.fn_mod[fii], a.p_wrap[gp], a.p_ty_ln[gp], a.p_ty_h[gp])
             }
             if a.p_ref_kind[gp] != 0 {
                 put_byte(o, 42)
@@ -2212,7 +2298,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                 let wty: U32 = a.st_wrap[gs]
                 let alen = a.st_arr_len[gs]
                 if alen == 0 && (a.ex_kind[a.st_expr[gs]] == EX_ARR_REPEAT || a.ex_kind[a.st_expr[gs]] == EX_ARR_LIT) {
-                    alen = a.ex_val[a.st_expr[gs]]
+                    alen = a.ex_val[a.st_expr[gs]] & 4294967295
                 }
                 if alen == 0 && a.st_ty_ln[gs] > 0 && wty == WRAP_NONE {
                     sty = find_struct_idx(a, a.fn_mod[bi], a.st_ty_ln[gs], a.st_ty_h[gs])
@@ -2551,10 +2637,14 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
 }
 
 pub fn out_digest_m61(o: &OutBuf) -> U64 ! {} {
+    let lim: U32 = o.len
+    if lim > OUT_CAP {
+        lim = OUT_CAP
+    }
     let h: U64 = 0
     let i: U32 = 0
-    while i < o.len {
-        h = m61_hash_step(h, o.bytes[i])
+    while i < lim {
+        h = m61_hash_step(h, o.bytes[i % OUT_CAP])
         i += 1
     }
     h

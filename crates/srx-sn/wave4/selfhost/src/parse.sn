@@ -73,6 +73,7 @@ use lex::TK_STAR
 use lex::TK_STAREQ
 use lex::TK_TILDE
 use lex::TK_UNDERSCORE
+use lex::TOK_CAP
 use lex::TokBuf
 use lex::effect_bit_for_ident
 use lex::is_allow_secret_ident
@@ -379,19 +380,17 @@ pub fn ast_new() -> AstBuf ! {} {
 }
 
 fn peek(t: &TokBuf, a: &AstBuf) -> U32 {
-    if a.pos < t.count {
-        t.kinds[a.pos]
-    } else {
-        TK_EOF
+    if a.pos >= t.count || a.pos >= TOK_CAP {
+        return TK_EOF
     }
+    t.kinds[a.pos]
 }
 
 fn peek_at(t: &TokBuf, idx: U32) -> U32 {
-    if idx < t.count {
-        t.kinds[idx]
-    } else {
-        TK_EOF
+    if idx >= t.count || idx >= TOK_CAP {
+        return TK_EOF
     }
+    t.kinds[idx]
 }
 
 fn push_expr(a: &mut AstBuf, kind: U32, op: U32, lhs: U32, rhs: U32, nst: U32, nln: U32, nh: U64, val: U64, argc: U32) -> Result<U32, U32> {
@@ -524,16 +523,16 @@ fn parse_wrap_type_args(t: &TokBuf, a: &mut AstBuf, ln: U32, h: U64) -> Result<U
 
 fn reduce_top_op(a: &mut AstBuf, top: U32, val_stk: &mut [U32; 32], vsp: U32) -> Result<U32, U32> {
     if top >= OP_UNARY_BANG {
-        if vsp < 1 {
+        if vsp < 1 || vsp > 32 {
             return Err(ERR_PARSE_SYNTAX)
         }
-        let operand = val_stk[vsp - 1]
+        let operand = val_stk[vsp - 1 & 31]
         if top == OP_UNARY_BANG {
             let ur = push_expr(a, EX_UNARY, TK_BANG, operand, 0, 0, 0, 0, 0, 0)
             if is_err_u32(ur) {
                 return ur
             }
-            val_stk[vsp - 1] = unwrap_u32(ur)
+            val_stk[vsp - 1 & 31] = unwrap_u32(ur)
             return Ok(vsp)
         }
         if top == OP_UNARY_TILDE {
@@ -541,7 +540,7 @@ fn reduce_top_op(a: &mut AstBuf, top: U32, val_stk: &mut [U32; 32], vsp: U32) ->
             if is_err_u32(ur) {
                 return ur
             }
-            val_stk[vsp - 1] = unwrap_u32(ur)
+            val_stk[vsp - 1 & 31] = unwrap_u32(ur)
             return Ok(vsp)
         }
         let rkind: U32 = 1
@@ -552,19 +551,19 @@ fn reduce_top_op(a: &mut AstBuf, top: U32, val_stk: &mut [U32; 32], vsp: U32) ->
         if is_err_u32(br) {
             return br
         }
-        val_stk[vsp - 1] = unwrap_u32(br)
+        val_stk[vsp - 1 & 31] = unwrap_u32(br)
         return Ok(vsp)
     }
-    if vsp < 2 {
+    if vsp < 2 || vsp > 32 {
         return Err(ERR_PARSE_SYNTAX)
     }
-    let rhs = val_stk[vsp - 1]
-    let lhs = val_stk[vsp - 2]
+    let rhs = val_stk[vsp - 1 & 31]
+    let lhs = val_stk[vsp - 2 & 31]
     let br = push_expr(a, EX_BIN, top, lhs, rhs, 0, 0, 0, 0, 0)
     if is_err_u32(br) {
         return br
     }
-    val_stk[vsp - 2] = unwrap_u32(br)
+    val_stk[vsp - 2 & 31] = unwrap_u32(br)
     Ok(vsp - 1)
 }
 
@@ -1598,26 +1597,30 @@ fn compound_assign_binop(tok: U32) -> U32 {
 }
 
 fn promote_tail_returns(a: &mut AstBuf, s_st: U32, s_end: U32) -> Unit {
+    if s_end == 0 || s_st >= s_end {
+        return
+    }
     let wl: [U32; 16] = [0; 16]
     let wsp: U32 = 1
     wl[0] = s_end - 1
     while wsp > 0 {
         wsp -= 1
-        let idx = wl[wsp]
+        let idx = wl[wsp & 15]
         if idx < s_st || idx >= s_end {
             continue
         }
-        if a.st_kind[idx] == ST_CALL && a.st_arr_len[idx] == 1 {
-            a.st_kind[idx] = ST_RETURN
-            a.st_arr_len[idx] = 0
+        let ii: U32 = idx % STMT_CAP
+        if a.st_kind[ii] == ST_CALL && a.st_arr_len[ii] == 1 {
+            a.st_kind[ii] = ST_RETURN
+            a.st_arr_len[ii] = 0
             continue
         }
-        if a.st_kind[idx] == ST_BLOCK_END && idx > s_st {
+        if a.st_kind[ii] == ST_BLOCK_END && idx > s_st {
             let j = idx
             let d: U32 = 0
             while j > s_st {
                 j -= 1
-                let sk = a.st_kind[j]
+                let sk = a.st_kind[j % STMT_CAP]
                 if sk == ST_BLOCK_END {
                     d += 1
                 } else {
@@ -1629,11 +1632,11 @@ fn promote_tail_returns(a: &mut AstBuf, s_st: U32, s_end: U32) -> Unit {
                     } else {
                         if sk == ST_ELSE && d == 0 {
                             if idx > j + 1 && wsp < 16 {
-                                wl[wsp] = idx - 1
+                                wl[wsp & 15] = idx - 1
                                 wsp += 1
                             }
                             if j > s_st && wsp < 16 {
-                                wl[wsp] = j - 1
+                                wl[wsp & 15] = j - 1
                                 wsp += 1
                             }
                             break
@@ -1763,7 +1766,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                     if al == 0 {
                         return ERR_PARSE_SYNTAX
                     }
-                    arr_len = al
+                    arr_len = al & 4294967295
                     a.pos += 1
                     if peek(t, a) != TK_RBRACKET {
                         return ERR_PARSE_SYNTAX
@@ -2420,7 +2423,7 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
                     if al == 0 {
                         return ERR_PARSE_SYNTAX
                     }
-                    a.sf_arr_len[sfi] = al
+                    a.sf_arr_len[sfi] = al & 4294967295
                     a.pos += 1
                     if peek(t, a) != TK_RBRACKET {
                         return ERR_PARSE_SYNTAX
@@ -2529,7 +2532,7 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
                 if al == 0 {
                     return ERR_PARSE_SYNTAX
                 }
-                a.p_arr_len[pi] = al
+                a.p_arr_len[pi] = al & 4294967295
                 a.p_wrap[pi] = WRAP_NONE
                 a.pos += 1
                 if peek(t, a) != TK_RBRACKET {

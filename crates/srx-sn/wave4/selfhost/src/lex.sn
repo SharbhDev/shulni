@@ -262,31 +262,31 @@ fn is_forbidden_kw(len: U32, h: U64) -> Bool {
 }
 
 fn match_bytes2(s: &SrcBuf, st: U32, len: U32, c0: U8, c1: U8) -> Bool {
-    len == 2 && s.bytes[st] == c0 && s.bytes[st + 1] == c1
+    len == 2 && st <= SRC_CAP - 2 && s.bytes[st] == c0 && s.bytes[st + 1] == c1
 }
 
 fn match_bytes3(s: &SrcBuf, st: U32, len: U32, c0: U8, c1: U8, c2: U8) -> Bool {
-    len == 3 && s.bytes[st] == c0 && s.bytes[st + 1] == c1 && s.bytes[st + 2] == c2
+    len == 3 && st <= SRC_CAP - 3 && s.bytes[st] == c0 && s.bytes[st + 1] == c1 && s.bytes[st + 2] == c2
 }
 
 fn match_bytes4(s: &SrcBuf, st: U32, len: U32, c0: U8, c1: U8, c2: U8, c3: U8) -> Bool {
-    len == 4 && s.bytes[st] == c0 && s.bytes[st + 1] == c1 && s.bytes[st + 2] == c2 && s.bytes[st + 3] == c3
+    len == 4 && st <= SRC_CAP - 4 && s.bytes[st] == c0 && s.bytes[st + 1] == c1 && s.bytes[st + 2] == c2 && s.bytes[st + 3] == c3
 }
 
 fn match_bytes5(s: &SrcBuf, st: U32, len: U32, c0: U8, c1: U8, c2: U8, c3: U8, c4: U8) -> Bool {
-    len == 5 && s.bytes[st] == c0 && s.bytes[st + 1] == c1 && s.bytes[st + 2] == c2 && s.bytes[st + 3] == c3 && s.bytes[st + 4] == c4
+    len == 5 && st <= SRC_CAP - 5 && s.bytes[st] == c0 && s.bytes[st + 1] == c1 && s.bytes[st + 2] == c2 && s.bytes[st + 3] == c3 && s.bytes[st + 4] == c4
 }
 
 fn match_bytes6(s: &SrcBuf, st: U32, len: U32, c0: U8, c1: U8, c2: U8, c3: U8, c4: U8, c5: U8) -> Bool {
-    len == 6 && s.bytes[st] == c0 && s.bytes[st + 1] == c1 && s.bytes[st + 2] == c2 && s.bytes[st + 3] == c3 && s.bytes[st + 4] == c4 && s.bytes[st + 5] == c5
+    len == 6 && st <= SRC_CAP - 6 && s.bytes[st] == c0 && s.bytes[st + 1] == c1 && s.bytes[st + 2] == c2 && s.bytes[st + 3] == c3 && s.bytes[st + 4] == c4 && s.bytes[st + 5] == c5
 }
 
 fn match_bytes8(s: &SrcBuf, st: U32, len: U32, c0: U8, c1: U8, c2: U8, c3: U8, c4: U8, c5: U8, c6: U8, c7: U8) -> Bool {
-    len == 8 && s.bytes[st] == c0 && s.bytes[st + 1] == c1 && s.bytes[st + 2] == c2 && s.bytes[st + 3] == c3 && s.bytes[st + 4] == c4 && s.bytes[st + 5] == c5 && s.bytes[st + 6] == c6 && s.bytes[st + 7] == c7
+    len == 8 && st <= SRC_CAP - 8 && s.bytes[st] == c0 && s.bytes[st + 1] == c1 && s.bytes[st + 2] == c2 && s.bytes[st + 3] == c3 && s.bytes[st + 4] == c4 && s.bytes[st + 5] == c5 && s.bytes[st + 6] == c6 && s.bytes[st + 7] == c7
 }
 
 fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
-    if len == 1 && s.bytes[st] == 95 {
+    if len == 1 && st < SRC_CAP && s.bytes[st] == 95 {
         return TK_UNDERSCORE
     }
     if match_bytes2(s, st, len, 102, 110) {
@@ -478,23 +478,27 @@ fn push_tok(t: &mut TokBuf, kind: U32, start: U32, len: U32, h: U64, val: U64) -
 
 pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
     t.count = 0
+    let slen: U32 = s.len
+    if slen > SRC_CAP {
+        slen = SRC_CAP
+    }
     let i: U32 = 0
-    while i < s.len {
-        let b0 = s.bytes[i]
+    while i < slen {
+        let b0 = s.bytes[i % SRC_CAP]
         let b1: U8 = 0
-        if i + 1 < s.len {
-            b1 = s.bytes[i + 1]
+        if i + 1 < slen {
+            b1 = s.bytes[(i + 1) % SRC_CAP]
         }
         let b2: U8 = 0
-        if i + 2 < s.len {
-            b2 = s.bytes[i + 2]
+        if i + 2 < slen {
+            b2 = s.bytes[(i + 2) % SRC_CAP]
         }
         if is_ws(b0) {
             i += 1
             continue
         }
         if b0 == 47 && b1 == 47 {
-            while i < s.len && s.bytes[i] != 10 {
+            while i < slen && s.bytes[i % SRC_CAP] != 10 {
                 i += 1
             }
             continue
@@ -502,8 +506,8 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
         if is_alpha(b0) {
             let st = i
             let h: U64 = 0
-            while i < s.len && is_alnum(s.bytes[i]) {
-                h = m61_hash_step(h, s.bytes[i])
+            while i < slen && is_alnum(s.bytes[i % SRC_CAP]) {
+                h = m61_hash_step(h, s.bytes[i % SRC_CAP])
                 i += 1
             }
             let ln = i - st
@@ -520,15 +524,15 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
         if is_digit(b0) {
             let st = i
             let v: U64 = 0
-            if b0 == 48 && i + 1 < s.len && (s.bytes[i + 1] == 120 || s.bytes[i + 1] == 88) {
+            if b0 == 48 && i + 1 < slen && (s.bytes[(i + 1) % SRC_CAP] == 120 || s.bytes[(i + 1) % SRC_CAP] == 88) {
                 i += 2
                 let ndig: U32 = 0
-                while i < s.len {
-                    if s.bytes[i] == 95 {
+                while i < slen {
+                    if s.bytes[i % SRC_CAP] == 95 {
                         i += 1
                         continue
                     }
-                    let hd = hex_digit_val(s.bytes[i])
+                    let hd = hex_digit_val(s.bytes[i % SRC_CAP])
                     if hd == 255 {
                         break
                     }
@@ -541,18 +545,18 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
                     return ERR_LEX_CHAR
                 }
             } else {
-                if b0 == 48 && i + 1 < s.len && (s.bytes[i + 1] == 98 || s.bytes[i + 1] == 66) {
+                if b0 == 48 && i + 1 < slen && (s.bytes[(i + 1) % SRC_CAP] == 98 || s.bytes[(i + 1) % SRC_CAP] == 66) {
                     i += 2
                     let ndig: U32 = 0
-                    while i < s.len {
-                        if s.bytes[i] == 95 {
+                    while i < slen {
+                        if s.bytes[i % SRC_CAP] == 95 {
                             i += 1
                             continue
                         }
-                        if s.bytes[i] != 48 && s.bytes[i] != 49 {
+                        if s.bytes[i % SRC_CAP] != 48 && s.bytes[i % SRC_CAP] != 49 {
                             break
                         }
-                        let bd: U64 = s.bytes[i] - 48
+                        let bd: U64 = s.bytes[i % SRC_CAP] - 48
                         v = v * 2 + bd
                         ndig += 1
                         i += 1
@@ -561,12 +565,12 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
                         return ERR_LEX_CHAR
                     }
                 } else {
-                    while i < s.len && (is_digit(s.bytes[i]) || s.bytes[i] == 95) {
-                        if s.bytes[i] == 95 {
+                    while i < slen && (is_digit(s.bytes[i % SRC_CAP]) || s.bytes[i % SRC_CAP] == 95) {
+                        if s.bytes[i % SRC_CAP] == 95 {
                             i += 1
                             continue
                         }
-                        let d: U64 = s.bytes[i] - 48
+                        let d: U64 = s.bytes[i % SRC_CAP] - 48
                         v = v * 10 + d
                         i += 1
                     }
