@@ -998,6 +998,42 @@ fn put_scalar_ty(o: &mut OutBuf, ty_ln: U32, ty_h: U64) -> Unit {
         }
         return
     }
+    if sc == 4 {
+        let kw: [U8; 7] = [105, 110, 116, 56, 95, 116, 32]
+        let i: U32 = 0
+        while i < 7 {
+            put_byte(o, kw[i])
+            i += 1
+        }
+        return
+    }
+    if sc == 5 {
+        let kw: [U8; 8] = [105, 110, 116, 49, 54, 95, 116, 32]
+        let i: U32 = 0
+        while i < 8 {
+            put_byte(o, kw[i])
+            i += 1
+        }
+        return
+    }
+    if sc == 6 {
+        let kw: [U8; 8] = [105, 110, 116, 51, 50, 95, 116, 32]
+        let i: U32 = 0
+        while i < 8 {
+            put_byte(o, kw[i])
+            i += 1
+        }
+        return
+    }
+    if sc == 7 {
+        let kw: [U8; 8] = [105, 110, 116, 54, 52, 95, 116, 32]
+        let i: U32 = 0
+        while i < 8 {
+            put_byte(o, kw[i])
+            i += 1
+        }
+        return
+    }
     put_u64_kw(o)
 }
 
@@ -1289,6 +1325,15 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
         let cur_bln = b_ln[sp]
         let cur_bh = b_h[sp]
         let cur_bsc = b_sc[sp]
+        if tag == 25 {
+            let pfx: [U8; 12] = [40, 45, 40, 105, 110, 116, 54, 52, 95, 116, 41, 40]
+            let pi: U32 = 0
+            while pi < 12 {
+                put_byte(o, pfx[pi])
+                pi += 1
+            }
+            continue
+        }
         if tag == 24 {
             let sfx: [U8; 4] = [41, 32, 125, 41]
             let qi: U32 = 0
@@ -1490,7 +1535,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                             }
                         }
                     }
-                    if sp + 2 <= 384 {
+                    if sp + 2 <= 512 {
                         if wop == 1 {
                             tags[sp] = 23
                         } else {
@@ -1604,7 +1649,11 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                     if a.ex_op[val] == TK_BANG {
                         tags[sp + 3] = 12
                     } else {
-                        tags[sp + 3] = 13
+                        if a.ex_op[val] == TK_MINUS {
+                            tags[sp + 3] = 25
+                        } else {
+                            tags[sp + 3] = 13
+                        }
                     }
                     vals[sp + 3] = 0
                     sp += 4

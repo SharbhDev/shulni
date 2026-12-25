@@ -348,6 +348,8 @@ const OP_BORROW_IMM: U32 = 802
 
 const OP_BORROW_MUT: U32 = 803
 
+const OP_UNARY_NEG: U32 = 804
+
 const OP_LPAREN: U32 = 900
 
 const OP_CALL: U32 = 901
@@ -479,7 +481,7 @@ fn bin_prec(k: U32) -> U32 {
     if k == TK_STAR || k == TK_SLASH || k == TK_PERCENT {
         return 10
     }
-    if k >= OP_UNARY_BANG && k <= OP_BORROW_MUT {
+    if k >= OP_UNARY_BANG && k <= OP_UNARY_NEG {
         return 11
     }
     0
@@ -545,6 +547,14 @@ fn reduce_top_op(a: &mut AstBuf, top: U32, val_stk: &mut [U32; 32], vsp: U32) ->
         }
         if top == OP_UNARY_TILDE {
             let ur = push_expr(a, EX_UNARY, TK_TILDE, operand, 0, 0, 0, 0, 0, 0)
+            if is_err_u32(ur) {
+                return ur
+            }
+            val_stk[vsp - 1 & 31] = unwrap_u32(ur)
+            return Ok(vsp)
+        }
+        if top == OP_UNARY_NEG {
+            let ur = push_expr(a, EX_UNARY, TK_MINUS, operand, 0, 0, 0, 0, 0, 0)
             if is_err_u32(ur) {
                 return ur
             }
@@ -708,6 +718,16 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 }
                 a.pos += 1
                 op_stk[osp] = OP_UNARY_TILDE
+                osp += 1
+                expect_primary = true
+                continue
+            }
+            if k == TK_MINUS {
+                if osp >= 32 {
+                    return Err(ERR_PARSE_CAP)
+                }
+                a.pos += 1
+                op_stk[osp] = OP_UNARY_NEG
                 osp += 1
                 expect_primary = true
                 continue

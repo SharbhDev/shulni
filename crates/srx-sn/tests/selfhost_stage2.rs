@@ -3,7 +3,7 @@
 //! Compiles `wave4/selfhost` (pure `.sn` lex -> iterative parse -> effect/recursion check ->
 //! iterative ISO C11 emitter) through BOTH `Backend Tier 1` (strict ISO C11 + UBSan) and
 //! `Backend Tier 2` (`wasm32` / `WASI 0.3`), asserts identical `(code, out_len, m61_digest)`
-//! across all 52 samples, compiles & executes the
+//! across all 57 samples, compiles & executes the
 //! emitted ISO C11 output under strict `-std=c11 -pedantic-errors -Wall -Wextra -Werror`, and
 //! self-compiles verbatim `lex.sn` core functions, `stdlib/sn-base/src/math.sn`,
 //! `wave4/stage2/{cas,parser,emitter,checker}.sn`, and the full 4-module
@@ -405,7 +405,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "selfhost_parity_suite failed: %u\n", suite);
         return 10;
     }
-    if (argc == 27) {
+    if (argc == 28) {
         if (dump_sample(1u, argv[1]) != 0) return 11;
         if (dump_sample(2u, argv[2]) != 0) return 12;
         if (dump_sample(3u, argv[3]) != 0) return 13;
@@ -432,8 +432,9 @@ int main(int argc, char **argv) {
         if (dump_sample(53u, argv[24]) != 0) return 34;
         if (dump_sample(54u, argv[25]) != 0) return 35;
         if (dump_sample(55u, argv[26]) != 0) return 36;
+        if (dump_sample(57u, argv[27]) != 0) return 37;
     }
-    for (uint32_t id = 1u; id <= 56u; id += 1u) {
+    for (uint32_t id = 1u; id <= 57u; id += 1u) {
         uint32_t code = sn_stage2_sample_compile_code(id);
         uint32_t len = sn_stage2_sample_out_len(id);
         uint64_t dig = sn_stage2_sample_out_digest(id);
@@ -480,6 +481,7 @@ int main(int argc, char **argv) {
         let s53 = out_dir.join("emitted_struct_result_try.c");
         let s54 = out_dir.join("emitted_struct_option_none.c");
         let s55 = out_dir.join("emitted_notrap_shift_const_fidx.c");
+        let s57 = out_dir.join("emitted_signed_neg.c");
         let run = Command::new(&bin)
             .arg(&s1)
             .arg(&s2)
@@ -507,6 +509,7 @@ int main(int argc, char **argv) {
             .arg(&s53)
             .arg(&s54)
             .arg(&s55)
+            .arg(&s57)
             .output()
             .map_err(|e| format!("run stage2 c11: {e}"))?;
         assert!(
@@ -535,7 +538,7 @@ int main(int argc, char **argv) {
                 .map_err(|e| e.to_string())?;
             c11_digests.push((code, len, dig));
         }
-        assert_eq!(c11_digests.len(), 56);
+        assert_eq!(c11_digests.len(), 57);
 
         // Compile & execute the actual ISO C11 emitted BY the pure-.sn Stage 2 compiler!
         let check_dir = dir.join("emitted_check");
@@ -567,9 +570,19 @@ int main(int argc, char **argv) {
         let emitted_s53 = fs::read_to_string(&s53).map_err(|e| e.to_string())?;
         let emitted_s54 = fs::read_to_string(&s54).map_err(|e| e.to_string())?;
         let emitted_s55 = fs::read_to_string(&s55).map_err(|e| e.to_string())?;
+        let emitted_s57 = fs::read_to_string(&s57).map_err(|e| e.to_string())?;
         assert!(
             emitted_s55.contains("sn_shift_mod_bump"),
             "missing expected s55 C11 output:\ns55:\n{emitted_s55}"
+        );
+        assert!(
+            emitted_s57.contains("int8_t")
+                && emitted_s57.contains("int16_t")
+                && emitted_s57.contains("int32_t")
+                && emitted_s57.contains("int64_t")
+                && emitted_s57.contains("sn_signed_eval")
+                && emitted_s57.contains("(-(int64_t)("),
+            "missing expected s57 C11 output:\ns57:\n{emitted_s57}"
         );
         assert!(
             emitted_s53.contains("srx_res_Pair_t")
@@ -687,6 +700,7 @@ int main(int argc, char **argv) {
         fs::write(check_dir.join("s53.c"), &emitted_s53).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s54.c"), &emitted_s54).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s55.c"), &emitted_s55).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s57.c"), &emitted_s57).map_err(|e| e.to_string())?;
         fs::write(
             &harness,
             r#"
@@ -727,6 +741,7 @@ srx_res_t sn_sum_pair_try(uint32_t a, uint32_t b);
 srx_opt_PairOpt_t sn_opt_pair(uint32_t x);
 srx_opt_t sn_opt_pair_val(uint32_t x);
 uint32_t sn_shift_mod_bump(uint32_t x, uint32_t bit);
+int64_t sn_signed_eval(int8_t a, int32_t b, int64_t c);
 int main(void) {
     if (sn_add2(19ULL, 23ULL) != 42ULL) return 1;
     if (sn_sum_to(100ULL) != 5050ULL) return 2;
@@ -803,6 +818,9 @@ int main(void) {
     }
     if (sn_shift_mod_bump(5u, 3u) != 9u) return 59;
     if (sn_shift_mod_bump(5u, 20u) != 0u) return 60;
+    if (sn_signed_eval(10, 4, 2) != 9) return 61;
+    if (sn_signed_eval(-10, 4, 2) != 15) return 62;
+    if (sn_signed_eval(1, -20, 5) != 27) return 63;
     return 0;
 }
 "#,
@@ -841,6 +859,7 @@ int main(void) {
                 "s53.c",
                 "s54.c",
                 "s55.c",
+                "s57.c",
                 "harness.c",
             ],
             &check_bin,
@@ -1216,7 +1235,7 @@ int main(void) {
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         let js = format!(
-            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=56;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
+            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=57;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
         );
         let out = Command::new("node")
             .args(["-e", &js])

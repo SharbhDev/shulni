@@ -12,23 +12,23 @@ imports = ["lex", "parse"]
 [[module]]
 name = "emit"
 path = "src/emit.sn"
-sha256 = "9cc696500ca5e49700b6d6e8a9353a21717faf62e28b8b3adde8dad7bbd0f68b"
+sha256 = "9f069c7e8c99937640a72bada0d5c529b99a5405c48790127ea3b5db39200b9e"
 imports = ["lex", "parse"]
 
 [[module]]
 name = "lex"
 path = "src/lex.sn"
-sha256 = "fcb8e3065e113247acd4ce4f2874a4689cd82b144007d72e21f7c6ea75b262c5"
+sha256 = "4be2652bd3e5f826496025e6899cf8b68ae3fddfb3a32f036592bd24d8c1e400"
 imports = []
 
 [[module]]
 name = "parse"
 path = "src/parse.sn"
-sha256 = "295514a314b46341d7fad78d7b59d72a3d5af777f10ccb68bfe9dffe7d63f8d6"
+sha256 = "6b51a0d2bd941256cb17afd6ef4cbd830322343eb5bc75b82fe71274f0218f95"
 imports = ["lex"]
 
 [[module]]
 name = "stage2_core"
 path = "src/lib.sn"
-sha256 = "610d6a76829ff0c128c7e2a8a164d51c58dec7f94250b75d6f7223be06a60f57"
+sha256 = "cd6cec9943d82bf9be127a01739054a84fa94b7d6330606c86347e1ea4d4573b"
 imports = ["check", "emit", "lex", "parse"]

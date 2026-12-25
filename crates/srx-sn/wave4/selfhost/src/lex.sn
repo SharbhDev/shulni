@@ -430,6 +430,18 @@ pub fn scalar_ty_code(len: U32, h: U64) -> U32 ! {} {
     if len == 3 && h == 1465416 {
         return 3
     }
+    if len == 2 && h == 9619 {
+        return 4
+    }
+    if len == 3 && h == 1259226 {
+        return 5
+    }
+    if len == 3 && h == 1259484 {
+        return 6
+    }
+    if len == 3 && h == 1259879 {
+        return 7
+    }
     0
 }
 
