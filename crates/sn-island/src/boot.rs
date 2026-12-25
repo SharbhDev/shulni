@@ -39,10 +39,11 @@ node("sn-f3",err?"Halted":fix?"No Emit":"Bounded Frame",err?"warn":"info");
 node("sn-f4",err?"Rejected":lbl(md).slice(0,22),tone);
 if(sync)history.replaceState(null,"","#preset="+(+pre.value||0)+"&mode="+(+md.value||0));
 };
+const pick=(el,v,d)=>{el.value=v;if(el.selectedIndex<0)el.value=d;};
 const hp=new URLSearchParams(location.hash.slice(1));
-if(hp.has("preset")){const i=+hp.get("preset")||0;if(i>=0&&i<pre.options.length){pre.value=String(i);src.value=presetSrc(i);}}
-if(hp.has("mode"))md.value=hp.get("mode")||"0";
-pre.addEventListener("change",()=>{const i=+pre.value||0;if(i>=0&&i<pre.options.length){src.value=presetSrc(i);run(1);}});
+if(hp.has("preset")){const i=+hp.get("preset");if(Number.isInteger(i)&&i>=0&&i<pre.options.length){pre.value=String(i);src.value=presetSrc(i);}}
+if(hp.has("mode"))pick(md,hp.get("mode")||"0","0");
+pre.addEventListener("change",()=>{const i=+pre.value;if(Number.isInteger(i)&&i>=0&&i<pre.options.length){src.value=presetSrc(i);run(1);}});
 md.addEventListener("change",()=>run(1));
 btn.addEventListener("click",()=>run(1));
 if(cp)cp.addEventListener("click",()=>{
@@ -56,3 +57,15 @@ run(0);
 }catch(e){say("WASM failed ("+(e?.message||"err")+"); static output.","warn");}})();
 }
 "##;
+
+#[cfg(test)]
+mod tests {
+    use super::STUDIO_BOOT_JS;
+
+    #[test]
+    fn hash_preset_and_mode_validation_guards_present_within_budget() {
+        assert!(STUDIO_BOOT_JS.len() < 4096);
+        assert!(STUDIO_BOOT_JS.contains("Number.isInteger(i)"));
+        assert!(STUDIO_BOOT_JS.contains("el.selectedIndex<0"));
+    }
+}
