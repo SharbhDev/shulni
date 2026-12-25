@@ -16,22 +16,123 @@ fn print_usage() {
     );
 }
 
-fn run() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+#[derive(Debug, PartialEq, Eq)]
+enum BridgeCommand {
+    Version,
+    Help,
+    List,
+    ListAde,
+    Check,
+    VerifyAbi,
+    Emit { seam_sel: String, out_dir: PathBuf },
+}
+
+fn parse_cli_args(args: &[String]) -> Result<BridgeCommand, String> {
     let Some(cmd) = args.first().map(String::as_str) else {
-        print_usage();
         return Err("Missing subcommand.".to_owned());
     };
+    let rest = &args[1..];
     match cmd {
         "--version" | "-V" => {
+            if !rest.is_empty() {
+                return Err(format!("Unexpected arguments after '{cmd}'."));
+            }
+            Ok(BridgeCommand::Version)
+        }
+        "--help" | "-h" | "help" => {
+            if !rest.is_empty() {
+                return Err(format!("Unexpected arguments after '{cmd}'."));
+            }
+            Ok(BridgeCommand::Help)
+        }
+        "list" => {
+            if !rest.is_empty() {
+                return Err(format!("Unknown list argument '{}'.", rest[0]));
+            }
+            Ok(BridgeCommand::List)
+        }
+        "list-ade" => {
+            if !rest.is_empty() {
+                return Err(format!("Unknown list-ade argument '{}'.", rest[0]));
+            }
+            Ok(BridgeCommand::ListAde)
+        }
+        "check" => {
+            if !rest.is_empty() {
+                return Err(format!("Unknown check argument '{}'.", rest[0]));
+            }
+            Ok(BridgeCommand::Check)
+        }
+        "verify-abi" => {
+            if !rest.is_empty() {
+                return Err(format!("Unknown verify-abi argument '{}'.", rest[0]));
+            }
+            Ok(BridgeCommand::VerifyAbi)
+        }
+        "emit" => {
+            let mut seam_sel: Option<String> = None;
+            let mut out_dir: Option<PathBuf> = None;
+            let mut i = 0usize;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--seam" => {
+                        if seam_sel.is_some() {
+                            return Err("Duplicate --seam argument.".to_owned());
+                        }
+                        i += 1;
+                        let Some(v) = rest.get(i) else {
+                            return Err("Missing value for --seam.".to_owned());
+                        };
+                        if v.is_empty() {
+                            return Err("--seam requires a non-empty seam name.".to_owned());
+                        }
+                        seam_sel = Some(v.clone());
+                    }
+                    "--out-dir" => {
+                        if out_dir.is_some() {
+                            return Err("Duplicate --out-dir argument.".to_owned());
+                        }
+                        i += 1;
+                        let Some(v) = rest.get(i) else {
+                            return Err("Missing value for --out-dir.".to_owned());
+                        };
+                        if v.is_empty() {
+                            return Err("--out-dir requires a non-empty directory path.".to_owned());
+                        }
+                        out_dir = Some(PathBuf::from(v));
+                    }
+                    other => return Err(format!("Unknown emit argument '{other}'.")),
+                }
+                i += 1;
+            }
+            let Some(out_dir) = out_dir else {
+                return Err("emit requires --out-dir <dir>.".to_owned());
+            };
+            Ok(BridgeCommand::Emit {
+                seam_sel: seam_sel.unwrap_or_else(|| "all".to_owned()),
+                out_dir,
+            })
+        }
+        other => Err(format!("Unknown subcommand '{other}'.")),
+    }
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        print_usage();
+        return Err("Missing subcommand.".to_owned());
+    }
+    match parse_cli_args(&args)? {
+        BridgeCommand::Version => {
             println!("sn-bridge {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        "--help" | "-h" | "help" => {
+        BridgeCommand::Help => {
             print_usage();
             Ok(())
         }
-        "list" => {
+        BridgeCommand::List => {
             for s in schema::canonical_seams() {
                 println!(
                     "{}\t{}\t{}\t{}",
@@ -43,7 +144,7 @@ fn run() -> Result<(), String> {
             }
             Ok(())
         }
-        "list-ade" => {
+        BridgeCommand::ListAde => {
             for c in schema::AdeCrate::ALL {
                 println!(
                     "{}\t{}\t{}\t{}",
@@ -55,7 +156,7 @@ fn run() -> Result<(), String> {
             }
             Ok(())
         }
-        "check" => {
+        BridgeCommand::Check => {
             let seams = schema::canonical_seams();
             let mut all_errs = Vec::new();
             for s in &seams {
@@ -73,7 +174,7 @@ fn run() -> Result<(), String> {
             );
             Ok(())
         }
-        "verify-abi" => {
+        BridgeCommand::VerifyAbi => {
             println!("SRX_ABI_VERSION={}", schema::SRX_ABI_VERSION);
             for s in schema::canonical_seams() {
                 for st in &s.structs {
@@ -86,33 +187,7 @@ fn run() -> Result<(), String> {
             }
             Ok(())
         }
-        "emit" => {
-            let mut seam_sel = "all".to_owned();
-            let mut out_dir: Option<PathBuf> = None;
-            let mut i = 1usize;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--seam" => {
-                        i += 1;
-                        let Some(v) = args.get(i) else {
-                            return Err("Missing value for --seam.".to_owned());
-                        };
-                        seam_sel = v.clone();
-                    }
-                    "--out-dir" => {
-                        i += 1;
-                        let Some(v) = args.get(i) else {
-                            return Err("Missing value for --out-dir.".to_owned());
-                        };
-                        out_dir = Some(PathBuf::from(v));
-                    }
-                    other => return Err(format!("Unknown emit argument '{other}'.")),
-                }
-                i += 1;
-            }
-            let Some(out_dir) = out_dir else {
-                return Err("emit requires --out-dir <dir>.".to_owned());
-            };
+        BridgeCommand::Emit { seam_sel, out_dir } => {
             let seams = schema::canonical_seams();
             let mut emitted_count = 0usize;
             for s in &seams {
@@ -132,7 +207,6 @@ fn run() -> Result<(), String> {
             );
             Ok(())
         }
-        other => Err(format!("Unknown subcommand '{other}'.")),
     }
 }
 
@@ -143,5 +217,64 @@ fn main() -> ExitCode {
             eprintln!("ERROR: {msg}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn zero_arg_subcommands_reject_trailing_arguments() {
+        assert_eq!(parse_cli_args(&args(&["list"])), Ok(BridgeCommand::List));
+        assert_eq!(parse_cli_args(&args(&["check"])), Ok(BridgeCommand::Check));
+        assert_eq!(
+            parse_cli_args(&args(&["verify-abi"])),
+            Ok(BridgeCommand::VerifyAbi)
+        );
+        assert!(parse_cli_args(&args(&["list", "--extra"])).is_err());
+        assert!(parse_cli_args(&args(&["check", "extra"])).is_err());
+        assert!(parse_cli_args(&args(&["verify-abi", "--bogus"])).is_err());
+        assert!(parse_cli_args(&args(&["--version", "extra"])).is_err());
+        assert!(parse_cli_args(&args(&["--help", "extra"])).is_err());
+    }
+
+    #[test]
+    fn emit_rejects_empty_and_duplicate_flags() {
+        assert!(parse_cli_args(&args(&["emit", "--seam", "", "--out-dir", "/tmp/out"])).is_err());
+        assert!(parse_cli_args(&args(&["emit", "--out-dir", ""])).is_err());
+        assert!(
+            parse_cli_args(&args(&[
+                "emit",
+                "--out-dir",
+                "/tmp/a",
+                "--out-dir",
+                "/tmp/b",
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_cli_args(&args(&[
+                "emit",
+                "--seam",
+                "a",
+                "--seam",
+                "b",
+                "--out-dir",
+                "/tmp/out",
+            ]))
+            .is_err()
+        );
+        assert_eq!(
+            parse_cli_args(&args(&["emit", "--seam", "all", "--out-dir", "/tmp/out"])),
+            Ok(BridgeCommand::Emit {
+                seam_sel: "all".to_owned(),
+                out_dir: PathBuf::from("/tmp/out"),
+            })
+        );
     }
 }
