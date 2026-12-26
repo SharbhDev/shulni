@@ -69,6 +69,7 @@ pub fn render_compiler_pipeline_svg() -> &'static str {
 }
 
 pub const MAX_MERMAID_NODES: usize = 250;
+pub const MAX_MERMAID_EDGES: usize = 1_024;
 pub const MAX_MERMAID_BYTES: usize = 32 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,12 +97,19 @@ pub fn sanitize_mermaid_block(raw: &str) -> Option<String> {
             (c.is_control() && c != '\t')
                 || matches!(
                     c,
-                    '\u{202A}'..='\u{202E}'
-                        | '\u{2066}'..='\u{2069}'
-                        | '\u{200E}'
-                        | '\u{200F}'
+                    '\u{00AD}'
+                        | '\u{034F}'
                         | '\u{061C}'
+                        | '\u{115F}'..='\u{1160}'
+                        | '\u{17B4}'..='\u{17B5}'
+                        | '\u{180E}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{2028}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{3164}'
                         | '\u{FEFF}'
+                        | '\u{FFA0}'
+                        | '\u{E0000}'..='\u{E007F}'
                 )
         }) {
             continue;
@@ -237,6 +245,9 @@ pub fn compile_mermaid_layout(src: &str) -> Option<(Vec<LayoutRect>, String)> {
             if i > 0 {
                 for &from in &prev_group {
                     for &to in &cur_group {
+                        if edges.len() >= MAX_MERMAID_EDGES {
+                            return None;
+                        }
                         edges.push(FlowEdge {
                             from,
                             to,
@@ -484,7 +495,8 @@ fn split_edge_segments(line: &str) -> Vec<(bool, &str)> {
     let bytes = line.as_bytes();
 
     while i < bytes.len() {
-        if bytes[i] == b'"' {
+        let ch = line[i..].chars().next().unwrap_or('\0');
+        if ch == '"' {
             in_quote = !in_quote;
             i += 1;
             continue;
@@ -504,6 +516,7 @@ fn split_edge_segments(line: &str) -> Vec<(bool, &str)> {
                 start = i;
                 continue;
             }
+            let mut matched = false;
             for (tok, dashed) in [
                 ("-.->", true),
                 ("==>", false),
@@ -518,11 +531,15 @@ fn split_edge_segments(line: &str) -> Vec<(bool, &str)> {
                     next_dashed = dashed;
                     i += tok.len();
                     start = i;
+                    matched = true;
                     break;
                 }
             }
+            if matched {
+                continue;
+            }
         }
-        i += 1;
+        i += ch.len_utf8();
     }
     let tail = line[start..].trim();
     if !tail.is_empty() {
@@ -688,11 +705,37 @@ mod bidi_control_tests {
 
     #[test]
     fn sanitize_mermaid_block_strips_bidi_bom_and_c1_control_lines() {
-        let input = "flowchart TD\nA[Safe] --> B[Ok]\nC[\u{202e}spoof] --> D\nE[\u{0085}c1] --> F\n\u{feff}G --> H";
+        let input = "flowchart TD\nA[Safe] --> B[Ok]\nC[\u{202e}spoof] --> D\nE[\u{0085}c1] --> F\n\u{feff}G --> H\ncli\u{200b}ck A \"java\u{200b}script:alert(1)\"\nZ[\u{E0001}tag] --> Y";
         let out = sanitize_mermaid_block(input).unwrap_or_default();
         assert!(out.contains("A[Safe] --> B[Ok]"));
         assert!(!out.contains("spoof"));
         assert!(!out.contains("c1"));
         assert!(!out.contains("G --> H"));
+        assert!(!out.contains("script"));
+        assert!(!out.contains("tag"));
+    }
+
+    #[test]
+    fn multibyte_utf8_labels_do_not_panic_and_fanout_edges_are_capped() {
+        let utf8_src = "flowchart LR\nA[Stage · Alpha — C11] --> B[Target → WASM]\n";
+        let Some((rects, svg)) = compile_mermaid_layout(utf8_src) else {
+            panic!("multi-byte UTF-8 flowchart must compile cleanly");
+        };
+        assert_eq!(rects.len(), 2);
+        assert!(svg.contains("Alpha"));
+
+        let lhs = (0..40)
+            .map(|i| format!("L{i}"))
+            .collect::<Vec<_>>()
+            .join(" & ");
+        let rhs = (0..40)
+            .map(|i| format!("R{i}"))
+            .collect::<Vec<_>>()
+            .join(" & ");
+        let huge = format!("flowchart TD\n{lhs} --> {rhs}\n");
+        assert!(
+            compile_mermaid_layout(&huge).is_none(),
+            "quadratic fanout exceeding MAX_MERMAID_EDGES must be rejected"
+        );
     }
 }
