@@ -316,7 +316,21 @@ Run 15 compacted `STDLIB_INDEX_PREFIX` in `crates/srx-sn/src/guide.rs` by removi
 * **Net comparison and root cause:** Combined `pass@repair` dropped to `45.56%` (`-4.44 pp` vs Run 14 `50.00%`, `-6.66 pp` vs Run 13 `52.22%`, `-5.55 pp` vs `14B` `constrained_rust` `51.11%`). Merging separate named YAML keys (`borrows_rule`, `state_rule`, `contracts_rule`, `imports_rule`) into dense prose reduced per-rule adherence: `[MOD_NOT_FOUND]` rose `5` to `13`, `[SN_MEM_02]` rose `2` to `5`, `[SYN_EXPECTED]` rose `3` to `7`, and `staticmut` (`8`), `requires` (`3`), `ensures` (`2`), and `result` (`2`) appeared in `{ body }`.
 * **Run 15 exact diagnostic counts:** `55` `[IR_UNKNOWN_IDENT]` (top: `8` `staticmut`, `7` `reactor`, `6` `CryptoError::UnsupportedSuite`, `4` `Unit`, `4` `SpscRing16`, `3` `requires`, `3` `i`, `3` `PqcEnvelopeHeader::MIN_SIZE`), `13` `[MOD_NOT_FOUND]`, `7` `[SYN_EXPECTED]`, `5` `[SN_MEM_02]`, `5` `[MOD_UNRESOLVED]`, `5` `[IR_UNKNOWN_TYPE]`, `4` `[IR_BAD_TRY]`, `4` `[GEN_UNRESOLVED_TYPE]`, `3` `[IR_UNKNOWN_FN]`, `2` `[SN_MEM_01]`, `1` each of `[SYN_IDENT]`, `[SYN_EXPR]`, `[SN_IR_03]`, `[SN_CONTRACT_FALLBACK_TYPE]`, `[IR_CALL_ARITY]`, `[GEN_CONST_ARG]`.
 
-## 20. Follow-Up Actions
+## 20. Run 16: Compact Named Positive YAML Rules (`1,314` BPE, `14B` GBNF v7)
 
-* Split the dense `syntax`/`contracts`/`imports` prose back into short, named positive-only YAML rule keys while keeping `stdlib-index <= 1,350` BPE tokens.
+Run 16 split the Run 15 prose back into `15` short, individual named positive-only YAML rule keys in `crates/srx-sn/src/guide.rs`, added a `staticmut`/`static` hint in `suggest_unknown_ident_hint`, and added `--backend llama-server` `/tokenize` support for `--count-bpe-only` in `crates/sn-xtask/src/g2.rs`. All `90` trials ran on `llama-server 1.2.0` (`build 13368`) with `over_budget_turns = 0`.
+
+* **Exact `14B` BPE budgets (`12/12` pass via `sn-xtask g2 --backend llama-server --count-bpe-only`):** `stdlib-index = 1,314 / 2,000` (`65.7%`, `-294` tokens vs Run 14 `1,608`), `crypto-index-slice = 174 / 260`, `guide:base = 157`, `guide:slice = 285`, `guide:lease = 331`, `guide:math = 282`, `guide:crypto = 307`, `guide:sys = 126`, `guide:entropy = 269`, `guide:reactor = 384`, `guide:spsc = 261`, `blood-guide-card = 208` (all `/ 400`). `avg_prompt_tokens_turn1 = 1,693.7`. `max_prompt_tokens = 2,457`.
+
+| Model / Arm (Compiler, Backend) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `shulni_with_guide_pull` (`srx-sn`, GBNF v7) | `90` | `84.44%` / `84.44%` | `32.05%` / `44.87%` | `34.44%` `[17.78%, 51.11%]` | `45.56%` `[28.89%, 62.22%]` | `60.00%` / `60.00%` | `2,457` | `2,106.4 s` |
+
+* **Measured gains over Run 15:** Restoring named YAML keys cut `[MOD_NOT_FOUND]` `13` to **`4`** (`-69.2%`, lowest across Runs 10–16), `[IR_UNKNOWN_TYPE]` `5` to **`2`** (`-60.0%`, lowest across Runs 10–16), `staticmut` `8` to `0`, `[GEN_UNRESOLVED_TYPE]` `4` to `0`, `[IR_BAD_TRY]` `4` to `0`, `[SN_MEM_01]` `2` to `0`, `[SN_IR_03]` `1` to `0`, and `[SN_MEM_02]` `5` to `3`. `verifier_pass_1` hit **`84.44%`** (highest recorded on `14B`), `pqc_opacity` rose to **`60.00%` / `60.00%`** (`+20.00 pp` `pass@1` vs Run 14), and combined `pass@1` rose `33.33%` to `34.44%`.
+* **Dominant remaining bottleneck:** Combined `pass@repair` stayed at `45.56%` (`-4.44 pp` vs Run 14 `50.00%`, `-5.55 pp` vs `14B` `constrained_rust` `51.11%`). One cluster dominated `[IR_UNKNOWN_IDENT]`: `reactor` (`17`) plus `block_pools` (`5`) accounted for `22` of `57` errors (`38.6%`).
+* **Run 16 exact diagnostic counts:** `57` `[IR_UNKNOWN_IDENT]` (top: `17` `reactor`, `6` `unimplemented`, `6` `Unit`, `5` `block_pools`, `3` `ring`, `3` `requires`, `2` `operation_count`, `2` `_`), `9` `[IR_UNKNOWN_FN]`, `6` `[SYN_EXPECTED]`, `6` `[MOD_UNRESOLVED]`, `5` `[IR_CALL_ARITY]`, `4` `[MOD_NOT_FOUND]`, `3` `[SYN_EXPR]`, `3` `[SN_MEM_02]`, `3` `[SN_CONTRACT_FALLBACK_TYPE]`, `3` `[IR_BAD_METHOD]`, `2` `[IR_UNKNOWN_TYPE]`, `1` `[SYN_IDENT]`, `1` `[GEN_UNKNOWN_INTERFACE]`.
+
+## 21. Follow-Up Actions
+
+* Add explicit `reactor` / `block_pools` parameter guidance and repair hints to target the `22`-error `guide:reactor` cluster while keeping `stdlib-index <= 1,350` BPE tokens and `guide:reactor <= 400`.
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.

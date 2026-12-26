@@ -43,11 +43,19 @@ effects:
 rules:
   pure_fn: \"pub fn add(x: U32, y: U32) -> U32 ! {} { x + y }\"
   effect_fn: \"@no_trap pub fn read_id(fd: U32) -> U32 ! {Io} requires fd > 0 else 0 ensures result >= 0 { fd }\"
-  syntax: \"All let bindings are mutable; pass state via params or local let; use ! {} when pure or list declared effects before { body }; keep &T/&mut T on pure fns and values or Handle<T> on yielding fns (SN-MEM-02); return empty or bare return for -> Unit, Ok(0) for Result<U32, E>; declare bodyless extern fn with @allow_secret only on extern fn\"
-  contracts: \"Place requires/ensures after ! {...} and before { body } using pure expressions without calls; bind result in ensures; mark @no_trap only when every callee is @no_trap\"
-  imports: \"Standalone .sn files need no use; builtins (primitives, FrameArena, SlabPool, ct_eq) and effects need no use; import only exact listed sn_base::* or sn_sys::* paths one per line; use free fns or match (only Handle<T> has .index()/.generation()/.is_valid()); declare small local struct/enum helpers when no stdlib item matches\"
+  effect_rule: \"Use ! {} when pure or list only declared effects inside ! {...} before { body }\"
+  borrows_rule: \"Keep &T and &mut T on pure (! {}) fns; yielding fns take values or Handle<T> (SN-MEM-02)\"
+  state_rule: \"Pass mutable state as fn params (e.g. r: &mut SpscRing16) or local let bindings; declare every variable\"
+  bindings_rule: \"All let bindings are mutable by default: let x: U64 = 0\"
+  unit_rule: \"Use empty body or bare return for -> Unit; return Result<U32, E> with Ok(0) for status\"
+  contracts_rule: \"Put requires/ensures after ! {...} before { body } using pure expressions without calls; bind result only in ensures\"
+  extern_rule: \"Declare bodyless extern fn; place @allow_secret only on extern fn\"
+  imports_rule: \"Standalone .sn files need no use; builtins (primitives, FrameArena, SlabPool, ct_eq) and effects need no use; import exact sn_base::* or sn_sys::* item paths one per line (e.g. use sn_base::math::trap_add_u64)\"
+  methods_rule: \"Use free fns or match; only Handle<T> has .index(), .generation(), and .is_valid()\"
+  no_trap_rule: \"Mark @no_trap only when every callee is @no_trap\"
+  types_rule: \"Declare small local struct/enum helpers when no listed stdlib item matches\"
   forbidden: [async, await, unsafe, macro, dyn, yield, goto, setjmp]
-  secrets: \"SN-INV-01: Secret<T> bans Clone, Debug, Eq, and indexing; use ct_eq and zeroize; Backend Tier 1 C11 rejects @crypto_leaf\"
+  secrets: \"SN-INV-01: Secret<T> bans Clone, Debug, Eq, indexing; use ct_eq and zeroize; Backend Tier 1 C11 rejects @crypto_leaf\"
 helpers:
   sn-base:
     - \"stdlib/sn-base\"
@@ -1293,6 +1301,10 @@ pub fn suggest_unknown_ident_hint(name: &str) -> Option<String> {
             "Hint: 'requires'/'ensures' clauses go after '! { ... }' and before the function body '{ ... }'."
                 .to_owned(),
         ),
+        "staticmut" | "static" => Some(
+            "Hint: Shulni has no 'static mut' globals; pass mutable state as a '&mut' fn parameter or declare a local 'let' binding."
+                .to_owned(),
+        ),
         _ => {
             let root = name.split("::").next().unwrap_or(name);
             suggest_stdlib_import(root)
@@ -1660,6 +1672,9 @@ mod tests {
 
         let ret_hint = suggest_unknown_fn_hint("returnErr").unwrap_or_default();
         assert!(ret_hint.contains("space after 'return'"));
+
+        let static_hint = suggest_unknown_ident_hint("staticmut").unwrap_or_default();
+        assert!(static_hint.contains("&mut"));
 
         let rules = validate_gbnf_grammar(render_llama_gbnf()).unwrap_or(0);
         assert!(rules >= 35);

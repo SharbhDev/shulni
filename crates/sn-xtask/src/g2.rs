@@ -556,7 +556,8 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
     };
 
     if cfg.count_bpe_only {
-        let bpe = measure_bpe_budgets(&endpoint, &cfg.model, &stdlib_index, &guide_cards)?;
+        let bpe =
+            measure_bpe_budgets(&endpoint, cfg.backend, &cfg.model, &stdlib_index, &guide_cards)?;
         let all_ok = bpe.iter().all(|b| b.ok);
         let out = render_bpe_json(&cfg.model, &bpe);
         if let Some(ref p) = cfg.out_json {
@@ -569,8 +570,8 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    let bpe_items = if cfg.with_bpe && cfg.backend == Backend::Ollama {
-        measure_bpe_budgets(&endpoint, &cfg.model, &stdlib_index, &guide_cards)?
+    let bpe_items = if cfg.with_bpe {
+        measure_bpe_budgets(&endpoint, cfg.backend, &cfg.model, &stdlib_index, &guide_cards)?
     } else {
         Vec::new()
     };
@@ -735,28 +736,78 @@ fn extract_crypto_index_slice(stdlib_index: &str) -> String {
     out
 }
 
-fn count_raw_tokens(endpoint: &Endpoint, model: &str, text: &str) -> Result<u64, String> {
-    let payload = format!(
-        "{{\"model\":\"{}\",\"prompt\":\"{}\",\"raw\":true,\"stream\":false,\"options\":{{\"num_predict\":1}}}}",
-        crate::json_escape(model),
-        crate::json_escape(text),
-    );
-    let body = http_request(endpoint, "POST", "/api/generate", Some(&payload))?;
-    if let Some(err) = json_extract_string(&body, "error") {
-        return Err(format!("Ollama error: {err}"));
+fn parse_llama_tokenize_count(body: &str) -> Result<u64, String> {
+    let key_idx = body
+        .find("\"tokens\"")
+        .ok_or_else(|| "llama-server /tokenize response missing 'tokens' field.".to_owned())?;
+    let after_key = body[key_idx + "\"tokens\"".len()..].trim_start();
+    let after_colon = after_key
+        .strip_prefix(':')
+        .ok_or_else(|| "llama-server /tokenize 'tokens' field missing ':'.".to_owned())?
+        .trim_start();
+    let rest = after_colon
+        .strip_prefix('[')
+        .ok_or_else(|| "llama-server /tokenize 'tokens' field is not an array.".to_owned())?;
+    let end_idx = rest
+        .find(']')
+        .ok_or_else(|| "llama-server /tokenize 'tokens' array is unterminated.".to_owned())?;
+    let inner = rest[..end_idx].trim();
+    if inner.is_empty() {
+        return Ok(0);
     }
-    json_extract_u64(&body, "prompt_eval_count")
-        .ok_or_else(|| "Ollama response missing 'prompt_eval_count'.".to_owned())
+    let mut count = 0u64;
+    for part in inner.split(',') {
+        let tok = part.trim();
+        if tok.is_empty() || tok.parse::<i64>().is_err() {
+            return Err(format!(
+                "llama-server /tokenize returned non-integer token '{tok}'."
+            ));
+        }
+        count = count.saturating_add(1);
+    }
+    Ok(count)
+}
+
+fn count_raw_tokens(
+    endpoint: &Endpoint,
+    backend: Backend,
+    model: &str,
+    text: &str,
+) -> Result<u64, String> {
+    match backend {
+        Backend::Ollama => {
+            let payload = format!(
+                "{{\"model\":\"{}\",\"prompt\":\"{}\",\"raw\":true,\"stream\":false,\"options\":{{\"num_predict\":1}}}}",
+                crate::json_escape(model),
+                crate::json_escape(text),
+            );
+            let body = http_request(endpoint, "POST", "/api/generate", Some(&payload))?;
+            if let Some(err) = json_extract_string(&body, "error") {
+                return Err(format!("Ollama error: {err}"));
+            }
+            json_extract_u64(&body, "prompt_eval_count")
+                .ok_or_else(|| "Ollama response missing 'prompt_eval_count'.".to_owned())
+        }
+        Backend::LlamaServer => {
+            let payload = format!("{{\"content\":\"{}\"}}", crate::json_escape(text));
+            let body = http_request(endpoint, "POST", "/tokenize", Some(&payload))?;
+            if let Some(err) = json_extract_string(&body, "error") {
+                return Err(format!("llama-server error: {err}"));
+            }
+            parse_llama_tokenize_count(&body)
+        }
+    }
 }
 
 fn measure_bpe_budgets(
     endpoint: &Endpoint,
+    backend: Backend,
     model: &str,
     stdlib_index: &str,
     guide_cards: &BTreeMap<String, String>,
 ) -> Result<Vec<BpeItem>, String> {
     let mut out = Vec::new();
-    let idx_tok = count_raw_tokens(endpoint, model, stdlib_index)?;
+    let idx_tok = count_raw_tokens(endpoint, backend, model, stdlib_index)?;
     out.push(BpeItem {
         name: "stdlib-index".to_owned(),
         tokens: idx_tok,
@@ -764,7 +815,7 @@ fn measure_bpe_budgets(
         ok: idx_tok <= STDLIB_INDEX_MAX_TOKENS,
     });
     let crypto_slice = extract_crypto_index_slice(stdlib_index);
-    let crypto_tok = count_raw_tokens(endpoint, model, &crypto_slice)?;
+    let crypto_tok = count_raw_tokens(endpoint, backend, model, &crypto_slice)?;
     out.push(BpeItem {
         name: "crypto-index-slice".to_owned(),
         tokens: crypto_tok,
@@ -773,7 +824,7 @@ fn measure_bpe_budgets(
     });
     for topic in GUIDE_TOPICS {
         if let Some(card) = guide_cards.get(topic) {
-            let tok = count_raw_tokens(endpoint, model, card)?;
+            let tok = count_raw_tokens(endpoint, backend, model, card)?;
             out.push(BpeItem {
                 name: format!("guide:{topic}"),
                 tokens: tok,
@@ -782,7 +833,7 @@ fn measure_bpe_budgets(
             });
         }
     }
-    let blood_tok = count_raw_tokens(endpoint, model, BLOOD_GUIDE_CARD)?;
+    let blood_tok = count_raw_tokens(endpoint, backend, model, BLOOD_GUIDE_CARD)?;
     out.push(BpeItem {
         name: "blood-guide-card".to_owned(),
         tokens: blood_tok,
@@ -2434,5 +2485,15 @@ mod tests {
             assert!(write_output_file(&link, "nope").is_err());
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_llama_tokenize_count_handles_valid_empty_and_malformed() -> Result<(), String> {
+        assert_eq!(parse_llama_tokenize_count("{\"tokens\": [1, 22, 333]}")?, 3);
+        assert_eq!(parse_llama_tokenize_count("{\"tokens\":[]}")?, 0);
+        assert!(parse_llama_tokenize_count("{\"count\": 3}").is_err());
+        assert!(parse_llama_tokenize_count("{\"tokens\": [1, \"x\"]}").is_err());
+        assert!(parse_llama_tokenize_count("{\"tokens\": [1, 2").is_err());
+        Ok(())
     }
 }
