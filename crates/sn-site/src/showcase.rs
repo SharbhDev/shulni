@@ -42,9 +42,9 @@ pub fn render_showcase_page(docs_href: &str, gates_href: &str) -> String {
 <span class=\"status-pill status-pill--accent\">0 B JS &middot; 0 B WASM &middot; Layer A CSS</span>\n\
 <h1>Morph Fidelity Showcase</h1>\n\
 <p class=\"lead\">Select a tier below to transform this page live from <code>F0</code> wireframe terminals to <code>F4</code> frosted glass with radiant orbital glow. No script runs.</p>\n\
+<p class=\"muted\">Single-page preview (resets on navigation).</p>\n\
 <div class=\"showcase-bar\" role=\"group\" aria-label=\"Showcase morph fidelity level\">\n\
 <span class=\"morph-thumb\" aria-hidden=\"true\"></span>\n\
-<label class=\"morph-opt\" for=\"morph-auto\" title=\"Auto adaptive fidelity\">Auto</label>\n\
 <label class=\"morph-opt\" for=\"morph-f0\" title=\"F0 Terminal\">F0</label>\n\
 <label class=\"morph-opt\" for=\"morph-f1\" title=\"F1 Embedded\">F1</label>\n\
 <label class=\"morph-opt\" for=\"morph-f2\" title=\"F2 Flat\">F2</label>\n\
@@ -52,7 +52,6 @@ pub fn render_showcase_page(docs_href: &str, gates_href: &str) -> String {
 <label class=\"morph-opt\" for=\"morph-f4\" title=\"F4 Full\">F4</label>\n\
 </div>\n\
 <p class=\"morph-caption\">\n\
-<span class=\"morph-cap morph-cap--auto\">Auto follows system motion, contrast, and display capabilities.</span>\n\
 <span class=\"morph-cap morph-cap--f0\">F0 Terminal switches to monospace wireframe with 0 px corners, dashed borders, and zero motion.</span>\n\
 <span class=\"morph-cap morph-cap--f1\">F1 Embedded keeps static flat panels for low-power devices.</span>\n\
 <span class=\"morph-cap morph-cap--f2\">F2 Flat disables shadows and glass blur for sharp contrast.</span>\n\

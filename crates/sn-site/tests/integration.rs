@@ -58,8 +58,8 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "assets/site.css missing high-specificity .brand-link .nav-pill-hide rule"
     );
     assert!(
-        site_css.contains("grid-template-columns: auto minmax(0, 1fr) auto"),
-        "assets/site.css missing non-overlapping desktop header grid tracks"
+        site_css.contains("grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr)"),
+        "assets/site.css missing 3-track desktop header grid tracks"
     );
     let contracts_html =
         fs::read_to_string(out.join("learn/contracts/index.html")).map_err(|e| e.to_string())?;
@@ -135,6 +135,23 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
 
     // Bidirectional Trinity cross-links on homepage and llms.txt.
     let home_html = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
+    for band in 1..=5 {
+        assert!(
+            home_html.contains(&format!("data-band=\"{band}\"")),
+            "index.html missing home-band data-band=\"{band}\""
+        );
+    }
+    let main_start = home_html.find("<main").ok_or("missing <main")?;
+    let main_end = home_html[main_start..]
+        .find("</main>")
+        .ok_or("missing </main>")?;
+    let main_slice = &home_html[main_start..main_start + main_end];
+    assert_eq!(
+        main_slice.matches("class=\"home-band\"").count()
+            + main_slice.matches("class=\"home-band ").count(),
+        5,
+        "index.html must contain exactly 5 top-level home-band <section> elements inside <main>"
+    );
     assert!(
         home_html.contains(
             "<meta name=\"theme-color\" media=\"(prefers-color-scheme: dark)\" content=\"#08241A\">"
@@ -710,20 +727,11 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     .map_err(|e| e.to_string())?;
 
     let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
-    assert!(index.contains("name=\"sn-morph\""));
-    assert!(index.contains("id=\"morph-popover\""));
-    assert!(index.contains("popovertarget=\"morph-popover\""));
-    assert!(index.contains("morph-thumb"));
-    for radio in [
-        "id=\"morph-auto\"",
-        "id=\"morph-f0\"",
-        "id=\"morph-f1\"",
-        "id=\"morph-f2\"",
-        "id=\"morph-f3\"",
-        "id=\"morph-f4\"",
-    ] {
-        assert!(index.contains(radio), "missing morph radio {radio}");
-    }
+    assert!(!index.contains("name=\"sn-morph\""));
+    assert!(!index.contains("id=\"morph-popover\""));
+    assert!(index.contains("id=\"density-popover\""));
+    assert!(index.contains("popovertarget=\"density-popover\""));
+    assert!(index.contains("morph-pop-link"));
     assert!(
         sn_site::verify::verify_tier1_no_executable_scripts(
             std::path::Path::new("index.html"),
@@ -745,7 +753,21 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     assert!(!index.contains("role=\"radiogroup\""));
     let showcase =
         fs::read_to_string(out.join("showcase/index.html")).map_err(|e| e.to_string())?;
+    assert!(showcase.contains("name=\"sn-morph\""));
+    assert!(showcase.contains("morph-thumb"));
+    assert!(!showcase.contains("id=\"morph-auto\""));
+    assert!(showcase.contains("id=\"morph-f3\" checked"));
+    for radio in [
+        "id=\"morph-f0\"",
+        "id=\"morph-f1\"",
+        "id=\"morph-f2\"",
+        "id=\"morph-f3\"",
+        "id=\"morph-f4\"",
+    ] {
+        assert!(showcase.contains(radio), "missing morph radio {radio}");
+    }
     for needle in [
+        "Single-page preview (resets on navigation).",
         "Three-Zone Optical Graph",
         "540 Hz",
         "zone-0-demo",
@@ -1149,8 +1171,9 @@ fn minimal_opencode_default_f2_and_density_modes_on_shulni_site() -> Result<(), 
                 .map_err(|e| format!("{label} verify_site: {e}"))?;
         assert_eq!(report.js_file_count, 0);
         let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
-        assert!(index.contains("id=\"morph-auto\" checked"));
-        assert!(!index.contains("id=\"morph-f2\" checked"));
+        assert!(!index.contains("name=\"sn-morph\""));
+        assert!(!index.contains("id=\"morph-auto\""));
+        assert!(index.contains("id=\"density-popover\""));
         assert!(index.contains("name=\"sn-density\""));
         assert!(index.contains("id=\"density-compact\""));
         assert!(index.contains("id=\"density-normal\" checked"));

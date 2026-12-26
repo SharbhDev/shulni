@@ -259,6 +259,16 @@ fn page_shell_with_meta(
         ),
     };
 
+    let morph_radios = if route == "/showcase/" {
+        "<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f0\">\
+<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f1\">\
+<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f2\">\
+<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f3\" checked>\
+<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f4\">\n"
+    } else {
+        ""
+    };
+
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n\
 <meta charset=\"utf-8\">\n\
@@ -290,13 +300,7 @@ fn page_shell_with_meta(
 <input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-auto\" checked>\
 <input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-dark\">\
 <input class=\"theme-radio\" type=\"checkbox\" id=\"sn-cvd\">\
-<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-auto\" checked>\
-<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f0\">\
-<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f1\">\
-<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f2\">\
-<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f3\">\
-<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f4\">\n\
-<input class=\"density-radio\" type=\"radio\" name=\"sn-density\" id=\"density-compact\">\
+{morph_radios}<input class=\"density-radio\" type=\"radio\" name=\"sn-density\" id=\"density-compact\">\
 <input class=\"density-radio\" type=\"radio\" name=\"sn-density\" id=\"density-normal\" checked>\
 <input class=\"density-radio\" type=\"radio\" name=\"sn-density\" id=\"density-comfortable\">\n\
 <div class=\"page-backdrop\" aria-hidden=\"true\"></div>\n\
@@ -304,7 +308,7 @@ fn page_shell_with_meta(
 <a class=\"brand-link\" href=\"{}\"><img src=\"{}\" alt=\"\" width=\"30\" height=\"30\"><span>SHULNI</span><span class=\"status-pill status-pill--info nav-pill-hide\">v{} &middot; {}</span></a>\n\
 <nav class=\"nav-primary\" aria-label=\"Primary\">{nav_links}</nav>\n\
 <div class=\"nav-actions\">\n\
-<button type=\"button\" class=\"morph-trigger\" popovertarget=\"morph-popover\" aria-label=\"Morph fidelity level\"><span class=\"morph-trigger-dot\" aria-hidden=\"true\"></span><span>FX</span><span class=\"morph-trigger-val\" aria-hidden=\"true\"></span></button>\n\
+<button type=\"button\" class=\"density-trigger\" popovertarget=\"density-popover\" aria-label=\"Spacing density\"><span class=\"density-trigger-dot\" aria-hidden=\"true\"></span><span>Density</span><span class=\"density-trigger-val\" aria-hidden=\"true\"></span></button>\n\
 <div class=\"mode-switch\" role=\"group\" aria-label=\"Page preview color mode\">\
 <label class=\"mode-opt\" for=\"sn-mode-light\" title=\"Light mode (page preview)\">{}<span class=\"sr-only\">Light</span></label>\
 <label class=\"mode-opt\" for=\"sn-mode-auto\" title=\"Follow OS color mode\">{}<span class=\"sr-only\">Auto</span></label>\
@@ -324,32 +328,14 @@ fn page_shell_with_meta(
 </div>\
 <label class=\"cvd-toggle mobile-cvd-btn\" for=\"sn-cvd\">{} Colorblind-safe (CVD)</label>\
 </nav>\n\
-<div id=\"morph-popover\" class=\"morph-popover\" popover=\"auto\" aria-label=\"Morph fidelity level\">\
-<div class=\"pop-head\"><strong>Morph Fidelity</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"morph-popover\" popovertargetaction=\"hide\">Esc</button></div>\
-<div class=\"morph-slider\" role=\"group\" aria-label=\"Morph fidelity level\">\
-<span class=\"morph-thumb\" aria-hidden=\"true\"></span>\
-<label class=\"morph-opt\" for=\"morph-auto\" title=\"Auto adaptive fidelity\">Auto</label>\
-<label class=\"morph-opt\" for=\"morph-f0\" title=\"F0 Terminal\">F0</label>\
-<label class=\"morph-opt\" for=\"morph-f1\" title=\"F1 Embedded\">F1</label>\
-<label class=\"morph-opt\" for=\"morph-f2\" title=\"F2 Flat\">F2</label>\
-<label class=\"morph-opt\" for=\"morph-f3\" title=\"F3 Balanced\">F3</label>\
-<label class=\"morph-opt\" for=\"morph-f4\" title=\"F4 Full\">F4</label>\
-</div>\
-<p class=\"morph-caption\">\
-<span class=\"morph-cap morph-cap--auto\">Auto applies F3 Balanced polish and clamps motion, blur, and contrast to system settings.</span>\
-<span class=\"morph-cap morph-cap--f0\">F0 Terminal switches to monospace wireframe with 0 px corners, dashed borders, and zero motion.</span>\
-<span class=\"morph-cap morph-cap--f1\">F1 Embedded keeps static flat panels for low-power devices.</span>\
-<span class=\"morph-cap morph-cap--f2\">F2 Flat uses calm solid surfaces, 1 px hairlines, zero blur, and zero shadows.</span>\
-<span class=\"morph-cap morph-cap--f3\">F3 Balanced combines OpenCode restraint with soft elevation, frosted header, and tactile controls.</span>\
-<span class=\"morph-cap morph-cap--f4\">F4 Full unlocks frosted glass cards, specular highlights, radiant auras, and a finite 280 ms settle pass.</span>\
-</p>\
-<div class=\"pop-head density-head\"><strong>Density</strong></div>\
+<div id=\"density-popover\" class=\"density-popover\" popover=\"auto\" aria-label=\"Spacing density\">\
+<div class=\"pop-head\"><strong>Density</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"density-popover\" popovertargetaction=\"hide\">Esc</button></div>\
 <div class=\"density-slider\" role=\"group\" aria-label=\"Spacing density\">\
 <label class=\"density-opt\" for=\"density-compact\" title=\"Compact spacing\">Compact</label>\
 <label class=\"density-opt\" for=\"density-normal\" title=\"Normal spacing\">Normal</label>\
 <label class=\"density-opt\" for=\"density-comfortable\" title=\"Comfortable spacing\">Comfortable</label>\
 </div>\
-<a class=\"morph-pop-link\" href=\"{}\">Open Interactive Showcase &rarr;</a>\
+<a class=\"morph-pop-link\" href=\"{}\">Morph Fidelity Showcase &rarr;</a>\
 </div>\n\
 <main id=\"content\"><div class=\"container\">\n<!--email_off-->\n{body_html}\n<!--/email_off-->\n</div></main>\n\
 <footer class=\"site-footer\"><!--email_off--><div class=\"footer-cols\">\
@@ -1300,15 +1286,15 @@ fn render_shulni_nx_sections(
     });
 
     format!(
-        "<section class=\"reveal-card nx-section\">\n\
+        "<div class=\"reveal-card nx-section\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">STANDARDIZED COMPILATION FLOW</div><h2>Trace One .sn Module From Effects to C11 and WASI</h2><p class=\"muted\">Shared zero-JavaScript interactive stepper across sharbh.dev, prangri.dev, and shulni.dev.</p></div></div>\n\
-{stepper}\n</section>\n\
-<section class=\"reveal-card nx-section\">\n\
+{stepper}\n</div>\n\
+<div class=\"reveal-card nx-section\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">HEAD-TO-HEAD COMPARISON</div><h2>Unsafe C / GC Runtime vs. Shulni</h2><p class=\"muted\">Toggle Split, Unsafe C / GC, or Shulni Target to compare SRAM, isolation, and patch stability.</p></div></div>\n\
-{compare}\n{gauges}\n</section>\n\
-<section class=\"reveal-card nx-section\">\n\
+{compare}\n{gauges}\n</div>\n\
+<div class=\"reveal-card nx-section\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">PLAIN-ENGLISH FAQ</div><h2>Key Language Questions</h2></div></div>\n\
-{faq}\n{island}\n</section>\n"
+{faq}\n{island}\n</div>\n"
     )
 }
 
@@ -1369,7 +1355,8 @@ fn render_home(
     };
 
     format!(
-        "<section class=\"hero-center\">\n\
+        "<section class=\"home-band\" data-band=\"1\">\n\
+<div class=\"hero-center\">\n\
 <img class=\"hero-mark\" src=\"{}\" alt=\"Shulni Hybrid Wave 5 + Cobra emblem\" width=\"76\" height=\"76\">\n\
 <div class=\"hero-pills\"><span class=\"eyebrow\">{}</span><span class=\"status-pill status-pill--info\"><span class=\"beacon-dot\"></span>v{} &middot; {}</span></div>\n\
 <h1 class=\"gradient-text\">{}</h1>\n\
@@ -1418,16 +1405,18 @@ fn render_home(
 </div></div></div>\
 <p class=\"stage-note\">Build-time verified snapshot from the Shulni compiler. {runtime_note}</p>\
 </div></div>\n\
-</section>\n\
-<section class=\"telemetry-rail\"><div class=\"rail-grid\">\
+</div>\n\
+<div class=\"telemetry-rail\"><div class=\"rail-grid\">\
 <div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">Workspace Crates</span></div>\
 <div class=\"rail-cell\"><span class=\"rail-num\">2</span><span class=\"rail-lbl\">Backends ({})</span></div>\
 <div class=\"rail-cell\"><span class=\"rail-num\">0</span><span class=\"rail-lbl\">unsafe Blocks</span></div>\
 <div class=\"rail-cell\"><span class=\"rail-num\">{drill_count}</span><span class=\"rail-lbl\">Interactive Labs</span></div>\
 <div class=\"rail-cell\"><span class=\"rail-num\">0 B JS</span><span class=\"rail-lbl\">{runtime_lbl}</span></div>\
 <div class=\"rail-cell\"><span class=\"rail-num\">Apache-2.0</span><span class=\"rail-lbl\">Zero Royalties</span></div>\
-</div></section>\n\
-<section>\n\
+</div></div>\n\
+</section>\n\
+<section class=\"home-band\" data-band=\"2\">\n\
+<div>\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">WHY SHULNI</div><h2>Four Guarantees for Edge, UI, and Local AI</h2></div><a class=\"btn\" href=\"{}\">{} Language Reference</a></div>\
 <div class=\"grid grid-2\">\
 <div class=\"card\"><div class=\"eyebrow\">01 &middot; MEMORY AND EFFECTS</div><h3>Arenas, Effects, and 10/10 Self-Host</h3><p class=\"muted\">Lexical arenas and <code>Handle&lt;T&gt;</code> slots replace lifetimes and GC. Wave 4 self-compiles <code>10/10</code> <code>prangri-core</code> kernels with zero hidden state.</p></div>\
@@ -1435,8 +1424,8 @@ fn render_home(
 <div class=\"card\"><div class=\"eyebrow\">03 &middot; VERIFICATION &amp; SECURITY</div><h3>74-Case SMT Gate and PQC Opacity</h3><p class=\"muted\">Verifier soundness covers <code>74</code> case kinds (typed const eval and fallthrough <code>ensures</code>). <code>SN-INV-01</code> isolates secrets with RFC 8439 zeroization and Ed25519 torsion-key checks.</p></div>\
 <div class=\"card\"><div class=\"eyebrow\">04 &middot; DEVELOPER AND AGENT UX</div><h3>Positive G15 Rules and sn-lsp</h3><p class=\"muted\">Positive <code>G15</code> guide rules (<code>Run 12 14B</code> receipt) pair with <code>@fn:k</code> leases and <code>sn-lsp</code> (<code>callHierarchy</code>, <code>typeDefinition</code>, <code>implementation</code>, <code>selectionRange</code>).</p></div>\
 </div>\n\
-</section>\n\
-<section>\n\
+</div>\n\
+<div>\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">{} COMPILER PIPELINE</div><h2>One Typed SSA IR, Deterministic Outputs</h2><p class=\"muted\">Select or hover any stage below. The compiler emits ISO C11, WASI 0.3 modules, and hash-free JSONL diagnostics for local models.</p></div><a class=\"btn\" href=\"{}\">Compile-Fail Tests {}</a></div>\
 <div class=\"pipe-wrap\">\
 <input class=\"pipe-radio\" type=\"radio\" name=\"pipe-sel\" id=\"pipe-all\" checked>\
@@ -1457,8 +1446,10 @@ fn render_home(
 <div class=\"pipe-detail pipe-detail-c11\"><strong>C11 &amp; WASI Backends</strong><p>Emits strict <code>-std=c11 -pedantic-errors</code> code with byte-exact <code>abi/*.h</code> headers alongside WASI 0.3 modules.</p></div>\
 <div class=\"pipe-detail pipe-detail-cas\"><strong>edit-CAS &amp; Local Agents</strong><p>Tracks function epochs with <code>@fn:k</code> leases and emits compact JSONL diagnostics tuned for 7B&ndash;14B local models.</p></div>\
 </div></div>\n\
+</div>\n\
 </section>\n\
-<section>\n\
+<section class=\"home-band\" data-band=\"3\">\n\
+<div>\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">HARDWARE AND VERIFICATION CEILINGS</div><h2>Bounded Targets and Open Gaps</h2></div><a class=\"btn\" href=\"{}\">Budgets and Benchmarks {}</a></div>\
 <div class=\"grid grid-2\">\
 <div class=\"card\"><div class=\"eyebrow\">TARGET BUDGETS</div>\
@@ -1473,11 +1464,22 @@ fn render_home(
 <p class=\"muted\">{} workspace crates enforce <code>#![forbid(unsafe_code)]</code>. Track live spec gaps in <a href=\"https://github.com/SharbhDev/shulni/blob/main/DEFERRED.md\" rel=\"noopener noreferrer\"><code>DEFERRED.md</code></a> and gate evidence in <a href=\"{}\"><code>/gates/</code></a>.</p>\
 <p class=\"muted\">{runtime_note}</p>\
 </div></div>\n\
-</section>\n\
-<section>\n\
+</div>\n\
+<div>\n\
 <div class=\"card\"><div class=\"section-head\"><div><div class=\"eyebrow\">{} INTERACTIVE LABS</div><h2>Test {drill_count} Core Shulni Rules</h2><p class=\"muted\">Play browser-isolated WebGL2 labs on <code>shulni.dev</code> or run pure-CSS self-checks with zero JavaScript.</p></div><a class=\"btn btn-primary\" href=\"{}\">Open {drill_count} Labs {}</a></div></div>\n\
+</div>\n\
+<div>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">VERIFIED COMPILER CAPABILITIES</div><h2>Built Today Across Verification, Depots, and C11 Parity</h2></div></div>\
+<div class=\"grid grid-2\">\
+<div class=\"card\"><div class=\"eyebrow\">01 &middot; STDLIB SEAM PROOFS</div><h3><code>@no_trap</code> Proofs &amp; <code>?</code> Exit Checks</h3><p class=\"muted\">Compile-time no-panic checks across 4/4 stdlib packages fail closed on non-<code>Proved</code> verdicts and enforce <code>ensures</code> at <code>?</code> <code>Err</code> exits.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">02 &middot; SELF-HOST &amp; G15 FIXES</div><h3>Verbatim Self-Compile &amp; <code>srx-sn fix</code></h3><p class=\"muted\">Wave 4 self-compiles <code>lex</code>, <code>math</code>, <code>cas</code>, and <code>stage2/{{parser,emitter,checker}}</code> with 52-sample Tier 1/2 parity. <code>srx-sn fix</code> applies mechanical <code>G15</code> repairs.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">03 &middot; OFFLINE &amp; PQC</div><h3>Air-Gapped Depots &amp; PQC Zeroization</h3><p class=\"muted\">Offline <code>--depot</code>, <code>SN-BUNDLE-V1</code>, and <code>SN-INV-01</code> <code>PQC_ENVELOPE_V2</code> pair with <code>sn-sys</code> X25519/X-Wing/ML-DSA-65 zeroization and weak-key rejection.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">04 &middot; C11 LOWERING &amp; SMT</div><h3>Blood <code>-O3</code> Parity &amp; <code>SARIF 2.1.0</code></h3><p class=\"muted\">Native <code>uint32</code> lowering, <code>G2 Run 4</code> receipts, pure-Rust verifier (<code>cargo xtask verify stdlib --summary</code>), and optional <code>cvc5</code> Lane V2.</p></div>\
+</div>\n\
+</div>\n\
 </section>\n\
-<section>\n\
+<section class=\"home-band\" data-band=\"4\">\n\
+<div>\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA</div><h2>Three Repositories, Clear Boundaries</h2></div><div class=\"btn-row\"><a class=\"btn\" href=\"{}\">Wordmark Lockups</a><a class=\"btn\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh ADE {}</a></div></div>\n\
 <div class=\"home-brand-showcase\">\
 <figure class=\"media-frame\"><a href=\"{brand_href}\"><img src=\"{foundry_url}\" alt=\"Shulni Hybrid Wave 5 emerald cobra foundry sculpture\" width=\"1344\" height=\"756\" loading=\"lazy\"></a><figcaption class=\"media-caption\"><span>Emerald Foundry &middot; Hybrid Wave 5 + Cobra</span><a href=\"{brand_href}\">Brand Studio &rarr;</a></figcaption></figure>\
@@ -1488,19 +1490,11 @@ fn render_home(
 <a class=\"card-link\" href=\"https://prangri.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">UI TOOLKIT &middot; pn</div><h3>Prangri</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">prangri.dev {}</span></a>\
 <div class=\"card card--active\"><div><div class=\"eyebrow\">LANGUAGE &middot; sn / .sn (You Are Here)</div><h3>Shulni</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">shulni.dev</span></div>\
 </div>\n\
-</section>\n\
+</div>\n\
 {pitch_section}\
 {nx_sections}\
-<section>\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">VERIFIED COMPILER CAPABILITIES</div><h2>Built Today Across Verification, Depots, and C11 Parity</h2></div></div>\
-<div class=\"grid grid-2\">\
-<div class=\"card\"><div class=\"eyebrow\">01 &middot; STDLIB SEAM PROOFS</div><h3><code>@no_trap</code> Proofs &amp; <code>?</code> Exit Checks</h3><p class=\"muted\">Compile-time no-panic checks across 4/4 stdlib packages fail closed on non-<code>Proved</code> verdicts and enforce <code>ensures</code> at <code>?</code> <code>Err</code> exits.</p></div>\
-<div class=\"card\"><div class=\"eyebrow\">02 &middot; SELF-HOST &amp; G15 FIXES</div><h3>Verbatim Self-Compile &amp; <code>srx-sn fix</code></h3><p class=\"muted\">Wave 4 self-compiles <code>lex</code>, <code>math</code>, <code>cas</code>, and <code>stage2/{{parser,emitter,checker}}</code> with 52-sample Tier 1/2 parity. <code>srx-sn fix</code> applies mechanical <code>G15</code> repairs.</p></div>\
-<div class=\"card\"><div class=\"eyebrow\">03 &middot; OFFLINE &amp; PQC</div><h3>Air-Gapped Depots &amp; PQC Zeroization</h3><p class=\"muted\">Offline <code>--depot</code>, <code>SN-BUNDLE-V1</code>, and <code>SN-INV-01</code> <code>PQC_ENVELOPE_V2</code> pair with <code>sn-sys</code> X25519/X-Wing/ML-DSA-65 zeroization and weak-key rejection.</p></div>\
-<div class=\"card\"><div class=\"eyebrow\">04 &middot; C11 LOWERING &amp; SMT</div><h3>Blood <code>-O3</code> Parity &amp; <code>SARIF 2.1.0</code></h3><p class=\"muted\">Native <code>uint32</code> lowering, <code>G2 Run 4</code> receipts, pure-Rust verifier (<code>cargo xtask verify stdlib --summary</code>), and optional <code>cvc5</code> Lane V2.</p></div>\
-</div>\n\
 </section>\n\
-<section id=\"quick-start\" class=\"repro-section\"><div class=\"card\"><h2>Quick Start</h2>\
+<section id=\"quick-start\" class=\"home-band repro-section\" data-band=\"5\"><div class=\"card\"><h2>Quick Start</h2>\
 <p class=\"muted\">Build the compiler workspace, check all four stdlib packages, and verify this static site with Rust stable (no Node or npm).</p>\
 <div class=\"code-frame cli-card\"><div class=\"code-head\"><span class=\"code-lang\">shell</span><span class=\"cli-hint\">Click command to select</span></div>\
 <pre><code><span class=\"cli-line\"><span class=\"cli-cmd\">git clone https://github.com/SharbhDev/shulni.git &amp;&amp; cd shulni</span></span>\n\
