@@ -1888,6 +1888,8 @@ fn lookup_export<'a>(
             format!(
                 "Module '{target_mod}' has no item '{item_name}'. Hint: import it from '{path}'."
             )
+        } else if let Some(hint) = crate::guide::suggest_stdlib_variant_hint(item_name) {
+            format!("Module '{target_mod}' has no item '{item_name}'. {hint}")
         } else {
             format!("Module '{target_mod}' has no item '{item_name}'.")
         };

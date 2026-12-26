@@ -1046,7 +1046,7 @@ pub fn lower_and_check_with_config(
                 ex.span,
                 &ex.name,
                 format!(
-                    "Extern function '{}' exposes Secret<T> without '@allow_secret' (SN-INV-01).",
+                    "Extern function '{}' exposes Secret<T> without '@allow_secret' (SN-INV-01). Hint: place '@allow_secret' immediately before 'extern fn'.",
                     ex.name
                 ),
                 FixKind::PqcUnsafe,

@@ -9395,6 +9395,79 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "use sn_base::math\npub fn ok() -> U32 ! {} { 0 }\n",
         "import an exact item",
     );
+    check_pkg_hint(
+        "variant_ring_full",
+        "use sn_sys::spsc::RingFull\npub fn ok() -> U32 ! {} { 0 }\n",
+        "variant of 'RingError'",
+    );
+    check_hint(
+        "requires_as_call",
+        "pub fn f(x: U32) -> U32 ! {} { requires(x > 0)\n x }\n",
+        "not function calls",
+    );
+    check_hint(
+        "ensures_as_call",
+        "pub fn f(x: U32) -> U32 ! {} { ensures(result >= 0)\n x }\n",
+        "not function calls",
+    );
+    check_hint(
+        "bare_ring_full",
+        "pub fn f() -> U32 ! {} { let _x = RingFull\n 0 }\n",
+        "variant of 'RingError'",
+    );
+    check_hint(
+        "extern_allow_secret_hint",
+        "extern fn bad_kem(s: Secret<Bytes>) -> U64 ! {PqcKem}\npub fn ok() -> U32 ! {} { 0 }\n",
+        "place '@allow_secret' immediately before 'extern fn'",
+    );
+    check_hint(
+        "const_generic_hint",
+        "pub fn bad_arr(x: [U8; N]) -> U32 ! {} { 0 }\n",
+        "declare '<const N: U32>'",
+    );
+    Ok(())
+}
+
+#[test]
+fn stdlib_variant_hints_resolve_against_sn_stdlib_packages() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let base_abs = manifest_dir
+        .join("../../stdlib/sn-base")
+        .display()
+        .to_string()
+        .replace('\\', "\\\\");
+    let sys_abs = manifest_dir
+        .join("../../stdlib/sn-sys")
+        .display()
+        .to_string()
+        .replace('\\', "\\\\");
+    let work = temp_dir("stdlib-variant-hints");
+    let src_dir = work.join("src");
+    fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+    let manifest = work.join("sn.toml");
+    fs::write(
+        &manifest,
+        format!(
+            "[package]\nname = \"variant_hints_parity\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\nsn_base = {{ path = \"{base_abs}\" }}\nsn_sys = {{ path = \"{sys_abs}\" }}\n"
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut lib_src = String::new();
+    for (_, _, path) in srx_sn::guide::STDLIB_VARIANT_HINTS {
+        if seen.insert(*path) {
+            lib_src.push_str(&format!("use {path}\n"));
+        }
+    }
+    lib_src.push_str("pub fn ok() -> U32 ! {} {\n");
+    for (idx, (variant, enum_name, _)) in srx_sn::guide::STDLIB_VARIANT_HINTS.iter().enumerate() {
+        lib_src.push_str(&format!("    let _v{idx} = {enum_name}::{variant}\n"));
+    }
+    lib_src.push_str("    0\n}\n");
+    fs::write(src_dir.join("lib.sn"), &lib_src).map_err(|e| e.to_string())?;
+    srx_sn::pkg::check_package(&manifest)
+        .map_err(|e| format!("STDLIB_VARIANT_HINTS failed pkg check: {e:?}\n{lib_src}"))?;
+    let _ = fs::remove_dir_all(&work);
     Ok(())
 }
 

@@ -458,7 +458,9 @@ impl<'a> MonoCtx<'a> {
                     "GEN_CONST_ARG",
                     self.file,
                     span,
-                    format!("Unresolved const generic parameter '{param}' in array length."),
+                    format!(
+                        "Unresolved const generic parameter '{param}' in array length. Hint: declare '<const {param}: U32>' on the fn/struct or use a concrete integer length like '[U8; 32]'."
+                    ),
                     FixKind::Mechanical,
                 ));
                 Ty::Array(Box::new(self.resolve_ty(inner, span, depth)), 0)
@@ -1328,7 +1330,7 @@ impl<'a> MonoCtx<'a> {
                             self.file,
                             *span,
                             format!(
-                                "Unresolved const generic parameter '{p}' in array repeat length."
+                                "Unresolved const generic parameter '{p}' in array repeat length. Hint: declare '<const {p}: U32>' on the fn/struct or use a concrete integer length like '[U8; 32]'."
                             ),
                             FixKind::Mechanical,
                         ));

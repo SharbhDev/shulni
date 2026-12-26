@@ -47,7 +47,7 @@ rules:
   borrows_rule: \"Keep &T and &mut T params on pure (! {}) fns; yielding fns (! {Io|Timer|Task|BlockFfi}) take values or Handle<T> (SN-MEM-02)\"
   bindings_rule: \"All let bindings are mutable by default: write let x: U64 = 0\"
   unit_rule: \"For -> Unit fns use an empty body or bare return; for fallible status return Result<U32, E> with Ok(0)\"
-  contracts_rule: \"Write pure operator, field, and ident expressions inside requires and ensures\"
+  contracts_rule: \"Put requires/ensures AFTER ! {...} and BEFORE { body } (NEVER inside { body } and NEVER as requires(...)); predicates MUST be pure expressions (no calls/methods); result binds ONLY in ensures\"
   extern_rule: \"Declare bodyless extern fn signatures; place @allow_secret only on extern fn\"
   imports_rule: \"Import every stdlib type or fn you name by exact item path one per line (e.g. use sn_base::math::trap_add_u64); builtins (Unit, Bool, U8..U64, I8..I64, F32, F64, Str, Bytes, Option, Result, Handle, Secret, ct_eq, ArenaSlice, FrameArena, SlabPool, LockGuard) need no use\"
   types_rule: \"Declare small local struct/enum/const helpers when not importing from stdlib; use Unit, [T; N], ArenaSlice, and uppercase primitives\"
@@ -63,7 +63,7 @@ helpers:
     - \"slice: ArenaSlice, FrameArena256, SliceError(OutOfMemory|WrongArena|OutOfBounds|SizeOverflow), arr_get, slice_get, arena_new, arena_alloc_zeroed, arena_read_byte, arena_write_byte, arena_reset\"
     - \"lease: SlabPool16, LeaseError(SlabExhausted|StaleGeneration|InvalidSlot|NotLive|NotDraining), LeaseState(Free|Live|Draining), slab_new, slab_acquire, slab_begin_drain, slab_complete_drain, slab_release_live\"
     - \"math: SRX_ABI_VERSION, U64_MAX, U32_MAX, TrapKind(AddOverflow|SubUnderflow|MulOverflow|DivByZero|DivOverflow), trap_add_u64, trap_sub_u64, trap_mul_u64, trap_div_u64, trap_rem_u64, wrap_add_u64, wrap_sub_u64, wrap_mul_u64\"
-    - \"crypto: CryptoSuite, TargetProfile, CryptoError, PqcEnvelopeHeader, validate_suite_for_profile, ct_eq_bytes (Secret<T> and ct_eq are builtins, never import)\"
+    - \"crypto: CryptoSuite, TargetProfile(Host|McuRp2350), CryptoError, PqcEnvelopeHeader, validate_suite_for_profile, ct_eq_bytes (Secret<T> and ct_eq are builtins, never import)\"
   sn-sys:
     - \"stdlib/sn-sys (sn_sys::{spsc,entropy,reactor,vault}, zero-Alloc, sn.lock)\"
     - \"entropy: ConditionedEntropy, SiliconStepping, Sha256, sha256_digest\"
@@ -1304,9 +1304,162 @@ pub fn suggest_unknown_ident_hint(name: &str) -> Option<String> {
         ),
         _ => {
             let root = name.split("::").next().unwrap_or(name);
-            suggest_stdlib_import(root).map(|path| format!("Hint: add 'use {path}'."))
+            suggest_stdlib_import(root)
+                .map(|path| format!("Hint: add 'use {path}'."))
+                .or_else(|| suggest_stdlib_variant_hint(name))
         }
     }
+}
+
+/// Unambiguous verified enum variants from `stdlib/sn-base` and `stdlib/sn-sys`.
+pub const STDLIB_VARIANT_HINTS: &[(&str, &str, &str)] = &[
+    // sn_sys::spsc::RingError
+    ("RingFull", "RingError", "sn_sys::spsc::RingError"),
+    // sn_base::slice::SliceError
+    ("OutOfMemory", "SliceError", "sn_base::slice::SliceError"),
+    ("WrongArena", "SliceError", "sn_base::slice::SliceError"),
+    ("OutOfBounds", "SliceError", "sn_base::slice::SliceError"),
+    ("SizeOverflow", "SliceError", "sn_base::slice::SliceError"),
+    // sn_base::lease::LeaseState
+    ("Free", "LeaseState", "sn_base::lease::LeaseState"),
+    ("Live", "LeaseState", "sn_base::lease::LeaseState"),
+    ("Draining", "LeaseState", "sn_base::lease::LeaseState"),
+    // sn_base::math::TrapKind
+    ("AddOverflow", "TrapKind", "sn_base::math::TrapKind"),
+    ("SubUnderflow", "TrapKind", "sn_base::math::TrapKind"),
+    ("MulOverflow", "TrapKind", "sn_base::math::TrapKind"),
+    ("DivByZero", "TrapKind", "sn_base::math::TrapKind"),
+    ("DivOverflow", "TrapKind", "sn_base::math::TrapKind"),
+    // sn_base::crypto::CryptoSuite
+    (
+        "X25519MlKem768",
+        "CryptoSuite",
+        "sn_base::crypto::CryptoSuite",
+    ),
+    ("XWing", "CryptoSuite", "sn_base::crypto::CryptoSuite"),
+    (
+        "MlDsa65Ed25519Sha512",
+        "CryptoSuite",
+        "sn_base::crypto::CryptoSuite",
+    ),
+    (
+        "SlhDsaVerifyOnly",
+        "CryptoSuite",
+        "sn_base::crypto::CryptoSuite",
+    ),
+    (
+        "XChaCha20Poly1305",
+        "CryptoSuite",
+        "sn_base::crypto::CryptoSuite",
+    ),
+    (
+        "Aes256GcmSivHostOnly",
+        "CryptoSuite",
+        "sn_base::crypto::CryptoSuite",
+    ),
+    // sn_base::crypto::TargetProfile
+    ("Host", "TargetProfile", "sn_base::crypto::TargetProfile"),
+    (
+        "McuRp2350",
+        "TargetProfile",
+        "sn_base::crypto::TargetProfile",
+    ),
+    // sn_base::crypto::CryptoError
+    (
+        "InvalidDomainTag",
+        "CryptoError",
+        "sn_base::crypto::CryptoError",
+    ),
+    (
+        "BufferTooSmall",
+        "CryptoError",
+        "sn_base::crypto::CryptoError",
+    ),
+    (
+        "VerificationFailed",
+        "CryptoError",
+        "sn_base::crypto::CryptoError",
+    ),
+    (
+        "EntropyFault",
+        "CryptoError",
+        "sn_base::crypto::CryptoError",
+    ),
+    (
+        "VaultExhausted",
+        "CryptoError",
+        "sn_base::crypto::CryptoError",
+    ),
+    (
+        "McuSuiteForbidden",
+        "CryptoError",
+        "sn_base::crypto::CryptoError",
+    ),
+    (
+        "DowngradeRejected",
+        "CryptoError",
+        "sn_base::crypto::CryptoError",
+    ),
+    (
+        "InvalidHandle",
+        "CryptoError",
+        "sn_base::crypto::CryptoError",
+    ),
+    (
+        "InvalidEnvelopeVersion",
+        "CryptoError",
+        "sn_base::crypto::CryptoError",
+    ),
+    // sn_sys::reactor
+    (
+        "WfiWfeTickless",
+        "IdleWaitMode",
+        "sn_sys::reactor::IdleWaitMode",
+    ),
+    (
+        "EpollKqueueIocpWait",
+        "IdleWaitMode",
+        "sn_sys::reactor::IdleWaitMode",
+    ),
+    ("Net", "BlockPoolKind", "sn_sys::reactor::BlockPoolKind"),
+    ("Fs", "BlockPoolKind", "sn_sys::reactor::BlockPoolKind"),
+    ("Db", "BlockPoolKind", "sn_sys::reactor::BlockPoolKind"),
+    (
+        "PoolExhausted",
+        "ReactorError",
+        "sn_sys::reactor::ReactorError",
+    ),
+    (
+        "PoolUnderflow",
+        "ReactorError",
+        "sn_sys::reactor::ReactorError",
+    ),
+    // sn_sys::entropy::SiliconStepping
+    (
+        "HostOs",
+        "SiliconStepping",
+        "sn_sys::entropy::SiliconStepping",
+    ),
+    (
+        "Rp2350A2",
+        "SiliconStepping",
+        "sn_sys::entropy::SiliconStepping",
+    ),
+    (
+        "Rp2350A4",
+        "SiliconStepping",
+        "sn_sys::entropy::SiliconStepping",
+    ),
+];
+
+/// Returns an actionable hint when an unambiguous stdlib enum variant is named directly.
+pub fn suggest_stdlib_variant_hint(variant: &str) -> Option<String> {
+    STDLIB_VARIANT_HINTS
+        .iter()
+        .find(|(v, _, _)| *v == variant)
+        .map(|(v, enum_name, path)| {
+            format!("Hint: '{v}' is a variant of '{enum_name}'; add 'use {path}' and write '{enum_name}::{v}'.")
+        })
 }
 
 /// Returns an actionable hint for a call to an unknown function or path.
@@ -1336,6 +1489,10 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
         ),
         "unimplemented" | "todo" => Some(
             "Hint: Shulni has no 'unimplemented'; return a concrete value or 'Err(...)'."
+                .to_owned(),
+        ),
+        "requires" | "ensures" => Some(
+            "Hint: 'requires'/'ensures' are contract clauses placed after '! { ... }' and before '{ body }', not function calls."
                 .to_owned(),
         ),
         _ => {
