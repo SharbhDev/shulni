@@ -34,6 +34,11 @@ pub fn safe_div(n: U64, d: U64) -> U64 ! {} requires d > 0 else 0 {
 pub fn raw_div(n: U64, d: U64) -> U64 ! {} {
     n / d
 }
+`,
+`@no_trap
+pub fn safe_step(x: U64) -> U64 ! {} requires x < 10 else 0 ensures result > 0 {
+    x + 1
+}
 `
 ];
 const $=i=>document.getElementById(i),s=document.querySelector('script[data-island="studio"]');
@@ -41,10 +46,10 @@ const st=$("studio-status"),out=$("studio-out"),sg=$("studio-stage"),src=$("sn-s
 const say=(m,k)=>{if(st){st.textContent=m;if(k)st.dataset.state=k;}};
 const node=(id,sub,k)=>{const g=$(id),t=$(id+"-sub");if(g&&k)g.dataset.state=k;if(t)t.textContent=sub;};
 const lbl=el=>el&&el.options[el.selectedIndex]?el.options[el.selectedIndex].text:"";
-if(!s||!src||!out||!pre||!md||!btn)say("Controls unavailable; showing static output.","warn");
+if(!s||!src||!out||!pre||!md||!btn)say("Controls unavailable; static output.","warn");
 else{
 const wu=s.dataset.wasmUrl||"",wi=s.dataset.wasmIntegrity||"";
-if(!wu||!wi)say("Integrity metadata unavailable; showing static output.","warn");
+if(!wu||!wi)say("Integrity missing; static output.","warn");
 else(async()=>{try{
 const res=await fetch(wu,{integrity:wi,credentials:"same-origin"});
 if(!res.ok)throw new Error("HTTP "+res.status);
@@ -76,12 +81,12 @@ md.addEventListener("change",()=>run(1));
 btn.addEventListener("click",()=>run(1));
 if(cp)cp.addEventListener("click",()=>{
 run(1);const ok=navigator.clipboard?.writeText;
-if(!ok){say("Copy URL from address bar.","warn");return;}
-navigator.clipboard.writeText(location.href).then(()=>{cp.textContent="Copied";say("Permalink copied.","info");setTimeout(()=>cp.textContent="Copy Permalink",1500);}).catch(()=>say("Copy URL from address bar.","warn"));
+if(!ok){say("Copy URL from bar.","warn");return;}
+navigator.clipboard.writeText(location.href).then(()=>{cp.textContent="Copied";say("Permalink copied.","info");setTimeout(()=>cp.textContent="Copy Permalink",1500);}).catch(()=>say("Copy URL from bar.","warn"));
 });
 if(rs)rs.addEventListener("click",()=>{history.replaceState(null,"",location.pathname+location.search);pre.value="0";md.value="0";src.value=PRESETS[0];run(0);});
 src.addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&e.key==="Enter"){e.preventDefault();run(1);}});
 run(0);
-}catch(e){say("WASM studio failed ("+(e?.message||"error")+"); showing static output.","warn");}})();
+}catch(e){say("WASM failed ("+(e?.message||"err")+"); static output.","warn");}})();
 }
 "##;

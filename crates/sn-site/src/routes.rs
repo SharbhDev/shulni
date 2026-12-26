@@ -2564,6 +2564,7 @@ fn render_studio_page(bundle: &WaveBundle, island_enabled: bool, resolver: &UrlR
 <option value=\"3\">Reject: C11_NO_CRYPTO</option>\
 <option value=\"4\">Seam Contract (@no_trap)</option>\
 <option value=\"5\">Reject: SN_NO_TRAP_VIOLATION</option>\
+<option value=\"6\">Contract: requires + ensures (@no_trap)</option>\
 </select></label>\n\
 <label class=\"sn-studio-field\" for=\"sn-mode\">Output Mode<select id=\"sn-mode\" class=\"sn-studio-select\">\
 <option value=\"0\" selected>Strict ISO C11 (.c)</option>\
@@ -2581,7 +2582,18 @@ fn render_studio_page(bundle: &WaveBundle, island_enabled: bool, resolver: &UrlR
 {flow_svg}\
 <pre id=\"studio-out\" class=\"sn-studio-out\"><code>{}</code></pre>\n\
 <a class=\"btn\" href=\"{}\">Back to Learn Hub</a>\n\
-</div>\n</div>\n",
+</div>\n</div>\n\
+<section class=\"reveal-card\" aria-label=\"Compiler proof cards\">\n\
+<div class=\"eyebrow\"><span class=\"status-pill status-pill--info\">Real Compiler Front-End &middot; SMT Proof Runs Locally</span> &middot; 0 B JS Proof Card</div>\n\
+<h2>Self-Compile, G15 Auto-Fix, and PQC Exclusion</h2>\n\
+<p class=\"muted\">Browser studio runs the pure-Rust <code>srx-sn</code> front-end and C11 emitter directly. Full formal proofs run locally through <code>cargo xtask</code> and <code>srx-sn</code>.</p>\n\
+<div class=\"table-scroll\"><table><thead><tr><th>Proof Track</th><th>Contract</th><th>Local Command / Rule</th></tr></thead><tbody>\
+<tr><td>Self-Compile Determinism</td><td><code>stage1 == stage2</code> verified in Wave 4</td><td>Strict ISO C11 bootstrap parity check</td></tr>\
+<tr><td><code>G15</code> Mechanical Auto-Fix</td><td><code>srx-sn fix</code> repairs <code>let mut</code> and <code>-&gt; ()</code></td><td>Bounded guide rules inside <code>srx-sn</code></td></tr>\
+<tr><td><code>?</code> <code>Err</code>-Exit Postconditions</td><td><code>ensures</code> checked on <code>Err</code> return paths</td><td><code>cargo xtask verify stdlib --summary</code> (optional <code>cvc5</code> Lane V2)</td></tr>\
+<tr><td>PQC Zeroization Boundary</td><td><code>G17.3</code> blocks <code>zeroize</code> / <code>@crypto_leaf</code> in C11</td><td>Emits <code>C11_NO_CRYPTO</code> fail-closed diagnostic</td></tr>\
+</tbody></table></div>\n\
+</section>\n",
         resolver.href("/"),
         resolver.href("/learn/"),
         html_escape(default_src),

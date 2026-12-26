@@ -257,6 +257,16 @@ mod tests {
     }
 
     #[test]
+    fn ensures_no_trap_preset_compiles_in_all_four_modes() {
+        let src = "@no_trap\npub fn safe_step(x: U64) -> U64 ! {} requires x < 10 else 0 ensures result > 0 {\n    x + 1\n}\n";
+        for mode in 0..=3 {
+            let (rc, out, status) = run_snippet(src, mode);
+            assert_eq!(rc, 1, "mode {mode} failed: {out} / {status}");
+            assert!(status.contains("no_trap:1"), "missing no_trap:1: {status}");
+        }
+    }
+
+    #[test]
     fn boot_js_is_event_driven_and_safe() {
         let js = boot::STUDIO_BOOT_JS;
         assert!(js.len() < 4096, "boot.js exceeds 4 KiB raw: {}", js.len());
