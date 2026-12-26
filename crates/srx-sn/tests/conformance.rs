@@ -9232,7 +9232,16 @@ fn g2_llama_gbnf_export_validates_and_matches_cli() -> Result<(), String> {
     assert!(gbnf.contains("fn-attrs ::="));
     assert!(gbnf.contains("type-ident ::= [A-Z] [A-Za-z0-9_]*"));
     assert!(gbnf.contains("type-path ::= type-ident"));
-    assert!(gbnf.contains("method-suffix ::= \".\" (\"index\" | \"generation\" | \"is_valid\" | \"clone\") ws \"(\" ws \")\""));
+    assert!(gbnf.contains(
+        "method-suffix ::= \".\" (\"index\" | \"generation\" | \"is_valid\") ws \"(\" ws \")\""
+    ));
+    assert!(!gbnf.contains("\"clone\""));
+    assert!(gbnf.contains("struct-path ::="));
+    assert!(gbnf.contains("struct-lit ::= struct-path"));
+    assert!(gbnf.contains(
+        "for-stmt ::= \"for\" ws1 ident ws1 \"in\" ws1 ns-expr ws \"..\" ws ns-expr ws block"
+    ));
+    assert!(gbnf.contains("ns-expr ::= ns-logic-or"));
 
     let bin = env!("CARGO_BIN_EXE_srx-sn");
     let out = Command::new(bin)

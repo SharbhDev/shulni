@@ -378,8 +378,8 @@ let-name ::= "m" ("u" ("t" [A-Za-z0-9_]+ | [A-Za-su-z0-9_] [A-Za-z0-9_]* | "") |
 index-assign-stmt ::= ident ("." ident)* hws "[" ws expr ws "]" hws assign-op ws expr
 assign-stmt ::= ident ("." ident)* hws assign-op ws expr
 assign-op ::= "<<=" | ">>=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "="
-while-stmt ::= "while" ws1 expr ws block
-for-stmt ::= "for" ws1 ident ws1 "in" ws1 expr ws ".." ws expr ws block
+while-stmt ::= "while" ws1 ns-expr ws block
+for-stmt ::= "for" ws1 ident ws1 "in" ws1 ns-expr ws ".." ws ns-expr ws block
 return-stmt ::= "return" (hws1 expr)?
 break-stmt ::= "break"
 continue-stmt ::= "continue"
@@ -400,23 +400,39 @@ unary ::= ("-" | "!" | "~" | "&" ws ("mut" ws1)?) ws unary | postfix
 
 postfix ::= primary (ws (try-suffix | method-suffix | field-suffix | index-suffix))*
 try-suffix ::= "?"
-method-suffix ::= "." ("index" | "generation" | "is_valid" | "clone") ws "(" ws ")"
+method-suffix ::= "." ("index" | "generation" | "is_valid") ws "(" ws ")"
 field-suffix ::= "." ident
 index-suffix ::= "[" ws expr ws "]"
 
 primary ::= if-expr | loop-expr | match-expr | call-expr | array-lit | struct-lit | int | string | bool | path-ident | "(" ws expr ws ")"
 
+ns-expr ::= ns-logic-or
+ns-logic-or ::= ns-logic-and (ws "||" ws ns-logic-and)*
+ns-logic-and ::= ns-equality (ws "&&" ws ns-equality)*
+ns-equality ::= ns-comparison (ws ("==" | "!=") ws ns-comparison)*
+ns-comparison ::= ns-bit-or (ws ("<=" | ">=" | "<" | ">") ws ns-bit-or)*
+ns-bit-or ::= ns-bit-xor (ws "|" ws ns-bit-xor)*
+ns-bit-xor ::= ns-bit-and (ws "^" ws ns-bit-and)*
+ns-bit-and ::= ns-shift (ws "&" ws ns-shift)*
+ns-shift ::= ns-additive (ws ("<<" | ">>") ws ns-additive)*
+ns-additive ::= ns-multiplicative (ws ("+" | "-") ws ns-multiplicative)*
+ns-multiplicative ::= ns-unary (ws ("*" | "/" | "%") ws ns-unary)*
+ns-unary ::= ("-" | "!" | "~" | "&" ws ("mut" ws1)?) ws ns-unary | ns-postfix
+ns-postfix ::= ns-primary (ws (try-suffix | method-suffix | field-suffix | index-suffix))*
+ns-primary ::= call-expr | array-lit | int | string | bool | path-ident | "(" ws expr ws ")"
+
 call-expr ::= expr-path ws "(" ws arg-list? ws ")"
 array-lit ::= "[" ws (expr ws ";" ws (int | ident) | arg-list?) ws "]"
 arg-list ::= expr (ws "," ws expr)* (ws ",")?
 
-if-expr ::= "if" ws1 expr ws block (ws "else" ws (if-expr | block))?
+if-expr ::= "if" ws1 ns-expr ws block (ws "else" ws (if-expr | block))?
 loop-expr ::= "loop" ws block
-match-expr ::= "match" ws1 expr ws "{" ws match-arm-list? ws "}"
+match-expr ::= "match" ws1 ns-expr ws "{" ws match-arm-list? ws "}"
 match-arm-list ::= match-arm (ws "," ws match-arm)* (ws ",")?
 match-arm ::= pattern ws "=>" ws expr
 pattern ::= "_" | bool | int | path-ident (ws "(" ws ident ws ")")?
-struct-lit ::= expr-path ws "{" ws field-init-list? ws "}"
+struct-path ::= (ident "::")* type-ident ("::" "<" ws type-list ws ">")?
+struct-lit ::= struct-path ws "{" ws field-init-list? ws "}"
 field-init-list ::= field-init (ws "," ws field-init)* (ws ",")?
 field-init ::= ident ws ":" ws expr
 
