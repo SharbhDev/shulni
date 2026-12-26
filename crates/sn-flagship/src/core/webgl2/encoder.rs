@@ -1,13 +1,14 @@
 //! Multi-pass WebGL2 command buffer encoder batching draws by `MeshId`.
 
+use crate::core::breaker::BreakerGame;
 use crate::core::match3::Match3Game;
 use crate::core::math::{Mat4, TICK_US};
 use crate::core::mesh::{MeshData, build_all_meshes};
 use crate::core::protocol::{
     CMD_FRAME_CAP, CMD_INIT_CAP, CmdOp, FLAGSHIP_ABI_VERSION, FLAGSHIP_MAGIC, FlagshipHeader,
-    GAME_ID_METRO, GAME_ID_VAULT, HEADER_SIZE, InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId,
-    OPT_CVD_SAFE, OPT_HIGH_CONTRAST, OPT_REDUCED_MOTION, OPT_RESTART, RC_INVALID_GAME, RC_OK,
-    RC_OVERFLOW, push_f32, push_mat4, push_u32,
+    GAME_ID_BREAKER, GAME_ID_METRO, GAME_ID_VAULT, HEADER_SIZE, InputState, MAX_AUDIO_EVENTS,
+    MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST, OPT_REDUCED_MOTION, OPT_RESTART,
+    RC_INVALID_GAME, RC_OK, RC_OVERFLOW, push_f32, push_mat4, push_u32,
 };
 
 const ALL_INIT_OPT_FLAGS: u32 = OPT_CVD_SAFE | OPT_HIGH_CONTRAST | OPT_REDUCED_MOTION;
@@ -21,6 +22,7 @@ use crate::core::webgl2::shaders::{
 enum ActiveGame<W: WorldPack> {
     Runner(RunnerGame<W>),
     Match3(Match3Game<W>),
+    Breaker(BreakerGame<W>),
 }
 
 impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
@@ -28,6 +30,7 @@ impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
         match self {
             Self::Runner(g) => g.tick(dt_s, input, audio),
             Self::Match3(g) => g.tick(dt_s, input, audio),
+            Self::Breaker(g) => g.tick(dt_s, input, audio),
         }
     }
 
@@ -35,6 +38,7 @@ impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
         match self {
             Self::Runner(g) => g.build_scene(frame),
             Self::Match3(g) => g.build_scene(frame),
+            Self::Breaker(g) => g.build_scene(frame),
         }
     }
 
@@ -42,6 +46,7 @@ impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
         match self {
             Self::Runner(g) => g.hud(),
             Self::Match3(g) => g.hud(),
+            Self::Breaker(g) => g.hud(),
         }
     }
 
@@ -49,6 +54,7 @@ impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
         match self {
             Self::Runner(g) => g.header_flags(),
             Self::Match3(g) => g.header_flags(),
+            Self::Breaker(g) => g.header_flags(),
         }
     }
 }
@@ -80,6 +86,7 @@ impl<W: WorldPack> FlagshipEngine<W> {
         let game = match game_id {
             GAME_ID_METRO => ActiveGame::Runner(RunnerGame::new(world, utc_day, safe_flags)),
             GAME_ID_VAULT => ActiveGame::Match3(Match3Game::new(world, utc_day, 0, safe_flags)),
+            GAME_ID_BREAKER => ActiveGame::Breaker(BreakerGame::new(world, utc_day, 0, safe_flags)),
             _ => return Err(RC_INVALID_GAME),
         };
         Ok(Self {
@@ -353,7 +360,7 @@ impl<W: WorldPack> FlagshipEngine<W> {
 mod tests {
     use super::*;
     use crate::core::protocol::{AudioCue, IN_LEFT};
-    use crate::core::sim::{Match3Mutator, RunnerMutator, WorldPack};
+    use crate::core::sim::{BreakerMutator, Match3Mutator, RunnerMutator, WorldPack};
 
     #[derive(Clone, Copy)]
     struct TestWorld;
@@ -365,11 +372,17 @@ mod tests {
         fn match3_title(self) -> &'static str {
             "TEST"
         }
+        fn breaker_title(self) -> &'static str {
+            "TEST"
+        }
         fn runner_mutator(self) -> RunnerMutator {
             RunnerMutator::SwitchTracks
         }
         fn match3_mutator(self) -> Match3Mutator {
             Match3Mutator::ContainmentTaint
+        }
+        fn breaker_mutator(self) -> BreakerMutator {
+            BreakerMutator::SecurityGates
         }
         fn runner_bg_fog(self) -> [f32; 3] {
             [0.1; 3]
@@ -414,6 +427,9 @@ mod tests {
             "start"
         }
         fn match3_caption_start(self) -> &'static str {
+            "start"
+        }
+        fn breaker_caption_start(self) -> &'static str {
             "start"
         }
         fn runner_easter_egg_label(self) -> &'static str {

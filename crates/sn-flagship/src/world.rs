@@ -1,6 +1,6 @@
 //! Shulni-specific `WorldPack` (`forge` foundry runner + `crucible` 8x8 Match-3).
 
-use crate::core::sim::{Match3Mutator, RunnerMutator, WorldPack};
+use crate::core::sim::{BreakerMutator, Match3Mutator, RunnerMutator, WorldPack};
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -15,12 +15,20 @@ impl WorldPack for ShulniWorld {
         "ALLOY CRUCIBLE"
     }
 
+    fn breaker_title(self) -> &'static str {
+        "FORGE ANVIL"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
 
     fn match3_mutator(self) -> Match3Mutator {
         Match3Mutator::ConveyorIngot
+    }
+
+    fn breaker_mutator(self) -> BreakerMutator {
+        BreakerMutator::MoltenSlag
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -99,6 +107,10 @@ impl WorldPack for ShulniWorld {
 
     fn match3_caption_start(self) -> &'static str {
         "Drag or tap adjacent ingots. Clear crucible seals and beat the heat target."
+    }
+
+    fn breaker_caption_start(self) -> &'static str {
+        "Move mouse/touch or Arrows/AD. Space/click launches molten ball or lasers."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

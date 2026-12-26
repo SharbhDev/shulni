@@ -31,7 +31,7 @@ const hasL=!!gl.getExtension("OES_texture_float_linear");
 const useRgbm=(hasF&&hasL)?0:1;
 let ex=null,mem=null,act=0,opt=matchMedia("(prefers-reduced-motion:reduce)").matches?{OPT_REDUCED_MOTION}:0;
 let muted=false,ac=null,raf=0,last=0,lost=false,running=false,bakeMs=0,dprCap=Math.min(devicePixelRatio||1,1.75),shSz=1024;
-let fSamples=[],selCell=null,dragStart=null,shareLine="",lastPtr=[0,0],cellSwap=[0,0,0,0],stageReq=0,padPrev=0;
+let fSamples=[],selCell=null,dragStart=null,shareLine="",lastPtr=[0,0],cellSwap=[0,0,0,0],stageReq=0,padPrev=0,keysHeld=0;
 let progs=[],meshes=[],instBuf=null,fboSh=null,texSh=null,fboSc=null,texSc=null,depSc=null,fboCp=null,texCp=null,fboB0=null,texB0=null,fboB1=null,texB1=null;
 let texA=null,texN=null,texE=null,fullW=960,fullH=540,vA=0;
 function mkProg(vs,fs){{
@@ -214,7 +214,8 @@ function stepFrame(ts){{
   }}
   pollPad();
   const ip=ex.flagship_input_ptr(),dv=new DataView(mem.buffer,ip,64);
-  dv.setUint32(0,act|stageReq,true);dv.setUint32(4,opt,true);
+  const aOut=act|stageReq|(gid===3?keysHeld:0);
+  dv.setUint32(0,aOut,true);dv.setUint32(4,opt,true);
   dv.setFloat32(8,lastPtr[0],true);dv.setFloat32(12,lastPtr[1],true);
   dv.setUint8(16,cellSwap[0]);dv.setUint8(17,cellSwap[1]);dv.setUint8(18,cellSwap[2]);dv.setUint8(19,cellSwap[3]);
   dv.setUint8(21,selCell?selCell[0]:255);dv.setUint8(22,selCell?selCell[1]:255);
@@ -235,8 +236,8 @@ function queueSwap(a,b){{if(Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])===1){{cellSw
 function bindInput(){{
   const kb=e=>{{
     const k=e.key.toLowerCase();
-    if(k==="arrowleft"||k==="a")act|={IN_LEFT};
-    else if(k==="arrowright"||k==="d")act|={IN_RIGHT};
+    if(k==="arrowleft"||k==="a"){{act|={IN_LEFT};keysHeld|={IN_LEFT};}}
+    else if(k==="arrowright"||k==="d"){{act|={IN_RIGHT};keysHeld|={IN_RIGHT};}}
     else if(k==="arrowup"||k==="w"||k===" ")act|={IN_JUMP};
     else if(k==="arrowdown"||k==="s")act|={IN_ROLL};
     else if(k==="b")act|={IN_BOARD};
@@ -245,8 +246,19 @@ function bindInput(){{
     else return;
     e.preventDefault();
   }};
+  const ku=e=>{{
+    const k=e.key.toLowerCase();
+    if(k==="arrowleft"||k==="a")keysHeld&=~{IN_LEFT};
+    else if(k==="arrowright"||k==="d")keysHeld&=~{IN_RIGHT};
+  }};
   addEventListener("keydown",kb);
+  addEventListener("keyup",ku);
+  addEventListener("blur",()=>{{keysHeld=0;}});
+  cv.addEventListener("pointermove",e=>{{
+    if(gid===3){{const r=cv.getBoundingClientRect();lastPtr=[((e.clientX-r.left)/Math.max(1,r.width))*2-1,1];}}
+  }});
   cv.addEventListener("pointerdown",e=>{{
+    if(gid===3){{const r=cv.getBoundingClientRect();lastPtr=[((e.clientX-r.left)/Math.max(1,r.width))*2-1,1];act|={IN_JUMP};return;}}
     dragStart={{x:e.clientX,y:e.clientY,cell:gid===2?gridCell(e):null}};
   }});
   cv.addEventListener("pointerup",e=>{{

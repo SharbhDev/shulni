@@ -25,12 +25,25 @@ pub enum Match3Mutator {
     MirrorBeams,
 }
 
+/// Repo-owned mechanical mutator for the 3D Brick-Breaker arena.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BreakerMutator {
+    /// Sharbh `breaker`: armored steel gates and capacitor bricks that split balls.
+    SecurityGates,
+    /// Shulni `anvil`: molten slag bricks that ignite piercing balls (4.5s).
+    MoltenSlag,
+    /// Prangri `shatter`: optical crystal prisms that split balls into twin rays.
+    RefractSplit,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
     fn match3_title(self) -> &'static str;
+    fn breaker_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
+    fn breaker_mutator(self) -> BreakerMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -46,6 +59,7 @@ pub trait WorldPack: Copy {
     fn match3_taint_color(self) -> [f32; 3];
     fn runner_caption_start(self) -> &'static str;
     fn match3_caption_start(self) -> &'static str;
+    fn breaker_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 
