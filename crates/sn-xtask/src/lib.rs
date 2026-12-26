@@ -15,6 +15,7 @@ pub mod site;
 pub mod sn_diff;
 pub mod verify;
 
+use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,44 @@ use std::path::{Path, PathBuf};
 const MAX_VERSION_FILE_BYTES: u64 = 64 * 1024;
 const MAX_WALK_DEPTH: usize = 64;
 const MAX_WALK_ENTRIES: usize = 32_768;
+
+const fn is_invisible_or_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+pub(crate) fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\u{007F}' || ('\u{0080}'..='\u{009F}').contains(&c) => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c if is_invisible_or_bidi(c) => {
+                let mut buf = [0u16; 2];
+                for unit in c.encode_utf16(&mut buf) {
+                    let _ = write!(out, "\\u{unit:04x}");
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
 
 #[cfg(unix)]
 pub(crate) const fn unix_o_nofollow() -> i32 {
@@ -400,5 +439,14 @@ mod lib_hardening_tests {
             ));
         }
         Ok(())
+    }
+
+    #[test]
+    fn json_escape_encodes_rfc8259_controls_bidi_and_tags() {
+        let escaped = json_escape("a\"\\\n\r\t\x00\x1b\u{007F}\u{0085}\u{2028}\u{202E}\u{E0001}b");
+        assert_eq!(
+            escaped,
+            "a\\\"\\\\\\n\\r\\t\\u0000\\u001b\\u007f\\u0085\\u2028\\u202e\\udb40\\udc01b"
+        );
     }
 }

@@ -258,6 +258,33 @@ enum YieldFinish {
     Jump(usize),
 }
 
+fn sanitize_c11_line_directive_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for ch in path.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c if c.is_control()
+                || matches!(
+                    c,
+                    '\u{00AD}'
+                        | '\u{061C}'
+                        | '\u{180E}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{2028}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{FEFF}'
+                        | '\u{E0000}'..='\u{E007F}'
+                ) =>
+            {
+                out.push('_');
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Emits strict ISO C11 source, tracked `<crate>.h` header, and YAML source map.
 pub fn emit_c11(module: &ModuleIr, crate_name: &str) -> Result<C11Artifacts, Vec<Diagnostic>> {
     emit_c11_with_options(module, crate_name, C11Options::default())
@@ -590,10 +617,7 @@ pub fn emit_c11_with_options(
             .unwrap_or(0)
             .saturating_add(1);
         if options.emit_line_directives {
-            let escaped_path = module
-                .module_path
-                .replace('\\', "\\\\")
-                .replace('"', "\\\"");
+            let escaped_path = sanitize_c11_line_directive_path(&module.module_path);
             let _ = writeln!(
                 proto_and_impls,
                 "#line {} \"{escaped_path}\"",
@@ -5063,5 +5087,21 @@ mod tests {
         assert!(write_artifacts(&artifacts, &out_dir, &sym_abi, "fresh").is_err());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn c11_line_directive_path_blocks_preprocessor_injection() {
+        let raw = "src/a.sn\n#include \"/etc/passwd\"\r\0\u{202E}\"\\";
+        let sanitized = sanitize_c11_line_directive_path(raw);
+        assert!(!sanitized.contains('\n'));
+        assert!(!sanitized.contains('\r'));
+        assert!(!sanitized.contains('\0'));
+        assert!(!sanitized.contains('\u{202E}'));
+        assert!(sanitized.contains("\\\\"));
+        assert!(sanitized.contains("\\\""));
+        assert_eq!(
+            sanitized,
+            "src/a.sn_#include \\\"/etc/passwd\\\"___\\\"\\\\"
+        );
     }
 }

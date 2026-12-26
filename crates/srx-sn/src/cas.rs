@@ -1266,37 +1266,23 @@ pub fn format_diagnostic_jsonl(
     handle: &str,
     check_ms: u64,
 ) -> String {
+    let safe_file = inspect::scrub_secret_text(&diag.file);
     let safe_msg = inspect::scrub_secret_text(&diag.message);
     let safe_delta = inspect::scrub_secret_text(&diag.delta);
     format!(
         "{{\"ep\":{epoch},\"h\":\"{}\",\"op\":\"err\",\"code\":\"{}\",\"loc\":\"{}:{}:{}\",\"fn\":\"{}\",\"msg\":\"{}\",\"fix_kind\":\"{}\",\"auto_fixable\":{},\"requires_human_approval\":{},\"delta\":\"{}\",\"check_ms\":{check_ms}}}",
-        json_escape(handle),
-        json_escape(&diag.code),
-        json_escape(&diag.file),
+        inspect::json_escape(handle),
+        inspect::json_escape(&diag.code),
+        inspect::json_escape(&safe_file),
         diag.span.line,
         diag.span.col,
-        json_escape(&diag.fn_name),
-        json_escape(&safe_msg),
+        inspect::json_escape(&diag.fn_name),
+        inspect::json_escape(&safe_msg),
         diag.fix_kind.as_str(),
         diag.fix_kind.auto_fixable(),
         diag.fix_kind.requires_human_approval(),
-        json_escape(&safe_delta),
+        inspect::json_escape(&safe_delta),
     )
-}
-
-fn json_escape(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -1434,5 +1420,34 @@ mod tests {
             },
         );
         assert!(bytes_only.len() < 4 || bytes_only.last().is_some_and(|l| l.contains("truncated")));
+    }
+
+    #[test]
+    fn format_diagnostic_jsonl_escapes_controls_bidi_and_scrubs_file_paths() {
+        let diag = Diagnostic {
+            code: "E_TEST".to_owned(),
+            file: "src/\x00\x1b\u{007F}\u{0085}\u{202E}\u{E0001}ghp_1234567890abcdefghijklmnop.sn"
+                .to_owned(),
+            span: Span::single(1, 2),
+            fn_name: "demo".to_owned(),
+            message: "msg".to_owned(),
+            fix_kind: FixKind::Mechanical,
+            delta: String::new(),
+        };
+        let line = format_diagnostic_jsonl(&diag, 1, "@fn:0", 5);
+        assert!(!line.contains('\x00'));
+        assert!(!line.contains('\x1b'));
+        assert!(!line.contains('\u{007F}'));
+        assert!(!line.contains('\u{0085}'));
+        assert!(!line.contains('\u{202E}'));
+        assert!(!line.contains('\u{E0001}'));
+        assert!(!line.contains("ghp_1234567890abcdefghijklmnop"));
+        assert!(line.contains("\\u0000"));
+        assert!(line.contains("\\u001b"));
+        assert!(line.contains("\\u007f"));
+        assert!(line.contains("\\u0085"));
+        assert!(line.contains("\\u202e"));
+        assert!(line.contains("\\udb40\\udc01"));
+        assert!(line.contains("[REDACTED"));
     }
 }

@@ -253,15 +253,15 @@ impl Verdict {
         let safe_cex = scrub_k_inv_12(&self.cex, MAX_CEX_LEN);
         format!(
             "{{\"h\":\"{}\",\"fn\":\"{}\",\"verdict\":\"{}\",\"valid_samples\":{},\"total_samples\":{},\"verify_ms\":{},\"target\":\"{}\",\"compiler\":\"{}\",\"cex\":\"{}\"}}",
-            json_escape(&self.handle),
-            json_escape(&self.fn_name),
+            crate::json_escape(&self.handle),
+            crate::json_escape(&self.fn_name),
             self.status,
             self.valid_samples,
             self.total_samples,
             self.verify_ms,
-            json_escape(&self.target_triple),
-            json_escape(&self.compiler),
-            json_escape(&safe_cex),
+            crate::json_escape(&self.target_triple),
+            crate::json_escape(&self.compiler),
+            crate::json_escape(&safe_cex),
         )
     }
 }
@@ -2992,21 +2992,6 @@ fn scrub_k_inv_12(raw: &str, max_len: usize) -> String {
             cut -= 1;
         }
         out.truncate(cut);
-    }
-    out
-}
-
-fn json_escape(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
     }
     out
 }

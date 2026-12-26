@@ -207,7 +207,7 @@ impl Drop for TempDirGuard {
 }
 
 fn json_str(raw: &str) -> String {
-    format!("\"{}\"", crate::g2::json_escape_inner(raw))
+    format!("\"{}\"", crate::json_escape(raw))
 }
 
 fn next_flag_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String, String> {
@@ -1258,7 +1258,7 @@ fn run_g0(repo_root: &Path, args: &[String]) -> Result<(), String> {
     };
 
     let fixture_path = tmp.path().join("bench10k.sn");
-    fs::write(&fixture_path, generate_corpus(10_000, 42))
+    write_atomic_nofollow(&fixture_path, generate_corpus(10_000, 42).as_bytes())
         .map_err(|e| format!("failed writing bench10k.sn: {e}"))?;
 
     for _ in 0..check_warmup {

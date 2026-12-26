@@ -497,7 +497,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         Err(msg) => {
             println!(
                 "{{\"status\":\"unmeasured\",\"reason\":\"{}\"}}",
-                json_escape_inner(&msg)
+                crate::json_escape(&msg)
             );
             return Ok(());
         }
@@ -510,7 +510,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
                 Err(err) => {
                     println!(
                         "{{\"status\":\"unmeasured\",\"reason\":\"{}\"}}",
-                        json_escape_inner(&format!("Ollama unreachable: {err}"))
+                        crate::json_escape(&format!("Ollama unreachable: {err}"))
                     );
                     return Ok(());
                 }
@@ -518,7 +518,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
             if !model_present_in_tags(&tags_body, &cfg.model) {
                 println!(
                     "{{\"status\":\"unmeasured\",\"reason\":\"{}\"}}",
-                    json_escape_inner(&format!(
+                    crate::json_escape(&format!(
                         "Model '{}' not found in local Ollama tags.",
                         cfg.model
                     ))
@@ -530,7 +530,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
             if let Err(err) = http_request(&endpoint, "GET", "/health", None) {
                 println!(
                     "{{\"status\":\"unmeasured\",\"reason\":\"{}\"}}",
-                    json_escape_inner(&format!("llama-server unreachable: {err}"))
+                    crate::json_escape(&format!("llama-server unreachable: {err}"))
                 );
                 return Ok(());
             }
@@ -738,8 +738,8 @@ fn extract_crypto_index_slice(stdlib_index: &str) -> String {
 fn count_raw_tokens(endpoint: &Endpoint, model: &str, text: &str) -> Result<u64, String> {
     let payload = format!(
         "{{\"model\":\"{}\",\"prompt\":\"{}\",\"raw\":true,\"stream\":false,\"options\":{{\"num_predict\":1}}}}",
-        json_escape_inner(model),
-        json_escape_inner(text),
+        crate::json_escape(model),
+        crate::json_escape(text),
     );
     let body = http_request(endpoint, "POST", "/api/generate", Some(&payload))?;
     if let Some(err) = json_extract_string(&body, "error") {
@@ -1194,9 +1194,9 @@ fn run_single_trial(
             Backend::Ollama => {
                 let payload = format!(
                     "{{\"model\":\"{}\",\"system\":\"{}\",\"prompt\":\"{}\",\"stream\":false,\"options\":{{\"seed\":{seed},\"temperature\":{temp:.2},\"num_predict\":512}}}}",
-                    json_escape_inner(model),
-                    json_escape_inner(&sys),
-                    json_escape_inner(&user),
+                    crate::json_escape(model),
+                    crate::json_escape(&sys),
+                    crate::json_escape(&user),
                 );
                 let body = http_request(endpoint, "POST", "/api/generate", Some(&payload))?;
                 if let Some(err) = json_extract_string(&body, "error") {
@@ -1210,15 +1210,15 @@ fn run_single_trial(
             }
             Backend::LlamaServer => {
                 let grammar_field = if let Some(g) = active_grammar {
-                    format!(",\"grammar\":\"{}\"", json_escape_inner(g))
+                    format!(",\"grammar\":\"{}\"", crate::json_escape(g))
                 } else {
                     String::new()
                 };
                 let payload = format!(
                     "{{\"model\":\"{}\",\"messages\":[{{\"role\":\"system\",\"content\":\"{}\"}},{{\"role\":\"user\",\"content\":\"{}\"}}],\"seed\":{seed},\"temperature\":{temp:.2},\"max_tokens\":512{grammar_field}}}",
-                    json_escape_inner(model),
-                    json_escape_inner(&sys),
-                    json_escape_inner(&user),
+                    crate::json_escape(model),
+                    crate::json_escape(&sys),
+                    crate::json_escape(&user),
                 );
                 let body = http_request(endpoint, "POST", "/v1/chat/completions", Some(&payload))?;
                 parse_llama_chat_response(&body)?
@@ -1852,24 +1852,6 @@ fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-pub(crate) fn json_escape_inner(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 16);
-    for ch in raw.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 fn find_json_value_start<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     let needle = format!("\"{key}\"");
     let mut search = json;
@@ -1951,7 +1933,7 @@ fn render_bpe_json(model: &str, items: &[BpeItem]) -> String {
     let _ = write!(
         out,
         "{{\"status\":\"ok\",\"model\":\"{}\",\"items\":[",
-        json_escape_inner(model)
+        crate::json_escape(model)
     );
     for (i, it) in items.iter().enumerate() {
         if i > 0 {
@@ -1960,7 +1942,7 @@ fn render_bpe_json(model: &str, items: &[BpeItem]) -> String {
         let _ = write!(
             out,
             "{{\"name\":\"{}\",\"tokens\":{},\"max_tokens\":{},\"ok\":{}}}",
-            json_escape_inner(&it.name),
+            crate::json_escape(&it.name),
             it.tokens,
             it.max_tokens,
             it.ok
@@ -1983,7 +1965,7 @@ fn render_receipt_json(
         out,
         "{{\"status\":\"ok\",\"suite\":\"{}\",\"model\":\"{}\",\"seeds\":{},\"max_repair_turns\":{},\"wall_ms\":{},\"bpe\":[",
         cfg.suite.as_str(),
-        json_escape_inner(&cfg.model),
+        crate::json_escape(&cfg.model),
         cfg.seeds,
         cfg.max_repair_turns,
         wall_ms
@@ -1995,7 +1977,7 @@ fn render_receipt_json(
         let _ = write!(
             out,
             "{{\"name\":\"{}\",\"tokens\":{},\"max_tokens\":{},\"ok\":{}}}",
-            json_escape_inner(&it.name),
+            crate::json_escape(&it.name),
             it.tokens,
             it.max_tokens,
             it.ok
@@ -2079,8 +2061,8 @@ fn render_receipt_json(
             t.prompt_tokens_max,
             t.eval_tokens_total,
             t.elapsed_ms,
-            json_escape_inner(&t.verifier_detail),
-            json_escape_inner(&t.compiler_detail),
+            crate::json_escape(&t.verifier_detail),
+            crate::json_escape(&t.compiler_detail),
         );
     }
     out.push_str("]}");
