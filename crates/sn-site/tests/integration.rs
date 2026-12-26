@@ -772,8 +772,19 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     assert!(index.contains("id=\"morph-auto\" checked"));
     assert!(index.contains("id=\"morph-popover\""));
     assert!(index.contains("popovertarget=\"morph-popover\""));
-    assert!(index.contains("id=\"density-popover\""));
-    assert!(index.contains("popovertarget=\"density-popover\""));
+    assert!(!index.contains("id=\"density-popover\""));
+    assert!(!index.contains("popovertarget=\"density-popover\""));
+    assert!(!index.contains("class=\"density-trigger\""));
+    let pop_start = index
+        .find("id=\"morph-popover\"")
+        .ok_or("missing #morph-popover")?;
+    let pop_end = index[pop_start..]
+        .find("</div>\n<main")
+        .ok_or("missing end of #morph-popover")?;
+    let pop_slice = &index[pop_start..pop_start + pop_end];
+    assert!(pop_slice.contains("for=\"density-compact\""));
+    assert!(pop_slice.contains("for=\"density-normal\""));
+    assert!(pop_slice.contains("for=\"density-comfortable\""));
     assert!(index.contains("morph-pop-link"));
     assert!(index.contains("assets/prefs.js"));
     assert!(
@@ -1241,7 +1252,10 @@ fn minimal_opencode_default_f2_and_density_modes_on_shulni_site() -> Result<(), 
         let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
         assert!(index.contains("name=\"sn-morph\""));
         assert!(index.contains("id=\"morph-auto\" checked"));
-        assert!(index.contains("id=\"density-popover\""));
+        assert!(index.contains("id=\"morph-popover\""));
+        assert!(index.contains("popovertarget=\"morph-popover\""));
+        assert!(!index.contains("id=\"density-popover\""));
+        assert!(!index.contains("class=\"density-trigger\""));
         assert!(index.contains("name=\"sn-density\""));
         assert!(index.contains("id=\"density-compact\""));
         assert!(index.contains("id=\"density-normal\" checked"));

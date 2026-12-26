@@ -223,7 +223,7 @@ a:hover { color: var(--sn-link-hover); }
 }
 
 .header-inner, .container, .footer-inner {
-  max-width: 1260px; margin: 0 auto; padding-inline: clamp(14px, 3.2vw, 24px);
+  max-width: 1280px; margin: 0 auto; padding-inline: clamp(14px, 3.2vw, 24px);
 }
 .header-inner { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; min-height: 64px; }
 .brand-link {
@@ -232,10 +232,10 @@ a:hover { color: var(--sn-link-hover); }
 }
 .brand-link img { width: 30px; height: 30px; border-radius: var(--sn-r-sm); box-shadow: 0 0 0 1px var(--sn-border-strong); }
 
-.nav-primary { display: none; align-items: center; gap: 0.25rem; }
+.nav-primary { display: none; align-items: center; gap: 0.12rem; }
 .nav-primary a {
-  color: var(--sn-prose); text-decoration: none; font-size: 0.88rem; font-weight: 600;
-  padding: 0.42rem 0.78rem; border-radius: var(--sn-r-sm); white-space: nowrap;
+  color: var(--sn-prose); text-decoration: none; font-size: 0.84rem; font-weight: 600;
+  padding: 0.38rem 0.56rem; border-radius: var(--sn-r-sm); white-space: nowrap;
 }
 .nav-primary a:hover { color: var(--sn-ink); background: var(--sn-elevated); }
 .nav-primary a[aria-current="page"] {
@@ -307,7 +307,7 @@ a:hover { color: var(--sn-link-hover); }
 .nav-icon-btn:hover, .mobile-menu-btn:hover { border-color: var(--sn-border-strong); color: var(--sn-ink); }
 
 @media (max-width: 640px) {
-  .mode-switch, .cvd-toggle, .brand-link .nav-pill-hide, .status-pill.nav-pill-hide { display: none; }
+  .nav-actions .mode-switch, .nav-actions .cvd-toggle, .brand-link .nav-pill-hide, .status-pill.nav-pill-hide { display: none; }
 }
 @media (max-width: 1220px) {
   .brand-link .nav-pill-hide, .status-pill.nav-pill-hide { display: none; }
@@ -996,21 +996,7 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 .pitch-audio { width: 100%; max-width: 640px; }
 .pitch-links { margin: 1rem 0 0; font-size: 0.9rem; line-height: 1.6; }
 
-/* --- Layer A Pure-CSS Adaptive Fidelity & Global Density Popover --- */
-.density-trigger {
-  display: inline-flex; align-items: center; justify-content: center; gap: 0.34rem;
-  height: 34px; padding: 0 0.66rem; border-radius: var(--sn-r-ctrl);
-  border: 1px solid var(--sn-border); background: var(--sn-panel);
-  color: var(--sn-muted); font-family: var(--sn-font-mono); font-size: 0.72rem; font-weight: 700;
-  cursor: pointer; white-space: nowrap;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
-}
-.density-trigger:hover { color: var(--sn-ink); border-color: var(--sn-border-strong); background: var(--sn-elevated); }
-.density-trigger-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--sn-accent); flex-shrink: 0; }
-.density-trigger-val { color: var(--sn-ink); }
-:root:has(#density-compact:checked) .density-trigger-val::after { content: "Compact"; }
-:root:has(#density-normal:checked) .density-trigger-val::after { content: "Normal"; }
-:root:has(#density-comfortable:checked) .density-trigger-val::after { content: "Comfortable"; }
+/* --- Layer A Pure-CSS Adaptive Fidelity & Density Popover --- */
 .morph-trigger {
   display: inline-flex; align-items: center; gap: 0.35rem;
   height: 36px; padding: 0 0.7rem;
@@ -1028,8 +1014,7 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 :root:has(#morph-f3:checked) .morph-trigger-val::after { content: "F3"; }
 :root:has(#morph-f4:checked) .morph-trigger-val::after { content: "F4"; }
 :root:has(#morph-f5:checked) .morph-trigger-val::after { content: "F5"; }
-.morph-popover,
-.density-popover { width: min(320px, calc(100vw - 24px)); margin: 72px 12px auto auto; }
+.morph-popover { width: min(320px, calc(100vw - 24px)); margin: 72px 12px auto auto; }
 .morph-auto-row {
   display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
   margin: 0.35rem 0 0.55rem;
@@ -1174,7 +1159,6 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 :root:has(#morph-f0:checked) .card-link:hover,
 :root:has(#morph-f0:checked) .btn:hover { transform: none; box-shadow: none; }
 :root:has(#morph-f0:checked) .btn-primary { box-shadow: none; border: 1px solid var(--sn-accent); }
-:root:has(#morph-f0:checked) .density-trigger-dot { border-radius: 0; background: var(--sn-muted); }
 
 /* F1 Embedded / Low-Power SBC: tight 2-4 px corners, flat recessed panels, zero backdrop/motion */
 :root:has(#morph-f1:checked) {
@@ -1214,8 +1198,7 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 :root:has(#morph-f2:checked) .nav-icon-btn,
 :root:has(#morph-f2:checked) .mobile-menu-btn,
 :root:has(#morph-f2:checked) .mode-switch,
-:root:has(#morph-f2:checked) .cvd-toggle,
-:root:has(#morph-f2:checked) .density-trigger { height: 32px; border-radius: var(--sn-r-sm); transform: none; }
+:root:has(#morph-f2:checked) .cvd-toggle { height: 32px; border-radius: var(--sn-r-sm); transform: none; }
 :root:has(#morph-f2:checked) .gradient-text,
 :root:has(#morph-f2:checked) .mega-stat { background: none; -webkit-text-fill-color: currentColor; color: var(--sn-ink); }
 :root:has(#morph-f2:checked) .hero-mark { box-shadow: none; border: 1px solid var(--sn-border); border-radius: var(--sn-r-md); }
@@ -1303,18 +1286,12 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 16px -6px var(--sn-accent-glow);
 }
 :root:has(#morph-f4:checked) .morph-trigger,
-:root:has(#morph-f5:checked) .morph-trigger,
-:root:has(#morph-f4:checked) .density-trigger,
-:root:has(#morph-f5:checked) .density-trigger {
+:root:has(#morph-f5:checked) .morph-trigger {
   border-color: var(--sn-border-strong); color: var(--sn-ink);
   box-shadow: 0 0 18px -6px var(--sn-accent-glow);
 }
 :root:has(#morph-f4:checked) .morph-trigger-dot,
-:root:has(#morph-f5:checked) .morph-trigger-dot,
-:root:has(#morph-f4:checked) .density-trigger-dot,
-:root:has(#morph-f5:checked) .density-trigger-dot { box-shadow: 0 0 8px var(--sn-accent); }
-:root:has(#morph-f4:checked) .density-popover,
-:root:has(#morph-f5:checked) .density-popover { background: var(--sn-elevated); }
+:root:has(#morph-f5:checked) .morph-trigger-dot { box-shadow: 0 0 8px var(--sn-accent); }
 @media (prefers-reduced-motion: reduce) {
   :root:has(#morph-f4:checked) .forge-beam::before,
   :root:has(#morph-f5:checked) .forge-beam::before { animation: none; }
@@ -1483,7 +1460,7 @@ th, td { padding: var(--sn-cell-pad); }
   .bar-fill, .pipe-pkt { animation: none; }
 }
 @media (pointer: coarse) {
-  .btn, .btn-sm, .filter-pill, .mode-opt, .density-opt, .morph-opt, .morph-auto-pill, .morph-trigger, .density-trigger,
+  .btn, .btn-sm, .filter-pill, .mode-opt, .density-opt, .morph-opt, .morph-auto-pill, .morph-trigger,
   .stage-tab, .eff-pill, .pipe-pill {
     min-height: 44px; min-width: 44px; padding-inline: 0.9rem;
     display: inline-flex; align-items: center; justify-content: center;
