@@ -72,6 +72,7 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, SiteE
 
 pub const PAGE_GZIP_HARD_CAP: usize = 153_600;
 pub const SITE_CSS_GZIP_HARD_CAP: usize = 32_768;
+pub const PREFS_JS_GZIP_HARD_CAP: usize = 1_024;
 pub const GH_PAGES_MAX_BYTES: u64 = 25 * 1024 * 1024;
 pub const LLMS_FULL_MAX_BYTES: usize = 512 * 1024;
 pub const ARCADE_WASM_GZIP_HARD_CAP: usize = 512_000;
@@ -235,11 +236,16 @@ pub fn verify_site_all(
     let mut acc = WalkAcc::default();
     walk_out(out_dir, out_dir, 0, &mut acc)?;
 
+    let mut prefs_js_count = 0usize;
     let mut island_js_rels = Vec::new();
     let mut island_wasm_rels = Vec::new();
     let mut flagship_js_rels = Vec::new();
     let mut flagship_wasm_rels = Vec::new();
     for rel in &acc.js_files {
+        if rel == crate::theme::PREFS_JS_REL {
+            prefs_js_count += 1;
+            continue;
+        }
         if allow_arcade && rel == ARCADE_BOOT_REL {
             continue;
         }
@@ -255,6 +261,12 @@ pub fn verify_site_all(
             "Unexpected .js file '{rel}' in static output."
         )));
     }
+    if prefs_js_count != 1 {
+        return Err(SiteError::SecurityViolation(format!(
+            "Expected exactly 1 assets/prefs.js file, found {prefs_js_count}."
+        )));
+    }
+    verify_prefs_js_asset(out_dir)?;
     for rel in &acc.wasm_files {
         if allow_arcade && rel == ARCADE_WASM_REL {
             continue;
@@ -509,10 +521,11 @@ pub fn verify_site_all(
             )));
         }
         if target == SiteTarget::GhPages
-            && !lower.contains("http-equiv=\"content-security-policy\"")
+            && (!lower.contains("http-equiv=\"content-security-policy\"")
+                || !lower.contains("script-src 'self'"))
         {
             return Err(SiteError::SecurityViolation(format!(
-                "{}: gh-pages HTML missing <meta http-equiv=\"Content-Security-Policy\">.",
+                "{}: gh-pages HTML missing <meta http-equiv=\"Content-Security-Policy\"> with script-src 'self'.",
                 path.display()
             )));
         }
@@ -697,7 +710,7 @@ fn verify_cloudflare_headers_all(
         .map(|(_, l)| l.join("\n"))
         .ok_or_else(|| SiteError::SecurityViolation("_headers missing '/*' section.".to_owned()))?;
     for required in [
-        "script-src 'none'",
+        "script-src 'self'",
         "font-src 'self'",
         "frame-ancestors 'none'",
         "form-action 'none'",
@@ -706,6 +719,13 @@ fn verify_cloudflare_headers_all(
         if !global.contains(required) {
             return Err(SiteError::SecurityViolation(format!(
                 "_headers '/*' missing required directive '{required}'."
+            )));
+        }
+    }
+    for forbidden in ["'unsafe-inline'", "'unsafe-eval'", "'wasm-unsafe-eval'"] {
+        if global.contains(forbidden) {
+            return Err(SiteError::SecurityViolation(format!(
+                "_headers '/*' must not contain '{forbidden}'."
             )));
         }
     }
@@ -937,6 +957,105 @@ fn verify_content_addressed_asset(
     Ok(())
 }
 
+fn verify_prefs_js_asset(out_dir: &Path) -> Result<(), SiteError> {
+    let prefs_path = out_dir.join(crate::theme::PREFS_JS_REL);
+    let prefs_bytes = read_regular_bytes_capped(&prefs_path, 65_536)?;
+    let prefs_gz = deterministic_gzip_len(&prefs_bytes)?;
+    if prefs_gz > PREFS_JS_GZIP_HARD_CAP {
+        return Err(SiteError::BudgetExceeded(format!(
+            "assets/prefs.js gzip size {prefs_gz} B exceeds {PREFS_JS_GZIP_HARD_CAP} B cap."
+        )));
+    }
+    let prefs_text = std::str::from_utf8(&prefs_bytes).map_err(|_| {
+        SiteError::SecurityViolation("assets/prefs.js must be valid UTF-8.".to_owned())
+    })?;
+    if prefs_text != crate::theme::PREFS_JS {
+        return Err(SiteError::SecurityViolation(
+            "assets/prefs.js does not match canonical embedded source.".to_owned(),
+        ));
+    }
+    for forbidden in [
+        "fetch(",
+        "XMLHttpRequest",
+        "WebSocket",
+        "eval(",
+        "Function(",
+        "innerHTML",
+        "outerHTML",
+        "document.write",
+        "http://",
+        "https://",
+        "document.cookie",
+    ] {
+        if prefs_text.contains(forbidden) {
+            return Err(SiteError::SecurityViolation(format!(
+                "assets/prefs.js must not contain forbidden token '{forbidden}'."
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn strip_exact_prefs_script_tag(html: &str) -> String {
+    let expected_sri = crate::theme::prefs_js_sri();
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut offset = 0usize;
+    let mut stripped = false;
+    while let Some(rel) = lower[offset..].find("<script") {
+        let start = offset + rel;
+        let rest_raw = &html[start..];
+        let rest_low = &lower[start..];
+        let Some(open_end) = rest_raw.find('>') else {
+            break;
+        };
+        let Some(close_rel) = rest_low[open_end + 1..].find("</script>") else {
+            break;
+        };
+        let end = start + open_end + 1 + close_rel + "</script>".len();
+        let open_tag = &rest_raw[..=open_end];
+        let body = rest_raw[open_end + 1..open_end + 1 + close_rel].trim();
+        let is_exact_prefs = !stripped
+            && body.is_empty()
+            && !open_tag.to_ascii_lowercase().contains(" on")
+            && open_tag.contains(&format!("integrity=\"{expected_sri}\""))
+            && open_tag.contains("crossorigin=\"anonymous\"")
+            && open_tag
+                .split("src=\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next())
+                .is_some_and(|src| {
+                    if src.contains("://") || src.starts_with("//") || src.contains('#') {
+                        return false;
+                    }
+                    let (path_part, query_ok) = match src.split_once('?') {
+                        Some((p, q)) => (
+                            p,
+                            q.strip_prefix("v=").is_some_and(|v| {
+                                !v.is_empty()
+                                    && v.len() <= 16
+                                    && v.bytes().all(|b| b.is_ascii_hexdigit())
+                            }),
+                        ),
+                        None => (src, true),
+                    };
+                    query_ok
+                        && (path_part == "assets/prefs.js"
+                            || path_part == "/assets/prefs.js"
+                            || path_part.ends_with("/assets/prefs.js"))
+                });
+        if is_exact_prefs {
+            out.push_str(&html[offset..start]);
+            stripped = true;
+        } else {
+            out.push_str(&html[offset..end]);
+        }
+        offset = end;
+    }
+    out.push_str(&html[offset..]);
+    out
+}
+
 fn verify_flagship_script_tag(
     out_dir: &Path,
     rel_out: &str,
@@ -945,6 +1064,8 @@ fn verify_flagship_script_tag(
     wasm_rel: &str,
     expected_gid: &str,
 ) -> Result<(), SiteError> {
+    let cleaned = strip_exact_prefs_script_tag(html);
+    let html = cleaned.as_str();
     let lower = html.to_ascii_lowercase();
     let count = lower.matches("<script").count();
     if count != 1 {
@@ -1033,6 +1154,8 @@ fn verify_island_script_tag(
     js_rel: &str,
     wasm_rel: &str,
 ) -> Result<(), SiteError> {
+    let cleaned = strip_exact_prefs_script_tag(html);
+    let html = cleaned.as_str();
     let lower = html.to_ascii_lowercase();
     let count = lower.matches("<script").count();
     if count != 1 {
@@ -1120,6 +1243,8 @@ fn verify_arcade_script_tag(
     html: &str,
     expected_gid: &str,
 ) -> Result<(), SiteError> {
+    let cleaned = strip_exact_prefs_script_tag(html);
+    let html = cleaned.as_str();
     let lower = html.to_ascii_lowercase();
     let count = lower.matches("<script").count();
     if count != 1 {
@@ -1605,10 +1730,13 @@ mod tests {
     }
 }
 
-/// Permit `<script>` on Tier-1 routes strictly when it is an inert `application/ld+json` block.
+/// Permit `<script>` on Tier-1 routes strictly when it is an inert `application/ld+json` block
+/// or the exact SRI-pinned `assets/prefs.js` persistence helper.
 pub fn verify_tier1_no_executable_scripts(path: &Path, html: &str) -> Result<(), SiteError> {
     const OPEN: &str = "<script type=\"application/ld+json\">";
     const CLOSE: &str = "</script>";
+    let cleaned = strip_exact_prefs_script_tag(html);
+    let html = cleaned.as_str();
     let lower = html.to_ascii_lowercase();
     let mut offset = 0usize;
     while let Some(rel) = lower[offset..].find("<script") {

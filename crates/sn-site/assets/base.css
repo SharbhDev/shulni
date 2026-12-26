@@ -1011,22 +1011,62 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 :root:has(#density-compact:checked) .density-trigger-val::after { content: "Compact"; }
 :root:has(#density-normal:checked) .density-trigger-val::after { content: "Normal"; }
 :root:has(#density-comfortable:checked) .density-trigger-val::after { content: "Comfortable"; }
+.morph-trigger {
+  display: inline-flex; align-items: center; gap: 0.35rem;
+  height: 36px; padding: 0 0.7rem;
+  border-radius: var(--sn-r-pill); border: 1px solid var(--sn-border-strong);
+  background: var(--sn-panel); color: var(--sn-ink);
+  font-family: var(--sn-font-mono); font-size: 0.72rem; font-weight: 700;
+  cursor: pointer; white-space: nowrap; transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.morph-trigger:hover { border-color: var(--sn-accent); }
+.morph-trigger-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--sn-accent); }
+.morph-trigger-val::after { content: "AUTO"; }
+:root:has(#morph-f0:checked) .morph-trigger-val::after { content: "F0"; }
+:root:has(#morph-f1:checked) .morph-trigger-val::after { content: "F1"; }
+:root:has(#morph-f2:checked) .morph-trigger-val::after { content: "F2"; }
+:root:has(#morph-f3:checked) .morph-trigger-val::after { content: "F3"; }
+:root:has(#morph-f4:checked) .morph-trigger-val::after { content: "F4"; }
+:root:has(#morph-f5:checked) .morph-trigger-val::after { content: "F5"; }
+.morph-popover,
 .density-popover { width: min(320px, calc(100vw - 24px)); margin: 72px 12px auto auto; }
+.morph-auto-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+  margin: 0.35rem 0 0.55rem;
+}
+.showcase-auto-row { max-width: 520px; margin-top: 1rem; }
+.morph-auto-pill {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 30px; padding: 0 0.85rem;
+  border-radius: var(--sn-r-pill); border: 1px solid var(--sn-border-strong);
+  background: var(--sn-band); color: var(--sn-muted);
+  font-family: var(--sn-font-mono); font-size: 0.72rem; font-weight: 700;
+  cursor: pointer; transition: color 140ms ease, background 140ms ease, border-color 140ms ease;
+}
+.morph-auto-pill:hover { color: var(--sn-ink); border-color: var(--sn-accent); }
+:root:has(#morph-auto:checked) .morph-auto-pill {
+  background: var(--sn-cta-bg); border-color: var(--sn-cta-bg); color: var(--sn-cta-ink);
+}
+:root:has(#morph-auto:focus-visible) .morph-auto-pill { outline: 2px solid var(--sn-focus); outline-offset: 2px; }
+.morph-auto-meta { font-family: var(--sn-font-mono); font-size: 0.72rem; color: var(--sn-muted); }
+.morph-auto-meta strong { color: var(--sn-ink); }
 .morph-slider {
-  position: relative; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+  position: relative; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
   align-items: center; height: 40px; padding: 4px;
   border-radius: var(--sn-r-pill); border: 1px solid var(--sn-border); background: var(--sn-band);
 }
 .morph-thumb {
-  position: absolute; top: 4px; bottom: 4px; left: 4px; width: calc((100% - 8px) / 5);
+  position: absolute; top: 4px; bottom: 4px; left: 4px; width: calc((100% - 8px) / 6);
   border-radius: var(--sn-r-pill); background: var(--sn-cta-bg); pointer-events: none;
-  transition: transform 180ms var(--sn-ease);
+  transition: transform 180ms var(--sn-ease), opacity 140ms ease;
 }
+:root:has(#morph-auto:checked) .morph-thumb { opacity: 0; }
 :root:has(#morph-f0:checked) .morph-thumb { transform: translateX(0%); }
 :root:has(#morph-f1:checked) .morph-thumb { transform: translateX(100%); }
 :root:has(#morph-f2:checked) .morph-thumb { transform: translateX(200%); }
 :root:has(#morph-f3:checked) .morph-thumb { transform: translateX(300%); }
 :root:has(#morph-f4:checked) .morph-thumb { transform: translateX(400%); }
+:root:has(#morph-f5:checked) .morph-thumb { transform: translateX(500%); }
 .morph-opt {
   position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: center;
   height: 30px; border-radius: var(--sn-r-pill); background: transparent;
@@ -1038,7 +1078,8 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 :root:has(#morph-f1:checked) .morph-opt[for="morph-f1"],
 :root:has(#morph-f2:checked) .morph-opt[for="morph-f2"],
 :root:has(#morph-f3:checked) .morph-opt[for="morph-f3"],
-:root:has(#morph-f4:checked) .morph-opt[for="morph-f4"] {
+:root:has(#morph-f4:checked) .morph-opt[for="morph-f4"],
+:root:has(#morph-f5:checked) .morph-opt[for="morph-f5"] {
   background: transparent; color: var(--sn-cta-ink);
 }
 :root:has(#morph-f0:focus-visible) .morph-opt[for="morph-f0"],
@@ -1046,6 +1087,7 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 :root:has(#morph-f2:focus-visible) .morph-opt[for="morph-f2"],
 :root:has(#morph-f3:focus-visible) .morph-opt[for="morph-f3"],
 :root:has(#morph-f4:focus-visible) .morph-opt[for="morph-f4"],
+:root:has(#morph-f5:focus-visible) .morph-opt[for="morph-f5"],
 :root:has(#density-compact:focus-visible) .density-opt[for="density-compact"],
 :root:has(#density-normal:focus-visible) .density-opt[for="density-normal"],
 :root:has(#density-comfortable:focus-visible) .density-opt[for="density-comfortable"] {
@@ -1053,16 +1095,19 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 }
 .morph-caption { margin: 0.7rem 0 0; font-size: 0.8rem; line-height: 1.45; color: var(--sn-muted); }
 .morph-cap { display: none; }
+:root:has(#morph-auto:checked) .morph-cap--auto,
 :root:has(#morph-f0:checked) .morph-cap--f0,
 :root:has(#morph-f1:checked) .morph-cap--f1,
 :root:has(#morph-f2:checked) .morph-cap--f2,
 :root:has(#morph-f3:checked) .morph-cap--f3,
-:root:has(#morph-f4:checked) .morph-cap--f4 { display: inline; }
+:root:has(#morph-f4:checked) .morph-cap--f4,
+:root:has(#morph-f5:checked) .morph-cap--f5 { display: inline; }
 @media (prefers-reduced-motion: reduce) {
   .morph-thumb { transition: none; }
 }
 @supports (backdrop-filter: blur(1px)) {
   @media (prefers-reduced-motion: no-preference) and (prefers-contrast: no-preference) {
+    :root:has(#morph-auto:checked) .site-header::before,
     :root:has(#morph-f3:checked) .site-header::before {
       -webkit-backdrop-filter: blur(12px) saturate(135%); backdrop-filter: blur(12px) saturate(135%);
       background: color-mix(in srgb, var(--sn-header-bg) 86%, transparent);
@@ -1070,15 +1115,25 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
   }
 }
 @media (color-gamut: p3) {
-  :root:has(#morph-f4:checked) .morph-thumb { border-color: color(display-p3 0.35 0.78 0.92 / 0.65); }
+  :root:has(#morph-auto:checked) .morph-trigger,
+  :root:has(#morph-f4:checked) .morph-thumb,
+  :root:has(#morph-f5:checked) .morph-thumb { border-color: color(display-p3 0.35 0.78 0.92 / 0.65); }
 }
 @media (dynamic-range: high) {
-  :root:has(#morph-f4:checked) .morph-slider { box-shadow: 0 0 22px rgba(56, 189, 248, 0.24); }
+  :root:has(#morph-auto:checked) .morph-slider,
+  :root:has(#morph-f4:checked) .morph-slider,
+  :root:has(#morph-f5:checked) .morph-slider { box-shadow: 0 0 22px rgba(56, 189, 248, 0.24); }
 }
 @media (prefers-reduced-motion: reduce), (prefers-contrast: more), (update: slow) {
+  :root:has(#morph-auto:checked) .site-header::before,
   :root:has(#morph-f3:checked) .site-header::before { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--sn-bg); }
+  :root:has(#morph-auto:checked) .page-backdrop::before,
   :root:has(#morph-f3:checked) .page-backdrop::before { display: none; }
+  :root:has(#morph-auto:checked) .forge-beam::before,
   :root:has(#morph-f3:checked) .forge-beam::before { display: none; animation: none; }
+  :root:has(#morph-auto:checked) .card,
+  :root:has(#morph-auto:checked) .card-link,
+  :root:has(#morph-auto:checked) .stage-card,
   :root:has(#morph-f3:checked) .card,
   :root:has(#morph-f3:checked) .card-link,
   :root:has(#morph-f3:checked) .stage-card { box-shadow: none; border-color: var(--sn-border-strong); }
@@ -1175,56 +1230,94 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 :root:has(#morph-f2:checked) .btn-primary { background: var(--sn-accent); color: var(--sn-accent-ink); box-shadow: none; }
 :root:has(#morph-f2:checked) .btn-primary:hover { background: var(--sn-accent-hi); }
 
-/* F4 Full Frosted Glass & Radiant Showcase */
-:root:has(#morph-f4:checked) .page-backdrop { opacity: 1; }
-:root:has(#morph-f4:checked) .page-backdrop::before {
+/* F4 Layered Frosted Glass & F5 Optical Specular Showcase */
+:root:has(#morph-f4:checked) .page-backdrop,
+:root:has(#morph-f5:checked) .page-backdrop { opacity: 1; }
+:root:has(#morph-f4:checked) .page-backdrop::before,
+:root:has(#morph-f5:checked) .page-backdrop::before {
   opacity: 1; height: 880px; filter: saturate(165%) brightness(1.18);
 }
+:root:has(#morph-f5:checked) .page-backdrop::before { filter: saturate(195%) brightness(1.26); }
 @supports (backdrop-filter: blur(1px)) {
-  :root:has(#morph-f4:checked) .site-header::before {
+  :root:has(#morph-f4:checked) .site-header::before,
+  :root:has(#morph-f5:checked) .site-header::before {
     -webkit-backdrop-filter: blur(24px) saturate(190%); backdrop-filter: blur(24px) saturate(190%);
     background: color-mix(in srgb, var(--sn-header-bg) 72%, transparent);
   }
   :root:has(#morph-f4:checked) .card,
   :root:has(#morph-f4:checked) .card-link,
-  :root:has(#morph-f4:checked) .stage-card {
+  :root:has(#morph-f4:checked) .stage-card,
+  :root:has(#morph-f5:checked) .card,
+  :root:has(#morph-f5:checked) .card-link,
+  :root:has(#morph-f5:checked) .stage-card {
     -webkit-backdrop-filter: blur(14px) saturate(150%); backdrop-filter: blur(14px) saturate(150%);
   }
+  :root:has(#morph-f5:checked) .card,
+  :root:has(#morph-f5:checked) .card-link,
+  :root:has(#morph-f5:checked) .stage-card {
+    -webkit-backdrop-filter: blur(20px) saturate(185%); backdrop-filter: blur(20px) saturate(185%);
+  }
 }
-:root:has(#morph-f4:checked) .site-header { border-bottom: 1px solid var(--sn-border-strong); }
+:root:has(#morph-f4:checked) .site-header,
+:root:has(#morph-f5:checked) .site-header { border-bottom: 1px solid var(--sn-border-strong); }
 :root:has(#morph-f4:checked) .card,
 :root:has(#morph-f4:checked) .card-link,
-:root:has(#morph-f4:checked) .stage-card {
+:root:has(#morph-f4:checked) .stage-card,
+:root:has(#morph-f5:checked) .card,
+:root:has(#morph-f5:checked) .card-link,
+:root:has(#morph-f5:checked) .stage-card {
   background: color-mix(in srgb, var(--sn-panel) 84%, transparent);
   border-color: var(--sn-border-strong);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), var(--sn-shadow-lg), 0 0 38px -14px var(--sn-accent-glow);
 }
+:root:has(#morph-f5:checked) .card,
+:root:has(#morph-f5:checked) .card-link,
+:root:has(#morph-f5:checked) .stage-card {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30), var(--sn-shadow-lg), 0 0 54px -10px var(--sn-accent-glow);
+}
 :root:has(#morph-f4:checked) .card:hover,
-:root:has(#morph-f4:checked) .card-link:hover {
+:root:has(#morph-f4:checked) .card-link:hover,
+:root:has(#morph-f5:checked) .card:hover,
+:root:has(#morph-f5:checked) .card-link:hover {
   transform: translateY(-5px) scale(1.01);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), var(--sn-shadow-glow), 0 22px 48px -16px var(--sn-accent-glow);
 }
-:root:has(#morph-f4:checked) .forge-beam { box-shadow: var(--sn-shadow-lg), 0 0 46px -14px var(--sn-accent-glow); }
-:root:has(#morph-f4:checked) .forge-beam::before {
+:root:has(#morph-f4:checked) .forge-beam,
+:root:has(#morph-f5:checked) .forge-beam { box-shadow: var(--sn-shadow-lg), 0 0 46px -14px var(--sn-accent-glow); }
+:root:has(#morph-f4:checked) .forge-beam::before,
+:root:has(#morph-f5:checked) .forge-beam::before {
   opacity: 1; filter: drop-shadow(0 0 14px var(--sn-accent-glow)); animation: orbit-beam 280ms ease-out 1;
 }
 :root:has(#morph-f4:checked) .hero-mark,
-:root:has(#morph-f4:checked) .hero-crest { filter: drop-shadow(0 0 22px var(--sn-accent-glow)); }
-:root:has(#morph-f4:checked) .btn-primary {
+:root:has(#morph-f4:checked) .hero-crest,
+:root:has(#morph-f5:checked) .hero-mark,
+:root:has(#morph-f5:checked) .hero-crest { filter: drop-shadow(0 0 22px var(--sn-accent-glow)); }
+:root:has(#morph-f4:checked) .btn-primary,
+:root:has(#morph-f5:checked) .btn-primary {
   box-shadow: 0 0 0 1px var(--sn-border-strong), 0 14px 36px -8px var(--sn-accent-glow), 0 0 24px -6px var(--sn-accent-soft);
 }
 :root:has(#morph-f4:checked) .status-pill,
-:root:has(#morph-f4:checked) .badge-pill {
+:root:has(#morph-f4:checked) .badge-pill,
+:root:has(#morph-f5:checked) .status-pill,
+:root:has(#morph-f5:checked) .badge-pill {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 16px -6px var(--sn-accent-glow);
 }
-:root:has(#morph-f4:checked) .density-trigger {
+:root:has(#morph-f4:checked) .morph-trigger,
+:root:has(#morph-f5:checked) .morph-trigger,
+:root:has(#morph-f4:checked) .density-trigger,
+:root:has(#morph-f5:checked) .density-trigger {
   border-color: var(--sn-border-strong); color: var(--sn-ink);
   box-shadow: 0 0 18px -6px var(--sn-accent-glow);
 }
-:root:has(#morph-f4:checked) .density-trigger-dot { box-shadow: 0 0 8px var(--sn-accent); }
-:root:has(#morph-f4:checked) .density-popover { background: var(--sn-elevated); }
+:root:has(#morph-f4:checked) .morph-trigger-dot,
+:root:has(#morph-f5:checked) .morph-trigger-dot,
+:root:has(#morph-f4:checked) .density-trigger-dot,
+:root:has(#morph-f5:checked) .density-trigger-dot { box-shadow: 0 0 8px var(--sn-accent); }
+:root:has(#morph-f4:checked) .density-popover,
+:root:has(#morph-f5:checked) .density-popover { background: var(--sn-elevated); }
 @media (prefers-reduced-motion: reduce) {
-  :root:has(#morph-f4:checked) .forge-beam::before { animation: none; }
+  :root:has(#morph-f4:checked) .forge-beam::before,
+  :root:has(#morph-f5:checked) .forge-beam::before { animation: none; }
 }
 
 /* 3-mode density spacing (Compact / Normal / Comfortable) across all morph modes */
@@ -1283,8 +1376,8 @@ th, td { padding: var(--sn-cell-pad); }
 }
 .morph-pop-link:hover { text-decoration: underline; }
 .showcase-bar {
-  position: relative; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
-  align-items: center; max-width: 520px; height: 48px; padding: 4px; margin-top: 1.25rem;
+  position: relative; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
+  align-items: center; max-width: 520px; height: 48px; padding: 4px; margin-top: 0.45rem;
   border-radius: var(--sn-r-pill); border: 1px solid var(--sn-border-strong); background: var(--sn-band);
 }
 .showcase-stage { padding: 1rem; border-radius: var(--sn-r-lg); }
@@ -1292,7 +1385,8 @@ th, td { padding: var(--sn-cell-pad); }
 @media (min-width: 780px) { .showcase-zones { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .zone-card { display: flex; flex-direction: column; gap: 0.55rem; }
 .zone-0-demo,
-:root:has(#morph-f4:checked) .zone-0-demo {
+:root:has(#morph-f4:checked) .zone-0-demo,
+:root:has(#morph-f5:checked) .zone-0-demo {
   background: var(--sn-bg); border: 2px solid var(--sn-danger);
   -webkit-backdrop-filter: none; backdrop-filter: none;
 }
@@ -1389,7 +1483,7 @@ th, td { padding: var(--sn-cell-pad); }
   .bar-fill, .pipe-pkt { animation: none; }
 }
 @media (pointer: coarse) {
-  .btn, .btn-sm, .filter-pill, .mode-opt, .density-opt, .morph-opt, .density-trigger,
+  .btn, .btn-sm, .filter-pill, .mode-opt, .density-opt, .morph-opt, .morph-auto-pill, .morph-trigger, .density-trigger,
   .stage-tab, .eff-pill, .pipe-pill {
     min-height: 44px; min-width: 44px; padding-inline: 0.9rem;
     display: inline-flex; align-items: center; justify-content: center;

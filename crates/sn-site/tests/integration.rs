@@ -40,7 +40,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     })
     .map_err(|e| e.to_string())?;
 
-    assert_eq!(manifest.js_file_count, 0);
+    assert_eq!(manifest.js_file_count, 1);
     assert_eq!(manifest.wasm_file_count, 0);
     assert_eq!(manifest.broken_link_count, 0);
     assert_eq!(manifest.security_header_mode, "http_headers");
@@ -72,8 +72,12 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "learn/contracts/index.html missing --trap-sink=platform"
     );
     assert!(
-        !contracts_html.to_ascii_lowercase().contains("<script"),
-        "learn/contracts/index.html must remain strictly zero-JS"
+        sn_site::verify::verify_tier1_no_executable_scripts(
+            std::path::Path::new("learn/contracts/index.html"),
+            &contracts_html
+        )
+        .is_ok(),
+        "learn/contracts/index.html must only allow SRI-pinned prefs.js and JSON-LD"
     );
     let headers = fs::read_to_string(out.join("_headers")).map_err(|e| e.to_string())?;
     assert!(!headers.contains("https://sharbh.dev"));
@@ -424,7 +428,7 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
-    assert_eq!(gh_manifest.js_file_count, 0);
+    assert_eq!(gh_manifest.js_file_count, 1);
     assert_eq!(gh_manifest.wasm_file_count, 0);
     let _ = fs::remove_dir_all(&gh_out);
 
@@ -442,7 +446,7 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
-    assert_eq!(manifest.js_file_count, 1);
+    assert_eq!(manifest.js_file_count, 2);
     assert_eq!(manifest.wasm_file_count, 1);
     assert!(manifest.arcade_wasm_gzip_bytes.is_some());
     assert!(manifest.arcade_boot_js_gzip_bytes.is_some());
@@ -469,7 +473,13 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
     }
     let learn_html =
         fs::read_to_string(web_out.join("learn/index.html")).map_err(|e| e.to_string())?;
-    assert!(!learn_html.contains("<script"));
+    assert!(
+        sn_site::verify::verify_tier1_no_executable_scripts(
+            std::path::Path::new("learn/index.html"),
+            &learn_html
+        )
+        .is_ok()
+    );
     for url in [
         "https://sharbh.dev/learn/play/",
         "https://prangri.dev/play/",
@@ -703,7 +713,13 @@ fn search_directory_covers_docs_crates_gates_and_g2_with_zero_js() -> Result<(),
     }
     assert!(search.contains("search-match-val"));
     assert!(search.contains("az-strip"));
-    assert!(!search.to_ascii_lowercase().contains("<script"));
+    assert!(
+        sn_site::verify::verify_tier1_no_executable_scripts(
+            std::path::Path::new("search/index.html"),
+            &search
+        )
+        .is_ok()
+    );
 
     let _ = fs::remove_dir_all(&out);
     Ok(())
@@ -727,11 +743,14 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     .map_err(|e| e.to_string())?;
 
     let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
-    assert!(!index.contains("name=\"sn-morph\""));
-    assert!(!index.contains("id=\"morph-popover\""));
+    assert!(index.contains("name=\"sn-morph\""));
+    assert!(index.contains("id=\"morph-auto\" checked"));
+    assert!(index.contains("id=\"morph-popover\""));
+    assert!(index.contains("popovertarget=\"morph-popover\""));
     assert!(index.contains("id=\"density-popover\""));
     assert!(index.contains("popovertarget=\"density-popover\""));
     assert!(index.contains("morph-pop-link"));
+    assert!(index.contains("assets/prefs.js"));
     assert!(
         sn_site::verify::verify_tier1_no_executable_scripts(
             std::path::Path::new("index.html"),
@@ -755,19 +774,19 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
         fs::read_to_string(out.join("showcase/index.html")).map_err(|e| e.to_string())?;
     assert!(showcase.contains("name=\"sn-morph\""));
     assert!(showcase.contains("morph-thumb"));
-    assert!(!showcase.contains("id=\"morph-auto\""));
-    assert!(showcase.contains("id=\"morph-f3\" checked"));
+    assert!(showcase.contains("id=\"morph-auto\" checked"));
     for radio in [
         "id=\"morph-f0\"",
         "id=\"morph-f1\"",
         "id=\"morph-f2\"",
         "id=\"morph-f3\"",
         "id=\"morph-f4\"",
+        "id=\"morph-f5\"",
     ] {
         assert!(showcase.contains(radio), "missing morph radio {radio}");
     }
     for needle in [
-        "Single-page preview (resets on navigation).",
+        "assets/prefs.js",
         "Three-Zone Optical Graph",
         "540 Hz",
         "zone-0-demo",
@@ -777,7 +796,13 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
         assert!(showcase.contains(needle), "missing {needle}");
     }
     assert!(!showcase.contains("role=\"radiogroup\""));
-    assert!(!showcase.to_ascii_lowercase().contains("<script"));
+    assert!(
+        sn_site::verify::verify_tier1_no_executable_scripts(
+            std::path::Path::new("showcase/index.html"),
+            &showcase
+        )
+        .is_ok()
+    );
 
     let _ = fs::remove_dir_all(&out);
     Ok(())
@@ -844,7 +869,7 @@ fn island_studio_airlock_pins_content_addressed_sri_and_blocks_tampering() -> Re
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
-    assert_eq!(def_m.js_file_count, 0);
+    assert_eq!(def_m.js_file_count, 1);
     assert_eq!(def_m.wasm_file_count, 0);
     let def_studio =
         fs::read_to_string(def_out.join("learn/studio/index.html")).map_err(|e| e.to_string())?;
@@ -852,7 +877,13 @@ fn island_studio_airlock_pins_content_addressed_sri_and_blocks_tampering() -> Re
     assert!(def_studio.contains("sn-studio-editor"));
     assert!(def_studio.contains("Seam Contract (@no_trap)"));
     assert!(def_studio.contains("Reject: SN_NO_TRAP_VIOLATION"));
-    assert!(!def_studio.to_ascii_lowercase().contains("<script"));
+    assert!(
+        sn_site::verify::verify_tier1_no_executable_scripts(
+            std::path::Path::new("learn/studio/index.html"),
+            &def_studio
+        )
+        .is_ok()
+    );
     assert!(!def_studio.to_ascii_lowercase().contains("<noscript"));
     let def_headers = fs::read_to_string(def_out.join("_headers")).map_err(|e| e.to_string())?;
     assert!(!def_headers.contains("/learn/studio/*"));
@@ -881,7 +912,7 @@ fn island_studio_airlock_pins_content_addressed_sri_and_blocks_tampering() -> Re
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
-    assert_eq!(m.js_file_count, 1);
+    assert_eq!(m.js_file_count, 2);
     assert_eq!(m.wasm_file_count, 1);
     assert!(out.join("assets/islands").join(&wasm_name).is_file());
     assert!(out.join("assets/islands").join(&boot_name).is_file());
@@ -894,7 +925,13 @@ fn island_studio_airlock_pins_content_addressed_sri_and_blocks_tampering() -> Re
         .is_ok()
     );
     let hub = fs::read_to_string(out.join("learn/index.html")).map_err(|e| e.to_string())?;
-    assert!(!hub.to_ascii_lowercase().contains("<script"));
+    assert!(
+        sn_site::verify::verify_tier1_no_executable_scripts(
+            std::path::Path::new("learn/index.html"),
+            &hub
+        )
+        .is_ok()
+    );
     let studio =
         fs::read_to_string(out.join("learn/studio/index.html")).map_err(|e| e.to_string())?;
     assert!(studio.contains("data-island=\"studio\""));
@@ -963,7 +1000,7 @@ fn home_and_readme_surface_verified_capabilities_and_gate_studio_cta() -> Result
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
-    assert_eq!(gh_m.js_file_count, 0);
+    assert_eq!(gh_m.js_file_count, 1);
     assert_eq!(gh_m.wasm_file_count, 0);
     let gh_home = fs::read_to_string(gh_out.join("index.html")).map_err(|e| e.to_string())?;
     assert!(gh_home.contains("6 core workspace crates"));
@@ -1103,12 +1140,18 @@ fn flagship_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
-    assert_eq!(m.js_file_count, 1);
+    assert_eq!(m.js_file_count, 2);
     assert_eq!(m.wasm_file_count, 1);
     assert!(out.join("assets/flagship.css").is_file());
 
     let hub = fs::read_to_string(out.join("learn/index.html")).map_err(|e| e.to_string())?;
-    assert!(!hub.to_ascii_lowercase().contains("<script"));
+    assert!(
+        sn_site::verify::verify_tier1_no_executable_scripts(
+            std::path::Path::new("learn/index.html"),
+            &hub
+        )
+        .is_ok()
+    );
     assert!(hub.contains("/learn/forge/"));
     assert!(hub.contains("/learn/crucible/"));
 
@@ -1169,10 +1212,10 @@ fn minimal_opencode_default_f2_and_density_modes_on_shulni_site() -> Result<(), 
         let report =
             sn_site::verify::verify_site_all(&repo, &out, target, base_path, false, false, false)
                 .map_err(|e| format!("{label} verify_site: {e}"))?;
-        assert_eq!(report.js_file_count, 0);
+        assert_eq!(report.js_file_count, 1);
         let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
-        assert!(!index.contains("name=\"sn-morph\""));
-        assert!(!index.contains("id=\"morph-auto\""));
+        assert!(index.contains("name=\"sn-morph\""));
+        assert!(index.contains("id=\"morph-auto\" checked"));
         assert!(index.contains("id=\"density-popover\""));
         assert!(index.contains("name=\"sn-density\""));
         assert!(index.contains("id=\"density-compact\""));

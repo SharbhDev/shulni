@@ -178,6 +178,13 @@ fn read_dir_bounded(dir: &Path) -> Result<Vec<fs::DirEntry>, SiteError> {
 
 pub const BASE_CSS: &str = include_str!("../assets/base.css");
 pub const NX_CSS: &str = include_str!("../assets/nx.css");
+pub const PREFS_JS_REL: &str = "assets/prefs.js";
+pub const PREFS_JS: &str = "(()=>{try{const s=localStorage,g=[[\"sn-morph\",\"srx_morph\"],[\"sn-mode\",\"srx_theme\"],[\"sn-density\",\"srx_density\"]];g.forEach(([n,k])=>{const v=s.getItem(k),e=v&&document.getElementById(v);if(e&&e.name===n)e.checked=true;});const c=document.getElementById(\"sn-cvd\");if(c&&s.getItem(\"srx_cvd\")===\"1\")c.checked=true;document.addEventListener(\"change\",ev=>{const t=ev.target;if(!t||!t.id)return;for(const[n,k]of g){if(t.name===n&&t.checked){s.setItem(k,t.id);return;}}if(t.id===\"sn-cvd\")s.setItem(\"srx_cvd\",t.checked?\"1\":\"0\");});}catch(_){}})();";
+
+/// Returns the deterministic SHA-256 SRI hash for `assets/prefs.js`.
+pub fn prefs_js_sri() -> String {
+    crate::sha256_sri(PREFS_JS.as_bytes())
+}
 pub const ARCADE_CSS: &str = include_str!("../assets/arcade.css");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -672,6 +679,7 @@ pub fn write_theme_and_assets(
     css.push('\n');
     css.push_str(ARCADE_CSS);
     write_regular_atomic(&assets_dir.join("site.css"), css.as_bytes())?;
+    write_regular_atomic(&assets_dir.join("prefs.js"), PREFS_JS.as_bytes())?;
 
     let brand_src = repo_root.join("brand/assets");
     let brand_dst = assets_dir.join("brand");
