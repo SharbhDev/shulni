@@ -98,9 +98,11 @@ function bindInst(matLoc,colLoc,cnt,arr){{
   gl.enableVertexAttribArray(colLoc);gl.vertexAttribPointer(colLoc,4,5126,false,80,64);gl.vertexAttribDivisor(colLoc,1);
 }}
 function exec(ptr,len){{
+  if(len<32)return;
   const dv=new DataView(mem.buffer,ptr,len);
   if(dv.getUint32({o_mag},true)!=={FLAGSHIP_MAGIC}||dv.getUint32({o_ver},true)!=={FLAGSHIP_ABI_VERSION})return;
   const cmdB=dv.getUint32({o_cmd},true),audC=dv.getUint32({o_aud},true),hof=dv.getUint32({o_hof},true),hsz=dv.getUint32({o_hsz},true),flg=dv.getUint32({o_flg},true),drw=dv.getUint32({o_drw},true);
+  if(32+audC+cmdB>len||hof+hsz>len)return;
   const aBase=ptr+32;for(let i=0;i<audC;i++)playCue(new Uint8Array(mem.buffer,aBase+i,1)[0]);
   let o=aBase+audC,end=o+cmdB;const dec=new TextDecoder();
   const rU=()=>{{const v=new DataView(mem.buffer).getUint32(o,true);o+=4;return v;}};
@@ -258,8 +260,10 @@ function bindInput(){{
 }}
 async function start(){{
   if(running)return;
+  if(!wasmUrl||!/^sha(256|384|512)-[A-Za-z0-9+/=]+$/.test(wasmSri))throw new Error("missing wasm/sri");
   const st=$("fs-status");if(st)st.textContent="Loading WebGL2 PBR engine...";
   const res=await fetch(wasmUrl,{{integrity:wasmSri,credentials:"same-origin"}});
+  if(!res.ok)throw new Error("wasm fetch failed");
   const buf=await res.arrayBuffer();
   const mod=await WebAssembly.instantiate(buf,{{}});
   ex=mod.instance.exports;mem=ex.memory;fit();
@@ -271,4 +275,18 @@ const btn=$("fs-start");if(btn)btn.addEventListener("click",()=>{{btn.classList.
 }})();
 "#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::emit_boot_js;
+
+    #[test]
+    fn boot_js_enforces_sri_and_command_buffer_bounds() {
+        let js = emit_boot_js();
+        assert!(js.contains("if(len<32)return;"));
+        assert!(js.contains("if(32+audC+cmdB>len||hof+hsz>len)return;"));
+        assert!(js.contains("/^sha(256|384|512)-[A-Za-z0-9+/=]+$/.test(wasmSri)"));
+        assert!(js.contains("if(!res.ok)throw new Error(\"wasm fetch failed\");"));
+    }
 }
