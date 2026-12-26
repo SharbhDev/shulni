@@ -100,9 +100,7 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: usize) -> Result<String, Str
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        opts.custom_flags(
-            crate::backend_common::unix_o_nofollow() | crate::backend_common::unix_o_nonblock(),
-        );
+        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
     }
     let file = opts
         .open(path)
