@@ -157,6 +157,18 @@ pub(crate) const fn unix_o_nonblock() -> i32 {
     }
 }
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), SiteError> {
     match fs::symlink_metadata(dir) {
         Ok(meta) => {
@@ -171,6 +183,19 @@ pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), SiteError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(SiteError::Io(e)),
     }
+}
+
+pub(crate) fn reject_symlink_ancestors(dir: &Path) -> Result<(), SiteError> {
+    for ancestor in dir.ancestors() {
+        if ancestor.as_os_str().is_empty()
+            || ancestor.parent().is_none()
+            || is_system_root_symlink(ancestor)
+        {
+            continue;
+        }
+        reject_symlink_dir(ancestor)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn reject_symlink_or_nonfile(path: &Path) -> Result<(), SiteError> {
@@ -212,6 +237,16 @@ pub(crate) fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>
             path.display()
         )));
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if fmeta.dev() != meta.dev() || fmeta.ino() != meta.ino() {
+            return Err(SiteError::SecurityViolation(format!(
+                "file '{}' changed identity while opening",
+                path.display()
+            )));
+        }
+    }
     if fmeta.len() > max_bytes {
         return Err(SiteError::BudgetExceeded(format!(
             "file '{}' exceeds {max_bytes} byte limit",
@@ -237,7 +272,7 @@ pub(crate) fn write_regular_atomic(path: &Path, bytes: &[u8]) -> Result<(), Site
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    reject_symlink_dir(parent)?;
+    reject_symlink_ancestors(parent)?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("site");
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
@@ -280,8 +315,8 @@ pub(crate) fn write_regular_atomic(path: &Path, bytes: &[u8]) -> Result<(), Site
     })
 }
 
-fn ensure_real_dir(dir: &Path) -> Result<(), SiteError> {
-    reject_symlink_dir(dir)?;
+pub(crate) fn ensure_real_dir(dir: &Path) -> Result<(), SiteError> {
+    reject_symlink_ancestors(dir)?;
     fs::create_dir_all(dir)?;
     reject_symlink_dir(dir)
 }
@@ -749,6 +784,15 @@ mod hardening_tests {
         let _ = fs::create_dir_all(&assets);
         let _ = symlink(&outside, assets.join("leak.js"));
         assert!(compute_asset_versions(&assets).is_err());
+
+        let real_root = dir.join("real_root");
+        let _ = fs::create_dir_all(&real_root);
+        let dir_link = dir.join("dir_link");
+        let _ = symlink(&real_root, &dir_link);
+        let nested = dir_link.join("nested").join("deep");
+        assert!(ensure_real_dir(&nested).is_err());
+        assert!(!real_root.join("nested").exists());
+        assert!(write_regular_atomic(&nested.join("out.txt"), b"nope").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }

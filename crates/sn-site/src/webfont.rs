@@ -2,16 +2,15 @@
 //!
 //! Reuses `flate2` (RFC 1950 zlib) and `srx_sn::sha256::sha256_bytes`.
 
+use crate::ensure_real_dir;
 use crate::error::SiteError;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use srx_sn::sha256::sha256_bytes;
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Hard budget ceiling for all emitted WOFF 1.0 files under `assets/fonts/` (`1.5 MiB`).
 pub const MAX_WEBFONT_TOTAL_BYTES: u64 = 1_572_864;
@@ -49,35 +48,7 @@ struct SfntTableEntry<'a> {
     raw: &'a [u8],
 }
 
-fn ensure_real_dir(dir: &Path) -> Result<(), SiteError> {
-    if let Ok(meta) = fs::symlink_metadata(dir)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
-    {
-        return Err(SiteError::SecurityViolation(format!(
-            "Refusing to use non-directory or symlink '{}'.",
-            dir.display()
-        )));
-    }
-    fs::create_dir_all(dir)?;
-    let meta = fs::symlink_metadata(dir)?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        return Err(SiteError::SecurityViolation(format!(
-            "Refusing to use non-directory or symlink '{}'.",
-            dir.display()
-        )));
-    }
-    Ok(())
-}
-
 fn write_regular_atomic(path: &Path, data: &[u8]) -> Result<(), SiteError> {
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
-    {
-        return Err(SiteError::SecurityViolation(format!(
-            "Refusing to overwrite non-regular file or symlink '{}'.",
-            path.display()
-        )));
-    }
     let parent = path.parent().ok_or_else(|| {
         SiteError::InvalidManifest(format!(
             "Path '{}' has no parent directory.",
@@ -85,83 +56,11 @@ fn write_regular_atomic(path: &Path, data: &[u8]) -> Result<(), SiteError> {
         ))
     })?;
     ensure_real_dir(parent)?;
-    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(".webfont-tmp-{}-{seq}", std::process::id());
-    let tmp_path = parent.join(tmp_name);
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow());
-    }
-    let write_res = (|| -> Result<(), SiteError> {
-        let mut f = opts.open(&tmp_path)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
-    {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(SiteError::SecurityViolation(format!(
-            "Refusing to replace non-regular file or symlink '{}'.",
-            path.display()
-        )));
-    }
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(SiteError::Io(err));
-    }
-    Ok(())
+    crate::write_regular_atomic(path, data)
 }
 
 fn read_regular_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SiteError> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(SiteError::SecurityViolation(format!(
-            "Refusing to read non-regular file '{}'.",
-            path.display()
-        )));
-    }
-    if meta.len() > max_bytes {
-        return Err(SiteError::BudgetExceeded(format!(
-            "File '{}' ({} B) exceeds {max_bytes} B cap.",
-            path.display(),
-            meta.len()
-        )));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let file = opts.open(path)?;
-    let fmeta = file.metadata()?;
-    if !fmeta.file_type().is_file() {
-        return Err(SiteError::SecurityViolation(format!(
-            "Refusing to read non-regular file '{}'.",
-            path.display()
-        )));
-    }
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)?;
-    if buf.len() as u64 > max_bytes {
-        return Err(SiteError::BudgetExceeded(format!(
-            "File '{}' exceeds {max_bytes} B cap.",
-            path.display()
-        )));
-    }
-    Ok(buf)
+    crate::read_regular_capped(path, max_bytes)
 }
 
 fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, SiteError> {
@@ -572,6 +471,8 @@ pub fn stage_webfonts(
 mod tests {
     use super::*;
     use flate2::read::ZlibDecoder;
+    #[cfg(unix)]
+    use std::fs;
     use std::io::Read;
 
     fn minimal_sfnt() -> Vec<u8> {

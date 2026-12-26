@@ -1,37 +1,14 @@
 use crate::cli::SiteTarget;
 use crate::error::SiteError;
+use crate::{ensure_real_dir, read_regular_capped, reject_symlink_dir, write_regular_atomic};
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_THEME_DIR_ENTRIES: usize = 8_192;
 const MAX_THEME_SCAN_DEPTH: usize = 32;
 const MAX_BRAND_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SCAN_TEXT_BYTES: u64 = 8 * 1024 * 1024;
-
-fn reject_symlink_dir(dir: &Path) -> Result<(), SiteError> {
-    match fs::symlink_metadata(dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err(SiteError::SecurityViolation(format!(
-                    "directory '{}' must be a regular non-symlink directory",
-                    dir.display()
-                )));
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(SiteError::Io(e)),
-    }
-}
-
-fn ensure_real_dir(dir: &Path) -> Result<(), SiteError> {
-    reject_symlink_dir(dir)?;
-    fs::create_dir_all(dir)?;
-    reject_symlink_dir(dir)
-}
 
 fn is_real_dir(dir: &Path) -> Result<bool, SiteError> {
     match fs::symlink_metadata(dir) {
@@ -47,113 +24,6 @@ fn is_real_dir(dir: &Path) -> Result<bool, SiteError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(SiteError::Io(e)),
     }
-}
-
-fn reject_symlink_or_nonfile(path: &Path) -> Result<(), SiteError> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                return Err(SiteError::SecurityViolation(format!(
-                    "path '{}' must be a regular non-symlink file",
-                    path.display()
-                )));
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(SiteError::Io(e)),
-    }
-}
-
-fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SiteError> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(SiteError::SecurityViolation(format!(
-            "asset '{}' must be a regular non-symlink file",
-            path.display()
-        )));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let file = opts.open(path)?;
-    let fmeta = file.metadata()?;
-    if !fmeta.file_type().is_file() {
-        return Err(SiteError::SecurityViolation(format!(
-            "asset '{}' is not a regular file",
-            path.display()
-        )));
-    }
-    if fmeta.len() > max_bytes {
-        return Err(SiteError::BudgetExceeded(format!(
-            "asset '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        )));
-    }
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)?;
-    if buf.len() as u64 > max_bytes {
-        return Err(SiteError::BudgetExceeded(format!(
-            "asset '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        )));
-    }
-    Ok(buf)
-}
-
-fn write_regular_atomic(path: &Path, bytes: &[u8]) -> Result<(), SiteError> {
-    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    reject_symlink_or_nonfile(path)?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    reject_symlink_dir(parent)?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("asset");
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let mut file = opts.open(&tmp)?;
-    let fmeta = match file.metadata() {
-        Ok(m) => m,
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            return Err(SiteError::Io(e));
-        }
-    };
-    if !fmeta.file_type().is_file() {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(SiteError::SecurityViolation(format!(
-            "temp file '{}' is not a regular file",
-            tmp.display()
-        )));
-    }
-    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(SiteError::Io(e));
-    }
-    drop(file);
-    if let Err(e) = reject_symlink_or_nonfile(path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        SiteError::Io(e)
-    })
 }
 
 fn copy_regular_asset(src: &Path, dst: &Path) -> Result<(), SiteError> {
@@ -1033,6 +903,7 @@ pub fn icon(name: &str) -> &'static str {
 #[cfg(test)]
 mod hardening_tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn unique_temp_dir(tag: &str) -> PathBuf {
