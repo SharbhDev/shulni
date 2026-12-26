@@ -806,16 +806,42 @@ fn sanitize_inline_hero_line(
 fn extract_attr(tag: &str, attr: &str) -> Option<String> {
     let needle = format!("{attr}=\"");
     let lower = tag.to_ascii_lowercase();
-    let start = lower.find(&needle)? + needle.len();
-    let rest = &tag[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_owned())
+    let bytes = lower.as_bytes();
+    let mut search_from = 0usize;
+    while let Some(rel) = lower[search_from..].find(&needle) {
+        let pos = search_from + rel;
+        let preceded_by_ws = pos > 0 && bytes[pos - 1].is_ascii_whitespace();
+        if preceded_by_ws {
+            let start = pos + needle.len();
+            let rest = &tag[start..];
+            let end = rest.find('"')?;
+            return Some(rest[..end].to_owned());
+        }
+        search_from = pos + needle.len();
+    }
+    None
 }
 
 #[cfg(test)]
 mod href_hardening_tests {
-    use super::sanitize_href;
+    use super::{extract_attr, sanitize_href};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn extract_attr_requires_whitespace_boundary() {
+        assert_eq!(
+            extract_attr(
+                r#"<a data-href="javascript:alert(1)" href="/docs/">x</a>"#,
+                "href"
+            )
+            .as_deref(),
+            Some("/docs/")
+        );
+        assert_eq!(
+            extract_attr(r#"<img data-src="evil.png" alt="ok">"#, "src"),
+            None
+        );
+    }
 
     #[test]
     fn sanitize_href_blocks_backslash_bidi_unknown_schemes_and_empty_http_hosts() {
