@@ -109,8 +109,23 @@ fn run() -> Result<u8, String> {
     }
 }
 
+/// Worker thread stack matching `srx_sn::frontend::MAX_TREE_DEPTH` (512) and
+/// `crates/srx-sn/src/main.rs` so deep valid `.sn` ASTs do not overflow the default main stack.
+const MAIN_STACK_BYTES: usize = 64 * 1024 * 1024;
+
 fn main() -> ExitCode {
-    match run() {
+    let outcome = match std::thread::Builder::new()
+        .name("sn-lsp-main".to_owned())
+        .stack_size(MAIN_STACK_BYTES)
+        .spawn(run)
+    {
+        Ok(handle) => match handle.join() {
+            Ok(res) => res,
+            Err(_) => Err("sn-lsp worker thread panicked.".to_owned()),
+        },
+        Err(_) => run(),
+    };
+    match outcome {
         Ok(0) => ExitCode::SUCCESS,
         Ok(code) => ExitCode::from(code),
         Err(err) => {

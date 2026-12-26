@@ -298,3 +298,57 @@ fn cli_text_reports_vacuous_and_scrubs_error_diagnostics() -> Result<(), String>
     );
     Ok(())
 }
+
+#[test]
+fn sn_verify_binary_handles_max_tree_depth_without_stack_overflow() -> Result<(), String> {
+    use srx_sn::frontend::MAX_TREE_DEPTH;
+
+    let tmp = TempDir::new("deep-stack")?;
+    let valid_file = tmp.path.join("deep_ok.sn");
+    let over_file = tmp.path.join("deep_over.sn");
+    let ok_src = format!(
+        "pub fn deep_ok(v: U64) -> U64 ! {{}} {{\n    v{}\n}}\n",
+        " + v".repeat(MAX_TREE_DEPTH - 2)
+    );
+    let over_src = format!(
+        "pub fn deep_over(v: U64) -> U64 ! {{}} {{\n    v{}\n}}\n",
+        " + v".repeat(MAX_TREE_DEPTH + 2)
+    );
+    fs::write(&valid_file, ok_src).map_err(|e| e.to_string())?;
+    fs::write(&over_file, over_src).map_err(|e| e.to_string())?;
+
+    let bin = env!("CARGO_BIN_EXE_sn-verify");
+    let ok_out = Command::new(bin)
+        .args(["check", "--summary"])
+        .arg(&valid_file)
+        .output()
+        .map_err(|e| format!("spawn sn-verify ok: {e}"))?;
+    assert!(
+        ok_out.status.success(),
+        "sn-verify failed on valid MAX_TREE_DEPTH-2 file ({:?}):\n{}\n{}",
+        ok_out.status,
+        String::from_utf8_lossy(&ok_out.stdout),
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+
+    let over_out = Command::new(bin)
+        .args(["check"])
+        .arg(&over_file)
+        .output()
+        .map_err(|e| format!("spawn sn-verify over: {e}"))?;
+    assert!(
+        !over_out.status.success() && over_out.status.code().is_some(),
+        "expected clean non-zero exit on over-limit file, got {:?}",
+        over_out.status
+    );
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&over_out.stdout),
+        String::from_utf8_lossy(&over_out.stderr)
+    );
+    assert!(
+        combined.contains("Tree depth exceeds the limit of 512 levels"),
+        "expected depth-limit error in output, got:\n{combined}"
+    );
+    Ok(())
+}

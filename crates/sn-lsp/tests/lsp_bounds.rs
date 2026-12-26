@@ -360,3 +360,105 @@ fn linked_editing_and_watched_files_enforce_caps() {
     )));
     assert!(out.is_empty());
 }
+
+#[test]
+fn sn_lsp_binary_handles_max_tree_depth_without_stack_overflow() -> Result<(), String> {
+    use srx_sn::frontend::MAX_TREE_DEPTH;
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let ok_ops = MAX_TREE_DEPTH - 2;
+    let over_ops = MAX_TREE_DEPTH + 2;
+    let ok_src = format!(
+        "pub fn deep_ok(v: U64) -> U64 ! {{}} {{\n    v{}\n}}\n",
+        " + v".repeat(ok_ops)
+    );
+    let over_src = format!(
+        "pub fn deep_over(v: U64) -> U64 ! {{}} {{\n    v{}\n}}\n",
+        " + v".repeat(over_ops)
+    );
+    let ok_uri = "file:///tmp/sn-lsp-deep-ok.sn";
+    let over_uri = "file:///tmp/sn-lsp-deep-over.sn";
+    let input = frame_all(&[
+        request(1, "initialize", Json::obj([])),
+        did_open(ok_uri, &ok_src),
+        request(
+            2,
+            "textDocument/documentSymbol",
+            Json::obj([("textDocument", Json::obj([("uri", Json::s(ok_uri))]))]),
+        ),
+        did_open(over_uri, &over_src),
+        request(3, "shutdown", Json::Null),
+        notification("exit", Json::Null),
+    ])?;
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sn-lsp"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("spawn sn-lsp: {e}"))?;
+    {
+        let mut stdin = child.stdin.take().ok_or("missing stdin")?;
+        stdin
+            .write_all(&input)
+            .map_err(|e| format!("write stdin: {e}"))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("wait sn-lsp: {e}"))?;
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "sn-lsp failed ({:?}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let frames = read_all_frames(&output.stdout)?;
+    let ok_diags = frames
+        .iter()
+        .find(|f| {
+            f.get("method").and_then(Json::as_str) == Some("textDocument/publishDiagnostics")
+                && f.get("params")
+                    .and_then(|p| p.get("uri"))
+                    .and_then(Json::as_str)
+                    == Some(ok_uri)
+        })
+        .and_then(|f| f.get("params")?.get("diagnostics")?.as_array())
+        .ok_or("missing ok_uri diagnostics")?;
+    assert!(
+        ok_diags.is_empty(),
+        "expected 0 diagnostics, got {ok_diags:?}"
+    );
+
+    let syms = frames
+        .iter()
+        .find(|f| f.get("id").and_then(Json::as_i64) == Some(2))
+        .and_then(|f| f.get("result")?.as_array())
+        .ok_or("missing documentSymbol response")?;
+    assert!(
+        syms.iter()
+            .any(|s| s.get("name").and_then(Json::as_str) == Some("deep_ok")),
+        "missing deep_ok symbol: {syms:?}"
+    );
+
+    let over_diags = frames
+        .iter()
+        .find(|f| {
+            f.get("method").and_then(Json::as_str) == Some("textDocument/publishDiagnostics")
+                && f.get("params")
+                    .and_then(|p| p.get("uri"))
+                    .and_then(Json::as_str)
+                    == Some(over_uri)
+        })
+        .and_then(|f| f.get("params")?.get("diagnostics")?.as_array())
+        .ok_or("missing over_uri diagnostics")?;
+    assert!(
+        over_diags
+            .iter()
+            .any(|d| d.get("code").and_then(Json::as_str) == Some("SYN_NEST_DEPTH")),
+        "expected SYN_NEST_DEPTH diagnostic, got {over_diags:?}"
+    );
+    Ok(())
+}

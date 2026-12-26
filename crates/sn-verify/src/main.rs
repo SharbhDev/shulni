@@ -172,7 +172,28 @@ fn parse_lane(raw: &str) -> Option<VerifyLane> {
     }
 }
 
+/// Worker thread stack matching `srx_sn::frontend::MAX_TREE_DEPTH` (512) and
+/// `crates/srx-sn/src/main.rs` so deep valid `.sn` ASTs do not overflow the default main stack.
+const MAIN_STACK_BYTES: usize = 64 * 1024 * 1024;
+
 fn main() -> ExitCode {
+    match std::thread::Builder::new()
+        .name("sn-verify-main".to_owned())
+        .stack_size(MAIN_STACK_BYTES)
+        .spawn(run)
+    {
+        Ok(handle) => match handle.join() {
+            Ok(code) => code,
+            Err(_) => {
+                eprintln!("ERROR: sn-verify worker thread panicked.");
+                ExitCode::from(3)
+            }
+        },
+        Err(_) => run(),
+    }
+}
+
+fn run() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         eprintln!(
