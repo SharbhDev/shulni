@@ -1,5 +1,10 @@
 //! Strict ISO C11 backend (`sn-emit-core`) and `ModuleSeam` header emitter (`specs/sn.md` §4).
 
+use crate::backend_common::{
+    is_float_ty, is_int_ty, is_signed_int_ty, reject_symlink_dir, scan_fn_for_crypto_token,
+    scan_name_for_crypto_token, shift_bit_width, unify_expr_tys, validate_artifact_stem,
+    write_regular_atomic,
+};
 use crate::fault::SnFaultKind;
 use crate::frontend::{BinOp, Diagnostic, Expr, FixKind, Span, Stmt, UnOp};
 use crate::ir::{
@@ -8,10 +13,8 @@ use crate::ir::{
 use crate::sha256::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Generated source-map entry linking emitted ISO C11 spans back to `.sn` source (`G7`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -246,15 +249,6 @@ pub struct C11Options {
     pub emit_trap_shim: bool,
 }
 
-fn shift_bit_width(ty: &IrTy) -> u64 {
-    match ty {
-        IrTy::U8 | IrTy::I8 => 8,
-        IrTy::U16 | IrTy::I16 => 16,
-        IrTy::U32 | IrTy::I32 => 32,
-        _ => 64,
-    }
-}
-
 /// ISO C11 §5.2.4.1 minimum translation limit for `switch` cases per statement.
 const C11_MAX_SWITCH_CASES: usize = 1023;
 
@@ -262,106 +256,6 @@ const C11_MAX_SWITCH_CASES: usize = 1023;
 enum YieldFinish {
     ReturnTail,
     Jump(usize),
-}
-
-/// Secondary `G17.3` crypto-exclusion token scan (`subtle`, `zeroize`, `HostOsSlab`, `McuStaticVault`).
-const FORBIDDEN_C11_CRYPTO_TOKENS: &[&str] = &["subtle", "zeroize", "HostOsSlab", "McuStaticVault"];
-
-fn scan_name_for_crypto_token(name: &str) -> Option<&'static str> {
-    FORBIDDEN_C11_CRYPTO_TOKENS
-        .iter()
-        .copied()
-        .find(|tok| name.contains(tok))
-}
-
-fn scan_expr_for_crypto_token(expr: &Expr) -> Option<&'static str> {
-    match expr {
-        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) => None,
-        Expr::Ident(n, _) => scan_name_for_crypto_token(n),
-        Expr::Call { callee, args, .. } => scan_name_for_crypto_token(callee)
-            .or_else(|| args.iter().find_map(scan_expr_for_crypto_token)),
-        Expr::MethodCall {
-            receiver,
-            method,
-            args,
-            ..
-        } => scan_expr_for_crypto_token(receiver)
-            .or_else(|| scan_name_for_crypto_token(method))
-            .or_else(|| args.iter().find_map(scan_expr_for_crypto_token)),
-        Expr::Field { target, name, .. } => {
-            scan_expr_for_crypto_token(target).or_else(|| scan_name_for_crypto_token(name))
-        }
-        Expr::Index { target, index, .. } => {
-            scan_expr_for_crypto_token(target).or_else(|| scan_expr_for_crypto_token(index))
-        }
-        Expr::ArrayLit(elems, _) => elems.iter().find_map(scan_expr_for_crypto_token),
-        Expr::ArrayRepeat { value, .. } => scan_expr_for_crypto_token(value),
-        Expr::StructLit { name, fields, .. } => scan_name_for_crypto_token(name).or_else(|| {
-            fields
-                .iter()
-                .find_map(|(_, v)| scan_expr_for_crypto_token(v))
-        }),
-        Expr::Bin { lhs, rhs, .. } => {
-            scan_expr_for_crypto_token(lhs).or_else(|| scan_expr_for_crypto_token(rhs))
-        }
-        Expr::Unary { expr, .. } | Expr::Borrow { target: expr, .. } | Expr::Try(expr, _) => {
-            scan_expr_for_crypto_token(expr)
-        }
-        Expr::If {
-            cond,
-            then_body,
-            else_body,
-            ..
-        } => scan_expr_for_crypto_token(cond)
-            .or_else(|| scan_stmts_for_crypto_token(then_body))
-            .or_else(|| scan_stmts_for_crypto_token(else_body)),
-        Expr::Loop { body, .. } => scan_stmts_for_crypto_token(body),
-        Expr::Match {
-            scrutinee, arms, ..
-        } => scan_expr_for_crypto_token(scrutinee).or_else(|| {
-            arms.iter().find_map(|a| {
-                scan_name_for_crypto_token(&a.pat).or_else(|| scan_expr_for_crypto_token(&a.expr))
-            })
-        }),
-    }
-}
-
-fn scan_stmts_for_crypto_token(stmts: &[Stmt]) -> Option<&'static str> {
-    for st in stmts {
-        let hit = match st {
-            Stmt::Let { name, value, .. } => {
-                scan_name_for_crypto_token(name).or_else(|| scan_expr_for_crypto_token(value))
-            }
-            Stmt::Assign { name, value, .. } => {
-                scan_name_for_crypto_token(name).or_else(|| scan_expr_for_crypto_token(value))
-            }
-            Stmt::IndexAssign {
-                name, index, value, ..
-            } => scan_name_for_crypto_token(name)
-                .or_else(|| scan_expr_for_crypto_token(index))
-                .or_else(|| scan_expr_for_crypto_token(value)),
-            Stmt::While { cond, body, .. } => {
-                scan_expr_for_crypto_token(cond).or_else(|| scan_stmts_for_crypto_token(body))
-            }
-            Stmt::ForRange {
-                var,
-                start,
-                end,
-                body,
-                ..
-            } => scan_name_for_crypto_token(var)
-                .or_else(|| scan_expr_for_crypto_token(start))
-                .or_else(|| scan_expr_for_crypto_token(end))
-                .or_else(|| scan_stmts_for_crypto_token(body)),
-            Stmt::Return { value, .. } => value.as_ref().and_then(scan_expr_for_crypto_token),
-            Stmt::Break(_) | Stmt::Continue(_) => None,
-            Stmt::Expr(e) => scan_expr_for_crypto_token(e),
-        };
-        if hit.is_some() {
-            return hit;
-        }
-    }
-    None
 }
 
 /// Emits strict ISO C11 source, tracked `<crate>.h` header, and YAML source map.
@@ -421,20 +315,7 @@ pub fn emit_c11_with_options(
                 delta: String::new(),
             });
         }
-        let body_tok = scan_name_for_crypto_token(&f.name)
-            .or_else(|| {
-                f.params
-                    .iter()
-                    .find_map(|(n, _, _)| scan_name_for_crypto_token(n))
-            })
-            .or_else(|| scan_stmts_for_crypto_token(&f.body))
-            .or_else(|| {
-                f.contracts.iter().find_map(|c| {
-                    scan_expr_for_crypto_token(&c.expr)
-                        .or_else(|| c.fallback.as_ref().and_then(scan_expr_for_crypto_token))
-                })
-            });
-        if let Some(tok) = body_tok {
+        if let Some(tok) = scan_fn_for_crypto_token(f) {
             errs.push(Diagnostic {
                 code: "C11_NO_CRYPTO".to_owned(),
                 file: module.module_path.clone(),
@@ -1204,21 +1085,6 @@ fn is_scalar_ty(ty: &IrTy, mod_ctx: &ModuleCtx<'_>) -> bool {
     }
 }
 
-fn is_signed_int_ty(ty: &IrTy) -> bool {
-    matches!(ty, IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64)
-}
-
-fn is_int_ty(ty: &IrTy) -> bool {
-    matches!(
-        ty,
-        IrTy::U8 | IrTy::U16 | IrTy::U32 | IrTy::U64 | IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64
-    )
-}
-
-fn is_float_ty(ty: &IrTy) -> bool {
-    matches!(ty, IrTy::F32 | IrTy::F64)
-}
-
 /// Expected type for the value of `target op= value`. The divisor of `/=`
 /// and `%=` and the count of `<<=` and `>>=` are not narrowed to an integer
 /// target type, the same as for `target / value`.
@@ -1232,25 +1098,6 @@ fn assign_value_expected(op: crate::frontend::AssignOp, target_ty: &IrTy) -> Opt
     } else {
         Some(target_ty)
     }
-}
-
-fn unify_expr_tys(a: IrTy, b: IrTy) -> IrTy {
-    if matches!(a, IrTy::Unit) {
-        return b;
-    }
-    if matches!(b, IrTy::Unit) {
-        return a;
-    }
-    if matches!(a, IrTy::F64) || matches!(b, IrTy::F64) {
-        return IrTy::F64;
-    }
-    if matches!(a, IrTy::F32) || matches!(b, IrTy::F32) {
-        return IrTy::F32;
-    }
-    if (is_signed_int_ty(&a) || is_signed_int_ty(&b)) && is_int_ty(&a) && is_int_ty(&b) {
-        return IrTy::I64;
-    }
-    a
 }
 
 fn zero_init_expr(ty: &IrTy, mod_ctx: &ModuleCtx<'_>) -> String {
@@ -3250,7 +3097,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             self.used_helpers.shr_u64 = true;
                             "sn_shr_u64"
                         };
-                        let width = shift_bit_width(target_ty);
+                        let width = u64::from(shift_bit_width(target_ty));
                         let (fw, sid) = self.alloc_trap_site(SnFaultKind::ShiftRange.as_u8(), span);
                         let tmp = self.fresh_tmp();
                         let call = match self.trap_sink {
@@ -3569,7 +3416,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     let (lval, lty) = self.lower_expr(lhs, indent);
                     let (rval, rty) = self.lower_expr(rhs, indent);
                     self.refuse_float_operand(op.as_str(), [&lty, &rty]);
-                    let width = shift_bit_width(&lty);
+                    let width = u64::from(shift_bit_width(&lty));
                     let tmp = self.fresh_tmp();
                     if let Expr::Int(k, _) = rhs.as_ref()
                         && *k < width
@@ -4911,168 +4758,6 @@ pub fn format_trap_report(entry: &SourceMapEntry) -> Result<String, String> {
     Ok(report)
 }
 
-#[cfg(unix)]
-const fn unix_o_nofollow() -> i32 {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "ios"
-    ))]
-    {
-        0x0100
-    }
-    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-    {
-        0x1_0000
-    }
-    #[cfg(all(
-        target_os = "linux",
-        not(any(target_arch = "aarch64", target_arch = "arm"))
-    ))]
-    {
-        0x2_0000
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "ios",
-        target_os = "linux"
-    )))]
-    {
-        0
-    }
-}
-
-#[cfg(unix)]
-const fn unix_o_nonblock() -> i32 {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "ios"
-    ))]
-    {
-        0x0004
-    }
-    #[cfg(target_os = "linux")]
-    {
-        0x0800
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "ios",
-        target_os = "linux"
-    )))]
-    {
-        0
-    }
-}
-
-fn validate_artifact_stem(crate_name: &str) -> Result<(), String> {
-    if crate_name.is_empty()
-        || crate_name.len() > 128
-        || crate_name == "."
-        || crate_name == ".."
-        || crate_name
-            .chars()
-            .any(|c| c == '/' || c == '\\' || c == '\0' || c.is_control())
-    {
-        return Err(format!(
-            "Invalid C11 artifact crate_name '{crate_name}': must be a safe single filename stem"
-        ));
-    }
-    Ok(())
-}
-
-fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err(format!(
-                    "Output directory '{}' must be a regular non-symlink directory",
-                    dir.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Failed inspecting '{}': {e}", dir.display())),
-    }
-}
-
-fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                return Err(format!(
-                    "Artifact path '{}' must be a regular non-symlink file",
-                    path.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Failed inspecting '{}': {e}", path.display())),
-    }
-}
-
-fn write_regular_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    reject_symlink_or_nonfile(path)?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    reject_symlink_dir(parent)?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("c11");
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
-    }
-    let mut file = opts
-        .open(&tmp)
-        .map_err(|e| format!("Failed creating temp file '{}': {e}", tmp.display()))?;
-    let fmeta = file.metadata().map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("Failed stating temp file '{}': {e}", tmp.display())
-    })?;
-    if !fmeta.file_type().is_file() {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(format!(
-            "Temp file '{}' is not a regular file",
-            tmp.display()
-        ));
-    }
-    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("Failed writing '{}': {e}", path.display()));
-    }
-    drop(file);
-    if let Err(e) = reject_symlink_or_nonfile(path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("Failed replacing '{}': {e}", path.display())
-    })
-}
-
 /// Writes ephemeral `.c`/`.map.yaml` to `out_dir` and tracked `<crate>.h` to `abi_dir`.
 pub fn write_artifacts(
     artifacts: &C11Artifacts,
@@ -5080,7 +4765,7 @@ pub fn write_artifacts(
     abi_dir: &Path,
     crate_name: &str,
 ) -> Result<(), String> {
-    validate_artifact_stem(crate_name)?;
+    validate_artifact_stem("C11", crate_name)?;
     reject_symlink_dir(out_dir)?;
     reject_symlink_dir(abi_dir)?;
     fs::create_dir_all(out_dir)
@@ -5092,15 +4777,15 @@ pub fn write_artifacts(
     let c_path = out_dir.join(format!("{crate_name}.c"));
     let map_path = out_dir.join(format!("{crate_name}.map.yaml"));
     let h_path = abi_dir.join(format!("{crate_name}.h"));
-    write_regular_atomic(&c_path, artifacts.c_source.as_bytes())?;
-    write_regular_atomic(&map_path, artifacts.source_map_yaml.as_bytes())?;
-    write_regular_atomic(&h_path, artifacts.header_source.as_bytes())?;
+    write_regular_atomic(&c_path, artifacts.c_source.as_bytes(), "c11")?;
+    write_regular_atomic(&map_path, artifacts.source_map_yaml.as_bytes(), "c11")?;
+    write_regular_atomic(&h_path, artifacts.header_source.as_bytes(), "c11")?;
     if let Some(dwarf) = &artifacts.dwarf_sections {
         crate::dwarf::write_dwarf_v5_files(dwarf, out_dir, crate_name)?;
     }
     if let Some(shim) = &artifacts.trap_shim_c {
         let shim_path = out_dir.join("sn_trap_runtime.c");
-        write_regular_atomic(&shim_path, shim.as_bytes())?;
+        write_regular_atomic(&shim_path, shim.as_bytes(), "c11")?;
     }
     Ok(())
 }
@@ -5108,6 +4793,7 @@ pub fn write_artifacts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     #[test]
     fn c11_state_dispatch_chunks_over_1023_cases() {

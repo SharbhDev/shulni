@@ -3,16 +3,19 @@
 //! Pure stable Rust, zero external crates, `#![forbid(unsafe_code)]`, linear-memory MVP
 //! WebAssembly (no `WasmGC`), deterministic trap parity with `Backend Tier 1` ISO C11 (`G10`).
 
+use crate::backend_common::{
+    is_float_ty, is_signed_int_ty, reject_symlink_dir, scan_fn_for_crypto_token,
+    scan_name_for_crypto_token, shift_bit_width, unify_expr_tys, validate_artifact_stem,
+    write_regular_atomic,
+};
 use crate::c11::ContractMode;
 use crate::fault::SnFaultKind;
 use crate::frontend::{AssignOp, BinOp, Diagnostic, Effect, Expr, FixKind, Span, Stmt, UnOp};
 use crate::ir::{ContractIr, ContractKind, EnumIr, ExternIr, FnIr, IrTy, ModuleIr, StructIr};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Binary WebAssembly, `WASI 0.3` `WIT` capability interface, and source-map artifacts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,10 +92,6 @@ pub struct WasmOptions {
     pub host_preset: HostPreset,
     pub emit_debug: bool,
 }
-
-/// Secondary `G17.3` crypto-exclusion token scan shared with `Backend Tier 1`.
-const FORBIDDEN_WASM_CRYPTO_TOKENS: &[&str] =
-    &["subtle", "zeroize", "HostOsSlab", "McuStaticVault"];
 
 /// Initial downward shadow stack pointer (`512 KiB` within `1 MiB` min linear memory).
 const INITIAL_STACK_POINTER: i32 = 524_288;
@@ -246,103 +245,6 @@ impl<'a> ModuleCtx<'a> {
     }
 }
 
-fn scan_name_for_crypto_token(name: &str) -> Option<&'static str> {
-    FORBIDDEN_WASM_CRYPTO_TOKENS
-        .iter()
-        .copied()
-        .find(|tok| name.contains(tok))
-}
-
-fn scan_expr_for_crypto_token(expr: &Expr) -> Option<&'static str> {
-    match expr {
-        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) => None,
-        Expr::Ident(n, _) => scan_name_for_crypto_token(n),
-        Expr::Call { callee, args, .. } => scan_name_for_crypto_token(callee)
-            .or_else(|| args.iter().find_map(scan_expr_for_crypto_token)),
-        Expr::MethodCall {
-            receiver,
-            method,
-            args,
-            ..
-        } => scan_expr_for_crypto_token(receiver)
-            .or_else(|| scan_name_for_crypto_token(method))
-            .or_else(|| args.iter().find_map(scan_expr_for_crypto_token)),
-        Expr::Field { target, name, .. } => {
-            scan_expr_for_crypto_token(target).or_else(|| scan_name_for_crypto_token(name))
-        }
-        Expr::Index { target, index, .. } => {
-            scan_expr_for_crypto_token(target).or_else(|| scan_expr_for_crypto_token(index))
-        }
-        Expr::ArrayLit(elems, _) => elems.iter().find_map(scan_expr_for_crypto_token),
-        Expr::ArrayRepeat { value, .. } => scan_expr_for_crypto_token(value),
-        Expr::StructLit { name, fields, .. } => scan_name_for_crypto_token(name).or_else(|| {
-            fields.iter().find_map(|(k, v)| {
-                scan_name_for_crypto_token(k).or_else(|| scan_expr_for_crypto_token(v))
-            })
-        }),
-        Expr::Bin { lhs, rhs, .. } => {
-            scan_expr_for_crypto_token(lhs).or_else(|| scan_expr_for_crypto_token(rhs))
-        }
-        Expr::Unary { expr, .. } | Expr::Borrow { target: expr, .. } | Expr::Try(expr, _) => {
-            scan_expr_for_crypto_token(expr)
-        }
-        Expr::If {
-            cond,
-            then_body,
-            else_body,
-            ..
-        } => scan_expr_for_crypto_token(cond)
-            .or_else(|| scan_stmts_for_crypto_token(then_body))
-            .or_else(|| scan_stmts_for_crypto_token(else_body)),
-        Expr::Loop { body, .. } => scan_stmts_for_crypto_token(body),
-        Expr::Match {
-            scrutinee, arms, ..
-        } => scan_expr_for_crypto_token(scrutinee).or_else(|| {
-            arms.iter().find_map(|a| {
-                scan_name_for_crypto_token(&a.pat).or_else(|| scan_expr_for_crypto_token(&a.expr))
-            })
-        }),
-    }
-}
-
-fn scan_stmts_for_crypto_token(stmts: &[Stmt]) -> Option<&'static str> {
-    for st in stmts {
-        let hit = match st {
-            Stmt::Let { name, value, .. } => {
-                scan_name_for_crypto_token(name).or_else(|| scan_expr_for_crypto_token(value))
-            }
-            Stmt::Assign { name, value, .. } => {
-                scan_name_for_crypto_token(name).or_else(|| scan_expr_for_crypto_token(value))
-            }
-            Stmt::IndexAssign {
-                name, index, value, ..
-            } => scan_name_for_crypto_token(name)
-                .or_else(|| scan_expr_for_crypto_token(index))
-                .or_else(|| scan_expr_for_crypto_token(value)),
-            Stmt::While { cond, body, .. } => {
-                scan_expr_for_crypto_token(cond).or_else(|| scan_stmts_for_crypto_token(body))
-            }
-            Stmt::ForRange {
-                var,
-                start,
-                end,
-                body,
-                ..
-            } => scan_name_for_crypto_token(var)
-                .or_else(|| scan_expr_for_crypto_token(start))
-                .or_else(|| scan_expr_for_crypto_token(end))
-                .or_else(|| scan_stmts_for_crypto_token(body)),
-            Stmt::Return { value, .. } => value.as_ref().and_then(scan_expr_for_crypto_token),
-            Stmt::Break(_) | Stmt::Continue(_) => None,
-            Stmt::Expr(e) => scan_expr_for_crypto_token(e),
-        };
-        if hit.is_some() {
-            return hit;
-        }
-    }
-    None
-}
-
 /// Emits `Backend Tier 2` (`wasm32` / `WASI 0.3`) binary `.wasm`, `.wit`, and `.map.yaml`.
 pub fn emit_wasm(module: &ModuleIr, crate_name: &str) -> Result<WasmArtifacts, Vec<Diagnostic>> {
     emit_wasm_with_options(module, crate_name, WasmOptions::default())
@@ -386,19 +288,7 @@ pub fn emit_wasm_with_options(
                 delta: String::new(),
             });
         }
-        let body_tok = scan_name_for_crypto_token(&f.name)
-            .or_else(|| {
-                f.params
-                    .iter()
-                    .find_map(|(n, _, _)| scan_name_for_crypto_token(n))
-            })
-            .or_else(|| scan_stmts_for_crypto_token(&f.body))
-            .or_else(|| {
-                f.contracts
-                    .iter()
-                    .find_map(|c| scan_expr_for_crypto_token(&c.expr))
-            });
-        if let Some(tok) = body_tok {
+        if let Some(tok) = scan_fn_for_crypto_token(f) {
             errs.push(Diagnostic {
                 code: "WASM_NO_CRYPTO".to_owned(),
                 file: module.module_path.clone(),
@@ -777,175 +667,13 @@ pub fn emit_wasm_with_options(
     })
 }
 
-#[cfg(unix)]
-const fn unix_o_nofollow() -> i32 {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "ios"
-    ))]
-    {
-        0x0100
-    }
-    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-    {
-        0x1_0000
-    }
-    #[cfg(all(
-        target_os = "linux",
-        not(any(target_arch = "aarch64", target_arch = "arm"))
-    ))]
-    {
-        0x2_0000
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "ios",
-        target_os = "linux"
-    )))]
-    {
-        0
-    }
-}
-
-#[cfg(unix)]
-const fn unix_o_nonblock() -> i32 {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "ios"
-    ))]
-    {
-        0x0004
-    }
-    #[cfg(target_os = "linux")]
-    {
-        0x0800
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "ios",
-        target_os = "linux"
-    )))]
-    {
-        0
-    }
-}
-
-fn validate_artifact_stem(crate_name: &str) -> Result<(), String> {
-    if crate_name.is_empty()
-        || crate_name.len() > 128
-        || crate_name == "."
-        || crate_name == ".."
-        || crate_name
-            .chars()
-            .any(|c| c == '/' || c == '\\' || c == '\0' || c.is_control())
-    {
-        return Err(format!(
-            "Invalid wasm artifact crate_name '{crate_name}': must be a safe single filename stem"
-        ));
-    }
-    Ok(())
-}
-
-fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err(format!(
-                    "Output directory '{}' must be a regular non-symlink directory",
-                    dir.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Failed inspecting '{}': {e}", dir.display())),
-    }
-}
-
-fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                return Err(format!(
-                    "Artifact path '{}' must be a regular non-symlink file",
-                    path.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Failed inspecting '{}': {e}", path.display())),
-    }
-}
-
-fn write_regular_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    reject_symlink_or_nonfile(path)?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    reject_symlink_dir(parent)?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("wasm");
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
-    }
-    let mut file = opts
-        .open(&tmp)
-        .map_err(|e| format!("Failed creating temp file '{}': {e}", tmp.display()))?;
-    let fmeta = file.metadata().map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("Failed stating temp file '{}': {e}", tmp.display())
-    })?;
-    if !fmeta.file_type().is_file() {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(format!(
-            "Temp file '{}' is not a regular file",
-            tmp.display()
-        ));
-    }
-    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("Failed writing '{}': {e}", path.display()));
-    }
-    drop(file);
-    if let Err(e) = reject_symlink_or_nonfile(path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("Failed replacing '{}': {e}", path.display())
-    })
-}
-
 /// Writes `.wasm`, `.wit`, and `.map.yaml` artifacts under `out_dir`.
 pub fn write_wasm_artifacts(
     artifacts: &WasmArtifacts,
     out_dir: &Path,
     crate_name: &str,
 ) -> Result<(), String> {
-    validate_artifact_stem(crate_name)?;
+    validate_artifact_stem("wasm", crate_name)?;
     reject_symlink_dir(out_dir)?;
     fs::create_dir_all(out_dir)
         .map_err(|e| format!("Failed creating out_dir '{}': {e}", out_dir.display()))?;
@@ -953,9 +681,9 @@ pub fn write_wasm_artifacts(
     let wasm_path = out_dir.join(format!("{crate_name}.wasm"));
     let wit_path = out_dir.join(format!("{crate_name}.wit"));
     let map_path = out_dir.join(format!("{crate_name}.wasm.map.yaml"));
-    write_regular_atomic(&wasm_path, &artifacts.wasm_bytes)?;
-    write_regular_atomic(&wit_path, artifacts.wit_source.as_bytes())?;
-    write_regular_atomic(&map_path, artifacts.source_map_yaml.as_bytes())?;
+    write_regular_atomic(&wasm_path, &artifacts.wasm_bytes, "wasm")?;
+    write_regular_atomic(&wit_path, artifacts.wit_source.as_bytes(), "wasm")?;
+    write_regular_atomic(&map_path, artifacts.source_map_yaml.as_bytes(), "wasm")?;
     Ok(())
 }
 
@@ -2020,7 +1748,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                         _ => None,
                     })
                     .unwrap_or(IrTy::Unit);
-                unify_tys(then_t, else_t)
+                unify_expr_tys(then_t, else_t)
             }
             Expr::Loop { .. } => IrTy::Unit,
             Expr::Match {
@@ -2035,7 +1763,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     } else {
                         self.infer_expr_ty(&arm.expr)
                     };
-                    acc = unify_tys(acc, t);
+                    acc = unify_expr_tys(acc, t);
                 }
                 acc
             }
@@ -2513,7 +2241,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 self.emit_local_set(r64);
                 // Trap on shift count >= lhs bit width matching C11 sn_shl_u64/sn_shr_u64.
                 self.emit_local_get(r64);
-                self.emit_i64_const(shift_bit_width(lhs_ty));
+                self.emit_i64_const(i64::from(shift_bit_width(lhs_ty)));
                 self.code.push(0x5A); // i64.ge_u
                 self.code.push(0x04); // if void
                 self.code.push(0x40);
@@ -3764,58 +3492,6 @@ fn unwrap_ref_ty(ty: &IrTy) -> IrTy {
     cur
 }
 
-fn is_signed_int_ty(ty: &IrTy) -> bool {
-    matches!(ty, IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64)
-}
-
-fn shift_bit_width(ty: &IrTy) -> i64 {
-    match ty {
-        IrTy::U8 | IrTy::I8 => 8,
-        IrTy::U16 | IrTy::I16 => 16,
-        IrTy::U32 | IrTy::I32 => 32,
-        _ => 64,
-    }
-}
-
-fn is_float_ty(ty: &IrTy) -> bool {
-    matches!(ty, IrTy::F32 | IrTy::F64)
-}
-
-/// Type of an `if` or `match` value from two arm types. This is the rule of
-/// the IR checker and the C11 emitter: a float arm makes the value a float,
-/// and a signed integer arm makes an integer value `I64`.
-fn unify_tys(a: IrTy, b: IrTy) -> IrTy {
-    if matches!(a, IrTy::Unit) {
-        return b;
-    }
-    if matches!(b, IrTy::Unit) {
-        return a;
-    }
-    if matches!(a, IrTy::F64) || matches!(b, IrTy::F64) {
-        return IrTy::F64;
-    }
-    if matches!(a, IrTy::F32) || matches!(b, IrTy::F32) {
-        return IrTy::F32;
-    }
-    let is_int = |t: &IrTy| {
-        matches!(
-            t,
-            IrTy::U8
-                | IrTy::U16
-                | IrTy::U32
-                | IrTy::U64
-                | IrTy::I8
-                | IrTy::I16
-                | IrTy::I32
-                | IrTy::I64
-        )
-    };
-    if (is_signed_int_ty(&a) || is_signed_int_ty(&b)) && is_int(&a) && is_int(&b) {
-        return IrTy::I64;
-    }
-    a
-}
-
 fn lower_function<'a>(
     f: &'a FnIr,
     mod_ctx: &mut ModuleCtx<'a>,
@@ -3958,6 +3634,7 @@ fn lower_function<'a>(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn unique_temp_dir(tag: &str) -> PathBuf {

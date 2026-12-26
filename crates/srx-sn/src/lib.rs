@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub mod agent_kit;
+pub(crate) mod backend_common;
 pub mod c11;
 pub mod cas;
 pub mod depot;
