@@ -595,6 +595,8 @@ pub fn verify_site_all(
         )));
     }
 
+    verify_corpus_propagation(repo_root, out_dir)?;
+
     Ok(VerifyStats {
         js_file_count: repo_js + js_count,
         wasm_file_count: wasm_count,
@@ -602,6 +604,71 @@ pub fn verify_site_all(
         total_bytes,
         broken_link_count: broken,
     })
+}
+
+fn verify_corpus_propagation(repo_root: &Path, out_dir: &Path) -> Result<(), SiteError> {
+    if !repo_root.join("design").is_dir() {
+        return Ok(());
+    }
+    let dirs: &[(&str, bool)] = &[
+        ("design", false),
+        ("specs", false),
+        ("adr", true),
+        ("principles", false),
+        ("features", false),
+        ("dossiers", false),
+        ("research", false),
+        ("learn", false),
+        ("plan/epics", false),
+        ("plan/tasks", false),
+    ];
+    for &(subdir, only_numbered) in dirs {
+        let dir = repo_root.join(subdir);
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if subdir == "dossiers" && path.is_dir() {
+                if !path.join("README.md").is_file() {
+                    continue;
+                }
+                let slug = entry.file_name().to_string_lossy().into_owned();
+                let emitted = out_dir.join("docs/dossiers").join(&slug).join("index.html");
+                if !emitted.is_file() {
+                    return Err(SiteError::InvalidManifest(format!(
+                        "Missing propagated dossier route for 'dossiers/{slug}/README.md' ({}).",
+                        emitted.display()
+                    )));
+                }
+                continue;
+            }
+            if !path.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".md") || name == "README.md" {
+                continue;
+            }
+            if only_numbered && !name.starts_with('0') {
+                continue;
+            }
+            let stem = name.trim_end_matches(".md");
+            let emitted = out_dir
+                .join("docs")
+                .join(subdir)
+                .join(stem)
+                .join("index.html");
+            if !emitted.is_file() {
+                return Err(SiteError::InvalidManifest(format!(
+                    "Missing propagated doc route for '{subdir}/{name}' ({}).",
+                    emitted.display()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn verify_cloudflare_headers_all(

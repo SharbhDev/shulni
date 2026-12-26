@@ -442,18 +442,18 @@ fn build_route_map(docs: &[DocPage]) -> BTreeMap<String, String> {
     for d in docs {
         map.insert(d.rel_path.clone(), format!("/docs/{}/", d.slug));
     }
-    map.insert("design/README.md".to_owned(), "/docs/".to_owned());
-    map.insert("specs/README.md".to_owned(), "/docs/".to_owned());
-    map.insert("adr/README.md".to_owned(), "/docs/".to_owned());
-    map.insert(
-        "features/README.md".to_owned(),
-        "/docs/features/freeze/".to_owned(),
-    );
-    map.insert(
-        "learn/README.md".to_owned(),
-        "/docs/learn/developer/".to_owned(),
-    );
-    map.insert("research/README.md".to_owned(), "/docs/".to_owned());
+    map.entry("design/README.md".to_owned())
+        .or_insert_with(|| "/docs/".to_owned());
+    map.entry("specs/README.md".to_owned())
+        .or_insert_with(|| "/docs/".to_owned());
+    map.entry("adr/README.md".to_owned())
+        .or_insert_with(|| "/docs/".to_owned());
+    map.entry("features/README.md".to_owned())
+        .or_insert_with(|| "/docs/features/freeze/".to_owned());
+    map.entry("learn/README.md".to_owned())
+        .or_insert_with(|| "/docs/learn/developer/".to_owned());
+    map.entry("research/README.md".to_owned())
+        .or_insert_with(|| "/docs/".to_owned());
     map.insert(".srx/gates.yaml".to_owned(), "/gates/".to_owned());
     map.insert(
         ".srx/c11-toolchains.yaml".to_owned(),

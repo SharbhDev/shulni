@@ -541,6 +541,7 @@ strong { color: var(--sn-ink); }
 
 /* Mermaid SVG */
 .mmd-svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+.mmd-svg--scroll { max-width: none; width: auto; height: auto; }
 .mmd-edge { fill: none; stroke: var(--sn-accent); stroke-width: 1.6; }
 .mmd-edge--dashed { stroke-dasharray: 6 4; stroke: var(--sn-info); }
 .mmd-arrow { fill: var(--sn-accent); }

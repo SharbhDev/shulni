@@ -281,14 +281,25 @@ pub fn compile_mermaid_layout(src: &str) -> Option<(Vec<LayoutRect>, String)> {
         by_layer[l].push(idx);
     }
 
-    let node_h = 44usize;
     let gap_x = 34usize;
     let gap_y = 42usize;
     let pad = 28usize;
-
-    let widths: Vec<usize> = nodes
+    let max_line_chars = if is_lr { 24 } else { 32 };
+    let wrapped_labels: Vec<Vec<String>> = nodes
         .iter()
-        .map(|(_, lbl)| (lbl.chars().count().min(38) * 7 + 34).clamp(112, 310))
+        .map(|(_, lbl)| wrap_node_label(lbl, max_line_chars, 3))
+        .collect();
+    let heights: Vec<usize> = wrapped_labels
+        .iter()
+        .map(|lines| (24 + lines.len() * 16).max(44))
+        .collect();
+    let max_w = if is_lr { 280 } else { 340 };
+    let widths: Vec<usize> = wrapped_labels
+        .iter()
+        .map(|lines| {
+            let longest = lines.iter().map(|s| s.chars().count()).max().unwrap_or(0);
+            (longest * 8 + 32).clamp(112, max_w)
+        })
         .collect();
 
     let mut rects = vec![
@@ -296,7 +307,7 @@ pub fn compile_mermaid_layout(src: &str) -> Option<(Vec<LayoutRect>, String)> {
             x: 0,
             y: 0,
             w: 120,
-            h: node_h,
+            h: 44,
         };
         n
     ];
@@ -312,9 +323,9 @@ pub fn compile_mermaid_layout(src: &str) -> Option<(Vec<LayoutRect>, String)> {
                     x,
                     y,
                     w: widths[id],
-                    h: node_h,
+                    h: heights[id],
                 };
-                y += node_h + gap_y;
+                y += heights[id] + gap_y;
             }
             if y > max_h {
                 max_h = y;
@@ -326,26 +337,33 @@ pub fn compile_mermaid_layout(src: &str) -> Option<(Vec<LayoutRect>, String)> {
         let mut y = pad;
         let mut max_w = 0usize;
         for row in &by_layer {
+            let row_h = row.iter().map(|&id| heights[id]).max().unwrap_or(44);
             let mut x = pad;
             for &id in row {
+                let ny = y + (row_h - heights[id]) / 2;
                 rects[id] = LayoutRect {
                     x,
-                    y,
+                    y: ny,
                     w: widths[id],
-                    h: node_h,
+                    h: heights[id],
                 };
                 x += widths[id] + gap_x;
             }
             if x > max_w {
                 max_w = x;
             }
-            y += node_h + gap_y + 14;
+            y += row_h + gap_y + 14;
         }
         (max_w + pad, y + pad)
     };
 
+    let svg_cls = if svg_w > 780 {
+        "mmd-svg mmd-svg--scroll"
+    } else {
+        "mmd-svg"
+    };
     let mut svg = format!(
-        "<svg class=\"mmd-svg\" viewBox=\"0 0 {svg_w} {svg_h}\" width=\"{svg_w}\" height=\"{svg_h}\" role=\"img\" aria-label=\"Architecture flowchart\">\n"
+        "<svg class=\"{svg_cls}\" viewBox=\"0 0 {svg_w} {svg_h}\" width=\"{svg_w}\" height=\"{svg_h}\" role=\"img\" aria-label=\"Architecture flowchart\">\n"
     );
     for sg in &subgraphs {
         if sg.members.is_empty() {
@@ -419,18 +437,33 @@ pub fn compile_mermaid_layout(src: &str) -> Option<(Vec<LayoutRect>, String)> {
             ));
         }
     }
-    for (idx, (_id, lbl)) in nodes.iter().enumerate() {
+    for (idx, lines) in wrapped_labels.iter().enumerate() {
         let r = rects[idx];
-        let short = truncate_label(lbl, 38);
+        let cx = r.x + r.w / 2;
+        let text_svg = if lines.len() <= 1 {
+            let line = lines.first().map(String::as_str).unwrap_or("");
+            format!(
+                "<text x=\"{cx}\" y=\"{}\" text-anchor=\"middle\">{}</text>",
+                r.y + r.h / 2 + 4,
+                html_escape(line)
+            )
+        } else {
+            let line_h = 15usize;
+            let total_text_h = (lines.len() - 1) * line_h;
+            let first_y = r.y + (r.h.saturating_sub(total_text_h)) / 2 + 4;
+            let mut tspans = String::new();
+            for (li, line) in lines.iter().enumerate() {
+                let dy = if li == 0 { 0 } else { line_h };
+                tspans.push_str(&format!(
+                    "<tspan x=\"{cx}\" dy=\"{dy}\">{}</tspan>",
+                    html_escape(line)
+                ));
+            }
+            format!("<text x=\"{cx}\" y=\"{first_y}\" text-anchor=\"middle\">{tspans}</text>")
+        };
         svg.push_str(&format!(
-            "  <g class=\"mmd-node\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"8\"/><text x=\"{}\" y=\"{}\" text-anchor=\"middle\">{}</text></g>\n",
-            r.x,
-            r.y,
-            r.w,
-            r.h,
-            r.x + r.w / 2,
-            r.y + r.h / 2 + 4,
-            html_escape(&short)
+            "  <g class=\"mmd-node\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"8\"/>{text_svg}</g>\n",
+            r.x, r.y, r.w, r.h,
         ));
     }
     svg.push_str("</svg>\n");
@@ -562,6 +595,67 @@ fn upsert_node_tracked(
         sg.members.push(idx);
     }
     Some(idx)
+}
+
+fn wrap_node_label(s: &str, max_line_chars: usize, max_lines: usize) -> Vec<String> {
+    if max_line_chars == 0 || max_lines == 0 {
+        return vec![String::new()];
+    }
+    let words: Vec<&str> = s.split_whitespace().collect();
+    if words.is_empty() {
+        return vec![String::new()];
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut wi = 0usize;
+    while wi < words.len() {
+        let word = words[wi];
+        if lines.len() + 1 == max_lines {
+            let mut rest = String::new();
+            if !current.is_empty() {
+                rest.push_str(&current);
+                rest.push(' ');
+            }
+            rest.push_str(&words[wi..].join(" "));
+            lines.push(truncate_label(&rest, max_line_chars));
+            return lines;
+        }
+        let word_len = word.chars().count();
+        if current.is_empty() {
+            if word_len <= max_line_chars {
+                current.push_str(word);
+                wi += 1;
+            } else {
+                let mut chars = word.chars();
+                let chunk: String = chars.by_ref().take(max_line_chars).collect();
+                let rem: String = chars.collect();
+                lines.push(chunk);
+                if rem.is_empty() {
+                    wi += 1;
+                } else {
+                    let mut rest_words = vec![rem.as_str()];
+                    rest_words.extend_from_slice(&words[wi + 1..]);
+                    let mut next = wrap_node_label(
+                        &rest_words.join(" "),
+                        max_line_chars,
+                        max_lines.saturating_sub(lines.len()),
+                    );
+                    lines.append(&mut next);
+                    return lines;
+                }
+            }
+        } else if current.chars().count() + 1 + word_len <= max_line_chars {
+            current.push(' ');
+            current.push_str(word);
+            wi += 1;
+        } else {
+            lines.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
 }
 
 fn truncate_label(s: &str, max_chars: usize) -> String {

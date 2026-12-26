@@ -5,6 +5,11 @@ on:
     branches: [main]
     paths:
       - "README.md"
+      - "AGENTS.md"
+      - "CONTRIBUTING.md"
+      - "SECURITY.md"
+      - "DEFERRED.md"
+      - "scripts/README.md"
       - "VERSION"
       - "CHANGELOG.md"
       - "Cargo.toml"
@@ -21,6 +26,7 @@ on:
       - "stdlib/**"
       - "crates/srx-sn/bench/**"
       - "crates/sn-site/**"
+      - "crates/sn-xtask/**"
       - "crates/sn-arcade/**"
       - "crates/sn-arcade-sys/**"
       - ".github/workflows/pages.yml"

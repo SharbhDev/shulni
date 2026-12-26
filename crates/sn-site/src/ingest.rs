@@ -1,7 +1,7 @@
 use crate::error::SiteError;
 use crate::theme::{ShulniTheme, load_brand_asset_dims, parse_shulni_toml};
 use srx_sn::guide;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;
@@ -694,6 +694,8 @@ fn collect_docs(repo_root: &Path) -> Result<Vec<DocPage>, SiteError> {
     ];
 
     let mut out = Vec::with_capacity(entries.len());
+    let mut seen_paths = BTreeSet::new();
+    let mut seen_slugs = BTreeSet::new();
     for &(slug, title, group, summary, rel_path) in entries {
         let body_md = read_regular_utf8_capped(&repo_root.join(rel_path), MAX_INGEST_BYTES)?;
         let source_dir = Path::new(rel_path)
@@ -701,6 +703,8 @@ fn collect_docs(repo_root: &Path) -> Result<Vec<DocPage>, SiteError> {
             .and_then(Path::to_str)
             .unwrap_or("")
             .to_owned();
+        seen_paths.insert(rel_path.to_owned());
+        seen_slugs.insert(slug.to_owned());
         out.push(DocPage {
             slug: slug.to_owned(),
             title: title.to_owned(),
@@ -711,7 +715,148 @@ fn collect_docs(repo_root: &Path) -> Result<Vec<DocPage>, SiteError> {
             body_md,
         });
     }
+
+    let auto_dirs: &[(&str, &str, bool)] = &[
+        ("design", "Design", false),
+        ("specs", "Specification", false),
+        ("adr", "ADR", true),
+        ("principles", "Constitution", false),
+        ("features", "Features", false),
+        ("dossiers", "Landscape", false),
+        ("research", "Research", false),
+        ("learn", "Learn", false),
+        ("plan/epics", "Backlog", false),
+        ("plan/tasks", "Backlog", false),
+    ];
+    for &(subdir, group, only_numbered) in auto_dirs {
+        let dir = repo_root.join(subdir);
+        if !is_real_dir(&dir) {
+            continue;
+        }
+        let mut dir_entries = Vec::new();
+        for entry in fs::read_dir(&dir)? {
+            if dir_entries.len() >= MAX_DIR_ENTRIES {
+                return Err(SiteError::BudgetExceeded(format!(
+                    "Doc directory '{}' exceeds {MAX_DIR_ENTRIES} entry cap.",
+                    dir.display()
+                )));
+            }
+            dir_entries.push(entry?);
+        }
+        dir_entries.sort_by_key(|e| e.file_name());
+        for entry in dir_entries {
+            let path = entry.path();
+            if subdir == "dossiers" && is_real_dir(&path) {
+                let slug_name = entry.file_name().to_string_lossy().into_owned();
+                let readme = path.join("README.md");
+                if !is_real_file(&readme) {
+                    continue;
+                }
+                let rel_path = format!("dossiers/{slug_name}/README.md");
+                let slug = format!("dossiers/{slug_name}");
+                if seen_paths.contains(&rel_path) || seen_slugs.contains(&slug) {
+                    continue;
+                }
+                let body_md = read_regular_utf8_capped(&readme, MAX_INGEST_BYTES)?;
+                let (title, summary) = extract_md_title_and_summary(&body_md, &slug_name);
+                seen_paths.insert(rel_path.clone());
+                seen_slugs.insert(slug.clone());
+                out.push(DocPage {
+                    slug,
+                    title,
+                    group: group.to_owned(),
+                    summary,
+                    rel_path,
+                    source_dir: format!("dossiers/{slug_name}"),
+                    body_md,
+                });
+                continue;
+            }
+            if !is_real_file(&path) {
+                continue;
+            }
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            if !file_name.ends_with(".md") || file_name == "README.md" {
+                continue;
+            }
+            if only_numbered && !file_name.starts_with('0') {
+                continue;
+            }
+            let stem = file_name.trim_end_matches(".md");
+            let rel_path = format!("{subdir}/{file_name}");
+            let slug = format!("{subdir}/{stem}");
+            if seen_paths.contains(&rel_path) || seen_slugs.contains(&slug) {
+                continue;
+            }
+            let body_md = read_regular_utf8_capped(&path, MAX_INGEST_BYTES)?;
+            let (title, summary) = extract_md_title_and_summary(&body_md, stem);
+            seen_paths.insert(rel_path.clone());
+            seen_slugs.insert(slug.clone());
+            out.push(DocPage {
+                slug,
+                title,
+                group: group.to_owned(),
+                summary,
+                rel_path,
+                source_dir: subdir.to_owned(),
+                body_md,
+            });
+        }
+    }
     Ok(out)
+}
+
+fn extract_md_title_and_summary(md: &str, fallback_slug: &str) -> (String, String) {
+    let mut title = String::new();
+    let mut summary = String::new();
+    let mut in_fence = false;
+    for raw in md.lines() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || trimmed.is_empty() || trimmed == "---" {
+            continue;
+        }
+        if title.is_empty()
+            && let Some(h) = trimmed.strip_prefix("# ")
+        {
+            title = h
+                .trim()
+                .replace('`', "")
+                .replace("**", "")
+                .trim()
+                .to_owned();
+            continue;
+        }
+        if !title.is_empty()
+            && summary.is_empty()
+            && !trimmed.starts_with('#')
+            && !trimmed.starts_with('*')
+            && !trimmed.starts_with('-')
+            && !trimmed.starts_with('|')
+            && !trimmed.starts_with('>')
+            && !trimmed.starts_with('<')
+        {
+            let clean = trimmed.replace('`', "").replace("**", "").replace('*', "");
+            let mut chars = clean.chars();
+            let take: String = chars.by_ref().take(160).collect();
+            summary = if chars.next().is_some() {
+                format!("{}…", take.trim_end())
+            } else {
+                take
+            };
+            break;
+        }
+    }
+    if title.is_empty() {
+        title = fallback_slug.replace(['-', '_'], " ");
+    }
+    if summary.is_empty() {
+        summary = format!("Repository documentation for {fallback_slug}.");
+    }
+    (title, summary)
 }
 
 fn unquote_yaml(s: &str) -> String {
