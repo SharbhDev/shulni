@@ -274,7 +274,7 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction<'_>, String> {
 fn print_usage() {
     println!("Usage: cargo xtask <command> [args]");
     println!(
-        "  docs sync               Regenerate synced blocks from brand/messaging.yaml and Cargo.toml"
+        "  docs sync               Regenerate synced blocks from brand/narrative.yaml and Cargo.toml"
     );
     println!(
         "  docs check [--strict]   Validate headers, links, ASD-STE100 rules, Mermaid, dossiers, and versions"

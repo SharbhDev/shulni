@@ -191,8 +191,13 @@ pub fn ingest_repo(repo_root: &Path) -> Result<SiteData, SiteError> {
     let version = read_regular_utf8_capped(&repo_root.join("VERSION"), MAX_INGEST_BYTES)?
         .trim()
         .to_owned();
-    let messaging_raw =
-        read_regular_utf8_capped(&repo_root.join("brand/messaging.yaml"), MAX_INGEST_BYTES)?;
+    let narrative_path = repo_root.join("brand/narrative.yaml");
+    let messaging_path = if is_real_file(&narrative_path) {
+        narrative_path
+    } else {
+        repo_root.join("brand/messaging.yaml")
+    };
+    let messaging_raw = read_regular_utf8_capped(&messaging_path, MAX_INGEST_BYTES)?;
     let messaging = parse_messaging_yaml(&messaging_raw)?;
     let changelog_md = read_regular_utf8_capped(&repo_root.join("CHANGELOG.md"), MAX_INGEST_BYTES)?;
     let toml_raw = read_regular_utf8_capped(
@@ -293,9 +298,9 @@ fn unquote_value(raw: &str) -> String {
 }
 
 fn parse_messaging_yaml(text: &str) -> Result<MessagingConfig, SiteError> {
-    let mut top = BTreeMap::new();
-    let mut trinity = BTreeMap::new();
-    let mut in_trinity = false;
+    let mut flat = BTreeMap::new();
+    let mut sections: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut current_section: Option<String> = None;
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -303,40 +308,118 @@ fn parse_messaging_yaml(text: &str) -> Result<MessagingConfig, SiteError> {
         }
         let indent = line.len() - line.trim_start().len();
         if indent == 0 {
-            if trimmed == "trinity:" {
-                in_trinity = true;
-                continue;
-            }
-            in_trinity = false;
             if let Some((k, v)) = trimmed.split_once(':') {
-                top.insert(k.trim().to_owned(), unquote_value(v));
+                let key = k.trim();
+                let val = v.trim();
+                if val.is_empty() {
+                    current_section = Some(key.to_owned());
+                    sections.entry(key.to_owned()).or_default();
+                } else {
+                    current_section = None;
+                    flat.insert(key.to_owned(), unquote_value(val));
+                }
             }
-        } else if in_trinity && let Some((k, v)) = trimmed.split_once(':') {
-            trinity.insert(k.trim().to_owned(), unquote_value(v));
+        } else if indent == 2
+            && let Some(sec) = current_section.as_deref()
+            && let Some((k, v)) = trimmed.split_once(':')
+        {
+            sections
+                .entry(sec.to_owned())
+                .or_default()
+                .insert(k.trim().to_owned(), unquote_value(v));
         }
     }
-    let req = |map: &BTreeMap<String, String>, key: &str| {
-        map.get(key)
+    let get = |sec: &str, key: &str| {
+        sections
+            .get(sec)
+            .and_then(|m| m.get(key))
             .filter(|v| !v.is_empty())
             .cloned()
-            .ok_or_else(|| {
-                SiteError::InvalidManifest(format!("brand/messaging.yaml missing '{key}'."))
-            })
+    };
+    let req = |candidates: &[Option<String>], label: &str| {
+        candidates.iter().find_map(|c| c.clone()).ok_or_else(|| {
+            SiteError::InvalidManifest(format!("brand/narrative.yaml missing '{label}'."))
+        })
     };
     Ok(MessagingConfig {
-        canonical_url: req(&top, "canonical_url")?,
-        title: req(&top, "title")?,
-        meta_description: req(&top, "meta_description")?,
-        github_description: req(&top, "github_description")?,
-        hero_eyebrow: req(&top, "hero_eyebrow")?,
-        hero_h1: req(&top, "hero_h1")?,
-        hero_lead: req(&top, "hero_lead")?,
-        maturity: req(&top, "maturity")?,
-        nav_maturity: req(&top, "nav_maturity")?,
-        backends: req(&top, "backends")?,
-        trinity_sharbh: req(&trinity, "sharbh")?,
-        trinity_shulni: req(&trinity, "shulni")?,
-        trinity_prangri: req(&trinity, "prangri")?,
+        canonical_url: req(
+            &[
+                get("site", "canonical_url"),
+                flat.get("canonical_url").filter(|v| !v.is_empty()).cloned(),
+            ],
+            "site.canonical_url",
+        )?,
+        title: req(
+            &[
+                get("site", "title"),
+                flat.get("title").filter(|v| !v.is_empty()).cloned(),
+            ],
+            "site.title",
+        )?,
+        meta_description: req(
+            &[
+                get("site", "meta_description"),
+                get("positioning", "tagline"),
+                flat.get("meta_description")
+                    .filter(|v| !v.is_empty())
+                    .cloned(),
+            ],
+            "site.meta_description",
+        )?,
+        github_description: req(
+            &[
+                get("site", "github_description"),
+                flat.get("github_description")
+                    .filter(|v| !v.is_empty())
+                    .cloned(),
+            ],
+            "site.github_description",
+        )?,
+        hero_eyebrow: req(
+            &[
+                get("site", "hero_eyebrow"),
+                flat.get("hero_eyebrow").filter(|v| !v.is_empty()).cloned(),
+            ],
+            "site.hero_eyebrow",
+        )?,
+        hero_h1: req(
+            &[
+                get("positioning", "headline"),
+                flat.get("hero_h1").filter(|v| !v.is_empty()).cloned(),
+            ],
+            "positioning.headline",
+        )?,
+        hero_lead: req(
+            &[
+                get("positioning", "subhead"),
+                flat.get("hero_lead").filter(|v| !v.is_empty()).cloned(),
+            ],
+            "positioning.subhead",
+        )?,
+        maturity: req(
+            &[
+                get("maturity", "label"),
+                flat.get("maturity").filter(|v| !v.is_empty()).cloned(),
+            ],
+            "maturity.label",
+        )?,
+        nav_maturity: req(
+            &[
+                get("maturity", "nav_label"),
+                flat.get("nav_maturity").filter(|v| !v.is_empty()).cloned(),
+            ],
+            "maturity.nav_label",
+        )?,
+        backends: req(
+            &[
+                get("site", "backends"),
+                flat.get("backends").filter(|v| !v.is_empty()).cloned(),
+            ],
+            "site.backends",
+        )?,
+        trinity_sharbh: req(&[get("trinity", "sharbh")], "trinity.sharbh")?,
+        trinity_shulni: req(&[get("trinity", "shulni")], "trinity.shulni")?,
+        trinity_prangri: req(&[get("trinity", "prangri")], "trinity.prangri")?,
     })
 }
 
@@ -1260,5 +1343,63 @@ mod tests {
             assert!(read_regular_utf8_capped(&link, 64).is_err());
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_narrative_and_legacy_messaging_yaml() {
+        let nested = r#"schema_version: 1
+owner: "brand/narrative.yaml"
+standard: "ASD-STE100 Issue 9"
+site:
+  canonical_url: "https://shulni.dev"
+  title: "Shulni"
+  github_description: "GH."
+  hero_eyebrow: "EYEBROW"
+  backends: "ISO C11"
+positioning:
+  headline: "Explicit code."
+  tagline: "Tagline fallback."
+  subhead: "Lead."
+maturity:
+  stage: "pre_ga"
+  label: "Language Preview"
+  nav_label: "Preview"
+trinity:
+  sharbh: "S"
+  shulni: "L"
+  prangri: "P"
+"#;
+        let parsed = parse_messaging_yaml(nested);
+        assert!(matches!(
+            parsed,
+            Ok(ref m)
+                if m.meta_description == "Tagline fallback."
+                    && m.hero_h1 == "Explicit code."
+                    && m.maturity == "Language Preview"
+                    && m.trinity_prangri == "P"
+        ));
+
+        let legacy = r#"canonical_url: "https://shulni.dev"
+title: "Shulni"
+meta_description: "Meta."
+github_description: "GH."
+hero_eyebrow: "EYEBROW"
+hero_h1: "Headline."
+hero_lead: "Lead."
+maturity: "Language Preview"
+nav_maturity: "Preview"
+backends: "ISO C11"
+trinity:
+  sharbh: "S"
+  shulni: "L"
+  prangri: "P"
+"#;
+        let parsed_legacy = parse_messaging_yaml(legacy);
+        assert!(matches!(
+            parsed_legacy,
+            Ok(ref m) if m.hero_h1 == "Headline." && m.trinity_sharbh == "S"
+        ));
+
+        assert!(parse_messaging_yaml("trinity:\n  sharbh: \"S\"\n").is_err());
     }
 }
