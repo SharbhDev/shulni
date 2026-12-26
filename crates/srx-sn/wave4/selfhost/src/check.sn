@@ -768,9 +768,20 @@ fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vs
             let tm = find_mod(a, a.ex_rhs[ei], a.ex_val[ei])
             if tm != 255 {
                 callee = find_fn_in_mod(a, tm, a.ex_name_ln[ei], a.ex_name_h[ei])
+            } else {
+                let cei = resolve_enum(a, m, a.ex_rhs[ei], a.ex_val[ei])
+                if cei != 255 && a.en_is_tagged[cei % ENUM_CAP] {
+                    return cei
+                }
             }
         } else {
             callee = resolve_fn(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
+            if callee == 255 {
+                let uei = resolve_unqualified_variant_enum(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
+                if uei != 255 && a.en_is_tagged[uei % ENUM_CAP] {
+                    return uei
+                }
+            }
         }
         if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
             return resolve_enum(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
@@ -991,6 +1002,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
     let stack: [U32; 256] = [0; 256]
     let stk_bln: [U32; 256] = [0; 256]
     let stk_bh: [U64; 256] = [0; 256]
+    let stk_bsty: [U32; 256] = [255; 256]
     let sp: U32 = 1
     stack[0] = root
     let cur_mod = a.fn_mod[fi]
@@ -999,11 +1011,19 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
         let idx = stack[sp]
         let cur_bln = stk_bln[sp]
         let cur_bh = stk_bh[sp]
+        let cur_bsty = stk_bsty[sp]
         let k = a.ex_kind[idx]
         if k == EX_VAR {
             let is_bound = cur_bln > 0 && a.ex_name_ln[idx] == cur_bln && a.ex_name_h[idx] == cur_bh
-            if !is_bound && !var_defined(vln, vh, vcnt, a.ex_name_ln[idx], a.ex_name_h[idx]) && resolve_const(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx]) == 255 && resolve_unqualified_variant_enum(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx]) == 255 {
-                return ERR_UNDEF_VAR
+            if !is_bound && !var_defined(vln, vh, vcnt, a.ex_name_ln[idx], a.ex_name_h[idx]) && resolve_const(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx]) == 255 {
+                let uei = resolve_unqualified_variant_enum(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx])
+                if uei == 255 {
+                    return ERR_UNDEF_VAR
+                }
+                let uvi = find_enum_variant(a, uei, a.ex_name_ln[idx], a.ex_name_h[idx])
+                if uvi != 255 && a.en_is_tagged[uei % ENUM_CAP] && a.ev_has_payload[(a.en_v_st[uei % ENUM_CAP] + uvi) % VARIANT_CAP] {
+                    return ERR_ARITY
+                }
             }
             continue
         }
@@ -1021,6 +1041,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                     stack[sp] = a.ex_lhs[idx]
                     stk_bln[sp] = cur_bln
                     stk_bh[sp] = cur_bh
+                    stk_bsty[sp] = cur_bsty
                     sp += 1
                 }
             }
@@ -1039,6 +1060,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 stack[sp] = a.ex_lhs[idx]
                 stk_bln[sp] = cur_bln
                 stk_bh[sp] = cur_bh
+                stk_bsty[sp] = cur_bsty
                 sp += 1
             }
             continue
@@ -1051,12 +1073,15 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 stack[sp] = a.ex_argc[idx]
                 stk_bln[sp] = cur_bln
                 stk_bh[sp] = cur_bh
+                stk_bsty[sp] = cur_bsty
                 stack[sp + 1] = a.ex_rhs[idx]
                 stk_bln[sp + 1] = cur_bln
                 stk_bh[sp + 1] = cur_bh
+                stk_bsty[sp + 1] = cur_bsty
                 stack[sp + 2] = a.ex_lhs[idx]
                 stk_bln[sp + 2] = cur_bln
                 stk_bh[sp + 2] = cur_bh
+                stk_bsty[sp + 2] = cur_bsty
                 sp += 3
             }
             continue
@@ -1066,6 +1091,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 stack[sp] = a.ex_lhs[idx]
                 stk_bln[sp] = cur_bln
                 stk_bh[sp] = cur_bh
+                stk_bsty[sp] = cur_bsty
                 sp += 1
             }
             continue
@@ -1089,6 +1115,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 stack[sp] = base
                 stk_bln[sp] = cur_bln
                 stk_bh[sp] = cur_bh
+                stk_bsty[sp] = cur_bsty
                 sp += 1
             }
             continue
@@ -1098,8 +1125,12 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             if ei == 255 {
                 return ERR_UNKNOWN_ENUM
             }
-            if find_enum_variant(a, ei, a.ex_rhs[idx], a.ex_val[idx]) == 255 {
+            let vi = find_enum_variant(a, ei, a.ex_rhs[idx], a.ex_val[idx])
+            if vi == 255 {
                 return ERR_UNKNOWN_ENUM
+            }
+            if a.en_is_tagged[ei % ENUM_CAP] && a.ev_has_payload[(a.en_v_st[ei % ENUM_CAP] + vi) % VARIANT_CAP] {
+                return ERR_ARITY
             }
             continue
         }
@@ -1119,6 +1150,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 stack[sp] = a.ex_lhs[ri]
                 stk_bln[sp] = cur_bln
                 stk_bh[sp] = cur_bh
+                stk_bsty[sp] = cur_bsty
                 sp += 1
             }
             continue
@@ -1135,6 +1167,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                     stack[sp] = a.ca_expr[ca_st + ei]
                     stk_bln[sp] = cur_bln
                     stk_bh[sp] = cur_bh
+                    stk_bsty[sp] = cur_bsty
                     sp += 1
                 }
                 ei += 1
@@ -1167,9 +1200,11 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 stack[sp] = base
                 stk_bln[sp] = cur_bln
                 stk_bh[sp] = cur_bh
+                stk_bsty[sp] = cur_bsty
                 stack[sp + 1] = a.ex_rhs[idx]
                 stk_bln[sp + 1] = cur_bln
                 stk_bh[sp + 1] = cur_bh
+                stk_bsty[sp + 1] = cur_bsty
                 sp += 2
             }
             continue
@@ -1185,6 +1220,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 stack[sp] = scrut
                 stk_bln[sp] = cur_bln
                 stk_bh[sp] = cur_bh
+                stk_bsty[sp] = cur_bsty
                 sp += 1
             }
             let sw = expr_wrap_ty(a, cur_mod, scrut, vln, vh, vwrap, vcnt)
@@ -1200,9 +1236,11 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                     if pk == PAT_OK || pk == PAT_ERR || pk == PAT_SOME {
                         stk_bln[sp] = a.ma_va_ln[gi]
                         stk_bh[sp] = a.ma_pat_val[gi]
+                        stk_bsty[sp] = 255
                     } else {
                         stk_bln[sp] = cur_bln
                         stk_bh[sp] = cur_bh
+                        stk_bsty[sp] = cur_bsty
                     }
                     sp += 1
                 }
@@ -1247,6 +1285,17 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                                 if vi == 255 {
                                     return ERR_UNKNOWN_ENUM
                                 }
+                                let evi: U32 = (a.en_v_st[pei % ENUM_CAP] + vi) % VARIANT_CAP
+                                if a.ma_bind_ln[gi] > 0 {
+                                    if !a.en_is_tagged[pei % ENUM_CAP] || !a.ev_has_payload[evi] {
+                                        return ERR_ARITY
+                                    }
+                                    if sp > 0 {
+                                        stk_bln[sp - 1] = a.ma_bind_ln[gi]
+                                        stk_bh[sp - 1] = a.ma_bind_h[gi]
+                                        stk_bsty[sp - 1] = resolve_struct(a, a.en_mod[pei % ENUM_CAP], a.ev_pty_ln[evi], a.ev_pty_h[evi])
+                                    }
+                                }
                                 let vbit: U32 = 1 << vi
                                 cov_mask = cov_mask | vbit
                             } else {
@@ -1282,9 +1331,15 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 stack[sp] = a.ex_lhs[idx]
                 stk_bln[sp] = cur_bln
                 stk_bh[sp] = cur_bh
+                stk_bsty[sp] = cur_bsty
                 sp += 1
             }
-            let bsi = expr_struct_ty(a, cur_mod, a.ex_lhs[idx], vln, vh, vsty, vcnt)
+            let flhs: U32 = a.ex_lhs[idx] % EXPR_CAP
+            let bsi: U32 = if a.ex_kind[flhs] == EX_VAR && cur_bln > 0 && a.ex_name_ln[flhs] == cur_bln && a.ex_name_h[flhs] == cur_bh && cur_bsty != 255 {
+                cur_bsty
+            } else {
+                expr_struct_ty(a, cur_mod, a.ex_lhs[idx], vln, vh, vsty, vcnt)
+            }
             if bsi == 255 {
                 return ERR_UNKNOWN_STRUCT
             }
@@ -1319,6 +1374,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                     stack[sp] = a.si_expr[gi]
                     stk_bln[sp] = cur_bln
                     stk_bh[sp] = cur_bh
+                    stk_bsty[sp] = cur_bsty
                     sp += 1
                 }
                 ki += 1
@@ -1361,9 +1417,11 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 stack[sp] = a.ex_lhs[idx]
                 stk_bln[sp] = cur_bln
                 stk_bh[sp] = cur_bh
+                stk_bsty[sp] = cur_bsty
                 stack[sp + 1] = a.ex_rhs[idx]
                 stk_bln[sp + 1] = cur_bln
                 stk_bh[sp + 1] = cur_bh
+                stk_bsty[sp + 1] = cur_bsty
                 sp += 2
             }
             continue
@@ -1379,9 +1437,11 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                     stack[sp] = a.ca_expr[ca0]
                     stk_bln[sp] = cur_bln
                     stk_bh[sp] = cur_bh
+                    stk_bsty[sp] = cur_bsty
                     stack[sp + 1] = a.ca_expr[ca0 + 1]
                     stk_bln[sp + 1] = cur_bln
                     stk_bh[sp + 1] = cur_bh
+                    stk_bsty[sp + 1] = cur_bsty
                     sp += 2
                 }
                 continue
@@ -1390,6 +1450,25 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             if a.ex_op[idx % EXPR_CAP] == 2 {
                 let tm = find_mod(a, a.ex_rhs[idx % EXPR_CAP], a.ex_val[idx % EXPR_CAP])
                 if tm == 255 {
+                    let cei = resolve_enum(a, cur_mod, a.ex_rhs[idx % EXPR_CAP], a.ex_val[idx % EXPR_CAP])
+                    if cei != 255 && a.en_is_tagged[cei % ENUM_CAP] {
+                        let vi = find_enum_variant(a, cei, a.ex_name_ln[idx], a.ex_name_h[idx])
+                        if vi == 255 {
+                            return ERR_UNKNOWN_ENUM
+                        }
+                        let evi: U32 = (a.en_v_st[cei % ENUM_CAP] + vi) % VARIANT_CAP
+                        if !a.ev_has_payload[evi] || a.ex_argc[idx] != 1 {
+                            return ERR_ARITY
+                        }
+                        if sp < 256 {
+                            stack[sp] = a.ca_expr[a.ex_lhs[idx]]
+                            stk_bln[sp] = cur_bln
+                            stk_bh[sp] = cur_bh
+                            stk_bsty[sp] = cur_bsty
+                            sp += 1
+                        }
+                        continue
+                    }
                     return ERR_MOD_UNRESOLVED
                 }
                 callee = find_fn_in_mod(a, tm, a.ex_name_ln[idx], a.ex_name_h[idx])
@@ -1402,6 +1481,25 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             } else {
                 callee = resolve_fn(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx])
                 if callee == 255 {
+                    let uei = resolve_unqualified_variant_enum(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx])
+                    if uei != 255 && a.en_is_tagged[uei % ENUM_CAP] {
+                        let vi = find_enum_variant(a, uei, a.ex_name_ln[idx], a.ex_name_h[idx])
+                        if vi == 255 {
+                            return ERR_UNKNOWN_ENUM
+                        }
+                        let evi: U32 = (a.en_v_st[uei % ENUM_CAP] + vi) % VARIANT_CAP
+                        if !a.ev_has_payload[evi] || a.ex_argc[idx] != 1 {
+                            return ERR_ARITY
+                        }
+                        if sp < 256 {
+                            stack[sp] = a.ca_expr[a.ex_lhs[idx]]
+                            stk_bln[sp] = cur_bln
+                            stk_bh[sp] = cur_bh
+                            stk_bsty[sp] = cur_bsty
+                            sp += 1
+                        }
+                        continue
+                    }
                     return ERR_UNDEF_FN
                 }
             }
@@ -1560,6 +1658,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                     stack[sp] = arg
                     stk_bln[sp] = cur_bln
                     stk_bh[sp] = cur_bh
+                    stk_bsty[sp] = cur_bsty
                     sp += 1
                 }
                 ai += 1
@@ -1657,6 +1756,13 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
             return ERR_SECRET_LEAK
         }
         sfi_chk += 1
+    }
+    let evi_chk: U32 = 0
+    while evi_chk < a.ev_count {
+        if a.ev_pty_is_secret[evi_chk % VARIANT_CAP] {
+            return ERR_SECRET_LEAK
+        }
+        evi_chk += 1
     }
     let reach: [U64; 1024] = [0; 1024]
     let fi: U32 = 0

@@ -1056,9 +1056,20 @@ fn emit_expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64
             let tm = emit_find_mod(a, a.ex_rhs[ei], a.ex_val[ei])
             if tm != 255 {
                 callee = emit_find_fn_in_mod(a, tm, a.ex_name_ln[ei], a.ex_name_h[ei])
+            } else {
+                let cei = find_enum_idx(a, m, a.ex_rhs[ei], a.ex_val[ei])
+                if cei != 255 && a.en_is_tagged[cei % ENUM_CAP] {
+                    return cei
+                }
             }
         } else {
             callee = find_fn_idx(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
+            if callee == 255 {
+                let uei = emit_find_unqualified_variant_enum(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
+                if uei != 255 && a.en_is_tagged[uei % ENUM_CAP] {
+                    return uei
+                }
+            }
         }
         if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
             return find_enum_idx(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
@@ -1202,6 +1213,10 @@ fn put_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
     let ei: U32 = 0
     while ei < en_lim {
         let eii: U32 = ei % ENUM_CAP
+        if a.en_is_tagged[eii] {
+            ei += 1
+            continue
+        }
         let ti: U32 = 0
         while ti < 21 {
             put_byte(o, td[ti % 21])
@@ -1249,6 +1264,94 @@ fn put_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
             put_byte(o, 10)
             vi += 1
         }
+        put_byte(o, 10)
+        ei += 1
+    }
+}
+
+fn put_tagged_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
+    let df: [U8; 12] = [35, 100, 101, 102, 105, 110, 101, 32, 83, 82, 88, 95]
+    let td_st: [U8; 19] = [116, 121, 112, 101, 100, 101, 102, 32, 115, 116, 114, 117, 99, 116, 32, 115, 114, 120, 95]
+    let tag_f: [U8; 21] = [32, 123, 10, 32, 32, 32, 32, 117, 105, 110, 116, 51, 50, 95, 116, 32, 116, 97, 103, 59, 10]
+    let u_open: [U8; 12] = [32, 32, 32, 32, 117, 110, 105, 111, 110, 32, 123, 10]
+    let u_close: [U8; 12] = [32, 32, 32, 32, 125, 32, 100, 97, 116, 97, 59, 10]
+    let st_end: [U8; 6] = [125, 32, 115, 114, 120, 95]
+    let en_lim: U32 = a.en_count
+    if en_lim > ENUM_CAP {
+        en_lim = ENUM_CAP
+    }
+    let ei: U32 = 0
+    while ei < en_lim {
+        let eii: U32 = ei % ENUM_CAP
+        if !a.en_is_tagged[eii] {
+            ei += 1
+            continue
+        }
+        let vst = a.en_v_st[eii]
+        let vcnt = a.en_v_cnt[eii]
+        let vi: U32 = 0
+        while vi < vcnt {
+            let di: U32 = 0
+            while di < 12 {
+                put_byte(o, df[di % 12])
+                di += 1
+            }
+            put_mod_prefix(o, s, a, a.en_mod[eii])
+            put_slice(o, s, a.en_name_st[eii], a.en_name_ln[eii])
+            put_byte(o, 95)
+            let evi: U32 = (vst + vi) % VARIANT_CAP
+            put_slice(o, s, a.ev_name_st[evi], a.ev_name_ln[evi])
+            put_byte(o, 32)
+            put_u32_dec(o, vi)
+            put_byte(o, 117)
+            put_byte(o, 10)
+            vi += 1
+        }
+        let ti: U32 = 0
+        while ti < 19 {
+            put_byte(o, td_st[ti % 19])
+            ti += 1
+        }
+        put_mod_prefix(o, s, a, a.en_mod[eii])
+        put_slice(o, s, a.en_name_st[eii], a.en_name_ln[eii])
+        let fi2: U32 = 0
+        while fi2 < 21 {
+            put_byte(o, tag_f[fi2 % 21])
+            fi2 += 1
+        }
+        let ui: U32 = 0
+        while ui < 12 {
+            put_byte(o, u_open[ui % 12])
+            ui += 1
+        }
+        let pvi: U32 = 0
+        while pvi < vcnt {
+            let evi: U32 = (vst + pvi) % VARIANT_CAP
+            if a.ev_has_payload[evi] {
+                put_indent(o, 2)
+                put_type_name(o, s, a, a.en_mod[eii], a.ev_pty_ln[evi], a.ev_pty_h[evi])
+                put_slice(o, s, a.ev_name_st[evi], a.ev_name_ln[evi])
+                put_byte(o, 59)
+                put_byte(o, 10)
+            }
+            pvi += 1
+        }
+        let ci: U32 = 0
+        while ci < 12 {
+            put_byte(o, u_close[ci % 12])
+            ci += 1
+        }
+        let si: U32 = 0
+        while si < 6 {
+            put_byte(o, st_end[si % 6])
+            si += 1
+        }
+        put_mod_prefix(o, s, a, a.en_mod[eii])
+        put_slice(o, s, a.en_name_st[eii], a.en_name_ln[eii])
+        put_byte(o, 95)
+        put_byte(o, 116)
+        put_byte(o, 59)
+        put_byte(o, 10)
         put_byte(o, 10)
         ei += 1
     }
@@ -1574,6 +1677,26 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
             }
             continue
         }
+        if tag == 30 {
+            let sfx: [U8; 5] = [41, 46, 116, 97, 103]
+            let qi: U32 = 0
+            while qi < 5 {
+                put_byte(o, sfx[qi])
+                qi += 1
+            }
+            continue
+        }
+        if tag == 31 {
+            let sfx: [U8; 7] = [41, 46, 100, 97, 116, 97, 46]
+            let qi: U32 = 0
+            while qi < 7 {
+                put_byte(o, sfx[qi])
+                qi += 1
+            }
+            put_slice(o, s, a.ma_va_st[val % MATCH_ARM_CAP], a.ma_va_ln[val % MATCH_ARM_CAP])
+            put_byte(o, 41)
+            continue
+        }
         if tag == 24 {
             let sfx: [U8; 4] = [41, 32, 125, 41]
             let qi: U32 = 0
@@ -1833,6 +1956,25 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                 continue
             }
             if uk == EX_VAR && cur_bln > 0 && a.ex_name_ln[val] == cur_bln && a.ex_name_h[val] == cur_bh {
+                if cur_bsc >= 65536 {
+                    let b_ai: U32 = cur_bsc / 65536 - 1
+                    let b_sc_ex: U32 = cur_bsc % 65536
+                    if sp + 4 <= 768 {
+                        tags[sp] = 31
+                        vals[sp] = b_ai
+                        tags[sp + 1] = 0
+                        vals[sp + 1] = b_sc_ex
+                        b_ln[sp + 1] = 0
+                        b_h[sp + 1] = 0
+                        b_sc[sp + 1] = 0
+                        tags[sp + 2] = 1
+                        vals[sp + 2] = 40
+                        tags[sp + 3] = 1
+                        vals[sp + 3] = 40
+                        sp += 4
+                    }
+                    continue
+                }
                 if sp + 4 <= 768 {
                     tags[sp] = 15
                     vals[sp] = 0
@@ -2164,13 +2306,69 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                     continue
                 }
                 let callee: U32 = 255
+                let ctor_ei: U32 = 255
                 if a.ex_op[val % EXPR_CAP] == 2 {
                     let tm = emit_find_mod(a, a.ex_rhs[val % EXPR_CAP], a.ex_val[val % EXPR_CAP])
                     if tm != 255 {
                         callee = emit_find_fn_in_mod(a, tm, a.ex_name_ln[val], a.ex_name_h[val])
+                    } else {
+                        let cei = find_enum_idx(a, a.fn_mod[fi], a.ex_rhs[val % EXPR_CAP], a.ex_val[val % EXPR_CAP])
+                        if cei != 255 && a.en_is_tagged[cei % ENUM_CAP] {
+                            ctor_ei = cei
+                        }
                     }
                 } else {
                     callee = find_fn_idx(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
+                    if callee == 255 {
+                        let uei = emit_find_unqualified_variant_enum(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
+                        if uei != 255 && a.en_is_tagged[uei % ENUM_CAP] {
+                            ctor_ei = uei
+                        }
+                    }
+                }
+                if ctor_ei != 255 {
+                    let cpfx: [U8; 6] = [40, 40, 115, 114, 120, 95]
+                    let ctag: [U8; 16] = [95, 116, 41, 123, 32, 46, 116, 97, 103, 32, 61, 32, 83, 82, 88, 95]
+                    let cdat: [U8; 8] = [44, 32, 46, 100, 97, 116, 97, 46]
+                    let ceq: [U8; 4] = [32, 61, 32, 40]
+                    let ci0: U32 = 0
+                    while ci0 < 6 {
+                        put_byte(o, cpfx[ci0])
+                        ci0 += 1
+                    }
+                    put_mod_prefix(o, s, a, a.en_mod[ctor_ei % ENUM_CAP])
+                    put_slice(o, s, a.en_name_st[ctor_ei % ENUM_CAP], a.en_name_ln[ctor_ei % ENUM_CAP])
+                    let ci1: U32 = 0
+                    while ci1 < 16 {
+                        put_byte(o, ctag[ci1])
+                        ci1 += 1
+                    }
+                    put_mod_prefix(o, s, a, a.en_mod[ctor_ei % ENUM_CAP])
+                    put_slice(o, s, a.en_name_st[ctor_ei % ENUM_CAP], a.en_name_ln[ctor_ei % ENUM_CAP])
+                    put_byte(o, 95)
+                    put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                    let ci2: U32 = 0
+                    while ci2 < 8 {
+                        put_byte(o, cdat[ci2])
+                        ci2 += 1
+                    }
+                    put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                    let ci3: U32 = 0
+                    while ci3 < 4 {
+                        put_byte(o, ceq[ci3])
+                        ci3 += 1
+                    }
+                    if sp + 2 <= 768 {
+                        tags[sp] = 24
+                        vals[sp] = 0
+                        tags[sp + 1] = 0
+                        vals[sp + 1] = a.ca_expr[a.ex_lhs[val] % CALL_ARG_CAP]
+                        b_ln[sp + 1] = cur_bln
+                        b_h[sp + 1] = cur_bh
+                        b_sc[sp + 1] = cur_bsc
+                        sp += 2
+                    }
+                    continue
                 }
                 if callee != 255 && a.fn_is_extern[callee] {
                     put_slice(o, s, a.fn_name_st[callee], a.fn_name_ln[callee])
@@ -2492,14 +2690,38 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                                                                 if rci == 255 && !fn_has_var(a, fi, a.ex_name_ln[val], a.ex_name_h[val]) {
                                                                     let uei = emit_find_unqualified_variant_enum(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
                                                                     if uei != 255 {
-                                                                        put_byte(o, 83)
-                                                                        put_byte(o, 82)
-                                                                        put_byte(o, 88)
-                                                                        put_byte(o, 95)
-                                                                        put_mod_prefix(o, s, a, a.en_mod[uei])
-                                                                        put_slice(o, s, a.en_name_st[uei], a.en_name_ln[uei])
-                                                                        put_byte(o, 95)
-                                                                        put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                                                                        if a.en_is_tagged[uei % ENUM_CAP] {
+                                                                            let cpfx: [U8; 6] = [40, 40, 115, 114, 120, 95]
+                                                                            let ctag: [U8; 16] = [95, 116, 41, 123, 32, 46, 116, 97, 103, 32, 61, 32, 83, 82, 88, 95]
+                                                                            let ci0: U32 = 0
+                                                                            while ci0 < 6 {
+                                                                                put_byte(o, cpfx[ci0])
+                                                                                ci0 += 1
+                                                                            }
+                                                                            put_mod_prefix(o, s, a, a.en_mod[uei % ENUM_CAP])
+                                                                            put_slice(o, s, a.en_name_st[uei % ENUM_CAP], a.en_name_ln[uei % ENUM_CAP])
+                                                                            let ci1: U32 = 0
+                                                                            while ci1 < 16 {
+                                                                                put_byte(o, ctag[ci1])
+                                                                                ci1 += 1
+                                                                            }
+                                                                            put_mod_prefix(o, s, a, a.en_mod[uei % ENUM_CAP])
+                                                                            put_slice(o, s, a.en_name_st[uei % ENUM_CAP], a.en_name_ln[uei % ENUM_CAP])
+                                                                            put_byte(o, 95)
+                                                                            put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                                                                            put_byte(o, 32)
+                                                                            put_byte(o, 125)
+                                                                            put_byte(o, 41)
+                                                                        } else {
+                                                                            put_byte(o, 83)
+                                                                            put_byte(o, 82)
+                                                                            put_byte(o, 88)
+                                                                            put_byte(o, 95)
+                                                                            put_mod_prefix(o, s, a, a.en_mod[uei])
+                                                                            put_slice(o, s, a.en_name_st[uei], a.en_name_ln[uei])
+                                                                            put_byte(o, 95)
+                                                                            put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                                                                        }
                                                                     } else {
                                                                         put_var_ident(o, s, a.ex_name_st[val], a.ex_name_ln[val])
                                                                     }
@@ -2510,18 +2732,42 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                                                         } else {
                                                             if k == EX_ENUM_VAL {
                                                                 let rei = find_enum_idx(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
-                                                                put_byte(o, 83)
-                                                                put_byte(o, 82)
-                                                                put_byte(o, 88)
-                                                                put_byte(o, 95)
-                                                                if rei != 255 {
-                                                                    put_mod_prefix(o, s, a, a.en_mod[rei])
-                                                                    put_slice(o, s, a.en_name_st[rei], a.en_name_ln[rei])
+                                                                if rei != 255 && a.en_is_tagged[rei % ENUM_CAP] {
+                                                                    let cpfx: [U8; 6] = [40, 40, 115, 114, 120, 95]
+                                                                    let ctag: [U8; 16] = [95, 116, 41, 123, 32, 46, 116, 97, 103, 32, 61, 32, 83, 82, 88, 95]
+                                                                    let ci0: U32 = 0
+                                                                    while ci0 < 6 {
+                                                                        put_byte(o, cpfx[ci0])
+                                                                        ci0 += 1
+                                                                    }
+                                                                    put_mod_prefix(o, s, a, a.en_mod[rei % ENUM_CAP])
+                                                                    put_slice(o, s, a.en_name_st[rei % ENUM_CAP], a.en_name_ln[rei % ENUM_CAP])
+                                                                    let ci1: U32 = 0
+                                                                    while ci1 < 16 {
+                                                                        put_byte(o, ctag[ci1])
+                                                                        ci1 += 1
+                                                                    }
+                                                                    put_mod_prefix(o, s, a, a.en_mod[rei % ENUM_CAP])
+                                                                    put_slice(o, s, a.en_name_st[rei % ENUM_CAP], a.en_name_ln[rei % ENUM_CAP])
+                                                                    put_byte(o, 95)
+                                                                    put_slice(o, s, a.ex_lhs[val], a.ex_rhs[val])
+                                                                    put_byte(o, 32)
+                                                                    put_byte(o, 125)
+                                                                    put_byte(o, 41)
                                                                 } else {
-                                                                    put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                                                                    put_byte(o, 83)
+                                                                    put_byte(o, 82)
+                                                                    put_byte(o, 88)
+                                                                    put_byte(o, 95)
+                                                                    if rei != 255 {
+                                                                        put_mod_prefix(o, s, a, a.en_mod[rei])
+                                                                        put_slice(o, s, a.en_name_st[rei], a.en_name_ln[rei])
+                                                                    } else {
+                                                                        put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                                                                    }
+                                                                    put_byte(o, 95)
+                                                                    put_slice(o, s, a.ex_lhs[val], a.ex_rhs[val])
                                                                 }
-                                                                put_byte(o, 95)
-                                                                put_slice(o, s, a.ex_lhs[val], a.ex_rhs[val])
                                                             } else {
                                                                 if k == EX_MATCH {
                                                                     let scrut = a.ex_lhs[val]
@@ -2535,17 +2781,39 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                                                                             break
                                                                         }
                                                                     }
+                                                                    let is_tagged_m = false
+                                                                    let ti_m: U32 = 0
+                                                                    while ti_m < eff_ac {
+                                                                        let gai: U32 = arm_st + ti_m
+                                                                        if a.ma_pat_kind[gai] == PAT_ENUM {
+                                                                            let tei: U32 = if a.ma_en_ln[gai] == 0 {
+                                                                                emit_find_unqualified_variant_enum(a, a.fn_mod[fi], a.ma_va_ln[gai], a.ma_pat_val[gai])
+                                                                            } else {
+                                                                                find_enum_idx(a, a.fn_mod[fi], a.ma_en_ln[gai], a.ma_en_h[gai])
+                                                                            }
+                                                                            if tei != 255 && a.en_is_tagged[tei % ENUM_CAP] {
+                                                                                is_tagged_m = true
+                                                                            }
+                                                                        }
+                                                                        ti_m += 1
+                                                                    }
                                                                     if eff_ac == 1 {
                                                                         if sp + 1 <= 768 {
                                                                             tags[sp] = 0
                                                                             vals[sp] = a.ma_expr[arm_st]
-                                                                            b_ln[sp] = cur_bln
-                                                                            b_h[sp] = cur_bh
-                                                                            b_sc[sp] = cur_bsc
+                                                                            if is_tagged_m && a.ma_bind_ln[arm_st] > 0 {
+                                                                                b_ln[sp] = a.ma_bind_ln[arm_st]
+                                                                                b_h[sp] = a.ma_bind_h[arm_st]
+                                                                                b_sc[sp] = (arm_st + 1) * 65536 + scrut % 65536
+                                                                            } else {
+                                                                                b_ln[sp] = cur_bln
+                                                                                b_h[sp] = cur_bh
+                                                                                b_sc[sp] = cur_bsc
+                                                                            }
                                                                             sp += 1
                                                                         }
                                                                     } else {
-                                                                        if eff_ac >= 2 && sp + eff_ac * 8 <= 768 {
+                                                                        if eff_ac >= 2 && sp + eff_ac * 10 <= 768 {
                                                                             let ci: U32 = 0
                                                                             while ci < eff_ac - 1 {
                                                                                 tags[sp] = 1
@@ -2558,9 +2826,15 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                                                                             vals[sp] = 41
                                                                             tags[sp + 1] = 0
                                                                             vals[sp + 1] = a.ma_expr[fb]
-                                                                            b_ln[sp + 1] = cur_bln
-                                                                            b_h[sp + 1] = cur_bh
-                                                                            b_sc[sp + 1] = cur_bsc
+                                                                            if is_tagged_m && a.ma_bind_ln[fb] > 0 {
+                                                                                b_ln[sp + 1] = a.ma_bind_ln[fb]
+                                                                                b_h[sp + 1] = a.ma_bind_h[fb]
+                                                                                b_sc[sp + 1] = (fb + 1) * 65536 + scrut % 65536
+                                                                            } else {
+                                                                                b_ln[sp + 1] = cur_bln
+                                                                                b_h[sp + 1] = cur_bh
+                                                                                b_sc[sp + 1] = cur_bsc
+                                                                            }
                                                                             tags[sp + 2] = 1
                                                                             vals[sp + 2] = 40
                                                                             sp += 3
@@ -2571,23 +2845,44 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                                                                                 vals[sp] = 0
                                                                                 tags[sp + 1] = 0
                                                                                 vals[sp + 1] = a.ma_expr[ai]
-                                                                                b_ln[sp + 1] = cur_bln
-                                                                                b_h[sp + 1] = cur_bh
-                                                                                b_sc[sp + 1] = cur_bsc
+                                                                                if is_tagged_m && a.ma_bind_ln[ai] > 0 {
+                                                                                    b_ln[sp + 1] = a.ma_bind_ln[ai]
+                                                                                    b_h[sp + 1] = a.ma_bind_h[ai]
+                                                                                    b_sc[sp + 1] = (ai + 1) * 65536 + scrut % 65536
+                                                                                } else {
+                                                                                    b_ln[sp + 1] = cur_bln
+                                                                                    b_h[sp + 1] = cur_bh
+                                                                                    b_sc[sp + 1] = cur_bsc
+                                                                                }
                                                                                 tags[sp + 2] = 7
                                                                                 vals[sp + 2] = 0
                                                                                 tags[sp + 3] = 6
                                                                                 vals[sp + 3] = ai
                                                                                 tags[sp + 4] = 9
                                                                                 vals[sp + 4] = 0
-                                                                                tags[sp + 5] = 0
-                                                                                vals[sp + 5] = scrut
-                                                                                b_ln[sp + 5] = cur_bln
-                                                                                b_h[sp + 5] = cur_bh
-                                                                                b_sc[sp + 5] = cur_bsc
-                                                                                tags[sp + 6] = 10
-                                                                                vals[sp + 6] = 0
-                                                                                sp += 7
+                                                                                if is_tagged_m {
+                                                                                    tags[sp + 5] = 30
+                                                                                    vals[sp + 5] = 0
+                                                                                    tags[sp + 6] = 0
+                                                                                    vals[sp + 6] = scrut
+                                                                                    b_ln[sp + 6] = cur_bln
+                                                                                    b_h[sp + 6] = cur_bh
+                                                                                    b_sc[sp + 6] = cur_bsc
+                                                                                    tags[sp + 7] = 1
+                                                                                    vals[sp + 7] = 40
+                                                                                    tags[sp + 8] = 10
+                                                                                    vals[sp + 8] = 0
+                                                                                    sp += 9
+                                                                                } else {
+                                                                                    tags[sp + 5] = 0
+                                                                                    vals[sp + 5] = scrut
+                                                                                    b_ln[sp + 5] = cur_bln
+                                                                                    b_h[sp + 5] = cur_bh
+                                                                                    b_sc[sp + 5] = cur_bsc
+                                                                                    tags[sp + 6] = 10
+                                                                                    vals[sp + 6] = 0
+                                                                                    sp += 7
+                                                                                }
                                                                                 ki -= 1
                                                                             }
                                                                         }
@@ -2917,6 +3212,49 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U3
                     ms_tmp[mc] = mid
                     hc[2] = mc + 1
                 }
+            } else {
+                let scrut = a.ex_lhs[id]
+                if a.ex_kind[scrut] != EX_VAR {
+                    let h_tei: U32 = 255
+                    let h_i: U32 = 0
+                    while h_i < ac {
+                        let gai: U32 = arm_st + h_i
+                        if a.ma_pat_kind[gai] == PAT_ENUM {
+                            let tei: U32 = if a.ma_en_ln[gai] == 0 {
+                                emit_find_unqualified_variant_enum(a, a.fn_mod[fi], a.ma_va_ln[gai], a.ma_pat_val[gai])
+                            } else {
+                                find_enum_idx(a, a.fn_mod[fi], a.ma_en_ln[gai], a.ma_en_h[gai])
+                            }
+                            if tei != 255 && a.en_is_tagged[tei % ENUM_CAP] {
+                                h_tei = tei
+                            }
+                        }
+                        h_i += 1
+                    }
+                    if h_tei != 255 {
+                        let mid = hc[0]
+                        hc[0] = mid + 1
+                        put_indent(o, depth)
+                        put_enum_ty_name(o, s, a, h_tei)
+                        let pfx: [U8; 7] = [115, 114, 120, 95, 109, 115, 95]
+                        let qi: U32 = 0
+                        while qi < 7 {
+                            put_byte(o, pfx[qi])
+                            qi += 1
+                        }
+                        put_u32_dec(o, mid)
+                        put_byte(o, 32)
+                        put_byte(o, 61)
+                        put_byte(o, 32)
+                        put_expr(o, s, a, fi, cur_gfi, scrut, try_ex, try_tmp, hc[1], ms_ex, ms_tmp, hc[2])
+                        put_byte(o, 59)
+                        put_byte(o, 10)
+                        let mc = hc[2]
+                        ms_ex[mc] = scrut
+                        ms_tmp[mc] = mid
+                        hc[2] = mc + 1
+                    }
+                }
             }
         }
     }
@@ -3095,6 +3433,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
     put_consts(o, s, a)
     put_enums(o, s, a)
     put_structs(o, s, a)
+    put_tagged_enums(o, s, a)
     put_struct_wrap_typedefs(o, s, a)
     let fi: U32 = 0
     while fi < a.fn_count {
