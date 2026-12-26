@@ -9,8 +9,10 @@ use lex::TK_SHL
 use lex::TK_SHR
 use lex::TK_SLASH
 use parse::AstBuf
+use parse::CALL_ARG_CAP
 use parse::CONST_CAP
 use parse::ENUM_CAP
+use parse::ERR_PARSE_CAP
 use parse::EXPR_CAP
 use parse::EX_ARR_LIT
 use parse::EX_ARR_REPEAT
@@ -30,9 +32,12 @@ use parse::EX_VAR
 use parse::EX_WRAP
 use parse::FIELD_CAP
 use parse::FN_CAP
+use parse::GEN_FN_CAP
+use parse::GEN_STRUCT_CAP
 use parse::IMP_CAP
 use parse::MATCH_ARM_CAP
 use parse::MOD_CAP
+use parse::PARAM_CAP
 use parse::PAT_ENUM
 use parse::PAT_ERR
 use parse::PAT_INT
@@ -58,6 +63,7 @@ use parse::ST_LET
 use parse::ST_LOOP_START
 use parse::ST_RETURN
 use parse::ST_WHILE_START
+use parse::TC_CAP
 use parse::VARIANT_CAP
 use parse::WRAP_NONE
 use parse::WRAP_OPTION
@@ -853,7 +859,59 @@ fn expr_wrap_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vw
     WRAP_NONE
 }
 
-fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vety: &[U32; 64], varr: &[U32; 64], vref: &[U32; 64], vwrap: &[U32; 64], vcnt: U32, reach_lo: &mut [U64; 128], reach_hi: &mut [U64; 128]) -> U32 {
+fn intern_gs(a: &mut AstBuf, sd: U32, ty_st: U32, ty_ln: U32, ty_h: U64, n: U32) -> U32 {
+    let lim: U32 = a.gs_count
+    if lim > GEN_STRUCT_CAP {
+        lim = GEN_STRUCT_CAP
+    }
+    let i: U32 = 0
+    while i < lim {
+        let gi: U32 = i % GEN_STRUCT_CAP
+        if a.gs_sd[gi] == sd && a.gs_ty_ln[gi] == ty_ln && a.gs_ty_h[gi] == ty_h && a.gs_n[gi] == n {
+            return i
+        }
+        i += 1
+    }
+    if a.gs_count >= GEN_STRUCT_CAP {
+        return 255
+    }
+    let ni: U32 = a.gs_count % GEN_STRUCT_CAP
+    a.gs_sd[ni] = sd
+    a.gs_ty_st[ni] = ty_st
+    a.gs_ty_ln[ni] = ty_ln
+    a.gs_ty_h[ni] = ty_h
+    a.gs_n[ni] = n
+    a.gs_count = a.gs_count + 1
+    ni
+}
+
+fn intern_gf(a: &mut AstBuf, fi: U32, ty_st: U32, ty_ln: U32, ty_h: U64, n: U32) -> U32 {
+    let lim: U32 = a.gf_count
+    if lim > GEN_FN_CAP {
+        lim = GEN_FN_CAP
+    }
+    let i: U32 = 0
+    while i < lim {
+        let gi: U32 = i % GEN_FN_CAP
+        if a.gf_fn[gi] == fi && a.gf_ty_ln[gi] == ty_ln && a.gf_ty_h[gi] == ty_h && a.gf_n[gi] == n {
+            return i
+        }
+        i += 1
+    }
+    if a.gf_count >= GEN_FN_CAP {
+        return 255
+    }
+    let ni: U32 = a.gf_count % GEN_FN_CAP
+    a.gf_fn[ni] = fi
+    a.gf_ty_st[ni] = ty_st
+    a.gf_ty_ln[ni] = ty_ln
+    a.gf_ty_h[ni] = ty_h
+    a.gf_n[ni] = n
+    a.gf_count = a.gf_count + 1
+    ni
+}
+
+fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vety: &[U32; 64], varr: &[U32; 64], vref: &[U32; 64], vwrap: &[U32; 64], vgs: &[U32; 64], vcnt: U32, reach_lo: &mut [U64; 128], reach_hi: &mut [U64; 128]) -> U32 {
     let stack: [U32; 256] = [0; 256]
     let stk_bln: [U32; 256] = [0; 256]
     let stk_bh: [U64; 256] = [0; 256]
@@ -967,11 +1025,19 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], v
             continue
         }
         if k == EX_ARR_REPEAT {
-            if a.ex_val[idx] == 0 {
-                return ERR_INDEX_NOT_ARRAY
+            let ri: U32 = idx % EXPR_CAP
+            if a.ex_op[ri] == 1 {
+                let fii: U32 = fi % FN_CAP
+                if a.fn_cp_ln[fii] == 0 || a.ex_name_ln[ri] != a.fn_cp_ln[fii] || a.ex_name_h[ri] != a.fn_cp_h[fii] {
+                    return ERR_UNDEF_VAR
+                }
+            } else {
+                if a.ex_val[ri] == 0 {
+                    return ERR_INDEX_NOT_ARRAY
+                }
             }
             if sp < 256 {
-                stack[sp] = a.ex_lhs[idx]
+                stack[sp] = a.ex_lhs[ri]
                 stk_bln[sp] = cur_bln
                 stk_bh[sp] = cur_bh
                 sp += 1
@@ -1148,12 +1214,12 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], v
             if ac != a.sd_f_cnt[si] {
                 return ERR_UNKNOWN_FIELD
             }
-            let seen: [Bool; 160] = [false; 160]
+            let seen: [Bool; 224] = [false; 224]
             let ki: U32 = 0
             while ki < ac {
                 let gi = ist + ki
                 let lfi = find_struct_field(a, si, a.si_name_ln[gi], a.si_name_h[gi])
-                if lfi == 255 || lfi >= 160 {
+                if lfi == 255 || lfi >= 224 {
                     return ERR_UNKNOWN_FIELD
                 }
                 if seen[lfi] {
@@ -1276,6 +1342,86 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], v
             }
             let ac = a.ex_argc[idx]
             let ca_st = a.ex_lhs[idx]
+            let tci: U32 = 255
+            let tlim: U32 = a.tc_count
+            if tlim > TC_CAP {
+                tlim = TC_CAP
+            }
+            let tk: U32 = 0
+            while tk < tlim {
+                let tki: U32 = tk % TC_CAP
+                if a.tc_ex[tki] == idx && a.tc_ord[tki] != 0 {
+                    tci = tk
+                    break
+                }
+                tk += 1
+            }
+            let c_gord: U32 = a.fn_gen_ord[callee % FN_CAP]
+            let f_gord: U32 = a.fn_gen_ord[fi % FN_CAP]
+            if tci != 255 {
+                let ti2: U32 = tci % TC_CAP
+                if c_gord == 0 || c_gord != a.tc_ord[ti2] {
+                    return ERR_ARITY
+                }
+                if f_gord == 0 {
+                    let gfi = intern_gf(a, callee, a.tc_ty_st[ti2], a.tc_ty_ln[ti2], a.tc_ty_h[ti2], a.tc_n[ti2])
+                    if gfi == 255 {
+                        return ERR_PARSE_CAP
+                    }
+                    a.tc_gfi[ti2] = gfi
+                }
+            } else {
+                if c_gord != 0 {
+                    if f_gord == 0 {
+                        if ac == 0 {
+                            return ERR_ARITY
+                        }
+                        let arg0 = a.ca_expr[ca_st % CALL_ARG_CAP]
+                        if a.ex_kind[arg0 % EXPR_CAP] == EX_BORROW {
+                            arg0 = a.ex_lhs[arg0 % EXPR_CAP]
+                        }
+                        let a0i: U32 = arg0 % EXPR_CAP
+                        if a.ex_kind[a0i] != EX_VAR {
+                            return ERR_ARITY
+                        }
+                        let gsi: U32 = 255
+                        let vlim: U32 = if vcnt > 64 {
+                            64
+                        } else {
+                            vcnt
+                        }
+                        let vi2: U32 = 0
+                        while vi2 < vlim {
+                            if vln[vi2 & 63] == a.ex_name_ln[a0i] && vh[vi2 & 63] == a.ex_name_h[a0i] {
+                                gsi = vgs[vi2 & 63]
+                                break
+                            }
+                            vi2 += 1
+                        }
+                        if gsi == 255 || a.sd_gen_ord[a.gs_sd[gsi % GEN_STRUCT_CAP] % STRUCT_CAP] != c_gord {
+                            return ERR_ARITY
+                        }
+                        let gs_i: U32 = gsi % GEN_STRUCT_CAP
+                        let gfi = intern_gf(a, callee, a.gs_ty_st[gs_i], a.gs_ty_ln[gs_i], a.gs_ty_h[gs_i], a.gs_n[gs_i])
+                        if gfi == 255 || a.tc_count >= TC_CAP {
+                            return ERR_PARSE_CAP
+                        }
+                        let nt: U32 = a.tc_count % TC_CAP
+                        a.tc_ex[nt] = idx
+                        a.tc_ord[nt] = 0
+                        a.tc_ty_st[nt] = 0
+                        a.tc_ty_ln[nt] = 0
+                        a.tc_ty_h[nt] = 0
+                        a.tc_n[nt] = 0
+                        a.tc_gfi[nt] = gfi
+                        a.tc_count = a.tc_count + 1
+                    } else {
+                        if c_gord != f_gord {
+                            return ERR_ARITY
+                        }
+                    }
+                }
+            }
             let p_base = a.fn_p_st[callee]
             let b_ok: [Bool; 16] = [false; 16]
             let b_ln: [U32; 16] = [0; 16]
@@ -1337,7 +1483,9 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], v
     0
 }
 
-pub fn check_module(a: &AstBuf) -> U32 ! {} {
+pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
+    a.gs_count = 0
+    a.gf_count = 0
     let ik: U32 = 0
     while ik < a.imp_count {
         let cur_tm = find_mod(a, a.imp_mod_ln[ik], a.imp_mod_h[ik])
@@ -1435,11 +1583,24 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
         let varr: [U32; 64] = [0; 64]
         let vref: [U32; 64] = [0; 64]
         let vwrap: [U32; 64] = [0; 64]
+        let vgs: [U32; 64] = [255; 64]
         let vcnt: U32 = 0
         let scope_vcnt: [U32; 64] = [0; 64]
         let scope_is_loop: [Bool; 64] = [false; 64]
         let sc_sp: U32 = 0
         let loop_depth: U32 = 0
+        let f_cp_ln: U32 = a.fn_cp_ln[fi % FN_CAP]
+        if f_cp_ln > 0 && vcnt < 64 {
+            vln[vcnt] = f_cp_ln
+            vh[vcnt] = a.fn_cp_h[fi % FN_CAP]
+            vsty[vcnt] = 255
+            vety[vcnt] = 255
+            varr[vcnt] = 0
+            vref[vcnt] = 1
+            vwrap[vcnt] = 0
+            vgs[vcnt] = 255
+            vcnt += 1
+        }
         let pi: U32 = 0
         while pi < a.fn_p_cnt[fi] {
             let gp = a.fn_p_st[fi] + pi
@@ -1460,6 +1621,7 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                 varr[vcnt] = a.p_arr_len[gp]
                 vref[vcnt] = a.p_ref_kind[gp]
                 vwrap[vcnt] = a.p_wrap[gp]
+                vgs[vcnt] = 255
                 vcnt += 1
             }
             pi += 1
@@ -1470,12 +1632,12 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
             if a.fn_is_no_trap[fi] && !a.req_has_else[gr] {
                 return ERR_NO_TRAP_REQUIRES_ELSE
             }
-            let rce = check_expr(a, fi, a.req_cond[gr], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach_lo, &mut reach_hi)
+            let rce = check_expr(a, fi, a.req_cond[gr], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
             if rce != 0 {
                 return rce
             }
             if a.req_has_else[gr] {
-                let ree = check_expr(a, fi, a.req_else[gr], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach_lo, &mut reach_hi)
+                let ree = check_expr(a, fi, a.req_else[gr], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
                 if ree != 0 {
                     return ree
                 }
@@ -1504,11 +1666,11 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                 if a.sf_arr_len[a.sd_f_st[bsi] + sfi] == 0 {
                     return ERR_INDEX_NOT_ARRAY
                 }
-                let ie = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach_lo, &mut reach_hi)
+                let ie = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
                 if ie != 0 {
                     return ie
                 }
-                let re = check_expr(a, fi, a.st_expr2[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach_lo, &mut reach_hi)
+                let re = check_expr(a, fi, a.st_expr2[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
                 if re != 0 {
                     return re
                 }
@@ -1524,7 +1686,7 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                     if a.fn_ret_is_unit[fi] {
                         return ERR_VOID_RETURN_VAL
                     }
-                    let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach_lo, &mut reach_hi)
+                    let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
                     if err != 0 {
                         return err
                     }
@@ -1533,7 +1695,7 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                 continue
             }
             if sk == ST_LET {
-                let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach_lo, &mut reach_hi)
+                let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
                 if err != 0 {
                     return err
                 }
@@ -1605,6 +1767,48 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                         }
                     }
                 }
+                let gs_idx: U32 = 255
+                if a.fn_gen_ord[fi % FN_CAP] == 0 && sty != 255 && a.sd_gen_ord[sty % STRUCT_CAP] != 0 {
+                    if rhs_k == EX_CALL {
+                        let cgfi: U32 = 255
+                        let tlim2: U32 = a.tc_count
+                        if tlim2 > TC_CAP {
+                            tlim2 = TC_CAP
+                        }
+                        let tk2: U32 = 0
+                        while tk2 < tlim2 {
+                            let tki2: U32 = tk2 % TC_CAP
+                            if a.tc_ex[tki2] == rhs_ex {
+                                cgfi = a.tc_gfi[tki2]
+                                break
+                            }
+                            tk2 += 1
+                        }
+                        if cgfi != 255 {
+                            let gf_i: U32 = cgfi % GEN_FN_CAP
+                            gs_idx = intern_gs(a, sty, a.gf_ty_st[gf_i], a.gf_ty_ln[gf_i], a.gf_ty_h[gf_i], a.gf_n[gf_i])
+                            if gs_idx == 255 {
+                                return ERR_PARSE_CAP
+                            }
+                        }
+                    } else {
+                        if rhs_k == EX_VAR {
+                            let vlim2: U32 = if vcnt > 64 {
+                                64
+                            } else {
+                                vcnt
+                            }
+                            let vi3: U32 = 0
+                            while vi3 < vlim2 {
+                                if vln[vi3 & 63] == a.ex_name_ln[rhs_ex % EXPR_CAP] && vh[vi3 & 63] == a.ex_name_h[rhs_ex % EXPR_CAP] {
+                                    gs_idx = vgs[vi3 & 63]
+                                    break
+                                }
+                                vi3 += 1
+                            }
+                        }
+                    }
+                }
                 if vcnt < 64 {
                     vln[vcnt] = a.st_name_ln[gs]
                     vh[vcnt] = a.st_name_h[gs]
@@ -1613,6 +1817,7 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                     varr[vcnt] = alen
                     vref[vcnt] = 0
                     vwrap[vcnt] = wty
+                    vgs[vcnt] = gs_idx
                     vcnt += 1
                 }
             } else {
@@ -1630,7 +1835,7 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                     if find_struct_field(a, bsi, a.st_ty_ln[gs], a.st_ty_h[gs]) == 255 {
                         return ERR_UNKNOWN_FIELD
                     }
-                    let fe = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach_lo, &mut reach_hi)
+                    let fe = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
                     if fe != 0 {
                         return fe
                     }
@@ -1645,11 +1850,11 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                         if var_arr_len(&vln, &vh, &varr, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) == 0 {
                             return ERR_INDEX_NOT_ARRAY
                         }
-                        let ie = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach_lo, &mut reach_hi)
+                        let ie = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
                         if ie != 0 {
                             return ie
                         }
-                        let re = check_expr(a, fi, a.st_expr2[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach_lo, &mut reach_hi)
+                        let re = check_expr(a, fi, a.st_expr2[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
                         if re != 0 {
                             return re
                         }
@@ -1658,17 +1863,17 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                             if !var_defined(&vln, &vh, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) {
                                 return ERR_UNDEF_VAR
                             }
-                            let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach_lo, &mut reach_hi)
+                            let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
                             if err != 0 {
                                 return err
                             }
                         } else {
                             if sk == ST_FOR_START {
-                                let lo_err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach_lo, &mut reach_hi)
+                                let lo_err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
                                 if lo_err != 0 {
                                     return lo_err
                                 }
-                                let hi_err = check_expr(a, fi, a.st_expr2[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach_lo, &mut reach_hi)
+                                let hi_err = check_expr(a, fi, a.st_expr2[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
                                 if hi_err != 0 {
                                     return hi_err
                                 }
@@ -1686,6 +1891,7 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                                     varr[vcnt] = 0
                                     vref[vcnt] = 0
                                     vwrap[vcnt] = 0
+                                    vgs[vcnt] = 255
                                     vcnt += 1
                                 }
                             } else {
@@ -1698,7 +1904,7 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                                     loop_depth += 1
                                 } else {
                                     if sk == ST_WHILE_START {
-                                        let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach_lo, &mut reach_hi)
+                                        let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
                                         if err != 0 {
                                             return err
                                         }
@@ -1710,7 +1916,7 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                                         loop_depth += 1
                                     } else {
                                         if sk == ST_IF_START {
-                                            let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach_lo, &mut reach_hi)
+                                            let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
                                             if err != 0 {
                                                 return err
                                             }
@@ -1726,7 +1932,7 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                                                 }
                                             } else {
                                                 if sk == ST_RETURN || sk == ST_CALL {
-                                                    let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach_lo, &mut reach_hi)
+                                                    let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
                                                     if err != 0 {
                                                         return err
                                                     }
@@ -1759,6 +1965,205 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
             si += 1
         }
         fi += 1
+    }
+    let w_gi: U32 = 0
+    while w_gi < a.gf_count {
+        let gii: U32 = w_gi % GEN_FN_CAP
+        let gfn: U32 = a.gf_fn[gii] % FN_CAP
+        let g_ty_st: U32 = a.gf_ty_st[gii]
+        let g_ty_ln: U32 = a.gf_ty_ln[gii]
+        let g_ty_h: U64 = a.gf_ty_h[gii]
+        let g_n: U32 = a.gf_n[gii]
+        let gm: U32 = a.fn_mod[gfn]
+        if a.fn_ret_ty_ln[gfn] > 0 {
+            let rsd = resolve_struct(a, gm, a.fn_ret_ty_ln[gfn], a.fn_ret_ty_h[gfn])
+            if rsd != 255 && a.sd_gen_ord[rsd % STRUCT_CAP] != 0 {
+                if intern_gs(a, rsd, g_ty_st, g_ty_ln, g_ty_h, g_n) == 255 {
+                    return ERR_PARSE_CAP
+                }
+            }
+        }
+        let wpi: U32 = 0
+        while wpi < a.fn_p_cnt[gfn] {
+            let gp: U32 = (a.fn_p_st[gfn] + wpi) % PARAM_CAP
+            if a.p_ty_ln[gp] > 0 {
+                let psd = resolve_struct(a, gm, a.p_ty_ln[gp], a.p_ty_h[gp])
+                if psd != 255 && a.sd_gen_ord[psd % STRUCT_CAP] != 0 {
+                    if intern_gs(a, psd, g_ty_st, g_ty_ln, g_ty_h, g_n) == 255 {
+                        return ERR_PARSE_CAP
+                    }
+                }
+            }
+            wpi += 1
+        }
+        let w_stk: [U32; 256] = [0; 256]
+        let w_sp: U32 = 0
+        let wri: U32 = 0
+        while wri < a.fn_req_cnt[gfn] {
+            let gr: U32 = (a.fn_req_st[gfn] + wri) % REQ_CAP
+            if w_sp < 256 {
+                w_stk[w_sp] = a.req_cond[gr]
+                w_sp += 1
+            }
+            if a.req_has_else[gr] && w_sp < 256 {
+                w_stk[w_sp] = a.req_else[gr]
+                w_sp += 1
+            }
+            wri += 1
+        }
+        let wsi: U32 = 0
+        while wsi < a.fn_s_cnt[gfn] {
+            let gs: U32 = (a.fn_s_st[gfn] + wsi) % STMT_CAP
+            let sk = a.st_kind[gs]
+            if sk == ST_LET || sk == ST_ASSIGN || sk == ST_FIELD_ASSIGN || sk == ST_RETURN && a.st_arr_len[gs] == 0 || sk == ST_CALL || sk == ST_IF_START || sk == ST_WHILE_START {
+                if w_sp < 256 {
+                    w_stk[w_sp] = a.st_expr[gs]
+                    w_sp += 1
+                }
+            } else {
+                if sk == ST_INDEX_ASSIGN || sk == ST_FIELD_INDEX_ASSIGN || sk == ST_FOR_START {
+                    if w_sp + 2 <= 256 {
+                        w_stk[w_sp] = a.st_expr[gs]
+                        w_stk[w_sp + 1] = a.st_expr2[gs]
+                        w_sp += 2
+                    }
+                }
+            }
+            wsi += 1
+        }
+        while w_sp > 0 {
+            w_sp -= 1
+            let wx: U32 = w_stk[w_sp & 255] % EXPR_CAP
+            let wk = a.ex_kind[wx]
+            if wk == EX_STRUCT_LIT {
+                let sd = resolve_struct(a, gm, a.ex_name_ln[wx], a.ex_name_h[wx])
+                if sd != 255 && a.sd_gen_ord[sd % STRUCT_CAP] != 0 {
+                    if intern_gs(a, sd, g_ty_st, g_ty_ln, g_ty_h, g_n) == 255 {
+                        return ERR_PARSE_CAP
+                    }
+                }
+                let ist = a.ex_lhs[wx]
+                let ac = a.ex_argc[wx]
+                let ki: U32 = 0
+                while ki < ac {
+                    if w_sp < 256 {
+                        w_stk[w_sp] = a.si_expr[ist + ki]
+                        w_sp += 1
+                    }
+                    ki += 1
+                }
+            } else {
+                if wk == EX_CALL {
+                    if a.ex_op[wx] != 1 {
+                        let cal: U32 = 255
+                        if a.ex_op[wx] == 2 {
+                            let tm = find_mod(a, a.ex_rhs[wx], a.ex_val[wx])
+                            if tm != 255 {
+                                cal = find_fn_in_mod(a, tm, a.ex_name_ln[wx], a.ex_name_h[wx])
+                            }
+                        } else {
+                            cal = resolve_fn(a, gm, a.ex_name_ln[wx], a.ex_name_h[wx])
+                        }
+                        if cal != 255 && a.fn_gen_ord[cal % FN_CAP] != 0 {
+                            let tci: U32 = 255
+                            let tlim3: U32 = a.tc_count
+                            if tlim3 > TC_CAP {
+                                tlim3 = TC_CAP
+                            }
+                            let tk3: U32 = 0
+                            while tk3 < tlim3 {
+                                let tki3: U32 = tk3 % TC_CAP
+                                if a.tc_ex[tki3] == wx && a.tc_ord[tki3] != 0 {
+                                    tci = tk3
+                                    break
+                                }
+                                tk3 += 1
+                            }
+                            if tci != 255 {
+                                let ti3: U32 = tci % TC_CAP
+                                let gfi3 = intern_gf(a, cal, a.tc_ty_st[ti3], a.tc_ty_ln[ti3], a.tc_ty_h[ti3], a.tc_n[ti3])
+                                if gfi3 == 255 {
+                                    return ERR_PARSE_CAP
+                                }
+                                a.tc_gfi[ti3] = gfi3
+                            } else {
+                                if intern_gf(a, cal, g_ty_st, g_ty_ln, g_ty_h, g_n) == 255 {
+                                    return ERR_PARSE_CAP
+                                }
+                            }
+                        }
+                    }
+                    let ca_st = a.ex_lhs[wx]
+                    let ac = a.ex_argc[wx]
+                    let ai: U32 = 0
+                    while ai < ac {
+                        if w_sp < 256 {
+                            w_stk[w_sp] = a.ca_expr[ca_st + ai]
+                            w_sp += 1
+                        }
+                        ai += 1
+                    }
+                } else {
+                    if wk == EX_BIN || wk == EX_INDEX {
+                        if w_sp + 2 <= 256 {
+                            w_stk[w_sp] = a.ex_lhs[wx]
+                            w_stk[w_sp + 1] = a.ex_rhs[wx]
+                            w_sp += 2
+                        }
+                    } else {
+                        if wk == EX_UNARY || wk == EX_BORROW || wk == EX_FIELD || wk == EX_TRY || wk == EX_ARR_REPEAT {
+                            if w_sp < 256 {
+                                w_stk[w_sp] = a.ex_lhs[wx]
+                                w_sp += 1
+                            }
+                        } else {
+                            if wk == EX_WRAP && a.ex_argc[wx] >= 1 && w_sp < 256 {
+                                w_stk[w_sp] = a.ex_lhs[wx]
+                                w_sp += 1
+                            } else {
+                                if wk == EX_IF && w_sp + 3 <= 256 {
+                                    w_stk[w_sp] = a.ex_lhs[wx]
+                                    w_stk[w_sp + 1] = a.ex_rhs[wx]
+                                    w_stk[w_sp + 2] = a.ex_argc[wx]
+                                    w_sp += 3
+                                } else {
+                                    if wk == EX_ARR_LIT {
+                                        let ca_st = a.ex_lhs[wx]
+                                        let ac = a.ex_argc[wx]
+                                        let ai: U32 = 0
+                                        while ai < ac {
+                                            if w_sp < 256 {
+                                                w_stk[w_sp] = a.ca_expr[ca_st + ai]
+                                                w_sp += 1
+                                            }
+                                            ai += 1
+                                        }
+                                    } else {
+                                        if wk == EX_MATCH {
+                                            if w_sp < 256 {
+                                                w_stk[w_sp] = a.ex_lhs[wx]
+                                                w_sp += 1
+                                            }
+                                            let mst = a.ex_rhs[wx]
+                                            let mac = a.ex_argc[wx]
+                                            let mai: U32 = 0
+                                            while mai < mac {
+                                                if w_sp < 256 {
+                                                    w_stk[w_sp] = a.ma_expr[mst + mai]
+                                                    w_sp += 1
+                                                }
+                                                mai += 1
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        w_gi += 1
     }
     let one: U64 = 1
     let k: U32 = 0
