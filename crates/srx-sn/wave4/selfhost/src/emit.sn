@@ -754,7 +754,7 @@ fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 
             } else {
                 if k == EX_TRY {
                     let ti: U32 = a.ex_lhs[ci] % EXPR_CAP
-                    if a.ex_kind[ti] == EX_CALL {
+                    if ti < EXPR_CAP && a.ex_kind[ti] == EX_CALL {
                         let callee = find_fn_idx(a, m, a.ex_name_ln[ti], a.ex_name_h[ti])
                         if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
                             bsi = find_struct_idx(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
@@ -850,22 +850,23 @@ fn find_enum_idx(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
 }
 
 fn fn_has_var(a: &AstBuf, fi: U32, ln: U32, h: U64) -> Bool {
-    let pst = a.fn_p_st[fi]
-    let pcnt = a.fn_p_cnt[fi]
+    let fii: U32 = fi % FN_CAP
+    let pst = a.fn_p_st[fii]
+    let pcnt = a.fn_p_cnt[fii]
     let pi: U32 = 0
     while pi < pcnt {
-        let gp = pst + pi
-        if a.p_name_ln[gp] == ln && a.p_name_h[gp] == h {
+        let gp: U32 = (pst + pi) % PARAM_CAP
+        if gp < PARAM_CAP && a.p_name_ln[gp] == ln && a.p_name_h[gp] == h {
             return true
         }
         pi += 1
     }
-    let sst = a.fn_s_st[fi]
-    let scnt = a.fn_s_cnt[fi]
+    let sst = a.fn_s_st[fii]
+    let scnt = a.fn_s_cnt[fii]
     let si: U32 = 0
     while si < scnt {
-        let gs = sst + si
-        if (a.st_kind[gs] == ST_LET || a.st_kind[gs] == ST_FOR_START) && a.st_name_ln[gs] == ln && a.st_name_h[gs] == h {
+        let gs: U32 = (sst + si) % STMT_CAP
+        if gs < STMT_CAP && (a.st_kind[gs] == ST_LET || a.st_kind[gs] == ST_FOR_START) && a.st_name_ln[gs] == ln && a.st_name_h[gs] == h {
             return true
         }
         si += 1
@@ -874,12 +875,13 @@ fn fn_has_var(a: &AstBuf, fi: U32, ln: U32, h: U64) -> Bool {
 }
 
 fn emit_find_enum_variant(a: &AstBuf, ei: U32, ln: U32, h: U64) -> U32 {
-    let st = a.en_v_st[ei]
-    let cnt = a.en_v_cnt[ei]
+    let eii: U32 = ei % ENUM_CAP
+    let st = a.en_v_st[eii]
+    let cnt = a.en_v_cnt[eii]
     let i: U32 = 0
     while i < cnt {
-        let gi = st + i
-        if a.ev_name_ln[gi] == ln && a.ev_name_h[gi] == h {
+        let gi: U32 = (st + i) % VARIANT_CAP
+        if gi < VARIANT_CAP && a.ev_name_ln[gi] == ln && a.ev_name_h[gi] == h {
             return i
         }
         i += 1
@@ -888,17 +890,27 @@ fn emit_find_enum_variant(a: &AstBuf, ei: U32, ln: U32, h: U64) -> U32 {
 }
 
 fn emit_find_unqualified_variant_enum(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
+    let en_lim: U32 = a.en_count
+    if en_lim > ENUM_CAP {
+        en_lim = ENUM_CAP
+    }
     let ei: U32 = 0
-    while ei < a.en_count {
-        if a.en_mod[ei] == m && emit_find_enum_variant(a, ei, ln, h) != 255 {
-            return ei
+    while ei < en_lim {
+        let eii: U32 = ei % ENUM_CAP
+        if a.en_mod[eii] == m && emit_find_enum_variant(a, eii, ln, h) != 255 {
+            return eii
         }
         ei += 1
     }
+    let imp_lim: U32 = a.imp_count
+    if imp_lim > IMP_CAP {
+        imp_lim = IMP_CAP
+    }
     let k: U32 = 0
-    while k < a.imp_count {
-        if a.imp_from_mod[k] == m {
-            let rei = find_enum_idx(a, m, a.imp_alias_ln[k], a.imp_alias_h[k])
+    while k < imp_lim {
+        let ki: U32 = k % IMP_CAP
+        if a.imp_from_mod[ki] == m {
+            let rei = find_enum_idx(a, m, a.imp_alias_ln[ki], a.imp_alias_h[ki])
             if rei != 255 && emit_find_enum_variant(a, rei, ln, h) != 255 {
                 return rei
             }
@@ -939,7 +951,7 @@ fn emit_expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64
     }
     if k == EX_TRY {
         let ti: U32 = a.ex_lhs[ei] % EXPR_CAP
-        if a.ex_kind[ti] == EX_CALL {
+        if ti < EXPR_CAP && a.ex_kind[ti] == EX_CALL {
             let callee = find_fn_idx(a, m, a.ex_name_ln[ti], a.ex_name_h[ti])
             if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
                 return find_enum_idx(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])

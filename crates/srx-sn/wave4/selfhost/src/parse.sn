@@ -506,9 +506,9 @@ fn parse_wrap_type_args(t: &TokBuf, a: &mut AstBuf, ln: U32, h: U64) -> Result<U
         if peek(t, a) != TK_IDENT {
             return Err(ERR_PARSE_SYNTAX)
         }
-        let ip0 = a.pos
-        a.pos = ip0 + 1
-        if t.lens[ip0] == 6 && t.hashes[ip0] == 2806538767568 && peek(t, a) == TK_LT {
+        let ip0: U32 = a.pos % TOK_CAP
+        a.pos += 1
+        if ip0 < TOK_CAP && t.lens[ip0] == 6 && t.hashes[ip0] == 2806538767568 && peek(t, a) == TK_LT {
             a.pos += 1
             if peek(t, a) != TK_IDENT {
                 return Err(ERR_PARSE_SYNTAX)
@@ -542,9 +542,9 @@ fn parse_wrap_type_args(t: &TokBuf, a: &mut AstBuf, ln: U32, h: U64) -> Result<U
         if peek(t, a) != TK_IDENT {
             return Err(ERR_PARSE_SYNTAX)
         }
-        let ip0 = a.pos
-        a.pos = ip0 + 1
-        if t.lens[ip0] == 6 && t.hashes[ip0] == 2806538767568 && peek(t, a) == TK_LT {
+        let ip0: U32 = a.pos % TOK_CAP
+        a.pos += 1
+        if ip0 < TOK_CAP && t.lens[ip0] == 6 && t.hashes[ip0] == 2806538767568 && peek(t, a) == TK_LT {
             a.pos += 1
             if peek(t, a) != TK_IDENT {
                 return Err(ERR_PARSE_SYNTAX)

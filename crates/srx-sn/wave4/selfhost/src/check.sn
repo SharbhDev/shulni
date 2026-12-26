@@ -40,6 +40,7 @@ use parse::PAT_OK
 use parse::PAT_SOME
 use parse::PAT_WILD
 use parse::REQ_CAP
+use parse::STMT_CAP
 use parse::STRUCT_CAP
 use parse::ST_ASSIGN
 use parse::ST_BLOCK_END
@@ -454,7 +455,7 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], 
             } else {
                 if k == EX_TRY {
                     let ti: U32 = a.ex_lhs[ci] % EXPR_CAP
-                    if a.ex_kind[ti] == EX_CALL {
+                    if ti < EXPR_CAP && a.ex_kind[ti] == EX_CALL {
                         let callee = resolve_fn(a, m, a.ex_name_ln[ti], a.ex_name_h[ti])
                         if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
                             bsi = resolve_struct(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
@@ -516,17 +517,27 @@ fn var_arr_len(ln_arr: &[U32; 64], h_arr: &[U64; 64], arr_arr: &[U32; 64], cnt: 
 }
 
 fn resolve_unqualified_variant_enum(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
+    let en_lim: U32 = a.en_count
+    if en_lim > ENUM_CAP {
+        en_lim = ENUM_CAP
+    }
     let ei: U32 = 0
-    while ei < a.en_count {
-        if a.en_mod[ei] == m && find_enum_variant(a, ei, ln, h) != 255 {
-            return ei
+    while ei < en_lim {
+        let eii: U32 = ei % ENUM_CAP
+        if a.en_mod[eii] == m && find_enum_variant(a, eii, ln, h) != 255 {
+            return eii
         }
         ei += 1
     }
+    let imp_lim: U32 = a.imp_count
+    if imp_lim > IMP_CAP {
+        imp_lim = IMP_CAP
+    }
     let k: U32 = 0
-    while k < a.imp_count {
-        if a.imp_from_mod[k] == m {
-            let rei = resolve_enum(a, m, a.imp_alias_ln[k], a.imp_alias_h[k])
+    while k < imp_lim {
+        let ki: U32 = k % IMP_CAP
+        if a.imp_from_mod[ki] == m {
+            let rei = resolve_enum(a, m, a.imp_alias_ln[ki], a.imp_alias_h[ki])
             if rei != 255 && find_enum_variant(a, rei, ln, h) != 255 {
                 return rei
             }
@@ -537,11 +548,12 @@ fn resolve_unqualified_variant_enum(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 
 }
 
 fn var_mutated_in_fn(a: &AstBuf, fi: U32, ln: U32, h: U64) -> Bool {
+    let fii: U32 = fi % FN_CAP
     let si: U32 = 0
-    let st_base = a.fn_s_st[fi]
-    while si < a.fn_s_cnt[fi] {
-        let gs = st_base + si
-        if a.st_kind[gs] == ST_ASSIGN && a.st_name_ln[gs] == ln && a.st_name_h[gs] == h {
+    let st_base = a.fn_s_st[fii]
+    while si < a.fn_s_cnt[fii] {
+        let gs: U32 = (st_base + si) % STMT_CAP
+        if gs < STMT_CAP && a.st_kind[gs] == ST_ASSIGN && a.st_name_ln[gs] == ln && a.st_name_h[gs] == h {
             return true
         }
         si += 1
@@ -570,10 +582,16 @@ fn req_proves_bound(a: &AstBuf, fi: U32, rhs_id: U32, want_lt64: Bool) -> Bool {
         while sp > 0 {
             sp -= 1
             let cid: U32 = stk[sp & 15] % EXPR_CAP
+            if cid >= EXPR_CAP {
+                continue
+            }
             if a.ex_kind[cid] == EX_BIN {
                 let op = a.ex_op[cid]
                 let li: U32 = a.ex_lhs[cid] % EXPR_CAP
                 let rii: U32 = a.ex_rhs[cid] % EXPR_CAP
+                if li >= EXPR_CAP || rii >= EXPR_CAP {
+                    continue
+                }
                 if op == TK_ANDAND {
                     if sp + 2 <= 16 {
                         stk[sp & 15] = li
@@ -678,7 +696,7 @@ fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vs
     }
     if k == EX_TRY {
         let ti: U32 = a.ex_lhs[ei] % EXPR_CAP
-        if a.ex_kind[ti] == EX_CALL {
+        if ti < EXPR_CAP && a.ex_kind[ti] == EX_CALL {
             let callee = resolve_fn(a, m, a.ex_name_ln[ti], a.ex_name_h[ti])
             if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
                 return resolve_enum(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
