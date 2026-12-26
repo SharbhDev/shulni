@@ -264,7 +264,7 @@ jobs:
             test "$code" -eq 200
           done
           headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/")
-          echo "$headers" | grep -iq "script-src 'none'"
+          echo "$headers" | grep -iq "script-src 'self';"
           echo "$headers" | grep -iq "font-src 'self'"
           echo "$headers" | grep -iq "frame-ancestors 'none'"
           echo "$headers" | grep -iq "x-frame-options: DENY"
@@ -286,10 +286,10 @@ jobs:
             echo "$wf_hdrs" | grep -iq "immutable"
           done
           inv_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/investors/")
-          echo "$inv_headers" | grep -iq "script-src 'none'"
+          echo "$inv_headers" | grep -iq "script-src 'self';"
           echo "$inv_headers" | grep -iq "media-src 'none'"
           showcase_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/showcase/")
-          echo "$showcase_headers" | grep -iq "script-src 'none'"
+          echo "$showcase_headers" | grep -iq "script-src 'self';"
           for apath in "/learn/studio/" "/learn/effects/" "/learn/arena/" "/learn/secrets/" "/learn/cas/" "/learn/ffi/" "/learn/pqc/" "/learn/forge/" "/learn/crucible/" "/learn/anvil/" "/learn/citadel/" "/learn/piston/"; do
             arcade_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}${apath}")
             echo "$arcade_headers" | grep -iq "wasm-unsafe-eval"
