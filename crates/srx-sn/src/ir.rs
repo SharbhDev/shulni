@@ -3693,13 +3693,19 @@ fn check_expr(
                 && let Some((sig_params, _)) = ty_ctx.fn_sigs.get(callee)
             {
                 if args.len() != sig_params.len() {
+                    let short_callee = callee.rsplit("__").next().unwrap_or(callee);
+                    let sig = sig_params
+                        .iter()
+                        .map(|(ty, _)| format_ir_ty_surface(ty))
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     errs.push(make_diag(
                         "IR_CALL_ARITY",
                         file,
                         *span,
                         fn_name,
                         format!(
-                            "Call to '{callee}' expected {} argument(s), found {}.",
+                            "Call to '{callee}' expected {} argument(s), found {}. Expected signature: {short_callee}({sig}).",
                             sig_params.len(),
                             args.len()
                         ),
@@ -4689,6 +4695,44 @@ fn collect_known_types(module: &Module) -> BTreeSet<String> {
     set
 }
 
+fn format_ir_ty_surface(ty: &IrTy) -> String {
+    match ty {
+        IrTy::Unit => "Unit".to_owned(),
+        IrTy::Bool => "Bool".to_owned(),
+        IrTy::U8 => "U8".to_owned(),
+        IrTy::U16 => "U16".to_owned(),
+        IrTy::U32 => "U32".to_owned(),
+        IrTy::U64 => "U64".to_owned(),
+        IrTy::I8 => "I8".to_owned(),
+        IrTy::I16 => "I16".to_owned(),
+        IrTy::I32 => "I32".to_owned(),
+        IrTy::I64 => "I64".to_owned(),
+        IrTy::F32 => "F32".to_owned(),
+        IrTy::F64 => "F64".to_owned(),
+        IrTy::Str => "Str".to_owned(),
+        IrTy::Bytes => "Bytes".to_owned(),
+        IrTy::SecretHandle => "Secret".to_owned(),
+        IrTy::LockGuard => "LockGuard".to_owned(),
+        IrTy::Handle(inner) => format!("Handle<{}>", format_ir_ty_surface(inner)),
+        IrTy::Ref {
+            is_mut: true,
+            inner,
+        } => format!("&mut {}", format_ir_ty_surface(inner)),
+        IrTy::Ref {
+            is_mut: false,
+            inner,
+        } => format!("&{}", format_ir_ty_surface(inner)),
+        IrTy::Option(inner) => format!("Option<{}>", format_ir_ty_surface(inner)),
+        IrTy::Result(ok, err) => format!(
+            "Result<{}, {}>",
+            format_ir_ty_surface(ok),
+            format_ir_ty_surface(err)
+        ),
+        IrTy::Array(inner, n) => format!("[{}; {n}]", format_ir_ty_surface(inner)),
+        IrTy::Named(n) => n.rsplit("__").next().unwrap_or(n).to_owned(),
+    }
+}
+
 fn check_ty_known(
     ty: &Ty,
     known: &BTreeSet<String>,
@@ -4704,6 +4748,10 @@ fn check_ty_known(
                     format!("Unknown type '{n}'. Hint: add 'use {path}'.")
                 } else if let Some(prim) = crate::guide::suggest_builtin_type(n) {
                     format!("Unknown type '{n}'. Hint: use Shulni primitive '{prim}'.")
+                } else if crate::guide::is_effect_symbol(n) {
+                    format!(
+                        "Unknown type '{n}'. Hint: '{n}' is an effect name for '! {{{n}}}', not a type."
+                    )
                 } else {
                     format!("Unknown type '{n}'.")
                 };
@@ -4723,6 +4771,10 @@ fn check_ty_known(
                     format!("Unknown generic type '{n}'. Hint: add 'use {path}'.")
                 } else if let Some(prim) = crate::guide::suggest_builtin_type(n) {
                     format!("Unknown generic type '{n}'. Hint: use Shulni primitive '{prim}'.")
+                } else if crate::guide::is_effect_symbol(n) {
+                    format!(
+                        "Unknown generic type '{n}'. Hint: '{n}' is an effect name for '! {{{n}}}', not a type."
+                    )
                 } else {
                     format!("Unknown generic type '{n}'.")
                 };

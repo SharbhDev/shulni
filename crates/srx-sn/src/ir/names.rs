@@ -238,10 +238,20 @@ impl NameCheck<'_> {
                 if let Some(declared_fields) = self.ty_ctx.struct_fields.get(name) {
                     for (field_name, _) in fields {
                         if !declared_fields.contains_key(field_name) {
+                            let mut avail: Vec<&str> =
+                                declared_fields.keys().map(String::as_str).collect();
+                            avail.sort_unstable();
+                            let suffix = if avail.is_empty() {
+                                String::new()
+                            } else if avail.len() > 12 {
+                                format!(" Available fields: {}, ...", avail[..12].join(", "))
+                            } else {
+                                format!(" Available fields: {}.", avail.join(", "))
+                            };
                             self.unknown(
                                 "IR_UNKNOWN_IDENT",
                                 *span,
-                                format!("Unknown field '{field_name}' on struct '{name}'."),
+                                format!("Unknown field '{field_name}' on struct '{name}'.{suffix}"),
                             );
                         }
                     }
@@ -251,11 +261,16 @@ impl NameCheck<'_> {
                     && !name.contains("InlineBuf")
                     && !name.contains("Aes256GcmSivHostOnly")
                 {
-                    self.unknown(
-                        "IR_UNKNOWN_IDENT",
-                        *span,
-                        format!("Unknown struct '{name}'."),
-                    );
+                    let msg = if let Some(path) = crate::guide::suggest_stdlib_import(name) {
+                        format!("Unknown struct '{name}'. Hint: add 'use {path}'.")
+                    } else if crate::guide::is_effect_symbol(name) {
+                        format!(
+                            "Unknown struct '{name}'. Hint: '{name}' is an effect name for '! {{{name}}}', not a struct."
+                        )
+                    } else {
+                        format!("Unknown struct '{name}'.")
+                    };
+                    self.unknown("IR_UNKNOWN_IDENT", *span, msg);
                 }
                 for (_, value) in fields {
                     self.expr(value);
@@ -285,11 +300,11 @@ impl NameCheck<'_> {
                 self.expr(scrutinee);
                 for arm in arms {
                     if !self.is_match_pat(&arm.pat, arm.binding.is_some()) {
-                        self.unknown(
-                            "IR_UNKNOWN_IDENT",
-                            *span,
-                            format!("Unknown match pattern '{}'.", arm.pat),
-                        );
+                        let msg = match crate::guide::suggest_unknown_ident_hint(&arm.pat) {
+                            Some(hint) => format!("Unknown match pattern '{}'. {hint}", arm.pat),
+                            None => format!("Unknown match pattern '{}'.", arm.pat),
+                        };
+                        self.unknown("IR_UNKNOWN_IDENT", *span, msg);
                     }
                     self.scopes
                         .push(arm.binding.iter().cloned().collect::<BTreeSet<_>>());
