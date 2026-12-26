@@ -267,7 +267,7 @@ jobs:
           done
           inv_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/investors/")
           echo "$inv_headers" | grep -iq "script-src 'none'"
-          echo "$inv_headers" | grep -iq "media-src https://sharbh.dev"
+          echo "$inv_headers" | grep -iq "media-src 'none'"
           showcase_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/showcase/")
           echo "$showcase_headers" | grep -iq "script-src 'none'"
           for apath in "/learn/studio/" "/learn/effects/" "/learn/arena/" "/learn/secrets/" "/learn/cas/" "/learn/ffi/" "/learn/pqc/" "/learn/forge/" "/learn/crucible/"; do
