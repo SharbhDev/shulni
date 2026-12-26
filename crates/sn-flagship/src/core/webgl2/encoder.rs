@@ -95,7 +95,6 @@ impl<W: WorldPack> FlagshipEngine<W> {
     pub fn resize(&mut self, width: u32, height: u32) -> u32 {
         self.width = width.clamp(160, 4096);
         self.height = height.clamp(120, 4096);
-        self.dirty_gpu = true;
         RC_OK
     }
 

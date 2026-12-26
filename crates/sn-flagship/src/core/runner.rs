@@ -977,6 +977,27 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                     0.32,
                 ));
             }
+            if i % 2 == 0 {
+                let (arch_col, trim_col) = match self.world.runner_mutator() {
+                    RunnerMutator::SwitchTracks => ([0.16, 0.20, 0.28], [0.22, 0.88, 0.82]),
+                    RunnerMutator::FoundryThermal => ([0.24, 0.16, 0.14], [1.0, 0.50, 0.16]),
+                    RunnerMutator::ShatterSkyway => ([0.18, 0.24, 0.32], [0.32, 0.88, 1.0]),
+                };
+                for sx in [-4.55f32, 4.55] {
+                    frame.instances.push(InstanceDraw::new(
+                        MeshId::BevelCube,
+                        Mat4::trs([sx, 2.6, z], [0.34, 5.2, 0.38]),
+                        arch_col,
+                        0.08,
+                    ));
+                }
+                frame.instances.push(InstanceDraw::new(
+                    MeshId::BevelCube,
+                    Mat4::trs([0.0, 5.1, z], [9.44, 0.32, 0.42]),
+                    trim_col,
+                    0.55,
+                ));
+            }
         }
         // Ghost distance markers.
         for mark in GHOST_MARKS {

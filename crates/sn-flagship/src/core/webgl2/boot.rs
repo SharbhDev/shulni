@@ -31,7 +31,7 @@ const hasL=!!gl.getExtension("OES_texture_float_linear");
 const useRgbm=(hasF&&hasL)?0:1;
 let ex=null,mem=null,act=0,opt=matchMedia("(prefers-reduced-motion:reduce)").matches?{OPT_REDUCED_MOTION}:0;
 let muted=false,ac=null,raf=0,last=0,lost=false,running=false,bakeMs=0,dprCap=Math.min(devicePixelRatio||1,1.75),shSz=1024;
-let fSamples=[],selCell=null,dragStart=null,shareLine="",lastPtr=[0,0],cellSwap=[0,0,0,0],stageReq=0;
+let fSamples=[],selCell=null,dragStart=null,shareLine="",lastPtr=[0,0],cellSwap=[0,0,0,0],stageReq=0,padPrev=0;
 let progs=[],meshes=[],instBuf=null,fboSh=null,texSh=null,fboSc=null,texSc=null,depSc=null,fboCp=null,texCp=null,fboB0=null,texB0=null,fboB1=null,texB1=null;
 let texA=null,texN=null,texE=null,fullW=960,fullH=540,vA=0;
 function mkProg(vs,fs){{
@@ -91,6 +91,18 @@ function playCue(id){{
   o.frequency.setValueAtTime(hz,t);o.frequency.exponentialRampToValueAtTime(id>=11?hz*1.5:hz*0.6,t+0.11);
   g.gain.setValueAtTime(0.08,t);g.gain.exponentialRampToValueAtTime(0.001,t+0.12);
   o.connect(g);g.connect(ac.destination);o.start(t);o.stop(t+0.13);
+  if(id===7||id===8||id===13){{const gp=navigator.getGamepads?.()?.[0];gp?.vibrationActuator?.playEffect?.("dual-rumble",{{duration:90,weakMagnitude:0.35,strongMagnitude:0.6}})?.catch?.(()=>{{}});}}
+}}
+function pollPad(){{
+  const gp=navigator.getGamepads?.()?.[0];if(!gp)return;
+  const b=i=>!!gp.buttons?.[i]?.pressed,ax=gp.axes?.[0]||0,ay=gp.axes?.[1]||0;
+  let cur=0;
+  if(b(14)||ax<-0.55)cur|={IN_LEFT};
+  if(b(15)||ax>0.55)cur|={IN_RIGHT};
+  if(b(0)||b(12)||ay<-0.55)cur|={IN_JUMP};
+  if(b(1)||b(13)||ay>0.55)cur|={IN_ROLL};
+  if(b(2))cur|={IN_BOARD};
+  act|=cur&~padPrev;padPrev=cur;
 }}
 function bindInst(matLoc,colLoc,cnt,arr){{
   gl.bindBuffer(34962,instBuf);gl.bufferData(34962,arr,35048);
@@ -198,10 +210,12 @@ function stepFrame(ts){{
     const t=$("fs-tel-p90");if(t)t.textContent=p90.toFixed(1)+"ms";
     if(p90>17.5&&dprCap>1.0){{dprCap=Math.max(1.0,dprCap-0.25);shSz=512;fit();}}
   }}
+  pollPad();
   const ip=ex.flagship_input_ptr(),dv=new DataView(mem.buffer,ip,64);
   dv.setUint32(0,act|stageReq,true);dv.setUint32(4,opt,true);
   dv.setFloat32(8,lastPtr[0],true);dv.setFloat32(12,lastPtr[1],true);
   dv.setUint8(16,cellSwap[0]);dv.setUint8(17,cellSwap[1]);dv.setUint8(18,cellSwap[2]);dv.setUint8(19,cellSwap[3]);
+  dv.setUint8(21,selCell?selCell[0]:255);dv.setUint8(22,selCell?selCell[1]:255);
   ex.flagship_tick(Math.round(dt*1000));
   const len=ex.flagship_render();
   if(len>0&&len<0xffff0000)exec(ex.flagship_cmd_ptr(),len);
@@ -253,7 +267,7 @@ function bindInput(){{
   wire("fs-next",()=>{{stageReq={IN_STAGE_NEXT};}});
   wire("fs-share",()=>{{if(navigator.clipboard&&shareLine)navigator.clipboard.writeText(shareLine).catch(()=>{{}});}});
   cv.addEventListener("webglcontextlost",e=>{{e.preventDefault();lost=true;cancelAnimationFrame(raf);}});
-  cv.addEventListener("webglcontextrestored",()=>{{lost=false;if(ex){{ex.flagship_resize(fullW,fullH);raf=requestAnimationFrame(stepFrame);}}}});
+  cv.addEventListener("webglcontextrestored",()=>{{lost=false;if(ex){{const day=Math.floor(Date.now()/86400000);ex.flagship_init(gid,day,fullW,fullH,opt);raf=requestAnimationFrame(stepFrame);}}}});
   addEventListener("resize",fit);
 }}
 async function start(){{

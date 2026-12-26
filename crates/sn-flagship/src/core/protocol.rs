@@ -54,7 +54,7 @@ pub struct FlagshipHeader {
 }
 
 /// Fixed 64-byte input mailbox written by `boot.js` each frame.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct InputState {
     pub actions: u32,
     pub options: u32,
@@ -65,6 +65,26 @@ pub struct InputState {
     pub to_row: u8,
     pub to_col: u8,
     pub stage_idx: u8,
+    pub sel_row: u8,
+    pub sel_col: u8,
+}
+
+impl Default for InputState {
+    fn default() -> Self {
+        Self {
+            actions: 0,
+            options: 0,
+            ptr_x: 0.0,
+            ptr_y: 0.0,
+            from_row: 0,
+            from_col: 0,
+            to_row: 0,
+            to_col: 0,
+            stage_idx: 0,
+            sel_row: 255,
+            sel_col: 255,
+        }
+    }
 }
 
 impl InputState {
@@ -90,6 +110,8 @@ impl InputState {
             to_row: bytes[18],
             to_col: bytes[19],
             stage_idx: bytes[20],
+            sel_row: bytes[21],
+            sel_col: bytes[22],
         }
     }
 }

@@ -47,6 +47,8 @@ pub struct Match3Game<W: WorldPack> {
     pub stage: u8,
     pub rng: SplitMix64,
     pub grid: Vec<Option<Cell>>,
+    pub drop_y: Vec<f32>,
+    pub sel_cell: Option<(usize, usize)>,
     pub score: i64,
     pub moves_left: i32,
     pub target_score: i64,
@@ -82,6 +84,8 @@ impl<W: WorldPack> Match3Game<W> {
             stage: clamped_stage,
             rng: SplitMix64::new(seed),
             grid: vec![None; size * size],
+            drop_y: vec![0.0; size * size],
+            sel_cell: None,
             score: 0,
             moves_left: 18 + i32::from(clamped_stage % 4) * 2,
             target_score: 2_000 + i64::from(clamped_stage) * 650,
@@ -646,13 +650,23 @@ impl<W: WorldPack> Match3Game<W> {
                 for r in (0..n).rev() {
                     let src = r * n + c;
                     if let Some(cell) = self.grid[src] {
+                        let prev_dy = self.drop_y[src];
                         self.grid[src] = None;
-                        let dst = (write_r as usize) * n + c;
+                        self.drop_y[src] = 0.0;
+                        let dst_r = write_r as usize;
+                        let dst = dst_r * n + c;
                         self.grid[dst] = Some(cell);
+                        self.drop_y[dst] = if dst_r > r {
+                            ((dst_r - r) as f32 * 1.08).max(prev_dy)
+                        } else {
+                            prev_dy
+                        };
                         write_r -= 1;
                     }
                 }
+                let mut spawn_count = 0usize;
                 while write_r >= 0 {
+                    spawn_count += 1;
                     let id = self.idx(write_r as usize, c);
                     self.grid[id] = Some(Cell {
                         color: self.rng.next_range(6) as u8,
@@ -662,6 +676,7 @@ impl<W: WorldPack> Match3Game<W> {
                         ingot: false,
                         mirror: false,
                     });
+                    self.drop_y[id] = (spawn_count as f32 + 0.6) * 1.08;
                     write_r -= 1;
                 }
             }
@@ -799,6 +814,23 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                 audio,
             );
         }
+        self.sel_cell =
+            if usize::from(input.sel_row) < self.size && usize::from(input.sel_col) < self.size {
+                Some((usize::from(input.sel_row), usize::from(input.sel_col)))
+            } else {
+                None
+            };
+        let decay = 1.0 - (dt_s * 14.0).min(0.85);
+        for dy in &mut self.drop_y {
+            if self.reduced_motion || *dy < 0.01 {
+                *dy = 0.0;
+            } else {
+                *dy *= decay;
+                if *dy < 0.01 {
+                    *dy = 0.0;
+                }
+            }
+        }
         for p in &mut self.particles {
             p.0 = p.0.add(p.1.scale(dt_s));
             p.1.y -= 9.8 * dt_s;
@@ -873,7 +905,22 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                     [0.09, 0.11, 0.16],
                     0.0,
                 ));
-                let Some(cell) = self.grid[self.idx(r, c)] else {
+                if self.sel_cell == Some((r, c)) {
+                    let pulse = if self.reduced_motion {
+                        1.0
+                    } else {
+                        1.0 + (self.time_s * 8.0).sin() * 0.04
+                    };
+                    frame.instances.push(InstanceDraw::new(
+                        MeshId::BevelCube,
+                        Mat4::trs([x, y, -0.06], [1.06 * pulse, 1.06 * pulse, 0.12]),
+                        [0.98, 0.88, 0.36],
+                        1.45,
+                    ));
+                }
+                let id = self.idx(r, c);
+                let dy = self.drop_y[id];
+                let Some(cell) = self.grid[id] else {
                     continue;
                 };
                 if cell.sealed {
@@ -909,7 +956,7 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                 if cell.ingot {
                     frame.instances.push(InstanceDraw::new(
                         MeshId::BevelCube,
-                        Mat4::trs([x, y, 0.16], [0.84, 0.62, 0.42]),
+                        Mat4::trs([x, y + dy, 0.16], [0.84, 0.62, 0.42]),
                         [0.98, 0.76, 0.20],
                         0.65,
                     ));
@@ -931,7 +978,7 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                 };
                 frame.refractive.push(RefractiveGemDraw::new(
                     mesh,
-                    Mat4::trrs([x, y, 0.20], ry, 0.22, 0.0, sc),
+                    Mat4::trrs([x, y + dy, 0.20], ry, 0.22, 0.0, sc),
                     if cell.special == SpecialKind::PrismBomb {
                         [1.0, 0.98, 1.0]
                     } else {

@@ -109,7 +109,7 @@ uniform sampler2D uShadow;
 out vec4 o;
 vec3 decEnv(vec2 uv){
   vec4 s=texture(uEnv,uv);
-  return uUseRgbm>0.5?s.rgb*(s.a*6.0):s.rgb;
+  return s.rgb*(s.a*6.0)*(uUseRgbm>0.5?0.85:1.0);
 }
 float shPcf(vec4 sc,float ndl){
   vec3 p=sc.xyz/max(sc.w,1e-4)*0.5+0.5;
@@ -191,7 +191,7 @@ uniform sampler2D uEnv;
 out vec4 o;
 vec3 decEnv(vec2 uv){
   vec4 s=texture(uEnv,uv);
-  return uUseRgbm>0.5?s.rgb*(s.a*6.0):s.rgb;
+  return s.rgb*(s.a*6.0)*(uUseRgbm>0.5?0.85:1.0);
 }
 void main(){
   vec3 N=normalize(vN);
