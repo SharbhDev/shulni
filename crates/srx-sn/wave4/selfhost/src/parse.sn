@@ -956,6 +956,54 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                         osp += 1
                         continue
                     }
+                    if peek_at(t, a.pos + 1) == TK_IDENT && (peek_at(t, a.pos + 2) == TK_COLONCOLON || peek_at(t, a.pos + 2) == TK_LPAREN) {
+                        let q_mod_ln = nln
+                        let q_mod_h = nh
+                        let q_st = nst
+                        let q_ln = nln
+                        let q_h = nh
+                        while peek(t, a) == TK_COLONCOLON {
+                            a.pos += 1
+                            if peek(t, a) != TK_IDENT {
+                                return Err(ERR_PARSE_SYNTAX)
+                            }
+                            let qp = a.pos
+                            q_mod_ln = q_ln
+                            q_mod_h = q_h
+                            q_st = t.starts[qp]
+                            q_ln = t.lens[qp]
+                            q_h = t.hashes[qp]
+                            a.pos = qp + 1
+                        }
+                        if peek(t, a) != TK_LPAREN {
+                            return Err(ERR_PARSE_SYNTAX)
+                        }
+                        a.pos += 1
+                        let cr = push_expr(a, EX_CALL, 2, 0, q_mod_ln, q_st, q_ln, q_h, q_mod_h, 0)
+                        if is_err_u32(cr) {
+                            return cr
+                        }
+                        let cid = unwrap_u32(cr)
+                        if peek(t, a) == TK_RPAREN {
+                            a.pos += 1
+                            if vsp >= 32 {
+                                return Err(ERR_PARSE_CAP)
+                            }
+                            val_stk[vsp] = cid
+                            vsp += 1
+                            expect_primary = false
+                            continue
+                        }
+                        if csp >= 4 || osp >= 32 {
+                            return Err(ERR_PARSE_CAP)
+                        }
+                        call_node[csp] = cid
+                        call_argc[csp] = 0
+                        csp += 1
+                        op_stk[osp] = OP_CALL
+                        osp += 1
+                        continue
+                    }
                     a.pos += 1
                     if peek(t, a) != TK_IDENT {
                         return Err(ERR_PARSE_SYNTAX)
@@ -1792,7 +1840,6 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                     }
                     a.ca_count = ca_st + ac
                     a.ex_lhs[cid] = ca_st
-                    a.ex_rhs[cid] = 0
                     a.ex_argc[cid] = ac
                 }
                 val_stk[vsp] = cid

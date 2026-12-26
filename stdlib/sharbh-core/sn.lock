@@ -36,7 +36,7 @@ imports = ["sn_sys::spsc"]
 [[module]]
 name = "sharbh_core"
 path = "src/lib.sn"
-sha256 = "96ea10b24ecb3003c83706e56c486530231e19f69bad5786c46077b9b21fa753"
+sha256 = "2d6346ac8c3069cd367c9c13eb10c67e6d4af8d9f40224bbaa23f96b2a72cb2a"
 imports = ["agent", "editor", "kit", "lint", "pty", "sn_sys::spsc", "srxd", "vcs"]
 
 [[module]]

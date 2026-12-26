@@ -3,14 +3,14 @@
 //! Compiles `wave4/selfhost` (pure `.sn` lex -> iterative parse -> effect/recursion check ->
 //! iterative ISO C11 emitter) through BOTH `Backend Tier 1` (strict ISO C11 + UBSan) and
 //! `Backend Tier 2` (`wasm32` / `WASI 0.3`), asserts identical `(code, out_len, m61_digest)`
-//! across all 62 samples, compiles & executes the
+//! across all 64 samples, compiles & executes the
 //! emitted ISO C11 output under strict `-std=c11 -pedantic-errors -Wall -Wextra -Werror`, and
-//! self-compiles verbatim `lex.sn` core functions, 31 verbatim production files (including
-//! `stdlib/sn-base/src/{math,slice,crypto,lease}.sn`, `stdlib/sn-sys/src/*.sn`,
-//! `stdlib/sharbh-core/src/*.sn`, `stdlib/prangri-core/src/*.sn`, and `wave4/stage2/*.sn`),
-//! and the full 4-module `lex.sn + parse.sn + check.sn + emit.sn` compiler with deterministic
-//! SHA-256, byte-exact Stage 1 vs Stage 2 `emit_c11_buf` parity, and a
-//! `Stage 2a -> Stage 2b == Stage 2c` bootstrap fixed point.
+//! self-compiles verbatim `lex.sn` core functions, 34 verbatim production files (including
+//! `stdlib/sn-base/src/{math,slice,crypto,lease}.sn`, full `stdlib/sn-sys/src/*.sn` (5/5),
+//! full `stdlib/sharbh-core/src/*.sn` (8/8), full `stdlib/prangri-core/src/*.sn` (11/11),
+//! and `wave4/stage2/*.sn` (5/5)), plus the full 4-module `lex.sn + parse.sn + check.sn + emit.sn`
+//! compiler with deterministic SHA-256, byte-exact Stage 1 vs Stage 2 `emit_c11_buf` parity,
+//! and a `Stage 2a -> Stage 2b == Stage 2c` bootstrap fixed point.
 
 use std::fs;
 use std::path::PathBuf;
@@ -406,7 +406,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "selfhost_parity_suite failed: %u\n", suite);
         return 10;
     }
-    if (argc == 31) {
+    if (argc == 32) {
         if (dump_sample(1u, argv[1]) != 0) return 11;
         if (dump_sample(2u, argv[2]) != 0) return 12;
         if (dump_sample(3u, argv[3]) != 0) return 13;
@@ -437,8 +437,9 @@ int main(int argc, char **argv) {
         if (dump_sample(58u, argv[28]) != 0) return 38;
         if (dump_sample(59u, argv[29]) != 0) return 39;
         if (dump_sample(61u, argv[30]) != 0) return 40;
+        if (dump_sample(63u, argv[31]) != 0) return 41;
     }
-    for (uint32_t id = 1u; id <= 62u; id += 1u) {
+    for (uint32_t id = 1u; id <= 64u; id += 1u) {
         uint32_t code = sn_stage2_sample_compile_code(id);
         uint32_t len = sn_stage2_sample_out_len(id);
         uint64_t dig = sn_stage2_sample_out_digest(id);
@@ -489,6 +490,7 @@ int main(int argc, char **argv) {
         let s58 = out_dir.join("emitted_multiseg_use_let_if.c");
         let s59 = out_dir.join("emitted_field_borrow_mut.c");
         let s61 = out_dir.join("emitted_handle_const_bool_nested_match.c");
+        let s63 = out_dir.join("emitted_qual_call_struct_match.c");
         let run = Command::new(&bin)
             .arg(&s1)
             .arg(&s2)
@@ -520,6 +522,7 @@ int main(int argc, char **argv) {
             .arg(&s58)
             .arg(&s59)
             .arg(&s61)
+            .arg(&s63)
             .output()
             .map_err(|e| format!("run stage2 c11: {e}"))?;
         assert!(
@@ -548,7 +551,7 @@ int main(int argc, char **argv) {
                 .map_err(|e| e.to_string())?;
             c11_digests.push((code, len, dig));
         }
-        assert_eq!(c11_digests.len(), 62);
+        assert_eq!(c11_digests.len(), 64);
 
         // Compile & execute the actual ISO C11 emitted BY the pure-.sn Stage 2 compiler!
         let check_dir = dir.join("emitted_check");
@@ -584,9 +587,12 @@ int main(int argc, char **argv) {
         let emitted_s58 = fs::read_to_string(&s58).map_err(|e| e.to_string())?;
         let emitted_s59 = fs::read_to_string(&s59).map_err(|e| e.to_string())?;
         let emitted_s61 = fs::read_to_string(&s61).map_err(|e| e.to_string())?;
+        let emitted_s63 = fs::read_to_string(&s63).map_err(|e| e.to_string())?;
         assert!(
-            emitted_s61.contains("sn_h_eval"),
-            "missing expected s61 C11 output:\ns61:\n{emitted_s61}"
+            emitted_s61.contains("sn_h_eval")
+                && emitted_s63.contains("sn_inner__mk")
+                && emitted_s63.contains("sn_qm_eval"),
+            "missing expected s61/s63 C11 output:\ns61:\n{emitted_s61}\ns63:\n{emitted_s63}"
         );
         assert!(
             emitted_s58.contains("sn_lif_eval")
@@ -727,6 +733,7 @@ int main(int argc, char **argv) {
         fs::write(check_dir.join("s58.c"), &emitted_s58).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s59.c"), &emitted_s59).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s61.c"), &emitted_s61).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s63.c"), &emitted_s63).map_err(|e| e.to_string())?;
         fs::write(
             &harness,
             r#"
@@ -771,6 +778,7 @@ int64_t sn_signed_eval(int8_t a, int32_t b, int64_t c);
 uint64_t sn_lif_eval(uint64_t x);
 uint64_t sn_fborrow_eval(uint64_t x);
 uint32_t sn_h_eval(uint32_t i, uint32_t g);
+uint32_t sn_qm_eval(uint32_t x);
 int main(void) {
     if (sn_add2(19ULL, 23ULL) != 42ULL) return 1;
     if (sn_sum_to(100ULL) != 5050ULL) return 2;
@@ -856,6 +864,7 @@ int main(void) {
     if (sn_fborrow_eval(41ULL) != 42ULL) return 67;
     if (sn_h_eval(7u, 3u) != 10u) return 68;
     if (sn_h_eval(7u, 0u) != 99u) return 69;
+    if (sn_qm_eval(42u) != 42u) return 70;
     return 0;
 }
 "#,
@@ -898,6 +907,7 @@ int main(void) {
                 "s58.c",
                 "s59.c",
                 "s61.c",
+                "s63.c",
                 "harness.c",
             ],
             &check_bin,
@@ -1273,7 +1283,7 @@ int main(void) {
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         let js = format!(
-            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=62;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
+            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=64;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
         );
         let out = Command::new("node")
             .args(["-e", &js])
@@ -4424,6 +4434,592 @@ int main(int argc, char **argv) {
             "valid case {valid} did not pass lex+parse+check+emit cleanly: {line}"
         );
     }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn selfhost_stage2_compiles_full_stdlib_crates_and_runs_parity_suites() -> Result<(), String> {
+    let Some((cc, is_msvc)) = detect_c11_cc() else {
+        return Ok(());
+    };
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir.join("../..");
+    let live_src_dir = manifest_dir.join("wave4/selfhost/src");
+
+    let dir = temp_dir("full_crates");
+    let host_pkg_dir = dir.join("stage2_host_crates");
+    let host_src_dir = host_pkg_dir.join("src");
+    fs::create_dir_all(&host_src_dir).map_err(|e| e.to_string())?;
+    fs::write(
+        host_pkg_dir.join("sn.toml"),
+        "[package]\nname = \"stage2_host_crates\"\nversion = \"0.4.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let mut host_lex =
+        fs::read_to_string(live_src_dir.join("lex.sn")).map_err(|e| format!("read lex.sn: {e}"))?;
+    replace_exact_once(
+        &mut host_lex,
+        "pub const SRC_CAP: U32 = 4096",
+        "pub const SRC_CAP: U32 = 98304",
+        "SRC_CAP",
+    )?;
+    replace_exact_once(
+        &mut host_lex,
+        "bytes: [U8; 4096]",
+        "bytes: [U8; 98304]",
+        "SrcBuf.bytes",
+    )?;
+    replace_exact_once(
+        &mut host_lex,
+        "bytes: [0; 4096]",
+        "bytes: [0; 98304]",
+        "src_new",
+    )?;
+    replace_exact_once(
+        &mut host_lex,
+        "pub const TOK_CAP: U32 = 1024",
+        "pub const TOK_CAP: U32 = 32768",
+        "TOK_CAP",
+    )?;
+    for &(name, ty) in &[
+        ("kinds", "U32"),
+        ("starts", "U32"),
+        ("lens", "U32"),
+        ("hashes", "U64"),
+        ("vals", "U64"),
+    ] {
+        replace_exact_once(
+            &mut host_lex,
+            &format!("{name}: [{ty}; 1024]"),
+            &format!("{name}: [{ty}; 32768]"),
+            name,
+        )?;
+        replace_exact_once(
+            &mut host_lex,
+            &format!("{name}: [0; 1024]"),
+            &format!("{name}: [0; 32768]"),
+            name,
+        )?;
+    }
+
+    let mut host_parse = fs::read_to_string(live_src_dir.join("parse.sn"))
+        .map_err(|e| format!("read parse.sn: {e}"))?;
+    scale_ast_group(
+        &mut host_parse,
+        "MOD_CAP",
+        &[
+            ("mod_name_st", "U32", "0"),
+            ("mod_name_ln", "U32", "0"),
+            ("mod_name_h", "U64", "0"),
+        ],
+        8,
+        16,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "IMP_CAP",
+        &[
+            ("imp_from_mod", "U32", "0"),
+            ("imp_mod_ln", "U32", "0"),
+            ("imp_mod_h", "U64", "0"),
+            ("imp_item_ln", "U32", "0"),
+            ("imp_item_h", "U64", "0"),
+            ("imp_alias_ln", "U32", "0"),
+            ("imp_alias_h", "U64", "0"),
+            ("imp_is_pub", "Bool", "false"),
+        ],
+        32,
+        256,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "ENUM_CAP",
+        &[
+            ("en_name_st", "U32", "0"),
+            ("en_name_ln", "U32", "0"),
+            ("en_name_h", "U64", "0"),
+            ("en_mod", "U32", "0"),
+            ("en_is_pub", "Bool", "false"),
+            ("en_v_st", "U32", "0"),
+            ("en_v_cnt", "U32", "0"),
+        ],
+        8,
+        32,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "VARIANT_CAP",
+        &[
+            ("ev_name_st", "U32", "0"),
+            ("ev_name_ln", "U32", "0"),
+            ("ev_name_h", "U64", "0"),
+        ],
+        32,
+        160,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "CONST_CAP",
+        &[
+            ("cn_name_st", "U32", "0"),
+            ("cn_name_ln", "U32", "0"),
+            ("cn_name_h", "U64", "0"),
+            ("cn_mod", "U32", "0"),
+            ("cn_is_pub", "Bool", "false"),
+            ("cn_val", "U64", "0"),
+        ],
+        32,
+        128,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "STRUCT_CAP",
+        &[
+            ("sd_name_st", "U32", "0"),
+            ("sd_name_ln", "U32", "0"),
+            ("sd_name_h", "U64", "0"),
+            ("sd_mod", "U32", "0"),
+            ("sd_is_pub", "Bool", "false"),
+            ("sd_f_st", "U32", "0"),
+            ("sd_f_cnt", "U32", "0"),
+        ],
+        8,
+        32,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "FIELD_CAP",
+        &[
+            ("sf_name_st", "U32", "0"),
+            ("sf_name_ln", "U32", "0"),
+            ("sf_name_h", "U64", "0"),
+            ("sf_ty_ln", "U32", "0"),
+            ("sf_ty_h", "U64", "0"),
+            ("sf_arr_len", "U32", "0"),
+        ],
+        32,
+        192,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "FN_CAP",
+        &[
+            ("fn_name_st", "U32", "0"),
+            ("fn_name_ln", "U32", "0"),
+            ("fn_name_h", "U64", "0"),
+            ("fn_mod", "U32", "0"),
+            ("fn_is_pub", "Bool", "false"),
+            ("fn_is_no_trap", "Bool", "false"),
+            ("fn_is_extern", "Bool", "false"),
+            ("fn_is_trusted_extern", "Bool", "false"),
+            ("fn_is_crypto_leaf", "Bool", "false"),
+            ("fn_is_allow_secret", "Bool", "false"),
+            ("fn_has_ret", "Bool", "false"),
+            ("fn_ret_is_unit", "Bool", "false"),
+            ("fn_ret_ty_st", "U32", "0"),
+            ("fn_ret_ty_ln", "U32", "0"),
+            ("fn_ret_ty_h", "U64", "0"),
+            ("fn_ret_wrap", "U32", "0"),
+            ("fn_has_eff", "Bool", "false"),
+            ("fn_eff_mask", "U32", "0"),
+            ("fn_p_st", "U32", "0"),
+            ("fn_p_cnt", "U32", "0"),
+            ("fn_req_st", "U32", "0"),
+            ("fn_req_cnt", "U32", "0"),
+            ("fn_s_st", "U32", "0"),
+            ("fn_s_cnt", "U32", "0"),
+        ],
+        32,
+        128,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "PARAM_CAP",
+        &[
+            ("p_name_st", "U32", "0"),
+            ("p_name_ln", "U32", "0"),
+            ("p_name_h", "U64", "0"),
+            ("p_ty_st", "U32", "0"),
+            ("p_ty_ln", "U32", "0"),
+            ("p_ty_h", "U64", "0"),
+            ("p_ref_kind", "U32", "0"),
+            ("p_wrap", "U32", "0"),
+            ("p_arr_len", "U32", "0"),
+        ],
+        64,
+        512,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "REQ_CAP",
+        &[
+            ("req_cond", "U32", "0"),
+            ("req_else", "U32", "0"),
+            ("req_has_else", "Bool", "false"),
+        ],
+        32,
+        128,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "MATCH_ARM_CAP",
+        &[
+            ("ma_pat_kind", "U32", "0"),
+            ("ma_pat_val", "U64", "0"),
+            ("ma_en_st", "U32", "0"),
+            ("ma_en_ln", "U32", "0"),
+            ("ma_en_h", "U64", "0"),
+            ("ma_va_st", "U32", "0"),
+            ("ma_va_ln", "U32", "0"),
+            ("ma_expr", "U32", "0"),
+        ],
+        32,
+        256,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "STMT_CAP",
+        &[
+            ("st_kind", "U32", "0"),
+            ("st_name_st", "U32", "0"),
+            ("st_name_ln", "U32", "0"),
+            ("st_name_h", "U64", "0"),
+            ("st_ty_st", "U32", "0"),
+            ("st_ty_ln", "U32", "0"),
+            ("st_ty_h", "U64", "0"),
+            ("st_wrap", "U32", "0"),
+            ("st_arr_len", "U32", "0"),
+            ("st_expr", "U32", "0"),
+            ("st_expr2", "U32", "0"),
+        ],
+        256,
+        4096,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "INIT_CAP",
+        &[
+            ("si_name_st", "U32", "0"),
+            ("si_name_ln", "U32", "0"),
+            ("si_name_h", "U64", "0"),
+            ("si_expr", "U32", "0"),
+        ],
+        64,
+        512,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "EXPR_CAP",
+        &[
+            ("ex_kind", "U32", "0"),
+            ("ex_op", "U32", "0"),
+            ("ex_lhs", "U32", "0"),
+            ("ex_rhs", "U32", "0"),
+            ("ex_name_st", "U32", "0"),
+            ("ex_name_ln", "U32", "0"),
+            ("ex_name_h", "U64", "0"),
+            ("ex_val", "U64", "0"),
+            ("ex_argc", "U32", "0"),
+        ],
+        512,
+        12288,
+    )?;
+    scale_ast_group(
+        &mut host_parse,
+        "CALL_ARG_CAP",
+        &[("ca_expr", "U32", "0")],
+        256,
+        2048,
+    )?;
+
+    let mut host_emit = fs::read_to_string(live_src_dir.join("emit.sn"))
+        .map_err(|e| format!("read emit.sn: {e}"))?;
+    replace_exact_once(
+        &mut host_emit,
+        "pub const OUT_CAP: U32 = 16384",
+        "pub const OUT_CAP: U32 = 393216",
+        "OUT_CAP",
+    )?;
+    replace_exact_once(
+        &mut host_emit,
+        "bytes: [U8; 16384]",
+        "bytes: [U8; 393216]",
+        "OutBuf.bytes",
+    )?;
+    replace_exact_once(
+        &mut host_emit,
+        "bytes: [0; 16384]",
+        "bytes: [0; 393216]",
+        "out_new",
+    )?;
+
+    let host_check = fs::read_to_string(live_src_dir.join("check.sn"))
+        .map_err(|e| format!("read check.sn: {e}"))?;
+    let host_lib = "\
+use check::check_module
+use emit::OutBuf
+use emit::emit_c11_buf
+use lex::SrcBuf
+use lex::TokBuf
+use lex::lex_all
+use parse::AstBuf
+use parse::parse_module
+
+pub fn stage2_compile(src: &SrcBuf, toks: &mut TokBuf, ast: &mut AstBuf, out: &mut OutBuf) -> U32 ! {} {
+    let le = lex_all(src, toks)
+    if le != 0 {
+        return le
+    }
+    let pe = parse_module(toks, ast)
+    if pe != 0 {
+        return pe
+    }
+    let ce = check_module(ast)
+    if ce != 0 {
+        return ce
+    }
+    emit_c11_buf(src, ast, out)
+}
+";
+    fs::write(host_src_dir.join("lex.sn"), &host_lex).map_err(|e| e.to_string())?;
+    fs::write(host_src_dir.join("parse.sn"), &host_parse).map_err(|e| e.to_string())?;
+    fs::write(host_src_dir.join("check.sn"), &host_check).map_err(|e| e.to_string())?;
+    fs::write(host_src_dir.join("emit.sn"), &host_emit).map_err(|e| e.to_string())?;
+    fs::write(host_src_dir.join("lib.sn"), host_lib).map_err(|e| e.to_string())?;
+
+    let (_loaded, ir_mod) = srx_sn::pkg::check_package_with_profile(
+        &host_pkg_dir.join("sn.toml"),
+        srx_sn::ir::TargetProfile::HostOsSlab,
+    )
+    .map_err(|e| format!("check stage2_host_crates: {e:?}"))?;
+
+    let out_dir = dir.join("c11");
+    let abi_dir = out_dir.join("abi");
+    let c11_art = srx_sn::c11::emit_c11(&ir_mod, "stage2_host_crates")
+        .map_err(|e| format!("emit_c11 stage2_host_crates: {e:?}"))?;
+    srx_sn::c11::write_artifacts(&c11_art, &out_dir, &abi_dir, "stage2_host_crates")?;
+
+    let driver = out_dir.join("driver.c");
+    fs::write(
+        &driver,
+        r#"
+#define _CRT_SECURE_NO_WARNINGS 1
+#include "stage2_host_crates.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(int argc, char **argv) {
+    if (argc != 3) return 1;
+    srx_lex__SrcBuf_t *src = (srx_lex__SrcBuf_t *)calloc(1u, sizeof(*src));
+    srx_lex__TokBuf_t *toks = (srx_lex__TokBuf_t *)calloc(1u, sizeof(*toks));
+    srx_parse__AstBuf_t *ast = (srx_parse__AstBuf_t *)calloc(1u, sizeof(*ast));
+    srx_emit__OutBuf_t *out = (srx_emit__OutBuf_t *)calloc(1u, sizeof(*out));
+    FILE *fin = NULL;
+    FILE *fout = NULL;
+    int ch = 0;
+    uint32_t rc = 0u;
+    if (!src || !toks || !ast || !out) {
+        free(src); free(toks); free(ast); free(out);
+        return 2;
+    }
+    fin = fopen(argv[1], "rb");
+    if (!fin) {
+        free(src); free(toks); free(ast); free(out);
+        return 3;
+    }
+    while ((ch = fgetc(fin)) != EOF) {
+        if (src->len >= 98304u) {
+            fclose(fin);
+            free(src); free(toks); free(ast); free(out);
+            return 4;
+        }
+        src->bytes.data[src->len] = (uint8_t)ch;
+        src->len += 1u;
+    }
+    fclose(fin);
+    rc = sn_stage2_compile(src, toks, ast, out);
+    if (rc != 0u || out->overflow) {
+        fprintf(stderr,
+            "stage2_host_crates compile(%s) failed: rc=%u ovf=%u (len=%u toks=%u mods=%u imps=%u ens=%u evs=%u cns=%u sds=%u sfs=%u fns=%u ps=%u reqs=%u mas=%u sts=%u sis=%u exs=%u cas=%u out=%u)\n",
+            argv[1], rc, (unsigned)out->overflow, src->len, toks->count, ast->mod_count,
+            ast->imp_count, ast->en_count, ast->ev_count, ast->cn_count, ast->sd_count,
+            ast->sf_count, ast->fn_count, ast->p_count, ast->req_count, ast->ma_count,
+            ast->st_count, ast->si_count, ast->ex_count, ast->ca_count, out->len);
+        free(src); free(toks); free(ast); free(out);
+        return 5;
+    }
+    fout = fopen(argv[2], "wb");
+    if (!fout) {
+        free(src); free(toks); free(ast); free(out);
+        return 6;
+    }
+    if (fwrite(out->bytes.data, 1u, (size_t)out->len, fout) != (size_t)out->len) {
+        fclose(fout);
+        free(src); free(toks); free(ast); free(out);
+        return 7;
+    }
+    fclose(fout);
+    free(src); free(toks); free(ast); free(out);
+    return 0;
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let host_bin = out_dir.join(if is_msvc {
+        "stage2_host_crates.exe"
+    } else {
+        "stage2_host_crates"
+    });
+    compile_c11_opt(
+        &cc,
+        is_msvc,
+        &out_dir,
+        &abi_dir,
+        &["stage2_host_crates.c", "driver.c"],
+        &host_bin,
+        true,
+        true,
+    )?;
+
+    let run_full_crate = |label: &str,
+                          mods: &[(&str, PathBuf)],
+                          root_path: &std::path::Path,
+                          suite_fn: &str|
+     -> Result<(), String> {
+        let mut combined = String::new();
+        for (mod_name, path) in mods {
+            let src =
+                fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+            combined.push_str(&format!("mod {mod_name} {{\n{src}\n}}\n\n"));
+        }
+        let root_src = fs::read_to_string(root_path)
+            .map_err(|e| format!("read {}: {e}", root_path.display()))?;
+        combined.push_str(&root_src);
+        combined.push('\n');
+
+        let in_path = out_dir.join(format!("crate_{label}.sn"));
+        let c1 = out_dir.join(format!("crate_{label}_1.c"));
+        let c2 = out_dir.join(format!("crate_{label}_2.c"));
+        fs::write(&in_path, &combined).map_err(|e| e.to_string())?;
+        for out_c in [&c1, &c2] {
+            let r = Command::new(&host_bin)
+                .arg(&in_path)
+                .arg(out_c)
+                .output()
+                .map_err(|e| format!("run stage2_host_crates on {label}: {e}"))?;
+            assert!(
+                r.status.success(),
+                "stage2_host_crates failed compiling full crate {label} ({:?}): {}",
+                r.status.code(),
+                String::from_utf8_lossy(&r.stderr)
+            );
+        }
+        let b1 = fs::read(&c1).map_err(|e| e.to_string())?;
+        let b2 = fs::read(&c2).map_err(|e| e.to_string())?;
+        assert!(!b1.is_empty(), "empty crate_{label}_1.c");
+        assert_eq!(
+            srx_sn::sha256::sha256_hex(&b1),
+            srx_sn::sha256::sha256_hex(&b2),
+            "non-deterministic SHA-256 on repeated full crate {label} self-compilation"
+        );
+        let harness = out_dir.join(format!("crate_{label}_harness.c"));
+        fs::write(
+            &harness,
+            format!(
+                "#include <stdint.h>\nuint32_t {suite_fn}(void);\nint main(void) {{ return (int){suite_fn}(); }}\n"
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+        let exec_bin = out_dir.join(if is_msvc {
+            format!("crate_{label}_exec.exe")
+        } else {
+            format!("crate_{label}_exec")
+        });
+        compile_c11(
+            &cc,
+            is_msvc,
+            &out_dir,
+            &out_dir,
+            &[
+                &format!("crate_{label}_1.c"),
+                &format!("crate_{label}_harness.c"),
+            ],
+            &exec_bin,
+            true,
+        )?;
+        let exec = Command::new(&exec_bin)
+            .output()
+            .map_err(|e| format!("run crate_{label}_exec: {e}"))?;
+        assert!(
+            exec.status.success(),
+            "self-compiled full crate {label} parity suite failed ({:?}): {}",
+            exec.status.code(),
+            String::from_utf8_lossy(&exec.stderr)
+        );
+        Ok(())
+    };
+
+    let sn_base_dir = repo_root.join("stdlib/sn-base/src");
+    let sn_sys_dir = repo_root.join("stdlib/sn-sys/src");
+    let sharbh_core_dir = repo_root.join("stdlib/sharbh-core/src");
+    let prangri_core_dir = repo_root.join("stdlib/prangri-core/src");
+
+    run_full_crate(
+        "prangri_core",
+        &[
+            ("math", sn_base_dir.join("math.sn")),
+            ("core", prangri_core_dir.join("core.sn")),
+            ("diff", prangri_core_dir.join("diff.sn")),
+            ("layout", prangri_core_dir.join("layout.sn")),
+            ("platform", prangri_core_dir.join("platform.sn")),
+            ("render", prangri_core_dir.join("render.sn")),
+            ("sbc", prangri_core_dir.join("sbc.sn")),
+            ("seam", prangri_core_dir.join("seam.sn")),
+            ("shell", prangri_core_dir.join("shell.sn")),
+            ("web", prangri_core_dir.join("web.sn")),
+            ("widgets", prangri_core_dir.join("widgets.sn")),
+        ],
+        &prangri_core_dir.join("lib.sn"),
+        "sn_prangri_core_parity_suite",
+    )?;
+
+    run_full_crate(
+        "sharbh_core",
+        &[
+            ("math", sn_base_dir.join("math.sn")),
+            ("lease", sn_base_dir.join("lease.sn")),
+            ("spsc", sn_sys_dir.join("spsc.sn")),
+            ("reactor", sn_sys_dir.join("reactor.sn")),
+            ("agent", sharbh_core_dir.join("agent.sn")),
+            ("editor", sharbh_core_dir.join("editor.sn")),
+            ("kit", sharbh_core_dir.join("kit.sn")),
+            ("lint", sharbh_core_dir.join("lint.sn")),
+            ("pty", sharbh_core_dir.join("pty.sn")),
+            ("srxd", sharbh_core_dir.join("srxd.sn")),
+            ("vcs", sharbh_core_dir.join("vcs.sn")),
+        ],
+        &sharbh_core_dir.join("lib.sn"),
+        "sn_sharbh_core_parity_suite",
+    )?;
+
+    run_full_crate(
+        "sn_sys",
+        &[
+            ("math", sn_base_dir.join("math.sn")),
+            ("crypto", sn_base_dir.join("crypto.sn")),
+            ("lease", sn_base_dir.join("lease.sn")),
+            ("spsc", sn_sys_dir.join("spsc.sn")),
+            ("entropy", sn_sys_dir.join("entropy.sn")),
+            ("reactor", sn_sys_dir.join("reactor.sn")),
+            ("vault", sn_sys_dir.join("vault.sn")),
+        ],
+        &sn_sys_dir.join("lib.sn"),
+        "sn_sn_sys_parity_suite",
+    )?;
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())

@@ -274,7 +274,7 @@ pub fn sharbh_core_parity_suite() -> U32 ! {} {
     if is_err_editor(editor_apply_edit(&mut sat_buf, EditorEditOp { start_byte: 0, end_byte: 0, insert_len: 1, lines_delta: 0 })) || sat_buf.revision != 18446744073709551615 {
         return 72
     }
-    let sat_agent = AgentSession { session_id: 1, remaining_fuel: 10, policy_allow_mask: 1, committed_batches: 4294967295 }
+    let sat_agent = AgentSession { session_id: 1, remaining_fuel: 10, policy_allow_mask: 1, committed_batches: 4294967295, phase: AgentPhase::Idle, journal_seq: 0 }
     if is_err_agent(agent_commit_cas_batch(&mut sat_agent, 1, 1)) || sat_agent.committed_batches != 4294967295 {
         return 73
     }
