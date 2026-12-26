@@ -9,11 +9,16 @@ use crate::inspect;
 use crate::ir;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 /// Default token budget for `srx-sn repo-map` (matches `G15` order of magnitude).
 pub const DEFAULT_REPO_MAP_MAX_TOKENS: usize = 2000;
+
+const MAX_WALK_DEPTH: usize = 32;
+const MAX_DISCOVERED_FILES: usize = 16_384;
+const MAX_REPOMAP_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 const RANK_SCALE: u128 = 1_000_000;
 const DAMPING_NUM: u128 = 85;
@@ -74,7 +79,99 @@ fn to_posix(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-fn walk_dir_sn(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+fn read_regular_utf8_capped(path: &Path, max_bytes: usize) -> Result<String, String> {
+    let pre = fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+        return Err(format!(
+            "Refusing to read symlink or non-regular file '{}'.",
+            path.display()
+        ));
+    }
+    if pre.len() > max_bytes as u64 {
+        return Err(format!(
+            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
+            path.display(),
+            pre.len()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(
+            crate::backend_common::unix_o_nofollow() | crate::backend_common::unix_o_nonblock(),
+        );
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Failed opening '{}': {e}", path.display()))?;
+    let post = file
+        .metadata()
+        .map_err(|e| format!("Failed stating '{}': {e}", path.display()))?;
+    if !post.file_type().is_file() {
+        return Err(format!(
+            "Opened descriptor '{}' is not a regular file.",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if pre.dev() != post.dev() || pre.ino() != post.ino() {
+            return Err(format!(
+                "File '{}' changed identity while opening.",
+                path.display()
+            ));
+        }
+    }
+    if post.len() > max_bytes as u64 {
+        return Err(format!(
+            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
+            path.display(),
+            post.len()
+        ));
+    }
+    let cap = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::with_capacity((post.len() as usize).min(max_bytes));
+    file.take(cap)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
+    if buf.len() > max_bytes {
+        return Err(format!(
+            "File '{}' exceeded {max_bytes} byte cap while reading.",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("File '{}' is not valid UTF-8: {e}", path.display()))
+}
+
+fn push_discovered_file(out: &mut Vec<PathBuf>, path: PathBuf) -> Result<(), String> {
+    if out.len() >= MAX_DISCOVERED_FILES {
+        return Err(format!(
+            "repo-map discovered file count exceeded maximum ({MAX_DISCOVERED_FILES})."
+        ));
+    }
+    out.push(path);
+    Ok(())
+}
+
+fn walk_dir_sn(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    if depth >= MAX_WALK_DEPTH {
+        return Err(format!(
+            "Directory walk depth exceeded maximum ({MAX_WALK_DEPTH}) at '{}'.",
+            dir.display()
+        ));
+    }
+    let dir_meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("Failed inspecting directory '{}': {e}", dir.display()))?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Err(format!(
+            "Refusing to walk symlink or non-directory '{}'.",
+            dir.display()
+        ));
+    }
     let entries = fs::read_dir(dir)
         .map_err(|e| format!("Failed reading directory '{}': {e}", dir.display()))?;
     let mut paths: Vec<PathBuf> = entries
@@ -85,13 +182,21 @@ fn walk_dir_sn(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if path.is_dir() {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.file_type().is_dir() {
             if name == "target" || name == ".git" || name.starts_with('.') {
                 continue;
             }
-            walk_dir_sn(&path, out)?;
-        } else if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("sn") {
-            out.push(path);
+            walk_dir_sn(&path, depth + 1, out)?;
+        } else if meta.file_type().is_file()
+            && path.extension().and_then(|e| e.to_str()) == Some("sn")
+        {
+            push_discovered_file(out, path)?;
         }
     }
     Ok(())
@@ -103,7 +208,19 @@ pub fn discover_sn_files(inputs: &[PathBuf]) -> Result<(PathBuf, Vec<(String, Pa
         return Err("repo-map requires at least one path.".to_owned());
     }
     let first = &inputs[0];
-    let base_root = if first.is_dir() {
+    let first_meta = fs::symlink_metadata(first).map_err(|e| {
+        format!(
+            "Path does not exist or cannot be inspected: '{}': {e}",
+            first.display()
+        )
+    })?;
+    if first_meta.file_type().is_symlink() {
+        return Err(format!(
+            "Refusing to scan symlink path '{}'.",
+            first.display()
+        ));
+    }
+    let base_root = if first_meta.file_type().is_dir() {
         first.clone()
     } else {
         first
@@ -115,19 +232,24 @@ pub fn discover_sn_files(inputs: &[PathBuf]) -> Result<(PathBuf, Vec<(String, Pa
 
     let mut raw_files: Vec<PathBuf> = Vec::new();
     for input in inputs {
-        if !input.exists() {
-            return Err(format!("Path does not exist: '{}'.", input.display()));
+        let meta = fs::symlink_metadata(input)
+            .map_err(|_| format!("Path does not exist: '{}'.", input.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "Refusing to scan symlink path '{}'.",
+                input.display()
+            ));
         }
-        if input.is_dir() {
-            walk_dir_sn(input, &mut raw_files)?;
+        if meta.file_type().is_dir() {
+            walk_dir_sn(input, 0, &mut raw_files)?;
         } else if input.file_name().and_then(|n| n.to_str()) == Some("sn.toml") {
             let parent = input
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new("."));
-            walk_dir_sn(parent, &mut raw_files)?;
-        } else if input.is_file() {
-            raw_files.push(input.clone());
+            walk_dir_sn(parent, 0, &mut raw_files)?;
+        } else if meta.file_type().is_file() {
+            push_discovered_file(&mut raw_files, input.clone())?;
         }
     }
 
@@ -431,7 +553,7 @@ pub fn build_repo_map(inputs: &[PathBuf], seeds: &[PathBuf]) -> Result<RepoMap, 
     let mut symbols = Vec::new();
 
     for (rel, path) in &files {
-        let src = match fs::read_to_string(path) {
+        let src = match read_regular_utf8_capped(path, MAX_REPOMAP_FILE_BYTES) {
             Ok(s) => s,
             Err(_) => {
                 degraded_files.push(rel.clone());
@@ -473,17 +595,38 @@ pub fn build_repo_map(inputs: &[PathBuf], seeds: &[PathBuf]) -> Result<RepoMap, 
     })
 }
 
+fn should_escape_json_control(ch: char) -> bool {
+    let code = ch as u32;
+    code < 0x20
+        || code == 0x7F
+        || (0x80..=0x9F).contains(&code)
+        || matches!(
+            ch,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 fn json_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
+            c if should_escape_json_control(c) => {
+                let mut buf = [0u16; 2];
+                for unit in c.encode_utf16(&mut buf) {
+                    let _ = write!(out, "\\u{unit:04x}");
+                }
             }
             c => out.push(c),
         }
@@ -504,10 +647,12 @@ fn render_text_prefix(map: &RepoMap, included_syms: usize, omitted_syms: usize) 
     for sym in map.symbols.iter().take(included_syms) {
         if sym.file != current_file {
             current_file = sym.file.as_str();
-            let _ = writeln!(out, "{current_file}:");
+            let safe_file = inspect::scrub_secret_text(current_file);
+            let _ = writeln!(out, "{safe_file}:");
         }
+        let safe_handle = inspect::scrub_secret_text(&sym.handle);
         let safe_sig = inspect::scrub_secret_text(&sym.signature);
-        let _ = writeln!(out, "  {} {} [rank={}]", sym.handle, safe_sig, sym.score);
+        let _ = writeln!(out, "  {safe_handle} {safe_sig} [rank={}]", sym.score);
     }
     if omitted_syms > 0 {
         let _ = writeln!(out, "# omitted_symbols: {omitted_syms}");
@@ -555,7 +700,8 @@ fn render_json_prefix(
         if idx > 0 {
             out.push(',');
         }
-        let _ = write!(out, "\"{}\"", json_escape(f));
+        let safe_f = inspect::scrub_secret_text(f);
+        let _ = write!(out, "\"{}\"", json_escape(&safe_f));
     }
     let _ = write!(
         out,
@@ -566,16 +712,20 @@ fn render_json_prefix(
         if idx > 0 {
             out.push(',');
         }
+        let safe_file = inspect::scrub_secret_text(&sym.file);
+        let safe_handle = inspect::scrub_secret_text(&sym.handle);
+        let safe_name = inspect::scrub_secret_text(&sym.name);
+        let safe_hash = inspect::scrub_secret_text(&sym.dep_env_hash);
         let safe_sig = inspect::scrub_secret_text(&sym.signature);
         let _ = write!(
             out,
             "{{\"file\":\"{}\",\"handle\":\"{}\",\"name\":\"{}\",\"is_pub\":{},\"score\":{},\"dep_env_hash\":\"{}\",\"sig\":\"{}\"}}",
-            json_escape(&sym.file),
-            json_escape(&sym.handle),
-            json_escape(&sym.name),
+            json_escape(&safe_file),
+            json_escape(&safe_handle),
+            json_escape(&safe_name),
             sym.is_pub,
             sym.score,
-            json_escape(&sym.dep_env_hash),
+            json_escape(&safe_hash),
             json_escape(&safe_sig)
         );
     }
@@ -668,5 +818,76 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repo_map_rejects_top_level_symlinks_and_skips_nested_symlinks_and_loops()
+    -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_dir("symlink");
+        let root = dir.join("proj");
+        let sub = root.join("sub");
+        let outside = dir.join("outside");
+        fs::create_dir_all(&sub).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+
+        let real_sn = root.join("real.sn");
+        fs::write(&real_sn, "pub fn real_fn() -> U64 ! {} { 1 }\n").map_err(|e| e.to_string())?;
+        let secret_sn = outside.join("secret.sn");
+        fs::write(&secret_sn, "pub fn leaked_fn() -> U64 ! {} { 2 }\n")
+            .map_err(|e| e.to_string())?;
+
+        let top_link_dir = dir.join("link_proj");
+        symlink(&root, &top_link_dir).map_err(|e| e.to_string())?;
+        assert!(build_repo_map(&[top_link_dir], &[]).is_err());
+
+        let top_link_file = dir.join("link_real.sn");
+        symlink(&real_sn, &top_link_file).map_err(|e| e.to_string())?;
+        assert!(build_repo_map(&[top_link_file], &[]).is_err());
+
+        symlink(&secret_sn, root.join("ext.sn")).map_err(|e| e.to_string())?;
+        symlink(&root, sub.join("loop")).map_err(|e| e.to_string())?;
+
+        let map = build_repo_map(&[root], &[])?;
+        assert_eq!(map.files_scanned, 1);
+        assert_eq!(map.symbols.len(), 1);
+        assert_eq!(map.symbols[0].name, "real_fn");
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn repo_map_scrubs_secrets_in_filenames_and_degraded_files() -> Result<(), String> {
+        let dir = unique_dir("scrub");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let good = dir.join("sk_live_canary99.sn");
+        let broken = dir.join("sk_live_badcanary77.sn");
+        fs::write(&good, "pub fn ok_fn() -> U64 ! {} { 1 }\n").map_err(|e| e.to_string())?;
+        fs::write(&broken, "pub fn bad( -> U64 {\n").map_err(|e| e.to_string())?;
+
+        let map = build_repo_map(std::slice::from_ref(&dir), &[])?;
+        let text = render_repo_map_text(&map, 0);
+        let json = render_repo_map_json(&map, 0);
+
+        assert!(!text.contains("canary99"), "text leaked filename: {text}");
+        assert!(text.contains("[REDACTED:K-INV-12]"), "got text: {text}");
+        assert!(!json.contains("canary99"), "json leaked filename: {json}");
+        assert!(
+            !json.contains("badcanary77"),
+            "json leaked degraded: {json}"
+        );
+        assert!(json.contains("[REDACTED:K-INV-12]"), "got json: {json}");
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn json_escape_handles_del_c1_bidi_and_unicode_tag_chars() {
+        let escaped = json_escape("a\u{0008}\u{000C}\u{007F}\u{0085}\u{202E}\u{E0001}b");
+        assert_eq!(escaped, "a\\b\\f\\u007f\\u0085\\u202e\\udb40\\udc01b");
     }
 }
