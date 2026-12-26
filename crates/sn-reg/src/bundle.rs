@@ -1,8 +1,8 @@
 //! Deterministic `SN-BUNDLE-V1` package bundler, `K-INV-12` scrubber, and verifier.
 
 use crate::{
-    ensure_safe_dir_nofollow, ensure_safe_dir_under, read_regular_file_capped,
-    write_atomic_nofollow,
+    ensure_safe_dir_nofollow, ensure_safe_dir_under, has_control_or_invisible,
+    read_regular_file_capped, write_atomic_nofollow,
 };
 use srx_sn::c11;
 use srx_sn::ir::TargetProfile;
@@ -16,6 +16,9 @@ use std::path::Path;
 const BUNDLE_MAGIC: &str = "SN-BUNDLE-V1";
 const MAX_BUNDLE_FILES: u32 = 16_384;
 const MAX_PACKAGE_FILE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BUNDLE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_BUNDLE_PATH_BYTES: usize = 1_024;
+const MAX_BUNDLE_PATH_DEPTH: usize = 64;
 
 /// One deterministic file stored inside an `SN-BUNDLE-V1` archive.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,21 +55,76 @@ pub struct BundleSummary {
     pub bundle_sha256: String,
 }
 
-/// Fail-closed check rejecting absolute, empty, traversal, or control-character paths.
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Fail-closed check rejecting absolute, empty, traversal, reserved, or control/invisible paths.
 pub fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
     if rel.is_empty() {
         return Err("Bundle path must not be empty.".to_owned());
     }
-    if rel.starts_with('/') || rel.contains('\\') || rel.contains('\0') || rel.contains(':') {
+    if rel.len() > MAX_BUNDLE_PATH_BYTES {
+        return Err(format!(
+            "Bundle path exceeds {MAX_BUNDLE_PATH_BYTES} byte cap ({} bytes).",
+            rel.len()
+        ));
+    }
+    if rel.starts_with('/') || rel.contains('\\') || rel.contains(':') {
         return Err(format!("Unsafe bundle path rejected: '{rel}'."));
     }
-    if rel.contains('\n') || rel.contains('\r') {
-        return Err(format!("Control character in bundle path: '{rel}'."));
+    if has_control_or_invisible(rel) {
+        return Err(format!(
+            "Control or invisible character in bundle path: '{rel}'."
+        ));
     }
+    let mut depth = 0usize;
     for seg in rel.split('/') {
+        depth += 1;
+        if depth > MAX_BUNDLE_PATH_DEPTH {
+            return Err(format!(
+                "Bundle path exceeds max depth {MAX_BUNDLE_PATH_DEPTH}: '{rel}'."
+            ));
+        }
         if seg.is_empty() || seg == "." || seg == ".." {
             return Err(format!(
                 "Path traversal or empty segment rejected: '{rel}'."
+            ));
+        }
+        if seg.ends_with(' ') || seg.ends_with('.') {
+            return Err(format!(
+                "Trailing dot or space in bundle path segment rejected: '{rel}'."
+            ));
+        }
+        if is_windows_reserved_device_name(seg) {
+            return Err(format!(
+                "Reserved Windows device name in bundle path rejected: '{rel}'."
             ));
         }
     }
@@ -77,9 +135,9 @@ fn validate_bundle_header_value(field: &str, value: &str, allow_empty: bool) -> 
     if !allow_empty && value.is_empty() {
         return Err(format!("Bundle header field '{field}' must not be empty."));
     }
-    if value.contains('\n') || value.contains('\r') || value.contains('\0') {
+    if has_control_or_invisible(value) {
         return Err(format!(
-            "Control character rejected in bundle header field '{field}'."
+            "Control or invisible character rejected in bundle header field '{field}'."
         ));
     }
     Ok(())
@@ -117,13 +175,26 @@ pub fn encode_bundle(
     validate_bundle_header_value("version", version, false)?;
     validate_bundle_header_value("manifest_sha256", manifest_sha256, true)?;
     validate_bundle_header_value("lock_sha256", lock_sha256, true)?;
+    if files.len() > MAX_BUNDLE_FILES as usize {
+        return Err(format!(
+            "Bundle file count {} exceeds cap {MAX_BUNDLE_FILES}.",
+            files.len()
+        ));
+    }
     files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-    let mut seen_paths = BTreeSet::new();
+    let mut seen_folded = BTreeSet::new();
     for f in &files {
         validate_safe_rel_path(&f.rel_path)?;
-        if !seen_paths.insert(f.rel_path.as_str()) {
+        if f.bytes.len() > MAX_PACKAGE_FILE_BYTES {
             return Err(format!(
-                "Duplicate path '{}' while encoding bundle.",
+                "Bundle file '{}' exceeds {MAX_PACKAGE_FILE_BYTES} byte cap ({} bytes).",
+                f.rel_path,
+                f.bytes.len()
+            ));
+        }
+        if !seen_folded.insert(f.rel_path.to_ascii_lowercase()) {
+            return Err(format!(
+                "Duplicate or case-colliding path '{}' while encoding bundle.",
                 f.rel_path
             ));
         }
@@ -155,6 +226,11 @@ pub fn encode_bundle(
         out.extend_from_slice(rec.as_bytes());
         out.extend_from_slice(&f.bytes);
         out.push(b'\n');
+        if out.len() > MAX_BUNDLE_BYTES {
+            return Err(format!(
+                "Encoded bundle exceeds {MAX_BUNDLE_BYTES} byte cap."
+            ));
+        }
     }
     let digest = sha256_hex(&out);
     Ok((out, digest))
@@ -273,6 +349,12 @@ pub fn parse_and_verify_bundle(
     bytes: &[u8],
     expected_sha256: &str,
 ) -> Result<(BundleSummary, Vec<BundleFile>), String> {
+    if bytes.len() > MAX_BUNDLE_BYTES {
+        return Err(format!(
+            "Bundle size {} exceeds {MAX_BUNDLE_BYTES} byte cap.",
+            bytes.len()
+        ));
+    }
     let actual_sha256 = sha256_hex(bytes);
     if actual_sha256 != expected_sha256 {
         return Err(format!(
@@ -348,7 +430,7 @@ pub fn parse_and_verify_bundle(
         ));
     }
     let mut files = Vec::with_capacity((file_count as usize).min(256));
-    let mut seen_paths = BTreeSet::new();
+    let mut seen_folded = BTreeSet::new();
     for _ in 0..file_count {
         let path_line = read_line_utf8(bytes, &mut pos)?;
         let rel_path = path_line
@@ -356,8 +438,10 @@ pub fn parse_and_verify_bundle(
             .ok_or_else(|| format!("Expected 'path=' in bundle, got '{path_line}'."))?
             .to_owned();
         validate_safe_rel_path(&rel_path)?;
-        if !seen_paths.insert(rel_path.clone()) {
-            return Err(format!("Duplicate path '{rel_path}' in bundle."));
+        if !seen_folded.insert(rel_path.to_ascii_lowercase()) {
+            return Err(format!(
+                "Duplicate or case-colliding path '{rel_path}' in bundle."
+            ));
         }
 
         let len_line = read_line_utf8(bytes, &mut pos)?;
@@ -367,6 +451,11 @@ pub fn parse_and_verify_bundle(
         let data_len = len_str
             .parse::<usize>()
             .map_err(|e| format!("Bad file len '{len_str}': {e}"))?;
+        if data_len > MAX_PACKAGE_FILE_BYTES {
+            return Err(format!(
+                "Bundle file '{rel_path}' exceeds {MAX_PACKAGE_FILE_BYTES} byte cap ({data_len} bytes)."
+            ));
+        }
 
         let hash_line = read_line_utf8(bytes, &mut pos)?;
         let expected_file_hash = hash_line
@@ -568,5 +657,86 @@ mod tests {
         );
         let h_dup = sha256_hex(dup_field.as_bytes());
         assert!(parse_and_verify_bundle(dup_field.as_bytes(), &h_dup).is_err());
+    }
+
+    #[test]
+    fn rejects_reserved_windows_names_invisible_chars_case_collisions_and_oversized_file() {
+        for bad_path in [
+            "CON",
+            "src/nul.sn",
+            "src/COM1.txt",
+            "src/lpt9",
+            "src/file.sn.",
+            "src/file.sn ",
+            "src/a\x1bb.sn",
+            "src/a\u{202E}b.sn",
+            "src/a\u{E0041}b.sn",
+            "src/a\u{200B}b.sn",
+        ] {
+            assert!(
+                validate_safe_rel_path(bad_path).is_err(),
+                "path should be rejected: {bad_path:?}"
+            );
+        }
+        let deep = vec!["a"; MAX_BUNDLE_PATH_DEPTH + 1].join("/");
+        assert!(validate_safe_rel_path(&deep).is_err());
+        let long = "a".repeat(MAX_BUNDLE_PATH_BYTES + 1);
+        assert!(validate_safe_rel_path(&long).is_err());
+
+        let payload = b"pub fn ok() -> U32 ! {} { 1 }\n".to_vec();
+        let p_hash = sha256_hex(&payload);
+        assert!(
+            encode_bundle(
+                "bad\u{202E}pkg",
+                "0.1.0",
+                "0",
+                "0",
+                true,
+                1,
+                vec![BundleFile {
+                    rel_path: "src/lib.sn".to_owned(),
+                    sha256: p_hash.clone(),
+                    bytes: payload.clone(),
+                }],
+            )
+            .is_err()
+        );
+        assert!(
+            encode_bundle(
+                "case",
+                "0.1.0",
+                "0",
+                "0",
+                true,
+                2,
+                vec![
+                    BundleFile {
+                        rel_path: "src/Lib.sn".to_owned(),
+                        sha256: p_hash.clone(),
+                        bytes: payload.clone(),
+                    },
+                    BundleFile {
+                        rel_path: "src/lib.sn".to_owned(),
+                        sha256: p_hash.clone(),
+                        bytes: payload,
+                    },
+                ],
+            )
+            .is_err()
+        );
+
+        let x_hash = sha256_hex(b"x");
+        let case_dup = format!(
+            "{BUNDLE_MAGIC}\nname=dup\nversion=0.1.0\nmanifest_sha256=0\nlock_sha256=0\nmcu_ready=true\nmodule_count=2\nfile_count=2\n---\npath=src/Lib.sn\nlen=1\nsha256={x_hash}\nx\npath=src/lib.sn\nlen=1\nsha256={x_hash}\nx\n"
+        );
+        let cd_hash = sha256_hex(case_dup.as_bytes());
+        assert!(parse_and_verify_bundle(case_dup.as_bytes(), &cd_hash).is_err());
+
+        let oversized_len = MAX_PACKAGE_FILE_BYTES + 1;
+        let big_claim = format!(
+            "{BUNDLE_MAGIC}\nname=big\nversion=0.1.0\nmanifest_sha256=0\nlock_sha256=0\nmcu_ready=true\nmodule_count=1\nfile_count=1\n---\npath=src/lib.sn\nlen={oversized_len}\nsha256={x_hash}\n"
+        );
+        let bc_hash = sha256_hex(big_claim.as_bytes());
+        assert!(parse_and_verify_bundle(big_claim.as_bytes(), &bc_hash).is_err());
     }
 }

@@ -26,6 +26,31 @@ pub(crate) fn next_temp_seq() -> u64 {
     TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
 }
 
+pub(crate) const fn is_disallowed_invisible(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+pub(crate) fn has_control_or_invisible(s: &str) -> bool {
+    s.chars()
+        .any(|ch| ch.is_control() || is_disallowed_invisible(ch))
+}
+
 pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
     let meta = fs::symlink_metadata(dir)
         .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
