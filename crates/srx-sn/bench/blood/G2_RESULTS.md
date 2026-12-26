@@ -243,6 +243,22 @@ Run 10 fixes two Turn-2 harness bugs in `crates/sn-xtask/src/g2.rs` (`build_repa
 * **Turn-1 anchoring tradeoff (`7B`):** Echoing Turn-1 code kept `7B` `verifier_pass_repair` at `84.44%` and lifted `pqc_opacity` to `60.00%` (`3x` `constrained_rust`), while anchoring `7B` `pass@repair` at `45.56%` vs `53.33%` with fresh rewrites in Run 9.
 * **Run 10 top diagnostics:** `7B` Shulni: `38` `[IR_UNKNOWN_TYPE]`, `16` `[IR_BAD_TRY]`, `13` `[SN_MEM_02]`, `1` `[SYN_EXPECTED]`. `14B` Shulni: `16` `[MOD_NOT_FOUND]`, `13` `[IR_UNKNOWN_TYPE]`, `11` `[MOD_UNRESOLVED]`, `4` `[SYN_EXPECTED]`. `7B` Rust: `6` `[E0599]`, `6` `[E0425]`, `3` `[E0384]`. `14B` Rust: `7` `[E0433]`, `6` `[E0425]`, `3` `[E0594]`, `3` `[E0277]`.
 
-## 15. Follow-Up Actions
+## 15. Run 11: Post-Hardening G15 Semantic Rules (`14B` GBNF v5)
+
+Run 11 measured commits `438a328` and `4fda9ac` on `shulni` `f619a4d` with `llama-server 1.2.0` (`build 13368`). `crates/sn-xtask/src/g2.rs` and `LLAMA_GBNF` v5 stayed unchanged from Run 10. All `90` trials ran with `over_budget_turns = 0` (`<= 4,000` prompt tokens).
+
+* **Updated exact `14B` BPE budgets:** `stdlib-index = 1,594 / 2,000` (`79.7%`), `crypto-index-slice = 174 / 260`, `guide:base = 157`, `slice = 285`, `lease = 331`, `math = 282`, `crypto = 307`, `sys = 126`, `entropy = 269`, `reactor = 351`, `spsc = 261`, `blood-guide-card = 208` (all `<= 400`).
+
+| Model / Arm (Compiler, Backend) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `shulni_with_guide_pull` (`srx-sn`, GBNF v5) | `90` | `82.22%` / `82.22%` | `37.18%` / `39.74%` | `38.89%` `[21.11%, 55.56%]` | `41.11%` `[24.44%, 57.78%]` | `60.00%` / `60.00%` | `2,647` | `1,717.0 s` |
+
+* **Import-error drop:** `[MOD_NOT_FOUND]` fell from `16` (Run 10) to `4` (`-75.0%`). `[MOD_UNRESOLVED]` fell from `11` to `7` (`-36.4%`). `[IR_BAD_METHOD]` stayed `0`.
+* **Regression vs Run 10 and Run 9:** Combined `pass@repair` fell from `52.22%` (Run 10) to `41.11%` (`-11.11 pp`, trailing `constrained_rust` `51.11%` by `10.00 pp`). `compiler_pass_repair` fell from `58.97%` to `39.74%` (`-19.23 pp`), and `pqc_opacity` fell from `80.00%` to `60.00%`.
+* **Root cause (negative-prompt priming):** Adding forbidden names to `STDLIB_INDEX_PREFIX` pushed `stdlib-index` from `1,357` to `1,594` tokens and primed the model to emit them. Top `IR_UNKNOWN_*` errors included `13` `Unit` values, `6` `unimplemented`, `3` `Entropy::fill`, and `2` `Bytes::new`. Unimported stdlib types added `9` `FrameArena256`, `4` `CryptoError`, and `2` `CryptoSuite`.
+* **Run 11 exact diagnostic counts:** `48` `[IR_UNKNOWN_IDENT]`, `20` `[IR_UNKNOWN_FN]`, `18` `[IR_UNKNOWN_TYPE]`, `7` `[MOD_UNRESOLVED]`, `6` `[SYN_EXPECTED]`, `4` `[MOD_NOT_FOUND]`, `3` `[SN_INV_01]`, `2` `[SYN_IDENT]`, and `1` each of `[SYN_EXPR]`, `[SN_MEM_02]`, `[LEX_INT_RANGE]`, `[IR_CALL_ARITY]`, `[IR_BOOL_TO_INT]`, `[GEN_UNRESOLVED_TYPE]`.
+* **Recommended fix before Run 12:** Remove explicit forbidden identifiers (`Unit`, `unimplemented`, `Entropy::fill`, `Bytes::new`) from negative `NEVER` lists in `guide.rs`. Use short positive examples only.
+
+## 16. Follow-Up Actions
 
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
