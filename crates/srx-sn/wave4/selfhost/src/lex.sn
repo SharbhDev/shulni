@@ -176,6 +176,10 @@ pub const TK_SHREQ: U32 = 74
 
 pub const TK_KW_ENSURES: U32 = 75
 
+pub const TK_KW_INTERFACE: U32 = 76
+
+pub const TK_KW_IMPL: U32 = 77
+
 @no_trap
 pub fn src_new() -> SrcBuf ! {} {
     SrcBuf { bytes: [0; 4096], len: 0 }
@@ -337,6 +341,9 @@ fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
     if match_bytes4(s, st, len, 108, 111, 111, 112) {
         return TK_KW_LOOP
     }
+    if match_bytes4(s, st, len, 105, 109, 112, 108) {
+        return TK_KW_IMPL
+    }
     if match_bytes5(s, st, len, 119, 104, 105, 108, 101) {
         return TK_KW_WHILE
     }
@@ -369,6 +376,9 @@ fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
     }
     if match_bytes8(s, st, len, 99, 111, 110, 116, 105, 110, 117, 101) {
         return TK_KW_CONTINUE
+    }
+    if len == 9 && st <= SRC_CAP - 9 && s.bytes[st] == 105 && s.bytes[st + 1] == 110 && s.bytes[st + 2] == 116 && s.bytes[st + 3] == 101 && s.bytes[st + 4] == 114 && s.bytes[st + 5] == 102 && s.bytes[st + 6] == 97 && s.bytes[st + 7] == 99 && s.bytes[st + 8] == 101 {
+        return TK_KW_INTERFACE
     }
     TK_IDENT
 }

@@ -36,6 +36,8 @@ use parse::FIELD_CAP
 use parse::FN_CAP
 use parse::GEN_FN_CAP
 use parse::GEN_STRUCT_CAP
+use parse::IFM_CAP
+use parse::IMPL_CAP
 use parse::IMP_CAP
 use parse::MATCH_ARM_CAP
 use parse::MOD_CAP
@@ -117,6 +119,8 @@ pub const ERR_EXTERN_NO_TRAP_UNTRUSTED: U32 = 40
 pub const ERR_CRYPTO_LEAF_C11: U32 = 41
 
 pub const ERR_SECRET_LEAK: U32 = 42
+
+pub const ERR_IFACE_MISMATCH: U32 = 43
 
 fn var_ref_kind(ln_arr: &[U32; 64], h_arr: &[U64; 64], ref_arr: &[U32; 64], cnt: U32, ln: U32, h: U64) -> U32 {
     let lim: U32 = if cnt > 64 {
@@ -346,7 +350,7 @@ fn find_fn_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
     }
     let i: U32 = 0
     while i < lim {
-        if a.fn_mod[i % FN_CAP] == m && a.fn_name_ln[i % FN_CAP] == ln && a.fn_name_h[i % FN_CAP] == h {
+        if a.fn_impl_if[i % FN_CAP] == 255 && a.fn_mod[i % FN_CAP] == m && a.fn_name_ln[i % FN_CAP] == ln && a.fn_name_h[i % FN_CAP] == h {
             return i
         }
         i += 1
@@ -467,7 +471,29 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], 
                         callee = find_fn_in_mod(a, tm, a.ex_name_ln[ci], a.ex_name_h[ci])
                     }
                 } else {
-                    callee = resolve_fn(a, m, a.ex_name_ln[ci], a.ex_name_h[ci])
+                    if a.ex_op[ci] == 3 {
+                        let rc_ex = a.ca_expr[a.ex_lhs[ci] % CALL_ARG_CAP] % EXPR_CAP
+                        let r_si: U32 = 255
+                        if a.ex_kind[rc_ex] == EX_STRUCT_LIT {
+                            r_si = resolve_struct(a, m, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                        } else {
+                            if a.ex_kind[rc_ex] == EX_VAR {
+                                r_si = var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                            }
+                        }
+                        if r_si != 255 {
+                            let mfi: U32 = 0
+                            while mfi < a.fn_count && mfi < FN_CAP {
+                                if a.fn_impl_if[mfi] < ENUM_CAP && a.fn_mod[mfi] == a.sd_mod[r_si % STRUCT_CAP] && a.fn_impl_ty_ln[mfi] == a.sd_name_ln[r_si % STRUCT_CAP] && a.fn_impl_ty_h[mfi] == a.sd_name_h[r_si % STRUCT_CAP] && a.fn_name_ln[mfi] == a.ex_name_ln[ci] && a.fn_name_h[mfi] == a.ex_name_h[ci] {
+                                    callee = mfi
+                                    break
+                                }
+                                mfi += 1
+                            }
+                        }
+                    } else {
+                        callee = resolve_fn(a, m, a.ex_name_ln[ci], a.ex_name_h[ci])
+                    }
                 }
                 if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
                     bsi = resolve_struct(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
@@ -781,11 +807,33 @@ fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vs
                 }
             }
         } else {
-            callee = resolve_fn(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
-            if callee == 255 {
-                let uei = resolve_unqualified_variant_enum(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
-                if uei != 255 && a.en_is_tagged[uei % ENUM_CAP] {
-                    return uei
+            if a.ex_op[ei] == 3 {
+                let rc_ex = a.ca_expr[a.ex_lhs[ei] % CALL_ARG_CAP] % EXPR_CAP
+                let r_si: U32 = 255
+                if a.ex_kind[rc_ex] == EX_STRUCT_LIT {
+                    r_si = resolve_struct(a, m, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                } else {
+                    if a.ex_kind[rc_ex] == EX_VAR {
+                        r_si = var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                    }
+                }
+                if r_si != 255 {
+                    let mfi: U32 = 0
+                    while mfi < a.fn_count && mfi < FN_CAP {
+                        if a.fn_impl_if[mfi] < ENUM_CAP && a.fn_mod[mfi] == a.sd_mod[r_si % STRUCT_CAP] && a.fn_impl_ty_ln[mfi] == a.sd_name_ln[r_si % STRUCT_CAP] && a.fn_impl_ty_h[mfi] == a.sd_name_h[r_si % STRUCT_CAP] && a.fn_name_ln[mfi] == a.ex_name_ln[ei] && a.fn_name_h[mfi] == a.ex_name_h[ei] {
+                            callee = mfi
+                            break
+                        }
+                        mfi += 1
+                    }
+                }
+            } else {
+                callee = resolve_fn(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
+                if callee == 255 {
+                    let uei = resolve_unqualified_variant_enum(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
+                    if uei != 255 && a.en_is_tagged[uei % ENUM_CAP] {
+                        return uei
+                    }
                 }
             }
         }
@@ -949,7 +997,7 @@ fn expr_uses_secret(a: &AstBuf, m: U32, root: U32, vln: &[U32; 64], vh: &[U64; 6
                 return true
             }
         } else {
-            if k == EX_CALL && a.ex_op[id] != 1 {
+            if k == EX_CALL && a.ex_op[id] != 1 && a.ex_op[id] != 3 {
                 let cal: U32 = 255
                 if a.ex_op[id] == 2 {
                     let tm = find_mod(a, a.ex_rhs[id], a.ex_val[id])
@@ -1459,60 +1507,151 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 continue
             }
             let callee: U32 = 255
-            if a.ex_op[idx % EXPR_CAP] == 2 {
-                let tm = find_mod(a, a.ex_rhs[idx % EXPR_CAP], a.ex_val[idx % EXPR_CAP])
-                if tm == 255 {
-                    let cei = resolve_enum(a, cur_mod, a.ex_rhs[idx % EXPR_CAP], a.ex_val[idx % EXPR_CAP])
-                    if cei != 255 && a.en_is_tagged[cei % ENUM_CAP] {
-                        let vi = find_enum_variant(a, cei, a.ex_name_ln[idx], a.ex_name_h[idx])
-                        if vi == 255 {
-                            return ERR_UNKNOWN_ENUM
+            if a.ex_op[idx % EXPR_CAP] == 3 {
+                let ac3 = a.ex_argc[idx % EXPR_CAP]
+                let ca3 = a.ex_lhs[idx % EXPR_CAP]
+                if ac3 == 0 {
+                    return ERR_ARITY
+                }
+                let recv3 = a.ca_expr[ca3 % CALL_ARG_CAP]
+                let rfl3: U32 = recv3 % EXPR_CAP
+                let r_si: U32 = if a.ex_kind[rfl3] == EX_VAR && cur_bln > 0 && a.ex_name_ln[rfl3] == cur_bln && a.ex_name_h[rfl3] == cur_bh && cur_bsty != 255 {
+                    cur_bsty
+                } else {
+                    expr_struct_ty(a, cur_mod, recv3, vln, vh, vsty, vcnt)
+                }
+                if r_si != 255 {
+                    let mfi: U32 = 0
+                    while mfi < a.fn_count && mfi < FN_CAP {
+                        if a.fn_impl_if[mfi] < ENUM_CAP && a.fn_mod[mfi] == a.sd_mod[r_si % STRUCT_CAP] && a.fn_impl_ty_ln[mfi] == a.sd_name_ln[r_si % STRUCT_CAP] && a.fn_impl_ty_h[mfi] == a.sd_name_h[r_si % STRUCT_CAP] && a.fn_name_ln[mfi] == a.ex_name_ln[idx] && a.fn_name_h[mfi] == a.ex_name_h[idx] {
+                            callee = mfi
+                            break
                         }
-                        let evi: U32 = (a.en_v_st[cei % ENUM_CAP] + vi) % VARIANT_CAP
-                        if !a.ev_has_payload[evi] || a.ex_argc[idx] != 1 {
+                        mfi += 1
+                    }
+                    if callee == 255 {
+                        return ERR_UNDEF_FN
+                    }
+                } else {
+                    let r_ei = expr_enum_ty(a, cur_mod, recv3, vln, vh, vsty, vety, vcnt)
+                    if r_ei != 255 && a.en_is_iface[r_ei % ENUM_CAP] {
+                        let found_im: U32 = 255
+                        let ifmi: U32 = 0
+                        while ifmi < a.ifm_count && ifmi < IFM_CAP {
+                            if a.ifm_iface[ifmi] == r_ei && a.ifm_name_ln[ifmi] == a.ex_name_ln[idx] && a.ifm_name_h[ifmi] == a.ex_name_h[idx] {
+                                found_im = ifmi
+                                break
+                            }
+                            ifmi += 1
+                        }
+                        if found_im == 255 {
+                            return ERR_UNDEF_FN
+                        }
+                        if a.ifm_p_cnt[found_im] != ac3 {
                             return ERR_ARITY
                         }
-                        if sp < 256 {
-                            stack[sp] = a.ca_expr[a.ex_lhs[idx]]
-                            stk_bln[sp] = cur_bln
-                            stk_bh[sp] = cur_bh
-                            stk_bsty[sp] = cur_bsty
-                            sp += 1
+                        if a.ifm_eff_mask[found_im] & ~a.fn_eff_mask[fi] != 0 {
+                            return ERR_EFFECT_LEAK
+                        }
+                        let one3: U64 = 1
+                        let dfi: U32 = 0
+                        while dfi < a.fn_count && dfi < FN_CAP {
+                            if a.fn_impl_if[dfi] == r_ei && a.fn_name_ln[dfi] == a.ex_name_ln[idx] && a.fn_name_h[dfi] == a.ex_name_h[idx] {
+                                if a.fn_is_no_trap[fi] && !a.fn_is_no_trap[dfi] {
+                                    return ERR_NO_TRAP_OP
+                                }
+                                if fi < 256 && dfi < 256 {
+                                    let rw3: U32 = dfi / 64
+                                    let rbit3: U64 = one3 << dfi % 64
+                                    let rslot3: U32 = (fi * 4 + rw3) % 1024
+                                    reach[rslot3] = reach[rslot3] | rbit3
+                                }
+                            }
+                            dfi += 1
+                        }
+                        let ai3: U32 = 0
+                        while ai3 < ac3 {
+                            if sp < 256 {
+                                stack[sp] = a.ca_expr[(ca3 + ai3) % CALL_ARG_CAP]
+                                stk_bln[sp] = cur_bln
+                                stk_bh[sp] = cur_bh
+                                stk_bsty[sp] = cur_bsty
+                                sp += 1
+                            }
+                            ai3 += 1
                         }
                         continue
                     }
-                    return ERR_MOD_UNRESOLVED
-                }
-                callee = find_fn_in_mod(a, tm, a.ex_name_ln[idx], a.ex_name_h[idx])
-                if callee == 255 {
-                    return ERR_UNDEF_FN
-                }
-                if tm != cur_mod && !a.fn_is_pub[callee % FN_CAP] {
-                    return ERR_MOD_PRIVATE
+                    if r_ei != 255 {
+                        let mfi: U32 = 0
+                        while mfi < a.fn_count && mfi < FN_CAP {
+                            if a.fn_impl_if[mfi] < ENUM_CAP && a.fn_mod[mfi] == a.en_mod[r_ei % ENUM_CAP] && a.fn_impl_ty_ln[mfi] == a.en_name_ln[r_ei % ENUM_CAP] && a.fn_impl_ty_h[mfi] == a.en_name_h[r_ei % ENUM_CAP] && a.fn_name_ln[mfi] == a.ex_name_ln[idx] && a.fn_name_h[mfi] == a.ex_name_h[idx] {
+                                callee = mfi
+                                break
+                            }
+                            mfi += 1
+                        }
+                    }
+                    if callee == 255 {
+                        return ERR_UNDEF_FN
+                    }
                 }
             } else {
-                callee = resolve_fn(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx])
-                if callee == 255 {
-                    let uei = resolve_unqualified_variant_enum(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx])
-                    if uei != 255 && a.en_is_tagged[uei % ENUM_CAP] {
-                        let vi = find_enum_variant(a, uei, a.ex_name_ln[idx], a.ex_name_h[idx])
-                        if vi == 255 {
-                            return ERR_UNKNOWN_ENUM
+                if a.ex_op[idx % EXPR_CAP] == 2 {
+                    let tm = find_mod(a, a.ex_rhs[idx % EXPR_CAP], a.ex_val[idx % EXPR_CAP])
+                    if tm == 255 {
+                        let cei = resolve_enum(a, cur_mod, a.ex_rhs[idx % EXPR_CAP], a.ex_val[idx % EXPR_CAP])
+                        if cei != 255 && a.en_is_tagged[cei % ENUM_CAP] {
+                            let vi = find_enum_variant(a, cei, a.ex_name_ln[idx], a.ex_name_h[idx])
+                            if vi == 255 {
+                                return ERR_UNKNOWN_ENUM
+                            }
+                            let evi: U32 = (a.en_v_st[cei % ENUM_CAP] + vi) % VARIANT_CAP
+                            if !a.ev_has_payload[evi] || a.ex_argc[idx] != 1 {
+                                return ERR_ARITY
+                            }
+                            if sp < 256 {
+                                stack[sp] = a.ca_expr[a.ex_lhs[idx]]
+                                stk_bln[sp] = cur_bln
+                                stk_bh[sp] = cur_bh
+                                stk_bsty[sp] = cur_bsty
+                                sp += 1
+                            }
+                            continue
                         }
-                        let evi: U32 = (a.en_v_st[uei % ENUM_CAP] + vi) % VARIANT_CAP
-                        if !a.ev_has_payload[evi] || a.ex_argc[idx] != 1 {
-                            return ERR_ARITY
-                        }
-                        if sp < 256 {
-                            stack[sp] = a.ca_expr[a.ex_lhs[idx]]
-                            stk_bln[sp] = cur_bln
-                            stk_bh[sp] = cur_bh
-                            stk_bsty[sp] = cur_bsty
-                            sp += 1
-                        }
-                        continue
+                        return ERR_MOD_UNRESOLVED
                     }
-                    return ERR_UNDEF_FN
+                    callee = find_fn_in_mod(a, tm, a.ex_name_ln[idx], a.ex_name_h[idx])
+                    if callee == 255 {
+                        return ERR_UNDEF_FN
+                    }
+                    if tm != cur_mod && !a.fn_is_pub[callee % FN_CAP] {
+                        return ERR_MOD_PRIVATE
+                    }
+                } else {
+                    callee = resolve_fn(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx])
+                    if callee == 255 {
+                        let uei = resolve_unqualified_variant_enum(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx])
+                        if uei != 255 && a.en_is_tagged[uei % ENUM_CAP] {
+                            let vi = find_enum_variant(a, uei, a.ex_name_ln[idx], a.ex_name_h[idx])
+                            if vi == 255 {
+                                return ERR_UNKNOWN_ENUM
+                            }
+                            let evi: U32 = (a.en_v_st[uei % ENUM_CAP] + vi) % VARIANT_CAP
+                            if !a.ev_has_payload[evi] || a.ex_argc[idx] != 1 {
+                                return ERR_ARITY
+                            }
+                            if sp < 256 {
+                                stack[sp] = a.ca_expr[a.ex_lhs[idx]]
+                                stk_bln[sp] = cur_bln
+                                stk_bh[sp] = cur_bh
+                                stk_bsty[sp] = cur_bsty
+                                sp += 1
+                            }
+                            continue
+                        }
+                        return ERR_UNDEF_FN
+                    }
                 }
             }
             if a.fn_is_no_trap[fi] && !a.fn_is_no_trap[callee] {
@@ -1619,10 +1758,10 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 }
             }
             let p_base = a.fn_p_st[callee]
-            let b_ok: [Bool; 16] = [false; 16]
-            let b_ln: [U32; 16] = [0; 16]
-            let b_h: [U64; 16] = [0; 16]
-            let b_mut: [Bool; 16] = [false; 16]
+            let b_ok: [Bool; 24] = [false; 24]
+            let b_ln: [U32; 24] = [0; 24]
+            let b_h: [U64; 24] = [0; 24]
+            let b_mut: [Bool; 24] = [false; 24]
             let ai: U32 = 0
             while ai < ac {
                 let arg = a.ca_expr[ca_st + ai]
@@ -1635,7 +1774,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                         return ERR_IMMUT_REF_MUT
                     }
                 }
-                if ai < 16 {
+                if ai < 24 {
                     if a.ex_kind[arg] == EX_BORROW {
                         let inner = a.ex_lhs[arg % EXPR_CAP]
                         let bh: U32 = 0
@@ -1768,6 +1907,85 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
             return ERR_SECRET_LEAK
         }
         sfi_chk += 1
+    }
+    let im_chk: U32 = 0
+    while im_chk < a.im_count && im_chk < IMPL_CAP {
+        let if_ei = a.im_iface[im_chk]
+        if if_ei >= a.en_count || if_ei >= ENUM_CAP || !a.en_is_iface[if_ei] {
+            return ERR_IFACE_MISMATCH
+        }
+        let im_mod = a.en_mod[if_ei]
+        let t_ln = a.im_ty_ln[im_chk]
+        let t_h = a.im_ty_h[im_chk]
+        if resolve_struct(a, im_mod, t_ln, t_h) == 255 && resolve_enum(a, im_mod, t_ln, t_h) == 255 {
+            return ERR_IFACE_MISMATCH
+        }
+        let dup_j: U32 = 0
+        while dup_j < im_chk {
+            if a.im_iface[dup_j] == if_ei && a.im_ty_ln[dup_j] == t_ln && a.im_ty_h[dup_j] == t_h {
+                return ERR_IFACE_MISMATCH
+            }
+            dup_j += 1
+        }
+        let ifmi: U32 = 0
+        while ifmi < a.ifm_count && ifmi < IFM_CAP {
+            if a.ifm_iface[ifmi] == if_ei {
+                let mfi: U32 = 255
+                let s_fi: U32 = 0
+                while s_fi < a.fn_count && s_fi < FN_CAP {
+                    if a.fn_impl_if[s_fi] == if_ei && a.fn_impl_ty_ln[s_fi] == t_ln && a.fn_impl_ty_h[s_fi] == t_h && a.fn_name_ln[s_fi] == a.ifm_name_ln[ifmi] && a.fn_name_h[s_fi] == a.ifm_name_h[ifmi] {
+                        mfi = s_fi
+                        break
+                    }
+                    s_fi += 1
+                }
+                if mfi == 255 {
+                    return ERR_IFACE_MISMATCH
+                }
+                if a.fn_p_cnt[mfi] != a.ifm_p_cnt[ifmi] {
+                    return ERR_IFACE_MISMATCH
+                }
+                if a.fn_ret_is_unit[mfi] != a.ifm_ret_is_unit[ifmi] {
+                    return ERR_IFACE_MISMATCH
+                }
+                if !a.ifm_ret_is_unit[ifmi] && (a.fn_ret_ty_ln[mfi] != a.ifm_ret_ty_ln[ifmi] || a.fn_ret_ty_h[mfi] != a.ifm_ret_ty_h[ifmi]) {
+                    return ERR_IFACE_MISMATCH
+                }
+                if a.fn_eff_mask[mfi] & ~a.ifm_eff_mask[ifmi] != 0 {
+                    return ERR_EFFECT_LEAK
+                }
+            }
+            ifmi += 1
+        }
+        im_chk += 1
+    }
+    let m_ei: U32 = 0
+    while m_ei < a.en_count && m_ei < ENUM_CAP {
+        if a.en_is_iface[m_ei] {
+            a.en_v_st[m_ei] = a.ev_count
+            let m_vcnt: U32 = 0
+            let im_k: U32 = 0
+            while im_k < a.im_count && im_k < IMPL_CAP {
+                if a.im_iface[im_k] == m_ei {
+                    if a.ev_count >= VARIANT_CAP {
+                        return ERR_PARSE_CAP
+                    }
+                    let evi = a.ev_count
+                    a.ev_name_st[evi] = a.im_ty_st[im_k]
+                    a.ev_name_ln[evi] = a.im_ty_ln[im_k]
+                    a.ev_name_h[evi] = a.im_ty_h[im_k]
+                    a.ev_has_payload[evi] = true
+                    a.ev_pty_ln[evi] = a.im_ty_ln[im_k]
+                    a.ev_pty_h[evi] = a.im_ty_h[im_k]
+                    a.ev_pty_is_secret[evi] = false
+                    a.ev_count = evi + 1
+                    m_vcnt += 1
+                }
+                im_k += 1
+            }
+            a.en_v_cnt[m_ei] = m_vcnt
+        }
+        m_ei += 1
     }
     let evi_chk: U32 = 0
     while evi_chk < a.ev_count {
@@ -2346,7 +2564,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                 }
             } else {
                 if wk == EX_CALL {
-                    if a.ex_op[wx] != 1 {
+                    if a.ex_op[wx] != 1 && a.ex_op[wx] != 3 {
                         let cal: U32 = 255
                         if a.ex_op[wx] == 2 {
                             let tm = find_mod(a, a.ex_rhs[wx], a.ex_val[wx])
