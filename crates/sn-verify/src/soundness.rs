@@ -14,9 +14,9 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 70;
+const CASE_KIND_COUNT: usize = 74;
 
-const PRELUDE_FN_COUNT: usize = 8;
+const PRELUDE_FN_COUNT: usize = 9;
 const PRELUDE: &str = "\
 pub struct BoxVal {
     val: U32,
@@ -67,6 +67,12 @@ fn fail_gt3(n: U64) -> Result<U64, U32> ! {} {
         return Ok(n)
     }
     Err(1)
+}
+
+fn maybe_nz(flag: Bool) -> U64 ! {} {
+    if flag {
+        return 1
+    }
 }
 ";
 
@@ -285,6 +291,10 @@ enum CaseKind {
     BuggyV2BitwiseVacuousRequiresDiv,
     BuggySignedShlU64EqDiv,
     BuggySignedShrLogicalBranchDiv,
+    BuggyCondMutContradictionDiv,
+    BuggyAndMutContradictionDiv,
+    BuggyUnitFallthroughEnsures,
+    BuggyFallthroughZeroSummaryDiv,
 }
 
 impl CaseKind {
@@ -345,6 +355,10 @@ impl CaseKind {
                 | Self::BuggyV2BitwiseVacuousRequiresDiv
                 | Self::BuggySignedShlU64EqDiv
                 | Self::BuggySignedShrLogicalBranchDiv
+                | Self::BuggyCondMutContradictionDiv
+                | Self::BuggyAndMutContradictionDiv
+                | Self::BuggyUnitFallthroughEnsures
+                | Self::BuggyFallthroughZeroSummaryDiv
         )
     }
 }
@@ -584,7 +598,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyTryErrEnsuresViolation,
             ),
         },
-        14 => match (idx / 16) % 9 {
+        14 => match (idx / 16) % 11 {
             0 => (
                 format!(
                     "pub fn {fn_name}(x: U16, s: U32) -> U64 ! {{}} requires s < 20 {{\n    x << s\n}}\n"
@@ -633,6 +647,18 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyV1VacuousRequiresDiv,
             ),
+            8 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal, d: U64) -> U64 ! {{}} requires b.val == 1 {{\n    if b.val == 1 && reset_box(b) == 0 && b.val == 0 {{\n        return 1 / d\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyCondMutContradictionDiv,
+            ),
+            9 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal, d: U64) -> Bool ! {{}} requires b.val == 1 {{\n    (b.val == 1 && reset_box(b) == 0 && b.val == 0) && (1 / d > 0)\n}}\n"
+                ),
+                CaseKind::BuggyAndMutContradictionDiv,
+            ),
             _ => (
                 format!(
                     "pub fn {fn_name}(x: U64) -> U64 ! {{}} requires (x ^ 1) == x {{\n    10 / 0\n}}\n"
@@ -640,7 +666,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyV2BitwiseVacuousRequiresDiv,
             ),
         },
-        _ => match (idx / 16) % 27 {
+        _ => match (idx / 16) % 29 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -796,6 +822,18 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                     "pub fn {fn_name}(a: [U8; 4], i: U32) -> U64 ! {{}} requires i < 4 {{\n    a[i] << 8\n}}\n"
                 ),
                 CaseKind::BuggyArrU8ElemShiftDiv,
+            ),
+            26 => (
+                format!(
+                    "pub fn {fn_name}(x: U64) -> Unit ! {{}} ensures x == 0 {{\n    let _y: U64 = x\n}}\n"
+                ),
+                CaseKind::BuggyUnitFallthroughEnsures,
+            ),
+            27 => (
+                format!(
+                    "pub fn {fn_name}(flag: Bool) -> U64 ! {{}} {{\n    let d: U64 = maybe_nz(flag)\n    100 / d\n}}\n"
+                ),
+                CaseKind::BuggyFallthroughZeroSummaryDiv,
             ),
             _ => (
                 format!(
@@ -1165,7 +1203,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 70);
+    debug_assert_eq!(CASE_KIND_COUNT, 74);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,

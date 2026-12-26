@@ -205,7 +205,9 @@ impl<'a> Analyzer<'a> {
             let mut cond_muts = BTreeSet::new();
             collect_expr_mutated(&ct.expr, &self.mut_ref_params, &mut cond_muts);
             let mut fail_env = env.clone();
-            fail_env.refine_cond(&ct.expr, false, &self.consts);
+            if cond_muts.is_empty() {
+                fail_env.refine_cond(&ct.expr, false, &self.consts);
+            }
             for m in &cond_muts {
                 self.rebind_mutated_prefix(&mut fail_env, m);
             }
@@ -214,7 +216,9 @@ impl<'a> Analyzer<'a> {
                 // Per rfc-seam-contracts.md: `ensures` skips on guard failure.
                 self.record_return_val(&fail_env, fb);
             }
-            env.refine_cond(&ct.expr, true, &self.consts);
+            if cond_muts.is_empty() {
+                env.refine_cond(&ct.expr, true, &self.consts);
+            }
             for m in &cond_muts {
                 self.rebind_mutated_prefix(&mut env, m);
             }
@@ -841,6 +845,42 @@ impl<'a> Analyzer<'a> {
         self.check_ensures_at_return(&err_env, None);
     }
 
+    /// Checks `ensures` and records return summary facts on body fallthrough.
+    ///
+    /// Matches `Backend Tier 1` ISO C11 (`c11.rs`), which checks `ensures` on `Unit`
+    /// fallthrough and zero-initializes the return value on non-`Unit` fallthrough.
+    fn finish_body(&mut self, end_env: &RelEnv, always_exits: bool) {
+        if always_exits || end_env.unreachable {
+            return;
+        }
+        if self.func.ret_ty == IrTy::Unit {
+            self.check_ensures_at_return(end_env, None);
+            return;
+        }
+        let zero_expr = if matches!(self.func.ret_ty, IrTy::Bool) {
+            Some(Expr::Bool(false, self.func.span))
+        } else if Interval::from_ir_ty(&self.func.ret_ty).is_some() {
+            Some(Expr::Int(0, self.func.span))
+        } else {
+            None
+        };
+        if let Some(ref ze) = zero_expr {
+            self.record_return_val(end_env, ze);
+        } else {
+            self.direct_ret = Some(Interval::top());
+            self.direct_ret_seen = true;
+            self.ok_ret = Some(Interval::top());
+            self.ok_ret_seen = true;
+            self.direct_handle_idx = Some(Interval::new(0, i128::from(u32::MAX)));
+            self.direct_handle_idx_seen = true;
+            self.ok_handle_idx = Some(Interval::new(0, i128::from(u32::MAX)));
+            self.ok_handle_idx_seen = true;
+            self.ok_param_handle_idx = Some(BTreeMap::new());
+            self.ok_ret_param_diffs = Some(BTreeMap::new());
+        }
+        self.check_ensures_at_return(end_env, zero_expr.as_ref());
+    }
+
     fn eval_stmts(
         &mut self,
         stmts: &[Stmt],
@@ -1146,7 +1186,9 @@ impl<'a> Analyzer<'a> {
                     // Sound monotone induction: preserve lower bound for wrap-free incrementing
                     // counters and upper bound for wrap-free decrementing counters.
                     let mut probe_env = env.clone();
-                    probe_env.refine_cond(cond, true, &self.consts);
+                    if cond_muts.is_empty() {
+                        probe_env.refine_cond(cond, true, &self.consts);
+                    }
                     for m in &mutated {
                         if cond_muts.iter().any(|cm| path_conflicts_with(cm, m)) {
                             continue;
@@ -1184,12 +1226,14 @@ impl<'a> Analyzer<'a> {
                     }
                     let _ = self.eval_expr(&mut env, cond);
                     let mut body_env = env.clone();
-                    body_env.refine_cond(cond, true, &self.consts);
+                    if cond_muts.is_empty() {
+                        body_env.refine_cond(cond, true, &self.consts);
+                    }
                     for m in &cond_muts {
                         self.rebind_mutated_prefix(&mut body_env, m);
                     }
                     let _ = self.eval_stmts(body, body_env, false);
-                    if !stmts_contain_break(body) {
+                    if !stmts_contain_break(body) && cond_muts.is_empty() {
                         env.refine_cond(cond, false, &self.consts);
                     }
                     for m in &cond_muts {
@@ -1208,14 +1252,18 @@ impl<'a> Analyzer<'a> {
                         let mut cond_muts = BTreeSet::new();
                         collect_expr_mutated(cond, &self.mut_ref_params, &mut cond_muts);
                         let mut then_env = env.clone();
-                        then_env.refine_cond(cond, true, &self.consts);
-                        self.refine_result_pred(&mut then_env, cond, true);
+                        if cond_muts.is_empty() {
+                            then_env.refine_cond(cond, true, &self.consts);
+                            self.refine_result_pred(&mut then_env, cond, true);
+                        }
                         for m in &cond_muts {
                             self.rebind_mutated_prefix(&mut then_env, m);
                         }
                         let mut else_env = env.clone();
-                        else_env.refine_cond(cond, false, &self.consts);
-                        self.refine_result_pred(&mut else_env, cond, false);
+                        if cond_muts.is_empty() {
+                            else_env.refine_cond(cond, false, &self.consts);
+                            self.refine_result_pred(&mut else_env, cond, false);
+                        }
                         for m in &cond_muts {
                             self.rebind_mutated_prefix(&mut else_env, m);
                         }
@@ -1286,7 +1334,9 @@ impl<'a> Analyzer<'a> {
                         let mut lhs_muts = BTreeSet::new();
                         collect_expr_mutated(lhs, &self.mut_ref_params, &mut lhs_muts);
                         let mut refined = env.clone();
-                        refined.refine_cond(lhs, true, &self.consts);
+                        if lhs_muts.is_empty() {
+                            refined.refine_cond(lhs, true, &self.consts);
+                        }
                         for m in &lhs_muts {
                             self.rebind_mutated_prefix(&mut refined, m);
                         }
@@ -1301,7 +1351,9 @@ impl<'a> Analyzer<'a> {
                         let mut lhs_muts = BTreeSet::new();
                         collect_expr_mutated(lhs, &self.mut_ref_params, &mut lhs_muts);
                         let mut refined = env.clone();
-                        refined.refine_cond(lhs, false, &self.consts);
+                        if lhs_muts.is_empty() {
+                            refined.refine_cond(lhs, false, &self.consts);
+                        }
                         for m in &lhs_muts {
                             self.rebind_mutated_prefix(&mut refined, m);
                         }
@@ -1485,14 +1537,18 @@ impl<'a> Analyzer<'a> {
                 let mut cond_muts = BTreeSet::new();
                 collect_expr_mutated(cond, &self.mut_ref_params, &mut cond_muts);
                 let mut t_env = env.clone();
-                t_env.refine_cond(cond, true, &self.consts);
-                self.refine_result_pred(&mut t_env, cond, true);
+                if cond_muts.is_empty() {
+                    t_env.refine_cond(cond, true, &self.consts);
+                    self.refine_result_pred(&mut t_env, cond, true);
+                }
                 for m in &cond_muts {
                     self.rebind_mutated_prefix(&mut t_env, m);
                 }
                 let mut e_env = env.clone();
-                e_env.refine_cond(cond, false, &self.consts);
-                self.refine_result_pred(&mut e_env, cond, false);
+                if cond_muts.is_empty() {
+                    e_env.refine_cond(cond, false, &self.consts);
+                    self.refine_result_pred(&mut e_env, cond, false);
+                }
                 for m in &cond_muts {
                     self.rebind_mutated_prefix(&mut e_env, m);
                 }
@@ -2797,7 +2853,8 @@ fn build_summaries_pass(
             continue;
         }
         let body_env = analyzer.eval_requires_else_guards(init_env);
-        let _ = analyzer.eval_stmts(&func.body, body_env, true);
+        let (end_env, always_exits) = analyzer.eval_stmts(&func.body, body_env, true);
+        analyzer.finish_body(&end_env, always_exits);
 
         let all_ensures_proved = analyzer
             .obligations
@@ -2947,7 +3004,8 @@ pub(crate) fn analyze_function_with_summaries(
         };
     }
     let body_env = analyzer.eval_requires_else_guards(init_env);
-    let _ = analyzer.eval_stmts(&func.body, body_env, true);
+    let (end_env, always_exits) = analyzer.eval_stmts(&func.body, body_env, true);
+    analyzer.finish_body(&end_env, always_exits);
 
     let mut cex = String::new();
     let has_unknown = analyzer

@@ -1809,3 +1809,79 @@ pub fn bitwise_ok(x: U64) -> U64 ! {} requires (x | 1) != 0 {
     assert!(vac2.cache_hit, "expected cached vacuous V2 verdict");
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_unit_and_zero_fallthrough_ensures_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+pub fn bad_unit_ensures(x: U64) -> Unit ! {} ensures x == 0 {
+    let _y: U64 = x
+}
+
+pub fn good_unit_ensures(x: U64) -> Unit ! {} ensures (x & 1) <= 1 {
+    let _y: U64 = x
+}
+
+pub fn bad_zero_fallthrough_ensures(flag: Bool) -> U64 ! {} ensures result > 0 {
+    if flag {
+        return 1
+    }
+}
+";
+    let smt = sn_verify::emit_source_smt2(
+        "v2_fallthrough.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+    for name in [
+        "bad_unit_ensures",
+        "good_unit_ensures",
+        "bad_zero_fallthrough_ensures",
+    ] {
+        let has_ens = smt
+            .obligations
+            .iter()
+            .any(|o| o.fn_name == name && o.kind == sn_verify::ObligationKind::Ensures);
+        assert!(
+            has_ens,
+            "expected OBL_ENSURES query for {name}, got {:?}",
+            smt.obligations
+        );
+    }
+
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("v2_fallthrough.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+    let bad_u = rep
+        .find_fn("bad_unit_ensures")
+        .ok_or("missing bad_unit_ensures")?;
+    assert_ne!(
+        bad_u.verdict,
+        VerifyVerdict::Proved,
+        "SOUNDNESS BUG: V2 proved bad_unit_ensures: {bad_u:#?}"
+    );
+    let good_u = rep
+        .find_fn("good_unit_ensures")
+        .ok_or("missing good_unit_ensures")?;
+    assert_eq!(
+        good_u.verdict,
+        VerifyVerdict::Proved,
+        "expected good_unit_ensures Proved, got {good_u:#?}"
+    );
+    let bad_z = rep
+        .find_fn("bad_zero_fallthrough_ensures")
+        .ok_or("missing bad_zero_fallthrough_ensures")?;
+    assert_eq!(
+        bad_z.verdict,
+        VerifyVerdict::Refuted,
+        "expected bad_zero_fallthrough_ensures Refuted, got {bad_z:#?}"
+    );
+    Ok(())
+}

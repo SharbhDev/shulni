@@ -1552,7 +1552,21 @@ impl<'a> SmtEmitter<'a> {
                 ctx.asserts.push(req_t.expr);
             }
         }
-        let _ = self.walk_stmts(&self.func.body, &mut ctx, true);
+        let always_exits = self.walk_stmts(&self.func.body, &mut ctx, true);
+        if !always_exits {
+            if self.func.ret_ty == IrTy::Unit {
+                self.emit_ensures(&ctx, None);
+            } else {
+                let zero_expr = if matches!(self.func.ret_ty, IrTy::Bool) {
+                    Some(Expr::Bool(false, self.func.span))
+                } else if SmtSort::from_ir_ty(&self.func.ret_ty).is_some() {
+                    Some(Expr::Int(0, self.func.span))
+                } else {
+                    None
+                };
+                self.emit_ensures(&ctx, zero_expr.as_ref());
+            }
+        }
     }
 }
 

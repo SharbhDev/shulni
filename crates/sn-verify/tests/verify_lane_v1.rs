@@ -2245,8 +2245,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.18");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.15");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.19");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.16");
 
     let src = "\
 @trusted_extern
@@ -2699,5 +2699,115 @@ pub fn bitwise_u64_nonneg(x: I64, y: I64) -> Bool ! {} ensures (~x) >= 0 && (x |
             "expected {name} Proved, got {f:#?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn v1_cond_mut_contradiction_and_fallthrough_ensures_soundness() -> Result<(), String> {
+    let src = "\
+pub struct BoxVal {
+    val: U32,
+}
+
+fn reset_box(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 0
+    0
+}
+
+fn maybe_nz(flag: Bool) -> U64 ! {} {
+    if flag {
+        return 1
+    }
+}
+
+pub fn if_cond_mut_contradiction(b: &mut BoxVal, d: U64) -> U64 ! {} requires b.val == 1 {
+    if b.val == 1 && reset_box(b) == 0 && b.val == 0 {
+        return 1 / d
+    }
+    0
+}
+
+pub fn while_cond_mut_contradiction(b: &mut BoxVal, d: U64) -> U64 ! {} requires b.val == 1 {
+    while b.val == 1 && reset_box(b) == 0 && b.val == 0 {
+        return 1 / d
+    }
+    0
+}
+
+pub fn and_lhs_mut_contradiction(b: &mut BoxVal, d: U64) -> Bool ! {} requires b.val == 1 {
+    (b.val == 1 && reset_box(b) == 0 && b.val == 0) && (1 / d > 0)
+}
+
+pub fn expr_if_cond_mut_contradiction(b: &mut BoxVal, d: U64) -> U64 ! {} requires b.val == 1 {
+    let r: U64 = if b.val == 1 && reset_box(b) == 0 && b.val == 0 {
+        1 / d
+    } else {
+        0
+    }
+    r
+}
+
+pub fn unit_fallthrough_ensures_bad_param(x: U64) -> Unit ! {} ensures x == 0 {
+    let _y: U64 = x
+}
+
+pub fn unit_fallthrough_ensures_bad_mut(x: U64) -> Unit ! {} requires x == 0 ensures x == 0 {
+    let x: U64 = 1
+}
+
+pub fn unit_fallthrough_ensures_good(x: U64) -> Unit ! {} requires x == 0 ensures x == 0 {
+    let _y: U64 = x
+}
+
+pub fn non_unit_fallthrough_zero_ensures_bad(flag: Bool) -> U64 ! {} ensures result > 0 {
+    if flag {
+        return 1
+    }
+}
+
+pub fn non_unit_fallthrough_zero_summary_div(flag: Bool) -> U64 ! {} {
+    let d: U64 = maybe_nz(flag)
+    100 / d
+}
+";
+    let rep = verify_source("cond_mut_fallthrough.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "if_cond_mut_contradiction",
+        "while_cond_mut_contradiction",
+        "and_lhs_mut_contradiction",
+        "expr_if_cond_mut_contradiction",
+        "unit_fallthrough_ensures_bad_mut",
+        "non_unit_fallthrough_zero_summary_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "SOUNDNESS BUG: V1 proved {name}: {f:#?}"
+        );
+    }
+
+    for name in [
+        "unit_fallthrough_ensures_bad_param",
+        "non_unit_fallthrough_zero_ensures_bad",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted, got {f:#?}"
+        );
+    }
+
+    let ok_fn = rep
+        .find_fn("unit_fallthrough_ensures_good")
+        .ok_or("missing unit_fallthrough_ensures_good")?;
+    assert_eq!(
+        ok_fn.verdict,
+        VerifyVerdict::Proved,
+        "expected unit_fallthrough_ensures_good Proved, got {ok_fn:#?}"
+    );
     Ok(())
 }
