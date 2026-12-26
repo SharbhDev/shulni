@@ -66,6 +66,14 @@ fn lsp_lifecycle_initialize_diagnostics_hover_symbols_definition_formatting_and_
         Some(true)
     );
     assert_eq!(
+        caps.get("typeDefinitionProvider").and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        caps.get("callHierarchyProvider").and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
         caps.get("documentFormattingProvider")
             .and_then(Json::as_bool),
         Some(true)
@@ -2248,6 +2256,398 @@ fn lsp_dirty_package_overlay_and_cross_file_invalidation() -> Result<(), String>
         lib_reverted_diags.is_empty(),
         "expected lib.sn diagnostics to clear after closing dirty helper.sn, got: {lib_reverted_diags:?}"
     );
+
+    let _ = fs::remove_dir_all(&pkg_dir);
+    Ok(())
+}
+
+#[test]
+fn lsp_multifile_type_definition_and_call_hierarchy() -> Result<(), String> {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pkg_dir = std::env::temp_dir().join(format!("sn-lsp-ch-td-{}-{nanos}", std::process::id()));
+    let src_dir = pkg_dir.join("src");
+    fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+    fs::write(
+        pkg_dir.join("sn.toml"),
+        "[package]\nname = \"ch_demo\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let types_path = src_dir.join("types.sn");
+    let types_src = "\
+pub enum Mode {
+    Fast,
+    Safe,
+}
+
+pub struct Config {
+    mode: Mode,
+    limit: U32,
+}
+";
+    let helper_path = src_dir.join("helper.sn");
+    let helper_src = "\
+use types::Config
+use types::Mode
+
+extern fn log_event(code: U32) -> U32 ! {Io}
+
+@no_trap
+pub fn make_cfg(flag: Bool) -> Config ! {} {
+    if flag {
+        Config { mode: Mode::Fast, limit: 10 }
+    } else {
+        Config { mode: Mode::Safe, limit: 5 }
+    }
+}
+
+pub fn compute(c: &Config) -> U32 ! {Io} {
+    let _ev = log_event(c.limit)
+    c.limit + 1
+}
+";
+    let lib_path = src_dir.join("lib.sn");
+    let lib_src = "\
+use types::Config
+use helper::make_cfg
+use helper::compute as run_compute
+
+pub fn driver(p: &Config, flag: Bool) -> U32 ! {Io} {
+    let x = make_cfg(flag)
+    let y = Config { mode: x.mode, limit: 3 }
+    let z: Config = y
+    let _m = x.mode
+    let _n: U64 = 1
+    run_compute(&z) + run_compute(p)
+}
+";
+    fs::write(&types_path, types_src).map_err(|e| e.to_string())?;
+    fs::write(&helper_path, helper_src).map_err(|e| e.to_string())?;
+    fs::write(&lib_path, lib_src).map_err(|e| e.to_string())?;
+
+    let types_uri = sn_lsp::workspace::path_to_file_uri(&types_path);
+    let helper_uri = sn_lsp::workspace::path_to_file_uri(&helper_path);
+    let lib_uri = sn_lsp::workspace::path_to_file_uri(&lib_path);
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let init = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        (
+            "params",
+            Json::obj([
+                ("rootUri", Json::s(format!("file://{}", pkg_dir.display()))),
+                ("capabilities", Json::obj([])),
+            ]),
+        ),
+    ]));
+    server.handle_message(&init);
+
+    for (uri, text) in [
+        (&types_uri, types_src),
+        (&helper_uri, helper_src),
+        (&lib_uri, lib_src),
+    ] {
+        let open_msg = json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("method", Json::s("textDocument/didOpen")),
+            (
+                "params",
+                Json::obj([(
+                    "textDocument",
+                    Json::obj([
+                        ("uri", Json::s(uri)),
+                        ("version", Json::Number(1)),
+                        ("text", Json::s(text)),
+                    ]),
+                )]),
+            ),
+        ]));
+        server.handle_message(&open_msg);
+    }
+
+    let type_def =
+        |srv: &mut LspServer, id: i64, uri: &str, line: i64, col: i64| -> Result<Json, String> {
+            let req = json::to_json_string(&Json::obj([
+                ("jsonrpc", Json::s("2.0")),
+                ("id", Json::Number(id)),
+                ("method", Json::s("textDocument/typeDefinition")),
+                (
+                    "params",
+                    Json::obj([
+                        ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                        (
+                            "position",
+                            Json::obj([
+                                ("line", Json::Number(line)),
+                                ("character", Json::Number(col)),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ]));
+            let out = srv.handle_message(&req);
+            let resp = json::parse_json(out.first().ok_or("missing typeDefinition response")?)?;
+            Ok(resp.get("result").cloned().unwrap_or(Json::Null))
+        };
+
+    // Parameter `p` -> `Config` in types.sn (line 5).
+    let td_p = type_def(&mut server, 2, &lib_uri, 4, 14)?;
+    assert_eq!(
+        td_p.get("uri").and_then(Json::as_str),
+        Some(types_uri.as_str())
+    );
+    assert_eq!(
+        td_p.get("range")
+            .and_then(|r| r.get("start"))
+            .and_then(|s| s.get("line"))
+            .and_then(Json::as_i64),
+        Some(5)
+    );
+
+    // Inferred `let x = make_cfg(flag)` -> `Config`.
+    let td_x = type_def(&mut server, 3, &lib_uri, 5, 8)?;
+    assert_eq!(
+        td_x.get("uri").and_then(Json::as_str),
+        Some(types_uri.as_str())
+    );
+    assert_eq!(
+        td_x.get("range")
+            .and_then(|r| r.get("start"))
+            .and_then(|s| s.get("line"))
+            .and_then(Json::as_i64),
+        Some(5)
+    );
+
+    // Inferred `let y = Config { ... }` -> `Config`.
+    let td_y = type_def(&mut server, 4, &lib_uri, 6, 8)?;
+    assert_eq!(
+        td_y.get("uri").and_then(Json::as_str),
+        Some(types_uri.as_str())
+    );
+    assert_eq!(
+        td_y.get("range")
+            .and_then(|r| r.get("start"))
+            .and_then(|s| s.get("line"))
+            .and_then(Json::as_i64),
+        Some(5)
+    );
+
+    // Typed `let z: Config = y` -> `Config`.
+    let td_z = type_def(&mut server, 5, &lib_uri, 7, 8)?;
+    assert_eq!(
+        td_z.get("uri").and_then(Json::as_str),
+        Some(types_uri.as_str())
+    );
+
+    // Field access `x.mode` -> `Mode` in types.sn (line 0).
+    let td_mode = type_def(&mut server, 6, &lib_uri, 8, 15)?;
+    assert_eq!(
+        td_mode.get("uri").and_then(Json::as_str),
+        Some(types_uri.as_str())
+    );
+    assert_eq!(
+        td_mode
+            .get("range")
+            .and_then(|r| r.get("start"))
+            .and_then(|s| s.get("line"))
+            .and_then(Json::as_i64),
+        Some(0)
+    );
+
+    // Function return type on `make_cfg` -> `Config`.
+    let td_fn = type_def(&mut server, 7, &lib_uri, 5, 14)?;
+    assert_eq!(
+        td_fn.get("uri").and_then(Json::as_str),
+        Some(types_uri.as_str())
+    );
+
+    // Primitive `U64` and `Bool` return `null`.
+    assert_eq!(type_def(&mut server, 8, &lib_uri, 9, 12)?, Json::Null);
+    assert_eq!(type_def(&mut server, 9, &lib_uri, 4, 32)?, Json::Null);
+
+    // Prepare callHierarchy on aliased call site `run_compute` -> resolves to `helper::compute`.
+    let prep_alias = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(10)),
+        ("method", Json::s("textDocument/prepareCallHierarchy")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(&lib_uri))])),
+                (
+                    "position",
+                    Json::obj([("line", Json::Number(10)), ("character", Json::Number(6))]),
+                ),
+            ]),
+        ),
+    ]));
+    let prep_resp = json::parse_json(&server.handle_message(&prep_alias)[0])?;
+    let compute_item = prep_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .cloned()
+        .ok_or("expected prepareCallHierarchy item for run_compute")?;
+    assert_eq!(
+        compute_item.get("name").and_then(Json::as_str),
+        Some("compute")
+    );
+    assert_eq!(
+        compute_item.get("uri").and_then(Json::as_str),
+        Some(helper_uri.as_str())
+    );
+    assert_eq!(
+        compute_item.get("detail").and_then(Json::as_str),
+        Some("! {Io}")
+    );
+
+    // Incoming calls for `helper::compute` must find `lib::driver` with 2 `fromRanges`.
+    let inc_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(11)),
+        ("method", Json::s("callHierarchy/incomingCalls")),
+        ("params", Json::obj([("item", compute_item.clone())])),
+    ]));
+    let inc_resp = json::parse_json(&server.handle_message(&inc_req)[0])?;
+    let inc_arr = inc_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing incomingCalls")?;
+    assert_eq!(inc_arr.len(), 1);
+    assert_eq!(
+        inc_arr[0]
+            .get("from")
+            .and_then(|f| f.get("name"))
+            .and_then(Json::as_str),
+        Some("driver")
+    );
+    assert_eq!(
+        inc_arr[0]
+            .get("fromRanges")
+            .and_then(Json::as_array)
+            .map(|r| r.len()),
+        Some(2)
+    );
+
+    // Outgoing calls for `helper::compute` must find `extern fn log_event`.
+    let out_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(12)),
+        ("method", Json::s("callHierarchy/outgoingCalls")),
+        ("params", Json::obj([("item", compute_item)])),
+    ]));
+    let out_resp = json::parse_json(&server.handle_message(&out_req)[0])?;
+    let out_arr = out_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing outgoingCalls")?;
+    assert_eq!(out_arr.len(), 1);
+    let log_item = out_arr[0]
+        .get("to")
+        .cloned()
+        .ok_or("missing outgoing target")?;
+    assert_eq!(
+        log_item.get("name").and_then(Json::as_str),
+        Some("log_event")
+    );
+    assert_eq!(
+        log_item.get("detail").and_then(Json::as_str),
+        Some("extern ! {Io}")
+    );
+
+    // Outgoing calls for `extern fn` returns `[]`.
+    let ext_out_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(13)),
+        ("method", Json::s("callHierarchy/outgoingCalls")),
+        ("params", Json::obj([("item", log_item)])),
+    ]));
+    let ext_out_resp = json::parse_json(&server.handle_message(&ext_out_req)[0])?;
+    assert_eq!(
+        ext_out_resp
+            .get("result")
+            .and_then(Json::as_array)
+            .map(|a| a.len()),
+        Some(0)
+    );
+
+    // Prepare on `@no_trap pub fn make_cfg` verifies detail contains `@no_trap` and selectionRange is inside range.
+    let prep_mk = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(14)),
+        ("method", Json::s("textDocument/prepareCallHierarchy")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(&helper_uri))])),
+                (
+                    "position",
+                    Json::obj([("line", Json::Number(6)), ("character", Json::Number(8))]),
+                ),
+            ]),
+        ),
+    ]));
+    let prep_mk_resp = json::parse_json(&server.handle_message(&prep_mk)[0])?;
+    let mk_item = prep_mk_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .ok_or("expected make_cfg item")?;
+    assert_eq!(
+        mk_item.get("detail").and_then(Json::as_str),
+        Some("@no_trap ! {}")
+    );
+    let r_start_line = mk_item
+        .get("range")
+        .and_then(|r| r.get("start"))
+        .and_then(|s| s.get("line"))
+        .and_then(Json::as_i64);
+    let r_end_line = mk_item
+        .get("range")
+        .and_then(|r| r.get("end"))
+        .and_then(|s| s.get("line"))
+        .and_then(Json::as_i64);
+    let s_line = mk_item
+        .get("selectionRange")
+        .and_then(|r| r.get("start"))
+        .and_then(|s| s.get("line"))
+        .and_then(Json::as_i64);
+    assert!(r_start_line <= s_line && s_line <= r_end_line);
+
+    // Out-of-workspace URI must be ignored safely (returns []).
+    let evil_item = Json::obj([
+        ("name", Json::s("root")),
+        ("kind", Json::Number(12)),
+        ("uri", Json::s("file:///etc/passwd")),
+        (
+            "data",
+            Json::obj([
+                ("uri", Json::s("file:///etc/passwd")),
+                ("name", Json::s("root")),
+            ]),
+        ),
+    ]);
+    for method in ["callHierarchy/incomingCalls", "callHierarchy/outgoingCalls"] {
+        let req = json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(15)),
+            ("method", Json::s(method)),
+            ("params", Json::obj([("item", evil_item.clone())])),
+        ]));
+        let resp = json::parse_json(&server.handle_message(&req)[0])?;
+        assert_eq!(
+            resp.get("result").and_then(Json::as_array).map(|a| a.len()),
+            Some(0)
+        );
+    }
 
     let _ = fs::remove_dir_all(&pkg_dir);
     Ok(())

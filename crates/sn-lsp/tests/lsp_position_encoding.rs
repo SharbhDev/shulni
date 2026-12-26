@@ -203,3 +203,138 @@ fn incremental_change_after_non_ascii_string_edits_utf16_range() -> Result<(), S
     );
     Ok(())
 }
+
+#[test]
+fn type_definition_and_call_hierarchy_follow_negotiated_position_encoding() -> Result<(), String> {
+    let src = "pub struct Cfg { v: I32 }\nfn helper(c: &Cfg) -> I32 ! {} { c.v }\npub fn entry(c: &Cfg) -> I32 ! {} {\n    let s: Str = \"é😀\"; helper(c)\n}\n";
+    let uri = "file:///tmp/sn-lsp-ch-pos.sn";
+    for (offered, expected_enc, expected_call_col, expected_end_col) in [
+        (&[][..], "utf-16", 24, 30),
+        (&["utf-8"][..], "utf-8", 27, 33),
+        (&["utf-32"][..], "utf-16", 24, 30),
+    ] {
+        let mut server = LspServer::new(TargetProfile::HostOsSlab);
+        let capabilities = if offered.is_empty() {
+            Json::obj([])
+        } else {
+            Json::obj([(
+                "general",
+                Json::obj([(
+                    "positionEncodings",
+                    Json::Array(offered.iter().map(|e| Json::s(*e)).collect()),
+                )]),
+            )])
+        };
+        let init = send(
+            &mut server,
+            &request(1, "initialize", Json::obj([("capabilities", capabilities)])),
+        )?;
+        assert_eq!(
+            init.first()
+                .and_then(|r| {
+                    r.get("result")?
+                        .get("capabilities")?
+                        .get("positionEncoding")
+                })
+                .and_then(Json::as_str),
+            Some(expected_enc)
+        );
+        send(
+            &mut server,
+            &Json::obj([
+                ("jsonrpc", Json::s("2.0")),
+                ("method", Json::s("textDocument/didOpen")),
+                (
+                    "params",
+                    Json::obj([(
+                        "textDocument",
+                        Json::obj([
+                            ("uri", Json::s(uri)),
+                            ("version", Json::Number(1)),
+                            ("text", Json::s(src)),
+                        ]),
+                    )]),
+                ),
+            ]),
+        )?;
+
+        // Prepare callHierarchy on `entry` definition and check outgoing `fromRanges`.
+        let prep = send(
+            &mut server,
+            &request(
+                2,
+                "textDocument/prepareCallHierarchy",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    ("position", position(2, 7)),
+                ]),
+            ),
+        )?;
+        let item = prep
+            .first()
+            .and_then(|r| r.get("result")?.as_array()?.first().cloned())
+            .ok_or("missing prepareCallHierarchy item")?;
+        let sel_start = item
+            .get("selectionRange")
+            .and_then(|r| r.get("start"))
+            .and_then(|s| s.get("character"))
+            .and_then(Json::as_i64);
+        assert_eq!(sel_start, Some(7));
+
+        let out = send(
+            &mut server,
+            &request(
+                3,
+                "callHierarchy/outgoingCalls",
+                Json::obj([("item", item)]),
+            ),
+        )?;
+        let first_range = out
+            .first()
+            .and_then(|r| {
+                r.get("result")?
+                    .as_array()?
+                    .first()?
+                    .get("fromRanges")?
+                    .as_array()?
+                    .first()
+            })
+            .ok_or("missing outgoing fromRanges")?;
+        assert_eq!(
+            first_range
+                .get("start")
+                .and_then(|s| s.get("character"))
+                .and_then(Json::as_i64),
+            Some(expected_call_col)
+        );
+        assert_eq!(
+            first_range
+                .get("end")
+                .and_then(|s| s.get("character"))
+                .and_then(Json::as_i64),
+            Some(expected_end_col)
+        );
+
+        // typeDefinition on `c` inside `helper(c)` after non-ASCII text resolves to `Cfg`.
+        let td = send(
+            &mut server,
+            &request(
+                4,
+                "textDocument/typeDefinition",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    ("position", position(3, expected_end_col + 1)),
+                ]),
+            ),
+        )?;
+        let td_line = td.first().and_then(|r| {
+            r.get("result")?
+                .get("range")?
+                .get("start")?
+                .get("line")?
+                .as_i64()
+        });
+        assert_eq!(td_line, Some(0));
+    }
+    Ok(())
+}

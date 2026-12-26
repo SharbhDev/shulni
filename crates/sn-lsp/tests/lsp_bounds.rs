@@ -192,3 +192,59 @@ fn rename_with_more_edits_than_cap_is_refused() {
     // Then: the rename fails as a whole; it never applies a partial edit.
     assert!(res.is_err_and(|msg| msg.contains("rename refused")));
 }
+
+#[test]
+fn call_hierarchy_enforces_result_cap_and_depth_guard() -> Result<(), String> {
+    use sn_lsp::analysis::MAX_CALL_HIERARCHY_RESULTS;
+    use sn_lsp::text_pos::PositionEncoding;
+    use sn_lsp::workspace::WorkspaceScope;
+
+    let mut src = String::from("pub fn leaf(x: U32) -> U32 ! {} { x }\n");
+    let count = MAX_CALL_HIERARCHY_RESULTS + 40;
+    for i in 0..count {
+        src.push_str(&format!("pub fn c{i}() -> U32 ! {{}} {{ leaf(1) }}\n"));
+    }
+    let mut open_docs = BTreeMap::new();
+    let uri = "file:///tmp/sn-lsp-ch-bounds.sn".to_owned();
+    let doc = analysis::analyze_document(&uri, 1, src, TargetProfile::HostOsSlab);
+    open_docs.insert(uri.clone(), doc.clone());
+    let scope = WorkspaceScope {
+        open_docs: &open_docs,
+        workspace_root: None,
+        depot_dir: None,
+        position_encoding: PositionEncoding::default(),
+    };
+    let prep = analysis::prepare_call_hierarchy_in_scope_json(&doc, scope, 0, 7);
+    let item = prep
+        .as_array()
+        .and_then(|a| a.first())
+        .ok_or("missing prepared callHierarchy item")?;
+    let incoming = analysis::incoming_calls_in_scope_json(item, scope);
+    assert_eq!(
+        incoming.as_array().map(|a| a.len()),
+        Some(MAX_CALL_HIERARCHY_RESULTS)
+    );
+
+    // Deeply nested expression block must terminate safely without overflowing the stack.
+    let nested = format!(
+        "pub fn deep(x: U32) -> U32 ! {{}} {{\n{}x{}\n}}\n",
+        "if x > 0 { ".repeat(80),
+        " } else { 0 }".repeat(80)
+    );
+    let deep_uri = "file:///tmp/sn-lsp-ch-deep.sn".to_owned();
+    let deep_doc = analysis::analyze_document(&deep_uri, 1, nested, TargetProfile::HostOsSlab);
+    let mut deep_docs = BTreeMap::new();
+    deep_docs.insert(deep_uri.clone(), deep_doc.clone());
+    let deep_scope = WorkspaceScope {
+        open_docs: &deep_docs,
+        workspace_root: None,
+        depot_dir: None,
+        position_encoding: PositionEncoding::default(),
+    };
+    let deep_prep = analysis::prepare_call_hierarchy_in_scope_json(&deep_doc, deep_scope, 0, 7);
+    if let Some(deep_item) = deep_prep.as_array().and_then(|a| a.first()) {
+        let out = analysis::outgoing_calls_in_scope_json(deep_item, deep_scope);
+        assert!(out.as_array().is_some());
+    }
+    Ok(())
+}

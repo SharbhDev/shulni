@@ -2293,3 +2293,1251 @@ pub fn rename_in_scope_json(
     }
     Ok(Json::obj([("changes", Json::Object(changes))]))
 }
+
+/// Maximum items returned by `callHierarchy/incomingCalls` and `callHierarchy/outgoingCalls`.
+pub const MAX_CALL_HIERARCHY_RESULTS: usize = 256;
+
+const MAX_CALL_HIERARCHY_FROM_RANGES: usize = 256;
+const MAX_AST_WALK_DEPTH: usize = 64;
+
+fn is_primitive_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "U8" | "U16"
+            | "U32"
+            | "U64"
+            | "I8"
+            | "I16"
+            | "I32"
+            | "I64"
+            | "F32"
+            | "F64"
+            | "Bool"
+            | "Unit"
+            | "Str"
+    )
+}
+
+fn is_wrapper_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Result" | "Option" | "Handle" | "Secret" | "Slice" | "Arena" | "Box" | "Vec"
+    )
+}
+
+fn extract_named_type(ty: &Ty) -> Option<&str> {
+    match ty {
+        Ty::Named(n) => {
+            let base = n.rsplit("::").next().unwrap_or(n);
+            if is_primitive_type_name(base) {
+                None
+            } else {
+                Some(base)
+            }
+        }
+        Ty::Ref { inner, .. } | Ty::Array(inner, _) | Ty::ArrayParam(inner, _) => {
+            extract_named_type(inner)
+        }
+        Ty::Generic(n, args) => {
+            let base = n.rsplit("::").next().unwrap_or(n);
+            if is_wrapper_type_name(base) {
+                args.iter().find_map(extract_named_type)
+            } else if is_primitive_type_name(base) {
+                None
+            } else {
+                Some(base)
+            }
+        }
+        Ty::ConstInt(_) => None,
+    }
+}
+
+fn find_local_type_decl_span(ast: &Module, name: &str) -> Option<Span> {
+    ast.structs
+        .iter()
+        .find(|s| s.name == name)
+        .map(|s| s.span)
+        .or_else(|| ast.enums.iter().find(|e| e.name == name).map(|e| e.span))
+        .or_else(|| {
+            ast.interfaces
+                .iter()
+                .find(|i| i.name == name)
+                .map(|i| i.span)
+        })
+}
+
+fn use_matches_item(u: &frontend::UseDecl, local_name: &str) -> bool {
+    let local = u
+        .alias
+        .as_deref()
+        .or_else(|| u.path.last().map(String::as_str));
+    local == Some(local_name)
+}
+
+fn path_matches_use_hint(path: &Path, u: &frontend::UseDecl) -> bool {
+    if u.path.len() < 2 {
+        return false;
+    }
+    let mod_stem = format!("{}.sn", u.path[u.path.len() - 2]);
+    if path.file_name().and_then(|n| n.to_str()) != Some(mod_stem.as_str()) {
+        return false;
+    }
+    if u.path.len() >= 3 {
+        let hint = u.path[u.path.len() - 3].replace('_', "-");
+        let raw = path.display().to_string();
+        if !raw.contains(&hint) && !raw.contains(&hint.replace('-', "_")) {
+            return false;
+        }
+    }
+    true
+}
+
+fn find_type_decl_in_sources(
+    ast: &Module,
+    doc_path: &Path,
+    doc_text: &str,
+    type_name: &str,
+    sources: &BTreeMap<PathBuf, String>,
+) -> Option<(PathBuf, String, Span)> {
+    if let Some(span) = find_local_type_decl_span(ast, type_name) {
+        return Some((
+            workspace::normalize_path(doc_path),
+            doc_text.to_owned(),
+            span,
+        ));
+    }
+    // Priority 1: follow explicit `use` imports.
+    for u in &ast.uses {
+        if use_matches_item(u, type_name)
+            && let Some(item_name) = u.path.last()
+        {
+            for (path, text) in sources {
+                if !path_matches_use_hint(path, u) {
+                    continue;
+                }
+                if let Ok(other_ast) = frontend::parse_module(&path.display().to_string(), text)
+                    && let Some(span) = find_local_type_decl_span(&other_ast, item_name)
+                {
+                    return Some((path.clone(), text.clone(), span));
+                }
+            }
+        }
+    }
+    // Priority 2: fallback scan across workspace sources.
+    for (path, text) in sources {
+        if let Ok(other_ast) = frontend::parse_module(&path.display().to_string(), text)
+            && let Some(span) = find_local_type_decl_span(&other_ast, type_name)
+        {
+            return Some((path.clone(), text.clone(), span));
+        }
+    }
+    None
+}
+
+fn find_enclosing_fn(ast: &Module, line0: usize) -> Option<&frontend::FnDecl> {
+    let line1 = line0.saturating_add(1);
+    ast.functions
+        .iter()
+        .chain(ast.impls.iter().flat_map(|im| im.methods.iter()))
+        .filter(|f| {
+            let end_line = f.span.end_line.max(f.span.line);
+            f.span.line <= line1 && line1 <= end_line
+        })
+        .min_by_key(|f| f.span.end_line.max(f.span.line).saturating_sub(f.span.line))
+}
+
+fn find_struct_field_ty(
+    ast: &Module,
+    sources: &BTreeMap<PathBuf, String>,
+    struct_name: &str,
+    field_name: &str,
+) -> Option<Ty> {
+    if let Some(s) = ast.structs.iter().find(|s| s.name == struct_name) {
+        return s
+            .fields
+            .iter()
+            .find(|f| f.name == field_name)
+            .map(|f| f.ty.clone());
+    }
+    for u in &ast.uses {
+        if use_matches_item(u, struct_name)
+            && let Some(item_name) = u.path.last()
+        {
+            for (path, text) in sources {
+                if !path_matches_use_hint(path, u) {
+                    continue;
+                }
+                if let Ok(other_ast) = frontend::parse_module(&path.display().to_string(), text)
+                    && let Some(s) = other_ast.structs.iter().find(|s| s.name == *item_name)
+                {
+                    return s
+                        .fields
+                        .iter()
+                        .find(|f| f.name == field_name)
+                        .map(|f| f.ty.clone());
+                }
+            }
+        }
+    }
+    for (path, text) in sources {
+        if let Ok(other_ast) = frontend::parse_module(&path.display().to_string(), text)
+            && let Some(s) = other_ast.structs.iter().find(|s| s.name == struct_name)
+        {
+            return s
+                .fields
+                .iter()
+                .find(|f| f.name == field_name)
+                .map(|f| f.ty.clone());
+        }
+    }
+    None
+}
+
+fn find_callable_ret_ty(
+    ast: &Module,
+    sources: &BTreeMap<PathBuf, String>,
+    callee: &str,
+) -> Option<Ty> {
+    if let Some(f) = ast
+        .functions
+        .iter()
+        .chain(ast.impls.iter().flat_map(|im| im.methods.iter()))
+        .find(|f| f.name == callee)
+    {
+        return Some(f.ret_ty.clone());
+    }
+    if let Some(ex) = ast.externs.iter().find(|e| e.name == callee) {
+        return Some(ex.ret_ty.clone());
+    }
+    if let Some((mod_prefix, item_name)) = callee.rsplit_once("::") {
+        let mod_stem = format!("{mod_prefix}.sn");
+        for (path, text) in sources {
+            if path.file_name().and_then(|n| n.to_str()) != Some(mod_stem.as_str()) {
+                continue;
+            }
+            if let Ok(other_ast) = frontend::parse_module(&path.display().to_string(), text)
+                && let Some(ty) = local_callable_ret_ty(&other_ast, item_name)
+            {
+                return Some(ty);
+            }
+        }
+    }
+    for u in &ast.uses {
+        if use_matches_item(u, callee)
+            && let Some(item_name) = u.path.last()
+        {
+            for (path, text) in sources {
+                if !path_matches_use_hint(path, u) {
+                    continue;
+                }
+                if let Ok(other_ast) = frontend::parse_module(&path.display().to_string(), text)
+                    && let Some(ty) = local_callable_ret_ty(&other_ast, item_name)
+                {
+                    return Some(ty);
+                }
+            }
+        }
+    }
+    for (path, text) in sources {
+        if let Ok(other_ast) = frontend::parse_module(&path.display().to_string(), text)
+            && let Some(ty) = local_callable_ret_ty(&other_ast, callee)
+        {
+            return Some(ty);
+        }
+    }
+    None
+}
+
+fn local_callable_ret_ty(ast: &Module, name: &str) -> Option<Ty> {
+    ast.functions
+        .iter()
+        .chain(ast.impls.iter().flat_map(|im| im.methods.iter()))
+        .find(|f| f.name == name)
+        .map(|f| f.ret_ty.clone())
+        .or_else(|| {
+            ast.externs
+                .iter()
+                .find(|e| e.name == name)
+                .map(|e| e.ret_ty.clone())
+        })
+}
+
+fn find_const_ty(ast: &Module, sources: &BTreeMap<PathBuf, String>, name: &str) -> Option<Ty> {
+    if let Some(c) = ast.consts.iter().find(|c| c.name == name) {
+        return Some(c.ty.clone());
+    }
+    for u in &ast.uses {
+        if use_matches_item(u, name)
+            && let Some(item_name) = u.path.last()
+        {
+            for (path, text) in sources {
+                if !path_matches_use_hint(path, u) {
+                    continue;
+                }
+                if let Ok(other_ast) = frontend::parse_module(&path.display().to_string(), text)
+                    && let Some(c) = other_ast.consts.iter().find(|c| c.name == *item_name)
+                {
+                    return Some(c.ty.clone());
+                }
+            }
+        }
+    }
+    for (path, text) in sources {
+        if let Ok(other_ast) = frontend::parse_module(&path.display().to_string(), text)
+            && let Some(c) = other_ast.consts.iter().find(|c| c.name == name)
+        {
+            return Some(c.ty.clone());
+        }
+    }
+    None
+}
+
+fn infer_expr_type_name(
+    expr: &frontend::Expr,
+    ast: &Module,
+    sources: &BTreeMap<PathBuf, String>,
+    locals: &BTreeMap<String, String>,
+    depth: usize,
+) -> Option<String> {
+    if depth >= MAX_AST_WALK_DEPTH {
+        return None;
+    }
+    match expr {
+        frontend::Expr::StructLit { name, .. } => {
+            let base = name.rsplit("::").next().unwrap_or(name);
+            if is_primitive_type_name(base) {
+                None
+            } else {
+                Some(base.to_owned())
+            }
+        }
+        frontend::Expr::Ident(name, _) => {
+            if let Some((prefix, _)) = name.split_once("::") {
+                if prefix == "Handle" || is_primitive_type_name(prefix) {
+                    None
+                } else {
+                    Some(prefix.to_owned())
+                }
+            } else {
+                locals.get(name).cloned()
+            }
+        }
+        frontend::Expr::Call { callee, args, .. } => {
+            if matches!(callee.as_str(), "Ok" | "Some" | "Err")
+                && let Some(first) = args.first()
+            {
+                return infer_expr_type_name(first, ast, sources, locals, depth + 1);
+            }
+            if let Some((prefix, _)) = callee.split_once("::")
+                && prefix != "Handle"
+                && !is_primitive_type_name(prefix)
+            {
+                let has_enum = ast.enums.iter().any(|e| e.name == prefix);
+                if has_enum {
+                    return Some(prefix.to_owned());
+                }
+            }
+            let ret_ty = find_callable_ret_ty(ast, sources, callee)?;
+            extract_named_type(&ret_ty).map(str::to_owned)
+        }
+        frontend::Expr::Try(inner, _)
+        | frontend::Expr::Borrow { target: inner, .. }
+        | frontend::Expr::Index { target: inner, .. } => {
+            infer_expr_type_name(inner, ast, sources, locals, depth + 1)
+        }
+        frontend::Expr::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            let tail = then_body
+                .last()
+                .and_then(|s| match s {
+                    frontend::Stmt::Expr(e) => Some(e),
+                    _ => None,
+                })
+                .or_else(|| {
+                    else_body.last().and_then(|s| match s {
+                        frontend::Stmt::Expr(e) => Some(e),
+                        _ => None,
+                    })
+                })?;
+            infer_expr_type_name(tail, ast, sources, locals, depth + 1)
+        }
+        frontend::Expr::Field {
+            target,
+            name: field_name,
+            ..
+        } => {
+            let struct_name = infer_expr_type_name(target, ast, sources, locals, depth + 1)?;
+            let field_ty = find_struct_field_ty(ast, sources, &struct_name, field_name)?;
+            extract_named_type(&field_ty).map(str::to_owned)
+        }
+        _ => None,
+    }
+}
+
+fn collect_stmt_local_types(
+    stmts: &[frontend::Stmt],
+    ast: &Module,
+    sources: &BTreeMap<PathBuf, String>,
+    locals: &mut BTreeMap<String, String>,
+    depth: usize,
+) {
+    if depth >= MAX_AST_WALK_DEPTH {
+        return;
+    }
+    for stmt in stmts {
+        match stmt {
+            frontend::Stmt::Let {
+                name, ty, value, ..
+            } => {
+                let resolved = ty
+                    .as_ref()
+                    .and_then(extract_named_type)
+                    .map(str::to_owned)
+                    .or_else(|| infer_expr_type_name(value, ast, sources, locals, depth + 1));
+                if let Some(tname) = resolved {
+                    locals.insert(name.clone(), tname);
+                }
+            }
+            frontend::Stmt::While { body, .. } | frontend::Stmt::ForRange { body, .. } => {
+                collect_stmt_local_types(body, ast, sources, locals, depth + 1);
+            }
+            frontend::Stmt::Expr(expr) => match expr {
+                frontend::Expr::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    collect_stmt_local_types(then_body, ast, sources, locals, depth + 1);
+                    collect_stmt_local_types(else_body, ast, sources, locals, depth + 1);
+                }
+                frontend::Expr::Loop { body, .. } => {
+                    collect_stmt_local_types(body, ast, sources, locals, depth + 1);
+                }
+                _ => {}
+            },
+            frontend::Stmt::Assign { .. }
+            | frontend::Stmt::IndexAssign { .. }
+            | frontend::Stmt::Return { .. }
+            | frontend::Stmt::Break(_)
+            | frontend::Stmt::Continue(_) => {}
+        }
+    }
+}
+
+fn receiver_before_dot(
+    text: &str,
+    line0: usize,
+    col0: usize,
+    encoding: PositionEncoding,
+) -> Option<String> {
+    let line = text.lines().nth(line0)?;
+    let bytes = line.as_bytes();
+    let at = encoding.byte_offset(line, col0);
+    let is_ident_byte = |i: usize| bytes.get(i).is_some_and(|&b| is_ident_char(char::from(b)));
+    let idx = if is_ident_byte(at) {
+        at
+    } else if at > 0 && is_ident_byte(at - 1) {
+        at - 1
+    } else {
+        return None;
+    };
+    let mut start = idx;
+    while start > 0 && is_ident_byte(start - 1) {
+        start -= 1;
+    }
+    let mut back = start;
+    while back > 0 && bytes[back - 1].is_ascii_whitespace() {
+        back -= 1;
+    }
+    if back == 0 || bytes[back - 1] != b'.' {
+        return None;
+    }
+    back -= 1;
+    while back > 0 && bytes[back - 1].is_ascii_whitespace() {
+        back -= 1;
+    }
+    if back == 0 || !is_ident_byte(back - 1) {
+        return None;
+    }
+    let recv_end = back;
+    let mut recv_start = recv_end;
+    while recv_start > 0 && is_ident_byte(recv_start - 1) {
+        recv_start -= 1;
+    }
+    text_slice_ident(line, recv_start, recv_end)
+}
+
+fn text_slice_ident(line: &str, start: usize, end: usize) -> Option<String> {
+    line.get(start..end).map(str::to_owned)
+}
+
+/// Renders LSP `Location | null` for `textDocument/typeDefinition` across `open_docs` and `workspace_root`.
+pub fn type_definition_json(
+    doc: &DocumentState,
+    open_docs: &BTreeMap<String, DocumentState>,
+    workspace_root: Option<&Path>,
+    line0: usize,
+    col0: usize,
+) -> Json {
+    type_definition_in_scope_json(
+        doc,
+        WorkspaceScope {
+            open_docs,
+            workspace_root,
+            depot_dir: None,
+            position_encoding: doc.position_encoding,
+        },
+        line0,
+        col0,
+    )
+}
+
+/// Renders LSP `Location | null` for `textDocument/typeDefinition` across `scope` (including offline depot).
+pub fn type_definition_in_scope_json(
+    doc: &DocumentState,
+    scope: WorkspaceScope<'_>,
+    line0: usize,
+    col0: usize,
+) -> Json {
+    let Some(ast) = &doc.ast else {
+        return Json::Null;
+    };
+    let Some(word) = word_at_position(&doc.text, line0, col0, doc.position_encoding) else {
+        return Json::Null;
+    };
+    if is_primitive_type_name(&word) {
+        return Json::Null;
+    }
+    let doc_path = Path::new(&doc.path);
+    let doc_norm = workspace::normalize_path(doc_path);
+    let sources = workspace::collect_workspace_sources_with_depot(Some(doc), scope);
+
+    // Priority a: cursor is directly on a type declaration or type reference.
+    let target = if let Some(hit) =
+        find_type_decl_in_sources(ast, doc_path, &doc.text, &word, &sources)
+    {
+        Some(hit)
+    } else {
+        let mut type_name: Option<String> = None;
+        if let Some(enclosing_fn) = find_enclosing_fn(ast, line0) {
+            let mut locals = BTreeMap::new();
+            for p in &enclosing_fn.params {
+                if let Some(tname) = extract_named_type(&p.ty) {
+                    locals.insert(p.name.clone(), tname.to_owned());
+                }
+            }
+            collect_stmt_local_types(&enclosing_fn.body, ast, &sources, &mut locals, 0);
+
+            // Priority b: field access `<recv>.<word>`.
+            if let Some(recv) = receiver_before_dot(&doc.text, line0, col0, doc.position_encoding)
+                && let Some(struct_name) = locals.get(&recv)
+                && let Some(field_ty) = find_struct_field_ty(ast, &sources, struct_name, &word)
+            {
+                type_name = extract_named_type(&field_ty).map(str::to_owned);
+            }
+            // Priority c: local variable or parameter in enclosing function.
+            if type_name.is_none() {
+                type_name = locals.get(&word).cloned();
+            }
+        }
+        // Priority d: function / extern return type or const type.
+        if type_name.is_none()
+            && let Some(ty) = find_callable_ret_ty(ast, &sources, &word)
+                .or_else(|| find_const_ty(ast, &sources, &word))
+        {
+            type_name = extract_named_type(&ty).map(str::to_owned);
+        }
+        // Priority e: field inside a struct declaration.
+        if type_name.is_none() {
+            let line1 = line0.saturating_add(1);
+            for s in &ast.structs {
+                let end_line = s.span.end_line.max(s.span.line);
+                if s.span.line <= line1
+                    && line1 <= end_line
+                    && let Some(f) = s.fields.iter().find(|f| f.name == word)
+                {
+                    type_name = extract_named_type(&f.ty).map(str::to_owned);
+                    break;
+                }
+            }
+        }
+        type_name.and_then(|tn| find_type_decl_in_sources(ast, doc_path, &doc.text, &tn, &sources))
+    };
+
+    let Some((target_path, target_text, span)) = target else {
+        return Json::Null;
+    };
+    let (sl, sc, el, ec) = span_to_lsp_range(&target_text, span, scope.position_encoding);
+    let uri = if target_path == doc_norm {
+        doc.uri.clone()
+    } else {
+        workspace::path_to_file_uri(&target_path)
+    };
+    Json::obj([
+        ("uri", Json::s(uri)),
+        ("range", lsp_range_json(sl, sc, el, ec)),
+    ])
+}
+
+struct SafeWorkspaceMap {
+    sources: BTreeMap<PathBuf, String>,
+    uri_to_path: BTreeMap<String, PathBuf>,
+    path_to_uri: BTreeMap<PathBuf, String>,
+}
+
+fn build_safe_workspace_map(
+    active_doc: Option<&DocumentState>,
+    scope: WorkspaceScope<'_>,
+) -> SafeWorkspaceMap {
+    let sources = workspace::collect_workspace_sources_with_depot(active_doc, scope);
+    let mut uri_to_path = BTreeMap::new();
+    let mut path_to_uri = BTreeMap::new();
+    for path in sources.keys() {
+        let uri = workspace::path_to_file_uri(path);
+        uri_to_path.insert(uri.clone(), path.clone());
+        path_to_uri.insert(path.clone(), uri);
+    }
+    for (uri, d) in scope.open_docs {
+        let norm = workspace::normalize_path(Path::new(&d.path));
+        uri_to_path.insert(uri.clone(), norm.clone());
+        path_to_uri.insert(norm, uri.clone());
+    }
+    if let Some(d) = active_doc {
+        let norm = workspace::normalize_path(Path::new(&d.path));
+        uri_to_path.insert(d.uri.clone(), norm.clone());
+        path_to_uri.insert(norm, d.uri.clone());
+    }
+    SafeWorkspaceMap {
+        sources,
+        uri_to_path,
+        path_to_uri,
+    }
+}
+
+#[derive(Clone)]
+struct CallableMeta {
+    name: String,
+    detail: String,
+    span: Span,
+    is_pub: bool,
+}
+
+fn fn_detail(f: &frontend::FnDecl) -> String {
+    let eff = f
+        .effects
+        .as_deref()
+        .map(format_effects)
+        .unwrap_or_else(|| "! {?}".to_owned());
+    let attrs = format_item_attrs(f.attrs);
+    if attrs.is_empty() {
+        eff
+    } else {
+        format!("{attrs} {eff}")
+    }
+}
+
+fn extern_detail(ex: &frontend::ExternDecl) -> String {
+    let eff = format_effects(&ex.effects);
+    let attrs = format_item_attrs(ex.attrs);
+    if attrs.is_empty() {
+        format!("extern {eff}")
+    } else {
+        format!("extern {attrs} {eff}")
+    }
+}
+
+fn find_local_callable(ast: &Module, name: &str) -> Option<CallableMeta> {
+    ast.functions
+        .iter()
+        .chain(ast.impls.iter().flat_map(|im| im.methods.iter()))
+        .find(|f| f.name == name)
+        .map(|f| CallableMeta {
+            name: f.name.clone(),
+            detail: fn_detail(f),
+            span: f.span,
+            is_pub: f.is_pub,
+        })
+        .or_else(|| {
+            ast.externs
+                .iter()
+                .find(|e| e.name == name)
+                .map(|e| CallableMeta {
+                    name: e.name.clone(),
+                    detail: extern_detail(e),
+                    span: e.span,
+                    is_pub: true,
+                })
+        })
+}
+
+fn callable_selection_range(
+    text: &str,
+    name: &str,
+    span: Span,
+    encoding: PositionEncoding,
+) -> (u32, u32, u32, u32) {
+    let full = LineIndex::new(text, encoding).range(span);
+    let (sl, sc, el, ec) = full;
+    let max_line = (sl.saturating_add(2)).min(el);
+    let mut line_no = sl;
+    while line_no <= max_line {
+        if let Some(line) = text.lines().nth(line_no as usize)
+            && let Some((tok_sc, tok_ec)) = find_fn_name_on_line(line, name, encoding)
+            && (line_no, tok_sc) >= (sl, sc)
+            && (line_no, tok_ec) <= (el, ec)
+        {
+            return (line_no, tok_sc, line_no, tok_ec);
+        }
+        line_no = line_no.saturating_add(1);
+    }
+    full
+}
+
+fn find_fn_name_on_line(line: &str, name: &str, encoding: PositionEncoding) -> Option<(u32, u32)> {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut saw_fn_kw = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            break;
+        }
+        if b == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                let done = bytes[i] == b'"';
+                i += 1;
+                if done {
+                    break;
+                }
+            }
+            continue;
+        }
+        if is_ident_char(char::from(b)) {
+            let start = i;
+            while i < bytes.len() && is_ident_char(char::from(bytes[i])) {
+                i += 1;
+            }
+            let tok = line.get(start..i)?;
+            if saw_fn_kw {
+                if tok == name {
+                    let sc = u32::try_from(encoding.units(line.get(..start)?)).ok()?;
+                    let ec = sc.saturating_add(u32::try_from(tok.len()).ok()?);
+                    return Some((sc, ec));
+                }
+                saw_fn_kw = false;
+            } else if tok == "fn" {
+                saw_fn_kw = true;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn build_call_hierarchy_item(
+    uri: &str,
+    text: &str,
+    meta: &CallableMeta,
+    encoding: PositionEncoding,
+) -> Json {
+    let (sl, sc, el, ec) = LineIndex::new(text, encoding).range(meta.span);
+    let (ssl, ssc, sel, sec) = callable_selection_range(text, &meta.name, meta.span, encoding);
+    Json::obj([
+        ("name", Json::s(meta.name.clone())),
+        ("kind", Json::Number(12)),
+        ("detail", Json::s(meta.detail.clone())),
+        ("uri", Json::s(uri)),
+        ("range", lsp_range_json(sl, sc, el, ec)),
+        ("selectionRange", lsp_range_json(ssl, ssc, sel, sec)),
+        (
+            "data",
+            Json::obj([("uri", Json::s(uri)), ("name", Json::s(meta.name.clone()))]),
+        ),
+    ])
+}
+
+fn resolve_callable_in_map(
+    ast: &Module,
+    caller_path: &Path,
+    caller_text: &str,
+    callee: &str,
+    ws: &SafeWorkspaceMap,
+) -> Option<(PathBuf, String, CallableMeta)> {
+    if let Some(meta) = find_local_callable(ast, callee) {
+        return Some((caller_path.to_owned(), caller_text.to_owned(), meta));
+    }
+    if let Some((mod_prefix, item_name)) = callee.rsplit_once("::") {
+        let mod_stem = format!("{mod_prefix}.sn");
+        for (path, text) in &ws.sources {
+            if path.file_name().and_then(|n| n.to_str()) != Some(mod_stem.as_str()) {
+                continue;
+            }
+            if let Ok(other_ast) = frontend::parse_module(&path.display().to_string(), text)
+                && let Some(meta) = find_local_callable(&other_ast, item_name)
+            {
+                return Some((path.clone(), text.clone(), meta));
+            }
+        }
+    }
+    for u in &ast.uses {
+        if use_matches_item(u, callee)
+            && let Some(item_name) = u.path.last()
+        {
+            for (path, text) in &ws.sources {
+                if !path_matches_use_hint(path, u) {
+                    continue;
+                }
+                if let Ok(other_ast) = frontend::parse_module(&path.display().to_string(), text)
+                    && let Some(meta) = find_local_callable(&other_ast, item_name)
+                {
+                    return Some((path.clone(), text.clone(), meta));
+                }
+            }
+        }
+    }
+    for (path, text) in &ws.sources {
+        if let Ok(other_ast) = frontend::parse_module(&path.display().to_string(), text)
+            && let Some(meta) = find_local_callable(&other_ast, callee)
+        {
+            return Some((path.clone(), text.clone(), meta));
+        }
+    }
+    None
+}
+
+fn collect_calls_in_expr(expr: &frontend::Expr, out: &mut Vec<(String, Span)>, depth: usize) {
+    if depth >= MAX_AST_WALK_DEPTH {
+        return;
+    }
+    match expr {
+        frontend::Expr::Call {
+            callee, args, span, ..
+        } => {
+            for a in args {
+                collect_calls_in_expr(a, out, depth + 1);
+            }
+            if !matches!(callee.as_str(), "Ok" | "Err" | "Some" | "None") {
+                out.push((callee.clone(), *span));
+            }
+        }
+        frontend::Expr::MethodCall {
+            receiver,
+            method,
+            args,
+            span,
+        } => {
+            collect_calls_in_expr(receiver, out, depth + 1);
+            for a in args {
+                collect_calls_in_expr(a, out, depth + 1);
+            }
+            out.push((method.clone(), *span));
+        }
+        frontend::Expr::Field { target, .. }
+        | frontend::Expr::Borrow { target, .. }
+        | frontend::Expr::Try(target, _) => {
+            collect_calls_in_expr(target, out, depth + 1);
+        }
+        frontend::Expr::Index { target, index, .. } => {
+            collect_calls_in_expr(target, out, depth + 1);
+            collect_calls_in_expr(index, out, depth + 1);
+        }
+        frontend::Expr::ArrayLit(elems, _) => {
+            for e in elems {
+                collect_calls_in_expr(e, out, depth + 1);
+            }
+        }
+        frontend::Expr::ArrayRepeat { value, .. } => {
+            collect_calls_in_expr(value, out, depth + 1);
+        }
+        frontend::Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_calls_in_expr(v, out, depth + 1);
+            }
+        }
+        frontend::Expr::Bin { lhs, rhs, .. } => {
+            collect_calls_in_expr(lhs, out, depth + 1);
+            collect_calls_in_expr(rhs, out, depth + 1);
+        }
+        frontend::Expr::Unary { expr: inner, .. } => {
+            collect_calls_in_expr(inner, out, depth + 1);
+        }
+        frontend::Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            collect_calls_in_expr(cond, out, depth + 1);
+            collect_calls_in_stmts(then_body, out, depth + 1);
+            collect_calls_in_stmts(else_body, out, depth + 1);
+        }
+        frontend::Expr::Loop { body, .. } => {
+            collect_calls_in_stmts(body, out, depth + 1);
+        }
+        frontend::Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_calls_in_expr(scrutinee, out, depth + 1);
+            for arm in arms {
+                collect_calls_in_expr(&arm.expr, out, depth + 1);
+            }
+        }
+        frontend::Expr::Int(_, _)
+        | frontend::Expr::Bool(_, _)
+        | frontend::Expr::Str(_, _)
+        | frontend::Expr::Ident(_, _) => {}
+    }
+}
+
+fn collect_calls_in_stmts(stmts: &[frontend::Stmt], out: &mut Vec<(String, Span)>, depth: usize) {
+    if depth >= MAX_AST_WALK_DEPTH {
+        return;
+    }
+    for stmt in stmts {
+        match stmt {
+            frontend::Stmt::Let { value, .. } | frontend::Stmt::Assign { value, .. } => {
+                collect_calls_in_expr(value, out, depth + 1);
+            }
+            frontend::Stmt::IndexAssign { index, value, .. } => {
+                collect_calls_in_expr(index, out, depth + 1);
+                collect_calls_in_expr(value, out, depth + 1);
+            }
+            frontend::Stmt::While { cond, body, .. } => {
+                collect_calls_in_expr(cond, out, depth + 1);
+                collect_calls_in_stmts(body, out, depth + 1);
+            }
+            frontend::Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_calls_in_expr(start, out, depth + 1);
+                collect_calls_in_expr(end, out, depth + 1);
+                collect_calls_in_stmts(body, out, depth + 1);
+            }
+            frontend::Stmt::Return { value: Some(v), .. } => {
+                collect_calls_in_expr(v, out, depth + 1);
+            }
+            frontend::Stmt::Expr(e) => collect_calls_in_expr(e, out, depth + 1),
+            frontend::Stmt::Return { value: None, .. }
+            | frontend::Stmt::Break(_)
+            | frontend::Stmt::Continue(_) => {}
+        }
+    }
+}
+
+fn collect_calls_in_fn(f: &frontend::FnDecl) -> Vec<(String, Span)> {
+    let mut out = Vec::new();
+    for c in &f.contracts {
+        collect_calls_in_expr(&c.expr, &mut out, 0);
+        if let Some(fb) = &c.fallback {
+            collect_calls_in_expr(fb, &mut out, 0);
+        }
+    }
+    collect_calls_in_stmts(&f.body, &mut out, 0);
+    out
+}
+
+fn call_site_range(
+    text: &str,
+    callee: &str,
+    span: Span,
+    encoding: PositionEncoding,
+) -> (u32, u32, u32, u32) {
+    let index = LineIndex::new(text, encoding);
+    let end_byte = span.start_byte.saturating_add(callee.len());
+    if text.get(span.start_byte..end_byte) == Some(callee) {
+        return index.range(Span::with_bytes(
+            span.line,
+            span.col,
+            span.line,
+            span.start_byte,
+            end_byte,
+        ));
+    }
+    index.range(span)
+}
+
+fn extract_call_hierarchy_target(item: &Json) -> Option<(String, String)> {
+    let data = item.get("data");
+    let uri = data
+        .and_then(|d| d.get("uri"))
+        .and_then(Json::as_str)
+        .or_else(|| item.get("uri").and_then(Json::as_str))?;
+    let name = data
+        .and_then(|d| d.get("name"))
+        .and_then(Json::as_str)
+        .or_else(|| item.get("name").and_then(Json::as_str))?;
+    if uri.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some((uri.to_owned(), name.to_owned()))
+}
+
+/// Renders LSP `CallHierarchyItem[]` for `textDocument/prepareCallHierarchy`.
+pub fn prepare_call_hierarchy_in_scope_json(
+    doc: &DocumentState,
+    scope: WorkspaceScope<'_>,
+    line0: usize,
+    col0: usize,
+) -> Json {
+    let Some(ast) = &doc.ast else {
+        return Json::Array(Vec::new());
+    };
+    let Some(word) = word_at_position(&doc.text, line0, col0, doc.position_encoding) else {
+        return Json::Array(Vec::new());
+    };
+    let ws = build_safe_workspace_map(Some(doc), scope);
+    let doc_norm = workspace::normalize_path(Path::new(&doc.path));
+    let Some((target_path, target_text, meta)) =
+        resolve_callable_in_map(ast, &doc_norm, &doc.text, &word, &ws)
+    else {
+        return Json::Array(Vec::new());
+    };
+    let uri = ws
+        .path_to_uri
+        .get(&target_path)
+        .cloned()
+        .unwrap_or_else(|| workspace::path_to_file_uri(&target_path));
+    Json::Array(vec![build_call_hierarchy_item(
+        &uri,
+        &target_text,
+        &meta,
+        scope.position_encoding,
+    )])
+}
+
+/// Renders LSP `CallHierarchyOutgoingCall[]` for `callHierarchy/outgoingCalls`.
+pub fn outgoing_calls_in_scope_json(item: &Json, scope: WorkspaceScope<'_>) -> Json {
+    let Some((target_uri, target_name)) = extract_call_hierarchy_target(item) else {
+        return Json::Array(Vec::new());
+    };
+    let ws = build_safe_workspace_map(None, scope);
+    let Some(target_path) = ws.uri_to_path.get(&target_uri).cloned() else {
+        return Json::Array(Vec::new());
+    };
+    let Some(target_text) = ws.sources.get(&target_path) else {
+        return Json::Array(Vec::new());
+    };
+    let Ok(ast) = frontend::parse_module(&target_path.display().to_string(), target_text) else {
+        return Json::Array(Vec::new());
+    };
+    let Some(target_fn) = ast
+        .functions
+        .iter()
+        .chain(ast.impls.iter().flat_map(|im| im.methods.iter()))
+        .find(|f| f.name == target_name)
+    else {
+        return Json::Array(Vec::new());
+    };
+
+    type CallRange = (u32, u32, u32, u32);
+    let mut grouped: BTreeMap<(String, String), (Json, Vec<CallRange>)> = BTreeMap::new();
+    for (raw_callee, call_span) in collect_calls_in_fn(target_fn) {
+        let Some((callee_path, callee_text, callee_meta)) =
+            resolve_callable_in_map(&ast, &target_path, target_text, &raw_callee, &ws)
+        else {
+            continue;
+        };
+        let callee_uri = ws
+            .path_to_uri
+            .get(&callee_path)
+            .cloned()
+            .unwrap_or_else(|| workspace::path_to_file_uri(&callee_path));
+        let key = (callee_uri.clone(), callee_meta.name.clone());
+        if !grouped.contains_key(&key) && grouped.len() >= MAX_CALL_HIERARCHY_RESULTS {
+            continue;
+        }
+        let range = call_site_range(target_text, &raw_callee, call_span, scope.position_encoding);
+        let entry = grouped.entry(key).or_insert_with(|| {
+            (
+                build_call_hierarchy_item(
+                    &callee_uri,
+                    &callee_text,
+                    &callee_meta,
+                    scope.position_encoding,
+                ),
+                Vec::new(),
+            )
+        });
+        if !entry.1.contains(&range) && entry.1.len() < MAX_CALL_HIERARCHY_FROM_RANGES {
+            entry.1.push(range);
+        }
+    }
+
+    Json::Array(
+        grouped
+            .into_values()
+            .map(|(to_item, mut ranges)| {
+                ranges.sort_unstable();
+                Json::obj([
+                    ("to", to_item),
+                    (
+                        "fromRanges",
+                        Json::Array(
+                            ranges
+                                .into_iter()
+                                .map(|(sl, sc, el, ec)| lsp_range_json(sl, sc, el, ec))
+                                .collect(),
+                        ),
+                    ),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// Renders LSP `CallHierarchyIncomingCall[]` for `callHierarchy/incomingCalls`.
+pub fn incoming_calls_in_scope_json(item: &Json, scope: WorkspaceScope<'_>) -> Json {
+    let Some((target_uri, target_name)) = extract_call_hierarchy_target(item) else {
+        return Json::Array(Vec::new());
+    };
+    let ws = build_safe_workspace_map(None, scope);
+    let Some(target_path) = ws.uri_to_path.get(&target_uri).cloned() else {
+        return Json::Array(Vec::new());
+    };
+    let Some(target_text) = ws.sources.get(&target_path) else {
+        return Json::Array(Vec::new());
+    };
+    let Ok(target_ast) = frontend::parse_module(&target_path.display().to_string(), target_text)
+    else {
+        return Json::Array(Vec::new());
+    };
+    let Some(target_meta) = find_local_callable(&target_ast, &target_name) else {
+        return Json::Array(Vec::new());
+    };
+    let target_stem = target_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::to_owned);
+    let qualified_name = target_stem
+        .as_deref()
+        .map(|s| format!("{s}::{target_name}"));
+
+    type CallRange = (u32, u32, u32, u32);
+    type IncomingKey = (String, usize, usize, String);
+    let mut grouped: BTreeMap<IncomingKey, (Json, Vec<CallRange>)> = BTreeMap::new();
+
+    for (caller_path, caller_text) in &ws.sources {
+        let Ok(caller_ast) =
+            frontend::parse_module(&caller_path.display().to_string(), caller_text)
+        else {
+            continue;
+        };
+        let mut accepted = BTreeSet::new();
+        if *caller_path == target_path {
+            accepted.insert(target_name.clone());
+        } else {
+            for u in &caller_ast.uses {
+                if u.path.last().map(String::as_str) == Some(target_name.as_str())
+                    && (u.path.len() < 2
+                        || target_stem
+                            .as_deref()
+                            .is_none_or(|st| u.path[u.path.len() - 2] == st))
+                {
+                    let local = u
+                        .alias
+                        .as_deref()
+                        .unwrap_or(target_name.as_str())
+                        .to_owned();
+                    accepted.insert(local);
+                }
+            }
+            if let Some(q) = &qualified_name {
+                accepted.insert(q.clone());
+            }
+            if target_meta.is_pub && find_local_callable(&caller_ast, &target_name).is_none() {
+                accepted.insert(target_name.clone());
+            }
+        }
+        if accepted.is_empty() {
+            continue;
+        }
+        let caller_uri = ws
+            .path_to_uri
+            .get(caller_path)
+            .cloned()
+            .unwrap_or_else(|| workspace::path_to_file_uri(caller_path));
+        for caller_fn in caller_ast
+            .functions
+            .iter()
+            .chain(caller_ast.impls.iter().flat_map(|im| im.methods.iter()))
+        {
+            let mut ranges = Vec::new();
+            for (raw_callee, call_span) in collect_calls_in_fn(caller_fn) {
+                if accepted.contains(&raw_callee) {
+                    let r = call_site_range(
+                        caller_text,
+                        &raw_callee,
+                        call_span,
+                        scope.position_encoding,
+                    );
+                    if !ranges.contains(&r) && ranges.len() < MAX_CALL_HIERARCHY_FROM_RANGES {
+                        ranges.push(r);
+                    }
+                }
+            }
+            if ranges.is_empty() {
+                continue;
+            }
+            if grouped.len() >= MAX_CALL_HIERARCHY_RESULTS {
+                break;
+            }
+            let meta = CallableMeta {
+                name: caller_fn.name.clone(),
+                detail: fn_detail(caller_fn),
+                span: caller_fn.span,
+                is_pub: caller_fn.is_pub,
+            };
+            ranges.sort_unstable();
+            let key = (
+                caller_uri.clone(),
+                caller_fn.span.line,
+                caller_fn.span.col,
+                caller_fn.name.clone(),
+            );
+            grouped.insert(
+                key,
+                (
+                    build_call_hierarchy_item(
+                        &caller_uri,
+                        caller_text,
+                        &meta,
+                        scope.position_encoding,
+                    ),
+                    ranges,
+                ),
+            );
+        }
+        if grouped.len() >= MAX_CALL_HIERARCHY_RESULTS {
+            break;
+        }
+    }
+
+    Json::Array(
+        grouped
+            .into_values()
+            .map(|(from_item, ranges)| {
+                Json::obj([
+                    ("from", from_item),
+                    (
+                        "fromRanges",
+                        Json::Array(
+                            ranges
+                                .into_iter()
+                                .map(|(sl, sc, el, ec)| lsp_range_json(sl, sc, el, ec))
+                                .collect(),
+                        ),
+                    ),
+                ])
+            })
+            .collect(),
+    )
+}

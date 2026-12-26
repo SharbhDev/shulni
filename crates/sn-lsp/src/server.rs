@@ -271,6 +271,8 @@ impl LspServer {
                             ("documentSymbolProvider", Json::Bool(true)),
                             ("workspaceSymbolProvider", Json::Bool(true)),
                             ("definitionProvider", Json::Bool(true)),
+                            ("typeDefinitionProvider", Json::Bool(true)),
+                            ("callHierarchyProvider", Json::Bool(true)),
                             ("referencesProvider", Json::Bool(true)),
                             ("documentFormattingProvider", Json::Bool(true)),
                             ("codeActionProvider", Json::Bool(true)),
@@ -627,6 +629,48 @@ impl LspServer {
                 let res = extract_uri(params)
                     .and_then(|u| self.docs.get(u))
                     .map(|d| analysis::inlay_hints_json(d, sl, el))
+                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                reply_ok(id, res)
+            }
+            "textDocument/typeDefinition" => {
+                let scope = self.workspace_scope();
+                let res = match (extract_uri(params), extract_pos(params)) {
+                    (Some(u), Some((line, col))) => self
+                        .docs
+                        .get(u)
+                        .map(|d| analysis::type_definition_in_scope_json(d, scope, line, col))
+                        .unwrap_or(Json::Null),
+                    _ => Json::Null,
+                };
+                reply_ok(id, res)
+            }
+            "textDocument/prepareCallHierarchy" => {
+                let scope = self.workspace_scope();
+                let res = match (extract_uri(params), extract_pos(params)) {
+                    (Some(u), Some((line, col))) => self
+                        .docs
+                        .get(u)
+                        .map(|d| {
+                            analysis::prepare_call_hierarchy_in_scope_json(d, scope, line, col)
+                        })
+                        .unwrap_or_else(|| Json::Array(Vec::new())),
+                    _ => Json::Array(Vec::new()),
+                };
+                reply_ok(id, res)
+            }
+            "callHierarchy/incomingCalls" => {
+                let scope = self.workspace_scope();
+                let res = params
+                    .and_then(|p| p.get("item"))
+                    .map(|item| analysis::incoming_calls_in_scope_json(item, scope))
+                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                reply_ok(id, res)
+            }
+            "callHierarchy/outgoingCalls" => {
+                let scope = self.workspace_scope();
+                let res = params
+                    .and_then(|p| p.get("item"))
+                    .map(|item| analysis::outgoing_calls_in_scope_json(item, scope))
                     .unwrap_or_else(|| Json::Array(Vec::new()));
                 reply_ok(id, res)
             }
