@@ -27,6 +27,9 @@ fn read_header_line_bounded<R: BufRead>(reader: &mut R) -> Result<Option<String>
             "LSP header line exceeds maximum {MAX_LSP_HEADER_LINE_BYTES} bytes."
         ));
     }
+    if !raw.ends_with(b"\n") {
+        return Err("Unexpected EOF before LSP header line terminator.".to_owned());
+    }
     String::from_utf8(raw)
         .map(Some)
         .map_err(|_| "LSP header line is not valid UTF-8.".to_owned())
@@ -47,7 +50,8 @@ pub fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<String>, String
             }
             return Err("Unexpected EOF while reading LSP headers.".to_owned());
         };
-        let trimmed = line.trim_end_matches(['\r', '\n']);
+        let without_lf = line.strip_suffix('\n').unwrap_or(&line);
+        let trimmed = without_lf.strip_suffix('\r').unwrap_or(without_lf);
         if trimmed.is_empty() {
             break;
         }
@@ -58,16 +62,26 @@ pub fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<String>, String
                 "LSP header count exceeds maximum {MAX_LSP_HEADER_COUNT}."
             ));
         }
-        if let Some((name, val)) = trimmed.split_once(':')
-            && name.trim().eq_ignore_ascii_case("content-length")
-        {
+        let Some((name, val)) = trimmed.split_once(':') else {
+            return Err("Malformed LSP header line missing ':'.".to_owned());
+        };
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err("Invalid LSP header name.".to_owned());
+        }
+        if val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7F) {
+            return Err("Control character in LSP header value.".to_owned());
+        }
+        if name.eq_ignore_ascii_case("content-length") {
             if content_length.is_some() {
                 return Err("Duplicate Content-Length header.".to_owned());
             }
-            let len = val
-                .trim()
+            let val_trimmed = val.trim();
+            if val_trimmed.is_empty() || !val_trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("Invalid Content-Length header '{val_trimmed}'."));
+            }
+            let len = val_trimmed
                 .parse::<usize>()
-                .map_err(|_| format!("Invalid Content-Length header '{}'.", val.trim()))?;
+                .map_err(|_| format!("Invalid Content-Length header '{val_trimmed}'."))?;
             if len == 0 {
                 return Err("Content-Length must be greater than zero.".to_owned());
             }
@@ -92,6 +106,9 @@ pub fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<String>, String
 
 /// Writes one `Content-Length`-framed UTF-8 message to `writer` and flushes.
 pub fn write_message<W: Write>(writer: &mut W, payload: &str) -> Result<(), String> {
+    if payload.is_empty() {
+        return Err("Outgoing LSP message must not be empty.".to_owned());
+    }
     if payload.len() > MAX_LSP_MESSAGE_BYTES {
         return Err(format!(
             "Outgoing LSP message {} bytes exceeds maximum {MAX_LSP_MESSAGE_BYTES}.",
@@ -110,7 +127,7 @@ pub fn write_message<W: Write>(writer: &mut W, payload: &str) -> Result<(), Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_LSP_HEADER_COUNT, MAX_LSP_HEADER_LINE_BYTES, read_message};
+    use super::{MAX_LSP_HEADER_COUNT, MAX_LSP_HEADER_LINE_BYTES, read_message, write_message};
     use std::io::Cursor;
 
     #[test]
@@ -156,5 +173,26 @@ mod tests {
             err.contains("Duplicate Content-Length"),
             "unexpected: {err}"
         );
+    }
+
+    #[test]
+    fn rejects_signed_content_length_malformed_headers_and_empty_write() {
+        for bad in [
+            b"Content-Length: +2\r\n\r\n{}".as_slice(),
+            b"NotAHeader\r\nContent-Length: 2\r\n\r\n{}".as_slice(),
+            b"Bad Name: 1\r\nContent-Length: 2\r\n\r\n{}".as_slice(),
+            b"X-Val: a\rb\r\nContent-Length: 2\r\n\r\n{}".as_slice(),
+            b"Content-Length: 2".as_slice(),
+        ] {
+            let mut cursor = Cursor::new(bad);
+            assert!(
+                read_message(&mut cursor).is_err(),
+                "expected error for {:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+
+        let mut out = Vec::new();
+        assert!(write_message(&mut out, "").is_err());
     }
 }
