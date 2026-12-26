@@ -196,10 +196,18 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         Ok(())
     }
 
+    fn fill_conditioned_or_zeroize(&mut self, out: &mut [u8]) -> Result<(), CryptoError> {
+        if let Err(err) = self.entropy.fill_conditioned_bytes(out) {
+            zeroize_bytes(out);
+            return Err(err);
+        }
+        Ok(())
+    }
+
     /// Generates a fresh 32-byte AEAD key inside the vault.
     pub fn generate_aead_key(&mut self) -> Result<Secret<AeadKey>, CryptoError> {
         let mut raw = [0u8; SLOT_SECRET_BYTES];
-        self.entropy.fill_conditioned_bytes(&mut raw)?;
+        self.fill_conditioned_or_zeroize(&mut raw)?;
         let res = self.alloc_slot(SlotKind::AeadKey, &raw);
         zeroize_bytes(&mut raw);
         res
@@ -208,7 +216,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
     /// Generates a fresh 32-byte wrapped seed inside the vault.
     pub fn generate_seed32(&mut self) -> Result<Secret<Seed32>, CryptoError> {
         let mut raw = [0u8; SLOT_SECRET_BYTES];
-        self.entropy.fill_conditioned_bytes(&mut raw)?;
+        self.fill_conditioned_or_zeroize(&mut raw)?;
         let res = self.alloc_slot(SlotKind::Seed32, &raw);
         zeroize_bytes(&mut raw);
         res
@@ -227,7 +235,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         &mut self,
     ) -> Result<([u8; ED25519_PUBLIC_KEY_BYTES], Secret<SignKey>), CryptoError> {
         let mut seed = [0u8; ED25519_SEED_BYTES];
-        self.entropy.fill_conditioned_bytes(&mut seed)?;
+        self.fill_conditioned_or_zeroize(&mut seed)?;
         let pk = ed25519_public_key(&seed);
         let res = self.alloc_slot(SlotKind::SignKey, &seed);
         zeroize_bytes(&mut seed);
@@ -240,10 +248,8 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         sk: &Secret<SignKey>,
         msg: &[u8],
     ) -> Result<[u8; ED25519_SIGNATURE_BYTES], CryptoError> {
-        let mut seed = *self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::SignKey)?;
-        let sig = ed25519_sign(&seed, msg);
-        zeroize_bytes(&mut seed);
-        Ok(sig)
+        let seed = self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::SignKey)?;
+        Ok(ed25519_sign(seed, msg))
     }
 
     /// Signs the classical `Ed25519` leg of `ADR-0010` `COMPSIG-MLDSA65-Ed25519-SHA512`.
@@ -260,11 +266,14 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         let mut seed = *self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::SignKey)?;
         let mut r = [0u8; COMPSIG_RAND_BYTES];
         let mut m_prime_buf = [0u8; COMPSIG_M_PRIME_FIXED_BYTES + 64];
-        let res = match self.entropy.fill_conditioned_bytes(&mut r) {
+        let res = match self.fill_conditioned_or_zeroize(&mut r) {
             Ok(()) => {
                 match compsig_prehash_m_prime(msg, ctx.as_str().as_bytes(), &r, &mut m_prime_buf) {
                     Ok(m_prime_len) => Ok((r, ed25519_sign(&seed, &m_prime_buf[..m_prime_len]))),
-                    Err(err) => Err(err),
+                    Err(err) => {
+                        zeroize_bytes(&mut r);
+                        Err(err)
+                    }
                 }
             }
             Err(err) => Err(err),
@@ -296,7 +305,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         &mut self,
     ) -> Result<([u8; COMPSIG_VK_BYTES], Secret<SignKey>), CryptoError> {
         let mut seed = [0u8; COMPSIG_SEED32_BYTES];
-        self.entropy.fill_conditioned_bytes(&mut seed)?;
+        self.fill_conditioned_or_zeroize(&mut seed)?;
         let (vk, mut sk) = compsig_keypair_from_seed32(&seed);
         zeroize_bytes(&mut sk);
         let res = self.alloc_slot(SlotKind::CompsigSeed, &seed);
@@ -315,7 +324,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         self.check_compsig_suite(suite)?;
         let mut seed = *self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::CompsigSeed)?;
         let mut rand64 = [0u8; COMPSIG_SIGN_RAND_BYTES];
-        if let Err(err) = self.entropy.fill_conditioned_bytes(&mut rand64) {
+        if let Err(err) = self.fill_conditioned_or_zeroize(&mut rand64) {
             zeroize_bytes(&mut seed);
             return Err(err);
         }
@@ -353,7 +362,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         &mut self,
     ) -> Result<([u8; XWING_PK_BYTES], Secret<KemDecapKey>), CryptoError> {
         let mut seed = [0u8; XWING_SEED_BYTES];
-        self.entropy.fill_conditioned_bytes(&mut seed)?;
+        self.fill_conditioned_or_zeroize(&mut seed)?;
         let pk = xwing_keygen_deterministic(&seed);
         let res = self.alloc_slot(SlotKind::XWingSeed, &seed);
         zeroize_bytes(&mut seed);
@@ -366,7 +375,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         peer_pk: &[u8; XWING_PK_BYTES],
     ) -> Result<([u8; XWING_CT_BYTES], Secret<SharedSecret>), CryptoError> {
         let mut eseed = [0u8; XWING_ENCAP_SEED_BYTES];
-        self.entropy.fill_conditioned_bytes(&mut eseed)?;
+        self.fill_conditioned_or_zeroize(&mut eseed)?;
         let enc_res = xwing_encapsulate_deterministic(peer_pk, &eseed);
         zeroize_bytes(&mut eseed);
         let (ct, mut ss) = enc_res?;
@@ -412,7 +421,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         &mut self,
     ) -> Result<([u8; X25519MLKEM768_CLIENT_SHARE_BYTES], Secret<KemDecapKey>), CryptoError> {
         let mut seed = [0u8; SLOT_SECRET_BYTES];
-        self.entropy.fill_conditioned_bytes(&mut seed)?;
+        self.fill_conditioned_or_zeroize(&mut seed)?;
         let (mut mlkem_seed, mut x_sk) = Self::expand_x25519_mlkem768_seed(&seed);
         let (client_share, mut dk) =
             x25519_mlkem768_client_keygen_deterministic(&mlkem_seed, &x_sk);
@@ -432,9 +441,9 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         info: &[u8],
     ) -> Result<([u8; X25519MLKEM768_SERVER_SHARE_BYTES], Secret<AeadKey>), CryptoError> {
         let mut encap_seed = [0u8; MLKEM768_ENCAP_SEED_BYTES];
-        self.entropy.fill_conditioned_bytes(&mut encap_seed)?;
+        self.fill_conditioned_or_zeroize(&mut encap_seed)?;
         let mut server_x_sk = [0u8; X25519_KEY_BYTES];
-        if let Err(err) = self.entropy.fill_conditioned_bytes(&mut server_x_sk) {
+        if let Err(err) = self.fill_conditioned_or_zeroize(&mut server_x_sk) {
             zeroize_bytes(&mut encap_seed);
             return Err(err);
         }
@@ -506,7 +515,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         &mut self,
     ) -> Result<([u8; X25519_KEY_BYTES], Secret<KemDecapKey>), CryptoError> {
         let mut sk = [0u8; X25519_KEY_BYTES];
-        self.entropy.fill_conditioned_bytes(&mut sk)?;
+        self.fill_conditioned_or_zeroize(&mut sk)?;
         let pk = x25519_basepoint(&sk);
         let res = self.alloc_slot(SlotKind::KemDecapKey, &sk);
         zeroize_bytes(&mut sk);
@@ -536,7 +545,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         peer_x_pk: &[u8; XWING_PK_X_BYTES],
     ) -> Result<([u8; XWING_CT_X_BYTES], Secret<SharedSecret>), CryptoError> {
         let mut eph_sk = [0u8; X25519_KEY_BYTES];
-        self.entropy.fill_conditioned_bytes(&mut eph_sk)?;
+        self.fill_conditioned_or_zeroize(&mut eph_sk)?;
         let ct_x = x25519_basepoint(&eph_sk);
         let ss_x_res = x25519_checked(&eph_sk, peer_x_pk);
         zeroize_bytes(&mut eph_sk);
@@ -575,11 +584,10 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         salt: &[u8],
         info: &[u8],
     ) -> Result<Secret<AeadKey>, CryptoError> {
-        let shared_bytes =
+        let mut shared_bytes =
             *self.get_slot_bytes(shared.index(), shared.generation(), SlotKind::SharedSecret)?;
         let mut prk = hkdf_sha256_extract(salt, &shared_bytes);
-        let mut sb = shared_bytes;
-        zeroize_bytes(&mut sb);
+        zeroize_bytes(&mut shared_bytes);
         let mut key_out = [0u8; SLOT_SECRET_BYTES];
         let expand_res = hkdf_sha256_expand(&prk, info, &mut key_out);
         zeroize_bytes(&mut prk);
@@ -608,9 +616,10 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         if out.len() < need {
             return Err(CryptoError::BufferTooSmall);
         }
-        let key_bytes = *self.get_slot_bytes(key.index(), key.generation(), SlotKind::AeadKey)?;
+        let mut key_bytes =
+            *self.get_slot_bytes(key.index(), key.generation(), SlotKind::AeadKey)?;
         let mut nonce = [0u8; XCHACHA20_NONCE_BYTES];
-        let nonce_res = self.entropy.fill_conditioned_bytes(&mut nonce);
+        let nonce_res = self.fill_conditioned_or_zeroize(&mut nonce);
         let res = match nonce_res {
             Ok(()) => {
                 out[..XCHACHA20_NONCE_BYTES].copy_from_slice(&nonce);
@@ -626,8 +635,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
             }
             Err(e) => Err(e),
         };
-        let mut kb = key_bytes;
-        zeroize_bytes(&mut kb);
+        zeroize_bytes(&mut key_bytes);
         zeroize_bytes(&mut nonce);
         res
     }
@@ -686,9 +694,10 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         let mut hdr_wire = [0u8; PQC_ENVELOPE_HEADER_BYTES];
         hdr.encode(&mut hdr_wire)?;
 
-        let key_bytes = *self.get_slot_bytes(key.index(), key.generation(), SlotKind::AeadKey)?;
+        let mut key_bytes =
+            *self.get_slot_bytes(key.index(), key.generation(), SlotKind::AeadKey)?;
         let mut nonce = [0u8; XCHACHA20_NONCE_BYTES];
-        let nonce_res = self.entropy.fill_conditioned_bytes(&mut nonce);
+        let nonce_res = self.fill_conditioned_or_zeroize(&mut nonce);
         let res = match nonce_res {
             Ok(()) => {
                 out[..PQC_ENVELOPE_HEADER_BYTES].copy_from_slice(&hdr_wire);
@@ -706,8 +715,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
             }
             Err(e) => Err(e),
         };
-        let mut kb = key_bytes;
-        zeroize_bytes(&mut kb);
+        zeroize_bytes(&mut key_bytes);
         zeroize_bytes(&mut nonce);
         res
     }
@@ -775,9 +783,10 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         let mut hdr_wire = [0u8; PQC_ENVELOPE_HEADER_BYTES];
         hdr.encode(&mut hdr_wire)?;
 
-        let key_bytes = *self.get_slot_bytes(key.index(), key.generation(), SlotKind::AeadKey)?;
+        let mut key_bytes =
+            *self.get_slot_bytes(key.index(), key.generation(), SlotKind::AeadKey)?;
         let mut nonce = [0u8; XCHACHA20_NONCE_BYTES];
-        let nonce_res = self.entropy.fill_conditioned_bytes(&mut nonce);
+        let nonce_res = self.fill_conditioned_or_zeroize(&mut nonce);
         let res = match nonce_res {
             Ok(()) => {
                 out[..PQC_ENVELOPE_HEADER_BYTES].copy_from_slice(&hdr_wire);
@@ -795,8 +804,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
             }
             Err(e) => Err(e),
         };
-        let mut kb = key_bytes;
-        zeroize_bytes(&mut kb);
+        zeroize_bytes(&mut key_bytes);
         zeroize_bytes(&mut nonce);
         res
     }
@@ -868,7 +876,13 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
             return Err(CryptoError::VerificationFailed);
         }
         let mut raw = [0u8; SLOT_SECRET_BYTES];
-        let opened = self.open(suite, kek, aad, wrapped, &mut raw)?;
+        let opened = match self.open(suite, kek, aad, wrapped, &mut raw) {
+            Ok(n) => n,
+            Err(err) => {
+                zeroize_bytes(&mut raw);
+                return Err(err);
+            }
+        };
         if opened != SLOT_SECRET_BYTES {
             zeroize_bytes(&mut raw);
             return Err(CryptoError::VerificationFailed);
@@ -922,9 +936,8 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         &self,
         sk: &Secret<SignKey>,
     ) -> Result<[u8; COMPSIG_VK_BYTES], CryptoError> {
-        let mut seed = *self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::CompsigSeed)?;
-        let (vk, mut full_sk) = compsig_keypair_from_seed32(&seed);
-        zeroize_bytes(&mut seed);
+        let seed = self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::CompsigSeed)?;
+        let (vk, mut full_sk) = compsig_keypair_from_seed32(seed);
         zeroize_bytes(&mut full_sk);
         Ok(vk)
     }
@@ -934,10 +947,8 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         &self,
         sk: &Secret<KemDecapKey>,
     ) -> Result<[u8; XWING_PK_BYTES], CryptoError> {
-        let mut seed = *self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::XWingSeed)?;
-        let pk = xwing_keygen_deterministic(&seed);
-        zeroize_bytes(&mut seed);
-        Ok(pk)
+        let seed = self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::XWingSeed)?;
+        Ok(xwing_keygen_deterministic(seed))
     }
 
     /// Verifies a verify-only FIPS 205 `SLH-DSA-SHAKE-192s` signature (`ADR-0010`).
@@ -1162,6 +1173,139 @@ mod tests {
             assert!(slot.kind == SlotKind::Empty);
         }
         assert!(!vault.entropy.is_ready());
+        Ok(())
+    }
+
+    #[test]
+    fn vault_seal_envelope_derive_and_error_paths_preserve_slot_hygiene() -> Result<(), CryptoError>
+    {
+        let mut vault =
+            McuStaticVault::<8>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+        let mut samples = [0u8; STARTUP_HEALTH_SAMPLES];
+        for (i, b) in samples.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(41).wrapping_add(7);
+        }
+        vault.entropy_mut().feed_raw_slice(&samples)?;
+
+        let shared = vault.import_shared_secret(&[0x33u8; SLOT_SECRET_BYTES])?;
+        let key = vault.derive_aead_key_from_shared(&shared, b"salt", b"info")?;
+        let seed = vault.generate_seed32()?;
+        let (ed_pk, ed_sk) = vault.generate_ed25519_keypair()?;
+        let (_cs_vk, cs_sk) = vault.generate_compsig_keypair()?;
+        let (xw_pk, xw_sk) = vault.generate_xwing_keypair()?;
+
+        let sig = vault.sign_ed25519(&ed_sk, b"msg")?;
+        assert_eq!(crate::ed25519::ed25519_verify(&ed_pk, b"msg", &sig), Ok(()));
+        let exported_cs_vk = vault.export_compsig_vk(&cs_sk)?;
+        assert_ne!(exported_cs_vk, [0u8; COMPSIG_VK_BYTES]);
+        assert_eq!(vault.export_xwing_pk(&xw_sk)?, xw_pk);
+
+        let aad = Aad::new(b"aad");
+        let mut sealed = [0u8; XCHACHA20_NONCE_BYTES + 16 + XCHACHA20_TAG_BYTES];
+        let n_seal = vault.seal(
+            CryptoSuite::XChaCha20Poly1305,
+            &key,
+            aad,
+            b"0123456789abcdef",
+            &mut sealed,
+        )?;
+        let mut pt = [0u8; 16];
+        assert_eq!(
+            vault.open(
+                CryptoSuite::XChaCha20Poly1305,
+                &key,
+                aad,
+                &sealed[..n_seal],
+                &mut pt
+            )?,
+            16
+        );
+
+        let mut env1 =
+            [0u8; PQC_ENVELOPE_HEADER_BYTES + XCHACHA20_NONCE_BYTES + 16 + XCHACHA20_TAG_BYTES];
+        let n1 = vault.seal_envelope(
+            CryptoSuite::XChaCha20Poly1305,
+            1,
+            &key,
+            aad,
+            b"0123456789abcdef",
+            &mut env1,
+        )?;
+        let (_, p1) = vault.open_envelope(&key, aad, &env1[..n1], &mut pt)?;
+        assert_eq!(p1, 16);
+
+        let mut env2 =
+            [0u8; PQC_ENVELOPE_HEADER_BYTES + XCHACHA20_NONCE_BYTES + 16 + XCHACHA20_TAG_BYTES];
+        let n2 = vault.seal_envelope_v2(
+            CryptoSuite::XChaCha20Poly1305,
+            2,
+            &key,
+            aad,
+            b"0123456789abcdef",
+            &mut env2,
+        )?;
+        let mut floor = PqcVersionFloor::new_v1();
+        let (_, p2) =
+            vault.open_envelope_with_floor(&mut floor, &key, aad, &env2[..n2], &mut pt)?;
+        assert_eq!(p2, 16);
+
+        let mut wrapped = [0u8; XCHACHA20_NONCE_BYTES + SLOT_SECRET_BYTES + XCHACHA20_TAG_BYTES];
+        let nw = vault.wrap_seed(
+            CryptoSuite::XChaCha20Poly1305,
+            &key,
+            aad,
+            &seed,
+            &mut wrapped,
+        )?;
+        let _unwrapped =
+            vault.unwrap_seed(CryptoSuite::XChaCha20Poly1305, &key, aad, &wrapped[..nw])?;
+        let active_before = vault.active_slots();
+
+        // Tampered wrap must fail closed without allocating a vault slot.
+        wrapped[nw - 1] ^= 0x01;
+        assert_eq!(
+            vault
+                .unwrap_seed(CryptoSuite::XChaCha20Poly1305, &key, aad, &wrapped[..nw])
+                .err(),
+            Some(CryptoError::VerificationFailed)
+        );
+        assert_eq!(vault.active_slots(), active_before);
+
+        // Power loss makes seal/seal_envelope/seal_envelope_v2 fail closed without changing slots.
+        vault.entropy_mut().notify_power_loss();
+        assert_eq!(
+            vault.seal(
+                CryptoSuite::XChaCha20Poly1305,
+                &key,
+                aad,
+                b"0123456789abcdef",
+                &mut sealed
+            ),
+            Err(CryptoError::EntropyFault)
+        );
+        assert_eq!(
+            vault.seal_envelope(
+                CryptoSuite::XChaCha20Poly1305,
+                1,
+                &key,
+                aad,
+                b"0123456789abcdef",
+                &mut env1
+            ),
+            Err(CryptoError::EntropyFault)
+        );
+        assert_eq!(
+            vault.seal_envelope_v2(
+                CryptoSuite::XChaCha20Poly1305,
+                2,
+                &key,
+                aad,
+                b"0123456789abcdef",
+                &mut env2
+            ),
+            Err(CryptoError::EntropyFault)
+        );
+        assert_eq!(vault.active_slots(), active_before);
         Ok(())
     }
 }
