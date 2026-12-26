@@ -91,7 +91,7 @@ jobs:
           cp crates/sn-flagship-sys/target/wasm32-unknown-unknown/release/sn_flagship_sys.wasm target/flagship/sn_flagship.wasm
           cargo run --release --manifest-path crates/sn-flagship/Cargo.toml --bin sn-flagship-boot -- --out target/flagship/boot.js
 
-      - name: Checkout Sharbh font generator (sparse)
+      - name: Checkout Sharbh font and brand tools (sparse)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: SharbhDev/sharbh
@@ -99,10 +99,14 @@ jobs:
           path: .sharbh-fonts
           sparse-checkout: |
             crates/srx-font
+            crates/srx-brand
             crates/srx-icons
 
       - name: Build Sharbh Nerd Font web subsets
         run: cargo run --release --manifest-path .sharbh-fonts/crates/srx-font/Cargo.toml -- web-subset --out-dir target/web-fonts
+
+      - name: Verify Shulni brand manifest and derived assets
+        run: cargo run --release --manifest-path .sharbh-fonts/crates/srx-brand/Cargo.toml -- check --pillar shulni --repo .
 
       - name: Build Shulni website (shulni.dev)
         env:
