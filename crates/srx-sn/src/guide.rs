@@ -43,36 +43,26 @@ effects:
 rules:
   pure_fn: \"pub fn add(x: U32, y: U32) -> U32 ! {} { x + y }\"
   effect_fn: \"@no_trap pub fn read_id(fd: U32) -> U32 ! {Io} requires fd > 0 else 0 ensures result >= 0 { fd }\"
-  effect_rule: \"Use ! {} for pure fns; inside ! {...} ONLY list from [Alloc, BlockFfi, Entropy, Io, PqcKem, PqcSign, Task, Timer], then write { body }\"
-  borrows_rule: \"Keep &T and &mut T params on pure (! {}) fns; yielding fns (! {Io|Timer|Task|BlockFfi}) take values or Handle<T> (SN-MEM-02)\"
-  state_rule: \"Pass mutable state as fn params (e.g. r: &mut SpscRing16) or local let bindings; declare every variable you use\"
-  bindings_rule: \"All let bindings are mutable by default: write let x: U64 = 0\"
-  unit_rule: \"For -> Unit fns use an empty body or bare return; for fallible status return Result<U32, E> with Ok(0)\"
-  contracts_rule: \"Put requires/ensures AFTER ! {...} and BEFORE { body } (NEVER inside { body } and NEVER as requires(...)); predicates MUST be pure expressions (no calls/methods); result binds ONLY in ensures\"
-  extern_rule: \"Declare bodyless extern fn signatures; place @allow_secret only on extern fn\"
-  imports_rule: \"Standalone .sn files need no use; if you call a listed sn_base or sn_sys item, import its exact item path one per line (e.g. use sn_base::math::trap_add_u64); builtins (Unit, Bool, U8..U64, I8..I64, F32, F64, Str, Bytes, Option, Result, Handle, Secret, ct_eq, ArenaSlice, FrameArena, SlabPool, LockGuard) and effects (Alloc, BlockFfi, Entropy, Io, PqcKem, PqcSign, Task, Timer) need no use\"
-  types_rule: \"Declare small local struct/enum/const helpers when not importing from stdlib; use Unit, [T; N], ArenaSlice, and uppercase primitives\"
-  methods_rule: \"Use free functions or match; only Handle<T> has .index(), .generation(), and .is_valid()\"
-  no_trap_rule: \"Mark a fn @no_trap ONLY when every callee is also @no_trap (omit @no_trap when calling extern or helper fns)\"
-  brevity_rule: \"Keep implementations short and self-contained; declare small local struct/enum helpers when no listed stdlib item matches\"
+  syntax: \"All let bindings are mutable; pass state via params or local let; use ! {} when pure or list declared effects before { body }; keep &T/&mut T on pure fns and values or Handle<T> on yielding fns (SN-MEM-02); return empty or bare return for -> Unit, Ok(0) for Result<U32, E>; declare bodyless extern fn with @allow_secret only on extern fn\"
+  contracts: \"Place requires/ensures after ! {...} and before { body } using pure expressions without calls; bind result in ensures; mark @no_trap only when every callee is @no_trap\"
+  imports: \"Standalone .sn files need no use; builtins (primitives, FrameArena, SlabPool, ct_eq) and effects need no use; import only exact listed sn_base::* or sn_sys::* paths one per line; use free fns or match (only Handle<T> has .index()/.generation()/.is_valid()); declare small local struct/enum helpers when no stdlib item matches\"
   forbidden: [async, await, unsafe, macro, dyn, yield, goto, setjmp]
   secrets: \"SN-INV-01: Secret<T> bans Clone, Debug, Eq, and indexing; use ct_eq and zeroize; Backend Tier 1 C11 rejects @crypto_leaf\"
-  cas: \"edit-CAS uses @fn:k handles, atomic K<=4 batches, and hash-free JSONL diagnostics\"
 helpers:
   sn-base:
-    - \"stdlib/sn-base (sn_base::{math,slice,lease,crypto}, zero-Alloc, sn.lock)\"
+    - \"stdlib/sn-base\"
     - \"slice: ArenaSlice, FrameArena256, SliceError(OutOfMemory|WrongArena|OutOfBounds|SizeOverflow), arr_get, slice_get, arena_new, arena_alloc_zeroed, arena_read_byte, arena_write_byte, arena_reset\"
     - \"lease: SlabPool16, LeaseError(SlabExhausted|StaleGeneration|InvalidSlot|NotLive|NotDraining), LeaseState(Free|Live|Draining), slab_new, slab_acquire, slab_begin_drain, slab_complete_drain, slab_release_live\"
     - \"math: SRX_ABI_VERSION, U64_MAX, U32_MAX, TrapKind(AddOverflow|SubUnderflow|MulOverflow|DivByZero|DivOverflow), trap_add_u64, trap_sub_u64, trap_mul_u64, trap_div_u64, trap_rem_u64, wrap_add_u64, wrap_sub_u64, wrap_mul_u64\"
-    - \"crypto: CryptoSuite, TargetProfile(Host|McuRp2350), CryptoError, PqcEnvelopeHeader, validate_suite_for_profile, ct_eq_bytes (Secret<T> and ct_eq are builtins, never import)\"
+    - \"crypto: CryptoSuite, TargetProfile(Host|McuRp2350), CryptoError, PqcEnvelopeHeader, validate_suite_for_profile, ct_eq_bytes\"
   sn-sys:
-    - \"stdlib/sn-sys (sn_sys::{spsc,entropy,reactor,vault}, zero-Alloc, sn.lock)\"
+    - \"stdlib/sn-sys\"
     - \"entropy: ConditionedEntropy, SiliconStepping, Sha256, sha256_digest\"
     - \"digest: Sha512, sha512_digest, hmac_sha256, hkdf_sha256_extract, hkdf_sha256_expand\"
     - \"sha3: Sha3_256, Sha3_512, Shake128, Shake256, xwing_combine\"
     - \"reactor: CoreReactor16, BlockFfiPools, IdleWaitMode(WfiWfeTickless|EpollKqueueIocpWait), BlockPoolKind(Net|Fs|Db), ReactorError, PERIODIC_IDLE_TIMERS=0, SQPOLL_ENABLED=false\"
     - \"spsc: SpscRing16, RingError(RingFull), SPSC_RING_16_CAP, spsc_new, spsc_push, spsc_pop, spsc_len, spsc_is_empty, spsc_is_full\"
-    - \"tier1_excluded: aead, dtn, ed25519, mldsa65, mlkem768, slhdsa, vault (McuStaticVault), x25519 excluded from Backend Tier 1 ISO C11 (ADR-0001; external -fno-lto archive)\"
+    - \"tier1_excluded: aead, dtn, ed25519, mldsa65, mlkem768, slhdsa, vault (McuStaticVault), x25519 (external -fno-lto)\"
 ";
 
 const LLGUIDANCE_EBNF: &str = r#"// Shulni (.sn) Wave 0-4 Lark EBNF grammar for llguidance (G2).

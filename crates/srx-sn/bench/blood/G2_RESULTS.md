@@ -302,6 +302,21 @@ Run 14 added linear bounded whitespace (`[ \t\r\n]{0,32}`, `[ \t\r\n]{1,32}`, `[
 * **Net comparison:** Combined `pass@repair` settled at `50.00%` (`-2.22 pp` vs Run 13 `52.22%`, within `3`-seed noise; `1.11 pp` below `14B` `constrained_rust` `51.11%`). Verifier `pass@repair` rose `+1.11 pp` (`81.11%` to `82.22%`).
 * **Run 14 exact diagnostic counts:** `70` `[IR_UNKNOWN_IDENT]` (top: `11` `Unit`, `6` `unimplemented`, `6` `reactor`, `3` `ring`, `3` `_dirty`, `12` unqualified `CryptoSuite::*` variants), `8` `[IR_UNKNOWN_FN]`, `6` `[IR_CALL_ARITY]`, `5` `[MOD_UNRESOLVED]`, `5` `[MOD_NOT_FOUND]`, `4` `[IR_UNKNOWN_TYPE]`, `4` `[IR_BAD_TRY]`, `3` `[SYN_EXPECTED]`, `3` `[IR_BOOL_TO_INT]`, `2` `[SYN_IDENT]`, `2` `[SN_MEM_02]`, `1` `[SYN_EXPR]`, `1` `[IR_MATCH_EXHAUSTIVE]`, `1` `[GEN_UNRESOLVED_TYPE]`.
 
-## 19. Follow-Up Actions
+## 19. Run 15: Compact Positive `stdlib-index` (`1,205` BPE, `14B` GBNF v7)
 
+Run 15 compacted `STDLIB_INDEX_PREFIX` in `crates/srx-sn/src/guide.rs` by removing duplicate effect/builtin lists, dropping `cas:`, removing the remaining `NEVER` clauses, and merging rule keys into dense prose (`syntax`, `contracts`, `imports`). `LLAMA_GBNF` v7, `is_effect_symbol`, `pkg.rs`, and `crates/sn-xtask/src/g2.rs` stayed unchanged. All `90` trials ran on `llama-server 1.2.0` (`build 13368`) with `over_budget_turns = 0`.
+
+* **Exact `14B` BPE budget (via `llama-server /tokenize`):** `stdlib-index = 1,205 / 2,000` (`60.3%`, `-403` tokens vs Run 14 `1,608`). `avg_prompt_tokens_turn1 = 1,585.7`. `max_prompt_tokens = 2,260` (`-594` vs Run 14 `2,854`).
+
+| Model / Arm (Compiler, Backend) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `shulni_with_guide_pull` (`srx-sn`, GBNF v7) | `90` | `83.33%` / `83.33%` | `30.77%` / `46.15%` | `33.33%` `[20.00%, 48.89%]` | `45.56%` `[31.11%, 60.00%]` | `53.33%` / `53.33%` | `2,260` | `1,912.5 s` |
+
+* **Measured gains:** Verifier `pass@repair` rose to `83.33%` (`+1.11 pp` vs Run 14 `82.22%`, `+2.22 pp` vs Run 13 `81.11%`). `pqc_opacity` jumped to **`53.33%` / `53.33%`** (`+13.33 pp` `pass@1` and `+6.66 pp` `pass@repair` vs Run 14). `[IR_UNKNOWN_IDENT]` fell `70` to `55` (`-21.4%`; `Unit` `11` to `4`, `unimplemented` `6` to `0`). `[IR_UNKNOWN_FN]` fell `8` to `3` (`-62.5%`). `[IR_CALL_ARITY]` fell `6` to `1` (`-83.3%`). `[SYN_IDENT]` fell `2` to `1`, and `[IR_BOOL_TO_INT]` hit `0`.
+* **Net comparison and root cause:** Combined `pass@repair` dropped to `45.56%` (`-4.44 pp` vs Run 14 `50.00%`, `-6.66 pp` vs Run 13 `52.22%`, `-5.55 pp` vs `14B` `constrained_rust` `51.11%`). Merging separate named YAML keys (`borrows_rule`, `state_rule`, `contracts_rule`, `imports_rule`) into dense prose reduced per-rule adherence: `[MOD_NOT_FOUND]` rose `5` to `13`, `[SN_MEM_02]` rose `2` to `5`, `[SYN_EXPECTED]` rose `3` to `7`, and `staticmut` (`8`), `requires` (`3`), `ensures` (`2`), and `result` (`2`) appeared in `{ body }`.
+* **Run 15 exact diagnostic counts:** `55` `[IR_UNKNOWN_IDENT]` (top: `8` `staticmut`, `7` `reactor`, `6` `CryptoError::UnsupportedSuite`, `4` `Unit`, `4` `SpscRing16`, `3` `requires`, `3` `i`, `3` `PqcEnvelopeHeader::MIN_SIZE`), `13` `[MOD_NOT_FOUND]`, `7` `[SYN_EXPECTED]`, `5` `[SN_MEM_02]`, `5` `[MOD_UNRESOLVED]`, `5` `[IR_UNKNOWN_TYPE]`, `4` `[IR_BAD_TRY]`, `4` `[GEN_UNRESOLVED_TYPE]`, `3` `[IR_UNKNOWN_FN]`, `2` `[SN_MEM_01]`, `1` each of `[SYN_IDENT]`, `[SYN_EXPR]`, `[SN_IR_03]`, `[SN_CONTRACT_FALLBACK_TYPE]`, `[IR_CALL_ARITY]`, `[GEN_CONST_ARG]`.
+
+## 20. Follow-Up Actions
+
+* Split the dense `syntax`/`contracts`/`imports` prose back into short, named positive-only YAML rule keys while keeping `stdlib-index <= 1,350` BPE tokens.
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
