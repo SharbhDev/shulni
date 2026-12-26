@@ -2593,19 +2593,22 @@ fn render_studio_page(bundle: &WaveBundle, island_enabled: bool, resolver: &UrlR
 <div class=\"sn-studio-grid\">\n\
 <div class=\"sn-studio-bar\">\n\
 <label class=\"sn-studio-field\" for=\"sn-preset\">Preset<select id=\"sn-preset\" class=\"sn-studio-select\">\
-<option value=\"0\" selected>Pure Adder (! &#123;&#125;)</option>\
-<option value=\"1\">Effectful Io Probe</option>\
-<option value=\"2\">Reject: EFF_LEAK</option>\
-<option value=\"3\">Reject: C11_NO_CRYPTO</option>\
-<option value=\"4\">Seam Contract (@no_trap)</option>\
-<option value=\"5\">Reject: SN_NO_TRAP_VIOLATION</option>\
-<option value=\"6\">Contract: requires + ensures (@no_trap)</option>\
+<option value=\"0\" data-sn=\"pub fn add_pair(a: I64, b: I64) -&gt; I64 ! &#123;&#125; &#123;&#10;    a + b&#10;&#125;&#10;\" selected>Pure Adder (! &#123;&#125;)</option>\
+<option value=\"1\" data-sn=\"extern fn log_tick(v: I64) -&gt; I64 ! &#123; Io &#125;;&#10;&#10;pub fn step(v: I64) -&gt; I64 ! &#123; Io &#125; &#123;&#10;    log_tick(v)&#10;&#125;&#10;\">Effectful Io Probe</option>\
+<option value=\"2\" data-sn=\"extern fn log_tick(v: I64) -&gt; I64 ! &#123; Io &#125;;&#10;&#10;pub fn leaky(v: I64) -&gt; I64 ! &#123;&#125; &#123;&#10;    log_tick(v)&#10;&#125;&#10;\">Reject: EFF_LEAK</option>\
+<option value=\"3\" data-sn=\"@crypto_leaf&#10;pub fn kem_step() -&gt; U64 ! &#123;&#125; &#123;&#10;    0&#10;&#125;&#10;\">Reject: C11_NO_CRYPTO</option>\
+<option value=\"4\" data-sn=\"@no_trap&#10;pub fn safe_div(n: U64, d: U64) -&gt; U64 ! &#123;&#125; requires d &gt; 0 else 0 &#123;&#10;    n / d&#10;&#125;&#10;\">Seam Contract (@no_trap)</option>\
+<option value=\"5\" data-sn=\"@no_trap&#10;pub fn raw_div(n: U64, d: U64) -&gt; U64 ! &#123;&#125; &#123;&#10;    n / d&#10;&#125;&#10;\">Reject: SN_NO_TRAP_VIOLATION</option>\
+<option value=\"6\" data-sn=\"@no_trap&#10;pub fn safe_step(x: U64) -&gt; U64 ! &#123;&#125; requires x &lt; 10 else 0 ensures result &gt; 0 &#123;&#10;    x + 1&#10;&#125;&#10;\">Contract: requires + ensures (@no_trap)</option>\
+<option value=\"7\" data-sn=\"pub fn bump(x: U64) -&gt; U64 ! &#123;&#125; &#123;&#10;    let mut y: U64 = x;&#10;    y&#10;&#125;&#10;\">Mechanical Fix (let mut)</option>\
 </select></label>\n\
 <label class=\"sn-studio-field\" for=\"sn-mode\">Output Mode<select id=\"sn-mode\" class=\"sn-studio-select\">\
 <option value=\"0\" selected>Strict ISO C11 (.c)</option>\
 <option value=\"1\">ABI Header (.h)</option>\
 <option value=\"2\">edit-CAS Sidecar (YAML)</option>\
 <option value=\"3\">Summary (JSONL)</option>\
+<option value=\"4\">LSP Fix Plan (JSON)</option>\
+<option value=\"5\">Apply Mechanical Fixes (.sn)</option>\
 </select></label>\n\
 <button type=\"button\" id=\"sn-run\" class=\"btn btn-primary\">Compile (.sn)</button>\n\
 </div>\n\
@@ -2624,7 +2627,7 @@ fn render_studio_page(bundle: &WaveBundle, island_enabled: bool, resolver: &UrlR
 <p class=\"muted\">Browser studio runs the pure-Rust <code>srx-sn</code> front-end and C11 emitter directly. Full formal proofs run locally through <code>cargo xtask</code> and <code>srx-sn</code>.</p>\n\
 <div class=\"table-scroll\"><table><thead><tr><th>Proof Track</th><th>Contract</th><th>Local Command / Rule</th></tr></thead><tbody>\
 <tr><td>Self-Compile Determinism</td><td><code>stage1 == stage2</code> verified in Wave 4</td><td>Strict ISO C11 bootstrap parity check</td></tr>\
-<tr><td><code>G15</code> Mechanical Auto-Fix</td><td><code>srx-sn fix</code> repairs <code>let mut</code> and <code>-&gt; ()</code></td><td>Bounded guide rules inside <code>srx-sn</code></td></tr>\
+<tr><td><code>G15</code> Mechanical Auto-Fix</td><td>Modes 4&ndash;5 run <code>srx-sn::inspect::build_preparse_mechanical_repairs</code> and <code>FixKind</code> repair plans live in WASM (<code>1/7</code> <code>FixKind</code> auto-fixes; <code>6/7</code> require human review)</td><td><code>srx-sn fix</code> repairs <code>let mut</code> and <code>-&gt; ()</code></td></tr>\
 <tr><td><code>?</code> <code>Err</code>-Exit Postconditions</td><td><code>ensures</code> checked on <code>Err</code> return paths</td><td><code>cargo xtask verify stdlib --summary</code> (optional <code>cvc5</code> Lane V2)</td></tr>\
 <tr><td>PQC Zeroization Boundary</td><td><code>G17.3</code> blocks <code>zeroize</code> / <code>@crypto_leaf</code> in C11</td><td>Emits <code>C11_NO_CRYPTO</code> fail-closed diagnostic</td></tr>\
 </tbody></table></div>\n\

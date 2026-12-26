@@ -76,6 +76,11 @@ jobs:
       - name: Run sn-site tests
         run: cargo test --manifest-path crates/sn-site/Cargo.toml
 
+      - name: Run sn-island tests
+        run: |
+          cargo test --manifest-path crates/sn-island/Cargo.toml
+          cargo test --manifest-path crates/sn-island-sys/Cargo.toml
+
       - name: Build sn-arcade WASM and boot.js
         run: |
           mkdir -p target/arcade

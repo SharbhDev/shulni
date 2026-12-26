@@ -3,6 +3,8 @@
 
 pub mod boot;
 
+use srx_sn::frontend::FixKind;
+use srx_sn::inspect::{self, RepairItem, TextEdit};
 use srx_sn::{c11, cas, check_source};
 
 pub const MAX_INPUT_BYTES: usize = 16_384;
@@ -34,9 +36,10 @@ impl CompilerStudio {
     /// Compiles `in_len` UTF-8 bytes from `input` into `output`.
     ///
     /// Output modes: `0` = Strict ISO C11, `1` = ABI Header (`.h`),
-    /// `2` = edit-CAS Sidecar YAML, `3` = Summary JSONL.
+    /// `2` = edit-CAS Sidecar YAML, `3` = Summary JSONL,
+    /// `4` = Fix Plan (JSON), `5` = Apply Mechanical Fixes.
     ///
-    /// Returns `1` on compile success, `2` on expected diagnostic rejection, `0` on bad input.
+    /// Returns `1` on compile/fix success, `2` on expected diagnostic/manual rejection, `0` on bad input.
     pub fn compile(&mut self, in_len: usize, out_mode: u32) -> u32 {
         if in_len > self.input.len() {
             self.output = b"Input exceeds 16384 B cap.".to_vec();
@@ -48,6 +51,41 @@ impl CompilerStudio {
             self.status = "ERROR (invalid UTF-8) · 0 Hz idle".as_bytes().to_vec();
             return 0;
         };
+
+        if out_mode == 4 {
+            let items = build_studio_fix_plan(src);
+            let body = render_studio_fix_plan_json(&items);
+            let auto_cnt = items
+                .iter()
+                .filter(|i| matches!(i.fix_kind, FixKind::Mechanical))
+                .count();
+            let manual_cnt = items.len().saturating_sub(auto_cnt);
+            self.output = body.into_bytes();
+            self.status = format!(
+                "FIX PLAN · items:{} · auto:{auto_cnt} · manual:{manual_cnt} · Fix Plan (JSON) · 0 Hz idle",
+                items.len()
+            )
+            .into_bytes();
+            return if manual_cnt > 0 { 2 } else { 1 };
+        }
+        if out_mode == 5 {
+            let items = build_studio_fix_plan(src);
+            return match apply_studio_mechanical_fixes(src, &items) {
+                Ok((updated, applied, skipped)) => {
+                    self.output = updated.into_bytes();
+                    self.status = format!(
+                        "FIXED · applied:{applied} · skipped:{skipped} · Mechanical Apply · 0 Hz idle"
+                    )
+                    .into_bytes();
+                    1
+                }
+                Err(err) => {
+                    self.output = err.into_bytes();
+                    self.status = b"REJECTED (fix error) \xc2\xb7 0 Hz idle".to_vec();
+                    2
+                }
+            };
+        }
 
         let module_ir = match check_source("studio.sn", src) {
             Ok(ir) => ir,
@@ -159,6 +197,188 @@ impl CompilerStudio {
     }
 }
 
+fn build_studio_fix_plan(src: &str) -> Vec<RepairItem> {
+    let items = inspect::build_preparse_mechanical_repairs(src);
+    if !items.is_empty() {
+        return items;
+    }
+    let mut repairs = Vec::new();
+    if let Err(diags) = check_source("studio.sn", src) {
+        for (idx, d) in diags.into_iter().enumerate() {
+            let action = match d.fix_kind {
+                FixKind::Mechanical => "apply_mechanical_fix",
+                FixKind::SignatureWidening => "review_signature_change",
+                FixKind::CapabilityChange => "review_effect_grant",
+                FixKind::ContractChange => "review_contract_change",
+                FixKind::StaleHandle => "refresh_cas_handle",
+                FixKind::SplitRequired => "split_edit_batch",
+                FixKind::PqcUnsafe => "reject_pqc_unsafe_op",
+            };
+            let edits = if matches!(d.fix_kind, FixKind::Mechanical) {
+                d.delta
+                    .strip_prefix("replace:")
+                    .filter(|_| {
+                        let sb = d.span.start_byte;
+                        let eb = d.span.end_byte;
+                        sb < eb
+                            && eb <= src.len()
+                            && src.is_char_boundary(sb)
+                            && src.is_char_boundary(eb)
+                    })
+                    .map(|rep| {
+                        vec![TextEdit {
+                            start_byte: d.span.start_byte,
+                            end_byte: d.span.end_byte,
+                            replacement: rep.to_owned(),
+                            applicability: "machine_applicable",
+                        }]
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            repairs.push(RepairItem {
+                code: d.code,
+                line: d.span.line,
+                col: d.span.col,
+                fn_name: d.fn_name,
+                handle: format!("@fn:{idx}"),
+                fix_kind: d.fix_kind,
+                action: action.to_owned(),
+                message: d.message,
+                edits,
+            });
+        }
+    }
+    repairs
+}
+
+fn push_json_str(out: &mut String, s: &str) {
+    use std::fmt::Write as _;
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\u{007F}' => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn render_studio_fix_plan_json(items: &[RepairItem]) -> String {
+    use std::fmt::Write as _;
+    let mut auto_cnt = 0usize;
+    let mut manual_cnt = 0usize;
+    for item in items {
+        if item.fix_kind.auto_fixable() {
+            auto_cnt += 1;
+        }
+        if item.fix_kind.requires_human_approval() {
+            manual_cnt += 1;
+        }
+    }
+    let status = if items.is_empty() {
+        "clean"
+    } else {
+        "needs_repair"
+    };
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "{{\"schema_version\":1,\"abi_version\":1,\"file\":\"studio.sn\",\"status\":\"{status}\",\"auto_fixable_count\":{auto_cnt},\"human_approval_count\":{manual_cnt},\"repairs\":["
+    );
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"code\":");
+        push_json_str(&mut out, &item.code);
+        let _ = write!(out, ",\"line\":{},\"col\":{},\"fn\":", item.line, item.col);
+        push_json_str(&mut out, &item.fn_name);
+        out.push_str(",\"handle\":");
+        push_json_str(&mut out, &item.handle);
+        out.push_str(",\"fix_kind\":");
+        push_json_str(&mut out, item.fix_kind.as_str());
+        out.push_str(",\"action\":");
+        push_json_str(&mut out, &item.action);
+        let _ = write!(
+            out,
+            ",\"auto_fixable\":{},\"requires_human_approval\":{},\"msg\":",
+            item.fix_kind.auto_fixable(),
+            item.fix_kind.requires_human_approval()
+        );
+        push_json_str(&mut out, &item.message);
+        out.push_str(",\"edits\":[");
+        for (eidx, edit) in item.edits.iter().enumerate() {
+            if eidx > 0 {
+                out.push(',');
+            }
+            let _ = write!(
+                out,
+                "{{\"start_byte\":{},\"end_byte\":{},\"replacement\":",
+                edit.start_byte, edit.end_byte
+            );
+            push_json_str(&mut out, &edit.replacement);
+            out.push_str(",\"applicability\":");
+            push_json_str(&mut out, edit.applicability);
+            out.push('}');
+        }
+        out.push_str("]}");
+    }
+    out.push_str("]}");
+    out
+}
+
+fn apply_studio_mechanical_fixes(
+    src: &str,
+    items: &[RepairItem],
+) -> Result<(String, usize, usize), String> {
+    let mut skipped = 0usize;
+    let mut edits: Vec<&TextEdit> = Vec::new();
+    let mut prev_end = 0usize;
+    for item in items {
+        if item.fix_kind != FixKind::Mechanical {
+            skipped += 1;
+            continue;
+        }
+        let mut has_applicable = false;
+        for edit in &item.edits {
+            if edit.applicability == "machine_applicable" {
+                if edit.start_byte < prev_end {
+                    return Err("Overlapping or unordered mechanical edits rejected.".to_owned());
+                }
+                prev_end = edit.end_byte;
+                has_applicable = true;
+                edits.push(edit);
+            }
+        }
+        if !has_applicable {
+            skipped += 1;
+        }
+    }
+    let mut working = src.to_owned();
+    let mut applied = 0usize;
+    for edit in edits.into_iter().rev() {
+        if edit.start_byte > edit.end_byte
+            || edit.end_byte > working.len()
+            || !working.is_char_boundary(edit.start_byte)
+            || !working.is_char_boundary(edit.end_byte)
+        {
+            return Err("Invalid UTF-8 edit span rejected.".to_owned());
+        }
+        working.replace_range(edit.start_byte..edit.end_byte, &edit.replacement);
+        applied += 1;
+    }
+    Ok((working, applied, skipped))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +484,39 @@ mod tests {
             assert_eq!(rc, 1, "mode {mode} failed: {out} / {status}");
             assert!(status.contains("no_trap:1"), "missing no_trap:1: {status}");
         }
+    }
+
+    #[test]
+    fn fix_plan_and_mechanical_apply_modes_work() {
+        let mut_src = "pub fn bump(x: U64) -> U64 ! {} {\n    let mut y: U64 = x;\n    y\n}\n";
+        let (rc4, plan_json, st4) = run_snippet(mut_src, 4);
+        assert_eq!(rc4, 1, "unexpected fix plan rc: {plan_json} / {st4}");
+        assert!(
+            plan_json.contains("\"fix_kind\":\"mechanical\""),
+            "missing mechanical fix_kind: {plan_json}"
+        );
+        assert!(
+            plan_json.contains("machine_applicable"),
+            "missing machine_applicable: {plan_json}"
+        );
+        assert!(st4.contains("auto:"), "missing auto count: {st4}");
+
+        let (rc5, fixed, st5) = run_snippet(mut_src, 5);
+        assert_eq!(rc5, 1, "unexpected mechanical apply rc: {fixed} / {st5}");
+        assert!(
+            fixed.contains("let y: U64 = x;"),
+            "expected mut stripped: {fixed}"
+        );
+        assert!(st5.contains("FIXED"), "missing FIXED status: {st5}");
+        assert!(st5.contains("applied:1"), "expected applied:1: {st5}");
+
+        let leak = "extern fn log_tick(v: I64) -> I64 ! { Io };\npub fn leaky(v: I64) -> I64 ! {} {\n    log_tick(v)\n}\n";
+        let (rc_l4, leak_json, st_l4) = run_snippet(leak, 4);
+        assert_eq!(rc_l4, 2, "manual EFF_LEAK should return 2: {leak_json}");
+        assert!(st_l4.contains("manual:1"), "expected manual:1: {st_l4}");
+        let (rc_l5, _leak_out, st_l5) = run_snippet(leak, 5);
+        assert_eq!(rc_l5, 1, "apply should skip non-mechanical: {st_l5}");
+        assert!(st_l5.contains("skipped:1"), "expected skipped:1: {st_l5}");
     }
 
     #[test]
