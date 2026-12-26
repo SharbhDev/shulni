@@ -1888,6 +1888,8 @@ fn lookup_export<'a>(
             format!(
                 "Module '{target_mod}' has no item '{item_name}'. Hint: '{item_name}' is an effect name used in '! {{{item_name}}}', not an importable item; remove this 'use' import."
             )
+        } else if let Some(hint) = crate::guide::suggest_rust_only_stdlib_hint(item_name) {
+            format!("Module '{target_mod}' has no item '{item_name}'. {hint}")
         } else if let Some(path) = crate::guide::suggest_stdlib_import(item_name) {
             format!(
                 "Module '{target_mod}' has no item '{item_name}'. Hint: import it from '{path}'."

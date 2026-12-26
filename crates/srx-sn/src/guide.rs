@@ -1308,6 +1308,7 @@ pub fn suggest_unknown_ident_hint(name: &str) -> Option<String> {
             suggest_stdlib_import(root)
                 .map(|path| format!("Hint: add 'use {path}'."))
                 .or_else(|| suggest_stdlib_variant_hint(name))
+                .or_else(|| suggest_rust_only_stdlib_hint(name).map(str::to_owned))
         }
     }
 }
@@ -1468,10 +1469,82 @@ pub fn is_effect_symbol(name: &str) -> bool {
     REQUIRED_EFFECTS.contains(&name)
 }
 
+/// Returns an actionable hint when a non-generic builtin or stdlib type receives `<...>`.
+pub fn suggest_non_generic_type_hint(name: &str) -> Option<String> {
+    let base = name.rsplit("__").next().unwrap_or(name);
+    if matches!(
+        base,
+        "ArenaSlice"
+            | "FrameArena"
+            | "SlabPool"
+            | "Bytes"
+            | "LockGuard"
+            | "Unit"
+            | "Bool"
+            | "Str"
+            | "U8"
+            | "U16"
+            | "U32"
+            | "U64"
+            | "I8"
+            | "I16"
+            | "I32"
+            | "I64"
+            | "F32"
+            | "F64"
+            | "FrameArena256"
+            | "SlabPool16"
+            | "SpscRing16"
+            | "CoreReactor16"
+            | "BlockFfiPools"
+            | "EntropyHealth"
+            | "PqcEnvelopeHeader"
+            | "PqcSuiteMeta"
+            | "PqcVersionFloor"
+            | "SliceError"
+            | "LeaseError"
+            | "LeaseState"
+            | "TrapKind"
+            | "CryptoSuite"
+            | "TargetProfile"
+            | "CryptoError"
+            | "IdleWaitMode"
+            | "BlockPoolKind"
+            | "ReactorError"
+            | "RingError"
+            | "SiliconStepping"
+    ) {
+        Some(format!(
+            "Hint: '{base}' is non-generic; write '{base}' without '<...>' type parameters."
+        ))
+    } else {
+        None
+    }
+}
+
+/// Returns a hint when a Rust-only `sn-base`/`sn-sys` helper is referenced from `.sn`.
+pub fn suggest_rust_only_stdlib_hint(item: &str) -> Option<&'static str> {
+    match item {
+        "ct_eq_bytes" => Some(
+            "Hint: 'ct_eq_bytes' is a Rust host helper; in .sn use builtin 'ct_eq(a, b)' without any 'use' import.",
+        ),
+        "arr_get" | "slice_get" => Some(
+            "Hint: 'arr_get'/'slice_get' are Rust host helpers; in .sn index fixed arrays directly or use 'sn_base::slice::arena_read_byte'.",
+        ),
+        "ConditionedEntropy" | "Sha256" | "sha256_digest" => Some(
+            "Hint: this item is a Rust host helper; in .sn use 'sn_sys::entropy::EntropyHealth' and 'entropy_new'.",
+        ),
+        _ => None,
+    }
+}
+
 /// Returns an actionable hint for a call to an unknown function or path.
 pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
     if let Some(path) = suggest_stdlib_import(callee) {
         return Some(format!("Hint: add 'use {path}'."));
+    }
+    if let Some(hint) = suggest_rust_only_stdlib_hint(callee) {
+        return Some(hint.to_owned());
     }
     match callee {
         "Handle::invalid" => Some(

@@ -9425,6 +9425,36 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "pub fn bad_arr(x: [U8; N]) -> U32 ! {} { 0 }\n",
         "declare '<const N: U32>'",
     );
+    check_hint(
+        "non_generic_arena_slice",
+        "pub fn bad_gen(s: ArenaSlice<U8>) -> U32 ! {} { 0 }\n",
+        "is non-generic; write 'ArenaSlice' without '<...>' type parameters",
+    );
+    check_hint(
+        "rust_only_ct_eq_bytes_call",
+        "pub fn f(a: U32, b: U32) -> Bool ! {} { ct_eq_bytes(a, b) }\n",
+        "Rust host helper",
+    );
+    check_pkg_hint(
+        "non_generic_mangled_arena_slice",
+        "use sn_base::slice::ArenaSlice\npub fn bad_gen(s: ArenaSlice<U8>) -> U32 ! {} { 0 }\n",
+        "is non-generic; write 'ArenaSlice' without '<...>' type parameters",
+    );
+    check_pkg_hint(
+        "builtin_effect_pqc_kem",
+        "use sn_base::crypto::PqcKem\npub fn ok() -> U32 ! {} { 0 }\n",
+        "is an effect name",
+    );
+    check_pkg_hint(
+        "rust_only_ct_eq_bytes_use",
+        "use sn_base::crypto::ct_eq_bytes\npub fn ok() -> U32 ! {} { 0 }\n",
+        "Rust host helper",
+    );
+    check_pkg_hint(
+        "rust_only_arr_get_use",
+        "use sn_base::slice::arr_get\npub fn ok() -> U32 ! {} { 0 }\n",
+        "Rust host helpers",
+    );
     Ok(())
 }
 

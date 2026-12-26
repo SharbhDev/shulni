@@ -662,6 +662,89 @@ pub fn build_fix_plan(file: &str, src: &str) -> Vec<RepairItem> {
         });
     }
 
+    let bytes = src.as_bytes();
+    for u in &ast.uses {
+        let Some(first) = u.path.first().map(String::as_str) else {
+            continue;
+        };
+        if !matches!(first, "sn_base" | "sn_sys") {
+            continue;
+        }
+        let Some(last) = u.path.last().map(String::as_str) else {
+            continue;
+        };
+        if !((guide::is_builtin_symbol(last) && last != "ArenaSlice")
+            || guide::is_effect_symbol(last))
+        {
+            continue;
+        }
+        if u.span.start_byte > u.span.end_byte
+            || u.span.end_byte > bytes.len()
+            || !src.is_char_boundary(u.span.start_byte)
+            || !src.is_char_boundary(u.span.end_byte)
+        {
+            continue;
+        }
+        if u.is_pub || u.alias.is_some() {
+            continue;
+        }
+        let expected_path = u.path.join("::");
+        let mut line_start = u.span.start_byte;
+        while line_start > 0 && bytes[line_start - 1] != b'\n' {
+            line_start -= 1;
+        }
+        let prefix = &bytes[line_start..u.span.start_byte];
+        let trimmed_prefix = prefix
+            .iter()
+            .skip_while(|b| matches!(b, b' ' | b'\t'))
+            .copied()
+            .collect::<Vec<_>>();
+        if !matches!(trimmed_prefix.as_slice(), b"use " | b"use\t") {
+            continue;
+        }
+        let path_end = u.span.start_byte + expected_path.len();
+        if path_end > bytes.len() || &bytes[u.span.start_byte..path_end] != expected_path.as_bytes()
+        {
+            continue;
+        }
+        let mut line_end = path_end;
+        let mut trailing_ok = true;
+        while line_end < bytes.len() && bytes[line_end] != b'\n' {
+            let b = bytes[line_end];
+            if b == b'\r' {
+                line_end += 1;
+                break;
+            }
+            if !matches!(b, b' ' | b'\t' | b';') {
+                trailing_ok = false;
+                break;
+            }
+            line_end += 1;
+        }
+        if !trailing_ok {
+            continue;
+        }
+        if line_end < bytes.len() && bytes[line_end] == b'\n' {
+            line_end += 1;
+        }
+        repairs.push(RepairItem {
+            code: "MECH_BUILTIN_USE".to_owned(),
+            line: u.span.line,
+            col: u.span.col,
+            fn_name: String::new(),
+            handle: "@file".to_owned(),
+            fix_kind: FixKind::Mechanical,
+            action: "remove_builtin_use".to_owned(),
+            message: format!("Remove redundant 'use' import of built-in '{last}'."),
+            edits: vec![TextEdit {
+                start_byte: line_start,
+                end_byte: line_end,
+                replacement: String::new(),
+                applicability: "machine_applicable",
+            }],
+        });
+    }
+
     if let Err(errs) = ir::lower_and_check(&ast, src) {
         for d in errs {
             let handle = ast
@@ -1012,5 +1095,32 @@ mod inspect_hardening_tests {
         assert!(ok);
         assert!(!json.contains("ghp_1234567890abcdefghijklmnop"));
         assert!(json.contains("[REDACTED"));
+    }
+
+    #[test]
+    fn apply_mechanical_fixes_removes_builtin_and_effect_uses_preserving_stdlib_items()
+    -> Result<(), String> {
+        let src = "\
+use sn_base::crypto::ct_eq
+use sn_base::Handle
+use sn_base::crypto::PqcKem
+use sn_base::slice::Unit
+use sn_base::slice::ArenaSlice
+use sn_base::math::trap_add_u64
+
+pub fn ok() -> U32 ! {} {
+    0
+}
+";
+        let (fixed, applied, _skipped) = apply_mechanical_fixes("uses.sn", src)?;
+        assert!(applied >= 4, "expected >= 4 edits, got {applied}");
+        assert!(!fixed.contains("use sn_base::crypto::ct_eq"));
+        assert!(!fixed.contains("use sn_base::Handle"));
+        assert!(!fixed.contains("use sn_base::crypto::PqcKem"));
+        assert!(!fixed.contains("use sn_base::slice::Unit"));
+        assert!(fixed.contains("use sn_base::slice::ArenaSlice"));
+        assert!(fixed.contains("use sn_base::math::trap_add_u64"));
+        assert!(fixed.contains("pub fn ok() -> U32 ! {} {"));
+        Ok(())
     }
 }

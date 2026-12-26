@@ -495,11 +495,15 @@ impl<'a> MonoCtx<'a> {
                     let concrete = self.instantiate_enum(e_decl, &resolved_args, span, depth + 1);
                     return Ty::Named(concrete);
                 }
+                let msg = match crate::guide::suggest_non_generic_type_hint(name) {
+                    Some(hint) => format!("Unknown generic type '{name}'. {hint}"),
+                    None => format!("Unknown generic type '{name}'."),
+                };
                 self.errs.push(mono_diag(
                     "GEN_UNRESOLVED_TYPE",
                     self.file,
                     span,
-                    format!("Unknown generic type '{name}'."),
+                    msg,
                     FixKind::Mechanical,
                 ));
                 ty.clone()
