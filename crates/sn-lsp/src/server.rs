@@ -278,6 +278,14 @@ impl LspServer {
                             ("referencesProvider", Json::Bool(true)),
                             ("documentFormattingProvider", Json::Bool(true)),
                             ("codeActionProvider", Json::Bool(true)),
+                            (
+                                "documentLinkProvider",
+                                Json::obj([("resolveProvider", Json::Bool(false))]),
+                            ),
+                            (
+                                "codeLensProvider",
+                                Json::obj([("resolveProvider", Json::Bool(false))]),
+                            ),
                             ("inlayHintProvider", Json::Bool(true)),
                             (
                                 "signatureHelpProvider",
@@ -679,6 +687,22 @@ impl LspServer {
                 let res = extract_uri(params)
                     .and_then(|u| self.docs.get(u))
                     .map(|d| analysis::selection_ranges_json(d, &positions))
+                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                reply_ok(id, res)
+            }
+            "textDocument/documentLink" => {
+                let scope = self.workspace_scope();
+                let res = extract_uri(params)
+                    .and_then(|u| self.docs.get(u))
+                    .map(|d| analysis::document_links_in_scope_json(d, scope))
+                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                reply_ok(id, res)
+            }
+            "textDocument/codeLens" => {
+                let scope = self.workspace_scope();
+                let res = extract_uri(params)
+                    .and_then(|u| self.docs.get(u))
+                    .map(|d| analysis::code_lens_in_scope_json(d, scope))
                     .unwrap_or_else(|| Json::Array(Vec::new()));
                 reply_ok(id, res)
             }

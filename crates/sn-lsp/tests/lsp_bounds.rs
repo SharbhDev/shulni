@@ -286,3 +286,40 @@ fn implementation_and_selection_range_enforce_caps() {
         Some(MAX_SELECTION_RANGE_POSITIONS)
     );
 }
+
+#[test]
+fn document_link_and_code_lens_enforce_caps() {
+    use sn_lsp::analysis::{MAX_CODE_LENSES, MAX_DOCUMENT_LINKS};
+    use sn_lsp::text_pos::PositionEncoding;
+    use sn_lsp::workspace::WorkspaceScope;
+
+    let helper_uri = "file:///tmp/helper.sn".to_owned();
+    let helper_doc = analysis::analyze_document(
+        &helper_uri,
+        1,
+        "pub fn item() -> U32 ! {} { 1 }\n".to_owned(),
+        TargetProfile::HostOsSlab,
+    );
+    let mut main_src = String::new();
+    for i in 0..(MAX_DOCUMENT_LINKS + 30) {
+        main_src.push_str(&format!("use helper::item as u{i}\n"));
+    }
+    for i in 0..(MAX_CODE_LENSES + 30) {
+        main_src.push_str(&format!("pub fn f{i}() -> U32 ! {{}} {{ {i} }}\n"));
+    }
+    let main_uri = "file:///tmp/sn-lsp-dl-main.sn".to_owned();
+    let main_doc = analysis::analyze_document(&main_uri, 1, main_src, TargetProfile::HostOsSlab);
+    let mut open_docs = BTreeMap::new();
+    open_docs.insert(helper_uri, helper_doc);
+    open_docs.insert(main_uri, main_doc.clone());
+    let scope = WorkspaceScope {
+        open_docs: &open_docs,
+        workspace_root: None,
+        depot_dir: None,
+        position_encoding: PositionEncoding::default(),
+    };
+    let links = analysis::document_links_in_scope_json(&main_doc, scope);
+    assert_eq!(links.as_array().map(|a| a.len()), Some(MAX_DOCUMENT_LINKS));
+    let lenses = analysis::code_lens_in_scope_json(&main_doc, scope);
+    assert_eq!(lenses.as_array().map(|a| a.len()), Some(MAX_CODE_LENSES));
+}

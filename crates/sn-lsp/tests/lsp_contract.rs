@@ -90,6 +90,18 @@ fn lsp_lifecycle_initialize_diagnostics_hover_symbols_definition_formatting_and_
         caps.get("codeActionProvider").and_then(Json::as_bool),
         Some(true)
     );
+    assert_eq!(
+        caps.get("documentLinkProvider")
+            .and_then(|d| d.get("resolveProvider"))
+            .and_then(Json::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        caps.get("codeLensProvider")
+            .and_then(|c| c.get("resolveProvider"))
+            .and_then(Json::as_bool),
+        Some(false)
+    );
     assert!(caps.get("completionProvider").is_some());
 
     // Open an intentionally unformatted valid .sn module (unsorted effects, extra spaces).
@@ -2876,6 +2888,230 @@ impl H for SafeHash {
     assert!(
         depth >= 4,
         "expected nested selectionRange depth >= 4, got {depth}"
+    );
+
+    let _ = fs::remove_dir_all(&pkg_dir);
+    Ok(())
+}
+
+#[test]
+fn lsp_multifile_document_link_and_code_lens() -> Result<(), String> {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pkg_dir = std::env::temp_dir().join(format!("sn-lsp-dl-cl-{}-{nanos}", std::process::id()));
+    let src_dir = pkg_dir.join("src");
+    fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+    fs::write(
+        pkg_dir.join("sn.toml"),
+        "[package]\nname = \"dl_demo\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let types_path = src_dir.join("types.sn");
+    let types_src = "\
+pub struct Config {
+    limit: U32,
+}
+
+pub interface Hasher {
+    fn finish(x: U32) -> U32 ! {}
+}
+";
+    let helper_path = src_dir.join("helper.sn");
+    let helper_src = "\
+use types::Config
+use types::Hasher
+
+impl Hasher for Config {
+    pub fn finish(x: U32) -> U32 ! {} {
+        x + 1
+    }
+}
+
+pub fn compute(c: &Config) -> U32 ! {} {
+    c.limit + 1
+}
+
+fn unused_helper() -> U32 ! {} {
+    0
+}
+";
+    let lib_path = src_dir.join("lib.sn");
+    let lib_src = "\
+use types::Config
+use helper::compute as run_compute
+use missing_mod::nope
+
+pub fn entry(c: &Config) -> U32 ! {} {
+    run_compute(c)
+}
+";
+    let impl2_path = src_dir.join("impl2.sn");
+    let impl2_src = "\
+use types::Hasher
+
+pub struct Alt {
+    v: U32,
+}
+
+impl Hasher for Alt {
+    pub fn finish(x: U32) -> U32 ! {} {
+        x + 2
+    }
+}
+";
+    for (p, s) in [
+        (&types_path, types_src),
+        (&helper_path, helper_src),
+        (&lib_path, lib_src),
+        (&impl2_path, impl2_src),
+    ] {
+        fs::write(p, s).map_err(|e| e.to_string())?;
+    }
+
+    let types_uri = sn_lsp::workspace::path_to_file_uri(&types_path);
+    let helper_uri = sn_lsp::workspace::path_to_file_uri(&helper_path);
+    let lib_uri = sn_lsp::workspace::path_to_file_uri(&lib_path);
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        (
+            "params",
+            Json::obj([
+                ("rootUri", Json::s(format!("file://{}", pkg_dir.display()))),
+                ("capabilities", Json::obj([])),
+            ]),
+        ),
+    ])));
+    for (uri, text) in [
+        (&types_uri, types_src),
+        (&helper_uri, helper_src),
+        (&lib_uri, lib_src),
+    ] {
+        server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("method", Json::s("textDocument/didOpen")),
+            (
+                "params",
+                Json::obj([(
+                    "textDocument",
+                    Json::obj([
+                        ("uri", Json::s(uri)),
+                        ("version", Json::Number(1)),
+                        ("text", Json::s(text)),
+                    ]),
+                )]),
+            ),
+        ])));
+    }
+
+    // documentLink on lib.sn returns links for types.sn and helper.sn only (skips missing_mod).
+    let dl_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(2)),
+            ("method", Json::s("textDocument/documentLink")),
+            (
+                "params",
+                Json::obj([("textDocument", Json::obj([("uri", Json::s(&lib_uri))]))]),
+            ),
+        ])))[0],
+    )?;
+    let links = dl_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing documentLink array")?;
+    assert_eq!(links.len(), 2);
+    assert_eq!(
+        links[0].get("target").and_then(Json::as_str),
+        Some(types_uri.as_str())
+    );
+    assert_eq!(
+        links[1].get("target").and_then(Json::as_str),
+        Some(helper_uri.as_str())
+    );
+    assert_eq!(
+        links[0]
+            .get("range")
+            .and_then(|r| r.get("start"))
+            .and_then(|s| s.get("character"))
+            .and_then(Json::as_i64),
+        Some(4)
+    );
+    assert_eq!(
+        links[0]
+            .get("range")
+            .and_then(|r| r.get("end"))
+            .and_then(|e| e.get("character"))
+            .and_then(Json::as_i64),
+        Some(17)
+    );
+
+    let get_lenses = |srv: &mut LspServer, id: i64, uri: &str| -> Result<Vec<Json>, String> {
+        let resp = json::parse_json(
+            &srv.handle_message(&json::to_json_string(&Json::obj([
+                ("jsonrpc", Json::s("2.0")),
+                ("id", Json::Number(id)),
+                ("method", Json::s("textDocument/codeLens")),
+                (
+                    "params",
+                    Json::obj([("textDocument", Json::obj([("uri", Json::s(uri))]))]),
+                ),
+            ])))[0],
+        )?;
+        Ok(resp
+            .get("result")
+            .and_then(Json::as_array)
+            .unwrap_or(&[])
+            .to_vec())
+    };
+    let titles = |lenses: &[Json]| -> Vec<String> {
+        lenses
+            .iter()
+            .filter_map(|l| l.get("command")?.get("title")?.as_str().map(str::to_owned))
+            .collect()
+    };
+
+    // codeLens on helper.sn: `compute` has 1 caller (via alias), `unused_helper` has 0 callers.
+    let helper_lenses = get_lenses(&mut server, 3, &helper_uri)?;
+    let helper_titles = titles(&helper_lenses);
+    assert!(
+        helper_titles.iter().any(|t| t == "1 caller")
+            && helper_titles.iter().any(|t| t == "0 callers"),
+        "unexpected helper.sn lenses: {helper_titles:?}"
+    );
+
+    // codeLens on types.sn: `Config` has 1 implementation, `Hasher` has 2 implementations.
+    let types_lenses = get_lenses(&mut server, 4, &types_uri)?;
+    let types_titles = titles(&types_lenses);
+    assert!(
+        types_titles.iter().any(|t| t == "1 implementation")
+            && types_titles.iter().any(|t| t == "2 implementations"),
+        "unexpected types.sn lenses: {types_titles:?}"
+    );
+    let iface_lens = types_lenses
+        .iter()
+        .find(|l| {
+            l.get("command")
+                .and_then(|c| c.get("title"))
+                .and_then(Json::as_str)
+                == Some("2 implementations")
+        })
+        .ok_or("missing 2 implementations lens")?;
+    assert_eq!(
+        iface_lens
+            .get("command")
+            .and_then(|c| c.get("command"))
+            .and_then(Json::as_str),
+        Some("sn-lsp.showImplementations")
     );
 
     let _ = fs::remove_dir_all(&pkg_dir);

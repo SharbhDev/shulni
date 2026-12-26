@@ -372,3 +372,88 @@ fn type_definition_and_call_hierarchy_follow_negotiated_position_encoding() -> R
     }
     Ok(())
 }
+
+#[test]
+fn code_lens_follows_negotiated_position_encoding() -> Result<(), String> {
+    // Non-ASCII const literal precedes `pub fn entry` on line 0.
+    let src = "const _S: Str = \"é😀\"; pub fn entry() -> I32 ! {} { 1 }\n";
+    let uri = "file:///tmp/sn-lsp-cl-pos.sn";
+    // Prefix `const _S: Str = "` = 17 ASCII, `é` = 1/2 (u16/u8), `😀` = 2/4, `"; pub fn ` = 10 ASCII.
+    for (offered, expected_enc, expected_col) in
+        [(&[][..], "utf-16", 30), (&["utf-8"][..], "utf-8", 33)]
+    {
+        let mut server = LspServer::new(TargetProfile::HostOsSlab);
+        let capabilities = if offered.is_empty() {
+            Json::obj([])
+        } else {
+            Json::obj([(
+                "general",
+                Json::obj([(
+                    "positionEncodings",
+                    Json::Array(offered.iter().map(|e| Json::s(*e)).collect()),
+                )]),
+            )])
+        };
+        let init = send(
+            &mut server,
+            &request(1, "initialize", Json::obj([("capabilities", capabilities)])),
+        )?;
+        assert_eq!(
+            init.first()
+                .and_then(|r| {
+                    r.get("result")?
+                        .get("capabilities")?
+                        .get("positionEncoding")
+                })
+                .and_then(Json::as_str),
+            Some(expected_enc)
+        );
+        send(
+            &mut server,
+            &Json::obj([
+                ("jsonrpc", Json::s("2.0")),
+                ("method", Json::s("textDocument/didOpen")),
+                (
+                    "params",
+                    Json::obj([(
+                        "textDocument",
+                        Json::obj([
+                            ("uri", Json::s(uri)),
+                            ("version", Json::Number(1)),
+                            ("text", Json::s(src)),
+                        ]),
+                    )]),
+                ),
+            ]),
+        )?;
+        let res = send(
+            &mut server,
+            &request(
+                2,
+                "textDocument/codeLens",
+                Json::obj([("textDocument", Json::obj([("uri", Json::s(uri))]))]),
+            ),
+        )?;
+        let lens = res
+            .first()
+            .and_then(|r| r.get("result")?.as_array()?.first())
+            .ok_or("missing codeLens item")?;
+        assert_eq!(
+            lens.get("range")
+                .and_then(|r| r.get("start"))
+                .and_then(|s| s.get("character"))
+                .and_then(Json::as_i64),
+            Some(expected_col)
+        );
+        assert_eq!(
+            lens.get("command")
+                .and_then(|c| c.get("arguments"))
+                .and_then(Json::as_array)
+                .and_then(|a| a.get(1))
+                .and_then(|p| p.get("character"))
+                .and_then(Json::as_i64),
+            Some(expected_col)
+        );
+    }
+    Ok(())
+}

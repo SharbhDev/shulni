@@ -3912,3 +3912,286 @@ pub fn selection_ranges_json(doc: &DocumentState, positions: &[(usize, usize)]) 
 
     Json::Array(out)
 }
+
+/// Maximum links returned by `textDocument/documentLink`.
+pub const MAX_DOCUMENT_LINKS: usize = 256;
+
+/// Maximum lenses returned by `textDocument/codeLens`.
+pub const MAX_CODE_LENSES: usize = 256;
+
+/// Renders LSP `DocumentLink[]` for `textDocument/documentLink` across `open_docs` and `workspace_root`.
+pub fn document_links_json(
+    doc: &DocumentState,
+    open_docs: &BTreeMap<String, DocumentState>,
+    workspace_root: Option<&Path>,
+) -> Json {
+    document_links_in_scope_json(
+        doc,
+        WorkspaceScope {
+            open_docs,
+            workspace_root,
+            depot_dir: None,
+            position_encoding: doc.position_encoding,
+        },
+    )
+}
+
+/// Renders LSP `DocumentLink[]` for `use` imports across `scope` (including offline depot).
+pub fn document_links_in_scope_json(doc: &DocumentState, scope: WorkspaceScope<'_>) -> Json {
+    let Some(ast) = &doc.ast else {
+        return Json::Array(Vec::new());
+    };
+    let ws = build_safe_workspace_map(Some(doc), scope);
+    let index = LineIndex::new(&doc.text, scope.position_encoding);
+    let mut links = Vec::new();
+    for u in &ast.uses {
+        if links.len() >= MAX_DOCUMENT_LINKS {
+            break;
+        }
+        if u.path.len() < 2 {
+            continue;
+        }
+        let Some((target_path, _)) = ws
+            .sources
+            .iter()
+            .find(|(path, _)| path_matches_use_hint(path, u))
+        else {
+            continue;
+        };
+        let target_uri = ws
+            .path_to_uri
+            .get(target_path)
+            .cloned()
+            .unwrap_or_else(|| workspace::path_to_file_uri(target_path));
+        let joined = u.path.join("::");
+        let span = if doc
+            .text
+            .get(u.span.start_byte..u.span.start_byte.saturating_add(joined.len()))
+            == Some(joined.as_str())
+        {
+            Span::with_bytes(
+                u.span.line,
+                u.span.col,
+                u.span.line,
+                u.span.start_byte,
+                u.span.start_byte.saturating_add(joined.len()),
+            )
+        } else {
+            u.span
+        };
+        let (sl, sc, el, ec) = index.range(span);
+        let tooltip = format!(
+            "Open {}",
+            target_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&joined)
+        );
+        links.push(Json::obj([
+            ("range", lsp_range_json(sl, sc, el, ec)),
+            ("target", Json::s(target_uri)),
+            ("tooltip", Json::s(tooltip)),
+        ]));
+    }
+    Json::Array(links)
+}
+
+/// Renders LSP `CodeLens[]` for `textDocument/codeLens` across `open_docs` and `workspace_root`.
+pub fn code_lens_json(
+    doc: &DocumentState,
+    open_docs: &BTreeMap<String, DocumentState>,
+    workspace_root: Option<&Path>,
+) -> Json {
+    code_lens_in_scope_json(
+        doc,
+        WorkspaceScope {
+            open_docs,
+            workspace_root,
+            depot_dir: None,
+            position_encoding: doc.position_encoding,
+        },
+    )
+}
+
+/// Renders LSP `CodeLens[]` showing caller and implementation counts across `scope`.
+pub fn code_lens_in_scope_json(doc: &DocumentState, scope: WorkspaceScope<'_>) -> Json {
+    let Some(doc_ast) = &doc.ast else {
+        return Json::Array(Vec::new());
+    };
+    let ws = build_safe_workspace_map(Some(doc), scope);
+    let doc_norm = workspace::normalize_path(Path::new(&doc.path));
+    let doc_stem = doc_norm
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::to_owned);
+    let index = LineIndex::new(&doc.text, scope.position_encoding);
+
+    let mut parsed: Vec<(PathBuf, Module)> = Vec::new();
+    for (path, text) in &ws.sources {
+        if let Ok(ast) = frontend::parse_module(&path.display().to_string(), text) {
+            parsed.push((path.clone(), ast));
+        }
+    }
+
+    let mut iface_impl_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut type_impl_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, m_ast) in &parsed {
+        for im in &m_ast.impls {
+            let iface_canon = resolve_use_canon_name(m_ast, &im.interface_name);
+            *iface_impl_counts.entry(iface_canon).or_insert(0) += 1;
+            if let Some(t) = extract_named_type(&im.target_ty) {
+                let type_canon = resolve_use_canon_name(m_ast, t);
+                *type_impl_counts.entry(type_canon).or_insert(0) += 1;
+            }
+        }
+    }
+
+    let mut caller_entries: Vec<(&PathBuf, &Module, BTreeSet<String>)> = Vec::new();
+    for (caller_path, caller_ast) in &parsed {
+        for caller_fn in caller_ast
+            .functions
+            .iter()
+            .chain(caller_ast.impls.iter().flat_map(|im| im.methods.iter()))
+        {
+            let called: BTreeSet<String> = collect_calls_in_fn(caller_fn)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            if !called.is_empty() {
+                caller_entries.push((caller_path, caller_ast, called));
+            }
+        }
+    }
+
+    let count_callers = |target_name: &str, is_pub: bool| -> usize {
+        let qualified = doc_stem.as_deref().map(|s| format!("{s}::{target_name}"));
+        let mut count = 0usize;
+        for (caller_path, caller_ast, called) in &caller_entries {
+            if **caller_path == doc_norm {
+                if called.contains(target_name) {
+                    count += 1;
+                }
+                continue;
+            }
+            let mut matched = false;
+            for u in &caller_ast.uses {
+                if u.path.last().map(String::as_str) == Some(target_name)
+                    && (u.path.len() < 2
+                        || doc_stem
+                            .as_deref()
+                            .is_none_or(|st| u.path[u.path.len() - 2] == st))
+                {
+                    let local = u.alias.as_deref().unwrap_or(target_name);
+                    if called.contains(local) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if !matched && let Some(q) = &qualified {
+                matched = called.contains(q);
+            }
+            if !matched && is_pub && find_local_callable(caller_ast, target_name).is_none() {
+                matched = called.contains(target_name);
+            }
+            if matched {
+                count += 1;
+            }
+        }
+        count
+    };
+
+    let mut lenses: Vec<((u32, u32, String), Json)> = Vec::new();
+    let push_impl_lens =
+        |out: &mut Vec<((u32, u32, String), Json)>, name: &str, span: Span, count: usize| {
+            let title = if count == 1 {
+                "1 implementation".to_owned()
+            } else {
+                format!("{count} implementations")
+            };
+            let (sl, sc, el, ec) = index.range(span);
+            let name_len = u32::try_from(name.len()).unwrap_or(0);
+            let end_col = if el == sl {
+                sc.saturating_add(name_len).min(ec)
+            } else {
+                sc.saturating_add(name_len)
+            };
+            let lens = Json::obj([
+                ("range", lsp_range_json(sl, sc, sl, end_col)),
+                (
+                    "command",
+                    Json::obj([
+                        ("title", Json::s(title.clone())),
+                        ("command", Json::s("sn-lsp.showImplementations")),
+                        (
+                            "arguments",
+                            Json::Array(vec![
+                                Json::s(doc.uri.clone()),
+                                Json::obj([
+                                    ("line", Json::Number(i64::from(sl))),
+                                    ("character", Json::Number(i64::from(sc))),
+                                ]),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ]);
+            out.push(((sl, sc, title), lens));
+        };
+
+    for iface in &doc_ast.interfaces {
+        let count = iface_impl_counts.get(&iface.name).copied().unwrap_or(0);
+        push_impl_lens(&mut lenses, &iface.name, iface.span, count);
+    }
+    for s in &doc_ast.structs {
+        let count = type_impl_counts.get(&s.name).copied().unwrap_or(0);
+        if count > 0 {
+            push_impl_lens(&mut lenses, &s.name, s.span, count);
+        }
+    }
+    for e in &doc_ast.enums {
+        let count = type_impl_counts.get(&e.name).copied().unwrap_or(0);
+        if count > 0 {
+            push_impl_lens(&mut lenses, &e.name, e.span, count);
+        }
+    }
+    for f in doc_ast
+        .functions
+        .iter()
+        .chain(doc_ast.impls.iter().flat_map(|im| im.methods.iter()))
+    {
+        let count = count_callers(&f.name, f.is_pub);
+        let title = if count == 1 {
+            "1 caller".to_owned()
+        } else {
+            format!("{count} callers")
+        };
+        let (ssl, ssc, sel, sec) =
+            callable_selection_range(&doc.text, &f.name, f.span, scope.position_encoding);
+        let lens = Json::obj([
+            ("range", lsp_range_json(ssl, ssc, sel, sec)),
+            (
+                "command",
+                Json::obj([
+                    ("title", Json::s(title.clone())),
+                    ("command", Json::s("sn-lsp.showReferences")),
+                    (
+                        "arguments",
+                        Json::Array(vec![
+                            Json::s(doc.uri.clone()),
+                            Json::obj([
+                                ("line", Json::Number(i64::from(ssl))),
+                                ("character", Json::Number(i64::from(ssc))),
+                            ]),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]);
+        lenses.push(((ssl, ssc, title), lens));
+    }
+
+    lenses.sort_by(|a, b| a.0.cmp(&b.0));
+    lenses.truncate(MAX_CODE_LENSES);
+    Json::Array(lenses.into_iter().map(|(_, lens)| lens).collect())
+}
