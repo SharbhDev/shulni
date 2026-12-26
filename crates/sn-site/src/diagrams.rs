@@ -280,20 +280,21 @@ pub fn compile_mermaid_layout(src: &str) -> Option<(Vec<LayoutRect>, String)> {
     for (idx, &l) in layer.iter().enumerate() {
         by_layer[l].push(idx);
     }
+    by_layer.retain(|g| !g.is_empty());
 
     let gap_x = 34usize;
     let gap_y = 42usize;
     let pad = 28usize;
-    let max_line_chars = if is_lr { 24 } else { 32 };
+    let max_line_chars = if is_lr { 26 } else { 32 };
     let wrapped_labels: Vec<Vec<String>> = nodes
         .iter()
-        .map(|(_, lbl)| wrap_node_label(lbl, max_line_chars, 3))
+        .map(|(_, lbl)| wrap_node_label(lbl, max_line_chars, 4))
         .collect();
     let heights: Vec<usize> = wrapped_labels
         .iter()
         .map(|lines| (24 + lines.len() * 16).max(44))
         .collect();
-    let max_w = if is_lr { 280 } else { 340 };
+    let max_w = if is_lr { 300 } else { 340 };
     let widths: Vec<usize> = wrapped_labels
         .iter()
         .map(|lines| {
@@ -670,7 +671,20 @@ fn truncate_label(s: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod bidi_control_tests {
-    use super::sanitize_mermaid_block;
+    use super::{compile_mermaid_layout, sanitize_mermaid_block};
+
+    #[test]
+    fn cyclic_lr_compacts_empty_layers_to_pad() {
+        let src = "flowchart LR\nA[Start] --> B[Middle]\nB --> C[End]\nC --> A\n";
+        let Some((rects, _svg)) = compile_mermaid_layout(src) else {
+            panic!("should compile cyclic LR flowchart");
+        };
+        let min_x = rects.iter().map(|r| r.x).min().unwrap_or(usize::MAX);
+        assert_eq!(
+            min_x, 28,
+            "leftmost node must sit at pad=28 with no empty columns"
+        );
+    }
 
     #[test]
     fn sanitize_mermaid_block_strips_bidi_bom_and_c1_control_lines() {
