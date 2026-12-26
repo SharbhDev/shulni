@@ -902,6 +902,10 @@ struct FnEmitter<'a, 'b> {
     frame_size: u32,
     next_local: u32,
     extra_locals: Vec<ValType>,
+    free_i32: Vec<u32>,
+    free_i64: Vec<u32>,
+    free_f32: Vec<u32>,
+    free_f64: Vec<u32>,
     scopes: Vec<BTreeMap<String, LocalBinding>>,
     label_depth: u32,
     loop_stack: Vec<LoopFrame>,
@@ -937,6 +941,25 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         self.next_local += 1;
         self.extra_locals.push(vt);
         idx
+    }
+
+    fn alloc_temp(&mut self, vt: ValType) -> u32 {
+        let reused = match vt {
+            ValType::I32 => self.free_i32.pop(),
+            ValType::I64 => self.free_i64.pop(),
+            ValType::F32 => self.free_f32.pop(),
+            ValType::F64 => self.free_f64.pop(),
+        };
+        reused.unwrap_or_else(|| self.alloc_local(vt))
+    }
+
+    fn free_temp(&mut self, vt: ValType, idx: u32) {
+        match vt {
+            ValType::I32 => self.free_i32.push(idx),
+            ValType::I64 => self.free_i64.push(idx),
+            ValType::F32 => self.free_f32.push(idx),
+            ValType::F64 => self.free_f64.push(idx),
+        }
     }
 
     fn alloc_frame_slot(&mut self, size: usize, align: usize) -> u32 {
@@ -1011,6 +1034,11 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
 
     fn emit_local_set(&mut self, idx: u32) {
         self.code.push(0x21);
+        write_uleb128(&mut self.code, u64::from(idx));
+    }
+
+    fn emit_local_tee(&mut self, idx: u32) {
+        self.code.push(0x22);
         write_uleb128(&mut self.code, u64::from(idx));
     }
 
@@ -1203,7 +1231,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         let mut off = 0usize;
         if bytes >= 64 {
             let words_end = (bytes / 8) * 8;
-            let idx_l = self.alloc_local(ValType::I32);
+            let idx_l = self.alloc_temp(ValType::I32);
             self.emit_i32_const(0);
             self.emit_local_set(idx_l);
             self.code.push(0x03); // loop
@@ -1223,13 +1251,13 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             self.emit_local_get(idx_l);
             self.emit_i32_const(8);
             self.code.push(0x6A); // i32.add
-            self.emit_local_set(idx_l);
-            self.emit_local_get(idx_l);
+            self.emit_local_tee(idx_l);
             self.emit_i32_const(i32::try_from(words_end).unwrap_or(0));
             self.code.push(0x49); // i32.lt_u
             self.code.push(0x0D); // br_if
             self.code.push(0x00); // depth 0
             self.code.push(0x0B); // end
+            self.free_temp(ValType::I32, idx_l);
             off = words_end;
         }
         while off + 8 <= bytes {
@@ -1271,7 +1299,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         let mut off = 0usize;
         if bytes >= 64 {
             let words_end = (bytes / 8) * 8;
-            let idx_l = self.alloc_local(ValType::I32);
+            let idx_l = self.alloc_temp(ValType::I32);
             self.emit_i32_const(0);
             self.emit_local_set(idx_l);
             self.code.push(0x03); // loop
@@ -1286,13 +1314,13 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             self.emit_local_get(idx_l);
             self.emit_i32_const(8);
             self.code.push(0x6A); // i32.add
-            self.emit_local_set(idx_l);
-            self.emit_local_get(idx_l);
+            self.emit_local_tee(idx_l);
             self.emit_i32_const(i32::try_from(words_end).unwrap_or(0));
             self.code.push(0x49); // i32.lt_u
             self.code.push(0x0D); // br_if
             self.code.push(0x00); // depth 0
             self.code.push(0x0B); // end
+            self.free_temp(ValType::I32, idx_l);
             off = words_end;
         }
         while off + 8 <= bytes {
@@ -1302,6 +1330,14 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             write_uleb128(&mut self.code, 0);
             write_uleb128(&mut self.code, u64::try_from(off).unwrap_or(0));
             off += 8;
+        }
+        while off + 4 <= bytes {
+            self.emit_local_get(dst_local);
+            self.emit_i32_const(0);
+            self.code.push(0x36); // i32.store
+            write_uleb128(&mut self.code, 0);
+            write_uleb128(&mut self.code, u64::try_from(off).unwrap_or(0));
+            off += 4;
         }
         while off < bytes {
             self.emit_local_get(dst_local);
@@ -1480,10 +1516,11 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         }
 
         if let Some(sret) = self.sret_local {
-            let src_tmp = self.alloc_local(ValType::I32);
+            let src_tmp = self.alloc_temp(ValType::I32);
             self.emit_local_set(src_tmp);
             let (sz, _) = self.mod_ctx.layout_of(&self.ret_ty);
             self.emit_memcpy(sret, src_tmp, sz);
+            self.free_temp(ValType::I32, src_tmp);
             self.emit_epilogue_restore_sp();
             self.code.push(0x0F); // return
             return;
@@ -1497,10 +1534,11 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         } else {
             if self.sp_local.is_some() {
                 let vt = self.mod_ctx.val_type(&self.ret_ty).unwrap_or(ValType::I64);
-                let tmp = self.alloc_local(vt);
+                let tmp = self.alloc_temp(vt);
                 self.emit_local_set(tmp);
                 self.emit_epilogue_restore_sp();
                 self.emit_local_get(tmp);
+                self.free_temp(vt, tmp);
             }
             self.code.push(0x0F); // return
         }
@@ -1512,10 +1550,11 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             self.emit_coerce(val_ty, &self.ret_ty.clone());
         }
         if let Some(sret) = self.sret_local {
-            let src_tmp = self.alloc_local(ValType::I32);
+            let src_tmp = self.alloc_temp(ValType::I32);
             self.emit_local_set(src_tmp);
             let (sz, _) = self.mod_ctx.layout_of(&self.ret_ty);
             self.emit_memcpy(sret, src_tmp, sz);
+            self.free_temp(ValType::I32, src_tmp);
             self.emit_epilogue_restore_sp();
             self.code.push(0x0F); // return
             return;
@@ -1529,10 +1568,11 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         } else {
             if self.sp_local.is_some() {
                 let vt = self.mod_ctx.val_type(&self.ret_ty).unwrap_or(ValType::I64);
-                let tmp = self.alloc_local(vt);
+                let tmp = self.alloc_temp(vt);
                 self.emit_local_set(tmp);
                 self.emit_epilogue_restore_sp();
                 self.emit_local_get(tmp);
+                self.free_temp(vt, tmp);
             }
             self.code.push(0x0F); // return
         }
@@ -1588,14 +1628,56 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         self.scopes.pop();
     }
 
-    fn emit_bounds_check(&mut self, idx_local: u32, len: usize) {
-        self.emit_local_get(idx_local);
-        self.emit_i64_const(i64::try_from(len).unwrap_or(0));
-        self.code.push(0x5A); // i64.ge_u
-        self.code.push(0x04); // if void
-        self.code.push(0x40);
-        self.code.push(0x00); // unreachable
-        self.code.push(0x0B); // end
+    fn emit_checked_index_i32(&mut self, index: &Expr, arr_len: usize) {
+        if let Expr::Ident(vname, _) = index
+            && let Some(b) = self.lookup(vname)
+            && !matches!(b.ty, IrTy::Ref { .. })
+            && Self::is_unsigned_i32_ty(&b.ty)
+            && let Ok(len32) = u32::try_from(arr_len)
+        {
+            self.emit_local_get(b.local_idx);
+            self.emit_i32_const(len32 as i32);
+            self.code.push(0x4F); // i32.ge_u
+            self.code.push(0x04); // if void
+            self.code.push(0x40);
+            self.code.push(0x00); // unreachable
+            self.code.push(0x0B); // end
+            self.emit_local_get(b.local_idx);
+            return;
+        }
+        let idx_ty = self.lower_expr(index);
+        if self.is_expr_in_bounds(index, &idx_ty, arr_len) {
+            if !Self::is_unsigned_i32_ty(&idx_ty) {
+                self.emit_widen_to_i64(&idx_ty);
+                self.code.push(0xA7); // i32.wrap_i64
+            }
+        } else if Self::is_unsigned_i32_ty(&idx_ty)
+            && let Ok(len32) = u32::try_from(arr_len)
+        {
+            let idx_l = self.alloc_temp(ValType::I32);
+            self.emit_local_tee(idx_l);
+            self.emit_i32_const(len32 as i32);
+            self.code.push(0x4F); // i32.ge_u
+            self.code.push(0x04); // if void
+            self.code.push(0x40);
+            self.code.push(0x00); // unreachable
+            self.code.push(0x0B); // end
+            self.emit_local_get(idx_l);
+            self.free_temp(ValType::I32, idx_l);
+        } else {
+            self.emit_widen_to_i64(&idx_ty);
+            let idx_l = self.alloc_temp(ValType::I64);
+            self.emit_local_tee(idx_l);
+            self.emit_i64_const(i64::try_from(arr_len).unwrap_or(0));
+            self.code.push(0x5A); // i64.ge_u
+            self.code.push(0x04); // if void
+            self.code.push(0x40);
+            self.code.push(0x00); // unreachable
+            self.code.push(0x0B); // end
+            self.emit_local_get(idx_l);
+            self.code.push(0xA7); // i32.wrap_i64
+            self.free_temp(ValType::I64, idx_l);
+        }
     }
 
     fn const_index_in_bounds(&self, index: &Expr, arr_len: usize) -> Option<usize> {
@@ -1857,12 +1939,19 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                         continue;
                     }
                     if self.mod_ctx.is_composite(&target_ty) {
-                        let ptr = self.alloc_stack_addr(&target_ty);
-                        let src_tmp = self.alloc_local(ValType::I32);
-                        self.emit_local_set(src_tmp);
-                        let (sz, _) = self.mod_ctx.layout_of(&target_ty);
-                        self.emit_memcpy(ptr, src_tmp, sz);
-                        self.bind_local(name, ptr, target_ty);
+                        if vty == target_ty && is_fresh_composite_rvalue(value) {
+                            let ptr = self.alloc_local(ValType::I32);
+                            self.emit_local_set(ptr);
+                            self.bind_local(name, ptr, target_ty);
+                        } else {
+                            let ptr = self.alloc_stack_addr(&target_ty);
+                            let src_tmp = self.alloc_temp(ValType::I32);
+                            self.emit_local_set(src_tmp);
+                            let (sz, _) = self.mod_ctx.layout_of(&target_ty);
+                            self.emit_memcpy(ptr, src_tmp, sz);
+                            self.free_temp(ValType::I32, src_tmp);
+                            self.bind_local(name, ptr, target_ty);
+                        }
                     } else {
                         self.emit_coerce(&vty, &target_ty);
                         let vt = self.mod_ctx.val_type(&target_ty).unwrap_or(ValType::I64);
@@ -1893,12 +1982,14 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                                 self.emit_local_get(binding.local_idx);
                                 let vty = self.lower_expr_expected(value, Some(&inner_ty));
                                 if self.mod_ctx.is_composite(&inner_ty) {
-                                    let src_tmp = self.alloc_local(ValType::I32);
+                                    let src_tmp = self.alloc_temp(ValType::I32);
                                     self.emit_local_set(src_tmp);
-                                    let dst_tmp = self.alloc_local(ValType::I32);
+                                    let dst_tmp = self.alloc_temp(ValType::I32);
                                     self.emit_local_set(dst_tmp);
                                     let (sz, _) = self.mod_ctx.layout_of(&inner_ty);
                                     self.emit_memcpy(dst_tmp, src_tmp, sz);
+                                    self.free_temp(ValType::I32, dst_tmp);
+                                    self.free_temp(ValType::I32, src_tmp);
                                 } else {
                                     self.emit_coerce(&vty, &inner_ty);
                                     self.emit_store(&inner_ty, 0);
@@ -1907,27 +1998,60 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                                 self.emit_local_get(binding.local_idx);
                                 self.emit_local_get(binding.local_idx);
                                 self.emit_load(&inner_ty, 0);
-                                let vty = self.lower_expr(value);
-                                let rty = self.emit_assign_binop(*op, &inner_ty, &vty);
-                                self.emit_coerce(&rty, &inner_ty);
+                                if Self::is_narrow_unsigned_ty(&inner_ty)
+                                    && matches!(
+                                        op,
+                                        AssignOp::Add
+                                            | AssignOp::Sub
+                                            | AssignOp::Mul
+                                            | AssignOp::Div
+                                            | AssignOp::Rem
+                                            | AssignOp::BitAnd
+                                            | AssignOp::BitOr
+                                            | AssignOp::BitXor
+                                    )
+                                {
+                                    self.emit_unsigned_i32_assign_op(*op, &inner_ty, value);
+                                } else {
+                                    let vty = self.lower_expr(value);
+                                    let rty = self.emit_assign_binop(*op, &inner_ty, &vty);
+                                    self.emit_coerce(&rty, &inner_ty);
+                                }
                                 self.emit_store(&inner_ty, 0);
                             }
                         } else if self.mod_ctx.is_composite(&binding.ty) {
                             let vty = self.lower_expr_expected(value, Some(&binding.ty));
                             let _ = vty;
-                            let src_tmp = self.alloc_local(ValType::I32);
+                            let src_tmp = self.alloc_temp(ValType::I32);
                             self.emit_local_set(src_tmp);
                             let (sz, _) = self.mod_ctx.layout_of(&binding.ty);
                             self.emit_memcpy(binding.local_idx, src_tmp, sz);
+                            self.free_temp(ValType::I32, src_tmp);
                         } else if *op == AssignOp::Assign {
                             let vty = self.lower_expr_expected(value, Some(&binding.ty));
                             self.emit_coerce(&vty, &binding.ty);
                             self.emit_local_set(binding.local_idx);
                         } else {
                             self.emit_local_get(binding.local_idx);
-                            let vty = self.lower_expr(value);
-                            let rty = self.emit_assign_binop(*op, &binding.ty, &vty);
-                            self.emit_coerce(&rty, &binding.ty);
+                            if Self::is_narrow_unsigned_ty(&binding.ty)
+                                && matches!(
+                                    op,
+                                    AssignOp::Add
+                                        | AssignOp::Sub
+                                        | AssignOp::Mul
+                                        | AssignOp::Div
+                                        | AssignOp::Rem
+                                        | AssignOp::BitAnd
+                                        | AssignOp::BitOr
+                                        | AssignOp::BitXor
+                                )
+                            {
+                                self.emit_unsigned_i32_assign_op(*op, &binding.ty, value);
+                            } else {
+                                let vty = self.lower_expr(value);
+                                let rty = self.emit_assign_binop(*op, &binding.ty, &vty);
+                                self.emit_coerce(&rty, &binding.ty);
+                            }
                             self.emit_local_set(binding.local_idx);
                         }
                     } else {
@@ -1938,9 +2062,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                             if self.mod_ctx.is_composite(&field_ty) {
                                 let vty = self.lower_expr_expected(value, Some(&field_ty));
                                 let _ = vty;
-                                let src_tmp = self.alloc_local(ValType::I32);
+                                let src_tmp = self.alloc_temp(ValType::I32);
                                 self.emit_local_set(src_tmp);
-                                let dst_tmp = self.alloc_local(ValType::I32);
+                                let dst_tmp = self.alloc_temp(ValType::I32);
                                 self.emit_local_get(binding.local_idx);
                                 if field_off > 0 {
                                     self.emit_i32_const(field_off as i32);
@@ -1949,6 +2073,8 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                                 self.emit_local_set(dst_tmp);
                                 let (sz, _) = self.mod_ctx.layout_of(&field_ty);
                                 self.emit_memcpy(dst_tmp, src_tmp, sz);
+                                self.free_temp(ValType::I32, dst_tmp);
+                                self.free_temp(ValType::I32, src_tmp);
                             } else {
                                 self.emit_local_get(binding.local_idx);
                                 let vty = self.lower_expr_expected(value, Some(&field_ty));
@@ -1959,9 +2085,25 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                             self.emit_local_get(binding.local_idx);
                             self.emit_local_get(binding.local_idx);
                             self.emit_load(&field_ty, field_off);
-                            let vty = self.lower_expr(value);
-                            let rty = self.emit_assign_binop(*op, &field_ty, &vty);
-                            self.emit_coerce(&rty, &field_ty);
+                            if Self::is_narrow_unsigned_ty(&field_ty)
+                                && matches!(
+                                    op,
+                                    AssignOp::Add
+                                        | AssignOp::Sub
+                                        | AssignOp::Mul
+                                        | AssignOp::Div
+                                        | AssignOp::Rem
+                                        | AssignOp::BitAnd
+                                        | AssignOp::BitOr
+                                        | AssignOp::BitXor
+                                )
+                            {
+                                self.emit_unsigned_i32_assign_op(*op, &field_ty, value);
+                            } else {
+                                let vty = self.lower_expr(value);
+                                let rty = self.emit_assign_binop(*op, &field_ty, &vty);
+                                self.emit_coerce(&rty, &field_ty);
+                            }
                             self.emit_store(&field_ty, field_off);
                         }
                     }
@@ -2015,29 +2157,32 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                             self.emit_local_get(binding.local_idx);
                             self.emit_local_get(binding.local_idx);
                             self.emit_load(&elem_ty, total_off);
-                            let vty = self.lower_expr(value);
-                            let rty = self.emit_assign_binop(*op, &elem_ty, &vty);
-                            self.emit_coerce(&rty, &elem_ty);
+                            if Self::is_narrow_unsigned_ty(&elem_ty)
+                                && matches!(
+                                    op,
+                                    AssignOp::Add
+                                        | AssignOp::Sub
+                                        | AssignOp::Mul
+                                        | AssignOp::Div
+                                        | AssignOp::Rem
+                                        | AssignOp::BitAnd
+                                        | AssignOp::BitOr
+                                        | AssignOp::BitXor
+                                )
+                            {
+                                self.emit_unsigned_i32_assign_op(*op, &elem_ty, value);
+                            } else {
+                                let vty = self.lower_expr(value);
+                                let rty = self.emit_assign_binop(*op, &elem_ty, &vty);
+                                self.emit_coerce(&rty, &elem_ty);
+                            }
                             self.emit_store(&elem_ty, total_off);
                         }
                         continue;
                     }
                     if *op == AssignOp::Assign && !self.mod_ctx.is_composite(&elem_ty) {
                         self.emit_local_get(binding.local_idx);
-                        let idx_ty = self.lower_expr(index);
-                        if self.is_expr_in_bounds(index, &idx_ty, arr_len) {
-                            if !Self::is_unsigned_i32_ty(&idx_ty) {
-                                self.emit_widen_to_i64(&idx_ty);
-                                self.code.push(0xA7); // i32.wrap_i64
-                            }
-                        } else {
-                            self.emit_widen_to_i64(&idx_ty);
-                            let idx_l = self.alloc_local(ValType::I64);
-                            self.emit_local_set(idx_l);
-                            self.emit_bounds_check(idx_l, arr_len);
-                            self.emit_local_get(idx_l);
-                            self.code.push(0xA7); // i32.wrap_i64
-                        }
+                        self.emit_checked_index_i32(index, arr_len);
                         if elem_sz != 1 {
                             self.emit_i32_const(elem_sz as i32);
                             self.code.push(0x6C); // i32.mul
@@ -2048,48 +2193,27 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                         self.emit_store(&elem_ty, field_off);
                         continue;
                     }
-                    let idx_ty = self.lower_expr(index);
-                    self.emit_widen_to_i64(&idx_ty);
-                    let addr_l = self.alloc_local(ValType::I32);
-                    if self.is_expr_in_bounds(index, &idx_ty, arr_len) {
-                        self.code.push(0xA7); // i32.wrap_i64
-                        if elem_sz != 1 {
-                            self.emit_i32_const(elem_sz as i32);
-                            self.code.push(0x6C); // i32.mul
-                        }
-                        self.emit_local_get(binding.local_idx);
-                        if field_off > 0 {
-                            self.emit_i32_const(field_off as i32);
-                            self.code.push(0x6A);
-                        }
-                        self.code.push(0x6A); // i32.add
-                        self.emit_local_set(addr_l);
-                    } else {
-                        let idx_l = self.alloc_local(ValType::I64);
-                        self.emit_local_set(idx_l);
-                        self.emit_bounds_check(idx_l, arr_len);
-
-                        self.emit_local_get(binding.local_idx);
-                        if field_off > 0 {
-                            self.emit_i32_const(field_off as i32);
-                            self.code.push(0x6A);
-                        }
-                        self.emit_local_get(idx_l);
-                        self.code.push(0xA7); // i32.wrap_i64
-                        if elem_sz != 1 {
-                            self.emit_i32_const(elem_sz as i32);
-                            self.code.push(0x6C); // i32.mul
-                        }
-                        self.code.push(0x6A); // i32.add
-                        self.emit_local_set(addr_l);
+                    let addr_l = self.alloc_temp(ValType::I32);
+                    self.emit_local_get(binding.local_idx);
+                    if field_off > 0 {
+                        self.emit_i32_const(field_off as i32);
+                        self.code.push(0x6A);
                     }
+                    self.emit_checked_index_i32(index, arr_len);
+                    if elem_sz != 1 {
+                        self.emit_i32_const(elem_sz as i32);
+                        self.code.push(0x6C); // i32.mul
+                    }
+                    self.code.push(0x6A); // i32.add
+                    self.emit_local_set(addr_l);
 
                     if *op == AssignOp::Assign {
                         if self.mod_ctx.is_composite(&elem_ty) {
                             let _ = self.lower_expr_expected(value, Some(&elem_ty));
-                            let src_l = self.alloc_local(ValType::I32);
+                            let src_l = self.alloc_temp(ValType::I32);
                             self.emit_local_set(src_l);
                             self.emit_memcpy(addr_l, src_l, elem_sz);
+                            self.free_temp(ValType::I32, src_l);
                         } else {
                             self.emit_local_get(addr_l);
                             let vty = self.lower_expr_expected(value, Some(&elem_ty));
@@ -2100,11 +2224,28 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                         self.emit_local_get(addr_l);
                         self.emit_local_get(addr_l);
                         self.emit_load(&elem_ty, 0);
-                        let vty = self.lower_expr(value);
-                        let rty = self.emit_assign_binop(*op, &elem_ty, &vty);
-                        self.emit_coerce(&rty, &elem_ty);
+                        if Self::is_narrow_unsigned_ty(&elem_ty)
+                            && matches!(
+                                op,
+                                AssignOp::Add
+                                    | AssignOp::Sub
+                                    | AssignOp::Mul
+                                    | AssignOp::Div
+                                    | AssignOp::Rem
+                                    | AssignOp::BitAnd
+                                    | AssignOp::BitOr
+                                    | AssignOp::BitXor
+                            )
+                        {
+                            self.emit_unsigned_i32_assign_op(*op, &elem_ty, value);
+                        } else {
+                            let vty = self.lower_expr(value);
+                            let rty = self.emit_assign_binop(*op, &elem_ty, &vty);
+                            self.emit_coerce(&rty, &elem_ty);
+                        }
                         self.emit_store(&elem_ty, 0);
                     }
+                    self.free_temp(ValType::I32, addr_l);
                 }
                 Stmt::While { cond, body, .. } => {
                     // block $break { loop $cont { if (!cond) br $break; body; br $cont; } }
@@ -2231,6 +2372,46 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         matches!(ty, IrTy::Bool | IrTy::U8 | IrTy::U16 | IrTy::U32)
     }
 
+    fn is_narrow_unsigned_ty(ty: &IrTy) -> bool {
+        matches!(ty, IrTy::U8 | IrTy::U16 | IrTy::U32)
+    }
+
+    fn emit_unsigned_i32_assign_op(&mut self, op: AssignOp, target_ty: &IrTy, value: &Expr) {
+        let opc = match op {
+            AssignOp::Add => 0x6A,    // i32.add
+            AssignOp::Sub => 0x6B,    // i32.sub
+            AssignOp::Mul => 0x6C,    // i32.mul
+            AssignOp::Div => 0x6E,    // i32.div_u
+            AssignOp::Rem => 0x70,    // i32.rem_u
+            AssignOp::BitAnd => 0x71, // i32.and
+            AssignOp::BitOr => 0x72,  // i32.or
+            AssignOp::BitXor => 0x73, // i32.xor
+            _ => unreachable!("non-i32-assign op"),
+        };
+        if let Some(n32) = self.try_unsigned_i32_const(value) {
+            self.emit_i32_const(n32 as i32);
+            self.code.push(opc);
+            self.emit_mask_i32(target_ty);
+            return;
+        }
+        let v_inf = self.infer_expr_ty(value);
+        let allow_u32_hint = !matches!(op, AssignOp::Div | AssignOp::Rem)
+            && !is_signed_int_ty(&v_inf)
+            && !is_float_ty(&v_inf);
+        let vty = if allow_u32_hint {
+            self.lower_expr_expected(value, Some(&IrTy::U32))
+        } else {
+            self.lower_expr(value)
+        };
+        if Self::is_unsigned_i32_ty(&vty) {
+            self.code.push(opc);
+            self.emit_mask_i32(target_ty);
+        } else {
+            let rty = self.emit_assign_binop(op, target_ty, &vty);
+            self.emit_coerce(&rty, target_ty);
+        }
+    }
+
     fn emit_unsigned_i32_binop(&mut self, op: BinOp) -> IrTy {
         match op {
             BinOp::Eq => {
@@ -2347,9 +2528,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                             .push(if matches!(op, BinOp::Div) { 0x80 } else { 0x82 });
                         return IrTy::U64;
                     }
-                    let r64 = self.alloc_local(ValType::I64);
+                    let r64 = self.alloc_temp(ValType::I64);
                     self.emit_local_set(r64);
-                    let l64 = self.alloc_local(ValType::I64);
+                    let l64 = self.alloc_temp(ValType::I64);
                     self.emit_local_set(l64);
                     // Trap on b == 0 || (a == INT64_MIN && b == -1) matching C11 sn_div_i64/sn_rem_i64.
                     self.emit_local_get(r64);
@@ -2368,6 +2549,8 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     self.code.push(0x0B); // end
                     self.emit_local_get(l64);
                     self.emit_local_get(r64);
+                    self.free_temp(ValType::I64, l64);
+                    self.free_temp(ValType::I64, r64);
                     self.code
                         .push(if matches!(op, BinOp::Div) { 0x7F } else { 0x81 });
                     return IrTy::I64;
@@ -2383,10 +2566,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 }
                 BinOp::Shl | BinOp::Shr => {
                     self.emit_widen_to_i64(rhs_ty);
-                    let r64 = self.alloc_local(ValType::I64);
-                    self.emit_local_set(r64);
+                    let r64 = self.alloc_temp(ValType::I64);
+                    self.emit_local_tee(r64);
                     // Trap on shift count >= lhs bit width matching C11 sn_shl_u64/sn_shr_u64.
-                    self.emit_local_get(r64);
                     self.emit_i64_const(i64::from(shift_bit_width(lhs_ty)));
                     self.code.push(0x5A); // i64.ge_u
                     self.code.push(0x04); // if void
@@ -2394,6 +2576,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     self.code.push(0x00); // unreachable
                     self.code.push(0x0B); // end
                     self.emit_local_get(r64);
+                    self.free_temp(ValType::I64, r64);
                     self.code
                         .push(if matches!(op, BinOp::Shl) { 0x86 } else { 0x88 }); // i64.shl / i64.shr_u
                     return IrTy::U64;
@@ -2425,12 +2608,12 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             }
         }
 
-        let rhs_l = self.alloc_local(rhs_vt);
+        let rhs_l = self.alloc_temp(rhs_vt);
         self.emit_local_set(rhs_l);
-        let lhs_l = self.alloc_local(lhs_vt);
+        let lhs_l = self.alloc_temp(lhs_vt);
         self.emit_local_set(lhs_l);
 
-        match op {
+        let out = match op {
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                 if !matches!(op, BinOp::Rem) && (is_float_ty(lhs_ty) || is_float_ty(rhs_ty)) {
                     let out_ty = if matches!(lhs_ty, IrTy::F64) || matches!(rhs_ty, IrTy::F64) {
@@ -2456,11 +2639,11 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     out_ty
                 } else if is_signed_int_ty(lhs_ty) || is_signed_int_ty(rhs_ty) {
                     if matches!(op, BinOp::Div | BinOp::Rem) {
-                        let l64 = self.alloc_local(ValType::I64);
+                        let l64 = self.alloc_temp(ValType::I64);
                         self.emit_local_get(lhs_l);
                         self.emit_widen_to_i64(lhs_ty);
                         self.emit_local_set(l64);
-                        let r64 = self.alloc_local(ValType::I64);
+                        let r64 = self.alloc_temp(ValType::I64);
                         self.emit_local_get(rhs_l);
                         self.emit_widen_to_i64(rhs_ty);
                         self.emit_local_set(r64);
@@ -2481,6 +2664,8 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                         self.code.push(0x0B); // end
                         self.emit_local_get(l64);
                         self.emit_local_get(r64);
+                        self.free_temp(ValType::I64, l64);
+                        self.free_temp(ValType::I64, r64);
                         self.code
                             .push(if matches!(op, BinOp::Div) { 0x7F } else { 0x81 });
                     } else {
@@ -2523,12 +2708,11 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 IrTy::U64
             }
             BinOp::Shl | BinOp::Shr => {
-                let r64 = self.alloc_local(ValType::I64);
+                let r64 = self.alloc_temp(ValType::I64);
                 self.emit_local_get(rhs_l);
                 self.emit_widen_to_i64(rhs_ty);
-                self.emit_local_set(r64);
+                self.emit_local_tee(r64);
                 // Trap on shift count >= lhs bit width matching C11 sn_shl_u64/sn_shr_u64.
-                self.emit_local_get(r64);
                 self.emit_i64_const(i64::from(shift_bit_width(lhs_ty)));
                 self.code.push(0x5A); // i64.ge_u
                 self.code.push(0x04); // if void
@@ -2538,6 +2722,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 self.emit_local_get(lhs_l);
                 self.emit_widen_to_i64(lhs_ty);
                 self.emit_local_get(r64);
+                self.free_temp(ValType::I64, r64);
                 self.code
                     .push(if matches!(op, BinOp::Shl) { 0x86 } else { 0x88 }); // i64.shl / i64.shr_u
                 IrTy::U64
@@ -2586,7 +2771,10 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 IrTy::Bool
             }
             BinOp::And | BinOp::Or => IrTy::Bool,
-        }
+        };
+        self.free_temp(lhs_vt, lhs_l);
+        self.free_temp(rhs_vt, rhs_l);
+        out
     }
 
     fn resolve_field_path(&self, base_ty: &IrTy, fields: &[String]) -> (IrTy, u32, IrTy) {
@@ -2769,6 +2957,10 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     let rhint = self.enum_ty_hint(lty.clone());
                     if Self::is_unsigned_i32_ty(&lty) {
                         if let Some(n32) = self.try_unsigned_i32_const(rhs) {
+                            if *op == BinOp::Eq && n32 == 0 {
+                                self.code.push(0x45); // i32.eqz
+                                return IrTy::Bool;
+                            }
                             self.emit_i32_const(n32 as i32);
                             return self.emit_unsigned_i32_binop(*op);
                         }
@@ -2780,6 +2972,14 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                             self.emit_binop_values(*op, &lty, &rty);
                             return IrTy::Bool;
                         }
+                    }
+                    if *op == BinOp::Eq
+                        && !is_float_ty(&lty)
+                        && self.mod_ctx.val_type(&lty) == Some(ValType::I64)
+                        && matches!(rhs.as_ref(), Expr::Int(0, _))
+                    {
+                        self.code.push(0x50); // i64.eqz
+                        return IrTy::Bool;
                     }
                     if !is_float_ty(&lty)
                         && !is_float_ty(&rhs_inferred)
@@ -2796,6 +2996,39 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     self.emit_binop_values(*op, &lty, &rty)
                 }
                 _ => {
+                    if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                        && expected_ty.is_some_and(Self::is_narrow_unsigned_ty)
+                    {
+                        let l_inf = self.infer_expr_ty(lhs);
+                        let r_inf = self.infer_expr_ty(rhs);
+                        if !is_signed_int_ty(&l_inf)
+                            && !is_float_ty(&l_inf)
+                            && !is_signed_int_ty(&r_inf)
+                            && !is_float_ty(&r_inf)
+                        {
+                            let lty = self.lower_expr_expected(lhs, Some(&IrTy::U32));
+                            if Self::is_unsigned_i32_ty(&lty) {
+                                let opc = match op {
+                                    BinOp::Add => 0x6A,
+                                    BinOp::Sub => 0x6B,
+                                    _ => 0x6C,
+                                };
+                                if let Some(n32) = self.try_unsigned_i32_const(rhs) {
+                                    self.emit_i32_const(n32 as i32);
+                                    self.code.push(opc);
+                                    return IrTy::U32;
+                                }
+                                let rty = self.lower_expr_expected(rhs, Some(&IrTy::U32));
+                                if Self::is_unsigned_i32_ty(&rty) {
+                                    self.code.push(opc);
+                                    return IrTy::U32;
+                                }
+                                return self.emit_binop_values(*op, &lty, &rty);
+                            }
+                            let rty = self.lower_expr(rhs);
+                            return self.emit_binop_values(*op, &lty, &rty);
+                        }
+                    }
                     let mut lty = self.lower_expr(lhs);
                     let i32_eligible = matches!(
                         op,
@@ -2872,11 +3105,12 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                         self.code.push(0x8C); // f32.neg
                         IrTy::F32
                     } else {
-                        let tmp = self.alloc_local(ValType::I64);
+                        let tmp = self.alloc_temp(ValType::I64);
                         self.emit_widen_to_i64(&ty);
                         self.emit_local_set(tmp);
                         self.emit_i64_const(0);
                         self.emit_local_get(tmp);
+                        self.free_temp(ValType::I64, tmp);
                         self.code.push(0x7D); // i64.sub
                         IrTy::I64
                     }
@@ -2946,9 +3180,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                         let foff = u32::try_from(fd.offset).unwrap_or(0);
                         if self.mod_ctx.is_composite(&fty) {
                             let _ = self.lower_expr_expected(fval, Some(&fty));
-                            let src_l = self.alloc_local(ValType::I32);
+                            let src_l = self.alloc_temp(ValType::I32);
                             self.emit_local_set(src_l);
-                            let dst_l = self.alloc_local(ValType::I32);
+                            let dst_l = self.alloc_temp(ValType::I32);
                             self.emit_local_get(addr);
                             if foff > 0 {
                                 self.emit_i32_const(foff as i32);
@@ -2957,6 +3191,8 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                             self.emit_local_set(dst_l);
                             let (sz, _) = self.mod_ctx.layout_of(&fty);
                             self.emit_memcpy(dst_l, src_l, sz);
+                            self.free_temp(ValType::I32, dst_l);
+                            self.free_temp(ValType::I32, src_l);
                         } else {
                             self.emit_local_get(addr);
                             let vty = self.lower_expr_expected(fval, Some(&fty));
@@ -2976,29 +3212,32 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 let arr_ty = IrTy::Array(Box::new(elem_ty.clone()), elems.len());
                 let (arr_sz, _) = self.mod_ctx.layout_of(&arr_ty);
                 let (elem_sz, _) = self.mod_ctx.layout_of(&elem_ty);
-                if arr_sz >= 16
+                if arr_sz >= 8
                     && let Some(raw) = self.try_const_scalar_array_bytes(&elem_ty, elems)
                     && raw.len() == arr_sz
                     && let Some(data_off) = self.mod_ctx.intern_rodata(&raw)
                     && let Ok(data_off_i32) = i32::try_from(data_off)
                 {
                     let addr = self.alloc_stack_addr(&arr_ty);
-                    let src_l = self.alloc_local(ValType::I32);
+                    let src_l = self.alloc_temp(ValType::I32);
                     self.emit_i32_const(data_off_i32);
                     self.emit_local_set(src_l);
                     self.emit_memcpy(addr, src_l, arr_sz);
+                    self.free_temp(ValType::I32, src_l);
                     self.emit_local_get(addr);
                     return arr_ty;
                 }
                 let addr = self.alloc_stack_addr(&arr_ty);
-                self.emit_memzero(addr, arr_sz);
+                if self.mod_ctx.is_composite(&elem_ty) {
+                    self.emit_memzero(addr, arr_sz);
+                }
                 for (i, e) in elems.iter().enumerate() {
                     let off = u32::try_from(i.saturating_mul(elem_sz)).unwrap_or(0);
                     if self.mod_ctx.is_composite(&elem_ty) {
                         let _ = self.lower_expr_expected(e, Some(&elem_ty));
-                        let src_l = self.alloc_local(ValType::I32);
+                        let src_l = self.alloc_temp(ValType::I32);
                         self.emit_local_set(src_l);
-                        let dst_l = self.alloc_local(ValType::I32);
+                        let dst_l = self.alloc_temp(ValType::I32);
                         self.emit_local_get(addr);
                         if off > 0 {
                             self.emit_i32_const(off as i32);
@@ -3006,6 +3245,8 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                         }
                         self.emit_local_set(dst_l);
                         self.emit_memcpy(dst_l, src_l, elem_sz);
+                        self.free_temp(ValType::I32, dst_l);
+                        self.free_temp(ValType::I32, src_l);
                     } else {
                         self.emit_local_get(addr);
                         let vty = self.lower_expr_expected(e, Some(&elem_ty));
@@ -3047,12 +3288,12 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 if !matches!(value.as_ref(), Expr::Int(0, _) | Expr::Bool(false, _)) {
                     let vty = self.lower_expr_expected(value, Some(&elem_ty));
                     if self.mod_ctx.is_composite(&elem_ty) {
-                        let src_l = self.alloc_local(ValType::I32);
+                        let src_l = self.alloc_temp(ValType::I32);
                         self.emit_local_set(src_l);
                         if *len >= 16 && elem_sz > 0 {
                             // Runtime loop: one cursor local, code size independent of `len`.
-                            let dst_l = self.alloc_local(ValType::I32);
-                            let end_l = self.alloc_local(ValType::I32);
+                            let dst_l = self.alloc_temp(ValType::I32);
+                            let end_l = self.alloc_temp(ValType::I32);
                             self.emit_local_get(addr);
                             self.emit_local_set(dst_l);
                             self.emit_local_get(addr);
@@ -3065,17 +3306,18 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                             self.emit_local_get(dst_l);
                             self.emit_i32_const(i32::try_from(elem_sz).unwrap_or(arr_sz_i32));
                             self.code.push(0x6A); // i32.add
-                            self.emit_local_set(dst_l);
-                            self.emit_local_get(dst_l);
+                            self.emit_local_tee(dst_l);
                             self.emit_local_get(end_l);
                             self.code.push(0x49); // i32.lt_u
                             self.code.push(0x0D); // br_if
                             self.code.push(0x00); // depth 0
                             self.code.push(0x0B); // end
+                            self.free_temp(ValType::I32, end_l);
+                            self.free_temp(ValType::I32, dst_l);
                         } else {
                             for i in 0..*len {
                                 let off = u32::try_from(i.saturating_mul(elem_sz)).unwrap_or(0);
-                                let dst_l = self.alloc_local(ValType::I32);
+                                let dst_l = self.alloc_temp(ValType::I32);
                                 self.emit_local_get(addr);
                                 if off > 0 {
                                     self.emit_i32_const(off as i32);
@@ -3083,15 +3325,17 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                                 }
                                 self.emit_local_set(dst_l);
                                 self.emit_memcpy(dst_l, src_l, elem_sz);
+                                self.free_temp(ValType::I32, dst_l);
                             }
                         }
+                        self.free_temp(ValType::I32, src_l);
                     } else {
                         self.emit_coerce(&vty, &elem_ty);
                         let vt = self.mod_ctx.val_type(&elem_ty).unwrap_or(ValType::I64);
-                        let val_l = self.alloc_local(vt);
+                        let val_l = self.alloc_temp(vt);
                         self.emit_local_set(val_l);
                         if *len >= 16 && elem_sz > 0 {
-                            let idx_l = self.alloc_local(ValType::I32);
+                            let idx_l = self.alloc_temp(ValType::I32);
                             self.emit_i32_const(0);
                             self.emit_local_set(idx_l);
                             self.code.push(0x03); // loop
@@ -3104,13 +3348,13 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                             self.emit_local_get(idx_l);
                             self.emit_i32_const(i32::try_from(elem_sz).unwrap_or(0));
                             self.code.push(0x6A); // i32.add
-                            self.emit_local_set(idx_l);
-                            self.emit_local_get(idx_l);
+                            self.emit_local_tee(idx_l);
                             self.emit_i32_const(arr_sz_i32);
                             self.code.push(0x49); // i32.lt_u
                             self.code.push(0x0D); // br_if
                             self.code.push(0x00); // depth 0
                             self.code.push(0x0B); // end
+                            self.free_temp(ValType::I32, idx_l);
                         } else {
                             for i in 0..*len {
                                 let off = u32::try_from(i.saturating_mul(elem_sz)).unwrap_or(0);
@@ -3119,6 +3363,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                                 self.emit_store(&elem_ty, off);
                             }
                         }
+                        self.free_temp(vt, val_l);
                     }
                 }
                 self.emit_local_get(addr);
@@ -3181,20 +3426,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                             return *inner;
                         }
                         self.emit_local_get(b.local_idx);
-                        let idx_ty = self.lower_expr(index);
-                        if self.is_expr_in_bounds(index, &idx_ty, arr_len) {
-                            if !Self::is_unsigned_i32_ty(&idx_ty) {
-                                self.emit_widen_to_i64(&idx_ty);
-                                self.code.push(0xA7); // i32.wrap_i64
-                            }
-                        } else {
-                            self.emit_widen_to_i64(&idx_ty);
-                            let idx_l = self.alloc_local(ValType::I64);
-                            self.emit_local_set(idx_l);
-                            self.emit_bounds_check(idx_l, arr_len);
-                            self.emit_local_get(idx_l);
-                            self.code.push(0xA7); // i32.wrap_i64
-                        }
+                        self.emit_checked_index_i32(index, arr_len);
                         if elem_sz != 1 {
                             self.emit_i32_const(elem_sz as i32);
                             self.code.push(0x6C); // i32.mul
@@ -3218,20 +3450,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     self.emit_load(&elem_ty, off);
                     return elem_ty;
                 }
-                let idx_ty = self.lower_expr(index);
-                if self.is_expr_in_bounds(index, &idx_ty, arr_len) {
-                    if !Self::is_unsigned_i32_ty(&idx_ty) {
-                        self.emit_widen_to_i64(&idx_ty);
-                        self.code.push(0xA7); // i32.wrap_i64
-                    }
-                } else {
-                    self.emit_widen_to_i64(&idx_ty);
-                    let idx_l = self.alloc_local(ValType::I64);
-                    self.emit_local_set(idx_l);
-                    self.emit_bounds_check(idx_l, arr_len);
-                    self.emit_local_get(idx_l);
-                    self.code.push(0xA7); // i32.wrap_i64
-                }
+                self.emit_checked_index_i32(index, arr_len);
                 if elem_sz != 1 {
                     self.emit_i32_const(elem_sz as i32);
                     self.code.push(0x6C); // i32.mul
@@ -3647,7 +3866,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             let it = self.lower_expr(&args[0]);
             self.emit_coerce(&it, &IrTy::U32);
             self.code.push(0xAD); // i64.extend_i32_u
-            let idx_l = self.alloc_local(ValType::I64);
+            let idx_l = self.alloc_temp(ValType::I64);
             self.emit_local_set(idx_l);
             let gt = self.lower_expr(&args[1]);
             self.emit_coerce(&gt, &IrTy::U32);
@@ -3655,6 +3874,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             self.emit_i64_const(32);
             self.code.push(0x86); // i64.shl
             self.emit_local_get(idx_l);
+            self.free_temp(ValType::I64, idx_l);
             self.code.push(0x84); // i64.or
             return match expected_ty {
                 Some(IrTy::Handle(inner)) => IrTy::Handle(inner.clone()),
@@ -3664,14 +3884,16 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         if callee == "ct_eq" && args.len() == 2 {
             let t0 = self.lower_expr(&args[0]);
             self.emit_widen_to_i64(&t0);
-            let l0 = self.alloc_local(ValType::I64);
+            let l0 = self.alloc_temp(ValType::I64);
             self.emit_local_set(l0);
             let t1 = self.lower_expr(&args[1]);
             self.emit_widen_to_i64(&t1);
-            let l1 = self.alloc_local(ValType::I64);
+            let l1 = self.alloc_temp(ValType::I64);
             self.emit_local_set(l1);
             self.emit_local_get(l0);
             self.emit_local_get(l1);
+            self.free_temp(ValType::I64, l1);
+            self.free_temp(ValType::I64, l0);
             if let Some(&idx) = self.mod_ctx.fn_indices.get("srx_sn_ct_eq") {
                 self.emit_call(idx);
             } else {
@@ -3693,24 +3915,27 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 let (_, al) = self.mod_ctx.layout_of(&opt_inner);
                 let voff = u32::try_from(align_up(1, al)).unwrap_or(1);
                 if self.mod_ctx.is_composite(&opt_inner) {
-                    let src_l = self.alloc_local(ValType::I32);
+                    let src_l = self.alloc_temp(ValType::I32);
                     self.emit_local_set(src_l);
                     self.emit_memzero(addr, sz);
-                    let dst_l = self.alloc_local(ValType::I32);
+                    let dst_l = self.alloc_temp(ValType::I32);
                     self.emit_local_get(addr);
                     self.emit_i32_const(voff as i32);
                     self.code.push(0x6A);
                     self.emit_local_set(dst_l);
                     let (isz, _) = self.mod_ctx.layout_of(&opt_inner);
                     self.emit_memcpy(dst_l, src_l, isz);
+                    self.free_temp(ValType::I32, dst_l);
+                    self.free_temp(ValType::I32, src_l);
                 } else {
                     self.emit_coerce(&vty, &opt_inner);
                     let vt = self.mod_ctx.val_type(&opt_inner).unwrap_or(ValType::I64);
-                    let val_l = self.alloc_local(vt);
+                    let val_l = self.alloc_temp(vt);
                     self.emit_local_set(val_l);
                     self.emit_memzero(addr, sz);
                     self.emit_local_get(addr);
                     self.emit_local_get(val_l);
+                    self.free_temp(vt, val_l);
                     self.emit_store(&opt_inner, voff);
                 }
             } else {
@@ -3739,24 +3964,27 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             let vty = self.lower_expr_expected(&args[0], Some(payload_ty));
             if !matches!(payload_ty, IrTy::Unit) {
                 if self.mod_ctx.is_composite(payload_ty) {
-                    let src_l = self.alloc_local(ValType::I32);
+                    let src_l = self.alloc_temp(ValType::I32);
                     self.emit_local_set(src_l);
                     self.emit_memzero(addr, sz);
-                    let dst_l = self.alloc_local(ValType::I32);
+                    let dst_l = self.alloc_temp(ValType::I32);
                     self.emit_local_get(addr);
                     self.emit_i32_const(voff as i32);
                     self.code.push(0x6A);
                     self.emit_local_set(dst_l);
                     let (psz, _) = self.mod_ctx.layout_of(payload_ty);
                     self.emit_memcpy(dst_l, src_l, psz);
+                    self.free_temp(ValType::I32, dst_l);
+                    self.free_temp(ValType::I32, src_l);
                 } else {
                     self.emit_coerce(&vty, payload_ty);
                     let vt = self.mod_ctx.val_type(payload_ty).unwrap_or(ValType::I64);
-                    let val_l = self.alloc_local(vt);
+                    let val_l = self.alloc_temp(vt);
                     self.emit_local_set(val_l);
                     self.emit_memzero(addr, sz);
                     self.emit_local_get(addr);
                     self.emit_local_get(val_l);
+                    self.free_temp(vt, val_l);
                     self.emit_store(payload_ty, voff);
                 }
             } else {
@@ -3787,24 +4015,27 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             {
                 let vty = self.lower_expr_expected(a0, Some(&pty));
                 if self.mod_ctx.is_composite(&pty) {
-                    let src_l = self.alloc_local(ValType::I32);
+                    let src_l = self.alloc_temp(ValType::I32);
                     self.emit_local_set(src_l);
                     self.emit_memzero(addr, esz);
-                    let dst_l = self.alloc_local(ValType::I32);
+                    let dst_l = self.alloc_temp(ValType::I32);
                     self.emit_local_get(addr);
                     self.emit_i32_const(doff as i32);
                     self.code.push(0x6A);
                     self.emit_local_set(dst_l);
                     let (psz, _) = self.mod_ctx.layout_of(&pty);
                     self.emit_memcpy(dst_l, src_l, psz);
+                    self.free_temp(ValType::I32, dst_l);
+                    self.free_temp(ValType::I32, src_l);
                 } else {
                     self.emit_coerce(&vty, &pty);
                     let vt = self.mod_ctx.val_type(&pty).unwrap_or(ValType::I64);
-                    let val_l = self.alloc_local(vt);
+                    let val_l = self.alloc_temp(vt);
                     self.emit_local_set(val_l);
                     self.emit_memzero(addr, esz);
                     self.emit_local_get(addr);
                     self.emit_local_get(val_l);
+                    self.free_temp(vt, val_l);
                     self.emit_store(&pty, doff);
                 }
             } else {
@@ -3870,6 +4101,18 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             self.emit_local_get(addr);
         }
         ret_ty
+    }
+}
+
+fn is_fresh_composite_rvalue(expr: &Expr) -> bool {
+    match expr {
+        Expr::ArrayLit(..)
+        | Expr::ArrayRepeat { .. }
+        | Expr::StructLit { .. }
+        | Expr::Str(..)
+        | Expr::Call { .. } => true,
+        Expr::Ident(n, _) => n == "None",
+        _ => false,
     }
 }
 
@@ -3948,6 +4191,10 @@ fn lower_function<'a>(
         frame_size: 0,
         next_local,
         extra_locals: Vec::new(),
+        free_i32: Vec::new(),
+        free_i64: Vec::new(),
+        free_f32: Vec::new(),
+        free_f64: Vec::new(),
         scopes,
         label_depth: 0,
         loop_stack: Vec::new(),
