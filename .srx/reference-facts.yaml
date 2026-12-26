@@ -1,0 +1,152 @@
+schema: 1
+repo: shulni
+version: "0.0.1"
+cmd: cargo|xtask agents check|cargo-xtask-agents-check|shipped||Verify projected agent configs match canonical .agents sources.
+cmd: cargo|xtask docs check|cargo-xtask-docs-check|shipped||Run doc headers, links, ASD-STE100, and refcheck checks offline.
+cmd: cargo|xtask gates check|cargo-xtask-gates-check|shipped||Validate .srx/gates.yaml and zero-entitlement invariants.
+cmd: cargo|xtask install-hooks|cargo-xtask-install-hooks|shipped||Configure Git core.hooksPath to use .githooks.
+cmd: cargo|xtask site check|cargo-xtask-site-check|shipped||Build and verify website and gh-pages static outputs.
+cmd: srx-sn|budget|srx-sn-budget|shipped|--json,--max-frame-bytes,--max-sram-bytes,--profile|Check static stack-frame and SRAM budgets for one module.
+cmd: srx-sn|cas-index|srx-sn-cas-index|shipped|--cache-dir,--epoch,--profile|Emit edit-CAS symbol handles and hashes for one .sn module.
+cmd: srx-sn|cas-patch|srx-sn-cas-patch|shipped|--batch-manifest,--cache-dir,--emit-candidate,--epoch,--expect-body-hash,--expect-file-hash,--expect-sig-hash,--handle,--json,--lock-contracts,--patch-file,--profile,--target|Apply a guarded edit-CAS patch against verified symbol hashes.
+cmd: srx-sn|check|srx-sn-check|shipped|--cache-dir,--json,--max-diagnostics,--no-diag-cap,--profile|Parse, type-check, and effect-check one .sn source file.
+cmd: srx-sn|emit-c11|srx-sn-emit-c11|shipped|--abi-dir,--contracts,--debug-info,--emit-trap-shim,--max-diagnostics,--no-diag-cap,--out-dir,--profile,--trap-sink|Emit strict ISO C11 source and ABI headers for one .sn module.
+cmd: srx-sn|emit-wasm|srx-sn-emit-wasm|shipped|--contracts,--debug-info,--max-diagnostics,--no-diag-cap,--out-dir,--preset,--profile|Emit a wasm32 module for one .sn source file.
+cmd: srx-sn|fix|srx-sn-fix|shipped|--dry-run,--json|Apply mechanical fixes to one or more .sn source files.
+cmd: srx-sn|fix-plan|srx-sn-fix-plan|shipped|--json|Print an ordered mechanical fix plan for one .sn module.
+cmd: srx-sn|fmt|srx-sn-fmt|shipped|--check|Format one or more .sn source files or verify canonical formatting.
+cmd: srx-sn|grammar-ebnf|srx-sn-grammar-ebnf|shipped|--gbnf|Export the live llguidance Lark EBNF or GBNF grammar.
+cmd: srx-sn|graph|srx-sn-graph|shipped|--json|Print the function call graph and SCC summary for one module.
+cmd: srx-sn|guide|srx-sn-guide|shipped||Print the token-budgeted Shulni language guide for agents.
+cmd: srx-sn|map-trap|srx-sn-map-trap|shipped|--fault,--func-index,--line,--map,--map-dir,--site,--symbol,--wasm-offset|Resolve a C11 or wasm32 trap site back to a .sn source span.
+cmd: srx-sn|mcp|srx-sn-mcp|shipped|--cache-dir|Run the stdio MCP tool server backed by srx-sn.
+cmd: srx-sn|pkg-check|srx-sn-pkg-check|shipped|--cache-dir,--depot,--json,--locked,--max-diagnostics,--no-diag-cap,--profile,--strict-caps|Validate a package manifest, dependencies, and module graph.
+cmd: srx-sn|pkg-emit-c11|srx-sn-pkg-emit-c11|shipped|--abi-dir,--contracts,--debug-info,--depot,--emit-trap-shim,--locked,--max-diagnostics,--no-diag-cap,--out-dir,--profile,--trap-sink|Emit strict ISO C11 artifacts for a complete package graph.
+cmd: srx-sn|pkg-emit-wasm|srx-sn-pkg-emit-wasm|shipped|--contracts,--debug-info,--depot,--locked,--max-diagnostics,--no-diag-cap,--out-dir,--preset,--profile|Emit a wasm32 module for a complete package graph.
+cmd: srx-sn|pkg-lock|srx-sn-pkg-lock|shipped|--check,--depot|Generate or verify the deterministic sn.lock lockfile.
+cmd: srx-sn|repo-map|srx-sn-repo-map|shipped|--json,--max-tokens,--seed|Emit a token-bounded dependency map of a Shulni directory.
+cmd: srx-sn|stdlib-index|srx-sn-stdlib-index|shipped|--max-tokens|Export the compact G15 standard library index YAML.
+crate: sn-base|true|shipped|Arena, lease, slab, and cryptographic primitive base library.
+crate: sn-bridge|true|shipped|Typed host-to-Shulni ABI bridge helpers.
+crate: sn-lsp|true|shipped|Stdio Language Server Protocol frontend backed by srx-sn.
+crate: sn-reg|true|shipped|Local signed package registry and depot helpers.
+crate: sn-site|false|shipped|Static documentation and reference site generator for shulni.dev.
+crate: sn-sys|true|shipped|Minimal OS and platform abstraction layer for Shulni runtimes.
+crate: sn-verify|true|shipped|Independent verification oracle for Shulni artifacts.
+crate: sn-xtask|true|shipped|Zero-dependency build, hook, docs, and refcheck automation crate.
+crate: srx-sn|true|shipped|Zero-dependency Stage 1 bootstrap compiler with C11 and wasm32 backends.
+diag: C11_BAD_METHOD|c11|mechanical|true|shipped|Method call cannot be lowered by the C11 backend.
+diag: C11_BAD_TRY|c11|mechanical|true|shipped|Try operator cannot be lowered by the C11 backend.
+diag: C11_CONTRACT_TRAP_MCU|c11|capability_change|false|shipped|Trapping contract is forbidden on the MCU target profile.
+diag: C11_FLOAT_COND|c11|mechanical|true|shipped|Condition expression uses a float type in C11 emit.
+diag: C11_FLOAT_OP|c11|mechanical|true|shipped|Operator does not accept a float operand in C11 emit.
+diag: C11_FLOAT_TO_INT|c11|mechanical|true|shipped|Implicit float-to-integer conversion is forbidden in C11 emit.
+diag: C11_NO_CRYPTO|c11|pqc_unsafe|false|shipped|Legacy or unsafe crypto primitive is forbidden in C11 emit.
+diag: C11_TAG_COLLISION|c11|mechanical|true|shipped|Module or function 24-bit trap tag collided in C11 emit.
+diag: C11_TRAP_SITE_LIMIT|c11|split_required|false|shipped|Function exceeds the maximum C11 trap-site table limit.
+diag: C11_TYPE_MISMATCH|c11|mechanical|true|shipped|Expression type does not match target slot in C11 emit.
+diag: CAS_EFFECT_LOCKED|cas|capability_change|false|shipped|Edit-CAS patch alters a locked effect row.
+diag: CAS_LOCK_SPLICE|cas|contract_change|false|shipped|Edit-CAS patch splices across a contract lock boundary.
+diag: CAS_SIBLING_DRIFT|cas|contract_change|false|shipped|Sibling hash changed before edit-CAS commit.
+diag: CAS_SIGNATURE_LOCKED|cas|signature_widening|false|shipped|Edit-CAS patch alters a locked function signature.
+diag: CONTRACT_IMPURE|contract|mechanical|true|shipped|Contract predicate calls an impure or forbidden operation.
+diag: CONTRACT_LOCKED|contract|contract_change|false|shipped|Edit-CAS patch modifies a locked requires or ensures clause.
+diag: CONTRACT_MUTATED_PARAM|contract|mechanical|true|shipped|Contract references a parameter mutated in the body.
+diag: CONTRACT_NOT_BOOL|contract|mechanical|true|shipped|Contract predicate does not evaluate to Bool.
+diag: CONTRACT_SHADOW_RESULT|contract|mechanical|true|shipped|Parameter or local shadows the reserved result binding.
+diag: CONTRACT_UNBOUND_IDENT|contract|mechanical|true|shipped|Contract references an undeclared identifier.
+diag: CONTRACT_UNIT_RESULT|contract|mechanical|true|shipped|Ensures clause references result on a Unit function.
+diag: CONTRACT_UNSUPPORTED_EXPR|contract|mechanical|true|shipped|Expression form is unsupported inside a contract clause.
+diag: DEPOT_INVALID|pkg|mechanical|true|shipped|Depot index file failed schema validation.
+diag: DEPOT_MISMATCH|pkg|mechanical|true|shipped|Depot manifest name or version does not match package.
+diag: DEPOT_MISSING_DEP|pkg|mechanical|true|shipped|Declared dependency is absent from sn.depot.yaml.
+diag: DEPOT_NOT_MCU_READY|pkg|mechanical|true|shipped|Depot package is not marked mcu_ready for RP2350.
+diag: DEPOT_TAMPER|pkg|capability_change|false|shipped|Depot entry digest or root boundary check failed.
+diag: EFF_CEILING_EXCEEDED|effect|capability_change|false|shipped|Package exceeds its declared effect ceiling.
+diag: EFF_LEAK|effect|signature_widening|false|shipped|Function invokes an effect absent from its effect row.
+diag: EXTERN_ATTRS_LOCKED|cas|capability_change|false|shipped|Edit-CAS patch modifies locked extern attributes.
+diag: EXTERN_CONFLICT|pkg|capability_change|false|shipped|Conflicting extern declarations exist across modules.
+diag: EXTERN_FORBIDDEN|pkg|capability_change|false|shipped|Module declares an extern symbol forbidden by policy.
+diag: FMT_DRIFT|inspect|mechanical|true|shipped|Source file differs from canonical srx-sn fmt output.
+diag: GEN_ARITY|generics|mechanical|true|shipped|Generic type or function argument count mismatches.
+diag: GEN_BOUND_UNSAT|generics|signature_widening|false|shipped|Type argument does not satisfy required interface bound.
+diag: GEN_CONST_ARG|generics|mechanical|true|shipped|Const generic parameter received an invalid argument.
+diag: GEN_DUP_IMPL|generics|mechanical|true|shipped|Duplicate interface implementation for target type.
+diag: GEN_IMPL_EFFECT|generics|capability_change|false|shipped|Impl method effect row exceeds interface declaration.
+diag: GEN_IMPL_MISSING|generics|mechanical|true|shipped|Impl block omits a required interface method.
+diag: GEN_IMPL_SIG|generics|signature_widening|false|shipped|Impl method signature differs from interface declaration.
+diag: GEN_MONO_BUDGET|generics|split_required|false|shipped|Monomorphization exceeded the total instance budget.
+diag: GEN_MONO_DEPTH|generics|split_required|false|shipped|Monomorphization exceeded the maximum nesting depth.
+diag: GEN_MONO_TYPE_SIZE|generics|split_required|false|shipped|Monomorphized type name exceeded byte size limit.
+diag: GEN_UNKNOWN_INTERFACE|generics|mechanical|true|shipped|Impl references an undeclared interface.
+diag: GEN_UNRESOLVED_TYPE|generics|mechanical|true|shipped|Generic type reference could not be resolved.
+diag: IR_BAD_METHOD|ir|mechanical|true|shipped|Method call is invalid for the receiver type.
+diag: IR_BAD_TRY|ir|mechanical|true|shipped|Try operator requires a compatible Result or Option return.
+diag: IR_BOOL_TO_INT|ir|mechanical|true|shipped|Bool cannot be used where an integer type is required.
+diag: IR_CALL_ARITY|ir|mechanical|true|shipped|Function call argument count mismatches declaration.
+diag: IR_FLOAT_COND|ir|mechanical|true|shipped|Condition expression cannot have a float type.
+diag: IR_FLOAT_OP|ir|mechanical|true|shipped|Operator does not accept a float operand.
+diag: IR_FLOAT_TO_INT|ir|mechanical|true|shipped|Implicit float-to-integer conversion is forbidden.
+diag: IR_INT_NARROW|ir|mechanical|true|shipped|Integer expression narrows from a wider type.
+diag: IR_INT_RANGE|ir|mechanical|true|shipped|Integer literal exceeds the target type range.
+diag: IR_LOOP_CTRL|ir|mechanical|true|shipped|Break or continue appears outside a loop.
+diag: IR_MATCH_EXHAUSTIVE|ir|mechanical|true|shipped|Match expression omits one or more enum variants.
+diag: IR_UNKNOWN_FN|ir|mechanical|true|shipped|Call targets an undeclared function.
+diag: IR_UNKNOWN_IDENT|ir|mechanical|true|shipped|Reference targets an undeclared identifier, field, or variant.
+diag: IR_UNKNOWN_TYPE|ir|mechanical|true|shipped|Type annotation references an undeclared type.
+diag: LEX_BAD_CHAR|lex|mechanical|true|shipped|Lexer encountered an unsupported character.
+diag: LEX_INT_LITERAL|lex|mechanical|true|shipped|Integer literal syntax is invalid.
+diag: LEX_INT_RANGE|lex|mechanical|true|shipped|Integer literal exceeds 64-bit range.
+diag: LEX_UNTERM_STR|lex|mechanical|true|shipped|String literal is missing a closing quote.
+diag: MCU_INLINE_CAP|mcu|split_required|false|shipped|MCU function exceeds hard inline stack-frame limit.
+diag: MCU_INLINE_WARN|mcu|split_required|false|shipped|MCU function approaches inline stack-frame warning threshold.
+diag: MCU_REC|mcu|mechanical|true|shipped|Recursion is forbidden on the MCU target profile.
+diag: MECH_BUILTIN_USE|inspect|mechanical|true|shipped|Mechanical fix replaces deprecated builtin usage.
+diag: MECH_LET_MUT|inspect|mechanical|true|shipped|Mechanical fix normalizes unnecessary mut binding.
+diag: MECH_UNIT_TYPE|inspect|mechanical|true|shipped|Mechanical fix adds explicit Unit return annotation.
+diag: MOD_CYCLE|pkg|split_required|false|shipped|Module or package import graph contains a cycle.
+diag: MOD_MANIFEST|pkg|mechanical|true|shipped|Package manifest sn.toml failed validation.
+diag: MOD_NOT_FOUND|pkg|mechanical|true|shipped|Declared module or dependency path does not exist.
+diag: MOD_PATH_TRAVERSAL|pkg|capability_change|false|shipped|Module or dependency path escapes its allowed root.
+diag: MOD_PRIVATE|pkg|signature_widening|false|shipped|Import references a non-public symbol.
+diag: MOD_UNRESOLVED|pkg|mechanical|true|shipped|Import path could not be resolved to an exported symbol.
+diag: PQC_PROFILE|pqc|pqc_unsafe|false|shipped|Source violates post-quantum cryptography profile rules.
+diag: SN_CONTRACT_FALLBACK_TYPE|contract|mechanical|true|shipped|Contract fallback expression type mismatches function return.
+diag: SN_CONTRACT_UNIT_FALLBACK|contract|mechanical|true|shipped|Unit function cannot specify a contract fallback value.
+diag: SN_INV_01|invariant|pqc_unsafe|false|shipped|Invariant forbids unsafe crypto, allocation, or bypass constructs.
+diag: SN_IR_01|effect|signature_widening|false|shipped|Undeclared effect call violates SN-IR-01.
+diag: SN_IR_02|ir|split_required|false|shipped|Unbounded recursion or control flow violates SN-IR-02.
+diag: SN_IR_03|ir|mechanical|true|shipped|Invalid IR lowering form violates SN-IR-03.
+diag: SN_MEM_01|memory|mechanical|true|shipped|Buffer or arena usage violates SN-MEM-01.
+diag: SN_MEM_02|memory|mechanical|true|shipped|Frame or slice lifetime violates SN-MEM-02.
+diag: SN_MEM_03|memory|capability_change|false|shipped|Secret or lease boundary violates SN-MEM-03.
+diag: SN_MEM_04|memory|pqc_unsafe|false|shipped|Constant-time or zeroize boundary violates SN-MEM-04.
+diag: SN_NO_TRAP_EXTERN_TRUST|contract|capability_change|false|shipped|No-trap function calls an untrusted extern symbol.
+diag: SN_NO_TRAP_REQUIRES_ELSE|contract|mechanical|true|shipped|No-trap function with requires lacks an else fallback.
+diag: SN_NO_TRAP_VIOLATION|contract|mechanical|true|shipped|No-trap function contains a trapping operation.
+diag: SYN_ARRAY_LEN|syntax|mechanical|true|shipped|Array length expression is invalid.
+diag: SYN_ATTR|syntax|mechanical|true|shipped|Item attribute syntax or value is invalid.
+diag: SYN_CONST_PARAM|syntax|mechanical|true|shipped|Const generic parameter declaration is invalid.
+diag: SYN_CONTRACT_FALLBACK|syntax|mechanical|true|shipped|Contract fallback clause syntax is invalid.
+diag: SYN_EFFECT|syntax|capability_change|false|shipped|Effect row syntax or effect name is invalid.
+diag: SYN_EXPECTED|syntax|mechanical|true|shipped|Parser expected a different token.
+diag: SYN_EXPR|syntax|mechanical|true|shipped|Expression syntax is invalid.
+diag: SYN_EXTERN|syntax|mechanical|true|shipped|Extern declaration syntax is invalid.
+diag: SYN_FORBIDDEN_KW|syntax|mechanical|true|shipped|Source uses a reserved or forbidden keyword.
+diag: SYN_IDENT|syntax|mechanical|true|shipped|Identifier syntax is invalid.
+diag: SYN_IFACE_METHOD|syntax|mechanical|true|shipped|Interface method signature syntax is invalid.
+diag: SYN_IMPL_FOR|syntax|mechanical|true|shipped|Impl header syntax is invalid.
+diag: SYN_IMPL_METHOD|syntax|mechanical|true|shipped|Impl method syntax is invalid.
+diag: SYN_ITEM|syntax|mechanical|true|shipped|Top-level item syntax is invalid.
+diag: SYN_NEST_DEPTH|syntax|split_required|false|shipped|Syntax nesting depth exceeded the parser cap.
+diag: SYN_PATTERN|syntax|mechanical|true|shipped|Match pattern syntax is invalid.
+diag: SYN_USE_PATH|syntax|mechanical|true|shipped|Use import path syntax is invalid.
+diag: WASM_ARRAY_TOO_LARGE|wasm|mechanical|true|shipped|Array allocation exceeds wasm32 emit limit.
+diag: WASM_BAD_TRY|wasm|mechanical|true|shipped|Try operator cannot be lowered by the wasm32 backend.
+diag: WASM_FLOAT_OP|wasm|mechanical|true|shipped|Operator does not accept a float operand in wasm32 emit.
+diag: WASM_FLOAT_TO_INT|wasm|mechanical|true|shipped|Implicit float-to-integer conversion is forbidden in wasm32 emit.
+diag: WASM_NO_CRYPTO|wasm|pqc_unsafe|false|shipped|Legacy or unsafe crypto primitive is forbidden in wasm32 emit.
+diag: WASM_RODATA_TOO_LARGE|wasm|mechanical|true|shipped|Read-only data exceeds wasm32 emit limit.
+diag: WASM_UNKNOWN_CALLEE|wasm|mechanical|true|shipped|Call targets an unknown callee in wasm32 emit.
+env: SRX_SN_BIN|shipped|Path to pinned srx-sn binary for optional Wave 2/3 parity.
+env: SRX_UPDATE_FACTS|shipped|Rewrite .srx/reference-facts.yaml during reference_facts golden test.

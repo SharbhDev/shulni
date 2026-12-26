@@ -48,5 +48,7 @@ Six coding-agent runtimes share the same projections (`cargo xtask agents check`
 ## 4. Next Steps
 
 * Pick a role guide from [learn/README.md](./README.md).
+* Follow [cookbook-check.md](./cookbook-check.md) for a step-by-step check and C11 emit workflow.
+* Check [troubleshooting.md](./troubleshooting.md) for compiler diagnostics and hook errors.
 * Read [CONTRIBUTING.md](../CONTRIBUTING.md) for fork and maintainer signing rules.
 * Try the interactive drills and live studio at [shulni.dev/learn/](https://shulni.dev/learn/).

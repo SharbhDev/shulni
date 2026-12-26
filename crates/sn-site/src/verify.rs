@@ -540,6 +540,16 @@ pub fn verify_site_all(
         if gz_len > max_gzip {
             max_gzip = gz_len;
         }
+        if rel_out == "reference/index.html" && gz_len > 61_440 {
+            return Err(SiteError::BudgetExceeded(format!(
+                "{rel_out} gzip size {gz_len} B exceeds 61440 B (60 KiB) cap."
+            )));
+        }
+        if rel_out == "docs/search/index.html" && gz_len > 122_880 {
+            return Err(SiteError::BudgetExceeded(format!(
+                "{rel_out} gzip size {gz_len} B exceeds 122880 B (120 KiB) cap."
+            )));
+        }
         if gz_len > PAGE_GZIP_SOFT_WARN && gz_len <= PAGE_GZIP_HARD_CAP {
             eprintln!(
                 "WARN: {rel_out} gzip size {gz_len} B exceeds {PAGE_GZIP_SOFT_WARN} B soft budget."

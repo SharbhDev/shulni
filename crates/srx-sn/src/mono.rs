@@ -314,7 +314,7 @@ impl<'a> MonoCtx<'a> {
             return true;
         }
         self.errs.push(mono_diag(
-            "GEN_BOUND_UNSAT",
+            crate::catalog::DIAG_GEN_BOUND_UNSAT,
             self.file,
             span,
             format!("Type '{}' does not implement interface '{iface}'.", arg_ty),
@@ -332,7 +332,7 @@ impl<'a> MonoCtx<'a> {
     ) -> bool {
         if args.len() != params.len() {
             self.errs.push(mono_diag(
-                "GEN_ARITY",
+                crate::catalog::DIAG_GEN_ARITY,
                 self.file,
                 span,
                 format!(
@@ -349,7 +349,7 @@ impl<'a> MonoCtx<'a> {
             if tp.is_const {
                 if !matches!(arg, Ty::ConstInt(_)) {
                     self.errs.push(mono_diag(
-                        "GEN_CONST_ARG",
+                        crate::catalog::DIAG_GEN_CONST_ARG,
                         self.file,
                         span,
                         format!(
@@ -362,7 +362,7 @@ impl<'a> MonoCtx<'a> {
                 }
             } else if matches!(arg, Ty::ConstInt(_)) {
                 self.errs.push(mono_diag(
-                    "GEN_CONST_ARG",
+                    crate::catalog::DIAG_GEN_CONST_ARG,
                     self.file,
                     span,
                     format!(
@@ -386,7 +386,7 @@ impl<'a> MonoCtx<'a> {
         }
         self.depth_reported = true;
         self.errs.push(mono_diag(
-            "GEN_MONO_DEPTH",
+            crate::catalog::DIAG_GEN_MONO_DEPTH,
             self.file,
             span,
             format!(
@@ -409,7 +409,7 @@ impl<'a> MonoCtx<'a> {
         }
         self.halted = true;
         self.errs.push(mono_diag(
-            "GEN_MONO_BUDGET",
+            crate::catalog::DIAG_GEN_MONO_BUDGET,
             self.file,
             span,
             format!(
@@ -431,7 +431,7 @@ impl<'a> MonoCtx<'a> {
         if !self.halted {
             self.halted = true;
             self.errs.push(mono_diag(
-                "GEN_MONO_TYPE_SIZE",
+                crate::catalog::DIAG_GEN_MONO_TYPE_SIZE,
                 self.file,
                 span,
                 format!(
@@ -455,7 +455,7 @@ impl<'a> MonoCtx<'a> {
             Ty::Array(inner, len) => Ty::Array(Box::new(self.resolve_ty(inner, span, depth)), *len),
             Ty::ArrayParam(inner, param) => {
                 self.errs.push(mono_diag(
-                    "GEN_CONST_ARG",
+                    crate::catalog::DIAG_GEN_CONST_ARG,
                     self.file,
                     span,
                     format!(
@@ -500,7 +500,7 @@ impl<'a> MonoCtx<'a> {
                     None => format!("Unknown generic type '{name}'."),
                 };
                 self.errs.push(mono_diag(
-                    "GEN_UNRESOLVED_TYPE",
+                    crate::catalog::DIAG_GEN_UNRESOLVED_TYPE,
                     self.file,
                     span,
                     msg,
@@ -1330,7 +1330,7 @@ impl<'a> MonoCtx<'a> {
                         *len_param = None;
                     } else {
                         self.errs.push(mono_diag(
-                            "GEN_CONST_ARG",
+                            crate::catalog::DIAG_GEN_CONST_ARG,
                             self.file,
                             *span,
                             format!(
@@ -1595,7 +1595,7 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, Vec<Diagnostic>> {
     for imp in &module.impls {
         let Some(iface) = ctx.interfaces.get(&imp.interface_name).copied() else {
             ctx.errs.push(mono_diag(
-                "GEN_UNKNOWN_INTERFACE",
+                crate::catalog::DIAG_GEN_UNKNOWN_INTERFACE,
                 &module.file,
                 imp.span,
                 format!("Unknown interface '{}'.", imp.interface_name),
@@ -1611,7 +1611,7 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, Vec<Diagnostic>> {
             .is_some_and(|m| m.contains_key(&m_target));
         if already {
             ctx.errs.push(mono_diag(
-                "GEN_DUP_IMPL",
+                crate::catalog::DIAG_GEN_DUP_IMPL,
                 &module.file,
                 imp.span,
                 format!("Duplicate impl '{}' for '{}'.", iface.name, resolved_target),
@@ -1624,7 +1624,7 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, Vec<Diagnostic>> {
         for im in &iface.methods {
             let Some(found) = imp.methods.iter().find(|m| m.name == im.name) else {
                 ctx.errs.push(mono_diag(
-                    "GEN_IMPL_MISSING",
+                    crate::catalog::DIAG_GEN_IMPL_MISSING,
                     &module.file,
                     imp.span,
                     format!(
@@ -1649,7 +1649,7 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, Vec<Diagnostic>> {
             let got_ret = ctx.resolve_ty(&subst_ty(&found.ret_ty, &self_subst), found.span, 0);
             if exp_params != got_params || exp_ret != got_ret {
                 ctx.errs.push(mono_diag(
-                    "GEN_IMPL_SIG",
+                    crate::catalog::DIAG_GEN_IMPL_SIG,
                     &module.file,
                     found.span,
                     format!(
@@ -1664,7 +1664,7 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, Vec<Diagnostic>> {
             let impl_eff = found.effects.as_deref().unwrap_or(&[]);
             if !effects_subset(impl_eff, iface_eff) {
                 ctx.errs.push(mono_diag(
-                    "GEN_IMPL_EFFECT",
+                    crate::catalog::DIAG_GEN_IMPL_EFFECT,
                     &module.file,
                     found.span,
                     format!(

@@ -160,9 +160,11 @@ impl<'a> FloatCheck<'a> {
 
     fn narrowing(&mut self, fault: Narrowing, span: Span) {
         match fault {
-            Narrowing::Range(message) => self.diag("IR_INT_RANGE", span, message),
+            Narrowing::Range(message) => {
+                self.diag(crate::catalog::DIAG_IR_INT_RANGE, span, message)
+            }
             Narrowing::Narrow(message) => self.warns.push(make_diag(
-                "IR_INT_NARROW",
+                crate::catalog::DIAG_IR_INT_NARROW,
                 self.file,
                 span,
                 self.fn_name,
@@ -174,7 +176,7 @@ impl<'a> FloatCheck<'a> {
 
     fn float_op(&mut self, sym: &str, operand_ty: &IrTy, span: Span) {
         self.diag(
-            "IR_FLOAT_OP",
+            crate::catalog::DIAG_IR_FLOAT_OP,
             span,
             format!(
                 "Operator '{sym}' does not accept a float operand ({operand_ty:?}). Use integer operands."
@@ -184,7 +186,7 @@ impl<'a> FloatCheck<'a> {
 
     fn float_to_int(&mut self, from: &IrTy, to: &IrTy, span: Span) {
         self.diag(
-            "IR_FLOAT_TO_INT",
+            crate::catalog::DIAG_IR_FLOAT_TO_INT,
             span,
             format!(
                 "Implicit conversion from {from:?} to {to:?} is forbidden. A float value can be NaN or out of the target range."
@@ -194,7 +196,7 @@ impl<'a> FloatCheck<'a> {
 
     fn bool_to_int(&mut self, to: &IrTy, span: Span) {
         self.diag(
-            "IR_BOOL_TO_INT",
+            crate::catalog::DIAG_IR_BOOL_TO_INT,
             span,
             format!(
                 "Implicit conversion from Bool to {to:?} is forbidden. Use 'if' to select an integer value."
@@ -205,7 +207,7 @@ impl<'a> FloatCheck<'a> {
     fn bool_operands(&mut self, sym: &str, operands: [&IrTy; 2], span: Span) {
         if operands.into_iter().any(|t| matches!(t, IrTy::Bool)) {
             self.diag(
-                "IR_BOOL_TO_INT",
+                crate::catalog::DIAG_IR_BOOL_TO_INT,
                 span,
                 format!(
                     "Operator '{sym}' does not accept a Bool operand. Use 'if' to select an integer value."
@@ -225,7 +227,7 @@ impl<'a> FloatCheck<'a> {
         let ty = self.ty(cond);
         if is_ir_float(&ty) {
             self.diag(
-                "IR_FLOAT_COND",
+                crate::catalog::DIAG_IR_FLOAT_COND,
                 cond.span(),
                 format!(
                     "The {site} does not accept a float value ({ty:?}). Use a Bool or integer value."
@@ -472,7 +474,7 @@ impl<'a> FloatCheck<'a> {
                     }
                     UnOp::Neg | UnOp::BitNot if matches!(operand_ty, IrTy::Bool) => {
                         self.diag(
-                            "IR_BOOL_TO_INT",
+                            crate::catalog::DIAG_IR_BOOL_TO_INT,
                             *span,
                             format!(
                                 "Operator '{}' does not accept a Bool operand. Use 'if' to select an integer value.",

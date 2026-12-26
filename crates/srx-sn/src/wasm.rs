@@ -260,7 +260,7 @@ pub fn emit_wasm_with_options(
     for ex in &module.externs {
         if let Some(tok) = scan_name_for_crypto_token(&ex.name) {
             errs.push(Diagnostic {
-                code: "WASM_NO_CRYPTO".to_owned(),
+                code: crate::catalog::DIAG_WASM_NO_CRYPTO.to_owned(),
                 file: module.module_path.clone(),
                 span: Span::single(1, 1),
                 fn_name: ex.name.clone(),
@@ -276,7 +276,7 @@ pub fn emit_wasm_with_options(
     for f in &module.functions {
         if f.attrs.is_crypto_leaf {
             errs.push(Diagnostic {
-                code: "WASM_NO_CRYPTO".to_owned(),
+                code: crate::catalog::DIAG_WASM_NO_CRYPTO.to_owned(),
                 file: module.module_path.clone(),
                 span: f.span,
                 fn_name: f.name.clone(),
@@ -290,7 +290,7 @@ pub fn emit_wasm_with_options(
         }
         if let Some(tok) = scan_fn_for_crypto_token(f) {
             errs.push(Diagnostic {
-                code: "WASM_NO_CRYPTO".to_owned(),
+                code: crate::catalog::DIAG_WASM_NO_CRYPTO.to_owned(),
                 file: module.module_path.clone(),
                 span: f.span,
                 fn_name: f.name.clone(),
@@ -504,7 +504,7 @@ pub fn emit_wasm_with_options(
         let max_pages = options.host_preset.max_mem_pages();
         if needed_pages > max_pages {
             return Err(vec![Diagnostic {
-                code: "WASM_RODATA_TOO_LARGE".to_owned(),
+                code: crate::catalog::DIAG_WASM_RODATA_TOO_LARGE.to_owned(),
                 file: module.module_path.clone(),
                 span: Span::single(1, 1),
                 fn_name: String::new(),
@@ -1374,7 +1374,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         }
         if is_float_ty(from) && !is_float_ty(to) {
             self.refuse_float(
-                "WASM_FLOAT_TO_INT",
+                crate::catalog::DIAG_WASM_FLOAT_TO_INT,
                 format!("Implicit conversion from {from:?} to {to:?} is forbidden in wasm32 emit."),
             );
             return;
@@ -1472,7 +1472,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             }
             Some(ValType::I64) => {}
             Some(ValType::F64 | ValType::F32) => self.refuse_float(
-                "WASM_FLOAT_TO_INT",
+                crate::catalog::DIAG_WASM_FLOAT_TO_INT,
                 format!("Implicit conversion from {ty:?} to I64 is forbidden in wasm32 emit."),
             ),
             None => self.emit_i64_const(0),
@@ -3076,7 +3076,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     let ty = self.lower_expr(expr);
                     if is_float_ty(&ty) {
                         self.refuse_float(
-                            "WASM_FLOAT_OP",
+                            crate::catalog::DIAG_WASM_FLOAT_OP,
                             format!(
                                 "Operator '!' does not accept a float operand ({ty:?}) in wasm32 emit."
                             ),
@@ -3269,7 +3269,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 let (elem_sz, _) = self.mod_ctx.layout_of(&elem_ty);
                 let Ok(arr_sz_i32) = i32::try_from(arr_sz) else {
                     self.errors.push(Diagnostic {
-                        code: "WASM_ARRAY_TOO_LARGE".to_owned(),
+                        code: crate::catalog::DIAG_WASM_ARRAY_TOO_LARGE.to_owned(),
                         file: self.file_path.to_owned(),
                         span: *span,
                         fn_name: self.fn_name.to_owned(),
@@ -3588,7 +3588,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     }
                     other => {
                         self.errors.push(Diagnostic {
-                            code: "WASM_BAD_TRY".to_owned(),
+                            code: crate::catalog::DIAG_WASM_BAD_TRY.to_owned(),
                             file: self.file_path.to_owned(),
                             span: Span::single(1, 1),
                             fn_name: self.fn_name.to_owned(),
@@ -4063,7 +4063,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             )
         } else {
             self.errors.push(Diagnostic {
-                code: "WASM_UNKNOWN_CALLEE".to_owned(),
+                code: crate::catalog::DIAG_WASM_UNKNOWN_CALLEE.to_owned(),
                 file: self.file_path.to_owned(),
                 span: Span::single(1, 1),
                 fn_name: self.fn_name.to_owned(),

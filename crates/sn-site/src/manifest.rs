@@ -123,6 +123,8 @@ pub struct BuildManifest {
     pub gate_count: usize,
     pub g2_task_count: usize,
     pub toolchain_target_count: usize,
+    pub cli_commands: usize,
+    pub diagnostics: usize,
     pub arcade_wasm_gzip_bytes: Option<usize>,
     pub arcade_boot_js_gzip_bytes: Option<usize>,
     pub flagship_wasm_gzip_bytes: Option<usize>,
@@ -182,6 +184,8 @@ impl BuildManifest {
             self.toolchain_target_count as u64,
             true,
         );
+        push_num(&mut s, "cli_commands", self.cli_commands as u64, true);
+        push_num(&mut s, "diagnostics", self.diagnostics as u64, true);
         if let Some(gz) = self.arcade_wasm_gzip_bytes {
             push_num(&mut s, "arcade_wasm_gzip_bytes", gz as u64, true);
         }
@@ -334,6 +338,8 @@ mod tests {
             gate_count: 25,
             g2_task_count: 30,
             toolchain_target_count: 6,
+            cli_commands: 25,
+            diagnostics: 113,
             arcade_wasm_gzip_bytes: None,
             arcade_boot_js_gzip_bytes: None,
             flagship_wasm_gzip_bytes: None,
@@ -349,6 +355,8 @@ mod tests {
             "\"rss_path\": \"/rss.xml\"",
             "\"llms_path\": \"/llms.txt\"",
             "\"json_ld_enabled\": true",
+            "\"cli_commands\": 25",
+            "\"diagnostics\": 113",
         ] {
             assert!(json.contains(needle), "missing {needle} in {json}");
         }

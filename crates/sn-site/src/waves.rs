@@ -303,7 +303,7 @@ fn normalize_lf(s: &str) -> String {
     s.replace("\r\n", "\n")
 }
 
-/// Runs 4 real negative-invariant fixtures through `srx_sn` at build time.
+/// Runs 5 real negative-invariant fixtures through `srx_sn` at build time.
 pub fn compile_negative_proofs() -> Result<Vec<NegativeProof>, SiteError> {
     let mut proofs = Vec::new();
 

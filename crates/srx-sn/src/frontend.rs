@@ -898,7 +898,7 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             }
             if !closed {
                 errs.push(diag(
-                    "LEX_UNTERM_STR",
+                    crate::catalog::DIAG_LEX_UNTERM_STR,
                     file,
                     Span::with_bytes(span.line, span.col, line, start_byte, i),
                     "",
@@ -941,7 +941,7 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                 let tok_span = Span::with_bytes(span.line, span.col, line, start_byte, i);
                 if digits.is_empty() || invalid_digit {
                     errs.push(diag(
-                        "LEX_INT_LITERAL",
+                        crate::catalog::DIAG_LEX_INT_LITERAL,
                         file,
                         tok_span,
                         "",
@@ -955,7 +955,7 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                             span: tok_span,
                         }),
                         Err(_) => errs.push(diag(
-                            "LEX_INT_RANGE",
+                            crate::catalog::DIAG_LEX_INT_RANGE,
                             file,
                             tok_span,
                             "",
@@ -982,7 +982,7 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                     span: tok_span,
                 }),
                 Err(_) => errs.push(diag(
-                    "LEX_INT_RANGE",
+                    crate::catalog::DIAG_LEX_INT_RANGE,
                     file,
                     tok_span,
                     "",
@@ -1007,7 +1007,7 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             let tok_span = Span::with_bytes(span.line, span.col, line, start, i);
             if FORBIDDEN_KEYWORDS.contains(&word.as_str()) {
                 errs.push(diag(
-                    "SYN_FORBIDDEN_KW",
+                    crate::catalog::DIAG_SYN_FORBIDDEN_KW,
                     file,
                     tok_span,
                     "",
@@ -1023,7 +1023,7 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             continue;
         }
         errs.push(diag(
-            "LEX_BAD_CHAR",
+            crate::catalog::DIAG_LEX_BAD_CHAR,
             file,
             Span::with_bytes(span.line, span.col, line, start_byte, start_byte + 1),
             "",
@@ -1135,7 +1135,7 @@ impl<'a> Parser<'a> {
 
     fn depth_error(&self, span: Span) -> Diagnostic {
         diag(
-            "SYN_NEST_DEPTH",
+            crate::catalog::DIAG_SYN_NEST_DEPTH,
             self.file,
             span,
             "",
@@ -1193,7 +1193,7 @@ impl<'a> Parser<'a> {
         } else {
             let tok = self.toks[idx].clone();
             Err(diag(
-                "SYN_EXPECTED",
+                crate::catalog::DIAG_SYN_EXPECTED,
                 self.file,
                 tok.span,
                 "",
@@ -1329,7 +1329,7 @@ impl<'a> Parser<'a> {
             Ok(self.bump())
         } else {
             Err(diag(
-                "SYN_EXPECTED",
+                crate::catalog::DIAG_SYN_EXPECTED,
                 self.file,
                 tok.span,
                 "",
@@ -1344,7 +1344,7 @@ impl<'a> Parser<'a> {
         match tok.kind {
             TokKind::Ident(s) => Ok((s, tok.span)),
             other => Err(diag(
-                "SYN_IDENT",
+                crate::catalog::DIAG_SYN_IDENT,
                 self.file,
                 tok.span,
                 "",
@@ -1433,7 +1433,7 @@ impl<'a> Parser<'a> {
             let is_int_bound = matches!(bound.as_deref(), Some("U8" | "U16" | "U32" | "U64"));
             if explicit_const && !is_int_bound {
                 return Err(diag(
-                    "SYN_CONST_PARAM",
+                    crate::catalog::DIAG_SYN_CONST_PARAM,
                     self.file,
                     span,
                     "",
@@ -1475,7 +1475,7 @@ impl<'a> Parser<'a> {
             if !self.eat_kw("fn") {
                 let tok = self.peek().clone();
                 return Err(diag(
-                    "SYN_IFACE_METHOD",
+                    crate::catalog::DIAG_SYN_IFACE_METHOD,
                     self.file,
                     tok.span,
                     "",
@@ -1528,7 +1528,7 @@ impl<'a> Parser<'a> {
         if !self.eat_kw("for") {
             let tok = self.peek().clone();
             return Err(diag(
-                "SYN_IMPL_FOR",
+                crate::catalog::DIAG_SYN_IMPL_FOR,
                 self.file,
                 tok.span,
                 "",
@@ -1559,7 +1559,7 @@ impl<'a> Parser<'a> {
             if !self.eat_kw("fn") {
                 let tok = self.peek().clone();
                 return Err(diag(
-                    "SYN_IMPL_METHOD",
+                    crate::catalog::DIAG_SYN_IMPL_METHOD,
                     self.file,
                     tok.span,
                     "",
@@ -1593,7 +1593,7 @@ impl<'a> Parser<'a> {
         }
         if path.len() < 2 {
             return Err(diag(
-                "SYN_USE_PATH",
+                crate::catalog::DIAG_SYN_USE_PATH,
                 self.file,
                 start,
                 "",
@@ -1630,7 +1630,7 @@ impl<'a> Parser<'a> {
                 Ok((attr, _)) if attr == "allow_secret" => {
                     if attrs.is_allow_secret {
                         errs.push(diag(
-                            "SYN_ATTR",
+                            crate::catalog::DIAG_SYN_ATTR,
                             self.file,
                             at_span,
                             "",
@@ -1644,7 +1644,7 @@ impl<'a> Parser<'a> {
                 Ok((attr, _)) if attr == "crypto_leaf" => {
                     if attrs.is_crypto_leaf {
                         errs.push(diag(
-                            "SYN_ATTR",
+                            crate::catalog::DIAG_SYN_ATTR,
                             self.file,
                             at_span,
                             "",
@@ -1658,7 +1658,7 @@ impl<'a> Parser<'a> {
                 Ok((attr, _)) if attr == "no_trap" => {
                     if attrs.is_no_trap {
                         errs.push(diag(
-                            "SYN_ATTR",
+                            crate::catalog::DIAG_SYN_ATTR,
                             self.file,
                             at_span,
                             "",
@@ -1672,7 +1672,7 @@ impl<'a> Parser<'a> {
                 Ok((attr, _)) if attr == "trusted_extern" => {
                     if attrs.is_trusted_extern {
                         errs.push(diag(
-                            "SYN_ATTR",
+                            crate::catalog::DIAG_SYN_ATTR,
                             self.file,
                             at_span,
                             "",
@@ -1684,7 +1684,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 Ok((attr, _)) => errs.push(diag(
-                    "SYN_ATTR",
+                    crate::catalog::DIAG_SYN_ATTR,
                     self.file,
                     at_span,
                     "",
@@ -1783,7 +1783,7 @@ impl<'a> Parser<'a> {
             } else {
                 let tok = self.bump();
                 errs.push(diag(
-                    "SYN_ITEM",
+                    crate::catalog::DIAG_SYN_ITEM,
                     self.file,
                     tok.span,
                     "",
@@ -1874,7 +1874,7 @@ impl<'a> Parser<'a> {
             TokKind::Ident(param) => Err(param),
             _ => {
                 return Err(diag(
-                    "SYN_ARRAY_LEN",
+                    crate::catalog::DIAG_SYN_ARRAY_LEN,
                     self.file,
                     tok.span,
                     "",
@@ -1933,7 +1933,7 @@ impl<'a> Parser<'a> {
             let (name, span) = self.expect_ident()?;
             let Some(eff) = Effect::parse(&name) else {
                 return Err(diag(
-                    "SYN_EFFECT",
+                    crate::catalog::DIAG_SYN_EFFECT,
                     self.file,
                     span,
                     "",
@@ -2002,7 +2002,7 @@ impl<'a> Parser<'a> {
                 let maybe_else_span = self.peek().span;
                 if self.eat_kw("else") {
                     return Err(diag(
-                        "SYN_CONTRACT_FALLBACK",
+                        crate::catalog::DIAG_SYN_CONTRACT_FALLBACK,
                         self.file,
                         maybe_else_span,
                         &name,
@@ -2064,7 +2064,7 @@ impl<'a> Parser<'a> {
         {
             let span = self.peek().span;
             return Err(diag(
-                "SYN_CONTRACT_FALLBACK",
+                crate::catalog::DIAG_SYN_CONTRACT_FALLBACK,
                 self.file,
                 span,
                 fn_name,
@@ -2085,7 +2085,7 @@ impl<'a> Parser<'a> {
         if !self.eat_kw("fn") {
             let tok = self.peek().clone();
             return Err(diag(
-                "SYN_EXTERN",
+                crate::catalog::DIAG_SYN_EXTERN,
                 self.file,
                 tok.span,
                 "",
@@ -2109,7 +2109,7 @@ impl<'a> Parser<'a> {
         if matches!(&self.peek().kind, TokKind::Ident(k) if k == "requires" || k == "ensures") {
             let bad_span = self.peek().span;
             return Err(diag(
-                "SYN_CONTRACT_FALLBACK",
+                crate::catalog::DIAG_SYN_CONTRACT_FALLBACK,
                 self.file,
                 bad_span,
                 &name,
@@ -2314,7 +2314,7 @@ impl<'a> Parser<'a> {
         if !self.eat_kw("in") {
             let tok = self.peek().clone();
             return Err(diag(
-                "SYN_EXPECTED",
+                crate::catalog::DIAG_SYN_EXPECTED,
                 self.file,
                 tok.span,
                 "",
@@ -2653,7 +2653,7 @@ impl<'a> Parser<'a> {
             TokKind::Ident(name) => return self.parse_path_expr(name, tok.span),
             other => {
                 return Err(diag(
-                    "SYN_EXPR",
+                    crate::catalog::DIAG_SYN_EXPR,
                     self.file,
                     tok.span,
                     "",
@@ -2706,7 +2706,7 @@ impl<'a> Parser<'a> {
                 TokKind::Ident(param) => (0, Some(param)),
                 _ => {
                     return Err(diag(
-                        "SYN_ARRAY_LEN",
+                        crate::catalog::DIAG_SYN_ARRAY_LEN,
                         self.file,
                         len_tok.span,
                         "",
@@ -2834,7 +2834,7 @@ impl<'a> Parser<'a> {
             }
             TokKind::Int(n) => Ok((n.to_string(), None)),
             other => Err(diag(
-                "SYN_PATTERN",
+                crate::catalog::DIAG_SYN_PATTERN,
                 self.file,
                 pat_tok.span,
                 "",
@@ -2934,7 +2934,7 @@ pub fn parse_module(file: &str, src: &str) -> Result<Module, Vec<Diagnostic>> {
 fn validate_fn_attrs(attrs: ItemAttrs, span: Span, file: &str, errs: &mut Vec<Diagnostic>) {
     if attrs.is_allow_secret {
         errs.push(diag(
-            "SYN_ATTR",
+            crate::catalog::DIAG_SYN_ATTR,
             file,
             span,
             "",
@@ -2944,7 +2944,7 @@ fn validate_fn_attrs(attrs: ItemAttrs, span: Span, file: &str, errs: &mut Vec<Di
     }
     if attrs.is_trusted_extern {
         errs.push(diag(
-            "SYN_ATTR",
+            crate::catalog::DIAG_SYN_ATTR,
             file,
             span,
             "",
@@ -2957,7 +2957,7 @@ fn validate_fn_attrs(attrs: ItemAttrs, span: Span, file: &str, errs: &mut Vec<Di
 fn validate_extern_attrs(attrs: ItemAttrs, span: Span, file: &str, errs: &mut Vec<Diagnostic>) {
     if attrs.is_crypto_leaf {
         errs.push(diag(
-            "SYN_ATTR",
+            crate::catalog::DIAG_SYN_ATTR,
             file,
             span,
             "",
@@ -2970,7 +2970,7 @@ fn validate_extern_attrs(attrs: ItemAttrs, span: Span, file: &str, errs: &mut Ve
 fn reject_any_attrs(attrs: ItemAttrs, span: Span, file: &str, errs: &mut Vec<Diagnostic>) {
     if !attrs.is_empty() {
         errs.push(diag(
-            "SYN_ATTR",
+            crate::catalog::DIAG_SYN_ATTR,
             file,
             span,
             "",
@@ -2998,7 +2998,7 @@ fn validate_contract_fallback_stmts(
             | Stmt::Break(span)
             | Stmt::Continue(span) => {
                 return Err(diag(
-                    "CONTRACT_UNSUPPORTED_EXPR",
+                    crate::catalog::DIAG_CONTRACT_UNSUPPORTED_EXPR,
                     file,
                     *span,
                     fn_name,
@@ -3048,7 +3048,7 @@ fn validate_contract_fallback_ast(
         } => {
             if callee == "ct_eq" {
                 return Err(diag(
-                    "SN_INV_01",
+                    crate::catalog::DIAG_SN_INV_01,
                     file,
                     *span,
                     fn_name,
@@ -3088,7 +3088,7 @@ fn validate_contract_fallback_ast(
             Ok(())
         }
         Expr::Loop { span, .. } | Expr::Try(_, span) => Err(diag(
-            "CONTRACT_UNSUPPORTED_EXPR",
+            crate::catalog::DIAG_CONTRACT_UNSUPPORTED_EXPR,
             file,
             *span,
             fn_name,
@@ -3125,7 +3125,7 @@ fn validate_contract_expr_ast(expr: &Expr, file: &str, fn_name: &str) -> Result<
         }
         Expr::Unary { expr: inner, .. } => validate_contract_expr_ast(inner, file, fn_name),
         Expr::Call { callee, span, .. } if callee == "ct_eq" => Err(diag(
-            "SN_INV_01",
+            crate::catalog::DIAG_SN_INV_01,
             file,
             *span,
             fn_name,
@@ -3133,7 +3133,7 @@ fn validate_contract_expr_ast(expr: &Expr, file: &str, fn_name: &str) -> Result<
             FixKind::PqcUnsafe,
         )),
         Expr::Call { span, .. } | Expr::MethodCall { span, .. } => Err(diag(
-            "CONTRACT_IMPURE",
+            crate::catalog::DIAG_CONTRACT_IMPURE,
             file,
             *span,
             fn_name,
@@ -3148,7 +3148,7 @@ fn validate_contract_expr_ast(expr: &Expr, file: &str, fn_name: &str) -> Result<
         | Expr::StructLit { span, .. }
         | Expr::ArrayLit(_, span)
         | Expr::ArrayRepeat { span, .. } => Err(diag(
-            "CONTRACT_UNSUPPORTED_EXPR",
+            crate::catalog::DIAG_CONTRACT_UNSUPPORTED_EXPR,
             file,
             *span,
             fn_name,

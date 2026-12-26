@@ -130,7 +130,7 @@ impl NameCheck<'_> {
     fn assign_target(&mut self, name: &str, span: Span) {
         if !self.is_local(name) {
             self.unknown(
-                "IR_UNKNOWN_IDENT",
+                crate::catalog::DIAG_IR_UNKNOWN_IDENT,
                 span,
                 format!("Assignment to undeclared variable '{name}'. Declare it with 'let'."),
             );
@@ -196,7 +196,7 @@ impl NameCheck<'_> {
                         Some(hint) => format!("Unknown identifier '{name}'. {hint}"),
                         None => format!("Unknown identifier '{name}'."),
                     };
-                    self.unknown("IR_UNKNOWN_IDENT", *span, msg);
+                    self.unknown(crate::catalog::DIAG_IR_UNKNOWN_IDENT, *span, msg);
                 }
             }
             Expr::Call {
@@ -207,7 +207,7 @@ impl NameCheck<'_> {
                         Some(hint) => format!("Call to unknown function '{callee}'. {hint}"),
                         None => format!("Call to unknown function '{callee}'."),
                     };
-                    self.unknown("IR_UNKNOWN_FN", *span, msg);
+                    self.unknown(crate::catalog::DIAG_IR_UNKNOWN_FN, *span, msg);
                 }
                 for a in args {
                     self.expr(a);
@@ -249,7 +249,7 @@ impl NameCheck<'_> {
                                 format!(" Available fields: {}.", avail.join(", "))
                             };
                             self.unknown(
-                                "IR_UNKNOWN_IDENT",
+                                crate::catalog::DIAG_IR_UNKNOWN_IDENT,
                                 *span,
                                 format!("Unknown field '{field_name}' on struct '{name}'.{suffix}"),
                             );
@@ -270,7 +270,7 @@ impl NameCheck<'_> {
                     } else {
                         format!("Unknown struct '{name}'.")
                     };
-                    self.unknown("IR_UNKNOWN_IDENT", *span, msg);
+                    self.unknown(crate::catalog::DIAG_IR_UNKNOWN_IDENT, *span, msg);
                 }
                 for (_, value) in fields {
                     self.expr(value);
@@ -304,7 +304,7 @@ impl NameCheck<'_> {
                             Some(hint) => format!("Unknown match pattern '{}'. {hint}", arm.pat),
                             None => format!("Unknown match pattern '{}'.", arm.pat),
                         };
-                        self.unknown("IR_UNKNOWN_IDENT", *span, msg);
+                        self.unknown(crate::catalog::DIAG_IR_UNKNOWN_IDENT, *span, msg);
                     }
                     self.scopes
                         .push(arm.binding.iter().cloned().collect::<BTreeSet<_>>());

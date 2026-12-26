@@ -696,6 +696,52 @@ pub fn emit_site(
             &body,
         );
     }
+    if let Some(troubleshooting_md) = &data.troubleshooting_md {
+        let rendered = render_markdown_doc(
+            troubleshooting_md,
+            &resolver.base_path,
+            Some("learn"),
+            &route_map,
+            &resolver.asset_versions,
+            &data.brand_dims,
+        );
+        let body = render_learn_doc_page(
+            "Troubleshooting",
+            "learn/troubleshooting.md",
+            "Troubleshooting",
+            &rendered,
+            resolver,
+        );
+        insert(
+            "/learn/troubleshooting/",
+            "Troubleshooting Guide",
+            "Four-part cards for compiler diagnostics and DCO hook rejections.",
+            &body,
+        );
+    }
+    if let Some(cookbook_md) = &data.cookbook_check_md {
+        let rendered = render_markdown_doc(
+            cookbook_md,
+            &resolver.base_path,
+            Some("learn"),
+            &route_map,
+            &resolver.asset_versions,
+            &data.brand_dims,
+        );
+        let body = render_learn_doc_page(
+            "Cookbook: Check",
+            "learn/cookbook-check.md",
+            "Cookbook",
+            &rendered,
+            resolver,
+        );
+        insert(
+            "/learn/cookbook-check/",
+            "Cookbook: Check and Emit",
+            "Format, type-check, emit strict ISO C11, and validate docs offline.",
+            &body,
+        );
+    }
     {
         let studio_body = render_studio_page(bundle, island.is_some(), resolver);
         if let Some(assets) = island
@@ -2291,6 +2337,76 @@ fn render_reference_page(data: &SiteData, resolver: &UrlResolver) -> String {
 <tr><td><strong>SN-INV-01</strong></td><td>Static secret-opacity invariant banning <code>Clone</code>, <code>Debug</code>, <code>Eq</code>, and indexing on <code>Secret&lt;T&gt;</code>.</td></tr>\n\
 <tr><td><strong>Colorblind-safe (CVD)</strong></td><td>High-contrast status and diff hue remap toggle in the header (color vision deficiency overlay).</td></tr>\n\
 </tbody></table></div>\n");
+    if !data.ref_facts.cmds.is_empty()
+        || !data.ref_facts.diags.is_empty()
+        || !data.ref_facts.envs.is_empty()
+    {
+        let card_codes: &[&str] = &[
+            "EFF_LEAK",
+            "SN_IR_02",
+            "SN_INV_01",
+            "C11_NO_CRYPTO",
+            "SN_NO_TRAP_VIOLATION",
+            "CAS_EFFECT_LOCKED",
+        ];
+        s.push_str(
+            "<h2>CLI Subcommands (<code>.srx/reference-facts.yaml</code>)</h2>\n\
+<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Command</th><th>Flags</th><th>Summary</th></tr></thead><tbody>\n",
+        );
+        for c in &data.ref_facts.cmds {
+            let flags = if c.flags.is_empty() {
+                "none".to_owned()
+            } else {
+                c.flags.replace(',', " ")
+            };
+            s.push_str(&format!(
+                "<tr id=\"cmd-{}\"><td><code>{} {}</code></td><td><code>{}</code></td><td>{}</td></tr>\n",
+                html_escape(&c.anchor),
+                html_escape(&c.binary),
+                html_escape(&c.subcommand),
+                html_escape(&flags),
+                html_escape(&c.summary),
+            ));
+        }
+        s.push_str(
+            "</tbody></table></div>\n<h2>Compiler Diagnostics</h2>\n\
+<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Code</th><th>Category</th><th>FixKind</th><th>Auto</th><th>Summary</th></tr></thead><tbody>\n",
+        );
+        for d in &data.ref_facts.diags {
+            let code_cell = if card_codes.contains(&d.code.as_str()) {
+                format!(
+                    "<a href=\"{}#{}\"><code>{}</code></a>",
+                    html_escape(&resolver.href("/learn/troubleshooting/")),
+                    html_escape(&d.code),
+                    html_escape(&d.code),
+                )
+            } else {
+                format!("<code>{}</code>", html_escape(&d.code))
+            };
+            s.push_str(&format!(
+                "<tr id=\"diag-{}\"><td>{code_cell}</td><td>{}</td><td><code>{}</code></td><td>{}</td><td>{}</td></tr>\n",
+                html_escape(&d.code),
+                html_escape(&d.category),
+                html_escape(&d.fix_kind),
+                if d.auto_fix { "yes" } else { "no" },
+                html_escape(&d.summary),
+            ));
+        }
+        s.push_str(
+            "</tbody></table></div>\n<h2>Environment Variables</h2>\n\
+<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Variable</th><th>Status</th><th>Summary</th></tr></thead><tbody>\n",
+        );
+        for e in &data.ref_facts.envs {
+            s.push_str(&format!(
+                "<tr id=\"env-{}\"><td><code>{}</code></td><td>{}</td><td>{}</td></tr>\n",
+                html_escape(&e.name),
+                html_escape(&e.name),
+                html_escape(&e.maturity),
+                html_escape(&e.summary),
+            ));
+        }
+        s.push_str("</tbody></table></div>\n");
+    }
     s
 }
 
@@ -2547,6 +2663,78 @@ fn render_search_directory(data: &SiteData, resolver: &UrlResolver) -> String {
         ));
     }
     s.push_str("</nav></div>\n</div>\n");
+    if !data.ref_facts.cmds.is_empty()
+        || !data.ref_facts.crates.is_empty()
+        || !data.ref_facts.diags.is_empty()
+        || !data.ref_facts.envs.is_empty()
+    {
+        let card_codes: &[&str] = &[
+            "EFF_LEAK",
+            "SN_IR_02",
+            "SN_INV_01",
+            "C11_NO_CRYPTO",
+            "SN_NO_TRAP_VIOLATION",
+            "CAS_EFFECT_LOCKED",
+        ];
+        s.push_str(
+            "<h2>Reference Symbols (CLI, Crates, Diagnostics, Environment)</h2>\n\
+<p class=\"muted\">Flat uncollapsed table for native browser find (Ctrl+F or Cmd+F) with JavaScript off.</p>\n\
+<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Kind</th><th>Symbol</th><th>Details</th></tr></thead><tbody>\n",
+        );
+        for c in &data.ref_facts.cmds {
+            s.push_str(&format!(
+                "<tr id=\"cmd-{}\"><td>cmd</td><td><a href=\"{}#cmd-{}\"><code>{} {}</code></a></td><td>{}</td></tr>\n",
+                html_escape(&c.anchor),
+                html_escape(&resolver.href("/reference/")),
+                html_escape(&c.anchor),
+                html_escape(&c.binary),
+                html_escape(&c.subcommand),
+                html_escape(&c.summary),
+            ));
+        }
+        for cr in &data.ref_facts.crates {
+            s.push_str(&format!(
+                "<tr id=\"crate-{}\"><td>crate</td><td><a href=\"{}\"><code>{}</code></a></td><td>{}</td></tr>\n",
+                html_escape(&cr.name),
+                html_escape(&resolver.href("/reference/")),
+                html_escape(&cr.name),
+                html_escape(&cr.summary),
+            ));
+        }
+        for d in &data.ref_facts.diags {
+            let link = if card_codes.contains(&d.code.as_str()) {
+                format!(
+                    " &middot; <a href=\"{}#{}\">Troubleshooting card</a>",
+                    html_escape(&resolver.href("/learn/troubleshooting/")),
+                    html_escape(&d.code),
+                )
+            } else {
+                String::new()
+            };
+            s.push_str(&format!(
+                "<tr id=\"diag-{}\"><td>diag</td><td><a href=\"{}#diag-{}\"><code>{}</code></a></td><td><code>{}</code> (auto_fix={}) &middot; {}{}</td></tr>\n",
+                html_escape(&d.code),
+                html_escape(&resolver.href("/reference/")),
+                html_escape(&d.code),
+                html_escape(&d.code),
+                html_escape(&d.fix_kind),
+                d.auto_fix,
+                html_escape(&d.summary),
+                link,
+            ));
+        }
+        for e in &data.ref_facts.envs {
+            s.push_str(&format!(
+                "<tr id=\"env-{}\"><td>env</td><td><a href=\"{}#env-{}\"><code>{}</code></a></td><td>{}</td></tr>\n",
+                html_escape(&e.name),
+                html_escape(&resolver.href("/reference/")),
+                html_escape(&e.name),
+                html_escape(&e.name),
+                html_escape(&e.summary),
+            ));
+        }
+        s.push_str("</tbody></table></div>\n");
+    }
     s
 }
 
@@ -2939,13 +3127,15 @@ fn render_learn_hub(
 <a class=\"card-link\" href=\"https://github.com/SharbhDev/shulni/blob/main/.agents/doors/land.md\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">DOOR 3 &middot; LAND WORK</div><h3>/land Front-Door</h3><p class=\"muted\">Run path-scoped checks, add a DCO 1.1 trailer, rebase onto origin/main, and push cleanly.</p></div><span class=\"card-foot\">.agents/doors/land.md</span></a>\n\
 <a class=\"card-link\" href=\"https://github.com/SharbhDev/shulni/blob/main/CONTRIBUTING.md\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">CONTRIBUTING</div><h3>Fork &amp; Signing Policy</h3><p class=\"muted\">DCO 1.1 trailers, optional fork SSH signing, and maintainer enforcement on main.</p></div><span class=\"card-foot\">CONTRIBUTING.md</span></a>\n\
 </div>\n\
-<p class=\"muted\">Role guides: <a href=\"{}\">Intern</a> &middot; <a href=\"{}\">Developer</a> &middot; <a href=\"{}\">Architect</a> &middot; <a href=\"{}\">Manager</a></p>\n\
+<p class=\"muted\">Guides: <a href=\"{}\">Cookbook: Check</a> &middot; <a href=\"{}\">Troubleshooting</a> &middot; Role guides: <a href=\"{}\">Intern</a> &middot; <a href=\"{}\">Developer</a> &middot; <a href=\"{}\">Architect</a> &middot; <a href=\"{}\">Manager</a></p>\n\
 </section>\n\
 <div class=\"grid grid-2\">\n\
 {studio_card}{flagship_cards}",
         resolver.href("/"),
         icon("compass"),
         resolver.href("/learn/quickstart/"),
+        resolver.href("/learn/cookbook-check/"),
+        resolver.href("/learn/troubleshooting/"),
         resolver.href("/docs/learn/intern/"),
         resolver.href("/docs/learn/developer/"),
         resolver.href("/docs/learn/architect/"),
@@ -3001,15 +3191,35 @@ fn render_learn_hub(
 }
 
 fn render_learn_quickstart(rendered: &RenderedDoc, resolver: &UrlResolver) -> String {
+    render_learn_doc_page(
+        "Quickstart",
+        "learn/quickstart.md",
+        "Onboarding",
+        rendered,
+        resolver,
+    )
+}
+
+fn render_learn_doc_page(
+    crumb: &str,
+    rel_path: &str,
+    badge: &str,
+    rendered: &RenderedDoc,
+    resolver: &UrlResolver,
+) -> String {
     format!(
-        "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / <a href=\"{}\">Learn</a> / Quickstart</p>\n\
+        "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / <a href=\"{}\">Learn</a> / {}</p>\n\
 <article class=\"doc-article\">\n\
 <div class=\"doc-meta-bar\">\
-<span class=\"status-pill status-pill--accent\">Onboarding</span>\
-<span>Source: <a href=\"https://github.com/SharbhDev/shulni/blob/main/learn/quickstart.md\" rel=\"noopener noreferrer\"><code>learn/quickstart.md</code></a></span>\
+<span class=\"status-pill status-pill--accent\">{}</span>\
+<span>Source: <a href=\"https://github.com/SharbhDev/shulni/blob/main/{}\" rel=\"noopener noreferrer\"><code>{}</code></a></span>\
 </div>\n{}\n</article>\n",
         html_escape(&resolver.href("/")),
         html_escape(&resolver.href("/learn/")),
+        html_escape(crumb),
+        html_escape(badge),
+        html_escape(rel_path),
+        html_escape(rel_path),
         rendered.html,
     )
 }
@@ -3353,7 +3563,7 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
 fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
     let m = &data.messaging;
     let mut s = format!(
-        "# Shulni (.sn)\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Runtime\nDocumentation and core routes run under script-src 'self' with only the SRI-pinned assets/prefs.js helper (<= 1 KiB gzip). /learn/studio/ and six arcade routes under /learn/ load SRI-pinned WASM on shulni.dev.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Five-Minute Quickstart]({})\n- [Live Compiler Studio (WASM)]({})\n- [Morph Fidelity Showcase]({})\n- [Docs Hub]({})\n",
+        "# Shulni (.sn)\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Runtime\nDocumentation and core routes run under script-src 'self' with only the SRI-pinned assets/prefs.js helper (<= 1 KiB gzip). /learn/studio/ and six arcade routes under /learn/ load SRI-pinned WASM on shulni.dev.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Five-Minute Quickstart]({})\n- [Cookbook: Check and Emit]({})\n- [Troubleshooting Guide]({})\n- [Live Compiler Studio (WASM)]({})\n- [Morph Fidelity Showcase]({})\n- [Docs Hub]({})\n",
         m.meta_description,
         data.version,
         m.maturity,
@@ -3368,6 +3578,8 @@ fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
         resolver.canonical("/gates/"),
         resolver.canonical("/learn/"),
         resolver.canonical("/learn/quickstart/"),
+        resolver.canonical("/learn/cookbook-check/"),
+        resolver.canonical("/learn/troubleshooting/"),
         resolver.canonical("/learn/studio/"),
         resolver.canonical("/showcase/"),
         resolver.canonical("/docs/"),

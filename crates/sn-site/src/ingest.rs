@@ -166,6 +166,49 @@ pub struct WallpaperEntry {
     pub label: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefCmd {
+    pub binary: String,
+    pub subcommand: String,
+    pub anchor: String,
+    pub maturity: String,
+    pub flags: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefCrate {
+    pub name: String,
+    pub zero_dep: bool,
+    pub maturity: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefDiag {
+    pub code: String,
+    pub category: String,
+    pub fix_kind: String,
+    pub auto_fix: bool,
+    pub maturity: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefEnv {
+    pub name: String,
+    pub maturity: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReferenceFacts {
+    pub cmds: Vec<RefCmd>,
+    pub crates: Vec<RefCrate>,
+    pub diags: Vec<RefDiag>,
+    pub envs: Vec<RefEnv>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SiteData {
     pub version: String,
@@ -182,6 +225,9 @@ pub struct SiteData {
     pub crates: Vec<CrateSummary>,
     pub docs: Vec<DocPage>,
     pub quickstart_md: Option<String>,
+    pub troubleshooting_md: Option<String>,
+    pub cookbook_check_md: Option<String>,
+    pub ref_facts: ReferenceFacts,
     pub stdlib_index_yaml: String,
     pub stdlib_index_tokens: usize,
     pub ebnf_grammar: String,
@@ -272,6 +318,27 @@ pub fn ingest_repo(repo_root: &Path) -> Result<SiteData, SiteError> {
     } else {
         None
     };
+    let troubleshooting_path = repo_root.join("learn/troubleshooting.md");
+    let troubleshooting_md = if is_real_file(&troubleshooting_path) {
+        let raw = read_regular_utf8_capped(&troubleshooting_path, MAX_INGEST_BYTES)?;
+        Some(strip_front_matter(&raw).to_owned())
+    } else {
+        None
+    };
+    let cookbook_check_path = repo_root.join("learn/cookbook-check.md");
+    let cookbook_check_md = if is_real_file(&cookbook_check_path) {
+        let raw = read_regular_utf8_capped(&cookbook_check_path, MAX_INGEST_BYTES)?;
+        Some(strip_front_matter(&raw).to_owned())
+    } else {
+        None
+    };
+    let facts_path = repo_root.join(".srx/reference-facts.yaml");
+    let ref_facts = if is_real_file(&facts_path) {
+        let raw = read_regular_utf8_capped(&facts_path, MAX_INGEST_BYTES)?;
+        parse_reference_facts(&raw)?
+    } else {
+        ReferenceFacts::default()
+    };
 
     Ok(SiteData {
         version,
@@ -288,11 +355,121 @@ pub fn ingest_repo(repo_root: &Path) -> Result<SiteData, SiteError> {
         crates,
         docs,
         quickstart_md,
+        troubleshooting_md,
+        cookbook_check_md,
+        ref_facts,
         stdlib_index_yaml,
         stdlib_index_tokens,
         ebnf_grammar,
         ebnf_rule_count,
     })
+}
+
+fn strip_front_matter(md: &str) -> &str {
+    let norm = md.strip_prefix('\u{feff}').unwrap_or(md);
+    if !norm.starts_with("---\n") && !norm.starts_with("---\r\n") {
+        return md;
+    }
+    let after_open = if norm.starts_with("---\r\n") { 5 } else { 4 };
+    let rest = &norm[after_open..];
+    let mut offset = 0usize;
+    for line in rest.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        offset += line.len();
+        if trimmed == "---" {
+            return &rest[offset..];
+        }
+    }
+    md
+}
+
+fn reject_bad_control_or_bidi(raw: &str, field: &str) -> Result<(), SiteError> {
+    if raw.chars().any(|c| {
+        let code = c as u32;
+        (c.is_control() && c != '\n' && c != '\t')
+            || matches!(
+                code,
+                0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069 | 0x061C
+            )
+    }) {
+        return Err(SiteError::SecurityViolation(format!(
+            "Disallowed control or BiDi character in reference-facts.yaml ({field})."
+        )));
+    }
+    Ok(())
+}
+
+fn parse_reference_facts(raw: &str) -> Result<ReferenceFacts, SiteError> {
+    reject_bad_control_or_bidi(raw, "manifest")?;
+    let mut facts = ReferenceFacts::default();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || trimmed.starts_with("schema:")
+            || trimmed.starts_with("repo:")
+            || trimmed.starts_with("version:")
+        {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("cmd: ") {
+            let parts: Vec<&str> = rest.split('|').collect();
+            if parts.len() != 6 {
+                return Err(SiteError::InvalidManifest(
+                    "Invalid cmd record in .srx/reference-facts.yaml.".to_owned(),
+                ));
+            }
+            facts.cmds.push(RefCmd {
+                binary: parts[0].to_owned(),
+                subcommand: parts[1].to_owned(),
+                anchor: parts[2].to_owned(),
+                maturity: parts[3].to_owned(),
+                flags: parts[4].to_owned(),
+                summary: parts[5].to_owned(),
+            });
+        } else if let Some(rest) = trimmed.strip_prefix("crate: ") {
+            let parts: Vec<&str> = rest.split('|').collect();
+            if parts.len() != 4 {
+                return Err(SiteError::InvalidManifest(
+                    "Invalid crate record in .srx/reference-facts.yaml.".to_owned(),
+                ));
+            }
+            facts.crates.push(RefCrate {
+                name: parts[0].to_owned(),
+                zero_dep: parts[1] == "true",
+                maturity: parts[2].to_owned(),
+                summary: parts[3].to_owned(),
+            });
+        } else if let Some(rest) = trimmed.strip_prefix("diag: ") {
+            let parts: Vec<&str> = rest.split('|').collect();
+            if parts.len() != 6 {
+                return Err(SiteError::InvalidManifest(
+                    "Invalid diag record in .srx/reference-facts.yaml.".to_owned(),
+                ));
+            }
+            facts.diags.push(RefDiag {
+                code: parts[0].to_owned(),
+                category: parts[1].to_owned(),
+                fix_kind: parts[2].to_owned(),
+                auto_fix: parts[3] == "true",
+                maturity: parts[4].to_owned(),
+                summary: parts[5].to_owned(),
+            });
+        } else if let Some(rest) = trimmed.strip_prefix("env: ") {
+            let parts: Vec<&str> = rest.split('|').collect();
+            if parts.len() != 3 {
+                return Err(SiteError::InvalidManifest(
+                    "Invalid env record in .srx/reference-facts.yaml.".to_owned(),
+                ));
+            }
+            facts.envs.push(RefEnv {
+                name: parts[0].to_owned(),
+                maturity: parts[1].to_owned(),
+                summary: parts[2].to_owned(),
+            });
+        }
+    }
+    Ok(facts)
 }
 
 fn unquote_value(raw: &str) -> String {
@@ -896,7 +1073,8 @@ fn collect_docs(repo_root: &Path) -> Result<Vec<DocPage>, SiteError> {
             if seen_paths.contains(&rel_path) || seen_slugs.contains(&slug) {
                 continue;
             }
-            let body_md = read_regular_utf8_capped(&path, MAX_INGEST_BYTES)?;
+            let raw_md = read_regular_utf8_capped(&path, MAX_INGEST_BYTES)?;
+            let body_md = strip_front_matter(&raw_md).to_owned();
             let (title, summary) = extract_md_title_and_summary(&body_md, stem);
             seen_paths.insert(rel_path.clone());
             seen_slugs.insert(slug.clone());

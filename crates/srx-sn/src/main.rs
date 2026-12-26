@@ -262,9 +262,7 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
 }
 
 fn print_usage() {
-    eprintln!(
-        "Usage: srx-sn <fmt|fix|check|emit-c11|emit-wasm|pkg-check|pkg-lock|pkg-emit-c11|pkg-emit-wasm|cas-index|cas-patch|map-trap|stdlib-index|guide|grammar-ebnf|graph|budget|fix-plan|repo-map|mcp> [args...]"
-    );
+    eprintln!("{}", srx_sn::catalog::usage_line());
 }
 
 fn run() -> Result<(), (u8, String)> {

@@ -1,0 +1,8 @@
+schema: 1
+repo: shulni
+version: "0.0.1"
+cmd: cargo|xtask docs check|cargo-xtask-docs-check|shipped||Run doc checks offline.
+cmd: srx-sn|check|srx-sn-check|shipped|--json,--profile|Type-check one .sn file.
+crate: srx-sn|true|shipped|Stage 1 bootstrap compiler.
+diag: EFF_LEAK|effect|signature_widening|false|shipped|Function invokes an undeclared effect.
+env: SRX_SN_BIN|shipped|Path to pinned srx-sn binary.

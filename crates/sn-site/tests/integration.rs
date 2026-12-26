@@ -713,6 +713,31 @@ fn search_directory_covers_docs_crates_gates_and_g2_with_zero_js() -> Result<(),
     }
     assert!(search.contains("search-match-val"));
     assert!(search.contains("az-strip"));
+    for sym_id in [
+        "id=\"diag-EFF_LEAK\"",
+        "id=\"cmd-srx-sn-check\"",
+        "id=\"env-SRX_SN_BIN\"",
+        "id=\"crate-srx-sn\"",
+    ] {
+        assert!(search.contains(sym_id), "missing reference anchor {sym_id}");
+    }
+    let reference =
+        fs::read_to_string(out.join("reference/index.html")).map_err(|e| e.to_string())?;
+    assert!(reference.contains("id=\"diag-EFF_LEAK\""));
+    assert!(reference.contains("id=\"cmd-srx-sn-check\""));
+    assert!(reference.contains("<!--email_off-->"));
+    let trouble = fs::read_to_string(out.join("learn/troubleshooting/index.html"))
+        .map_err(|e| e.to_string())?;
+    assert!(trouble.contains("EFF_LEAK"));
+    assert!(!trouble.contains("diataxis: troubleshooting"));
+    let cookbook = fs::read_to_string(out.join("learn/cookbook-check/index.html"))
+        .map_err(|e| e.to_string())?;
+    assert!(cookbook.contains("emit-c11"));
+    assert!(!cookbook.contains("diataxis: howto"));
+    let manifest_json =
+        fs::read_to_string(out.join("build-manifest.json")).map_err(|e| e.to_string())?;
+    assert!(manifest_json.contains("\"cli_commands\": 25"));
+    assert!(manifest_json.contains("\"diagnostics\": 113"));
     assert!(
         sn_site::verify::verify_tier1_no_executable_scripts(
             std::path::Path::new("search/index.html"),

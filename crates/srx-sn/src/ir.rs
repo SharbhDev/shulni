@@ -697,7 +697,7 @@ fn check_mem04_expr(expr: &Expr, file: &str, fn_name: &str, errs: &mut Vec<Diagn
             for ta in type_args {
                 if let Some(c) = ty_has_secret_container(ta) {
                     errs.push(make_diag(
-                        "SN_MEM_04",
+                        crate::catalog::DIAG_SN_MEM_04,
                         file,
                         *span,
                         fn_name,
@@ -713,7 +713,7 @@ fn check_mem04_expr(expr: &Expr, file: &str, fn_name: &str, errs: &mut Vec<Diagn
                     "InlineBuf"
                 };
                 errs.push(make_diag(
-                    "SN_MEM_04",
+                    crate::catalog::DIAG_SN_MEM_04,
                     file,
                     *span,
                     fn_name,
@@ -734,7 +734,7 @@ fn check_mem04_expr(expr: &Expr, file: &str, fn_name: &str, errs: &mut Vec<Diagn
             for ta in type_args {
                 if let Some(c) = ty_has_secret_container(ta) {
                     errs.push(make_diag(
-                        "SN_MEM_04",
+                        crate::catalog::DIAG_SN_MEM_04,
                         file,
                         *span,
                         fn_name,
@@ -750,7 +750,7 @@ fn check_mem04_expr(expr: &Expr, file: &str, fn_name: &str, errs: &mut Vec<Diagn
                     "InlineBuf"
                 };
                 errs.push(make_diag(
-                    "SN_MEM_04",
+                    crate::catalog::DIAG_SN_MEM_04,
                     file,
                     *span,
                     fn_name,
@@ -818,7 +818,7 @@ fn check_mem04_stmts(stmts: &[Stmt], file: &str, fn_name: &str, errs: &mut Vec<D
                     && let Some(container) = ty_has_secret_container(t)
                 {
                     errs.push(make_diag(
-                        "SN_MEM_04",
+                        crate::catalog::DIAG_SN_MEM_04,
                         file,
                         *span,
                         fn_name,
@@ -862,7 +862,7 @@ fn check_mem04_module(module: &Module, errs: &mut Vec<Diagnostic>) {
         for f in &s.fields {
             if let Some(c) = ty_has_secret_container(&f.ty) {
                 errs.push(make_diag(
-                    "SN_MEM_04",
+                    crate::catalog::DIAG_SN_MEM_04,
                     &module.file,
                     s.span,
                     &s.name,
@@ -878,7 +878,7 @@ fn check_mem04_module(module: &Module, errs: &mut Vec<Diagnostic>) {
                 && let Some(c) = ty_has_secret_container(pty)
             {
                 errs.push(make_diag(
-                    "SN_MEM_04",
+                    crate::catalog::DIAG_SN_MEM_04,
                     &module.file,
                     en.span,
                     &en.name,
@@ -891,7 +891,7 @@ fn check_mem04_module(module: &Module, errs: &mut Vec<Diagnostic>) {
     for cst in &module.consts {
         if let Some(c) = ty_has_secret_container(&cst.ty) {
             errs.push(make_diag(
-                "SN_MEM_04",
+                crate::catalog::DIAG_SN_MEM_04,
                 &module.file,
                 cst.span,
                 &cst.name,
@@ -904,7 +904,7 @@ fn check_mem04_module(module: &Module, errs: &mut Vec<Diagnostic>) {
         for p in &ex.params {
             if let Some(c) = ty_has_secret_container(&p.ty) {
                 errs.push(make_diag(
-                    "SN_MEM_04",
+                    crate::catalog::DIAG_SN_MEM_04,
                     &module.file,
                     ex.span,
                     &ex.name,
@@ -915,7 +915,7 @@ fn check_mem04_module(module: &Module, errs: &mut Vec<Diagnostic>) {
         }
         if let Some(c) = ty_has_secret_container(&ex.ret_ty) {
             errs.push(make_diag(
-                "SN_MEM_04",
+                crate::catalog::DIAG_SN_MEM_04,
                 &module.file,
                 ex.span,
                 &ex.name,
@@ -928,7 +928,7 @@ fn check_mem04_module(module: &Module, errs: &mut Vec<Diagnostic>) {
         for p in &f.params {
             if let Some(c) = ty_has_secret_container(&p.ty) {
                 errs.push(make_diag(
-                    "SN_MEM_04",
+                    crate::catalog::DIAG_SN_MEM_04,
                     &module.file,
                     f.span,
                     &f.name,
@@ -939,7 +939,7 @@ fn check_mem04_module(module: &Module, errs: &mut Vec<Diagnostic>) {
         }
         if let Some(c) = ty_has_secret_container(&f.ret_ty) {
             errs.push(make_diag(
-                "SN_MEM_04",
+                crate::catalog::DIAG_SN_MEM_04,
                 &module.file,
                 f.span,
                 &f.name,
@@ -1013,7 +1013,7 @@ pub fn lower_and_check_with_config(
         let eff = EffectSet::from_slice(&ex.effects);
         if profile.is_mcu() && eff.contains(Effect::Alloc) {
             errs.push(make_diag(
-                "SN_MEM_03",
+                crate::catalog::DIAG_SN_MEM_03,
                 &module.file,
                 ex.span,
                 &ex.name,
@@ -1026,7 +1026,7 @@ pub fn lower_and_check_with_config(
         }
         if ex.ret_ty.contains_ref() {
             errs.push(make_diag(
-                "SN_MEM_01",
+                crate::catalog::DIAG_SN_MEM_01,
                 &module.file,
                 ex.span,
                 &ex.name,
@@ -1041,7 +1041,7 @@ pub fn lower_and_check_with_config(
             && (ex.params.iter().any(|p| p.ty.contains_secret()) || ex.ret_ty.contains_secret())
         {
             errs.push(make_diag(
-                "SN_INV_01",
+                crate::catalog::DIAG_SN_INV_01,
                 &module.file,
                 ex.span,
                 &ex.name,
@@ -1063,7 +1063,7 @@ pub fn lower_and_check_with_config(
             );
             if profile.is_mcu() && ty_mentions_host_only_suite(&p.ty) {
                 errs.push(make_diag(
-                    "PQC_PROFILE",
+                    crate::catalog::DIAG_PQC_PROFILE,
                     &module.file,
                     ex.span,
                     &ex.name,
@@ -1083,7 +1083,7 @@ pub fn lower_and_check_with_config(
         );
         if profile.is_mcu() && ty_mentions_host_only_suite(&ex.ret_ty) {
             errs.push(make_diag(
-                "PQC_PROFILE",
+                crate::catalog::DIAG_PQC_PROFILE,
                 &module.file,
                 ex.span,
                 &ex.name,
@@ -1093,7 +1093,7 @@ pub fn lower_and_check_with_config(
         }
         if ex.attrs.is_no_trap && !ex.attrs.is_trusted_extern {
             errs.push(make_diag(
-                "SN_NO_TRAP_EXTERN_TRUST",
+                crate::catalog::DIAG_SN_NO_TRAP_EXTERN_TRUST,
                 &module.file,
                 ex.span,
                 &ex.name,
@@ -1157,7 +1157,7 @@ pub fn lower_and_check_with_config(
             );
             if c.ty.contains_secret() {
                 errs.push(make_diag(
-                    "SN_INV_01",
+                    crate::catalog::DIAG_SN_INV_01,
                     &module.file,
                     c.span,
                     &c.name,
@@ -1170,7 +1170,7 @@ pub fn lower_and_check_with_config(
             }
             if c.ty.contains_ref() {
                 errs.push(make_diag(
-                    "SN_MEM_01",
+                    crate::catalog::DIAG_SN_MEM_01,
                     &module.file,
                     c.span,
                     &c.name,
@@ -1185,7 +1185,7 @@ pub fn lower_and_check_with_config(
                 && (ty_mentions_host_only_suite(&c.ty) || expr_mentions_host_only_suite(&c.value))
             {
                 errs.push(make_diag(
-                    "PQC_PROFILE",
+                    crate::catalog::DIAG_PQC_PROFILE,
                     &module.file,
                     c.span,
                     &c.name,
@@ -1219,7 +1219,7 @@ pub fn lower_and_check_with_config(
             );
             if profile.is_mcu() && ty_mentions_host_only_suite(&f.ty) {
                 errs.push(make_diag(
-                    "PQC_PROFILE",
+                    crate::catalog::DIAG_PQC_PROFILE,
                     &module.file,
                     s.span,
                     &s.name,
@@ -1230,7 +1230,7 @@ pub fn lower_and_check_with_config(
             }
             if f.ty.contains_secret() {
                 errs.push(make_diag(
-                    "SN_INV_01",
+                    crate::catalog::DIAG_SN_INV_01,
                     &module.file,
                     s.span,
                     &s.name,
@@ -1243,7 +1243,7 @@ pub fn lower_and_check_with_config(
             }
             if f.ty.contains_ref() {
                 errs.push(make_diag(
-                    "SN_MEM_01",
+                    crate::catalog::DIAG_SN_MEM_01,
                     &module.file,
                     s.span,
                     &s.name,
@@ -1275,7 +1275,7 @@ pub fn lower_and_check_with_config(
                 .unwrap_or(final_size);
             if payload_bytes > MCU_INLINE_MAX_BYTES {
                 errs.push(make_diag(
-                    "MCU_INLINE_CAP",
+                    crate::catalog::DIAG_MCU_INLINE_CAP,
                     &module.file,
                     s.span,
                     &s.name,
@@ -1287,7 +1287,7 @@ pub fn lower_and_check_with_config(
                 ));
             } else if payload_bytes > MCU_INLINE_WARN_BYTES {
                 warnings.push(make_diag(
-                    "MCU_INLINE_WARN",
+                    crate::catalog::DIAG_MCU_INLINE_WARN,
                     &module.file,
                     s.span,
                     &s.name,
@@ -1329,7 +1329,7 @@ pub fn lower_and_check_with_config(
                 );
                 if profile.is_mcu() && ty_mentions_host_only_suite(pty) {
                     errs.push(make_diag(
-                        "PQC_PROFILE",
+                        crate::catalog::DIAG_PQC_PROFILE,
                         &module.file,
                         en.span,
                         &en.name,
@@ -1340,7 +1340,7 @@ pub fn lower_and_check_with_config(
                 }
                 if pty.contains_secret() {
                     errs.push(make_diag(
-                        "SN_INV_01",
+                        crate::catalog::DIAG_SN_INV_01,
                         &module.file,
                         en.span,
                         &en.name,
@@ -1353,7 +1353,7 @@ pub fn lower_and_check_with_config(
                 }
                 if pty.contains_ref() {
                     errs.push(make_diag(
-                        "SN_MEM_01",
+                        crate::catalog::DIAG_SN_MEM_01,
                         &module.file,
                         en.span,
                         &en.name,
@@ -1401,7 +1401,7 @@ pub fn lower_and_check_with_config(
     for f in &module.functions {
         if f.is_pub && f.effects.is_none() {
             errs.push(make_diag(
-                "SN_IR_01",
+                crate::catalog::DIAG_SN_IR_01,
                 &module.file,
                 f.span,
                 &f.name,
@@ -1544,7 +1544,7 @@ pub fn lower_and_check_with_config(
         let empty_scopes: Vec<BTreeMap<String, IrTy>> = Vec::new();
         if expr_contains_secret(&c.value, &empty_secrets, &empty_scopes, &ty_ctx) {
             errs.push(make_diag(
-                "SN_INV_01",
+                crate::catalog::DIAG_SN_INV_01,
                 &module.file,
                 Span::single(1, 1),
                 &c.name,
@@ -1567,7 +1567,7 @@ pub fn lower_and_check_with_config(
         let mut locals_scope: Vec<BTreeMap<String, IrTy>> = vec![BTreeMap::new()];
         if f.ret_ty.contains_ref() {
             errs.push(make_diag(
-                "SN_MEM_01",
+                crate::catalog::DIAG_SN_MEM_01,
                 &module.file,
                 f.span,
                 &f.name,
@@ -1588,7 +1588,7 @@ pub fn lower_and_check_with_config(
         );
         if profile.is_mcu() && ty_mentions_host_only_suite(&f.ret_ty) {
             errs.push(make_diag(
-                "PQC_PROFILE",
+                crate::catalog::DIAG_PQC_PROFILE,
                 &module.file,
                 f.span,
                 &f.name,
@@ -1607,7 +1607,7 @@ pub fn lower_and_check_with_config(
             );
             if profile.is_mcu() && ty_mentions_host_only_suite(&p.ty) {
                 errs.push(make_diag(
-                    "PQC_PROFILE",
+                    crate::catalog::DIAG_PQC_PROFILE,
                     &module.file,
                     f.span,
                     &f.name,
@@ -1622,7 +1622,7 @@ pub fn lower_and_check_with_config(
                 ref_params.insert(p.name.clone(), is_mut);
             } else if p.ty.contains_ref() {
                 errs.push(make_diag(
-                    "SN_MEM_01",
+                    crate::catalog::DIAG_SN_MEM_01,
                     &module.file,
                     f.span,
                     &f.name,
@@ -1664,7 +1664,7 @@ pub fn lower_and_check_with_config(
         let mut checked_contracts = Vec::with_capacity(f.contracts.len());
         if f.attrs.is_crypto_leaf && !f.contracts.is_empty() {
             errs.push(make_diag(
-                "SN_INV_01",
+                crate::catalog::DIAG_SN_INV_01,
                 &module.file,
                 f.contracts[0].span,
                 &f.name,
@@ -1678,7 +1678,7 @@ pub fn lower_and_check_with_config(
         let has_ensures = f.contracts.iter().any(|c| c.is_ensures);
         if has_ensures && f.params.iter().any(|p| p.name == "result") {
             errs.push(make_diag(
-                "CONTRACT_SHADOW_RESULT",
+                crate::catalog::DIAG_CONTRACT_SHADOW_RESULT,
                 &module.file,
                 f.span,
                 &f.name,
@@ -1691,7 +1691,7 @@ pub fn lower_and_check_with_config(
         }
         if has_ensures && ty_ctx.consts_ty.contains_key("result") {
             errs.push(make_diag(
-                "CONTRACT_SHADOW_RESULT",
+                crate::catalog::DIAG_CONTRACT_SHADOW_RESULT,
                 &module.file,
                 f.span,
                 &f.name,
@@ -1710,7 +1710,7 @@ pub fn lower_and_check_with_config(
             };
             if f.attrs.is_no_trap && !c.is_ensures && c.fallback.is_none() {
                 errs.push(make_diag(
-                    "SN_NO_TRAP_REQUIRES_ELSE",
+                    crate::catalog::DIAG_SN_NO_TRAP_REQUIRES_ELSE,
                     &module.file,
                     c.span,
                     &f.name,
@@ -1750,7 +1750,7 @@ pub fn lower_and_check_with_config(
             }
             if has_secret_ref {
                 errs.push(make_diag(
-                    "SN_INV_01",
+                    crate::catalog::DIAG_SN_INV_01,
                     &module.file,
                     c.span,
                     &f.name,
@@ -1764,7 +1764,7 @@ pub fn lower_and_check_with_config(
             let c_ty = infer_ir_expr_ty(&c.expr, &locals_scope, &ty_ctx);
             if errs.len() == prev_errs_len && !matches!(c_ty, IrTy::Bool) {
                 errs.push(make_diag(
-                    "CONTRACT_NOT_BOOL",
+                    crate::catalog::DIAG_CONTRACT_NOT_BOOL,
                     &module.file,
                     c.span,
                     &f.name,
@@ -1776,7 +1776,7 @@ pub fn lower_and_check_with_config(
                 let fb_prev_errs = errs.len();
                 if matches!(fn_ret_ir, IrTy::Unit) {
                     errs.push(make_diag(
-                        "SN_CONTRACT_UNIT_FALLBACK",
+                        crate::catalog::DIAG_SN_CONTRACT_UNIT_FALLBACK,
                         &module.file,
                         fb.span(),
                         &f.name,
@@ -1820,7 +1820,7 @@ pub fn lower_and_check_with_config(
                 );
                 if !fb_effects.is_empty() {
                     errs.push(make_diag(
-                        "CONTRACT_IMPURE",
+                        crate::catalog::DIAG_CONTRACT_IMPURE,
                         &module.file,
                         fb.span(),
                         &f.name,
@@ -1834,7 +1834,7 @@ pub fn lower_and_check_with_config(
                     || contract_fallback_mentions_secret_param(fb, &f.params);
                 if fb_has_secret {
                     errs.push(make_diag(
-                        "SN_INV_01",
+                        crate::catalog::DIAG_SN_INV_01,
                         &module.file,
                         fb.span(),
                         &f.name,
@@ -1851,7 +1851,7 @@ pub fn lower_and_check_with_config(
                     );
                 if fb_returns_ref {
                     errs.push(make_diag(
-                        "SN_MEM_01",
+                        crate::catalog::DIAG_SN_MEM_01,
                         &module.file,
                         fb.span(),
                         &f.name,
@@ -1865,7 +1865,7 @@ pub fn lower_and_check_with_config(
                     && !fallback_expr_matches_ty(fb, &fn_ret_ir, &locals_scope, &ty_ctx)
                 {
                     errs.push(make_diag(
-                        "SN_CONTRACT_FALLBACK_TYPE",
+                        crate::catalog::DIAG_SN_CONTRACT_FALLBACK_TYPE,
                         &module.file,
                         fb.span(),
                         &f.name,
@@ -1907,7 +1907,7 @@ pub fn lower_and_check_with_config(
                         check_ty_known(t, &known_types, &module.file, *span, &f.name, &mut errs);
                         if profile.is_mcu() && ty_mentions_host_only_suite(t) {
                             errs.push(make_diag(
-                                "PQC_PROFILE",
+                                crate::catalog::DIAG_PQC_PROFILE,
                                 &module.file,
                                 *span,
                                 &f.name,
@@ -1926,7 +1926,7 @@ pub fn lower_and_check_with_config(
                         || matches!(value, Expr::Ident(id, _) if ref_params.contains_key(id))
                     {
                         errs.push(make_diag(
-                            "SN_MEM_01",
+                            crate::catalog::DIAG_SN_MEM_01,
                             &module.file,
                             *span,
                             &f.name,
@@ -1989,7 +1989,7 @@ pub fn lower_and_check_with_config(
                 } => {
                     if ref_params.get(name) == Some(&false) {
                         errs.push(make_diag(
-                            "SN_MEM_01",
+                            crate::catalog::DIAG_SN_MEM_01,
                             &module.file,
                             *span,
                             &f.name,
@@ -2022,7 +2022,7 @@ pub fn lower_and_check_with_config(
                         || expr_contains_secret(value, &secrets, &locals_scope, &ty_ctx)
                     {
                         errs.push(make_diag(
-                            "SN_INV_01",
+                            crate::catalog::DIAG_SN_INV_01,
                             &module.file,
                             *span,
                             &f.name,
@@ -2043,7 +2043,7 @@ pub fn lower_and_check_with_config(
                 } => {
                     if ref_params.get(name) == Some(&false) {
                         errs.push(make_diag(
-                            "SN_MEM_01",
+                            crate::catalog::DIAG_SN_MEM_01,
                             &module.file,
                             *span,
                             &f.name,
@@ -2096,7 +2096,7 @@ pub fn lower_and_check_with_config(
                         || expr_contains_secret(value, &secrets, &locals_scope, &ty_ctx)
                     {
                         errs.push(make_diag(
-                            "SN_INV_01",
+                            crate::catalog::DIAG_SN_INV_01,
                             &module.file,
                             *span,
                             &f.name,
@@ -2129,7 +2129,7 @@ pub fn lower_and_check_with_config(
                     );
                     if expr_contains_secret(cond, &secrets, &locals_scope, &ty_ctx) {
                         errs.push(make_diag(
-                            "SN_INV_01",
+                            crate::catalog::DIAG_SN_INV_01,
                             &module.file,
                             *span,
                             &f.name,
@@ -2211,7 +2211,7 @@ pub fn lower_and_check_with_config(
                         || expr_contains_secret(end, &secrets, &locals_scope, &ty_ctx)
                     {
                         errs.push(make_diag(
-                            "SN_INV_01",
+                            crate::catalog::DIAG_SN_INV_01,
                             &module.file,
                             *span,
                             &f.name,
@@ -2260,7 +2260,7 @@ pub fn lower_and_check_with_config(
                             && expr_contains_secret(e, &secrets, &locals_scope, &ty_ctx)
                         {
                             errs.push(make_diag(
-                                "SN_INV_01",
+                                crate::catalog::DIAG_SN_INV_01,
                                 &module.file,
                                 *span,
                                 &f.name,
@@ -2292,7 +2292,7 @@ pub fn lower_and_check_with_config(
                 }
                 Stmt::Break(span) | Stmt::Continue(span) => {
                     errs.push(make_diag(
-                        "IR_LOOP_CTRL",
+                        crate::catalog::DIAG_IR_LOOP_CTRL,
                         &module.file,
                         *span,
                         &f.name,
@@ -2307,7 +2307,7 @@ pub fn lower_and_check_with_config(
                         && expr_contains_secret(e, &secrets, &locals_scope, &ty_ctx)
                     {
                         errs.push(make_diag(
-                            "SN_INV_01",
+                            crate::catalog::DIAG_SN_INV_01,
                             &module.file,
                             span_of_expr(e),
                             &f.name,
@@ -2374,7 +2374,7 @@ pub fn lower_and_check_with_config(
                 .map(Effect::as_str)
                 .collect();
             errs.push(make_diag(
-                "EFF_LEAK",
+                crate::catalog::DIAG_EFF_LEAK,
                 &module.file,
                 f.span,
                 &f.name,
@@ -2412,7 +2412,7 @@ pub fn lower_and_check_with_config(
         let has_yield = inferred.has_yielding();
         if profile.is_mcu() && inferred.contains(Effect::Alloc) {
             errs.push(make_diag(
-                "SN_MEM_03",
+                crate::catalog::DIAG_SN_MEM_03,
                 &module.file,
                 f.span,
                 &f.name,
@@ -2425,7 +2425,7 @@ pub fn lower_and_check_with_config(
         }
         if has_yield && !ref_params.is_empty() {
             errs.push(make_diag(
-                "SN_MEM_02",
+                crate::catalog::DIAG_SN_MEM_02,
                 &module.file,
                 f.span,
                 &f.name,
@@ -2528,7 +2528,7 @@ pub fn lower_and_check_with_config(
                     }
                     if !pty.is_pointer_free() {
                         errs.push(make_diag(
-                            "SN_IR_03",
+                            crate::catalog::DIAG_SN_IR_03,
                             &module.file,
                             f.span,
                             &f.name,
@@ -2561,7 +2561,7 @@ pub fn lower_and_check_with_config(
                     }
                     if !lty.is_pointer_free() {
                         errs.push(make_diag(
-                            "SN_IR_03",
+                            crate::catalog::DIAG_SN_IR_03,
                             &module.file,
                             lspan,
                             &f.name,
@@ -2763,7 +2763,7 @@ pub fn lower_and_check_with_config(
                 .map(|f| f.span)
                 .unwrap_or_else(|| Span::single(1, 1));
             errs.push(make_diag(
-                "SN_IR_02",
+                crate::catalog::DIAG_SN_IR_02,
                 &module.file,
                 span,
                 &lead,
@@ -2780,7 +2780,7 @@ pub fn lower_and_check_with_config(
                 .map(|f| f.span)
                 .unwrap_or_else(|| Span::single(1, 1));
             errs.push(make_diag(
-                "MCU_REC",
+                crate::catalog::DIAG_MCU_REC,
                 &module.file,
                 span,
                 &lead,
@@ -3176,7 +3176,7 @@ fn check_nested_stmts(
                     check_ty_known(t, &ty_ctx.known_types, file, *span, fn_name, errs);
                     if ty_ctx.profile.is_mcu() && ty_mentions_host_only_suite(t) {
                         errs.push(make_diag(
-                            "PQC_PROFILE",
+                            crate::catalog::DIAG_PQC_PROFILE,
                             file,
                             *span,
                             fn_name,
@@ -3195,7 +3195,7 @@ fn check_nested_stmts(
                     || matches!(value, Expr::Ident(id, _) if ref_params.contains_key(id))
                 {
                     errs.push(make_diag(
-                        "SN_MEM_01",
+                        crate::catalog::DIAG_SN_MEM_01,
                         file,
                         *span,
                         fn_name,
@@ -3251,7 +3251,7 @@ fn check_nested_stmts(
             } => {
                 if ref_params.get(name) == Some(&false) {
                     errs.push(make_diag(
-                        "SN_MEM_01",
+                        crate::catalog::DIAG_SN_MEM_01,
                         file,
                         *span,
                         fn_name,
@@ -3284,7 +3284,7 @@ fn check_nested_stmts(
                     || expr_contains_secret(value, secrets, locals_scope, ty_ctx)
                 {
                     errs.push(make_diag(
-                        "SN_INV_01",
+                        crate::catalog::DIAG_SN_INV_01,
                         file,
                         *span,
                         fn_name,
@@ -3305,7 +3305,7 @@ fn check_nested_stmts(
             } => {
                 if ref_params.get(name) == Some(&false) {
                     errs.push(make_diag(
-                        "SN_MEM_01",
+                        crate::catalog::DIAG_SN_MEM_01,
                         file,
                         *span,
                         fn_name,
@@ -3358,7 +3358,7 @@ fn check_nested_stmts(
                     || expr_contains_secret(value, secrets, locals_scope, ty_ctx)
                 {
                     errs.push(make_diag(
-                        "SN_INV_01",
+                        crate::catalog::DIAG_SN_INV_01,
                         file,
                         *span,
                         fn_name,
@@ -3391,7 +3391,7 @@ fn check_nested_stmts(
                 );
                 if expr_contains_secret(cond, secrets, locals_scope, ty_ctx) {
                     errs.push(make_diag(
-                        "SN_INV_01",
+                        crate::catalog::DIAG_SN_INV_01,
                         file,
                         *span,
                         fn_name,
@@ -3473,7 +3473,7 @@ fn check_nested_stmts(
                     || expr_contains_secret(end, secrets, locals_scope, ty_ctx)
                 {
                     errs.push(make_diag(
-                        "SN_INV_01",
+                        crate::catalog::DIAG_SN_INV_01,
                         file,
                         *span,
                         fn_name,
@@ -3520,7 +3520,7 @@ fn check_nested_stmts(
                 if let Some(e) = value {
                     if !fn_ret_is_secret && expr_contains_secret(e, secrets, locals_scope, ty_ctx) {
                         errs.push(make_diag(
-                            "SN_INV_01",
+                            crate::catalog::DIAG_SN_INV_01,
                             file,
                             *span,
                             fn_name,
@@ -3553,7 +3553,7 @@ fn check_nested_stmts(
             Stmt::Break(span) | Stmt::Continue(span) => {
                 if loop_depth == 0 {
                     errs.push(make_diag(
-                        "IR_LOOP_CTRL",
+                        crate::catalog::DIAG_IR_LOOP_CTRL,
                         file,
                         *span,
                         fn_name,
@@ -3612,7 +3612,7 @@ fn check_expr(
         Expr::Str(s, span) => {
             if ty_ctx.profile.is_mcu() && s.contains("Aes256GcmSivHostOnly") {
                 errs.push(make_diag(
-                    "PQC_PROFILE",
+                    crate::catalog::DIAG_PQC_PROFILE,
                     file,
                     *span,
                     fn_name,
@@ -3625,7 +3625,7 @@ fn check_expr(
         Expr::Ident(id, span) => {
             if ty_ctx.profile.is_mcu() && id.contains("Aes256GcmSivHostOnly") {
                 errs.push(make_diag(
-                    "PQC_PROFILE",
+                    crate::catalog::DIAG_PQC_PROFILE,
                     file,
                     *span,
                     fn_name,
@@ -3640,7 +3640,7 @@ fn check_expr(
         } => {
             if ty_ctx.profile.is_mcu() && callee.contains("Aes256GcmSivHostOnly") {
                 errs.push(make_diag(
-                    "PQC_PROFILE",
+                    crate::catalog::DIAG_PQC_PROFILE,
                     file,
                     *span,
                     fn_name,
@@ -3651,7 +3651,7 @@ fn check_expr(
             }
             if callee == "call_indirect" {
                 errs.push(make_diag(
-                    "SN_IR_02",
+                    crate::catalog::DIAG_SN_IR_02,
                     file,
                     *span,
                     fn_name,
@@ -3676,7 +3676,7 @@ fn check_expr(
                 .unwrap_or_default();
             if call_eff.has_yielding() && lock_scopes.iter().any(|s| !s.is_empty()) {
                 errs.push(make_diag(
-                    "SN_IR_03",
+                    crate::catalog::DIAG_SN_IR_03,
                     file,
                     *span,
                     fn_name,
@@ -3700,7 +3700,7 @@ fn check_expr(
                         .collect::<Vec<_>>()
                         .join(", ");
                     errs.push(make_diag(
-                        "IR_CALL_ARITY",
+                        crate::catalog::DIAG_IR_CALL_ARITY,
                         file,
                         *span,
                         fn_name,
@@ -3715,7 +3715,7 @@ fn check_expr(
                     for (a, (_, p_is_secret)) in args.iter().zip(sig_params.iter()) {
                         if !p_is_secret && expr_contains_secret(a, secrets, locals_scope, ty_ctx) {
                             errs.push(make_diag(
-                                "SN_INV_01",
+                                crate::catalog::DIAG_SN_INV_01,
                                 file,
                                 *span,
                                 fn_name,
@@ -3744,7 +3744,7 @@ fn check_expr(
                     entry.1 |= is_mut;
                     if call_eff.has_yielding() {
                         errs.push(make_diag(
-                            "SN_MEM_02",
+                            crate::catalog::DIAG_SN_MEM_02,
                             file,
                             *span,
                             fn_name,
@@ -3759,7 +3759,7 @@ fn check_expr(
             for (root, (count, any_mut)) in borrow_counts {
                 if count >= 2 && any_mut {
                     errs.push(make_diag(
-                        "SN_MEM_01",
+                        crate::catalog::DIAG_SN_MEM_01,
                         file,
                         *span,
                         fn_name,
@@ -3801,7 +3801,7 @@ fn check_expr(
         } => {
             if expr_contains_secret(receiver, secrets, locals_scope, ty_ctx) {
                 errs.push(make_diag(
-                    "SN_INV_01",
+                    crate::catalog::DIAG_SN_INV_01,
                     file,
                     *span,
                     fn_name,
@@ -3815,7 +3815,7 @@ fn check_expr(
                     && args.is_empty();
                 if !is_allowed_handle_method {
                     errs.push(make_diag(
-                        "IR_BAD_METHOD",
+                        crate::catalog::DIAG_IR_BAD_METHOD,
                         file,
                         *span,
                         fn_name,
@@ -3895,7 +3895,7 @@ fn check_expr(
                 || expr_contains_secret(index, secrets, locals_scope, ty_ctx)
             {
                 errs.push(make_diag(
-                    "SN_INV_01",
+                    crate::catalog::DIAG_SN_INV_01,
                     file,
                     *span,
                     fn_name,
@@ -3947,7 +3947,7 @@ fn check_expr(
             for e in elems {
                 if expr_contains_secret(e, secrets, locals_scope, ty_ctx) {
                     errs.push(make_diag(
-                        "SN_INV_01",
+                        crate::catalog::DIAG_SN_INV_01,
                         file,
                         *span,
                         fn_name,
@@ -3979,7 +3979,7 @@ fn check_expr(
         Expr::ArrayRepeat { value, span, .. } => {
             if expr_contains_secret(value, secrets, locals_scope, ty_ctx) {
                 errs.push(make_diag(
-                    "SN_INV_01",
+                    crate::catalog::DIAG_SN_INV_01,
                     file,
                     *span,
                     fn_name,
@@ -4012,7 +4012,7 @@ fn check_expr(
         } => {
             if ty_ctx.profile.is_mcu() && name.contains("Aes256GcmSivHostOnly") {
                 errs.push(make_diag(
-                    "PQC_PROFILE",
+                    crate::catalog::DIAG_PQC_PROFILE,
                     file,
                     *span,
                     fn_name,
@@ -4024,7 +4024,7 @@ fn check_expr(
             for (_, v) in fields {
                 if expr_contains_secret(v, secrets, locals_scope, ty_ctx) {
                     errs.push(make_diag(
-                        "SN_INV_01",
+                        crate::catalog::DIAG_SN_INV_01,
                         file,
                         *span,
                         fn_name,
@@ -4067,7 +4067,7 @@ fn check_expr(
                     )
                 };
                 errs.push(make_diag(
-                    "SN_INV_01",
+                    crate::catalog::DIAG_SN_INV_01,
                     file,
                     *span,
                     fn_name,
@@ -4117,7 +4117,7 @@ fn check_expr(
         Expr::Unary { expr, span, .. } => {
             if expr_contains_secret(expr, secrets, locals_scope, ty_ctx) {
                 errs.push(make_diag(
-                    "SN_INV_01",
+                    crate::catalog::DIAG_SN_INV_01,
                     file,
                     *span,
                     fn_name,
@@ -4152,7 +4152,7 @@ fn check_expr(
         } => {
             if expr_contains_secret(target, secrets, locals_scope, ty_ctx) {
                 errs.push(make_diag(
-                    "SN_INV_01",
+                    crate::catalog::DIAG_SN_INV_01,
                     file,
                     *span,
                     fn_name,
@@ -4165,7 +4165,7 @@ fn check_expr(
                 && ref_params.get(root) == Some(&false)
             {
                 errs.push(make_diag(
-                    "SN_MEM_01",
+                    crate::catalog::DIAG_SN_MEM_01,
                     file,
                     *span,
                     fn_name,
@@ -4201,7 +4201,7 @@ fn check_expr(
                 (IrTy::Option(_), IrTy::Option(_)) | (IrTy::Result(_, _), IrTy::Result(_, _)) => {}
                 (IrTy::Option(_), _) => {
                     errs.push(make_diag(
-                        "IR_BAD_TRY",
+                        crate::catalog::DIAG_IR_BAD_TRY,
                         file,
                         *span,
                         fn_name,
@@ -4212,7 +4212,7 @@ fn check_expr(
                 }
                 (IrTy::Result(_, _), _) => {
                     errs.push(make_diag(
-                        "IR_BAD_TRY",
+                        crate::catalog::DIAG_IR_BAD_TRY,
                         file,
                         *span,
                         fn_name,
@@ -4223,7 +4223,7 @@ fn check_expr(
                 }
                 other => {
                     errs.push(make_diag(
-                        "IR_BAD_TRY",
+                        crate::catalog::DIAG_IR_BAD_TRY,
                         file,
                         *span,
                         fn_name,
@@ -4263,7 +4263,7 @@ fn check_expr(
         } => {
             if expr_contains_secret(cond, secrets, locals_scope, ty_ctx) {
                 errs.push(make_diag(
-                    "SN_INV_01",
+                    crate::catalog::DIAG_SN_INV_01,
                     file,
                     *span,
                     fn_name,
@@ -4372,7 +4372,7 @@ fn check_expr(
         } => {
             if expr_contains_secret(scrutinee, secrets, locals_scope, ty_ctx) {
                 errs.push(make_diag(
-                    "SN_INV_01",
+                    crate::catalog::DIAG_SN_INV_01,
                     file,
                     *span,
                     fn_name,
@@ -4404,7 +4404,7 @@ fn check_expr(
             for arm in arms {
                 if ty_ctx.profile.is_mcu() && arm.pat.contains("Aes256GcmSivHostOnly") {
                     errs.push(make_diag(
-                        "PQC_PROFILE",
+                        crate::catalog::DIAG_PQC_PROFILE,
                         file,
                         *span,
                         fn_name,
@@ -4448,7 +4448,7 @@ fn check_expr(
                     IrTy::Option(_) => {
                         if !covered_pats.contains("Some") || !covered_pats.contains("None") {
                             errs.push(make_diag(
-                                "IR_MATCH_EXHAUSTIVE",
+                                crate::catalog::DIAG_IR_MATCH_EXHAUSTIVE,
                                 file,
                                 *span,
                                 fn_name,
@@ -4461,7 +4461,7 @@ fn check_expr(
                     IrTy::Result(_, _) => {
                         if !covered_pats.contains("Ok") || !covered_pats.contains("Err") {
                             errs.push(make_diag(
-                                "IR_MATCH_EXHAUSTIVE",
+                                crate::catalog::DIAG_IR_MATCH_EXHAUSTIVE,
                                 file,
                                 *span,
                                 fn_name,
@@ -4480,7 +4480,7 @@ fn check_expr(
                                 .collect();
                             if !missing.is_empty() {
                                 errs.push(make_diag(
-                                    "IR_MATCH_EXHAUSTIVE",
+                                    crate::catalog::DIAG_IR_MATCH_EXHAUSTIVE,
                                     file,
                                     *span,
                                     fn_name,
@@ -4756,7 +4756,7 @@ fn check_ty_known(
                     format!("Unknown type '{n}'.")
                 };
                 errs.push(make_diag(
-                    "IR_UNKNOWN_TYPE",
+                    crate::catalog::DIAG_IR_UNKNOWN_TYPE,
                     file,
                     span,
                     fn_name,
@@ -4779,7 +4779,7 @@ fn check_ty_known(
                     format!("Unknown generic type '{n}'.")
                 };
                 errs.push(make_diag(
-                    "IR_UNKNOWN_TYPE",
+                    crate::catalog::DIAG_IR_UNKNOWN_TYPE,
                     file,
                     span,
                     fn_name,
@@ -5381,7 +5381,7 @@ fn validate_contract_ir_expr(
     let sub_ty = infer_ir_expr_ty(expr, locals_scope, ty_ctx);
     if is_ir_float(&sub_ty) {
         errs.push(make_diag(
-            "CONTRACT_UNSUPPORTED_EXPR",
+            crate::catalog::DIAG_CONTRACT_UNSUPPORTED_EXPR,
             file,
             expr.span(),
             fn_name,
@@ -5395,7 +5395,7 @@ fn validate_contract_ir_expr(
             if id == "result" {
                 if !is_ensures {
                     errs.push(make_diag(
-                        "CONTRACT_UNBOUND_IDENT",
+                        crate::catalog::DIAG_CONTRACT_UNBOUND_IDENT,
                         file,
                         *sp,
                         fn_name,
@@ -5404,7 +5404,7 @@ fn validate_contract_ir_expr(
                     ));
                 } else if matches!(ret_ty, IrTy::Unit) {
                     errs.push(make_diag(
-                        "CONTRACT_UNIT_RESULT",
+                        crate::catalog::DIAG_CONTRACT_UNIT_RESULT,
                         file,
                         *sp,
                         fn_name,
@@ -5414,7 +5414,7 @@ fn validate_contract_ir_expr(
                     ));
                 } else if matches!(ret_ty, IrTy::SecretHandle) || ret_contains_secret {
                     errs.push(make_diag(
-                        "SN_INV_01",
+                        crate::catalog::DIAG_SN_INV_01,
                         file,
                         *sp,
                         fn_name,
@@ -5440,7 +5440,7 @@ fn validate_contract_ir_expr(
                     || is_enum_variant;
                 if !resolved {
                     errs.push(make_diag(
-                        "CONTRACT_UNBOUND_IDENT",
+                        crate::catalog::DIAG_CONTRACT_UNBOUND_IDENT,
                         file,
                         *sp,
                         fn_name,
@@ -5526,7 +5526,7 @@ fn validate_contract_ir_expr(
         }
         Expr::Call { callee, span, .. } if callee == "ct_eq" => {
             errs.push(make_diag(
-                "SN_INV_01",
+                crate::catalog::DIAG_SN_INV_01,
                 file,
                 *span,
                 fn_name,
@@ -5536,7 +5536,7 @@ fn validate_contract_ir_expr(
         }
         Expr::Call { span, .. } | Expr::MethodCall { span, .. } => {
             errs.push(make_diag(
-                "CONTRACT_IMPURE",
+                crate::catalog::DIAG_CONTRACT_IMPURE,
                 file,
                 *span,
                 fn_name,
@@ -5554,7 +5554,7 @@ fn validate_contract_ir_expr(
         | Expr::ArrayLit(_, span)
         | Expr::ArrayRepeat { span, .. } => {
             errs.push(make_diag(
-                "CONTRACT_UNSUPPORTED_EXPR",
+                crate::catalog::DIAG_CONTRACT_UNSUPPORTED_EXPR,
                 file,
                 *span,
                 fn_name,
@@ -5649,7 +5649,7 @@ fn check_expr_for_mutated_ensures_params(
                 && ensures_params.contains(root)
             {
                 errs.push(make_diag(
-                    "CONTRACT_MUTATED_PARAM",
+                    crate::catalog::DIAG_CONTRACT_MUTATED_PARAM,
                     file,
                     *span,
                     fn_name,
@@ -5742,7 +5742,7 @@ fn check_stmts_for_mutated_ensures_params(
             } => {
                 if ensures_params.contains(name) {
                     errs.push(make_diag(
-                        "CONTRACT_MUTATED_PARAM",
+                        crate::catalog::DIAG_CONTRACT_MUTATED_PARAM,
                         file,
                         *span,
                         fn_name,
@@ -5763,7 +5763,7 @@ fn check_stmts_for_mutated_ensures_params(
             } => {
                 if ensures_params.contains(name) {
                     errs.push(make_diag(
-                        "CONTRACT_MUTATED_PARAM",
+                        crate::catalog::DIAG_CONTRACT_MUTATED_PARAM,
                         file,
                         *span,
                         fn_name,
@@ -5863,7 +5863,7 @@ fn validate_contract_fallback_ir_expr(
         Expr::Ident(id, sp) => {
             if id == "result" {
                 errs.push(make_diag(
-                    "CONTRACT_UNBOUND_IDENT",
+                    crate::catalog::DIAG_CONTRACT_UNBOUND_IDENT,
                     file,
                     *sp,
                     fn_name,
@@ -5891,7 +5891,7 @@ fn validate_contract_fallback_ir_expr(
                 || is_enum_variant;
             if !resolved {
                 errs.push(make_diag(
-                    "CONTRACT_UNBOUND_IDENT",
+                    crate::catalog::DIAG_CONTRACT_UNBOUND_IDENT,
                     file,
                     *sp,
                     fn_name,
@@ -5932,7 +5932,7 @@ fn validate_contract_fallback_ir_expr(
         } => {
             if callee == "ct_eq" {
                 errs.push(make_diag(
-                    "SN_INV_01",
+                    crate::catalog::DIAG_SN_INV_01,
                     file,
                     *span,
                     fn_name,
@@ -6544,7 +6544,7 @@ impl<'a> NoTrapCtx<'a> {
 
     fn emit_violation(&mut self, span: Span, msg: String) {
         self.errs.push(make_diag(
-            "SN_NO_TRAP_VIOLATION",
+            crate::catalog::DIAG_SN_NO_TRAP_VIOLATION,
             self.file,
             span,
             self.fn_name,

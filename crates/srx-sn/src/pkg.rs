@@ -568,7 +568,7 @@ fn load_dep_package(
 ) -> Result<String, Diagnostic> {
     let Some(dep_spec) = parent_pkg.manifest.dependencies.get(dep_name) else {
         return Err(pkg_diag(
-            "MOD_NOT_FOUND",
+            crate::catalog::DIAG_MOD_NOT_FOUND,
             caller_file,
             span,
             format!("Dependency '{dep_name}' is not declared in sn.toml."),
@@ -581,7 +581,7 @@ fn load_dep_package(
     let dep_root = if let Some(ctx) = depot {
         let Some(entry) = ctx.index.packages.get(dep_name) else {
             return Err(pkg_diag(
-                "DEPOT_MISSING_DEP",
+                crate::catalog::DIAG_DEPOT_MISSING_DEP,
                 caller_file,
                 span,
                 format!("Dependency '{dep_name}' is absent from sn.depot.yaml."),
@@ -590,7 +590,7 @@ fn load_dep_package(
         };
         if ctx.require_mcu_ready && !entry.mcu_ready {
             return Err(pkg_diag(
-                "DEPOT_NOT_MCU_READY",
+                crate::catalog::DIAG_DEPOT_NOT_MCU_READY,
                 caller_file,
                 span,
                 format!(
@@ -607,7 +607,7 @@ fn load_dep_package(
                 if dep_spec.path.starts_with('/') || dep_spec.path.contains(':') =>
             {
                 return Err(pkg_diag(
-                    "MOD_PATH_TRAVERSAL",
+                    crate::catalog::DIAG_MOD_PATH_TRAVERSAL,
                     caller_file,
                     span,
                     format!(
@@ -622,7 +622,7 @@ fn load_dep_package(
                     && (dep_spec.path.starts_with('/') || dep_spec.path.contains(':')) =>
             {
                 return Err(pkg_diag(
-                    "MOD_PATH_TRAVERSAL",
+                    crate::catalog::DIAG_MOD_PATH_TRAVERSAL,
                     caller_file,
                     span,
                     format!(
@@ -638,7 +638,7 @@ fn load_dep_package(
     };
     let canonical_root = fs::canonicalize(&dep_root).map_err(|e| {
         pkg_diag(
-            "MOD_NOT_FOUND",
+            crate::catalog::DIAG_MOD_NOT_FOUND,
             caller_file,
             span,
             format!(
@@ -652,7 +652,7 @@ fn load_dep_package(
         ContainmentPolicy::Depot(depot_root) => {
             if !canonical_root.starts_with(depot_root.as_path()) {
                 return Err(pkg_diag(
-                    "DEPOT_TAMPER",
+                    crate::catalog::DIAG_DEPOT_TAMPER,
                     caller_file,
                     span,
                     format!(
@@ -667,7 +667,7 @@ fn load_dep_package(
         ContainmentPolicy::WorkspaceRoot(ws_root) => {
             if !canonical_root.starts_with(ws_root.as_path()) {
                 return Err(pkg_diag(
-                    "MOD_PATH_TRAVERSAL",
+                    crate::catalog::DIAG_MOD_PATH_TRAVERSAL,
                     caller_file,
                     span,
                     format!(
@@ -690,7 +690,7 @@ fn load_dep_package(
                 }
             } else if !allowed_roots.iter().any(|r| canonical_root.starts_with(r)) {
                 return Err(pkg_diag(
-                    "MOD_PATH_TRAVERSAL",
+                    crate::catalog::DIAG_MOD_PATH_TRAVERSAL,
                     caller_file,
                     span,
                     format!(
@@ -705,7 +705,7 @@ fn load_dep_package(
     let dep_manifest_path = canonical_root.join("sn.toml");
     let raw = read_regular_utf8_capped(&dep_manifest_path, MAX_MANIFEST_BYTES).map_err(|e| {
         pkg_diag(
-            "MOD_NOT_FOUND",
+            crate::catalog::DIAG_MOD_NOT_FOUND,
             caller_file,
             span,
             format!(
@@ -717,7 +717,7 @@ fn load_dep_package(
     })?;
     let manifest = parse_manifest(&raw).map_err(|e| {
         pkg_diag(
-            "MOD_MANIFEST",
+            crate::catalog::DIAG_MOD_MANIFEST,
             &dep_manifest_path.display().to_string(),
             Span::single(1, 1),
             e,
@@ -729,7 +729,7 @@ fn load_dep_package(
     {
         if manifest.name != entry.name || manifest.version != entry.version {
             return Err(pkg_diag(
-                "DEPOT_MISMATCH",
+                crate::catalog::DIAG_DEPOT_MISMATCH,
                 &dep_manifest_path.display().to_string(),
                 Span::single(1, 1),
                 format!(
@@ -743,7 +743,7 @@ fn load_dep_package(
             crate::depot::verify_materialized_depot_package(ctx.depot_dir, entry, &manifest.entry)
         {
             return Err(pkg_diag(
-                "DEPOT_TAMPER",
+                crate::catalog::DIAG_DEPOT_TAMPER,
                 &dep_manifest_path.display().to_string(),
                 Span::single(1, 1),
                 msg,
@@ -1066,7 +1066,7 @@ fn resolve_target_module(
         format!("Cannot resolve module for path '{joined}'.")
     };
     Err(pkg_diag(
-        "MOD_NOT_FOUND",
+        crate::catalog::DIAG_MOD_NOT_FOUND,
         caller_file,
         span,
         msg,
@@ -1127,7 +1127,7 @@ fn load_package_with_overlays_and_root(
         Some(dir) => {
             let index = crate::depot::load_depot_index(dir).map_err(|e| {
                 vec![pkg_diag(
-                    "DEPOT_INVALID",
+                    crate::catalog::DIAG_DEPOT_INVALID,
                     &dir.join("sn.depot.yaml").display().to_string(),
                     Span::single(1, 1),
                     e,
@@ -1147,7 +1147,7 @@ fn load_package_with_overlays_and_root(
     let manifest_raw =
         read_regular_utf8_capped(manifest_path, MAX_MANIFEST_BYTES).map_err(|e| {
             vec![pkg_diag(
-                "MOD_MANIFEST",
+                crate::catalog::DIAG_MOD_MANIFEST,
                 &manifest_file_str,
                 Span::single(1, 1),
                 format!("Failed reading manifest '{}': {e}", manifest_path.display()),
@@ -1157,7 +1157,7 @@ fn load_package_with_overlays_and_root(
     let manifest_sha256 = sha256_hex(manifest_raw.as_bytes());
     let manifest = parse_manifest(&manifest_raw).map_err(|e| {
         vec![pkg_diag(
-            "MOD_MANIFEST",
+            crate::catalog::DIAG_MOD_MANIFEST,
             &manifest_file_str,
             Span::single(1, 1),
             e,
@@ -1217,9 +1217,9 @@ fn load_package_with_overlays_and_root(
             if !canonical_file.starts_with(&pkg.root_dir) {
                 errs.push(pkg_diag(
                     if depot_ref.is_some() {
-                        "DEPOT_TAMPER"
+                        crate::catalog::DIAG_DEPOT_TAMPER
                     } else {
-                        "MOD_PATH_TRAVERSAL"
+                        crate::catalog::DIAG_MOD_PATH_TRAVERSAL
                     },
                     &file_str,
                     Span::single(1, 1),
@@ -1243,7 +1243,7 @@ fn load_package_with_overlays_and_root(
                 Ok(s) => s,
                 Err(e) => {
                     errs.push(pkg_diag(
-                        "MOD_NOT_FOUND",
+                        crate::catalog::DIAG_MOD_NOT_FOUND,
                         &file_str,
                         Span::single(1, 1),
                         format!("Failed reading module '{}': {e}", file_path.display()),
@@ -1473,7 +1473,7 @@ fn load_package_with_overlays_and_root(
             };
             let Some(target_exports) = exports_map.get(&target_mod) else {
                 errs.push(pkg_diag(
-                    "MOD_UNRESOLVED",
+                    crate::catalog::DIAG_MOD_UNRESOLVED,
                     &file_str,
                     u.span,
                     format!("Target module '{target_mod}' exports not available."),
@@ -1640,13 +1640,13 @@ fn load_package_with_overlays_and_root(
                 let prev_params: Vec<&Ty> = prev_ex.params.iter().map(|p| &p.ty).collect();
                 let cur_params: Vec<&Ty> = ex2.params.iter().map(|p| &p.ty).collect();
                 let mismatch = if prev_ex.attrs != ex2.attrs {
-                    Some(("SYN_ATTR", "attributes"))
+                    Some((crate::catalog::DIAG_SYN_ATTR, "attributes"))
                 } else if prev_effects != ex_effects {
-                    Some(("EXTERN_CONFLICT", "effects"))
+                    Some((crate::catalog::DIAG_EXTERN_CONFLICT, "effects"))
                 } else if prev_params != cur_params {
-                    Some(("EXTERN_CONFLICT", "parameter types"))
+                    Some((crate::catalog::DIAG_EXTERN_CONFLICT, "parameter types"))
                 } else if prev_ex.ret_ty != ex2.ret_ty {
-                    Some(("EXTERN_CONFLICT", "return type"))
+                    Some((crate::catalog::DIAG_EXTERN_CONFLICT, "return type"))
                 } else {
                     None
                 };
@@ -1686,7 +1686,7 @@ fn load_package_with_overlays_and_root(
                     && !rewriter.call_map.contains_key(&callee)
                 {
                     let mut d = pkg_diag(
-                        "EXTERN_FORBIDDEN",
+                        crate::catalog::DIAG_EXTERN_FORBIDDEN,
                         &file_str,
                         cspan,
                         format!(
@@ -1753,7 +1753,7 @@ fn load_package_with_overlays_and_root(
                         && !rewriter.call_map.contains_key(&callee)
                     {
                         let mut d = pkg_diag(
-                            "EXTERN_FORBIDDEN",
+                            crate::catalog::DIAG_EXTERN_FORBIDDEN,
                             &file_str,
                             cspan,
                             format!(
@@ -1900,7 +1900,7 @@ fn lookup_export<'a>(
             format!("Module '{target_mod}' has no item '{item_name}'.")
         };
         errs.push(pkg_diag(
-            "MOD_UNRESOLVED",
+            crate::catalog::DIAG_MOD_UNRESOLVED,
             file_str,
             span,
             msg,
@@ -1910,7 +1910,7 @@ fn lookup_export<'a>(
     };
     if !entry.is_pub {
         errs.push(pkg_diag(
-            "MOD_PRIVATE",
+            crate::catalog::DIAG_MOD_PRIVATE,
             file_str,
             span,
             format!("Item '{target_mod}::{item_name}' is private."),
@@ -1922,7 +1922,7 @@ fn lookup_export<'a>(
         let var_name = &item_segs[1];
         if !entry.variants.contains_key(var_name) {
             errs.push(pkg_diag(
-                "MOD_UNRESOLVED",
+                crate::catalog::DIAG_MOD_UNRESOLVED,
                 file_str,
                 span,
                 format!("Enum '{target_mod}::{item_name}' has no variant '{var_name}'."),
@@ -1992,7 +1992,7 @@ fn topo_sort_modules(
                         let mut cycle = stack[start..].to_vec();
                         cycle.push(dep.clone());
                         errs.push(pkg_diag(
-                            "MOD_CYCLE",
+                            crate::catalog::DIAG_MOD_CYCLE,
                             &lm.file_path.display().to_string(),
                             Span::single(1, 1),
                             format!("Cyclic module dependency: {}", cycle.join(" -> ")),
@@ -2375,7 +2375,7 @@ fn check_ceiling_for_pkg(
                     .cloned()
                     .unwrap_or_else(|| ir.module_path.clone());
                 let mut d = pkg_diag(
-                    "EFF_CEILING_EXCEEDED",
+                    crate::catalog::DIAG_EFF_CEILING_EXCEEDED,
                     &file,
                     f.span,
                     format!(
@@ -2395,7 +2395,7 @@ fn check_ceiling_for_pkg(
                 let excess = EffectSet(ex_eff.0 & !allowed.0);
                 if !excess.is_empty() {
                     errs.push(pkg_diag(
-                        "EFF_CEILING_EXCEEDED",
+                        crate::catalog::DIAG_EFF_CEILING_EXCEEDED,
                         file_str,
                         *span,
                         format!(
@@ -2414,7 +2414,7 @@ fn check_ceiling_for_pkg(
         if let Some(exts) = declared_externs {
             for (file_str, ex_name, span, _) in exts {
                 errs.push(pkg_diag(
-                    "EXTERN_FORBIDDEN",
+                    crate::catalog::DIAG_EXTERN_FORBIDDEN,
                     file_str,
                     *span,
                     format!(
@@ -2459,7 +2459,7 @@ fn check_ceiling_for_pkg(
                         .cloned()
                         .unwrap_or_else(|| ir.module_path.clone());
                     let mut d = pkg_diag(
-                        "EXTERN_FORBIDDEN",
+                        crate::catalog::DIAG_EXTERN_FORBIDDEN,
                         &file,
                         f.span,
                         format!(

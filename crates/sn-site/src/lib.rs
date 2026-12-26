@@ -569,6 +569,8 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
         gate_count: data.gates.primary.len() + data.gates.pqc.len(),
         g2_task_count: data.g2.tasks.len(),
         toolchain_target_count: data.toolchains.len(),
+        cli_commands: data.ref_facts.cmds.len(),
+        diagnostics: data.ref_facts.diags.len(),
         arcade_wasm_gzip_bytes: arcade.as_ref().map(|a| a.wasm_gzip_bytes),
         arcade_boot_js_gzip_bytes: arcade.as_ref().map(|a| a.boot_js_gzip_bytes),
         flagship_wasm_gzip_bytes: flagship.as_ref().map(|a| a.wasm_gzip_bytes),

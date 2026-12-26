@@ -552,7 +552,7 @@ pub fn build_preparse_mechanical_repairs(src: &str) -> Vec<RepairItem> {
                         if k < len && is_ident_byte(bytes[k]) {
                             let (line, col) = byte_to_line_col(src, i);
                             repairs.push(RepairItem {
-                                code: "MECH_LET_MUT".to_owned(),
+                                code: crate::catalog::DIAG_MECH_LET_MUT.to_owned(),
                                 line,
                                 col,
                                 fn_name: String::new(),
@@ -586,7 +586,7 @@ pub fn build_preparse_mechanical_repairs(src: &str) -> Vec<RepairItem> {
                 let end = j + 2;
                 let (line, col) = byte_to_line_col(src, i);
                 repairs.push(RepairItem {
-                    code: "MECH_UNIT_TYPE".to_owned(),
+                    code: crate::catalog::DIAG_MECH_UNIT_TYPE.to_owned(),
                     line,
                     col,
                     fn_name: String::new(),
@@ -645,7 +645,7 @@ pub fn build_fix_plan(file: &str, src: &str) -> Vec<RepairItem> {
     let formatted = frontend::format_module(&ast);
     if formatted != src {
         repairs.push(RepairItem {
-            code: "FMT_DRIFT".to_owned(),
+            code: crate::catalog::DIAG_FMT_DRIFT.to_owned(),
             line: 1,
             col: 1,
             fn_name: String::new(),
@@ -728,7 +728,7 @@ pub fn build_fix_plan(file: &str, src: &str) -> Vec<RepairItem> {
             line_end += 1;
         }
         repairs.push(RepairItem {
-            code: "MECH_BUILTIN_USE".to_owned(),
+            code: crate::catalog::DIAG_MECH_BUILTIN_USE.to_owned(),
             line: u.span.line,
             col: u.span.col,
             fn_name: String::new(),
@@ -785,7 +785,7 @@ pub fn apply_mechanical_fixes(file: &str, src: &str) -> Result<(String, usize, u
     // If full-file FMT_DRIFT exists alongside narrower edits, apply FMT_DRIFT first
     // and re-plan so byte offsets remain exact.
     if let Some(fmt_item) = items.iter().find(|item| {
-        item.code == "FMT_DRIFT"
+        item.code == crate::catalog::DIAG_FMT_DRIFT
             && item.fix_kind == FixKind::Mechanical
             && item
                 .edits

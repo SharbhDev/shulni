@@ -124,7 +124,7 @@ pub fn check_pkg_module_tag_collisions(
         if let Some(prev) = seen.get(&tag) {
             if prev != &m.module_path {
                 errs.push(Diagnostic {
-                    code: "C11_TAG_COLLISION".to_owned(),
+                    code: crate::catalog::DIAG_C11_TAG_COLLISION.to_owned(),
                     file: m.module_path.clone(),
                     span: Span::single(1, 1),
                     fn_name: String::new(),
@@ -299,7 +299,7 @@ pub fn emit_c11_with_options(
     let mut errs = Vec::new();
     if options.contract_mode == ContractMode::Trap && options.target_profile.is_mcu() {
         errs.push(Diagnostic {
-            code: "C11_CONTRACT_TRAP_MCU".to_owned(),
+            code: crate::catalog::DIAG_C11_CONTRACT_TRAP_MCU.to_owned(),
             file: module.module_path.clone(),
             span: Span::single(1, 1),
             fn_name: String::new(),
@@ -314,7 +314,7 @@ pub fn emit_c11_with_options(
     for ex in &module.externs {
         if let Some(tok) = scan_name_for_crypto_token(&ex.name) {
             errs.push(Diagnostic {
-                code: "C11_NO_CRYPTO".to_owned(),
+                code: crate::catalog::DIAG_C11_NO_CRYPTO.to_owned(),
                 file: module.module_path.clone(),
                 span: Span::single(1, 1),
                 fn_name: ex.name.clone(),
@@ -330,7 +330,7 @@ pub fn emit_c11_with_options(
     for f in &module.functions {
         if f.attrs.is_crypto_leaf {
             errs.push(Diagnostic {
-                code: "C11_NO_CRYPTO".to_owned(),
+                code: crate::catalog::DIAG_C11_NO_CRYPTO.to_owned(),
                 file: module.module_path.clone(),
                 span: f.span,
                 fn_name: f.name.clone(),
@@ -344,7 +344,7 @@ pub fn emit_c11_with_options(
         }
         if let Some(tok) = scan_fn_for_crypto_token(f) {
             errs.push(Diagnostic {
-                code: "C11_NO_CRYPTO".to_owned(),
+                code: crate::catalog::DIAG_C11_NO_CRYPTO.to_owned(),
                 file: module.module_path.clone(),
                 span: f.span,
                 fn_name: f.name.clone(),
@@ -374,7 +374,7 @@ pub fn emit_c11_with_options(
         if let Some(prev) = seen_mod_tags.get(&mod_tag) {
             if prev != origin {
                 errs.push(Diagnostic {
-                    code: "C11_TAG_COLLISION".to_owned(),
+                    code: crate::catalog::DIAG_C11_TAG_COLLISION.to_owned(),
                     file: module.module_path.clone(),
                     span: f.span,
                     fn_name: f.name.clone(),
@@ -393,7 +393,7 @@ pub fn emit_c11_with_options(
         if let Some(prev) = seen_fn_tags.get(&(mod_tag, fn_tag)) {
             if prev != &fn_key {
                 errs.push(Diagnostic {
-                    code: "C11_TAG_COLLISION".to_owned(),
+                    code: crate::catalog::DIAG_C11_TAG_COLLISION.to_owned(),
                     file: module.module_path.clone(),
                     span: f.span,
                     fn_name: f.name.clone(),
@@ -2342,7 +2342,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             if !self.site_limit_reported {
                 self.site_limit_reported = true;
                 self.errors.push(Diagnostic {
-                    code: "C11_TRAP_SITE_LIMIT".to_owned(),
+                    code: crate::catalog::DIAG_C11_TRAP_SITE_LIMIT.to_owned(),
                     file: self.file_path.to_owned(),
                     span,
                     fn_name: self.fn_name.to_owned(),
@@ -2398,7 +2398,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             self.writeln(indent, &format!("return {val_expr};"));
         } else {
             self.errors.push(Diagnostic {
-                code: "C11_TYPE_MISMATCH".to_owned(),
+                code: crate::catalog::DIAG_C11_TYPE_MISMATCH.to_owned(),
                 file: self.file_path.to_owned(),
                 span: Span::single(1, 1),
                 fn_name: self.fn_name.to_owned(),
@@ -2477,7 +2477,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             |n: &str| mod_ctx.structs.contains_key(n) || mod_ctx.tagged_enums.contains_key(n);
         if is_float_ty(from) && to.has_int_repr(is_aggregate) {
             self.push_float_error(
-                "C11_FLOAT_TO_INT",
+                crate::catalog::DIAG_C11_FLOAT_TO_INT,
                 format!("Implicit conversion from {from:?} to {to:?} is forbidden in C11 emit."),
             );
         }
@@ -2486,7 +2486,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
     fn refuse_float_cond(&mut self, site: &str, ty: &IrTy) {
         if is_float_ty(ty) {
             self.push_float_error(
-                "C11_FLOAT_COND",
+                crate::catalog::DIAG_C11_FLOAT_COND,
                 format!("The {site} does not accept a float value ({ty:?}) in C11 emit."),
             );
         }
@@ -2495,7 +2495,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
     fn refuse_float_operand(&mut self, sym: &str, operands: [&IrTy; 2]) {
         if let Some(float_ty) = operands.into_iter().find(|t| is_float_ty(t)) {
             self.push_float_error(
-                "C11_FLOAT_OP",
+                crate::catalog::DIAG_C11_FLOAT_OP,
                 format!(
                     "Operator '{sym}' does not accept a float operand ({float_ty:?}) in C11 emit."
                 ),
@@ -2540,7 +2540,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             }
         } else {
             self.errors.push(Diagnostic {
-                code: "C11_TYPE_MISMATCH".to_owned(),
+                code: crate::catalog::DIAG_C11_TYPE_MISMATCH.to_owned(),
                 file: self.file_path.to_owned(),
                 span: Span::single(1, 1),
                 fn_name: self.fn_name.to_owned(),
@@ -4244,7 +4244,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     }
                     other => {
                         self.errors.push(Diagnostic {
-                            code: "C11_BAD_TRY".to_owned(),
+                            code: crate::catalog::DIAG_C11_BAD_TRY.to_owned(),
                             file: self.file_path.to_owned(),
                             span: Span::single(1, 1),
                             fn_name: self.fn_name.to_owned(),
@@ -4302,7 +4302,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     let _ = self.lower_expr(a, indent);
                 }
                 self.errors.push(Diagnostic {
-                    code: "C11_BAD_METHOD".to_owned(),
+                    code: crate::catalog::DIAG_C11_BAD_METHOD.to_owned(),
                     file: self.file_path.to_owned(),
                     span: Span::single(1, 1),
                     fn_name: self.fn_name.to_owned(),

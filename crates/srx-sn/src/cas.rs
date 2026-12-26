@@ -664,7 +664,7 @@ fn verify_locked_candidate_invariants(
         violations.push(ContractLockViolation {
             handle: "@file".to_owned(),
             diag: Diagnostic {
-                code: "EXTERN_ATTRS_LOCKED".to_owned(),
+                code: crate::catalog::DIAG_EXTERN_ATTRS_LOCKED.to_owned(),
                 file: target_str.to_owned(),
                 span: Span::single(1, 1),
                 fn_name: String::new(),
@@ -680,7 +680,7 @@ fn verify_locked_candidate_invariants(
         violations.push(ContractLockViolation {
             handle: "@file".to_owned(),
             diag: Diagnostic {
-                code: "CAS_SIBLING_DRIFT".to_owned(),
+                code: crate::catalog::DIAG_CAS_SIBLING_DRIFT.to_owned(),
                 file: target_str.to_owned(),
                 span: Span::single(1, 1),
                 fn_name: String::new(),
@@ -706,7 +706,7 @@ fn verify_locked_candidate_invariants(
                     violations.push(ContractLockViolation {
                         handle,
                         diag: Diagnostic {
-                            code: "CAS_SIBLING_DRIFT".to_owned(),
+                            code: crate::catalog::DIAG_CAS_SIBLING_DRIFT.to_owned(),
                             file: target_str.to_owned(),
                             span: old_fn.span,
                             fn_name: old_fn.name.clone(),
@@ -733,7 +733,7 @@ fn verify_locked_candidate_invariants(
                 violations.push(ContractLockViolation {
                     handle,
                     diag: Diagnostic {
-                        code: "CONTRACT_LOCKED".to_owned(),
+                        code: crate::catalog::DIAG_CONTRACT_LOCKED.to_owned(),
                         file: target_str.to_owned(),
                         span: old_fn.span,
                         fn_name: old_fn.name.clone(),
@@ -751,7 +751,7 @@ fn verify_locked_candidate_invariants(
                 violations.push(ContractLockViolation {
                     handle,
                     diag: Diagnostic {
-                        code: "CAS_EFFECT_LOCKED".to_owned(),
+                        code: crate::catalog::DIAG_CAS_EFFECT_LOCKED.to_owned(),
                         file: target_str.to_owned(),
                         span: old_fn.span,
                         fn_name: old_fn.name.clone(),
@@ -767,7 +767,7 @@ fn verify_locked_candidate_invariants(
                 violations.push(ContractLockViolation {
                     handle,
                     diag: Diagnostic {
-                        code: "CAS_SIGNATURE_LOCKED".to_owned(),
+                        code: crate::catalog::DIAG_CAS_SIGNATURE_LOCKED.to_owned(),
                         file: target_str.to_owned(),
                         span: old_fn.span,
                         fn_name: old_fn.name.clone(),
@@ -805,7 +805,7 @@ fn verify_locked_candidate_invariants(
                 violations.push(ContractLockViolation {
                     handle: op.handle.clone(),
                     diag: Diagnostic {
-                        code: "CAS_LOCK_SPLICE".to_owned(),
+                        code: crate::catalog::DIAG_CAS_LOCK_SPLICE.to_owned(),
                         file: target_str.to_owned(),
                         span: Span::single(line, 1),
                         fn_name: fn_name.clone(),

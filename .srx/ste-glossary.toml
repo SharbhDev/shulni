@@ -59,6 +59,18 @@ terms = [
   "Red-First",
   "ASAN",
   "MSVC",
+  "Troubleshooting",
+  "Quickstart",
+  "Cookbook",
+  "Subcommand",
+  "Exit code",
+  "Lockfile",
+  "Toolchain",
+  "Worktree",
+  "Symlink",
+  "Reproducer",
+  "ABI header",
+  "Diagnostic code",
 ]
 
 [technical_verbs]
