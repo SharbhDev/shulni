@@ -1213,12 +1213,7 @@ fn walk_out(root: &Path, dir: &Path, depth: usize, acc: &mut WalkAcc) -> Result<
 }
 
 fn check_pre_ga_links(path: &Path, lower_html: &str) -> Result<(), SiteError> {
-    for prefix in [
-        "href=\"https://app.",
-        "href=\"https://hub.",
-        "href=\"https://market.",
-        "href=\"https://sharbh.shop",
-    ] {
+    for prefix in ["href=\"https://app.", "href=\"https://sharbh.shop"] {
         if lower_html.contains(prefix) {
             return Err(SiteError::SecurityViolation(format!(
                 "{}: forbidden pre-GA clickable origin '{prefix}'.",
@@ -1469,8 +1464,8 @@ mod p0_tests {
     fn pre_ga_links_reject_clickable_and_allow_plain_text() {
         let p = Path::new("index.html");
         assert!(check_pre_ga_links(p, "<a href=\"https://app.shulni.dev/\">App</a>").is_err());
-        assert!(check_pre_ga_links(p, "<a href=\"https://hub.shulni.dev/\">Hub</a>").is_err());
-        assert!(check_pre_ga_links(p, "<a href=\"https://market.shulni.dev/\">Mkt</a>").is_err());
+        assert!(check_pre_ga_links(p, "<a href=\"https://hub.shulni.dev/\">Hub</a>").is_ok());
+        assert!(check_pre_ga_links(p, "<a href=\"https://market.shulni.dev/\">Mkt</a>").is_ok());
         assert!(check_pre_ga_links(p, "<a href=\"https://sharbh.shop/\">Shop</a>").is_err());
         assert!(check_pre_ga_links(p, "<p>https://app.shulni.dev/ (Planned)</p>").is_ok());
     }

@@ -231,8 +231,8 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
             "index.html must not embed Sharbh command {cmd}"
         );
     }
-    assert!(!home_html.contains("market.shulni.dev"));
-    assert!(!home_html.contains("hub.shulni.dev"));
+    assert!(home_html.contains("market.shulni.dev"));
+    assert!(home_html.contains("hub.shulni.dev"));
     assert!(!home_html.contains("app.shulni.dev"));
     assert!(
         home_html.contains("href=\"/brand/\">Brand</a>"),
