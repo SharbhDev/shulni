@@ -2,12 +2,14 @@
 
 use srx_sn::inspect::scrub_secret_text;
 use srx_sn::sha256::sha256_hex;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_CACHE_BYTES: u64 = 16 * 1024;
+static CACHE_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const VERIFIER_VERSION: &str = "sn-verify-v1.20";
 pub const VERIFIER_VERSION_V2: &str = "sn-verify-v2.17";
@@ -93,11 +95,29 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
         return None;
     }
     let path = cache_dir.join(format!("{key}.{ext}"));
-    let meta = fs::symlink_metadata(&path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_CACHE_BYTES {
+    let pre = fs::symlink_metadata(&path).ok()?;
+    if pre.file_type().is_symlink() || !pre.is_file() || pre.len() > MAX_CACHE_BYTES {
         return None;
     }
-    let file = File::open(&path).ok()?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+    }
+    let file = opts.open(&path).ok()?;
+    let post = file.metadata().ok()?;
+    if !post.file_type().is_file() || post.len() > MAX_CACHE_BYTES {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if pre.dev() != post.dev() || pre.ino() != post.ino() {
+            return None;
+        }
+    }
     let mut buf = Vec::new();
     file.take(MAX_CACHE_BYTES.saturating_add(1))
         .read_to_end(&mut buf)
@@ -165,11 +185,16 @@ fn store_ext(cache_dir: &Path, key: &str, ext: &str, entry: &CachedVerdict) -> R
         Err(_) => {
             fs::create_dir_all(cache_dir)
                 .map_err(|e| scrub_secret_text(&format!("failed creating cache dir: {e}")))?;
+            let meta = fs::symlink_metadata(cache_dir)
+                .map_err(|e| scrub_secret_text(&format!("failed inspecting cache dir: {e}")))?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("cache directory must be a real directory, not a symlink".to_owned());
+            }
         }
     }
     let dst = cache_dir.join(format!("{key}.{ext}"));
     if let Ok(meta) = fs::symlink_metadata(&dst)
-        && (meta.file_type().is_symlink() || !meta.is_file())
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
     {
         return Err("cache target must be a regular file, not a symlink".to_owned());
     }
@@ -182,13 +207,35 @@ fn store_ext(cache_dir: &Path, key: &str, ext: &str, entry: &CachedVerdict) -> R
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp = cache_dir.join(format!("{key}.{ext}.{}.{nanos}.tmp", std::process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let seq = CACHE_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = cache_dir.join(format!(
+        "{key}.{ext}.{}.{nanos}.{seq}.tmp",
+        std::process::id()
+    ));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+    }
+    let mut file = opts
         .open(&tmp)
         .map_err(|e| scrub_secret_text(&format!("failed creating cache temp file: {e}")))?;
-    if let Err(e) = file.write_all(body.as_bytes()).and_then(|()| file.flush()) {
+    let fmeta = file.metadata().map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        scrub_secret_text(&format!("failed stating cache temp file: {e}"))
+    })?;
+    if !fmeta.file_type().is_file() {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err("cache temp file must be a regular file".to_owned());
+    }
+    if let Err(e) = file
+        .write_all(body.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
         drop(file);
         let _ = fs::remove_file(&tmp);
         return Err(scrub_secret_text(&format!(
@@ -196,6 +243,12 @@ fn store_ext(cache_dir: &Path, key: &str, ext: &str, entry: &CachedVerdict) -> R
         )));
     }
     drop(file);
+    if let Ok(meta) = fs::symlink_metadata(&dst)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err("cache target must be a regular file, not a symlink".to_owned());
+    }
     if let Err(e) = fs::rename(&tmp, &dst) {
         let _ = fs::remove_file(&tmp);
         return Err(scrub_secret_text(&format!(
@@ -203,4 +256,83 @@ fn store_ext(cache_dir: &Path, key: &str, ext: &str, entry: &CachedVerdict) -> R
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "sn-verify-cache-{tag}-{}-{nanos}-{seq}",
+            std::process::id()
+        ))
+    }
+
+    fn sample_verdict() -> CachedVerdict {
+        CachedVerdict {
+            is_no_trap: true,
+            verdict: "proved".to_owned(),
+            proved: 3,
+            refuted: 0,
+            unknown: 0,
+            vacuous: false,
+            cex: String::new(),
+        }
+    }
+
+    #[test]
+    fn cache_roundtrip_and_oversized_rejection() -> Result<(), String> {
+        let dir = unique_temp_dir("rt");
+        let key = "a".repeat(64);
+        let entry = sample_verdict();
+        store(&dir, &key, &entry)?;
+        let loaded = load(&dir, &key).ok_or_else(|| "expected cached verdict".to_owned())?;
+        assert_eq!(loaded, entry);
+
+        let oversized = vec![b'x'; (MAX_CACHE_BYTES as usize) + 1];
+        fs::write(dir.join(format!("{key}.v1")), oversized).map_err(|e| e.to_string())?;
+        assert!(load(&dir, &key).is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cache_rejects_symlink_dir_and_target_file() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let root = unique_temp_dir("sym");
+        let real_dir = root.join("real");
+        fs::create_dir_all(&real_dir).map_err(|e| e.to_string())?;
+        let key = "b".repeat(64);
+        let entry = sample_verdict();
+
+        let link_dir = root.join("link_dir");
+        symlink(&real_dir, &link_dir).map_err(|e| e.to_string())?;
+        assert!(store(&link_dir, &key, &entry).is_err());
+        assert!(load(&link_dir, &key).is_none());
+
+        let outside = root.join("outside.v1");
+        fs::write(&outside, "keep").map_err(|e| e.to_string())?;
+        let link_file = real_dir.join(format!("{key}.v1"));
+        symlink(&outside, &link_file).map_err(|e| e.to_string())?;
+        assert!(store(&real_dir, &key, &entry).is_err());
+        assert!(load(&real_dir, &key).is_none());
+        assert_eq!(
+            fs::read_to_string(&outside).map_err(|e| e.to_string())?,
+            "keep"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
 }

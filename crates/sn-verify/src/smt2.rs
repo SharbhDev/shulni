@@ -18,9 +18,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_STRUCT_DEPTH: usize = 8;
+static SMT2_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// One exported `SMT-LIB 2.6` (`QF_BV`) obligation query.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1941,6 +1943,11 @@ pub fn write_smt2_report(report: &Smt2EmitReport, out_dir: &Path) -> Result<Vec<
         Err(_) => {
             fs::create_dir_all(out_dir)
                 .map_err(|e| scrub_secret_text(&format!("failed creating smt2 out dir: {e}")))?;
+            let meta = fs::symlink_metadata(out_dir)
+                .map_err(|e| scrub_secret_text(&format!("failed inspecting smt2 out dir: {e}")))?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("smt2 out dir must be a real directory, not a symlink".to_owned());
+            }
         }
     }
     let pid = std::process::id();
@@ -1958,19 +1965,35 @@ pub fn write_smt2_report(report: &Smt2EmitReport, out_dir: &Path) -> Result<Vec<
         }
         let path = out_dir.join(&obl.filename);
         if let Ok(meta) = fs::symlink_metadata(&path)
-            && (meta.file_type().is_symlink() || !meta.is_file())
+            && (meta.file_type().is_symlink() || !meta.file_type().is_file())
         {
             return Err("smt2 output target must be a regular file, not a symlink".to_owned());
         }
-        let tmp = out_dir.join(format!("{}.{pid}.{nanos}.{idx}.tmp", obl.filename));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        let seq = SMT2_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = out_dir.join(format!("{}.{pid}.{nanos}.{idx}.{seq}.tmp", obl.filename));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600)
+                .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+        }
+        let mut file = opts
             .open(&tmp)
             .map_err(|e| scrub_secret_text(&format!("failed creating smt2 temp file: {e}")))?;
+        let fmeta = file.metadata().map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            scrub_secret_text(&format!("failed stating smt2 temp file: {e}"))
+        })?;
+        if !fmeta.file_type().is_file() {
+            drop(file);
+            let _ = fs::remove_file(&tmp);
+            return Err("smt2 temp file must be a regular file".to_owned());
+        }
         if let Err(e) = file
             .write_all(obl.script.as_bytes())
-            .and_then(|()| file.flush())
+            .and_then(|()| file.sync_all())
         {
             drop(file);
             let _ = fs::remove_file(&tmp);
@@ -1979,6 +2002,12 @@ pub fn write_smt2_report(report: &Smt2EmitReport, out_dir: &Path) -> Result<Vec<
             )));
         }
         drop(file);
+        if let Ok(meta) = fs::symlink_metadata(&path)
+            && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+        {
+            let _ = fs::remove_file(&tmp);
+            return Err("smt2 output target must be a regular file, not a symlink".to_owned());
+        }
         if let Err(e) = fs::rename(&tmp, &path) {
             let _ = fs::remove_file(&tmp);
             return Err(scrub_secret_text(&format!(
@@ -1989,4 +2018,78 @@ pub fn write_smt2_report(report: &Smt2EmitReport, out_dir: &Path) -> Result<Vec<
     }
     written.sort();
     Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "sn-verify-smt2-{tag}-{}-{nanos}-{seq}",
+            std::process::id()
+        ))
+    }
+
+    fn sample_report(filename: &str) -> Smt2EmitReport {
+        Smt2EmitReport {
+            obligations: vec![Smt2Obligation {
+                fn_name: "f".to_owned(),
+                kind: ObligationKind::Bounds,
+                line: 1,
+                col: 1,
+                filename: filename.to_owned(),
+                script: "(check-sat)\n".to_owned(),
+            }],
+            skipped_secret_fns: 0,
+            skipped_unsupported_obligations: 0,
+        }
+    }
+
+    #[test]
+    fn write_smt2_report_writes_regular_files() -> Result<(), String> {
+        let dir = unique_temp_dir("ok");
+        let report = sample_report("0001_f.smt2");
+        let paths = write_smt2_report(&report, &dir)?;
+        assert_eq!(paths.len(), 1);
+        assert_eq!(
+            fs::read_to_string(&paths[0]).map_err(|e| e.to_string())?,
+            "(check-sat)\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_smt2_report_rejects_symlinks() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let root = unique_temp_dir("sym");
+        let real_dir = root.join("real");
+        fs::create_dir_all(&real_dir).map_err(|e| e.to_string())?;
+        let report = sample_report("0001_f.smt2");
+
+        let link_dir = root.join("link_dir");
+        symlink(&real_dir, &link_dir).map_err(|e| e.to_string())?;
+        assert!(write_smt2_report(&report, &link_dir).is_err());
+
+        let outside = root.join("outside.smt2");
+        fs::write(&outside, "keep").map_err(|e| e.to_string())?;
+        symlink(&outside, real_dir.join("0001_f.smt2")).map_err(|e| e.to_string())?;
+        assert!(write_smt2_report(&report, &real_dir).is_err());
+        assert_eq!(
+            fs::read_to_string(&outside).map_err(|e| e.to_string())?,
+            "keep"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
 }

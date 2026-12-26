@@ -12,11 +12,12 @@ use crate::sha256::sha256_hex;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 
 /// Maximum recursion depth for [`sap_parse_object`].
 pub const MAX_SAP_DEPTH: usize = 32;
+const MAX_JOURNAL_BYTES: u64 = 16 * 1024 * 1024;
 
 const FORBIDDEN_SECRET_MARKERS: [&str; 6] = [
     "SRX-PQC-SK1:",
@@ -215,6 +216,101 @@ fn scrub_all_secret_markers(input: &str) -> String {
     out
 }
 
+fn check_journal_path_not_symlink(path: &Path) -> Result<(), JournalError> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        match fs::symlink_metadata(parent) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(JournalError::Io(format!(
+                        "Journal directory '{}' must be a regular non-symlink directory",
+                        parent.display()
+                    )));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(JournalError::Io(format!(
+                    "Failed inspecting journal directory '{}': {e}",
+                    parent.display()
+                )));
+            }
+        }
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(JournalError::Io(format!(
+                    "Journal path '{}' must be a regular non-symlink file",
+                    path.display()
+                )));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(JournalError::Io(format!(
+            "Failed inspecting journal '{}': {e}",
+            path.display()
+        ))),
+    }
+}
+
+fn read_regular_journal_capped(path: &Path, max_bytes: u64) -> Result<String, JournalError> {
+    let pre = fs::symlink_metadata(path)
+        .map_err(|e| JournalError::Io(format!("Failed inspecting journal: {e}")))?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+        return Err(JournalError::Io(
+            "Journal path must be a regular non-symlink file".to_owned(),
+        ));
+    }
+    if pre.len() > max_bytes {
+        return Err(JournalError::Io(format!(
+            "Journal exceeds {max_bytes} byte limit"
+        )));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| JournalError::Io(format!("Failed opening journal: {e}")))?;
+    let post = file
+        .metadata()
+        .map_err(|e| JournalError::Io(format!("Failed stating journal: {e}")))?;
+    if !post.file_type().is_file() {
+        return Err(JournalError::Io(
+            "Journal path must be a regular non-symlink file".to_owned(),
+        ));
+    }
+    if post.len() > max_bytes {
+        return Err(JournalError::Io(format!(
+            "Journal exceeds {max_bytes} byte limit"
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if pre.dev() != post.dev() || pre.ino() != post.ino() {
+            return Err(JournalError::Io(
+                "Journal changed identity while opening".to_owned(),
+            ));
+        }
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| JournalError::Io(format!("Failed reading journal: {e}")))?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(JournalError::Io(format!(
+            "Journal exceeds {max_bytes} byte limit"
+        )));
+    }
+    String::from_utf8(buf).map_err(|e| JournalError::Io(format!("Journal is not valid UTF-8: {e}")))
+}
+
 fn compute_record_hash(seq: u64, step_key: &str, step_name: &str, output: &str) -> String {
     let preimage = format!("{seq}|{step_key}|{step_name}|{output}");
     sha256_hex(preimage.as_bytes())
@@ -372,13 +468,33 @@ impl StepJournal {
                 json_escape(&rec.output),
                 json_escape(&rec.integrity_sha256)
             );
-            let mut file = OpenOptions::new()
-                .create(true)
-                .append(true)
+            check_journal_path_not_symlink(path)?;
+            let mut opts = OpenOptions::new();
+            opts.create(true).append(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600)
+                    .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+            }
+            let mut file = opts
                 .open(path)
                 .map_err(|e| JournalError::Io(format!("Failed opening journal: {e}")))?;
+            let meta = file
+                .metadata()
+                .map_err(|e| JournalError::Io(format!("Failed stating journal: {e}")))?;
+            if !meta.file_type().is_file() {
+                return Err(JournalError::Io(
+                    "Journal path must be a regular non-symlink file".to_owned(),
+                ));
+            }
+            if meta.len().saturating_add(line.len() as u64) > MAX_JOURNAL_BYTES {
+                return Err(JournalError::Io(format!(
+                    "Journal exceeds {MAX_JOURNAL_BYTES} byte limit"
+                )));
+            }
             file.write_all(line.as_bytes())
-                .and_then(|()| file.flush())
+                .and_then(|()| file.sync_all())
                 .map_err(|e| JournalError::Io(format!("Failed writing journal: {e}")))?;
         }
         let idx = self.records.len();
@@ -389,8 +505,7 @@ impl StepJournal {
 
     /// Loads and verifies every JSONL record's `SHA-256` integrity hash.
     pub fn load_journal(session_id: impl Into<String>, path: &Path) -> Result<Self, JournalError> {
-        let raw = fs::read_to_string(path)
-            .map_err(|e| JournalError::Io(format!("Failed reading journal: {e}")))?;
+        let raw = read_regular_journal_capped(path, MAX_JOURNAL_BYTES)?;
         let mut journal = Self::new(session_id);
         for (line_idx, line) in raw.lines().enumerate() {
             let trimmed = line.trim();
@@ -918,6 +1033,55 @@ mod tests {
             sap_parse_object("{ action: 'only_one' }", &schema),
             Err(SapError::MissingField("epoch"))
         ));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn journal_rejects_symlink_append_and_load() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("srx-sn-journal-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let real_dir = root.join("real");
+        fs::create_dir_all(&real_dir).map_err(|e| e.to_string())?;
+        let target = real_dir.join("target.jsonl");
+        fs::write(&target, "keep\n").map_err(|e| e.to_string())?;
+        let link_file = real_dir.join("link.jsonl");
+        symlink(&target, &link_file).map_err(|e| e.to_string())?;
+        let link_dir = root.join("link_dir");
+        symlink(&real_dir, &link_dir).map_err(|e| e.to_string())?;
+
+        let mut j = StepJournal::new("sess-sym");
+        assert!(
+            j.record_step_redacted("emit", "k1", "ok", Some(&link_file))
+                .is_err()
+        );
+        assert!(StepJournal::load_journal("sess-sym", &link_file).is_err());
+        assert!(
+            j.record_step_redacted("emit", "k2", "ok", Some(&link_dir.join("new.jsonl")))
+                .is_err()
+        );
+        assert!(StepJournal::load_journal("sess-sym", &link_dir.join("target.jsonl")).is_err());
+        assert_eq!(
+            fs::read_to_string(&target).map_err(|e| e.to_string())?,
+            "keep\n"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn journal_read_enforces_byte_cap() -> Result<(), String> {
+        let path =
+            std::env::temp_dir().join(format!("srx-sn-journal-cap-{}.jsonl", std::process::id()));
+        let _ = fs::remove_file(&path);
+        fs::write(&path, "0123456789abcdef").map_err(|e| e.to_string())?;
+        assert!(read_regular_journal_capped(&path, 16).is_ok());
+        fs::write(&path, "0123456789abcdef0123456789abcdef").map_err(|e| e.to_string())?;
+        assert!(read_regular_journal_capped(&path, 16).is_err());
+        let _ = fs::remove_file(&path);
         Ok(())
     }
 }
