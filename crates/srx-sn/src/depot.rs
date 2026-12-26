@@ -10,56 +10,6 @@ use std::path::Path;
 
 const MAX_DEPOT_FILE_BYTES: usize = 16 * 1024 * 1024;
 
-#[cfg(target_os = "linux")]
-const UNIX_O_NOFOLLOW: i32 = 0x20000;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-const UNIX_O_NOFOLLOW: i32 = 0x0100;
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    ))
-))]
-const UNIX_O_NOFOLLOW: i32 = 0;
-
-#[cfg(target_os = "linux")]
-const UNIX_O_NONBLOCK: i32 = 0x800;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-const UNIX_O_NONBLOCK: i32 = 0x0004;
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    ))
-))]
-const UNIX_O_NONBLOCK: i32 = 0;
-
 fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
     let pre = fs::symlink_metadata(path)
         .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
@@ -81,7 +31,9 @@ fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, St
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        opts.custom_flags(UNIX_O_NOFOLLOW | UNIX_O_NONBLOCK);
+        opts.custom_flags(
+            crate::backend_common::unix_o_nofollow() | crate::backend_common::unix_o_nonblock(),
+        );
     }
     let file = opts
         .open(path)

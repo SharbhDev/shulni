@@ -15,8 +15,13 @@ const MAX_SCAN_ENTRIES_PER_DIR: usize = 4_096;
 const MAX_WORKSPACE_FILES: usize = 8_192;
 const MAX_SOURCE_FILE_BYTES: usize = 8 * 1024 * 1024;
 
-#[cfg(target_os = "linux")]
-const UNIX_O_NOFOLLOW: i32 = 0x20000;
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const UNIX_O_NOFOLLOW: i32 = 0x1_0000;
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x2_0000;
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
