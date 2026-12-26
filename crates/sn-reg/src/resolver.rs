@@ -2,196 +2,21 @@
 
 use crate::bundle;
 use crate::store::{RegistryEntry, RegistryStore};
+use crate::{
+    ensure_safe_dir_nofollow, has_control_or_invisible, read_regular_file_capped,
+    reject_symlink_dir, write_atomic_nofollow,
+};
 use srx_sn::ir::TargetProfile;
 use srx_sn::pkg;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read as _, Write as _};
+use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const DEPOT_FILENAME: &str = "sn.depot.yaml";
 const MAX_DEPOT_YAML_BYTES: usize = 16 * 1024 * 1024;
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
-    if dir.as_os_str().is_empty() {
-        return Ok(());
-    }
-    fs::create_dir_all(dir).map_err(|e| format!("Failed creating '{}': {e}", dir.display()))?;
-    let meta = fs::symlink_metadata(dir)
-        .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        return Err(format!(
-            "Refusing to use symlink or non-directory '{}'.",
-            dir.display()
-        ));
-    }
-    Ok(())
-}
-
-fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
-    let pre = fs::symlink_metadata(path)
-        .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
-    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
-        return Err(format!(
-            "Refusing to read symlink or non-regular file '{}'.",
-            path.display()
-        ));
-    }
-    if pre.len() > max_bytes as u64 {
-        return Err(format!(
-            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
-            path.display(),
-            pre.len()
-        ));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let file = opts
-        .open(path)
-        .map_err(|e| format!("Failed opening '{}': {e}", path.display()))?;
-    let post = file
-        .metadata()
-        .map_err(|e| format!("Failed stating '{}': {e}", path.display()))?;
-    if !post.file_type().is_file() {
-        return Err(format!(
-            "Opened descriptor '{}' is not a regular file.",
-            path.display()
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        if pre.dev() != post.dev() || pre.ino() != post.ino() {
-            return Err(format!(
-                "File '{}' changed identity while opening.",
-                path.display()
-            ));
-        }
-    }
-    if post.len() > max_bytes as u64 {
-        return Err(format!(
-            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
-            path.display(),
-            post.len()
-        ));
-    }
-    let cap = (max_bytes as u64).saturating_add(1);
-    let mut buf = Vec::with_capacity((post.len() as usize).min(max_bytes));
-    file.take(cap)
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
-    if buf.len() > max_bytes {
-        return Err(format!(
-            "File '{}' exceeded {max_bytes} byte cap while reading.",
-            path.display()
-        ));
-    }
-    Ok(buf)
-}
-
-fn check_target_not_symlink(path: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                return Err(format!(
-                    "Refusing to overwrite symlink or non-regular path '{}'.",
-                    path.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("Failed inspecting '{}': {err}", path.display())),
-    }
-}
-
-fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        ensure_safe_dir_nofollow(parent)?;
-    }
-    check_target_not_symlink(path)?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let base = path.file_name().and_then(|s| s.to_str()).unwrap_or("depot");
-    let pid = std::process::id();
-    let mut opened = None;
-    for _ in 0..64u32 {
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(format!(".{base}.tmp.{pid}.{seq}"));
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600)
-                .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-        }
-        match opts.open(&tmp) {
-            Ok(file) => {
-                opened = Some((tmp, file));
-                break;
-            }
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => {
-                return Err(format!(
-                    "Failed creating temp file '{}': {err}",
-                    tmp.display()
-                ));
-            }
-        }
-    }
-    let Some((tmp, mut file)) = opened else {
-        return Err(format!(
-            "Failed allocating unique temp file for '{}'.",
-            path.display()
-        ));
-    };
-    let write_res = (|| -> Result<(), String> {
-        let meta = file
-            .metadata()
-            .map_err(|e| format!("Failed stating temp file '{}': {e}", tmp.display()))?;
-        if !meta.file_type().is_file() {
-            return Err(format!(
-                "Temp file '{}' is not a regular file.",
-                tmp.display()
-            ));
-        }
-        file.write_all(bytes)
-            .map_err(|e| format!("Failed writing '{}': {e}", tmp.display()))?;
-        file.sync_all()
-            .map_err(|e| format!("Failed syncing '{}': {e}", tmp.display()))?;
-        Ok(())
-    })();
-    drop(file);
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = check_target_not_symlink(path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!(
-            "Failed committing '{}' -> '{}': {err}",
-            tmp.display(),
-            path.display()
-        ));
-    }
-    Ok(())
-}
+const MAX_CLOSURE_DEPTH: usize = 128;
+const MAX_CLOSURE_PACKAGES: usize = 1_024;
 
 /// One pinned package materialized inside an air-gapped offline depot.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -212,10 +37,17 @@ pub struct DepotManifest {
     pub packages: Vec<DepotEntry>,
 }
 
-fn semver_key(ver: &str) -> (u64, u64, u64, bool, String) {
-    let (core, pre) = match ver.split_once('-') {
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum PreId {
+    Numeric(u64),
+    Alpha(String),
+}
+
+fn semver_key(ver: &str) -> (u64, u64, u64, bool, Vec<PreId>) {
+    let without_build = ver.split_once('+').map_or(ver, |(base, _)| base);
+    let (core, pre) = match without_build.split_once('-') {
         Some((c, p)) => (c, Some(p)),
-        None => (ver, None),
+        None => (without_build, None),
     };
     let mut parts = core.split('.');
     let major = parts
@@ -230,14 +62,23 @@ fn semver_key(ver: &str) -> (u64, u64, u64, bool, String) {
         .next()
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0);
+    let pre_ids: Vec<PreId> = match pre {
+        Some(p) => p
+            .split('.')
+            .map(|id| {
+                if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+                    id.parse::<u64>()
+                        .map(PreId::Numeric)
+                        .unwrap_or_else(|_| PreId::Alpha(id.to_owned()))
+                } else {
+                    PreId::Alpha(id.to_owned())
+                }
+            })
+            .collect(),
+        None => Vec::new(),
+    };
     // Stable releases sort strictly higher than prereleases of the same core version.
-    (
-        major,
-        minor,
-        patch,
-        pre.is_none(),
-        pre.unwrap_or("").to_owned(),
-    )
+    (major, minor, patch, pre.is_none(), pre_ids)
 }
 
 fn dep_dir_name(dep_name: &str, rel_path: &str) -> Result<String, String> {
@@ -292,19 +133,29 @@ impl ResolveCtx<'_> {
             chain.push(pkg_name.to_owned());
             return Err(format!("Dependency cycle detected: {}", chain.join(" -> ")));
         }
+        if self.active_stack.len() >= MAX_CLOSURE_DEPTH {
+            return Err(format!(
+                "Dependency closure depth exceeds cap {MAX_CLOSURE_DEPTH}."
+            ));
+        }
         if let Some(existing) = self.resolved.get(pkg_name) {
             if existing.entry.version != pkg_version || existing.dir_name != dir_name {
                 return Err(format!(
                     "Dependency conflict for '{pkg_name}': resolved {}@{} in '{}', requested {}@{} in '{}'.",
+                    existing.entry.name,
                     existing.entry.version,
                     existing.dir_name,
-                    existing.entry.name,
+                    pkg_name,
                     pkg_version,
-                    dir_name,
-                    pkg_name
+                    dir_name
                 ));
             }
             return Ok(());
+        }
+        if self.resolved.len() >= MAX_CLOSURE_PACKAGES {
+            return Err(format!(
+                "Dependency closure exceeds {MAX_CLOSURE_PACKAGES} package cap."
+            ));
         }
 
         let (entry, bundle_bytes) =
@@ -368,10 +219,10 @@ pub fn resolve_closure(
         ..
     } = ctx;
 
-    // Ensure no two packages map to the same output directory name.
+    // Ensure no two packages map to the same output directory name (case-insensitively).
     let mut seen_dirs = BTreeSet::new();
     for node in resolved.values() {
-        if !seen_dirs.insert(node.dir_name.clone()) {
+        if !seen_dirs.insert(node.dir_name.to_ascii_lowercase()) {
             return Err(format!("Depot directory collision on '{}'.", node.dir_name));
         }
     }
@@ -400,9 +251,17 @@ pub fn resolve_closure(
         root_version: root_version.to_owned(),
         packages,
     };
+    validate_depot_scalar("root_name", &depot.root_name)?;
+    validate_depot_scalar("root_version", &depot.root_version)?;
+    for p in &depot.packages {
+        validate_depot_scalar("name", &p.name)?;
+        validate_depot_scalar("version", &p.version)?;
+        validate_depot_scalar("dir_name", &p.dir_name)?;
+        validate_depot_scalar("sha256", &p.sha256)?;
+    }
     let rendered = render_depot_yaml(&depot);
     let depot_path = dest_dir.join(DEPOT_FILENAME);
-    write_atomic_nofollow(&depot_path, rendered.as_bytes())?;
+    write_atomic_nofollow(&depot_path, rendered.as_bytes(), "depot")?;
     Ok(depot)
 }
 
@@ -416,14 +275,7 @@ pub fn verify_depot_with_strict_caps(
     depot_dir: &Path,
     strict_caps: bool,
 ) -> Result<DepotManifest, String> {
-    let dir_meta = fs::symlink_metadata(depot_dir)
-        .map_err(|e| format!("Failed inspecting '{}': {e}", depot_dir.display()))?;
-    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
-        return Err(format!(
-            "Refusing to verify symlink or non-directory depot '{}'.",
-            depot_dir.display()
-        ));
-    }
+    reject_symlink_dir(depot_dir)?;
     let depot_path = depot_dir.join(DEPOT_FILENAME);
     let raw_bytes = read_regular_file_capped(&depot_path, MAX_DEPOT_YAML_BYTES)?;
     let raw = String::from_utf8(raw_bytes)
@@ -529,13 +381,19 @@ pub fn verify_depot_with_strict_caps(
     Ok(depot)
 }
 
-fn unquote_yaml(raw: &str) -> String {
+fn unquote_yaml(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        inner.to_owned()
-    } else {
-        trimmed.to_owned()
+    if trimmed.starts_with('"') || trimmed.ends_with('"') {
+        if trimmed.len() >= 2
+            && let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+        {
+            return Ok(inner.to_owned());
+        }
+        return Err(format!(
+            "Unbalanced quotes in sn.depot.yaml value '{trimmed}'."
+        ));
     }
+    Ok(trimmed.to_owned())
 }
 
 fn render_depot_yaml(depot: &DepotManifest) -> String {
@@ -568,7 +426,7 @@ fn validate_depot_scalar(field: &str, value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err(format!("sn.depot.yaml field '{field}' must not be empty."));
     }
-    if value.contains('\n') || value.contains('\r') || value.contains('\0') || value.contains('"') {
+    if has_control_or_invisible(value) || value.contains('"') {
         return Err(format!(
             "Invalid character rejected in sn.depot.yaml field '{field}'."
         ));
@@ -646,9 +504,9 @@ fn push_unique_depot_entry(
             entry.name, entry.version
         ));
     }
-    if !seen_dirs.insert(entry.dir_name.clone()) {
+    if !seen_dirs.insert(entry.dir_name.to_ascii_lowercase()) {
         return Err(format!(
-            "Duplicate depot dir_name '{}' in sn.depot.yaml.",
+            "Duplicate or case-colliding depot dir_name '{}' in sn.depot.yaml.",
             entry.dir_name
         ));
     }
@@ -693,7 +551,7 @@ fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
             if root_name.is_some() {
                 return Err("Duplicate root_name in sn.depot.yaml.".to_owned());
             }
-            let val = unquote_yaml(rest);
+            let val = unquote_yaml(rest)?;
             validate_depot_scalar("root_name", &val)?;
             root_name = Some(val);
             continue;
@@ -704,7 +562,7 @@ fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
             if root_version.is_some() {
                 return Err("Duplicate root_version in sn.depot.yaml.".to_owned());
             }
-            let val = unquote_yaml(rest);
+            let val = unquote_yaml(rest)?;
             validate_depot_scalar("root_version", &val)?;
             root_version = Some(val);
             continue;
@@ -719,22 +577,22 @@ fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
                     prev.finalize()?,
                 )?;
             }
-            cur = Some(PartialDepotEntry::new(unquote_yaml(rest))?);
+            cur = Some(PartialDepotEntry::new(unquote_yaml(rest)?)?);
             continue;
         }
         let Some(entry) = cur.as_mut() else {
             return Err(format!("Unexpected line in sn.depot.yaml: '{trimmed}'."));
         };
         if let Some(rest) = trimmed.strip_prefix("version:") {
-            let val = unquote_yaml(rest);
+            let val = unquote_yaml(rest)?;
             validate_depot_scalar("version", &val)?;
             PartialDepotEntry::set_unique(&mut entry.version, "version", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("dir_name:") {
-            let val = unquote_yaml(rest);
+            let val = unquote_yaml(rest)?;
             validate_depot_scalar("dir_name", &val)?;
             PartialDepotEntry::set_unique(&mut entry.dir_name, "dir_name", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("sha256:") {
-            let val = unquote_yaml(rest);
+            let val = unquote_yaml(rest)?;
             validate_depot_scalar("sha256", &val)?;
             PartialDepotEntry::set_unique(&mut entry.sha256, "sha256", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("mcu_ready:") {
@@ -777,7 +635,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let seq = crate::next_temp_seq();
         std::env::temp_dir().join(format!(
             "sn-reg-resolver-{tag}-{}-{nanos}-{seq}",
             std::process::id()
@@ -892,5 +750,38 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn semver_key_honors_build_metadata_and_numeric_prerelease_precedence() {
+        assert!(semver_key("1.2.3+build.1") > semver_key("1.2.1"));
+        assert_eq!(semver_key("1.2.3+build.1"), semver_key("1.2.3+build.99"));
+        assert!(semver_key("1.0.0-rc.10") > semver_key("1.0.0-rc.2"));
+        assert!(semver_key("1.0.0-alpha.1") < semver_key("1.0.0-alpha.beta"));
+        assert!(semver_key("1.0.0-alpha.beta") < semver_key("1.0.0-beta"));
+        assert!(semver_key("1.0.0-rc.10") < semver_key("1.0.0"));
+        assert_eq!(
+            semver_key("1.0.0-alpha.1+meta.1"),
+            semver_key("1.0.0-alpha.1")
+        );
+    }
+
+    #[test]
+    fn parse_depot_yaml_rejects_case_colliding_dirs_bidi_and_unbalanced_quotes() {
+        let sha = "a".repeat(64);
+        let case_dir = format!(
+            "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"Pkg\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n  - name: \"b\"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_yaml(&case_dir).is_err());
+
+        let bidi_root = format!(
+            "schema_version: 1\nroot_name: \"a\u{202E}b\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_yaml(&bidi_root).is_err());
+
+        let unbalanced = format!(
+            "schema_version: 1\nroot_name: \"a\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_yaml(&unbalanced).is_err());
     }
 }

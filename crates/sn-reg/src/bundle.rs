@@ -1,201 +1,24 @@
 //! Deterministic `SN-BUNDLE-V1` package bundler, `K-INV-12` scrubber, and verifier.
 
+use crate::{
+    ensure_safe_dir_nofollow, ensure_safe_dir_under, has_control_or_invisible,
+    read_regular_file_capped, write_atomic_nofollow,
+};
 use srx_sn::c11;
 use srx_sn::ir::TargetProfile;
 use srx_sn::pkg;
 use srx_sn::sha256::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read as _, Write as _};
+use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const BUNDLE_MAGIC: &str = "SN-BUNDLE-V1";
 const MAX_BUNDLE_FILES: u32 = 16_384;
 const MAX_PACKAGE_FILE_BYTES: usize = 16 * 1024 * 1024;
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
-    if dir.as_os_str().is_empty() {
-        return Ok(());
-    }
-    fs::create_dir_all(dir).map_err(|e| format!("Failed creating '{}': {e}", dir.display()))?;
-    let meta = fs::symlink_metadata(dir)
-        .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        return Err(format!(
-            "Refusing to use symlink or non-directory '{}'.",
-            dir.display()
-        ));
-    }
-    Ok(())
-}
-
-fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
-    let pre = fs::symlink_metadata(path)
-        .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
-    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
-        return Err(format!(
-            "Refusing to read symlink or non-regular file '{}'.",
-            path.display()
-        ));
-    }
-    if pre.len() > max_bytes as u64 {
-        return Err(format!(
-            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
-            path.display(),
-            pre.len()
-        ));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let file = opts
-        .open(path)
-        .map_err(|e| format!("Failed opening '{}': {e}", path.display()))?;
-    let post = file
-        .metadata()
-        .map_err(|e| format!("Failed stating '{}': {e}", path.display()))?;
-    if !post.file_type().is_file() {
-        return Err(format!(
-            "Opened descriptor '{}' is not a regular file.",
-            path.display()
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        if pre.dev() != post.dev() || pre.ino() != post.ino() {
-            return Err(format!(
-                "File '{}' changed identity while opening.",
-                path.display()
-            ));
-        }
-    }
-    if post.len() > max_bytes as u64 {
-        return Err(format!(
-            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
-            path.display(),
-            post.len()
-        ));
-    }
-    let cap = (max_bytes as u64).saturating_add(1);
-    let mut buf = Vec::with_capacity((post.len() as usize).min(max_bytes));
-    file.take(cap)
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
-    if buf.len() > max_bytes {
-        return Err(format!(
-            "File '{}' exceeded {max_bytes} byte cap while reading.",
-            path.display()
-        ));
-    }
-    Ok(buf)
-}
-
-fn check_target_not_symlink(path: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                return Err(format!(
-                    "Refusing to overwrite symlink or non-regular path '{}'.",
-                    path.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("Failed inspecting '{}': {err}", path.display())),
-    }
-}
-
-fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        ensure_safe_dir_nofollow(parent)?;
-    }
-    check_target_not_symlink(path)?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let base = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("bundle");
-    let pid = std::process::id();
-    let mut opened = None;
-    for _ in 0..64u32 {
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(format!(".{base}.tmp.{pid}.{seq}"));
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600)
-                .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-        }
-        match opts.open(&tmp) {
-            Ok(file) => {
-                opened = Some((tmp, file));
-                break;
-            }
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => {
-                return Err(format!(
-                    "Failed creating temp file '{}': {err}",
-                    tmp.display()
-                ));
-            }
-        }
-    }
-    let Some((tmp, mut file)) = opened else {
-        return Err(format!(
-            "Failed allocating unique temp file for '{}'.",
-            path.display()
-        ));
-    };
-    let write_res = (|| -> Result<(), String> {
-        let meta = file
-            .metadata()
-            .map_err(|e| format!("Failed stating temp file '{}': {e}", tmp.display()))?;
-        if !meta.file_type().is_file() {
-            return Err(format!(
-                "Temp file '{}' is not a regular file.",
-                tmp.display()
-            ));
-        }
-        file.write_all(bytes)
-            .map_err(|e| format!("Failed writing '{}': {e}", tmp.display()))?;
-        file.sync_all()
-            .map_err(|e| format!("Failed syncing '{}': {e}", tmp.display()))?;
-        Ok(())
-    })();
-    drop(file);
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = check_target_not_symlink(path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!(
-            "Failed committing '{}' -> '{}': {err}",
-            tmp.display(),
-            path.display()
-        ));
-    }
-    Ok(())
-}
+const MAX_BUNDLE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_BUNDLE_PATH_BYTES: usize = 1_024;
+const MAX_BUNDLE_PATH_DEPTH: usize = 64;
 
 /// One deterministic file stored inside an `SN-BUNDLE-V1` archive.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -232,21 +55,76 @@ pub struct BundleSummary {
     pub bundle_sha256: String,
 }
 
-/// Fail-closed check rejecting absolute, empty, traversal, or control-character paths.
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Fail-closed check rejecting absolute, empty, traversal, reserved, or control/invisible paths.
 pub fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
     if rel.is_empty() {
         return Err("Bundle path must not be empty.".to_owned());
     }
-    if rel.starts_with('/') || rel.contains('\\') || rel.contains('\0') || rel.contains(':') {
+    if rel.len() > MAX_BUNDLE_PATH_BYTES {
+        return Err(format!(
+            "Bundle path exceeds {MAX_BUNDLE_PATH_BYTES} byte cap ({} bytes).",
+            rel.len()
+        ));
+    }
+    if rel.starts_with('/') || rel.contains('\\') || rel.contains(':') {
         return Err(format!("Unsafe bundle path rejected: '{rel}'."));
     }
-    if rel.contains('\n') || rel.contains('\r') {
-        return Err(format!("Control character in bundle path: '{rel}'."));
+    if has_control_or_invisible(rel) {
+        return Err(format!(
+            "Control or invisible character in bundle path: '{rel}'."
+        ));
     }
+    let mut depth = 0usize;
     for seg in rel.split('/') {
+        depth += 1;
+        if depth > MAX_BUNDLE_PATH_DEPTH {
+            return Err(format!(
+                "Bundle path exceeds max depth {MAX_BUNDLE_PATH_DEPTH}: '{rel}'."
+            ));
+        }
         if seg.is_empty() || seg == "." || seg == ".." {
             return Err(format!(
                 "Path traversal or empty segment rejected: '{rel}'."
+            ));
+        }
+        if seg.ends_with(' ') || seg.ends_with('.') {
+            return Err(format!(
+                "Trailing dot or space in bundle path segment rejected: '{rel}'."
+            ));
+        }
+        if is_windows_reserved_device_name(seg) {
+            return Err(format!(
+                "Reserved Windows device name in bundle path rejected: '{rel}'."
             ));
         }
     }
@@ -257,9 +135,9 @@ fn validate_bundle_header_value(field: &str, value: &str, allow_empty: bool) -> 
     if !allow_empty && value.is_empty() {
         return Err(format!("Bundle header field '{field}' must not be empty."));
     }
-    if value.contains('\n') || value.contains('\r') || value.contains('\0') {
+    if has_control_or_invisible(value) {
         return Err(format!(
-            "Control character rejected in bundle header field '{field}'."
+            "Control or invisible character rejected in bundle header field '{field}'."
         ));
     }
     Ok(())
@@ -297,13 +175,26 @@ pub fn encode_bundle(
     validate_bundle_header_value("version", version, false)?;
     validate_bundle_header_value("manifest_sha256", manifest_sha256, true)?;
     validate_bundle_header_value("lock_sha256", lock_sha256, true)?;
+    if files.len() > MAX_BUNDLE_FILES as usize {
+        return Err(format!(
+            "Bundle file count {} exceeds cap {MAX_BUNDLE_FILES}.",
+            files.len()
+        ));
+    }
     files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-    let mut seen_paths = BTreeSet::new();
+    let mut seen_folded = BTreeSet::new();
     for f in &files {
         validate_safe_rel_path(&f.rel_path)?;
-        if !seen_paths.insert(f.rel_path.as_str()) {
+        if f.bytes.len() > MAX_PACKAGE_FILE_BYTES {
             return Err(format!(
-                "Duplicate path '{}' while encoding bundle.",
+                "Bundle file '{}' exceeds {MAX_PACKAGE_FILE_BYTES} byte cap ({} bytes).",
+                f.rel_path,
+                f.bytes.len()
+            ));
+        }
+        if !seen_folded.insert(f.rel_path.to_ascii_lowercase()) {
+            return Err(format!(
+                "Duplicate or case-colliding path '{}' while encoding bundle.",
                 f.rel_path
             ));
         }
@@ -335,6 +226,11 @@ pub fn encode_bundle(
         out.extend_from_slice(rec.as_bytes());
         out.extend_from_slice(&f.bytes);
         out.push(b'\n');
+        if out.len() > MAX_BUNDLE_BYTES {
+            return Err(format!(
+                "Encoded bundle exceeds {MAX_BUNDLE_BYTES} byte cap."
+            ));
+        }
     }
     let digest = sha256_hex(&out);
     Ok((out, digest))
@@ -453,6 +349,12 @@ pub fn parse_and_verify_bundle(
     bytes: &[u8],
     expected_sha256: &str,
 ) -> Result<(BundleSummary, Vec<BundleFile>), String> {
+    if bytes.len() > MAX_BUNDLE_BYTES {
+        return Err(format!(
+            "Bundle size {} exceeds {MAX_BUNDLE_BYTES} byte cap.",
+            bytes.len()
+        ));
+    }
     let actual_sha256 = sha256_hex(bytes);
     if actual_sha256 != expected_sha256 {
         return Err(format!(
@@ -528,7 +430,7 @@ pub fn parse_and_verify_bundle(
         ));
     }
     let mut files = Vec::with_capacity((file_count as usize).min(256));
-    let mut seen_paths = BTreeSet::new();
+    let mut seen_folded = BTreeSet::new();
     for _ in 0..file_count {
         let path_line = read_line_utf8(bytes, &mut pos)?;
         let rel_path = path_line
@@ -536,8 +438,10 @@ pub fn parse_and_verify_bundle(
             .ok_or_else(|| format!("Expected 'path=' in bundle, got '{path_line}'."))?
             .to_owned();
         validate_safe_rel_path(&rel_path)?;
-        if !seen_paths.insert(rel_path.clone()) {
-            return Err(format!("Duplicate path '{rel_path}' in bundle."));
+        if !seen_folded.insert(rel_path.to_ascii_lowercase()) {
+            return Err(format!(
+                "Duplicate or case-colliding path '{rel_path}' in bundle."
+            ));
         }
 
         let len_line = read_line_utf8(bytes, &mut pos)?;
@@ -547,6 +451,11 @@ pub fn parse_and_verify_bundle(
         let data_len = len_str
             .parse::<usize>()
             .map_err(|e| format!("Bad file len '{len_str}': {e}"))?;
+        if data_len > MAX_PACKAGE_FILE_BYTES {
+            return Err(format!(
+                "Bundle file '{rel_path}' exceeds {MAX_PACKAGE_FILE_BYTES} byte cap ({data_len} bytes)."
+            ));
+        }
 
         let hash_line = read_line_utf8(bytes, &mut pos)?;
         let expected_file_hash = hash_line
@@ -611,16 +520,14 @@ pub fn verify_and_unpack_bundle(
     let (summary, files) = parse_and_verify_bundle(bytes, expected_sha256)?;
     ensure_safe_dir_nofollow(dest_dir)?;
     for f in files {
-        let mut cur = dest_dir.to_path_buf();
-        let parts: Vec<&str> = f.rel_path.split('/').collect();
-        if let Some((_file_name, dirs)) = parts.split_last() {
-            for seg in dirs {
-                cur.push(seg);
-                ensure_safe_dir_nofollow(&cur)?;
-            }
+        let rel = Path::new(&f.rel_path);
+        if let Some(rel_parent) = rel.parent()
+            && !rel_parent.as_os_str().is_empty()
+        {
+            ensure_safe_dir_under(dest_dir, rel_parent)?;
         }
-        let target = dest_dir.join(&f.rel_path);
-        write_atomic_nofollow(&target, &f.bytes)?;
+        let target = dest_dir.join(rel);
+        write_atomic_nofollow(&target, &f.bytes, "bundle")?;
     }
     Ok(summary)
 }
@@ -636,7 +543,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let seq = crate::next_temp_seq();
         std::env::temp_dir().join(format!(
             "sn-reg-bundle-{tag}-{}-{nanos}-{seq}",
             std::process::id()
@@ -690,6 +597,10 @@ mod tests {
         )?;
         assert!(verify_and_unpack_bundle(&bundle_bytes, &digest, &dest).is_err());
         assert!(!outside.join("lib.sn").exists());
+
+        let nested_via_symlink = dest.join("src").join("nested");
+        assert!(verify_and_unpack_bundle(&bundle_bytes, &digest, &nested_via_symlink).is_err());
+        assert!(!outside.join("nested").exists());
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
@@ -746,5 +657,86 @@ mod tests {
         );
         let h_dup = sha256_hex(dup_field.as_bytes());
         assert!(parse_and_verify_bundle(dup_field.as_bytes(), &h_dup).is_err());
+    }
+
+    #[test]
+    fn rejects_reserved_windows_names_invisible_chars_case_collisions_and_oversized_file() {
+        for bad_path in [
+            "CON",
+            "src/nul.sn",
+            "src/COM1.txt",
+            "src/lpt9",
+            "src/file.sn.",
+            "src/file.sn ",
+            "src/a\x1bb.sn",
+            "src/a\u{202E}b.sn",
+            "src/a\u{E0041}b.sn",
+            "src/a\u{200B}b.sn",
+        ] {
+            assert!(
+                validate_safe_rel_path(bad_path).is_err(),
+                "path should be rejected: {bad_path:?}"
+            );
+        }
+        let deep = vec!["a"; MAX_BUNDLE_PATH_DEPTH + 1].join("/");
+        assert!(validate_safe_rel_path(&deep).is_err());
+        let long = "a".repeat(MAX_BUNDLE_PATH_BYTES + 1);
+        assert!(validate_safe_rel_path(&long).is_err());
+
+        let payload = b"pub fn ok() -> U32 ! {} { 1 }\n".to_vec();
+        let p_hash = sha256_hex(&payload);
+        assert!(
+            encode_bundle(
+                "bad\u{202E}pkg",
+                "0.1.0",
+                "0",
+                "0",
+                true,
+                1,
+                vec![BundleFile {
+                    rel_path: "src/lib.sn".to_owned(),
+                    sha256: p_hash.clone(),
+                    bytes: payload.clone(),
+                }],
+            )
+            .is_err()
+        );
+        assert!(
+            encode_bundle(
+                "case",
+                "0.1.0",
+                "0",
+                "0",
+                true,
+                2,
+                vec![
+                    BundleFile {
+                        rel_path: "src/Lib.sn".to_owned(),
+                        sha256: p_hash.clone(),
+                        bytes: payload.clone(),
+                    },
+                    BundleFile {
+                        rel_path: "src/lib.sn".to_owned(),
+                        sha256: p_hash.clone(),
+                        bytes: payload,
+                    },
+                ],
+            )
+            .is_err()
+        );
+
+        let x_hash = sha256_hex(b"x");
+        let case_dup = format!(
+            "{BUNDLE_MAGIC}\nname=dup\nversion=0.1.0\nmanifest_sha256=0\nlock_sha256=0\nmcu_ready=true\nmodule_count=2\nfile_count=2\n---\npath=src/Lib.sn\nlen=1\nsha256={x_hash}\nx\npath=src/lib.sn\nlen=1\nsha256={x_hash}\nx\n"
+        );
+        let cd_hash = sha256_hex(case_dup.as_bytes());
+        assert!(parse_and_verify_bundle(case_dup.as_bytes(), &cd_hash).is_err());
+
+        let oversized_len = MAX_PACKAGE_FILE_BYTES + 1;
+        let big_claim = format!(
+            "{BUNDLE_MAGIC}\nname=big\nversion=0.1.0\nmanifest_sha256=0\nlock_sha256=0\nmcu_ready=true\nmodule_count=1\nfile_count=1\n---\npath=src/lib.sn\nlen={oversized_len}\nsha256={x_hash}\n"
+        );
+        let bc_hash = sha256_hex(big_claim.as_bytes());
+        assert!(parse_and_verify_bundle(big_claim.as_bytes(), &bc_hash).is_err());
     }
 }
