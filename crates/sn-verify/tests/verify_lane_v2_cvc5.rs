@@ -1885,3 +1885,108 @@ pub fn bad_zero_fallthrough_ensures(flag: Bool) -> U64 ! {} ensures result > 0 {
     );
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_typed_const_bitnot_signed_width_and_shadowing_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+const CONST_M8: U8 = ~0
+const CONST_S5: I64 = 5
+const CONST_U8_ONE: U8 = 1
+const CONST_K1: U64 = 1
+
+pub fn const_bitnot_u8_div(d: U64) -> U64 ! {} {
+    if CONST_M8 == 255 {
+        return 1 / d
+    }
+    0
+}
+
+pub fn const_signed_i64_mixed_cmp_div(u: U64, d: U64) -> U64 ! {} requires u == 18446744073709551615 {
+    if u < CONST_S5 {
+        return 1 / d
+    }
+    0
+}
+
+pub fn const_narrow_u8_shift() -> U64 ! {} {
+    CONST_U8_ONE << 8
+}
+
+pub fn shadow_const_param_div(CONST_K1: U64) -> U64 ! {} {
+    100 / CONST_K1
+}
+
+pub fn const_u8_shift_ok() -> U64 ! {} {
+    CONST_U8_ONE << 7
+}
+";
+    let smt = sn_verify::emit_source_smt2(
+        "v2_typed_consts.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+    for name in [
+        "const_bitnot_u8_div",
+        "const_signed_i64_mixed_cmp_div",
+        "const_narrow_u8_shift",
+        "shadow_const_param_div",
+    ] {
+        let obls: Vec<_> = smt
+            .obligations
+            .iter()
+            .filter(|o| o.fn_name == name)
+            .collect();
+        assert!(!obls.is_empty(), "expected SMT queries for {name}");
+        let answers: Vec<_> = obls
+            .iter()
+            .map(|o| {
+                sn_verify::cvc5::run_smt2_query(
+                    &solver,
+                    &o.script,
+                    sn_verify::DEFAULT_RLIMIT,
+                    sn_verify::DEFAULT_TIMEOUT_MS,
+                )
+            })
+            .collect();
+        assert!(
+            answers
+                .iter()
+                .any(|a| matches!(a, sn_verify::SolverAnswer::Sat(_))),
+            "expected Sat from live solver for {name}, got {answers:?}"
+        );
+    }
+
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("v2_typed_consts.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+    for name in [
+        "const_bitnot_u8_div",
+        "const_signed_i64_mixed_cmp_div",
+        "const_narrow_u8_shift",
+        "shadow_const_param_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted in V2, got {f:#?}"
+        );
+    }
+    let ok_f = rep
+        .find_fn("const_u8_shift_ok")
+        .ok_or("missing const_u8_shift_ok")?;
+    assert_eq!(
+        ok_f.verdict,
+        VerifyVerdict::Proved,
+        "expected const_u8_shift_ok Proved in V2, got {ok_f:#?}"
+    );
+    Ok(())
+}

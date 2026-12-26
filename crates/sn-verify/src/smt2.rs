@@ -5,7 +5,7 @@
 
 use crate::analyzer::{
     ObligationKind, ObligationStatus, analyze_function_with_summaries, build_module_summaries,
-    build_path_expr, call_arg_mut_root, collect_expr_mutated, collect_mutated, eval_const_i128,
+    build_path_expr, call_arg_mut_root, collect_expr_mutated, collect_mutated, eval_module_consts,
     is_opaque_secret_fn, is_vacuous_requires_v1, match_arm_binding_ty, mut_ref_params,
     stmts_contain_break, unwrap_ref_ty,
 };
@@ -201,6 +201,7 @@ struct SmtEmitter<'a> {
     /// Names of the `&mut T` parameters; a call that gets one of them bare can write through it.
     mut_ref_params: BTreeSet<String>,
     consts: BTreeMap<String, i128>,
+    const_sorts: BTreeMap<String, SmtSort>,
     target_unknown: Option<BTreeSet<(&'static str, usize, usize)>>,
     obligations: Vec<Smt2Obligation>,
     skipped_unsupported: usize,
@@ -214,10 +215,11 @@ impl<'a> SmtEmitter<'a> {
         func: &'a FnIr,
         target_unknown: Option<BTreeSet<(&'static str, usize, usize)>>,
     ) -> Self {
-        let mut consts = BTreeMap::new();
+        let consts = eval_module_consts(module);
+        let mut const_sorts = BTreeMap::new();
         for c in &module.consts {
-            if let Some(v) = eval_const_i128(&c.value, &consts) {
-                consts.insert(c.name.clone(), v);
+            if let Some(sort) = SmtSort::from_ir_ty(&c.ty) {
+                const_sorts.insert(c.name.clone(), sort);
             }
         }
         Self {
@@ -225,6 +227,7 @@ impl<'a> SmtEmitter<'a> {
             func,
             mut_ref_params: mut_ref_params(func),
             consts,
+            const_sorts,
             target_unknown,
             obligations: Vec::new(),
             skipped_unsupported: 0,
@@ -455,11 +458,8 @@ impl<'a> SmtEmitter<'a> {
             Expr::Ident(n, _) => {
                 if let Some((_sym, sort)) = ctx.ssa.get(n) {
                     Some(*sort)
-                } else if self.consts.contains_key(n) {
-                    Some(SmtSort::Bv {
-                        bits: 64,
-                        signed: self.consts.get(n).is_some_and(|v| *v < 0),
-                    })
+                } else if let Some(&sort) = self.const_sorts.get(n) {
+                    Some(sort)
                 } else {
                     self.resolve_ty(ctx, expr)
                         .and_then(|t| SmtSort::from_ir_ty(unwrap_ref_ty(&t)))
@@ -662,14 +662,23 @@ impl<'a> SmtEmitter<'a> {
                         is_lit: None,
                     })
                 } else if let Some(&cval) = self.consts.get(name) {
-                    Some(EncTerm {
-                        expr: bv_lit_i128(cval, 64),
-                        sort: SmtSort::Bv {
-                            bits: 64,
-                            signed: cval < 0,
-                        },
-                        is_lit: Some(cval),
-                    })
+                    let sort = *self.const_sorts.get(name)?;
+                    match sort {
+                        SmtSort::Bool => Some(EncTerm {
+                            expr: if cval != 0 {
+                                "true".to_owned()
+                            } else {
+                                "false".to_owned()
+                            },
+                            sort,
+                            is_lit: None,
+                        }),
+                        SmtSort::Bv { bits, .. } => Some(EncTerm {
+                            expr: bv_lit_i128(cval, bits),
+                            sort,
+                            is_lit: None,
+                        }),
+                    }
                 } else {
                     None
                 }

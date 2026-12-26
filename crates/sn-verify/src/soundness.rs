@@ -14,10 +14,15 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 74;
+const CASE_KIND_COUNT: usize = 78;
 
 const PRELUDE_FN_COUNT: usize = 9;
 const PRELUDE: &str = "\
+const CONST_M8: U8 = ~0
+const CONST_S5: I64 = 5
+const CONST_U8_ONE: U8 = 1
+const CONST_K1: U64 = 1
+
 pub struct BoxVal {
     val: U32,
 }
@@ -295,6 +300,10 @@ enum CaseKind {
     BuggyAndMutContradictionDiv,
     BuggyUnitFallthroughEnsures,
     BuggyFallthroughZeroSummaryDiv,
+    BuggyConstBitNotU8Div,
+    BuggyConstSignedI64MixedCmpDiv,
+    BuggyConstNarrowU8Shift,
+    BuggyShadowConstParamDiv,
 }
 
 impl CaseKind {
@@ -359,6 +368,10 @@ impl CaseKind {
                 | Self::BuggyAndMutContradictionDiv
                 | Self::BuggyUnitFallthroughEnsures
                 | Self::BuggyFallthroughZeroSummaryDiv
+                | Self::BuggyConstBitNotU8Div
+                | Self::BuggyConstSignedI64MixedCmpDiv
+                | Self::BuggyConstNarrowU8Shift
+                | Self::BuggyShadowConstParamDiv
         )
     }
 }
@@ -488,7 +501,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::EnsuresAddGuarded,
             )
         }
-        12 => match (idx / 16) % 9 {
+        12 => match (idx / 16) % 11 {
             0 => (
                 format!("pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} {{\n    a / b\n}}\n"),
                 CaseKind::BuggyDiv,
@@ -535,6 +548,18 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggySignedShlU64EqDiv,
             ),
+            8 => (
+                format!(
+                    "pub fn {fn_name}(d: U64) -> U64 ! {{}} {{\n    if CONST_M8 == 255 {{\n        return 1 / d\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyConstBitNotU8Div,
+            ),
+            9 => (
+                format!(
+                    "pub fn {fn_name}(u: U64, d: U64) -> U64 ! {{}} requires u == 18446744073709551615 {{\n    if u < CONST_S5 {{\n        return 1 / d\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyConstSignedI64MixedCmpDiv,
+            ),
             _ => (
                 format!(
                     "pub fn {fn_name}(b: &mut BoxVal) -> U32 ! {{}} requires b.val > 0 {{\n    let _z = reset_box(b)\n    100 / b.val\n}}\n"
@@ -542,7 +567,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyForwardedMutParamDiv,
             ),
         },
-        13 => match (idx / 16) % 9 {
+        13 => match (idx / 16) % 11 {
             0 => (
                 format!(
                     "pub fn {fn_name}(x: U32, s: U32) -> U64 ! {{}} requires s < 40 {{\n    x << s\n}}\n"
@@ -590,6 +615,16 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                     "pub fn {fn_name}(x: I64, d: U64) -> U64 ! {{}} requires x < 0 {{\n    if (x >> 1) >= 1 {{\n        return 1 / d\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggySignedShrLogicalBranchDiv,
+            ),
+            8 => (
+                format!("pub fn {fn_name}() -> U64 ! {{}} {{\n    CONST_U8_ONE << 8\n}}\n"),
+                CaseKind::BuggyConstNarrowU8Shift,
+            ),
+            9 => (
+                format!(
+                    "pub fn {fn_name}(CONST_K1: U64) -> U64 ! {{}} {{\n    100 / CONST_K1\n}}\n"
+                ),
+                CaseKind::BuggyShadowConstParamDiv,
             ),
             _ => (
                 format!(
@@ -1203,7 +1238,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 74);
+    debug_assert_eq!(CASE_KIND_COUNT, 78);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,

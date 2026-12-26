@@ -89,7 +89,7 @@ The falsifier skips inputs that fail `requires`. It skips unconstrained synthesi
 
 * **`SN-INV-01` opacity:** Functions marked `@crypto_leaf` or touching `Secret<T>` return `unsupported` without symbolic or concrete evaluation.
 * **`K-INV-12` hygiene:** Counterexamples pass `srx_sn::inspect::scrub_secret_text` so secrets, host paths, and 64-character hex hashes never leak.
-* **Opt-in cache:** Passing `--cache-dir <dir>` stores verdicts under SHA-256 `(VERIFIER_VERSION, source_hash, sig_hash, contract_hash, body_hash, dep_env_hash, no_trap)`. Cache version `sn-verify-v1.19` isolates entries after soundness and precision updates. Writes use temporary files plus atomic rename.
+* **Opt-in cache:** Passing `--cache-dir <dir>` stores verdicts under SHA-256 `(VERIFIER_VERSION, source_hash, sig_hash, contract_hash, body_hash, dep_env_hash, no_trap)`. Cache version `sn-verify-v1.20` isolates entries after soundness and precision updates. Writes use temporary files plus atomic rename.
 
 ---
 

@@ -131,12 +131,7 @@ impl<'a> Analyzer<'a> {
         func: &'a FnIr,
         summaries: &'a BTreeMap<String, FnSummary>,
     ) -> Self {
-        let mut consts = BTreeMap::new();
-        for c in &module.consts {
-            if let Some(v) = eval_const_i128(&c.value, &consts) {
-                consts.insert(c.name.clone(), v);
-            }
-        }
+        let consts = eval_module_consts(module);
         let mut_ref_params = mut_ref_params(func);
         let mut mutated_params = BTreeSet::new();
         collect_mutated(&func.body, &mut_ref_params, &mut mutated_params);
@@ -178,6 +173,11 @@ impl<'a> Analyzer<'a> {
 
     fn init_env(&mut self) -> RelEnv {
         let mut env = RelEnv::default();
+        for c in &self.module.consts {
+            if let Some(iv) = Interval::from_ir_ty(&c.ty) {
+                env.const_ty_bounds.insert(c.name.clone(), iv);
+            }
+        }
         for (pname, pty, _) in &self.func.params {
             self.bind_ty_in_env(&mut env, pname, pty);
         }
@@ -719,7 +719,12 @@ impl<'a> Analyzer<'a> {
             && rhs_ty.as_ref().is_some_and(is_known_unsigned));
         let (wrapped_rhs, rhs_no_wrap) = wrap_interval_64(ri, op_may_be_signed);
         let nz = match rhs_path {
-            Some(p) if !self.consts.contains_key(&p) && rhs_no_wrap => env.is_non_zero(&p),
+            Some(p)
+                if (self.var_tys.contains_key(&p) || !self.consts.contains_key(&p))
+                    && rhs_no_wrap =>
+            {
+                env.is_non_zero(&p)
+            }
             _ => !wrapped_rhs.contains(0),
         };
         let status = if nz {
@@ -2058,13 +2063,49 @@ pub(crate) fn eval_const_i128(expr: &Expr, known: &BTreeMap<String, i128>) -> Op
         } => {
             let v = eval_const_i128(inner, known)?;
             match op {
-                srx_sn::frontend::UnOp::Neg => Some(v.wrapping_neg()),
+                srx_sn::frontend::UnOp::Neg => {
+                    let u = u128::from_le_bytes(v.to_le_bytes()) as u64;
+                    Some(i128::from(u.wrapping_neg() as i64))
+                }
                 srx_sn::frontend::UnOp::Not => Some(i128::from(v == 0)),
-                srx_sn::frontend::UnOp::BitNot => Some(!v),
+                srx_sn::frontend::UnOp::BitNot => {
+                    let u = u128::from_le_bytes(v.to_le_bytes()) as u64;
+                    Some(i128::from(!u))
+                }
             }
         }
         _ => None,
     }
+}
+
+fn coerce_const_i128(val: i128, ty: &IrTy) -> Option<i128> {
+    let u = u128::from_le_bytes(val.to_le_bytes());
+    match ty {
+        IrTy::Bool => Some(i128::from(val != 0)),
+        IrTy::U8 => Some(i128::from((u & 0xff) as u8)),
+        IrTy::U16 => Some(i128::from((u & 0xffff) as u16)),
+        IrTy::U32 => Some(i128::from((u & 0xffff_ffff) as u32)),
+        IrTy::U64 => Some(i128::from((u & 0xffff_ffff_ffff_ffff) as u64)),
+        IrTy::I8 => Some(i128::from((u & 0xff) as u8 as i8)),
+        IrTy::I16 => Some(i128::from((u & 0xffff) as u16 as i16)),
+        IrTy::I32 => Some(i128::from((u & 0xffff_ffff) as u32 as i32)),
+        IrTy::I64 => Some(i128::from((u & 0xffff_ffff_ffff_ffff) as u64 as i64)),
+        _ => None,
+    }
+}
+
+/// Evaluates module-level integer and boolean constants with C11-matching 64-bit
+/// unary semantics and declared-type coercion.
+pub(crate) fn eval_module_consts(module: &ModuleIr) -> BTreeMap<String, i128> {
+    let mut consts = BTreeMap::new();
+    for c in &module.consts {
+        if let Some(v) =
+            eval_const_i128(&c.value, &consts).and_then(|raw| coerce_const_i128(raw, &c.ty))
+        {
+            consts.insert(c.name.clone(), v);
+        }
+    }
+    consts
 }
 
 pub(crate) fn shift_bit_width(ty: &IrTy) -> i128 {

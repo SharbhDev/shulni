@@ -243,6 +243,7 @@ pub struct RelEnv {
     pub unreachable: bool,
     pub vars: BTreeMap<String, Interval>,
     pub ty_bounds: BTreeMap<String, Interval>,
+    pub const_ty_bounds: BTreeMap<String, Interval>,
     pub non_zero: BTreeSet<String>,
     /// `(a, b) -> c` encodes `a - b <= c`.
     pub diffs: BTreeMap<(String, String), i128>,
@@ -562,6 +563,12 @@ impl RelEnv {
                 ty_bounds.insert(k.clone(), *b1);
             }
         }
+        let mut const_ty_bounds = BTreeMap::new();
+        for (k, b1) in &self.const_ty_bounds {
+            if other.const_ty_bounds.get(k) == Some(b1) {
+                const_ty_bounds.insert(k.clone(), *b1);
+            }
+        }
         let mut result_ok_facts = BTreeMap::new();
         for (k, f1) in &self.result_ok_facts {
             if other.result_ok_facts.get(k) == Some(f1) {
@@ -572,12 +579,19 @@ impl RelEnv {
             unreachable: false,
             vars,
             ty_bounds,
+            const_ty_bounds,
             non_zero,
             diffs,
             sum_upper,
             exact_exprs,
             result_ok_facts,
         }
+    }
+
+    fn is_module_const(&self, name: &str, consts: &BTreeMap<String, i128>) -> bool {
+        !self.vars.contains_key(name)
+            && !self.ty_bounds.contains_key(name)
+            && consts.contains_key(name)
     }
 
     /// Evaluates a pure expression to an interval and optional linear form.
@@ -590,7 +604,9 @@ impl RelEnv {
             Expr::Int(v, _) => (Interval::singleton(i128::from(*v)), None),
             Expr::Bool(b, _) => (Interval::singleton(i128::from(*b)), None),
             Expr::Ident(name, _) => {
-                if let Some(c) = consts.get(name) {
+                if self.is_module_const(name, consts)
+                    && let Some(c) = consts.get(name)
+                {
                     (Interval::singleton(*c), None)
                 } else {
                     (
@@ -831,6 +847,8 @@ impl RelEnv {
             Expr::Ident(n, _) => {
                 if let Some(b) = self.ty_bounds.get(n) {
                     Some(b.lo < 0)
+                } else if let Some(b) = self.const_ty_bounds.get(n) {
+                    Some(b.lo < 0)
                 } else {
                     consts.get(n).map(|&v| v < 0)
                 }
@@ -956,7 +974,7 @@ impl RelEnv {
             && let (ci, None) = self.eval_interval(sub_l, consts)
             && ci.lo == ci.hi
             && let Some(x) = expr_to_path(sub_r)
-            && !consts.contains_key(&x)
+            && !self.is_module_const(&x, consts)
             && let (ki, None) = self.eval_interval(rhs, consts)
             && ki.lo == ki.hi
             && self.is_const_sub_wrap_free(ci.lo, sub_r, &x, consts)
@@ -990,7 +1008,7 @@ impl RelEnv {
             && let (ci, None) = self.eval_interval(sub_l, consts)
             && ci.lo == ci.hi
             && let Some(x) = expr_to_path(sub_r)
-            && !consts.contains_key(&x)
+            && !self.is_module_const(&x, consts)
             && let (ki, None) = self.eval_interval(lhs, consts)
             && ki.lo == ki.hi
             && self.is_const_sub_wrap_free(ci.lo, sub_r, &x, consts)
@@ -1023,7 +1041,7 @@ impl RelEnv {
             && self.is_offset_wrap_free(&lp, lk)
         {
             let (ri, _) = self.eval_interval(rhs, consts);
-            let rpath = expr_to_path(rhs).filter(|p| !consts.contains_key(p));
+            let rpath = expr_to_path(rhs).filter(|p| !self.is_module_const(p, consts));
             match op {
                 BinOp::Lt => {
                     self.tighten(
@@ -1045,8 +1063,8 @@ impl RelEnv {
             return;
         }
 
-        let lpath = expr_to_path(lhs).filter(|p| !consts.contains_key(p));
-        let rpath = expr_to_path(rhs).filter(|p| !consts.contains_key(p));
+        let lpath = expr_to_path(lhs).filter(|p| !self.is_module_const(p, consts));
+        let rpath = expr_to_path(rhs).filter(|p| !self.is_module_const(p, consts));
 
         match op {
             BinOp::Eq => {
@@ -1154,7 +1172,7 @@ impl RelEnv {
         consts: &BTreeMap<String, i128>,
     ) -> Option<(String, i128)> {
         if let Some(p) = expr_to_path(expr) {
-            return (!consts.contains_key(&p)).then_some((p, 0));
+            return (!self.is_module_const(&p, consts)).then_some((p, 0));
         }
         if let Expr::Bin { op, lhs, rhs, .. } = expr {
             let (li, lf) = self.eval_interval(lhs, consts);
@@ -1162,13 +1180,13 @@ impl RelEnv {
             match op {
                 BinOp::Add => {
                     if let (Some(LinearForm::Alias(p)), None) = (&lf, &rf)
-                        && !consts.contains_key(p)
+                        && !self.is_module_const(p, consts)
                         && ri.lo == ri.hi
                     {
                         return Some((p.clone(), ri.lo));
                     }
                     if let (None, Some(LinearForm::Alias(p))) = (&lf, &rf)
-                        && !consts.contains_key(p)
+                        && !self.is_module_const(p, consts)
                         && li.lo == li.hi
                     {
                         return Some((p.clone(), li.lo));
@@ -1176,7 +1194,7 @@ impl RelEnv {
                 }
                 BinOp::Sub => {
                     if let (Some(LinearForm::Alias(p)), None) = (&lf, &rf)
-                        && !consts.contains_key(p)
+                        && !self.is_module_const(p, consts)
                         && ri.lo == ri.hi
                     {
                         return Some((p.clone(), ri.lo.checked_neg()?));

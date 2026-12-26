@@ -5,7 +5,8 @@
 //! hygiene scrubbing, and concrete `falsify.rs` model replay.
 
 use crate::analyzer::{
-    FnAnalysis, ObligationKind, ObligationReport, ObligationStatus, VerifyVerdict, eval_const_i128,
+    FnAnalysis, ObligationKind, ObligationReport, ObligationStatus, VerifyVerdict,
+    eval_module_consts,
 };
 use crate::falsify;
 use crate::smt2::{emit_function_smt2, emit_requires_sat_smt2};
@@ -409,12 +410,7 @@ pub fn refine_function_with_v2_outcome(
         }
     }
 
-    let mut consts = BTreeMap::new();
-    for c in &module.consts {
-        if let Some(v) = eval_const_i128(&c.value, &consts) {
-            consts.insert(c.name.clone(), v);
-        }
-    }
+    let consts = eval_module_consts(module);
 
     let mut total_per_coord: BTreeMap<(&'static str, usize, usize), usize> = BTreeMap::new();
     for q in &queries {

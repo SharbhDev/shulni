@@ -419,8 +419,13 @@ impl<'a> Interp<'a> {
     fn expr_is_signed(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Ident(n, _) => {
-                self.var_tys.get(n).is_some_and(is_signed_ir_ty)
-                    || self.consts.get(n).is_some_and(|&v| v < 0)
+                if let Some(ty) = self.var_tys.get(n) {
+                    is_signed_ir_ty(ty)
+                } else if let Some(c) = self.module.consts.iter().find(|c| c.name == *n) {
+                    is_signed_ir_ty(&c.ty)
+                } else {
+                    self.consts.get(n).is_some_and(|&v| v < 0)
+                }
             }
             Expr::Field { .. } | Expr::Index { .. } | Expr::If { .. } => {
                 resolve_expr_ty(&self.var_tys, self.module, expr)
@@ -463,11 +468,21 @@ impl<'a> Interp<'a> {
             Expr::Int(v, _) => Ok(Val::Int(i128::from(*v))),
             Expr::Bool(b, _) => Ok(Val::Bool(*b)),
             Expr::Ident(n, _) => {
-                if let Some(c) = self.consts.get(n) {
-                    Ok(Val::Int(*c))
-                } else if let Some(size) = self.env.get(n).map(Val::cells) {
+                if let Some(size) = self.env.get(n).map(Val::cells) {
                     self.charge(size)?;
                     self.env.get(n).cloned().ok_or(Flow::Abort)
+                } else if let Some(&c) = self.consts.get(n) {
+                    if self
+                        .module
+                        .consts
+                        .iter()
+                        .find(|mc| mc.name == *n)
+                        .is_some_and(|mc| mc.ty == IrTy::Bool)
+                    {
+                        Ok(Val::Bool(c != 0))
+                    } else {
+                        Ok(Val::Int(c))
+                    }
                 } else {
                     Err(Flow::Abort)
                 }
@@ -1028,7 +1043,13 @@ fn resolve_expr_ty(
     match expr {
         Expr::Int(_, _) => Some(IrTy::U64),
         Expr::Bool(_, _) => Some(IrTy::Bool),
-        Expr::Ident(n, _) => var_tys.get(n).cloned(),
+        Expr::Ident(n, _) => var_tys.get(n).cloned().or_else(|| {
+            module
+                .consts
+                .iter()
+                .find(|c| c.name == *n)
+                .map(|c| c.ty.clone())
+        }),
         Expr::Field { .. } => {
             let path = crate::domain::expr_to_path(expr)?;
             let mut parts = path.split('.');

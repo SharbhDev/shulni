@@ -2245,8 +2245,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.19");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.16");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.20");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.17");
 
     let src = "\
 @trusted_extern
@@ -2809,5 +2809,78 @@ pub fn non_unit_fallthrough_zero_summary_div(flag: Bool) -> U64 ! {} {
         VerifyVerdict::Proved,
         "expected unit_fallthrough_ensures_good Proved, got {ok_fn:#?}"
     );
+    Ok(())
+}
+
+#[test]
+fn v1_typed_const_bitnot_signed_width_and_shadowing_soundness() -> Result<(), String> {
+    let src = "\
+const CONST_M8: U8 = ~0
+const CONST_S5: I64 = 5
+const CONST_U8_ONE: U8 = 1
+const CONST_K1: U64 = 1
+const FLAG: Bool = true
+
+pub fn const_bitnot_u8_div(d: U64) -> U64 ! {} {
+    if CONST_M8 == 255 {
+        return 1 / d
+    }
+    0
+}
+
+pub fn const_signed_i64_mixed_cmp_div(u: U64, d: U64) -> U64 ! {} requires u == 18446744073709551615 {
+    if u < CONST_S5 {
+        return 1 / d
+    }
+    0
+}
+
+pub fn const_narrow_u8_shift() -> U64 ! {} {
+    CONST_U8_ONE << 8
+}
+
+pub fn shadow_const_param_div(CONST_K1: U64) -> U64 ! {} {
+    100 / CONST_K1
+}
+
+pub fn shadow_const_let_div(d: U64) -> U64 ! {} {
+    let CONST_K1: U64 = d
+    100 / CONST_K1
+}
+
+pub fn const_bitnot_u8_ok() -> U8 ! {} ensures result == 255 {
+    CONST_M8
+}
+
+pub fn const_bool_ok() -> Bool ! {} ensures result == true {
+    FLAG
+}
+";
+    let rep = verify_source("typed_consts.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "const_bitnot_u8_div",
+        "const_signed_i64_mixed_cmp_div",
+        "const_narrow_u8_shift",
+        "shadow_const_param_div",
+        "shadow_const_let_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted under typed const semantics, got {f:#?}"
+        );
+    }
+
+    for name in ["const_bitnot_u8_ok", "const_bool_ok"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved, got {f:#?}"
+        );
+    }
     Ok(())
 }
