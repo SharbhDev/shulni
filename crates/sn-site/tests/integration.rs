@@ -1191,6 +1191,10 @@ fn minimal_opencode_default_f2_and_density_modes_on_shulni_site() -> Result<(), 
         assert!(css.contains(":root:has(#density-comfortable:checked)"));
         assert!(css.contains("--sn-pad-card"));
         assert!(css.contains("--sn-pad-card-sm"));
+        assert!(css.contains("--sn-sp-1: 0.25rem"));
+        assert!(css.contains("--sn-sp-5: 1.5rem"));
+        assert!(css.contains("--nx-pad-card: var(--sn-pad-card)"));
+        assert!(css.contains(".section-head + *"));
         assert!(css.contains("--sn-r-ctrl: 10px"));
         assert!(css.contains("--sn-r-pill: 999px"));
         assert!(css.contains("forced-colors: active"));
