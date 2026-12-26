@@ -14,6 +14,7 @@ pub mod manifest;
 pub mod markdown;
 pub mod nx;
 pub mod og;
+pub mod og_card;
 pub mod pages_deploy;
 pub mod routes;
 pub mod showcase;
