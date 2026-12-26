@@ -4195,3 +4195,200 @@ pub fn code_lens_in_scope_json(doc: &DocumentState, scope: WorkspaceScope<'_>) -
     lenses.truncate(MAX_CODE_LENSES);
     Json::Array(lenses.into_iter().map(|(_, lens)| lens).collect())
 }
+
+/// Maximum linked ranges returned by `textDocument/linkedEditingRange`.
+pub const MAX_LINKED_EDITING_RANGES: usize = 256;
+
+fn collect_binding_names_expr(expr: &frontend::Expr, out: &mut BTreeSet<String>, depth: usize) {
+    if depth >= MAX_AST_WALK_DEPTH {
+        return;
+    }
+    match expr {
+        frontend::Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            collect_binding_names_expr(cond, out, depth + 1);
+            collect_binding_names_stmts(then_body, out, depth + 1);
+            collect_binding_names_stmts(else_body, out, depth + 1);
+        }
+        frontend::Expr::Loop { body, .. } => {
+            collect_binding_names_stmts(body, out, depth + 1);
+        }
+        frontend::Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_binding_names_expr(scrutinee, out, depth + 1);
+            for arm in arms {
+                if let Some(b) = &arm.binding {
+                    out.insert(b.clone());
+                }
+                collect_binding_names_expr(&arm.expr, out, depth + 1);
+            }
+        }
+        frontend::Expr::Call { args, .. } | frontend::Expr::ArrayLit(args, _) => {
+            for a in args {
+                collect_binding_names_expr(a, out, depth + 1);
+            }
+        }
+        frontend::Expr::MethodCall { receiver, args, .. } => {
+            collect_binding_names_expr(receiver, out, depth + 1);
+            for a in args {
+                collect_binding_names_expr(a, out, depth + 1);
+            }
+        }
+        frontend::Expr::Field { target, .. }
+        | frontend::Expr::Borrow { target, .. }
+        | frontend::Expr::Try(target, _)
+        | frontend::Expr::ArrayRepeat { value: target, .. }
+        | frontend::Expr::Unary { expr: target, .. } => {
+            collect_binding_names_expr(target, out, depth + 1);
+        }
+        frontend::Expr::Index { target, index, .. } => {
+            collect_binding_names_expr(target, out, depth + 1);
+            collect_binding_names_expr(index, out, depth + 1);
+        }
+        frontend::Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_binding_names_expr(v, out, depth + 1);
+            }
+        }
+        frontend::Expr::Bin { lhs, rhs, .. } => {
+            collect_binding_names_expr(lhs, out, depth + 1);
+            collect_binding_names_expr(rhs, out, depth + 1);
+        }
+        frontend::Expr::Int(_, _)
+        | frontend::Expr::Bool(_, _)
+        | frontend::Expr::Str(_, _)
+        | frontend::Expr::Ident(_, _) => {}
+    }
+}
+
+fn collect_binding_names_stmts(stmts: &[frontend::Stmt], out: &mut BTreeSet<String>, depth: usize) {
+    if depth >= MAX_AST_WALK_DEPTH {
+        return;
+    }
+    for stmt in stmts {
+        match stmt {
+            frontend::Stmt::Let { name, value, .. } => {
+                out.insert(name.clone());
+                collect_binding_names_expr(value, out, depth + 1);
+            }
+            frontend::Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                out.insert(var.clone());
+                collect_binding_names_expr(start, out, depth + 1);
+                collect_binding_names_expr(end, out, depth + 1);
+                collect_binding_names_stmts(body, out, depth + 1);
+            }
+            frontend::Stmt::While { cond, body, .. } => {
+                collect_binding_names_expr(cond, out, depth + 1);
+                collect_binding_names_stmts(body, out, depth + 1);
+            }
+            frontend::Stmt::Assign { value, .. } => {
+                collect_binding_names_expr(value, out, depth + 1);
+            }
+            frontend::Stmt::IndexAssign { index, value, .. } => {
+                collect_binding_names_expr(index, out, depth + 1);
+                collect_binding_names_expr(value, out, depth + 1);
+            }
+            frontend::Stmt::Return { value: Some(v), .. } => {
+                collect_binding_names_expr(v, out, depth + 1);
+            }
+            frontend::Stmt::Expr(e) => {
+                collect_binding_names_expr(e, out, depth + 1);
+            }
+            frontend::Stmt::Return { value: None, .. }
+            | frontend::Stmt::Break(_)
+            | frontend::Stmt::Continue(_) => {}
+        }
+    }
+}
+
+fn preceded_by_dot_or_coloncolon(bytes: &[u8], start: usize) -> bool {
+    let mut i = start;
+    while i > 0 && bytes[i - 1].is_ascii_whitespace() {
+        i -= 1;
+    }
+    if i == 0 {
+        return false;
+    }
+    if bytes[i - 1] == b'.' {
+        return true;
+    }
+    bytes[i - 1] == b':' && i >= 2 && bytes[i - 2] == b':'
+}
+
+/// Renders LSP `LinkedEditingRanges | null` for function-local bindings at `(line0, col0)`.
+pub fn linked_editing_ranges_json(doc: &DocumentState, line0: usize, col0: usize) -> Json {
+    let Some(ast) = &doc.ast else {
+        return Json::Null;
+    };
+    let Some(word) = word_at_position(&doc.text, line0, col0, doc.position_encoding) else {
+        return Json::Null;
+    };
+    if !is_valid_rename_ident(&word) {
+        return Json::Null;
+    }
+    let Some(enclosing_fn) = find_enclosing_fn(ast, line0) else {
+        return Json::Null;
+    };
+    let mut bindings = BTreeSet::new();
+    for p in &enclosing_fn.params {
+        bindings.insert(p.name.clone());
+    }
+    collect_binding_names_stmts(&enclosing_fn.body, &mut bindings, 0);
+    if !bindings.contains(&word) {
+        return Json::Null;
+    }
+
+    let bytes = doc.text.as_bytes();
+    let line_u32 = match u32::try_from(line0) {
+        Ok(v) => v,
+        Err(_) => return Json::Null,
+    };
+    let col_u32 = match u32::try_from(col0) {
+        Ok(v) => v,
+        Err(_) => return Json::Null,
+    };
+    let mut ranges = Vec::new();
+    let mut cursor_included = false;
+    for (range, start, end) in find_ident_occurrence_bytes(&doc.text, &word, doc.position_encoding)
+    {
+        if start < enclosing_fn.span.start_byte || end > enclosing_fn.span.end_byte {
+            continue;
+        }
+        if preceded_by_dot_or_coloncolon(bytes, start) {
+            continue;
+        }
+        if range.0 == line_u32 && range.1 <= col_u32 && col_u32 <= range.3 {
+            cursor_included = true;
+        }
+        ranges.push(range);
+        if ranges.len() > MAX_LINKED_EDITING_RANGES {
+            return Json::Null;
+        }
+    }
+    if !cursor_included || ranges.is_empty() {
+        return Json::Null;
+    }
+    Json::obj([
+        (
+            "ranges",
+            Json::Array(
+                ranges
+                    .into_iter()
+                    .map(|(sl, sc, el, ec)| lsp_range_json(sl, sc, el, ec))
+                    .collect(),
+            ),
+        ),
+        ("wordPattern", Json::s("[A-Za-z_][A-Za-z0-9_]*")),
+    ])
+}

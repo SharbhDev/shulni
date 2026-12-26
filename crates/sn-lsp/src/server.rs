@@ -16,6 +16,9 @@ pub const MAX_OPEN_DOCUMENTS: usize = 512;
 /// Maximum UTF-8 byte size permitted for a single open document buffer.
 pub const MAX_DOCUMENT_BYTES: usize = transport::MAX_LSP_MESSAGE_BYTES;
 
+/// Maximum watched-file change events processed in one `workspace/didChangeWatchedFiles` notification.
+pub const MAX_WATCHED_FILE_CHANGES: usize = 256;
+
 /// In-memory and stdio-capable Shulni LSP server.
 #[derive(Debug)]
 pub struct LspServer {
@@ -25,6 +28,7 @@ pub struct LspServer {
     profile: TargetProfile,
     position_encoding: PositionEncoding,
     analysis_runs: u64,
+    watched_generation: u64,
     initialized: bool,
     shutdown_requested: bool,
     exit_code: Option<u8>,
@@ -51,10 +55,25 @@ impl LspServer {
             profile,
             position_encoding: PositionEncoding::default(),
             analysis_runs: 0,
+            watched_generation: 0,
             initialized: false,
             shutdown_requested: false,
             exit_code: None,
         }
+    }
+
+    fn diagnostic_result_id(&self, uri: &str, doc: &DocumentState) -> String {
+        let mut material = format!(
+            "uri={uri}\nver={}\nhash={}\ngen={}\n",
+            doc.version, doc.content_hash, self.watched_generation
+        );
+        for (other_uri, other_doc) in &self.docs {
+            material.push_str(other_uri);
+            material.push(':');
+            material.push_str(&other_doc.content_hash);
+            material.push('\n');
+        }
+        srx_sn::sha256::sha256_hex(material.as_bytes())
     }
 
     /// Returns the number of full document analysis executions performed in this session.
@@ -274,7 +293,15 @@ impl LspServer {
                             ("typeDefinitionProvider", Json::Bool(true)),
                             ("implementationProvider", Json::Bool(true)),
                             ("selectionRangeProvider", Json::Bool(true)),
+                            ("linkedEditingRangeProvider", Json::Bool(true)),
                             ("callHierarchyProvider", Json::Bool(true)),
+                            (
+                                "diagnosticProvider",
+                                Json::obj([
+                                    ("interFileDependencies", Json::Bool(true)),
+                                    ("workspaceDiagnostics", Json::Bool(false)),
+                                ]),
+                            ),
                             ("referencesProvider", Json::Bool(true)),
                             ("documentFormattingProvider", Json::Bool(true)),
                             ("codeActionProvider", Json::Bool(true)),
@@ -689,6 +716,108 @@ impl LspServer {
                     .map(|d| analysis::selection_ranges_json(d, &positions))
                     .unwrap_or_else(|| Json::Array(Vec::new()));
                 reply_ok(id, res)
+            }
+            "textDocument/linkedEditingRange" => {
+                let res = match (extract_uri(params), extract_pos(params)) {
+                    (Some(u), Some((line, col))) => self
+                        .docs
+                        .get(u)
+                        .map(|d| analysis::linked_editing_ranges_json(d, line, col))
+                        .unwrap_or(Json::Null),
+                    _ => Json::Null,
+                };
+                reply_ok(id, res)
+            }
+            "textDocument/diagnostic" => {
+                let prev_id = params
+                    .and_then(|p| p.get("previousResultId"))
+                    .and_then(Json::as_str);
+                let res = match extract_uri(params).and_then(|u| self.docs.get(u).map(|d| (u, d))) {
+                    Some((u, doc)) => {
+                        let result_id = self.diagnostic_result_id(u, doc);
+                        if prev_id == Some(result_id.as_str()) {
+                            Json::obj([
+                                ("kind", Json::s("unchanged")),
+                                ("resultId", Json::s(result_id)),
+                            ])
+                        } else {
+                            Json::obj([
+                                ("kind", Json::s("full")),
+                                ("resultId", Json::s(result_id)),
+                                ("items", analysis::diagnostics_json(doc)),
+                            ])
+                        }
+                    }
+                    None => Json::obj([
+                        ("kind", Json::s("full")),
+                        ("items", Json::Array(Vec::new())),
+                    ]),
+                };
+                reply_ok(id, res)
+            }
+            "workspace/didChangeWatchedFiles" => {
+                let mut changed_paths: BTreeSet<PathBuf> = BTreeSet::new();
+                let mut affected_manifests: BTreeSet<PathBuf> = BTreeSet::new();
+                let mut any_manifest_changed = false;
+                if let Some(changes) = params
+                    .and_then(|p| p.get("changes"))
+                    .and_then(Json::as_array)
+                {
+                    for ev in changes.iter().take(MAX_WATCHED_FILE_CHANGES) {
+                        let Some(uri) = ev.get("uri").and_then(Json::as_str) else {
+                            continue;
+                        };
+                        let raw_path = analysis::uri_to_path(uri);
+                        let path = Path::new(&raw_path);
+                        let is_manifest =
+                            path.file_name().and_then(|n| n.to_str()) == Some("sn.toml");
+                        let is_sn = raw_path.ends_with(".sn");
+                        if !is_sn && !is_manifest {
+                            continue;
+                        }
+                        let norm = workspace::normalize_path(path);
+                        if is_manifest {
+                            any_manifest_changed = true;
+                            affected_manifests.insert(norm.clone());
+                        } else if let Some(m) = workspace::find_package_manifest(&norm) {
+                            affected_manifests.insert(workspace::normalize_path(&m));
+                        }
+                        changed_paths.insert(norm);
+                    }
+                }
+                if changed_paths.is_empty() {
+                    return Vec::new();
+                }
+                self.watched_generation = self.watched_generation.saturating_add(1);
+                let to_refresh: Vec<(String, i64, String)> = self
+                    .docs
+                    .iter()
+                    .filter_map(|(u, d)| {
+                        let dp = workspace::normalize_path(Path::new(&d.path));
+                        let in_changed = changed_paths.contains(&dp);
+                        let in_manifest = workspace::find_package_manifest(&dp).is_some_and(|m| {
+                            affected_manifests.contains(&workspace::normalize_path(&m))
+                        });
+                        let fallback_all = affected_manifests.is_empty() && any_manifest_changed;
+                        if in_changed || in_manifest || fallback_all {
+                            Some((u.clone(), d.version, d.text.clone()))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                let overlays = self.open_overlays();
+                let mut out = Vec::new();
+                for (u, version, text) in to_refresh {
+                    let state = self.analyze_with_overlays(&u, version, text, &overlays);
+                    out.push(publish_diagnostics(
+                        &u,
+                        Some(version),
+                        analysis::diagnostics_json(&state),
+                    ));
+                    self.docs.insert(u, state);
+                }
+                out
             }
             "textDocument/documentLink" => {
                 let scope = self.workspace_scope();

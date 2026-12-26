@@ -323,3 +323,40 @@ fn document_link_and_code_lens_enforce_caps() {
     let lenses = analysis::code_lens_in_scope_json(&main_doc, scope);
     assert_eq!(lenses.as_array().map(|a| a.len()), Some(MAX_CODE_LENSES));
 }
+
+#[test]
+fn linked_editing_and_watched_files_enforce_caps() {
+    use sn_lsp::analysis::MAX_LINKED_EDITING_RANGES;
+    use sn_lsp::server::MAX_WATCHED_FILE_CHANGES;
+
+    let mut body = String::from("pub fn big(v: U32) -> U32 ! {} {\n    let s: U32 = 0\n");
+    for _ in 0..MAX_LINKED_EDITING_RANGES {
+        body.push_str("    s += v\n");
+    }
+    body.push_str("    s\n}\n");
+    let doc = analysis::analyze_document(
+        "file:///tmp/sn-lsp-le-cap.sn",
+        1,
+        body,
+        TargetProfile::HostOsSlab,
+    );
+    assert_eq!(
+        analysis::linked_editing_ranges_json(&doc, 0, 11),
+        Json::Null
+    );
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let changes: Vec<Json> = (0..(MAX_WATCHED_FILE_CHANGES + 40))
+        .map(|i| {
+            Json::obj([
+                ("uri", Json::s(format!("file:///tmp/none_{i}.md"))),
+                ("type", Json::Number(2)),
+            ])
+        })
+        .collect();
+    let out = server.handle_message(&json::to_json_string(&notification(
+        "workspace/didChangeWatchedFiles",
+        Json::obj([("changes", Json::Array(changes))]),
+    )));
+    assert!(out.is_empty());
+}

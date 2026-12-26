@@ -102,6 +102,23 @@ fn lsp_lifecycle_initialize_diagnostics_hover_symbols_definition_formatting_and_
             .and_then(Json::as_bool),
         Some(false)
     );
+    assert_eq!(
+        caps.get("linkedEditingRangeProvider")
+            .and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        caps.get("diagnosticProvider")
+            .and_then(|d| d.get("interFileDependencies"))
+            .and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        caps.get("diagnosticProvider")
+            .and_then(|d| d.get("workspaceDiagnostics"))
+            .and_then(Json::as_bool),
+        Some(false)
+    );
     assert!(caps.get("completionProvider").is_some());
 
     // Open an intentionally unformatted valid .sn module (unsorted effects, extra spaces).
@@ -3113,6 +3130,276 @@ impl Hasher for Alt {
             .and_then(Json::as_str),
         Some("sn-lsp.showImplementations")
     );
+
+    let _ = fs::remove_dir_all(&pkg_dir);
+    Ok(())
+}
+
+#[test]
+fn lsp_pull_diagnostics_watched_files_and_linked_editing() -> Result<(), String> {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pkg_dir =
+        std::env::temp_dir().join(format!("sn-lsp-pd-wf-le-{}-{nanos}", std::process::id()));
+    let src_dir = pkg_dir.join("src");
+    fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+    fs::write(
+        pkg_dir.join("sn.toml"),
+        "[package]\nname = \"pd_demo\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let helper_path = src_dir.join("helper.sn");
+    let helper_ok = "pub fn bump(x: U32) -> U32 ! {} { x + 1 }\n";
+    let helper_bad = "pub fn bump(x: U32, y: U32) -> U32 ! {} { x + y }\n";
+    let lib_path = src_dir.join("lib.sn");
+    let lib_src = "\
+use helper::bump
+
+pub struct BoxVal {
+    val: U32,
+}
+
+pub fn first(b: &BoxVal, val: U32) -> U32 ! {} {
+    let acc = bump(val) + b.val
+    acc + val
+}
+
+pub fn second(val: U32) -> U32 ! {} {
+    val + 1
+}
+";
+    fs::write(&helper_path, helper_ok).map_err(|e| e.to_string())?;
+    fs::write(&lib_path, lib_src).map_err(|e| e.to_string())?;
+    let helper_uri = sn_lsp::workspace::path_to_file_uri(&helper_path);
+    let lib_uri = sn_lsp::workspace::path_to_file_uri(&lib_path);
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        (
+            "params",
+            Json::obj([
+                ("rootUri", Json::s(format!("file://{}", pkg_dir.display()))),
+                ("capabilities", Json::obj([])),
+            ]),
+        ),
+    ])));
+    server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(&lib_uri)),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(lib_src)),
+                ]),
+            )]),
+        ),
+    ])));
+
+    // 1. Initial pull diagnostic returns full empty report with resultId.
+    let pull1 = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(2)),
+            ("method", Json::s("textDocument/diagnostic")),
+            (
+                "params",
+                Json::obj([("textDocument", Json::obj([("uri", Json::s(&lib_uri))]))]),
+            ),
+        ])))[0],
+    )?;
+    let r1 = pull1.get("result").ok_or("missing pull1 result")?;
+    assert_eq!(r1.get("kind").and_then(Json::as_str), Some("full"));
+    assert_eq!(
+        r1.get("items").and_then(Json::as_array).map(|a| a.len()),
+        Some(0)
+    );
+    let rid1 = r1
+        .get("resultId")
+        .and_then(Json::as_str)
+        .ok_or("missing resultId")?
+        .to_owned();
+
+    // 2. Second pull with previousResultId returns unchanged without items.
+    let pull2 = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(3)),
+            ("method", Json::s("textDocument/diagnostic")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(&lib_uri))])),
+                    ("previousResultId", Json::s(&rid1)),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    let r2 = pull2.get("result").ok_or("missing pull2 result")?;
+    assert_eq!(r2.get("kind").and_then(Json::as_str), Some("unchanged"));
+    assert_eq!(
+        r2.get("resultId").and_then(Json::as_str),
+        Some(rid1.as_str())
+    );
+    assert!(r2.get("items").is_none());
+
+    // 3. Unrelated watched file change returns [] and does not re-run analysis.
+    let runs_before = server.analysis_runs();
+    let noop = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("workspace/didChangeWatchedFiles")),
+        (
+            "params",
+            Json::obj([(
+                "changes",
+                Json::Array(vec![Json::obj([
+                    (
+                        "uri",
+                        Json::s(format!("file://{}/README.md", pkg_dir.display())),
+                    ),
+                    ("type", Json::Number(2)),
+                ])]),
+            )]),
+        ),
+    ])));
+    assert!(noop.is_empty());
+    assert_eq!(server.analysis_runs(), runs_before);
+
+    // 4. Breaking unopened helper.sn on disk + didChangeWatchedFiles refreshes lib.sn and invalidates resultId.
+    fs::write(&helper_path, helper_bad).map_err(|e| e.to_string())?;
+    let wf_out = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("workspace/didChangeWatchedFiles")),
+        (
+            "params",
+            Json::obj([(
+                "changes",
+                Json::Array(vec![Json::obj([
+                    ("uri", Json::s(&helper_uri)),
+                    ("type", Json::Number(2)),
+                ])]),
+            )]),
+        ),
+    ])));
+    assert_eq!(wf_out.len(), 1);
+    let notif = json::parse_json(&wf_out[0])?;
+    let pub_diags = notif
+        .get("params")
+        .and_then(|p| p.get("diagnostics"))
+        .and_then(Json::as_array)
+        .ok_or("missing watched-file diagnostics")?;
+    assert!(
+        !pub_diags.is_empty(),
+        "expected error after helper.sn arity change"
+    );
+
+    let pull3 = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(4)),
+            ("method", Json::s("textDocument/diagnostic")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(&lib_uri))])),
+                    ("previousResultId", Json::s(&rid1)),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    let r3 = pull3.get("result").ok_or("missing pull3 result")?;
+    assert_eq!(r3.get("kind").and_then(Json::as_str), Some("full"));
+    assert_ne!(
+        r3.get("resultId").and_then(Json::as_str),
+        Some(rid1.as_str())
+    );
+    assert!(
+        !r3.get("items")
+            .and_then(Json::as_array)
+            .unwrap_or(&[])
+            .is_empty()
+    );
+
+    // 5. linkedEditingRange on param `val` in `first` matches 3 local occurrences (excludes `b.val` and `second`'s `val`).
+    let le_ok = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(5)),
+            ("method", Json::s("textDocument/linkedEditingRange")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(&lib_uri))])),
+                    (
+                        "position",
+                        Json::obj([("line", Json::Number(6)), ("character", Json::Number(27))]),
+                    ),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    let le_ranges = le_ok
+        .get("result")
+        .and_then(|r| r.get("ranges"))
+        .and_then(Json::as_array)
+        .ok_or("missing linkedEditingRange ranges")?;
+    assert_eq!(
+        le_ranges.len(),
+        3,
+        "expected param + 2 local uses, got {le_ranges:?}"
+    );
+
+    // 6. linkedEditingRange on `.val` field access returns null.
+    let le_field = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(6)),
+            ("method", Json::s("textDocument/linkedEditingRange")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(&lib_uri))])),
+                    (
+                        "position",
+                        Json::obj([("line", Json::Number(7)), ("character", Json::Number(29))]),
+                    ),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    assert_eq!(le_field.get("result"), Some(&Json::Null));
+
+    // 7. linkedEditingRange on top-level function name returns null.
+    let le_fn = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(7)),
+            ("method", Json::s("textDocument/linkedEditingRange")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(&lib_uri))])),
+                    (
+                        "position",
+                        Json::obj([("line", Json::Number(6)), ("character", Json::Number(9))]),
+                    ),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    assert_eq!(le_fn.get("result"), Some(&Json::Null));
 
     let _ = fs::remove_dir_all(&pkg_dir);
     Ok(())

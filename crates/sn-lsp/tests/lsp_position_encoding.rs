@@ -457,3 +457,89 @@ fn code_lens_follows_negotiated_position_encoding() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn linked_editing_range_follows_negotiated_position_encoding() -> Result<(), String> {
+    let src = "fn f(ab: I32) -> I32 ! {} {\n    let s: Str = \"é😀\"; ab + 1\n}\n";
+    let uri = "file:///tmp/sn-lsp-le-pos.sn";
+    for (offered, expected_enc, expected_col, expected_end) in [
+        (&[][..], "utf-16", 24, 26),
+        (&["utf-8"][..], "utf-8", 27, 29),
+    ] {
+        let mut server = LspServer::new(TargetProfile::HostOsSlab);
+        let capabilities = if offered.is_empty() {
+            Json::obj([])
+        } else {
+            Json::obj([(
+                "general",
+                Json::obj([(
+                    "positionEncodings",
+                    Json::Array(offered.iter().map(|e| Json::s(*e)).collect()),
+                )]),
+            )])
+        };
+        let init = send(
+            &mut server,
+            &request(1, "initialize", Json::obj([("capabilities", capabilities)])),
+        )?;
+        assert_eq!(
+            init.first()
+                .and_then(|r| {
+                    r.get("result")?
+                        .get("capabilities")?
+                        .get("positionEncoding")
+                })
+                .and_then(Json::as_str),
+            Some(expected_enc)
+        );
+        send(
+            &mut server,
+            &Json::obj([
+                ("jsonrpc", Json::s("2.0")),
+                ("method", Json::s("textDocument/didOpen")),
+                (
+                    "params",
+                    Json::obj([(
+                        "textDocument",
+                        Json::obj([
+                            ("uri", Json::s(uri)),
+                            ("version", Json::Number(1)),
+                            ("text", Json::s(src)),
+                        ]),
+                    )]),
+                ),
+            ]),
+        )?;
+        let res = send(
+            &mut server,
+            &request(
+                2,
+                "textDocument/linkedEditingRange",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    ("position", position(1, expected_col + 1)),
+                ]),
+            ),
+        )?;
+        let ranges = res
+            .first()
+            .and_then(|r| r.get("result")?.get("ranges")?.as_array())
+            .ok_or("missing linkedEditingRange ranges")?;
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(
+            ranges[1]
+                .get("start")
+                .and_then(|s| s.get("character"))
+                .and_then(Json::as_i64),
+            Some(expected_col)
+        );
+        assert_eq!(
+            ranges[1]
+                .get("end")
+                .and_then(|e| e.get("character"))
+                .and_then(Json::as_i64),
+            Some(expected_end)
+        );
+    }
+    Ok(())
+}
