@@ -40,6 +40,12 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Install canonical srx-flow binary
+        if: runner.os == 'Linux'
+        run: |
+          cargo install --git https://github.com/SharbhDev/sharbh.git --rev 8408ec7fb5429f924b96c3dd79a278e91604e3a2 --locked srx-flow --root "${HOME}/.local"
+          echo "${HOME}/.local/bin" >> "$GITHUB_PATH"
+
       - name: Check sn-xtask formatting, clippy, and tests
         if: runner.os == 'Linux'
         run: |
@@ -71,7 +77,7 @@ jobs:
 
       - name: Run tests (debug)
         env:
-          SRX_SN_STAGE2_RECEIPT_PATH: target/bootstrap-${{ runner.os }}.txt
+          SRX_SN_STAGE2_RECEIPT_PATH: ${{ github.workspace }}/target/bootstrap-${{ runner.os }}.txt
         run: cargo test --workspace
 
       - name: Upload Stage 2 bootstrap receipt

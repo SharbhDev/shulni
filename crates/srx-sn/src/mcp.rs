@@ -1445,6 +1445,9 @@ mod tests {
     #[test]
     fn mcp_escapes_special_chars_in_tool_json_payloads() -> Result<(), String> {
         let dir = unique_dir("escape");
+        #[cfg(windows)]
+        let sub = dir.join("dir_with_sub\\chars");
+        #[cfg(not(windows))]
         let sub = dir.join("dir\"with\\chars");
         fs::create_dir_all(&sub).map_err(|e| e.to_string())?;
         let file = sub.join("m.sn");
