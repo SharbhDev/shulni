@@ -151,4 +151,21 @@ mod tests {
             .unwrap_or_else(|e| panic!("missing Register A foundry OG: {e}"));
         assert!(og.starts_with(b"\xFF\xD8\xFF"));
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn route_og_cards_rejects_symlink_ancestor_output_dir() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("sn-og-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let real = base.join("real");
+        let link = base.join("link");
+        let _ = fs::create_dir_all(&real);
+        let _ = symlink(&real, &link);
+
+        assert!(write_route_og_cards(&link.join("nested")).is_err());
+        assert!(!real.join("nested").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
 }
