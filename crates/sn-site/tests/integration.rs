@@ -1091,3 +1091,49 @@ fn flagship_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
     let _ = fs::remove_dir_all(&out);
     Ok(())
 }
+
+#[test]
+fn minimal_opencode_default_f2_and_density_modes_on_shulni_site() -> Result<(), String> {
+    let repo = repo_root();
+    for (target, origin, base_path, label) in [
+        (SiteTarget::Website, "https://shulni.dev", "/", "min-web"),
+        (
+            SiteTarget::GhPages,
+            "https://sharbhdev.github.io",
+            "/shulni",
+            "min-gh",
+        ),
+    ] {
+        let out = temp_out(label);
+        build_site(&BuildOptions {
+            target,
+            repo: repo.clone(),
+            out: out.clone(),
+            origin: origin.to_owned(),
+            base_path: base_path.to_owned(),
+            arcade_dir: None,
+            island_dir: None,
+            flagship_dir: None,
+            fonts_dir: None,
+        })
+        .map_err(|e| format!("{label} build_site: {e}"))?;
+        let report =
+            sn_site::verify::verify_site_all(&repo, &out, target, base_path, false, false, false)
+                .map_err(|e| format!("{label} verify_site: {e}"))?;
+        assert_eq!(report.js_file_count, 0);
+        let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
+        assert!(index.contains("id=\"morph-f2\" checked"));
+        assert!(!index.contains("id=\"morph-auto\" checked"));
+        assert!(index.contains("name=\"sn-density\""));
+        assert!(index.contains("id=\"density-compact\""));
+        assert!(index.contains("id=\"density-normal\" checked"));
+        assert!(index.contains("id=\"density-comfortable\""));
+        assert!(!index.to_ascii_lowercase().contains("<script"));
+        let css = fs::read_to_string(out.join("assets/site.css")).map_err(|e| e.to_string())?;
+        assert!(css.contains(":root:has(#density-compact:checked)"));
+        assert!(css.contains(":root:has(#density-comfortable:checked)"));
+        assert!(css.contains("--sn-pad-card"));
+        let _ = fs::remove_dir_all(&out);
+    }
+    Ok(())
+}
