@@ -1,6 +1,6 @@
 //! Shulni-specific `WorldPack` (`forge` foundry runner + `crucible` 8x8 Match-3).
 
-use crate::core::sim::{BreakerMutator, Match3Mutator, RunnerMutator, WorldPack};
+use crate::core::sim::{BreakerMutator, Match3Mutator, RunnerMutator, TowerMutator, WorldPack};
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -19,6 +19,10 @@ impl WorldPack for ShulniWorld {
         "FORGE ANVIL"
     }
 
+    fn tower_title(self) -> &'static str {
+        "ALLOY CITADEL"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -29,6 +33,10 @@ impl WorldPack for ShulniWorld {
 
     fn breaker_mutator(self) -> BreakerMutator {
         BreakerMutator::MoltenSlag
+    }
+
+    fn tower_mutator(self) -> TowerMutator {
+        TowerMutator::SlagMoat
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -111,6 +119,10 @@ impl WorldPack for ShulniWorld {
 
     fn breaker_caption_start(self) -> &'static str {
         "Move mouse/touch or Arrows/AD. Space/click launches molten ball or lasers."
+    }
+
+    fn tower_caption_start(self) -> &'static str {
+        "Move pointer or Arrows/WASD. Space/click builds on slag moat; B/1-4 picks tower."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

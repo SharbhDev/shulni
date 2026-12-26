@@ -14,7 +14,7 @@ const GH_PAGES_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'se
 const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; media-src 'none'; font-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Cross-Origin-Opener-Policy: same-origin\n  Strict-Transport-Security: max-age=31536000\n  Permissions-Policy: bluetooth=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/assets/*\n  Cache-Control: public, max-age=300, must-revalidate\n\n/assets/fonts/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/islands/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/flagship/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n";
 const WEBSITE_HEADERS_ARCADE_SECTION: &str = "\n/learn/effects/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/arena/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/secrets/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/cas/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/ffi/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/pqc/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_HEADERS_ISLAND_SECTION: &str = "\n/learn/studio/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
-const WEBSITE_HEADERS_FLAGSHIP_SECTION: &str = "\n/learn/forge/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/crucible/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/anvil/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
+const WEBSITE_HEADERS_FLAGSHIP_SECTION: &str = "\n/learn/forge/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/crucible/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/anvil/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/citadel/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_REDIRECTS: &str = "/explorer /waves/ 301\n/explorer/* /waves/:splat 301\n/specs/sn /docs/specs/sn/ 301\n/adr/0001 /docs/adr/0001-stage1-c11/ 301\n/play/effects /learn/effects/ 301\n/play/effects/* /learn/effects/ 301\n/play/arena /learn/arena/ 301\n/play/arena/* /learn/arena/ 301\n/play/secrets /learn/secrets/ 301\n/play/secrets/* /learn/secrets/ 301\n/play/cas /learn/cas/ 301\n/play/cas/* /learn/cas/ 301\n/play/ffi /learn/ffi/ 301\n/play/ffi/* /learn/ffi/ 301\n/play/pqc /learn/pqc/ 301\n/play/pqc/* /learn/pqc/ 301\n";
 
 #[derive(Debug, Clone)]
@@ -721,6 +721,12 @@ pub fn emit_site(
             3u32,
             "FORGE ANVIL",
             "Tier-2 3D physics WebGL2 PBR brick-breaker for Shulni.",
+        ),
+        (
+            "citadel",
+            4u32,
+            "ALLOY CITADEL",
+            "Tier-2 3D Tactical Tower Defense with slag moat burn DPS for Shulni.",
         ),
     ] {
         let route = format!("/learn/{slug}/");
@@ -2675,19 +2681,7 @@ fn render_studio_page(bundle: &WaveBundle, island_enabled: bool, resolver: &UrlR
 }
 
 fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> String {
-    let (
-        title,
-        lead,
-        genre_tag,
-        start_lbl,
-        controls_note,
-        ma_l,
-        mb_l,
-        alt_a_slug,
-        alt_a_lbl,
-        alt_b_slug,
-        alt_b_lbl,
-    ) = match slug {
+    let (title, lead, genre_tag, start_lbl, controls_note, ma_l, mb_l, alts) = match slug {
         "crucible" => (
             "FOUNDRY: ALLOY CRUCIBLE",
             "Refractive crystal Match-3 with brass conveyor row, falling alloy ingots, and special combo chains.",
@@ -2696,10 +2690,11 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
             "Drag or tap two adjacent alloys. Clear seals and reach the crucible score target.",
             "Moves",
             "Seals",
-            "forge",
-            "FOUNDRY RAIL",
-            "anvil",
-            "FORGE ANVIL",
+            [
+                ("forge", "FOUNDRY RAIL"),
+                ("anvil", "FORGE ANVIL"),
+                ("citadel", "ALLOY CITADEL"),
+            ],
         ),
         "anvil" => (
             "FORGE ANVIL",
@@ -2709,10 +2704,25 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
             "Arrows/A/D or move pointer to steer paddle. Space launches ball or fires lasers.",
             "Lives",
             "Bricks",
-            "forge",
-            "FOUNDRY RAIL",
-            "crucible",
-            "ALLOY CRUCIBLE",
+            [
+                ("forge", "FOUNDRY RAIL"),
+                ("crucible", "ALLOY CRUCIBLE"),
+                ("citadel", "ALLOY CITADEL"),
+            ],
+        ),
+        "citadel" => (
+            "ALLOY CITADEL",
+            "3D Tactical Tower Defense with heated slag moat burn DPS, Relay beacons, and 8 enemy waves.",
+            "Tower Defense (3D)",
+            "Deploy Citadel",
+            "Click pad or Arrows/WASD + Space to build/upgrade. B or 1-4 selects tower.",
+            "Wave",
+            "Credits",
+            [
+                ("forge", "FOUNDRY RAIL"),
+                ("crucible", "ALLOY CRUCIBLE"),
+                ("anvil", "FORGE ANVIL"),
+            ],
         ),
         _ => (
             "FOUNDRY RAIL",
@@ -2722,12 +2732,21 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
             "Arrows/WASD or swipe lanes. Space jumps, Down rolls, B activates Hoverboard.",
             "Dist",
             "Orbs",
-            "crucible",
-            "ALLOY CRUCIBLE",
-            "anvil",
-            "FORGE ANVIL",
+            [
+                ("crucible", "ALLOY CRUCIBLE"),
+                ("anvil", "FORGE ANVIL"),
+                ("citadel", "ALLOY CITADEL"),
+            ],
         ),
     };
+    let mut alt_links = String::new();
+    for (s, lbl) in alts {
+        alt_links.push_str(&format!(
+            " <a class=\"btn\" href=\"{}\">Switch to {lbl} {}</a>",
+            resolver.href(&format!("/learn/{s}/")),
+            icon("arrow-right"),
+        ));
+    }
     let pills = if enabled {
         "<span class=\"status-pill status-pill--accent\">WebGL2 PBR WASM</span> <span class=\"status-pill status-pill--info\">SHA-256 SRI</span>"
     } else {
@@ -2778,15 +2797,11 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
 <p class=\"lead\">{lead}</p>\n\
 <div class=\"game-meta\">{pills}</div>\n\
 {body}\
-<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Learn Hub</a> <a class=\"btn\" href=\"{}\">Switch to {alt_a_lbl} {}</a> <a class=\"btn\" href=\"{}\">Switch to {alt_b_lbl} {}</a></p>\n",
+<p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Learn Hub</a>{alt_links}</p>\n",
         resolver.href("/"),
         resolver.href("/learn/"),
         icon("zap"),
         resolver.href("/learn/"),
-        resolver.href(&format!("/learn/{alt_a_slug}/")),
-        icon("arrow-right"),
-        resolver.href(&format!("/learn/{alt_b_slug}/")),
-        icon("arrow-right"),
     )
 }
 
@@ -2821,12 +2836,15 @@ fn render_learn_hub(
     let flagship_cards = format!(
         "<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TIER-2 FLAGSHIP &middot; RUNNER</div><h3>FOUNDRY RAIL</h3><p class=\"muted\">3-lane WebGL2 PBR endless runner with thermal updrafts, swinging crane ladles, and 12-bone rig.</p></div><span class=\"card-foot\">Open FOUNDRY RAIL {}</span></a>\n\
 <a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TIER-2 FLAGSHIP &middot; MATCH-3 (8x8)</div><h3>ALLOY CRUCIBLE</h3><p class=\"muted\">Refractive 8x8 WebGL2 PBR match-3 with brass conveyor row, falling alloy ingots, and special combo chains.</p></div><span class=\"card-foot\">Open ALLOY CRUCIBLE {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TIER-2 FLAGSHIP &middot; BRICK-BREAKER (3D)</div><h3>FORGE ANVIL</h3><p class=\"muted\">3D physics WebGL2 PBR brick-breaker with molten slag armor, twin laser bolts, and refractive alloy crystals.</p></div><span class=\"card-foot\">Open FORGE ANVIL {}</span></a>\n",
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TIER-2 FLAGSHIP &middot; BRICK-BREAKER (3D)</div><h3>FORGE ANVIL</h3><p class=\"muted\">3D physics WebGL2 PBR brick-breaker with molten slag armor, twin laser bolts, and refractive alloy crystals.</p></div><span class=\"card-foot\">Open FORGE ANVIL {}</span></a>\n\
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TIER-2 FLAGSHIP &middot; TOWER DEFENSE (3D)</div><h3>ALLOY CITADEL</h3><p class=\"muted\">3D Tactical Tower Defense with heated slag moat burn DPS, Relay beacons, and 8 enemy waves.</p></div><span class=\"card-foot\">Open ALLOY CITADEL {}</span></a>\n",
         resolver.href("/learn/forge/"),
         icon("arrow-right"),
         resolver.href("/learn/crucible/"),
         icon("arrow-right"),
         resolver.href("/learn/anvil/"),
+        icon("arrow-right"),
+        resolver.href("/learn/citadel/"),
         icon("arrow-right"),
     );
     let mut s = format!(

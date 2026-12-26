@@ -222,7 +222,7 @@ function stepFrame(ts){{
   ex.flagship_tick(Math.round(dt*1000));
   const len=ex.flagship_render();
   if(len>0&&len<0xffff0000)exec(ex.flagship_cmd_ptr(),len);
-  act=0;stageReq=0;opt&=~{OPT_RESTART};
+  act=0;stageReq=0;opt&=~{OPT_RESTART};if(gid===4)cellSwap[1]=0;
   raf=requestAnimationFrame(stepFrame);
 }}
 function gridCell(ev){{
@@ -232,15 +232,24 @@ function gridCell(ev){{
   const c=Math.floor((x-pad)/(1-2*pad)*n),rw=Math.floor((y-pad)/(1-2*pad)*n);
   return(rw>=0&&rw<n&&c>=0&&c<n)?[rw,c]:null;
 }}
+function towerCell(ev){{
+  const r=cv.getBoundingClientRect();
+  const x=(ev.clientX-r.left)/Math.max(1,r.width),y=(ev.clientY-r.top)/Math.max(1,r.height);
+  const px=0.12,py=0.14;if(x<px||x>1-px||y<py||y>1-py)return null;
+  const c=Math.floor((x-px)/(1-2*px)*9),rw=Math.floor((y-py)/(1-2*py)*7);
+  return(rw>=0&&rw<7&&c>=0&&c<9)?[rw,c]:null;
+}}
 function queueSwap(a,b){{if(Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])===1){{cellSwap=[a[0],a[1],b[0],b[1]];act|={IN_SWAP};}}}}
 function bindInput(){{
   const kb=e=>{{
     const k=e.key.toLowerCase();
     if(k==="arrowleft"||k==="a"){{act|={IN_LEFT};keysHeld|={IN_LEFT};}}
     else if(k==="arrowright"||k==="d"){{act|={IN_RIGHT};keysHeld|={IN_RIGHT};}}
-    else if(k==="arrowup"||k==="w"||k===" ")act|={IN_JUMP};
+    else if(k==="arrowup"||k==="w")act|={IN_JUMP};
+    else if(k===" "||k==="enter")act|=gid===4?{IN_SWAP}:{IN_JUMP};
     else if(k==="arrowdown"||k==="s")act|={IN_ROLL};
     else if(k==="b")act|={IN_BOARD};
+    else if(gid===4&&(k==="1"||k==="2"||k==="3"||k==="4"))cellSwap[1]=+k;
     else if(k==="r")opt|={OPT_RESTART};
     else if(k==="m"){{muted=!muted;const b=$("fs-mute");if(b)b.setAttribute("aria-pressed",String(muted));}}
     else return;
@@ -256,9 +265,11 @@ function bindInput(){{
   addEventListener("blur",()=>{{keysHeld=0;}});
   cv.addEventListener("pointermove",e=>{{
     if(gid===3){{const r=cv.getBoundingClientRect();lastPtr=[((e.clientX-r.left)/Math.max(1,r.width))*2-1,1];}}
+    else if(gid===4){{const tc=towerCell(e);if(tc)selCell=tc;}}
   }});
   cv.addEventListener("pointerdown",e=>{{
     if(gid===3){{const r=cv.getBoundingClientRect();lastPtr=[((e.clientX-r.left)/Math.max(1,r.width))*2-1,1];act|={IN_JUMP};return;}}
+    if(gid===4){{const tc=towerCell(e);if(tc)selCell=tc;act|={IN_SWAP};return;}}
     dragStart={{x:e.clientX,y:e.clientY,cell:gid===2?gridCell(e):null}};
   }});
   cv.addEventListener("pointerup",e=>{{

@@ -8,4 +8,5 @@ pub mod protocol;
 pub mod runner;
 pub mod scene;
 pub mod sim;
+pub mod tower;
 pub mod webgl2;

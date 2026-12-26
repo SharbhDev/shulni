@@ -93,7 +93,12 @@ mod tests {
     fn abi_rejects_invalid_game_and_initializes_forge_and_crucible() {
         let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(flagship_init(99, 20_812, 960, 540, 0), p::RC_INVALID_GAME);
-        for gid in [p::GAME_ID_METRO, p::GAME_ID_VAULT, p::GAME_ID_BREAKER] {
+        for gid in [
+            p::GAME_ID_METRO,
+            p::GAME_ID_VAULT,
+            p::GAME_ID_BREAKER,
+            p::GAME_ID_TOWER,
+        ] {
             assert_eq!(flagship_init(gid, 20_812, 960, 540, 0), p::RC_OK);
             assert!(flagship_cmd_ptr().is_null());
             assert_eq!(flagship_tick(16_667), p::RC_OK);
