@@ -144,6 +144,9 @@ fn write_json_str(s: &str, out: &mut String) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            '\u{7F}' => out.push_str("\\u007f"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
             c if (c as u32) < 0x20 => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
@@ -431,6 +434,9 @@ impl<'a> Parser<'a> {
                 return Err(format!("Expected ':' at position {}.", self.pos));
             }
             let val = self.parse_value(depth)?;
+            if map.contains_key(&key) {
+                return Err(format!("Duplicate JSON object key '{key}'."));
+            }
             map.insert(key, val);
             self.skip_ws();
             match self.bump() {
@@ -466,5 +472,16 @@ mod tests {
         }
         huge.push(']');
         assert!(parse_json(&huge).is_err());
+    }
+
+    #[test]
+    fn parse_json_rejects_duplicate_keys_and_serializer_escapes_line_separators() {
+        assert!(parse_json(r#"{"method":"a","method":"b"}"#).is_err());
+        assert!(parse_json(r#"{"outer":{"k":1,"k":2}}"#).is_err());
+
+        let s = Json::s("a\u{7F}b\u{2028}c\u{2029}d");
+        let encoded = to_json_string(&s);
+        assert_eq!(encoded, r#""a\u007fb\u2028c\u2029d""#);
+        assert_eq!(parse_json(&encoded).ok(), Some(s));
     }
 }
