@@ -1109,6 +1109,23 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], v
             continue
         }
         if k == EX_CALL {
+            if a.ex_op[idx % EXPR_CAP] == 1 {
+                let ac0 = a.ex_argc[idx % EXPR_CAP]
+                if ac0 != 2 {
+                    return ERR_ARITY
+                }
+                let ca0 = a.ex_lhs[idx % EXPR_CAP]
+                if sp + 2 <= 256 {
+                    stack[sp] = a.ca_expr[ca0]
+                    stk_bln[sp] = cur_bln
+                    stk_bh[sp] = cur_bh
+                    stack[sp + 1] = a.ca_expr[ca0 + 1]
+                    stk_bln[sp + 1] = cur_bln
+                    stk_bh[sp + 1] = cur_bh
+                    sp += 2
+                }
+                continue
+            }
             let callee = resolve_fn(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx])
             if callee == 255 {
                 return ERR_UNDEF_FN

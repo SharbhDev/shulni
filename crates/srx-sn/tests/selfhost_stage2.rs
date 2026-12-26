@@ -3,13 +3,14 @@
 //! Compiles `wave4/selfhost` (pure `.sn` lex -> iterative parse -> effect/recursion check ->
 //! iterative ISO C11 emitter) through BOTH `Backend Tier 1` (strict ISO C11 + UBSan) and
 //! `Backend Tier 2` (`wasm32` / `WASI 0.3`), asserts identical `(code, out_len, m61_digest)`
-//! across all 57 samples, compiles & executes the
+//! across all 62 samples, compiles & executes the
 //! emitted ISO C11 output under strict `-std=c11 -pedantic-errors -Wall -Wextra -Werror`, and
-//! self-compiles verbatim `lex.sn` core functions, `stdlib/sn-base/src/math.sn`,
-//! `wave4/stage2/{cas,parser,emitter,checker}.sn`, and the full 4-module
-//! `lex.sn + parse.sn + check.sn + emit.sn` compiler with deterministic SHA-256,
-//! byte-exact Stage 1 vs Stage 2 `emit_c11_buf` parity, and a `Stage 2a -> Stage 2b == Stage 2c`
-//! bootstrap fixed point.
+//! self-compiles verbatim `lex.sn` core functions, 31 verbatim production files (including
+//! `stdlib/sn-base/src/{math,slice,crypto,lease}.sn`, `stdlib/sn-sys/src/*.sn`,
+//! `stdlib/sharbh-core/src/*.sn`, `stdlib/prangri-core/src/*.sn`, and `wave4/stage2/*.sn`),
+//! and the full 4-module `lex.sn + parse.sn + check.sn + emit.sn` compiler with deterministic
+//! SHA-256, byte-exact Stage 1 vs Stage 2 `emit_c11_buf` parity, and a
+//! `Stage 2a -> Stage 2b == Stage 2c` bootstrap fixed point.
 
 use std::fs;
 use std::path::PathBuf;
@@ -405,7 +406,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "selfhost_parity_suite failed: %u\n", suite);
         return 10;
     }
-    if (argc == 30) {
+    if (argc == 31) {
         if (dump_sample(1u, argv[1]) != 0) return 11;
         if (dump_sample(2u, argv[2]) != 0) return 12;
         if (dump_sample(3u, argv[3]) != 0) return 13;
@@ -435,8 +436,9 @@ int main(int argc, char **argv) {
         if (dump_sample(57u, argv[27]) != 0) return 37;
         if (dump_sample(58u, argv[28]) != 0) return 38;
         if (dump_sample(59u, argv[29]) != 0) return 39;
+        if (dump_sample(61u, argv[30]) != 0) return 40;
     }
-    for (uint32_t id = 1u; id <= 60u; id += 1u) {
+    for (uint32_t id = 1u; id <= 62u; id += 1u) {
         uint32_t code = sn_stage2_sample_compile_code(id);
         uint32_t len = sn_stage2_sample_out_len(id);
         uint64_t dig = sn_stage2_sample_out_digest(id);
@@ -486,6 +488,7 @@ int main(int argc, char **argv) {
         let s57 = out_dir.join("emitted_signed_neg.c");
         let s58 = out_dir.join("emitted_multiseg_use_let_if.c");
         let s59 = out_dir.join("emitted_field_borrow_mut.c");
+        let s61 = out_dir.join("emitted_handle_const_bool_nested_match.c");
         let run = Command::new(&bin)
             .arg(&s1)
             .arg(&s2)
@@ -516,6 +519,7 @@ int main(int argc, char **argv) {
             .arg(&s57)
             .arg(&s58)
             .arg(&s59)
+            .arg(&s61)
             .output()
             .map_err(|e| format!("run stage2 c11: {e}"))?;
         assert!(
@@ -544,7 +548,7 @@ int main(int argc, char **argv) {
                 .map_err(|e| e.to_string())?;
             c11_digests.push((code, len, dig));
         }
-        assert_eq!(c11_digests.len(), 60);
+        assert_eq!(c11_digests.len(), 62);
 
         // Compile & execute the actual ISO C11 emitted BY the pure-.sn Stage 2 compiler!
         let check_dir = dir.join("emitted_check");
@@ -579,6 +583,11 @@ int main(int argc, char **argv) {
         let emitted_s57 = fs::read_to_string(&s57).map_err(|e| e.to_string())?;
         let emitted_s58 = fs::read_to_string(&s58).map_err(|e| e.to_string())?;
         let emitted_s59 = fs::read_to_string(&s59).map_err(|e| e.to_string())?;
+        let emitted_s61 = fs::read_to_string(&s61).map_err(|e| e.to_string())?;
+        assert!(
+            emitted_s61.contains("sn_h_eval"),
+            "missing expected s61 C11 output:\ns61:\n{emitted_s61}"
+        );
         assert!(
             emitted_s58.contains("sn_lif_eval")
                 && emitted_s58.contains("SRX_dep__K")
@@ -717,6 +726,7 @@ int main(int argc, char **argv) {
         fs::write(check_dir.join("s57.c"), &emitted_s57).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s58.c"), &emitted_s58).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s59.c"), &emitted_s59).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s61.c"), &emitted_s61).map_err(|e| e.to_string())?;
         fs::write(
             &harness,
             r#"
@@ -760,6 +770,7 @@ uint32_t sn_shift_mod_bump(uint32_t x, uint32_t bit);
 int64_t sn_signed_eval(int8_t a, int32_t b, int64_t c);
 uint64_t sn_lif_eval(uint64_t x);
 uint64_t sn_fborrow_eval(uint64_t x);
+uint32_t sn_h_eval(uint32_t i, uint32_t g);
 int main(void) {
     if (sn_add2(19ULL, 23ULL) != 42ULL) return 1;
     if (sn_sum_to(100ULL) != 5050ULL) return 2;
@@ -843,6 +854,8 @@ int main(void) {
     if (sn_lif_eval(3ULL) != 6ULL) return 65;
     if (sn_lif_eval(10ULL) != 17ULL) return 66;
     if (sn_fborrow_eval(41ULL) != 42ULL) return 67;
+    if (sn_h_eval(7u, 3u) != 10u) return 68;
+    if (sn_h_eval(7u, 0u) != 99u) return 69;
     return 0;
 }
 "#,
@@ -884,6 +897,7 @@ int main(void) {
                 "s57.c",
                 "s58.c",
                 "s59.c",
+                "s61.c",
                 "harness.c",
             ],
             &check_bin,
@@ -1259,7 +1273,7 @@ int main(void) {
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         let js = format!(
-            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=60;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
+            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=62;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
         );
         let out = Command::new("node")
             .args(["-e", &js])
@@ -1393,7 +1407,7 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
     replace_exact_once(
         &mut host_lex,
         "pub const TOK_CAP: U32 = 1024",
-        "pub const TOK_CAP: U32 = 8192",
+        "pub const TOK_CAP: U32 = 12288",
         "TOK_CAP",
     )?;
     for &(name, ty) in &[
@@ -1406,19 +1420,35 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
         replace_exact_once(
             &mut host_lex,
             &format!("{name}: [{ty}; 1024]"),
-            &format!("{name}: [{ty}; 8192]"),
+            &format!("{name}: [{ty}; 12288]"),
             name,
         )?;
         replace_exact_once(
             &mut host_lex,
             &format!("{name}: [0; 1024]"),
-            &format!("{name}: [0; 8192]"),
+            &format!("{name}: [0; 12288]"),
             name,
         )?;
     }
 
     let mut host_parse = fs::read_to_string(live_src_dir.join("parse.sn"))
         .map_err(|e| format!("read parse.sn: {e}"))?;
+    scale_ast_group(
+        &mut host_parse,
+        "IMP_CAP",
+        &[
+            ("imp_from_mod", "U32", "0"),
+            ("imp_mod_ln", "U32", "0"),
+            ("imp_mod_h", "U64", "0"),
+            ("imp_item_ln", "U32", "0"),
+            ("imp_item_h", "U64", "0"),
+            ("imp_alias_ln", "U32", "0"),
+            ("imp_alias_h", "U64", "0"),
+            ("imp_is_pub", "Bool", "false"),
+        ],
+        32,
+        64,
+    )?;
     scale_ast_group(
         &mut host_parse,
         "VARIANT_CAP",
@@ -1456,7 +1486,7 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
             ("sf_arr_len", "U32", "0"),
         ],
         32,
-        64,
+        128,
     )?;
     scale_ast_group(
         &mut host_parse,
@@ -1488,7 +1518,7 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
             ("fn_s_cnt", "U32", "0"),
         ],
         32,
-        64,
+        96,
     )?;
     scale_ast_group(
         &mut host_parse,
@@ -1505,7 +1535,7 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
             ("p_arr_len", "U32", "0"),
         ],
         64,
-        192,
+        256,
     )?;
     scale_ast_group(
         &mut host_parse,
@@ -1521,7 +1551,7 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
             ("ma_expr", "U32", "0"),
         ],
         32,
-        64,
+        128,
     )?;
     scale_ast_group(
         &mut host_parse,
@@ -1540,7 +1570,7 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
             ("st_expr2", "U32", "0"),
         ],
         256,
-        1024,
+        1536,
     )?;
     scale_ast_group(
         &mut host_parse,
@@ -1552,7 +1582,7 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
             ("si_expr", "U32", "0"),
         ],
         64,
-        256,
+        512,
     )?;
     scale_ast_group(
         &mut host_parse,
@@ -1569,14 +1599,14 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
             ("ex_argc", "U32", "0"),
         ],
         512,
-        2560,
+        4096,
     )?;
     scale_ast_group(
         &mut host_parse,
         "CALL_ARG_CAP",
         &[("ca_expr", "U32", "0")],
         256,
-        512,
+        1024,
     )?;
 
     let mut host_emit = fs::read_to_string(live_src_dir.join("emit.sn"))
@@ -1584,19 +1614,19 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
     replace_exact_once(
         &mut host_emit,
         "pub const OUT_CAP: U32 = 16384",
-        "pub const OUT_CAP: U32 = 131072",
+        "pub const OUT_CAP: U32 = 196608",
         "OUT_CAP",
     )?;
     replace_exact_once(
         &mut host_emit,
         "bytes: [U8; 16384]",
-        "bytes: [U8; 131072]",
+        "bytes: [U8; 196608]",
         "OutBuf.bytes",
     )?;
     replace_exact_once(
         &mut host_emit,
         "bytes: [0; 16384]",
-        "bytes: [0; 131072]",
+        "bytes: [0; 196608]",
         "out_new",
     )?;
 
@@ -3283,6 +3313,276 @@ int main(void) {
     if (!d.is_some || d.val != (uint64_t)'A') return 9;
     d = sn_pty_drain_next(&p);
     if (!d.is_some || d.val != (uint64_t)'\n') return 10;
+    return 0;
+}
+"#,
+    )?;
+
+    // 4 additional verbatim production kernels (31 total, completing 10/10 prangri-core,
+    // 7/7 sharbh-core, 4/4 sn-sys, and 4/6 sn-base).
+    let run_mods_kernel = |label: &str,
+                           deps: &[(&str, &std::path::Path)],
+                           target_path: &std::path::Path,
+                           harness_c: &str|
+     -> Result<(), String> {
+        let mut combined = String::new();
+        for &(mod_name, dep_path) in deps {
+            let dep_src = fs::read_to_string(dep_path)
+                .map_err(|e| format!("read {}: {e}", dep_path.display()))?;
+            combined.push_str(&format!("mod {mod_name} {{\n{dep_src}\n}}\n\n"));
+        }
+        let target_src = fs::read_to_string(target_path)
+            .map_err(|e| format!("read {}: {e}", target_path.display()))?;
+        combined.push_str(&target_src);
+        combined.push('\n');
+        let combined_path = out_dir.join(format!("combined_{label}.sn"));
+        fs::write(&combined_path, &combined).map_err(|e| e.to_string())?;
+        run_kernel(label, &combined_path, harness_c)
+    };
+
+    run_kernel(
+        "lease",
+        &sn_base_dir.join("lease.sn"),
+        r#"
+#include <stdint.h>
+typedef struct srx_SlabPool16 {
+    uint32_t states[16];
+    uint32_t gens[16];
+    uint32_t draining_cap;
+    uint32_t live_count;
+    uint32_t draining_count;
+} srx_SlabPool16_t;
+typedef struct { uint8_t is_ok; uint64_t val; } srx_res_t;
+srx_SlabPool16_t sn_slab_new(uint32_t draining_cap);
+srx_res_t sn_slab_acquire(srx_SlabPool16_t *pool);
+srx_res_t sn_slab_state_of(const srx_SlabPool16_t *pool, uint64_t lease);
+srx_res_t sn_slab_begin_drain(srx_SlabPool16_t *pool, uint64_t lease);
+srx_res_t sn_slab_complete_drain(srx_SlabPool16_t *pool, uint64_t lease);
+srx_res_t sn_slab_release_live(srx_SlabPool16_t *pool, uint64_t lease);
+int main(void) {
+    srx_SlabPool16_t pool = sn_slab_new(2u);
+    srx_res_t r0 = sn_slab_acquire(&pool);
+    uint64_t h0;
+    uint32_t i = 0u;
+    if (!r0.is_ok) return 1;
+    h0 = r0.val;
+    if ((uint32_t)(h0 & 4294967295ULL) != 0u) return 2;
+    if ((uint32_t)(h0 >> 32) != 1u) return 3;
+    if (!sn_slab_state_of(&pool, h0).is_ok || sn_slab_state_of(&pool, h0).val != 1ULL) return 4;
+    if (!sn_slab_begin_drain(&pool, h0).is_ok) return 5;
+    if (sn_slab_state_of(&pool, h0).val != 2ULL) return 6;
+    if (sn_slab_release_live(&pool, h0).is_ok) return 7;
+    if (!sn_slab_complete_drain(&pool, h0).is_ok) return 8;
+    if (sn_slab_state_of(&pool, h0).is_ok) return 9;
+    if (sn_slab_complete_drain(&pool, 0ULL).is_ok) return 10;
+    for (i = 0u; i < 16u; i += 1u) {
+        if (!sn_slab_acquire(&pool).is_ok) return 11;
+    }
+    if (sn_slab_acquire(&pool).is_ok) return 12;
+    return 0;
+}
+"#,
+    )?;
+
+    run_mods_kernel(
+        "reactor",
+        &[("lease", &sn_base_dir.join("lease.sn"))],
+        &sn_sys_dir.join("reactor.sn"),
+        r#"
+#include <stdint.h>
+typedef struct srx_lease__SlabPool16 {
+    uint32_t states[16];
+    uint32_t gens[16];
+    uint32_t draining_cap;
+    uint32_t live_count;
+    uint32_t draining_count;
+} srx_lease__SlabPool16_t;
+typedef struct srx_BlockFfiPools {
+    uint32_t net_active;
+    uint32_t net_cap;
+    uint32_t fs_active;
+    uint32_t fs_cap;
+    uint32_t db_active;
+    uint32_t db_cap;
+} srx_BlockFfiPools_t;
+typedef struct srx_CoreReactor16 {
+    srx_lease__SlabPool16_t pool;
+    uint32_t fd_ids[16];
+    uint64_t cancel_deadlines_ns[16];
+    uint64_t lease_raws[16];
+    uint8_t slot_states[16];
+    uint32_t wait_mode;
+    uint32_t escalated_count;
+    uint32_t stuck_fd_escalations;
+    uint32_t slab_exhausted_events;
+    uint32_t post_free_writes;
+} srx_CoreReactor16_t;
+typedef struct { uint8_t is_ok; uint64_t val; } srx_res_t;
+srx_BlockFfiPools_t sn_block_pools_new(uint32_t net_cap, uint32_t fs_cap, uint32_t db_cap);
+srx_res_t sn_block_pools_acquire(srx_BlockFfiPools_t *p, uint32_t kind);
+srx_res_t sn_block_pools_release(srx_BlockFfiPools_t *p, uint32_t kind);
+uint32_t sn_block_pools_active(const srx_BlockFfiPools_t *p, uint32_t kind);
+srx_CoreReactor16_t sn_reactor_new(uint32_t draining_cap, uint32_t wait_mode);
+srx_res_t sn_reactor_submit_io(srx_CoreReactor16_t *r, uint32_t fd_id);
+srx_res_t sn_reactor_cancel_io(srx_CoreReactor16_t *r, uint64_t lease, uint64_t now_ns, uint64_t drain_timeout_ns);
+srx_res_t sn_reactor_complete_io(srx_CoreReactor16_t *r, uint64_t lease);
+uint32_t sn_reactor_escalated_count(const srx_CoreReactor16_t *r);
+uint8_t sn_reactor_has_unreported_escalations(const srx_CoreReactor16_t *r);
+uint32_t sn_reactor_sweep_stuck_drains_capped(srx_CoreReactor16_t *r, uint64_t now_ns, uint32_t *out_fds, uint32_t max_out);
+uint32_t sn_reactor_complete_escalated_fd(srx_CoreReactor16_t *r, uint32_t fd_id);
+int main(void) {
+    srx_BlockFfiPools_t bp = sn_block_pools_new(1u, 1u, 1u);
+    srx_CoreReactor16_t r = sn_reactor_new(2u, 0u);
+    srx_res_t h1;
+    srx_res_t h2;
+    uint32_t out_fds[16] = { 0 };
+    if (!sn_block_pools_acquire(&bp, 0u).is_ok || sn_block_pools_active(&bp, 0u) != 1u) return 1;
+    if (sn_block_pools_acquire(&bp, 0u).is_ok) return 2;
+    if (!sn_block_pools_release(&bp, 0u).is_ok || sn_block_pools_active(&bp, 0u) != 0u) return 3;
+    h1 = sn_reactor_submit_io(&r, 42u);
+    if (!h1.is_ok) return 4;
+    if (!sn_reactor_cancel_io(&r, h1.val, 100ULL, 50ULL).is_ok) return 5;
+    if (sn_reactor_sweep_stuck_drains_capped(&r, 149ULL, out_fds, 4u) != 0u) return 6;
+    if (sn_reactor_sweep_stuck_drains_capped(&r, 150ULL, out_fds, 4u) != 1u || out_fds[0] != 42u) return 7;
+    if (sn_reactor_escalated_count(&r) != 1u || sn_reactor_has_unreported_escalations(&r)) return 8;
+    if (sn_reactor_complete_io(&r, h1.val).is_ok) return 9;
+    if (sn_reactor_complete_escalated_fd(&r, 42u) != 1u || sn_reactor_escalated_count(&r) != 0u) return 10;
+    h2 = sn_reactor_submit_io(&r, 7u);
+    if (!h2.is_ok || !sn_reactor_complete_io(&r, h2.val).is_ok) return 11;
+    if (sn_reactor_complete_io(&r, h2.val).is_ok) return 12;
+    return 0;
+}
+"#,
+    )?;
+
+    run_mods_kernel(
+        "vault",
+        &[
+            ("crypto", &sn_base_dir.join("crypto.sn")),
+            ("entropy", &sn_sys_dir.join("entropy.sn")),
+            ("lease", &sn_base_dir.join("lease.sn")),
+        ],
+        &sn_sys_dir.join("vault.sn"),
+        r#"
+#include <stdint.h>
+typedef struct srx_lease__SlabPool16 {
+    uint32_t states[16];
+    uint32_t gens[16];
+    uint32_t draining_cap;
+    uint32_t live_count;
+    uint32_t draining_count;
+} srx_lease__SlabPool16_t;
+typedef struct srx_entropy__EntropyHealth {
+    uint32_t stepping;
+    uint32_t rct_cutoff;
+    uint8_t rct_has_last;
+    uint8_t rct_last;
+    uint32_t rct_run_len;
+    uint32_t apt_cutoff;
+    uint8_t apt_has_ref;
+    uint8_t apt_ref;
+    uint32_t apt_window_count;
+    uint32_t apt_matches;
+    uint32_t startup_samples;
+    uint32_t startup_target;
+    uint64_t bytes_since_reseed;
+    uint8_t power_loss_reseed_required;
+    uint8_t faulted;
+} srx_entropy__EntropyHealth_t;
+typedef struct srx_crypto__PqcVersionFloor {
+    uint16_t min_version;
+} srx_crypto__PqcVersionFloor_t;
+typedef struct srx_McuVault8 {
+    srx_lease__SlabPool16_t pool;
+    srx_entropy__EntropyHealth_t entropy;
+    srx_crypto__PqcVersionFloor_t floor;
+    uint32_t profile;
+    uint16_t slot_suites[16];
+    uint32_t slot_task_ids[16];
+    uint64_t slot_handles[16];
+    uint32_t active_keys;
+    uint32_t revoked_count;
+} srx_McuVault8_t;
+typedef struct { uint8_t is_ok; uint64_t val; } srx_res_t;
+srx_McuVault8_t sn_vault_new(uint32_t profile, uint32_t stepping);
+srx_res_t sn_vault_feed_entropy(srx_McuVault8_t *v, uint8_t sample);
+uint8_t sn_vault_is_ready(const srx_McuVault8_t *v);
+uint16_t sn_vault_min_envelope_version(const srx_McuVault8_t *v);
+uint16_t sn_vault_observe_caps(srx_McuVault8_t *v, uint64_t cap_flags);
+srx_res_t sn_vault_keygen_handle(srx_McuVault8_t *v, uint32_t suite, uint32_t task_id);
+srx_res_t sn_vault_authorize_sign(const srx_McuVault8_t *v, uint64_t handle, uint32_t suite);
+srx_res_t sn_vault_revoke_slot(srx_McuVault8_t *v, uint64_t handle);
+void sn_vault_notify_power_loss(srx_McuVault8_t *v);
+int main(void) {
+    srx_McuVault8_t v = sn_vault_new(1u, 0u);
+    uint32_t i = 0u;
+    srx_res_t h;
+    if (sn_vault_is_ready(&v)) return 1;
+    if (sn_vault_min_envelope_version(&v) != 1u) return 2;
+    if (sn_vault_observe_caps(&v, 131072ULL) != 2u || sn_vault_min_envelope_version(&v) != 2u) return 3;
+    for (i = 0u; i < 64u; i += 1u) {
+        if (!sn_vault_feed_entropy(&v, (uint8_t)(i & 255u)).is_ok) return 4;
+    }
+    if (!sn_vault_is_ready(&v)) return 5;
+    h = sn_vault_keygen_handle(&v, 2u, 9u);
+    if (!h.is_ok) return 6;
+    if (!sn_vault_authorize_sign(&v, h.val, 2u).is_ok) return 7;
+    if (sn_vault_authorize_sign(&v, h.val, 0u).is_ok) return 8;
+    if (!sn_vault_revoke_slot(&v, h.val).is_ok) return 9;
+    if (sn_vault_authorize_sign(&v, h.val, 2u).is_ok) return 10;
+    sn_vault_notify_power_loss(&v);
+    if (sn_vault_is_ready(&v)) return 11;
+    return 0;
+}
+"#,
+    )?;
+
+    run_mods_kernel(
+        "srxd",
+        &[
+            ("math", &sn_base_dir.join("math.sn")),
+            ("lease", &sn_base_dir.join("lease.sn")),
+            ("reactor", &sn_sys_dir.join("reactor.sn")),
+        ],
+        &sharbh_core_dir.join("srxd.sn"),
+        r#"
+#include <stdint.h>
+typedef struct srx_lease__SlabPool16 {
+    uint32_t states[16];
+    uint32_t gens[16];
+    uint32_t draining_cap;
+    uint32_t live_count;
+    uint32_t draining_count;
+} srx_lease__SlabPool16_t;
+typedef struct srx_DaemonState16 {
+    srx_lease__SlabPool16_t pool;
+    uint32_t session_kinds[16];
+    uint32_t abi_version;
+    uint32_t active_sessions;
+    uint64_t total_accepted;
+} srx_DaemonState16_t;
+typedef struct { uint8_t is_ok; uint64_t val; } srx_res_t;
+srx_DaemonState16_t sn_daemon_new(void);
+srx_res_t sn_daemon_verify_handshake(const srx_DaemonState16_t *d, uint32_t caller_abi);
+srx_res_t sn_daemon_open_session(srx_DaemonState16_t *d, uint32_t caller_abi, uint32_t kind);
+srx_res_t sn_daemon_drain_session(srx_DaemonState16_t *d, uint64_t h);
+srx_res_t sn_daemon_finish_drain(srx_DaemonState16_t *d, uint64_t h);
+srx_res_t sn_daemon_close_session(srx_DaemonState16_t *d, uint64_t h);
+int main(void) {
+    srx_DaemonState16_t d = sn_daemon_new();
+    srx_res_t s1;
+    srx_res_t s2;
+    if (!sn_daemon_verify_handshake(&d, 1u).is_ok) return 1;
+    if (sn_daemon_verify_handshake(&d, 99u).is_ok) return 2;
+    if (sn_daemon_open_session(&d, 99u, 1u).is_ok) return 3;
+    s1 = sn_daemon_open_session(&d, 1u, 3u);
+    if (!s1.is_ok || d.active_sessions != 1u || d.total_accepted != 1ULL) return 4;
+    if (!sn_daemon_drain_session(&d, s1.val).is_ok) return 5;
+    if (sn_daemon_close_session(&d, s1.val).is_ok) return 6;
+    if (!sn_daemon_finish_drain(&d, s1.val).is_ok || d.active_sessions != 0u) return 7;
+    if (sn_daemon_finish_drain(&d, s1.val).is_ok) return 8;
+    s2 = sn_daemon_open_session(&d, 1u, 4u);
+    if (!s2.is_ok || !sn_daemon_close_session(&d, s2.val).is_ok || d.active_sessions != 0u) return 9;
     return 0;
 }
 "#,

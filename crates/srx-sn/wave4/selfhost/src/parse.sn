@@ -290,6 +290,12 @@ pub const EX_ARR_LIT: U32 = 16
 
 pub const EX_IF: U32 = 17
 
+pub const UN_HANDLE_INDEX: U32 = 101
+
+pub const UN_HANDLE_GEN: U32 = 102
+
+pub const UN_HANDLE_VALID: U32 = 103
+
 pub const WRAP_NONE: U32 = 0
 
 pub const WRAP_RESULT: U32 = 1
@@ -500,7 +506,19 @@ fn parse_wrap_type_args(t: &TokBuf, a: &mut AstBuf, ln: U32, h: U64) -> Result<U
         if peek(t, a) != TK_IDENT {
             return Err(ERR_PARSE_SYNTAX)
         }
-        a.pos += 1
+        let ip0 = a.pos
+        a.pos = ip0 + 1
+        if t.lens[ip0] == 6 && t.hashes[ip0] == 2806538767568 && peek(t, a) == TK_LT {
+            a.pos += 1
+            if peek(t, a) != TK_IDENT {
+                return Err(ERR_PARSE_SYNTAX)
+            }
+            a.pos += 1
+            if peek(t, a) != TK_GT {
+                return Err(ERR_PARSE_SYNTAX)
+            }
+            a.pos += 1
+        }
         if peek(t, a) != TK_COMMA {
             return Err(ERR_PARSE_SYNTAX)
         }
@@ -524,13 +542,36 @@ fn parse_wrap_type_args(t: &TokBuf, a: &mut AstBuf, ln: U32, h: U64) -> Result<U
         if peek(t, a) != TK_IDENT {
             return Err(ERR_PARSE_SYNTAX)
         }
-        a.pos += 1
+        let ip0 = a.pos
+        a.pos = ip0 + 1
+        if t.lens[ip0] == 6 && t.hashes[ip0] == 2806538767568 && peek(t, a) == TK_LT {
+            a.pos += 1
+            if peek(t, a) != TK_IDENT {
+                return Err(ERR_PARSE_SYNTAX)
+            }
+            a.pos += 1
+            if peek(t, a) != TK_GT {
+                return Err(ERR_PARSE_SYNTAX)
+            }
+            a.pos += 1
+        }
         if peek(t, a) != TK_GT {
             return Err(ERR_PARSE_SYNTAX)
         }
         a.pos += 1
         a.uses_option = true
         return Ok(WRAP_OPTION)
+    }
+    if ln == 6 && h == 2806538767568 && peek(t, a) == TK_LT {
+        a.pos += 1
+        if peek(t, a) != TK_IDENT {
+            return Err(ERR_PARSE_SYNTAX)
+        }
+        a.pos += 1
+        if peek(t, a) != TK_GT {
+            return Err(ERR_PARSE_SYNTAX)
+        }
+        a.pos += 1
     }
     Ok(WRAP_NONE)
 }
@@ -646,6 +687,8 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
     let m_cur_enh: U64 = 0
     let m_cur_vast: U32 = 0
     let m_cur_valn: U32 = 0
+    let ms_u32: [U32; 9] = [0; 9]
+    let ms_u64: [U64; 2] = [0; 2]
     let isp: U32 = 0
     let if_cond: [U32; 4] = [0; 4]
     let if_then: [U32; 4] = [0; 4]
@@ -764,7 +807,7 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 continue
             }
             if k == TK_KW_MATCH {
-                if msp >= 1 || osp >= 32 {
+                if msp >= 2 || osp >= 32 {
                     return Err(ERR_PARSE_CAP)
                 }
                 a.pos += 1
@@ -772,12 +815,25 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 if is_err_u32(mr) {
                     return mr
                 }
+                if msp == 1 {
+                    ms_u32[0] = m_node
+                    ms_u32[1] = m_scrut
+                    ms_u32[2] = m_arm_st
+                    ms_u32[3] = m_arm_cnt
+                    ms_u32[4] = m_cur_pk
+                    ms_u32[5] = m_cur_enst
+                    ms_u32[6] = m_cur_enln
+                    ms_u32[7] = m_cur_vast
+                    ms_u32[8] = m_cur_valn
+                    ms_u64[0] = m_cur_val
+                    ms_u64[1] = m_cur_enh
+                }
                 m_node = unwrap_u32(mr)
                 m_scrut = 0
                 m_arm_st = a.ma_count
                 m_arm_cnt = 0
-                msp = 1
                 m_in_scrut = true
+                msp += 1
                 op_stk[osp] = OP_MATCH_SCRUT
                 osp += 1
                 expect_primary = true
@@ -873,6 +929,33 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                     continue
                 }
                 if peek(t, a) == TK_COLONCOLON {
+                    if nln == 6 && nh == 2806538767568 && peek_at(t, a.pos + 1) == TK_IDENT && t.lens[(a.pos + 1) % TOK_CAP] == 3 && t.hashes[(a.pos + 1) % TOK_CAP] == 1901060 && peek_at(t, a.pos + 2) == TK_LPAREN {
+                        a.pos += 3
+                        let cr = push_expr(a, EX_CALL, 1, 0, 0, nst, nln, nh, 0, 0)
+                        if is_err_u32(cr) {
+                            return cr
+                        }
+                        let cid = unwrap_u32(cr)
+                        if peek(t, a) == TK_RPAREN {
+                            a.pos += 1
+                            if vsp >= 32 {
+                                return Err(ERR_PARSE_CAP)
+                            }
+                            val_stk[vsp] = cid
+                            vsp += 1
+                            expect_primary = false
+                            continue
+                        }
+                        if csp >= 4 || osp >= 32 {
+                            return Err(ERR_PARSE_CAP)
+                        }
+                        call_node[csp] = cid
+                        call_argc[csp] = 0
+                        csp += 1
+                        op_stk[osp] = OP_CALL
+                        osp += 1
+                        continue
+                    }
                     a.pos += 1
                     if peek(t, a) != TK_IDENT {
                         return Err(ERR_PARSE_SYNTAX)
@@ -926,6 +1009,32 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
             }
             let fp = a.pos
             let base = val_stk[vsp - 1]
+            if peek_at(t, fp + 1) == TK_LPAREN && peek_at(t, fp + 2) == TK_RPAREN {
+                let fln = t.lens[fp % TOK_CAP]
+                let fh = t.hashes[fp % TOK_CAP]
+                let uop: U32 = 0
+                if fln == 5 && fh == 31171511166 {
+                    uop = UN_HANDLE_INDEX
+                } else {
+                    if fln == 10 && fh == 797950010000845926 {
+                        uop = UN_HANDLE_GEN
+                    } else {
+                        if fln == 8 && fh == 70101475333617063 {
+                            uop = UN_HANDLE_VALID
+                        } else {
+                            return Err(ERR_PARSE_SYNTAX)
+                        }
+                    }
+                }
+                let ur = push_expr(a, EX_UNARY, uop, base, 0, 0, 0, 0, 0, 0)
+                if is_err_u32(ur) {
+                    return ur
+                }
+                val_stk[vsp - 1] = unwrap_u32(ur)
+                a.pos = fp + 3
+                expect_primary = false
+                continue
+            }
             let fr = push_expr(a, EX_FIELD, 0, base, 0, t.starts[fp], t.lens[fp], t.hashes[fp], 0, 0)
             if is_err_u32(fr) {
                 return fr
@@ -1090,7 +1199,7 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 expect_primary = true
                 continue
             }
-            if op_stk[osp - 1] != OP_MATCH_SCRUT {
+            if op_stk[osp - 1] != OP_MATCH_SCRUT || msp == 0 {
                 return Err(ERR_PARSE_SYNTAX)
             }
             op_stk[osp - 1] = OP_MATCH_ARM
@@ -1240,6 +1349,10 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 return Err(ERR_PARSE_SYNTAX)
             }
             if op_stk[osp - 1] == OP_MATCH_ARM {
+                if peek_at(t, a.pos + 1) == TK_RBRACE {
+                    a.pos += 1
+                    continue
+                }
                 if msp == 0 || m_in_scrut || a.ma_count >= MATCH_ARM_CAP {
                     return Err(ERR_PARSE_CAP)
                 }
@@ -1257,21 +1370,6 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 a.ma_count = mi + 1
                 m_arm_cnt += 1
                 a.pos += 1
-                if peek(t, a) == TK_RBRACE {
-                    a.pos += 1
-                    osp -= 1
-                    msp = 0
-                    a.ex_lhs[m_node] = m_scrut
-                    a.ex_rhs[m_node] = m_arm_st
-                    a.ex_argc[m_node] = m_arm_cnt
-                    if vsp >= 32 {
-                        return Err(ERR_PARSE_CAP)
-                    }
-                    val_stk[vsp] = m_node
-                    vsp += 1
-                    expect_primary = false
-                    continue
-                }
                 let pk = peek(t, a)
                 if pk == TK_UNDERSCORE {
                     m_cur_pk = PAT_WILD
@@ -1547,7 +1645,7 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 continue
             }
             if op_stk[osp - 1] == OP_MATCH_ARM {
-                if a.ma_count >= MATCH_ARM_CAP {
+                if a.ma_count >= MATCH_ARM_CAP || msp == 0 {
                     return Err(ERR_PARSE_CAP)
                 }
                 osp -= 1
@@ -1565,14 +1663,54 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 a.ma_expr[mi] = ev
                 a.ma_count = mi + 1
                 m_arm_cnt += 1
-                msp = 0
-                a.ex_lhs[m_node] = m_scrut
-                a.ex_rhs[m_node] = m_arm_st
-                a.ex_argc[m_node] = m_arm_cnt
+                msp -= 1
+                let mn = m_node
+                a.ex_lhs[mn] = m_scrut
+                a.ex_rhs[mn] = m_arm_st
+                a.ex_argc[mn] = m_arm_cnt
+                if msp == 1 {
+                    m_node = ms_u32[0]
+                    m_scrut = ms_u32[1]
+                    m_arm_st = ms_u32[2]
+                    m_arm_cnt = ms_u32[3]
+                    m_cur_pk = ms_u32[4]
+                    m_cur_enst = ms_u32[5]
+                    m_cur_enln = ms_u32[6]
+                    m_cur_vast = ms_u32[7]
+                    m_cur_valn = ms_u32[8]
+                    m_cur_val = ms_u64[0]
+                    m_cur_enh = ms_u64[1]
+                    m_in_scrut = false
+                    if m_arm_cnt == 0 {
+                        m_arm_st = a.ma_count
+                    } else {
+                        if a.ma_count + m_arm_cnt > MATCH_ARM_CAP {
+                            return Err(ERR_PARSE_CAP)
+                        }
+                        let ost = m_arm_st
+                        let nst0 = a.ma_count
+                        let ci0: U32 = 0
+                        while ci0 < m_arm_cnt {
+                            let src_i = (ost + ci0) % MATCH_ARM_CAP
+                            let dst_i = (nst0 + ci0) % MATCH_ARM_CAP
+                            a.ma_pat_kind[dst_i] = a.ma_pat_kind[src_i]
+                            a.ma_pat_val[dst_i] = a.ma_pat_val[src_i]
+                            a.ma_en_st[dst_i] = a.ma_en_st[src_i]
+                            a.ma_en_ln[dst_i] = a.ma_en_ln[src_i]
+                            a.ma_en_h[dst_i] = a.ma_en_h[src_i]
+                            a.ma_va_st[dst_i] = a.ma_va_st[src_i]
+                            a.ma_va_ln[dst_i] = a.ma_va_ln[src_i]
+                            a.ma_expr[dst_i] = a.ma_expr[src_i]
+                            ci0 += 1
+                        }
+                        m_arm_st = nst0
+                        a.ma_count = nst0 + m_arm_cnt
+                    }
+                }
                 if vsp >= 32 {
                     return Err(ERR_PARSE_CAP)
                 }
-                val_stk[vsp] = m_node
+                val_stk[vsp] = mn
                 vsp += 1
                 expect_primary = false
                 continue
@@ -1967,6 +2105,13 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                     tln = t.lens[tp]
                     th = t.hashes[tp]
                     a.pos = tp + 1
+                    let lwr = parse_wrap_type_args(t, a, tln, th)
+                    if is_err_u32(lwr) {
+                        return err_of(lwr)
+                    }
+                    if unwrap_u32(lwr) != WRAP_NONE {
+                        return ERR_PARSE_SYNTAX
+                    }
                     if peek(t, a) != TK_SEMI {
                         return ERR_PARSE_SYNTAX
                     }
@@ -2663,10 +2808,19 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
                 return ERR_PARSE_SYNTAX
             }
             a.pos += 1
-            if peek(t, a) != TK_INT {
-                return ERR_PARSE_SYNTAX
+            if peek(t, a) == TK_INT {
+                a.cn_val[ci] = t.vals[a.pos]
+            } else {
+                if peek(t, a) == TK_KW_TRUE {
+                    a.cn_val[ci] = 1
+                } else {
+                    if peek(t, a) == TK_KW_FALSE {
+                        a.cn_val[ci] = 0
+                    } else {
+                        return ERR_PARSE_SYNTAX
+                    }
+                }
             }
-            a.cn_val[ci] = t.vals[a.pos]
             a.pos += 1
             a.cn_count = ci + 1
             if peek(t, a) == TK_SEMI {
@@ -2727,6 +2881,13 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
                     a.sf_ty_ln[sfi] = t.lens[tp]
                     a.sf_ty_h[sfi] = t.hashes[tp]
                     a.pos = tp + 1
+                    let sfwr = parse_wrap_type_args(t, a, t.lens[tp], t.hashes[tp])
+                    if is_err_u32(sfwr) {
+                        return err_of(sfwr)
+                    }
+                    if unwrap_u32(sfwr) != WRAP_NONE {
+                        return ERR_PARSE_SYNTAX
+                    }
                     if peek(t, a) != TK_SEMI {
                         return ERR_PARSE_SYNTAX
                     }
@@ -2753,6 +2914,13 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
                     a.sf_ty_h[sfi] = t.hashes[tp]
                     a.sf_arr_len[sfi] = 0
                     a.pos = tp + 1
+                    let sfwr = parse_wrap_type_args(t, a, t.lens[tp], t.hashes[tp])
+                    if is_err_u32(sfwr) {
+                        return err_of(sfwr)
+                    }
+                    if unwrap_u32(sfwr) != WRAP_NONE {
+                        return ERR_PARSE_SYNTAX
+                    }
                 }
                 if peek(t, a) == TK_COMMA {
                     a.pos += 1
@@ -2836,6 +3004,13 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
                 a.p_ty_ln[pi] = t.lens[ptp]
                 a.p_ty_h[pi] = t.hashes[ptp]
                 a.pos = ptp + 1
+                let pawr = parse_wrap_type_args(t, a, t.lens[ptp], t.hashes[ptp])
+                if is_err_u32(pawr) {
+                    return err_of(pawr)
+                }
+                if unwrap_u32(pawr) != WRAP_NONE {
+                    return ERR_PARSE_SYNTAX
+                }
                 if peek(t, a) != TK_SEMI {
                     return ERR_PARSE_SYNTAX
                 }

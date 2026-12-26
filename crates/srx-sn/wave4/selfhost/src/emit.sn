@@ -23,6 +23,7 @@ use lex::TK_TILDE
 use lex::m61_hash_step
 use lex::scalar_ty_code
 use parse::AstBuf
+use parse::CALL_ARG_CAP
 use parse::CONST_CAP
 use parse::ENUM_CAP
 use parse::EXPR_CAP
@@ -72,6 +73,9 @@ use parse::ST_LET
 use parse::ST_LOOP_START
 use parse::ST_RETURN
 use parse::ST_WHILE_START
+use parse::UN_HANDLE_GEN
+use parse::UN_HANDLE_INDEX
+use parse::UN_HANDLE_VALID
 use parse::VARIANT_CAP
 use parse::WRAP_NONE
 use parse::WRAP_OPTION
@@ -1334,6 +1338,42 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
             }
             continue
         }
+        if tag == 26 {
+            let pfx: [U8; 37] = [41, 41, 32, 60, 60, 32, 51, 50, 85, 76, 76, 41, 32, 124, 32, 40, 40, 117, 105, 110, 116, 54, 52, 95, 116, 41, 40, 117, 105, 110, 116, 51, 50, 95, 116, 41, 40]
+            let pi: U32 = 0
+            while pi < 37 {
+                put_byte(o, pfx[pi])
+                pi += 1
+            }
+            continue
+        }
+        if tag == 27 {
+            let pfx: [U8; 20] = [41, 41, 32, 38, 32, 52, 50, 57, 52, 57, 54, 55, 50, 57, 53, 85, 76, 76, 41, 41]
+            let pi: U32 = 0
+            while pi < 20 {
+                put_byte(o, pfx[pi])
+                pi += 1
+            }
+            continue
+        }
+        if tag == 28 {
+            let pfx: [U8; 13] = [41, 41, 32, 62, 62, 32, 51, 50, 85, 76, 76, 41, 41]
+            let pi: U32 = 0
+            while pi < 13 {
+                put_byte(o, pfx[pi])
+                pi += 1
+            }
+            continue
+        }
+        if tag == 29 {
+            let pfx: [U8; 35] = [41, 41, 32, 62, 62, 32, 51, 50, 85, 76, 76, 41, 32, 33, 61, 32, 48, 85, 76, 76, 32, 63, 32, 49, 85, 76, 76, 32, 58, 32, 48, 85, 76, 76, 41]
+            let pi: U32 = 0
+            while pi < 35 {
+                put_byte(o, pfx[pi])
+                pi += 1
+            }
+            continue
+        }
         if tag == 24 {
             let sfx: [U8; 4] = [41, 32, 125, 41]
             let qi: U32 = 0
@@ -1636,6 +1676,49 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                 continue
             }
             if uk == EX_UNARY {
+                let uop = a.ex_op[val % EXPR_CAP]
+                if uop == UN_HANDLE_INDEX || uop == UN_HANDLE_GEN {
+                    if sp + 2 <= 512 {
+                        let pfx: [U8; 24] = [40, 40, 117, 105, 110, 116, 51, 50, 95, 116, 41, 40, 40, 40, 117, 105, 110, 116, 54, 52, 95, 116, 41, 40]
+                        let pi: U32 = 0
+                        while pi < 24 {
+                            put_byte(o, pfx[pi])
+                            pi += 1
+                        }
+                        if uop == UN_HANDLE_INDEX {
+                            tags[sp] = 27
+                        } else {
+                            tags[sp] = 28
+                        }
+                        vals[sp] = 0
+                        tags[sp + 1] = 0
+                        vals[sp + 1] = a.ex_lhs[val % EXPR_CAP]
+                        b_ln[sp + 1] = cur_bln
+                        b_h[sp + 1] = cur_bh
+                        b_sc[sp + 1] = cur_bsc
+                        sp += 2
+                    }
+                    continue
+                }
+                if uop == UN_HANDLE_VALID {
+                    if sp + 2 <= 512 {
+                        let pfx: [U8; 14] = [40, 40, 40, 40, 117, 105, 110, 116, 54, 52, 95, 116, 41, 40]
+                        let pi: U32 = 0
+                        while pi < 14 {
+                            put_byte(o, pfx[pi])
+                            pi += 1
+                        }
+                        tags[sp] = 29
+                        vals[sp] = 0
+                        tags[sp + 1] = 0
+                        vals[sp + 1] = a.ex_lhs[val % EXPR_CAP]
+                        b_ln[sp + 1] = cur_bln
+                        b_h[sp + 1] = cur_bh
+                        b_sc[sp + 1] = cur_bsc
+                        sp += 2
+                    }
+                    continue
+                }
                 if sp + 4 <= 512 {
                     tags[sp] = 1
                     vals[sp] = 41
@@ -1646,10 +1729,10 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                     b_ln[sp + 2] = cur_bln
                     b_h[sp + 2] = cur_bh
                     b_sc[sp + 2] = cur_bsc
-                    if a.ex_op[val] == TK_BANG {
+                    if uop == TK_BANG {
                         tags[sp + 3] = 12
                     } else {
-                        if a.ex_op[val] == TK_MINUS {
+                        if uop == TK_MINUS {
                             tags[sp + 3] = 25
                         } else {
                             tags[sp + 3] = 13
@@ -1725,7 +1808,15 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
             if uk == EX_ARR_REPEAT {
                 let rlen = a.ex_val[val]
                 let iv = a.ex_lhs[val]
-                if (a.ex_kind[iv] == EX_INT || a.ex_kind[iv] == EX_BOOL) && a.ex_val[iv] == 0 {
+                let iv_i: U32 = iv % EXPR_CAP
+                let is_z = (a.ex_kind[iv_i] == EX_INT || a.ex_kind[iv_i] == EX_BOOL) && a.ex_val[iv_i] == 0
+                if !is_z && a.ex_kind[iv_i] == EX_CALL && a.ex_op[iv_i] == 1 && a.ex_argc[iv_i] == 2 {
+                    let ca_b = a.ex_lhs[iv_i]
+                    let c0 = a.ca_expr[ca_b % CALL_ARG_CAP] % EXPR_CAP
+                    let c1 = a.ca_expr[(ca_b + 1) % CALL_ARG_CAP] % EXPR_CAP
+                    is_z = a.ex_kind[c0] == EX_INT && a.ex_val[c0] == 0 && a.ex_kind[c1] == EX_INT && a.ex_val[c1] == 0
+                }
+                if is_z {
                     put_byte(o, 123)
                     put_byte(o, 32)
                     put_byte(o, 48)
@@ -1825,6 +1916,37 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                 continue
             }
             if uk == EX_CALL {
+                if a.ex_op[val % EXPR_CAP] == 1 && a.ex_argc[val % EXPR_CAP] == 2 {
+                    let ca_st = a.ex_lhs[val % EXPR_CAP]
+                    if sp + 6 <= 512 {
+                        let pfx: [U8; 24] = [40, 40, 40, 40, 117, 105, 110, 116, 54, 52, 95, 116, 41, 40, 117, 105, 110, 116, 51, 50, 95, 116, 41, 40]
+                        let pi: U32 = 0
+                        while pi < 24 {
+                            put_byte(o, pfx[pi])
+                            pi += 1
+                        }
+                        tags[sp] = 1
+                        vals[sp] = 41
+                        tags[sp + 1] = 1
+                        vals[sp + 1] = 41
+                        tags[sp + 2] = 1
+                        vals[sp + 2] = 41
+                        tags[sp + 3] = 0
+                        vals[sp + 3] = a.ca_expr[ca_st % CALL_ARG_CAP]
+                        b_ln[sp + 3] = cur_bln
+                        b_h[sp + 3] = cur_bh
+                        b_sc[sp + 3] = cur_bsc
+                        tags[sp + 4] = 26
+                        vals[sp + 4] = 0
+                        tags[sp + 5] = 0
+                        vals[sp + 5] = a.ca_expr[(ca_st + 1) % CALL_ARG_CAP]
+                        b_ln[sp + 5] = cur_bln
+                        b_h[sp + 5] = cur_bh
+                        b_sc[sp + 5] = cur_bsc
+                        sp += 6
+                    }
+                    continue
+                }
                 let callee = find_fn_idx(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
                 if callee != 255 && a.fn_is_extern[callee] {
                     put_slice(o, s, a.fn_name_st[callee], a.fn_name_ln[callee])
@@ -2167,6 +2289,9 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                                                                         if sp + 1 <= 512 {
                                                                             tags[sp] = 0
                                                                             vals[sp] = a.ma_expr[arm_st]
+                                                                            b_ln[sp] = cur_bln
+                                                                            b_h[sp] = cur_bh
+                                                                            b_sc[sp] = cur_bsc
                                                                             sp += 1
                                                                         }
                                                                     } else {
@@ -2183,6 +2308,9 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                                                                             vals[sp] = 41
                                                                             tags[sp + 1] = 0
                                                                             vals[sp + 1] = a.ma_expr[fb]
+                                                                            b_ln[sp + 1] = cur_bln
+                                                                            b_h[sp + 1] = cur_bh
+                                                                            b_sc[sp + 1] = cur_bsc
                                                                             tags[sp + 2] = 1
                                                                             vals[sp + 2] = 40
                                                                             sp += 3
@@ -2193,6 +2321,9 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                                                                                 vals[sp] = 0
                                                                                 tags[sp + 1] = 0
                                                                                 vals[sp + 1] = a.ma_expr[ai]
+                                                                                b_ln[sp + 1] = cur_bln
+                                                                                b_h[sp + 1] = cur_bh
+                                                                                b_sc[sp + 1] = cur_bsc
                                                                                 tags[sp + 2] = 7
                                                                                 vals[sp + 2] = 0
                                                                                 tags[sp + 3] = 6
@@ -2201,6 +2332,9 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                                                                                 vals[sp + 4] = 0
                                                                                 tags[sp + 5] = 0
                                                                                 vals[sp + 5] = scrut
+                                                                                b_ln[sp + 5] = cur_bln
+                                                                                b_h[sp + 5] = cur_bh
+                                                                                b_sc[sp + 5] = cur_bsc
                                                                                 tags[sp + 6] = 10
                                                                                 vals[sp + 6] = 0
                                                                                 sp += 7

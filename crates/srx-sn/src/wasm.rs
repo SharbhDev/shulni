@@ -1598,6 +1598,47 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         self.code.push(0x0B); // end
     }
 
+    fn const_index_in_bounds(&self, index: &Expr, arr_len: usize) -> Option<usize> {
+        let v = self.eval_const_scalar_u64(index, 0)?;
+        usize::try_from(v).ok().filter(|&u| u < arr_len)
+    }
+
+    fn is_expr_in_bounds(&self, index: &Expr, idx_ty: &IrTy, arr_len: usize) -> bool {
+        if arr_len == 0 || is_signed_int_ty(idx_ty) {
+            return false;
+        }
+        let Ok(len_u64) = u64::try_from(arr_len) else {
+            return false;
+        };
+        match index {
+            Expr::Bin {
+                op: BinOp::BitAnd,
+                lhs,
+                rhs,
+                ..
+            } => {
+                self.eval_const_scalar_u64(rhs, 0)
+                    .is_some_and(|m| m < len_u64)
+                    || self
+                        .eval_const_scalar_u64(lhs, 0)
+                        .is_some_and(|m| m < len_u64)
+            }
+            Expr::Bin {
+                op: BinOp::Rem,
+                lhs,
+                rhs,
+                ..
+            } => {
+                !is_signed_int_ty(&self.infer_expr_ty(lhs))
+                    && !is_signed_int_ty(&self.infer_expr_ty(rhs))
+                    && self
+                        .eval_const_scalar_u64(rhs, 0)
+                        .is_some_and(|m| m >= 1 && m <= len_u64)
+            }
+            _ => false,
+        }
+    }
+
     fn infer_expr_ty(&self, expr: &Expr) -> IrTy {
         match expr {
             Expr::Int(_, _) => IrTy::U64,
@@ -1956,27 +1997,66 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                         IrTy::Array(inner, alen) => (*inner, alen),
                         _ => (IrTy::U8, 0),
                     };
+                    let (elem_sz, _) = self.mod_ctx.layout_of(&elem_ty);
+                    if let Some(ci) = self.const_index_in_bounds(index, arr_len)
+                        && let Some(total_off) = ci
+                            .checked_mul(elem_sz)
+                            .and_then(|b| u32::try_from(b).ok())
+                            .and_then(|b| field_off.checked_add(b))
+                        && i32::try_from(total_off).is_ok()
+                        && !self.mod_ctx.is_composite(&elem_ty)
+                    {
+                        if *op == AssignOp::Assign {
+                            self.emit_local_get(binding.local_idx);
+                            let vty = self.lower_expr_expected(value, Some(&elem_ty));
+                            self.emit_coerce(&vty, &elem_ty);
+                            self.emit_store(&elem_ty, total_off);
+                        } else {
+                            self.emit_local_get(binding.local_idx);
+                            self.emit_local_get(binding.local_idx);
+                            self.emit_load(&elem_ty, total_off);
+                            let vty = self.lower_expr(value);
+                            let rty = self.emit_assign_binop(*op, &elem_ty, &vty);
+                            self.emit_coerce(&rty, &elem_ty);
+                            self.emit_store(&elem_ty, total_off);
+                        }
+                        continue;
+                    }
                     let idx_ty = self.lower_expr(index);
                     self.emit_widen_to_i64(&idx_ty);
-                    let idx_l = self.alloc_local(ValType::I64);
-                    self.emit_local_set(idx_l);
-                    self.emit_bounds_check(idx_l, arr_len);
-
-                    let (elem_sz, _) = self.mod_ctx.layout_of(&elem_ty);
                     let addr_l = self.alloc_local(ValType::I32);
-                    self.emit_local_get(binding.local_idx);
-                    if field_off > 0 {
-                        self.emit_i32_const(field_off as i32);
-                        self.code.push(0x6A);
+                    if self.is_expr_in_bounds(index, &idx_ty, arr_len) {
+                        self.code.push(0xA7); // i32.wrap_i64
+                        if elem_sz != 1 {
+                            self.emit_i32_const(elem_sz as i32);
+                            self.code.push(0x6C); // i32.mul
+                        }
+                        self.emit_local_get(binding.local_idx);
+                        if field_off > 0 {
+                            self.emit_i32_const(field_off as i32);
+                            self.code.push(0x6A);
+                        }
+                        self.code.push(0x6A); // i32.add
+                        self.emit_local_set(addr_l);
+                    } else {
+                        let idx_l = self.alloc_local(ValType::I64);
+                        self.emit_local_set(idx_l);
+                        self.emit_bounds_check(idx_l, arr_len);
+
+                        self.emit_local_get(binding.local_idx);
+                        if field_off > 0 {
+                            self.emit_i32_const(field_off as i32);
+                            self.code.push(0x6A);
+                        }
+                        self.emit_local_get(idx_l);
+                        self.code.push(0xA7); // i32.wrap_i64
+                        if elem_sz != 1 {
+                            self.emit_i32_const(elem_sz as i32);
+                            self.code.push(0x6C); // i32.mul
+                        }
+                        self.code.push(0x6A); // i32.add
+                        self.emit_local_set(addr_l);
                     }
-                    self.emit_local_get(idx_l);
-                    self.code.push(0xA7); // i32.wrap_i64
-                    if elem_sz != 1 {
-                        self.emit_i32_const(elem_sz as i32);
-                        self.code.push(0x6C); // i32.mul
-                    }
-                    self.code.push(0x6A); // i32.add
-                    self.emit_local_set(addr_l);
 
                     if *op == AssignOp::Assign {
                         if self.mod_ctx.is_composite(&elem_ty) {
@@ -2814,16 +2894,22 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     IrTy::Array(inner, alen) => (*inner, alen),
                     _ => (IrTy::U8, 0),
                 };
-                let ptr_l = self.alloc_local(ValType::I32);
-                self.emit_local_set(ptr_l);
+                let (elem_sz, _) = self.mod_ctx.layout_of(&elem_ty);
+                if let Some(ci) = self.const_index_in_bounds(index, arr_len)
+                    && let Some(off) = ci.checked_mul(elem_sz).and_then(|b| u32::try_from(b).ok())
+                    && i32::try_from(off).is_ok()
+                {
+                    self.emit_load(&elem_ty, off);
+                    return elem_ty;
+                }
                 let idx_ty = self.lower_expr(index);
                 self.emit_widen_to_i64(&idx_ty);
-                let idx_l = self.alloc_local(ValType::I64);
-                self.emit_local_set(idx_l);
-                self.emit_bounds_check(idx_l, arr_len);
-                let (elem_sz, _) = self.mod_ctx.layout_of(&elem_ty);
-                self.emit_local_get(ptr_l);
-                self.emit_local_get(idx_l);
+                if !self.is_expr_in_bounds(index, &idx_ty, arr_len) {
+                    let idx_l = self.alloc_local(ValType::I64);
+                    self.emit_local_set(idx_l);
+                    self.emit_bounds_check(idx_l, arr_len);
+                    self.emit_local_get(idx_l);
+                }
                 self.code.push(0xA7); // i32.wrap_i64
                 if elem_sz != 1 {
                     self.emit_i32_const(elem_sz as i32);
