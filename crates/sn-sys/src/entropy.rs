@@ -141,7 +141,7 @@ impl AdaptiveProportionTest {
 }
 
 /// Conditioned entropy pool with continuous `RCT`/`APT` checks and forward-secret ratcheting.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ConditionedEntropy {
     stepping: SiliconStepping,
     rct: RepetitionCountTest,
@@ -319,11 +319,12 @@ impl ConditionedEntropy {
             hasher.update(&self.state);
             hasher.update(&self.counter.to_le_bytes());
             hasher.update(b"sn-sys-entropy-out");
-            let block = hasher.finalize();
+            let mut block = hasher.finalize();
             self.counter = self.counter.wrapping_add(1);
 
             let take = (out.len() - offset).min(block.len());
             out[offset..offset + take].copy_from_slice(&block[..take]);
+            zeroize_bytes(&mut block);
             offset += take;
         }
 
@@ -458,8 +459,7 @@ impl Sha256 {
             self.buf_len += take;
             idx += take;
             if self.buf_len == 64 {
-                let block = self.buf;
-                compress(&mut self.h, &block);
+                compress(&mut self.h, &self.buf);
                 self.buf_len = 0;
             }
         }
@@ -471,14 +471,12 @@ impl Sha256 {
         self.buf_len += 1;
         if self.buf_len > 56 {
             self.buf[self.buf_len..].fill(0);
-            let block = self.buf;
-            compress(&mut self.h, &block);
+            compress(&mut self.h, &self.buf);
             self.buf_len = 0;
         }
         self.buf[self.buf_len..56].fill(0);
         self.buf[56..64].copy_from_slice(&self.total_bits.to_be_bytes());
-        let block = self.buf;
-        compress(&mut self.h, &block);
+        compress(&mut self.h, &self.buf);
 
         let mut out = [0u8; 32];
         for (i, word) in self.h.iter().enumerate() {
@@ -539,6 +537,7 @@ fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
     h[5] = h[5].wrapping_add(f);
     h[6] = h[6].wrapping_add(g);
     h[7] = h[7].wrapping_add(hh);
+    zeroize_u32s(&mut w);
 }
 
 impl Sha256 {
@@ -553,6 +552,22 @@ impl Sha256 {
 impl Drop for Sha256 {
     fn drop(&mut self) {
         self.wipe();
+    }
+}
+
+impl core::fmt::Debug for ConditionedEntropy {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ConditionedEntropy")
+            .field("stepping", &self.stepping)
+            .field("startup_samples", &self.startup_samples)
+            .field("startup_target", &self.startup_target)
+            .field("bytes_since_reseed", &self.bytes_since_reseed)
+            .field(
+                "power_loss_reseed_required",
+                &self.power_loss_reseed_required,
+            )
+            .field("faulted", &self.faulted)
+            .finish_non_exhaustive()
     }
 }
 
@@ -608,5 +623,64 @@ mod tests {
         assert!(h2.buf.iter().all(|&b| b == 0));
         assert_eq!(h2.buf_len, 0);
         assert_eq!(h2.total_bits, 0);
+    }
+
+    struct StackFmtBuf {
+        buf: [u8; 256],
+        len: usize,
+    }
+
+    impl StackFmtBuf {
+        const fn new() -> Self {
+            Self {
+                buf: [0u8; 256],
+                len: 0,
+            }
+        }
+
+        fn as_str(&self) -> Result<&str, core::str::Utf8Error> {
+            core::str::from_utf8(&self.buf[..self.len])
+        }
+    }
+
+    impl core::fmt::Write for StackFmtBuf {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            let bytes = s.as_bytes();
+            let avail = self.buf.len().saturating_sub(self.len);
+            if bytes.len() > avail {
+                return Err(core::fmt::Error);
+            }
+            self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+            self.len += bytes.len();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn conditioned_entropy_debug_redacts_state_and_fills_deterministically()
+    -> Result<(), CryptoError> {
+        let mut pool_a = ConditionedEntropy::new(SiliconStepping::HostOs);
+        let mut pool_b = ConditionedEntropy::new(SiliconStepping::HostOs);
+        let mut samples = [0u8; STARTUP_HEALTH_SAMPLES];
+        for (i, b) in samples.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(29).wrapping_add(11);
+        }
+        pool_a.feed_raw_slice(&samples)?;
+        pool_b.feed_raw_slice(&samples)?;
+
+        let mut dbg = StackFmtBuf::new();
+        assert!(core::fmt::write(&mut dbg, format_args!("{pool_a:?}")).is_ok());
+        let text = dbg.as_str().map_err(|_| CryptoError::VerificationFailed)?;
+        assert!(text.contains("ConditionedEntropy"));
+        assert!(!text.contains("state"));
+
+        let mut out_a = [0u8; 48];
+        let mut out_b = [0u8; 48];
+        pool_a.fill_conditioned_bytes(&mut out_a)?;
+        pool_b.fill_conditioned_bytes(&mut out_b)?;
+        assert_eq!(out_a, out_b);
+        assert_eq!(pool_a.bytes_since_reseed, 48);
+        assert_eq!(pool_b.bytes_since_reseed, 48);
+        Ok(())
     }
 }

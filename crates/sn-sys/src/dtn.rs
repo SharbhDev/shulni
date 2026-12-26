@@ -70,7 +70,10 @@ fn derive_dtn_aead_key(
     let mut key = [0u8; CHACHA20_KEY_BYTES];
     let res = hkdf_sha256_expand(&prk, &info, &mut key);
     zeroize(&mut prk);
-    res?;
+    if let Err(err) = res {
+        zeroize(&mut key);
+        return Err(err);
+    }
     Ok(key)
 }
 
@@ -955,17 +958,18 @@ impl<const MAX_REVOKED: usize> SnDtnDiscoveryEpoch<MAX_REVOKED> {
     pub fn rotate_on_revocation(
         &mut self,
         revoked_peer_id: [u8; 32],
-        fresh_entropy: [u8; 32],
+        mut fresh_entropy: [u8; 32],
     ) -> Result<u64, CryptoError> {
         if revoked_peer_id.iter().fold(0u8, |acc, &b| acc | b) == 0
             || fresh_entropy.iter().fold(0u8, |acc, &b| acc | b) == 0
         {
+            zeroize(&mut fresh_entropy);
             return Err(CryptoError::VerificationFailed);
         }
-        let next_epoch = self
-            .epoch
-            .checked_add(1)
-            .ok_or(CryptoError::VerificationFailed)?;
+        let Some(next_epoch) = self.epoch.checked_add(1) else {
+            zeroize(&mut fresh_entropy);
+            return Err(CryptoError::VerificationFailed);
+        };
         if MAX_REVOKED > 0 && !self.is_peer_revoked(&revoked_peer_id) {
             self.revoked_peers[self.revoked_head] = revoked_peer_id;
             self.revoked_head = (self.revoked_head + 1) % MAX_REVOKED;
@@ -981,13 +985,15 @@ impl<const MAX_REVOKED: usize> SnDtnDiscoveryEpoch<MAX_REVOKED> {
         material[off..off + 32].copy_from_slice(&revoked_peer_id);
         off += 32;
         material[off..off + 32].copy_from_slice(&fresh_entropy);
+        zeroize(&mut fresh_entropy);
         off += 32;
         material[off..off + 8].copy_from_slice(&next_epoch.to_le_bytes());
 
-        let next_key = hmac_sha256(&self.k_disc, &material);
+        let mut next_key = hmac_sha256(&self.k_disc, &material);
         zeroize(&mut material);
         zeroize(&mut self.k_disc);
-        self.k_disc = next_key;
+        self.k_disc.copy_from_slice(&next_key);
+        zeroize(&mut next_key);
         self.epoch = next_epoch;
         Ok(next_epoch)
     }
@@ -1169,7 +1175,7 @@ pub fn sn_optical_qr_decode_frame_into(
 /// Zero-alloc, `#![no_std]` out-of-order assembler for `1..=8` optical Base45 QR frames.
 ///
 /// Zeroizes internal payload storage on `reset()` and `Drop`.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SnOpticalQrAssembler<const MAX_BYTES: usize> {
     expected_total: u8,
     received_mask: u8,
@@ -1177,6 +1183,16 @@ pub struct SnOpticalQrAssembler<const MAX_BYTES: usize> {
     frame_lens: [usize; SN_FRONTIER_QR_MAX_FRAMES as usize],
     used: usize,
     storage: [u8; MAX_BYTES],
+}
+
+impl<const MAX_BYTES: usize> core::fmt::Debug for SnOpticalQrAssembler<MAX_BYTES> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SnOpticalQrAssembler")
+            .field("expected_total", &self.expected_total)
+            .field("received_count", &self.received_count())
+            .field("buffered_bytes", &self.used)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<const MAX_BYTES: usize> Drop for SnOpticalQrAssembler<MAX_BYTES> {
@@ -1340,5 +1356,74 @@ mod dtn_hardening_tests {
             local_origin: true,
         };
         assert_eq!(ring.insert(slot, -1), Err(CryptoError::VerificationFailed));
+    }
+
+    struct StackFmtBuf {
+        buf: [u8; 256],
+        len: usize,
+    }
+
+    impl StackFmtBuf {
+        const fn new() -> Self {
+            Self {
+                buf: [0u8; 256],
+                len: 0,
+            }
+        }
+
+        fn as_str(&self) -> Result<&str, core::str::Utf8Error> {
+            core::str::from_utf8(&self.buf[..self.len])
+        }
+    }
+
+    impl core::fmt::Write for StackFmtBuf {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            let bytes = s.as_bytes();
+            let avail = self.buf.len().saturating_sub(self.len);
+            if bytes.len() > avail {
+                return Err(core::fmt::Error);
+            }
+            self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+            self.len += bytes.len();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn qr_assembler_debug_redacts_storage_and_epoch_rotation_rejects_prior_beacons()
+    -> Result<(), CryptoError> {
+        let mut frame = [0u8; SN_FRONTIER_QR_MAX_FRAME_BYTES];
+        let payload = b"SECRET_PAYLOAD_123";
+        let frame_len = sn_optical_qr_encode_frame_into(1, 2, payload, &mut frame)?;
+
+        let mut asm: SnOpticalQrAssembler<64> = SnOpticalQrAssembler::new();
+        let (rx, total, complete) = asm.ingest_frame(&frame[..frame_len])?;
+        assert_eq!((rx, total, complete), (1, 2, false));
+
+        let mut dbg = StackFmtBuf::new();
+        assert!(core::fmt::write(&mut dbg, format_args!("{asm:?}")).is_ok());
+        let text = dbg.as_str().map_err(|_| CryptoError::VerificationFailed)?;
+        assert!(text.contains("SnOpticalQrAssembler"));
+        assert!(!text.contains("storage"));
+        assert!(!text.contains("SECRET_PAYLOAD_123"));
+        assert!(!text.contains("83"));
+
+        let mut epoch: SnDtnDiscoveryEpoch<4> = SnDtnDiscoveryEpoch::try_new([0x55u8; 32])?;
+        let old_beacon = epoch.emit_beacon(7);
+        assert!(epoch.verify_beacon(&old_beacon));
+        assert_eq!(
+            epoch.rotate_on_revocation([0u8; 32], [0x99u8; 32]),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert_eq!(
+            epoch.rotate_on_revocation([0x11u8; 32], [0u8; 32]),
+            Err(CryptoError::VerificationFailed)
+        );
+        let next = epoch.rotate_on_revocation([0x11u8; 32], [0x99u8; 32])?;
+        assert_eq!(next, 2);
+        assert!(!epoch.verify_beacon(&old_beacon));
+        let new_beacon = epoch.emit_beacon(7);
+        assert!(epoch.verify_beacon(&new_beacon));
+        Ok(())
     }
 }

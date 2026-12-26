@@ -88,6 +88,7 @@ fn keccak_f1600(state: &mut [u64; 25]) {
         // Iota
         state[0] ^= rc;
     }
+    crate::wipe::zeroize_u64s(&mut bc);
 }
 
 #[derive(Clone)]

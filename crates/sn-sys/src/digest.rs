@@ -144,8 +144,7 @@ impl Sha512 {
             self.buf_len += take;
             idx += take;
             if self.buf_len == SHA512_BLOCK_BYTES {
-                let block = self.buf;
-                compress_sha512(&mut self.h, &block);
+                compress_sha512(&mut self.h, &self.buf);
                 self.buf_len = 0;
             }
         }
@@ -157,14 +156,12 @@ impl Sha512 {
         self.buf_len += 1;
         if self.buf_len > 112 {
             self.buf[self.buf_len..].fill(0);
-            let block = self.buf;
-            compress_sha512(&mut self.h, &block);
+            compress_sha512(&mut self.h, &self.buf);
             self.buf_len = 0;
         }
         self.buf[self.buf_len..112].fill(0);
         self.buf[112..128].copy_from_slice(&self.total_bits.to_be_bytes());
-        let block = self.buf;
-        compress_sha512(&mut self.h, &block);
+        compress_sha512(&mut self.h, &self.buf);
 
         let mut out = [0u8; SHA512_DIGEST_BYTES];
         for (i, word) in self.h.iter().enumerate() {
@@ -229,6 +226,7 @@ fn compress_sha512(h: &mut [u64; 8], block: &[u8; SHA512_BLOCK_BYTES]) {
     h[5] = h[5].wrapping_add(f);
     h[6] = h[6].wrapping_add(g);
     h[7] = h[7].wrapping_add(hh);
+    crate::wipe::zeroize_u64s(&mut w);
 }
 
 /// Computes a FIPS 180-4 SHA-512 digest without heap allocation.
@@ -249,8 +247,10 @@ pub fn compsig_prehash_m_prime(
     let mut hasher = Sha512::new();
     hasher.update(r);
     hasher.update(msg);
-    let ph = hasher.finalize();
-    encode_compsig_m_prime(ctx, r, &ph, out)
+    let mut ph = hasher.finalize();
+    let res = encode_compsig_m_prime(ctx, r, &ph, out);
+    crate::wipe::zeroize_bytes(&mut ph);
+    res
 }
 
 fn prepare_hmac_key(key: &[u8]) -> ([u8; SHA256_BLOCK_BYTES], [u8; SHA256_BLOCK_BYTES]) {

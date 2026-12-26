@@ -419,9 +419,8 @@ fn sample_in_ball(c_tilde: &[u8; LAMBDA_BYTES]) -> Poly {
     c
 }
 
-/// Unpacks 20-bit signed coefficients (`z` or `y`) as `GAMMA1 - v mod Q`.
-fn unpack_gamma1_poly(bytes: &[u8; Z_POLY_BYTES]) -> Poly {
-    let mut out = [0u32; N];
+/// Unpacks 20-bit signed coefficients (`z` or `y`) as `GAMMA1 - v mod Q` into `out`.
+fn unpack_gamma1_poly_into(bytes: &[u8; Z_POLY_BYTES], out: &mut Poly) {
     let mut i = 0usize;
     let mut off = 0usize;
     while i < N {
@@ -437,6 +436,12 @@ fn unpack_gamma1_poly(bytes: &[u8; Z_POLY_BYTES]) -> Poly {
         i += 2;
         off += 5;
     }
+}
+
+/// Unpacks 20-bit signed coefficients (`z` or `y`) as `GAMMA1 - v mod Q`.
+fn unpack_gamma1_poly(bytes: &[u8; Z_POLY_BYTES]) -> Poly {
+    let mut out = [0u32; N];
+    unpack_gamma1_poly_into(bytes, &mut out);
     out
 }
 
@@ -458,16 +463,15 @@ fn pack_gamma1_poly(p: &Poly, out: &mut [u8; Z_POLY_BYTES]) {
 }
 
 /// FIPS 204 Algorithm 34 (`ExpandMask`) for a single polynomial `mu + r`.
-fn expand_mask_poly(rho_pp: &[u8; 64], nonce: u16) -> Poly {
+fn expand_mask_poly_into(rho_pp: &[u8; 64], nonce: u16, out: &mut Poly) {
     let mut xof = Shake256::new();
     xof.update(rho_pp);
     xof.update(&nonce.to_le_bytes());
     let mut reader = xof.finalize_xof();
     let mut raw = [0u8; Z_POLY_BYTES];
     reader.squeeze(&mut raw);
-    let poly = unpack_gamma1_poly(&raw);
+    unpack_gamma1_poly_into(&raw, out);
     zeroize_bytes(&mut raw);
-    poly
 }
 
 fn pack_eta_poly(p: &Poly, out: &mut [u8; S_POLY_BYTES]) {
@@ -478,18 +482,18 @@ fn pack_eta_poly(p: &Poly, out: &mut [u8; S_POLY_BYTES]) {
     }
 }
 
-fn unpack_eta_poly(bytes: &[u8; S_POLY_BYTES]) -> Result<Poly, CryptoError> {
-    let mut out = [0u32; N];
+fn unpack_eta_poly_into(bytes: &[u8; S_POLY_BYTES], out: &mut Poly) -> Result<(), CryptoError> {
     for (i, &byte) in bytes.iter().enumerate() {
         let v0 = u32::from(byte & 0x0F);
         let v1 = u32::from(byte >> 4);
         if v0 > 2 * ETA || v1 > 2 * ETA {
+            zeroize_poly(out);
             return Err(CryptoError::VerificationFailed);
         }
         out[2 * i] = sub_q(ETA, v0);
         out[2 * i + 1] = sub_q(ETA, v1);
     }
-    Ok(out)
+    Ok(())
 }
 
 fn pack_t1_poly(p: &Poly, out: &mut [u8; T1_POLY_BYTES]) {
@@ -557,9 +561,8 @@ fn pack_t0_poly(p: &[i32; N], out: &mut [u8; T0_POLY_BYTES]) {
     }
 }
 
-fn unpack_t0_poly(bytes: &[u8; T0_POLY_BYTES]) -> Poly {
+fn unpack_t0_poly_into(bytes: &[u8; T0_POLY_BYTES], out: &mut Poly) {
     let half = 1u32 << (D - 1);
-    let mut out = [0u32; N];
     let mut i = 0usize;
     let mut off = 0usize;
     while i < N {
@@ -597,7 +600,6 @@ fn unpack_t0_poly(bytes: &[u8; T0_POLY_BYTES]) -> Poly {
         i += 8;
         off += 13;
     }
-    out
 }
 
 fn pack_w1_poly(p: &[u32; N], out: &mut [u8; W1_POLY_BYTES]) {
@@ -706,6 +708,7 @@ pub fn mldsa65_keygen_deterministic(
 
         let mut t0_bytes = [0u8; T0_POLY_BYTES];
         pack_t0_poly(&t0, &mut t0_bytes);
+        zeroize_i32_poly(&mut t0);
         sk[sk_t0_off..sk_t0_off + T0_POLY_BYTES].copy_from_slice(&t0_bytes);
         sk_t0_off += T0_POLY_BYTES;
         zeroize_bytes(&mut t0_bytes);
@@ -778,14 +781,10 @@ pub fn mldsa65_sign_deterministic(
         let mut buf = [0u8; S_POLY_BYTES];
         buf.copy_from_slice(&sk[off..off + S_POLY_BYTES]);
         off += S_POLY_BYTES;
-        match unpack_eta_poly(&buf) {
-            Ok(mut p) => {
-                ntt(&mut p);
-                *poly = p;
-            }
-            Err(_) => {
-                decode_ok = false;
-            }
+        if unpack_eta_poly_into(&buf, poly).is_ok() {
+            ntt(poly);
+        } else {
+            decode_ok = false;
         }
         zeroize_bytes(&mut buf);
     }
@@ -793,14 +792,10 @@ pub fn mldsa65_sign_deterministic(
         let mut buf = [0u8; S_POLY_BYTES];
         buf.copy_from_slice(&sk[off..off + S_POLY_BYTES]);
         off += S_POLY_BYTES;
-        match unpack_eta_poly(&buf) {
-            Ok(mut p) => {
-                ntt(&mut p);
-                *poly = p;
-            }
-            Err(_) => {
-                decode_ok = false;
-            }
+        if unpack_eta_poly_into(&buf, poly).is_ok() {
+            ntt(poly);
+        } else {
+            decode_ok = false;
         }
         zeroize_bytes(&mut buf);
     }
@@ -814,9 +809,8 @@ pub fn mldsa65_sign_deterministic(
         let mut buf = [0u8; T0_POLY_BYTES];
         buf.copy_from_slice(&sk[off..off + T0_POLY_BYTES]);
         off += T0_POLY_BYTES;
-        let mut p = unpack_t0_poly(&buf);
-        ntt(&mut p);
-        *poly = p;
+        unpack_t0_poly_into(&buf, poly);
+        ntt(poly);
         zeroize_bytes(&mut buf);
     }
 
@@ -839,28 +833,25 @@ pub fn mldsa65_sign_deterministic(
 
         let mut y_hat = [[0u32; N]; L];
         for (i, poly) in y_hat.iter_mut().enumerate() {
-            let mut p = expand_mask_poly(&rho_pp, base_kappa + i as u16);
-            ntt(&mut p);
-            *poly = p;
+            expand_mask_poly_into(&rho_pp, base_kappa + i as u16, poly);
+            ntt(poly);
         }
 
         let mut w = [[0u32; N]; K];
         let mut w1_bytes = [0u8; W1_TOTAL_BYTES];
         for (r, w_r) in w.iter_mut().enumerate() {
-            let mut acc = [0u32; N];
             for (s, y_hat_s) in y_hat.iter().enumerate() {
                 let a_rs = rej_ntt_poly(&rho, s as u8, r as u8);
-                poly_mul_acc(&mut acc, &a_rs, y_hat_s);
+                poly_mul_acc(w_r, &a_rs, y_hat_s);
             }
-            inv_ntt(&mut acc);
+            inv_ntt(w_r);
             let mut w1_r = [0u32; N];
             for j in 0..N {
-                w1_r[j] = decompose(acc[j]).0;
+                w1_r[j] = decompose(w_r[j]).0;
             }
             let mut packed = [0u8; W1_POLY_BYTES];
             pack_w1_poly(&w1_r, &mut packed);
             w1_bytes[r * W1_POLY_BYTES..(r + 1) * W1_POLY_BYTES].copy_from_slice(&packed);
-            *w_r = acc;
         }
         zeroize_polys(&mut y_hat);
 
@@ -875,7 +866,8 @@ pub fn mldsa65_sign_deterministic(
 
         let mut z_ok = true;
         for (i, s1_hat_i) in s1_hat.iter().enumerate() {
-            let mut y_i = expand_mask_poly(&rho_pp, base_kappa + i as u16);
+            let mut y_i = [0u32; N];
+            expand_mask_poly_into(&rho_pp, base_kappa + i as u16, &mut y_i);
             let mut cs1_i = poly_pointwise_mul(&c_hat, s1_hat_i);
             inv_ntt(&mut cs1_i);
             poly_add_assign(&mut y_i, &cs1_i);
@@ -894,6 +886,7 @@ pub fn mldsa65_sign_deterministic(
         }
         if !z_ok {
             zeroize_polys(&mut w);
+            zeroize_bytes(&mut sig);
             continue;
         }
 
@@ -956,6 +949,7 @@ pub fn mldsa65_sign_deterministic(
             result = Ok(sig);
             break;
         }
+        zeroize_bytes(&mut sig);
     }
 
     zeroize_bytes(&mut rho_pp);
