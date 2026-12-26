@@ -2,8 +2,14 @@ pub mod cli;
 pub mod diagrams;
 pub mod drills;
 pub mod error;
+#[allow(dead_code)]
+#[path = "icons/file_icons.rs"]
+pub(crate) mod file_icons;
 pub mod highlight;
 pub mod ingest;
+#[allow(dead_code)]
+#[path = "icons/ir.rs"]
+pub(crate) mod ir;
 pub mod manifest;
 pub mod markdown;
 pub mod nx;
@@ -12,6 +18,12 @@ pub mod pages_deploy;
 pub mod routes;
 pub mod showcase;
 pub mod theme;
+#[allow(dead_code)]
+#[path = "icons/trinity_vectors.rs"]
+pub(crate) mod trinity_vectors;
+#[allow(dead_code)]
+#[path = "icons/ui_icons.rs"]
+pub(crate) mod ui_icons;
 pub mod verify;
 pub mod waves;
 pub mod webfont;

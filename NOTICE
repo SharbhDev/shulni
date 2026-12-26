@@ -4,3 +4,6 @@ Copyright 2026 Sarvex Jatasra
 This project is part of the Sharbh Trinity (Sharbh, Prangri, Shulni).
 Core source code and original documentation are licensed under the Apache License, Version 2.0 (LICENSE).
 The linked runtime library crate (crates/sn-base) is licensed under Apache-2.0 WITH LLVM-exception.
+
+Mirrored first-party components:
+- Sharbh srx-icons packed vector IR (Apache-2.0): mirrored byte-for-byte in crates/sn-site/src/icons/.
