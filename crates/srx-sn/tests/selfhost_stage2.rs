@@ -82,6 +82,11 @@ fn compile_c11_opt(
             "/WX",
             "/permissive-",
             "/D_CRT_SECURE_NO_WARNINGS",
+            // Stage 2's freestanding C11 emitter relies on ISO C11 §6.3.1.3 implicit integer
+            // conversions matching GCC/Clang `-std=c11 -pedantic-errors -Wall -Wextra -Werror`
+            // (which does not enable `-Wconversion`). Stage 1 `c11.rs` stays gated without
+            // `/wd4244` in `conformance.rs`, `g3_lint_shadow.rs`, and `wasm_g10.rs`.
+            "/wd4244",
         ]);
         if opt {
             cmd.arg("/O2");

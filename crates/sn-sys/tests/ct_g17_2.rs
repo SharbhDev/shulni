@@ -4,6 +4,7 @@
 //! for `sn-sys` (`ADR-0010`).
 
 use core::hint::black_box;
+use core::sync::atomic::{Ordering, compiler_fence};
 use std::time::Instant;
 
 use sn_base::{
@@ -136,11 +137,13 @@ where
         let a_first = rng.next_bool();
         for choose_a in [a_first, !a_first] {
             prepare(state, choose_a);
+            compiler_fence(Ordering::SeqCst);
             let start = Instant::now();
             for _ in 0..batch {
                 op(state);
             }
             let ns = start.elapsed().as_nanos() as u64;
+            compiler_fence(Ordering::SeqCst);
             if choose_a {
                 class_a.push(ns);
             } else {
@@ -447,7 +450,7 @@ fn g17_2_mcu_static_vault_ct_eq_constant_time() {
     let med = median_abs_t(
         "mcu_static_vault_ct_eq_shared_32b",
         samples,
-        128,
+        512,
         &mut state,
         prepare,
         |s| {
@@ -670,7 +673,7 @@ fn g17_2_ct_eq_32b_tag_constant_time() {
     let med = median_abs_t(
         "ct_eq_bytes_32b_tag",
         samples,
-        128,
+        1024,
         &mut state,
         |(_, b), is_a| {
             b[0] = if is_a { 0x5A } else { 0x5B };
@@ -689,16 +692,25 @@ fn g17_2_ct_eq_32b_tag_constant_time() {
 #[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture --test-threads=1"]
 fn g17_2_xwing_combine_constant_time() {
     let samples = samples_per_class();
+    let class_a_m = [0x00u8; 32];
+    let class_a_x = [0x00u8; 32];
+    let class_b_m = [0xA5u8; 32];
+    let class_b_x = [0x5Au8; 32];
     let mut state = ([0x00u8; 32], [0x00u8; 32], [0x33u8; 32], [0x44u8; 32]);
 
     let med = median_abs_t(
         "xwing_combine",
         samples,
-        32,
+        64,
         &mut state,
         |(ss_m, ss_x, _, _), is_a| {
-            ss_m.fill(if is_a { 0x00 } else { 0xA5 });
-            ss_x.fill(if is_a { 0x00 } else { 0x5A });
+            let (src_m, src_x) = if is_a {
+                (&class_a_m, &class_a_x)
+            } else {
+                (&class_b_m, &class_b_x)
+            };
+            ss_m.copy_from_slice(src_m);
+            ss_x.copy_from_slice(src_x);
         },
         |(ss_m, ss_x, ct_x, pk_x)| {
             let _ = black_box(xwing_combine(
