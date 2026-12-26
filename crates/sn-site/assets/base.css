@@ -105,7 +105,7 @@
   margin: 0; min-height: 220px; max-height: 420px; overflow: auto;
   padding: 0.75rem 0.85rem; border-radius: var(--sn-r-sm);
   border: 1px solid var(--sn-border); background: var(--sn-panel); color: var(--sn-ink);
-  font-family: var(--sn-font-mono); font-size: 0.78rem; line-height: 1.48; white-space: pre-wrap; word-break: break-word;
+  font-family: var(--sn-font-mono); font-size: 0.84rem; line-height: 1.52; white-space: pre-wrap; word-break: break-word;
 }
 @media (pointer: coarse) {
   .sn-studio-select { min-height: 44px; }
@@ -131,7 +131,7 @@ img, svg { max-width: 100%; height: auto; }
   50% { opacity: 0.45; }
 }
 
-html { font-size: 16px; scroll-padding-top: 84px; background: var(--sn-bg); overflow-x: clip; }
+html { font-size: 16px; scroll-padding-top: 84px; background: var(--sn-bg); overflow-x: clip; font-synthesis: none; }
 [id] { scroll-margin-top: 84px; }
 body {
   margin: 0; min-height: 100vh; background: var(--sn-bg); color: var(--sn-ink);
@@ -648,10 +648,10 @@ code {
   background: var(--sn-elevated); border: 1px solid var(--sn-border); border-radius: 5px;
   padding: 0.06rem 0.32rem; color: var(--sn-ink);
 }
-pre code { background: none; border: 0; padding: 0; font-size: 0.82rem; line-height: 1.54; overflow-wrap: normal; }
+pre code { background: none; border: 0; padding: 0; font-size: 0.86rem; line-height: 1.58; overflow-wrap: normal; }
 .cli-line::before { content: "$ "; color: var(--sn-accent-hi); user-select: none; }
 .cli-cmd { user-select: all; cursor: pointer; }
-.syn-kw { color: var(--sn-syn-kw); font-weight: 600; }
+.syn-kw { color: var(--sn-syn-kw); font-weight: 700; }
 .syn-ty { color: var(--sn-syn-ty); }
 .syn-fn { color: var(--sn-syn-fn); }
 .syn-str { color: var(--sn-syn-str); }
