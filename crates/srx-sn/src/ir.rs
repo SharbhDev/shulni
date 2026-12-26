@@ -1491,6 +1491,17 @@ pub fn lower_and_check_with_config(
         .filter(|ex| ex.attrs.is_allow_secret && !ex.ret_ty.contains_secret())
         .map(|ex| ex.name.clone())
         .collect();
+    let extern_ret_is_secret: BTreeSet<String> = module
+        .externs
+        .iter()
+        .filter(|ex| ex.ret_ty.contains_secret())
+        .map(|ex| ex.name.clone())
+        .collect();
+    let fn_ret_is_secret: BTreeMap<String, bool> = module
+        .functions
+        .iter()
+        .map(|f| (f.name.clone(), f.ret_ty.contains_secret()))
+        .collect();
     let ty_ctx = IrTypeCtx {
         consts_ty,
         struct_fields,
@@ -1498,8 +1509,10 @@ pub fn lower_and_check_with_config(
         tagged_variant_payloads,
         enum_variants,
         extern_rets,
+        extern_ret_is_secret,
         allow_secret_externs,
         fn_rets,
+        fn_ret_is_secret,
         fn_sigs,
         known_types: known_types.clone(),
         profile,
@@ -2851,8 +2864,10 @@ struct IrTypeCtx {
     tagged_variant_payloads: BTreeMap<String, IrTy>,
     enum_variants: BTreeMap<String, Vec<String>>,
     extern_rets: BTreeMap<String, IrTy>,
+    extern_ret_is_secret: BTreeSet<String>,
     allow_secret_externs: BTreeSet<String>,
     fn_rets: BTreeMap<String, IrTy>,
+    fn_ret_is_secret: BTreeMap<String, bool>,
     fn_sigs: BTreeMap<String, (Vec<(IrTy, bool)>, IrTy)>,
     known_types: BTreeSet<String>,
     profile: TargetProfile,
@@ -4511,8 +4526,24 @@ fn expr_contains_secret_inner(
                 || matches!(lookup_local_ty(locals_scope, n), Some(IrTy::SecretHandle))
         }
         Expr::Call { callee, args, .. } => {
-            if allow_ct_eq && (callee == "ct_eq" || ty_ctx.allow_secret_externs.contains(callee)) {
-                return false;
+            if allow_ct_eq {
+                if callee == "ct_eq" || ty_ctx.allow_secret_externs.contains(callee) {
+                    return false;
+                }
+                if let Some(&ret_is_secret) = ty_ctx.fn_ret_is_secret.get(callee) {
+                    return ret_is_secret;
+                }
+                if ty_ctx.extern_ret_is_secret.contains(callee) {
+                    return true;
+                }
+            } else if ty_ctx
+                .fn_ret_is_secret
+                .get(callee)
+                .copied()
+                .unwrap_or(false)
+                || ty_ctx.extern_ret_is_secret.contains(callee)
+            {
+                return true;
             }
             if matches!(
                 ty_ctx.fn_sigs.get(callee).map(|(_, r)| r),
@@ -7401,6 +7432,71 @@ mod tests {
         assert_ne!(
             ir_a.functions[0].body_hash, ir_b.functions[0].body_hash,
             "body_hash must distinguish field paths on indexed assignments"
+        );
+    }
+
+    #[test]
+    fn allows_returning_non_secret_result_of_local_fn_taking_secret() {
+        let ok_src = concat!(
+            "pub fn takes_opt_sec(w: Option<Secret<Bytes>>) -> U64 ! {} {\n",
+            "    1\n",
+            "}\n",
+            "pub fn calls_opt_sec(w: Option<Secret<Bytes>>) -> U64 ! {} {\n",
+            "    takes_opt_sec(w)\n",
+            "}\n",
+        );
+        if let Err(errs) = lower_src(ok_src) {
+            panic!("expected non-secret return of checked helper to pass SN_INV_01: {errs:?}");
+        }
+
+        let bad_wrap_src = concat!(
+            "pub fn leak_some(s: Secret<U64>) -> U64 ! {} {\n",
+            "    Some(s)\n",
+            "}\n",
+        );
+        let wrap_err = match lower_src(bad_wrap_src) {
+            Ok(_) => panic!("expected SN_INV_01 for returning Some(secret)"),
+            Err(errs) => errs,
+        };
+        assert!(
+            wrap_err.iter().any(|d| d.code == "SN_INV_01"),
+            "expected SN_INV_01, got: {wrap_err:?}"
+        );
+
+        let bad_wrapped_fn_ret = concat!(
+            "pub fn make_opt_sec(s: Secret<Bytes>) -> Option<Secret<Bytes>> ! {} {\n",
+            "    Some(s)\n",
+            "}\n",
+            "pub fn leak_opt_sec(s: Secret<Bytes>) -> U64 ! {} {\n",
+            "    make_opt_sec(s)\n",
+            "}\n",
+        );
+        let wrapped_err = match lower_src(bad_wrapped_fn_ret) {
+            Ok(_) => panic!("expected SN_INV_01 for returning Option<Secret<Bytes>> call"),
+            Err(errs) => errs,
+        };
+        assert!(
+            wrapped_err.iter().any(|d| d.code == "SN_INV_01"),
+            "expected SN_INV_01, got: {wrapped_err:?}"
+        );
+
+        let bad_contract = concat!(
+            "pub fn takes_opt_sec(w: Option<Secret<Bytes>>) -> U64 ! {} {\n",
+            "    1\n",
+            "}\n",
+            "pub fn bad_req(w: Option<Secret<Bytes>>, ok: Bool) -> U64 ! {} requires ok else takes_opt_sec(w) {\n",
+            "    1\n",
+            "}\n",
+        );
+        let req_err = match lower_src(bad_contract) {
+            Ok(_) => {
+                panic!("expected SN_INV_01 for requires-else fallback referencing secret param")
+            }
+            Err(errs) => errs,
+        };
+        assert!(
+            req_err.iter().any(|d| d.code == "SN_INV_01"),
+            "expected SN_INV_01, got: {req_err:?}"
         );
     }
 }
