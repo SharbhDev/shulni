@@ -711,8 +711,15 @@ impl<'a> Interp<'a> {
                 ..
             } => {
                 let c = self.eval_expr(cond)?.as_bool().ok_or(Flow::Abort)?;
-                let body = if c { then_body } else { else_body };
-                self.eval_block_val(body)
+                if else_body.is_empty() {
+                    if c {
+                        let _ = self.eval_block_val(then_body)?;
+                    }
+                    Ok(Val::Int(0))
+                } else {
+                    let body = if c { then_body } else { else_body };
+                    self.eval_block_val(body)
+                }
             }
             _ => Err(Flow::Abort),
         }
@@ -727,7 +734,7 @@ impl<'a> Interp<'a> {
         stmts: &[Stmt],
         check_tail_ensures: bool,
     ) -> Result<Val, Flow> {
-        let mut last = Val::Int(0);
+        let mut last: Option<Val> = None;
         let mut shadowed: BTreeMap<String, (Option<Val>, Option<IrTy>)> = BTreeMap::new();
         let mut result: Result<Val, Flow> = Ok(Val::Int(0));
         let mut failed = false;
@@ -774,23 +781,33 @@ impl<'a> Interp<'a> {
                         self.var_tys.remove(name);
                     }
                     self.env.insert(name.clone(), v);
+                    last = None;
                 }
-                _ => match self.exec_stmt(stmt) {
-                    Ok(Some(v)) => last = v,
-                    Ok(None) => {}
-                    Err(f) => {
-                        result = Err(f);
-                        failed = true;
-                        break;
+                _ => {
+                    let is_unit_if = matches!(
+                        stmt,
+                        Stmt::Expr(Expr::If { else_body, .. }) if else_body.is_empty()
+                    );
+                    match self.exec_stmt(stmt) {
+                        Ok(Some(v)) => last = if is_unit_if { None } else { Some(v) },
+                        Ok(None) => last = None,
+                        Err(f) => {
+                            result = Err(f);
+                            failed = true;
+                            break;
+                        }
                     }
-                },
+                }
             }
         }
         if check_tail_ensures && !failed {
             let ret = if self.func.ret_ty == IrTy::Unit {
                 None
             } else {
-                Some(self.coerce_ret_val(last.clone()))
+                let raw = last.clone().unwrap_or_else(|| {
+                    default_val(self.module, &self.func.ret_ty, 0).unwrap_or(Val::Int(0))
+                });
+                Some(self.coerce_ret_val(raw))
             };
             if let Err(f) = self.check_ensures_here(ret.as_ref()) {
                 result = Err(f);
@@ -815,7 +832,11 @@ impl<'a> Interp<'a> {
                 }
             }
         }
-        if failed { result } else { Ok(last) }
+        if failed {
+            result
+        } else {
+            Ok(last.unwrap_or(Val::Int(0)))
+        }
     }
 
     fn exec_stmt(&mut self, stmt: &Stmt) -> Result<Option<Val>, Flow> {
@@ -1810,6 +1831,7 @@ fn build_val_from_model(
     ty: &IrTy,
     path: &str,
     assignments: &BTreeMap<String, i128>,
+    initial_syms: Option<&BTreeMap<String, String>>,
     depth: usize,
 ) -> Option<Val> {
     if depth >= 8 {
@@ -1825,7 +1847,10 @@ fn build_val_from_model(
         | IrTy::I16
         | IrTy::I32
         | IrTy::I64 => {
-            let key = crate::smt2::smt_ident(path);
+            let key = initial_syms
+                .and_then(|m| m.get(path))
+                .cloned()
+                .unwrap_or_else(|| crate::smt2::smt_ident(path));
             let raw = assignments.get(&key).copied().unwrap_or(0);
             interpret_model_int(raw, ty)
         }
@@ -1834,7 +1859,7 @@ fn build_val_from_model(
             Some(Val::Arr(vec![elem; *len]))
         }
         IrTy::Ref { inner, .. } => {
-            build_val_from_model(module, inner, path, assignments, depth + 1)
+            build_val_from_model(module, inner, path, assignments, initial_syms, depth + 1)
         }
         IrTy::Named(sname) => {
             let st = module.structs.iter().find(|s| &s.name == sname)?;
@@ -1843,7 +1868,14 @@ fn build_val_from_model(
                 let fpath = format!("{path}.{}", f.name);
                 map.insert(
                     f.name.clone(),
-                    build_val_from_model(module, &f.ty, &fpath, assignments, depth + 1)?,
+                    build_val_from_model(
+                        module,
+                        &f.ty,
+                        &fpath,
+                        assignments,
+                        initial_syms,
+                        depth + 1,
+                    )?,
                 );
             }
             Some(Val::Struct(map))
@@ -1861,6 +1893,16 @@ pub fn replay_smt_model(
     consts: &BTreeMap<String, i128>,
     assignments: &BTreeMap<String, i128>,
 ) -> Option<FalsificationHit> {
+    replay_smt_model_with_syms(module, func, consts, assignments, None)
+}
+
+pub(crate) fn replay_smt_model_with_syms(
+    module: &ModuleIr,
+    func: &FnIr,
+    consts: &BTreeMap<String, i128>,
+    assignments: &BTreeMap<String, i128>,
+    initial_syms: Option<&BTreeMap<String, String>>,
+) -> Option<FalsificationHit> {
     if crate::analyzer::is_opaque_secret_fn(module, func)
         || !func.declared_effects.is_empty()
         || !func.inferred_effects.is_empty()
@@ -1870,7 +1912,7 @@ pub fn replay_smt_model(
     }
     let mut env = BTreeMap::new();
     for (pname, pty, _) in &func.params {
-        let val = build_val_from_model(module, pty, pname, assignments, 0)?;
+        let val = build_val_from_model(module, pty, pname, assignments, initial_syms, 0)?;
         env.insert(pname.clone(), val);
     }
     let hit = run_one_input(module, func, consts, &env)?;

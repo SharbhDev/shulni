@@ -1272,10 +1272,9 @@ impl<'a> Analyzer<'a> {
                         for m in &cond_muts {
                             self.rebind_mutated_prefix(&mut else_env, m);
                         }
-                        let (t_out, t_exit) =
-                            self.eval_stmts(then_body, then_env, check_tail_return && is_last);
-                        let (e_out, e_exit) =
-                            self.eval_stmts(else_body, else_env, check_tail_return && is_last);
+                        let branch_tail = check_tail_return && is_last && !else_body.is_empty();
+                        let (t_out, t_exit) = self.eval_stmts(then_body, then_env, branch_tail);
+                        let (e_out, e_exit) = self.eval_stmts(else_body, else_env, branch_tail);
                         match (t_exit, e_exit) {
                             (true, true) => {
                                 always_exits = true;

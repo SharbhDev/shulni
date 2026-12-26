@@ -1990,3 +1990,125 @@ pub fn const_u8_shift_ok() -> U64 ! {} {
     );
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_one_arm_if_and_smt_symbol_collision_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+pub struct PairB {
+    b: U64,
+}
+
+pub fn one_arm_if_bad_ensures(flag: Bool) -> U64 ! {} requires flag == true ensures result == 5 {
+    if flag {
+        5
+    }
+}
+
+pub fn safe_sym(xor: U64, rem: U64, a_b: U64, a: PairB, x__v0: U64) -> U64 ! {} requires (xor ^ rem) != 0 && a_b == 0 && a.b > 0 {
+    let x: U64 = xor
+    x = x ^ rem
+    let d: U64 = x + a_b + (a.b - a.b) + (x__v0 - x__v0)
+    100 / d
+}
+
+pub fn bad_sym(xor: U64, a_b: U64, a: PairB) -> U64 ! {} requires xor > 0 && a_b > 0 && (xor ^ a.b) == xor {
+    100 / a.b
+}
+";
+    let smt = sn_verify::emit_source_smt2(
+        "v2_if_sym.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+
+    let if_obls: Vec<_> = smt
+        .obligations
+        .iter()
+        .filter(|o| o.fn_name == "one_arm_if_bad_ensures")
+        .collect();
+    assert!(
+        !if_obls.is_empty(),
+        "expected SMT queries for one_arm_if_bad_ensures"
+    );
+    let if_answers: Vec<_> = if_obls
+        .iter()
+        .map(|o| {
+            sn_verify::cvc5::run_smt2_query(
+                &solver,
+                &o.script,
+                sn_verify::DEFAULT_RLIMIT,
+                sn_verify::DEFAULT_TIMEOUT_MS,
+            )
+        })
+        .collect();
+    assert!(
+        if_answers
+            .iter()
+            .any(|a| matches!(a, sn_verify::SolverAnswer::Sat(_))),
+        "expected Sat for one_arm_if_bad_ensures, got {if_answers:?}"
+    );
+
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver.clone()),
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("v2_if_sym.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+    let safe_f = rep.find_fn("safe_sym").ok_or("missing safe_sym")?;
+    assert_eq!(
+        safe_f.verdict,
+        VerifyVerdict::Proved,
+        "expected safe_sym Proved in V2 despite reserved/colliding symbols, got {safe_f:#?}"
+    );
+
+    let module = srx_sn::check_source_with_profile(
+        "v2_if_sym.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+    )
+    .map_err(|d| format!("check failed: {d:?}"))?;
+    let bad_fn = module
+        .functions
+        .iter()
+        .find(|f| f.name == "bad_sym")
+        .ok_or("missing bad_sym IR")?;
+    let bad_obl = smt
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "bad_sym" && o.kind == sn_verify::ObligationKind::DivZero)
+        .ok_or("missing bad_sym DivZero SMT obligation")?;
+    let synth_unknown = sn_verify::FnAnalysis {
+        verdict: VerifyVerdict::Unknown,
+        proved: 0,
+        refuted: 0,
+        unknown: 1,
+        vacuous: false,
+        cex: String::new(),
+        obligations: vec![sn_verify::ObligationReport {
+            kind: sn_verify::ObligationKind::DivZero,
+            line: bad_obl.line,
+            col: bad_obl.col,
+            status: sn_verify::ObligationStatus::Unknown,
+            detail: "synthetic unknown for V2 replay test".to_owned(),
+        }],
+    };
+    let refined = sn_verify::cvc5::refine_function_with_v2(
+        &module,
+        bad_fn,
+        synth_unknown,
+        &solver,
+        sn_verify::DEFAULT_RLIMIT,
+        sn_verify::DEFAULT_TIMEOUT_MS,
+    );
+    assert_eq!(
+        refined.verdict,
+        VerifyVerdict::Refuted,
+        "expected bad_sym Refuted via V2 model replay with disambiguated syms, got {refined:#?}"
+    );
+    Ok(())
+}

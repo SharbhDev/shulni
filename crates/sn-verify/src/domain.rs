@@ -1085,6 +1085,16 @@ impl RelEnv {
                 }
             }
             BinOp::Ne => {
+                if (!li.is_empty()
+                    && !ri.is_empty()
+                    && li.lo == li.hi
+                    && ri.lo == ri.hi
+                    && li.lo == ri.lo)
+                    || (lpath.is_some() && lpath == rpath)
+                {
+                    self.unreachable = true;
+                    return;
+                }
                 if let (Some(lp), _) = (&lpath, &rpath)
                     && ri.lo == ri.hi
                 {

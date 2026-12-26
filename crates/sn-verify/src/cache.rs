@@ -11,8 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MAX_CACHE_BYTES: u64 = 16 * 1024;
 static CACHE_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-pub const VERIFIER_VERSION: &str = "sn-verify-v1.20";
-pub const VERIFIER_VERSION_V2: &str = "sn-verify-v2.17";
+pub const VERIFIER_VERSION: &str = "sn-verify-v1.21";
+pub const VERIFIER_VERSION_V2: &str = "sn-verify-v2.18";
 
 fn is_valid_cache_key(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))

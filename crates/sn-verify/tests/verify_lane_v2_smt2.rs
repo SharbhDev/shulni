@@ -469,3 +469,38 @@ pub fn vac_div(x: U64) -> U64 ! {} requires x > 10 requires x < 5 {
     );
     Ok(())
 }
+
+#[test]
+fn emit_smt2_escapes_reserved_keywords_and_disambiguates_collisions() -> Result<(), String> {
+    let src = "\
+pub struct PairB {
+    b: U64,
+}
+
+pub fn sym_collide(xor: U64, rem: U64, a_b: U64, a: PairB) -> U64 ! {} requires xor > 0 && rem > 0 && a_b > 0 {
+    let d: U64 = a.b
+    (xor + rem + a_b) / d
+}
+";
+    let report = emit_source_smt2("sym_collide.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("emit_source_smt2 failed: {d:?}"))?;
+    assert_eq!(report.obligations.len(), 1);
+    let script = &report.obligations[0].script;
+    assert_valid_smt2(script);
+    assert!(script.contains("(declare-const sn_xor "), "got:\n{script}");
+    assert!(script.contains("(declare-const sn_rem "), "got:\n{script}");
+    assert!(script.contains("(declare-const a_b "), "got:\n{script}");
+    assert!(script.contains("(declare-const a_b__u0 "), "got:\n{script}");
+    let mut seen = std::collections::BTreeSet::new();
+    for line in script.lines() {
+        if let Some(rest) = line.strip_prefix("(declare-const ")
+            && let Some(sym) = rest.split_whitespace().next()
+        {
+            assert!(
+                seen.insert(sym),
+                "duplicate declare-const {sym} in:\n{script}"
+            );
+        }
+    }
+    Ok(())
+}

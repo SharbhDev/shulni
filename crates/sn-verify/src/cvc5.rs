@@ -431,7 +431,13 @@ pub fn refine_function_with_v2_outcome(
             }
             SolverAnswer::Sat(model) => {
                 saw_non_unavailable = true;
-                if let Some(hit) = falsify::replay_smt_model(module, func, &consts, &model) {
+                if let Some(hit) = falsify::replay_smt_model_with_syms(
+                    module,
+                    func,
+                    &consts,
+                    &model,
+                    Some(&smt_res.initial_syms),
+                ) {
                     for obl in &mut v1.obligations {
                         if obl.status == ObligationStatus::Unknown
                             && (obl.kind.as_str(), obl.line, obl.col) == coord

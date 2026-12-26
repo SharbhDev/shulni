@@ -133,6 +133,8 @@ struct FnCtx {
     asserts: Vec<String>,
     ssa: BTreeMap<String, (String, SmtSort)>,
     var_tys: BTreeMap<String, IrTy>,
+    declared_syms: BTreeSet<String>,
+    initial_syms: BTreeMap<String, String>,
     next_ssa: u32,
     next_fresh: u32,
 }
@@ -144,15 +146,31 @@ impl FnCtx {
             asserts: Vec::new(),
             ssa: BTreeMap::new(),
             var_tys: BTreeMap::new(),
+            declared_syms: BTreeSet::new(),
+            initial_syms: BTreeMap::new(),
             next_ssa: 0,
             next_fresh: 0,
+        }
+    }
+
+    fn alloc_unique_sym(&mut self, base: String) -> String {
+        if self.declared_syms.insert(base.clone()) {
+            return base;
+        }
+        let mut n = 0u32;
+        loop {
+            let cand = format!("{base}__u{n}");
+            if self.declared_syms.insert(cand.clone()) {
+                return cand;
+            }
+            n = n.saturating_add(1);
         }
     }
 
     fn fresh_sym(&mut self, base: &str, sort: SmtSort) -> String {
         let idx = self.next_ssa;
         self.next_ssa = self.next_ssa.saturating_add(1);
-        let sym = format!("{}__v{idx}", smt_ident(base));
+        let sym = self.alloc_unique_sym(format!("{}__v{idx}", smt_ident(base)));
         self.decls
             .push(format!("(declare-const {sym} {})", sort.smt_type()));
         sym
@@ -161,16 +179,17 @@ impl FnCtx {
     fn fresh_anon(&mut self, prefix: &str, sort: SmtSort) -> String {
         let idx = self.next_fresh;
         self.next_fresh = self.next_fresh.saturating_add(1);
-        let sym = format!("sn_{prefix}_{idx}");
+        let sym = self.alloc_unique_sym(format!("sn_{prefix}_{idx}"));
         self.decls
             .push(format!("(declare-const {sym} {})", sort.smt_type()));
         sym
     }
 
     fn declare_initial(&mut self, path: &str, sort: SmtSort) {
-        let sym = smt_ident(path);
+        let sym = self.alloc_unique_sym(smt_ident(path));
         self.decls
             .push(format!("(declare-const {sym} {})", sort.smt_type()));
+        self.initial_syms.insert(path.to_owned(), sym.clone());
         self.ssa.insert(path.to_owned(), (sym, sort));
     }
 
@@ -209,6 +228,7 @@ struct SmtEmitter<'a> {
     skipped_unsupported: usize,
     skipped_coords: BTreeSet<(&'static str, usize, usize)>,
     used_filenames: BTreeMap<String, usize>,
+    initial_syms: BTreeMap<String, String>,
 }
 
 impl<'a> SmtEmitter<'a> {
@@ -235,6 +255,7 @@ impl<'a> SmtEmitter<'a> {
             skipped_unsupported: 0,
             skipped_coords: BTreeSet::new(),
             used_filenames: BTreeMap::new(),
+            initial_syms: BTreeMap::new(),
         }
     }
 
@@ -1476,10 +1497,9 @@ impl<'a> SmtEmitter<'a> {
                         if let Some(ref c) = c_smt {
                             e_ctx.asserts.push(format!("(not {c})"));
                         }
-                        let t_exit =
-                            self.walk_stmts(then_body, &mut t_ctx, check_tail_return && is_last);
-                        let e_exit =
-                            self.walk_stmts(else_body, &mut e_ctx, check_tail_return && is_last);
+                        let branch_tail = check_tail_return && is_last && !else_body.is_empty();
+                        let t_exit = self.walk_stmts(then_body, &mut t_ctx, branch_tail);
+                        let e_exit = self.walk_stmts(else_body, &mut e_ctx, branch_tail);
                         match (t_exit, e_exit) {
                             (true, true) => {
                                 always_exits = true;
@@ -1533,6 +1553,7 @@ impl<'a> SmtEmitter<'a> {
         for (pname, pty, _) in &self.func.params {
             self.declare_ty(&mut ctx, pname, pty, 0);
         }
+        self.initial_syms = ctx.initial_syms.clone();
         for ct in &self.func.contracts {
             if ct.kind != ContractKind::Requires {
                 continue;
@@ -1757,9 +1778,63 @@ pub(crate) fn smt_ident(raw: &str) -> String {
             | "and"
             | "or"
             | "not"
+            | "xor"
+            | "rem"
+            | "abs"
+            | "distinct"
+            | "select"
+            | "store"
+            | "concat"
+            | "extract"
+            | "repeat"
+            | "const"
+            | "lambda"
+            | "Bool"
+            | "Int"
+            | "Real"
+            | "Array"
+            | "BitVec"
+            | "bvnot"
+            | "bvand"
+            | "bvor"
+            | "bvxor"
+            | "bvnand"
+            | "bvnor"
+            | "bvxnor"
+            | "bvneg"
             | "bvadd"
             | "bvsub"
             | "bvmul"
+            | "bvudiv"
+            | "bvurem"
+            | "bvsdiv"
+            | "bvsrem"
+            | "bvsmod"
+            | "bvshl"
+            | "bvlshr"
+            | "bvashr"
+            | "bvcomp"
+            | "bvult"
+            | "bvule"
+            | "bvugt"
+            | "bvuge"
+            | "bvslt"
+            | "bvsle"
+            | "bvsgt"
+            | "bvsge"
+            | "zero_extend"
+            | "sign_extend"
+            | "rotate_left"
+            | "rotate_right"
+            | "to_real"
+            | "to_int"
+            | "is_int"
+            | "DECIMAL"
+            | "HEXADECIMAL"
+            | "BINARY"
+            | "STRING"
+            | "NUMERAL"
+            | "SYMBOL"
             | "ite"
             | "true"
             | "false"
@@ -1773,6 +1848,12 @@ pub(crate) fn smt_ident(raw: &str) -> String {
             | "div"
             | "mod"
             | "check-sat"
+            | "echo"
+            | "exit"
+            | "push"
+            | "pop"
+            | "reset"
+            | "_"
     );
     if out.is_empty() || reserved || out.as_bytes()[0].is_ascii_digit() {
         format!("sn_{out}")
@@ -1799,6 +1880,7 @@ pub(crate) struct FnSmt2Result {
     pub obligations: Vec<Smt2Obligation>,
     pub skipped_unsupported: usize,
     pub skipped_coords: BTreeSet<(&'static str, usize, usize)>,
+    pub initial_syms: BTreeMap<String, String>,
 }
 
 /// Emits `SMT-LIB 2.6` (`QF_BV`) queries for one lowered function.
@@ -1813,6 +1895,7 @@ pub(crate) fn emit_function_smt2(
         obligations: emitter.obligations,
         skipped_unsupported: emitter.skipped_unsupported,
         skipped_coords: emitter.skipped_coords,
+        initial_syms: emitter.initial_syms,
     }
 }
 

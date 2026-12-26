@@ -2245,8 +2245,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.20");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.17");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.21");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.18");
 
     let src = "\
 @trusted_extern
@@ -2416,7 +2416,8 @@ pub fn takes_opt_sec(w: Option<Secret<Bytes>>) -> U64 ! {} {
 }
 
 pub fn calls_opt_sec(w: Option<Secret<Bytes>>) -> U64 ! {} {
-    takes_opt_sec(w)
+    let _x: U64 = takes_opt_sec(w)
+    1
 }
 
 extern fn kem_op(x: U64) -> U64 ! {PqcKem}
@@ -2882,5 +2883,122 @@ pub fn const_bool_ok() -> Bool ! {} ensures result == true {
             "expected {name} Proved, got {f:#?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn v1_one_arm_if_tail_fallthrough_and_ne_contradiction_soundness() -> Result<(), String> {
+    let src = "\
+const M8: U8 = ~0
+
+pub fn one_arm_if_bad_ensures(flag: Bool) -> U64 ! {} requires flag == true ensures result == 5 {
+    if flag {
+        5
+    }
+}
+
+pub fn one_arm_if_ok_fallthrough(flag: Bool) -> U64 ! {} requires flag == true ensures result == 0 {
+    if flag {
+        5
+    }
+}
+
+pub fn one_arm_if_unknown_fallthrough(flag: Bool, x: U64) -> U64 ! {} requires flag == true ensures result == x * 0 {
+    if flag {
+        5
+    }
+}
+
+fn one_arm_if_helper(flag: Bool) -> U64 ! {} requires flag == true {
+    if flag {
+        5
+    }
+}
+
+pub fn one_arm_if_summary_div(flag: Bool) -> U64 ! {} requires flag == true {
+    100 / one_arm_if_helper(flag)
+}
+
+pub fn after_expr_let_fallthrough_bad(x: U64) -> U64 ! {} ensures result == 5 {
+    5
+    let _y: U64 = x
+}
+
+pub fn after_expr_let_fallthrough_ok(x: U64) -> U64 ! {} ensures result == 0 {
+    5
+    let _y: U64 = x
+}
+
+pub fn after_expr_let_fallthrough_unknown(x: U64) -> U64 ! {} ensures result == x - x {
+    5
+    let _y: U64 = x
+}
+
+pub fn const_ne_proved() -> U64 ! {} ensures M8 == 255 {
+    0
+}
+
+pub fn reflexive_eq_proved(x: U64) -> U64 ! {} ensures x == x {
+    x
+}
+
+pub fn reflexive_ne_vacuous(x: U64) -> U64 ! {} requires x != x {
+    10 / 0
+}
+";
+    let rep = verify_source("if_fallthrough_ne.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in ["one_arm_if_bad_ensures", "after_expr_let_fallthrough_bad"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted, got {f:#?}"
+        );
+    }
+
+    for name in [
+        "one_arm_if_ok_fallthrough",
+        "after_expr_let_fallthrough_ok",
+        "const_ne_proved",
+        "reflexive_eq_proved",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved, got {f:#?}"
+        );
+    }
+
+    for name in [
+        "one_arm_if_unknown_fallthrough",
+        "after_expr_let_fallthrough_unknown",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "falsifier must not falsely refute {name}, got {f:#?}"
+        );
+    }
+
+    let sum_div = rep
+        .find_fn("one_arm_if_summary_div")
+        .ok_or("missing one_arm_if_summary_div")?;
+    assert_ne!(
+        sum_div.verdict,
+        VerifyVerdict::Proved,
+        "one_arm_if_summary_div must not be proved, got {sum_div:#?}"
+    );
+
+    let vac = rep
+        .find_fn("reflexive_ne_vacuous")
+        .ok_or("missing reflexive_ne_vacuous")?;
+    assert!(
+        vac.vacuous,
+        "expected reflexive_ne_vacuous vacuous=true, got {vac:#?}"
+    );
     Ok(())
 }
