@@ -259,6 +259,21 @@ Run 11 measured commits `438a328` and `4fda9ac` on `shulni` `f619a4d` with `llam
 * **Run 11 exact diagnostic counts:** `48` `[IR_UNKNOWN_IDENT]`, `20` `[IR_UNKNOWN_FN]`, `18` `[IR_UNKNOWN_TYPE]`, `7` `[MOD_UNRESOLVED]`, `6` `[SYN_EXPECTED]`, `4` `[MOD_NOT_FOUND]`, `3` `[SN_INV_01]`, `2` `[SYN_IDENT]`, and `1` each of `[SYN_EXPR]`, `[SN_MEM_02]`, `[LEX_INT_RANGE]`, `[IR_CALL_ARITY]`, `[IR_BOOL_TO_INT]`, `[GEN_UNRESOLVED_TYPE]`.
 * **Recommended fix before Run 12:** Remove explicit forbidden identifiers (`Unit`, `unimplemented`, `Entropy::fill`, `Bytes::new`) from negative `NEVER` lists in `guide.rs`. Use short positive examples only.
 
-## 16. Follow-Up Actions
+## 16. Run 12: Positive-Only `G15` Rules and Aligned `GBNF` v6 (`14B`)
+
+Run 12 replaced `NEVER` lists in `STDLIB_INDEX_PREFIX` with positive-only rules and used `7396872` `GBNF` (`ns-expr`, `struct-path`, and Handle-only `method-suffix`). It also compacted `guide:reactor` to fit the `400`-token ceiling after `b03c799`. All `90` trials ran on `llama-server 1.2.0` (`build 13368`) with `over_budget_turns = 0`.
+
+* **Updated exact `14B` BPE budgets (`12/12` pass):** `stdlib-index = 1,493 / 2,000` (`74.7%`, `-101` vs Run 11), `guide:reactor = 384 / 400` (`379` during Run 12; `+5` after restoring full `reactor_submit_io` signature for conformance, down from `452 / 400`), `crypto-index-slice = 174 / 260`, other guide cards `126` to `331 / 400`, `blood-guide-card = 208 / 400`.
+
+| Model / Arm (Compiler, Backend) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `shulni_with_guide_pull` (`srx-sn`, GBNF v6) | `90` | `83.33%` / `84.44%` | `34.62%` / `35.90%` | `35.56%` `[18.89%, 52.22%]` | `37.78%` `[21.11%, 54.44%]` | `20.00%` / `20.00%` | `2,556` | `2,221.2 s` |
+
+* **Priming hallucinations eliminated:** Removing `NEVER` literal lists cut total `IR_UNKNOWN_*` errors from `86` (Run 11) to `29` (`-66.3%`). `[IR_UNKNOWN_IDENT]` fell `48` to `12` (`-75.0%`), `[IR_UNKNOWN_FN]` fell `20` to `6` (`-70.0%`), and `[IR_UNKNOWN_TYPE]` fell `18` to `11` (`-38.9%`). `unimplemented` (`6`), `Entropy::fill` (`3`), `Bytes::new` (`2`), `[SN_INV_01]` (`3`), `[SN_MEM_02]` (`1`), and `[IR_BAD_METHOD]` all hit `0`. Verifier `pass@repair` recovered to `84.44%` (`+2.22 pp` vs Run 11).
+* **Import regression root cause:** Dropping `"Standalone .sn files need no use"` pushed `14B` to emit `use` paths on `pqc_opacity` (`80.00%` -> `20.00%`). `[MOD_NOT_FOUND]` rose `4` to `21` (`12` `CryptoSuite::*` variants), and `[MOD_UNRESOLVED]` rose `7` to `15` (`ct_eq`, `PqcKem`, `Entropy`, `Handle`). Combined `pass@repair` settled at `37.78%` (`-3.33 pp` vs Run 11 `41.11%`, `-14.44 pp` vs Run 10 `52.22%`).
+* **Run 12 exact diagnostic counts:** `21` `[MOD_NOT_FOUND]`, `15` `[MOD_UNRESOLVED]`, `12` `[IR_UNKNOWN_IDENT]`, `11` `[IR_UNKNOWN_TYPE]`, `9` `[SYN_EXPECTED]`, `6` `[IR_UNKNOWN_FN]`, `2` `[SN_CONTRACT_FALLBACK_TYPE]`, and `1` each of `[SYN_IDENT]`, `[SYN_EXPR]`, `[IR_CALL_ARITY]`, `[CONTRACT_UNBOUND_IDENT]`, `[CONTRACT_NOT_BOOL]`.
+* **Next step (Run 13):** Keep the positive-only `guide.rs` rules (`-66.3%` `IR_UNKNOWN_*`) and restore `"Standalone .sn files need no use"` at the front of `imports_rule`.
+
+## 17. Follow-Up Actions
 
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.

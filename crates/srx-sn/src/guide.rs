@@ -44,14 +44,14 @@ rules:
   pure_fn: \"pub fn add(x: U32, y: U32) -> U32 ! {} { x + y }\"
   effect_fn: \"@no_trap pub fn read_id(fd: U32) -> U32 ! {Io} requires fd > 0 else 0 ensures result >= 0 { fd }\"
   effect_rule: \"Use ! {} for pure fns; inside ! {...} ONLY list from [Alloc, BlockFfi, Entropy, Io, PqcKem, PqcSign, Task, Timer], then write { body }\"
-  borrows_rule: \"Yielding fns (! {Io|Timer|Task|BlockFfi}) CANNOT take &T or &mut T params (SN-MEM-02); keep borrow helpers pure (! {}) or pass values/Handle<T>\"
-  bindings_rule: \"Variables are mutable by default: write let x: U64 = 0, NEVER let mut x = 0\"
-  unit_rule: \"Unit is a type only, NEVER a value expression (never write Ok(Unit) or return Unit); use Result<U32, E> with Ok(0), or empty body / return for -> Unit\"
-  contracts_rule: \"requires/ensures predicates MUST be pure expressions (operators/fields/idents only; NEVER call functions or methods inside requires/ensures)\"
-  extern_rule: \"extern fn declarations have NO { body }; @allow_secret is valid ONLY on bodyless extern fn\"
-  imports_rule: \"Standalone .sn files need no use; import EXACT item paths one per line (use sn_base::math::trap_add_u64, NEVER module paths like use sn_base::math or use sn_sys::spsc); NEVER import builtins (Secret, Handle, Bytes) or invent println, drop, Handle::invalid, Task::yield_now, Entropy::fill, ArenaSlice::new, Bytes::new, unimplemented\"
-  types_rule: \"ArenaSlice, FrameArena, SlabPool are non-generic builtins; declare other custom struct/enum/const locally or import via use; NEVER write () or (A, B) tuples (use Unit); NEVER write [T] or &[T] (use [T; N] or ArenaSlice); NEVER write 'as' casts or lowercase types (u8/u32/bool)\"
-  methods_rule: \"Only Handle<T> has methods (.index(), .generation(), .is_valid()); use free functions or match, NEVER .len(), .is_ok(), .is_err(), .unwrap()\"
+  borrows_rule: \"Keep &T and &mut T params on pure (! {}) fns; yielding fns (! {Io|Timer|Task|BlockFfi}) take values or Handle<T> (SN-MEM-02)\"
+  bindings_rule: \"All let bindings are mutable by default: write let x: U64 = 0\"
+  unit_rule: \"For -> Unit fns use an empty body or bare return; for fallible status return Result<U32, E> with Ok(0)\"
+  contracts_rule: \"Write pure operator, field, and ident expressions inside requires and ensures\"
+  extern_rule: \"Declare bodyless extern fn signatures; place @allow_secret only on extern fn\"
+  imports_rule: \"Import every stdlib type or fn you name by exact item path one per line (e.g. use sn_base::math::trap_add_u64); builtins (Unit, Bool, U8..U64, I8..I64, F32, F64, Str, Bytes, Option, Result, Handle, Secret, ct_eq, ArenaSlice, FrameArena, SlabPool, LockGuard) need no use\"
+  types_rule: \"Declare small local struct/enum/const helpers when not importing from stdlib; use Unit, [T; N], ArenaSlice, and uppercase primitives\"
+  methods_rule: \"Use free functions or match; only Handle<T> has .index(), .generation(), and .is_valid()\"
   no_trap_rule: \"Mark a fn @no_trap ONLY when every callee is also @no_trap (omit @no_trap when calling extern or helper fns)\"
   brevity_rule: \"Keep implementations short and self-contained; declare small local struct/enum helpers when no listed stdlib item matches\"
   forbidden: [async, await, unsafe, macro, dyn, yield, goto, setjmp]
@@ -974,8 +974,9 @@ schema_version: 1
 topic: reactor
 crate: sn-sys
 summary: \"Tickless CoreReactor16 and partitioned Net/Fs/Db BlockFfiPools (G12).\"
-apis: [\"PERIODIC_IDLE_TIMERS: U32\", \"SQPOLL_ENABLED: Bool\", \"block_pools_new(U32,U32,U32)->BlockFfiPools\", \"block_pools_acquire(&mut BlockFfiPools, BlockPoolKind)->Result<U32,ReactorError>\", \"block_pools_release(&mut BlockFfiPools, BlockPoolKind)\", \"reactor_new(U32, IdleWaitMode)->CoreReactor16\", \"reactor_submit_io(&mut CoreReactor16, U32)->Result<Handle<U64>,ReactorError>\", \"reactor_cancel_io(&mut CoreReactor16, Handle<U64>, U64, U64)\", \"reactor_complete_io(&mut CoreReactor16, Handle<U64>)\", \"reactor_sweep_stuck_drains(&mut CoreReactor16, U64, &mut [U32;16])->U32\", \"reactor_sweep_stuck_drains_capped(&mut CoreReactor16, U64, &mut [U32;16], U32)->U32\", \"reactor_complete_escalated_fd(&mut CoreReactor16, U32)->U32\", \"reactor_escalated_count(&CoreReactor16)->U32\", \"reactor_has_unreported_escalations(&CoreReactor16)->Bool\"]
-variants: \"IdleWaitMode(WfiWfeTickless|EpollKqueueIocpWait); BlockPoolKind(Net|Fs|Db)\"
+apis: [\"PERIODIC_IDLE_TIMERS:U32\", \"SQPOLL_ENABLED:Bool\", \"block_pools_new(U32,U32,U32)->BlockFfiPools\", \"block_pools_acquire(&mut P,BlockPoolKind)->Result<U32,ReactorError>\", \"block_pools_release(&mut P,BlockPoolKind)\", \"reactor_new(U32,IdleWaitMode)->CoreReactor16\", \"reactor_submit_io(&mut CoreReactor16, U32)->Result<Handle<U64>,ReactorError>\", \"reactor_cancel_io(&mut R,Handle<U64>,U64,U64)\", \"reactor_complete_io(&mut R,Handle<U64>)\", \"reactor_sweep_stuck_drains(&mut R,U64,&mut [U32;16])->U32\"]
+extra: \"reactor_sweep_stuck_drains_capped(+max), reactor_complete_escalated_fd(fd), reactor_escalated_count(), reactor_has_unreported_escalations()->Bool\"
+variants: \"P=BlockFfiPools; R=CoreReactor16; IdleWaitMode(WfiWfeTickless|EpollKqueueIocpWait); BlockPoolKind(Net|Fs|Db)\"
 example: |
   use sn_sys::reactor::IdleWaitMode
   use sn_sys::reactor::reactor_new
