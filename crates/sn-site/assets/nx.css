@@ -574,7 +574,7 @@
   }
 }
 
-/* Morph Fidelity Hooks (F0 Wireframe, F4 Glass) */
+/* Morph Fidelity Hooks (F0 Wireframe, F4 Layered, F5 Optical Glass) */
 :root:has(#morph-f0:checked) .nx-stepper,
 :root:has(#morph-f0:checked) .nx-compare,
 :root:has(#morph-f0:checked) .nx-bento-card,
@@ -585,10 +585,24 @@
   box-shadow: none;
 }
 
+@media (prefers-reduced-motion: no-preference) and (prefers-contrast: no-preference) {
+  :root:has(#morph-auto:checked) .nx-stepper,
+  :root:has(#morph-auto:checked) .nx-compare,
+  :root:has(#morph-auto:checked) .nx-bento-card,
+  :root:has(#morph-auto:checked) .nx-gauge-card {
+    -webkit-backdrop-filter: blur(12px) saturate(145%);
+    backdrop-filter: blur(12px) saturate(145%);
+  }
+}
+
 :root:has(#morph-f4:checked) .nx-stepper,
 :root:has(#morph-f4:checked) .nx-compare,
 :root:has(#morph-f4:checked) .nx-bento-card,
-:root:has(#morph-f4:checked) .nx-gauge-card {
+:root:has(#morph-f4:checked) .nx-gauge-card,
+:root:has(#morph-f5:checked) .nx-stepper,
+:root:has(#morph-f5:checked) .nx-compare,
+:root:has(#morph-f5:checked) .nx-bento-card,
+:root:has(#morph-f5:checked) .nx-gauge-card {
   -webkit-backdrop-filter: blur(14px) saturate(145%);
   backdrop-filter: blur(14px) saturate(145%);
 }
