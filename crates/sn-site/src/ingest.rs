@@ -181,6 +181,7 @@ pub struct SiteData {
     pub g2: G2Manifest,
     pub crates: Vec<CrateSummary>,
     pub docs: Vec<DocPage>,
+    pub quickstart_md: Option<String>,
     pub stdlib_index_yaml: String,
     pub stdlib_index_tokens: usize,
     pub ebnf_grammar: String,
@@ -262,6 +263,15 @@ pub fn ingest_repo(repo_root: &Path) -> Result<SiteData, SiteError> {
         format!("{license} License ({})", license_exceptions.join(", "))
     };
     let docs = collect_docs(repo_root)?;
+    let quickstart_path = repo_root.join("learn/quickstart.md");
+    let quickstart_md = if is_real_file(&quickstart_path) {
+        Some(read_regular_utf8_capped(
+            &quickstart_path,
+            MAX_INGEST_BYTES,
+        )?)
+    } else {
+        None
+    };
 
     Ok(SiteData {
         version,
@@ -277,6 +287,7 @@ pub fn ingest_repo(repo_root: &Path) -> Result<SiteData, SiteError> {
         g2,
         crates,
         docs,
+        quickstart_md,
         stdlib_index_yaml,
         stdlib_index_tokens,
         ebnf_grammar,
@@ -649,6 +660,13 @@ fn collect_docs(repo_root: &Path) -> Result<Vec<DocPage>, SiteError> {
             "features/wishlist.md",
         ),
         (
+            "learn/intern",
+            "Intern Onboarding Guide",
+            "Learn",
+            "Repository layout, fork or portable worktree setup, hooks, and DCO commits.",
+            "learn/intern.md",
+        ),
+        (
             "learn/developer",
             "Developer Handbook",
             "Learn",
@@ -661,6 +679,13 @@ fn collect_docs(repo_root: &Path) -> Result<Vec<DocPage>, SiteError> {
             "Learn",
             "ModuleSeam, FoundationBridge, Backend Tier 1/2/3, and SN-INV-01 boundaries.",
             "learn/architect.md",
+        ),
+        (
+            "learn/manager",
+            "Engineering Manager Guide",
+            "Learn",
+            "Dual-gate governance, plan DAG, DEFERRED.md, GTM KPIs, and Apache-2.0 policy.",
+            "learn/manager.md",
         ),
         (
             "scripts/readme",

@@ -1,10 +1,10 @@
 # Shulni Engineering and Product Manager Guide
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex Jatasra
 * **Version:** `0.0.1`
 * **Status:** Active Canon
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Roadmap](../design/roadmap.md) | [GTM Strategy](../design/gtm.md) | [Plan Dashboard](../plan/README.md) | [Deferred Register](../DEFERRED.md)
+* **References:** [Learn Index](./README.md) | [CONTRIBUTING](../CONTRIBUTING.md) | [Roadmap](../design/roadmap.md) | [GTM Strategy](../design/gtm.md) | [Plan Dashboard](../plan/README.md) | [Deferred Register](../DEFERRED.md)
 
 This guide tracks governance, delivery risk, licensing compliance, and phase-exit KPIs for **Shulni (`sn` / `.sn`)**.
 
@@ -25,7 +25,8 @@ This guide tracks governance, delivery risk, licensing compliance, and phase-exi
 
 ## 3. Supply-Chain and License Guardrails
 
-* Core code stays `MIT` (`LICENSE`).
+* Core code stays `Apache-2.0` (`LICENSE`; `sn-base` uses `Apache-2.0 WITH LLVM-exception`).
+* Accept external pull requests with DCO 1.1 `Signed-off-by:` trailers (zero CLA). Maintainers SSH-sign commits on `main` and release tags.
 * Allowed dependency SPDX expressions: `MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Unlicense`, `CC0-1.0`, `Apache-2.0 WITH LLVM-exception`.
 * Reject copyleft (`GPL`, `AGPL`, `LGPL`, `MPL`, `EPL`) and source-available (`Relaxed SSPL`, `BSL`, `FSL`, `ELv2`) compiler dependencies.
 * Enforce `deny.toml` and `about.toml` in CI on every workspace and excluded crate.

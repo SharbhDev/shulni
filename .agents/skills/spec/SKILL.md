@@ -1,7 +1,6 @@
 ---
 name: spec
 description: "Draft or update a Shulni specification, ADR, or grammar rule with cold checks."
-disable-model-invocation: true
 ---
 
 Update `specs/` and `adr/` together when grammar, IR, ABI, or backend contracts change.

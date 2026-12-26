@@ -1,16 +1,9 @@
 {
   "hooks": {
-    "BeforeTool": [
+    "PreToolUse": [
       {
-        "matcher": "^(?:run_shell_command|write_file|replace|edit_file)$",
-        "hooks": [
-          {
-            "type": "command",
-            "name": "sharbh-flow-guard",
-            "command": "cargo xtask flow hook-guard --runtime gemini",
-            "timeout": 15000
-          }
-        ]
+        "matcher": "run_command|write_file|edit_file",
+        "hooks": [{"type": "command", "command": "cargo xtask hook pre-tool"}]
       }
     ]
   }

@@ -1,7 +1,6 @@
 ---
 name: map
 description: "Map Shulni crates, .sn wave modules, .srx/gates.yaml, and plan/ DAG dependencies."
-disable-model-invocation: true
 ---
 
 Inspect `Cargo.toml`, `crates/`, `plan/README.md`, and `.srx/gates.yaml`.

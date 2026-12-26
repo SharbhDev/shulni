@@ -4,7 +4,7 @@ use crate::drills::{Drill, render_drill_page};
 use crate::error::SiteError;
 use crate::highlight::highlight_code;
 use crate::ingest::{DocPage, SiteData};
-use crate::markdown::{html_escape, render_markdown_doc};
+use crate::markdown::{RenderedDoc, html_escape, render_markdown_doc};
 use crate::theme::icon;
 use crate::waves::{CompiledWaveModule, WaveBundle};
 use std::collections::BTreeMap;
@@ -468,8 +468,11 @@ fn build_route_map(docs: &[DocPage]) -> BTreeMap<String, String> {
         .or_insert_with(|| "/docs/".to_owned());
     map.entry("features/README.md".to_owned())
         .or_insert_with(|| "/docs/features/freeze/".to_owned());
-    map.entry("learn/README.md".to_owned())
-        .or_insert_with(|| "/docs/learn/developer/".to_owned());
+    map.insert("learn/README.md".to_owned(), "/learn/".to_owned());
+    map.insert(
+        "learn/quickstart.md".to_owned(),
+        "/learn/quickstart/".to_owned(),
+    );
     map.entry("research/README.md".to_owned())
         .or_insert_with(|| "/docs/".to_owned());
     map.insert(".srx/gates.yaml".to_owned(), "/gates/".to_owned());
@@ -668,14 +671,31 @@ pub fn emit_site(
         insert(&route, &doc.title, &doc.summary, &body);
     }
 
-    // Learn hub + Live Compiler Studio (/learn/studio/) + pure-CSS drill / scoped WebGL2 arcade routes
+    // Learn hub + Quickstart (/learn/quickstart/) + Live Compiler Studio (/learn/studio/) + pure-CSS drill / scoped WebGL2 arcade routes
     let href_fn = |r: &str| resolver.href(r);
     insert(
         "/learn/",
         "Interactive Labs and Zero-JS Drills",
-        "Live Rust-WASM Shulni compiler studio, WebGL2 games, and pure-CSS drills for Shulni.",
+        "Five-minute onboarding quickstart, role guides, live Rust-WASM Shulni compiler studio, WebGL2 games, and pure-CSS drills.",
         &render_learn_hub(drills, arcade_enabled, island_enabled, resolver),
     );
+    if let Some(quickstart_md) = &data.quickstart_md {
+        let rendered = render_markdown_doc(
+            quickstart_md,
+            &resolver.base_path,
+            Some("learn"),
+            &route_map,
+            &resolver.asset_versions,
+            &data.brand_dims,
+        );
+        let body = render_learn_quickstart(&rendered, resolver);
+        insert(
+            "/learn/quickstart/",
+            "Five-Minute Quickstart",
+            "Check crates/srx-sn/probes/blood/main.sn locally with stable Rust and zero external tools.",
+            &body,
+        );
+    }
     {
         let studio_body = render_studio_page(bundle, island.is_some(), resolver);
         if let Some(assets) = island
@@ -2911,10 +2931,25 @@ fn render_learn_hub(
 <div class=\"eyebrow\">{} {count} SHULNI INTERACTIVE LABS &middot; {total_rounds} ROUNDS</div>\n\
 <h1>Learn Shulni by Compiler Rule</h1>\n\
 <p class=\"lead\">{lead}</p>\n\
+<section class=\"onboarding-doors\">\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">FIVE-MINUTE ONBOARDING &middot; 0 B JS</div><h2>Three Entry Doors</h2></div></div>\n\
+<div class=\"grid grid-2\">\n\
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">DOOR 1 &middot; FIRST RUN</div><h3>Five-Minute Quickstart</h3><p class=\"muted\">Run <code>srx-sn check</code> on the blood probe, stdlib verifier, and tests with zero external tools.</p></div><span class=\"card-foot\">/learn/quickstart/</span></a>\n\
+<a class=\"card-link\" href=\"https://github.com/SharbhDev/shulni/blob/main/.agents/doors/start.md\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">DOOR 2 &middot; START WORK</div><h3>/start Front-Door</h3><p class=\"muted\">Open a fork branch or portable worktree, install local hooks, and run baseline checks.</p></div><span class=\"card-foot\">.agents/doors/start.md</span></a>\n\
+<a class=\"card-link\" href=\"https://github.com/SharbhDev/shulni/blob/main/.agents/doors/land.md\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">DOOR 3 &middot; LAND WORK</div><h3>/land Front-Door</h3><p class=\"muted\">Run path-scoped checks, add a DCO 1.1 trailer, rebase onto origin/main, and push cleanly.</p></div><span class=\"card-foot\">.agents/doors/land.md</span></a>\n\
+<a class=\"card-link\" href=\"https://github.com/SharbhDev/shulni/blob/main/CONTRIBUTING.md\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">CONTRIBUTING</div><h3>Fork &amp; Signing Policy</h3><p class=\"muted\">DCO 1.1 trailers, optional fork SSH signing, and maintainer enforcement on main.</p></div><span class=\"card-foot\">CONTRIBUTING.md</span></a>\n\
+</div>\n\
+<p class=\"muted\">Role guides: <a href=\"{}\">Intern</a> &middot; <a href=\"{}\">Developer</a> &middot; <a href=\"{}\">Architect</a> &middot; <a href=\"{}\">Manager</a></p>\n\
+</section>\n\
 <div class=\"grid grid-2\">\n\
 {studio_card}{flagship_cards}",
         resolver.href("/"),
         icon("compass"),
+        resolver.href("/learn/quickstart/"),
+        resolver.href("/docs/learn/intern/"),
+        resolver.href("/docs/learn/developer/"),
+        resolver.href("/docs/learn/architect/"),
+        resolver.href("/docs/learn/manager/"),
     );
     for d in drills {
         let foot = match d.slug.as_str() {
@@ -2950,12 +2985,28 @@ fn render_learn_hub(
 <div class=\"grid grid-2\">\n\
 <a class=\"card-link\" href=\"https://sharbh.dev/learn/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">SHARBH ADE &middot; sr / srx</div><h3>6 Sharbh ADE Games</h3><p class=\"muted\">Play CEDAR: BREACH, UNDO: REWIND, TOKENS: CRUSH, LATTICE: TRISHULA, SWARM: REFINERY, and VOICE: GUARD.</p></div><span class=\"card-foot\">sharbh.dev/learn/play/</span></a>\n\
 <a class=\"card-link\" href=\"https://prangri.dev/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI TOOLKIT &middot; pn</div><h3>6 Prangri Toolkit Games</h3><p class=\"muted\">Play CAPSULE: OCCLUDE, TILE: PACER, PALETTE: G13, SEAM: FAILOVER, GLYPH: ATLAS, and FOCUS: LOCK.</p></div><span class=\"card-foot\">prangri.dev/play/</span></a>\n\
+<a class=\"card-link\" href=\"https://sharbh.dev/learn/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">SHARBH LEARN HUB &middot; sr / srx</div><h3>Sharbh Onboarding Hub</h3><p class=\"muted\">Five-minute quickstart, role guides, and contributor workflow for the ADE.</p></div><span class=\"card-foot\">sharbh.dev/learn/</span></a>\n\
+<a class=\"card-link\" href=\"https://prangri.dev/learn/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI LEARN HUB &middot; pn</div><h3>Prangri Onboarding Hub</h3><p class=\"muted\">Five-minute quickstart, role guides, and contributor workflow for the UI toolkit.</p></div><span class=\"card-foot\">prangri.dev/learn/</span></a>\n\
 </div>\n\
 <div class=\"card\"><div class=\"eyebrow\">TRIKA 3D TOWER DEFENSE TRIAD</div>\
 <p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/bastion/\" rel=\"noopener noreferrer\">Cyber Bastion (Sharbh)</a> &middot; <a href=\"{citadel_href}\">Alloy Citadel (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/beacon/\" rel=\"noopener noreferrer\">Prism Beacon (Prangri)</a></p></div>\n\
 </section>\n",
     ));
     s
+}
+
+fn render_learn_quickstart(rendered: &RenderedDoc, resolver: &UrlResolver) -> String {
+    format!(
+        "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / <a href=\"{}\">Learn</a> / Quickstart</p>\n\
+<article class=\"doc-article\">\n\
+<div class=\"doc-meta-bar\">\
+<span class=\"status-pill status-pill--accent\">Onboarding</span>\
+<span>Source: <a href=\"https://github.com/SharbhDev/shulni/blob/main/learn/quickstart.md\" rel=\"noopener noreferrer\"><code>learn/quickstart.md</code></a></span>\
+</div>\n{}\n</article>\n",
+        html_escape(&resolver.href("/")),
+        html_escape(&resolver.href("/learn/")),
+        rendered.html,
+    )
 }
 
 fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget) -> String {
@@ -3297,7 +3348,7 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
 fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
     let m = &data.messaging;
     let mut s = format!(
-        "# Shulni (.sn)\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Runtime\nDocumentation and core routes run under script-src 'self' with only the SRI-pinned assets/prefs.js helper (<= 1 KiB gzip). /learn/studio/ and six arcade routes under /learn/ load SRI-pinned WASM on shulni.dev.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Live Compiler Studio (WASM)]({})\n- [Morph Fidelity Showcase]({})\n- [Docs Hub]({})\n",
+        "# Shulni (.sn)\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Runtime\nDocumentation and core routes run under script-src 'self' with only the SRI-pinned assets/prefs.js helper (<= 1 KiB gzip). /learn/studio/ and six arcade routes under /learn/ load SRI-pinned WASM on shulni.dev.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Five-Minute Quickstart]({})\n- [Live Compiler Studio (WASM)]({})\n- [Morph Fidelity Showcase]({})\n- [Docs Hub]({})\n",
         m.meta_description,
         data.version,
         m.maturity,
@@ -3311,6 +3362,7 @@ fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
         resolver.canonical("/reference/"),
         resolver.canonical("/gates/"),
         resolver.canonical("/learn/"),
+        resolver.canonical("/learn/quickstart/"),
         resolver.canonical("/learn/studio/"),
         resolver.canonical("/showcase/"),
         resolver.canonical("/docs/"),

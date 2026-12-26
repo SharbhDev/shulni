@@ -1,10 +1,10 @@
 # Shulni Systems Architect Guide
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex Jatasra
 * **Version:** `0.0.1`
 * **Status:** Active Canon
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Architecture](../design/shulni.md) | [ABI Spec](../specs/abi.md) | [WASM Spec](../specs/wasm.md) | [ADR Index](../adr/README.md)
+* **References:** [Learn Index](./README.md) | [CONTRIBUTING](../CONTRIBUTING.md) | [Architecture](../design/shulni.md) | [ABI Spec](../specs/abi.md) | [WASM Spec](../specs/wasm.md) | [ADR Index](../adr/README.md)
 
 This guide defines the architectural seams connecting **Shulni (`sn`)**, **Prangri (`pn`)**, **Sharbh (`srx`)**, and audited Rust `Foundation` crates.
 

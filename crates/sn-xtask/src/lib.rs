@@ -1,6 +1,7 @@
 //! Zero-dependency pure-Rust repository automation for Shulni (`sn` / `.sn`).
 
 pub mod agents;
+pub mod agents_core;
 pub mod bench;
 pub mod changelog;
 pub mod docs;

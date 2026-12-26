@@ -2,14 +2,8 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "cargo xtask flow hook-guard --runtime claude",
-            "timeout": 15
-          }
-        ]
+        "matcher": "Bash|Write|Edit",
+        "hooks": [{"type": "command", "command": "cargo xtask hook pre-tool"}]
       }
     ]
   }

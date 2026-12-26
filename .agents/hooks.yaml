@@ -3,5 +3,5 @@ shulni-flow:
     - matcher: "run_command|write_file|edit_file"
       hooks:
         - type: command
-          command: "srx-flow hook-guard --runtime antigravity"
+          command: "cargo xtask hook pre-tool"
           timeout: 15

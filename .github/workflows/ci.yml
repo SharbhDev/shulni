@@ -296,6 +296,42 @@ jobs:
           command-arguments: ""
           manifest-path: crates/sn-flagship-sys/Cargo.toml
 
+  external-fork-smoke:
+    name: external-fork-smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates/sn-xtask
+
+      - name: Verify zero-srx-flow onboarding and DCO hook behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          EMPTY_HOME="$(mktemp -d)"
+          trap 'rm -rf "$EMPTY_HOME"' EXIT
+          unset SRX_FLOW_BIN
+          export HOME="$EMPTY_HOME"
+          git config user.name "External Contributor"
+          git config user.email "contributor@example.com"
+          git config commit.gpgsign false
+          cargo xtask install-hooks
+          cargo xtask agents check
+          printf '\nSmoke test line.\n' >> learn/quickstart.md
+          git add learn/quickstart.md
+          if git commit -m "chore: verify missing dco fails"; then
+            echo "ERROR: commit without Signed-off-by unexpectedly passed."
+            exit 1
+          fi
+          git commit -s -m "chore: external fork smoke"
+
   provenance:
     uses: SharbhDev/.github/.github/workflows/reusable-provenance.yml@ffc26e74fa6d570e52529342db88d10bce91585e # reusable-provenance
     with:

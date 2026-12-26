@@ -1,17 +1,6 @@
 {
   "version": 1,
   "hooks": {
-    "preToolUse": [
-      {
-        "command": "cargo xtask flow hook-guard --runtime cursor",
-        "timeout": 15
-      }
-    ],
-    "beforeShellExecution": [
-      {
-        "command": "cargo xtask flow hook-guard --runtime cursor",
-        "timeout": 15
-      }
-    ]
+    "preToolUse": [{"command": "cargo xtask hook pre-tool"}]
   }
 }

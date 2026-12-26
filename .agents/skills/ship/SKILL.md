@@ -1,7 +1,6 @@
 ---
 name: ship
 description: "Select the next ready plan/ task, implement, verify, and update the DAG."
-disable-model-invocation: true
 ---
 
 Check `plan/README.md` for the next ready task whose dependencies are `done`.

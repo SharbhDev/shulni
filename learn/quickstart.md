@@ -1,0 +1,52 @@
+# Shulni Five-Minute Quickstart
+
+* **Author:** Sarvex Jatasra
+* **Version:** `0.0.1`
+* **Status:** Active Canon
+* **Standard:** ASD-STE100 Issue 9
+* **References:** [Learn Index](./README.md) | [CONTRIBUTING.md](../CONTRIBUTING.md) | [Shulni Spec](../specs/sn.md) | [Plan Dashboard](../plan/README.md)
+
+Use this guide to build, check, and test **Shulni (`sn` / `.sn`)** locally with stable Rust `1.92.0+`.
+
+## 1. Standalone Pure-Rust Check (No External Tools)
+
+Run the compiler probe check first. You do not need `srx-flow` or `cvc5` for this step.
+
+```bash
+cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn
+cargo xtask verify stdlib --strict-no-trap --summary
+cargo test --workspace
+```
+
+Install local Git hooks and check agent projections without external binaries:
+
+```bash
+cargo xtask install-hooks
+cargo xtask agents check
+cargo xtask docs check
+```
+
+## 2. Optional: Emit Strict ISO C11 and Inspect Output
+
+Emit strict ISO C11 and ABI headers from the same probe:
+
+```bash
+cargo run -p srx-sn -- emit-c11 --out-dir target/sn/blood --abi-dir target/sn/blood/abi crates/srx-sn/probes/blood/main.sn
+```
+
+## 3. AI-Assisted Contributors
+
+Canonical agent rules and front-doors live under `.agents/`.
+Six coding-agent runtimes share the same projections (`cargo xtask agents check`).
+
+* Run `/start` ([.agents/doors/start.md](../.agents/doors/start.md)) before editing.
+* Run `/land` ([.agents/doors/land.md](../.agents/doors/land.md)) before pushing.
+* Commit every change with a DCO 1.1 trailer (`git commit -s`).
+* Review every AI-generated diff yourself before opening a pull request.
+* Do not edit generated command files directly; edit `.agents/` and run `cargo xtask agents render`.
+
+## 4. Next Steps
+
+* Pick a role guide from [learn/README.md](./README.md).
+* Read [CONTRIBUTING.md](../CONTRIBUTING.md) for fork and maintainer signing rules.
+* Try the interactive drills and live studio at [shulni.dev/learn/](https://shulni.dev/learn/).

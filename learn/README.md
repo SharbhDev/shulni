@@ -1,15 +1,43 @@
-# Shulni Role-Based Learning Guides (`learn/`)
+# Shulni Learning Hub
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex Jatasra
 * **Version:** `0.0.1`
 * **Status:** Active Canon
 * **Standard:** ASD-STE100 Issue 9
+* **References:** [Overview](../README.md) | [CONTRIBUTING.md](../CONTRIBUTING.md) | [AGENTS.md](../AGENTS.md) | [Plan Dashboard](../plan/README.md)
 
-Choose the guide that matches your role inside **Shulni (`sn` / `.sn`)**.
+Start with **Shulni (`sn` / `.sn`)** in five minutes.
+Every command below runs locally with stable Rust `1.92.0+` and zero external tool downloads.
+
+## Three Entry Doors
+
+| Door | Purpose | Action |
+| :--- | :--- | :--- |
+| **1. First Run** | Check a `.sn` probe and run stdlib verification locally. | Follow [quickstart.md](./quickstart.md). |
+| **2. Start Work** | Open a fork branch or portable worktree and check hooks. | Run `/start` ([.agents/doors/start.md](../.agents/doors/start.md)). |
+| **3. Land Work** | Verify changes, add a DCO 1.1 trailer, rebase, and push. | Run `/land` ([.agents/doors/land.md](../.agents/doors/land.md)). |
+
+## Key Terms
+
+* **Trika:** Three sibling repositories under `SharbhDev`: `sharbh` (ADE), `shulni` (language), and `prangri` (UI toolkit).
+* **Lexical arenas:** Scoped memory regions that replace lifetime annotations and garbage collection.
+* **Explicit effects:** Function-level `! { ... }` rows listing allowed I/O, timer, task, allocation, FFI, and crypto effects.
+* **`edit-CAS`:** Content-addressed function-lease patching designed for safe local AI edits.
+* **`SN-INV-01`:** Cryptographic opacity invariant keeping `Secret<T>` out of Stage 1 ISO C11 output.
+* **DCO 1.1:** Developer Certificate of Origin trailer (`Signed-off-by: Name <email>`) added by `git commit -s`.
+
+## Role-Based Guides
 
 | Guide | Audience | Focus |
 | :--- | :--- | :--- |
-| [intern.md](./intern.md) | New contributors | First build, worktree setup, reading `.sn` waves, and SSH-signed PR workflow. |
-| [developer.md](./developer.md) | Compiler & stdlib engineers | `srx-sn` pipeline, 3-Stratum rules, `edit-CAS`, C11 conformance, and Miri. |
+| [quickstart.md](./quickstart.md) | First-time contributors | Five-minute `srx-sn check`, stdlib verification, hooks, and AI rules. |
+| [intern.md](./intern.md) | New contributors | Repository layout, fork or worktree setup, first checks, and DCO commits. |
+| [developer.md](./developer.md) | Compiler and stdlib engineers | `srx-sn` pipeline, 3-Stratum rules, `edit-CAS`, C11 conformance, and `sn-site`. |
 | [architect.md](./architect.md) | Systems architects | `ModuleSeam`, `FoundationBridge`, `Backend Tier 1/2/3`, bootstrap, and `SN-INV-01`. |
-| [manager.md](./manager.md) | Engineering & product leads | Dual-gate governance, `plan/` DAG, `DEFERRED.md`, GTM KPIs, and license policy. |
+| [manager.md](./manager.md) | Engineering and product leads | Dual-gate governance, `plan/` DAG, `DEFERRED.md`, GTM KPIs, and `Apache-2.0` policy. |
+
+## Trika Learning Portals
+
+* **Sharbh ADE (`sr` / `srx`):** [sharbh.dev/learn/](https://sharbh.dev/learn/) · [SharbhDev/sharbh](https://github.com/SharbhDev/sharbh)
+* **Prangri Toolkit (`pn`):** [prangri.dev/learn/](https://prangri.dev/learn/) · [SharbhDev/prangri](https://github.com/SharbhDev/prangri)
+* **Contributing Policy:** [CONTRIBUTING.md](../CONTRIBUTING.md)

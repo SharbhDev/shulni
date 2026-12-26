@@ -1,7 +1,6 @@
 ---
 name: scout
 description: "Audit contemporary agentic and systems languages and refresh dossiers/."
-disable-model-invocation: true
 ---
 
 Verify upstream repo URLs, SPDX licenses, release tags, and metrics from live sources.

@@ -1,10 +1,10 @@
 # Shulni Developer Handbook
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex Jatasra
 * **Version:** `0.0.1`
 * **Status:** Active Canon
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Learn Index](./README.md) | [Shulni Spec](../specs/sn.md) | [Memory Spec](../specs/memory.md)
+* **References:** [Learn Index](./README.md) | [Quickstart](./quickstart.md) | [CONTRIBUTING](../CONTRIBUTING.md) | [Shulni Spec](../specs/sn.md) | [Memory Spec](../specs/memory.md)
 
 This handbook covers the daily engineering loop inside `sn-base`, `sn-sys`, `srx-sn`, `sn-xtask`, and `sn-site`.
 
@@ -30,13 +30,16 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 SRX_SN_CC=gcc cargo test --release -p srx-sn --test conformance
+cargo xtask agents check
 cargo xtask hook pre-commit
 cargo xtask site check
 ```
 
+Commit with a DCO 1.1 trailer (`git commit -s`). See [CONTRIBUTING.md](../CONTRIBUTING.md) for fork and maintainer signing rules.
+
 ## 3. Working With `sn-site` and `fuzz/`
 
-* Never track `.js` files in Git (`sn-site` enforces `0 B JS`).
+* Never track `.js` files in Git (`sn-site` enforces `0 B JS` on core routes and `gh-pages`).
 * Never alter `.srx/gates.yaml` (`18+7`), `.srx/c11-toolchains.yaml` (`6`), or `tasks.yaml` (`30`) counts.
 * Keep `brand/themes/shulni.toml` strictly flat TOML 1.0.
 * Keep `fuzz/` excluded from the root workspace so offline `cargo test --workspace` never fetches `libfuzzer-sys`.

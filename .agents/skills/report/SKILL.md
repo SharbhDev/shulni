@@ -1,7 +1,6 @@
 ---
 name: report
 description: "Generate concise gate, dossier, documentation, and release-readiness status reports."
-disable-model-invocation: true
 ---
 
 Run `cargo xtask docs check`, `cargo xtask plan check`, `cargo xtask agents check`, `cargo xtask gates check`, and `cargo xtask changelog check`.

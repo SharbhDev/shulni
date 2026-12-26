@@ -131,20 +131,144 @@ pub fn commit_msg(repo_root: &Path, args: &[String]) -> Result<(), String> {
     validate_dco_message(&content)
 }
 
-pub fn pre_commit(repo_root: &Path) -> Result<(), String> {
-    crate::docs::check(repo_root)?;
-    crate::plan::check(repo_root)?;
-    crate::agents::check(repo_root)?;
-    crate::gates::check(repo_root)?;
-    crate::changelog::check(repo_root)?;
+/// Path-scoped execution plan for local `pre-commit` checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreCommitPlan {
+    pub docs: bool,
+    pub plan: bool,
+    pub agents: bool,
+    pub gates: bool,
+    pub changelog: bool,
+    pub fmt: bool,
+}
 
-    let status = Command::new("cargo")
+impl PreCommitPlan {
+    pub const fn all() -> Self {
+        Self {
+            docs: true,
+            plan: true,
+            agents: true,
+            gates: true,
+            changelog: true,
+            fmt: true,
+        }
+    }
+
+    pub const fn none() -> Self {
+        Self {
+            docs: false,
+            plan: false,
+            agents: false,
+            gates: false,
+            changelog: false,
+            fmt: false,
+        }
+    }
+}
+
+fn git_staged_files(repo_root: &Path) -> Vec<String> {
+    let Ok(output) = Command::new("git")
         .current_dir(repo_root)
-        .args(["fmt", "--all", "--", "--check"])
-        .status()
-        .map_err(|e| format!("Failed running cargo fmt: {e}"))?;
-    if !status.success() {
-        return Err("cargo fmt --all -- --check failed.".to_owned());
+        .args(["diff", "--cached", "--name-only", "--diff-filter=ACMRD"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8(output.stdout)
+        .map(|text| {
+            text.lines()
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Select `pre-commit` checks needed for the staged path list.
+///
+/// An empty staged list runs every check. `commit_msg` DCO validation stays unconditional.
+pub fn select_pre_commit_checks(staged: &[String]) -> PreCommitPlan {
+    if staged.is_empty() {
+        return PreCommitPlan::all();
+    }
+    let mut plan = PreCommitPlan::none();
+    for raw in staged {
+        let path = raw.replace('\\', "/");
+        let is_md = path.ends_with(".md") || path == "VERSION";
+        let is_rs_or_toml = path.ends_with(".rs") || path.ends_with("Cargo.toml");
+        if is_md
+            || path.starts_with("docs/")
+            || path.starts_with("design/")
+            || path.starts_with("specs/")
+            || path.starts_with("adr/")
+            || path.starts_with("learn/")
+            || path.starts_with("principles/")
+            || path.starts_with("dossiers/")
+            || path.starts_with("brand/")
+            || path == "crates/sn-xtask/src/docs.rs"
+        {
+            plan.docs = true;
+        }
+        if path.starts_with("plan/") || path == "crates/sn-xtask/src/plan.rs" {
+            plan.plan = true;
+        }
+        if path.starts_with(".agents/")
+            || path.starts_with(".claude/")
+            || path.starts_with(".codex/")
+            || path.starts_with(".cursor/")
+            || path.starts_with(".gemini/")
+            || path.starts_with(".opencode/")
+            || path == "AGENTS.md"
+            || path == "GEMINI.md"
+            || path.starts_with("crates/sn-xtask/src/agents")
+        {
+            plan.agents = true;
+        }
+        if path.starts_with(".srx/gates") || path == "crates/sn-xtask/src/gates.rs" {
+            plan.gates = true;
+        }
+        if path.starts_with("CHANGELOG") || path == "crates/sn-xtask/src/changelog.rs" {
+            plan.changelog = true;
+        }
+        if is_rs_or_toml {
+            plan.fmt = true;
+        }
+    }
+    plan
+}
+
+pub fn pre_commit(repo_root: &Path) -> Result<(), String> {
+    let staged = git_staged_files(repo_root);
+    let plan = select_pre_commit_checks(&staged);
+
+    if plan.docs {
+        crate::docs::check(repo_root)?;
+    }
+    if plan.plan {
+        crate::plan::check(repo_root)?;
+    }
+    if plan.agents {
+        crate::agents::check(repo_root)?;
+    }
+    if plan.gates {
+        crate::gates::check(repo_root)?;
+    }
+    if plan.changelog {
+        crate::changelog::check(repo_root)?;
+    }
+
+    if plan.fmt {
+        let status = Command::new("cargo")
+            .current_dir(repo_root)
+            .args(["fmt", "--all", "--", "--check"])
+            .status()
+            .map_err(|e| format!("Failed running cargo fmt: {e}"))?;
+        if !status.success() {
+            return Err("cargo fmt --all -- --check failed.".to_owned());
+        }
     }
     println!("OK: pre-commit checks passed.");
     Ok(())
@@ -157,7 +281,7 @@ pub fn pre_tool() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_dco_message;
+    use super::{PreCommitPlan, select_pre_commit_checks, validate_dco_message};
 
     #[test]
     fn dco_accepts_valid_and_noreply_trailers() {
@@ -207,5 +331,35 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn path_scoped_pre_commit_selects_expected_checks() {
+        assert_eq!(select_pre_commit_checks(&[]), PreCommitPlan::all());
+
+        let doc_only = select_pre_commit_checks(&["learn/quickstart.md".to_owned()]);
+        assert!(doc_only.docs);
+        assert!(!doc_only.fmt);
+        assert!(!doc_only.agents);
+        assert!(!doc_only.gates);
+
+        let door_only = select_pre_commit_checks(&[".agents/doors/start.md".to_owned()]);
+        assert!(door_only.agents);
+        assert!(door_only.docs);
+        assert!(!door_only.fmt);
+
+        let rust_only = select_pre_commit_checks(&["crates/srx-sn/src/lib.rs".to_owned()]);
+        assert!(rust_only.fmt);
+        assert!(!rust_only.docs);
+        assert!(!rust_only.agents);
+
+        let gates_and_log = select_pre_commit_checks(&[
+            ".srx/gates.yaml".to_owned(),
+            "CHANGELOG.d/item.md".to_owned(),
+        ]);
+        assert!(gates_and_log.gates);
+        assert!(gates_and_log.changelog);
+        assert!(gates_and_log.docs);
+        assert!(!gates_and_log.fmt);
     }
 }
