@@ -3,7 +3,8 @@
 use crate::bundle;
 use crate::store::{RegistryEntry, RegistryStore};
 use crate::{
-    ensure_safe_dir_nofollow, read_regular_file_capped, reject_symlink_dir, write_atomic_nofollow,
+    ensure_safe_dir_nofollow, has_control_or_invisible, read_regular_file_capped,
+    reject_symlink_dir, write_atomic_nofollow,
 };
 use srx_sn::ir::TargetProfile;
 use srx_sn::pkg;
@@ -14,6 +15,8 @@ use std::path::Path;
 
 const DEPOT_FILENAME: &str = "sn.depot.yaml";
 const MAX_DEPOT_YAML_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CLOSURE_DEPTH: usize = 128;
+const MAX_CLOSURE_PACKAGES: usize = 1_024;
 
 /// One pinned package materialized inside an air-gapped offline depot.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,10 +37,17 @@ pub struct DepotManifest {
     pub packages: Vec<DepotEntry>,
 }
 
-fn semver_key(ver: &str) -> (u64, u64, u64, bool, String) {
-    let (core, pre) = match ver.split_once('-') {
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum PreId {
+    Numeric(u64),
+    Alpha(String),
+}
+
+fn semver_key(ver: &str) -> (u64, u64, u64, bool, Vec<PreId>) {
+    let without_build = ver.split_once('+').map_or(ver, |(base, _)| base);
+    let (core, pre) = match without_build.split_once('-') {
         Some((c, p)) => (c, Some(p)),
-        None => (ver, None),
+        None => (without_build, None),
     };
     let mut parts = core.split('.');
     let major = parts
@@ -52,14 +62,23 @@ fn semver_key(ver: &str) -> (u64, u64, u64, bool, String) {
         .next()
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0);
+    let pre_ids: Vec<PreId> = match pre {
+        Some(p) => p
+            .split('.')
+            .map(|id| {
+                if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+                    id.parse::<u64>()
+                        .map(PreId::Numeric)
+                        .unwrap_or_else(|_| PreId::Alpha(id.to_owned()))
+                } else {
+                    PreId::Alpha(id.to_owned())
+                }
+            })
+            .collect(),
+        None => Vec::new(),
+    };
     // Stable releases sort strictly higher than prereleases of the same core version.
-    (
-        major,
-        minor,
-        patch,
-        pre.is_none(),
-        pre.unwrap_or("").to_owned(),
-    )
+    (major, minor, patch, pre.is_none(), pre_ids)
 }
 
 fn dep_dir_name(dep_name: &str, rel_path: &str) -> Result<String, String> {
@@ -114,19 +133,29 @@ impl ResolveCtx<'_> {
             chain.push(pkg_name.to_owned());
             return Err(format!("Dependency cycle detected: {}", chain.join(" -> ")));
         }
+        if self.active_stack.len() >= MAX_CLOSURE_DEPTH {
+            return Err(format!(
+                "Dependency closure depth exceeds cap {MAX_CLOSURE_DEPTH}."
+            ));
+        }
         if let Some(existing) = self.resolved.get(pkg_name) {
             if existing.entry.version != pkg_version || existing.dir_name != dir_name {
                 return Err(format!(
                     "Dependency conflict for '{pkg_name}': resolved {}@{} in '{}', requested {}@{} in '{}'.",
+                    existing.entry.name,
                     existing.entry.version,
                     existing.dir_name,
-                    existing.entry.name,
+                    pkg_name,
                     pkg_version,
-                    dir_name,
-                    pkg_name
+                    dir_name
                 ));
             }
             return Ok(());
+        }
+        if self.resolved.len() >= MAX_CLOSURE_PACKAGES {
+            return Err(format!(
+                "Dependency closure exceeds {MAX_CLOSURE_PACKAGES} package cap."
+            ));
         }
 
         let (entry, bundle_bytes) =
@@ -190,10 +219,10 @@ pub fn resolve_closure(
         ..
     } = ctx;
 
-    // Ensure no two packages map to the same output directory name.
+    // Ensure no two packages map to the same output directory name (case-insensitively).
     let mut seen_dirs = BTreeSet::new();
     for node in resolved.values() {
-        if !seen_dirs.insert(node.dir_name.clone()) {
+        if !seen_dirs.insert(node.dir_name.to_ascii_lowercase()) {
             return Err(format!("Depot directory collision on '{}'.", node.dir_name));
         }
     }
@@ -222,6 +251,14 @@ pub fn resolve_closure(
         root_version: root_version.to_owned(),
         packages,
     };
+    validate_depot_scalar("root_name", &depot.root_name)?;
+    validate_depot_scalar("root_version", &depot.root_version)?;
+    for p in &depot.packages {
+        validate_depot_scalar("name", &p.name)?;
+        validate_depot_scalar("version", &p.version)?;
+        validate_depot_scalar("dir_name", &p.dir_name)?;
+        validate_depot_scalar("sha256", &p.sha256)?;
+    }
     let rendered = render_depot_yaml(&depot);
     let depot_path = dest_dir.join(DEPOT_FILENAME);
     write_atomic_nofollow(&depot_path, rendered.as_bytes(), "depot")?;
@@ -344,13 +381,19 @@ pub fn verify_depot_with_strict_caps(
     Ok(depot)
 }
 
-fn unquote_yaml(raw: &str) -> String {
+fn unquote_yaml(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        inner.to_owned()
-    } else {
-        trimmed.to_owned()
+    if trimmed.starts_with('"') || trimmed.ends_with('"') {
+        if trimmed.len() >= 2
+            && let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+        {
+            return Ok(inner.to_owned());
+        }
+        return Err(format!(
+            "Unbalanced quotes in sn.depot.yaml value '{trimmed}'."
+        ));
     }
+    Ok(trimmed.to_owned())
 }
 
 fn render_depot_yaml(depot: &DepotManifest) -> String {
@@ -383,7 +426,7 @@ fn validate_depot_scalar(field: &str, value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err(format!("sn.depot.yaml field '{field}' must not be empty."));
     }
-    if value.contains('\n') || value.contains('\r') || value.contains('\0') || value.contains('"') {
+    if has_control_or_invisible(value) || value.contains('"') {
         return Err(format!(
             "Invalid character rejected in sn.depot.yaml field '{field}'."
         ));
@@ -461,9 +504,9 @@ fn push_unique_depot_entry(
             entry.name, entry.version
         ));
     }
-    if !seen_dirs.insert(entry.dir_name.clone()) {
+    if !seen_dirs.insert(entry.dir_name.to_ascii_lowercase()) {
         return Err(format!(
-            "Duplicate depot dir_name '{}' in sn.depot.yaml.",
+            "Duplicate or case-colliding depot dir_name '{}' in sn.depot.yaml.",
             entry.dir_name
         ));
     }
@@ -508,7 +551,7 @@ fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
             if root_name.is_some() {
                 return Err("Duplicate root_name in sn.depot.yaml.".to_owned());
             }
-            let val = unquote_yaml(rest);
+            let val = unquote_yaml(rest)?;
             validate_depot_scalar("root_name", &val)?;
             root_name = Some(val);
             continue;
@@ -519,7 +562,7 @@ fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
             if root_version.is_some() {
                 return Err("Duplicate root_version in sn.depot.yaml.".to_owned());
             }
-            let val = unquote_yaml(rest);
+            let val = unquote_yaml(rest)?;
             validate_depot_scalar("root_version", &val)?;
             root_version = Some(val);
             continue;
@@ -534,22 +577,22 @@ fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
                     prev.finalize()?,
                 )?;
             }
-            cur = Some(PartialDepotEntry::new(unquote_yaml(rest))?);
+            cur = Some(PartialDepotEntry::new(unquote_yaml(rest)?)?);
             continue;
         }
         let Some(entry) = cur.as_mut() else {
             return Err(format!("Unexpected line in sn.depot.yaml: '{trimmed}'."));
         };
         if let Some(rest) = trimmed.strip_prefix("version:") {
-            let val = unquote_yaml(rest);
+            let val = unquote_yaml(rest)?;
             validate_depot_scalar("version", &val)?;
             PartialDepotEntry::set_unique(&mut entry.version, "version", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("dir_name:") {
-            let val = unquote_yaml(rest);
+            let val = unquote_yaml(rest)?;
             validate_depot_scalar("dir_name", &val)?;
             PartialDepotEntry::set_unique(&mut entry.dir_name, "dir_name", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("sha256:") {
-            let val = unquote_yaml(rest);
+            let val = unquote_yaml(rest)?;
             validate_depot_scalar("sha256", &val)?;
             PartialDepotEntry::set_unique(&mut entry.sha256, "sha256", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("mcu_ready:") {
@@ -707,5 +750,38 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn semver_key_honors_build_metadata_and_numeric_prerelease_precedence() {
+        assert!(semver_key("1.2.3+build.1") > semver_key("1.2.1"));
+        assert_eq!(semver_key("1.2.3+build.1"), semver_key("1.2.3+build.99"));
+        assert!(semver_key("1.0.0-rc.10") > semver_key("1.0.0-rc.2"));
+        assert!(semver_key("1.0.0-alpha.1") < semver_key("1.0.0-alpha.beta"));
+        assert!(semver_key("1.0.0-alpha.beta") < semver_key("1.0.0-beta"));
+        assert!(semver_key("1.0.0-rc.10") < semver_key("1.0.0"));
+        assert_eq!(
+            semver_key("1.0.0-alpha.1+meta.1"),
+            semver_key("1.0.0-alpha.1")
+        );
+    }
+
+    #[test]
+    fn parse_depot_yaml_rejects_case_colliding_dirs_bidi_and_unbalanced_quotes() {
+        let sha = "a".repeat(64);
+        let case_dir = format!(
+            "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"Pkg\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n  - name: \"b\"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_yaml(&case_dir).is_err());
+
+        let bidi_root = format!(
+            "schema_version: 1\nroot_name: \"a\u{202E}b\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_yaml(&bidi_root).is_err());
+
+        let unbalanced = format!(
+            "schema_version: 1\nroot_name: \"a\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_yaml(&unbalanced).is_err());
     }
 }

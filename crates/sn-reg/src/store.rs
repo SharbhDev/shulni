@@ -2,8 +2,8 @@
 
 use crate::bundle::{self, BundleSummary};
 use crate::{
-    ensure_safe_dir_nofollow, ensure_safe_dir_under, read_regular_file_capped, reject_symlink_dir,
-    verify_existing_dir_chain, write_atomic_nofollow,
+    ensure_safe_dir_nofollow, ensure_safe_dir_under, has_control_or_invisible,
+    read_regular_file_capped, reject_symlink_dir, verify_existing_dir_chain, write_atomic_nofollow,
 };
 use srx_sn::ir::TargetProfile;
 use srx_sn::sha256::sha256_hex;
@@ -315,7 +315,7 @@ fn validate_yaml_scalar(field: &str, value: &str, allow_empty: bool) -> Result<(
     if !allow_empty && value.is_empty() {
         return Err(format!("index.yaml field '{field}' must not be empty."));
     }
-    if value.contains('\n') || value.contains('\r') || value.contains('\0') || value.contains('"') {
+    if has_control_or_invisible(value) || value.contains('"') {
         return Err(format!(
             "Invalid character rejected in index.yaml field '{field}'."
         ));
@@ -323,13 +323,19 @@ fn validate_yaml_scalar(field: &str, value: &str, allow_empty: bool) -> Result<(
     Ok(())
 }
 
-fn unquote_yaml(raw: &str) -> String {
+fn unquote_yaml(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        inner.to_owned()
-    } else {
-        trimmed.to_owned()
+    if trimmed.starts_with('"') || trimmed.ends_with('"') {
+        if trimmed.len() >= 2
+            && let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+        {
+            return Ok(inner.to_owned());
+        }
+        return Err(format!(
+            "Unbalanced quotes in index.yaml value '{trimmed}'."
+        ));
     }
+    Ok(trimmed.to_owned())
 }
 
 fn render_index_yaml(entries: &[RegistryEntry]) -> String {
@@ -481,26 +487,26 @@ fn parse_index_yaml(yaml: &str) -> Result<Vec<RegistryEntry>, String> {
                 }
                 entries.push(finalized);
             }
-            cur = Some(PartialRegistryEntry::new(unquote_yaml(rest))?);
+            cur = Some(PartialRegistryEntry::new(unquote_yaml(rest)?)?);
             continue;
         }
         let Some(entry) = cur.as_mut() else {
             return Err(format!("Unexpected line in index.yaml: '{trimmed}'."));
         };
         if let Some(rest) = trimmed.strip_prefix("version:") {
-            let val = unquote_yaml(rest);
+            let val = unquote_yaml(rest)?;
             validate_yaml_scalar("version", &val, false)?;
             PartialRegistryEntry::set_unique(&mut entry.version, "version", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("sha256:") {
-            let val = unquote_yaml(rest);
+            let val = unquote_yaml(rest)?;
             validate_yaml_scalar("sha256", &val, false)?;
             PartialRegistryEntry::set_unique(&mut entry.sha256, "sha256", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("manifest_sha256:") {
-            let val = unquote_yaml(rest);
+            let val = unquote_yaml(rest)?;
             validate_yaml_scalar("manifest_sha256", &val, true)?;
             PartialRegistryEntry::set_unique(&mut entry.manifest_sha256, "manifest_sha256", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("lock_sha256:") {
-            let val = unquote_yaml(rest);
+            let val = unquote_yaml(rest)?;
             validate_yaml_scalar("lock_sha256", &val, true)?;
             PartialRegistryEntry::set_unique(&mut entry.lock_sha256, "lock_sha256", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("module_count:") {
@@ -699,5 +705,15 @@ entries:
             "schema_version: 1\nentries:\n  - name: \"a\"\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n"
         );
         assert!(parse_index_yaml(&missing_key).is_err());
+
+        let bidi_name = format!(
+            "schema_version: 1\nentries:\n  - name: \"a\u{202E}b\"\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+        );
+        assert!(parse_index_yaml(&bidi_name).is_err());
+
+        let unbalanced_quote = format!(
+            "schema_version: 1\nentries:\n  - name: \"a\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+        );
+        assert!(parse_index_yaml(&unbalanced_quote).is_err());
     }
 }
