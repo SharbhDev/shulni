@@ -679,6 +679,7 @@ pub fn emit_c11_with_options(
     let _ = writeln!(map, "file: \"{}\"", module.module_path);
     let _ = writeln!(map, "source_hash: \"{}\"", module.source_hash);
     let _ = writeln!(map, "entries:");
+    #[cfg(feature = "dwarf")]
     let mut dwarf_fns = Vec::new();
     let mut all_trap_sites: Vec<TrapSiteEntry> = Vec::new();
     for span in fn_spans {
@@ -686,6 +687,7 @@ pub fn emit_c11_with_options(
         let c_symbol = span.c_symbol;
         let c_start_line = prefix_lines.saturating_add(span.c_start_line);
         let c_end_line = prefix_lines.saturating_add(span.c_end_line);
+        #[cfg(feature = "dwarf")]
         if options.emit_dwarf {
             dwarf_fns.push(crate::dwarf::DwarfFnEntry {
                 name: c_symbol.clone(),
@@ -742,6 +744,7 @@ pub fn emit_c11_with_options(
         let _ = writeln!(map, "    body_hash: \"{}\"", ts.body_hash);
     }
 
+    #[cfg(feature = "dwarf")]
     let dwarf_sections = if options.emit_dwarf {
         Some(crate::dwarf::emit_dwarf_v5(&crate::dwarf::DwarfUnit {
             producer: format!("srx-sn {}", env!("CARGO_PKG_VERSION")),
@@ -753,6 +756,8 @@ pub fn emit_c11_with_options(
     } else {
         None
     };
+    #[cfg(not(feature = "dwarf"))]
+    let dwarf_sections = None;
 
     let trap_shim_c = options.emit_trap_shim.then(|| HOST_TRAP_SHIM_C.to_owned());
 

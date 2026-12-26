@@ -8,6 +8,10 @@ repository.workspace = true
 authors.workspace = true
 description = "Bootstrap compiler for Shulni (.sn), strict ISO C11 emitter, and edit-CAS harness."
 
+[features]
+default = ["dwarf"]
+dwarf = []
+
 [dependencies]
 
 [lints]
