@@ -2367,7 +2367,7 @@ pub fn lower_and_check_with_config(
                 f.span,
                 &f.name,
                 format!(
-                    "Yielding function '{}' cannot accept borrow parameters '&T'/'&mut T' across Yield (SN-MEM-02, G12).",
+                    "Yielding function '{}' cannot accept borrow parameters '&T'/'&mut T' across Yield (SN-MEM-02, G12). Hint: keep borrow helpers pure ('! {{}}') or pass values / Handle<T>.",
                     f.name
                 ),
                 FixKind::Mechanical,
@@ -4570,24 +4570,38 @@ fn check_ty_known(
     match ty {
         Ty::Named(n) => {
             if !known.contains(n) {
+                let msg = if let Some(path) = crate::guide::suggest_stdlib_import(n) {
+                    format!("Unknown type '{n}'. Hint: add 'use {path}'.")
+                } else if let Some(prim) = crate::guide::suggest_builtin_type(n) {
+                    format!("Unknown type '{n}'. Hint: use Shulni primitive '{prim}'.")
+                } else {
+                    format!("Unknown type '{n}'.")
+                };
                 errs.push(make_diag(
                     "IR_UNKNOWN_TYPE",
                     file,
                     span,
                     fn_name,
-                    format!("Unknown type '{n}'."),
+                    msg,
                     FixKind::Mechanical,
                 ));
             }
         }
         Ty::Generic(n, args) => {
             if !known.contains(n) {
+                let msg = if let Some(path) = crate::guide::suggest_stdlib_import(n) {
+                    format!("Unknown generic type '{n}'. Hint: add 'use {path}'.")
+                } else if let Some(prim) = crate::guide::suggest_builtin_type(n) {
+                    format!("Unknown generic type '{n}'. Hint: use Shulni primitive '{prim}'.")
+                } else {
+                    format!("Unknown generic type '{n}'.")
+                };
                 errs.push(make_diag(
                     "IR_UNKNOWN_TYPE",
                     file,
                     span,
                     fn_name,
-                    format!("Unknown generic type '{n}'."),
+                    msg,
                     FixKind::Mechanical,
                 ));
             }

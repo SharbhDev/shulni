@@ -1015,6 +1015,369 @@ example: |
     Ok(card)
 }
 
+/// Verified `pub` exports from `stdlib/sn-base` and `stdlib/sn-sys` for actionable diagnostic hints.
+pub const STDLIB_IMPORT_HINTS: &[(&str, &str)] = &[
+    // sn_base::math
+    ("TrapKind", "sn_base::math::TrapKind"),
+    ("SRX_ABI_VERSION", "sn_base::math::SRX_ABI_VERSION"),
+    ("U64_MAX", "sn_base::math::U64_MAX"),
+    ("U32_MAX", "sn_base::math::U32_MAX"),
+    ("trap_add_u64", "sn_base::math::trap_add_u64"),
+    ("trap_sub_u64", "sn_base::math::trap_sub_u64"),
+    ("trap_mul_u64", "sn_base::math::trap_mul_u64"),
+    ("trap_div_u64", "sn_base::math::trap_div_u64"),
+    ("trap_rem_u64", "sn_base::math::trap_rem_u64"),
+    ("wrap_add_u64", "sn_base::math::wrap_add_u64"),
+    ("wrap_sub_u64", "sn_base::math::wrap_sub_u64"),
+    ("wrap_mul_u64", "sn_base::math::wrap_mul_u64"),
+    ("saturating_add_u32", "sn_base::math::saturating_add_u32"),
+    ("saturating_sub_u32", "sn_base::math::saturating_sub_u32"),
+    // sn_base::slice
+    ("FrameArena256", "sn_base::slice::FrameArena256"),
+    ("SliceError", "sn_base::slice::SliceError"),
+    ("FRAME_ARENA_256_CAP", "sn_base::slice::FRAME_ARENA_256_CAP"),
+    ("arena_new", "sn_base::slice::arena_new"),
+    ("arena_remaining", "sn_base::slice::arena_remaining"),
+    ("arena_reset", "sn_base::slice::arena_reset"),
+    ("arena_alloc_zeroed", "sn_base::slice::arena_alloc_zeroed"),
+    (
+        "arena_validate_slice",
+        "sn_base::slice::arena_validate_slice",
+    ),
+    ("arena_write_byte", "sn_base::slice::arena_write_byte"),
+    ("arena_read_byte", "sn_base::slice::arena_read_byte"),
+    // sn_base::lease
+    ("SlabPool16", "sn_base::lease::SlabPool16"),
+    ("LeaseState", "sn_base::lease::LeaseState"),
+    ("LeaseError", "sn_base::lease::LeaseError"),
+    ("SLAB_POOL_16_CAP", "sn_base::lease::SLAB_POOL_16_CAP"),
+    ("slab_new", "sn_base::lease::slab_new"),
+    ("slab_acquire", "sn_base::lease::slab_acquire"),
+    ("slab_state_of", "sn_base::lease::slab_state_of"),
+    ("slab_begin_drain", "sn_base::lease::slab_begin_drain"),
+    ("slab_complete_drain", "sn_base::lease::slab_complete_drain"),
+    ("slab_release_live", "sn_base::lease::slab_release_live"),
+    // sn_base::crypto
+    ("PqcSuiteMeta", "sn_base::crypto::PqcSuiteMeta"),
+    ("PqcEnvelopeHeader", "sn_base::crypto::PqcEnvelopeHeader"),
+    ("PqcVersionFloor", "sn_base::crypto::PqcVersionFloor"),
+    ("CryptoSuite", "sn_base::crypto::CryptoSuite"),
+    ("TargetProfile", "sn_base::crypto::TargetProfile"),
+    ("CryptoError", "sn_base::crypto::CryptoError"),
+    (
+        "SRX_PQC_ABI_VERSION",
+        "sn_base::crypto::SRX_PQC_ABI_VERSION",
+    ),
+    ("MLKEM768_EK_BYTES", "sn_base::crypto::MLKEM768_EK_BYTES"),
+    ("MLKEM768_CT_BYTES", "sn_base::crypto::MLKEM768_CT_BYTES"),
+    (
+        "X25519MLKEM768_CLIENT_SHARE_BYTES",
+        "sn_base::crypto::X25519MLKEM768_CLIENT_SHARE_BYTES",
+    ),
+    (
+        "X25519MLKEM768_SERVER_SHARE_BYTES",
+        "sn_base::crypto::X25519MLKEM768_SERVER_SHARE_BYTES",
+    ),
+    (
+        "MCU_CRYPTO_ARENA_MAX_BYTES",
+        "sn_base::crypto::MCU_CRYPTO_ARENA_MAX_BYTES",
+    ),
+    (
+        "PQC_ENVELOPE_VERSION_V1",
+        "sn_base::crypto::PQC_ENVELOPE_VERSION_V1",
+    ),
+    (
+        "PQC_ENVELOPE_VERSION_V2",
+        "sn_base::crypto::PQC_ENVELOPE_VERSION_V2",
+    ),
+    (
+        "PQC_ENVELOPE_HEADER_BYTES",
+        "sn_base::crypto::PQC_ENVELOPE_HEADER_BYTES",
+    ),
+    ("suite_metadata", "sn_base::crypto::suite_metadata"),
+    ("suite_wire_id", "sn_base::crypto::suite_wire_id"),
+    ("suite_from_wire_id", "sn_base::crypto::suite_from_wire_id"),
+    (
+        "validate_suite_for_profile",
+        "sn_base::crypto::validate_suite_for_profile",
+    ),
+    (
+        "validate_sign_suite",
+        "sn_base::crypto::validate_sign_suite",
+    ),
+    (
+        "validate_x25519_mlkem768_shares",
+        "sn_base::crypto::validate_x25519_mlkem768_shares",
+    ),
+    (
+        "envelope_header_new",
+        "sn_base::crypto::envelope_header_new",
+    ),
+    (
+        "envelope_header_validate",
+        "sn_base::crypto::envelope_header_validate",
+    ),
+    // sn_base::inline_buf / inline_str
+    ("InlineBuf", "sn_base::inline_buf::InlineBuf"),
+    ("CapacityError", "sn_base::inline_buf::CapacityError"),
+    ("InlineStr", "sn_base::inline_str::InlineStr"),
+    // sn_sys::entropy
+    ("EntropyHealth", "sn_sys::entropy::EntropyHealth"),
+    ("SiliconStepping", "sn_sys::entropy::SiliconStepping"),
+    (
+        "STARTUP_HEALTH_SAMPLES",
+        "sn_sys::entropy::STARTUP_HEALTH_SAMPLES",
+    ),
+    ("APT_WINDOW_SIZE", "sn_sys::entropy::APT_WINDOW_SIZE"),
+    ("DEFAULT_RCT_CUTOFF", "sn_sys::entropy::DEFAULT_RCT_CUTOFF"),
+    ("DEFAULT_APT_CUTOFF", "sn_sys::entropy::DEFAULT_APT_CUTOFF"),
+    (
+        "MAX_BYTES_PER_RESEED",
+        "sn_sys::entropy::MAX_BYTES_PER_RESEED",
+    ),
+    (
+        "stepping_startup_target",
+        "sn_sys::entropy::stepping_startup_target",
+    ),
+    ("entropy_new", "sn_sys::entropy::entropy_new"),
+    (
+        "entropy_with_cutoffs",
+        "sn_sys::entropy::entropy_with_cutoffs",
+    ),
+    ("entropy_is_ready", "sn_sys::entropy::entropy_is_ready"),
+    (
+        "entropy_feed_raw_sample",
+        "sn_sys::entropy::entropy_feed_raw_sample",
+    ),
+    (
+        "entropy_notify_power_loss",
+        "sn_sys::entropy::entropy_notify_power_loss",
+    ),
+    (
+        "entropy_reset_and_reseed",
+        "sn_sys::entropy::entropy_reset_and_reseed",
+    ),
+    (
+        "entropy_consume_budget",
+        "sn_sys::entropy::entropy_consume_budget",
+    ),
+    // sn_sys::reactor
+    ("BlockFfiPools", "sn_sys::reactor::BlockFfiPools"),
+    ("CoreReactor16", "sn_sys::reactor::CoreReactor16"),
+    ("IdleWaitMode", "sn_sys::reactor::IdleWaitMode"),
+    ("BlockPoolKind", "sn_sys::reactor::BlockPoolKind"),
+    ("ReactorError", "sn_sys::reactor::ReactorError"),
+    (
+        "PERIODIC_IDLE_TIMERS",
+        "sn_sys::reactor::PERIODIC_IDLE_TIMERS",
+    ),
+    ("SQPOLL_ENABLED", "sn_sys::reactor::SQPOLL_ENABLED"),
+    ("block_pools_new", "sn_sys::reactor::block_pools_new"),
+    (
+        "block_pools_acquire",
+        "sn_sys::reactor::block_pools_acquire",
+    ),
+    (
+        "block_pools_release",
+        "sn_sys::reactor::block_pools_release",
+    ),
+    ("block_pools_active", "sn_sys::reactor::block_pools_active"),
+    ("reactor_new", "sn_sys::reactor::reactor_new"),
+    ("reactor_submit_io", "sn_sys::reactor::reactor_submit_io"),
+    ("reactor_cancel_io", "sn_sys::reactor::reactor_cancel_io"),
+    (
+        "reactor_complete_io",
+        "sn_sys::reactor::reactor_complete_io",
+    ),
+    (
+        "reactor_escalated_count",
+        "sn_sys::reactor::reactor_escalated_count",
+    ),
+    (
+        "reactor_has_unreported_escalations",
+        "sn_sys::reactor::reactor_has_unreported_escalations",
+    ),
+    (
+        "reactor_sweep_stuck_drains_capped",
+        "sn_sys::reactor::reactor_sweep_stuck_drains_capped",
+    ),
+    (
+        "reactor_sweep_stuck_drains",
+        "sn_sys::reactor::reactor_sweep_stuck_drains",
+    ),
+    (
+        "reactor_complete_escalated_fd",
+        "sn_sys::reactor::reactor_complete_escalated_fd",
+    ),
+    // sn_sys::spsc
+    ("SpscRing16", "sn_sys::spsc::SpscRing16"),
+    ("RingError", "sn_sys::spsc::RingError"),
+    ("SPSC_RING_16_CAP", "sn_sys::spsc::SPSC_RING_16_CAP"),
+    ("spsc_new", "sn_sys::spsc::spsc_new"),
+    ("spsc_len", "sn_sys::spsc::spsc_len"),
+    ("spsc_is_empty", "sn_sys::spsc::spsc_is_empty"),
+    ("spsc_is_full", "sn_sys::spsc::spsc_is_full"),
+    ("spsc_push", "sn_sys::spsc::spsc_push"),
+    ("spsc_pop", "sn_sys::spsc::spsc_pop"),
+];
+
+/// Returns the canonical `use` path for a known `sn-base`/`sn-sys` item.
+pub fn suggest_stdlib_import(item: &str) -> Option<&'static str> {
+    STDLIB_IMPORT_HINTS
+        .iter()
+        .find(|(name, _)| *name == item)
+        .map(|(_, path)| *path)
+}
+
+/// Maps common lowercase/Rust primitive type names to Shulni primitive types.
+pub fn suggest_builtin_type(name: &str) -> Option<&'static str> {
+    match name {
+        "u8" => Some("U8"),
+        "u16" => Some("U16"),
+        "u32" => Some("U32"),
+        "u64" | "usize" => Some("U64"),
+        "i8" => Some("I8"),
+        "i16" => Some("I16"),
+        "i32" => Some("I32"),
+        "i64" | "isize" => Some("I64"),
+        "f32" => Some("F32"),
+        "f64" => Some("F64"),
+        "bool" => Some("Bool"),
+        "str" | "String" => Some("Str"),
+        _ => None,
+    }
+}
+
+/// Reports whether `name` is a built-in Shulni type, constructor, or intrinsic.
+pub fn is_builtin_symbol(name: &str) -> bool {
+    matches!(
+        name,
+        "Unit"
+            | "Bool"
+            | "U8"
+            | "U16"
+            | "U32"
+            | "U64"
+            | "I8"
+            | "I16"
+            | "I32"
+            | "I64"
+            | "F32"
+            | "F64"
+            | "Str"
+            | "Bytes"
+            | "ArenaSlice"
+            | "Option"
+            | "Result"
+            | "Handle"
+            | "LockGuard"
+            | "Secret"
+            | "Some"
+            | "None"
+            | "Ok"
+            | "Err"
+            | "ct_eq"
+            | "zeroize"
+            | "handle_new"
+    )
+}
+
+/// Returns an actionable hint for an unknown value identifier.
+pub fn suggest_unknown_ident_hint(name: &str) -> Option<String> {
+    match name {
+        "Unit" => Some(
+            "Hint: 'Unit' is a type, not a value; omit the trailing expression for '-> Unit' or return 'Result<U32, E>' with 'Ok(0)'."
+                .to_owned(),
+        ),
+        "unimplemented" | "todo" => Some(
+            "Hint: Shulni has no 'unimplemented' macro; return a concrete value or 'Err(...)'."
+                .to_owned(),
+        ),
+        "result" => Some(
+            "Hint: 'result' is bound only inside an 'ensures' contract clause, not inside the function body."
+                .to_owned(),
+        ),
+        "requires" | "ensures" => Some(
+            "Hint: 'requires'/'ensures' clauses go after '! { ... }' and before the function body '{ ... }'."
+                .to_owned(),
+        ),
+        _ => {
+            let root = name.split("::").next().unwrap_or(name);
+            suggest_stdlib_import(root).map(|path| format!("Hint: add 'use {path}'."))
+        }
+    }
+}
+
+/// Returns an actionable hint for a call to an unknown function or path.
+pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
+    if let Some(path) = suggest_stdlib_import(callee) {
+        return Some(format!("Hint: add 'use {path}'."));
+    }
+    match callee {
+        "Handle::invalid" => Some(
+            "Hint: Shulni has no 'Handle::invalid'; pass a Handle<T> parameter or return Option<Handle<T>> / Result<Handle<T>, E>."
+                .to_owned(),
+        ),
+        "ArenaSlice::new" => Some(
+            "Hint: allocate ArenaSlice via 'use sn_base::slice::arena_alloc_zeroed' or accept ArenaSlice as a parameter."
+                .to_owned(),
+        ),
+        "Bytes::new" => Some(
+            "Hint: accept Bytes as a parameter or use a fixed array '[U8; N]'.".to_owned(),
+        ),
+        "println" | "print" | "eprintln" => Some(
+            "Hint: Shulni has no 'println'; return values or declare an 'extern fn' with '! {Io}'."
+                .to_owned(),
+        ),
+        "Task::yield_now" | "Task::yield_io" | "Entropy::fill" | "Io::read" | "yield_io" => Some(
+            "Hint: Shulni effects (! {Task}, ! {Entropy}, ! {Io}) are declared on fn signatures; call a local or 'extern fn' with that effect."
+                .to_owned(),
+        ),
+        "unimplemented" | "todo" => Some(
+            "Hint: Shulni has no 'unimplemented'; return a concrete value or 'Err(...)'."
+                .to_owned(),
+        ),
+        _ => {
+            let root = callee.split("::").next().unwrap_or(callee);
+            suggest_stdlib_import(root).map(|path| format!("Hint: add 'use {path}'."))
+        }
+    }
+}
+
+/// Returns an actionable hint when a `use` statement targets a stdlib module path instead of an item.
+pub fn suggest_stdlib_module_hint(joined_path: &str) -> Option<&'static str> {
+    match joined_path {
+        "sn_base::math" => Some(
+            "Hint: import an exact item (e.g. 'use sn_base::math::trap_add_u64'), not a module path.",
+        ),
+        "sn_base::slice" => Some(
+            "Hint: import an exact item (e.g. 'use sn_base::slice::arena_alloc_zeroed'), not a module path.",
+        ),
+        "sn_base::lease" => Some(
+            "Hint: import an exact item (e.g. 'use sn_base::lease::slab_new'), not a module path.",
+        ),
+        "sn_base::crypto" => Some(
+            "Hint: import an exact item (e.g. 'use sn_base::crypto::CryptoError'), not a module path.",
+        ),
+        "sn_base::inline_buf" => Some(
+            "Hint: import an exact item (e.g. 'use sn_base::inline_buf::InlineBuf'), not a module path.",
+        ),
+        "sn_base::inline_str" => Some(
+            "Hint: import an exact item (e.g. 'use sn_base::inline_str::InlineStr'), not a module path.",
+        ),
+        "sn_sys::spsc" => Some(
+            "Hint: import an exact item (e.g. 'use sn_sys::spsc::spsc_new'), not a module path.",
+        ),
+        "sn_sys::entropy" => Some(
+            "Hint: import an exact item (e.g. 'use sn_sys::entropy::entropy_new'), not a module path.",
+        ),
+        "sn_sys::reactor" => Some(
+            "Hint: import an exact item (e.g. 'use sn_sys::reactor::reactor_new'), not a module path.",
+        ),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

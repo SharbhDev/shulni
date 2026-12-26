@@ -1035,7 +1035,7 @@ fn build_repair_prompt(
         let _ = write!(diag, "Verifier '{}' failed: {v_msg}. ", task.verifier);
     }
     if let Some(false) = c_opt {
-        let truncated: String = c_msg.chars().take(600).collect();
+        let truncated: String = c_msg.chars().take(900).collect();
         let _ = write!(diag, "Compiler diagnostics:\n{truncated}\n");
     }
     let fence = repair_fence_lang(arm, &task.verifier);

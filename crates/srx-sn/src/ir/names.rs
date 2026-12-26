@@ -175,22 +175,22 @@ impl NameCheck<'_> {
             Expr::Int(..) | Expr::Bool(..) | Expr::Str(..) => {}
             Expr::Ident(name, span) => {
                 if !self.is_value(name) {
-                    self.unknown(
-                        "IR_UNKNOWN_IDENT",
-                        *span,
-                        format!("Unknown identifier '{name}'."),
-                    );
+                    let msg = match crate::guide::suggest_unknown_ident_hint(name) {
+                        Some(hint) => format!("Unknown identifier '{name}'. {hint}"),
+                        None => format!("Unknown identifier '{name}'."),
+                    };
+                    self.unknown("IR_UNKNOWN_IDENT", *span, msg);
                 }
             }
             Expr::Call {
                 callee, args, span, ..
             } => {
                 if !self.is_callee(callee) {
-                    self.unknown(
-                        "IR_UNKNOWN_FN",
-                        *span,
-                        format!("Call to unknown function '{callee}'."),
-                    );
+                    let msg = match crate::guide::suggest_unknown_fn_hint(callee) {
+                        Some(hint) => format!("Call to unknown function '{callee}'. {hint}"),
+                        None => format!("Call to unknown function '{callee}'."),
+                    };
+                    self.unknown("IR_UNKNOWN_FN", *span, msg);
                 }
                 for a in args {
                     self.expr(a);

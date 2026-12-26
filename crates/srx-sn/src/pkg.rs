@@ -1122,11 +1122,19 @@ fn resolve_target_module(
         }
     }
 
+    let joined = segs.join("::");
+    let msg = if let Some(hint) = crate::guide::suggest_stdlib_module_hint(&joined) {
+        format!("Cannot resolve module for path '{joined}'. {hint}")
+    } else if let Some(hint) = crate::guide::suggest_unknown_fn_hint(&joined) {
+        format!("Cannot resolve module for path '{joined}'. {hint}")
+    } else {
+        format!("Cannot resolve module for path '{joined}'.")
+    };
     Err(pkg_diag(
         "MOD_NOT_FOUND",
         caller_file,
         span,
-        format!("Cannot resolve module for path '{}'.", segs.join("::")),
+        msg,
         FixKind::Mechanical,
     ))
 }
@@ -1934,11 +1942,25 @@ fn lookup_export<'a>(
 ) -> Option<&'a ExportEntry> {
     let item_name = item_segs.first()?;
     let Some(entry) = target_exports.items.get(item_name) else {
+        let joined = format!("{target_mod}::{item_name}");
+        let msg = if let Some(hint) = crate::guide::suggest_stdlib_module_hint(&joined) {
+            format!("Module '{target_mod}' has no item '{item_name}'. {hint}")
+        } else if crate::guide::is_builtin_symbol(item_name) {
+            format!(
+                "Module '{target_mod}' has no item '{item_name}'. Hint: '{item_name}' is a language builtin; remove this 'use' import."
+            )
+        } else if let Some(path) = crate::guide::suggest_stdlib_import(item_name) {
+            format!(
+                "Module '{target_mod}' has no item '{item_name}'. Hint: import it from '{path}'."
+            )
+        } else {
+            format!("Module '{target_mod}' has no item '{item_name}'.")
+        };
         errs.push(pkg_diag(
             "MOD_UNRESOLVED",
             file_str,
             span,
-            format!("Module '{target_mod}' has no item '{item_name}'."),
+            msg,
             FixKind::Mechanical,
         ));
         return None;

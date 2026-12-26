@@ -9257,6 +9257,147 @@ fn g2_llama_gbnf_export_validates_and_matches_cli() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn stdlib_import_hints_resolve_against_sn_stdlib_packages() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let base_abs = manifest_dir
+        .join("../../stdlib/sn-base")
+        .display()
+        .to_string()
+        .replace('\\', "\\\\");
+    let sys_abs = manifest_dir
+        .join("../../stdlib/sn-sys")
+        .display()
+        .to_string()
+        .replace('\\', "\\\\");
+    let work = temp_dir("stdlib-hints");
+    let src_dir = work.join("src");
+    fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+    let manifest = work.join("sn.toml");
+    fs::write(
+        &manifest,
+        format!(
+            "[package]\nname = \"hints_parity\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\nsn_base = {{ path = \"{base_abs}\" }}\nsn_sys = {{ path = \"{sys_abs}\" }}\n"
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    let mut lib_src = String::new();
+    for (_, path) in srx_sn::guide::STDLIB_IMPORT_HINTS {
+        lib_src.push_str(&format!("use {path}\n"));
+    }
+    lib_src.push_str("pub fn ok() -> U32 ! {} { 0 }\n");
+    fs::write(src_dir.join("lib.sn"), &lib_src).map_err(|e| e.to_string())?;
+    srx_sn::pkg::check_package(&manifest)
+        .map_err(|e| format!("STDLIB_IMPORT_HINTS failed pkg check: {e:?}"))?;
+    let _ = fs::remove_dir_all(&work);
+    Ok(())
+}
+
+#[test]
+fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Result<(), String> {
+    let check_hint = |name: &str, src: &str, needle: &str| {
+        let errs = check_source(name, src)
+            .err()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| d.message)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            errs.contains(needle),
+            "{name}: expected '{needle}' in:\n{errs}"
+        );
+    };
+    check_hint(
+        "frame_arena",
+        "pub fn f(a: FrameArena256) -> U32 ! {} { 0 }\n",
+        "use sn_base::slice::FrameArena256",
+    );
+    check_hint(
+        "lower_u64",
+        "pub fn f(a: u64) -> U32 ! {} { 0 }\n",
+        "Shulni primitive 'U64'",
+    );
+    check_hint(
+        "unit_value",
+        "pub fn f() -> Unit ! {} { Unit }\n",
+        "'Unit' is a type, not a value",
+    );
+    check_hint(
+        "arena_write_byte",
+        "pub fn f() -> U32 ! {} { arena_write_byte(0) }\n",
+        "use sn_base::slice::arena_write_byte",
+    );
+    check_hint(
+        "handle_invalid",
+        "pub fn f() -> U32 ! {} { Handle::invalid() }\n",
+        "no 'Handle::invalid'",
+    );
+    check_hint(
+        "task_yield_now",
+        "pub fn f() -> U32 ! {Task} { Task::yield_now() }\n",
+        "declared on fn signatures",
+    );
+    check_hint(
+        "sn_mem_02",
+        "pub fn f(x: &U32) -> U32 ! {Io} { x }\n",
+        "keep borrow helpers pure",
+    );
+
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let base_abs = manifest_dir
+        .join("../../stdlib/sn-base")
+        .display()
+        .to_string()
+        .replace('\\', "\\\\");
+    let sys_abs = manifest_dir
+        .join("../../stdlib/sn-sys")
+        .display()
+        .to_string()
+        .replace('\\', "\\\\");
+    let check_pkg_hint = |slug: &str, src: &str, needle: &str| {
+        let work = temp_dir(slug);
+        let src_dir = work.join("src");
+        let _ = fs::create_dir_all(&src_dir);
+        let manifest = work.join("sn.toml");
+        let _ = fs::write(
+            &manifest,
+            format!(
+                "[package]\nname = \"hint_{slug}\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\nsn_base = {{ path = \"{base_abs}\" }}\nsn_sys = {{ path = \"{sys_abs}\" }}\n"
+            ),
+        );
+        let _ = fs::write(src_dir.join("lib.sn"), src);
+        let errs = srx_sn::pkg::check_package(&manifest)
+            .err()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| d.message)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let _ = fs::remove_dir_all(&work);
+        assert!(
+            errs.contains(needle),
+            "{slug}: expected '{needle}' in:\n{errs}"
+        );
+    };
+    check_pkg_hint(
+        "builtin_handle",
+        "use sn_base::Handle\npub fn ok() -> U32 ! {} { 0 }\n",
+        "is a language builtin",
+    );
+    check_pkg_hint(
+        "builtin_ct_eq",
+        "use sn_base::crypto::ct_eq\npub fn ok() -> U32 ! {} { 0 }\n",
+        "is a language builtin",
+    );
+    check_pkg_hint(
+        "module_path_math",
+        "use sn_base::math\npub fn ok() -> U32 ! {} { 0 }\n",
+        "import an exact item",
+    );
+    Ok(())
+}
+
 /// Formats `src`, then checks both versions and compares each function's
 /// span-free body hash, so the formatted program must keep the same AST.
 fn assert_fmt_keeps_bodies(file: &str, src: &str) -> Result<String, String> {
