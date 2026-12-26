@@ -30,9 +30,107 @@ fn parse_profile(raw: &str) -> Result<TargetProfile, String> {
     }
 }
 
+const MAX_STDERR_SANITIZE_BYTES: usize = 8 * 1024;
+
+fn is_invisible_or_control(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn validate_depot_arg(val: &str, flag: &str) -> Result<PathBuf, String> {
+    if val.is_empty() {
+        return Err(format!("{flag} requires a non-empty directory path."));
+    }
+    if val.chars().any(is_invisible_or_control) {
+        return Err(format!(
+            "{flag} path must not contain control or invisible characters."
+        ));
+    }
+    Ok(PathBuf::from(val))
+}
+
+fn sanitize_terminal_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_STDERR_SANITIZE_BYTES));
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            _ if is_invisible_or_control(c) && !matches!(c, '\n' | '\t') => {}
+            _ => {
+                if out.len().saturating_add(c.len_utf8()) > MAX_STDERR_SANITIZE_BYTES {
+                    break;
+                }
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
 fn parse_cli_args(args: &[String]) -> Result<LspCommand, String> {
     let mut profile = TargetProfile::HostOsSlab;
     let mut depot_dir: Option<PathBuf> = None;
+    let mut seen_profile = false;
+    let mut seen_depot = false;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -49,6 +147,10 @@ fn parse_cli_args(args: &[String]) -> Result<LspCommand, String> {
                 return Ok(LspCommand::Help);
             }
             "--profile" => {
+                if seen_profile {
+                    return Err("Duplicate --profile flag.".to_owned());
+                }
+                seen_profile = true;
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err("--profile requires 'host' or 'rp2350'.".to_owned());
@@ -56,29 +158,35 @@ fn parse_cli_args(args: &[String]) -> Result<LspCommand, String> {
                 profile = parse_profile(val)?;
             }
             other if other.starts_with("--profile=") => {
+                if seen_profile {
+                    return Err("Duplicate --profile flag.".to_owned());
+                }
+                seen_profile = true;
                 let Some(val) = other.strip_prefix("--profile=") else {
                     return Err("--profile= requires 'host' or 'rp2350'.".to_owned());
                 };
                 profile = parse_profile(val)?;
             }
             "--depot" => {
+                if seen_depot {
+                    return Err("Duplicate --depot flag.".to_owned());
+                }
+                seen_depot = true;
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err("--depot requires a directory path.".to_owned());
                 };
-                if val.is_empty() {
-                    return Err("--depot requires a non-empty directory path.".to_owned());
-                }
-                depot_dir = Some(PathBuf::from(val));
+                depot_dir = Some(validate_depot_arg(val, "--depot")?);
             }
             other if other.starts_with("--depot=") => {
+                if seen_depot {
+                    return Err("Duplicate --depot flag.".to_owned());
+                }
+                seen_depot = true;
                 let Some(val) = other.strip_prefix("--depot=") else {
                     return Err("--depot= requires a non-empty directory path.".to_owned());
                 };
-                if val.is_empty() {
-                    return Err("--depot= requires a non-empty directory path.".to_owned());
-                }
-                depot_dir = Some(PathBuf::from(val));
+                depot_dir = Some(validate_depot_arg(val, "--depot=")?);
             }
             other => {
                 return Err(format!("Unknown argument '{other}'."));
@@ -129,7 +237,7 @@ fn main() -> ExitCode {
         Ok(0) => ExitCode::SUCCESS,
         Ok(code) => ExitCode::from(code),
         Err(err) => {
-            eprintln!("ERROR: {err}");
+            eprintln!("ERROR: {}", sanitize_terminal_text(&err));
             ExitCode::from(2)
         }
     }
@@ -172,5 +280,17 @@ mod tests {
         assert_eq!(parse_cli_args(&args(&["--help"])), Ok(LspCommand::Help));
         assert!(parse_cli_args(&args(&["--version", "--bogus"])).is_err());
         assert!(parse_cli_args(&args(&["--depot", "/tmp/d", "--version"])).is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_flags_control_depot_paths_and_sanitizes_stderr() {
+        assert!(parse_cli_args(&args(&["--profile", "host", "--profile=rp2350"])).is_err());
+        assert!(parse_cli_args(&args(&["--depot", "/a", "--depot=/b"])).is_err());
+        assert!(parse_cli_args(&args(&["--depot", "/tmp/bad\0dir"])).is_err());
+        assert!(parse_cli_args(&args(&["--depot=/tmp/\u{202E}dir"])).is_err());
+        assert_eq!(
+            sanitize_terminal_text("err\x1b[31m\x1b]0;t\x07\u{202E}\u{E0001}ok"),
+            "errok"
+        );
     }
 }

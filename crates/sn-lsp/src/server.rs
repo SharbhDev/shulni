@@ -22,6 +22,41 @@ pub const MAX_WATCHED_FILE_CHANGES: usize = 256;
 /// Maximum `previousResultIds` entries processed in one `workspace/diagnostic` request.
 pub const MAX_WORKSPACE_DIAGNOSTIC_PREVIOUS_IDS: usize = 512;
 
+/// Maximum UTF-8 byte length permitted for a document URI or configured path.
+pub const MAX_URI_BYTES: usize = 4_096;
+
+/// Maximum incremental edits accepted in one `textDocument/didChange` notification.
+pub const MAX_CONTENT_CHANGES_PER_NOTIFICATION: usize = 4_096;
+
+fn is_invisible_or_control(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn is_valid_lsp_uri(uri: &str) -> bool {
+    !uri.is_empty() && uri.len() <= MAX_URI_BYTES && !uri.chars().any(is_invisible_or_control)
+}
+
+fn is_valid_config_path(raw: &str) -> bool {
+    !raw.is_empty() && raw.len() <= MAX_URI_BYTES && !raw.chars().any(is_invisible_or_control)
+}
+
 /// In-memory and stdio-capable Shulni LSP server.
 #[derive(Debug)]
 pub struct LspServer {
@@ -235,6 +270,16 @@ impl LspServer {
     }
 
     fn dispatch(&mut self, method: &str, id: Option<Json>, params: Option<&Json>) -> Vec<String> {
+        if self.shutdown_requested && method != "exit" {
+            return match id {
+                Some(req_id) => vec![error_response(
+                    req_id,
+                    -32600,
+                    "InvalidRequest: server is shutting down",
+                )],
+                None => Vec::new(),
+            };
+        }
         match method {
             "initialize" => {
                 if let Some(prof_str) = params
@@ -253,16 +298,23 @@ impl LspServer {
                     .and_then(|p| p.get("initializationOptions"))
                     .and_then(|o| o.get("depotDir").or_else(|| o.get("depot")))
                     .and_then(Json::as_str)
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| is_valid_config_path(s))
                 {
                     self.depot_dir = Some(PathBuf::from(depot_str));
                 }
-                if let Some(root_uri) = params.and_then(|p| p.get("rootUri")).and_then(Json::as_str)
+                if let Some(root_uri) = params
+                    .and_then(|p| p.get("rootUri"))
+                    .and_then(Json::as_str)
+                    .filter(|s| is_valid_lsp_uri(s))
                 {
-                    self.workspace_root = Some(PathBuf::from(analysis::uri_to_path(root_uri)));
+                    let root_path = analysis::uri_to_path(root_uri);
+                    if !root_path.is_empty() {
+                        self.workspace_root = Some(PathBuf::from(root_path));
+                    }
                 } else if let Some(root_path) = params
                     .and_then(|p| p.get("rootPath"))
                     .and_then(Json::as_str)
+                    .filter(|s| is_valid_config_path(s))
                 {
                     self.workspace_root = Some(PathBuf::from(root_path));
                 }
@@ -398,7 +450,8 @@ impl LspServer {
                 ) else {
                     return Vec::new();
                 };
-                if text.len() > MAX_DOCUMENT_BYTES
+                if !is_valid_lsp_uri(uri)
+                    || text.len() > MAX_DOCUMENT_BYTES
                     || (!self.docs.contains_key(uri) && self.docs.len() >= MAX_OPEN_DOCUMENTS)
                 {
                     return Vec::new();
@@ -437,7 +490,10 @@ impl LspServer {
                 else {
                     return Vec::new();
                 };
-                if !self.docs.contains_key(uri) && self.docs.len() >= MAX_OPEN_DOCUMENTS {
+                if !is_valid_lsp_uri(uri)
+                    || changes.len() > MAX_CONTENT_CHANGES_PER_NOTIFICATION
+                    || (!self.docs.contains_key(uri) && self.docs.len() >= MAX_OPEN_DOCUMENTS)
+                {
                     return Vec::new();
                 }
                 let mut current_text = self
@@ -505,7 +561,8 @@ impl LspServer {
                 let Some(text) = saved_text else {
                     return Vec::new();
                 };
-                if text.len() > MAX_DOCUMENT_BYTES
+                if !is_valid_lsp_uri(uri)
+                    || text.len() > MAX_DOCUMENT_BYTES
                     || (!self.docs.contains_key(uri) && self.docs.len() >= MAX_OPEN_DOCUMENTS)
                 {
                     return Vec::new();
@@ -836,11 +893,11 @@ impl LspServer {
                     {
                         match depot_val {
                             Json::Str(s) => {
-                                new_depot = if s.is_empty() {
-                                    None
-                                } else {
-                                    Some(PathBuf::from(s))
-                                };
+                                if s.is_empty() {
+                                    new_depot = None;
+                                } else if is_valid_config_path(s) {
+                                    new_depot = Some(PathBuf::from(s));
+                                }
                             }
                             Json::Null => {
                                 new_depot = None;
@@ -1171,7 +1228,10 @@ fn publish_diagnostics(uri: &str, version: Option<i64>, diagnostics: Json) -> St
 
 #[cfg(test)]
 mod tests {
-    use super::{LspServer, MAX_DOCUMENT_BYTES, MAX_OPEN_DOCUMENTS, fit_message_limit};
+    use super::{
+        LspServer, MAX_CONTENT_CHANGES_PER_NOTIFICATION, MAX_DOCUMENT_BYTES, MAX_OPEN_DOCUMENTS,
+        MAX_URI_BYTES, fit_message_limit,
+    };
     use crate::json::{self, Json};
     use crate::transport::MAX_LSP_MESSAGE_BYTES;
 
@@ -1249,5 +1309,64 @@ mod tests {
             srv.docs.get("file:///grow.sn").map(|d| d.text.len()),
             Some(half.len())
         );
+    }
+
+    #[test]
+    fn rejects_invalid_uris_excessive_content_changes_bad_depot_and_post_shutdown_requests()
+    -> Result<(), String> {
+        let mut srv = LspServer::default();
+        let init_bad = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"initializationOptions":{"depotDir":"/tmp/bad\u0000depot"}}}"#;
+        let _ = srv.handle_message(init_bad);
+        assert_eq!(srv.depot_dir(), None);
+
+        let long_uri = format!("file:///{}.sn", "a".repeat(MAX_URI_BYTES));
+        let open_long = format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{long_uri}","version":1,"text":"pub fn f() -> U64 ! {{}} {{ 1 }}"}}}}}}"#
+        );
+        assert!(srv.handle_message(&open_long).is_empty());
+
+        let bidi_open = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/\u202Eevil.sn","version":1,"text":"pub fn f() -> U64 ! {} { 1 }"}}}"#;
+        assert!(srv.handle_message(bidi_open).is_empty());
+
+        let valid_open = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///ok.sn","version":1,"text":"pub fn f() -> U64 ! {} { 1 }"}}}"#;
+        assert!(!srv.handle_message(valid_open).is_empty());
+
+        let changes: Vec<Json> = (0..=MAX_CONTENT_CHANGES_PER_NOTIFICATION)
+            .map(|_| Json::obj([("text", Json::s("pub fn f() -> U64 ! {} { 2 }"))]))
+            .collect();
+        let flood = json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("method", Json::s("textDocument/didChange")),
+            (
+                "params",
+                Json::obj([
+                    (
+                        "textDocument",
+                        Json::obj([
+                            ("uri", Json::s("file:///ok.sn")),
+                            ("version", Json::Number(2)),
+                        ]),
+                    ),
+                    ("contentChanges", Json::Array(changes)),
+                ]),
+            ),
+        ]));
+        assert!(srv.handle_message(&flood).is_empty());
+
+        let shutdown = r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#;
+        let _ = srv.handle_message(shutdown);
+        let after_req =
+            r#"{"jsonrpc":"2.0","id":3,"method":"workspace/symbol","params":{"query":""}}"#;
+        let after = srv.handle_message(after_req);
+        assert_eq!(after.len(), 1);
+        let parsed = json::parse_json(&after[0])?;
+        assert_eq!(
+            parsed
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(Json::as_i64),
+            Some(-32600)
+        );
+        Ok(())
     }
 }
