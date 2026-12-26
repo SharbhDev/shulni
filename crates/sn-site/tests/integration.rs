@@ -52,6 +52,15 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     assert!(out.join("_headers").is_file());
     assert!(out.join("_redirects").is_file());
     assert!(out.join("investors/index.html").is_file());
+    let site_css = fs::read_to_string(out.join("assets/site.css")).map_err(|e| e.to_string())?;
+    assert!(
+        site_css.contains(".brand-link .nav-pill-hide"),
+        "assets/site.css missing high-specificity .brand-link .nav-pill-hide rule"
+    );
+    assert!(
+        site_css.contains("grid-template-columns: auto minmax(0, 1fr) auto"),
+        "assets/site.css missing non-overlapping desktop header grid tracks"
+    );
     let contracts_html =
         fs::read_to_string(out.join("learn/contracts/index.html")).map_err(|e| e.to_string())?;
     assert!(

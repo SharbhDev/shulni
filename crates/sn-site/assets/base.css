@@ -242,13 +242,13 @@ a:hover { color: var(--sn-link-hover); }
 .nav-icon-btn:hover, .mobile-menu-btn:hover { border-color: var(--sn-border-strong); color: var(--sn-ink); }
 
 @media (max-width: 640px) {
-  .mode-switch, .cvd-toggle, .nav-pill-hide { display: none; }
+  .mode-switch, .cvd-toggle, .brand-link .nav-pill-hide, .status-pill.nav-pill-hide { display: none; }
 }
-@media (max-width: 1020px) {
-  .nav-pill-hide { display: none; }
+@media (max-width: 1220px) {
+  .brand-link .nav-pill-hide, .status-pill.nav-pill-hide { display: none; }
 }
-@media (min-width: 980px) {
-  .header-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 1rem; }
+@media (min-width: 1080px) {
+  .header-inner { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 1rem; }
   .brand-link { justify-self: start; }
   .nav-primary { display: flex; justify-self: center; }
   .nav-actions { justify-self: end; }
