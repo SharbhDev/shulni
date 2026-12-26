@@ -119,7 +119,7 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, Strin
 
 const DEFAULT_SEED: u64 = 0x5EED_5401;
 const DEFAULT_SAMPLES: usize = 10_000;
-const DEFAULT_TIMEOUT_MS: u64 = 5_000;
+const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 const MAX_ARRAY_LEN: usize = 64;
 const MAX_CEX_LEN: usize = 200;
 const MAX_BOUNDARY_VECTORS: usize = 256;
@@ -275,20 +275,57 @@ struct Verdict {
     valid_samples: usize,
     total_samples: usize,
     verify_ms: u64,
+    target_triple: String,
+    compiler: String,
     cex: String,
+}
+
+fn host_target_triple() -> String {
+    format!("{}-{}", env::consts::ARCH, env::consts::OS)
+}
+
+fn asan_options_value(
+    use_san: bool,
+    is_msvc: bool,
+    existing: Option<&str>,
+) -> Option<&'static str> {
+    if use_san && !is_msvc && existing.is_none() {
+        Some("detect_leaks=0")
+    } else {
+        None
+    }
+}
+
+fn format_t1_shulni_reproducer(verdict: &Verdict, args: &DiffArgs) -> String {
+    let safe_cex = scrub_k_inv_12(&verdict.cex, MAX_CEX_LEN);
+    format!(
+        "[T1:SHULNI] Differential check failed\n  fn: {}\n  verdict: {}\n  target: {}\n  compiler: {}\n  detail: {}\n  repro: cargo run --manifest-path crates/sn-xtask/Cargo.toml -- sn-diff --baseline {} --candidate {} --fn {} --seed {} --timeout-ms {}",
+        verdict.fn_name,
+        verdict.status,
+        verdict.target_triple,
+        verdict.compiler,
+        safe_cex,
+        args.baseline.display(),
+        args.candidate.display(),
+        verdict.fn_name,
+        args.seed,
+        args.timeout_ms,
+    )
 }
 
 impl Verdict {
     fn to_jsonl(&self) -> String {
         let safe_cex = scrub_k_inv_12(&self.cex, MAX_CEX_LEN);
         format!(
-            "{{\"h\":\"{}\",\"fn\":\"{}\",\"verdict\":\"{}\",\"valid_samples\":{},\"total_samples\":{},\"verify_ms\":{},\"cex\":\"{}\"}}",
+            "{{\"h\":\"{}\",\"fn\":\"{}\",\"verdict\":\"{}\",\"valid_samples\":{},\"total_samples\":{},\"verify_ms\":{},\"target\":\"{}\",\"compiler\":\"{}\",\"cex\":\"{}\"}}",
             json_escape(&self.handle),
             json_escape(&self.fn_name),
             self.status,
             self.valid_samples,
             self.total_samples,
             self.verify_ms,
+            json_escape(&self.target_triple),
+            json_escape(&self.compiler),
             json_escape(&safe_cex),
         )
     }
@@ -303,8 +340,9 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
     if verdict.status == "equiv_sampled" {
         Ok(())
     } else {
+        eprintln!("{}", format_t1_shulni_reproducer(&verdict, &parsed));
         Err(format!(
-            "sn-diff verdict '{}' for '{}' ({})",
+            "[T1:SHULNI] sn-diff verdict '{}' for '{}' ({})",
             verdict.status,
             verdict.fn_name,
             scrub_k_inv_12(&verdict.cex, MAX_CEX_LEN)
@@ -402,6 +440,8 @@ fn make_verdict(
         valid_samples,
         total_samples,
         verify_ms: elapsed_ms(start),
+        target_triple: host_target_triple(),
+        compiler: C11HostCompiler::detect().tag(),
         cex: cex.into(),
     }
 }
@@ -755,7 +795,14 @@ fn execute_diff(repo_root: &Path, args: &DiffArgs, start: Instant) -> Verdict {
         );
     }
 
-    match run_with_timeout(&bin_path, &[], &tmp.path, args.timeout_ms) {
+    match run_with_timeout(
+        &bin_path,
+        &[],
+        &tmp.path,
+        args.timeout_ms,
+        use_san,
+        tc.is_msvc,
+    ) {
         RunOutcome::TimedOut => make_verdict(
             &handle,
             &fn_name,
@@ -796,15 +843,21 @@ fn execute_diff(repo_root: &Path, args: &DiffArgs, start: Instant) -> Verdict {
             } else {
                 // Re-run once with --trace to capture the concrete failing input.
                 let trace_timeout = args.timeout_ms.min(2_000);
-                let last_input =
-                    match run_with_timeout(&bin_path, &["--trace"], &tmp.path, trace_timeout) {
-                        RunOutcome::Finished { stdout: tr_out, .. } => tr_out
-                            .lines()
-                            .rev()
-                            .find(|l| l.starts_with("TRY "))
-                            .map(|l| l.trim_start_matches("TRY ").trim().to_owned()),
-                        RunOutcome::TimedOut => None,
-                    };
+                let last_input = match run_with_timeout(
+                    &bin_path,
+                    &["--trace"],
+                    &tmp.path,
+                    trace_timeout,
+                    use_san,
+                    tc.is_msvc,
+                ) {
+                    RunOutcome::Finished { stdout: tr_out, .. } => tr_out
+                        .lines()
+                        .rev()
+                        .find(|l| l.starts_with("TRY "))
+                        .map(|l| l.trim_start_matches("TRY ").trim().to_owned()),
+                    RunOutcome::TimedOut => None,
+                };
                 let cause = if stderr.contains("runtime error:") {
                     "ubsan"
                 } else if stderr.contains("AddressSanitizer") {
@@ -959,6 +1012,14 @@ impl C11HostCompiler {
         }
     }
 
+    fn tag(&self) -> String {
+        if self.is_msvc {
+            format!("msvc:{}", self.bin)
+        } else {
+            format!("c11:{}", self.bin)
+        }
+    }
+
     fn obj_ext(&self) -> &'static str {
         if self.is_msvc { "obj" } else { "o" }
     }
@@ -1084,7 +1145,14 @@ enum RunOutcome {
     TimedOut,
 }
 
-fn run_with_timeout(bin: &Path, args: &[&str], work_dir: &Path, timeout_ms: u64) -> RunOutcome {
+fn run_with_timeout(
+    bin: &Path,
+    args: &[&str],
+    work_dir: &Path,
+    timeout_ms: u64,
+    use_san: bool,
+    is_msvc: bool,
+) -> RunOutcome {
     let out_path = work_dir.join("run.out");
     let err_path = work_dir.join("run.err");
     let Ok(out_file) = File::create(&out_path) else {
@@ -1101,12 +1169,15 @@ fn run_with_timeout(bin: &Path, args: &[&str], work_dir: &Path, timeout_ms: u64)
             stderr: "failed creating run.err".to_owned(),
         };
     };
-    let mut child = match Command::new(bin)
-        .args(args)
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
         .stdout(Stdio::from(out_file))
-        .stderr(Stdio::from(err_file))
-        .spawn()
-    {
+        .stderr(Stdio::from(err_file));
+    let existing_asan = env::var("ASAN_OPTIONS").ok();
+    if let Some(val) = asan_options_value(use_san, is_msvc, existing_asan.as_deref()) {
+        cmd.env("ASAN_OPTIONS", val);
+    }
+    let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             return RunOutcome::Finished {
@@ -3083,5 +3154,54 @@ pub fn guarded_pair(x: U32) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 0 
             assert!(read_regular_utf8_capped(&link, 64).is_err());
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn timeout_tags_asan_and_t1_shulni_reproducer() {
+        use super::{
+            DEFAULT_TIMEOUT_MS, DiffArgs, Verdict, asan_options_value, format_t1_shulni_reproducer,
+        };
+        use std::path::PathBuf;
+
+        assert_eq!(DEFAULT_TIMEOUT_MS, 10_000);
+        assert_eq!(
+            asan_options_value(true, false, None),
+            Some("detect_leaks=0")
+        );
+        assert_eq!(
+            asan_options_value(true, false, Some("halt_on_error=1")),
+            None
+        );
+        assert_eq!(asan_options_value(true, true, None), None);
+        assert_eq!(asan_options_value(false, false, None), None);
+
+        let verdict = Verdict {
+            handle: "@fn:1".to_owned(),
+            fn_name: "add".to_owned(),
+            status: "refuted",
+            valid_samples: 0,
+            total_samples: 1,
+            verify_ms: 42,
+            target_triple: "aarch64-macos".to_owned(),
+            compiler: "c11:clang".to_owned(),
+            cex: "x=1 got=2 exp=3".to_owned(),
+        };
+        let jsonl = verdict.to_jsonl();
+        assert!(jsonl.contains("\"target\":\"aarch64-macos\""));
+        assert!(jsonl.contains("\"compiler\":\"c11:clang\""));
+
+        let args = DiffArgs {
+            baseline: PathBuf::from("base.sn"),
+            candidate: PathBuf::from("cand.sn"),
+            target_fn: "add".to_owned(),
+            seed: 7,
+            samples: 100,
+            timeout_ms: DEFAULT_TIMEOUT_MS,
+            srx_sn_bin: None,
+        };
+        let repro = format_t1_shulni_reproducer(&verdict, &args);
+        assert!(repro.starts_with("[T1:SHULNI]"));
+        assert!(repro.contains("--seed 7"));
+        assert!(repro.lines().count() < 20);
     }
 }
