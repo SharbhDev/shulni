@@ -556,8 +556,13 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
     };
 
     if cfg.count_bpe_only {
-        let bpe =
-            measure_bpe_budgets(&endpoint, cfg.backend, &cfg.model, &stdlib_index, &guide_cards)?;
+        let bpe = measure_bpe_budgets(
+            &endpoint,
+            cfg.backend,
+            &cfg.model,
+            &stdlib_index,
+            &guide_cards,
+        )?;
         let all_ok = bpe.iter().all(|b| b.ok);
         let out = render_bpe_json(&cfg.model, &bpe);
         if let Some(ref p) = cfg.out_json {
@@ -571,7 +576,13 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
     }
 
     let bpe_items = if cfg.with_bpe {
-        measure_bpe_budgets(&endpoint, cfg.backend, &cfg.model, &stdlib_index, &guide_cards)?
+        measure_bpe_budgets(
+            &endpoint,
+            cfg.backend,
+            &cfg.model,
+            &stdlib_index,
+            &guide_cards,
+        )?
     } else {
         Vec::new()
     };

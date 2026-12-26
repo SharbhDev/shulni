@@ -24,6 +24,11 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
+fn manifest_dep_path(p: &Path) -> String {
+    let s = p.display().to_string().replace('\\', "/");
+    s.strip_prefix("//?/").unwrap_or(&s).replace('"', "\\\"")
+}
+
 #[test]
 fn canonical_formatter_sorts_effects_and_round_trips() -> Result<(), String> {
     let src = "pub fn ping(x: U32) -> U32 ! {Timer, Io} {\nlet y = x\ny\n}\n";
@@ -6397,14 +6402,8 @@ fn v02_sn_stdlib_packages_verify_locks_mcu_profile_and_execute_under_ubsan() -> 
     let mcu_app_dir = dir.join("mcu_app");
     let mcu_src_dir = mcu_app_dir.join("src");
     fs::create_dir_all(&mcu_src_dir).map_err(|e| e.to_string())?;
-    let escape_toml = |p: PathBuf| {
-        p.display()
-            .to_string()
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-    };
-    let base_abs = escape_toml(repo_root.join("stdlib/sn-base"));
-    let sys_abs = escape_toml(repo_root.join("stdlib/sn-sys"));
+    let base_abs = manifest_dep_path(&repo_root.join("stdlib/sn-base"));
+    let sys_abs = manifest_dep_path(&repo_root.join("stdlib/sn-sys"));
     let mcu_manifest = mcu_app_dir.join("sn.toml");
     fs::write(
         &mcu_manifest,
@@ -9153,13 +9152,8 @@ fn cp5_guide_card_examples_parse_and_check() -> Result<(), String> {
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| "missing repo root".to_owned())?;
-    let escape_toml = |p: std::path::PathBuf| -> String {
-        p.to_string_lossy()
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-    };
-    let base_abs = escape_toml(repo_root.join("stdlib/sn-base"));
-    let sys_abs = escape_toml(repo_root.join("stdlib/sn-sys"));
+    let base_abs = manifest_dep_path(&repo_root.join("stdlib/sn-base"));
+    let sys_abs = manifest_dep_path(&repo_root.join("stdlib/sn-sys"));
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?
@@ -9260,16 +9254,8 @@ fn g2_llama_gbnf_export_validates_and_matches_cli() -> Result<(), String> {
 #[test]
 fn stdlib_import_hints_resolve_against_sn_stdlib_packages() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let base_abs = manifest_dir
-        .join("../../stdlib/sn-base")
-        .display()
-        .to_string()
-        .replace('\\', "\\\\");
-    let sys_abs = manifest_dir
-        .join("../../stdlib/sn-sys")
-        .display()
-        .to_string()
-        .replace('\\', "\\\\");
+    let base_abs = manifest_dep_path(&manifest_dir.join("../../stdlib/sn-base"));
+    let sys_abs = manifest_dep_path(&manifest_dir.join("../../stdlib/sn-sys"));
     let work = temp_dir("stdlib-hints");
     let src_dir = work.join("src");
     fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
@@ -9345,16 +9331,8 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
     );
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let base_abs = manifest_dir
-        .join("../../stdlib/sn-base")
-        .display()
-        .to_string()
-        .replace('\\', "\\\\");
-    let sys_abs = manifest_dir
-        .join("../../stdlib/sn-sys")
-        .display()
-        .to_string()
-        .replace('\\', "\\\\");
+    let base_abs = manifest_dep_path(&manifest_dir.join("../../stdlib/sn-base"));
+    let sys_abs = manifest_dep_path(&manifest_dir.join("../../stdlib/sn-sys"));
     let check_pkg_hint = |slug: &str, src: &str, needle: &str| {
         let work = temp_dir(slug);
         let src_dir = work.join("src");
@@ -9491,16 +9469,8 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
 #[test]
 fn stdlib_variant_hints_resolve_against_sn_stdlib_packages() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let base_abs = manifest_dir
-        .join("../../stdlib/sn-base")
-        .display()
-        .to_string()
-        .replace('\\', "\\\\");
-    let sys_abs = manifest_dir
-        .join("../../stdlib/sn-sys")
-        .display()
-        .to_string()
-        .replace('\\', "\\\\");
+    let base_abs = manifest_dep_path(&manifest_dir.join("../../stdlib/sn-base"));
+    let sys_abs = manifest_dep_path(&manifest_dir.join("../../stdlib/sn-sys"));
     let work = temp_dir("stdlib-variant-hints");
     let src_dir = work.join("src");
     fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
@@ -9902,7 +9872,7 @@ fn rfc_p1_manifest_dups_containment_and_cap_ceilings() -> Result<(), String> {
         lib_a.join("sn.toml"),
         format!(
             "[package]\nname = \"lib_a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\next_dep = {{ path = \"{}\" }}\n",
-            ext_dep.display()
+            manifest_dep_path(&ext_dep)
         ),
     )
     .map_err(|e| e.to_string())?;
