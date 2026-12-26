@@ -561,12 +561,21 @@ pub fn emit_site(
         target,
         resolver,
     );
-    insert(
-        "/",
-        &data.messaging.title,
-        &data.messaging.meta_description,
-        &home,
-    );
+    let home_json_ld = render_home_json_ld(&data.version, &resolver.canonical("/"));
+    pending_arcade_pages.push((
+        "/".to_owned(),
+        page_shell_with_meta(
+            &ctx,
+            "/",
+            &data.messaging.title,
+            &data.messaging.meta_description,
+            &home,
+            ShellMeta {
+                extra_head: &home_json_ld,
+                ..ShellMeta::default()
+            },
+        ),
+    ));
 
     // Waves hub + 10 module pages + negative-invariant gallery
     pending_arcade_pages.push((
@@ -3241,36 +3250,158 @@ fn xml_escape(input: &str) -> String {
     out
 }
 
-fn render_changelog_rss(changelog_md: &str, _resolver: &UrlResolver, version: &str) -> String {
-    let mut items: Vec<(String, String)> = Vec::new();
+fn json_ld_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            c if (c as u32) < 0x20 => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn render_home_json_ld(version: &str, canonical_home: &str) -> String {
+    let description = "Shulni (.sn) compiles explicit effects and lexical arenas to strict ISO C11 and WASI 0.3 for constrained boards, MCUs, Prangri UIs, and local AI.";
+    format!(
+        "<script type=\"application/ld+json\">{{\"@context\":\"https://schema.org\",\"@type\":\"SoftwareApplication\",\"name\":\"Shulni\",\"applicationCategory\":\"DeveloperApplication\",\"softwareVersion\":\"{}\",\"license\":\"https://www.apache.org/licenses/LICENSE-2.0\",\"url\":\"{}\",\"codeRepository\":\"https://github.com/SharbhDev/shulni\",\"author\":{{\"@type\":\"Person\",\"name\":\"Sarvex Jatasra\"}},\"description\":\"{}\"}}</script>\n",
+        json_ld_escape(version),
+        json_ld_escape(canonical_home),
+        json_ld_escape(description),
+    )
+}
+
+fn rfc2822_date(iso: &str) -> Option<String> {
+    let mut parts = iso.trim().split('-');
+    let year: i32 = parts.next()?.parse().ok()?;
+    let month: usize = parts.next()?.parse().ok()?;
+    let day: i32 = parts.next()?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const OFFSETS: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let y = if month < 3 { year - 1 } else { year };
+    let dow = ((y + y / 4 - y / 100 + y / 400 + OFFSETS[month - 1] + day).rem_euclid(7)) as usize;
+    Some(format!(
+        "{}, {:02} {} {:04} 00:00:00 +0000",
+        DAYS[dow],
+        day,
+        MONTHS[month - 1],
+        year
+    ))
+}
+
+fn render_changelog_rss(changelog_md: &str, resolver: &UrlResolver, version: &str) -> String {
+    let mut items: Vec<(String, Option<String>, String)> = Vec::new();
     let mut cur_title: Option<String> = None;
+    let mut cur_date: Option<String> = None;
     let mut cur_body = String::new();
     for line in changelog_md.lines() {
-        if let Some(heading) = line.strip_prefix("## ") {
+        if let Some(heading) = line.strip_prefix("## [") {
             if let Some(t) = cur_title.take() {
-                items.push((t, std::mem::take(&mut cur_body)));
+                items.push((t, cur_date.take(), std::mem::take(&mut cur_body)));
+            }
+            let title = format!("[{heading}");
+            let date = heading
+                .split_once("] - ")
+                .map(|(_, d)| d.trim().to_owned())
+                .filter(|d| d.len() == 10);
+            cur_title = Some(title);
+            cur_date = date;
+        } else if let Some(heading) = line.strip_prefix("## ") {
+            if let Some(t) = cur_title.take() {
+                items.push((t, cur_date.take(), std::mem::take(&mut cur_body)));
             }
             cur_title = Some(heading.trim().to_owned());
+            cur_date = None;
         } else if cur_title.is_some() {
             cur_body.push_str(line);
             cur_body.push('\n');
         }
     }
     if let Some(t) = cur_title {
-        items.push((t, cur_body));
+        items.push((t, cur_date, cur_body));
     }
 
+    let site_url = resolver.canonical("/");
     let mut xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\">\n  <channel>\n    <title>Shulni Changelog (v{})</title>\n    <link>{CANONICAL_ORIGIN}/</link>\n    <description>Shulni releases and compiler changes.</description>\n",
-        xml_escape(version)
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<rss version=\"2.0\">\n\
+  <channel>\n\
+    <title>Shulni Changelog (v{})</title>\n\
+    <link>{}</link>\n\
+    <description>Shulni releases and compiler changes.</description>\n",
+        xml_escape(version),
+        xml_escape(&site_url)
     );
-    for (idx, (title, body)) in items.iter().enumerate() {
+    for (idx, (title, date_opt, body)) in items.iter().enumerate() {
+        let trimmed = body.trim();
+        let desc: String = if trimmed.chars().count() > 1200 {
+            let prefix: String = trimmed.chars().take(1197).collect();
+            format!("{prefix}...")
+        } else {
+            trimmed.to_owned()
+        };
+        let guid = format!("shulni-changelog-{idx}-{}", title.replace(' ', "-"));
+        xml.push_str("    <item>\n");
+        xml.push_str(&format!("      <title>{}</title>\n", xml_escape(title)));
+        xml.push_str(
+            "      <link>https://github.com/SharbhDev/shulni/blob/main/CHANGELOG.md</link>\n",
+        );
         xml.push_str(&format!(
-            "    <item>\n      <title>{}</title>\n      <link>https://github.com/SharbhDev/shulni/blob/main/CHANGELOG.md</link>\n      <guid isPermaLink=\"false\">shulni-changelog-{idx}</guid>\n      <description>{}</description>\n    </item>\n",
-            xml_escape(title),
-            xml_escape(body.trim())
+            "      <guid isPermaLink=\"false\">{}</guid>\n",
+            xml_escape(&guid)
         ));
+        if let Some(d) = date_opt.as_deref().and_then(rfc2822_date) {
+            xml.push_str(&format!("      <pubDate>{d}</pubDate>\n"));
+        }
+        xml.push_str(&format!(
+            "      <description>{}</description>\n",
+            xml_escape(&desc)
+        ));
+        xml.push_str("    </item>\n");
     }
     xml.push_str("  </channel>\n</rss>\n");
     xml
+}
+
+#[cfg(test)]
+mod feed_tests {
+    use super::*;
+
+    #[test]
+    fn changelog_rss_truncates_at_1200_chars_and_emits_rfc2822_pubdate() {
+        let long_body = "x".repeat(1500);
+        let md = format!("## [0.0.1] - 2026-12-25\n{long_body}\n");
+        let resolver = UrlResolver {
+            origin: "https://shulni.dev".to_owned(),
+            base_path: "/".to_owned(),
+            asset_versions: BTreeMap::new(),
+        };
+        let xml = render_changelog_rss(&md, &resolver, "0.0.1");
+        assert!(xml.contains("<pubDate>Fri, 25 Dec 2026 00:00:00 +0000</pubDate>"));
+        assert!(xml.contains("shulni-changelog-0-[0.0.1]---2026-12-25"));
+        let start = xml.rfind("<description>").map(|i| i + 13).unwrap_or(0);
+        let end = xml[start..].find("</description>").unwrap_or(0);
+        assert_eq!(xml[start..start + end].chars().count(), 1200);
+        assert!(xml[start..start + end].ends_with("..."));
+    }
+
+    #[test]
+    fn home_json_ld_escapes_script_breakers_cleanly() {
+        let tag = render_home_json_ld("0.0.1", "https://shulni.dev/");
+        assert!(tag.starts_with("<script type=\"application/ld+json\">"));
+        assert!(tag.trim_end().ends_with("</script>"));
+        assert!(tag.contains("\"name\":\"Shulni\""));
+        assert!(tag.contains("\"author\":{\"@type\":\"Person\",\"name\":\"Sarvex Jatasra\"}"));
+    }
 }

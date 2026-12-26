@@ -134,6 +134,12 @@ impl BuildManifest {
     pub fn to_json_string(&self) -> String {
         let mut s = String::from("{\n");
         push_num(&mut s, "schema_version", 1, true);
+        push_str(&mut s, "pillar", "shulni", true);
+        push_str(&mut s, "license", "Apache-2.0", true);
+        push_str(&mut s, "maturity", "pre_ga", true);
+        push_str(&mut s, "rss_path", "/rss.xml", true);
+        push_str(&mut s, "llms_path", "/llms.txt", true);
+        s.push_str("  \"json_ld_enabled\": true,\n");
         push_str(&mut s, "target", &self.target, true);
         push_str(
             &mut s,
@@ -306,6 +312,46 @@ mod tests {
             "sn-site-manifest-{tag}-{}-{nanos}-{seq}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn build_manifest_emits_additive_pillar_keys_and_preserves_schema_v1() {
+        let m = BuildManifest {
+            target: "website".to_owned(),
+            security_header_mode: "http_headers".to_owned(),
+            git_sha: "abcdef123456".to_owned(),
+            version: "0.0.1".to_owned(),
+            origin: "https://shulni.dev".to_owned(),
+            base_path: "/".to_owned(),
+            route_count: 1,
+            js_file_count: 0,
+            wasm_file_count: 0,
+            broken_link_count: 0,
+            max_page_gzip_bytes: 100,
+            total_bytes: 1000,
+            stdlib_index_tokens: 10,
+            ebnf_rule_count: 5,
+            gate_count: 25,
+            g2_task_count: 30,
+            toolchain_target_count: 6,
+            arcade_wasm_gzip_bytes: None,
+            arcade_boot_js_gzip_bytes: None,
+            flagship_wasm_gzip_bytes: None,
+            flagship_boot_js_gzip_bytes: None,
+            sn_modules: Vec::new(),
+        };
+        let json = m.to_json_string();
+        for needle in [
+            "\"schema_version\": 1",
+            "\"pillar\": \"shulni\"",
+            "\"license\": \"Apache-2.0\"",
+            "\"maturity\": \"pre_ga\"",
+            "\"rss_path\": \"/rss.xml\"",
+            "\"llms_path\": \"/llms.txt\"",
+            "\"json_ld_enabled\": true",
+        ] {
+            assert!(json.contains(needle), "missing {needle} in {json}");
+        }
     }
 
     #[test]

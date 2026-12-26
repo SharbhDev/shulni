@@ -724,7 +724,18 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     ] {
         assert!(index.contains(radio), "missing morph radio {radio}");
     }
-    assert!(!index.to_ascii_lowercase().contains("<script"));
+    assert!(
+        sn_site::verify::verify_tier1_no_executable_scripts(
+            std::path::Path::new("index.html"),
+            &index
+        )
+        .is_ok()
+    );
+    assert!(index.contains("type=\"application/ld+json\""));
+    let manifest_json =
+        fs::read_to_string(out.join("build-manifest.json")).map_err(|e| e.to_string())?;
+    assert!(manifest_json.contains("\"pillar\": \"shulni\""));
+    assert!(manifest_json.contains("\"json_ld_enabled\": true"));
     let css = fs::read_to_string(out.join("assets/site.css")).map_err(|e| e.to_string())?;
     assert!(css.contains("border: 1px dashed var(--sn-border-strong)"));
     assert!(css.contains("--sn-r-sm: 2px"));
@@ -779,7 +790,13 @@ fn standardized_nx_components_render_zero_js_on_shulni_site() -> Result<(), Stri
     }
     assert!(css.contains("--nx-accent"));
     assert!(css.contains("nx-step-enter"));
-    assert!(!index.to_ascii_lowercase().contains("<script"));
+    assert!(
+        sn_site::verify::verify_tier1_no_executable_scripts(
+            std::path::Path::new("index.html"),
+            &index
+        )
+        .is_ok()
+    );
     assert!(!index.contains("style=\""));
     let _ = fs::remove_dir_all(&out);
     Ok(())
@@ -847,7 +864,13 @@ fn island_studio_airlock_pins_content_addressed_sri_and_blocks_tampering() -> Re
     assert!(out.join("assets/islands").join(&wasm_name).is_file());
     assert!(out.join("assets/islands").join(&boot_name).is_file());
     let home = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
-    assert!(!home.to_ascii_lowercase().contains("<script"));
+    assert!(
+        sn_site::verify::verify_tier1_no_executable_scripts(
+            std::path::Path::new("index.html"),
+            &home
+        )
+        .is_ok()
+    );
     let hub = fs::read_to_string(out.join("learn/index.html")).map_err(|e| e.to_string())?;
     assert!(!hub.to_ascii_lowercase().contains("<script"));
     let studio =
@@ -1132,7 +1155,14 @@ fn minimal_opencode_default_f2_and_density_modes_on_shulni_site() -> Result<(), 
         assert!(index.contains("id=\"density-compact\""));
         assert!(index.contains("id=\"density-normal\" checked"));
         assert!(index.contains("id=\"density-comfortable\""));
-        assert!(!index.to_ascii_lowercase().contains("<script"));
+        assert!(
+            sn_site::verify::verify_tier1_no_executable_scripts(
+                std::path::Path::new("index.html"),
+                &index
+            )
+            .is_ok()
+        );
+        assert!(index.contains("type=\"application/ld+json\""));
         let css = fs::read_to_string(out.join("assets/site.css")).map_err(|e| e.to_string())?;
         assert!(css.contains(":root:has(#density-compact:checked)"));
         assert!(css.contains(":root:has(#density-comfortable:checked)"));

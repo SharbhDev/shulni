@@ -117,7 +117,9 @@ jobs:
           matched=false
           for attempt in $(seq 1 18); do
             manifest=$(curl -fsSL -H "Cache-Control: no-cache" --retry 5 --retry-delay 2 --retry-all-errors "${base}/build-manifest.json?t=${GITHUB_SHA}-${attempt}")
-            if echo "$manifest" | grep -q "\"git_sha\": \"${GITHUB_SHA}\""; then
+            if echo "$manifest" | grep -q "\"git_sha\": \"${GITHUB_SHA}\"" \
+              && echo "$manifest" | grep -q '"schema_version": 1' \
+              && echo "$manifest" | grep -q '"pillar": "shulni"'; then
               echo "Verified git_sha=${GITHUB_SHA} on attempt ${attempt}"
               matched=true
               break
