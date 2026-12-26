@@ -67,7 +67,13 @@ pub extern "C" fn flagship_render() -> u32 {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn flagship_cmd_ptr() -> *const u8 {
-    with_engine(ptr::null(), |e| e.cmd_ptr())
+    with_engine(ptr::null(), |e| {
+        if e.cmd_bytes().is_empty() {
+            ptr::null()
+        } else {
+            e.cmd_ptr()
+        }
+    })
 }
 
 // SAFETY: Pointer targets the fixed-size input array owned by the initialized engine.
@@ -81,15 +87,44 @@ pub extern "C" fn flagship_input_ptr() -> *mut u8 {
 mod tests {
     use super::*;
 
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn abi_rejects_invalid_game_and_initializes_forge_and_crucible() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(flagship_init(99, 20_812, 960, 540, 0), p::RC_INVALID_GAME);
         for gid in [p::GAME_ID_METRO, p::GAME_ID_VAULT] {
             assert_eq!(flagship_init(gid, 20_812, 960, 540, 0), p::RC_OK);
+            assert!(flagship_cmd_ptr().is_null());
             assert_eq!(flagship_tick(16_667), p::RC_OK);
             assert!(flagship_render() > 1_000);
             assert!(!flagship_cmd_ptr().is_null());
             assert!(!flagship_input_ptr().is_null());
         }
+    }
+
+    #[test]
+    fn poisoned_engine_fails_closed_until_reinit() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(
+            flagship_init(p::GAME_ID_METRO, 20_812, 960, 540, 0),
+            p::RC_OK
+        );
+        let caught = std::panic::catch_unwind(|| {
+            let _guard = ENGINE.lock();
+            panic!("simulated engine mutex poison");
+        });
+        assert!(caught.is_err());
+        assert!(ENGINE.is_poisoned());
+        assert_eq!(flagship_tick(16_667), p::RC_UNINIT);
+        assert_eq!(flagship_render(), p::RC_UNINIT);
+        assert!(flagship_cmd_ptr().is_null());
+        assert!(flagship_input_ptr().is_null());
+        assert_eq!(
+            flagship_init(p::GAME_ID_METRO, 20_812, 960, 540, 0),
+            p::RC_OK
+        );
+        assert!(!ENGINE.is_poisoned());
+        assert!(flagship_render() > 1_000);
     }
 }
