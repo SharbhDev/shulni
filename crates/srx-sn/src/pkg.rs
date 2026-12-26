@@ -1884,6 +1884,10 @@ fn lookup_export<'a>(
             format!(
                 "Module '{target_mod}' has no item '{item_name}'. Hint: '{item_name}' is a language builtin; remove this 'use' import."
             )
+        } else if crate::guide::is_effect_symbol(item_name) {
+            format!(
+                "Module '{target_mod}' has no item '{item_name}'. Hint: '{item_name}' is an effect name used in '! {{{item_name}}}', not an importable item; remove this 'use' import."
+            )
         } else if let Some(path) = crate::guide::suggest_stdlib_import(item_name) {
             format!(
                 "Module '{target_mod}' has no item '{item_name}'. Hint: import it from '{path}'."

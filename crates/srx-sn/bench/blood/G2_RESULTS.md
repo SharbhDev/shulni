@@ -288,6 +288,20 @@ Run 13 tested one change on top of Run 12 (`9fc9336`): it restored `"Standalone 
 * **Best combined diagnostic profile on `pkg-check`:** `[MOD_NOT_FOUND]` fell `21` to `5` (`-76.2%` vs Run 12, `-68.8%` vs Run 10 `16`). `[MOD_UNRESOLVED]` fell `15` to `6` (`-60.0%` vs Run 12, `-45.5%` vs Run 10 `11`). `[IR_UNKNOWN_TYPE]` fell `18` (Run 11) and `11` (Run 12) to **`3`** (`-83.3%` vs Run 11). `Unit` value errors fell `13` to `7` to **`3`**. `[IR_CALL_ARITY]`, `[SN_INV_01]`, `[SN_MEM_02]`, `unimplemented`, `Entropy::fill`, and `Bytes::new` all hit `0`.
 * **Run 13 exact diagnostic counts:** `31` `[IR_UNKNOWN_IDENT]` (top: `10` `reactor`, `3` `ring`, `3` `arena`, `3` `Unit`), `6` `[MOD_UNRESOLVED]`, `6` `[IR_UNKNOWN_FN]`, `5` `[SYN_IDENT]`, `5` `[SYN_EXPECTED]`, `5` `[MOD_NOT_FOUND]`, `3` `[IR_UNKNOWN_TYPE]`, `3` `[GEN_UNRESOLVED_TYPE]`, `1` `[IR_BAD_METHOD]`.
 
-## 18. Follow-Up Actions
+## 18. Run 14: Linear Bounded Whitespace `GBNF` v7, Effect Hints, and `state_rule` (`14B`)
+
+Run 14 added linear bounded whitespace (`[ \t\r\n]{0,32}`, `[ \t\r\n]{1,32}`, `[ \t]{0,16}`, `[ \t]{1,16}`), `is_effect_symbol` hints in `guide.rs` and `pkg.rs`, `Bytes::from`/`returnErr` hints, and `state_rule`. All `90` trials ran on `llama-server 1.2.0` (`build 13368`) with `over_budget_turns = 0`. An initial nested whitespace regex timed out at `180 s` (`os error 35`) and was replaced before this run.
+
+* **Updated exact `14B` BPE budgets (`12/12` pass):** `stdlib-index = 1,608 / 2,000` (`80.4%`), `guide:reactor = 384 / 400`, `crypto-index-slice = 174 / 260`, other guide cards `126` to `331 / 400`, `blood-guide-card = 208 / 400`.
+
+| Model / Arm (Compiler, Backend) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `shulni_with_guide_pull` (`srx-sn`, GBNF v7) | `90` | `82.22%` / `82.22%` | `30.77%` / `51.28%` | `33.33%` `[17.78%, 48.89%]` | `50.00%` `[33.33%, 66.67%]` | `40.00%` / `46.67%` | `2,854` | `1,852.1 s` |
+
+* **Targeted reductions:** `[SYN_EXPECTED]` fell `5` to `3` (`-40.0%`). `[SYN_IDENT]` fell `5` to `2` (`-60.0%`). `Unknown identifier 'reactor'` fell `10` to `6` (`-40.0%`). `[MOD_UNRESOLVED]` fell `6` to `5`, `[IR_BAD_METHOD]` hit `0`, and `pqc_opacity` `pass@repair` rose `40.00%` to `46.67%` (`+6.67 pp`).
+* **Net comparison:** Combined `pass@repair` settled at `50.00%` (`-2.22 pp` vs Run 13 `52.22%`, within `3`-seed noise; `1.11 pp` below `14B` `constrained_rust` `51.11%`). Verifier `pass@repair` rose `+1.11 pp` (`81.11%` to `82.22%`).
+* **Run 14 exact diagnostic counts:** `70` `[IR_UNKNOWN_IDENT]` (top: `11` `Unit`, `6` `unimplemented`, `6` `reactor`, `3` `ring`, `3` `_dirty`, `12` unqualified `CryptoSuite::*` variants), `8` `[IR_UNKNOWN_FN]`, `6` `[IR_CALL_ARITY]`, `5` `[MOD_UNRESOLVED]`, `5` `[MOD_NOT_FOUND]`, `4` `[IR_UNKNOWN_TYPE]`, `4` `[IR_BAD_TRY]`, `3` `[SYN_EXPECTED]`, `3` `[IR_BOOL_TO_INT]`, `2` `[SYN_IDENT]`, `2` `[SN_MEM_02]`, `1` `[SYN_EXPR]`, `1` `[IR_MATCH_EXHAUSTIVE]`, `1` `[GEN_UNRESOLVED_TYPE]`.
+
+## 19. Follow-Up Actions
 
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.

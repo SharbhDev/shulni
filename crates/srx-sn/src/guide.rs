@@ -45,6 +45,7 @@ rules:
   effect_fn: \"@no_trap pub fn read_id(fd: U32) -> U32 ! {Io} requires fd > 0 else 0 ensures result >= 0 { fd }\"
   effect_rule: \"Use ! {} for pure fns; inside ! {...} ONLY list from [Alloc, BlockFfi, Entropy, Io, PqcKem, PqcSign, Task, Timer], then write { body }\"
   borrows_rule: \"Keep &T and &mut T params on pure (! {}) fns; yielding fns (! {Io|Timer|Task|BlockFfi}) take values or Handle<T> (SN-MEM-02)\"
+  state_rule: \"Pass mutable state as fn params (e.g. r: &mut SpscRing16) or local let bindings; declare every variable you use\"
   bindings_rule: \"All let bindings are mutable by default: write let x: U64 = 0\"
   unit_rule: \"For -> Unit fns use an empty body or bare return; for fallible status return Result<U32, E> with Ok(0)\"
   contracts_rule: \"Put requires/ensures AFTER ! {...} and BEFORE { body } (NEVER inside { body } and NEVER as requires(...)); predicates MUST be pure expressions (no calls/methods); result binds ONLY in ensures\"
@@ -291,10 +292,10 @@ const LLAMA_GBNF: &str = r#"# Shulni (.sn) Wave 0-4 GBNF grammar for llama.cpp /
 # Enforces explicit ! { ... } effects, single-path use, no `let mut`, and no tuples.
 root ::= "```sn\n" ws item+ ws "```" "\n"?
 
-ws ::= [ \t\r\n]*
-ws1 ::= [ \t\r\n]+
-hws ::= [ \t]*
-hws1 ::= [ \t]+
+ws ::= [ \t\r\n]{0,32}
+ws1 ::= [ \t\r\n]{1,32}
+hws ::= [ \t]{0,16}
+hws1 ::= [ \t]{1,16}
 stmt-sep ::= hws (";" ws | "\n" ws)
 
 item ::= (use-def | const-def | struct-def | enum-def | interface-def | impl-def | extern-fn-def | fn-def) ws
@@ -1462,6 +1463,11 @@ pub fn suggest_stdlib_variant_hint(variant: &str) -> Option<String> {
         })
 }
 
+/// Returns `true` when `name` is one of Shulni's 8 built-in effect names.
+pub fn is_effect_symbol(name: &str) -> bool {
+    REQUIRED_EFFECTS.contains(&name)
+}
+
 /// Returns an actionable hint for a call to an unknown function or path.
 pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
     if let Some(path) = suggest_stdlib_import(callee) {
@@ -1476,14 +1482,14 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
             "Hint: allocate ArenaSlice via 'use sn_base::slice::arena_alloc_zeroed' or accept ArenaSlice as a parameter."
                 .to_owned(),
         ),
-        "Bytes::new" => Some(
+        "Bytes::new" | "Bytes::from" => Some(
             "Hint: accept Bytes as a parameter or use a fixed array '[U8; N]'.".to_owned(),
         ),
         "println" | "print" | "eprintln" => Some(
             "Hint: Shulni has no 'println'; return values or declare an 'extern fn' with '! {Io}'."
                 .to_owned(),
         ),
-        "Task::yield_now" | "Task::yield_io" | "Entropy::fill" | "Io::read" | "yield_io" => Some(
+        "yield_io" => Some(
             "Hint: Shulni effects (! {Task}, ! {Entropy}, ! {Io}) are declared on fn signatures; call a local or 'extern fn' with that effect."
                 .to_owned(),
         ),
@@ -1496,7 +1502,21 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
                 .to_owned(),
         ),
         _ => {
+            if callee.starts_with("return")
+                && callee.len() > 6
+                && callee.as_bytes()[6].is_ascii_uppercase()
+            {
+                return Some(
+                    "Hint: add a space after 'return' (e.g. 'return Err(...)' or 'return Ok(...)')."
+                        .to_owned(),
+                );
+            }
             let root = callee.split("::").next().unwrap_or(callee);
+            if callee.contains("::") && is_effect_symbol(root) {
+                return Some(format!(
+                    "Hint: '{root}' is a Shulni effect declared on fn signatures (! {{{root}}}), not a module; declare a bodyless 'extern fn' with '! {{{root}}}' and call it."
+                ));
+            }
             suggest_stdlib_import(root).map(|path| format!("Hint: add 'use {path}'."))
         }
     }
@@ -1561,5 +1581,24 @@ mod tests {
         assert!(!err.contains('\u{200B}'));
         assert!(!err.contains('\u{E0001}'));
         assert!(err.len() < 256, "error message should stay bounded: {err}");
+    }
+
+    #[test]
+    fn effect_symbols_and_unknown_fn_hints_cover_run13_gaps() {
+        assert!(is_effect_symbol("Entropy"));
+        assert!(is_effect_symbol("PqcKem"));
+        assert!(!is_effect_symbol("TrapKind"));
+
+        let ent_hint = suggest_unknown_fn_hint("Entropy::next_u8").unwrap_or_default();
+        assert!(ent_hint.contains("! {Entropy}"));
+
+        let bytes_hint = suggest_unknown_fn_hint("Bytes::from").unwrap_or_default();
+        assert!(bytes_hint.contains("[U8; N]"));
+
+        let ret_hint = suggest_unknown_fn_hint("returnErr").unwrap_or_default();
+        assert!(ret_hint.contains("space after 'return'"));
+
+        let rules = validate_gbnf_grammar(render_llama_gbnf()).unwrap_or(0);
+        assert!(rules >= 35);
     }
 }
