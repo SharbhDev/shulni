@@ -2975,10 +2975,15 @@ fn render_learn_hub(
     s.push_str(&format!(
         "</div>\n\
 <section class=\"wave-f-proofs\" aria-label=\"Compiler Proof Receipts\">\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">0 B JS &middot; COMMIT-VERIFIED PROOFS</div><h2>Stage 2 Self-Host &amp; Compiler Proof Receipts</h2></div></div>\n\
-<div class=\"card\"><div class=\"eyebrow\">SELF-HOST PARITY &middot; ZERO WASM DELTA</div><h3>Stage 2 Self-Host, Monomorphization, and Compiler Hints</h3>\
-<p class=\"muted\">Generic monomorphization and <code>100%</code> <code>stdlib</code>/<code>sn-base</code> parity landed in <code>1f18619</code>. Match-pattern, arity, struct-field, and effect-type hints landed in <code>c762258</code>. Stage 2 covers <code>256</code> functions with unqualified enum match, <code>ensures</code>, <code>Secret&lt;T&gt;</code>, and <code>100%</code> repo <code>.sn</code> parity in <code>10c6387</code>.</p>\
+<div class=\"section-head\"><div><div class=\"eyebrow\">0 B JS &middot; COMMIT-VERIFIED PROOFS</div><h2>Stage 2 Self-Host, WASM, and LSP Proof Receipts</h2></div></div>\n\
+<div class=\"grid grid-2\">\n\
+<div class=\"card\"><div class=\"eyebrow\">SELF-HOST PARITY &middot; ZERO WASM DELTA</div><h3>Stage 2 Self-Host, Monomorphization, and Tagged Enums</h3>\
+<p class=\"muted\">Generic monomorphization and <code>100%</code> <code>stdlib</code>/<code>sn-base</code> parity landed in <code>1f18619</code>. Compiler hints landed in <code>c762258</code>. Stage 2 covers <code>256</code> functions with <code>ensures</code> and <code>Secret&lt;T&gt;</code> in <code>10c6387</code>. Tagged enum payloads and destructure match landed in <code>4dbac724</code>. <code>206/214</code> Stage 2 helpers are proved in <code>46a9a739</code>.</p>\
 <span class=\"status-pill status-pill--ok\">Static Proof Card &middot; Zero WASM or boot.js Delta</span></div>\n\
+<div class=\"card\"><div class=\"eyebrow\">WASM, LSP &amp; ONBOARDING &middot; ZERO WASM DELTA</div><h3>WASM Codegen, sn-lsp Hardening, and Onboarding</h3>\
+<p class=\"muted\">Scratch local pooling, native <code>i32</code> bounds/assigns, and composite <code>let</code> copy elision landed in <code>2aa5f6f4</code>. The DWARF feature gate keeps <code>sn_island.wasm</code> under <code>200 KiB</code> in <code>1cd3e278</code>. <code>sn-lsp</code> path containment, duplicate-key rejection, and bounded edits landed in <code>d660b1be</code>, <code>3e3d93ce</code>, and <code>de0c97d7</code>. Phase 1A onboarding landed in <code>d5f9f484</code>.</p>\
+<span class=\"status-pill status-pill--ok\">Static Proof Card &middot; Zero WASM or boot.js Delta</span></div>\n\
+</div>\n\
 </section>\n\
 <section class=\"trinity-arcades\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA ARCADES</div><h2>Play Across All Three Repositories</h2></div></div>\n\
