@@ -1214,18 +1214,52 @@ const TOK_OPERATOR: u32 = 8;
 
 /// Returns LSP `textDocument/semanticTokens/full` delta-encoded 5-tuple data.
 pub fn semantic_tokens_full_json(doc: &DocumentState) -> Json {
+    semantic_tokens_in_range_json(doc, None)
+}
+
+/// Returns LSP `textDocument/semanticTokens/range` delta-encoded 5-tuple data
+/// for tokens overlapping the half-open range `[start, end)`.
+pub fn semantic_tokens_range_json(
+    doc: &DocumentState,
+    start_line0: usize,
+    start_col0: usize,
+    end_line0: usize,
+    end_col0: usize,
+) -> Json {
+    let sl = u32::try_from(start_line0).unwrap_or(u32::MAX);
+    let sc = u32::try_from(start_col0).unwrap_or(u32::MAX);
+    let el = u32::try_from(end_line0).unwrap_or(u32::MAX);
+    let ec = u32::try_from(end_col0).unwrap_or(u32::MAX);
+    if (sl, sc) >= (el, ec) {
+        return Json::obj([("data", Json::Array(Vec::new()))]);
+    }
+    semantic_tokens_in_range_json(doc, Some((sl, sc, el, ec)))
+}
+
+fn semantic_tokens_in_range_json(doc: &DocumentState, range: Option<(u32, u32, u32, u32)>) -> Json {
     let keywords: BTreeSet<&str> = KEYWORDS.iter().copied().collect();
     let effects: BTreeSet<&str> = guide::REQUIRED_EFFECTS.iter().copied().collect();
     let prim_types: BTreeSet<&str> = PRIMITIVE_TYPES.iter().copied().collect();
 
     let encoding = doc.position_encoding;
-    let mut buf = SemanticTokenBuf::default();
+    let mut buf = SemanticTokenBuf {
+        range,
+        ..SemanticTokenBuf::default()
+    };
 
     for (line_idx, line) in doc.text.lines().enumerate() {
         if buf.is_full() {
             break;
         }
         let line_u32 = u32::try_from(line_idx).unwrap_or(u32::MAX);
+        if let Some((sl, _, el, _)) = range {
+            if line_u32 < sl {
+                continue;
+            }
+            if line_u32 > el {
+                break;
+            }
+        }
         let bytes = line.as_bytes();
         let mut cols = ColumnCursor::new(encoding);
         let mut i = 0usize;
@@ -1331,6 +1365,7 @@ struct SemanticTokenBuf {
     count: usize,
     prev_line: u32,
     prev_col: u32,
+    range: Option<(u32, u32, u32, u32)>,
 }
 
 impl SemanticTokenBuf {
@@ -1340,6 +1375,11 @@ impl SemanticTokenBuf {
 
     fn emit(&mut self, line: u32, col: u32, len: u32, tok_type: u32, mods: u32) {
         if len == 0 || self.is_full() {
+            return;
+        }
+        if let Some((sl, sc, el, ec)) = self.range
+            && ((line, col.saturating_add(len)) <= (sl, sc) || (line, col) >= (el, ec))
+        {
             return;
         }
         let delta_line = line.saturating_sub(self.prev_line);
@@ -4497,4 +4537,378 @@ pub fn linked_editing_ranges_json(doc: &DocumentState, line0: usize, col0: usize
         ),
         ("wordPattern", Json::s("[A-Za-z_][A-Za-z0-9_]*")),
     ])
+}
+
+/// Maximum items returned by `typeHierarchy/supertypes` or `typeHierarchy/subtypes`.
+pub const MAX_TYPE_HIERARCHY_RESULTS: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum TypeDeclKind {
+    Interface,
+    Struct,
+    Enum,
+}
+
+impl TypeDeclKind {
+    const fn lsp_symbol_kind(self) -> i64 {
+        match self {
+            Self::Interface => 11,
+            Self::Struct => 23,
+            Self::Enum => 10,
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Interface => "interface",
+            Self::Struct => "struct",
+            Self::Enum => "enum",
+        }
+    }
+
+    fn from_kind_str(s: &str) -> Option<Self> {
+        match s {
+            "interface" => Some(Self::Interface),
+            "struct" => Some(Self::Struct),
+            "enum" => Some(Self::Enum),
+            _ => None,
+        }
+    }
+
+    const fn from_symbol_kind(kind: i64) -> Option<Self> {
+        match kind {
+            11 => Some(Self::Interface),
+            23 => Some(Self::Struct),
+            10 => Some(Self::Enum),
+            _ => None,
+        }
+    }
+}
+
+fn find_keyword_name_on_line(
+    line: &str,
+    keyword: &str,
+    name: &str,
+    encoding: PositionEncoding,
+) -> Option<(u32, u32)> {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut saw_kw = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            break;
+        }
+        if b == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    let step = line[i + 1..].chars().next().map_or(1, char::len_utf8);
+                    i += 1 + step;
+                    continue;
+                }
+                let step = line[i..].chars().next().map_or(1, char::len_utf8);
+                let done = bytes[i] == b'"';
+                i += step;
+                if done {
+                    break;
+                }
+            }
+            continue;
+        }
+        if is_ident_char(char::from(b)) {
+            let start = i;
+            while i < bytes.len() && is_ident_char(char::from(bytes[i])) {
+                i += 1;
+            }
+            let tok = line.get(start..i)?;
+            if saw_kw {
+                if tok == name {
+                    let sc = u32::try_from(encoding.units(line.get(..start)?)).ok()?;
+                    let ec = sc.saturating_add(u32::try_from(encoding.units(tok)).ok()?);
+                    return Some((sc, ec));
+                }
+                saw_kw = false;
+            } else if tok == keyword {
+                saw_kw = true;
+            }
+            continue;
+        }
+        let step = line[i..].chars().next().map_or(1, char::len_utf8);
+        i += step;
+    }
+    None
+}
+
+fn decl_selection_range(
+    text: &str,
+    keyword: &str,
+    name: &str,
+    span: Span,
+    encoding: PositionEncoding,
+) -> (u32, u32, u32, u32) {
+    let full = LineIndex::new(text, encoding).range(span);
+    let (sl, sc, el, ec) = full;
+    let max_line = (sl.saturating_add(2)).min(el);
+    let mut line_no = sl;
+    while line_no <= max_line {
+        if let Some(line) = text.lines().nth(line_no as usize)
+            && let Some((tok_sc, tok_ec)) = find_keyword_name_on_line(line, keyword, name, encoding)
+            && (line_no, tok_sc) >= (sl, sc)
+            && (line_no, tok_ec) <= (el, ec)
+        {
+            return (line_no, tok_sc, line_no, tok_ec);
+        }
+        line_no = line_no.saturating_add(1);
+    }
+    full
+}
+
+fn build_type_hierarchy_item(
+    uri: &str,
+    text: &str,
+    kind: TypeDeclKind,
+    name: &str,
+    span: Span,
+    encoding: PositionEncoding,
+) -> Json {
+    let (sl, sc, el, ec) = LineIndex::new(text, encoding).range(span);
+    let (ssl, ssc, sel, sec) = decl_selection_range(text, kind.as_str(), name, span, encoding);
+    Json::obj([
+        ("name", Json::s(name)),
+        ("kind", Json::Number(kind.lsp_symbol_kind())),
+        ("detail", Json::s(kind.as_str())),
+        ("uri", Json::s(uri)),
+        ("range", lsp_range_json(sl, sc, el, ec)),
+        ("selectionRange", lsp_range_json(ssl, ssc, sel, sec)),
+        (
+            "data",
+            Json::obj([
+                ("uri", Json::s(uri)),
+                ("name", Json::s(name)),
+                ("kind", Json::s(kind.as_str())),
+            ]),
+        ),
+    ])
+}
+
+fn extract_type_hierarchy_target(item: &Json) -> Option<(String, String, Option<TypeDeclKind>)> {
+    let data = item.get("data");
+    let uri = data
+        .and_then(|d| d.get("uri"))
+        .and_then(Json::as_str)
+        .or_else(|| item.get("uri").and_then(Json::as_str))?;
+    let name = data
+        .and_then(|d| d.get("name"))
+        .and_then(Json::as_str)
+        .or_else(|| item.get("name").and_then(Json::as_str))?;
+    if uri.is_empty() || name.is_empty() {
+        return None;
+    }
+    let kind = data
+        .and_then(|d| d.get("kind"))
+        .and_then(Json::as_str)
+        .and_then(TypeDeclKind::from_kind_str)
+        .or_else(|| {
+            item.get("kind")
+                .and_then(Json::as_i64)
+                .and_then(TypeDeclKind::from_symbol_kind)
+        });
+    Some((uri.to_owned(), name.to_owned(), kind))
+}
+
+fn parse_workspace_modules(ws: &SafeWorkspaceMap) -> Vec<(String, String, Module)> {
+    let mut modules = Vec::new();
+    for (path, text) in &ws.sources {
+        let Ok(ast) = frontend::parse_module(&path.display().to_string(), text) else {
+            continue;
+        };
+        let uri = ws
+            .path_to_uri
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| workspace::path_to_file_uri(path));
+        modules.push((uri, text.clone(), ast));
+    }
+    modules
+}
+
+fn find_type_decl_in_module(
+    ast: &Module,
+    name: &str,
+    expected: Option<TypeDeclKind>,
+) -> Option<(TypeDeclKind, Span)> {
+    if matches!(expected, None | Some(TypeDeclKind::Interface))
+        && let Some(iface) = ast.interfaces.iter().find(|i| i.name == name)
+    {
+        return Some((TypeDeclKind::Interface, iface.span));
+    }
+    if matches!(expected, None | Some(TypeDeclKind::Struct))
+        && let Some(s) = ast.structs.iter().find(|s| s.name == name)
+    {
+        return Some((TypeDeclKind::Struct, s.span));
+    }
+    if matches!(expected, None | Some(TypeDeclKind::Enum))
+        && let Some(e) = ast.enums.iter().find(|e| e.name == name)
+    {
+        return Some((TypeDeclKind::Enum, e.span));
+    }
+    None
+}
+
+/// Renders LSP `TypeHierarchyItem[]` for `textDocument/prepareTypeHierarchy`.
+pub fn prepare_type_hierarchy_in_scope_json(
+    doc: &DocumentState,
+    scope: WorkspaceScope<'_>,
+    line0: usize,
+    col0: usize,
+) -> Json {
+    let Some(ast) = &doc.ast else {
+        return Json::Array(Vec::new());
+    };
+    let Some(word) = word_at_position(&doc.text, line0, col0, doc.position_encoding) else {
+        return Json::Array(Vec::new());
+    };
+    let canon = resolve_use_canon_name(ast, &word);
+    if let Some((kind, span)) = find_type_decl_in_module(ast, &canon, None) {
+        return Json::Array(vec![build_type_hierarchy_item(
+            &doc.uri,
+            &doc.text,
+            kind,
+            &canon,
+            span,
+            scope.position_encoding,
+        )]);
+    }
+    let ws = build_safe_workspace_map(Some(doc), scope);
+    let modules = parse_workspace_modules(&ws);
+    for (uri, text, m_ast) in &modules {
+        if let Some((kind, span)) = find_type_decl_in_module(m_ast, &canon, None) {
+            return Json::Array(vec![build_type_hierarchy_item(
+                uri,
+                text,
+                kind,
+                &canon,
+                span,
+                scope.position_encoding,
+            )]);
+        }
+    }
+    Json::Array(Vec::new())
+}
+
+/// Renders LSP `TypeHierarchyItem[]` for `typeHierarchy/supertypes` (interfaces implemented by a type).
+pub fn type_hierarchy_supertypes_in_scope_json(item: &Json, scope: WorkspaceScope<'_>) -> Json {
+    let Some((target_uri, target_name, maybe_kind)) = extract_type_hierarchy_target(item) else {
+        return Json::Array(Vec::new());
+    };
+    if maybe_kind == Some(TypeDeclKind::Interface) {
+        return Json::Array(Vec::new());
+    }
+    let ws = build_safe_workspace_map(None, scope);
+    if !ws.uri_to_path.contains_key(&target_uri) {
+        return Json::Array(Vec::new());
+    }
+    let modules = parse_workspace_modules(&ws);
+    let exists_as_nominal = modules.iter().any(|(uri, _, m_ast)| {
+        uri == &target_uri
+            && (matches!(maybe_kind, None | Some(TypeDeclKind::Struct))
+                && m_ast.structs.iter().any(|s| s.name == target_name)
+                || matches!(maybe_kind, None | Some(TypeDeclKind::Enum))
+                    && m_ast.enums.iter().any(|e| e.name == target_name))
+    });
+    if !exists_as_nominal {
+        return Json::Array(Vec::new());
+    }
+
+    let mut found: BTreeMap<(String, String, usize), Json> = BTreeMap::new();
+    for (_, _, m_ast) in &modules {
+        for im in &m_ast.impls {
+            let Some(im_ty) = extract_named_type(&im.target_ty) else {
+                continue;
+            };
+            if resolve_use_canon_name(m_ast, im_ty) != target_name {
+                continue;
+            }
+            let iface_name = resolve_use_canon_name(m_ast, &im.interface_name);
+            for (iface_uri, iface_text, iface_ast) in &modules {
+                if let Some((TypeDeclKind::Interface, span)) =
+                    find_type_decl_in_module(iface_ast, &iface_name, Some(TypeDeclKind::Interface))
+                {
+                    let key = (iface_name.clone(), iface_uri.clone(), span.start_byte);
+                    if !found.contains_key(&key) && found.len() >= MAX_TYPE_HIERARCHY_RESULTS {
+                        continue;
+                    }
+                    found.entry(key).or_insert_with(|| {
+                        build_type_hierarchy_item(
+                            iface_uri,
+                            iface_text,
+                            TypeDeclKind::Interface,
+                            &iface_name,
+                            span,
+                            scope.position_encoding,
+                        )
+                    });
+                }
+            }
+        }
+    }
+    Json::Array(found.into_values().collect())
+}
+
+/// Renders LSP `TypeHierarchyItem[]` for `typeHierarchy/subtypes` (types implementing an interface).
+pub fn type_hierarchy_subtypes_in_scope_json(item: &Json, scope: WorkspaceScope<'_>) -> Json {
+    let Some((target_uri, target_name, maybe_kind)) = extract_type_hierarchy_target(item) else {
+        return Json::Array(Vec::new());
+    };
+    if matches!(maybe_kind, Some(TypeDeclKind::Struct | TypeDeclKind::Enum)) {
+        return Json::Array(Vec::new());
+    }
+    let ws = build_safe_workspace_map(None, scope);
+    if !ws.uri_to_path.contains_key(&target_uri) {
+        return Json::Array(Vec::new());
+    }
+    let modules = parse_workspace_modules(&ws);
+    let exists_as_iface = modules.iter().any(|(uri, _, m_ast)| {
+        uri == &target_uri && m_ast.interfaces.iter().any(|i| i.name == target_name)
+    });
+    if !exists_as_iface {
+        return Json::Array(Vec::new());
+    }
+
+    let mut found: BTreeMap<(String, String, usize), Json> = BTreeMap::new();
+    for (_, _, m_ast) in &modules {
+        for im in &m_ast.impls {
+            if resolve_use_canon_name(m_ast, &im.interface_name) != target_name {
+                continue;
+            }
+            let Some(im_ty) = extract_named_type(&im.target_ty) else {
+                continue;
+            };
+            let type_name = resolve_use_canon_name(m_ast, im_ty);
+            for (ty_uri, ty_text, ty_ast) in &modules {
+                let decl = find_type_decl_in_module(ty_ast, &type_name, Some(TypeDeclKind::Struct))
+                    .or_else(|| {
+                        find_type_decl_in_module(ty_ast, &type_name, Some(TypeDeclKind::Enum))
+                    });
+                if let Some((kind, span)) = decl {
+                    let key = (type_name.clone(), ty_uri.clone(), span.start_byte);
+                    if !found.contains_key(&key) && found.len() >= MAX_TYPE_HIERARCHY_RESULTS {
+                        continue;
+                    }
+                    found.entry(key).or_insert_with(|| {
+                        build_type_hierarchy_item(
+                            ty_uri,
+                            ty_text,
+                            kind,
+                            &type_name,
+                            span,
+                            scope.position_encoding,
+                        )
+                    });
+                }
+            }
+        }
+    }
+    Json::Array(found.into_values().collect())
 }

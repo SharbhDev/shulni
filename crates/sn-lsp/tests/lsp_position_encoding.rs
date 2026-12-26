@@ -543,3 +543,97 @@ fn linked_editing_range_follows_negotiated_position_encoding() -> Result<(), Str
     }
     Ok(())
 }
+
+#[test]
+fn type_hierarchy_and_semantic_tokens_range_follow_negotiated_position_encoding()
+-> Result<(), String> {
+    let src = "const _S: Str = \"é😀\"; pub interface Drawable { fn draw() -> U32 ! {} }\n";
+    let uri = "file:///tmp/sn-lsp-th-pos.sn";
+    // `const _S: Str = "` (17) + `é` (1/2) + `😀` (2/4) + `"; pub interface ` (17).
+    for (offered, expected_enc, expected_start, expected_end) in [
+        (&[][..], "utf-16", 37, 45),
+        (&["utf-8"][..], "utf-8", 40, 48),
+    ] {
+        let mut server = LspServer::new(TargetProfile::HostOsSlab);
+        assert_eq!(start(&mut server, offered)?.as_deref(), Some(expected_enc));
+        send(
+            &mut server,
+            &Json::obj([
+                ("jsonrpc", Json::s("2.0")),
+                ("method", Json::s("textDocument/didOpen")),
+                (
+                    "params",
+                    Json::obj([(
+                        "textDocument",
+                        Json::obj([
+                            ("uri", Json::s(uri)),
+                            ("version", Json::Number(1)),
+                            ("text", Json::s(src)),
+                        ]),
+                    )]),
+                ),
+            ]),
+        )?;
+        let prep = send(
+            &mut server,
+            &request(
+                2,
+                "textDocument/prepareTypeHierarchy",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    ("position", position(0, expected_start + 1)),
+                ]),
+            ),
+        )?;
+        let item = prep
+            .first()
+            .and_then(|r| r.get("result")?.as_array()?.first())
+            .ok_or("missing TypeHierarchyItem")?;
+        assert_eq!(
+            item.get("selectionRange")
+                .and_then(|r| r.get("start"))
+                .and_then(|s| s.get("character"))
+                .and_then(Json::as_i64),
+            Some(expected_start)
+        );
+        assert_eq!(
+            item.get("selectionRange")
+                .and_then(|r| r.get("end"))
+                .and_then(|e| e.get("character"))
+                .and_then(Json::as_i64),
+            Some(expected_end)
+        );
+
+        let tok_res = send(
+            &mut server,
+            &request(
+                3,
+                "textDocument/semanticTokens/range",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    (
+                        "range",
+                        Json::obj([
+                            ("start", position(0, expected_start)),
+                            ("end", position(0, expected_end)),
+                        ]),
+                    ),
+                ]),
+            ),
+        )?;
+        let data = tok_res
+            .first()
+            .and_then(|r| r.get("result")?.get("data")?.as_array())
+            .ok_or("missing semanticTokens/range data")?;
+        assert_eq!(
+            data.len(),
+            5,
+            "expected single Drawable token, got {data:?}"
+        );
+        assert_eq!(data[0].as_i64(), Some(0));
+        assert_eq!(data[1].as_i64(), Some(expected_start));
+        assert_eq!(data[2].as_i64(), Some(8));
+        assert_eq!(data[3].as_i64(), Some(1));
+    }
+    Ok(())
+}

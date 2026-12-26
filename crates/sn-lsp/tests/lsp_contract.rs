@@ -82,6 +82,10 @@ fn lsp_lifecycle_initialize_diagnostics_hover_symbols_definition_formatting_and_
         Some(true)
     );
     assert_eq!(
+        caps.get("typeHierarchyProvider").and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
         caps.get("documentFormattingProvider")
             .and_then(Json::as_bool),
         Some(true)
@@ -117,7 +121,7 @@ fn lsp_lifecycle_initialize_diagnostics_hover_symbols_definition_formatting_and_
         caps.get("diagnosticProvider")
             .and_then(|d| d.get("workspaceDiagnostics"))
             .and_then(Json::as_bool),
-        Some(false)
+        Some(true)
     );
     assert!(caps.get("completionProvider").is_some());
 
@@ -705,6 +709,12 @@ fn lsp_semantic_tokens_and_effect_contract_inlay_hints() -> Result<(), String> {
         Some(true)
     );
     assert!(caps.get("semanticTokensProvider").is_some());
+    assert_eq!(
+        caps.get("semanticTokensProvider")
+            .and_then(|s| s.get("range"))
+            .and_then(Json::as_bool),
+        Some(true)
+    );
 
     let src = "\
 // doc comment
@@ -3529,5 +3539,645 @@ pub fn second(val: U32) -> U32 ! {} {
     assert_eq!(le_fn.get("result"), Some(&Json::Null));
 
     let _ = fs::remove_dir_all(&pkg_dir);
+    Ok(())
+}
+
+#[test]
+fn type_hierarchy_prepares_and_navigates_interface_impl_across_workspace() -> Result<(), String> {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pkg_dir = std::env::temp_dir().join(format!("sn-lsp-th-{}-{nanos}", std::process::id()));
+    let src_dir = pkg_dir.join("src");
+    fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+    fs::write(
+        pkg_dir.join("sn.toml"),
+        "[package]\nname = \"th_demo\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let iface_path = src_dir.join("iface.sn");
+    let iface_src = "\
+pub interface Measurable {
+    fn size(x: U32) -> U32 ! {}
+}
+";
+    let models_path = src_dir.join("models.sn");
+    let models_src = "\
+use iface::Measurable
+
+pub struct Box {
+    w: U32,
+}
+
+pub enum Shape {
+    Dot,
+}
+
+impl Measurable for Box {
+    pub fn size(x: U32) -> U32 ! {} {
+        x + 1
+    }
+}
+
+impl Measurable for Shape {
+    pub fn size(x: U32) -> U32 ! {} {
+        x + 2
+    }
+}
+";
+    let main_path = src_dir.join("main.sn");
+    let main_src = "\
+use iface::Measurable
+use models::Box
+
+pub fn run(b: &Box) -> U32 ! {} {
+    b.w
+}
+";
+    fs::write(&iface_path, iface_src).map_err(|e| e.to_string())?;
+    fs::write(&models_path, models_src).map_err(|e| e.to_string())?;
+    fs::write(&main_path, main_src).map_err(|e| e.to_string())?;
+
+    let root_uri = sn_lsp::workspace::path_to_file_uri(&pkg_dir);
+    let iface_uri = sn_lsp::workspace::path_to_file_uri(&iface_path);
+    let models_uri = sn_lsp::workspace::path_to_file_uri(&models_path);
+    let main_uri = sn_lsp::workspace::path_to_file_uri(&main_path);
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([("rootUri", Json::s(&root_uri))])),
+    ])));
+    for (uri, text) in [
+        (&iface_uri, iface_src),
+        (&models_uri, models_src),
+        (&main_uri, main_src),
+    ] {
+        let _ = server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("method", Json::s("textDocument/didOpen")),
+            (
+                "params",
+                Json::obj([(
+                    "textDocument",
+                    Json::obj([
+                        ("uri", Json::s(uri)),
+                        ("version", Json::Number(1)),
+                        ("text", Json::s(text)),
+                    ]),
+                )]),
+            ),
+        ])));
+    }
+
+    // 1. Prepare on interface `Measurable` -> kind 11, subtypes [Box (23), Shape (10)], supertypes [].
+    let prep_iface = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(2)),
+            ("method", Json::s("textDocument/prepareTypeHierarchy")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(&iface_uri))])),
+                    (
+                        "position",
+                        Json::obj([("line", Json::Number(0)), ("character", Json::Number(16))]),
+                    ),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    let iface_item = prep_iface
+        .get("result")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .ok_or("missing Measurable TypeHierarchyItem")?;
+    assert_eq!(
+        iface_item.get("name").and_then(Json::as_str),
+        Some("Measurable")
+    );
+    assert_eq!(iface_item.get("kind").and_then(Json::as_i64), Some(11));
+
+    let subtypes_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(3)),
+            ("method", Json::s("typeHierarchy/subtypes")),
+            ("params", Json::obj([("item", iface_item.clone())])),
+        ])))[0],
+    )?;
+    let subtypes = subtypes_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing subtypes array")?;
+    assert_eq!(subtypes.len(), 2, "expected [Box, Shape], got {subtypes:?}");
+    assert_eq!(subtypes[0].get("name").and_then(Json::as_str), Some("Box"));
+    assert_eq!(subtypes[0].get("kind").and_then(Json::as_i64), Some(23));
+    assert_eq!(
+        subtypes[1].get("name").and_then(Json::as_str),
+        Some("Shape")
+    );
+    assert_eq!(subtypes[1].get("kind").and_then(Json::as_i64), Some(10));
+
+    let iface_supers = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(4)),
+            ("method", Json::s("typeHierarchy/supertypes")),
+            ("params", Json::obj([("item", iface_item.clone())])),
+        ])))[0],
+    )?;
+    assert_eq!(
+        iface_supers
+            .get("result")
+            .and_then(Json::as_array)
+            .map(<[_]>::len),
+        Some(0)
+    );
+
+    // 2. Prepare on struct `Box` -> kind 23, supertypes [Measurable (11)], subtypes [].
+    let prep_box = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(5)),
+            ("method", Json::s("textDocument/prepareTypeHierarchy")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(&models_uri))])),
+                    (
+                        "position",
+                        Json::obj([("line", Json::Number(2)), ("character", Json::Number(12))]),
+                    ),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    let box_item = prep_box
+        .get("result")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .ok_or("missing Box TypeHierarchyItem")?;
+    assert_eq!(box_item.get("name").and_then(Json::as_str), Some("Box"));
+    assert_eq!(box_item.get("kind").and_then(Json::as_i64), Some(23));
+
+    let box_supers = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(6)),
+            ("method", Json::s("typeHierarchy/supertypes")),
+            ("params", Json::obj([("item", box_item.clone())])),
+        ])))[0],
+    )?;
+    let supers = box_supers
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing supertypes array")?;
+    assert_eq!(supers.len(), 1);
+    assert_eq!(
+        supers[0].get("name").and_then(Json::as_str),
+        Some("Measurable")
+    );
+    assert_eq!(supers[0].get("kind").and_then(Json::as_i64), Some(11));
+
+    let box_subs = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(7)),
+            ("method", Json::s("typeHierarchy/subtypes")),
+            ("params", Json::obj([("item", box_item.clone())])),
+        ])))[0],
+    )?;
+    assert_eq!(
+        box_subs
+            .get("result")
+            .and_then(Json::as_array)
+            .map(<[_]>::len),
+        Some(0)
+    );
+
+    // 3. Forged out-of-workspace URI returns [].
+    let forged = Json::obj([
+        ("name", Json::s("Measurable")),
+        ("kind", Json::Number(11)),
+        ("uri", Json::s("file:///etc/passwd")),
+        (
+            "data",
+            Json::obj([
+                ("uri", Json::s("file:///etc/passwd")),
+                ("name", Json::s("Measurable")),
+                ("kind", Json::s("interface")),
+            ]),
+        ),
+    ]);
+    for (req_id, method) in [
+        (8, "typeHierarchy/supertypes"),
+        (9, "typeHierarchy/subtypes"),
+    ] {
+        let resp = json::parse_json(
+            &server.handle_message(&json::to_json_string(&Json::obj([
+                ("jsonrpc", Json::s("2.0")),
+                ("id", Json::Number(req_id)),
+                ("method", Json::s(method)),
+                ("params", Json::obj([("item", forged.clone())])),
+            ])))[0],
+        )?;
+        assert_eq!(
+            resp.get("result").and_then(Json::as_array).map(<[_]>::len),
+            Some(0),
+            "forged URI must return [] for {method}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&pkg_dir);
+    Ok(())
+}
+
+#[test]
+fn semantic_tokens_range_clips_to_requested_viewport() -> Result<(), String> {
+    let src = "\
+// line 0 comment
+pub fn add(a: U32, b: U32) -> U32 ! {} {
+    a + b
+}
+";
+    let uri = "file:///workspace/tok_range.sn";
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([])),
+    ])));
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(uri)),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(src)),
+                ]),
+            )]),
+        ),
+    ])));
+
+    let decode = |data: &[Json]| -> Vec<(i64, i64, i64, i64)> {
+        let mut line = 0i64;
+        let mut col = 0i64;
+        let mut out = Vec::new();
+        for c in data.as_chunks::<5>().0 {
+            let dl = c[0].as_i64().unwrap_or(0);
+            let dc = c[1].as_i64().unwrap_or(0);
+            let len = c[2].as_i64().unwrap_or(0);
+            let kind = c[3].as_i64().unwrap_or(0);
+            line += dl;
+            col = if dl == 0 { col + dc } else { dc };
+            out.push((line, col, len, kind));
+        }
+        out
+    };
+
+    let full_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(2)),
+            ("method", Json::s("textDocument/semanticTokens/full")),
+            (
+                "params",
+                Json::obj([("textDocument", Json::obj([("uri", Json::s(uri))]))]),
+            ),
+        ])))[0],
+    )?;
+    let full_toks = decode(
+        full_resp
+            .get("result")
+            .and_then(|r| r.get("data"))
+            .and_then(Json::as_array)
+            .ok_or("missing full tokens")?,
+    );
+
+    // Middle line (line 2: `    a + b`) should emit only the `+` operator token.
+    let line_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(3)),
+            ("method", Json::s("textDocument/semanticTokens/range")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    (
+                        "range",
+                        Json::obj([
+                            (
+                                "start",
+                                Json::obj([
+                                    ("line", Json::Number(2)),
+                                    ("character", Json::Number(0)),
+                                ]),
+                            ),
+                            (
+                                "end",
+                                Json::obj([
+                                    ("line", Json::Number(3)),
+                                    ("character", Json::Number(0)),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    let line_toks = decode(
+        line_resp
+            .get("result")
+            .and_then(|r| r.get("data"))
+            .and_then(Json::as_array)
+            .ok_or("missing range tokens")?,
+    );
+    let expected_line2: Vec<_> = full_toks.into_iter().filter(|t| t.0 == 2).collect();
+    assert_eq!(line_toks, expected_line2);
+    assert_eq!(line_toks.len(), 1);
+
+    // Sub-line range on line 1 covering only `pub fn`.
+    let sub_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(4)),
+            ("method", Json::s("textDocument/semanticTokens/range")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    (
+                        "range",
+                        Json::obj([
+                            (
+                                "start",
+                                Json::obj([
+                                    ("line", Json::Number(1)),
+                                    ("character", Json::Number(0)),
+                                ]),
+                            ),
+                            (
+                                "end",
+                                Json::obj([
+                                    ("line", Json::Number(1)),
+                                    ("character", Json::Number(6)),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    let sub_toks = decode(
+        sub_resp
+            .get("result")
+            .and_then(|r| r.get("data"))
+            .and_then(Json::as_array)
+            .ok_or("missing sub-line tokens")?,
+    );
+    assert_eq!(sub_toks, vec![(1, 0, 3, 0), (1, 4, 2, 0)]);
+
+    // Inverted range returns empty data.
+    let inv_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(5)),
+            ("method", Json::s("textDocument/semanticTokens/range")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    (
+                        "range",
+                        Json::obj([
+                            (
+                                "start",
+                                Json::obj([
+                                    ("line", Json::Number(3)),
+                                    ("character", Json::Number(0)),
+                                ]),
+                            ),
+                            (
+                                "end",
+                                Json::obj([
+                                    ("line", Json::Number(1)),
+                                    ("character", Json::Number(0)),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    assert_eq!(
+        inv_resp
+            .get("result")
+            .and_then(|r| r.get("data"))
+            .and_then(Json::as_array)
+            .map(<[_]>::len),
+        Some(0)
+    );
+    Ok(())
+}
+
+#[test]
+fn workspace_diagnostic_and_did_change_configuration_refresh_open_docs() -> Result<(), String> {
+    let clean_uri = "file:///workspace/clean.sn";
+    let clean_src = "pub fn ok(x: U64) -> U64 ! {} {\n    x + 1\n}\n";
+    let alloc_uri = "file:///workspace/alloc.sn";
+    let alloc_src = "\
+extern fn heap_alloc(n: U64) -> U64 ! {Alloc}
+pub fn use_alloc() -> U64 ! {Alloc} {
+    heap_alloc(8)
+}
+";
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([])),
+    ])));
+    for (uri, text) in [(clean_uri, clean_src), (alloc_uri, alloc_src)] {
+        let _ = server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("method", Json::s("textDocument/didOpen")),
+            (
+                "params",
+                Json::obj([(
+                    "textDocument",
+                    Json::obj([
+                        ("uri", Json::s(uri)),
+                        ("version", Json::Number(1)),
+                        ("text", Json::s(text)),
+                    ]),
+                )]),
+            ),
+        ])));
+    }
+
+    // 1. Initial workspace/diagnostic -> both full with empty items.
+    let wd1 = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(2)),
+            ("method", Json::s("workspace/diagnostic")),
+            (
+                "params",
+                Json::obj([("previousResultIds", Json::Array(Vec::new()))]),
+            ),
+        ])))[0],
+    )?;
+    let items1 = wd1
+        .get("result")
+        .and_then(|r| r.get("items"))
+        .and_then(Json::as_array)
+        .ok_or("missing workspace/diagnostic items")?;
+    assert_eq!(items1.len(), 2);
+    let mut prev_ids = Vec::new();
+    for item in items1 {
+        assert_eq!(item.get("kind").and_then(Json::as_str), Some("full"));
+        assert_eq!(
+            item.get("items").and_then(Json::as_array).map(<[_]>::len),
+            Some(0)
+        );
+        let uri = item
+            .get("uri")
+            .and_then(Json::as_str)
+            .ok_or("missing uri")?;
+        let rid = item
+            .get("resultId")
+            .and_then(Json::as_str)
+            .ok_or("missing resultId")?;
+        assert!(!rid.is_empty());
+        prev_ids.push(Json::obj([("uri", Json::s(uri)), ("value", Json::s(rid))]));
+    }
+
+    // 2. Repeat workspace/diagnostic with previousResultIds -> both unchanged.
+    let wd2 = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(3)),
+            ("method", Json::s("workspace/diagnostic")),
+            (
+                "params",
+                Json::obj([("previousResultIds", Json::Array(prev_ids.clone()))]),
+            ),
+        ])))[0],
+    )?;
+    let items2 = wd2
+        .get("result")
+        .and_then(|r| r.get("items"))
+        .and_then(Json::as_array)
+        .ok_or("missing second workspace/diagnostic items")?;
+    assert_eq!(items2.len(), 2);
+    for item in items2 {
+        assert_eq!(item.get("kind").and_then(Json::as_str), Some("unchanged"));
+    }
+
+    // 3. No-op didChangeConfiguration does not trigger re-analysis.
+    let runs_before = server.analysis_runs();
+    let noop = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("workspace/didChangeConfiguration")),
+        (
+            "params",
+            Json::obj([(
+                "settings",
+                Json::obj([("shulni", Json::obj([("profile", Json::s("host"))]))]),
+            )]),
+        ),
+    ])));
+    assert!(noop.is_empty());
+    assert_eq!(server.analysis_runs(), runs_before);
+
+    // 4. Switch to rp2350 -> refreshes both docs and flags alloc_uri.
+    let mcu_notifs = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("workspace/didChangeConfiguration")),
+        (
+            "params",
+            Json::obj([(
+                "settings",
+                Json::obj([("shulni", Json::obj([("profile", Json::s("rp2350"))]))]),
+            )]),
+        ),
+    ])));
+    assert_eq!(server.profile(), TargetProfile::McuStaticVault);
+    assert_eq!(mcu_notifs.len(), 2);
+
+    // 5. Old previousResultIds are invalidated -> full reports with non-empty alloc diagnostics.
+    let wd3 = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(4)),
+            ("method", Json::s("workspace/diagnostic")),
+            (
+                "params",
+                Json::obj([("previousResultIds", Json::Array(prev_ids))]),
+            ),
+        ])))[0],
+    )?;
+    let items3 = wd3
+        .get("result")
+        .and_then(|r| r.get("items"))
+        .and_then(Json::as_array)
+        .ok_or("missing third workspace/diagnostic items")?;
+    let alloc_report = items3
+        .iter()
+        .find(|i| i.get("uri").and_then(Json::as_str) == Some(alloc_uri))
+        .ok_or("missing alloc report")?;
+    assert_eq!(
+        alloc_report.get("kind").and_then(Json::as_str),
+        Some("full")
+    );
+    assert!(
+        alloc_report
+            .get("items")
+            .and_then(Json::as_array)
+            .is_some_and(|a| !a.is_empty()),
+        "expected MCU diagnostic on alloc.sn, got {alloc_report:?}"
+    );
+
+    // 6. Switch back to host via top-level settings object -> diagnostics clear.
+    let host_notifs = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("workspace/didChangeConfiguration")),
+        (
+            "params",
+            Json::obj([("settings", Json::obj([("profile", Json::s("host"))]))]),
+        ),
+    ])));
+    assert_eq!(server.profile(), TargetProfile::HostOsSlab);
+    assert_eq!(host_notifs.len(), 2);
+    for raw in &host_notifs {
+        let msg = json::parse_json(raw)?;
+        assert_eq!(
+            msg.get("params")
+                .and_then(|p| p.get("diagnostics"))
+                .and_then(Json::as_array)
+                .map(<[_]>::len),
+            Some(0),
+            "expected cleared diagnostics on host profile, got {msg:?}"
+        );
+    }
     Ok(())
 }

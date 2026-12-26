@@ -19,6 +19,9 @@ pub const MAX_DOCUMENT_BYTES: usize = transport::MAX_LSP_MESSAGE_BYTES;
 /// Maximum watched-file change events processed in one `workspace/didChangeWatchedFiles` notification.
 pub const MAX_WATCHED_FILE_CHANGES: usize = 256;
 
+/// Maximum `previousResultIds` entries processed in one `workspace/diagnostic` request.
+pub const MAX_WORKSPACE_DIAGNOSTIC_PREVIOUS_IDS: usize = 512;
+
 /// In-memory and stdio-capable Shulni LSP server.
 #[derive(Debug)]
 pub struct LspServer {
@@ -63,9 +66,14 @@ impl LspServer {
     }
 
     fn diagnostic_result_id(&self, uri: &str, doc: &DocumentState) -> String {
+        let depot = self
+            .depot_dir
+            .as_deref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
         let mut material = format!(
-            "uri={uri}\nver={}\nhash={}\ngen={}\n",
-            doc.version, doc.content_hash, self.watched_generation
+            "uri={uri}\nver={}\nhash={}\ngen={}\nprof={:?}\ndepot={depot}\n",
+            doc.version, doc.content_hash, self.watched_generation, self.profile
         );
         for (other_uri, other_doc) in &self.docs {
             material.push_str(other_uri);
@@ -295,11 +303,12 @@ impl LspServer {
                             ("selectionRangeProvider", Json::Bool(true)),
                             ("linkedEditingRangeProvider", Json::Bool(true)),
                             ("callHierarchyProvider", Json::Bool(true)),
+                            ("typeHierarchyProvider", Json::Bool(true)),
                             (
                                 "diagnosticProvider",
                                 Json::obj([
                                     ("interFileDependencies", Json::Bool(true)),
-                                    ("workspaceDiagnostics", Json::Bool(false)),
+                                    ("workspaceDiagnostics", Json::Bool(true)),
                                 ]),
                             ),
                             ("referencesProvider", Json::Bool(true)),
@@ -348,6 +357,7 @@ impl LspServer {
                                         ]),
                                     ),
                                     ("full", Json::Bool(true)),
+                                    ("range", Json::Bool(true)),
                                 ]),
                             ),
                             (
@@ -655,6 +665,18 @@ impl LspServer {
                     .unwrap_or_else(|| Json::obj([("data", Json::Array(Vec::new()))]));
                 reply_ok(id, res)
             }
+            "textDocument/semanticTokens/range" => {
+                let range = params
+                    .and_then(|p| p.get("range"))
+                    .and_then(|r| parse_range(Some(r)));
+                let res = match (extract_uri(params).and_then(|u| self.docs.get(u)), range) {
+                    (Some(doc), Some((sl, sc, el, ec))) => {
+                        analysis::semantic_tokens_range_json(doc, sl, sc, el, ec)
+                    }
+                    _ => Json::obj([("data", Json::Array(Vec::new()))]),
+                };
+                reply_ok(id, res)
+            }
             "textDocument/inlayHint" => {
                 let range = params
                     .and_then(|p| p.get("range"))
@@ -754,6 +776,102 @@ impl LspServer {
                     ]),
                 };
                 reply_ok(id, res)
+            }
+            "workspace/diagnostic" => {
+                let mut prev_ids: BTreeMap<&str, &str> = BTreeMap::new();
+                if let Some(arr) = params
+                    .and_then(|p| p.get("previousResultIds"))
+                    .and_then(Json::as_array)
+                {
+                    for entry in arr.iter().take(MAX_WORKSPACE_DIAGNOSTIC_PREVIOUS_IDS) {
+                        if let (Some(uri), Some(val)) = (
+                            entry.get("uri").and_then(Json::as_str),
+                            entry.get("value").and_then(Json::as_str),
+                        ) {
+                            prev_ids.insert(uri, val);
+                        }
+                    }
+                }
+                let mut reports = Vec::with_capacity(self.docs.len());
+                for (uri, doc) in &self.docs {
+                    let result_id = self.diagnostic_result_id(uri, doc);
+                    if prev_ids.get(uri.as_str()).copied() == Some(result_id.as_str()) {
+                        reports.push(Json::obj([
+                            ("uri", Json::s(uri)),
+                            ("version", Json::Number(doc.version)),
+                            ("kind", Json::s("unchanged")),
+                            ("resultId", Json::s(result_id)),
+                        ]));
+                    } else {
+                        reports.push(Json::obj([
+                            ("uri", Json::s(uri)),
+                            ("version", Json::Number(doc.version)),
+                            ("kind", Json::s("full")),
+                            ("resultId", Json::s(result_id)),
+                            ("items", analysis::diagnostics_json(doc)),
+                        ]));
+                    }
+                }
+                reply_ok(id, Json::obj([("items", Json::Array(reports))]))
+            }
+            "workspace/didChangeConfiguration" => {
+                let settings = params.and_then(|p| p.get("settings"));
+                let cfg = settings.and_then(|s| s.get("shulni")).or(settings);
+                let mut new_profile = self.profile;
+                let mut new_depot = self.depot_dir.clone();
+                if let Some(cfg_obj) = cfg {
+                    if let Some(prof_str) = cfg_obj.get("profile").and_then(Json::as_str) {
+                        match prof_str {
+                            "rp2350" | "mcu" | "McuStaticVault" | "McuRp2350" => {
+                                new_profile = TargetProfile::McuStaticVault;
+                            }
+                            "host" | "HostOsSlab" => {
+                                new_profile = TargetProfile::HostOsSlab;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(depot_val) =
+                        cfg_obj.get("depotDir").or_else(|| cfg_obj.get("depot"))
+                    {
+                        match depot_val {
+                            Json::Str(s) => {
+                                new_depot = if s.is_empty() {
+                                    None
+                                } else {
+                                    Some(PathBuf::from(s))
+                                };
+                            }
+                            Json::Null => {
+                                new_depot = None;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if new_profile == self.profile && new_depot == self.depot_dir {
+                    return Vec::new();
+                }
+                self.profile = new_profile;
+                self.depot_dir = new_depot;
+                self.watched_generation = self.watched_generation.saturating_add(1);
+                let to_refresh: Vec<(String, i64, String)> = self
+                    .docs
+                    .iter()
+                    .map(|(u, d)| (u.clone(), d.version, d.text.clone()))
+                    .collect();
+                let overlays = self.open_overlays();
+                let mut out = Vec::with_capacity(to_refresh.len());
+                for (u, version, text) in to_refresh {
+                    let state = self.analyze_with_overlays(&u, version, text, &overlays);
+                    out.push(publish_diagnostics(
+                        &u,
+                        Some(version),
+                        analysis::diagnostics_json(&state),
+                    ));
+                    self.docs.insert(u, state);
+                }
+                out
             }
             "workspace/didChangeWatchedFiles" => {
                 let mut changed_paths: BTreeSet<PathBuf> = BTreeSet::new();
@@ -862,6 +980,36 @@ impl LspServer {
                 let res = params
                     .and_then(|p| p.get("item"))
                     .map(|item| analysis::outgoing_calls_in_scope_json(item, scope))
+                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                reply_ok(id, res)
+            }
+            "textDocument/prepareTypeHierarchy" => {
+                let scope = self.workspace_scope();
+                let res = match (extract_uri(params), extract_pos(params)) {
+                    (Some(u), Some((line, col))) => self
+                        .docs
+                        .get(u)
+                        .map(|d| {
+                            analysis::prepare_type_hierarchy_in_scope_json(d, scope, line, col)
+                        })
+                        .unwrap_or_else(|| Json::Array(Vec::new())),
+                    _ => Json::Array(Vec::new()),
+                };
+                reply_ok(id, res)
+            }
+            "typeHierarchy/supertypes" => {
+                let scope = self.workspace_scope();
+                let res = params
+                    .and_then(|p| p.get("item"))
+                    .map(|item| analysis::type_hierarchy_supertypes_in_scope_json(item, scope))
+                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                reply_ok(id, res)
+            }
+            "typeHierarchy/subtypes" => {
+                let scope = self.workspace_scope();
+                let res = params
+                    .and_then(|p| p.get("item"))
+                    .map(|item| analysis::type_hierarchy_subtypes_in_scope_json(item, scope))
                     .unwrap_or_else(|| Json::Array(Vec::new()));
                 reply_ok(id, res)
             }

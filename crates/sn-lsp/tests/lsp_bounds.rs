@@ -462,3 +462,61 @@ fn sn_lsp_binary_handles_max_tree_depth_without_stack_overflow() -> Result<(), S
     );
     Ok(())
 }
+
+#[test]
+fn type_hierarchy_and_workspace_diagnostic_enforce_caps() -> Result<(), String> {
+    use sn_lsp::analysis::MAX_TYPE_HIERARCHY_RESULTS;
+    use sn_lsp::server::MAX_WORKSPACE_DIAGNOSTIC_PREVIOUS_IDS;
+
+    let mut src = String::from("pub interface Tag {\n    fn id(x: U32) -> U32 ! {}\n}\n");
+    for i in 0..(MAX_TYPE_HIERARCHY_RESULTS + 20) {
+        src.push_str(&format!(
+            "pub struct T{i} {{ v: U32 }}\nimpl Tag for T{i} {{ pub fn id(x: U32) -> U32 ! {{}} {{ x }} }}\n"
+        ));
+    }
+    let uri = "file:///tmp/sn-lsp-th-cap.sn";
+    let doc = analysis::analyze_document(uri, 1, src, TargetProfile::HostOsSlab);
+    let mut open_docs = BTreeMap::new();
+    open_docs.insert(uri.to_owned(), doc.clone());
+    let scope = sn_lsp::workspace::WorkspaceScope {
+        open_docs: &open_docs,
+        workspace_root: None,
+        depot_dir: None,
+        position_encoding: doc.position_encoding,
+    };
+    let prep = analysis::prepare_type_hierarchy_in_scope_json(&doc, scope, 0, 15);
+    let item = prep
+        .as_array()
+        .and_then(|a| a.first())
+        .ok_or("missing Tag TypeHierarchyItem")?;
+    let subs = analysis::type_hierarchy_subtypes_in_scope_json(item, scope);
+    assert_eq!(
+        subs.as_array().map(<[_]>::len),
+        Some(MAX_TYPE_HIERARCHY_RESULTS)
+    );
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let prev_ids: Vec<Json> = (0..(MAX_WORKSPACE_DIAGNOSTIC_PREVIOUS_IDS + 90))
+        .map(|i| {
+            Json::obj([
+                ("uri", Json::s(format!("file:///tmp/prev_{i}.sn"))),
+                ("value", Json::s("deadbeef")),
+            ])
+        })
+        .collect();
+    let resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&request(
+            1,
+            "workspace/diagnostic",
+            Json::obj([("previousResultIds", Json::Array(prev_ids))]),
+        )))[0],
+    )?;
+    assert_eq!(
+        resp.get("result")
+            .and_then(|r| r.get("items"))
+            .and_then(Json::as_array)
+            .map(<[_]>::len),
+        Some(0)
+    );
+    Ok(())
+}
