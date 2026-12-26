@@ -13,6 +13,7 @@ const MAX_ANCESTOR_DEPTH: usize = 8;
 const MAX_SCAN_DEPTH: usize = 3;
 const MAX_SCAN_ENTRIES_PER_DIR: usize = 4_096;
 const MAX_WORKSPACE_FILES: usize = 8_192;
+const MAX_WORKSPACE_MANIFESTS: usize = 256;
 const MAX_SOURCE_FILE_BYTES: usize = 8 * 1024 * 1024;
 
 fn is_regular_non_symlink_file(path: &Path) -> bool {
@@ -71,20 +72,91 @@ pub fn is_path_inside_dir(path: &Path, dir: &Path) -> bool {
     normalize_path(path).starts_with(normalize_path(dir))
 }
 
+fn lexical_normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut out = PathBuf::new();
+    let mut has_root = false;
+    let mut normal_depth = 0usize;
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(prefix) => {
+                out.push(prefix.as_os_str());
+            }
+            Component::RootDir => {
+                out.push(comp.as_os_str());
+                has_root = true;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if normal_depth > 0 {
+                    out.pop();
+                    normal_depth -= 1;
+                } else if !has_root {
+                    out.push(comp.as_os_str());
+                }
+            }
+            Component::Normal(seg) => {
+                out.push(seg);
+                normal_depth += 1;
+            }
+        }
+    }
+    if out.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        out
+    }
+}
+
 /// Normalizes a filesystem path into a stable lookup key.
 pub fn normalize_path(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    fs::canonicalize(path).unwrap_or_else(|_| lexical_normalize(path))
+}
+
+fn percent_encode_uri_path(raw: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(raw.len());
+    for &b in raw.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b':' | b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
 }
 
 /// Converts a local filesystem path into a `file://` URI.
 pub fn path_to_file_uri(path: &Path) -> String {
     let norm = normalize_path(path);
     let raw = norm.display().to_string().replace('\\', "/");
-    if raw.starts_with('/') {
-        format!("file://{raw}")
+    let encoded = if let Some(rest) = raw.strip_prefix("//?/") {
+        format!("//?/{}", percent_encode_uri_path(rest))
     } else {
-        format!("file:///{raw}")
+        percent_encode_uri_path(&raw)
+    };
+    if encoded.starts_with('/') {
+        format!("file://{encoded}")
+    } else {
+        format!("file:///{encoded}")
     }
+}
+
+fn is_safe_depot_dir_name(name: &str) -> bool {
+    use std::path::Component;
+
+    if name.is_empty()
+        || name.contains('\0')
+        || name.contains('/')
+        || name.contains('\\')
+        || name.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
 }
 
 /// Walks up at most `MAX_ANCESTOR_DEPTH` ancestors from `doc_path` to locate `sn.toml`.
@@ -97,6 +169,9 @@ pub fn find_package_manifest(doc_path: &Path) -> Option<PathBuf> {
     let mut current = Some(start);
     for _ in 0..MAX_ANCESTOR_DEPTH {
         let dir = current?;
+        if fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return None;
+        }
         let candidate = dir.join("sn.toml");
         if is_regular_non_symlink_file(&candidate) {
             return Some(normalize_path(&candidate));
@@ -130,6 +205,9 @@ fn collect_pkg_recursive(
     visited_manifests: &mut BTreeSet<PathBuf>,
     files: &mut BTreeSet<PathBuf>,
 ) {
+    if visited_manifests.len() >= MAX_WORKSPACE_MANIFESTS {
+        return;
+    }
     let norm_manifest = normalize_path(manifest_path);
     if !visited_manifests.insert(norm_manifest.clone()) {
         return;
@@ -151,16 +229,40 @@ fn collect_pkg_recursive(
         return;
     };
     for (dep_name, dep) in &manifest.dependencies {
+        if visited_manifests.len() >= MAX_WORKSPACE_MANIFESTS {
+            break;
+        }
         let dep_manifest = if let Some((depot_dir, maybe_index)) = depot {
             let Some(index) = maybe_index else {
                 continue;
             };
+            if !is_regular_non_symlink_dir(depot_dir) {
+                continue;
+            }
             let Some(entry) = index.packages.get(dep_name) else {
                 continue;
             };
-            depot_dir.join(&entry.dir_name).join("sn.toml")
+            if !is_safe_depot_dir_name(&entry.dir_name) {
+                continue;
+            }
+            let dep_dir = depot_dir.join(&entry.dir_name);
+            if !is_regular_non_symlink_dir(&dep_dir) {
+                continue;
+            }
+            let candidate = dep_dir.join("sn.toml");
+            if !is_path_inside_dir(&candidate, depot_dir) {
+                continue;
+            }
+            candidate
         } else {
-            root_dir.join(&dep.path).join("sn.toml")
+            if dep.path.is_empty() || dep.path.contains('\0') {
+                continue;
+            }
+            let dep_dir = root_dir.join(&dep.path);
+            if !is_regular_non_symlink_dir(&dep_dir) {
+                continue;
+            }
+            dep_dir.join("sn.toml")
         };
         if is_regular_non_symlink_file(&dep_manifest) {
             collect_pkg_recursive(&dep_manifest, depot, visited_manifests, files);
@@ -331,5 +433,45 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lexical_containment_blocks_dotdot_escape_and_uri_percent_encodes_reserved_chars() {
+        assert!(!is_path_inside_dir(
+            Path::new("/nonexistent/depot/pkg/../../outside.sn"),
+            Path::new("/nonexistent/depot")
+        ));
+        assert!(is_path_inside_dir(
+            Path::new("/nonexistent/depot/pkg/./src/lib.sn"),
+            Path::new("/nonexistent/depot")
+        ));
+
+        assert!(!is_safe_depot_dir_name(""));
+        assert!(!is_safe_depot_dir_name(".."));
+        assert!(!is_safe_depot_dir_name("../escape"));
+        assert!(!is_safe_depot_dir_name("/etc"));
+        assert!(!is_safe_depot_dir_name("pkg\0name"));
+        assert!(is_safe_depot_dir_name("pkg-1.0.0"));
+
+        let uri = path_to_file_uri(Path::new("/nonexistent/my dir/a#1?b%2.sn"));
+        assert_eq!(uri, "file:///nonexistent/my%20dir/a%231%3Fb%252.sn");
+        assert_eq!(
+            crate::analysis::uri_to_path(&uri),
+            "/nonexistent/my dir/a#1?b%2.sn"
+        );
+        assert_eq!(
+            crate::analysis::uri_to_path("file://localhost/tmp/a.sn?v=1#L2"),
+            "/tmp/a.sn"
+        );
+        assert_eq!(
+            crate::analysis::uri_to_path("file:///c%3A/Users/dev/a.sn"),
+            "c:/Users/dev/a.sn"
+        );
+        assert_eq!(
+            crate::analysis::uri_to_path("file:////?/C:/Users/dev/a.sn"),
+            "//?/C:/Users/dev/a.sn"
+        );
+        assert_eq!(crate::analysis::uri_to_path("file:///tmp/a%00b.sn"), "");
+        assert!(!crate::analysis::uri_to_path("file://éééééééé").is_empty());
     }
 }

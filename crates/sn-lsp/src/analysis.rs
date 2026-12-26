@@ -129,21 +129,47 @@ pub struct DocumentState {
 /// Converts a `file://` URI into a local path string with `%XX` decoding.
 pub fn uri_to_path(uri: &str) -> String {
     let raw = if let Some(rest) = uri.strip_prefix("file://") {
-        if let Some(win) = rest.strip_prefix('/')
-            && win.len() >= 2
-            && win.as_bytes()[1] == b':'
+        if rest
+            .as_bytes()
+            .get(..10)
+            .is_some_and(|head| head.eq_ignore_ascii_case(b"localhost/"))
         {
-            win
+            &rest[9..]
         } else {
             rest
         }
     } else {
         uri
     };
-    percent_decode(raw)
+    let (prefix, body) = if let Some(after) = raw.strip_prefix("//?/") {
+        ("//?/", after)
+    } else {
+        ("", raw)
+    };
+    let without_suffix = body
+        .split_once(['?', '#'])
+        .map_or(body, |(before, _)| before);
+    let Some(decoded) = percent_decode_checked(without_suffix) else {
+        return String::new();
+    };
+    if !prefix.is_empty() {
+        return format!("{prefix}{decoded}");
+    }
+    if let Some(win) = decoded.strip_prefix('/')
+        && win.len() >= 2
+        && win.as_bytes()[0].is_ascii_alphabetic()
+        && win.as_bytes()[1] == b':'
+    {
+        win.to_owned()
+    } else {
+        decoded
+    }
 }
 
-fn percent_decode(input: &str) -> String {
+fn percent_decode_checked(input: &str) -> Option<String> {
+    if input.contains('\0') {
+        return None;
+    }
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0usize;
@@ -152,14 +178,18 @@ fn percent_decode(input: &str) -> String {
             && let (Some(&hi), Some(&lo)) = (bytes.get(i + 1), bytes.get(i + 2))
             && let (Some(h), Some(l)) = (hex_val(hi), hex_val(lo))
         {
-            out.push((h << 4) | l);
+            let byte = (h << 4) | l;
+            if byte == 0 {
+                return None;
+            }
+            out.push(byte);
             i += 3;
             continue;
         }
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
+    Some(String::from_utf8(out).unwrap_or_else(|_| input.to_owned()))
 }
 
 fn hex_val(b: u8) -> Option<u8> {
