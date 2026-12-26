@@ -936,7 +936,7 @@ fn append_driver_call(drv: &mut String, idx: usize, name: &str, kind: CaseKind) 
         }
         CaseKind::Matrix2dIdxGuarded => {
             drv.push_str(&format!(
-                "    {{\n        srx_arr_arr_u64_4_8_t mat_{idx} = {{{{0}}}};\n        mat_{idx}.data[0].data[0] = 11u;\n        mat_{idx}.data[7].data[3] = 99u;\n        sink ^= sn_{name}(mat_{idx}, 0u, 0u);\n        sink ^= sn_{name}(mat_{idx}, 7u, 3u);\n    }}\n"
+                "    {{\n        srx_arr_arr_u64_4_8_t mat_{idx} = {{0}};\n        mat_{idx}.data[0].data[0] = 11u;\n        mat_{idx}.data[7].data[3] = 99u;\n        sink ^= sn_{name}(mat_{idx}, 0u, 0u);\n        sink ^= sn_{name}(mat_{idx}, 7u, 3u);\n    }}\n"
             ));
         }
         CaseKind::WhileSumGuarded | CaseKind::ForSumGuarded => {

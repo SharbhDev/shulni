@@ -829,7 +829,7 @@ int main(void) {
                 }
             }
         }
-        let actual = String::from_utf8_lossy(&run.stdout);
+        let actual = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
         assert_eq!(actual, expected, "G3 srx-lint shadow parity mismatch");
         let _ = fs::remove_dir_all(&dir);
     }
