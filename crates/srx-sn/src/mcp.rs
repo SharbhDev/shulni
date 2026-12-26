@@ -15,15 +15,241 @@ use crate::ir;
 use crate::repomap;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs;
-use std::io::{BufRead, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufRead, Read as _, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 /// Maximum incoming/outgoing MCP message payload size (`8 MiB`).
 pub const MAX_MCP_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_MCP_HEADER_LINE_BYTES: usize = 8 * 1024;
+const MAX_MCP_HEADER_COUNT: usize = 64;
 const MAX_JSON_DEPTH: usize = 64;
+const MAX_JSON_NODES: usize = 250_000;
+const MAX_MCP_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x1_0000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    {
+        0x2_0000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(target_os = "linux")]
+    {
+        0x0800
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+fn read_regular_utf8_capped(path: &Path, max_bytes: usize) -> Result<String, String> {
+    let pre = fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+        return Err(format!(
+            "Refusing to read symlink or non-regular file '{}'.",
+            path.display()
+        ));
+    }
+    if pre.len() > max_bytes as u64 {
+        return Err(format!(
+            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
+            path.display(),
+            pre.len()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Failed opening '{}': {e}", path.display()))?;
+    let post = file
+        .metadata()
+        .map_err(|e| format!("Failed stating '{}': {e}", path.display()))?;
+    if !post.file_type().is_file() {
+        return Err(format!(
+            "Opened descriptor '{}' is not a regular file.",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if pre.dev() != post.dev() || pre.ino() != post.ino() {
+            return Err(format!(
+                "File '{}' changed identity while opening.",
+                path.display()
+            ));
+        }
+    }
+    if post.len() > max_bytes as u64 {
+        return Err(format!(
+            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
+            path.display(),
+            post.len()
+        ));
+    }
+    let cap = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::with_capacity((post.len() as usize).min(max_bytes));
+    file.take(cap)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
+    if buf.len() > max_bytes {
+        return Err(format!(
+            "File '{}' exceeded {max_bytes} byte cap while reading.",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("File '{}' is not valid UTF-8: {e}", path.display()))
+}
+
+fn check_target_not_symlink(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "Refusing to overwrite symlink or non-regular path '{}'.",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Failed inspecting '{}': {err}", path.display())),
+    }
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    check_target_not_symlink(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let base = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+    let pid = std::process::id();
+    let mut opened = None;
+    for _ in 0..64u32 {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{base}.mcpfix.tmp.{pid}.{seq}"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600)
+                .custom_flags(unix_o_nofollow() | unix_o_nonblock());
+        }
+        match opts.open(&tmp) {
+            Ok(file) => {
+                opened = Some((tmp, file));
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(format!(
+                    "Failed creating temp fix '{}': {err}",
+                    tmp.display()
+                ));
+            }
+        }
+    }
+    let Some((tmp, mut file)) = opened else {
+        return Err(format!(
+            "Failed allocating unique temp fix for '{}'.",
+            path.display()
+        ));
+    };
+    let write_res = (|| -> Result<(), String> {
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("Failed stating temp fix '{}': {e}", tmp.display()))?;
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "Temp fix '{}' is not a regular file.",
+                tmp.display()
+            ));
+        }
+        file.write_all(bytes)
+            .map_err(|e| format!("Failed writing temp fix '{}': {e}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed syncing temp fix '{}': {e}", tmp.display()))?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = check_target_not_symlink(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed replacing '{}': {err}", path.display()));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Framing {
@@ -153,6 +379,7 @@ fn to_json_string(val: &Json) -> String {
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    nodes: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -179,6 +406,12 @@ impl<'a> Parser<'a> {
     fn parse_value(&mut self, depth: usize) -> Result<Json, String> {
         if depth > MAX_JSON_DEPTH {
             return Err("JSON nesting depth exceeded maximum.".to_owned());
+        }
+        self.nodes = self.nodes.saturating_add(1);
+        if self.nodes > MAX_JSON_NODES {
+            return Err(format!(
+                "JSON node count exceeded maximum ({MAX_JSON_NODES})."
+            ));
         }
         self.skip_ws();
         let Some(b) = self.peek() else {
@@ -224,8 +457,18 @@ impl<'a> Parser<'a> {
             self.pos += 1;
         }
         let digits_start = self.pos;
-        while let Some(b'0'..=b'9') = self.peek() {
+        if self.peek() == Some(b'0') {
             self.pos += 1;
+            if matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(format!(
+                    "Leading zero not permitted in JSON number at position {}.",
+                    self.pos
+                ));
+            }
+        } else {
+            while let Some(b'0'..=b'9') = self.peek() {
+                self.pos += 1;
+            }
         }
         if self.pos == digits_start {
             return Err(format!("Expected digit at position {}.", self.pos));
@@ -289,10 +532,13 @@ impl<'a> Parser<'a> {
                         b'u' => {
                             let code = self.parse_hex4()?;
                             if (0xD800..=0xDBFF).contains(&code) {
-                                if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                let next_end = self.pos.checked_add(2).ok_or_else(|| {
+                                    "Missing low surrogate in JSON string.".to_owned()
+                                })?;
+                                if self.bytes.get(self.pos..next_end) != Some(b"\\u") {
                                     return Err("Missing low surrogate in JSON string.".to_owned());
                                 }
-                                self.pos += 2;
+                                self.pos = next_end;
                                 let low = self.parse_hex4()?;
                                 if !(0xDC00..=0xDFFF).contains(&low) {
                                     return Err("Invalid low surrogate in JSON string.".to_owned());
@@ -386,9 +632,13 @@ impl<'a> Parser<'a> {
 }
 
 fn parse_json(input: &str) -> Result<Json, String> {
+    if input.len() > MAX_MCP_MESSAGE_BYTES {
+        return Err("Incoming MCP JSON exceeds 8 MiB limit.".to_owned());
+    }
     let mut parser = Parser {
         bytes: input.as_bytes(),
         pos: 0,
+        nodes: 0,
     };
     let val = parser.parse_value(0)?;
     parser.skip_ws();
@@ -398,36 +648,80 @@ fn parse_json(input: &str) -> Result<Json, String> {
     Ok(val)
 }
 
+fn read_line_capped<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, String> {
+    let mut buf = Vec::new();
+    loop {
+        let avail = reader
+            .fill_buf()
+            .map_err(|e| format!("MCP read failed: {e}"))?;
+        if avail.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if buf.len().saturating_add(take) > max_bytes {
+                return Err(format!("Incoming MCP line exceeds {max_bytes} byte limit."));
+            }
+            buf.extend_from_slice(&avail[..take]);
+            reader.consume(take);
+            break;
+        }
+        let chunk_len = avail.len();
+        if buf.len().saturating_add(chunk_len) > max_bytes {
+            return Err(format!("Incoming MCP line exceeds {max_bytes} byte limit."));
+        }
+        buf.extend_from_slice(avail);
+        reader.consume(chunk_len);
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| "Incoming MCP line is not valid UTF-8.".to_owned())
+}
+
 fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<(Framing, String)>, String> {
     loop {
-        let mut line = String::new();
-        let n = reader
-            .read_line(&mut line)
-            .map_err(|e| format!("MCP read failed: {e}"))?;
-        if n == 0 {
+        let Some(line) = read_line_capped(reader, MAX_MCP_MESSAGE_BYTES)? else {
             return Ok(None);
-        }
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if trimmed.len() > MAX_MCP_MESSAGE_BYTES {
-            return Err("Incoming MCP message exceeds 8 MiB limit.".to_owned());
-        }
-        if trimmed.starts_with('{') {
+        if trimmed.starts_with('{') || trimmed.starts_with('[') {
             return Ok(Some((Framing::Newline, trimmed.to_owned())));
+        }
+        if line.len() > MAX_MCP_HEADER_LINE_BYTES {
+            return Err(format!(
+                "MCP header line exceeds maximum {MAX_MCP_HEADER_LINE_BYTES} bytes."
+            ));
         }
         // Otherwise treat as Content-Length framed header block.
         let mut content_length: Option<usize> = None;
+        let mut header_count = 0usize;
         let mut current = line;
         loop {
             let hdr = current.trim_end_matches(['\r', '\n']);
             if hdr.is_empty() {
                 break;
             }
+            header_count = header_count.saturating_add(1);
+            if header_count > MAX_MCP_HEADER_COUNT {
+                return Err(format!(
+                    "MCP header count exceeds maximum {MAX_MCP_HEADER_COUNT}."
+                ));
+            }
             if let Some((name, val)) = hdr.split_once(':')
                 && name.trim().eq_ignore_ascii_case("content-length")
             {
+                if content_length.is_some() {
+                    return Err("Duplicate Content-Length header.".to_owned());
+                }
                 let len = val
                     .trim()
                     .parse::<usize>()
@@ -437,13 +731,10 @@ fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<(Framing, String)>,
                 }
                 content_length = Some(len);
             }
-            current.clear();
-            let got = reader
-                .read_line(&mut current)
-                .map_err(|e| format!("MCP header read failed: {e}"))?;
-            if got == 0 {
+            let Some(next_line) = read_line_capped(reader, MAX_MCP_HEADER_LINE_BYTES)? else {
                 return Err("Unexpected EOF while reading MCP headers.".to_owned());
-            }
+            };
+            current = next_line;
         }
         let len = content_length.ok_or_else(|| "Missing Content-Length header.".to_owned())?;
         let mut buf = vec![0u8; len];
@@ -720,7 +1011,7 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                 .and_then(Json::as_i64)
                 .and_then(|v| u64::try_from(v).ok())
                 .unwrap_or(0);
-            let src = match fs::read_to_string(file) {
+            let src = match read_regular_utf8_capped(Path::new(file), MAX_MCP_SOURCE_BYTES) {
                 Ok(s) => s,
                 Err(e) => return tool_text_result(&format!("Failed reading '{file}': {e}"), true),
             };
@@ -807,10 +1098,11 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                 &CompileConfig::default(),
             ) {
                 Ok(()) => tool_text_result(
-                    &format!(
-                        "{{\"status\":\"patched\",\"file\":\"{}\",\"handle\":\"{handle}\"}}",
-                        inspect::scrub_secret_text(file)
-                    ),
+                    &to_json_string(&Json::obj([
+                        ("status", Json::s("patched")),
+                        ("file", Json::s(inspect::scrub_secret_text(file))),
+                        ("handle", Json::s(handle)),
+                    ])),
                     false,
                 ),
                 Err(cas::CasError::ContractLocked(violations)) => {
@@ -845,16 +1137,33 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
             let Some(file) = args.get("file").and_then(Json::as_str) else {
                 return tool_text_result("Missing required string argument 'file'.", true);
             };
-            let profile = match args.get("profile").and_then(Json::as_str) {
-                Some("rp2350" | "mcu" | "McuRp2350") => ir::TargetProfile::MCU_RP2350,
-                _ => ir::TargetProfile::HOST,
+            let profile = match args.get("profile") {
+                None => ir::TargetProfile::HOST,
+                Some(Json::Str(s)) => match s.as_str() {
+                    "host" | "HostOsSlab" => ir::TargetProfile::HOST,
+                    "rp2350" | "mcu" | "McuRp2350" | "McuStaticVault" => {
+                        ir::TargetProfile::MCU_RP2350
+                    }
+                    _ => {
+                        return tool_text_result(
+                            "Invalid 'profile' argument: expected 'host' or 'rp2350'.",
+                            true,
+                        );
+                    }
+                },
+                Some(_) => {
+                    return tool_text_result(
+                        "Invalid 'profile' argument: expected 'host' or 'rp2350'.",
+                        true,
+                    );
+                }
             };
             let max_diagnostics = args
                 .get("max_diagnostics")
                 .and_then(Json::as_i64)
                 .and_then(|v| usize::try_from(v).ok())
                 .unwrap_or(cas::DEFAULT_MAX_DIAGNOSTICS);
-            let src = match fs::read_to_string(file) {
+            let src = match read_regular_utf8_capped(Path::new(file), MAX_MCP_SOURCE_BYTES) {
                 Ok(s) => s,
                 Err(e) => return tool_text_result(&format!("Failed reading '{file}': {e}"), true),
             };
@@ -865,11 +1174,14 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
             };
             match check_source_with_config(file, &src, &config) {
                 Ok(module) => tool_text_result(
-                    &format!(
-                        "{{\"status\":\"ok\",\"file\":\"{}\",\"warnings\":{}}}",
-                        inspect::scrub_secret_text(file),
-                        module.warnings.len()
-                    ),
+                    &to_json_string(&Json::obj([
+                        ("status", Json::s("ok")),
+                        ("file", Json::s(inspect::scrub_secret_text(file))),
+                        (
+                            "warnings",
+                            Json::Number(i64::try_from(module.warnings.len()).unwrap_or(i64::MAX)),
+                        ),
+                    ])),
                     false,
                 ),
                 Err(errs) => {
@@ -904,7 +1216,7 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                 return tool_text_result("Missing required string argument 'file'.", true);
             };
             let dry_run = args.get("dry_run").and_then(Json::as_bool).unwrap_or(false);
-            let src = match fs::read_to_string(file) {
+            let src = match read_regular_utf8_capped(Path::new(file), MAX_MCP_SOURCE_BYTES) {
                 Ok(s) => s,
                 Err(e) => return tool_text_result(&format!("Failed reading '{file}': {e}"), true),
             };
@@ -913,27 +1225,26 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                 Err(e) => return tool_text_result(&e, true),
             };
             let changed = updated != src;
-            if changed && !dry_run {
-                let path = Path::new(file);
-                let parent = path
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .unwrap_or_else(|| Path::new("."));
-                let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-                let tmp = parent.join(format!(".{fname}.mcpfix.tmp.{}", std::process::id()));
-                if let Err(e) = fs::write(&tmp, &updated) {
-                    return tool_text_result(&format!("Failed writing temp fix: {e}"), true);
-                }
-                if let Err(e) = fs::rename(&tmp, path) {
-                    let _ = fs::remove_file(&tmp);
-                    return tool_text_result(&format!("Failed replacing '{file}': {e}"), true);
-                }
+            if changed
+                && !dry_run
+                && let Err(e) = write_atomic_nofollow(Path::new(file), updated.as_bytes())
+            {
+                return tool_text_result(&e, true);
             }
             tool_text_result(
-                &format!(
-                    "{{\"file\":\"{}\",\"applied\":{applied},\"skipped\":{skipped},\"changed\":{changed},\"dry_run\":{dry_run}}}",
-                    inspect::scrub_secret_text(file)
-                ),
+                &to_json_string(&Json::obj([
+                    ("file", Json::s(inspect::scrub_secret_text(file))),
+                    (
+                        "applied",
+                        Json::Number(i64::try_from(applied).unwrap_or(i64::MAX)),
+                    ),
+                    (
+                        "skipped",
+                        Json::Number(i64::try_from(skipped).unwrap_or(i64::MAX)),
+                    ),
+                    ("changed", Json::Bool(changed)),
+                    ("dry_run", Json::Bool(dry_run)),
+                ])),
                 false,
             )
         }
@@ -942,11 +1253,28 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
 }
 
 fn handle_request(req: &Json, default_cache_dir: &Path) -> Option<Json> {
+    if !matches!(req, Json::Object(_)) {
+        return Some(jsonrpc_err(
+            Json::Null,
+            -32600,
+            "Invalid Request: expected JSON object.",
+        ));
+    }
     let id = req.get("id").cloned();
-    let method = req.get("method").and_then(Json::as_str).unwrap_or("");
 
     // Notifications omit `id` and expect no reply.
     let id = id?;
+    let Some(method) = req
+        .get("method")
+        .and_then(Json::as_str)
+        .filter(|m| !m.is_empty())
+    else {
+        return Some(jsonrpc_err(
+            id,
+            -32600,
+            "Invalid Request: missing string 'method'.",
+        ));
+    };
 
     let resp = match method {
         "initialize" => jsonrpc_ok(
@@ -972,9 +1300,17 @@ fn handle_request(req: &Json, default_cache_dir: &Path) -> Option<Json> {
                 .and_then(Json::as_str)
                 .unwrap_or("");
             let empty_args = Json::obj([]);
-            let args = params
-                .and_then(|p| p.get("arguments"))
-                .unwrap_or(&empty_args);
+            let args = match params.and_then(|p| p.get("arguments")) {
+                None => &empty_args,
+                Some(v @ Json::Object(_)) => v,
+                Some(_) => {
+                    return Some(jsonrpc_err(
+                        id,
+                        -32602,
+                        "Invalid params: 'arguments' must be a JSON object.",
+                    ));
+                }
+            };
             let result = call_tool(tool_name, args, default_cache_dir);
             jsonrpc_ok(id, result)
         }
@@ -1098,6 +1434,163 @@ mod tests {
         let dir = unique_dir("bad");
         let output = run_stdio("{not json\n", &dir)?;
         assert!(output.contains("-32700"));
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_rejects_oversized_excessive_and_duplicate_headers() {
+        let long_hdr = format!(
+            "X-Pad: {}\r\n\r\n",
+            "a".repeat(MAX_MCP_HEADER_LINE_BYTES + 16)
+        );
+        let mut cursor = Cursor::new(long_hdr.into_bytes());
+        assert!(read_message(&mut cursor).is_err());
+
+        let mut many_hdrs = String::new();
+        for i in 0..=MAX_MCP_HEADER_COUNT {
+            let _ = writeln!(many_hdrs, "X-H-{i}: 1\r");
+        }
+        many_hdrs.push_str("Content-Length: 2\r\n\r\n{}");
+        let mut cursor = Cursor::new(many_hdrs.into_bytes());
+        assert!(read_message(&mut cursor).is_err());
+
+        let dup_cl = b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}";
+        let mut cursor = Cursor::new(dup_cl.as_slice());
+        assert!(read_message(&mut cursor).is_err());
+    }
+
+    #[test]
+    fn mcp_json_parser_rejects_leading_zeros_and_excess_nodes() {
+        assert!(parse_json("01").is_err());
+        assert!(parse_json("-00").is_err());
+        assert!(parse_json("0").is_ok());
+
+        let mut huge = String::with_capacity((MAX_JSON_NODES + 2) * 2);
+        huge.push('[');
+        for i in 0..=MAX_JSON_NODES {
+            if i > 0 {
+                huge.push(',');
+            }
+            huge.push('0');
+        }
+        huge.push(']');
+        assert!(parse_json(&huge).is_err());
+    }
+
+    #[test]
+    fn mcp_validates_request_shape_arguments_and_profile() -> Result<(), String> {
+        let dir = unique_dir("validate");
+        let non_obj = run_stdio("[]\n", &dir)?;
+        assert!(non_obj.contains("-32600"), "got: {non_obj}");
+
+        let bad_method = run_stdio("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":123}\n", &dir)?;
+        assert!(bad_method.contains("-32600"), "got: {bad_method}");
+
+        let bad_args = run_stdio(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"shulni_check\",\"arguments\":[]}}\n",
+            &dir,
+        )?;
+        assert!(bad_args.contains("-32602"), "got: {bad_args}");
+
+        let bad_profile = run_stdio(
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"shulni_check\",\"arguments\":{\"file\":\"a.sn\",\"profile\":\"bogus\"}}}\n",
+            &dir,
+        )?;
+        assert!(
+            bad_profile.contains("\"isError\":true"),
+            "got: {bad_profile}"
+        );
+        assert!(
+            bad_profile.contains("Invalid 'profile'"),
+            "got: {bad_profile}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_escapes_special_chars_in_tool_json_payloads() -> Result<(), String> {
+        let dir = unique_dir("escape");
+        let sub = dir.join("dir\"with\\chars");
+        fs::create_dir_all(&sub).map_err(|e| e.to_string())?;
+        let file = sub.join("m.sn");
+        fs::write(&file, "pub fn ok() -> U32 ! {} { 1 }\n").map_err(|e| e.to_string())?;
+        let file_json = to_json_string(&Json::s(file.display().to_string()));
+
+        let req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_check\",\"arguments\":{{\"file\":{file_json}}}}}}}\n"
+        );
+        let out = run_stdio(&req, &dir)?;
+        let resp = parse_json(out.trim())?;
+        let inner = resp
+            .get("result")
+            .and_then(|r| r.get("content"))
+            .and_then(Json::as_array)
+            .and_then(|a| a.first())
+            .and_then(|o| o.get("text"))
+            .and_then(Json::as_str)
+            .ok_or_else(|| format!("missing text content: {out}"))?;
+        let inner_json = parse_json(inner)?;
+        assert_eq!(inner_json.get("status").and_then(Json::as_str), Some("ok"));
+        assert_eq!(
+            inner_json.get("file").and_then(Json::as_str),
+            Some(file.display().to_string().as_str())
+        );
+
+        let fix_req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":{file_json},\"dry_run\":true}}}}}}\n"
+        );
+        let fix_out = run_stdio(&fix_req, &dir)?;
+        let fix_resp = parse_json(fix_out.trim())?;
+        let fix_inner = fix_resp
+            .get("result")
+            .and_then(|r| r.get("content"))
+            .and_then(Json::as_array)
+            .and_then(|a| a.first())
+            .and_then(|o| o.get("text"))
+            .and_then(Json::as_str)
+            .ok_or_else(|| format!("missing fix text content: {fix_out}"))?;
+        let fix_json = parse_json(fix_inner)?;
+        assert_eq!(
+            fix_json.get("file").and_then(Json::as_str),
+            Some(file.display().to_string().as_str())
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mcp_rejects_symlink_in_check_and_fix() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_dir("symlink");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let outside = dir.join("outside.sn");
+        let orig = "pub fn demo(x: U32) -> U32 ! {} { let mut y: U32 = x + 1; y }\n";
+        fs::write(&outside, orig).map_err(|e| e.to_string())?;
+        let link = dir.join("link.sn");
+        symlink(&outside, &link).map_err(|e| e.to_string())?;
+        let link_json = to_json_string(&Json::s(link.display().to_string()));
+
+        let check_req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_check\",\"arguments\":{{\"file\":{link_json}}}}}}}\n"
+        );
+        let check_out = run_stdio(&check_req, &dir)?;
+        assert!(check_out.contains("\"isError\":true"), "got: {check_out}");
+        assert!(check_out.contains("symlink"), "got: {check_out}");
+
+        let fix_req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":{link_json},\"dry_run\":false}}}}}}\n"
+        );
+        let fix_out = run_stdio(&fix_req, &dir)?;
+        assert!(fix_out.contains("\"isError\":true"), "got: {fix_out}");
+        assert_eq!(
+            fs::read_to_string(&outside).map_err(|e| e.to_string())?,
+            orig
+        );
+
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 }
