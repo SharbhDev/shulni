@@ -2245,8 +2245,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.21");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.18");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.22");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.19");
 
     let src = "\
 @trusted_extern
@@ -3000,5 +3000,133 @@ pub fn reflexive_ne_vacuous(x: U64) -> U64 ! {} requires x != x {
         vac.vacuous,
         "expected reflexive_ne_vacuous vacuous=true, got {vac:#?}"
     );
+    Ok(())
+}
+
+#[test]
+fn v1_call_arg_mut_summary_mixed_offset_index_assign_order_and_untyped_arr_soundness()
+-> Result<(), String> {
+    let src = "\
+pub struct BoxVal {
+    val: U32,
+}
+
+fn reset_box(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 0
+    0
+}
+
+fn set_box_10(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 10
+    10
+}
+
+fn guard_pos_err(a: U32, _dummy: U32) -> Result<U32, U32> ! {} requires a >= 1 else Err(1) ensures a >= 1 {
+    Ok(a)
+}
+
+fn ok_lt_second(limit: U32, _dummy: U32) -> Result<U32, U32> ! {} {
+    let x: U32 = 1
+    if x < limit {
+        return Ok(x)
+    }
+    Err(1)
+}
+
+pub fn call_arg_mut_ensures_div(b: &mut BoxVal) -> Result<U32, U32> ! {} requires b.val == 1 {
+    let _r: U32 = guard_pos_err(b.val, reset_box(b))?
+    Ok(100 / b.val)
+}
+
+pub fn call_arg_mut_ok_diff_div(b: &mut BoxVal) -> Result<U32, U32> ! {} requires b.val == 5 {
+    let _r: U32 = ok_lt_second(b.val, reset_box(b))?
+    Ok(100 / b.val)
+}
+
+pub fn mixed_u64_add_neg1_lt_div(x: U64, y: I64, d: U64) -> U64 ! {} requires x == 18446744073709551615 && y == 0 {
+    if (x + (-1)) < y {
+        return 1 / d
+    }
+    0
+}
+
+pub fn index_assign_bounds_before_mut_val_safe(a: &mut [U32; 4], b: &mut BoxVal) -> Unit ! {} requires b.val < 4 {
+    a[b.val] = set_box_10(b)
+}
+
+pub fn index_assign_oob_before_div_zero(a: &mut [U64; 4]) -> Unit ! {} {
+    a[10] = 1 / 0
+}
+
+pub fn untyped_arr_lit_oob(i: U32) -> U64 ! {} requires i <= 4 {
+    let a = [1, 2, 3, 4]
+    a[i]
+}
+
+pub fn untyped_arr_lit_ok(i: U32) -> U64 ! {} requires i < 4 {
+    let a = [1, 2, 3, 4]
+    a[i]
+}
+
+pub fn untyped_arr_repeat_u8_shift_bad(x: U8) -> U64 ! {} {
+    let a = [x; 4]
+    a[0] << 8
+}
+
+pub fn untyped_arr_repeat_u8_shift_ok(x: U8) -> U64 ! {} {
+    let a = [x; 4]
+    a[0] << 7
+}
+";
+    let rep = verify_source("arg_mut_offset_idx.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in ["call_arg_mut_ensures_div", "call_arg_mut_ok_diff_div"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "{name} must not be proved across mutating call argument, got {f:#?}"
+        );
+    }
+
+    for name in [
+        "mixed_u64_add_neg1_lt_div",
+        "untyped_arr_lit_oob",
+        "untyped_arr_repeat_u8_shift_bad",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted, got {f:#?}"
+        );
+    }
+
+    let oob_first = rep
+        .find_fn("index_assign_oob_before_div_zero")
+        .ok_or("missing index_assign_oob_before_div_zero")?;
+    assert_eq!(
+        oob_first.verdict,
+        VerifyVerdict::Refuted,
+        "expected index_assign_oob_before_div_zero Refuted, got {oob_first:#?}"
+    );
+    assert!(
+        oob_first.cex.contains("OBL_BOUNDS"),
+        "expected OBL_BOUNDS before OBL_DIV in index_assign, got {oob_first:#?}"
+    );
+
+    for name in [
+        "index_assign_bounds_before_mut_val_safe",
+        "untyped_arr_lit_ok",
+        "untyped_arr_repeat_u8_shift_ok",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved, got {f:#?}"
+        );
+    }
     Ok(())
 }

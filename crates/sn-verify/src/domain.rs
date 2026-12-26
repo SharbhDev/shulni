@@ -350,17 +350,28 @@ impl RelEnv {
         self.ty_bounds.insert(name.to_owned(), bound);
     }
 
-    pub fn is_offset_wrap_free(&self, path: &str, k: i128) -> bool {
+    pub fn is_offset_wrap_free(&self, path: &str, k: i128, op_signed: Option<bool>) -> bool {
         if k == 0 {
             return true;
         }
         let Some(ty_iv) = self.ty_bounds.get(path).copied() else {
             return false;
         };
+        let op_iv = match op_signed {
+            Some(true) => Interval::new(i128::from(i64::MIN), i128::from(i64::MAX)),
+            Some(false) => Interval::new(0, i128::from(u64::MAX)),
+            None => Interval::new(0, i128::from(i64::MAX)),
+        };
+        let safe_iv = ty_iv.intersect(op_iv);
+        if safe_iv.is_empty() {
+            return false;
+        }
         let cur = self.interval_of(path);
         !cur.is_empty()
-            && cur.lo.checked_add(k).is_some_and(|v| v >= ty_iv.lo)
-            && cur.hi.checked_add(k).is_some_and(|v| v <= ty_iv.hi)
+            && cur.lo >= safe_iv.lo
+            && cur.hi <= safe_iv.hi
+            && cur.lo.checked_add(k).is_some_and(|v| v >= safe_iv.lo)
+            && cur.hi.checked_add(k).is_some_and(|v| v <= safe_iv.hi)
     }
 
     fn tighten_raw(&mut self, name: &str, bound: Interval) -> bool {
@@ -739,7 +750,14 @@ impl RelEnv {
                 }
                 if matches!(op, BinOp::Add)
                     && let Some(LinearForm::AddConst(p, k)) = &form
-                    && self.is_offset_wrap_free(p, *k)
+                    && self.is_offset_wrap_free(
+                        p,
+                        *k,
+                        combine_signedness(
+                            self.expr_signedness(lhs, consts),
+                            self.expr_signedness(rhs, consts),
+                        ),
+                    )
                 {
                     for ((a, b), &d) in &self.diffs {
                         if a == p
@@ -1038,7 +1056,7 @@ impl RelEnv {
         if matches!(op, BinOp::Lt | BinOp::Le)
             && let Some((lp, lk)) = self.expr_to_linear_offset(lhs, consts)
             && lk != 0
-            && self.is_offset_wrap_free(&lp, lk)
+            && self.is_offset_wrap_free(&lp, lk, self.expr_signedness(lhs, consts))
         {
             let (ri, _) = self.eval_interval(rhs, consts);
             let rpath = expr_to_path(rhs).filter(|p| !self.is_module_const(p, consts));

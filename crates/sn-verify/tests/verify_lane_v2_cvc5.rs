@@ -2112,3 +2112,118 @@ pub fn bad_sym(xor: U64, a_b: U64, a: PairB) -> U64 ! {} requires xor > 0 && a_b
     );
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_mixed_offset_index_assign_order_and_untyped_arr_soundness() -> Result<(), String>
+{
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+pub struct BoxVal {
+    val: U32,
+}
+
+fn reset_box(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 0
+    0
+}
+
+fn set_box_10(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 10
+    10
+}
+
+pub fn mixed_u64_add_neg1_lt_div(x: U64, y: I64, d: U64) -> U64 ! {} requires x == 18446744073709551615 && y == 0 {
+    if (x + (-1)) < y {
+        return 1 / d
+    }
+    0
+}
+
+pub fn untyped_arr_lit_oob(i: U32) -> U64 ! {} requires i <= 4 {
+    let a = [1, 2, 3, 4]
+    a[i]
+}
+
+pub fn index_assign_bounds_before_mut_val_safe(a: &mut [U32; 4], b: &mut BoxVal) -> Unit ! {} requires b.val < 4 {
+    a[b.val] = set_box_10(b)
+}
+
+pub fn index_assign_oob_before_mut_val_bug(a: &mut [U32; 4], b: &mut BoxVal) -> Unit ! {} requires b.val == 10 {
+    a[b.val] = reset_box(b)
+}
+";
+    let smt = sn_verify::emit_source_smt2(
+        "v2_offset_idx.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+
+    let safe_obls: Vec<_> = smt
+        .obligations
+        .iter()
+        .filter(|o| o.fn_name == "index_assign_bounds_before_mut_val_safe")
+        .collect();
+    assert_eq!(safe_obls.len(), 1, "got {safe_obls:#?}");
+    let safe_ans = sn_verify::cvc5::run_smt2_query(
+        &solver,
+        &safe_obls[0].script,
+        sn_verify::DEFAULT_RLIMIT,
+        sn_verify::DEFAULT_TIMEOUT_MS,
+    );
+    assert_eq!(
+        safe_ans,
+        sn_verify::SolverAnswer::Unsat,
+        "expected Unsat for index_assign_bounds_before_mut_val_safe, got {safe_ans:?}\n{}",
+        safe_obls[0].script
+    );
+
+    for name in [
+        "mixed_u64_add_neg1_lt_div",
+        "untyped_arr_lit_oob",
+        "index_assign_oob_before_mut_val_bug",
+    ] {
+        let obls: Vec<_> = smt
+            .obligations
+            .iter()
+            .filter(|o| o.fn_name == name)
+            .collect();
+        assert!(!obls.is_empty(), "expected SMT queries for {name}");
+        let answers: Vec<_> = obls
+            .iter()
+            .map(|o| {
+                sn_verify::cvc5::run_smt2_query(
+                    &solver,
+                    &o.script,
+                    sn_verify::DEFAULT_RLIMIT,
+                    sn_verify::DEFAULT_TIMEOUT_MS,
+                )
+            })
+            .collect();
+        assert!(
+            answers
+                .iter()
+                .any(|a| matches!(a, sn_verify::SolverAnswer::Sat(_))),
+            "expected Sat from live solver for {name}, got {answers:?}"
+        );
+    }
+
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("v2_offset_idx.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+    for name in ["mixed_u64_add_neg1_lt_div", "untyped_arr_lit_oob"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted in V2, got {f:#?}"
+        );
+    }
+    Ok(())
+}

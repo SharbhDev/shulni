@@ -442,7 +442,17 @@ impl<'a> SmtEmitter<'a> {
 
     fn resolve_expr_ty(&self, ctx: &FnCtx, expr: &Expr) -> Option<IrTy> {
         match expr {
+            Expr::Int(_, _) => Some(IrTy::U64),
+            Expr::Bool(_, _) => Some(IrTy::Bool),
             Expr::Ident(_, _) | Expr::Field { .. } => self.resolve_ty(ctx, expr),
+            Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
+            Expr::ArrayLit(items, _) => items
+                .first()
+                .and_then(|e| self.resolve_expr_ty(ctx, e))
+                .map(|el| IrTy::Array(Box::new(el), items.len())),
+            Expr::ArrayRepeat { value, len, .. } => self
+                .resolve_expr_ty(ctx, value)
+                .map(|el| IrTy::Array(Box::new(el), *len)),
             Expr::Index { target, .. } => {
                 let tgt = self.resolve_expr_ty(ctx, target)?;
                 match unwrap_ref_ty(&tgt) {
@@ -1249,6 +1259,11 @@ impl<'a> SmtEmitter<'a> {
                 } => {
                     self.walk_expr(ctx, value);
                     let enc = self.encode_expr(ctx, value);
+                    let inferred_ty = if ty.is_none() {
+                        self.resolve_expr_ty(ctx, value)
+                    } else {
+                        None
+                    };
                     if !shadowed_outer.contains_key(name) {
                         let dot_prefix = format!("{name}.");
                         let ssa_saved = ctx
@@ -1268,7 +1283,7 @@ impl<'a> SmtEmitter<'a> {
                     // Clear any shadowed binding before declaring the new local symbol.
                     ctx.remove_prefix(name);
                     let declared_ty = ty.as_ref().map(IrTy::from_surface);
-                    if let Some(ref ir_ty) = declared_ty {
+                    if let Some(ir_ty) = declared_ty.as_ref().or(inferred_ty.as_ref()) {
                         ctx.var_tys.insert(name.clone(), ir_ty.clone());
                     }
                     let target_sort = declared_ty
@@ -1351,9 +1366,9 @@ impl<'a> SmtEmitter<'a> {
                     span,
                 } => {
                     self.walk_expr(ctx, index);
-                    self.walk_expr(ctx, value);
                     let len = self.resolve_path_array_len(ctx, name, fields);
                     self.emit_bounds(ctx, len, index, span.line, span.col);
+                    self.walk_expr(ctx, value);
                     if let Some(bop) = op.to_bin_op() {
                         let arr_expr = build_path_expr(name, fields, *span);
                         let lhs_elem = Expr::Index {

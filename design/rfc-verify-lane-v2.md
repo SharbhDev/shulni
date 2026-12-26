@@ -95,7 +95,7 @@ If any path skips encoding for an obligation coordinate, `Verify Lane V2` blocks
 * **`SN-INV-01` opacity:** Functions marked `@crypto_leaf` or touching `Secret<T>` never emit `.smt2` text or spawn `cvc5`. They return `unsupported`.
 * **Subprocess isolation:** Solvers run via `Command::new` with zero shell invocation. When `--cvc5` points to a `z3` binary, the runner passes `-smt2 -in rlimit=<N> sat.random_seed=0`. Queries travel over stdin pipes with zero temp files unless `--emit-smt2` is set.
 * **Output cap and hygiene:** Stdout caps at `64 KiB`. Every diagnostic or model string passes `srx_sn::inspect::scrub_secret_text` (`K-INV-12`) before printing.
-* **Isolated `V2` cache:** Cache version `sn-verify-v2.18` hashes `(VERIFIER_VERSION_V2, solver_version, rlimit, source_hash, sig_hash, contract_hash, body_hash, dep_env_hash, no_trap)`. Entries save to `<key>.v2` using temporary files and atomic rename so `.v1` and `.v2` entries never collide.
+* **Isolated `V2` cache:** Cache version `sn-verify-v2.19` hashes `(VERIFIER_VERSION_V2, solver_version, rlimit, source_hash, sig_hash, contract_hash, body_hash, dep_env_hash, no_trap)`. Entries save to `<key>.v2` using temporary files and atomic rename so `.v1` and `.v2` entries never collide.
 
 ---
 

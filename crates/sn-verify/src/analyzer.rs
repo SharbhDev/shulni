@@ -329,11 +329,19 @@ impl<'a> Analyzer<'a> {
                 }
             }
         }
+        let call_muts = collect_call_arg_muts(args, &self.mut_ref_params);
+        let mutated_roots: BTreeSet<String> = call_muts
+            .iter()
+            .filter_map(|m| m.split('.').next().map(str::to_owned))
+            .collect();
         let aliased_params: BTreeSet<String> = summary
             .param_names
             .iter()
             .zip(args.iter())
-            .filter(|(_, arg)| expr_mentions_ident(arg, bound_name))
+            .filter(|(_, arg)| {
+                expr_mentions_ident(arg, bound_name)
+                    || (!mutated_roots.is_empty() && expr_mentions_any_ident(arg, &mutated_roots))
+            })
             .map(|(pname, _)| pname.clone())
             .collect();
         let res_ident = Expr::Ident(bound_name.to_owned(), *span);
@@ -951,10 +959,12 @@ impl<'a> Analyzer<'a> {
                                 env.set_ty_bound(&ok_hk, Interval::new(0, i128::from(u32::MAX)));
                                 env.set_var(&ok_hk, ok_h_iv, None);
                             }
+                            let call_muts = collect_call_arg_muts(args, &self.mut_ref_params);
                             let mut facts = Vec::new();
                             for (&pidx, &piv) in &summary.ok_param_handle_idx {
                                 if let Some(arg) = args.get(pidx)
                                     && let Some(ap) = arg_to_path(arg)
+                                    && !path_is_mutated(&ap, &call_muts)
                                 {
                                     facts.push((handle_idx_key(&ap), piv));
                                 }
@@ -970,9 +980,11 @@ impl<'a> Analyzer<'a> {
                                 .callee_requires_proved(req_env, summary, args)
                                 .is_some()
                         {
+                            let call_muts = collect_call_arg_muts(args, &self.mut_ref_params);
                             for (&pidx, &piv) in &summary.ok_param_handle_idx {
                                 if let Some(arg) = args.get(pidx)
                                     && let Some(ap) = arg_to_path(arg)
+                                    && !path_is_mutated(&ap, &call_muts)
                                 {
                                     env.tighten(&handle_idx_key(&ap), piv);
                                 }
@@ -985,7 +997,9 @@ impl<'a> Analyzer<'a> {
                                         Some(f) => format!("{ap}.{f}"),
                                         None => ap,
                                     };
-                                    if !path_conflicts_with(name, &target_path) {
+                                    if !path_conflicts_with(name, &target_path)
+                                        && !path_is_mutated(&target_path, &call_muts)
+                                    {
                                         env.add_diff(name, &target_path, *c);
                                     }
                                 }
@@ -1052,9 +1066,9 @@ impl<'a> Analyzer<'a> {
                     span,
                 } => {
                     let _ = self.eval_expr(&mut env, index);
-                    let _ = self.eval_expr(&mut env, value);
                     let len = self.resolve_path_array_len(name, fields);
                     self.record_bounds(&env, len, index, span.line, span.col);
+                    let _ = self.eval_expr(&mut env, value);
                     if let Some(bop) = op.to_bin_op() {
                         let arr_expr = build_path_expr(name, fields, *span);
                         let lhs_elem = Expr::Index {
@@ -1608,9 +1622,17 @@ impl<'a> Analyzer<'a> {
                     Some(IrTy::I64)
                 }
             }
+            Expr::Unary { op: UnOp::Not, .. } => Some(IrTy::Bool),
             Expr::Unary {
                 op: UnOp::BitNot, ..
             } => Some(IrTy::U64),
+            Expr::ArrayLit(items, _) => items
+                .first()
+                .and_then(|e| self.infer_expr_ty(e))
+                .map(|el| IrTy::Array(Box::new(el), items.len())),
+            Expr::ArrayRepeat { value, len, .. } => self
+                .infer_expr_ty(value)
+                .map(|el| IrTy::Array(Box::new(el), *len)),
             Expr::Bin {
                 op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
                 ..
@@ -2156,6 +2178,17 @@ pub(crate) fn call_arg_mut_root(arg: &Expr, mut_params: &BTreeSet<String>) -> Op
         Expr::Ident(name, _) if mut_params.contains(name) => Some(name.clone()),
         _ => None,
     }
+}
+
+fn collect_call_arg_muts(args: &[Expr], mut_ref_params: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for a in args {
+        collect_expr_mutated(a, mut_ref_params, &mut out);
+        if let Some(root) = call_arg_mut_root(a, mut_ref_params) {
+            out.insert(root);
+        }
+    }
+    out
 }
 
 pub(crate) fn collect_expr_mutated(

@@ -906,6 +906,19 @@ impl<'a> Interp<'a> {
                 span,
             } => {
                 let idx = self.eval_expr(index)?.as_i128().ok_or(Flow::Abort)?;
+                let len = match get_nested_mut(&mut self.env, name, fields).ok_or(Flow::Abort)? {
+                    Val::Arr(items) => items.len(),
+                    _ => return Err(Flow::Abort),
+                };
+                if idx < 0 || usize::try_from(idx).ok().is_none_or(|i| i >= len) {
+                    return Err(Flow::Fault(
+                        "OBL_BOUNDS",
+                        span.line,
+                        span.col,
+                        format!("index={idx} len={len}"),
+                    ));
+                }
+                let ui = usize::try_from(idx).map_err(|_| Flow::Abort)?;
                 let rhs = self.eval_expr(value)?;
                 let elem_ty =
                     resolve_path_ty(&self.var_tys, self.module, name, fields).and_then(|t| {
@@ -923,7 +936,7 @@ impl<'a> Interp<'a> {
                 let Val::Arr(items) = cur_arr else {
                     return Err(Flow::Abort);
                 };
-                if idx < 0 || usize::try_from(idx).ok().is_none_or(|i| i >= items.len()) {
+                if ui >= items.len() {
                     return Err(Flow::Fault(
                         "OBL_BOUNDS",
                         span.line,
@@ -931,7 +944,6 @@ impl<'a> Interp<'a> {
                         format!("index={idx} len={}", items.len()),
                     ));
                 }
-                let ui = usize::try_from(idx).map_err(|_| Flow::Abort)?;
                 let mut next = match op.to_bin_op() {
                     None => rhs,
                     Some(bop) => {
