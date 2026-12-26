@@ -492,44 +492,50 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], 
                 } else {
                     if k == EX_MATCH && a.ex_argc[ci] > 0 {
                         let ai0: U32 = a.ex_rhs[ci] % MATCH_ARM_CAP
-                        let pk0 = a.ma_pat_kind[ai0]
-                        let ae0: U32 = a.ma_expr[ai0] % EXPR_CAP
-                        if (pk0 == PAT_OK || pk0 == PAT_SOME) && a.ex_kind[ae0] == EX_VAR && a.ma_va_ln[ai0] > 0 && a.ex_name_ln[ae0] == a.ma_va_ln[ai0] && a.ex_name_h[ae0] == a.ma_pat_val[ai0] {
-                            let sc: U32 = a.ex_lhs[ci] % EXPR_CAP
-                            if a.ex_kind[sc] == EX_VAR {
-                                bsi = var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[sc], a.ex_name_h[sc])
-                            } else {
-                                if a.ex_kind[sc] == EX_CALL {
-                                    let cal: U32 = 255
-                                    if a.ex_op[sc] == 2 {
-                                        let tm = find_mod(a, a.ex_rhs[sc], a.ex_val[sc])
-                                        if tm != 255 {
-                                            cal = find_fn_in_mod(a, tm, a.ex_name_ln[sc], a.ex_name_h[sc])
+                        if ai0 < MATCH_ARM_CAP {
+                            let pk0 = a.ma_pat_kind[ai0]
+                            let ae0: U32 = a.ma_expr[ai0] % EXPR_CAP
+                            if ae0 < EXPR_CAP {
+                                if (pk0 == PAT_OK || pk0 == PAT_SOME) && a.ex_kind[ae0] == EX_VAR && a.ma_va_ln[ai0] > 0 && a.ex_name_ln[ae0] == a.ma_va_ln[ai0] && a.ex_name_h[ae0] == a.ma_pat_val[ai0] {
+                                    let sc: U32 = a.ex_lhs[ci] % EXPR_CAP
+                                    if sc < EXPR_CAP {
+                                        if a.ex_kind[sc] == EX_VAR {
+                                            bsi = var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[sc], a.ex_name_h[sc])
+                                        } else {
+                                            if a.ex_kind[sc] == EX_CALL {
+                                                let cal: U32 = 255
+                                                if a.ex_op[sc] == 2 {
+                                                    let tm = find_mod(a, a.ex_rhs[sc], a.ex_val[sc])
+                                                    if tm != 255 {
+                                                        cal = find_fn_in_mod(a, tm, a.ex_name_ln[sc], a.ex_name_h[sc])
+                                                    }
+                                                } else {
+                                                    cal = resolve_fn(a, m, a.ex_name_ln[sc], a.ex_name_h[sc])
+                                                }
+                                                if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
+                                                    bsi = resolve_struct(a, a.fn_mod[cal % FN_CAP], a.fn_ret_ty_ln[cal % FN_CAP], a.fn_ret_ty_h[cal % FN_CAP])
+                                                }
+                                            }
                                         }
+                                    }
+                                } else {
+                                    if a.ex_kind[ae0] == EX_STRUCT_LIT {
+                                        bsi = resolve_struct(a, m, a.ex_name_ln[ae0], a.ex_name_h[ae0])
                                     } else {
-                                        cal = resolve_fn(a, m, a.ex_name_ln[sc], a.ex_name_h[sc])
-                                    }
-                                    if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
-                                        bsi = resolve_struct(a, a.fn_mod[cal % FN_CAP], a.fn_ret_ty_ln[cal % FN_CAP], a.fn_ret_ty_h[cal % FN_CAP])
-                                    }
-                                }
-                            }
-                        } else {
-                            if a.ex_kind[ae0] == EX_STRUCT_LIT {
-                                bsi = resolve_struct(a, m, a.ex_name_ln[ae0], a.ex_name_h[ae0])
-                            } else {
-                                if a.ex_kind[ae0] == EX_CALL {
-                                    let cal: U32 = 255
-                                    if a.ex_op[ae0] == 2 {
-                                        let tm = find_mod(a, a.ex_rhs[ae0], a.ex_val[ae0])
-                                        if tm != 255 {
-                                            cal = find_fn_in_mod(a, tm, a.ex_name_ln[ae0], a.ex_name_h[ae0])
+                                        if a.ex_kind[ae0] == EX_CALL {
+                                            let cal: U32 = 255
+                                            if a.ex_op[ae0] == 2 {
+                                                let tm = find_mod(a, a.ex_rhs[ae0], a.ex_val[ae0])
+                                                if tm != 255 {
+                                                    cal = find_fn_in_mod(a, tm, a.ex_name_ln[ae0], a.ex_name_h[ae0])
+                                                }
+                                            } else {
+                                                cal = resolve_fn(a, m, a.ex_name_ln[ae0], a.ex_name_h[ae0])
+                                            }
+                                            if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
+                                                bsi = resolve_struct(a, a.fn_mod[cal % FN_CAP], a.fn_ret_ty_ln[cal % FN_CAP], a.fn_ret_ty_h[cal % FN_CAP])
+                                            }
                                         }
-                                    } else {
-                                        cal = resolve_fn(a, m, a.ex_name_ln[ae0], a.ex_name_h[ae0])
-                                    }
-                                    if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
-                                        bsi = resolve_struct(a, a.fn_mod[cal % FN_CAP], a.fn_ret_ty_ln[cal % FN_CAP], a.fn_ret_ty_h[cal % FN_CAP])
                                     }
                                 }
                             }
@@ -934,6 +940,9 @@ fn expr_uses_secret(a: &AstBuf, m: U32, root: U32, vln: &[U32; 64], vh: &[U64; 6
     while sp > 0 {
         sp -= 1
         let id: U32 = stk[sp & 63] % EXPR_CAP
+        if id >= EXPR_CAP {
+            continue
+        }
         let k = a.ex_kind[id]
         if k == EX_VAR {
             if var_wrap_ty(vln, vh, vwrap, vcnt, a.ex_name_ln[id], a.ex_name_h[id]) == WRAP_SECRET {
@@ -955,7 +964,7 @@ fn expr_uses_secret(a: &AstBuf, m: U32, root: U32, vln: &[U32; 64], vh: &[U64; 6
                 }
             } else {
                 if k == EX_BIN || k == EX_INDEX {
-                    if sp + 2 <= 64 {
+                    if sp <= 62 {
                         stk[sp] = a.ex_lhs[id]
                         stk[sp + 1] = a.ex_rhs[id]
                         sp += 2
@@ -968,7 +977,7 @@ fn expr_uses_secret(a: &AstBuf, m: U32, root: U32, vln: &[U32; 64], vh: &[U64; 6
                         }
                     } else {
                         if k == EX_IF {
-                            if sp + 3 <= 64 {
+                            if sp <= 61 {
                                 stk[sp] = a.ex_lhs[id]
                                 stk[sp + 1] = a.ex_rhs[id]
                                 stk[sp + 2] = a.ex_argc[id]
@@ -984,8 +993,11 @@ fn expr_uses_secret(a: &AstBuf, m: U32, root: U32, vln: &[U32; 64], vh: &[U64; 6
                                 let mac = a.ex_argc[id]
                                 let mi: U32 = 0
                                 while mi < mac && sp < 64 {
-                                    stk[sp] = a.ma_expr[(mst + mi) % MATCH_ARM_CAP]
-                                    sp += 1
+                                    let mai: U32 = (mst + mi) % MATCH_ARM_CAP
+                                    if mai < MATCH_ARM_CAP {
+                                        stk[sp] = a.ma_expr[mai]
+                                        sp += 1
+                                    }
                                     mi += 1
                                 }
                             }

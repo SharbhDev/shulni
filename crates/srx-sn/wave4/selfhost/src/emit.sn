@@ -61,6 +61,7 @@ use parse::PAT_NONE
 use parse::PAT_OK
 use parse::PAT_SOME
 use parse::PAT_WILD
+use parse::REQ_CAP
 use parse::STMT_CAP
 use parse::STRUCT_CAP
 use parse::ST_ASSIGN
@@ -824,44 +825,50 @@ fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 
                 } else {
                     if k == EX_MATCH && a.ex_argc[ci] > 0 {
                         let ai0: U32 = a.ex_rhs[ci] % MATCH_ARM_CAP
-                        let pk0 = a.ma_pat_kind[ai0]
-                        let ae0: U32 = a.ma_expr[ai0] % EXPR_CAP
-                        if (pk0 == PAT_OK || pk0 == PAT_SOME) && a.ex_kind[ae0] == EX_VAR && a.ma_va_ln[ai0] > 0 && a.ex_name_ln[ae0] == a.ma_va_ln[ai0] && a.ex_name_h[ae0] == a.ma_pat_val[ai0] {
-                            let sc: U32 = a.ex_lhs[ci] % EXPR_CAP
-                            if a.ex_kind[sc] == EX_VAR {
-                                bsi = emit_var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[sc], a.ex_name_h[sc])
-                            } else {
-                                if a.ex_kind[sc] == EX_CALL {
-                                    let cal: U32 = 255
-                                    if a.ex_op[sc] == 2 {
-                                        let tm = emit_find_mod(a, a.ex_rhs[sc], a.ex_val[sc])
-                                        if tm != 255 {
-                                            cal = emit_find_fn_in_mod(a, tm, a.ex_name_ln[sc], a.ex_name_h[sc])
+                        if ai0 < MATCH_ARM_CAP {
+                            let pk0 = a.ma_pat_kind[ai0]
+                            let ae0: U32 = a.ma_expr[ai0] % EXPR_CAP
+                            if ae0 < EXPR_CAP {
+                                if (pk0 == PAT_OK || pk0 == PAT_SOME) && a.ex_kind[ae0] == EX_VAR && a.ma_va_ln[ai0] > 0 && a.ex_name_ln[ae0] == a.ma_va_ln[ai0] && a.ex_name_h[ae0] == a.ma_pat_val[ai0] {
+                                    let sc: U32 = a.ex_lhs[ci] % EXPR_CAP
+                                    if sc < EXPR_CAP {
+                                        if a.ex_kind[sc] == EX_VAR {
+                                            bsi = emit_var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[sc], a.ex_name_h[sc])
+                                        } else {
+                                            if a.ex_kind[sc] == EX_CALL {
+                                                let cal: U32 = 255
+                                                if a.ex_op[sc] == 2 {
+                                                    let tm = emit_find_mod(a, a.ex_rhs[sc], a.ex_val[sc])
+                                                    if tm != 255 {
+                                                        cal = emit_find_fn_in_mod(a, tm, a.ex_name_ln[sc], a.ex_name_h[sc])
+                                                    }
+                                                } else {
+                                                    cal = find_fn_idx(a, m, a.ex_name_ln[sc], a.ex_name_h[sc])
+                                                }
+                                                if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
+                                                    bsi = find_struct_idx(a, a.fn_mod[cal % FN_CAP], a.fn_ret_ty_ln[cal % FN_CAP], a.fn_ret_ty_h[cal % FN_CAP])
+                                                }
+                                            }
                                         }
+                                    }
+                                } else {
+                                    if a.ex_kind[ae0] == EX_STRUCT_LIT {
+                                        bsi = find_struct_idx(a, m, a.ex_name_ln[ae0], a.ex_name_h[ae0])
                                     } else {
-                                        cal = find_fn_idx(a, m, a.ex_name_ln[sc], a.ex_name_h[sc])
-                                    }
-                                    if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
-                                        bsi = find_struct_idx(a, a.fn_mod[cal % FN_CAP], a.fn_ret_ty_ln[cal % FN_CAP], a.fn_ret_ty_h[cal % FN_CAP])
-                                    }
-                                }
-                            }
-                        } else {
-                            if a.ex_kind[ae0] == EX_STRUCT_LIT {
-                                bsi = find_struct_idx(a, m, a.ex_name_ln[ae0], a.ex_name_h[ae0])
-                            } else {
-                                if a.ex_kind[ae0] == EX_CALL {
-                                    let cal: U32 = 255
-                                    if a.ex_op[ae0] == 2 {
-                                        let tm = emit_find_mod(a, a.ex_rhs[ae0], a.ex_val[ae0])
-                                        if tm != 255 {
-                                            cal = emit_find_fn_in_mod(a, tm, a.ex_name_ln[ae0], a.ex_name_h[ae0])
+                                        if a.ex_kind[ae0] == EX_CALL {
+                                            let cal: U32 = 255
+                                            if a.ex_op[ae0] == 2 {
+                                                let tm = emit_find_mod(a, a.ex_rhs[ae0], a.ex_val[ae0])
+                                                if tm != 255 {
+                                                    cal = emit_find_fn_in_mod(a, tm, a.ex_name_ln[ae0], a.ex_name_h[ae0])
+                                                }
+                                            } else {
+                                                cal = find_fn_idx(a, m, a.ex_name_ln[ae0], a.ex_name_h[ae0])
+                                            }
+                                            if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
+                                                bsi = find_struct_idx(a, a.fn_mod[cal % FN_CAP], a.fn_ret_ty_ln[cal % FN_CAP], a.fn_ret_ty_h[cal % FN_CAP])
+                                            }
                                         }
-                                    } else {
-                                        cal = find_fn_idx(a, m, a.ex_name_ln[ae0], a.ex_name_h[ae0])
-                                    }
-                                    if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
-                                        bsi = find_struct_idx(a, a.fn_mod[cal % FN_CAP], a.fn_ret_ty_ln[cal % FN_CAP], a.fn_ret_ty_h[cal % FN_CAP])
                                     }
                                 }
                             }
@@ -1456,6 +1463,10 @@ fn put_structs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
     while gsi < gs_lim {
         let g_i: U32 = gsi % GEN_STRUCT_CAP
         let sdii: U32 = a.gs_sd[g_i] % STRUCT_CAP
+        if sdii >= STRUCT_CAP {
+            gsi += 1
+            continue
+        }
         let ti: U32 = 0
         while ti < 19 {
             put_byte(o, td[ti % 19])
@@ -3388,17 +3399,18 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32) -> Uni
 fn put_ensures_checks(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, bi: U32, cur_gfi: U32, depth: U32, try_ex: &[U32; 16], try_tmp: &[U32; 16], ms_ex: &[U32; 16], ms_tmp: &[U32; 16]) -> Unit {
     let epfx: [U8; 6] = [105, 102, 32, 40, 33, 40]
     let esfx: [U8; 16] = [41, 41, 32, 123, 32, 97, 98, 111, 114, 116, 40, 41, 59, 32, 125, 10]
+    let bii: U32 = bi % FN_CAP
     let ri: U32 = 0
-    while ri < a.fn_req_cnt[bi] {
-        let gr = a.fn_req_st[bi] + ri
-        if a.req_is_ensures[gr] {
+    while ri < a.fn_req_cnt[bii] {
+        let gr: U32 = (a.fn_req_st[bii] + ri) % REQ_CAP
+        if gr < REQ_CAP && a.req_is_ensures[gr] {
             put_indent(o, depth)
             let ei: U32 = 0
             while ei < 6 {
                 put_byte(o, epfx[ei])
                 ei += 1
             }
-            put_expr(o, s, a, bi, cur_gfi, a.req_cond[gr], try_ex, try_tmp, 999, ms_ex, ms_tmp, 0)
+            put_expr(o, s, a, bii, cur_gfi, a.req_cond[gr], try_ex, try_tmp, 999, ms_ex, ms_tmp, 0)
             let ej: U32 = 0
             while ej < 16 {
                 put_byte(o, esfx[ej])
