@@ -12,6 +12,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 _Static_assert(SRX_ABI_VERSION == 1u, "SRX_ABI_VERSION mismatch");
 
 #ifndef SRX_LINT_VERSION
@@ -1111,6 +1116,10 @@ int main(int argc, char **argv) {
     memset(&glossary, 0, sizeof(glossary));
     memset(&diags, 0, sizeof(diags));
     memset(&seen_files, 0, sizeof(seen_files));
+
+#ifdef _WIN32
+    (void)_setmode(_fileno(stdout), _O_BINARY);
+#endif
 
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--") == 0) { break; }
