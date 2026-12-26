@@ -27,6 +27,32 @@ enum BridgeCommand {
     Emit { seam_sel: String, out_dir: PathBuf },
 }
 
+fn has_control_chars(s: &str) -> bool {
+    s.chars().any(char::is_control)
+}
+
+fn set_seam_arg(seam_sel: &mut Option<String>, val: &str) -> Result<(), String> {
+    if seam_sel.is_some() {
+        return Err("Duplicate --seam argument.".to_owned());
+    }
+    if val.is_empty() || val.starts_with('-') || has_control_chars(val) {
+        return Err("--seam requires a valid non-empty seam name.".to_owned());
+    }
+    *seam_sel = Some(val.to_owned());
+    Ok(())
+}
+
+fn set_out_dir_arg(out_dir: &mut Option<PathBuf>, val: &str) -> Result<(), String> {
+    if out_dir.is_some() {
+        return Err("Duplicate --out-dir argument.".to_owned());
+    }
+    if val.is_empty() || has_control_chars(val) {
+        return Err("--out-dir requires a valid non-empty directory path.".to_owned());
+    }
+    *out_dir = Some(PathBuf::from(val));
+    Ok(())
+}
+
 fn parse_cli_args(args: &[String]) -> Result<BridgeCommand, String> {
     let Some(cmd) = args.first().map(String::as_str) else {
         return Err("Missing subcommand.".to_owned());
@@ -76,32 +102,28 @@ fn parse_cli_args(args: &[String]) -> Result<BridgeCommand, String> {
             while i < rest.len() {
                 match rest[i].as_str() {
                     "--seam" => {
-                        if seam_sel.is_some() {
-                            return Err("Duplicate --seam argument.".to_owned());
-                        }
                         i += 1;
                         let Some(v) = rest.get(i) else {
                             return Err("Missing value for --seam.".to_owned());
                         };
-                        if v.is_empty() {
-                            return Err("--seam requires a non-empty seam name.".to_owned());
-                        }
-                        seam_sel = Some(v.clone());
+                        set_seam_arg(&mut seam_sel, v)?;
                     }
                     "--out-dir" => {
-                        if out_dir.is_some() {
-                            return Err("Duplicate --out-dir argument.".to_owned());
-                        }
                         i += 1;
                         let Some(v) = rest.get(i) else {
                             return Err("Missing value for --out-dir.".to_owned());
                         };
-                        if v.is_empty() {
-                            return Err("--out-dir requires a non-empty directory path.".to_owned());
-                        }
-                        out_dir = Some(PathBuf::from(v));
+                        set_out_dir_arg(&mut out_dir, v)?;
                     }
-                    other => return Err(format!("Unknown emit argument '{other}'.")),
+                    other => {
+                        if let Some(v) = other.strip_prefix("--seam=") {
+                            set_seam_arg(&mut seam_sel, v)?;
+                        } else if let Some(v) = other.strip_prefix("--out-dir=") {
+                            set_out_dir_arg(&mut out_dir, v)?;
+                        } else {
+                            return Err(format!("Unknown emit argument '{other}'."));
+                        }
+                    }
                 }
                 i += 1;
             }
@@ -276,5 +298,21 @@ mod tests {
                 out_dir: PathBuf::from("/tmp/out"),
             })
         );
+    }
+
+    #[test]
+    fn emit_supports_equals_form_and_rejects_flag_or_control_values() {
+        assert_eq!(
+            parse_cli_args(&args(&["emit", "--seam=all", "--out-dir=/tmp/out"])),
+            Ok(BridgeCommand::Emit {
+                seam_sel: "all".to_owned(),
+                out_dir: PathBuf::from("/tmp/out"),
+            })
+        );
+        assert!(parse_cli_args(&args(&["emit", "--seam", "--out-dir", "/tmp/out"])).is_err());
+        assert!(
+            parse_cli_args(&args(&["emit", "--seam=bad\nname", "--out-dir=/tmp/out"])).is_err()
+        );
+        assert!(parse_cli_args(&args(&["emit", "--out-dir=/tmp/\0out"])).is_err());
     }
 }

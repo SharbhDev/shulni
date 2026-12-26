@@ -119,6 +119,7 @@ fn validate_seam_filename(name: &str) -> Result<(), String> {
     if name.is_empty()
         || name == "."
         || name == ".."
+        || name.starts_with('-')
         || !name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
@@ -131,6 +132,14 @@ fn validate_seam_filename(name: &str) -> Result<(), String> {
 fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
     if dir.as_os_str().is_empty() {
         return Ok(());
+    }
+    if let Ok(meta) = fs::symlink_metadata(dir)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+    {
+        return Err(format!(
+            "Refusing to use symlink or non-directory '{}'.",
+            dir.display()
+        ));
     }
     fs::create_dir_all(dir).map_err(|e| format!("Failed creating '{}': {e}", dir.display()))?;
     let meta = fs::symlink_metadata(dir)
@@ -340,6 +349,31 @@ fn emit_c11_header(spec: &BridgeSeamSpec) -> String {
     let _ = writeln!(out, "extern \"C\" {{");
     let _ = writeln!(out, "#endif");
     let _ = writeln!(out);
+
+    let needs_slice_t = spec
+        .structs
+        .iter()
+        .any(|s| s.fields.iter().any(|f| f.ty == schema::PodTy::ArenaSlice));
+    if needs_slice_t {
+        let _ = writeln!(out, "#ifndef SRX_SLICE_T_DEFINED");
+        let _ = writeln!(out, "#define SRX_SLICE_T_DEFINED");
+        let _ = writeln!(out, "typedef struct srx_slice {{");
+        let _ = writeln!(out, "    uint32_t arena_id;");
+        let _ = writeln!(out, "    uint32_t offset;");
+        let _ = writeln!(out, "    uint32_t len;");
+        let _ = writeln!(out, "    uint32_t reserved;");
+        let _ = writeln!(out, "}} srx_slice_t;");
+        let _ = writeln!(
+            out,
+            "_Static_assert(sizeof(srx_slice_t) == 16u, \"srx_slice_t size mismatch\");"
+        );
+        let _ = writeln!(
+            out,
+            "_Static_assert(offsetof(srx_slice_t, offset) == 4u, \"srx_slice_t.offset offset mismatch\");"
+        );
+        let _ = writeln!(out, "#endif");
+        let _ = writeln!(out);
+    }
 
     for s in &spec.structs {
         let c_tag = format!("srx_bridge_{}", s.name);
@@ -564,6 +598,67 @@ mod tests {
         assert!(write_emitted_seam(&seam, &out).is_err());
         assert!(!outside.join("demo_seam.h").exists());
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_emitted_seam_rejects_symlink_out_dir() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_temp_dir("symlink-out");
+        let outside = dir.join("outside");
+        let link = dir.join("out_link");
+        fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+        symlink(&outside, &link).map_err(|e| e.to_string())?;
+        let seam = EmittedSeam {
+            seam_name: "demo_seam".to_owned(),
+            sn_source: "// sn\n".to_owned(),
+            c11_header: "// h\n".to_owned(),
+            rust_host_stub: "// rs\n".to_owned(),
+        };
+        assert!(write_emitted_seam(&seam, &link).is_err());
+        assert!(!outside.join("demo_seam.sn").exists());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn emit_c11_header_defines_srx_slice_t_when_arena_slice_present() -> Result<(), Vec<String>> {
+        let spec = schema::BridgeSeamSpec {
+            kind: schema::BridgeCrate::Ropey,
+            seam_name: "slice_demo",
+            handle_type: "SliceHandle",
+            prohibited_note: "none",
+            structs: vec![schema::PodStructSpec {
+                name: "ChunkDesc",
+                fields: vec![schema::PodField {
+                    name: "slice",
+                    ty: schema::PodTy::ArenaSlice,
+                }],
+            }],
+            ops: vec![schema::BridgeOpSpec {
+                name: "slice_submit_batch",
+                params: vec![schema::BridgeParam {
+                    name: "desc",
+                    sn_ty: "ChunkDesc",
+                    c_ty: "srx_bridge_ChunkDesc_t",
+                    rust_ty: "ChunkDesc",
+                }],
+                ret_sn: "U32",
+                ret_c: "uint32_t",
+                ret_rust: "u32",
+                effects: vec!["Alloc"],
+                is_batched: true,
+            }],
+        };
+        let emitted = emit_seam(&spec)?;
+        assert!(emitted.c11_header.contains("typedef struct srx_slice {"));
+        assert!(
+            emitted
+                .c11_header
+                .contains("_Static_assert(sizeof(srx_slice_t) == 16u,")
+        );
         Ok(())
     }
 }

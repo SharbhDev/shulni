@@ -206,7 +206,14 @@ impl<const SLOTS: usize> FoundationHost<SLOTS> {
         if ops.len() > MAX_BATCH_OPS {
             return Err(BridgeStatus::BatchTooLarge);
         }
-        let _state = self.buffers.state_of(handle)?;
+        if self.buffers.state_of(handle)? != sn_base::LeaseState::Live {
+            return Err(BridgeStatus::InvalidHandle);
+        }
+        for op in ops {
+            if op.start_byte > op.end_byte {
+                return Err(BridgeStatus::SchemaUnsupported);
+            }
+        }
         let slot = self
             .buffer_lens
             .get_mut(handle.index() as usize)
@@ -242,7 +249,14 @@ impl<const SLOTS: usize> FoundationHost<SLOTS> {
         if deltas.len() > MAX_BATCH_OPS {
             return Err(BridgeStatus::BatchTooLarge);
         }
-        let _state = self.parsers.state_of(handle)?;
+        if self.parsers.state_of(handle)? != sn_base::LeaseState::Live {
+            return Err(BridgeStatus::InvalidHandle);
+        }
+        for d in deltas {
+            if d.old_end < d.edit_start || d.new_end < d.edit_start {
+                return Err(BridgeStatus::SchemaUnsupported);
+            }
+        }
         let count = deltas.len().min(out_spans.len());
         for (dst, d) in out_spans.iter_mut().zip(deltas.iter()).take(count) {
             *dst = SyntaxSpan {
@@ -304,7 +318,9 @@ impl<const SLOTS: usize> FoundationHost<SLOTS> {
         if hdr.schema_version == 0 {
             return Err(BridgeStatus::SchemaUnsupported);
         }
-        let _state = self.docs.state_of(handle)?;
+        if self.docs.state_of(handle)? != sn_base::LeaseState::Live {
+            return Err(BridgeStatus::InvalidHandle);
+        }
         let rev = self
             .doc_revs
             .get_mut(handle.index() as usize)
@@ -419,15 +435,24 @@ pub const MAX_ENVELOPE_BYTES: usize = 64 * 1024;
 /// Maximum key-value fields accepted by [`decode_additive_envelope`].
 pub const MAX_ENVELOPE_FIELDS: usize = 256;
 
-const fn is_bidi_control(c: char) -> bool {
+const fn is_invisible_or_format_char(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
 fn has_forbidden_envelope_chars(s: &str) -> bool {
-    s.chars().any(|c| c.is_control() || is_bidi_control(c))
+    s.chars()
+        .any(|c| c.is_control() || is_invisible_or_format_char(c))
 }
 
 /// Decodes a `key = value` schema envelope, preserving unknown additive keys safely.
@@ -455,7 +480,10 @@ pub fn decode_additive_envelope(
         };
         let key = k.trim();
         let val = v.trim();
-        if key.is_empty() || has_forbidden_envelope_chars(key) || has_forbidden_envelope_chars(val)
+        if key.is_empty()
+            || key.chars().any(char::is_whitespace)
+            || has_forbidden_envelope_chars(key)
+            || has_forbidden_envelope_chars(val)
         {
             return Err(BridgeStatus::SchemaUnsupported);
         }
@@ -463,6 +491,7 @@ pub fn decode_additive_envelope(
             if schema_version.is_some()
                 || val.is_empty()
                 || !val.bytes().all(|b| b.is_ascii_digit())
+                || (val.len() > 1 && val.starts_with('0'))
             {
                 return Err(BridgeStatus::SchemaUnsupported);
             }
@@ -540,5 +569,88 @@ mod tests {
             decode_additive_envelope(&too_many, &[], 1),
             Err(BridgeStatus::SchemaUnsupported)
         );
+    }
+
+    #[test]
+    fn runtime_batches_are_transactional_and_envelope_blocks_zwsp_ws_leading_zero()
+    -> Result<(), BridgeStatus> {
+        let mut host = FoundationHost::<2>::new();
+        let buf = host.open_buffer()?;
+        let _ = host.apply_edit_batch(
+            buf,
+            &[BufferEditOp {
+                start_byte: 0,
+                end_byte: 0,
+                text_offset: 0,
+                text_len: 10,
+            }],
+        )?;
+        assert_eq!(
+            host.apply_edit_batch(
+                buf,
+                &[
+                    BufferEditOp {
+                        start_byte: 0,
+                        end_byte: 0,
+                        text_offset: 0,
+                        text_len: 5,
+                    },
+                    BufferEditOp {
+                        start_byte: 4,
+                        end_byte: 2,
+                        text_offset: 0,
+                        text_len: 1,
+                    },
+                ],
+            ),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        let vp = host.apply_edit_batch(buf, &[])?;
+        assert_eq!(vp.byte_len, 10);
+
+        let parser = host.open_parser()?;
+        let sentinel = SyntaxSpan {
+            start_byte: 99,
+            end_byte: 100,
+            kind_id: 7,
+            flags: 0,
+        };
+        let mut out_spans = [sentinel; 2];
+        assert_eq!(
+            host.parse_delta_batch(
+                parser,
+                &[
+                    ParseDelta {
+                        edit_start: 0,
+                        old_end: 2,
+                        new_end: 4,
+                        reserved: 0,
+                    },
+                    ParseDelta {
+                        edit_start: 5,
+                        old_end: 3,
+                        new_end: 6,
+                        reserved: 0,
+                    },
+                ],
+                &mut out_spans,
+            ),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        assert_eq!(out_spans[0], sentinel);
+
+        assert_eq!(
+            decode_additive_envelope("schema_version = 1\nname\u{200B} = x\n", &["name"], 1),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        assert_eq!(
+            decode_additive_envelope("schema_version = 1\na b = 1\n", &[], 1),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        assert_eq!(
+            decode_additive_envelope("schema_version = 01\n", &[], 1),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        Ok(())
     }
 }

@@ -2,6 +2,12 @@
 //! (`specs/abi.md` §1–3, `features/interop.md` §3).
 
 pub use sn_base::SRX_ABI_VERSION;
+use std::collections::BTreeSet;
+
+/// Allowed single-shot effect names in `FoundationBridge` seam specs.
+const ALLOWED_BRIDGE_EFFECTS: &[&str] = &[
+    "Io", "Timer", "Task", "Alloc", "BlockFfi", "PqcKem", "PqcSign", "Entropy",
+];
 
 /// Prohibited fine-grained or unsafe operation name fragments across `FoundationBridge`.
 pub const PROHIBITED_OP_PATTERNS: &[&str] = &[
@@ -328,6 +334,34 @@ pub const fn verify_abi_version(caller_abi: u32) -> Result<(), &'static str> {
     }
 }
 
+fn is_valid_seam_name(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_lowercase()
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn is_valid_ascii_ident(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn is_valid_abi_type_spelling(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with(' ')
+        && !s.ends_with(' ')
+        && !s.contains("  ")
+        && !s.contains(":::")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b' '))
+}
+
 fn contains_secret_generic(ty_str: &str) -> bool {
     let compact: String = ty_str
         .chars()
@@ -342,6 +376,11 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
     let mut errs = Vec::new();
     if spec.seam_name.is_empty() {
         errs.push("Seam name cannot be empty.".to_owned());
+    } else if !is_valid_seam_name(spec.seam_name) {
+        errs.push(format!(
+            "Seam name '{}' is not a valid lowercase ASCII identifier.",
+            spec.seam_name
+        ));
     }
     if spec.structs.is_empty() {
         errs.push(format!(
@@ -356,7 +395,20 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
         ));
     }
 
+    let mut seen_structs = BTreeSet::new();
     for s in &spec.structs {
+        if !is_valid_ascii_ident(s.name) {
+            errs.push(format!(
+                "Struct '{}' in seam '{}' is not a valid ASCII identifier.",
+                s.name, spec.seam_name
+            ));
+        }
+        if !seen_structs.insert(s.name) {
+            errs.push(format!(
+                "Duplicate struct '{}' in seam '{}'.",
+                s.name, spec.seam_name
+            ));
+        }
         if s.fields.is_empty() {
             errs.push(format!(
                 "Struct '{}' in seam '{}' cannot have zero fields.",
@@ -364,15 +416,28 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
             ));
         }
         let struct_lower = s.name.to_ascii_lowercase();
-        if struct_lower.contains("secret") && !struct_lower.contains("no_secret") {
+        if struct_lower.contains("secret") && struct_lower != "no_secret" {
             errs.push(format!(
                 "Struct '{}' in seam '{}' cannot carry Secret<T> across normal arenas (SN-INV-01).",
                 s.name, spec.seam_name
             ));
         }
+        let mut seen_fields = BTreeSet::new();
         for f in &s.fields {
+            if !is_valid_ascii_ident(f.name) {
+                errs.push(format!(
+                    "Field '{}.{}' in seam '{}' is not a valid ASCII identifier.",
+                    s.name, f.name, spec.seam_name
+                ));
+            }
+            if !seen_fields.insert(f.name) {
+                errs.push(format!(
+                    "Duplicate field '{}.{}' in seam '{}'.",
+                    s.name, f.name, spec.seam_name
+                ));
+            }
             let field_lower = f.name.to_ascii_lowercase();
-            if field_lower.contains("secret") && !field_lower.contains("no_secret") {
+            if field_lower.contains("secret") && field_lower != "no_secret" {
                 errs.push(format!(
                     "Field '{}.{}' in seam '{}' looks like plaintext secret data in a normal arena.",
                     s.name, f.name, spec.seam_name
@@ -381,7 +446,20 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
         }
     }
 
+    let mut seen_ops = BTreeSet::new();
     for op in &spec.ops {
+        if !is_valid_ascii_ident(op.name) {
+            errs.push(format!(
+                "Operation '{}' in seam '{}' is not a valid ASCII identifier.",
+                op.name, spec.seam_name
+            ));
+        }
+        if !seen_ops.insert(op.name) {
+            errs.push(format!(
+                "Duplicate operation '{}' in seam '{}'.",
+                op.name, spec.seam_name
+            ));
+        }
         if !op.is_batched {
             errs.push(format!(
                 "Operation '{}' in seam '{}' violates coarse-grained batching contract.",
@@ -397,32 +475,78 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
                 ));
             }
         }
+        let mut seen_effects = BTreeSet::new();
+        for &eff in &op.effects {
+            if !ALLOWED_BRIDGE_EFFECTS.contains(&eff) {
+                errs.push(format!(
+                    "Operation '{}' in seam '{}' declares unknown effect '{eff}'.",
+                    op.name, spec.seam_name
+                ));
+            }
+            if !seen_effects.insert(eff) {
+                errs.push(format!(
+                    "Operation '{}' in seam '{}' declares duplicate effect '{eff}'.",
+                    op.name, spec.seam_name
+                ));
+            }
+        }
+        let mut seen_params = BTreeSet::new();
         for p in &op.params {
+            if !is_valid_ascii_ident(p.name) {
+                errs.push(format!(
+                    "Parameter '{}.{}' in seam '{}' is not a valid ASCII identifier.",
+                    op.name, p.name, spec.seam_name
+                ));
+            }
+            if !seen_params.insert(p.name) {
+                errs.push(format!(
+                    "Duplicate parameter '{}.{}' in seam '{}'.",
+                    op.name, p.name, spec.seam_name
+                ));
+            }
             for ty_str in [p.sn_ty, p.c_ty, p.rust_ty] {
+                let mut flagged = false;
                 if ty_str.contains("*mut") || ty_str.contains("*const") || ty_str.contains('*') {
                     errs.push(format!(
                         "Parameter '{}.{}' uses prohibited raw pointer type '{ty_str}'.",
                         op.name, p.name
                     ));
+                    flagged = true;
                 }
                 if contains_secret_generic(ty_str) {
                     errs.push(format!(
                         "Parameter '{}.{}' passes Secret<T> across normal FoundationBridge seam.",
                         op.name, p.name
                     ));
+                    flagged = true;
                 }
                 if ty_str.contains('&') {
                     errs.push(format!(
                         "Parameter '{}.{}' passes unguarded borrow '{ty_str}' across C-ABI.",
                         op.name, p.name
                     ));
+                    flagged = true;
+                }
+                if !flagged && !is_valid_abi_type_spelling(ty_str) {
+                    errs.push(format!(
+                        "Parameter '{}.{}' uses invalid ABI type spelling '{ty_str}'.",
+                        op.name, p.name
+                    ));
                 }
             }
         }
         for ret_str in [op.ret_sn, op.ret_c, op.ret_rust] {
+            let mut flagged = false;
             if ret_str.contains('*') || ret_str.contains('&') || contains_secret_generic(ret_str) {
                 errs.push(format!(
                     "Return type '{ret_str}' of '{}' violates FoundationBridge ABI safety.",
+                    op.name
+                ));
+                flagged = true;
+            }
+            if !flagged && !is_valid_abi_type_spelling(ret_str) {
+                errs.push(format!(
+                    "Return type '{ret_str}' of '{}' uses invalid ABI type spelling.",
                     op.name
                 ));
             }
@@ -981,5 +1105,81 @@ mod tests {
             errs.len() >= 5,
             "expected all 5 case/whitespace bypasses rejected, got: {errs:?}"
         );
+    }
+
+    #[test]
+    fn validate_seam_spec_rejects_injection_duplicates_unknown_effects_and_no_secret_bypass() {
+        let injected = BridgeSeamSpec {
+            kind: BridgeCrate::TransportStream,
+            seam_name: "Bad-Seam",
+            handle_type: "TestHandle",
+            prohibited_note: "none",
+            structs: vec![
+                PodStructSpec {
+                    name: "api_secret_no_secret",
+                    fields: vec![
+                        PodField {
+                            name: "x; evil",
+                            ty: PodTy::U64,
+                        },
+                        PodField {
+                            name: "x; evil",
+                            ty: PodTy::U32,
+                        },
+                    ],
+                },
+                PodStructSpec {
+                    name: "api_secret_no_secret",
+                    fields: vec![PodField {
+                        name: "my_secret_no_secret",
+                        ty: PodTy::U32,
+                    }],
+                },
+            ],
+            ops: vec![
+                BridgeOpSpec {
+                    name: "op_a",
+                    params: vec![
+                        BridgeParam {
+                            name: "p1",
+                            sn_ty: "U32",
+                            c_ty: "foo; bar",
+                            rust_ty: "u32",
+                        },
+                        BridgeParam {
+                            name: "p1",
+                            sn_ty: "U32",
+                            c_ty: "uint32_t",
+                            rust_ty: "u32",
+                        },
+                    ],
+                    ret_sn: "U32",
+                    ret_c: "uint32_t",
+                    ret_rust: "u32",
+                    effects: vec!["Io", "Io", "Io}\nfn evil()"],
+                    is_batched: true,
+                },
+                BridgeOpSpec {
+                    name: "op_a",
+                    params: vec![],
+                    ret_sn: "U32\n",
+                    ret_c: "uint32_t",
+                    ret_rust: "u32",
+                    effects: vec![],
+                    is_batched: true,
+                },
+            ],
+        };
+        let errs = validate_seam_spec(&injected).err().unwrap_or_default();
+        assert!(errs.iter().any(|e| e.contains("lowercase ASCII")));
+        assert!(errs.iter().any(|e| e.contains("Duplicate struct")));
+        assert!(errs.iter().any(|e| e.contains("Duplicate field")));
+        assert!(errs.iter().any(|e| e.contains("Duplicate operation")));
+        assert!(errs.iter().any(|e| e.contains("Duplicate parameter")));
+        assert!(errs.iter().any(|e| e.contains("duplicate effect")));
+        assert!(errs.iter().any(|e| e.contains("unknown effect")));
+        assert!(errs.iter().any(|e| e.contains("foo; bar")));
+        assert!(errs.iter().any(|e| e.contains("plaintext secret")));
+        assert!(errs.iter().any(|e| e.contains("cannot carry Secret<T>")));
     }
 }

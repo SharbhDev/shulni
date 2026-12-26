@@ -6,6 +6,7 @@ use sn_base::crypto::{
     X25519MLKEM768_CLIENT_SHARE_BYTES, X25519MLKEM768_SERVER_SHARE_BYTES,
     validate_x25519_mlkem768_shares,
 };
+use std::collections::BTreeSet;
 
 /// Minimum IPv6 link MTU (`RFC 8200`).
 pub const IPV6_MIN_MTU: usize = 1280;
@@ -155,17 +156,43 @@ fn normalize_for_canary_scan(input: &str) -> String {
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
         if ch == '\x1b' {
-            if matches!(chars.peek(), Some('[')) {
-                let _ = chars.next();
-                for c in chars.by_ref() {
-                    if ('@'..='~').contains(&c) {
-                        break;
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
                     }
                 }
+                Some(']') => {
+                    let _ = chars.next();
+                    let mut prev_esc = false;
+                    for c in chars.by_ref() {
+                        if c == '\x07' || (prev_esc && c == '\\') {
+                            break;
+                        }
+                        prev_esc = c == '\x1b';
+                    }
+                }
+                Some('P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    let mut prev_esc = false;
+                    for c in chars.by_ref() {
+                        if prev_esc && c == '\\' {
+                            break;
+                        }
+                        prev_esc = c == '\x1b';
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
             }
             continue;
         }
-        if is_invisible_or_bidi(ch) {
+        if is_invisible_or_bidi(ch) || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')) {
             continue;
         }
         out.push(ch);
@@ -193,9 +220,16 @@ pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeSta
     let body_end = 9usize.saturating_add(hs_len);
     let mut pos = 9usize;
 
+    // legacy_version (2) must be TLS 1.2 (0x0303) per RFC 8446 §4.1.2.
+    if record.get(9..11) != Some(&[0x03, 0x03]) {
+        return Err(BridgeStatus::SchemaUnsupported);
+    }
     // legacy_version (2) + random (32)
     pos = pos.checked_add(34).ok_or(BridgeStatus::SchemaUnsupported)?;
     let sid_len = usize::from(*record.get(pos).ok_or(BridgeStatus::SchemaUnsupported)?);
+    if sid_len > 32 {
+        return Err(BridgeStatus::SchemaUnsupported);
+    }
     pos = pos
         .checked_add(1 + sid_len)
         .ok_or(BridgeStatus::SchemaUnsupported)?;
@@ -209,6 +243,9 @@ pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeSta
         .ok_or(BridgeStatus::SchemaUnsupported)?;
 
     let cm_len = usize::from(*record.get(pos).ok_or(BridgeStatus::SchemaUnsupported)?);
+    if cm_len < 1 {
+        return Err(BridgeStatus::SchemaUnsupported);
+    }
     pos = pos
         .checked_add(1 + cm_len)
         .ok_or(BridgeStatus::SchemaUnsupported)?;
@@ -222,12 +259,16 @@ pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeSta
         return Err(BridgeStatus::SchemaUnsupported);
     }
 
+    let mut seen_ext_types = BTreeSet::new();
     let mut seen_key_share_ext = false;
     let mut matched_share: Option<&[u8]> = None;
 
     while pos < ext_end {
         let ext_type = read_u16_be(record, pos).ok_or(BridgeStatus::SchemaUnsupported)?;
         let ext_len = read_u16_be(record, pos + 2).ok_or(BridgeStatus::SchemaUnsupported)?;
+        if !seen_ext_types.insert(ext_type) {
+            return Err(BridgeStatus::SchemaUnsupported);
+        }
         pos = pos.checked_add(4).ok_or(BridgeStatus::SchemaUnsupported)?;
         let data_end = pos
             .checked_add(ext_len)
@@ -450,5 +491,84 @@ mod pqc_mtu_hardening_tests {
         assert!(contains_secret_canary(pem));
         let scrubbed_pem = scrub_telemetry_record(pem);
         assert!(!scrubbed_pem.contains("SECRET"));
+    }
+
+    #[test]
+    fn client_hello_rejects_bad_version_oversized_sid_empty_cm_and_duplicate_ext() {
+        let good = [0x42u8; X25519MLKEM768_CLIENT_SHARE_BYTES];
+        let mut bad_ver = build_x25519_mlkem768_client_hello("api.sharbh.dev", &good, 0);
+        bad_ver[10] = 0x01;
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&bad_ver),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        let mut body = vec![0x03, 0x03];
+        body.extend_from_slice(&[0u8; 32]);
+        body.push(33); // sid_len > 32
+        body.extend_from_slice(&[0u8; 33]);
+        body.extend_from_slice(&[0x00, 0x02, 0x13, 0x01, 0x01, 0x00, 0x00, 0x00]);
+        let hs_len = body.len() as u32;
+        let rec_len = (hs_len + 4) as u16;
+        let mut bad_sid = vec![0x16, 0x03, 0x01];
+        bad_sid.extend_from_slice(&rec_len.to_be_bytes());
+        bad_sid.push(0x01);
+        bad_sid.extend_from_slice(&hs_len.to_be_bytes()[1..4]);
+        bad_sid.extend_from_slice(&body);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&bad_sid),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        let mut bad_cm_body = vec![0x03, 0x03];
+        bad_cm_body.extend_from_slice(&[0u8; 32]);
+        bad_cm_body.push(0); // sid_len = 0
+        bad_cm_body.extend_from_slice(&[0x00, 0x02, 0x13, 0x01, 0x00, 0x00, 0x00]); // cm_len = 0
+        let cm_hs_len = bad_cm_body.len() as u32;
+        let cm_rec_len = (cm_hs_len + 4) as u16;
+        let mut bad_cm = vec![0x16, 0x03, 0x01];
+        bad_cm.extend_from_slice(&cm_rec_len.to_be_bytes());
+        bad_cm.push(0x01);
+        bad_cm.extend_from_slice(&cm_hs_len.to_be_bytes()[1..4]);
+        bad_cm.extend_from_slice(&bad_cm_body);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&bad_cm),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        // Append a duplicate padding extension (0x0015) and update header lengths.
+        let mut dup_ext = build_x25519_mlkem768_client_hello("api.sharbh.dev", &good, 4);
+        dup_ext.extend_from_slice(&[0x00, 0x15, 0x00, 0x00]);
+        let new_rec_len = (dup_ext.len() - 5) as u16;
+        let new_hs_len = (dup_ext.len() - 9) as u32;
+        dup_ext[3..5].copy_from_slice(&new_rec_len.to_be_bytes());
+        dup_ext[6..9].copy_from_slice(&new_hs_len.to_be_bytes()[1..4]);
+        let ext_total_off = 9 + 34 + 1 + 2 + 2 + 2;
+        let old_ext_total =
+            u16::from_be_bytes([dup_ext[ext_total_off], dup_ext[ext_total_off + 1]]);
+        dup_ext[ext_total_off..ext_total_off + 2]
+            .copy_from_slice(&(old_ext_total + 4).to_be_bytes());
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&dup_ext),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+    }
+
+    #[test]
+    fn scrubs_nul_backspace_and_osc_split_canaries() {
+        let nul_split = "tok=SRX-PQC\0-SK1:secret_nul_val";
+        let bs_split = "tok=ghp_\x08deadbeef1234";
+        let osc_bel = "tok=sk\x1b]0;title\x07_live_osc_bel_secret";
+        let osc_st = "tok=SRX-SEC\x1b]8;;https://ex.com\x1b\\RET:osc_st_secret";
+
+        for raw in [nul_split, bs_split, osc_bel, osc_st] {
+            assert!(contains_secret_canary(raw), "missed canary: {raw:?}");
+            let scrubbed = scrub_telemetry_record(raw);
+            assert!(
+                !contains_secret_canary(&scrubbed),
+                "canary leaked after scrub: {scrubbed:?}"
+            );
+            assert!(scrubbed.contains(TELEMETRY_REDACTED_TAG));
+        }
     }
 }
