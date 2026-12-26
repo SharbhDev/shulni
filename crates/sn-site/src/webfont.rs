@@ -49,71 +49,6 @@ struct SfntTableEntry<'a> {
     raw: &'a [u8],
 }
 
-#[cfg(unix)]
-const fn unix_o_nofollow() -> i32 {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "ios"
-    ))]
-    {
-        0x0100
-    }
-    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-    {
-        0o100000
-    }
-    #[cfg(all(
-        target_os = "linux",
-        not(any(target_arch = "aarch64", target_arch = "arm"))
-    ))]
-    {
-        0x2_0000
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "ios",
-        target_os = "linux"
-    )))]
-    {
-        0
-    }
-}
-
-#[cfg(unix)]
-const fn unix_o_nonblock() -> i32 {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "ios"
-    ))]
-    {
-        0x0004
-    }
-    #[cfg(target_os = "linux")]
-    {
-        0x0800
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "ios",
-        target_os = "linux"
-    )))]
-    {
-        0
-    }
-}
-
 fn ensure_real_dir(dir: &Path) -> Result<(), SiteError> {
     if let Ok(meta) = fs::symlink_metadata(dir)
         && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
@@ -159,7 +94,7 @@ fn write_regular_atomic(path: &Path, data: &[u8]) -> Result<(), SiteError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(unix_o_nofollow());
+        opts.custom_flags(crate::unix_o_nofollow());
     }
     let write_res = (|| -> Result<(), SiteError> {
         let mut f = opts.open(&tmp_path)?;
@@ -207,7 +142,7 @@ fn read_regular_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Sit
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
     }
     let file = opts.open(path)?;
     let fmeta = file.metadata()?;

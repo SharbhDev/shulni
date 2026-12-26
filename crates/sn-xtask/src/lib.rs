@@ -24,33 +24,50 @@ const MAX_WALK_DEPTH: usize = 64;
 const MAX_WALK_ENTRIES: usize = 32_768;
 
 #[cfg(unix)]
-const fn unix_o_nofollow() -> i32 {
+pub(crate) const fn unix_o_nofollow() -> i32 {
     #[cfg(any(
         target_os = "macos",
         target_os = "freebsd",
         target_os = "openbsd",
         target_os = "netbsd",
+        target_os = "dragonfly",
         target_os = "ios"
     ))]
     {
         0x0100
     }
-    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64"
+        )
+    ))]
     {
-        0x1_0000
+        // Linux arch/{arm,arm64,powerpc}/include/uapi/asm/fcntl.h: O_NOFOLLOW = 0100000 (0x8000).
+        0o100000
     }
     #[cfg(all(
         target_os = "linux",
-        not(any(target_arch = "aarch64", target_arch = "arm"))
+        not(any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64"
+        ))
     ))]
     {
-        0x2_0000
+        // Linux include/uapi/asm-generic/fcntl.h: O_NOFOLLOW = 0400000 (0x20000).
+        0o400000
     }
     #[cfg(not(any(
         target_os = "macos",
         target_os = "freebsd",
         target_os = "openbsd",
         target_os = "netbsd",
+        target_os = "dragonfly",
         target_os = "ios",
         target_os = "linux"
     )))]
@@ -60,26 +77,48 @@ const fn unix_o_nofollow() -> i32 {
 }
 
 #[cfg(unix)]
-const fn unix_o_nonblock() -> i32 {
+pub(crate) const fn unix_o_nonblock() -> i32 {
     #[cfg(any(
         target_os = "macos",
         target_os = "freebsd",
         target_os = "openbsd",
         target_os = "netbsd",
+        target_os = "dragonfly",
         target_os = "ios"
     ))]
     {
         0x0004
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(
+        target_os = "linux",
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        ))
+    ))]
     {
-        0x0800
+        // Linux include/uapi/asm-generic/fcntl.h: O_NONBLOCK = 04000 (0x0800).
+        0o4000
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "mips", target_arch = "mips64")))]
+    {
+        0x0080
+    }
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    {
+        0x4000
     }
     #[cfg(not(any(
         target_os = "macos",
         target_os = "freebsd",
         target_os = "openbsd",
         target_os = "netbsd",
+        target_os = "dragonfly",
         target_os = "ios",
         target_os = "linux"
     )))]
@@ -275,5 +314,91 @@ mod lib_hardening_tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_o_nofollow_rejects_symlink_at_open_syscall() -> Result<(), String> {
+        use std::os::unix::fs::{OpenOptionsExt, symlink};
+
+        let dir = unique_temp_dir("nofollow");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let regular = dir.join("regular.txt");
+        let link = dir.join("link.txt");
+        fs::write(&regular, "ok").map_err(|e| e.to_string())?;
+        symlink(&regular, &link).map_err(|e| e.to_string())?;
+
+        let mut opts = OpenOptions::new();
+        opts.read(true)
+            .custom_flags(unix_o_nofollow() | unix_o_nonblock());
+        let ok_res = opts.open(&regular);
+        let err_res = opts.open(&link);
+        let _ = fs::remove_dir_all(&dir);
+
+        if let Err(err) = ok_res {
+            return Err(format!("regular file open failed: {err}"));
+        }
+        if err_res.is_ok() {
+            return Err("O_NOFOLLOW allowed opening a symlink".to_owned());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_o_nofollow_definitions_are_linux_arm64_safe() -> Result<(), String> {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let crates_dir = manifest_dir
+            .parent()
+            .ok_or_else(|| "missing crates/ parent dir".to_owned())?;
+        let mut def_count = 0usize;
+        let mut crate_dirs: Vec<PathBuf> = Vec::new();
+        for entry in fs::read_dir(crates_dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let src = entry.path().join("src");
+            if src.is_dir() {
+                crate_dirs.push(src);
+            }
+        }
+        crate_dirs.sort();
+        for src_dir in crate_dirs {
+            let rs_files = collect_files_with_ext(&src_dir, "rs")?;
+            for path in rs_files {
+                let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
+                if path.ends_with("crates/sn-xtask/src/lib.rs") && !prod.contains("0o100000") {
+                    return Err("sn-xtask/src/lib.rs missing 0o100000".to_owned());
+                }
+                let defines_nofollow =
+                    prod.contains("fn unix_o_nofollow(") || prod.contains("const UNIX_O_NOFOLLOW:");
+                if !defines_nofollow {
+                    continue;
+                }
+                def_count += 1;
+                if prod.contains("0x1_0000")
+                    || prod.contains("0x10000")
+                    || prod.contains("0o200000")
+                {
+                    return Err(format!(
+                        "{} uses Linux ARM64 O_DIRECT instead of O_NOFOLLOW",
+                        path.display()
+                    ));
+                }
+                if !prod.contains("0o100000")
+                    || !prod.contains("0o400000")
+                    || !prod.contains("target_arch = \"aarch64\"")
+                {
+                    return Err(format!(
+                        "{} is missing canonical Linux ARM64/generic O_NOFOLLOW flags",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        if def_count < 9 {
+            return Err(format!(
+                "expected at least 9 canonical O_NOFOLLOW definitions, found {def_count}"
+            ));
+        }
+        Ok(())
     }
 }

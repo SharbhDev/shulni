@@ -74,9 +74,8 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600).custom_flags(
-                crate::backend_common::unix_o_nofollow() | crate::backend_common::unix_o_nonblock(),
-            );
+            opts.mode(0o600)
+                .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
         }
         match opts.open(&tmp) {
             Ok(file) => {
