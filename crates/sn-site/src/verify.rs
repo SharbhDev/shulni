@@ -100,6 +100,7 @@ const FLAGSHIP_ROUTES: &[(&str, &str, &str)] = &[
     ("learn/crucible/index.html", "/learn/crucible/*", "2"),
     ("learn/anvil/index.html", "/learn/anvil/*", "3"),
     ("learn/citadel/index.html", "/learn/citadel/*", "4"),
+    ("learn/piston/index.html", "/learn/piston/*", "5"),
 ];
 const ISLAND_ROUTE_REL: &str = "learn/studio/index.html";
 const ISLAND_HEADER_PAT: &str = "/learn/studio/*";
