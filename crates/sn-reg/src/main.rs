@@ -68,6 +68,41 @@ fn parse_profile(raw: &str) -> Result<TargetProfile, String> {
     }
 }
 
+fn has_control_or_invisible(s: &str) -> bool {
+    s.chars().any(|ch| {
+        ch.is_control()
+            || matches!(
+                ch,
+                '\u{00AD}'
+                    | '\u{034F}'
+                    | '\u{061C}'
+                    | '\u{115F}'..='\u{1160}'
+                    | '\u{17B4}'..='\u{17B5}'
+                    | '\u{180E}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2060}'..='\u{206F}'
+                    | '\u{3164}'
+                    | '\u{FEFF}'
+                    | '\u{FFA0}'
+                    | '\u{FFF9}'..='\u{FFFB}'
+                    | '\u{E0000}'..='\u{E007F}'
+            )
+    })
+}
+
+fn validate_cli_arg(label: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err(format!("{label} requires a non-empty value."));
+    }
+    if has_control_or_invisible(value) {
+        return Err(format!(
+            "Control or invisible character rejected in {label}."
+        ));
+    }
+    Ok(())
+}
+
 fn set_flag_value(
     slot: &mut Option<String>,
     cmd: &str,
@@ -77,9 +112,7 @@ fn set_flag_value(
     if slot.is_some() {
         return Err(format!("Duplicate {cmd} flag '{flag}'."));
     }
-    if val.is_empty() {
-        return Err(format!("{cmd} {flag} requires a non-empty value."));
-    }
+    validate_cli_arg(&format!("{cmd} {flag}"), &val)?;
     *slot = Some(val);
     Ok(())
 }
@@ -118,9 +151,8 @@ fn parse_two_positionals(
     let name = positional
         .pop()
         .ok_or_else(|| format!("{cmd} requires <name>."))?;
-    if name.is_empty() || version.is_empty() {
-        return Err(format!("{cmd} requires non-empty <name> and <version>."));
-    }
+    validate_cli_arg(&format!("{cmd} <name>"), &name)?;
+    validate_cli_arg(&format!("{cmd} <version>"), &version)?;
     Ok((name, version))
 }
 
@@ -178,9 +210,10 @@ fn parse_cli_args(args: &[String]) -> Result<RegCommand, String> {
                 i += 1;
             }
             let registry = PathBuf::from(reg.ok_or("publish requires --registry <dir>.")?);
-            if positional.len() != 1 || positional[0].is_empty() {
+            if positional.len() != 1 {
                 return Err("publish requires a single non-empty path to sn.toml.".to_owned());
             }
+            validate_cli_arg("publish <sn.toml>", &positional[0])?;
             let manifest = PathBuf::from(&positional[0]);
             let profile = match profile_raw.as_deref() {
                 Some(raw) => parse_profile(raw)?,
@@ -628,5 +661,43 @@ mod tests {
         assert!(parse_cli_args(&args(&["verify-depot", "--dir", "d", "extra"])).is_err());
         assert!(parse_cli_args(&args(&["list", "--registry", "r", "extra"])).is_err());
         assert!(parse_cli_args(&args(&["audit", "--registry", "r", "extra"])).is_err());
+    }
+
+    #[test]
+    fn rejects_control_nul_and_bidi_chars_in_cli_args() {
+        assert!(parse_cli_args(&args(&["list", "--registry", "reg\0bad"])).is_err());
+        assert!(parse_cli_args(&args(&["list", "--registry=reg\u{202E}bad"])).is_err());
+        assert!(parse_cli_args(&args(&["publish", "--registry=reg", "bad\x1b/sn.toml"])).is_err());
+        assert!(
+            parse_cli_args(&args(&[
+                "fetch",
+                "--registry=reg",
+                "pkg\u{E0041}",
+                "1.0.0",
+                "--out=out",
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_cli_args(&args(&[
+                "fetch",
+                "--registry=reg",
+                "pkg",
+                "1.0.0\n",
+                "--out=out",
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_cli_args(&args(&[
+                "fetch",
+                "--registry=reg",
+                "pkg",
+                "1.0.0",
+                "--out=out\u{200B}",
+            ]))
+            .is_err()
+        );
+        assert!(parse_cli_args(&args(&["verify-depot", "--dir=dep\x07ot"])).is_err());
     }
 }
