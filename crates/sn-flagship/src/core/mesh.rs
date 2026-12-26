@@ -22,7 +22,9 @@ impl MeshData {
     }
 
     fn push_vert(&mut self, p: [f32; 3], n: [f32; 3], uv: [f32; 2]) -> u16 {
-        let idx = (self.verts.len() / 8) as u16;
+        let Ok(idx) = u16::try_from(self.verts.len() / 8) else {
+            return u16::MAX;
+        };
         self.verts.extend_from_slice(&p);
         self.verts.extend_from_slice(&n);
         self.verts.extend_from_slice(&uv);
@@ -95,14 +97,16 @@ impl MeshData {
     }
 
     pub fn encode_upload(&self, out: &mut Vec<u8>) {
+        let vc = (self.verts.len() / 8).min(usize::from(u16::MAX));
+        let ic = self.indices.len().min(u32::MAX as usize);
         out.push(CmdOp::UploadMesh as u8);
         out.push(self.id as u8);
-        push_u32(out, (self.verts.len() / 8) as u32);
-        push_u32(out, self.indices.len() as u32);
-        for &v in &self.verts {
+        push_u32(out, vc as u32);
+        push_u32(out, ic as u32);
+        for &v in &self.verts[..vc * 8] {
             push_f32(out, v);
         }
-        for &i in &self.indices {
+        for &i in &self.indices[..ic] {
             push_u16(out, i);
         }
     }
@@ -262,4 +266,25 @@ fn build_board_frame() -> MeshData {
     let mut m = MeshData::new(MeshId::BoardFrame);
     m.push_box(0.0, 0.0, -0.35, 4.9, 4.9, 0.25);
     m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_upload_keeps_header_counts_and_emitted_payload_synchronized() {
+        let mut m = MeshData::new(MeshId::Slab);
+        // 1 complete vertex (8 floats) + 3 trailing unaligned floats.
+        m.verts.extend_from_slice(&[1.0; 11]);
+        m.indices.extend_from_slice(&[0, 0, 0]);
+        let mut out = Vec::new();
+        m.encode_upload(&mut out);
+        // 1B op + 1B id + 4B vc + 4B ic + 1*32B verts + 3*2B indices = 48B.
+        assert_eq!(out.len(), 1 + 1 + 4 + 4 + 32 + 6);
+        let vc = u32::from_le_bytes([out[2], out[3], out[4], out[5]]);
+        let ic = u32::from_le_bytes([out[6], out[7], out[8], out[9]]);
+        assert_eq!(vc, 1);
+        assert_eq!(ic, 3);
+    }
 }
