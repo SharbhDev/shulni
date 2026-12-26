@@ -2220,10 +2220,112 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
 
     fn emit_binop_values(&mut self, op: BinOp, lhs_ty: &IrTy, rhs_ty: &IrTy) -> IrTy {
         // Both operands are currently on the WASM operand stack (lhs below rhs).
+        let lhs_vt = self.mod_ctx.val_type(lhs_ty).unwrap_or(ValType::I64);
         let rhs_vt = self.mod_ctx.val_type(rhs_ty).unwrap_or(ValType::I64);
+
+        // Stack-direct fast path: lhs is already an i64 on the stack below rhs.
+        if lhs_vt == ValType::I64 && !is_float_ty(lhs_ty) && !is_float_ty(rhs_ty) {
+            match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                    self.emit_widen_to_i64(rhs_ty);
+                    self.code.push(match op {
+                        BinOp::Add => 0x7C,
+                        BinOp::Sub => 0x7D,
+                        _ => 0x7E,
+                    });
+                    return if is_signed_int_ty(lhs_ty) || is_signed_int_ty(rhs_ty) {
+                        IrTy::I64
+                    } else {
+                        IrTy::U64
+                    };
+                }
+                BinOp::Div | BinOp::Rem => {
+                    self.emit_widen_to_i64(rhs_ty);
+                    if !is_signed_int_ty(lhs_ty) && !is_signed_int_ty(rhs_ty) {
+                        self.code
+                            .push(if matches!(op, BinOp::Div) { 0x80 } else { 0x82 });
+                        return IrTy::U64;
+                    }
+                    let r64 = self.alloc_local(ValType::I64);
+                    self.emit_local_set(r64);
+                    let l64 = self.alloc_local(ValType::I64);
+                    self.emit_local_set(l64);
+                    // Trap on b == 0 || (a == INT64_MIN && b == -1) matching C11 sn_div_i64/sn_rem_i64.
+                    self.emit_local_get(r64);
+                    self.code.push(0x50); // i64.eqz
+                    self.emit_local_get(l64);
+                    self.emit_i64_const(i64::MIN);
+                    self.code.push(0x51); // i64.eq
+                    self.emit_local_get(r64);
+                    self.emit_i64_const(-1);
+                    self.code.push(0x51); // i64.eq
+                    self.code.push(0x71); // i32.and
+                    self.code.push(0x72); // i32.or
+                    self.code.push(0x04); // if void
+                    self.code.push(0x40);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                    self.emit_local_get(l64);
+                    self.emit_local_get(r64);
+                    self.code
+                        .push(if matches!(op, BinOp::Div) { 0x7F } else { 0x81 });
+                    return IrTy::I64;
+                }
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                    self.emit_widen_to_i64(rhs_ty);
+                    self.code.push(match op {
+                        BinOp::BitAnd => 0x83,
+                        BinOp::BitOr => 0x84,
+                        _ => 0x85,
+                    });
+                    return IrTy::U64;
+                }
+                BinOp::Shl | BinOp::Shr => {
+                    self.emit_widen_to_i64(rhs_ty);
+                    let r64 = self.alloc_local(ValType::I64);
+                    self.emit_local_set(r64);
+                    // Trap on shift count >= lhs bit width matching C11 sn_shl_u64/sn_shr_u64.
+                    self.emit_local_get(r64);
+                    self.emit_i64_const(i64::from(shift_bit_width(lhs_ty)));
+                    self.code.push(0x5A); // i64.ge_u
+                    self.code.push(0x04); // if void
+                    self.code.push(0x40);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                    self.emit_local_get(r64);
+                    self.code
+                        .push(if matches!(op, BinOp::Shl) { 0x86 } else { 0x88 }); // i64.shl / i64.shr_u
+                    return IrTy::U64;
+                }
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    self.emit_widen_to_i64(rhs_ty);
+                    if is_signed_int_ty(lhs_ty) || is_signed_int_ty(rhs_ty) {
+                        self.code.push(match op {
+                            BinOp::Eq => 0x51,
+                            BinOp::Ne => 0x52,
+                            BinOp::Lt => 0x53,
+                            BinOp::Gt => 0x55,
+                            BinOp::Le => 0x57,
+                            _ => 0x59,
+                        });
+                    } else {
+                        self.code.push(match op {
+                            BinOp::Eq => 0x51,
+                            BinOp::Ne => 0x52,
+                            BinOp::Lt => 0x54,
+                            BinOp::Gt => 0x56,
+                            BinOp::Le => 0x58,
+                            _ => 0x5A,
+                        });
+                    }
+                    return IrTy::Bool;
+                }
+                BinOp::And | BinOp::Or => return IrTy::Bool,
+            }
+        }
+
         let rhs_l = self.alloc_local(rhs_vt);
         self.emit_local_set(rhs_l);
-        let lhs_vt = self.mod_ctx.val_type(lhs_ty).unwrap_or(ValType::I64);
         let lhs_l = self.alloc_local(lhs_vt);
         self.emit_local_set(lhs_l);
 
@@ -2252,15 +2354,15 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     self.code.push(opc);
                     out_ty
                 } else if is_signed_int_ty(lhs_ty) || is_signed_int_ty(rhs_ty) {
-                    let l64 = self.alloc_local(ValType::I64);
-                    self.emit_local_get(lhs_l);
-                    self.emit_widen_to_i64(lhs_ty);
-                    self.emit_local_set(l64);
-                    let r64 = self.alloc_local(ValType::I64);
-                    self.emit_local_get(rhs_l);
-                    self.emit_widen_to_i64(rhs_ty);
-                    self.emit_local_set(r64);
                     if matches!(op, BinOp::Div | BinOp::Rem) {
+                        let l64 = self.alloc_local(ValType::I64);
+                        self.emit_local_get(lhs_l);
+                        self.emit_widen_to_i64(lhs_ty);
+                        self.emit_local_set(l64);
+                        let r64 = self.alloc_local(ValType::I64);
+                        self.emit_local_get(rhs_l);
+                        self.emit_widen_to_i64(rhs_ty);
+                        self.emit_local_set(r64);
                         // Trap on b == 0 || (a == INT64_MIN && b == -1) matching C11 sn_div_i64/sn_rem_i64.
                         self.emit_local_get(r64);
                         self.code.push(0x50); // i64.eqz
@@ -2276,16 +2378,21 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                         self.code.push(0x40);
                         self.code.push(0x00); // unreachable
                         self.code.push(0x0B); // end
+                        self.emit_local_get(l64);
+                        self.emit_local_get(r64);
+                        self.code
+                            .push(if matches!(op, BinOp::Div) { 0x7F } else { 0x81 });
+                    } else {
+                        self.emit_local_get(lhs_l);
+                        self.emit_widen_to_i64(lhs_ty);
+                        self.emit_local_get(rhs_l);
+                        self.emit_widen_to_i64(rhs_ty);
+                        self.code.push(match op {
+                            BinOp::Add => 0x7C,
+                            BinOp::Sub => 0x7D,
+                            _ => 0x7E,
+                        });
                     }
-                    self.emit_local_get(l64);
-                    self.emit_local_get(r64);
-                    self.code.push(match op {
-                        BinOp::Add => 0x7C,
-                        BinOp::Sub => 0x7D,
-                        BinOp::Mul => 0x7E,
-                        BinOp::Div => 0x7F, // i64.div_s
-                        _ => 0x81,          // i64.rem_s
-                    });
                     IrTy::I64
                 } else {
                     self.emit_local_get(lhs_l);
@@ -2555,14 +2662,38 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     IrTy::Bool
                 }
                 BinOp::Eq | BinOp::Ne => {
-                    let lhint = self.enum_ty_hint(self.infer_expr_ty(rhs));
-                    let lty = self.lower_expr_expected(lhs, lhint.as_ref());
+                    let rhs_inferred = self.infer_expr_ty(rhs);
+                    let lhint = self.enum_ty_hint(rhs_inferred.clone());
+                    let mut lty = self.lower_expr_expected(lhs, lhint.as_ref());
                     let rhint = self.enum_ty_hint(lty.clone());
+                    if !is_float_ty(&lty)
+                        && !is_float_ty(&rhs_inferred)
+                        && self.mod_ctx.val_type(&lty) == Some(ValType::I32)
+                    {
+                        self.emit_widen_to_i64(&lty);
+                        lty = if is_signed_int_ty(&lty) {
+                            IrTy::I64
+                        } else {
+                            IrTy::U64
+                        };
+                    }
                     let rty = self.lower_expr_expected(rhs, rhint.as_ref());
                     self.emit_binop_values(*op, &lty, &rty)
                 }
                 _ => {
-                    let lty = self.lower_expr(lhs);
+                    let mut lty = self.lower_expr(lhs);
+                    if !matches!(op, BinOp::Shl | BinOp::Shr)
+                        && !is_float_ty(&lty)
+                        && !is_float_ty(&self.infer_expr_ty(rhs))
+                        && self.mod_ctx.val_type(&lty) == Some(ValType::I32)
+                    {
+                        self.emit_widen_to_i64(&lty);
+                        lty = if is_signed_int_ty(&lty) {
+                            IrTy::I64
+                        } else {
+                            IrTy::U64
+                        };
+                    }
                     let rty = self.lower_expr(rhs);
                     self.emit_binop_values(*op, &lty, &rty)
                 }
