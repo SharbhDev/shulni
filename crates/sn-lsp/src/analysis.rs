@@ -3546,3 +3546,424 @@ pub fn incoming_calls_in_scope_json(item: &Json, scope: WorkspaceScope<'_>) -> J
             .collect(),
     )
 }
+
+/// Maximum locations returned by `textDocument/implementation`.
+pub const MAX_IMPLEMENTATION_RESULTS: usize = 256;
+
+/// Maximum positions accepted by a single `textDocument/selectionRange` request.
+pub const MAX_SELECTION_RANGE_POSITIONS: usize = 256;
+
+type LspRangeTuple = (u32, u32, u32, u32);
+
+fn resolve_use_canon_name(ast: &Module, name: &str) -> String {
+    for u in &ast.uses {
+        if use_matches_item(u, name)
+            && let Some(item) = u.path.last()
+        {
+            return item.clone();
+        }
+    }
+    name.rsplit("::").next().unwrap_or(name).to_owned()
+}
+
+/// Renders LSP `Location[]` for `textDocument/implementation` across `open_docs` and `workspace_root`.
+pub fn implementation_json(
+    doc: &DocumentState,
+    open_docs: &BTreeMap<String, DocumentState>,
+    workspace_root: Option<&Path>,
+    line0: usize,
+    col0: usize,
+) -> Json {
+    implementation_in_scope_json(
+        doc,
+        WorkspaceScope {
+            open_docs,
+            workspace_root,
+            depot_dir: None,
+            position_encoding: doc.position_encoding,
+        },
+        line0,
+        col0,
+    )
+}
+
+/// Renders LSP `Location[]` for `textDocument/implementation` across `scope` (including offline depot).
+pub fn implementation_in_scope_json(
+    doc: &DocumentState,
+    scope: WorkspaceScope<'_>,
+    line0: usize,
+    col0: usize,
+) -> Json {
+    let Some(word) = word_at_position(&doc.text, line0, col0, doc.position_encoding) else {
+        return Json::Array(Vec::new());
+    };
+    let ws = build_safe_workspace_map(Some(doc), scope);
+    let mut modules: Vec<(String, String, Module)> = Vec::new();
+    for (path, text) in &ws.sources {
+        let Ok(ast) = frontend::parse_module(&path.display().to_string(), text) else {
+            continue;
+        };
+        let uri = ws
+            .path_to_uri
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| workspace::path_to_file_uri(path));
+        modules.push((uri, text.clone(), ast));
+    }
+
+    let line1 = line0.saturating_add(1);
+    let mut method_targets: Vec<(String, String)> = Vec::new();
+    let mut iface_target: Option<String> = None;
+    let mut type_target: Option<String> = None;
+
+    if let Some(doc_ast) = &doc.ast {
+        for iface in &doc_ast.interfaces {
+            let end_line = iface.span.end_line.max(iface.span.line);
+            if iface.span.line <= line1
+                && line1 <= end_line
+                && iface.methods.iter().any(|m| m.name == word)
+            {
+                method_targets.push((iface.name.clone(), word.clone()));
+            }
+        }
+        if method_targets.is_empty() {
+            for im in &doc_ast.impls {
+                let end_line = im.span.end_line.max(im.span.line);
+                if im.span.line <= line1
+                    && line1 <= end_line
+                    && im.methods.iter().any(|m| m.name == word)
+                {
+                    let iface_name = resolve_use_canon_name(doc_ast, &im.interface_name);
+                    method_targets.push((iface_name, word.clone()));
+                }
+            }
+        }
+        if method_targets.is_empty()
+            && receiver_before_dot(&doc.text, line0, col0, doc.position_encoding).is_some()
+        {
+            for (_, _, m_ast) in &modules {
+                for iface in &m_ast.interfaces {
+                    if iface.methods.iter().any(|m| m.name == word) {
+                        method_targets.push((iface.name.clone(), word.clone()));
+                    }
+                }
+            }
+        }
+        if method_targets.is_empty() {
+            let canon = resolve_use_canon_name(doc_ast, &word);
+            let is_iface = modules
+                .iter()
+                .any(|(_, _, m_ast)| m_ast.interfaces.iter().any(|i| i.name == canon));
+            if is_iface {
+                iface_target = Some(canon);
+            } else {
+                let is_nominal = modules.iter().any(|(_, _, m_ast)| {
+                    m_ast.structs.iter().any(|s| s.name == canon)
+                        || m_ast.enums.iter().any(|e| e.name == canon)
+                });
+                if is_nominal {
+                    type_target = Some(canon);
+                }
+            }
+        }
+    }
+
+    let mut hits: Vec<(String, LspRangeTuple)> = Vec::new();
+    for (uri, text, m_ast) in &modules {
+        let index = LineIndex::new(text, scope.position_encoding);
+        for im in &m_ast.impls {
+            let im_iface = resolve_use_canon_name(m_ast, &im.interface_name);
+            if !method_targets.is_empty() {
+                for (ti, tm) in &method_targets {
+                    if im_iface == *ti
+                        && let Some(m) = im.methods.iter().find(|m| m.name == *tm)
+                    {
+                        hits.push((uri.clone(), index.range(m.span)));
+                    }
+                }
+            } else if let Some(ti) = &iface_target {
+                if im_iface == *ti {
+                    hits.push((uri.clone(), index.range(im.span)));
+                }
+            } else if let Some(tt) = &type_target
+                && let Some(im_ty) = extract_named_type(&im.target_ty)
+                && resolve_use_canon_name(m_ast, im_ty) == *tt
+            {
+                hits.push((uri.clone(), index.range(im.span)));
+            }
+        }
+    }
+
+    hits.sort_unstable();
+    hits.dedup();
+    hits.truncate(MAX_IMPLEMENTATION_RESULTS);
+    Json::Array(
+        hits.into_iter()
+            .map(|(uri, (sl, sc, el, ec))| {
+                Json::obj([
+                    ("uri", Json::s(uri)),
+                    ("range", lsp_range_json(sl, sc, el, ec)),
+                ])
+            })
+            .collect(),
+    )
+}
+
+fn compute_line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0usize];
+    for (i, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            starts.push(i.saturating_add(1));
+        }
+    }
+    starts
+}
+
+fn byte_to_lsp_pos(
+    text: &str,
+    line_starts: &[usize],
+    byte: usize,
+    encoding: PositionEncoding,
+) -> (u32, u32) {
+    let clamped = byte.min(text.len());
+    let line_idx = match line_starts.binary_search(&clamped) {
+        Ok(i) => i,
+        Err(i) => i.saturating_sub(1),
+    };
+    let line_start = line_starts.get(line_idx).copied().unwrap_or(0);
+    let prefix = text.get(line_start..clamped).unwrap_or("");
+    let col = encoding.units(prefix);
+    (
+        u32::try_from(line_idx).unwrap_or(u32::MAX),
+        u32::try_from(col).unwrap_or(u32::MAX),
+    )
+}
+
+fn collect_delimiter_pairs(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut stack: Vec<(u8, usize)> = Vec::new();
+    let mut pairs = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'"' {
+            let open_b = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1] != b'\n' {
+                    i += 2;
+                    continue;
+                }
+                let done = bytes[i] == b'"';
+                if done {
+                    pairs.push((open_b, i));
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        match b {
+            b'(' | b'[' | b'{' => stack.push((b, i)),
+            b')' | b']' | b'}' => {
+                let want = match b {
+                    b')' => b'(',
+                    b']' => b'[',
+                    _ => b'{',
+                };
+                if let Some(&(top, open_b)) = stack.last()
+                    && top == want
+                {
+                    stack.pop();
+                    pairs.push((open_b, i));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    pairs
+}
+
+fn range_contains(outer: LspRangeTuple, inner: LspRangeTuple) -> bool {
+    outer != inner
+        && (outer.0, outer.1) <= (inner.0, inner.1)
+        && (inner.2, inner.3) <= (outer.2, outer.3)
+}
+
+fn range_size_key(r: LspRangeTuple) -> (u32, u32, u32, u32) {
+    let lines = r.2.saturating_sub(r.0);
+    let cols = if lines == 0 {
+        r.3.saturating_sub(r.1)
+    } else {
+        u32::MAX
+    };
+    (lines, cols, r.0, r.1)
+}
+
+fn build_selection_chain(
+    candidates: &mut Vec<LspRangeTuple>,
+    seed: LspRangeTuple,
+    doc_range: LspRangeTuple,
+) -> Json {
+    candidates.push(seed);
+    candidates.push(doc_range);
+    candidates.sort_by_key(|&r| range_size_key(r));
+    candidates.dedup();
+
+    let mut chain: Vec<LspRangeTuple> = Vec::new();
+    if let Some(&first) = candidates
+        .iter()
+        .find(|&&r| (r.0, r.1) <= (seed.0, seed.1) && (seed.2, seed.3) <= (r.2, r.3))
+    {
+        chain.push(first);
+    } else {
+        chain.push(seed);
+    }
+    while let Some(&cur) = chain.last() {
+        let Some(&next) = candidates.iter().find(|&&cand| range_contains(cand, cur)) else {
+            break;
+        };
+        chain.push(next);
+    }
+    if chain.last().copied() != Some(doc_range)
+        && let Some(&last) = chain.last()
+        && range_contains(doc_range, last)
+    {
+        chain.push(doc_range);
+    }
+
+    let mut acc: Option<Json> = None;
+    for (sl, sc, el, ec) in chain.into_iter().rev() {
+        let mut entries = vec![("range", lsp_range_json(sl, sc, el, ec))];
+        if let Some(parent) = acc {
+            entries.push(("parent", parent));
+        }
+        acc = Some(Json::obj(entries));
+    }
+    acc.unwrap_or_else(|| Json::obj([("range", lsp_range_json(0, 0, doc_range.2, doc_range.3))]))
+}
+
+/// Renders LSP `SelectionRange[]` for `textDocument/selectionRange`.
+pub fn selection_ranges_json(doc: &DocumentState, positions: &[(usize, usize)]) -> Json {
+    let text = doc.text.as_str();
+    let enc = doc.position_encoding;
+    let index = LineIndex::new(text, enc);
+    let doc_end = document_end_position(text, enc);
+    let doc_range: LspRangeTuple = (0, 0, doc_end.0, doc_end.1);
+    let line_starts = compute_line_starts(text);
+    let delim_pairs = collect_delimiter_pairs(text);
+
+    let mut item_spans: Vec<Span> = Vec::new();
+    if let Some(ast) = &doc.ast {
+        for s in &ast.structs {
+            item_spans.push(s.span);
+        }
+        for e in &ast.enums {
+            item_spans.push(e.span);
+        }
+        for iface in &ast.interfaces {
+            item_spans.push(iface.span);
+        }
+        for c in &ast.consts {
+            item_spans.push(c.span);
+        }
+        for ex in &ast.externs {
+            item_spans.push(ex.span);
+        }
+        for f in &ast.functions {
+            item_spans.push(f.span);
+        }
+        for im in &ast.impls {
+            item_spans.push(im.span);
+            for m in &im.methods {
+                item_spans.push(m.span);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for &(line0, col0) in positions.iter().take(MAX_SELECTION_RANGE_POSITIONS) {
+        let line_u32 = u32::try_from(line0).unwrap_or(u32::MAX);
+        let col_u32 = u32::try_from(col0).unwrap_or(u32::MAX);
+        let line_start = line_starts.get(line0).copied().unwrap_or(text.len());
+        let line_raw_end = line_starts
+            .get(line0.saturating_add(1))
+            .map(|&n| n.saturating_sub(1))
+            .unwrap_or(text.len());
+        let line_end = text
+            .get(line_start..line_raw_end)
+            .and_then(|s| s.strip_suffix('\r').map(|t| line_start + t.len()))
+            .unwrap_or(line_raw_end);
+        let line_str = text.get(line_start..line_end).unwrap_or("");
+        let at = line_start
+            .saturating_add(enc.byte_offset(line_str, col0))
+            .min(text.len());
+
+        let mut candidates: Vec<LspRangeTuple> = Vec::new();
+        let seed = if let Some((_, sc, ec)) = word_span_at_position(text, line0, col0, enc) {
+            let wr = (line_u32, sc, line_u32, ec);
+            candidates.push(wr);
+            wr
+        } else {
+            (line_u32, col_u32, line_u32, col_u32)
+        };
+
+        for &(open_b, close_b) in &delim_pairs {
+            if open_b <= at && at <= close_b {
+                let inner_start = open_b.saturating_add(1);
+                if inner_start < close_b && inner_start <= at && at <= close_b {
+                    let (isl, isc) = byte_to_lsp_pos(text, &line_starts, inner_start, enc);
+                    let (iel, iec) = byte_to_lsp_pos(text, &line_starts, close_b, enc);
+                    if (isl, isc) <= (iel, iec) {
+                        candidates.push((isl, isc, iel, iec));
+                    }
+                }
+                let outer_end = close_b.saturating_add(1).min(text.len());
+                let (osl, osc) = byte_to_lsp_pos(text, &line_starts, open_b, enc);
+                let (oel, oec) = byte_to_lsp_pos(text, &line_starts, outer_end, enc);
+                if (osl, osc) <= (oel, oec) {
+                    candidates.push((osl, osc, oel, oec));
+                }
+            }
+        }
+
+        if line_start < line_end {
+            let trimmed_start = line_str.len() - line_str.trim_start().len();
+            let trimmed_end = line_str.trim_end().len();
+            if trimmed_start < trimmed_end {
+                let ts_col = u32::try_from(enc.units(line_str.get(..trimmed_start).unwrap_or("")))
+                    .unwrap_or(0);
+                let te_col = u32::try_from(enc.units(line_str.get(..trimmed_end).unwrap_or("")))
+                    .unwrap_or(ts_col);
+                if ts_col <= col_u32 && col_u32 <= te_col {
+                    candidates.push((line_u32, ts_col, line_u32, te_col));
+                }
+            }
+            let full_line_end_col = u32::try_from(enc.units(line_str)).unwrap_or(0);
+            if col_u32 <= full_line_end_col {
+                candidates.push((line_u32, 0, line_u32, full_line_end_col));
+            }
+        }
+
+        for span in &item_spans {
+            if span.end_byte > span.start_byte && span.start_byte <= at && at <= span.end_byte {
+                let r = index.range(*span);
+                if (r.0, r.1) <= (r.2, r.3) {
+                    candidates.push(r);
+                }
+            }
+        }
+
+        out.push(build_selection_chain(&mut candidates, seed, doc_range));
+    }
+
+    Json::Array(out)
+}

@@ -272,6 +272,8 @@ impl LspServer {
                             ("workspaceSymbolProvider", Json::Bool(true)),
                             ("definitionProvider", Json::Bool(true)),
                             ("typeDefinitionProvider", Json::Bool(true)),
+                            ("implementationProvider", Json::Bool(true)),
+                            ("selectionRangeProvider", Json::Bool(true)),
                             ("callHierarchyProvider", Json::Bool(true)),
                             ("referencesProvider", Json::Bool(true)),
                             ("documentFormattingProvider", Json::Bool(true)),
@@ -642,6 +644,42 @@ impl LspServer {
                         .unwrap_or(Json::Null),
                     _ => Json::Null,
                 };
+                reply_ok(id, res)
+            }
+            "textDocument/implementation" => {
+                let scope = self.workspace_scope();
+                let res = match (extract_uri(params), extract_pos(params)) {
+                    (Some(u), Some((line, col))) => self
+                        .docs
+                        .get(u)
+                        .map(|d| analysis::implementation_in_scope_json(d, scope, line, col))
+                        .unwrap_or_else(|| Json::Array(Vec::new())),
+                    _ => Json::Array(Vec::new()),
+                };
+                reply_ok(id, res)
+            }
+            "textDocument/selectionRange" => {
+                let positions: Vec<(usize, usize)> = params
+                    .and_then(|p| p.get("positions"))
+                    .and_then(Json::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .take(analysis::MAX_SELECTION_RANGE_POSITIONS)
+                            .filter_map(|pos| {
+                                let line = pos.get("line")?.as_i64()?;
+                                let col = pos.get("character")?.as_i64()?;
+                                if line < 0 || col < 0 {
+                                    return None;
+                                }
+                                Some((usize::try_from(line).ok()?, usize::try_from(col).ok()?))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let res = extract_uri(params)
+                    .and_then(|u| self.docs.get(u))
+                    .map(|d| analysis::selection_ranges_json(d, &positions))
+                    .unwrap_or_else(|| Json::Array(Vec::new()));
                 reply_ok(id, res)
             }
             "textDocument/prepareCallHierarchy" => {

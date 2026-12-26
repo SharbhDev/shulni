@@ -70,6 +70,14 @@ fn lsp_lifecycle_initialize_diagnostics_hover_symbols_definition_formatting_and_
         Some(true)
     );
     assert_eq!(
+        caps.get("implementationProvider").and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        caps.get("selectionRangeProvider").and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
         caps.get("callHierarchyProvider").and_then(Json::as_bool),
         Some(true)
     );
@@ -2648,6 +2656,227 @@ pub fn driver(p: &Config, flag: Bool) -> U32 ! {Io} {
             Some(0)
         );
     }
+
+    let _ = fs::remove_dir_all(&pkg_dir);
+    Ok(())
+}
+
+#[test]
+fn lsp_multifile_implementation_and_selection_range() -> Result<(), String> {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pkg_dir =
+        std::env::temp_dir().join(format!("sn-lsp-impl-sr-{}-{nanos}", std::process::id()));
+    let src_dir = pkg_dir.join("src");
+    fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+    fs::write(
+        pkg_dir.join("sn.toml"),
+        "[package]\nname = \"impl_demo\"\nversion = \"0.1.0\"\nentry = \"src/impl_a.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let iface_path = src_dir.join("iface.sn");
+    let iface_src = "\
+pub interface Hasher {
+    fn finish(self_val: U64) -> U64 ! {}
+}
+";
+    let impl_a_path = src_dir.join("impl_a.sn");
+    let impl_a_src = "\
+use iface::Hasher
+
+pub struct FastHash {
+    seed: U64,
+}
+
+impl Hasher for FastHash {
+    pub fn finish(self_val: U64) -> U64 ! {} {
+        let out = self_val + 1
+        out
+    }
+}
+
+pub fn run(h: FastHash) -> U64 ! {} {
+    let x = (h.seed + (2 + 3))
+    x
+}
+";
+    let impl_b_path = src_dir.join("impl_b.sn");
+    let impl_b_src = "\
+use iface::Hasher as H
+
+pub struct SafeHash {
+    seed: U64,
+}
+
+impl H for SafeHash {
+    pub fn finish(self_val: U64) -> U64 ! {} {
+        self_val + 7
+    }
+}
+";
+    fs::write(&iface_path, iface_src).map_err(|e| e.to_string())?;
+    fs::write(&impl_a_path, impl_a_src).map_err(|e| e.to_string())?;
+    fs::write(&impl_b_path, impl_b_src).map_err(|e| e.to_string())?;
+
+    let iface_uri = sn_lsp::workspace::path_to_file_uri(&iface_path);
+    let impl_a_uri = sn_lsp::workspace::path_to_file_uri(&impl_a_path);
+    let impl_b_uri = sn_lsp::workspace::path_to_file_uri(&impl_b_path);
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let init = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        (
+            "params",
+            Json::obj([
+                ("rootUri", Json::s(format!("file://{}", pkg_dir.display()))),
+                ("capabilities", Json::obj([])),
+            ]),
+        ),
+    ]));
+    server.handle_message(&init);
+    for (uri, text) in [
+        (&iface_uri, iface_src),
+        (&impl_a_uri, impl_a_src),
+        (&impl_b_uri, impl_b_src),
+    ] {
+        let open_msg = json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("method", Json::s("textDocument/didOpen")),
+            (
+                "params",
+                Json::obj([(
+                    "textDocument",
+                    Json::obj([
+                        ("uri", Json::s(uri)),
+                        ("version", Json::Number(1)),
+                        ("text", Json::s(text)),
+                    ]),
+                )]),
+            ),
+        ]));
+        server.handle_message(&open_msg);
+    }
+
+    let get_impls = |srv: &mut LspServer,
+                     id: i64,
+                     uri: &str,
+                     line: i64,
+                     col: i64|
+     -> Result<Vec<Json>, String> {
+        let req = json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(id)),
+            ("method", Json::s("textDocument/implementation")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    (
+                        "position",
+                        Json::obj([
+                            ("line", Json::Number(line)),
+                            ("character", Json::Number(col)),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]));
+        let resp = json::parse_json(&srv.handle_message(&req)[0])?;
+        Ok(resp
+            .get("result")
+            .and_then(Json::as_array)
+            .unwrap_or(&[])
+            .to_vec())
+    };
+
+    // 1. On `interface Hasher` -> finds both `impl` blocks across files (including alias `H`).
+    let iface_impls = get_impls(&mut server, 2, &iface_uri, 0, 15)?;
+    let iface_uris: Vec<&str> = iface_impls
+        .iter()
+        .filter_map(|l| l.get("uri").and_then(Json::as_str))
+        .collect();
+    assert!(
+        iface_uris.contains(&impl_a_uri.as_str()) && iface_uris.contains(&impl_b_uri.as_str()),
+        "expected both impl_a and impl_b, got {iface_uris:?}"
+    );
+
+    // 2. On interface method `finish` -> finds both `impl` `finish` methods.
+    let meth_impls = get_impls(&mut server, 3, &iface_uri, 1, 8)?;
+    assert_eq!(meth_impls.len(), 2);
+
+    // 3. On `struct FastHash` -> finds `impl Hasher for FastHash` in impl_a.sn.
+    let struct_impls = get_impls(&mut server, 4, &impl_a_uri, 2, 13)?;
+    assert_eq!(struct_impls.len(), 1);
+    assert_eq!(
+        struct_impls[0].get("uri").and_then(Json::as_str),
+        Some(impl_a_uri.as_str())
+    );
+
+    // 4. On `impl` method `finish` -> finds sibling `impl` methods across files.
+    let sib_impls = get_impls(&mut server, 5, &impl_a_uri, 7, 12)?;
+    assert_eq!(sib_impls.len(), 2);
+
+    // 5. `textDocument/selectionRange` with 2 positions returns 2 strictly nested chains.
+    let sr_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(6)),
+        ("method", Json::s("textDocument/selectionRange")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(&impl_a_uri))])),
+                (
+                    "positions",
+                    Json::Array(vec![
+                        Json::obj([("line", Json::Number(14)), ("character", Json::Number(20))]),
+                        Json::obj([("line", Json::Number(8)), ("character", Json::Number(13))]),
+                    ]),
+                ),
+            ]),
+        ),
+    ]));
+    let sr_resp = json::parse_json(&server.handle_message(&sr_req)[0])?;
+    let sr_arr = sr_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing selectionRange array")?;
+    assert_eq!(sr_arr.len(), 2);
+
+    let parse_r = |obj: &Json| -> Option<(i64, i64, i64, i64)> {
+        let r = obj.get("range")?;
+        let s = r.get("start")?;
+        let e = r.get("end")?;
+        Some((
+            s.get("line")?.as_i64()?,
+            s.get("character")?.as_i64()?,
+            e.get("line")?.as_i64()?,
+            e.get("character")?.as_i64()?,
+        ))
+    };
+    let mut cur = &sr_arr[0];
+    let mut depth = 1usize;
+    while let Some(parent) = cur.get("parent") {
+        let cr = parse_r(cur).ok_or("bad child range")?;
+        let pr = parse_r(parent).ok_or("bad parent range")?;
+        assert!(
+            pr != cr && (pr.0, pr.1) <= (cr.0, cr.1) && (cr.2, cr.3) <= (pr.2, pr.3),
+            "parent {pr:?} does not strictly contain child {cr:?}"
+        );
+        cur = parent;
+        depth += 1;
+    }
+    assert!(
+        depth >= 4,
+        "expected nested selectionRange depth >= 4, got {depth}"
+    );
 
     let _ = fs::remove_dir_all(&pkg_dir);
     Ok(())

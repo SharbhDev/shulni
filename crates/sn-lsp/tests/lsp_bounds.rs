@@ -248,3 +248,41 @@ fn call_hierarchy_enforces_result_cap_and_depth_guard() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn implementation_and_selection_range_enforce_caps() {
+    use sn_lsp::analysis::{MAX_IMPLEMENTATION_RESULTS, MAX_SELECTION_RANGE_POSITIONS};
+    use sn_lsp::text_pos::PositionEncoding;
+    use sn_lsp::workspace::WorkspaceScope;
+
+    let mut src = String::from("pub interface Tick { fn step(x: U32) -> U32 ! {} }\n");
+    for i in 0..(MAX_IMPLEMENTATION_RESULTS + 30) {
+        src.push_str(&format!(
+            "pub struct T{i} {{ v: U32 }}\nimpl Tick for T{i} {{ pub fn step(x: U32) -> U32 ! {{}} {{ x }} }}\n"
+        ));
+    }
+    let uri = "file:///tmp/sn-lsp-impl-bounds.sn".to_owned();
+    let doc = analysis::analyze_document(&uri, 1, src, TargetProfile::HostOsSlab);
+    let mut open_docs = BTreeMap::new();
+    open_docs.insert(uri.clone(), doc.clone());
+    let scope = WorkspaceScope {
+        open_docs: &open_docs,
+        workspace_root: None,
+        depot_dir: None,
+        position_encoding: PositionEncoding::default(),
+    };
+    let impls = analysis::implementation_in_scope_json(&doc, scope, 0, 15);
+    assert_eq!(
+        impls.as_array().map(|a| a.len()),
+        Some(MAX_IMPLEMENTATION_RESULTS)
+    );
+
+    let positions: Vec<(usize, usize)> = (0..(MAX_SELECTION_RANGE_POSITIONS + 20))
+        .map(|_| (0, 15))
+        .collect();
+    let sr = analysis::selection_ranges_json(&doc, &positions);
+    assert_eq!(
+        sr.as_array().map(|a| a.len()),
+        Some(MAX_SELECTION_RANGE_POSITIONS)
+    );
+}

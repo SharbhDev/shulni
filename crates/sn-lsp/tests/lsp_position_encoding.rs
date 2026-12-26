@@ -335,6 +335,40 @@ fn type_definition_and_call_hierarchy_follow_negotiated_position_encoding() -> R
                 .as_i64()
         });
         assert_eq!(td_line, Some(0));
+
+        // selectionRange on `helper` after non-ASCII string follows negotiated encoding.
+        let sr = send(
+            &mut server,
+            &request(
+                5,
+                "textDocument/selectionRange",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    (
+                        "positions",
+                        Json::Array(vec![position(3, expected_call_col + 1)]),
+                    ),
+                ]),
+            ),
+        )?;
+        let sr_range = sr
+            .first()
+            .and_then(|r| r.get("result")?.as_array()?.first()?.get("range"))
+            .ok_or("missing selectionRange entry")?;
+        assert_eq!(
+            sr_range
+                .get("start")
+                .and_then(|s| s.get("character"))
+                .and_then(Json::as_i64),
+            Some(expected_call_col)
+        );
+        assert_eq!(
+            sr_range
+                .get("end")
+                .and_then(|s| s.get("character"))
+                .and_then(Json::as_i64),
+            Some(expected_end_col)
+        );
     }
     Ok(())
 }
