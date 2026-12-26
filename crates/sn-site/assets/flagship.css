@@ -6,9 +6,10 @@
 }
 
 .fs-stage {
-  border: 1px solid var(--border, #2b3545);
+  border: 1px solid var(--nx-border, var(--srx-border, #2b3545));
   border-radius: 12px;
-  background: var(--surface-1, #0b1018);
+  background: var(--nx-panel, var(--srx-panel, #0b1018));
+  color: var(--nx-ink, var(--srx-ink, #f8fafc));
   padding: 0.75rem;
 }
 
@@ -73,15 +74,17 @@
 }
 
 .fs-metrics span {
-  border: 1px solid var(--border, #2b3545);
+  border: 1px solid var(--nx-border, var(--srx-border, #2b3545));
   border-radius: 999px;
+  background: var(--nx-elevated, var(--srx-elevated, #101723));
+  color: var(--nx-ink, var(--srx-ink, #f8fafc));
   padding: 0.2rem 0.7rem;
   font-size: 0.9rem;
 }
 
 .fs-status {
   margin: 0.25rem 0 0;
-  color: var(--muted, #9fb0c6);
+  color: var(--nx-muted, var(--srx-muted, #9fb0c6));
   min-height: 1.4em;
 }
 
@@ -97,15 +100,17 @@
 }
 
 .fs-drawer {
-  border: 1px solid var(--border, #2b3545);
+  border: 1px solid var(--nx-border, var(--srx-border, #2b3545));
   border-radius: 10px;
   padding: 0.65rem 0.9rem;
-  background: var(--surface-2, #101723);
+  background: var(--nx-panel, var(--srx-panel, #101723));
+  color: var(--nx-ink, var(--srx-ink, #f8fafc));
 }
 
 .fs-drawer summary {
   cursor: pointer;
   font-weight: 600;
+  color: var(--nx-ink, var(--srx-ink, #f8fafc));
 }
 
 .fs-telemetry {
@@ -117,19 +122,21 @@
 }
 
 .fs-telemetry div {
-  border: 1px solid var(--border, #2b3545);
+  border: 1px solid var(--nx-border, var(--srx-border, #2b3545));
   border-radius: 8px;
+  background: var(--nx-elevated, var(--srx-elevated, #161d29));
   padding: 0.35rem 0.55rem;
 }
 
 .fs-telemetry dt {
   font-size: 0.75rem;
-  color: var(--muted, #9fb0c6);
+  color: var(--nx-muted, var(--srx-muted, #9fb0c6));
 }
 
 .fs-telemetry dd {
   margin: 0;
   font-weight: 600;
+  color: var(--nx-ink, var(--srx-ink, #f8fafc));
 }
 
 .fs-grid-cards {

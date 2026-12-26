@@ -2642,7 +2642,7 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
     {
         (
             "FOUNDRY: ALLOY CRUCIBLE",
-            "Refractive crystal Match-3 with containment seals, taint blockers, and special combo chains.",
+            "Refractive crystal Match-3 with brass conveyor row, falling alloy ingots, and special combo chains.",
             "Match-3 (8x8)",
             "Ignite Crucible",
             "Drag or tap two adjacent alloys. Clear seals and reach the crucible score target.",
@@ -2654,7 +2654,7 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
     } else {
         (
             "FOUNDRY RAIL",
-            "3-lane Endless Runner with 12-bone rig, Verlet scarf, hoverboard, and magnet.",
+            "3-lane WebGL2 PBR endless runner with thermal updrafts, swinging crane ladles, and 12-bone rig.",
             "Endless Runner",
             "Ignite Rail",
             "Arrows/WASD or swipe lanes. Space jumps, Down rolls, B activates Hoverboard.",
@@ -2753,8 +2753,8 @@ fn render_learn_hub(
         )
     };
     let flagship_cards = format!(
-        "<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TIER-2 FLAGSHIP &middot; RUNNER</div><h3>FOUNDRY RAIL</h3><p class=\"muted\">3-lane WebGL2 PBR endless runner with 12-bone rig, Verlet scarf, hoverboard, and magnet.</p></div><span class=\"card-foot\">Open FOUNDRY RAIL {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TIER-2 FLAGSHIP &middot; MATCH-3 (8x8)</div><h3>ALLOY CRUCIBLE</h3><p class=\"muted\">Refractive 8x8 WebGL2 PBR match-3 with containment seals, taint blockers, and combo chains.</p></div><span class=\"card-foot\">Open ALLOY CRUCIBLE {}</span></a>\n",
+        "<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TIER-2 FLAGSHIP &middot; RUNNER</div><h3>FOUNDRY RAIL</h3><p class=\"muted\">3-lane WebGL2 PBR endless runner with thermal updrafts, swinging crane ladles, and 12-bone rig.</p></div><span class=\"card-foot\">Open FOUNDRY RAIL {}</span></a>\n\
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TIER-2 FLAGSHIP &middot; MATCH-3 (8x8)</div><h3>ALLOY CRUCIBLE</h3><p class=\"muted\">Refractive 8x8 WebGL2 PBR match-3 with brass conveyor row, falling alloy ingots, and special combo chains.</p></div><span class=\"card-foot\">Open ALLOY CRUCIBLE {}</span></a>\n",
         resolver.href("/learn/forge/"),
         icon("arrow-right"),
         resolver.href("/learn/crucible/"),

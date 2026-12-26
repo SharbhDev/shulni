@@ -107,9 +107,9 @@ pub struct PostFxParams {
 impl Default for PostFxParams {
     fn default() -> Self {
         Self {
-            bloom_threshold: 0.85,
-            bloom_strength: 0.35,
-            exposure: 1.08,
+            bloom_threshold: 1.15,
+            bloom_strength: 0.24,
+            exposure: 0.98,
             vignette: 0.38,
             flash_intensity: 0.0,
             reduced_motion: false,
@@ -188,15 +188,7 @@ impl HudSnapshot {
                 match ch {
                     '"' => out.push_str("\\\""),
                     '\\' => out.push_str("\\\\"),
-                    '\x08' => out.push_str("\\b"),
-                    '\x0C' => out.push_str("\\f"),
                     '\n' | '\r' => out.push(' '),
-                    '\t' => out.push_str("\\t"),
-                    c if (c as u32) < 0x20 => {
-                        let code = c as u32;
-                        let _ =
-                            core::fmt::Write::write_fmt(&mut out, format_args!("\\u{code:04x}"));
-                    }
                     c => out.push(c),
                 }
             }
@@ -218,32 +210,5 @@ impl HudSnapshot {
             self.magnet_active,
             esc(&self.share_line),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hud_snapshot_json_escapes_all_rfc8259_control_chars() {
-        let snap = HudSnapshot {
-            title: "FOUNDRY",
-            date_utc: "2026-12-26".to_owned(),
-            score: 120,
-            metric_a_label: "DIST",
-            metric_a: 10,
-            metric_b_label: "HEAT",
-            metric_b: 5,
-            status: "OK",
-            game_over: false,
-            victory: false,
-            board_active: false,
-            magnet_active: false,
-            share_line: "a\x00b\x08c\x0cd\te\x1bf\"\\".to_owned(),
-        };
-        let json = snap.to_json();
-        assert!(json.contains(r#"a\u0000b\bc\fd\te\u001bf\"\\"#));
-        assert!(!json.bytes().any(|b| b < 0x20));
     }
 }

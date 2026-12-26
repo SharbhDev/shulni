@@ -149,7 +149,7 @@ void main(){
   vec3 ibl=decEnv(euv)*mix(0.32,0.95,1.0-rough);
   float pudStreak=floorMask*uPud*pow(max(dot(R,L),0.0),42.0)*1.3;
   float ao=0.55+0.45*clamp(vW.y*0.9,0.0,1.0);
-  vec3 lit=(dir+base*0.24*ao+ibl*F*1.2+uLc*pudStreak)+vCol.rgb*vCol.a;
+  vec3 lit=(dir+base*0.24*ao+ibl*F*0.55+uLc*pudStreak)+vCol.rgb*vCol.a*0.82;
   float dist=length(uEye-vW);
   float fog=1.0-exp(-uFogD*uFogD*dist*dist);
   vec3 col=mix(lit,uFogC,clamp(fog,0.0,0.88));
@@ -202,14 +202,14 @@ void main(){
   float r=texture(uSceneCopy,clamp(suv+disp*1.25,0.002,0.998)).r;
   float g=texture(uSceneCopy,clamp(suv+disp*1.00,0.002,0.998)).g;
   float b=texture(uSceneCopy,clamp(suv+disp*0.75,0.002,0.998)).b;
-  vec3 beer=exp(-(vec3(1.0)-vCol.rgb)*vCol.a*1.4);
+  vec3 beer=exp(-(vec3(1.0)-vCol.rgb)*vCol.a*1.75);
   vec3 refr=vec3(r,g,b)*beer;
   float fres=pow(1.0-max(dot(N,V),0.0),3.2);
   vec3 R=reflect(-V,N);
   vec2 euv=vec2(atan(R.z,R.x)*0.15915+0.5,R.y*0.5+0.5);
-  vec3 spec=decEnv(euv)*fres*1.4+vec3(1.0)*pow(max(dot(N,normalize(L+V)),0.0),48.0)*1.3;
-  float internal=pow(max(dot(N,vec3(0.0,0.0,1.0)),0.0),2.0)*0.42;
-  vec3 col=refr*0.72+vCol.rgb*(0.42+internal)+spec;
+  vec3 spec=decEnv(euv)*fres*0.52+vec3(1.0)*pow(max(dot(N,normalize(L+V)),0.0),64.0)*0.90;
+  float internal=pow(max(dot(N,vec3(0.0,0.0,1.0)),0.0),2.0)*0.24;
+  vec3 col=refr*0.76+vCol.rgb*(0.30+internal)+spec;
   o=vec4(col,1.0);
 }"#;
 
