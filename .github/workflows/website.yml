@@ -326,10 +326,10 @@ jobs:
             og_hdrs=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/assets/${og_rel}")
             echo "$og_hdrs" | grep -iq "content-type: image/png"
           done
-          for route in "/investors/" "/docs/specs/sn/" "/docs/security/"; do
-            html=$(curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "${base}${route}")
-            if echo "$html" | grep -qE 'cdn-cgi/l/email-protection|\[email protected\]|email-decode\.min\.js'; then
-              echo "ERROR: Cloudflare email obfuscation leaked into ${route}"
+          for route in "/" "/learn/studio/" "/investors/" "/docs/specs/sn/" "/docs/security/"; do
+            html=$(curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -A "Mozilla/5.0" -H "Accept: text/html" "${base}${route}")
+            if echo "$html" | grep -qE 'cdn-cgi/l/email-protection|\[email protected\]|email-decode\.min\.js|cloudflareinsights\.com|rocket-loader'; then
+              echo "ERROR: Cloudflare script or email obfuscation injection detected on ${route}"
               exit 1
             fi
           done

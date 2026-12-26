@@ -1400,10 +1400,10 @@ fn render_home(
 <section>\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">WHY SHULNI</div><h2>Four Guarantees for Edge, UI, and Local AI</h2></div><a class=\"btn\" href=\"{}\">{} Language Reference</a></div>\
 <div class=\"grid grid-2\">\
-<div class=\"card\"><div class=\"eyebrow\">01 &middot; MEMORY AND EFFECTS</div><h3>Arenas and Explicit Effects</h3><p class=\"muted\">Lexical arenas and <code>Handle&lt;T&gt;</code> slots replace lifetimes and garbage collectors. Public functions declare all side effects.</p></div>\
-<div class=\"card\"><div class=\"eyebrow\">02 &middot; DUAL BACKENDS</div><h3>ISO C11 and WASI 0.3 Backends</h3><p class=\"muted\">The compiler emits strict ISO C11 with tracked <code>abi/*.h</code> headers and WASI 0.3 modules with differential parity.</p></div>\
-<div class=\"card\"><div class=\"eyebrow\">03 &middot; SECURITY</div><h3>Contracts and Secret Opacity</h3><p class=\"muted\">Opt-in <code>requires</code> and <code>ensures</code> clauses check pure functions. <code>SN-INV-01</code> isolates <code>Secret&lt;T&gt;</code> values inside non-LTO PQC archives.</p></div>\
-<div class=\"card\"><div class=\"eyebrow\">04 &middot; DEVELOPER AND AGENT UX</div><h3>Agent-Ready Patches and LSP</h3><p class=\"muted\">Local 7B-14B models patch functions via <code>@fn:k</code> leases and JSONL diagnostics. The <code>sn-lsp</code> server adds editor support.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">01 &middot; MEMORY AND EFFECTS</div><h3>Arenas, Effects, and 10/10 Self-Host</h3><p class=\"muted\">Lexical arenas and <code>Handle&lt;T&gt;</code> slots replace lifetimes and GC. Wave 4 self-compiles <code>10/10</code> <code>prangri-core</code> kernels with zero hidden state.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">02 &middot; DUAL BACKENDS</div><h3>ISO C11 and WASI 0.3 Backends</h3><p class=\"muted\">Emits strict ISO C11 with tracked <code>abi/*.h</code> headers and WASI 0.3 modules verified by <code>sn_diff</code> (<code>[T1:SHULNI]</code> reproducers and OS-gated ASAN).</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">03 &middot; VERIFICATION &amp; SECURITY</div><h3>74-Case SMT Gate and PQC Opacity</h3><p class=\"muted\">Verifier soundness covers <code>74</code> case kinds (typed const eval and fallthrough <code>ensures</code>). <code>SN-INV-01</code> isolates secrets with RFC 8439 zeroization and Ed25519 torsion-key checks.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">04 &middot; DEVELOPER AND AGENT UX</div><h3>Positive G15 Rules and sn-lsp</h3><p class=\"muted\">Positive <code>G15</code> guide rules (<code>Run 12 14B</code> receipt) pair with <code>@fn:k</code> leases and <code>sn-lsp</code> (<code>callHierarchy</code>, <code>typeDefinition</code>, <code>implementation</code>, <code>selectionRange</code>).</p></div>\
 </div>\n\
 </section>\n\
 <section>\n\
