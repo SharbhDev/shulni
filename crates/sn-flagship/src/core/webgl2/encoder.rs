@@ -353,11 +353,77 @@ impl<W: WorldPack> FlagshipEngine<W> {
 mod tests {
     use super::*;
     use crate::core::protocol::{AudioCue, IN_LEFT};
-    use crate::world::ShulniWorld;
+    use crate::core::sim::{Match3Mutator, RunnerMutator, WorldPack};
+
+    #[derive(Clone, Copy)]
+    struct TestWorld;
+
+    impl WorldPack for TestWorld {
+        fn runner_title(self) -> &'static str {
+            "TEST"
+        }
+        fn match3_title(self) -> &'static str {
+            "TEST"
+        }
+        fn runner_mutator(self) -> RunnerMutator {
+            RunnerMutator::SwitchTracks
+        }
+        fn match3_mutator(self) -> Match3Mutator {
+            Match3Mutator::ContainmentTaint
+        }
+        fn runner_bg_fog(self) -> [f32; 3] {
+            [0.1; 3]
+        }
+        fn runner_light(self) -> [f32; 3] {
+            [1.0; 3]
+        }
+        fn runner_rail_color(self) -> [f32; 3] {
+            [0.5; 3]
+        }
+        fn runner_train_color(self) -> [f32; 3] {
+            [0.4; 3]
+        }
+        fn runner_courier_armor(self) -> [f32; 3] {
+            [0.8; 3]
+        }
+        fn runner_courier_visor(self) -> [f32; 3] {
+            [0.2, 0.9, 1.0]
+        }
+        fn runner_scarf_color(self) -> [f32; 3] {
+            [1.0, 0.4, 0.2]
+        }
+        fn runner_puddle_strength(self) -> f32 {
+            0.5
+        }
+        fn match3_grid_size(self) -> usize {
+            8
+        }
+        fn match3_gem_palette(self, _: bool) -> [[f32; 3]; 6] {
+            [[0.5; 3]; 6]
+        }
+        fn match3_board_color(self) -> [f32; 3] {
+            [0.1; 3]
+        }
+        fn match3_seal_color(self) -> [f32; 3] {
+            [0.8; 3]
+        }
+        fn match3_taint_color(self) -> [f32; 3] {
+            [0.6; 3]
+        }
+        fn runner_caption_start(self) -> &'static str {
+            "start"
+        }
+        fn match3_caption_start(self) -> &'static str {
+            "start"
+        }
+        fn runner_easter_egg_label(self) -> &'static str {
+            "egg"
+        }
+    }
 
     #[test]
     fn multi_substep_tick_fires_edge_triggered_actions_only_once() {
-        let mut eng = match FlagshipEngine::new(ShulniWorld, GAME_ID_METRO, 20_812, 960, 540, 0) {
+        let mut eng = match FlagshipEngine::new(TestWorld, GAME_ID_METRO, 20_812, 960, 540, 0) {
             Ok(e) => e,
             Err(rc) => panic!("init failed: {rc}"),
         };
