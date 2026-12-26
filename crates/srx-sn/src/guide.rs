@@ -49,7 +49,7 @@ rules:
   unit_rule: \"For -> Unit fns use an empty body or bare return; for fallible status return Result<U32, E> with Ok(0)\"
   contracts_rule: \"Put requires/ensures AFTER ! {...} and BEFORE { body } (NEVER inside { body } and NEVER as requires(...)); predicates MUST be pure expressions (no calls/methods); result binds ONLY in ensures\"
   extern_rule: \"Declare bodyless extern fn signatures; place @allow_secret only on extern fn\"
-  imports_rule: \"Import every stdlib type or fn you name by exact item path one per line (e.g. use sn_base::math::trap_add_u64); builtins (Unit, Bool, U8..U64, I8..I64, F32, F64, Str, Bytes, Option, Result, Handle, Secret, ct_eq, ArenaSlice, FrameArena, SlabPool, LockGuard) need no use\"
+  imports_rule: \"Standalone .sn files need no use; if you call a listed sn_base or sn_sys item, import its exact item path one per line (e.g. use sn_base::math::trap_add_u64); builtins (Unit, Bool, U8..U64, I8..I64, F32, F64, Str, Bytes, Option, Result, Handle, Secret, ct_eq, ArenaSlice, FrameArena, SlabPool, LockGuard) and effects (Alloc, BlockFfi, Entropy, Io, PqcKem, PqcSign, Task, Timer) need no use\"
   types_rule: \"Declare small local struct/enum/const helpers when not importing from stdlib; use Unit, [T; N], ArenaSlice, and uppercase primitives\"
   methods_rule: \"Use free functions or match; only Handle<T> has .index(), .generation(), and .is_valid()\"
   no_trap_rule: \"Mark a fn @no_trap ONLY when every callee is also @no_trap (omit @no_trap when calling extern or helper fns)\"

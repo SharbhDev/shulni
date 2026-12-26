@@ -274,6 +274,20 @@ Run 12 replaced `NEVER` lists in `STDLIB_INDEX_PREFIX` with positive-only rules 
 * **Run 12 exact diagnostic counts:** `21` `[MOD_NOT_FOUND]`, `15` `[MOD_UNRESOLVED]`, `12` `[IR_UNKNOWN_IDENT]`, `11` `[IR_UNKNOWN_TYPE]`, `9` `[SYN_EXPECTED]`, `6` `[IR_UNKNOWN_FN]`, `2` `[SN_CONTRACT_FALLBACK_TYPE]`, and `1` each of `[SYN_IDENT]`, `[SYN_EXPR]`, `[IR_CALL_ARITY]`, `[CONTRACT_UNBOUND_IDENT]`, `[CONTRACT_NOT_BOOL]`.
 * **Next step (Run 13):** Keep the positive-only `guide.rs` rules (`-66.3%` `IR_UNKNOWN_*`) and restore `"Standalone .sn files need no use"` at the front of `imports_rule`.
 
-## 17. Follow-Up Actions
+## 17. Run 13: Standalone-First Positive `imports_rule` (`14B` GBNF v6)
+
+Run 13 tested one change on top of Run 12 (`9fc9336`): it restored `"Standalone .sn files need no use"` and listed all `8` effects as no-use inside `imports_rule`. All other Run 12 positive rules, `LLAMA_GBNF` v6, and `crates/sn-xtask/src/g2.rs` stayed unchanged. All `90` trials ran on `llama-server 1.2.0` (`build 13368`) with `over_budget_turns = 0`.
+
+* **Updated exact `14B` BPE budgets (`12/12` pass):** `stdlib-index = 1,533 / 2,000` (`76.7%`), `guide:reactor = 384 / 400`, `crypto-index-slice = 174 / 260`, other guide cards `126` to `331 / 400`, `blood-guide-card = 208 / 400`.
+
+| Model / Arm (Compiler, Backend) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `shulni_with_guide_pull` (`srx-sn`, GBNF v6) | `90` | `81.11%` / `81.11%` | `34.62%` / `53.85%` | `35.56%` `[20.00%, 51.11%]` | `52.22%` `[35.56%, 68.89%]` | `40.00%` / `40.00%` | `2,780` | `1,793.0 s` |
+
+* **`+14.44 pp` rebound over Run 12:** Combined `pass@repair` rose from `37.78%` (Run 12) to **`52.22%`**, beating `14B` `constrained_rust` (`51.11%`) and matching Run 10 (`52.22%`). `compiler_pass_repair` jumped from `35.90%` to `53.85%` (`+17.95 pp`). `pqc_opacity` doubled from `20.00%` to `40.00%`.
+* **Best combined diagnostic profile on `pkg-check`:** `[MOD_NOT_FOUND]` fell `21` to `5` (`-76.2%` vs Run 12, `-68.8%` vs Run 10 `16`). `[MOD_UNRESOLVED]` fell `15` to `6` (`-60.0%` vs Run 12, `-45.5%` vs Run 10 `11`). `[IR_UNKNOWN_TYPE]` fell `18` (Run 11) and `11` (Run 12) to **`3`** (`-83.3%` vs Run 11). `Unit` value errors fell `13` to `7` to **`3`**. `[IR_CALL_ARITY]`, `[SN_INV_01]`, `[SN_MEM_02]`, `unimplemented`, `Entropy::fill`, and `Bytes::new` all hit `0`.
+* **Run 13 exact diagnostic counts:** `31` `[IR_UNKNOWN_IDENT]` (top: `10` `reactor`, `3` `ring`, `3` `arena`, `3` `Unit`), `6` `[MOD_UNRESOLVED]`, `6` `[IR_UNKNOWN_FN]`, `5` `[SYN_IDENT]`, `5` `[SYN_EXPECTED]`, `5` `[MOD_NOT_FOUND]`, `3` `[IR_UNKNOWN_TYPE]`, `3` `[GEN_UNRESOLVED_TYPE]`, `1` `[IR_BAD_METHOD]`.
+
+## 18. Follow-Up Actions
 
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
