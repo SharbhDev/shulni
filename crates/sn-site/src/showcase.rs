@@ -42,7 +42,7 @@ pub fn render_showcase_page(docs_href: &str, gates_href: &str) -> String {
 <span class=\"status-pill status-pill--accent\">0 B JS &middot; 0 B WASM &middot; Layer A CSS</span>\n\
 <h1>Morph Fidelity Showcase</h1>\n\
 <p class=\"lead\">Select a tier below to transform this page live from <code>F0</code> wireframe terminals to <code>F4</code> frosted glass with radiant orbital glow. No script runs.</p>\n\
-<div class=\"showcase-bar\" role=\"radiogroup\" aria-label=\"Showcase morph fidelity level\">\n\
+<div class=\"showcase-bar\" role=\"group\" aria-label=\"Showcase morph fidelity level\">\n\
 <span class=\"morph-thumb\" aria-hidden=\"true\"></span>\n\
 <label class=\"morph-opt\" for=\"morph-auto\" title=\"Auto adaptive fidelity\">Auto</label>\n\
 <label class=\"morph-opt\" for=\"morph-f0\" title=\"F0 Terminal\">F0</label>\n\
@@ -57,7 +57,7 @@ pub fn render_showcase_page(docs_href: &str, gates_href: &str) -> String {
 <span class=\"morph-cap morph-cap--f1\">F1 Embedded keeps static flat panels for low-power devices.</span>\n\
 <span class=\"morph-cap morph-cap--f2\">F2 Flat disables shadows and glass blur for sharp contrast.</span>\n\
 <span class=\"morph-cap morph-cap--f3\">F3 Balanced keeps subtle depth with static borders.</span>\n\
-<span class=\"morph-cap morph-cap--f4\">F4 Full unlocks frosted glass cards, specular highlights, radiant auras, and fast orbital glow.</span>\n\
+<span class=\"morph-cap morph-cap--f4\">F4 Full unlocks frosted glass cards, specular highlights, radiant auras, and a finite 280 ms settle pass.</span>\n\
 </p>\n\
 </section>\n\
 <section class=\"section\">\n\
@@ -68,7 +68,7 @@ pub fn render_showcase_page(docs_href: &str, gates_href: &str) -> String {
 <article class=\"card zone-card zone-2-demo\">\n\
 <span class=\"status-pill status-pill--info\">Zone 2 &middot; Ambient</span>\n\
 <h3>Adaptive Backdrop</h3>\n\
-<p>Scales from dashed <code>0 px</code> wireframe in <code>F0</code> to frosted specular glass and a <code>5.5 s</code> orbital glow in <code>F4</code>.</p>\n\
+<p>Scales from dashed <code>0 px</code> wireframe in <code>F0</code> to frosted specular glass and a finite <code>280 ms</code> settle pass in <code>F4</code>.</p>\n\
 </article>\n\
 <article class=\"card zone-card zone-1-demo\">\n\
 <span class=\"status-pill status-pill--warn\">Zone 1 &middot; Scrim</span>\n\

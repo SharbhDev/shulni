@@ -729,7 +729,9 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     assert!(css.contains("border: 1px dashed var(--sn-border-strong)"));
     assert!(css.contains("--sn-r-sm: 2px"));
     assert!(css.contains("color-mix(in srgb, var(--sn-panel) 84%, transparent)"));
-    assert!(css.contains("animation: orbit-beam 5.5s linear infinite"));
+    assert!(css.contains("animation: orbit-beam 280ms ease-out 1"));
+    assert!(!css.contains("orbit-beam 5.5s linear infinite"));
+    assert!(!index.contains("role=\"radiogroup\""));
     let showcase =
         fs::read_to_string(out.join("showcase/index.html")).map_err(|e| e.to_string())?;
     for needle in [
@@ -737,9 +739,11 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
         "540 Hz",
         "zone-0-demo",
         "morph-pop-link",
+        "role=\"group\"",
     ] {
         assert!(showcase.contains(needle), "missing {needle}");
     }
+    assert!(!showcase.contains("role=\"radiogroup\""));
     assert!(!showcase.to_ascii_lowercase().contains("<script"));
 
     let _ = fs::remove_dir_all(&out);

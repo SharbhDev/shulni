@@ -1162,7 +1162,7 @@ main { padding-block: var(--sn-main-pad) 4rem; }
 }
 :root:has(#morph-f4:checked) .forge-beam { box-shadow: var(--sn-shadow-lg), 0 0 46px -14px var(--sn-accent-glow); }
 :root:has(#morph-f4:checked) .forge-beam::before {
-  opacity: 1; filter: drop-shadow(0 0 14px var(--sn-accent-glow)); animation: orbit-beam 5.5s linear infinite;
+  opacity: 1; filter: drop-shadow(0 0 14px var(--sn-accent-glow)); animation: orbit-beam 280ms ease-out 1;
 }
 :root:has(#morph-f4:checked) .hero-mark,
 :root:has(#morph-f4:checked) .hero-crest { filter: drop-shadow(0 0 22px var(--sn-accent-glow)); }
