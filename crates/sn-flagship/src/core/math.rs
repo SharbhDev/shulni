@@ -48,7 +48,7 @@ impl Vec3 {
 
     pub fn normalize(self) -> Self {
         let l = self.len();
-        if l > 1e-6 {
+        if l.is_finite() && l > 1e-6 {
             self.scale(1.0 / l)
         } else {
             Self::new(0.0, 1.0, 0.0)
@@ -138,10 +138,30 @@ impl Mat4 {
     }
 
     pub fn perspective(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> Self {
-        let f = 1.0 / (fov_y_rad * 0.5).tan();
-        let nf = 1.0 / (near - far);
+        let safe_fov = if fov_y_rad.is_finite() {
+            fov_y_rad.clamp(0.05, core::f32::consts::PI - 0.05)
+        } else {
+            0.96
+        };
+        let safe_aspect = if aspect.is_finite() {
+            aspect.clamp(0.25, 8.0)
+        } else {
+            16.0 / 9.0
+        };
+        let safe_near = if near.is_finite() && near > 1e-4 {
+            near
+        } else {
+            0.1
+        };
+        let safe_far = if far.is_finite() && far > safe_near + 1e-3 {
+            far
+        } else {
+            safe_near + 100.0
+        };
+        let f = 1.0 / (safe_fov * 0.5).tan();
+        let nf = 1.0 / (safe_near - safe_far);
         Self([
-            f / aspect.max(0.25),
+            f / safe_aspect,
             0.0,
             0.0,
             0.0,
@@ -151,16 +171,28 @@ impl Mat4 {
             0.0,
             0.0,
             0.0,
-            (far + near) * nf,
+            (safe_far + safe_near) * nf,
             -1.0,
             0.0,
             0.0,
-            2.0 * far * near * nf,
+            2.0 * safe_far * safe_near * nf,
             0.0,
         ])
     }
 
     pub fn ortho(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Self {
+        if !left.is_finite()
+            || !right.is_finite()
+            || !bottom.is_finite()
+            || !top.is_finite()
+            || !near.is_finite()
+            || !far.is_finite()
+            || (right - left).abs() < 1e-6
+            || (top - bottom).abs() < 1e-6
+            || (far - near).abs() < 1e-6
+        {
+            return Self::identity();
+        }
         let lr = 1.0 / (right - left);
         let bt = 1.0 / (top - bottom);
         let nf = 1.0 / (far - near);
@@ -186,7 +218,17 @@ impl Mat4 {
 
     pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Self {
         let f = target.sub(eye).normalize();
-        let s = f.cross(up).normalize();
+        let raw_s = f.cross(up);
+        let s = if raw_s.len().is_finite() && raw_s.len() > 1e-6 {
+            raw_s.normalize()
+        } else {
+            let alt = if f.y.abs() < 0.9 {
+                Vec3::new(0.0, 1.0, 0.0)
+            } else {
+                Vec3::new(0.0, 0.0, 1.0)
+            };
+            f.cross(alt).normalize()
+        };
         let u = s.cross(f);
         Self([
             s.x,
@@ -256,7 +298,11 @@ pub fn format_utc_day(days: u32) -> String {
 /// Approximate linear-sRGB to Oklab conversion for CVD separation checks.
 pub fn srgb_to_oklab(rgb: [f32; 3]) -> [f32; 3] {
     let lin = |c: f32| {
-        let c = c.clamp(0.0, 1.0);
+        let c = if c.is_finite() {
+            c.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         if c <= 0.04045 {
             c / 12.92
         } else {
@@ -285,9 +331,53 @@ pub fn delta_e_ok(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 /// Apply Machado 2009 severe protan/deutan/tritan simulation matrix (severity 1.0).
 pub fn simulate_machado_deutan(rgb: [f32; 3]) -> [f32; 3] {
+    let clean = |v: f32| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    let r = clean(rgb[0]);
+    let g = clean(rgb[1]);
+    let b = clean(rgb[2]);
     [
-        (0.367_322 * rgb[0] + 0.860_646 * rgb[1] - 0.227_968 * rgb[2]).clamp(0.0, 1.0),
-        (0.280_085 * rgb[0] + 0.672_501 * rgb[1] + 0.047_413 * rgb[2]).clamp(0.0, 1.0),
-        (-0.011_82 * rgb[0] + 0.042_94 * rgb[1] + 0.968_881 * rgb[2]).clamp(0.0, 1.0),
+        (0.367_322 * r + 0.860_646 * g - 0.227_968 * b).clamp(0.0, 1.0),
+        (0.280_085 * r + 0.672_501 * g + 0.047_413 * b).clamp(0.0, 1.0),
+        (-0.011_82 * r + 0.042_94 * g + 0.968_881 * b).clamp(0.0, 1.0),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guards_non_finite_and_degenerate_vectors_matrices_and_colors() {
+        let inf_norm = Vec3::new(f32::INFINITY, 0.0, 0.0).normalize();
+        assert_eq!(inf_norm, Vec3::new(0.0, 1.0, 0.0));
+        let nan_norm = Vec3::new(f32::NAN, 1.0, 0.0).normalize();
+        assert_eq!(nan_norm, Vec3::new(0.0, 1.0, 0.0));
+
+        for m in [
+            Mat4::perspective(0.0, f32::INFINITY, 10.0, 10.0),
+            Mat4::perspective(f32::NAN, f32::NAN, -1.0, -2.0),
+            Mat4::ortho(1.0, 1.0, 0.0, 10.0, 0.0, 10.0),
+            Mat4::ortho(f32::NAN, 1.0, 0.0, 1.0, 0.0, 1.0),
+            Mat4::look_at(
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.0, 5.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            ),
+        ] {
+            assert!(
+                m.0.iter().all(|v| v.is_finite()),
+                "non-finite matrix entry in {m:?}"
+            );
+        }
+
+        let col = simulate_machado_deutan([f32::NAN, f32::INFINITY, -1.0]);
+        assert!(col.iter().all(|v| v.is_finite()));
+        assert!(delta_e_ok([f32::NAN, 0.5, 0.5], [0.2, 0.3, 0.4]).is_finite());
+    }
 }
