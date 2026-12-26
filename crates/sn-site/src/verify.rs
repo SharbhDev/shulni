@@ -3,8 +3,8 @@ use crate::error::SiteError;
 use flate2::Compression;
 use flate2::GzBuilder;
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -20,44 +20,7 @@ fn is_real_file(path: &Path) -> bool {
 }
 
 fn read_regular_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SiteError> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(SiteError::SecurityViolation(format!(
-            "Path '{}' must be a regular non-symlink file.",
-            path.display()
-        )));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let file = opts.open(path)?;
-    let fmeta = file.metadata()?;
-    if !fmeta.file_type().is_file() {
-        return Err(SiteError::SecurityViolation(format!(
-            "Path '{}' is not a regular file.",
-            path.display()
-        )));
-    }
-    if fmeta.len() > max_bytes {
-        return Err(SiteError::BudgetExceeded(format!(
-            "File '{}' exceeds {max_bytes} B read cap.",
-            path.display()
-        )));
-    }
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)?;
-    if (buf.len() as u64) > max_bytes {
-        return Err(SiteError::BudgetExceeded(format!(
-            "File '{}' exceeds {max_bytes} B read cap.",
-            path.display()
-        )));
-    }
-    Ok(buf)
+    crate::read_regular_capped(path, max_bytes)
 }
 
 fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, SiteError> {
@@ -297,12 +260,13 @@ pub fn verify_site_all(
             FLAGSHIP_WASM_GZIP_HARD_CAP,
         )?;
         let fcss = out_dir.join("assets/flagship.css");
-        if !fcss.is_file() {
+        if !is_real_file(&fcss) {
             return Err(SiteError::SecurityViolation(
-                "Flagship mode enabled but assets/flagship.css is missing.".to_owned(),
+                "Flagship mode enabled but assets/flagship.css is missing or not a regular file."
+                    .to_owned(),
             ));
         }
-        let gz = deterministic_gzip_len(&fs::read(&fcss)?)?;
+        let gz = deterministic_gzip_len(&read_regular_bytes_capped(&fcss, MAX_SITE_ASSET_BYTES)?)?;
         if gz > FLAGSHIP_CSS_GZIP_HARD_CAP {
             return Err(SiteError::BudgetExceeded(format!(
                 "assets/flagship.css gzip {gz} B exceeds {FLAGSHIP_CSS_GZIP_HARD_CAP} B cap."
@@ -863,12 +827,12 @@ fn verify_webfonts_and_css_urls(out_dir: &Path, css: &str) -> Result<(), SiteErr
                 )));
             }
             let target = fonts_dir.join(rel);
-            if !target.is_file() {
+            if !is_real_file(&target) {
                 return Err(SiteError::BrokenLink(format!(
-                    "CSS references missing webfont '{raw}'."
+                    "CSS references missing or non-regular webfont '{raw}'."
                 )));
             }
-            let bytes = fs::read(&target)?;
+            let bytes = read_regular_bytes_capped(&target, MAX_SITE_ASSET_BYTES)?;
             if !bytes.starts_with(b"wOFF") {
                 return Err(SiteError::SecurityViolation(format!(
                     "Webfont '{raw}' does not have WOFF 1.0 magic header."
@@ -877,28 +841,53 @@ fn verify_webfonts_and_css_urls(out_dir: &Path, css: &str) -> Result<(), SiteErr
         }
         rest = &after[end + 1..];
     }
-    if fonts_dir.is_dir() {
-        let mut total = 0u64;
-        for entry in fs::read_dir(&fonts_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("woff") {
-                let bytes = fs::read(&path)?;
-                if !bytes.starts_with(b"wOFF") {
+    match fs::symlink_metadata(&fonts_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(SiteError::SecurityViolation(format!(
+                    "Webfont directory '{}' must be a regular non-symlink directory.",
+                    fonts_dir.display()
+                )));
+            }
+            let mut total = 0u64;
+            for (seen, entry) in fs::read_dir(&fonts_dir)?.enumerate() {
+                if seen >= MAX_DIR_ENTRIES {
+                    return Err(SiteError::BudgetExceeded(format!(
+                        "Webfont directory '{}' exceeds {MAX_DIR_ENTRIES} entry cap.",
+                        fonts_dir.display()
+                    )));
+                }
+                let entry = entry?;
+                let path = entry.path();
+                let entry_meta = fs::symlink_metadata(&path)?;
+                if entry_meta.file_type().is_symlink() {
                     return Err(SiteError::SecurityViolation(format!(
-                        "Webfont '{}' does not have WOFF 1.0 magic header.",
+                        "Symlink '{}' is forbidden under assets/fonts/.",
                         path.display()
                     )));
                 }
-                total = total.saturating_add(bytes.len() as u64);
+                if entry_meta.file_type().is_file()
+                    && path.extension().and_then(|e| e.to_str()) == Some("woff")
+                {
+                    let bytes = read_regular_bytes_capped(&path, MAX_SITE_ASSET_BYTES)?;
+                    if !bytes.starts_with(b"wOFF") {
+                        return Err(SiteError::SecurityViolation(format!(
+                            "Webfont '{}' does not have WOFF 1.0 magic header.",
+                            path.display()
+                        )));
+                    }
+                    total = total.saturating_add(bytes.len() as u64);
+                }
+            }
+            if total > crate::webfont::MAX_WEBFONT_TOTAL_BYTES {
+                return Err(SiteError::BudgetExceeded(format!(
+                    "assets/fonts/ total {total} B exceeds {} B cap.",
+                    crate::webfont::MAX_WEBFONT_TOTAL_BYTES
+                )));
             }
         }
-        if total > crate::webfont::MAX_WEBFONT_TOTAL_BYTES {
-            return Err(SiteError::BudgetExceeded(format!(
-                "assets/fonts/ total {total} B exceeds {} B cap.",
-                crate::webfont::MAX_WEBFONT_TOTAL_BYTES
-            )));
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(SiteError::Io(e)),
     }
     Ok(())
 }
@@ -1011,8 +1000,14 @@ fn verify_flagship_script_tag(
     let wasm_sri = extract_attr("data-wasm-sri=\"").ok_or_else(|| {
         SiteError::SecurityViolation("Missing flagship WASM integrity.".to_owned())
     })?;
-    let expected_boot = crate::sha256_sri(&fs::read(out_dir.join(js_rel))?);
-    let expected_wasm = crate::sha256_sri(&fs::read(out_dir.join(wasm_rel))?);
+    let expected_boot = crate::sha256_sri(&read_regular_bytes_capped(
+        &out_dir.join(js_rel),
+        MAX_SITE_ASSET_BYTES,
+    )?);
+    let expected_wasm = crate::sha256_sri(&read_regular_bytes_capped(
+        &out_dir.join(wasm_rel),
+        MAX_SITE_ASSET_BYTES,
+    )?);
     if boot_sri != expected_boot {
         return Err(SiteError::SecurityViolation(format!(
             "Flagship JS SRI mismatch: HTML has '{boot_sri}', disk is '{expected_boot}'."
@@ -1578,6 +1573,16 @@ mod tests {
             assert!(read_regular_bytes_capped(&link, 64).is_err());
             let mut acc2 = WalkAcc::default();
             assert!(walk_out(&dir, &dir, 0, &mut acc2).is_err());
+
+            let real_font = dir.join("outside.woff");
+            assert!(fs::write(&real_font, b"wOFFdummy").is_ok());
+            let fonts_dir = dir.join("assets/fonts");
+            assert!(fs::create_dir_all(&fonts_dir).is_ok());
+            assert!(symlink(&real_font, fonts_dir.join("sym.woff")).is_ok());
+            assert!(
+                verify_webfonts_and_css_urls(&dir, "url('./fonts/sym.woff')").is_err(),
+                "verify_webfonts_and_css_urls must reject symlinked webfonts"
+            );
         }
         let _ = fs::remove_dir_all(&dir);
     }
