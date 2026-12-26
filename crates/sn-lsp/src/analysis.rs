@@ -922,15 +922,26 @@ pub fn code_actions_json(doc: &DocumentState, req_start_line: u32, req_end_line:
             FixKind::ContractChange => "contract-change",
             FixKind::StaleHandle => "stale-handle",
         };
-        let title = format!(
-            "[{}] {} ({})",
-            item.code,
-            inspect::scrub_secret_text(&item.action),
-            kind_label
-        );
+        let scrubbed_action = inspect::scrub_secret_text(&item.action);
+        let scrubbed_msg = inspect::scrub_secret_text(&item.message);
+        let title = format!("[{}] {} ({})", item.code, scrubbed_action, kind_label);
         let mut entries = vec![
             ("title", Json::s(title)),
             ("kind", Json::s("quickfix")),
+            ("isPreferred", Json::Bool(item.fix_kind.auto_fixable())),
+            (
+                "data",
+                Json::obj([
+                    ("fixKind", Json::s(kind_label)),
+                    ("autoFixable", Json::Bool(item.fix_kind.auto_fixable())),
+                    (
+                        "requiresHumanApproval",
+                        Json::Bool(item.fix_kind.requires_human_approval()),
+                    ),
+                    ("code", Json::s(inspect::scrub_secret_text(&item.code))),
+                    ("handle", Json::s(inspect::scrub_secret_text(&item.handle))),
+                ]),
+            ),
             (
                 "diagnostics",
                 Json::Array(vec![Json::obj([
@@ -946,30 +957,125 @@ pub fn code_actions_json(doc: &DocumentState, req_start_line: u32, req_end_line:
                     ("severity", Json::Number(1)),
                     ("code", Json::s(item.code.clone())),
                     ("source", Json::s("srx-sn")),
-                    (
-                        "message",
-                        Json::s(inspect::scrub_secret_text(&item.message)),
-                    ),
+                    ("message", Json::s(scrubbed_msg)),
                 ])]),
             ),
         ];
-        if item.code == "SN_IR_01"
-            && let Some((il, ic)) =
-                missing_effect_insert_pos(&doc.text, item_line as usize, doc.position_encoding)
-        {
-            let mut changes_map = std::collections::BTreeMap::new();
-            changes_map.insert(
-                doc.uri.clone(),
-                Json::Array(vec![Json::obj([
-                    ("range", lsp_range_json(il, ic, il, ic)),
-                    ("newText", Json::s(" ! {}")),
-                ])]),
-            );
-            entries.push(("edit", Json::obj([("changes", Json::Object(changes_map))])));
+        if let Some(edit) = build_fix_workspace_edit(doc, item, item_line as usize) {
+            entries.push(("edit", edit));
         }
         actions.push(Json::obj(entries));
     }
     Json::Array(actions)
+}
+
+fn build_fix_workspace_edit(
+    doc: &DocumentState,
+    item: &RepairItem,
+    item_line: usize,
+) -> Option<Json> {
+    let text_edit = match item.fix_kind {
+        FixKind::Mechanical if item.code == "FMT_DRIFT" => {
+            if let Some(ast) = &doc.ast {
+                let formatted = frontend::format_module(ast);
+                let (end_line, end_char) = document_end_position(&doc.text, doc.position_encoding);
+                Json::obj([
+                    ("range", lsp_range_json(0, 0, end_line, end_char)),
+                    ("newText", Json::s(formatted)),
+                ])
+            } else {
+                build_comment_scaffold_edit(doc, item, item_line, "mechanical")
+            }
+        }
+        FixKind::Mechanical if item.code == "SN_IR_01" => {
+            if let Some((il, ic)) =
+                missing_effect_insert_pos(&doc.text, item_line, doc.position_encoding)
+            {
+                Json::obj([
+                    ("range", lsp_range_json(il, ic, il, ic)),
+                    ("newText", Json::s(" ! {}")),
+                ])
+            } else {
+                build_comment_scaffold_edit(doc, item, item_line, "mechanical")
+            }
+        }
+        FixKind::Mechanical => build_comment_scaffold_edit(doc, item, item_line, "mechanical"),
+        FixKind::SignatureWidening => {
+            build_comment_scaffold_edit(doc, item, item_line, "signature-widening")
+        }
+        FixKind::CapabilityChange => {
+            build_comment_scaffold_edit(doc, item, item_line, "capability-change")
+        }
+        FixKind::SplitRequired => {
+            build_comment_scaffold_edit(doc, item, item_line, "split-required")
+        }
+        FixKind::PqcUnsafe => build_comment_scaffold_edit(doc, item, item_line, "pqc-unsafe"),
+        FixKind::ContractChange => {
+            build_comment_scaffold_edit(doc, item, item_line, "contract-change")
+        }
+        FixKind::StaleHandle => build_comment_scaffold_edit(doc, item, item_line, "stale-handle"),
+    };
+    let mut changes_map = std::collections::BTreeMap::new();
+    changes_map.insert(doc.uri.clone(), Json::Array(vec![text_edit]));
+    Some(Json::obj([("changes", Json::Object(changes_map))]))
+}
+
+fn build_comment_scaffold_edit(
+    doc: &DocumentState,
+    item: &RepairItem,
+    item_line: usize,
+    kind_label: &str,
+) -> Json {
+    let line_count = doc.text.lines().count();
+    let target_line = if line_count == 0 {
+        0
+    } else {
+        item_line.min(line_count.saturating_sub(1))
+    };
+    let indent: String = doc
+        .text
+        .lines()
+        .nth(target_line)
+        .map(|l| {
+            l.chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+    let code = inspect::scrub_secret_text(&item.code);
+    let action = inspect::scrub_secret_text(&item.action);
+    let fn_or_handle = if item.fn_name.is_empty() {
+        inspect::scrub_secret_text(&item.handle)
+    } else {
+        inspect::scrub_secret_text(&item.fn_name)
+    };
+    let handle = inspect::scrub_secret_text(&item.handle);
+    let comment = match item.fix_kind {
+        FixKind::Mechanical => format!("{indent}// srx-sn({kind_label}, {code}): {action}\n"),
+        FixKind::SignatureWidening => format!(
+            "{indent}// srx-sn({kind_label}, human-review, {code}): review widened signature for {fn_or_handle}\n"
+        ),
+        FixKind::CapabilityChange => format!(
+            "{indent}// srx-sn({kind_label}, human-review, {code}): review required capability/effect grant\n"
+        ),
+        FixKind::SplitRequired => format!(
+            "{indent}// srx-sn({kind_label}, human-review, {code}): split edit batch before applying\n"
+        ),
+        FixKind::PqcUnsafe => format!(
+            "{indent}// srx-sn({kind_label}, fail-closed, {code}): replace with approved PQC or stack-scoped Secret<T> primitive\n"
+        ),
+        FixKind::ContractChange => format!(
+            "{indent}// srx-sn({kind_label}, human-review, {code}): verify requires/ensures contract invariant\n"
+        ),
+        FixKind::StaleHandle => format!(
+            "{indent}// srx-sn({kind_label}, {code}): refresh CAS handle {handle} before re-applying\n"
+        ),
+    };
+    let line_u32 = u32::try_from(target_line).unwrap_or(0);
+    Json::obj([
+        ("range", lsp_range_json(line_u32, 0, line_u32, 0)),
+        ("newText", Json::s(comment)),
+    ])
 }
 
 fn missing_effect_insert_pos(

@@ -471,6 +471,133 @@ pub fn bad_secret(k: Secret<U64>) -> U64 ! {{}} {{
         }),
         "expected SN_IR_01 quickfix with WorkspaceEdit, got: {actions:?}"
     );
+    assert!(
+        actions.iter().all(|a| {
+            a.get("edit")
+                .and_then(|e| e.get("changes"))
+                .and_then(|c| c.get(uri))
+                .and_then(Json::as_array)
+                .is_some_and(|edits| !edits.is_empty())
+        }),
+        "expected every quickfix code action to carry a WorkspaceEdit, got: {actions:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn lsp_code_actions_emit_workspace_edits_for_all_7_fix_kinds() -> Result<(), String> {
+    use sn_lsp::analysis::{DocumentState, code_actions_json};
+    use sn_lsp::text_pos::PositionEncoding;
+    use srx_sn::frontend::FixKind;
+    use srx_sn::inspect::RepairItem;
+
+    let uri = "file:///workspace/all_kinds.sn";
+    let secret = "SRX-PQC-SK1:neverleak999";
+    let text = "pub fn demo() -> U64 ! {} {\n    0\n}\n";
+    let cases = [
+        (FixKind::Mechanical, "MECH_01", true, false, "mechanical"),
+        (
+            FixKind::SignatureWidening,
+            "SIG_01",
+            false,
+            true,
+            "signature-widening",
+        ),
+        (
+            FixKind::CapabilityChange,
+            "CAP_01",
+            false,
+            true,
+            "capability-change",
+        ),
+        (
+            FixKind::SplitRequired,
+            "SPLIT_01",
+            false,
+            false,
+            "split-required",
+        ),
+        (FixKind::PqcUnsafe, "PQC_01", false, true, "pqc-unsafe"),
+        (
+            FixKind::ContractChange,
+            "CTR_01",
+            false,
+            true,
+            "contract-change",
+        ),
+        (FixKind::StaleHandle, "CAS_01", false, false, "stale-handle"),
+    ];
+    let repair_items: Vec<RepairItem> = cases
+        .iter()
+        .map(|(fix_kind, code, _, _, _)| RepairItem {
+            code: (*code).to_owned(),
+            line: 2,
+            col: 5,
+            fn_name: "demo".to_owned(),
+            handle: "@fn:0".to_owned(),
+            fix_kind: *fix_kind,
+            action: format!("repair {secret}"),
+            message: format!("detail {secret}"),
+            edits: Vec::new(),
+        })
+        .collect();
+    let doc = DocumentState {
+        uri: uri.to_owned(),
+        path: "/workspace/all_kinds.sn".to_owned(),
+        version: 1,
+        text: text.to_owned(),
+        content_hash: String::new(),
+        ast: None,
+        ir: None,
+        diagnostics: Vec::new(),
+        repair_items,
+        position_encoding: PositionEncoding::Utf16,
+    };
+    let rendered = code_actions_json(&doc, 0, 10);
+    let raw = json::to_json_string(&rendered);
+    assert!(
+        !raw.contains(secret),
+        "K-INV-12 violation in 7-kind codeAction output: {raw}"
+    );
+    let actions = rendered
+        .as_array()
+        .ok_or("expected array of code actions")?;
+    assert_eq!(actions.len(), 7);
+    for (action, (_, code, want_auto, want_human, want_label)) in actions.iter().zip(cases.iter()) {
+        assert_eq!(
+            action.get("isPreferred").and_then(Json::as_bool),
+            Some(*want_auto),
+            "isPreferred mismatch for {code}"
+        );
+        let data = action.get("data").ok_or("missing data metadata")?;
+        assert_eq!(
+            data.get("fixKind").and_then(Json::as_str),
+            Some(*want_label)
+        );
+        assert_eq!(
+            data.get("autoFixable").and_then(Json::as_bool),
+            Some(*want_auto)
+        );
+        assert_eq!(
+            data.get("requiresHumanApproval").and_then(Json::as_bool),
+            Some(*want_human)
+        );
+        let edits = action
+            .get("edit")
+            .and_then(|e| e.get("changes"))
+            .and_then(|c| c.get(uri))
+            .and_then(Json::as_array)
+            .ok_or("missing edit.changes array")?;
+        assert_eq!(edits.len(), 1, "expected 1 edit for {code}");
+        let new_text = edits[0]
+            .get("newText")
+            .and_then(Json::as_str)
+            .ok_or("missing newText")?;
+        assert!(
+            new_text.contains(want_label) && new_text.contains("    // srx-sn("),
+            "unexpected scaffold for {code}: {new_text:?}"
+        );
+    }
     Ok(())
 }
 
