@@ -151,6 +151,12 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, io::E
             "path must be a regular non-symlink file",
         ));
     }
+    if meta.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("file exceeds {max_bytes} byte limit"),
+        ));
+    }
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -165,6 +171,16 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, io::E
             io::ErrorKind::InvalidInput,
             "path is not a regular file",
         ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != fmeta.dev() || meta.ino() != fmeta.ino() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "file changed identity while opening",
+            ));
+        }
     }
     if fmeta.len() > max_bytes {
         return Err(io::Error::new(
@@ -191,6 +207,13 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    let pmeta = fs::symlink_metadata(parent)?;
+    if pmeta.file_type().is_symlink() || !pmeta.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "output parent directory must be a regular non-symlink directory",
+        ));
+    }
     let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("sn");
     let pid = std::process::id();
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -204,6 +227,22 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
         opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
     }
     let mut file = opts.open(&tmp)?;
+    let fmeta = match file.metadata() {
+        Ok(m) => m,
+        Err(err) => {
+            drop(file);
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+    };
+    if !fmeta.file_type().is_file() {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "temp output file is not a regular file",
+        ));
+    }
     if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         drop(file);
         let _ = fs::remove_file(&tmp);
@@ -350,18 +389,17 @@ fn parse_diag_cap_flag(
     }
 }
 
-fn write_atomic_sibling(path: &Path, content: &str) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let tmp = parent.join(format!(".{fname}.fix.tmp.{}", std::process::id()));
-    fs::write(&tmp, content).map_err(|e| format!("Failed writing '{}': {e}", tmp.display()))?;
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("Failed replacing '{}': {e}", path.display())
-    })
+fn format_fix_json_line(
+    path_str: &str,
+    applied: usize,
+    skipped: usize,
+    changed: bool,
+    dry_run: bool,
+) -> String {
+    let escaped = inspect::json_escape(&inspect::scrub_secret_text(path_str));
+    format!(
+        "{{\"file\":\"{escaped}\",\"applied\":{applied},\"skipped\":{skipped},\"changed\":{changed},\"dry_run\":{dry_run}}}"
+    )
 }
 
 fn cmd_fix(args: &[String]) -> Result<(), (u8, String)> {
@@ -382,19 +420,31 @@ fn cmd_fix(args: &[String]) -> Result<(), (u8, String)> {
         return Err((3, "fix requires at least one .sn path.".to_owned()));
     }
     for path in paths {
-        let src = fs::read_to_string(&path)
-            .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
+        let src = read_regular_utf8_capped(&path, MAX_SN_FILE_BYTES).map_err(|e| {
+            (
+                3,
+                inspect::scrub_secret_text(&format!("Failed reading '{}': {e}", path.display())),
+            )
+        })?;
         let path_str = path.display().to_string();
         let (updated, applied, skipped) =
             inspect::apply_mechanical_fixes(&path_str, &src).map_err(|e| (1, e))?;
         let changed = updated != src;
         if changed && !dry_run {
-            write_atomic_sibling(&path, &updated).map_err(|e| (3, e))?;
+            write_atomic_nofollow(&path, updated.as_bytes()).map_err(|e| {
+                (
+                    3,
+                    inspect::scrub_secret_text(&format!(
+                        "Failed writing '{}': {e}",
+                        path.display()
+                    )),
+                )
+            })?;
         }
         if json {
-            let escaped = path_str.replace('\\', "\\\\").replace('"', "\\\"");
             println!(
-                "{{\"file\":\"{escaped}\",\"applied\":{applied},\"skipped\":{skipped},\"changed\":{changed},\"dry_run\":{dry_run}}}"
+                "{}",
+                format_fix_json_line(&path_str, applied, skipped, changed, dry_run)
             );
         } else if changed {
             let verb = if dry_run { "Would apply" } else { "Applied" };
@@ -2272,7 +2322,31 @@ mod io_hardening_tests {
             assert!(symlink(&file, &link).is_ok());
             assert!(read_regular_utf8_capped(&link, 128).is_err());
             assert!(write_atomic_nofollow(&link, b"nope").is_err());
+            assert!(cmd_fix(&[link.display().to_string()]).is_err());
+
+            let link_dir = dir.join("link_dir");
+            assert!(symlink(&dir, &link_dir).is_ok());
+            assert!(write_atomic_nofollow(&link_dir.join("new.sn"), b"nope").is_err());
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fix_json_line_escapes_controls_and_scrubs_secrets() {
+        let raw = "dir\\a\"b\nc\rd\u{202E}ghp_1234567890abcdefghijklmnop.sn";
+        let line = format_fix_json_line(raw, 2, 1, true, false);
+        assert!(
+            !line.contains("ghp_1234567890abcdefghijklmnop"),
+            "secret leaked: {line}"
+        );
+        assert!(line.contains("[REDACTED"), "missing redaction: {line}");
+        assert!(!line.contains('\n'), "raw newline leaked: {line}");
+        assert!(!line.contains('\r'), "raw CR leaked: {line}");
+        assert!(!line.contains('\u{202E}'), "raw BiDi char leaked: {line}");
+        assert!(line.contains("\\\\"), "missing escaped backslash: {line}");
+        assert!(line.contains("\\\""), "missing escaped quote: {line}");
+        assert!(line.contains("\\n"), "missing escaped newline: {line}");
+        assert!(line.contains("\\r"), "missing escaped CR: {line}");
+        assert!(line.contains("\\u202e"), "missing escaped BiDi: {line}");
     }
 }

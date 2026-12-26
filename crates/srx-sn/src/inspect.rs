@@ -119,7 +119,8 @@ fn is_invisible_or_bidi(ch: char) -> bool {
     )
 }
 
-fn json_escape(input: &str) -> String {
+/// Escapes a string for JSON output, including C0, DEL, C1, BiDi, line separators, and Unicode Tag characters.
+pub fn json_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {
