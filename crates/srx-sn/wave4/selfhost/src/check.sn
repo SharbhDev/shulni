@@ -8,11 +8,13 @@ use lex::TK_PERCENT
 use lex::TK_SHL
 use lex::TK_SHR
 use lex::TK_SLASH
+use lex::is_result_binding_ident
 use parse::AstBuf
 use parse::CALL_ARG_CAP
 use parse::CONST_CAP
 use parse::ENUM_CAP
 use parse::ERR_PARSE_CAP
+use parse::ERR_PARSE_SYNTAX
 use parse::EXPR_CAP
 use parse::EX_ARR_LIT
 use parse::EX_ARR_REPEAT
@@ -68,6 +70,7 @@ use parse::VARIANT_CAP
 use parse::WRAP_NONE
 use parse::WRAP_OPTION
 use parse::WRAP_RESULT
+use parse::WRAP_SECRET
 
 pub const ERR_PUB_SEAM_INCOMPLETE: U32 = 20
 
@@ -112,6 +115,8 @@ pub const ERR_VOID_RETURN_VAL: U32 = 39
 pub const ERR_EXTERN_NO_TRAP_UNTRUSTED: U32 = 40
 
 pub const ERR_CRYPTO_LEAF_C11: U32 = 41
+
+pub const ERR_SECRET_LEAK: U32 = 42
 
 fn var_ref_kind(ln_arr: &[U32; 64], h_arr: &[U64; 64], ref_arr: &[U32; 64], cnt: U32, ln: U32, h: U64) -> U32 {
     let lim: U32 = if cnt > 64 {
@@ -911,7 +916,78 @@ fn intern_gf(a: &mut AstBuf, fi: U32, ty_st: U32, ty_ln: U32, ty_h: U64, n: U32)
     ni
 }
 
-fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vety: &[U32; 64], varr: &[U32; 64], vref: &[U32; 64], vwrap: &[U32; 64], vgs: &[U32; 64], vcnt: U32, reach_lo: &mut [U64; 128], reach_hi: &mut [U64; 128]) -> U32 {
+fn expr_uses_secret(a: &AstBuf, m: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], vwrap: &[U32; 64], vcnt: U32) -> Bool {
+    let stk: [U32; 64] = [0; 64]
+    let sp: U32 = 1
+    stk[0] = root
+    while sp > 0 {
+        sp -= 1
+        let id: U32 = stk[sp & 63] % EXPR_CAP
+        let k = a.ex_kind[id]
+        if k == EX_VAR {
+            if var_wrap_ty(vln, vh, vwrap, vcnt, a.ex_name_ln[id], a.ex_name_h[id]) == WRAP_SECRET {
+                return true
+            }
+        } else {
+            if k == EX_CALL && a.ex_op[id] != 1 {
+                let cal: U32 = 255
+                if a.ex_op[id] == 2 {
+                    let tm = find_mod(a, a.ex_rhs[id], a.ex_val[id])
+                    if tm != 255 {
+                        cal = find_fn_in_mod(a, tm, a.ex_name_ln[id], a.ex_name_h[id])
+                    }
+                } else {
+                    cal = resolve_fn(a, m, a.ex_name_ln[id], a.ex_name_h[id])
+                }
+                if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] == WRAP_SECRET {
+                    return true
+                }
+            } else {
+                if k == EX_BIN || k == EX_INDEX {
+                    if sp + 2 <= 64 {
+                        stk[sp] = a.ex_lhs[id]
+                        stk[sp + 1] = a.ex_rhs[id]
+                        sp += 2
+                    }
+                } else {
+                    if k == EX_UNARY || k == EX_BORROW || k == EX_FIELD || k == EX_TRY || k == EX_WRAP {
+                        if sp < 64 {
+                            stk[sp] = a.ex_lhs[id]
+                            sp += 1
+                        }
+                    } else {
+                        if k == EX_IF {
+                            if sp + 3 <= 64 {
+                                stk[sp] = a.ex_lhs[id]
+                                stk[sp + 1] = a.ex_rhs[id]
+                                stk[sp + 2] = a.ex_argc[id]
+                                sp += 3
+                            }
+                        } else {
+                            if k == EX_MATCH {
+                                if sp < 64 {
+                                    stk[sp] = a.ex_lhs[id]
+                                    sp += 1
+                                }
+                                let mst = a.ex_rhs[id]
+                                let mac = a.ex_argc[id]
+                                let mi: U32 = 0
+                                while mi < mac && sp < 64 {
+                                    stk[sp] = a.ma_expr[(mst + mi) % MATCH_ARM_CAP]
+                                    sp += 1
+                                    mi += 1
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vety: &[U32; 64], varr: &[U32; 64], vref: &[U32; 64], vwrap: &[U32; 64], vgs: &[U32; 64], vcnt: U32, reach: &mut [U64; 1024]) -> U32 {
     let stack: [U32; 256] = [0; 256]
     let stk_bln: [U32; 256] = [0; 256]
     let stk_bh: [U64; 256] = [0; 256]
@@ -968,6 +1044,9 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             continue
         }
         if k == EX_IF {
+            if expr_uses_secret(a, cur_mod, a.ex_lhs[idx], vln, vh, vwrap, vcnt) {
+                return ERR_SECRET_LEAK
+            }
             if sp + 3 <= 256 {
                 stack[sp] = a.ex_argc[idx]
                 stk_bln[sp] = cur_bln
@@ -1081,6 +1160,9 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             if !ok_arr {
                 return ERR_INDEX_NOT_ARRAY
             }
+            if expr_uses_secret(a, cur_mod, a.ex_rhs[idx], vln, vh, vwrap, vcnt) {
+                return ERR_SECRET_LEAK
+            }
             if sp + 2 <= 256 {
                 stack[sp] = base
                 stk_bln[sp] = cur_bln
@@ -1094,6 +1176,9 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
         }
         if k == EX_MATCH {
             let scrut = a.ex_lhs[idx]
+            if expr_uses_secret(a, cur_mod, scrut, vln, vh, vwrap, vcnt) {
+                return ERR_SECRET_LEAK
+            }
             let arm_st = a.ex_rhs[idx]
             let ac = a.ex_argc[idx]
             if sp < 256 {
@@ -1150,7 +1235,11 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                                 return ERR_UNKNOWN_ENUM
                             }
                             if pk == PAT_ENUM {
-                                let pei = resolve_enum(a, cur_mod, a.ma_en_ln[gi], a.ma_en_h[gi])
+                                let pei: U32 = if a.ma_en_ln[gi] == 0 {
+                                    resolve_unqualified_variant_enum(a, cur_mod, a.ma_va_ln[gi], a.ma_pat_val[gi])
+                                } else {
+                                    resolve_enum(a, cur_mod, a.ma_en_ln[gi], a.ma_en_h[gi])
+                                }
                                 if pei == 255 || sei != 255 && pei != sei {
                                     return ERR_UNKNOWN_ENUM
                                 }
@@ -1331,14 +1420,11 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 return ERR_EFFECT_LEAK
             }
             let one: U64 = 1
-            if callee < 64 {
-                let rbit: U64 = one << callee
-                reach_lo[fi] = reach_lo[fi] | rbit
-            } else {
-                if callee < 128 {
-                    let rbit: U64 = one << callee - 64
-                    reach_hi[fi] = reach_hi[fi] | rbit
-                }
+            if fi < 256 && callee < 256 {
+                let rw: U32 = callee / 64
+                let rbit: U64 = one << callee % 64
+                let rslot: U32 = (fi * 4 + rw) % 1024
+                reach[rslot] = reach[rslot] | rbit
             }
             let ac = a.ex_argc[idx]
             let ca_st = a.ex_lhs[idx]
@@ -1558,13 +1644,37 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
         }
         ik += 1
     }
-    let reach_lo: [U64; 128] = [0; 128]
-    let reach_hi: [U64; 128] = [0; 128]
+    let sci: U32 = 0
+    while sci < a.cn_count {
+        if a.cn_is_secret[sci % CONST_CAP] {
+            return ERR_SECRET_LEAK
+        }
+        sci += 1
+    }
+    let sfi_chk: U32 = 0
+    while sfi_chk < a.sf_count {
+        if a.sf_is_secret[sfi_chk % FIELD_CAP] {
+            return ERR_SECRET_LEAK
+        }
+        sfi_chk += 1
+    }
+    let reach: [U64; 1024] = [0; 1024]
     let fi: U32 = 0
     while fi < a.fn_count {
         let cur_mod = a.fn_mod[fi]
         if a.fn_is_crypto_leaf[fi] {
             return ERR_CRYPTO_LEAF_C11
+        }
+        let uses_secret: Bool = a.fn_ret_wrap[fi] == WRAP_SECRET
+        let spi: U32 = 0
+        while spi < a.fn_p_cnt[fi] {
+            if a.p_wrap[(a.fn_p_st[fi] + spi) % PARAM_CAP] == WRAP_SECRET {
+                uses_secret = true
+            }
+            spi += 1
+        }
+        if uses_secret && !a.fn_is_allow_secret[fi] {
+            return ERR_SECRET_LEAK
         }
         if a.fn_is_extern[fi] {
             if a.fn_is_no_trap[fi] && !a.fn_is_trusted_extern[fi] {
@@ -1626,20 +1736,72 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
             }
             pi += 1
         }
+        let has_ens: Bool = false
+        let eri: U32 = 0
+        while eri < a.fn_req_cnt[fi] {
+            if a.req_is_ensures[(a.fn_req_st[fi] + eri) % REQ_CAP] {
+                has_ens = true
+            }
+            eri += 1
+        }
+        if has_ens {
+            let rpi: U32 = 0
+            while rpi < a.fn_p_cnt[fi] {
+                let rgp: U32 = (a.fn_p_st[fi] + rpi) % PARAM_CAP
+                if is_result_binding_ident(a.p_name_ln[rgp], a.p_name_h[rgp]) {
+                    return ERR_PARSE_SYNTAX
+                }
+                rpi += 1
+            }
+        }
         let ri: U32 = 0
         while ri < a.fn_req_cnt[fi] {
             let gr = a.fn_req_st[fi] + ri
             if a.fn_is_no_trap[fi] && !a.req_has_else[gr] {
                 return ERR_NO_TRAP_REQUIRES_ELSE
             }
-            let rce = check_expr(a, fi, a.req_cond[gr], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
-            if rce != 0 {
-                return rce
-            }
-            if a.req_has_else[gr] {
-                let ree = check_expr(a, fi, a.req_else[gr], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
-                if ree != 0 {
-                    return ree
+            if a.req_is_ensures[gr] {
+                let saved_vcnt = vcnt
+                if vcnt < 64 {
+                    vln[vcnt] = 6
+                    vh[vcnt] = 4428066864801
+                    if a.fn_ret_wrap[fi] == WRAP_NONE && a.fn_ret_ty_ln[fi] > 0 {
+                        vsty[vcnt] = resolve_struct(a, cur_mod, a.fn_ret_ty_ln[fi], a.fn_ret_ty_h[fi])
+                        vety[vcnt] = resolve_enum(a, cur_mod, a.fn_ret_ty_ln[fi], a.fn_ret_ty_h[fi])
+                    } else {
+                        vsty[vcnt] = 255
+                        vety[vcnt] = 255
+                    }
+                    varr[vcnt] = 0
+                    vref[vcnt] = 0
+                    vwrap[vcnt] = a.fn_ret_wrap[fi]
+                    vgs[vcnt] = 255
+                    vcnt += 1
+                }
+                if expr_uses_secret(a, cur_mod, a.req_cond[gr], &vln, &vh, &vwrap, vcnt) {
+                    return ERR_SECRET_LEAK
+                }
+                let rce = check_expr(a, fi, a.req_cond[gr], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach)
+                if rce != 0 {
+                    return rce
+                }
+                vcnt = saved_vcnt
+            } else {
+                if expr_uses_secret(a, cur_mod, a.req_cond[gr], &vln, &vh, &vwrap, vcnt) {
+                    return ERR_SECRET_LEAK
+                }
+                let rce = check_expr(a, fi, a.req_cond[gr], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach)
+                if rce != 0 {
+                    return rce
+                }
+                if a.req_has_else[gr] {
+                    if expr_uses_secret(a, cur_mod, a.req_else[gr], &vln, &vh, &vwrap, vcnt) {
+                        return ERR_SECRET_LEAK
+                    }
+                    let ree = check_expr(a, fi, a.req_else[gr], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach)
+                    if ree != 0 {
+                        return ree
+                    }
                 }
             }
             ri += 1
@@ -1666,11 +1828,14 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                 if a.sf_arr_len[a.sd_f_st[bsi] + sfi] == 0 {
                     return ERR_INDEX_NOT_ARRAY
                 }
-                let ie = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
+                if expr_uses_secret(a, cur_mod, a.st_expr[gs], &vln, &vh, &vwrap, vcnt) {
+                    return ERR_SECRET_LEAK
+                }
+                let ie = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach)
                 if ie != 0 {
                     return ie
                 }
-                let re = check_expr(a, fi, a.st_expr2[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
+                let re = check_expr(a, fi, a.st_expr2[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach)
                 if re != 0 {
                     return re
                 }
@@ -1686,7 +1851,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                     if a.fn_ret_is_unit[fi] {
                         return ERR_VOID_RETURN_VAL
                     }
-                    let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
+                    let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach)
                     if err != 0 {
                         return err
                     }
@@ -1695,7 +1860,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                 continue
             }
             if sk == ST_LET {
-                let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
+                let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach)
                 if err != 0 {
                     return err
                 }
@@ -1835,7 +2000,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                     if find_struct_field(a, bsi, a.st_ty_ln[gs], a.st_ty_h[gs]) == 255 {
                         return ERR_UNKNOWN_FIELD
                     }
-                    let fe = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
+                    let fe = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach)
                     if fe != 0 {
                         return fe
                     }
@@ -1850,11 +2015,14 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                         if var_arr_len(&vln, &vh, &varr, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) == 0 {
                             return ERR_INDEX_NOT_ARRAY
                         }
-                        let ie = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
+                        if expr_uses_secret(a, cur_mod, a.st_expr[gs], &vln, &vh, &vwrap, vcnt) {
+                            return ERR_SECRET_LEAK
+                        }
+                        let ie = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach)
                         if ie != 0 {
                             return ie
                         }
-                        let re = check_expr(a, fi, a.st_expr2[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
+                        let re = check_expr(a, fi, a.st_expr2[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach)
                         if re != 0 {
                             return re
                         }
@@ -1863,17 +2031,17 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                             if !var_defined(&vln, &vh, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) {
                                 return ERR_UNDEF_VAR
                             }
-                            let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
+                            let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach)
                             if err != 0 {
                                 return err
                             }
                         } else {
                             if sk == ST_FOR_START {
-                                let lo_err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
+                                let lo_err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach)
                                 if lo_err != 0 {
                                     return lo_err
                                 }
-                                let hi_err = check_expr(a, fi, a.st_expr2[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
+                                let hi_err = check_expr(a, fi, a.st_expr2[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach)
                                 if hi_err != 0 {
                                     return hi_err
                                 }
@@ -1904,7 +2072,10 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                                     loop_depth += 1
                                 } else {
                                     if sk == ST_WHILE_START {
-                                        let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
+                                        if expr_uses_secret(a, cur_mod, a.st_expr[gs], &vln, &vh, &vwrap, vcnt) {
+                                            return ERR_SECRET_LEAK
+                                        }
+                                        let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach)
                                         if err != 0 {
                                             return err
                                         }
@@ -1916,7 +2087,10 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                                         loop_depth += 1
                                     } else {
                                         if sk == ST_IF_START {
-                                            let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
+                                            if expr_uses_secret(a, cur_mod, a.st_expr[gs], &vln, &vh, &vwrap, vcnt) {
+                                                return ERR_SECRET_LEAK
+                                            }
+                                            let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach)
                                             if err != 0 {
                                                 return err
                                             }
@@ -1932,7 +2106,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                                                 }
                                             } else {
                                                 if sk == ST_RETURN || sk == ST_CALL {
-                                                    let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach_lo, &mut reach_hi)
+                                                    let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, &mut reach)
                                                     if err != 0 {
                                                         return err
                                                     }
@@ -2167,20 +2341,19 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
     }
     let one: U64 = 1
     let k: U32 = 0
-    while k < a.fn_count && k < 128 {
+    while k < a.fn_count && k < 256 {
+        let kw: U32 = k / 64
+        let kb: U64 = one << k % 64
+        let kbase: U32 = k * 4
         let i: U32 = 0
-        while i < a.fn_count && i < 128 {
-            if k < 64 {
-                let kb: U64 = one << k
-                if reach_lo[i] & kb != 0 {
-                    reach_lo[i] = reach_lo[i] | reach_lo[k]
-                    reach_hi[i] = reach_hi[i] | reach_hi[k]
-                }
-            } else {
-                let kb: U64 = one << k - 64
-                if reach_hi[i] & kb != 0 {
-                    reach_lo[i] = reach_lo[i] | reach_lo[k]
-                    reach_hi[i] = reach_hi[i] | reach_hi[k]
+        while i < a.fn_count && i < 256 {
+            let ibase: U32 = i * 4
+            if reach[(ibase + kw) % 1024] & kb != 0 {
+                let w: U32 = 0
+                while w < 4 {
+                    let dst: U32 = (ibase + w) % 1024
+                    reach[dst] = reach[dst] | reach[(kbase + w) % 1024]
+                    w += 1
                 }
             }
             i += 1
@@ -2188,17 +2361,11 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
         k += 1
     }
     let ci: U32 = 0
-    while ci < a.fn_count && ci < 128 {
-        if ci < 64 {
-            let self_bit: U64 = one << ci
-            if reach_lo[ci] & self_bit != 0 && a.fn_eff_mask[ci] != 0 {
-                return ERR_EFFECT_RECURSION
-            }
-        } else {
-            let self_bit: U64 = one << ci - 64
-            if reach_hi[ci] & self_bit != 0 && a.fn_eff_mask[ci] != 0 {
-                return ERR_EFFECT_RECURSION
-            }
+    while ci < a.fn_count && ci < 256 {
+        let self_bit: U64 = one << ci % 64
+        let cslot: U32 = (ci * 4 + ci / 64) % 1024
+        if reach[cslot] & self_bit != 0 && a.fn_eff_mask[ci] != 0 {
+            return ERR_EFFECT_RECURSION
         }
         ci += 1
     }

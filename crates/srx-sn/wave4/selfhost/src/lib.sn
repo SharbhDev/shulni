@@ -13,6 +13,7 @@ pub use check::ERR_NON_EXHAUSTIVE_MATCH
 pub use check::ERR_NO_TRAP_OP
 pub use check::ERR_NO_TRAP_REQUIRES_ELSE
 pub use check::ERR_PUB_SEAM_INCOMPLETE
+pub use check::ERR_SECRET_LEAK
 pub use check::ERR_TRY_RET_MISMATCH
 pub use check::ERR_UNDEF_FN
 pub use check::ERR_UNDEF_VAR
@@ -657,6 +658,42 @@ fn push_err_gen_arity(s: &mut SrcBuf) -> Unit {
     }
 }
 
+fn push_unqual_enum_match(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 128] = [101, 110, 117, 109, 32, 67, 111, 100, 101, 32, 123, 32, 83, 116, 101, 48, 48, 49, 44, 32, 83, 116, 101, 48, 48, 50, 44, 32, 83, 116, 101, 48, 48, 51, 32, 125, 32, 112, 117, 98, 32, 102, 110, 32, 117, 110, 113, 117, 97, 108, 95, 109, 97, 116, 99, 104, 40, 99, 58, 32, 67, 111, 100, 101, 41, 32, 45, 62, 32, 85, 51, 50, 32, 33, 32, 123, 125, 32, 123, 32, 109, 97, 116, 99, 104, 32, 99, 32, 123, 32, 83, 116, 101, 48, 48, 49, 32, 61, 62, 32, 49, 48, 44, 32, 83, 116, 101, 48, 48, 50, 32, 61, 62, 32, 50, 48, 44, 32, 95, 32, 61, 62, 32, 48, 32, 125, 32, 125]
+    let i: U32 = 0
+    while i < 128 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_ensures_fallback(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 86] = [112, 117, 98, 32, 102, 110, 32, 100, 98, 108, 95, 112, 111, 115, 40, 97, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 114, 101, 113, 117, 105, 114, 101, 115, 32, 97, 32, 62, 32, 48, 32, 101, 108, 115, 101, 32, 48, 32, 101, 110, 115, 117, 114, 101, 115, 32, 114, 101, 115, 117, 108, 116, 32, 62, 61, 32, 97, 32, 123, 32, 97, 32, 42, 32, 50, 32, 125]
+    let i: U32 = 0
+    while i < 86 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_allow_secret_ok(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 74] = [64, 97, 108, 108, 111, 119, 95, 115, 101, 99, 114, 101, 116, 32, 112, 117, 98, 32, 102, 110, 32, 112, 97, 115, 115, 95, 115, 101, 99, 114, 101, 116, 40, 107, 58, 32, 83, 101, 99, 114, 101, 116, 60, 85, 54, 52, 62, 41, 32, 45, 62, 32, 83, 101, 99, 114, 101, 116, 60, 85, 54, 52, 62, 32, 33, 32, 123, 125, 32, 123, 32, 107, 32, 125]
+    let i: U32 = 0
+    while i < 74 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_secret_leak(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 51] = [112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 95, 115, 101, 99, 114, 101, 116, 40, 107, 58, 32, 83, 101, 99, 114, 101, 116, 60, 85, 54, 52, 62, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 107, 32, 125]
+    let i: U32 = 0
+    while i < 51 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
 pub fn stage2_load_sample(id: U32, s: &mut SrcBuf) -> Unit ! {} {
     s.len = 0
     if id == 49 {
@@ -729,6 +766,22 @@ pub fn stage2_load_sample(id: U32, s: &mut SrcBuf) -> Unit ! {} {
     }
     if id == 66 {
         push_err_gen_arity(s)
+        return
+    }
+    if id == 67 {
+        push_unqual_enum_match(s)
+        return
+    }
+    if id == 68 {
+        push_ensures_fallback(s)
+        return
+    }
+    if id == 69 {
+        push_allow_secret_ok(s)
+        return
+    }
+    if id == 70 {
+        push_err_secret_leak(s)
         return
     }
     if id == 42 {
@@ -1245,6 +1298,27 @@ pub fn selfhost_parity_suite() -> U32 ! {} {
     }
     if stage2_sample_compile_code(66) != ERR_ARITY {
         return 96
+    }
+    if stage2_sample_compile_code(67) != ERR_OK {
+        return 97
+    }
+    if stage2_sample_out_len(67) == 0 {
+        return 98
+    }
+    if stage2_sample_compile_code(68) != ERR_OK {
+        return 99
+    }
+    if stage2_sample_out_len(68) == 0 {
+        return 100
+    }
+    if stage2_sample_compile_code(69) != ERR_OK {
+        return 101
+    }
+    if stage2_sample_out_len(69) == 0 {
+        return 102
+    }
+    if stage2_sample_compile_code(70) != ERR_SECRET_LEAK {
+        return 103
     }
     0
 }

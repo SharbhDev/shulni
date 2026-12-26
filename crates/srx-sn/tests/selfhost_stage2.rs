@@ -406,7 +406,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "selfhost_parity_suite failed: %u\n", suite);
         return 10;
     }
-    if (argc == 33) {
+    if (argc == 35) {
         if (dump_sample(1u, argv[1]) != 0) return 11;
         if (dump_sample(2u, argv[2]) != 0) return 12;
         if (dump_sample(3u, argv[3]) != 0) return 13;
@@ -439,8 +439,10 @@ int main(int argc, char **argv) {
         if (dump_sample(61u, argv[30]) != 0) return 40;
         if (dump_sample(63u, argv[31]) != 0) return 41;
         if (dump_sample(65u, argv[32]) != 0) return 42;
+        if (dump_sample(67u, argv[33]) != 0) return 43;
+        if (dump_sample(68u, argv[34]) != 0) return 44;
     }
-    for (uint32_t id = 1u; id <= 66u; id += 1u) {
+    for (uint32_t id = 1u; id <= 70u; id += 1u) {
         uint32_t code = sn_stage2_sample_compile_code(id);
         uint32_t len = sn_stage2_sample_out_len(id);
         uint64_t dig = sn_stage2_sample_out_digest(id);
@@ -493,6 +495,8 @@ int main(int argc, char **argv) {
         let s61 = out_dir.join("emitted_handle_const_bool_nested_match.c");
         let s63 = out_dir.join("emitted_qual_call_struct_match.c");
         let s65 = out_dir.join("emitted_gen_mono.c");
+        let s67 = out_dir.join("emitted_unqual_enum_match.c");
+        let s68 = out_dir.join("emitted_ensures_fallback.c");
         let run = Command::new(&bin)
             .arg(&s1)
             .arg(&s2)
@@ -526,6 +530,8 @@ int main(int argc, char **argv) {
             .arg(&s61)
             .arg(&s63)
             .arg(&s65)
+            .arg(&s67)
+            .arg(&s68)
             .output()
             .map_err(|e| format!("run stage2 c11: {e}"))?;
         assert!(
@@ -554,7 +560,7 @@ int main(int argc, char **argv) {
                 .map_err(|e| e.to_string())?;
             c11_digests.push((code, len, dig));
         }
-        assert_eq!(c11_digests.len(), 66);
+        assert_eq!(c11_digests.len(), 70);
 
         // Compile & execute the actual ISO C11 emitted BY the pure-.sn Stage 2 compiler!
         let check_dir = dir.join("emitted_check");
@@ -592,6 +598,15 @@ int main(int argc, char **argv) {
         let emitted_s61 = fs::read_to_string(&s61).map_err(|e| e.to_string())?;
         let emitted_s63 = fs::read_to_string(&s63).map_err(|e| e.to_string())?;
         let emitted_s65 = fs::read_to_string(&s65).map_err(|e| e.to_string())?;
+        let emitted_s67 = fs::read_to_string(&s67).map_err(|e| e.to_string())?;
+        let emitted_s68 = fs::read_to_string(&s68).map_err(|e| e.to_string())?;
+        assert!(
+            emitted_s67.contains("SRX_Code_Ste002")
+                && emitted_s68.contains("#include <stdlib.h>")
+                && emitted_s68.contains("srx_ret")
+                && emitted_s68.contains("abort()"),
+            "missing expected s67/s68 C11 output:\ns67:\n{emitted_s67}\ns68:\n{emitted_s68}"
+        );
         assert!(
             emitted_s65.contains("sn_mk_buf__U32_4")
                 && emitted_s65.contains("sn_mk_buf__U8_2")
@@ -747,6 +762,8 @@ int main(int argc, char **argv) {
         fs::write(check_dir.join("s61.c"), &emitted_s61).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s63.c"), &emitted_s63).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s65.c"), &emitted_s65).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s67.c"), &emitted_s67).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s68.c"), &emitted_s68).map_err(|e| e.to_string())?;
         fs::write(
             &harness,
             r#"
@@ -793,6 +810,8 @@ uint64_t sn_fborrow_eval(uint64_t x);
 uint32_t sn_h_eval(uint32_t i, uint32_t g);
 uint32_t sn_qm_eval(uint32_t x);
 uint32_t sn_gen_eval(void);
+uint32_t sn_unqual_match(uint32_t c);
+uint64_t sn_dbl_pos(uint64_t a);
 int main(void) {
     if (sn_add2(19ULL, 23ULL) != 42ULL) return 1;
     if (sn_sum_to(100ULL) != 5050ULL) return 2;
@@ -880,6 +899,11 @@ int main(void) {
     if (sn_h_eval(7u, 0u) != 99u) return 69;
     if (sn_qm_eval(42u) != 42u) return 70;
     if (sn_gen_eval() != 16u) return 71;
+    if (sn_unqual_match(0u) != 10u) return 72;
+    if (sn_unqual_match(1u) != 20u) return 73;
+    if (sn_unqual_match(2u) != 0u) return 74;
+    if (sn_dbl_pos(5ULL) != 10ULL) return 75;
+    if (sn_dbl_pos(0ULL) != 0ULL) return 76;
     return 0;
 }
 "#,
@@ -924,6 +948,8 @@ int main(void) {
                 "s61.c",
                 "s63.c",
                 "s65.c",
+                "s67.c",
+                "s68.c",
                 "harness.c",
             ],
             &check_bin,
@@ -1299,7 +1325,7 @@ int main(void) {
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         let js = format!(
-            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=66;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
+            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=70;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
         );
         let out = Command::new("node")
             .args(["-e", &js])
@@ -1495,6 +1521,7 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
             ("cn_name_h", "U64", "0"),
             ("cn_mod", "U32", "0"),
             ("cn_is_pub", "Bool", "false"),
+            ("cn_is_secret", "Bool", "false"),
             ("cn_val", "U64", "0"),
         ],
         32,
@@ -1510,6 +1537,7 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
             ("sf_ty_ln", "U32", "0"),
             ("sf_ty_h", "U64", "0"),
             ("sf_arr_len", "U32", "0"),
+            ("sf_is_secret", "Bool", "false"),
         ],
         32,
         128,
@@ -3695,19 +3723,19 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
     replace_exact_once(
         &mut host_lex,
         "pub const SRC_CAP: U32 = 4096",
-        "pub const SRC_CAP: U32 = 393216",
+        "pub const SRC_CAP: U32 = 524288",
         "SRC_CAP",
     )?;
     replace_exact_once(
         &mut host_lex,
         "bytes: [U8; 4096]",
-        "bytes: [U8; 393216]",
+        "bytes: [U8; 524288]",
         "SrcBuf.bytes",
     )?;
     replace_exact_once(
         &mut host_lex,
         "bytes: [0; 4096]",
-        "bytes: [0; 393216]",
+        "bytes: [0; 524288]",
         "src_new",
     )?;
     replace_exact_once(
@@ -3763,6 +3791,7 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
             ("cn_name_h", "U64", "0"),
             ("cn_mod", "U32", "0"),
             ("cn_is_pub", "Bool", "false"),
+            ("cn_is_secret", "Bool", "false"),
             ("cn_val", "U64", "0"),
         ],
         32,
@@ -3778,6 +3807,7 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
             ("sf_ty_ln", "U32", "0"),
             ("sf_ty_h", "U64", "0"),
             ("sf_arr_len", "U32", "0"),
+            ("sf_is_secret", "Bool", "false"),
         ],
         32,
         256,
@@ -3829,7 +3859,7 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
             ("fn_gen_ord", "U32", "0"),
         ],
         32,
-        128,
+        256,
     )?;
     scale_ast_group(
         &mut host_parse,
@@ -4042,7 +4072,7 @@ int main(int argc, char **argv) {
         return 3;
     }
     while ((ch = fgetc(fin)) != EOF) {
-        if (src->len >= 393216u) {
+        if (src->len >= 524288u) {
             fclose(fin);
             free(src); free(toks); free(ast); free(out);
             return 4;
@@ -4196,7 +4226,7 @@ int main(int argc, char **argv) {
         return 3;
     }
     while ((ch = fgetc(fin)) != EOF) {
-        if (src->len >= 393216u) {
+        if (src->len >= 524288u) {
             fclose(fin);
             free(src); free(toks); free(ast); free(out);
             return 4;
@@ -4473,7 +4503,7 @@ int main(int argc, char **argv) {
     fs::write(
         &s2_runner_c,
         format!(
-            "#define _CRT_SECURE_NO_WARNINGS 1\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\ntypedef struct srx_lex__SrcBuf {{ uint8_t bytes[4096]; uint32_t len; }} srx_lex__SrcBuf_t;\ntypedef struct srx_lex__TokBuf {{ uint32_t kinds[1024]; uint32_t starts[1024]; uint32_t lens[1024]; uint64_t hashes[1024]; uint64_t vals[1024]; uint32_t count; }} srx_lex__TokBuf_t;\ntypedef struct srx_parse__AstBuf {{ uint32_t mod_name_st[8]; uint32_t mod_name_ln[8]; uint64_t mod_name_h[8]; uint32_t mod_count; uint32_t imp_from_mod[32]; uint32_t imp_mod_ln[32]; uint64_t imp_mod_h[32]; uint32_t imp_item_ln[32]; uint64_t imp_item_h[32]; uint32_t imp_alias_ln[32]; uint64_t imp_alias_h[32]; uint8_t imp_is_pub[32]; uint32_t imp_count; uint32_t en_name_st[8]; uint32_t en_name_ln[8]; uint64_t en_name_h[8]; uint32_t en_mod[8]; uint8_t en_is_pub[8]; uint32_t en_v_st[8]; uint32_t en_v_cnt[8]; uint32_t en_count; uint32_t ev_name_st[32]; uint32_t ev_name_ln[32]; uint64_t ev_name_h[32]; uint32_t ev_count; uint32_t ma_pat_kind[32]; uint64_t ma_pat_val[32]; uint32_t ma_en_st[32]; uint32_t ma_en_ln[32]; uint64_t ma_en_h[32]; uint32_t ma_va_st[32]; uint32_t ma_va_ln[32]; uint32_t ma_expr[32]; uint32_t ma_count; uint32_t cn_name_st[32]; uint32_t cn_name_ln[32]; uint64_t cn_name_h[32]; uint32_t cn_mod[32]; uint8_t cn_is_pub[32]; uint64_t cn_val[32]; uint32_t cn_count; uint32_t sd_name_st[8]; uint32_t sd_name_ln[8]; uint64_t sd_name_h[8]; uint32_t sd_mod[8]; uint8_t sd_is_pub[8]; uint32_t sd_f_st[8]; uint32_t sd_f_cnt[8]; uint32_t sd_tp_ln[8]; uint64_t sd_tp_h[8]; uint32_t sd_cp_ln[8]; uint64_t sd_cp_h[8]; uint32_t sd_gen_ord[8]; uint32_t sd_count; uint32_t sf_name_st[32]; uint32_t sf_name_ln[32]; uint64_t sf_name_h[32]; uint32_t sf_ty_ln[32]; uint64_t sf_ty_h[32]; uint32_t sf_arr_len[32]; uint32_t sf_count; uint32_t si_name_st[64]; uint32_t si_name_ln[64]; uint64_t si_name_h[64]; uint32_t si_expr[64]; uint32_t si_count; uint32_t fn_name_st[32]; uint32_t fn_name_ln[32]; uint64_t fn_name_h[32]; uint32_t fn_mod[32]; uint8_t fn_is_pub[32]; uint8_t fn_is_no_trap[32]; uint8_t fn_is_extern[32]; uint8_t fn_is_trusted_extern[32]; uint8_t fn_is_crypto_leaf[32]; uint8_t fn_is_allow_secret[32]; uint8_t fn_has_ret[32]; uint8_t fn_ret_is_unit[32]; uint32_t fn_ret_ty_st[32]; uint32_t fn_ret_ty_ln[32]; uint64_t fn_ret_ty_h[32]; uint32_t fn_ret_wrap[32]; uint8_t fn_has_eff[32]; uint32_t fn_eff_mask[32]; uint32_t fn_p_st[32]; uint32_t fn_p_cnt[32]; uint32_t fn_req_st[32]; uint32_t fn_req_cnt[32]; uint32_t fn_s_st[32]; uint32_t fn_s_cnt[32]; uint32_t fn_tp_ln[32]; uint64_t fn_tp_h[32]; uint32_t fn_cp_ln[32]; uint64_t fn_cp_h[32]; uint32_t fn_gen_ord[32]; uint32_t fn_count; uint32_t req_cond[32]; uint32_t req_else[32]; uint8_t req_has_else[32]; uint32_t req_count; uint32_t p_name_st[64]; uint32_t p_name_ln[64]; uint64_t p_name_h[64]; uint32_t p_ty_st[64]; uint32_t p_ty_ln[64]; uint64_t p_ty_h[64]; uint32_t p_ref_kind[64]; uint32_t p_wrap[64]; uint32_t p_arr_len[64]; uint32_t p_count; uint32_t st_kind[256]; uint32_t st_name_st[256]; uint32_t st_name_ln[256]; uint64_t st_name_h[256]; uint32_t st_ty_st[256]; uint32_t st_ty_ln[256]; uint64_t st_ty_h[256]; uint32_t st_wrap[256]; uint32_t st_arr_len[256]; uint32_t st_expr[256]; uint32_t st_expr2[256]; uint32_t st_count; uint32_t ex_kind[512]; uint32_t ex_op[512]; uint32_t ex_lhs[512]; uint32_t ex_rhs[512]; uint32_t ex_name_st[512]; uint32_t ex_name_ln[512]; uint64_t ex_name_h[512]; uint64_t ex_val[512]; uint32_t ex_argc[512]; uint32_t ex_count; uint32_t ca_expr[256]; uint32_t ca_count; uint32_t tc_ex[32]; uint32_t tc_ord[32]; uint32_t tc_ty_st[32]; uint32_t tc_ty_ln[32]; uint64_t tc_ty_h[32]; uint32_t tc_n[32]; uint32_t tc_gfi[32]; uint32_t tc_count; uint32_t gs_sd[16]; uint32_t gs_ty_st[16]; uint32_t gs_ty_ln[16]; uint64_t gs_ty_h[16]; uint32_t gs_n[16]; uint32_t gs_count; uint32_t gf_fn[32]; uint32_t gf_ty_st[32]; uint32_t gf_ty_ln[32]; uint64_t gf_ty_h[32]; uint32_t gf_n[32]; uint32_t gf_count; uint8_t uses_result; uint8_t uses_option; uint32_t pos; }} srx_parse__AstBuf_t;\ntypedef struct srx_emit__OutBuf {{ uint8_t bytes[16384]; uint32_t len; uint8_t overflow; }} srx_emit__OutBuf_t;\nuint32_t sn_lex__lex_all(const srx_lex__SrcBuf_t *s, srx_lex__TokBuf_t *t);\nuint32_t sn_parse__parse_module(const srx_lex__TokBuf_t *t, srx_parse__AstBuf_t *a);\nuint32_t sn_check__check_module(srx_parse__AstBuf_t *a);\nuint32_t sn_emit__emit_c11_buf(const srx_lex__SrcBuf_t *s, const srx_parse__AstBuf_t *a, srx_emit__OutBuf_t *o);\nuint64_t sn_emit__out_digest_m61(const srx_emit__OutBuf_t *o);\n#define LEX_SRC_T srx_lex__SrcBuf_t\n#define LEX_TOK_T srx_lex__TokBuf_t\n#define PARSE_AST_T srx_parse__AstBuf_t\n#define EMIT_OUT_T srx_emit__OutBuf_t\n#define COPY_SRC(s, d, n) memcpy((s)->bytes, (d), (size_t)(n))\n{shared_main}"
+            "#define _CRT_SECURE_NO_WARNINGS 1\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\ntypedef struct srx_lex__SrcBuf {{ uint8_t bytes[4096]; uint32_t len; }} srx_lex__SrcBuf_t;\ntypedef struct srx_lex__TokBuf {{ uint32_t kinds[1024]; uint32_t starts[1024]; uint32_t lens[1024]; uint64_t hashes[1024]; uint64_t vals[1024]; uint32_t count; }} srx_lex__TokBuf_t;\ntypedef struct srx_parse__AstBuf {{ uint32_t mod_name_st[8]; uint32_t mod_name_ln[8]; uint64_t mod_name_h[8]; uint32_t mod_count; uint32_t imp_from_mod[32]; uint32_t imp_mod_ln[32]; uint64_t imp_mod_h[32]; uint32_t imp_item_ln[32]; uint64_t imp_item_h[32]; uint32_t imp_alias_ln[32]; uint64_t imp_alias_h[32]; uint8_t imp_is_pub[32]; uint32_t imp_count; uint32_t en_name_st[8]; uint32_t en_name_ln[8]; uint64_t en_name_h[8]; uint32_t en_mod[8]; uint8_t en_is_pub[8]; uint32_t en_v_st[8]; uint32_t en_v_cnt[8]; uint32_t en_count; uint32_t ev_name_st[32]; uint32_t ev_name_ln[32]; uint64_t ev_name_h[32]; uint32_t ev_count; uint32_t ma_pat_kind[32]; uint64_t ma_pat_val[32]; uint32_t ma_en_st[32]; uint32_t ma_en_ln[32]; uint64_t ma_en_h[32]; uint32_t ma_va_st[32]; uint32_t ma_va_ln[32]; uint32_t ma_expr[32]; uint32_t ma_count; uint32_t cn_name_st[32]; uint32_t cn_name_ln[32]; uint64_t cn_name_h[32]; uint32_t cn_mod[32]; uint8_t cn_is_pub[32]; uint8_t cn_is_secret[32]; uint64_t cn_val[32]; uint32_t cn_count; uint32_t sd_name_st[8]; uint32_t sd_name_ln[8]; uint64_t sd_name_h[8]; uint32_t sd_mod[8]; uint8_t sd_is_pub[8]; uint32_t sd_f_st[8]; uint32_t sd_f_cnt[8]; uint32_t sd_tp_ln[8]; uint64_t sd_tp_h[8]; uint32_t sd_cp_ln[8]; uint64_t sd_cp_h[8]; uint32_t sd_gen_ord[8]; uint32_t sd_count; uint32_t sf_name_st[32]; uint32_t sf_name_ln[32]; uint64_t sf_name_h[32]; uint32_t sf_ty_ln[32]; uint64_t sf_ty_h[32]; uint32_t sf_arr_len[32]; uint8_t sf_is_secret[32]; uint32_t sf_count; uint32_t si_name_st[64]; uint32_t si_name_ln[64]; uint64_t si_name_h[64]; uint32_t si_expr[64]; uint32_t si_count; uint32_t fn_name_st[32]; uint32_t fn_name_ln[32]; uint64_t fn_name_h[32]; uint32_t fn_mod[32]; uint8_t fn_is_pub[32]; uint8_t fn_is_no_trap[32]; uint8_t fn_is_extern[32]; uint8_t fn_is_trusted_extern[32]; uint8_t fn_is_crypto_leaf[32]; uint8_t fn_is_allow_secret[32]; uint8_t fn_has_ret[32]; uint8_t fn_ret_is_unit[32]; uint32_t fn_ret_ty_st[32]; uint32_t fn_ret_ty_ln[32]; uint64_t fn_ret_ty_h[32]; uint32_t fn_ret_wrap[32]; uint8_t fn_has_eff[32]; uint32_t fn_eff_mask[32]; uint32_t fn_p_st[32]; uint32_t fn_p_cnt[32]; uint32_t fn_req_st[32]; uint32_t fn_req_cnt[32]; uint32_t fn_s_st[32]; uint32_t fn_s_cnt[32]; uint32_t fn_tp_ln[32]; uint64_t fn_tp_h[32]; uint32_t fn_cp_ln[32]; uint64_t fn_cp_h[32]; uint32_t fn_gen_ord[32]; uint32_t fn_count; uint32_t req_cond[32]; uint32_t req_else[32]; uint8_t req_has_else[32]; uint8_t req_is_ensures[32]; uint32_t req_count; uint32_t p_name_st[64]; uint32_t p_name_ln[64]; uint64_t p_name_h[64]; uint32_t p_ty_st[64]; uint32_t p_ty_ln[64]; uint64_t p_ty_h[64]; uint32_t p_ref_kind[64]; uint32_t p_wrap[64]; uint32_t p_arr_len[64]; uint32_t p_count; uint32_t st_kind[256]; uint32_t st_name_st[256]; uint32_t st_name_ln[256]; uint64_t st_name_h[256]; uint32_t st_ty_st[256]; uint32_t st_ty_ln[256]; uint64_t st_ty_h[256]; uint32_t st_wrap[256]; uint32_t st_arr_len[256]; uint32_t st_expr[256]; uint32_t st_expr2[256]; uint32_t st_count; uint32_t ex_kind[512]; uint32_t ex_op[512]; uint32_t ex_lhs[512]; uint32_t ex_rhs[512]; uint32_t ex_name_st[512]; uint32_t ex_name_ln[512]; uint64_t ex_name_h[512]; uint64_t ex_val[512]; uint32_t ex_argc[512]; uint32_t ex_count; uint32_t ca_expr[256]; uint32_t ca_count; uint32_t tc_ex[32]; uint32_t tc_ord[32]; uint32_t tc_ty_st[32]; uint32_t tc_ty_ln[32]; uint64_t tc_ty_h[32]; uint32_t tc_n[32]; uint32_t tc_gfi[32]; uint32_t tc_count; uint32_t gs_sd[16]; uint32_t gs_ty_st[16]; uint32_t gs_ty_ln[16]; uint64_t gs_ty_h[16]; uint32_t gs_n[16]; uint32_t gs_count; uint32_t gf_fn[32]; uint32_t gf_ty_st[32]; uint32_t gf_ty_ln[32]; uint64_t gf_ty_h[32]; uint32_t gf_n[32]; uint32_t gf_count; uint8_t uses_result; uint8_t uses_option; uint32_t pos; }} srx_parse__AstBuf_t;\ntypedef struct srx_emit__OutBuf {{ uint8_t bytes[16384]; uint32_t len; uint8_t overflow; }} srx_emit__OutBuf_t;\nuint32_t sn_lex__lex_all(const srx_lex__SrcBuf_t *s, srx_lex__TokBuf_t *t);\nuint32_t sn_parse__parse_module(const srx_lex__TokBuf_t *t, srx_parse__AstBuf_t *a);\nuint32_t sn_check__check_module(srx_parse__AstBuf_t *a);\nuint32_t sn_emit__emit_c11_buf(const srx_lex__SrcBuf_t *s, const srx_parse__AstBuf_t *a, srx_emit__OutBuf_t *o);\nuint64_t sn_emit__out_digest_m61(const srx_emit__OutBuf_t *o);\n#define LEX_SRC_T srx_lex__SrcBuf_t\n#define LEX_TOK_T srx_lex__TokBuf_t\n#define PARSE_AST_T srx_parse__AstBuf_t\n#define EMIT_OUT_T srx_emit__OutBuf_t\n#define COPY_SRC(s, d, n) memcpy((s)->bytes, (d), (size_t)(n))\n{shared_main}"
         ),
     )
     .map_err(|e| e.to_string())?;
@@ -4677,6 +4707,7 @@ fn selfhost_stage2_compiles_full_stdlib_crates_and_runs_parity_suites() -> Resul
             ("cn_name_h", "U64", "0"),
             ("cn_mod", "U32", "0"),
             ("cn_is_pub", "Bool", "false"),
+            ("cn_is_secret", "Bool", "false"),
             ("cn_val", "U64", "0"),
         ],
         32,
@@ -4712,6 +4743,7 @@ fn selfhost_stage2_compiles_full_stdlib_crates_and_runs_parity_suites() -> Resul
             ("sf_ty_ln", "U32", "0"),
             ("sf_ty_h", "U64", "0"),
             ("sf_arr_len", "U32", "0"),
+            ("sf_is_secret", "Bool", "false"),
         ],
         32,
         192,
@@ -4751,7 +4783,7 @@ fn selfhost_stage2_compiles_full_stdlib_crates_and_runs_parity_suites() -> Resul
             ("fn_gen_ord", "U32", "0"),
         ],
         32,
-        128,
+        256,
     )?;
     scale_ast_group(
         &mut host_parse,
@@ -4777,6 +4809,7 @@ fn selfhost_stage2_compiles_full_stdlib_crates_and_runs_parity_suites() -> Resul
             ("req_cond", "U32", "0"),
             ("req_else", "U32", "0"),
             ("req_has_else", "Bool", "false"),
+            ("req_is_ensures", "Bool", "false"),
         ],
         32,
         128,
@@ -5192,6 +5225,163 @@ int main(int argc, char **argv) {
         ],
         &sn_base_dir.join("lib.sn"),
         "sn_sn_base_self_test",
+    )?;
+
+    let run_single_file =
+        |label: &str, path: &std::path::Path, harness_src: &str| -> Result<(), String> {
+            let src_bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+            let in_path = out_dir.join(format!("single_{label}.sn"));
+            let c1 = out_dir.join(format!("single_{label}_1.c"));
+            let c2 = out_dir.join(format!("single_{label}_2.c"));
+            fs::write(&in_path, &src_bytes).map_err(|e| e.to_string())?;
+            for out_p in [&c1, &c2] {
+                let run = Command::new(&host_bin)
+                    .arg(&in_path)
+                    .arg(out_p)
+                    .output()
+                    .map_err(|e| format!("run host stage2 on single {label}: {e}"))?;
+                assert!(
+                    run.status.success(),
+                    "self-compile single {label} failed ({:?}): {}",
+                    run.status.code(),
+                    String::from_utf8_lossy(&run.stderr)
+                );
+            }
+            let b1 = fs::read(&c1).map_err(|e| e.to_string())?;
+            let b2 = fs::read(&c2).map_err(|e| e.to_string())?;
+            assert!(!b1.is_empty(), "empty single_{label}_1.c");
+            assert_eq!(
+                srx_sn::sha256::sha256_hex(&b1),
+                srx_sn::sha256::sha256_hex(&b2),
+                "non-deterministic SHA-256 on repeated single {label} self-compilation"
+            );
+            let harness = out_dir.join(format!("single_{label}_harness.c"));
+            fs::write(&harness, harness_src).map_err(|e| e.to_string())?;
+            let exec_bin = out_dir.join(if is_msvc {
+                format!("single_{label}_exec.exe")
+            } else {
+                format!("single_{label}_exec")
+            });
+            compile_c11(
+                &cc,
+                is_msvc,
+                &out_dir,
+                &out_dir,
+                &[
+                    &format!("single_{label}_1.c"),
+                    &format!("single_{label}_harness.c"),
+                ],
+                &exec_bin,
+                true,
+            )?;
+            let exec = Command::new(&exec_bin)
+                .output()
+                .map_err(|e| format!("run single_{label}_exec: {e}"))?;
+            assert!(
+                exec.status.success(),
+                "self-compiled single {label} harness failed ({:?}): {}",
+                exec.status.code(),
+                String::from_utf8_lossy(&exec.stderr)
+            );
+            Ok(())
+        };
+
+    run_single_file(
+        "probe_blood",
+        &repo_root.join("crates/srx-sn/probes/blood/main.sn"),
+        r#"
+#include <stdint.h>
+static uint32_t g_emits = 0u;
+void io_emit(uint64_t value) { (void)value; g_emits += 1u; }
+uint64_t timer_tick(void) { return 100ULL; }
+uint64_t sn_dispatch_batch(uint32_t rounds, uint64_t seed);
+int main(void) {
+    if (sn_dispatch_batch(4u, 7ULL) == 0ULL) return 1;
+    if (sn_dispatch_batch(0u, 7ULL) != 7ULL) return 2;
+    return g_emits == 1u ? 0 : 3;
+}
+"#,
+    )?;
+
+    run_single_file(
+        "probe_rp2350",
+        &repo_root.join("crates/srx-sn/probes/rp2350/main.sn"),
+        r#"
+#include <stdint.h>
+static uint64_t g_slot = 0ULL;
+uint64_t spsc_pop(void) { uint64_t v = g_slot; g_slot = 0ULL; return v; }
+uint8_t spsc_push(uint32_t seq, uint64_t payload) { (void)seq; g_slot = payload; return 1u; }
+void wfe_tick(void) {}
+uint8_t sn_core0_step(uint32_t seq, uint64_t payload);
+uint32_t sn_core1_drain(uint32_t limit);
+int main(void) {
+    if (sn_core0_step(1u, 99ULL) != 1u) return 1;
+    if (sn_core1_drain(4u) != 1u) return 2;
+    if (sn_core1_drain(0u) != 0u) return 3;
+    return 0;
+}
+"#,
+    )?;
+
+    run_single_file(
+        "wave1_lint_rules",
+        &repo_root.join("crates/srx-sn/wave1/lint/rules.sn"),
+        r#"
+#include <stdint.h>
+uint64_t sn_ste_rule_severity(uint64_t rule_code);
+uint8_t sn_ste_should_emit(uint64_t rule_code, uint8_t errors_only);
+uint64_t sn_ste_classify_word(uint8_t is_tn, uint8_t is_contraction, uint32_t filler_idx, uint8_t is_banned, uint8_t is_ing_candidate);
+int main(void) {
+    if (sn_ste_rule_severity(1ULL) != 1ULL) return 1;
+    if (sn_ste_should_emit(1ULL, 1u) != 1u) return 2;
+    if (sn_ste_classify_word(0u, 1u, 0u, 0u, 0u) != 1ULL) return 3;
+    return 0;
+}
+"#,
+    )?;
+
+    run_single_file(
+        "wave1_proto",
+        &repo_root.join("crates/srx-sn/wave1/proto/proto.sn"),
+        r#"
+#include <stdint.h>
+typedef struct srx_NegotiateResult { uint8_t ok; uint8_t pad; uint16_t major; uint16_t minor; uint16_t err_code; } srx_NegotiateResult_t;
+uint16_t sn_proto_major(void);
+uint32_t sn_proto_header_len(void);
+uint8_t sn_proto_is_valid_plane(uint8_t plane);
+srx_NegotiateResult_t sn_proto_negotiate_local_n1(uint16_t lmaj, uint16_t lmin, uint16_t pmin_maj, uint16_t pmin_min, uint16_t pmax_maj, uint16_t pmax_min);
+int main(void) {
+    if (sn_proto_major() != 1u) return 1;
+    if (sn_proto_header_len() != 28u) return 2;
+    if (sn_proto_is_valid_plane(1u) != 1u) return 3;
+    if (sn_proto_is_valid_plane(9u) != 0u) return 4;
+    srx_NegotiateResult_t r = sn_proto_negotiate_local_n1(1u, 0u, 1u, 0u, 1u, 0u);
+    return (r.ok == 1u && r.major == 1u && r.minor == 0u && r.err_code == 0u) ? 0 : 5;
+}
+"#,
+    )?;
+
+    run_single_file(
+        "wave3_runtime",
+        &repo_root.join("crates/srx-sn/wave3/runtime/runtime.sn"),
+        r#"
+#include <stdint.h>
+typedef struct srx_PoolPartitionPod { uint32_t net_active; uint32_t net_cap; uint32_t fs_active; uint32_t fs_cap; uint32_t db_active; uint32_t db_cap; } srx_PoolPartitionPod_t;
+uint32_t leaf_block_ffi_db_step(uint32_t stmt_id) { return stmt_id + 1u; }
+uint32_t leaf_block_ffi_fs_sync(uint32_t fd_id) { return fd_id + 2u; }
+uint32_t leaf_block_ffi_net_dns(uint32_t req_id) { return req_id + 3u; }
+uint32_t leaf_cancel_io_cooperative(uint32_t fd_id, uint32_t generation) { (void)fd_id; (void)generation; return 1u; }
+uint32_t leaf_escalate_close_fd(uint32_t fd_id) { (void)fd_id; return 1u; }
+uint8_t sn_rt_pool_can_submit(srx_PoolPartitionPod_t pools, uint32_t kind);
+uint32_t sn_rt_dispatch_block_ffi(uint32_t kind, uint32_t id);
+int main(void) {
+    srx_PoolPartitionPod_t p = { 1u, 4u, 2u, 2u, 0u, 1u };
+    if (sn_rt_pool_can_submit(p, 0u) != 1u) return 1;
+    if (sn_rt_pool_can_submit(p, 1u) != 0u) return 2;
+    if (sn_rt_dispatch_block_ffi(0u, 10u) != 13u) return 3;
+    return 0;
+}
+"#,
     )?;
 
     let _ = fs::remove_dir_all(&dir);
