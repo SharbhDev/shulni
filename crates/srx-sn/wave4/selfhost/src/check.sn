@@ -122,6 +122,8 @@ pub const ERR_SECRET_LEAK: U32 = 42
 
 pub const ERR_IFACE_MISMATCH: U32 = 43
 
+pub const ERR_YIELD_BORROW: U32 = 44
+
 fn var_ref_kind(ln_arr: &[U32; 64], h_arr: &[U64; 64], ref_arr: &[U32; 64], cnt: U32, ln: U32, h: U64) -> U32 {
     let lim: U32 = if cnt > 64 {
         64
@@ -429,7 +431,7 @@ fn var_struct_ty(ln_arr: &[U32; 64], h_arr: &[U64; 64], sty_arr: &[U32; 64], cnt
     255
 }
 
-fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vcnt: U32) -> U32 {
+fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vety: &[U32; 64], vcnt: U32) -> U32 {
     let fchain: [U32; 4] = [0; 4]
     let fsp: U32 = 0
     let cur = ex
@@ -474,6 +476,7 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], 
                     if a.ex_op[ci] == 3 {
                         let cai: U32 = a.ex_lhs[ci] % CALL_ARG_CAP
                         let r_si: U32 = 255
+                        let r_ei: U32 = 255
                         if cai < CALL_ARG_CAP {
                             let rc_ex: U32 = a.ca_expr[cai] % EXPR_CAP
                             if rc_ex < EXPR_CAP {
@@ -482,6 +485,13 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], 
                                 } else {
                                     if a.ex_kind[rc_ex] == EX_VAR {
                                         r_si = var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                                        if r_si == 255 {
+                                            r_ei = var_enum_ty(vln, vh, vety, vcnt, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                                        }
+                                    } else {
+                                        if a.ex_kind[rc_ex] == EX_ENUM_VAL {
+                                            r_ei = resolve_enum(a, m, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                                        }
                                     }
                                 }
                             }
@@ -494,6 +504,30 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], 
                                     break
                                 }
                                 mfi += 1
+                            }
+                        } else {
+                            if r_ei != 255 {
+                                if a.en_is_iface[r_ei % ENUM_CAP] {
+                                    let ifmi: U32 = 0
+                                    while ifmi < a.ifm_count && ifmi < IFM_CAP {
+                                        if a.ifm_iface[ifmi] == r_ei && a.ifm_name_ln[ifmi] == a.ex_name_ln[ci] && a.ifm_name_h[ifmi] == a.ex_name_h[ci] {
+                                            if !a.ifm_ret_is_unit[ifmi] && a.ifm_ret_ty_ln[ifmi] > 0 {
+                                                bsi = resolve_struct(a, a.en_mod[r_ei % ENUM_CAP], a.ifm_ret_ty_ln[ifmi], a.ifm_ret_ty_h[ifmi])
+                                            }
+                                            break
+                                        }
+                                        ifmi += 1
+                                    }
+                                } else {
+                                    let mfi: U32 = 0
+                                    while mfi < a.fn_count && mfi < FN_CAP {
+                                        if a.fn_impl_if[mfi] < ENUM_CAP && a.fn_mod[mfi] == a.en_mod[r_ei % ENUM_CAP] && a.fn_impl_ty_ln[mfi] == a.en_name_ln[r_ei % ENUM_CAP] && a.fn_impl_ty_h[mfi] == a.en_name_h[r_ei % ENUM_CAP] && a.fn_name_ln[mfi] == a.ex_name_ln[ci] && a.fn_name_h[mfi] == a.ex_name_h[ci] {
+                                            callee = mfi
+                                            break
+                                        }
+                                        mfi += 1
+                                    }
+                                }
                             }
                         }
                     } else {
@@ -815,6 +849,7 @@ fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vs
             if a.ex_op[ei] == 3 {
                 let cai: U32 = a.ex_lhs[ei] % CALL_ARG_CAP
                 let r_si: U32 = 255
+                let r_ei: U32 = 255
                 if cai < CALL_ARG_CAP {
                     let rc_ex: U32 = a.ca_expr[cai] % EXPR_CAP
                     if rc_ex < EXPR_CAP {
@@ -823,6 +858,13 @@ fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vs
                         } else {
                             if a.ex_kind[rc_ex] == EX_VAR {
                                 r_si = var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                                if r_si == 255 {
+                                    r_ei = var_enum_ty(vln, vh, vety, vcnt, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                                }
+                            } else {
+                                if a.ex_kind[rc_ex] == EX_ENUM_VAL {
+                                    r_ei = resolve_enum(a, m, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                                }
                             }
                         }
                     }
@@ -835,6 +877,30 @@ fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vs
                             break
                         }
                         mfi += 1
+                    }
+                } else {
+                    if r_ei != 255 {
+                        if a.en_is_iface[r_ei % ENUM_CAP] {
+                            let ifmi: U32 = 0
+                            while ifmi < a.ifm_count && ifmi < IFM_CAP {
+                                if a.ifm_iface[ifmi] == r_ei && a.ifm_name_ln[ifmi] == a.ex_name_ln[ei] && a.ifm_name_h[ifmi] == a.ex_name_h[ei] {
+                                    if !a.ifm_ret_is_unit[ifmi] && a.ifm_ret_ty_ln[ifmi] > 0 {
+                                        return resolve_enum(a, a.en_mod[r_ei % ENUM_CAP], a.ifm_ret_ty_ln[ifmi], a.ifm_ret_ty_h[ifmi])
+                                    }
+                                    return 255
+                                }
+                                ifmi += 1
+                            }
+                        } else {
+                            let mfi: U32 = 0
+                            while mfi < a.fn_count && mfi < FN_CAP {
+                                if a.fn_impl_if[mfi] < ENUM_CAP && a.fn_mod[mfi] == a.en_mod[r_ei % ENUM_CAP] && a.fn_impl_ty_ln[mfi] == a.en_name_ln[r_ei % ENUM_CAP] && a.fn_impl_ty_h[mfi] == a.en_name_h[r_ei % ENUM_CAP] && a.fn_name_ln[mfi] == a.ex_name_ln[ei] && a.fn_name_h[mfi] == a.ex_name_h[ei] {
+                                    callee = mfi
+                                    break
+                                }
+                                mfi += 1
+                            }
+                        }
                     }
                 }
             } else {
@@ -869,7 +935,7 @@ fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vs
         }
     }
     if k == EX_FIELD {
-        let bsi = expr_struct_ty(a, m, a.ex_lhs[ei], vln, vh, vsty, vcnt)
+        let bsi = expr_struct_ty(a, m, a.ex_lhs[ei], vln, vh, vsty, vety, vcnt)
         if bsi != 255 {
             let sfi = find_struct_field(a, bsi, a.ex_name_ln[ei], a.ex_name_h[ei])
             if sfi != 255 {
@@ -989,6 +1055,26 @@ fn intern_gf(a: &mut AstBuf, fi: U32, ty_st: U32, ty_ln: U32, ty_h: U64, n: U32)
     a.gf_n[ni] = n
     a.gf_count = a.gf_count + 1
     ni
+}
+
+fn impls_iface_bound(a: &AstBuf, callee: U32, ty_ln: U32, ty_h: U64) -> Bool {
+    let cfi: U32 = callee % FN_CAP
+    let b_ln: U32 = a.fn_tp_bnd_ln[cfi]
+    if b_ln == 0 {
+        return true
+    }
+    let b_ei = resolve_enum(a, a.fn_mod[cfi], b_ln, a.fn_tp_bnd_h[cfi])
+    if b_ei == 255 || !a.en_is_iface[b_ei % ENUM_CAP] {
+        return false
+    }
+    let imi: U32 = 0
+    while imi < a.im_count && imi < IMPL_CAP {
+        if a.im_iface[imi] == b_ei && a.im_ty_ln[imi] == ty_ln && a.im_ty_h[imi] == ty_h {
+            return true
+        }
+        imi += 1
+    }
+    false
 }
 
 fn expr_uses_secret(a: &AstBuf, m: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], vwrap: &[U32; 64], vcnt: U32) -> Bool {
@@ -1251,7 +1337,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 ok_arr = var_arr_len(vln, vh, varr, vcnt, a.ex_name_ln[base], a.ex_name_h[base]) > 0
             } else {
                 if a.ex_kind[base] == EX_FIELD {
-                    let fbsi = expr_struct_ty(a, cur_mod, a.ex_lhs[base], vln, vh, vsty, vcnt)
+                    let fbsi = expr_struct_ty(a, cur_mod, a.ex_lhs[base], vln, vh, vsty, vety, vcnt)
                     if fbsi != 255 {
                         let fsfi = find_struct_field(a, fbsi, a.ex_name_ln[base], a.ex_name_h[base])
                         if fsfi != 255 && a.sf_arr_len[a.sd_f_st[fbsi] + fsfi] > 0 {
@@ -1408,7 +1494,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             let bsi: U32 = if a.ex_kind[flhs] == EX_VAR && cur_bln > 0 && a.ex_name_ln[flhs] == cur_bln && a.ex_name_h[flhs] == cur_bh && cur_bsty != 255 {
                 cur_bsty
             } else {
-                expr_struct_ty(a, cur_mod, a.ex_lhs[idx], vln, vh, vsty, vcnt)
+                expr_struct_ty(a, cur_mod, a.ex_lhs[idx], vln, vh, vsty, vety, vcnt)
             }
             if bsi == 255 {
                 return ERR_UNKNOWN_STRUCT
@@ -1528,7 +1614,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 let r_si: U32 = if a.ex_kind[rfl3] == EX_VAR && cur_bln > 0 && a.ex_name_ln[rfl3] == cur_bln && a.ex_name_h[rfl3] == cur_bh && cur_bsty != 255 {
                     cur_bsty
                 } else {
-                    expr_struct_ty(a, cur_mod, recv3, vln, vh, vsty, vcnt)
+                    expr_struct_ty(a, cur_mod, recv3, vln, vh, vsty, vety, vcnt)
                 }
                 if r_si != 255 {
                     let mfi: U32 = 0
@@ -1562,6 +1648,16 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                         }
                         if a.ifm_eff_mask[found_im] & ~a.fn_eff_mask[fi] != 0 {
                             return ERR_EFFECT_LEAK
+                        }
+                        if a.ifm_eff_mask[found_im] & 202 != 0 {
+                            let yai3: U32 = 0
+                            while yai3 < ac3 {
+                                let ya3: U32 = a.ca_expr[(ca3 + yai3) % CALL_ARG_CAP] % EXPR_CAP
+                                if a.ex_kind[ya3] == EX_BORROW || a.ex_kind[ya3] == EX_VAR && var_ref_kind(vln, vh, vref, vcnt, a.ex_name_ln[ya3], a.ex_name_h[ya3]) != 0 {
+                                    return ERR_YIELD_BORROW
+                                }
+                                yai3 += 1
+                            }
                         }
                         let one3: U64 = 1
                         let dfi: U32 = 0
@@ -1709,6 +1805,9 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                     return ERR_ARITY
                 }
                 if f_gord == 0 {
+                    if a.fn_tp_bnd_ln[callee % FN_CAP] > 0 && !impls_iface_bound(a, callee, a.tc_ty_ln[ti2], a.tc_ty_h[ti2]) {
+                        return ERR_IFACE_MISMATCH
+                    }
                     let gfi = intern_gf(a, callee, a.tc_ty_st[ti2], a.tc_ty_ln[ti2], a.tc_ty_h[ti2], a.tc_n[ti2])
                     if gfi == 255 {
                         return ERR_PARSE_CAP
@@ -1743,11 +1842,35 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                             }
                             vi2 += 1
                         }
-                        if gsi == 255 || a.sd_gen_ord[a.gs_sd[gsi % GEN_STRUCT_CAP] % STRUCT_CAP] != c_gord {
-                            return ERR_ARITY
+                        let inf_st: U32 = 0
+                        let inf_ln: U32 = 0
+                        let inf_h: U64 = 0
+                        let inf_n: U32 = 0
+                        if gsi != 255 && a.sd_gen_ord[a.gs_sd[gsi % GEN_STRUCT_CAP] % STRUCT_CAP] == c_gord {
+                            let gs_i: U32 = gsi % GEN_STRUCT_CAP
+                            inf_st = a.gs_ty_st[gs_i]
+                            inf_ln = a.gs_ty_ln[gs_i]
+                            inf_h = a.gs_ty_h[gs_i]
+                            inf_n = a.gs_n[gs_i]
+                        } else {
+                            if c_gord == 1 {
+                                let a0_si = var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[a0i], a.ex_name_h[a0i])
+                                if a0_si == 255 {
+                                    return ERR_ARITY
+                                }
+                                let asi: U32 = a0_si % STRUCT_CAP
+                                inf_st = a.sd_name_st[asi]
+                                inf_ln = a.sd_name_ln[asi]
+                                inf_h = a.sd_name_h[asi]
+                                inf_n = 0
+                            } else {
+                                return ERR_ARITY
+                            }
                         }
-                        let gs_i: U32 = gsi % GEN_STRUCT_CAP
-                        let gfi = intern_gf(a, callee, a.gs_ty_st[gs_i], a.gs_ty_ln[gs_i], a.gs_ty_h[gs_i], a.gs_n[gs_i])
+                        if a.fn_tp_bnd_ln[callee % FN_CAP] > 0 && !impls_iface_bound(a, callee, inf_ln, inf_h) {
+                            return ERR_IFACE_MISMATCH
+                        }
+                        let gfi = intern_gf(a, callee, inf_st, inf_ln, inf_h, inf_n)
                         if gfi == 255 || a.tc_count >= TC_CAP {
                             return ERR_PARSE_CAP
                         }
@@ -1776,6 +1899,9 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             while ai < ac {
                 let arg = a.ca_expr[ca_st + ai]
                 let wr = a.p_ref_kind[p_base + ai]
+                if c_eff & 202 != 0 && (wr != 0 || a.ex_kind[arg % EXPR_CAP] == EX_BORROW || a.ex_kind[arg % EXPR_CAP] == EX_VAR && var_ref_kind(vln, vh, vref, vcnt, a.ex_name_ln[arg % EXPR_CAP], a.ex_name_h[arg % EXPR_CAP]) != 0) {
+                    return ERR_YIELD_BORROW
+                }
                 if wr == 2 {
                     if a.ex_kind[arg] == EX_BORROW && a.ex_op[arg] == 1 {
                         return ERR_IMMUT_REF_MUT
@@ -2032,6 +2158,21 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
         if a.fn_is_pub[fi] && (!a.fn_has_ret[fi] || !a.fn_has_eff[fi]) {
             return ERR_PUB_SEAM_INCOMPLETE
         }
+        if a.fn_eff_mask[fi] & 202 != 0 {
+            let ypi: U32 = 0
+            while ypi < a.fn_p_cnt[fi] {
+                if a.p_ref_kind[(a.fn_p_st[fi] + ypi) % PARAM_CAP] != 0 {
+                    return ERR_YIELD_BORROW
+                }
+                ypi += 1
+            }
+        }
+        if a.fn_tp_bnd_ln[fi % FN_CAP] > 0 {
+            let b_ei = resolve_enum(a, cur_mod, a.fn_tp_bnd_ln[fi % FN_CAP], a.fn_tp_bnd_h[fi % FN_CAP])
+            if b_ei == 255 || !a.en_is_iface[b_ei % ENUM_CAP] {
+                return ERR_IFACE_MISMATCH
+            }
+        }
         let vln: [U32; 64] = [0; 64]
         let vh: [U64; 64] = [0; 64]
         let vsty: [U32; 64] = [255; 64]
@@ -2064,11 +2205,16 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                 vln[vcnt] = a.p_name_ln[gp]
                 vh[vcnt] = a.p_name_h[gp]
                 if a.p_arr_len[gp] == 0 && a.p_ty_ln[gp] > 0 {
-                    vsty[vcnt] = resolve_struct(a, cur_mod, a.p_ty_ln[gp], a.p_ty_h[gp])
-                    if a.p_wrap[gp] == WRAP_NONE {
-                        vety[vcnt] = resolve_enum(a, cur_mod, a.p_ty_ln[gp], a.p_ty_h[gp])
+                    if a.fn_tp_ln[fi % FN_CAP] > 0 && a.fn_tp_bnd_ln[fi % FN_CAP] > 0 && a.p_ty_ln[gp] == a.fn_tp_ln[fi % FN_CAP] && a.p_ty_h[gp] == a.fn_tp_h[fi % FN_CAP] {
+                        vsty[vcnt] = 255
+                        vety[vcnt] = resolve_enum(a, cur_mod, a.fn_tp_bnd_ln[fi % FN_CAP], a.fn_tp_bnd_h[fi % FN_CAP])
                     } else {
-                        vety[vcnt] = 255
+                        vsty[vcnt] = resolve_struct(a, cur_mod, a.p_ty_ln[gp], a.p_ty_h[gp])
+                        if a.p_wrap[gp] == WRAP_NONE {
+                            vety[vcnt] = resolve_enum(a, cur_mod, a.p_ty_ln[gp], a.p_ty_h[gp])
+                        } else {
+                            vety[vcnt] = 255
+                        }
                     }
                 } else {
                     vsty[vcnt] = 255
@@ -2223,13 +2369,18 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                     alen = a.ex_val[rhs_ex] & 4294967295
                 }
                 if alen == 0 && a.st_ty_ln[gs] > 0 && wty == WRAP_NONE {
-                    sty = resolve_struct(a, cur_mod, a.st_ty_ln[gs], a.st_ty_h[gs])
-                    ety = resolve_enum(a, cur_mod, a.st_ty_ln[gs], a.st_ty_h[gs])
+                    if a.fn_tp_ln[fi % FN_CAP] > 0 && a.fn_tp_bnd_ln[fi % FN_CAP] > 0 && a.st_ty_ln[gs] == a.fn_tp_ln[fi % FN_CAP] && a.st_ty_h[gs] == a.fn_tp_h[fi % FN_CAP] {
+                        sty = 255
+                        ety = resolve_enum(a, cur_mod, a.fn_tp_bnd_ln[fi % FN_CAP], a.fn_tp_bnd_h[fi % FN_CAP])
+                    } else {
+                        sty = resolve_struct(a, cur_mod, a.st_ty_ln[gs], a.st_ty_h[gs])
+                        ety = resolve_enum(a, cur_mod, a.st_ty_ln[gs], a.st_ty_h[gs])
+                    }
                 } else {
                     if alen == 0 && wty == WRAP_NONE {
                         wty = expr_wrap_ty(a, cur_mod, a.st_expr[gs], &vln, &vh, &vwrap, vcnt)
                         if wty == WRAP_NONE {
-                            sty = expr_struct_ty(a, cur_mod, a.st_expr[gs], &vln, &vh, &vsty, vcnt)
+                            sty = expr_struct_ty(a, cur_mod, a.st_expr[gs], &vln, &vh, &vsty, &vety, vcnt)
                             ety = expr_enum_ty(a, cur_mod, a.st_expr[gs], &vln, &vh, &vsty, &vety, vcnt)
                         } else {
                             let w_cur = a.st_expr[gs]
@@ -2261,7 +2412,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                                 if w_k == EX_WRAP {
                                     let w_op = a.ex_op[w_ei]
                                     if (w_op == 1 || w_op == 3) && a.ex_argc[w_ei] >= 1 {
-                                        sty = expr_struct_ty(a, cur_mod, a.ex_lhs[w_ei], &vln, &vh, &vsty, vcnt)
+                                        sty = expr_struct_ty(a, cur_mod, a.ex_lhs[w_ei], &vln, &vh, &vsty, &vety, vcnt)
                                     }
                                 } else {
                                     if w_k == EX_VAR {
@@ -2601,12 +2752,27 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                             }
                             if tci != 255 {
                                 let ti3: U32 = tci % TC_CAP
-                                let gfi3 = intern_gf(a, cal, a.tc_ty_st[ti3], a.tc_ty_ln[ti3], a.tc_ty_h[ti3], a.tc_n[ti3])
-                                if gfi3 == 255 {
-                                    return ERR_PARSE_CAP
+                                if a.fn_tp_ln[gfn] > 0 && a.tc_ty_ln[ti3] == a.fn_tp_ln[gfn] && a.tc_ty_h[ti3] == a.fn_tp_h[gfn] {
+                                    if a.fn_tp_bnd_ln[cal % FN_CAP] > 0 && !impls_iface_bound(a, cal, g_ty_ln, g_ty_h) {
+                                        return ERR_IFACE_MISMATCH
+                                    }
+                                    if intern_gf(a, cal, g_ty_st, g_ty_ln, g_ty_h, g_n) == 255 {
+                                        return ERR_PARSE_CAP
+                                    }
+                                } else {
+                                    if a.fn_tp_bnd_ln[cal % FN_CAP] > 0 && !impls_iface_bound(a, cal, a.tc_ty_ln[ti3], a.tc_ty_h[ti3]) {
+                                        return ERR_IFACE_MISMATCH
+                                    }
+                                    let gfi3 = intern_gf(a, cal, a.tc_ty_st[ti3], a.tc_ty_ln[ti3], a.tc_ty_h[ti3], a.tc_n[ti3])
+                                    if gfi3 == 255 {
+                                        return ERR_PARSE_CAP
+                                    }
+                                    a.tc_gfi[ti3] = gfi3
                                 }
-                                a.tc_gfi[ti3] = gfi3
                             } else {
+                                if a.fn_tp_bnd_ln[cal % FN_CAP] > 0 && !impls_iface_bound(a, cal, g_ty_ln, g_ty_h) {
+                                    return ERR_IFACE_MISMATCH
+                                }
                                 if intern_gf(a, cal, g_ty_st, g_ty_ln, g_ty_h, g_n) == 255 {
                                     return ERR_PARSE_CAP
                                 }

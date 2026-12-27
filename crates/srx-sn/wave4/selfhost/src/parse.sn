@@ -211,6 +211,8 @@ pub struct AstBuf {
     fn_s_cnt: [U32; 32],
     fn_tp_ln: [U32; 32],
     fn_tp_h: [U64; 32],
+    fn_tp_bnd_ln: [U32; 32],
+    fn_tp_bnd_h: [U64; 32],
     fn_cp_ln: [U32; 32],
     fn_cp_h: [U64; 32],
     fn_gen_ord: [U32; 32],
@@ -475,7 +477,7 @@ const BK_LET_IF_ELSE: U32 = 9
 
 @no_trap
 pub fn ast_new() -> AstBuf ! {} {
-    AstBuf { mod_name_st: [0; 8], mod_name_ln: [0; 8], mod_name_h: [0; 8], mod_count: 1, imp_from_mod: [0; 32], imp_mod_ln: [0; 32], imp_mod_h: [0; 32], imp_item_ln: [0; 32], imp_item_h: [0; 32], imp_alias_ln: [0; 32], imp_alias_h: [0; 32], imp_is_pub: [false; 32], imp_count: 0, en_name_st: [0; 8], en_name_ln: [0; 8], en_name_h: [0; 8], en_mod: [0; 8], en_is_pub: [false; 8], en_v_st: [0; 8], en_v_cnt: [0; 8], en_is_tagged: [false; 8], en_is_iface: [false; 8], en_count: 0, ev_name_st: [0; 32], ev_name_ln: [0; 32], ev_name_h: [0; 32], ev_has_payload: [false; 32], ev_pty_ln: [0; 32], ev_pty_h: [0; 32], ev_pty_is_secret: [false; 32], ev_count: 0, ifm_iface: [0; 16], ifm_name_st: [0; 16], ifm_name_ln: [0; 16], ifm_name_h: [0; 16], ifm_p_cnt: [0; 16], ifm_ret_ty_ln: [0; 16], ifm_ret_ty_h: [0; 16], ifm_ret_is_unit: [false; 16], ifm_eff_mask: [0; 16], ifm_count: 0, im_iface: [0; 16], im_ty_st: [0; 16], im_ty_ln: [0; 16], im_ty_h: [0; 16], im_count: 0, ma_pat_kind: [0; 32], ma_pat_val: [0; 32], ma_en_st: [0; 32], ma_en_ln: [0; 32], ma_en_h: [0; 32], ma_va_st: [0; 32], ma_va_ln: [0; 32], ma_bind_st: [0; 32], ma_bind_ln: [0; 32], ma_bind_h: [0; 32], ma_expr: [0; 32], ma_count: 0, cn_name_st: [0; 32], cn_name_ln: [0; 32], cn_name_h: [0; 32], cn_mod: [0; 32], cn_is_pub: [false; 32], cn_is_secret: [false; 32], cn_val: [0; 32], cn_count: 0, sd_name_st: [0; 8], sd_name_ln: [0; 8], sd_name_h: [0; 8], sd_mod: [0; 8], sd_is_pub: [false; 8], sd_f_st: [0; 8], sd_f_cnt: [0; 8], sd_tp_ln: [0; 8], sd_tp_h: [0; 8], sd_cp_ln: [0; 8], sd_cp_h: [0; 8], sd_gen_ord: [0; 8], sd_count: 0, sf_name_st: [0; 32], sf_name_ln: [0; 32], sf_name_h: [0; 32], sf_ty_ln: [0; 32], sf_ty_h: [0; 32], sf_arr_len: [0; 32], sf_is_secret: [false; 32], sf_count: 0, si_name_st: [0; 64], si_name_ln: [0; 64], si_name_h: [0; 64], si_expr: [0; 64], si_count: 0, fn_name_st: [0; 32], fn_name_ln: [0; 32], fn_name_h: [0; 32], fn_mod: [0; 32], fn_is_pub: [false; 32], fn_is_no_trap: [false; 32], fn_is_extern: [false; 32], fn_is_trusted_extern: [false; 32], fn_is_crypto_leaf: [false; 32], fn_is_allow_secret: [false; 32], fn_has_ret: [false; 32], fn_ret_is_unit: [false; 32], fn_ret_ty_st: [0; 32], fn_ret_ty_ln: [0; 32], fn_ret_ty_h: [0; 32], fn_ret_wrap: [0; 32], fn_has_eff: [false; 32], fn_eff_mask: [0; 32], fn_p_st: [0; 32], fn_p_cnt: [0; 32], fn_req_st: [0; 32], fn_req_cnt: [0; 32], fn_s_st: [0; 32], fn_s_cnt: [0; 32], fn_tp_ln: [0; 32], fn_tp_h: [0; 32], fn_cp_ln: [0; 32], fn_cp_h: [0; 32], fn_gen_ord: [0; 32], fn_impl_if: [255; 32], fn_impl_ty_st: [0; 32], fn_impl_ty_ln: [0; 32], fn_impl_ty_h: [0; 32], fn_count: 0, req_cond: [0; 32], req_else: [0; 32], req_has_else: [false; 32], req_is_ensures: [false; 32], req_count: 0, p_name_st: [0; 64], p_name_ln: [0; 64], p_name_h: [0; 64], p_ty_st: [0; 64], p_ty_ln: [0; 64], p_ty_h: [0; 64], p_ref_kind: [0; 64], p_wrap: [0; 64], p_arr_len: [0; 64], p_count: 0, st_kind: [0; 256], st_name_st: [0; 256], st_name_ln: [0; 256], st_name_h: [0; 256], st_ty_st: [0; 256], st_ty_ln: [0; 256], st_ty_h: [0; 256], st_wrap: [0; 256], st_arr_len: [0; 256], st_expr: [0; 256], st_expr2: [0; 256], st_count: 0, ex_kind: [0; 512], ex_op: [0; 512], ex_lhs: [0; 512], ex_rhs: [0; 512], ex_name_st: [0; 512], ex_name_ln: [0; 512], ex_name_h: [0; 512], ex_val: [0; 512], ex_argc: [0; 512], ex_count: 0, ca_expr: [0; 256], ca_count: 0, tc_ex: [0; 32], tc_ord: [0; 32], tc_ty_st: [0; 32], tc_ty_ln: [0; 32], tc_ty_h: [0; 32], tc_n: [0; 32], tc_gfi: [255; 32], tc_count: 0, gs_sd: [0; 16], gs_ty_st: [0; 16], gs_ty_ln: [0; 16], gs_ty_h: [0; 16], gs_n: [0; 16], gs_count: 0, gf_fn: [0; 32], gf_ty_st: [0; 32], gf_ty_ln: [0; 32], gf_ty_h: [0; 32], gf_n: [0; 32], gf_count: 0, uses_result: false, uses_option: false, pos: 0 }
+    AstBuf { mod_name_st: [0; 8], mod_name_ln: [0; 8], mod_name_h: [0; 8], mod_count: 1, imp_from_mod: [0; 32], imp_mod_ln: [0; 32], imp_mod_h: [0; 32], imp_item_ln: [0; 32], imp_item_h: [0; 32], imp_alias_ln: [0; 32], imp_alias_h: [0; 32], imp_is_pub: [false; 32], imp_count: 0, en_name_st: [0; 8], en_name_ln: [0; 8], en_name_h: [0; 8], en_mod: [0; 8], en_is_pub: [false; 8], en_v_st: [0; 8], en_v_cnt: [0; 8], en_is_tagged: [false; 8], en_is_iface: [false; 8], en_count: 0, ev_name_st: [0; 32], ev_name_ln: [0; 32], ev_name_h: [0; 32], ev_has_payload: [false; 32], ev_pty_ln: [0; 32], ev_pty_h: [0; 32], ev_pty_is_secret: [false; 32], ev_count: 0, ifm_iface: [0; 16], ifm_name_st: [0; 16], ifm_name_ln: [0; 16], ifm_name_h: [0; 16], ifm_p_cnt: [0; 16], ifm_ret_ty_ln: [0; 16], ifm_ret_ty_h: [0; 16], ifm_ret_is_unit: [false; 16], ifm_eff_mask: [0; 16], ifm_count: 0, im_iface: [0; 16], im_ty_st: [0; 16], im_ty_ln: [0; 16], im_ty_h: [0; 16], im_count: 0, ma_pat_kind: [0; 32], ma_pat_val: [0; 32], ma_en_st: [0; 32], ma_en_ln: [0; 32], ma_en_h: [0; 32], ma_va_st: [0; 32], ma_va_ln: [0; 32], ma_bind_st: [0; 32], ma_bind_ln: [0; 32], ma_bind_h: [0; 32], ma_expr: [0; 32], ma_count: 0, cn_name_st: [0; 32], cn_name_ln: [0; 32], cn_name_h: [0; 32], cn_mod: [0; 32], cn_is_pub: [false; 32], cn_is_secret: [false; 32], cn_val: [0; 32], cn_count: 0, sd_name_st: [0; 8], sd_name_ln: [0; 8], sd_name_h: [0; 8], sd_mod: [0; 8], sd_is_pub: [false; 8], sd_f_st: [0; 8], sd_f_cnt: [0; 8], sd_tp_ln: [0; 8], sd_tp_h: [0; 8], sd_cp_ln: [0; 8], sd_cp_h: [0; 8], sd_gen_ord: [0; 8], sd_count: 0, sf_name_st: [0; 32], sf_name_ln: [0; 32], sf_name_h: [0; 32], sf_ty_ln: [0; 32], sf_ty_h: [0; 32], sf_arr_len: [0; 32], sf_is_secret: [false; 32], sf_count: 0, si_name_st: [0; 64], si_name_ln: [0; 64], si_name_h: [0; 64], si_expr: [0; 64], si_count: 0, fn_name_st: [0; 32], fn_name_ln: [0; 32], fn_name_h: [0; 32], fn_mod: [0; 32], fn_is_pub: [false; 32], fn_is_no_trap: [false; 32], fn_is_extern: [false; 32], fn_is_trusted_extern: [false; 32], fn_is_crypto_leaf: [false; 32], fn_is_allow_secret: [false; 32], fn_has_ret: [false; 32], fn_ret_is_unit: [false; 32], fn_ret_ty_st: [0; 32], fn_ret_ty_ln: [0; 32], fn_ret_ty_h: [0; 32], fn_ret_wrap: [0; 32], fn_has_eff: [false; 32], fn_eff_mask: [0; 32], fn_p_st: [0; 32], fn_p_cnt: [0; 32], fn_req_st: [0; 32], fn_req_cnt: [0; 32], fn_s_st: [0; 32], fn_s_cnt: [0; 32], fn_tp_ln: [0; 32], fn_tp_h: [0; 32], fn_tp_bnd_ln: [0; 32], fn_tp_bnd_h: [0; 32], fn_cp_ln: [0; 32], fn_cp_h: [0; 32], fn_gen_ord: [0; 32], fn_impl_if: [255; 32], fn_impl_ty_st: [0; 32], fn_impl_ty_ln: [0; 32], fn_impl_ty_h: [0; 32], fn_count: 0, req_cond: [0; 32], req_else: [0; 32], req_has_else: [false; 32], req_is_ensures: [false; 32], req_count: 0, p_name_st: [0; 64], p_name_ln: [0; 64], p_name_h: [0; 64], p_ty_st: [0; 64], p_ty_ln: [0; 64], p_ty_h: [0; 64], p_ref_kind: [0; 64], p_wrap: [0; 64], p_arr_len: [0; 64], p_count: 0, st_kind: [0; 256], st_name_st: [0; 256], st_name_ln: [0; 256], st_name_h: [0; 256], st_ty_st: [0; 256], st_ty_ln: [0; 256], st_ty_h: [0; 256], st_wrap: [0; 256], st_arr_len: [0; 256], st_expr: [0; 256], st_expr2: [0; 256], st_count: 0, ex_kind: [0; 512], ex_op: [0; 512], ex_lhs: [0; 512], ex_rhs: [0; 512], ex_name_st: [0; 512], ex_name_ln: [0; 512], ex_name_h: [0; 512], ex_val: [0; 512], ex_argc: [0; 512], ex_count: 0, ca_expr: [0; 256], ca_count: 0, tc_ex: [0; 32], tc_ord: [0; 32], tc_ty_st: [0; 32], tc_ty_ln: [0; 32], tc_ty_h: [0; 32], tc_n: [0; 32], tc_gfi: [255; 32], tc_count: 0, gs_sd: [0; 16], gs_ty_st: [0; 16], gs_ty_ln: [0; 16], gs_ty_h: [0; 16], gs_n: [0; 16], gs_count: 0, gf_fn: [0; 32], gf_ty_st: [0; 32], gf_ty_ln: [0; 32], gf_ty_h: [0; 32], gf_n: [0; 32], gf_count: 0, uses_result: false, uses_option: false, pos: 0 }
 }
 
 fn peek(t: &TokBuf, a: &AstBuf) -> U32 {
@@ -3865,6 +3867,8 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
         a.pos = np + 1
         let f_tp_ln: U32 = 0
         let f_tp_h: U64 = 0
+        let f_tp_bnd_ln: U32 = 0
+        let f_tp_bnd_h: U64 = 0
         let f_cp_ln: U32 = 0
         let f_cp_h: U64 = 0
         let f_gord: U32 = 0
@@ -3905,6 +3909,16 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
                     f_tp_ln = t.lens[tp0]
                     f_tp_h = t.hashes[tp0]
                     a.pos += 1
+                    if peek(t, a) == TK_COLON {
+                        a.pos += 1
+                        if peek(t, a) != TK_IDENT {
+                            return ERR_PARSE_SYNTAX
+                        }
+                        let bp = a.pos % TOK_CAP
+                        f_tp_bnd_ln = t.lens[bp]
+                        f_tp_bnd_h = t.hashes[bp]
+                        a.pos += 1
+                    }
                     if f_gord == 0 {
                         f_gord = 1
                     } else {
@@ -3928,6 +3942,8 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
         }
         a.fn_tp_ln[fi] = f_tp_ln
         a.fn_tp_h[fi] = f_tp_h
+        a.fn_tp_bnd_ln[fi] = f_tp_bnd_ln
+        a.fn_tp_bnd_h[fi] = f_tp_bnd_h
         a.fn_cp_ln[fi] = f_cp_ln
         a.fn_cp_h[fi] = f_cp_h
         a.fn_gen_ord[fi] = f_gord
