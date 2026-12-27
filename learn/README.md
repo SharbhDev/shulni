@@ -20,6 +20,7 @@ Every command below runs locally with stable Rust `1.92.0+` and zero external to
 
 ## Key Terms
 
+* **Vyuha:** Four sibling repositories under `SharbhDev`: `sharbh` (ADE), `shulni` (language), `prangri` (UI toolkit), and `mandrh` (OS substrate).
 * **Trika:** Three sibling repositories under `SharbhDev`: `sharbh` (ADE), `shulni` (language), and `prangri` (UI toolkit).
 * **Lexical arenas:** Scoped memory regions that replace lifetime annotations and garbage collection.
 * **Explicit effects:** Function-level `! { ... }` rows listing allowed I/O, timer, task, allocation, FFI, and crypto effects.
@@ -39,7 +40,7 @@ Every command below runs locally with stable Rust `1.92.0+` and zero external to
 | [architect.md](./architect.md) | Systems architects | `ModuleSeam`, `FoundationBridge`, `Backend Tier 1/2/3`, bootstrap, and `SN-INV-01`. |
 | [manager.md](./manager.md) | Engineering and product leads | Dual-gate governance, `plan/` DAG, `DEFERRED.md`, GTM KPIs, and `Apache-2.0` policy. |
 
-## Trika Learning Portals
+## Vyuha Learning Portals
 
 * **Sharbh ADE (`sr` / `srx`):** [sharbh.dev/learn/](https://sharbh.dev/learn/) · [SharbhDev/sharbh](https://github.com/SharbhDev/sharbh)
 * **Prangri Toolkit (`pn`):** [prangri.dev/learn/](https://prangri.dev/learn/) · [SharbhDev/prangri](https://github.com/SharbhDev/prangri)
