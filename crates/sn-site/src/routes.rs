@@ -746,6 +746,29 @@ pub fn emit_site(
             &body,
         );
     }
+    if let Some(cookbook_md) = &data.cookbook_c11_md {
+        let rendered = render_markdown_doc(
+            cookbook_md,
+            &resolver.base_path,
+            Some("learn"),
+            &route_map,
+            &resolver.asset_versions,
+            &data.brand_dims,
+        );
+        let body = render_learn_doc_page(
+            "Cookbook: C11",
+            "learn/cookbook-c11.md",
+            "Cookbook",
+            &rendered,
+            resolver,
+        );
+        insert(
+            "/learn/cookbook-c11/",
+            "Cookbook: Emit Strict ISO C11",
+            "Emit strict ISO C11 for rp2350, inspect ABI headers, and verify katas.",
+            &body,
+        );
+    }
     if !data.katas.is_empty() {
         insert(
             "/learn/katas/",
@@ -3342,7 +3365,7 @@ fn render_learn_hub(
 <a class=\"card-link\" href=\"https://github.com/SharbhDev/shulni/blob/main/.agents/doors/land.md\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">DOOR 3 &middot; LAND WORK</div><h3>/land Front-Door</h3><p class=\"muted\">Run path-scoped checks, add a DCO 1.1 trailer, rebase onto origin/main, and push cleanly.</p></div><span class=\"card-foot\">.agents/doors/land.md</span></a>\n\
 <a class=\"card-link\" href=\"https://github.com/SharbhDev/shulni/blob/main/CONTRIBUTING.md\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">CONTRIBUTING</div><h3>Fork &amp; Signing Policy</h3><p class=\"muted\">DCO 1.1 trailers, optional fork SSH signing, and maintainer enforcement on main.</p></div><span class=\"card-foot\">CONTRIBUTING.md</span></a>\n\
 </div>\n\
-<p class=\"muted\">Guides: <a href=\"{}\">Onboarding Katas</a> &middot; <a href=\"{}\">Cookbook: Check</a> &middot; <a href=\"{}\">Troubleshooting</a> &middot; Role guides: <a href=\"{}\">Intern</a> &middot; <a href=\"{}\">Developer</a> &middot; <a href=\"{}\">Architect</a> &middot; <a href=\"{}\">Manager</a></p>\n\
+<p class=\"muted\">Guides: <a href=\"{}\">Onboarding Katas</a> &middot; <a href=\"{}\">Cookbook: Check</a> &middot; <a href=\"{}\">Cookbook: C11</a> &middot; <a href=\"{}\">Troubleshooting</a> &middot; Role guides: <a href=\"{}\">Intern</a> &middot; <a href=\"{}\">Developer</a> &middot; <a href=\"{}\">Architect</a> &middot; <a href=\"{}\">Manager</a></p>\n\
 </section>\n\
 <div class=\"grid grid-2\">\n\
 {studio_card}{flagship_cards}",
@@ -3351,6 +3374,7 @@ fn render_learn_hub(
         resolver.href("/learn/quickstart/"),
         resolver.href("/learn/katas/"),
         resolver.href("/learn/cookbook-check/"),
+        resolver.href("/learn/cookbook-c11/"),
         resolver.href("/learn/troubleshooting/"),
         resolver.href("/docs/learn/intern/"),
         resolver.href("/docs/learn/developer/"),
@@ -3837,7 +3861,8 @@ fn render_learn_katas(data: &SiteData, resolver: &UrlResolver) -> String {
 fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
     let m = &data.messaging;
     let mut s = format!(
-        "# Shulni\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Runtime\nDocumentation and core routes run under script-src 'self' with only the SRI-pinned assets/prefs.js helper (<= 1 KiB gzip). /learn/studio/ and six arcade routes under /learn/ load SRI-pinned WASM on shulni.dev.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Five-Minute Quickstart]({})\n- [Onboarding Katas]({})\n- [Cookbook: Check and Emit]({})\n- [Troubleshooting Guide]({})\n- [Live Compiler Studio (WASM)]({})\n- [Morph Fidelity Showcase]({})\n- [Docs Hub]({})\n",
+        "# Shulni\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Runtime\nDocumentation and core routes run under script-src 'self' with only the SRI-pinned assets/prefs.js helper (<= 1 KiB gzip). /learn/studio/ and six arcade routes under /learn/ load SRI-pinned WASM on shulni.dev.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Five-Minute Quickstart]({})\n- [Onboarding Katas]({})\n- [Cookbook: Check and Emit]({})
+- [Cookbook: Emit Strict ISO C11]({})\n- [Troubleshooting Guide]({})\n- [Live Compiler Studio (WASM)]({})\n- [Morph Fidelity Showcase]({})\n- [Docs Hub]({})\n",
         m.meta_description,
         data.version,
         m.maturity,
@@ -3854,6 +3879,7 @@ fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
         resolver.canonical("/learn/quickstart/"),
         resolver.canonical("/learn/katas/"),
         resolver.canonical("/learn/cookbook-check/"),
+        resolver.canonical("/learn/cookbook-c11/"),
         resolver.canonical("/learn/troubleshooting/"),
         resolver.canonical("/learn/studio/"),
         resolver.canonical("/showcase/"),

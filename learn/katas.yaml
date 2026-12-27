@@ -6,3 +6,7 @@ kata: 02-secret-opacity|developer|beginner|sn_check|main.sn|SN_INV_01|Compare Se
 hint: 02-secret-opacity|Use ct_eq(a, b) instead of a == b for secret tags.
 kata: 03-yield-lock|architect|intermediate|sn_check|main.sn|SN_IR_03|Avoid Holding Locks Across Yield|Move io_flush before acquire_lock so no guard crosses a yield point.
 hint: 03-yield-lock|Perform the Io call before you acquire the lock guard.
+kata: 04-arena-budget|developer|intermediate|rustc_test|main.rs|enforces_rp2350_sram_arena_cap_without_overflow|Enforce RP2350 SRAM Arena Budget|Reject arena allocations that overflow or exceed the 112-byte static SRAM budget.
+hint: 04-arena-budget|Use checked_add(used, req) and return None when the sum exceeds limit.
+kata: 05-edit-cas-lease|architect|intermediate|rustc_test|main.rs|rejects_stale_function_lease_and_applies_matching_patch|Verify edit-CAS Function Lease|Apply a patch only when expected_hash matches the active function digest.
+hint: 05-edit-cas-lease|Compare current_hash == expected_hash before returning Some(new_body).

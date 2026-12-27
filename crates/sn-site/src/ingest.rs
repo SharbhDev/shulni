@@ -230,6 +230,7 @@ pub struct SiteData {
     pub quickstart_md: Option<String>,
     pub troubleshooting_md: Option<String>,
     pub cookbook_check_md: Option<String>,
+    pub cookbook_c11_md: Option<String>,
     pub ref_facts: ReferenceFacts,
     pub katas: Vec<KataEntry>,
     pub stdlib_index_yaml: String,
@@ -405,6 +406,13 @@ pub fn ingest_repo(repo_root: &Path) -> Result<SiteData, SiteError> {
     } else {
         None
     };
+    let cookbook_c11_path = repo_root.join("learn/cookbook-c11.md");
+    let cookbook_c11_md = if is_real_file(&cookbook_c11_path) {
+        let raw = read_regular_utf8_capped(&cookbook_c11_path, MAX_INGEST_BYTES)?;
+        Some(strip_front_matter(&raw).to_owned())
+    } else {
+        None
+    };
     let facts_path = repo_root.join(".srx/reference-facts.yaml");
     let ref_facts = if is_real_file(&facts_path) {
         let raw = read_regular_utf8_capped(&facts_path, MAX_INGEST_BYTES)?;
@@ -437,6 +445,7 @@ pub fn ingest_repo(repo_root: &Path) -> Result<SiteData, SiteError> {
         quickstart_md,
         troubleshooting_md,
         cookbook_check_md,
+        cookbook_c11_md,
         ref_facts,
         katas,
         stdlib_index_yaml,
