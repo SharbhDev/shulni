@@ -49,7 +49,7 @@ fn read_dir_bounded(dir: &Path) -> Result<Vec<fs::DirEntry>, SiteError> {
 pub const BASE_CSS: &str = include_str!("../assets/base.css");
 pub const NX_CSS: &str = include_str!("../assets/nx.css");
 pub const PREFS_JS_REL: &str = "assets/prefs.js";
-pub const PREFS_JS: &str = "(()=>{try{const s=localStorage,g=[[\"sn-morph\",\"srx_morph\"],[\"sn-mode\",\"srx_theme\"],[\"sn-density\",\"srx_density\"]];g.forEach(([n,k])=>{const v=s.getItem(k),e=v&&document.getElementById(v);if(e&&e.name===n)e.checked=true;});const c=document.getElementById(\"sn-cvd\");if(c&&s.getItem(\"srx_cvd\")===\"1\")c.checked=true;document.addEventListener(\"change\",ev=>{const t=ev.target;if(!t||!t.id)return;for(const[n,k]of g){if(t.name===n&&t.checked){s.setItem(k,t.id);return;}}if(t.id===\"sn-cvd\")s.setItem(\"srx_cvd\",t.checked?\"1\":\"0\");});}catch(_){}})();";
+pub const PREFS_JS: &str = "(()=>{try{const s=localStorage,g=[[\"sn-morph\",\"sn_morph\"],[\"sn-mode\",\"sn_theme\"],[\"sn-density\",\"sn_density\"]];g.forEach(([n,k])=>{const v=s.getItem(k),e=v&&document.getElementById(v);if(e&&e.name===n)e.checked=true;});const c=document.getElementById(\"sn-cvd\");if(c&&s.getItem(\"sn_vision\")===\"1\")c.checked=true;document.addEventListener(\"change\",ev=>{const t=ev.target;if(!t||!t.id)return;for(const[n,k]of g){if(t.name===n&&t.checked){s.setItem(k,t.id);return;}}if(t.id===\"sn-cvd\")s.setItem(\"sn_vision\",t.checked?\"1\":\"0\");});}catch(_){}})();";
 
 /// Returns the deterministic SHA-256 SRI hash for `assets/prefs.js`.
 pub fn prefs_js_sri() -> String {
@@ -623,7 +623,7 @@ pub fn write_theme_and_assets(
     Ok(())
 }
 
-/// Removes files in `out_dir/assets/brand` not referenced by any HTML or `assets/site.css`.
+/// Removes files in `out_dir/assets/brand` not referenced by any HTML or `assets/*.css`.
 pub fn prune_unreferenced_brand_assets(out_dir: &Path) -> Result<(), SiteError> {
     if !is_real_dir(out_dir)? {
         return Ok(());
@@ -646,21 +646,41 @@ pub fn prune_unreferenced_brand_assets(out_dir: &Path) -> Result<(), SiteError> 
     if candidates.is_empty() {
         return Ok(());
     }
-    let mut scan_files = Vec::new();
+    let mut scan_files: Vec<(PathBuf, bool)> = Vec::new();
     let mut visited = 0usize;
-    collect_html_files(out_dir, 0, &mut visited, &mut scan_files)?;
-    let css_path = out_dir.join("assets/site.css");
-    if fs::symlink_metadata(&css_path)
-        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
-    {
-        scan_files.push(css_path);
+    let mut html_files = Vec::new();
+    collect_html_files(out_dir, 0, &mut visited, &mut html_files)?;
+    for p in html_files {
+        scan_files.push((p, false));
+    }
+    let assets_dir = out_dir.join("assets");
+    if is_real_dir(&assets_dir)? {
+        for entry in read_dir_bounded(&assets_dir)? {
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if !meta.file_type().is_symlink()
+                && meta.file_type().is_file()
+                && path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("css"))
+            {
+                scan_files.push((path, true));
+            }
+        }
     }
     let mut referenced = HashSet::new();
-    let mut remaining: Vec<(&str, String)> = candidates
+    let mut remaining: Vec<(&str, String, String)> = candidates
         .iter()
-        .map(|(n, _)| (n.as_str(), format!("assets/brand/{n}")))
+        .map(|(n, _)| {
+            (
+                n.as_str(),
+                format!("assets/brand/{n}"),
+                format!("brand/{n}"),
+            )
+        })
         .collect();
-    for path in scan_files {
+    for (path, is_css) in scan_files {
         if remaining.is_empty() {
             break;
         }
@@ -670,8 +690,10 @@ pub fn prune_unreferenced_brand_assets(out_dir: &Path) -> Result<(), SiteError> 
         let Ok(content) = String::from_utf8(bytes) else {
             continue;
         };
-        remaining.retain(|(name, needle)| {
-            if content.contains(needle.as_str()) {
+        remaining.retain(|(name, html_needle, css_needle)| {
+            if content.contains(html_needle.as_str())
+                || (is_css && content.contains(css_needle.as_str()))
+            {
                 referenced.insert((*name).to_owned());
                 false
             } else {

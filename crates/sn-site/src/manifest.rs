@@ -209,6 +209,77 @@ pub fn resolve_git_sha(repo_root: &Path) -> String {
     "unknown".to_owned()
 }
 
+fn is_valid_iso_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit)
+}
+
+/// Converts Unix epoch seconds (non-negative) to `YYYY-MM-DD` (UTC, Howard Hinnant civil-from-days).
+fn unix_epoch_to_iso_date(secs: i64) -> Option<String> {
+    if secs < 0 {
+        return None;
+    }
+    let days = secs.div_euclid(86_400);
+    let z = days.checked_add(719_468)?;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    if !(0..=9999).contains(&year) {
+        return None;
+    }
+    Some(format!("{year:04}-{m:02}-{d:02}"))
+}
+
+fn extract_latest_changelog_iso_date(changelog_md: &str) -> Option<String> {
+    let mut latest: Option<String> = None;
+    for line in changelog_md.lines() {
+        if let Some(rest) = line.strip_prefix("## [")
+            && let Some((_, d)) = rest.split_once("] - ")
+        {
+            let cand = d.trim();
+            if is_valid_iso_date(cand) && latest.as_deref().is_none_or(|prev| cand > prev) {
+                latest = Some(cand.to_owned());
+            }
+        }
+    }
+    latest
+}
+
+/// Resolves deterministic O(1) sitemap `<lastmod>` date (`YYYY-MM-DD`).
+/// Order: `SOURCE_DATE_EPOCH` -> `git show -s --format=%cs HEAD` -> latest `CHANGELOG.md` date.
+pub fn resolve_sitemap_lastmod(repo_root: &Path, changelog_md: &str) -> Option<String> {
+    if let Ok(raw) = env::var("SOURCE_DATE_EPOCH")
+        && let Ok(secs) = raw.trim().parse::<i64>()
+        && let Some(date) = unix_epoch_to_iso_date(secs)
+    {
+        return Some(date);
+    }
+    if let Ok(output) = Command::new("git")
+        .args(["show", "-s", "--format=%cs", "HEAD"])
+        .current_dir(repo_root)
+        .output()
+        && output.status.success()
+        && let Ok(text) = String::from_utf8(output.stdout)
+    {
+        let trimmed = text.trim();
+        if is_valid_iso_date(trimmed) {
+            return Some(trimmed.to_owned());
+        }
+    }
+    extract_latest_changelog_iso_date(changelog_md)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +369,19 @@ mod tests {
         assert!(write_regular_atomic(&link, b"overwrite").is_err());
         assert_eq!(fs::read(&outside).ok().as_deref(), Some(&b"keep"[..]));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sitemap_lastmod_converts_epoch_and_parses_changelog() {
+        assert_eq!(unix_epoch_to_iso_date(0).as_deref(), Some("1970-01-01"));
+        assert_eq!(
+            unix_epoch_to_iso_date(1_766_851_200).as_deref(),
+            Some("2025-12-27")
+        );
+        assert_eq!(
+            extract_latest_changelog_iso_date("## [0.0.1] - 2026-12-25\n## [0.0.0] - 2026-01-01\n")
+                .as_deref(),
+            Some("2026-12-25")
+        );
     }
 }

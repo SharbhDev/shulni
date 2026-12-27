@@ -232,6 +232,10 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         assert!(home_html.contains(url), "index.html missing {url}");
         assert!(llms_txt.contains(url), "llms.txt missing {url}");
     }
+    assert!(
+        llms_txt.contains("https://tantrh.com/llms.txt"),
+        "llms.txt missing Tantrh hub link"
+    );
     for url in [
         "https://sharbh.dev/contain/",
         "https://sharbh.dev/benchmarks/",
@@ -254,11 +258,53 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     }
     assert!(home_html.contains("market.shulni.dev"));
     assert!(home_html.contains("hub.shulni.dev"));
+    assert!(home_html.contains("Built by Tantrh"));
+    assert!(home_html.contains("https://tantrh.com/"));
     assert!(!home_html.contains("app.shulni.dev"));
-    assert!(
-        home_html.contains("href=\"/brand/\">Brand</a>"),
-        "top nav missing Brand link"
-    );
+    let nav_start = home_html
+        .find("<nav class=\"nav-primary\" aria-label=\"Primary\">")
+        .ok_or("missing primary nav")?;
+    let nav_end = home_html[nav_start..]
+        .find("</nav>")
+        .ok_or("unclosed primary nav")?;
+    let nav_slice = &home_html[nav_start..nav_start + nav_end];
+    for link in [
+        ">Docs</a>",
+        ">Waves</a>",
+        ">Gates</a>",
+        ">Learn</a>",
+        ">Reference</a>",
+    ] {
+        assert!(nav_slice.contains(link), "primary nav missing {link}");
+    }
+    for removed in [">Brand</a>", ">Investors</a>", ">Market</a>"] {
+        assert!(
+            !nav_slice.contains(removed),
+            "primary nav must exclude {removed}"
+        );
+    }
+    assert!(home_html.contains("<span>Vision</span>"));
+    assert!(home_html.contains("aria-label=\"Color vision palette\""));
+    assert!(!home_html.contains("<span>CVD</span>"));
+    assert!(home_html.contains("class=\"hero-bg\""));
+    assert!(home_html.contains("media=\"(min-width: 720px) and (prefers-color-scheme: dark)\""));
+    assert!(home_html.contains("og:locale\" content=\"en_US\""));
+    assert!(home_html.contains("name=\"twitter:title\""));
+    assert!(home_html.contains("name=\"twitter:description\""));
+    assert!(home_html.contains(
+        "name=\"robots\" content=\"index,follow,max-image-preview:large,max-snippet:-1\""
+    ));
+    assert!(home_html.contains("https://tantrh.com/#org"));
+    assert!(home_html.contains("https://shulni.dev/#lang"));
+    assert!(home_html.contains("https://shulni.dev/#compiler"));
+    assert!(!home_html.contains("FAQPage"));
+    let sitemap_xml = fs::read_to_string(out.join("sitemap.xml")).map_err(|e| e.to_string())?;
+    assert!(sitemap_xml.contains("<lastmod>"));
+    let prefs_js = fs::read_to_string(out.join("assets/prefs.js")).map_err(|e| e.to_string())?;
+    for key in ["sn_morph", "sn_theme", "sn_density", "sn_vision"] {
+        assert!(prefs_js.contains(key), "prefs.js missing {key}");
+    }
+    assert!(!prefs_js.contains("srx_"));
     let site_css = fs::read_to_string(out.join("assets/site.css")).map_err(|e| e.to_string())?;
     for line in site_css.lines() {
         if line.contains("--sn-header-bg:") {
@@ -333,7 +379,7 @@ fn gh_pages_target_rewrites_base_path_and_keeps_canonical_origin() -> Result<(),
     assert!(home.contains(&format!(
         "<link rel=\"canonical\" href=\"{CANONICAL_ORIGIN}/\">"
     )));
-    assert!(home.contains("<meta name=\"robots\" content=\"noindex\">"));
+    assert!(home.contains("<meta name=\"robots\" content=\"noindex,follow\">"));
     assert!(home.contains("<meta http-equiv=\"Content-Security-Policy\""));
 
     let _ = fs::remove_dir_all(&out);
@@ -783,19 +829,36 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     assert!(index.contains("id=\"morph-auto\" checked"));
     assert!(index.contains("id=\"morph-popover\""));
     assert!(index.contains("popovertarget=\"morph-popover\""));
-    assert!(!index.contains("id=\"density-popover\""));
-    assert!(!index.contains("popovertarget=\"density-popover\""));
-    assert!(!index.contains("class=\"density-trigger\""));
+    assert!(index.contains("id=\"density-popover\""));
+    assert!(index.contains("popovertarget=\"density-popover\""));
+    assert!(index.contains("class=\"density-trigger\""));
     let pop_start = index
         .find("id=\"morph-popover\"")
         .ok_or("missing #morph-popover")?;
     let pop_end = index[pop_start..]
-        .find("</div>\n<main")
+        .find("</div>\n<div id=\"density-popover\"")
         .ok_or("missing end of #morph-popover")?;
     let pop_slice = &index[pop_start..pop_start + pop_end];
-    assert!(pop_slice.contains("for=\"density-compact\""));
-    assert!(pop_slice.contains("for=\"density-normal\""));
-    assert!(pop_slice.contains("for=\"density-comfortable\""));
+    assert!(!pop_slice.contains("for=\"density-compact\""));
+    let dpop_start = index
+        .find("id=\"density-popover\"")
+        .ok_or("missing #density-popover")?;
+    let dpop_end = index[dpop_start..]
+        .find("</div>\n<main")
+        .ok_or("missing end of #density-popover")?;
+    let dpop_slice = &index[dpop_start..dpop_start + dpop_end];
+    assert!(dpop_slice.contains("for=\"density-compact\""));
+    assert!(dpop_slice.contains("for=\"density-normal\""));
+    assert!(dpop_slice.contains("for=\"density-comfortable\""));
+    let mnav_start = index
+        .find("id=\"mobile-nav\"")
+        .ok_or("missing #mobile-nav")?;
+    let mnav_end = index[mnav_start..]
+        .find("</nav>")
+        .ok_or("missing end of #mobile-nav")?;
+    let mnav_slice = &index[mnav_start..mnav_start + mnav_end];
+    assert!(mnav_slice.contains("for=\"morph-f5\""));
+    assert!(mnav_slice.contains("for=\"density-compact\""));
     assert!(index.contains("morph-pop-link"));
     assert!(index.contains("assets/prefs.js"));
     assert!(
@@ -1272,8 +1335,8 @@ fn minimal_opencode_default_f2_and_density_modes_on_shulni_site() -> Result<(), 
         assert!(index.contains("id=\"morph-auto\" checked"));
         assert!(index.contains("id=\"morph-popover\""));
         assert!(index.contains("popovertarget=\"morph-popover\""));
-        assert!(!index.contains("id=\"density-popover\""));
-        assert!(!index.contains("class=\"density-trigger\""));
+        assert!(index.contains("id=\"density-popover\""));
+        assert!(index.contains("class=\"density-trigger\""));
         assert!(index.contains("name=\"sn-density\""));
         assert!(index.contains("id=\"density-compact\""));
         assert!(index.contains("id=\"density-normal\" checked"));

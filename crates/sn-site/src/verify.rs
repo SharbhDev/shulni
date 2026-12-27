@@ -463,7 +463,8 @@ pub fn verify_site_all(
             .to_string_lossy()
             .replace('\\', "/");
         if allow_arcade && let Some((_, _, expected_gid)) = arcade_route_meta(&rel_out) {
-            verify_arcade_script_tag(out_dir, path, &html, expected_gid)?;
+            let no_ld = strip_and_verify_json_ld(path, &html)?;
+            verify_arcade_script_tag(out_dir, path, &no_ld, expected_gid)?;
             if lower.contains("<noscript") {
                 return Err(SiteError::SecurityViolation(format!(
                     "{rel_out}: forbidden <noscript> tag; use normal-DOM fallback."
@@ -472,7 +473,8 @@ pub fn verify_site_all(
         } else if let Some((ref js_rel, ref wasm_rel)) = island_pair
             && rel_out == ISLAND_ROUTE_REL
         {
-            verify_island_script_tag(out_dir, &rel_out, &html, js_rel, wasm_rel)?;
+            let no_ld = strip_and_verify_json_ld(path, &html)?;
+            verify_island_script_tag(out_dir, &rel_out, &no_ld, js_rel, wasm_rel)?;
             if lower.contains("<noscript") {
                 return Err(SiteError::SecurityViolation(format!(
                     "{rel_out}: forbidden <noscript> tag; use normal-DOM fallback."
@@ -484,7 +486,8 @@ pub fn verify_site_all(
                 .copied()
                 .find(|(r, _, _)| *r == rel_out)
         {
-            verify_flagship_script_tag(out_dir, &rel_out, &html, js_rel, wasm_rel, gid)?;
+            let no_ld = strip_and_verify_json_ld(path, &html)?;
+            verify_flagship_script_tag(out_dir, &rel_out, &no_ld, js_rel, wasm_rel, gid)?;
             if lower.contains("<noscript") {
                 return Err(SiteError::SecurityViolation(format!(
                     "{rel_out}: forbidden <noscript> tag; use normal-DOM fallback."
@@ -492,6 +495,9 @@ pub fn verify_site_all(
             }
         } else {
             verify_tier1_no_executable_scripts(path, &html)?;
+        }
+        if !rel_out.starts_with("docs/") {
+            check_no_legacy_org_urls(path, &lower)?;
         }
 
         for banned in [
@@ -629,6 +635,25 @@ pub fn verify_site_all(
                 "index.html missing canonical link 'https://shulni.dev/'.".to_owned(),
             ));
         }
+    }
+
+    for text_path in &acc.text_files {
+        let rel_txt = text_path
+            .strip_prefix(out_dir)
+            .unwrap_or(text_path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel_txt == "llms-full.txt" {
+            continue;
+        }
+        let text = read_regular_utf8_capped(text_path, MAX_SITE_TEXT_BYTES)?;
+        let low = text.to_ascii_lowercase();
+        let checked = if rel_txt == "rss.xml" {
+            strip_xml_tag_bodies(&low, "description")
+        } else {
+            low
+        };
+        check_no_legacy_org_urls(text_path, &checked)?;
     }
 
     let llms_txt_path = out_dir.join("llms.txt");
@@ -933,6 +958,41 @@ fn verify_webfonts_and_css_urls(out_dir: &Path, css: &str) -> Result<(), SiteErr
                 return Err(SiteError::SecurityViolation(format!(
                     "Webfont '{raw}' does not have WOFF 1.0 magic header."
                 )));
+            }
+        } else if let Some(rel) = raw
+            .strip_prefix("brand/")
+            .or_else(|| raw.strip_prefix("./brand/"))
+        {
+            if rel.is_empty() || rel.contains("..") || rel.contains('/') || rel.contains('\\') {
+                return Err(SiteError::SecurityViolation(format!(
+                    "Unsafe CSS brand asset URL '{raw}'."
+                )));
+            }
+            let target = out_dir.join("assets/brand").join(rel);
+            if !is_real_file(&target) {
+                return Err(SiteError::BrokenLink(format!(
+                    "CSS references missing or non-regular brand asset '{raw}'."
+                )));
+            }
+            if rel.to_ascii_lowercase().ends_with(".svg") {
+                let bytes = read_regular_bytes_capped(&target, MAX_SITE_ASSET_BYTES)?;
+                if bytes.len() > 3_072 {
+                    return Err(SiteError::BudgetExceeded(format!(
+                        "CSS-referenced SVG backdrop '{raw}' is {} B (> 3072 B cap).",
+                        bytes.len()
+                    )));
+                }
+                let svg_low = String::from_utf8_lossy(&bytes)
+                    .to_ascii_lowercase()
+                    .replace("xmlns=\"http://www.w3.org/2000/svg\"", "")
+                    .replace("xmlns='http://www.w3.org/2000/svg'", "");
+                for banned in ["data:", "http://", "https://", "<script"] {
+                    if svg_low.contains(banned) {
+                        return Err(SiteError::SecurityViolation(format!(
+                            "CSS-referenced SVG backdrop '{raw}' contains forbidden token '{banned}'."
+                        )));
+                    }
+                }
             }
         }
         rest = &after[end + 1..];
@@ -1411,6 +1471,7 @@ struct WalkAcc {
     wasm_files: Vec<String>,
     total_bytes: u64,
     html_files: Vec<PathBuf>,
+    text_files: Vec<PathBuf>,
     entries_seen: usize,
 }
 
@@ -1467,8 +1528,41 @@ fn walk_out(root: &Path, dir: &Path, depth: usize, acc: &mut WalkAcc) -> Result<
                 Some("js") | Some("mjs") => acc.js_files.push(rel),
                 Some("wasm") => acc.wasm_files.push(rel),
                 Some("html") => acc.html_files.push(path),
+                Some("xml") | Some("txt") | Some("svg") => acc.text_files.push(path),
                 _ => {}
             }
+        }
+    }
+    Ok(())
+}
+
+fn strip_xml_tag_bodies(lower_xml: &str, tag: &str) -> String {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut out = String::with_capacity(lower_xml.len());
+    let mut offset = 0usize;
+    while let Some(rel) = lower_xml[offset..].find(&open) {
+        let start = offset + rel;
+        out.push_str(&lower_xml[offset..start + open.len()]);
+        let body_start = start + open.len();
+        let Some(end_rel) = lower_xml[body_start..].find(&close) else {
+            out.push_str(&lower_xml[body_start..]);
+            return out;
+        };
+        out.push_str(&close);
+        offset = body_start + end_rel + close.len();
+    }
+    out.push_str(&lower_xml[offset..]);
+    out
+}
+
+fn check_no_legacy_org_urls(path: &Path, lower_content: &str) -> Result<(), SiteError> {
+    for legacy in ["sharbhdev.github.io", "github.com/sharbhdev"] {
+        if lower_content.contains(legacy) {
+            return Err(SiteError::SecurityViolation(format!(
+                "{}: legacy org URL '{legacy}' detected in emitted output.",
+                path.display()
+            )));
         }
     }
     Ok(())
@@ -1830,10 +1924,14 @@ mod tests {
     #[test]
     fn tier1_script_guard_allows_only_strict_json_ld() {
         let p = Path::new("index.html");
-        let ok = r#"<head><script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Shulni"}</script></head>"#;
+        let ok = r#"<head><script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://tantrh.com/#org","name":"Tantrh"},{"@type":"ProgrammingLanguage","@id":"https://shulni.dev/#lang","name":"Shulni"},{"@type":"SoftwareApplication","@id":"https://shulni.dev/#compiler","name":"Shulni Compiler","softwareVersion":"0.0.1"}]}</script></head>"#;
         assert!(verify_tier1_no_executable_scripts(p, ok).is_ok());
 
         for bad in [
+            r#"<head></head><body><script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Shulni"}</script></body>"#,
+            r#"<head><script type="application/ld+json">{"@context":"https://schema.org","@type":"ProgrammingLanguage","name":"Shulni","softwareVersion":"0.0.1"}</script></head>"#,
+            r#"<head><script type="application/ld+json">{"@context":"https://schema.org","@type":"ProgrammingLanguage","name":"Shulni","applicationCategory":"DeveloperApplication"}</script></head>"#,
+            r#"<head><script type="application/ld+json">{bad json}</script></head>"#,
             r#"<script>alert(1)</script>"#,
             r#"<script type="module" src="x.js"></script>"#,
             r#"<script type="application/ld+json" src="x.js">{"@context":"https://schema.org"}</script>"#,
@@ -1848,24 +1946,281 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn legacy_org_url_guard_rejects_sharbhdev_urls() {
+        let p = Path::new("sitemap.xml");
+        assert!(check_no_legacy_org_urls(p, "https://tantrh.github.io/shulni/").is_ok());
+        assert!(check_no_legacy_org_urls(p, "https://sharbhdev.github.io/shulni/").is_err());
+        assert!(check_no_legacy_org_urls(p, "https://github.com/sharbhdev/shulni").is_err());
+    }
 }
 
-/// Permit `<script>` on Tier-1 routes strictly when it is an inert `application/ld+json` block
-/// or the exact SRI-pinned `assets/prefs.js` persistence helper.
-pub fn verify_tier1_no_executable_scripts(path: &Path, html: &str) -> Result<(), SiteError> {
+#[derive(Debug)]
+enum JsonVal {
+    Object(Vec<(String, JsonVal)>),
+    Array(Vec<JsonVal>),
+    Str(String),
+    Other,
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            bytes: src.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len()
+            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n')
+        {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Option<JsonVal> {
+        if depth > 32 {
+            return None;
+        }
+        self.skip_ws();
+        match self.peek()? {
+            b'{' => self.parse_object(depth + 1),
+            b'[' => self.parse_array(depth + 1),
+            b'"' => self.parse_string().map(JsonVal::Str),
+            b't' => self.consume(b"true").then_some(JsonVal::Other),
+            b'f' => self.consume(b"false").then_some(JsonVal::Other),
+            b'n' => self.consume(b"null").then_some(JsonVal::Other),
+            b'-' | b'0'..=b'9' => self.parse_number().then_some(JsonVal::Other),
+            _ => None,
+        }
+    }
+
+    fn consume(&mut self, lit: &[u8]) -> bool {
+        if self.bytes[self.pos..].starts_with(lit) {
+            self.pos += lit.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_string(&mut self) -> Option<String> {
+        if self.peek()? != b'"' {
+            return None;
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'"' {
+                self.pos += 1;
+                return Some(out);
+            }
+            if b < 0x20 {
+                return None;
+            }
+            if b == b'\\' {
+                self.pos += 1;
+                let esc = *self.bytes.get(self.pos)?;
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\x08'),
+                    b'f' => out.push('\x0c'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let hex = self.bytes.get(self.pos..self.pos + 4)?;
+                        let hex_s = std::str::from_utf8(hex).ok()?;
+                        let code = u32::from_str_radix(hex_s, 16).ok()?;
+                        self.pos += 4;
+                        if let Some(ch) = char::from_u32(code) {
+                            out.push(ch);
+                        }
+                    }
+                    _ => return None,
+                }
+            } else {
+                let s = std::str::from_utf8(&self.bytes[self.pos..]).ok()?;
+                let ch = s.chars().next()?;
+                out.push(ch);
+                self.pos += ch.len_utf8();
+            }
+        }
+        None
+    }
+
+    fn parse_number(&mut self) -> bool {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek() {
+            Some(b'0') => self.pos += 1,
+            Some(b'1'..=b'9') => {
+                while self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                    self.pos += 1;
+                }
+            }
+            _ => return false,
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            let fstart = self.pos;
+            while self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                self.pos += 1;
+            }
+            if self.pos == fstart {
+                return false;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            let estart = self.pos;
+            while self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                self.pos += 1;
+            }
+            if self.pos == estart {
+                return false;
+            }
+        }
+        self.pos > start
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Option<JsonVal> {
+        self.pos += 1;
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Some(JsonVal::Array(items));
+        }
+        loop {
+            items.push(self.parse_value(depth)?);
+            self.skip_ws();
+            match self.peek()? {
+                b',' => self.pos += 1,
+                b']' => {
+                    self.pos += 1;
+                    return Some(JsonVal::Array(items));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn parse_object(&mut self, depth: usize) -> Option<JsonVal> {
+        self.pos += 1;
+        let mut fields = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Some(JsonVal::Object(fields));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.peek()? != b':' {
+                return None;
+            }
+            self.pos += 1;
+            let val = self.parse_value(depth)?;
+            fields.push((key, val));
+            self.skip_ws();
+            match self.peek()? {
+                b',' => self.pos += 1,
+                b'}' => {
+                    self.pos += 1;
+                    return Some(JsonVal::Object(fields));
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+fn validate_json_ld_node(val: &JsonVal, path: &Path) -> Result<(), SiteError> {
+    match val {
+        JsonVal::Object(fields) => {
+            let is_prog_lang = fields.iter().any(|(k, v)| {
+                k == "@type" && matches!(v, JsonVal::Str(s) if s == "ProgrammingLanguage")
+            });
+            if is_prog_lang {
+                for (k, _) in fields {
+                    if k == "applicationCategory" || k == "softwareVersion" {
+                        return Err(SiteError::SecurityViolation(format!(
+                            "{}: ProgrammingLanguage JSON-LD node must not contain '{k}'.",
+                            path.display()
+                        )));
+                    }
+                }
+            }
+            for (_, v) in fields {
+                validate_json_ld_node(v, path)?;
+            }
+        }
+        JsonVal::Array(items) => {
+            for item in items {
+                validate_json_ld_node(item, path)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Validates and strips inert `<script type="application/ld+json">` blocks strictly inside `<head>`.
+pub fn strip_and_verify_json_ld(path: &Path, html: &str) -> Result<String, SiteError> {
     const OPEN: &str = "<script type=\"application/ld+json\">";
     const CLOSE: &str = "</script>";
-    let cleaned = strip_exact_prefs_script_tag(html);
-    let html = cleaned.as_str();
     let lower = html.to_ascii_lowercase();
+    let head_end = lower.find("</head>");
+    let mut out = String::with_capacity(html.len());
     let mut offset = 0usize;
     while let Some(rel) = lower[offset..].find("<script") {
         let start = offset + rel;
         let rest_raw = &html[start..];
         let rest_low = &lower[start..];
+        let is_ld = rest_low.starts_with("<script type=\"application/ld+json\"");
+        if !is_ld {
+            out.push_str(&html[offset..start + "<script".len()]);
+            offset = start + "<script".len();
+            continue;
+        }
         if !rest_raw.starts_with(OPEN) {
             return Err(SiteError::SecurityViolation(format!(
-                "{}: forbidden executable or non-canonical <script> tag detected.",
+                "{}: non-canonical application/ld+json <script> tag.",
+                path.display()
+            )));
+        }
+        if let Some(he) = head_end {
+            if start >= he {
+                return Err(SiteError::SecurityViolation(format!(
+                    "{}: application/ld+json <script> tag must appear strictly inside <head>.",
+                    path.display()
+                )));
+            }
+        } else {
+            return Err(SiteError::SecurityViolation(format!(
+                "{}: application/ld+json requires a closing </head> tag.",
                 path.display()
             )));
         }
@@ -1882,8 +2237,6 @@ pub fn verify_tier1_no_executable_scripts(path: &Path, html: &str) -> Result<(),
             || !body.starts_with('{')
             || !body.ends_with('}')
             || body.contains('<')
-            || !body.contains("\"@context\"")
-            || !body.contains("https://schema.org")
             || body_low.contains("javascript:")
             || body_low.contains("vbscript:")
             || body_low.contains("data:text/html")
@@ -1893,7 +2246,54 @@ pub fn verify_tier1_no_executable_scripts(path: &Path, html: &str) -> Result<(),
                 path.display()
             )));
         }
+        let mut parser = JsonParser::new(body);
+        let parsed = parser.parse_value(0).ok_or_else(|| {
+            SiteError::SecurityViolation(format!(
+                "{}: malformed RFC 8259 JSON in application/ld+json.",
+                path.display()
+            ))
+        })?;
+        parser.skip_ws();
+        if parser.pos != parser.bytes.len() {
+            return Err(SiteError::SecurityViolation(format!(
+                "{}: trailing characters in application/ld+json.",
+                path.display()
+            )));
+        }
+        let JsonVal::Object(ref fields) = parsed else {
+            return Err(SiteError::SecurityViolation(format!(
+                "{}: application/ld+json root must be a JSON object.",
+                path.display()
+            )));
+        };
+        let has_ctx = fields.iter().any(|(k, v)| {
+            k == "@context" && matches!(v, JsonVal::Str(s) if s == "https://schema.org")
+        });
+        if !has_ctx {
+            return Err(SiteError::SecurityViolation(format!(
+                "{}: application/ld+json missing @context https://schema.org.",
+                path.display()
+            )));
+        }
+        validate_json_ld_node(&parsed, path)?;
+        out.push_str(&html[offset..start]);
         offset = start + body_start + close_rel + CLOSE.len();
+    }
+    out.push_str(&html[offset..]);
+    Ok(out)
+}
+
+/// Permit `<script>` on Tier-1 routes strictly when it is an inert `application/ld+json` block
+/// inside `<head>` or the exact SRI-pinned `assets/prefs.js` persistence helper.
+pub fn verify_tier1_no_executable_scripts(path: &Path, html: &str) -> Result<(), SiteError> {
+    let no_ld = strip_and_verify_json_ld(path, html)?;
+    let cleaned = strip_exact_prefs_script_tag(&no_ld);
+    let lower = cleaned.to_ascii_lowercase();
+    if lower.contains("<script") {
+        return Err(SiteError::SecurityViolation(format!(
+            "{}: forbidden executable or non-canonical <script> tag detected.",
+            path.display()
+        )));
     }
     Ok(())
 }

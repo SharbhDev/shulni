@@ -548,6 +548,7 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
     let resolver =
         UrlResolver::new(&opts.origin, &opts.base_path).with_asset_versions(asset_versions);
     let git_sha = resolve_git_sha(&opts.repo);
+    let sitemap_lastmod = crate::manifest::resolve_sitemap_lastmod(&opts.repo, &data.changelog_md);
     let route_count = emit_site(
         &data,
         &wave_bundle,
@@ -555,6 +556,7 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
         opts.target,
         &resolver,
         &git_sha,
+        sitemap_lastmod.as_deref(),
         arcade.as_ref(),
         island.as_ref(),
         flagship.as_ref(),

@@ -169,13 +169,11 @@ fn page_shell_with_meta(
         arcade_active,
     } = meta;
     let nav_items: &[(&str, &str)] = &[
-        ("/waves/", "Waves"),
-        ("/reference/", "Reference"),
-        ("/gates/", "Gates"),
         ("/docs/", "Docs"),
+        ("/waves/", "Waves"),
+        ("/gates/", "Gates"),
         ("/learn/", "Learn"),
-        ("/brand/", "Brand"),
-        ("/investors/", "Investors"),
+        ("/reference/", "Reference"),
     ];
     let mut nav_links = String::new();
     let mut mobile_links = String::new();
@@ -185,30 +183,46 @@ fn page_shell_with_meta(
         } else {
             ""
         };
-        let url = if ctx.target == SiteTarget::GhPages && *path == "/investors/" {
-            "https://sharbh.dev/investors/#labs".to_owned()
-        } else {
-            html_escape(&ctx.resolver.href(path))
-        };
-        let rel_attr = if ctx.target == SiteTarget::GhPages && *path == "/investors/" {
-            " rel=\"noopener noreferrer\""
-        } else {
-            ""
-        };
-        nav_links.push_str(&format!("<a href=\"{url}\"{current}{rel_attr}>{label}</a>"));
-        mobile_links.push_str(&format!("<a href=\"{url}\"{current}{rel_attr}>{label}</a>"));
+        let url = html_escape(&ctx.resolver.href(path));
+        nav_links.push_str(&format!("<a href=\"{url}\"{current}>{label}</a>"));
+        mobile_links.push_str(&format!("<a href=\"{url}\"{current}>{label}</a>"));
     }
+    let brand_current = if route == "/brand/" || route.starts_with("/brand/") {
+        " aria-current=\"page\""
+    } else {
+        ""
+    };
+    mobile_links.push_str(&format!(
+        "<a href=\"{}\"{brand_current}>Brand</a>",
+        html_escape(&ctx.resolver.href("/brand/"))
+    ));
+    let investors_url_mobile = if ctx.target == SiteTarget::GhPages {
+        "https://sharbh.dev/investors/#labs".to_owned()
+    } else {
+        html_escape(&ctx.resolver.href("/investors/"))
+    };
+    let investors_rel_mobile = if ctx.target == SiteTarget::GhPages {
+        " rel=\"noopener noreferrer\""
+    } else {
+        ""
+    };
+    let investors_current = if route == "/investors/" || route.starts_with("/investors/") {
+        " aria-current=\"page\""
+    } else {
+        ""
+    };
+    mobile_links.push_str(&format!(
+        "<a href=\"{investors_url_mobile}\"{investors_current}{investors_rel_mobile}>Investors</a>"
+    ));
     if ctx.target == SiteTarget::Website {
-        nav_links.push_str(
-            "<a href=\"https://market.shulni.dev/\" rel=\"noopener noreferrer\">Market</a>",
-        );
         mobile_links.push_str(
             "<a href=\"https://hub.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Hub</a>\
 <a href=\"https://market.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Marketplace</a>",
         );
     }
     mobile_links.push_str(
-        "<a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (ADE)</a>\
+        "<a href=\"https://tantrh.com/\" rel=\"noopener noreferrer\">Tantrh</a>\
+<a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (ADE)</a>\
 <a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">Prangri (UI)</a>\
 <a href=\"https://mandrh.dev/\" rel=\"noopener noreferrer\">Mandrh (OS)</a>",
     );
@@ -217,9 +231,11 @@ fn page_shell_with_meta(
     );
 
     let meta_extras = match ctx.target {
-        SiteTarget::Website => String::new(),
+        SiteTarget::Website => {
+            "<meta name=\"robots\" content=\"index,follow,max-image-preview:large,max-snippet:-1\">\n".to_owned()
+        }
         SiteTarget::GhPages => format!(
-            "<meta http-equiv=\"Content-Security-Policy\" content=\"{GH_PAGES_CSP}\">\n<meta name=\"robots\" content=\"noindex\">\n"
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"{GH_PAGES_CSP}\">\n<meta name=\"robots\" content=\"noindex,follow\">\n"
         ),
     };
     let page_title = if route == "/" {
@@ -285,6 +301,7 @@ fn page_shell_with_meta(
 <meta name=\"description\" content=\"{}\">\n\
 <link rel=\"canonical\" href=\"{}\">\n\
 <meta property=\"og:site_name\" content=\"Shulni\">\n\
+<meta property=\"og:locale\" content=\"en_US\">\n\
 <meta property=\"og:title\" content=\"{}\">\n\
 <meta property=\"og:description\" content=\"{}\">\n\
 <meta property=\"og:url\" content=\"{}\">\n\
@@ -294,6 +311,8 @@ fn page_shell_with_meta(
 <meta property=\"og:image:height\" content=\"{og_height}\">\n\
 <meta property=\"og:image:alt\" content=\"{}\">\n\
 <meta name=\"twitter:card\" content=\"summary_large_image\">\n\
+<meta name=\"twitter:title\" content=\"{}\">\n\
+<meta name=\"twitter:description\" content=\"{}\">\n\
 <meta name=\"twitter:image\" content=\"{}\">\n\
 <link rel=\"alternate\" type=\"application/rss+xml\" title=\"Shulni Changelog\" href=\"{}\">\n\
 <link rel=\"icon\" href=\"{}\" sizes=\"32x32\">\n\
@@ -317,12 +336,13 @@ fn page_shell_with_meta(
 <nav class=\"nav-primary\" aria-label=\"Primary\">{nav_links}</nav>\n\
 <div class=\"nav-actions\">\n\
 <button type=\"button\" class=\"morph-trigger\" popovertarget=\"morph-popover\" aria-label=\"Morph fidelity level\"><span class=\"morph-trigger-dot\" aria-hidden=\"true\"></span><span>FX</span><span class=\"morph-trigger-val\" aria-hidden=\"true\"></span></button>\n\
+<button type=\"button\" class=\"density-trigger\" popovertarget=\"density-popover\" aria-label=\"Spacing density\"><span>Density</span><span class=\"density-trigger-val\" aria-hidden=\"true\"></span></button>\n\
 <div class=\"mode-switch\" role=\"group\" aria-label=\"Page preview color mode\">\
 <label class=\"mode-opt\" for=\"sn-mode-light\" title=\"Light mode (page preview)\">{}<span class=\"sr-only\">Light</span></label>\
 <label class=\"mode-opt\" for=\"sn-mode-auto\" title=\"Follow OS color mode\">{}<span class=\"sr-only\">Auto</span></label>\
 <label class=\"mode-opt\" for=\"sn-mode-dark\" title=\"Dark mode (page preview)\">{}<span class=\"sr-only\">Dark</span></label>\
 </div>\n\
-<label class=\"cvd-toggle\" for=\"sn-cvd\" title=\"Colorblind-safe palette (page preview)\">{}<span>CVD</span></label>\n\
+<label class=\"cvd-toggle\" for=\"sn-cvd\" title=\"Color vision palette (page preview)\" aria-label=\"Color vision palette\">{}<span>Vision</span></label>\n\
 <a class=\"nav-icon-btn\" href=\"https://github.com/Tantrh/shulni\" rel=\"noopener noreferrer\" aria-label=\"GitHub Repository\">{}</a>\n\
 <button type=\"button\" class=\"mobile-menu-btn\" popovertarget=\"mobile-nav\" aria-label=\"Open menu\">Menu</button>\n\
 </div></div><div class=\"read-progress\" aria-hidden=\"true\"></div></header>\n\
@@ -334,10 +354,31 @@ fn page_shell_with_meta(
 <label class=\"mode-opt\" for=\"sn-mode-auto\">{} Auto</label>\
 <label class=\"mode-opt\" for=\"sn-mode-dark\">{} Dark</label>\
 </div>\
-<label class=\"cvd-toggle mobile-cvd-btn\" for=\"sn-cvd\">{} Colorblind-safe (CVD)</label>\
+<label class=\"cvd-toggle mobile-cvd-btn\" for=\"sn-cvd\" aria-label=\"Color vision palette\">{} Color vision palette (Vision)</label>\
+<div class=\"mobile-fx-block\">\
+<div class=\"density-head\"><strong>Effects (FX)</strong></div>\
+<div class=\"morph-auto-row\"><label class=\"morph-auto-pill\" for=\"morph-auto\" title=\"Auto adaptive fidelity\">Auto</label><span class=\"morph-auto-meta\">Active: <strong class=\"morph-trigger-val\"></strong></span></div>\
+<div class=\"morph-slider\" role=\"group\" aria-label=\"Morph fidelity level\">\
+<span class=\"morph-thumb\" aria-hidden=\"true\"></span>\
+<label class=\"morph-opt\" for=\"morph-f0\" title=\"F0 Plain\">F0</label>\
+<label class=\"morph-opt\" for=\"morph-f1\" title=\"F1 Solid\">F1</label>\
+<label class=\"morph-opt\" for=\"morph-f2\" title=\"F2 Flat\">F2</label>\
+<label class=\"morph-opt\" for=\"morph-f3\" title=\"F3 Balanced\">F3</label>\
+<label class=\"morph-opt\" for=\"morph-f4\" title=\"F4 Layered\">F4</label>\
+<label class=\"morph-opt\" for=\"morph-f5\" title=\"F5 Optical\">F5</label>\
+</div>\
+</div>\
+<div class=\"mobile-density-block\">\
+<div class=\"density-head\"><strong>Spacing (Density)</strong></div>\
+<div class=\"density-slider\" role=\"group\" aria-label=\"Spacing density\">\
+<label class=\"density-opt\" for=\"density-compact\" title=\"Compact spacing\">Compact</label>\
+<label class=\"density-opt\" for=\"density-normal\" title=\"Normal spacing\">Normal</label>\
+<label class=\"density-opt\" for=\"density-comfortable\" title=\"Comfortable spacing\">Comfortable</label>\
+</div>\
+</div>\
 </nav>\n\
 <div id=\"morph-popover\" class=\"morph-popover\" popover=\"auto\" aria-label=\"Morph fidelity level\">\n\
-<div class=\"pop-head\"><strong>Morph Fidelity</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"morph-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
+<div class=\"pop-head\"><strong>Effects (FX)</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"morph-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
 <div class=\"morph-auto-row\">\n\
 <label class=\"morph-auto-pill\" for=\"morph-auto\" title=\"Auto adaptive fidelity\">Auto</label>\n\
 <span class=\"morph-auto-meta\">Active: <strong class=\"morph-trigger-val\"></strong></span>\n\
@@ -360,13 +401,16 @@ fn page_shell_with_meta(
 <span class=\"morph-cap morph-cap--f4\">F4 Layered unlocks frosted glass cards, Display-P3 accents, and a finite 280 ms settle pass.</span>\n\
 <span class=\"morph-cap morph-cap--f5\">F5 Optical unlocks specular glass, HDR/P3 highlights, radiant auras, and full visual fidelity.</span>\n\
 </p>\n\
-<div class=\"density-head\"><strong>Density</strong></div>\n\
+<a class=\"morph-pop-link\" href=\"{}\">Morph Fidelity Showcase &rarr;</a>\n\
+</div>\n\
+<div id=\"density-popover\" class=\"density-popover\" popover=\"auto\" aria-label=\"Spacing density\">\n\
+<div class=\"pop-head\"><strong>Spacing (Density)</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"density-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
 <div class=\"density-slider\" role=\"group\" aria-label=\"Spacing density\">\
 <label class=\"density-opt\" for=\"density-compact\" title=\"Compact spacing\">Compact</label>\
 <label class=\"density-opt\" for=\"density-normal\" title=\"Normal spacing\">Normal</label>\
 <label class=\"density-opt\" for=\"density-comfortable\" title=\"Comfortable spacing\">Comfortable</label>\
 </div>\n\
-<a class=\"morph-pop-link\" href=\"{}\">Morph Fidelity Showcase &rarr;</a>\n\
+<p class=\"morph-caption\">Adjust card padding, grid gaps, and vertical section rhythm across all pages.</p>\n\
 </div>\n\
 <main id=\"content\"><div class=\"container\">\n<!--email_off-->\n{body_html}\n<!--/email_off-->\n</div></main>\n\
 <footer class=\"site-footer\"><!--email_off--><div class=\"footer-cols\">\
@@ -404,7 +448,7 @@ fn page_shell_with_meta(
 <li><a href=\"{}\">rss.xml</a></li>\
 </ul></div>\
 </div><div class=\"footer-bottom\"><div class=\"footer-inner\">\
-<span><strong>SHULNI</strong> v{} &middot; {}</span>\
+<span><strong>SHULNI</strong> v{} &middot; {} &middot; <a href=\"https://tantrh.com/\" rel=\"noopener noreferrer\">Built by Tantrh</a></span>\
 <span class=\"nowrap\">{runtime_label} &middot; Commit <code>{}</code></span>\
 </div></div><!--/email_off--></footer>\n{extra_script}</body>\n</html>\n",
         html_escape(&ctx.dark_theme_color),
@@ -417,6 +461,8 @@ fn page_shell_with_meta(
         html_escape(&canonical),
         html_escape(&og_image),
         html_escape(&page_title),
+        html_escape(&page_title),
+        html_escape(description),
         html_escape(&og_image),
         html_escape(&ctx.resolver.href("/rss.xml")),
         html_escape(&ctx.resolver.href("/favicon.ico")),
@@ -499,6 +545,7 @@ pub fn emit_site(
     target: SiteTarget,
     resolver: &UrlResolver,
     git_sha: &str,
+    sitemap_lastmod: Option<&str>,
     arcade: Option<&ArcadeAssets>,
     island: Option<&IslandAssets>,
     flagship: Option<&FlagshipAssets>,
@@ -587,6 +634,11 @@ pub fn emit_site(
         resolver,
     );
     let home_json_ld = render_home_json_ld(&data.version, &resolver.canonical("/"));
+    let hero_preload = format!(
+        "<link rel=\"preload\" as=\"image\" href=\"{}\" media=\"(min-width: 720px) and (prefers-color-scheme: dark)\">\n",
+        html_escape(&resolver.asset("brand/foundry-hero.jpg")),
+    );
+    let home_extra_head = format!("{hero_preload}{home_json_ld}");
     pending_arcade_pages.push((
         "/".to_owned(),
         page_shell_with_meta(
@@ -596,7 +648,7 @@ pub fn emit_site(
             &data.messaging.meta_description,
             &home,
             ShellMeta {
-                extra_head: &home_json_ld,
+                extra_head: &home_extra_head,
                 ..ShellMeta::default()
             },
         ),
@@ -1025,7 +1077,14 @@ pub fn emit_site(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
     );
     for u in &sitemap_urls {
-        sitemap.push_str(&format!("  <url><loc>{}</loc></url>\n", html_escape(u)));
+        match sitemap_lastmod {
+            Some(lastmod) => sitemap.push_str(&format!(
+                "  <url><loc>{}</loc><lastmod>{}</lastmod></url>\n",
+                html_escape(u),
+                xml_escape(lastmod)
+            )),
+            None => sitemap.push_str(&format!("  <url><loc>{}</loc></url>\n", html_escape(u))),
+        }
     }
     sitemap.push_str("</urlset>\n");
     static_files.insert("sitemap.xml".to_owned(), sitemap);
@@ -1519,7 +1578,8 @@ fn render_home(
     };
 
     format!(
-        "<section class=\"home-band\" data-band=\"1\">\n\
+        "<section class=\"home-band hero-band\" data-band=\"1\">\n\
+<div class=\"hero-bg\" aria-hidden=\"true\"></div>\n\
 <div class=\"hero-center\">\n\
 <img class=\"hero-mark\" src=\"{}\" alt=\"Shulni Hybrid Wave 5 + Cobra emblem\" width=\"76\" height=\"76\">\n\
 <div class=\"hero-pills\"><span class=\"eyebrow\">{}</span><span class=\"status-pill status-pill--info\"><span class=\"beacon-dot\"></span>v{} &middot; {}</span></div>\n\
@@ -3887,6 +3947,7 @@ fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
     );
     s.push_str(&format!(
         "\n## Sharbh Trika\n\
+- [Tantrh (tantrh.com)](https://tantrh.com/): Company hub ([llms.txt](https://tantrh.com/llms.txt))\n\
 - [Sharbh (sharbh.dev)](https://sharbh.dev/): {}\n\
 - [Sharbh Hub (hub.sharbh.dev)](https://hub.sharbh.dev/)\n\
 - [Sharbh Marketplace (market.sharbh.dev)](https://market.sharbh.dev/)\n\
@@ -3956,6 +4017,8 @@ fn json_ld_escape(input: &str) -> String {
             '<' => out.push_str("\\u003c"),
             '>' => out.push_str("\\u003e"),
             '&' => out.push_str("\\u0026"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
             c if (c as u32) < 0x20 => {}
             c => out.push(c),
         }
@@ -3965,11 +4028,20 @@ fn json_ld_escape(input: &str) -> String {
 
 fn render_home_json_ld(version: &str, canonical_home: &str) -> String {
     let description = "Shulni is a programming language with explicit effects and lexical arenas that compiles to strict ISO C11 and WASI 0.3 for constrained boards, MCUs, Prangri UIs, and local AI.";
+    let compiler_desc = "Shulni compiler emits strict ISO C11 and WASI 0.3 artifacts with static effect and arena checks.";
+    let base = canonical_home.trim_end_matches('/');
+    let lang_id = format!("{base}/#lang");
+    let compiler_id = format!("{base}/#compiler");
     format!(
-        "<script type=\"application/ld+json\">{{\"@context\":\"https://schema.org\",\"@type\":\"SoftwareApplication\",\"name\":\"Shulni\",\"applicationCategory\":\"DeveloperApplication\",\"softwareVersion\":\"{}\",\"license\":\"https://www.apache.org/licenses/LICENSE-2.0\",\"url\":\"{}\",\"codeRepository\":\"https://github.com/Tantrh/shulni\",\"author\":{{\"@type\":\"Person\",\"name\":\"Sarvex Jatasra\"}},\"description\":\"{}\"}}</script>\n",
-        json_ld_escape(version),
+        "<script type=\"application/ld+json\">{{\"@context\":\"https://schema.org\",\"@graph\":[{{\"@type\":\"Organization\",\"@id\":\"https://tantrh.com/#org\",\"name\":\"Tantrh\",\"url\":\"https://tantrh.com/\"}},{{\"@type\":\"ProgrammingLanguage\",\"@id\":\"{}\",\"name\":\"Shulni\",\"url\":\"{}\",\"description\":\"{}\"}},{{\"@type\":\"SoftwareApplication\",\"@id\":\"{}\",\"name\":\"Shulni Compiler\",\"applicationCategory\":\"DeveloperApplication\",\"softwareVersion\":\"{}\",\"license\":\"https://www.apache.org/licenses/LICENSE-2.0\",\"url\":\"{}\",\"codeRepository\":\"https://github.com/Tantrh/shulni\",\"publisher\":{{\"@id\":\"https://tantrh.com/#org\"}},\"programmingLanguage\":{{\"@id\":\"{}\"}},\"author\":{{\"@type\":\"Person\",\"name\":\"Sarvex Jatasra\"}},\"description\":\"{}\"}}]}}</script>\n",
+        json_ld_escape(&lang_id),
         json_ld_escape(canonical_home),
         json_ld_escape(description),
+        json_ld_escape(&compiler_id),
+        json_ld_escape(version),
+        json_ld_escape(canonical_home),
+        json_ld_escape(&lang_id),
+        json_ld_escape(compiler_desc),
     )
 }
 
@@ -4098,7 +4170,14 @@ mod feed_tests {
         let tag = render_home_json_ld("0.0.1", "https://shulni.dev/");
         assert!(tag.starts_with("<script type=\"application/ld+json\">"));
         assert!(tag.trim_end().ends_with("</script>"));
-        assert!(tag.contains("\"name\":\"Shulni\""));
+        assert!(tag.contains("\"@id\":\"https://tantrh.com/#org\""));
+        assert!(
+            tag.contains("\"@type\":\"ProgrammingLanguage\",\"@id\":\"https://shulni.dev/#lang\"")
+        );
+        assert!(tag.contains(
+            "\"@type\":\"SoftwareApplication\",\"@id\":\"https://shulni.dev/#compiler\""
+        ));
+        assert!(tag.contains("\"codeRepository\":\"https://github.com/Tantrh/shulni\""));
         assert!(tag.contains("\"author\":{\"@type\":\"Person\",\"name\":\"Sarvex Jatasra\"}"));
     }
 }
