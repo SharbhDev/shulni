@@ -3044,10 +3044,10 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
             "<section class=\"card\"><p>{controls_note}</p><p class=\"muted\">Static zero-JS preview mode. Pass <code>--flagship-dir target/flagship</code> to <code>sn-site build</code> to enable the airlocked WebGL2 PBR runtime.</p></section>\n"
         )
     };
-    let tier_label = if slug == "citadel" {
-        "TRIKA TD TRIAD"
-    } else {
-        "TIER-2 FLAGSHIP"
+    let tier_label = match slug {
+        "citadel" => "TRIKA TD TRIAD",
+        "piston" => "TRIKA PINBALL TRIAD",
+        _ => "TIER-2 FLAGSHIP",
     };
     format!(
         "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / <a href=\"{}\">Learn</a> / {title}</p>\n\
@@ -3097,7 +3097,7 @@ fn render_learn_hub(
 <a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TIER-2 FLAGSHIP &middot; MATCH-3 (8x8)</div><h3>ALLOY CRUCIBLE</h3><p class=\"muted\">Refractive 8x8 WebGL2 PBR match-3 with brass conveyor row, falling alloy ingots, and special combo chains.</p></div><span class=\"card-foot\">Open ALLOY CRUCIBLE {}</span></a>\n\
 <a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TIER-2 FLAGSHIP &middot; BRICK-BREAKER (3D)</div><h3>FORGE ANVIL</h3><p class=\"muted\">3D physics WebGL2 PBR brick-breaker with molten slag armor, twin laser bolts, and refractive alloy crystals.</p></div><span class=\"card-foot\">Open FORGE ANVIL {}</span></a>\n\
 <a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TRIKA TD TRIAD &middot; TOWER DEFENSE (3D)</div><h3>ALLOY CITADEL</h3><p class=\"muted\">3D Tactical Tower Defense with heated slag moat burn DPS, Relay beacons, and 8 enemy waves.</p></div><span class=\"card-foot\">Open ALLOY CITADEL {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TIER-2 FLAGSHIP &middot; PINBALL (3D)</div><h3>FORGE PISTON</h3><p class=\"muted\">3D Tactical Pinball with Magma Boost 6s overdrive (+45% bumper score), drop targets, and neon slingshots.</p></div><span class=\"card-foot\">Open FORGE PISTON {}</span></a>\n",
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TRIKA PINBALL TRIAD &middot; PINBALL (3D)</div><h3>FORGE PISTON</h3><p class=\"muted\">3D Tactical Pinball with Magma Boost 6s overdrive (+45% bumper score), drop targets, and neon slingshots.</p></div><span class=\"card-foot\">Open FORGE PISTON {}</span></a>\n",
         resolver.href("/learn/forge/"),
         icon("arrow-right"),
         resolver.href("/learn/crucible/"),
@@ -3157,6 +3157,7 @@ fn render_learn_hub(
         ));
     }
     let citadel_href = resolver.href("/learn/citadel/");
+    let piston_href = resolver.href("/learn/piston/");
     s.push_str(&format!(
         "</div>\n\
 <section class=\"wave-f-proofs\" aria-label=\"Compiler Proof Receipts\">\n\
@@ -3165,8 +3166,8 @@ fn render_learn_hub(
 <div class=\"card\"><div class=\"eyebrow\">SELF-HOST PARITY &middot; ZERO WASM DELTA</div><h3>Stage 2 Self-Host, Monomorphization, and Tagged Enums</h3>\
 <p class=\"muted\">Generic monomorphization and <code>100%</code> <code>stdlib</code>/<code>sn-base</code> parity landed in <code>1f18619</code>. Compiler hints landed in <code>c762258</code>. Stage 2 covers <code>256</code> functions with <code>ensures</code> and <code>Secret&lt;T&gt;</code> in <code>10c6387</code>. Tagged enum payloads and destructure match landed in <code>4dbac724</code>. <code>206/214</code> Stage 2 helpers are proved in <code>46a9a739</code>.</p>\
 <span class=\"status-pill status-pill--ok\">Static Proof Card &middot; Zero WASM or boot.js Delta</span></div>\n\
-<div class=\"card\"><div class=\"eyebrow\">WASM, LSP &amp; ONBOARDING &middot; ZERO WASM DELTA</div><h3>WASM Codegen, sn-lsp Hardening, and Onboarding</h3>\
-<p class=\"muted\">Scratch local pooling, native <code>i32</code> bounds/assigns, and composite <code>let</code> copy elision landed in <code>2aa5f6f4</code>. The DWARF feature gate keeps <code>sn_island.wasm</code> under <code>200 KiB</code> in <code>1cd3e278</code>. <code>sn-lsp</code> path containment, duplicate-key rejection, and bounded edits landed in <code>d660b1be</code>, <code>3e3d93ce</code>, and <code>de0c97d7</code>. Phase 1A onboarding landed in <code>d5f9f484</code>.</p>\
+<div class=\"card\"><div class=\"eyebrow\">WASM, LSP &amp; ONBOARDING &middot; ZERO WASM DELTA</div><h3>WASM Codegen, sn-lsp Hardening, Reference Catalog, and Onboarding</h3>\
+<p class=\"muted\">Scratch local pooling, native <code>i32</code> bounds/assigns, and composite <code>let</code> copy elision landed in <code>2aa5f6f4</code>. The DWARF feature gate keeps <code>sn_island.wasm</code> under <code>200 KiB</code> in <code>1cd3e278</code>. <code>sn-lsp</code> path containment, duplicate-key rejection, and bounded edits landed in <code>d660b1be</code>, <code>3e3d93ce</code>, and <code>de0c97d7</code>. Phase 1A onboarding landed in <code>d5f9f484</code>. The <code>srx-sn</code> reference catalog and <code>refcheck_core</code> landed in <code>9a5ce633</code>.</p>\
 <span class=\"status-pill status-pill--ok\">Static Proof Card &middot; Zero WASM or boot.js Delta</span></div>\n\
 </div>\n\
 </section>\n\
@@ -3179,7 +3180,9 @@ fn render_learn_hub(
 <a class=\"card-link\" href=\"https://prangri.dev/learn/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI LEARN HUB &middot; pn</div><h3>Prangri Onboarding Hub</h3><p class=\"muted\">Five-minute quickstart, role guides, and contributor workflow for the UI toolkit.</p></div><span class=\"card-foot\">prangri.dev/learn/</span></a>\n\
 </div>\n\
 <div class=\"card\"><div class=\"eyebrow\">TRIKA 3D TOWER DEFENSE TRIAD</div>\
-<p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/bastion/\" rel=\"noopener noreferrer\">Cyber Bastion (Sharbh)</a> &middot; <a href=\"{citadel_href}\">Alloy Citadel (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/beacon/\" rel=\"noopener noreferrer\">Prism Beacon (Prangri)</a></p></div>\n\
+<p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/bastion/\" rel=\"noopener noreferrer\">Cyber Bastion (Sharbh)</a> &middot; <a href=\"{citadel_href}\">Alloy Citadel (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/beacon/\" rel=\"noopener noreferrer\">Prism Beacon (Prangri)</a></p>\
+<div class=\"eyebrow\">TRIKA 3D TACTICAL PINBALL TRIAD</div>\
+<p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/pinball/\" rel=\"noopener noreferrer\">Cyber Pinball (Sharbh)</a> &middot; <a href=\"{piston_href}\">Forge Piston (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/ricochet/\" rel=\"noopener noreferrer\">Prism Ricochet (Prangri)</a></p></div>\n\
 </section>\n",
     ));
     s
