@@ -80,6 +80,17 @@ pub enum StarMutator {
     RefractSpread,
 }
 
+/// Repo-owned mechanical mutator for the 3D Isometric Mini-Golf course.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GolfMutator {
+    /// Sharbh `green`: glowing holo-boost strips accelerate putts along dogleg lanes.
+    GravWell,
+    /// Shulni `slagputt`: superheated bumpers ricochet putts at 1.28x speed.
+    MagmaBumper,
+    /// Prangri `prismputt`: paired refractive portals teleport putts conserving velocity.
+    PortalPair,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -89,6 +100,7 @@ pub trait WorldPack: Copy {
     fn pinball_title(self) -> &'static str;
     fn drift_title(self) -> &'static str;
     fn star_title(self) -> &'static str;
+    fn golf_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -96,6 +108,7 @@ pub trait WorldPack: Copy {
     fn pinball_mutator(self) -> PinballMutator;
     fn drift_mutator(self) -> DriftMutator;
     fn star_mutator(self) -> StarMutator;
+    fn golf_mutator(self) -> GolfMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -116,6 +129,7 @@ pub trait WorldPack: Copy {
     fn pinball_caption_start(self) -> &'static str;
     fn drift_caption_start(self) -> &'static str;
     fn star_caption_start(self) -> &'static str;
+    fn golf_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

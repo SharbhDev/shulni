@@ -2,6 +2,7 @@
 
 pub mod breaker;
 pub mod drift;
+pub mod golf;
 pub mod match3;
 pub mod math;
 pub mod mesh;
