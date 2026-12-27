@@ -13,7 +13,7 @@
 }
 
 :root {
-  --sn-font-sans: "SF Pro Display", "Segoe UI Variable", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --sn-font-sans: "Sharbh Nerd Font", "SF Pro Display", "Segoe UI Variable", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --sn-font-mono: "Sharbh Mono Nerd Font", "Sharbh Symbols Nerd Font", ui-monospace, "SF Mono", "JetBrains Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --sn-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --sn-r-xs: 6px;

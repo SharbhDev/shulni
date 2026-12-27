@@ -287,9 +287,11 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "brand/index.html missing symmetric Emblems & Marks section"
     );
     for needle in [
-        "Typography &amp; Sharbh Mono Nerd Font",
+        "Typography &amp; Sharbh Nerd Font Suite",
+        "Sharbh Nerd Font",
         "Sharbh Mono Nerd Font",
         "Sharbh Symbols Nerd Font",
+        "--sn-font-sans",
         "--sn-font-mono",
         "https://sharbh.dev/fonts/",
     ] {

@@ -3487,12 +3487,12 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
     }
     s.push_str(&format!(
         "</tbody></table></div>\n\
-<h2>Typography &amp; Sharbh Mono Nerd Font</h2>\n\
-<p class=\"muted\"><code>shulni.dev</code> serves self-hosted, subsetted <code>Apache-2.0</code> WOFF 1.0 webfonts built automatically from <code>SharbhDev/sharbh</code> (<code>0 B</code> font binaries in Git, <code>font-src 'self'</code>). Code blocks and diagnostics promote <code>&quot;Sharbh Mono Nerd Font&quot;</code> and <code>&quot;Sharbh Symbols Nerd Font&quot;</code> via <code>--sn-font-mono</code>.</p>\n\
+<h2>Typography &amp; Sharbh Nerd Font Suite</h2>\n\
+<p class=\"muted\"><code>shulni.dev</code> serves self-hosted, subsetted <code>Apache-2.0</code> WOFF 1.0 webfonts built automatically from <code>SharbhDev/sharbh</code> (<code>0 B</code> font binaries in Git, <code>font-src 'self'</code>). Body prose promotes <code>&quot;Sharbh Nerd Font&quot;</code> via <code>--sn-font-sans</code>, while code blocks and diagnostics promote <code>&quot;Sharbh Mono Nerd Font&quot;</code> and <code>&quot;Sharbh Symbols Nerd Font&quot;</code> via <code>--sn-font-mono</code>.</p>\n\
 <p><a class=\"btn btn-primary\" href=\"https://sharbh.dev/fonts/\" rel=\"noopener noreferrer\">Open Sharbh Live Font Specimen {}</a></p>\n\
 <div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>CSS Token</th><th>Family Stack</th><th>License</th><th>Role</th></tr></thead><tbody>\n\
 <tr><td><code>--sn-font-mono</code></td><td><code>&quot;Sharbh Mono Nerd Font&quot;, &quot;Sharbh Symbols Nerd Font&quot;, ui-monospace</code></td><td><code>Apache-2.0</code></td><td>Code blocks, <code>.sn</code> listings, compiler diagnostics, and PUA icons</td></tr>\n\
-<tr><td><code>--sn-font-sans</code></td><td><code>system-ui</code> / optional <code>Sharbh Nerd Font</code> sidecar</td><td><code>Host OS</code> / <code>Apache-2.0</code></td><td>Documentation prose and editorial UI</td></tr>\n\
+<tr><td><code>--sn-font-sans</code></td><td><code>&quot;Sharbh Nerd Font&quot;, &quot;SF Pro Display&quot;, system-ui</code></td><td><code>Apache-2.0</code></td><td>Documentation prose and editorial UI</td></tr>\n\
 </tbody></table></div>\n\
 <div class=\"card prose\"><pre><code>pub fn verify_seal(a: U64, b: U64) -&gt; Bool {{\n    a != b &amp;&amp; a &gt;= 1\n}}</code></pre>\n\
 <p class=\"muted\">Install the full 14-variant desktop suite locally by running <code>cargo xtask font install</code> inside <code>SharbhDev/sharbh</code>.</p></div>\n\
