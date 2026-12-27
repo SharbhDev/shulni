@@ -179,4 +179,32 @@ mod tests {
         }
         assert_eq!(g.player_goals(), 1);
     }
+
+    #[test]
+    fn forge_stack_initializes_clears_and_renders() {
+        use crate::core::protocol::{GAME_ID_STACK, IN_SWAP, InputState};
+        use crate::core::sim::FlagshipGame;
+        use crate::core::stack::StackGame;
+
+        let mut e = match FlagshipEngine::new(ShulniWorld, GAME_ID_STACK, 20_812, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("stack init failed"),
+        };
+        assert_eq!(e.tick(16_667), RC_OK);
+        assert!(e.render().is_ok_and(|n| n > 1_000));
+        assert!(e.last_draw_calls() <= 40);
+
+        let mut g = StackGame::new(ShulniWorld, 20_812, 0, 0);
+        let mut aud = Vec::new();
+        g.fill_row_for_test(17);
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_SWAP,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.lines() >= 1);
+    }
 }

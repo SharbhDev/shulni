@@ -14,6 +14,7 @@ pub mod protocol;
 pub mod runner;
 pub mod scene;
 pub mod sim;
+pub mod stack;
 pub mod star;
 pub mod tower;
 pub mod webgl2;

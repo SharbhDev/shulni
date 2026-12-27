@@ -8,8 +8,8 @@ use crate::core::mesh::{MeshData, build_all_meshes};
 use crate::core::protocol::{
     CMD_FRAME_CAP, CMD_INIT_CAP, CmdOp, FLAGSHIP_ABI_VERSION, FLAGSHIP_MAGIC, FlagshipHeader,
     GAME_ID_BOWL, GAME_ID_BREAKER, GAME_ID_DRIFT, GAME_ID_GOLF, GAME_ID_HOCKEY, GAME_ID_METRO,
-    GAME_ID_PINBALL, GAME_ID_POOL, GAME_ID_STAR, GAME_ID_TOWER, GAME_ID_VAULT, HEADER_SIZE,
-    InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST,
+    GAME_ID_PINBALL, GAME_ID_POOL, GAME_ID_STACK, GAME_ID_STAR, GAME_ID_TOWER, GAME_ID_VAULT,
+    HEADER_SIZE, InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST,
     OPT_REDUCED_MOTION, OPT_RESTART, RC_INVALID_GAME, RC_OK, RC_OVERFLOW, push_f32, push_mat4,
     push_u32,
 };
@@ -23,6 +23,7 @@ use crate::core::pool::PoolGame;
 use crate::core::runner::RunnerGame;
 use crate::core::scene::{InstanceDraw, SceneFrame};
 use crate::core::sim::{FlagshipGame, WorldPack};
+use crate::core::stack::StackGame;
 use crate::core::star::StarGame;
 use crate::core::tower::TowerGame;
 use crate::core::webgl2::shaders::{
@@ -42,6 +43,7 @@ enum ActiveGame<W: WorldPack> {
     Pool(Box<PoolGame<W>>),
     Bowl(Box<BowlGame<W>>),
     Hockey(Box<HockeyGame<W>>),
+    Stack(Box<StackGame<W>>),
 }
 
 impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
@@ -58,6 +60,7 @@ impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
             Self::Pool(g) => g.tick(dt_s, input, audio),
             Self::Bowl(g) => g.tick(dt_s, input, audio),
             Self::Hockey(g) => g.tick(dt_s, input, audio),
+            Self::Stack(g) => g.tick(dt_s, input, audio),
         }
     }
 
@@ -74,6 +77,7 @@ impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
             Self::Pool(g) => g.build_scene(frame),
             Self::Bowl(g) => g.build_scene(frame),
             Self::Hockey(g) => g.build_scene(frame),
+            Self::Stack(g) => g.build_scene(frame),
         }
     }
 
@@ -90,6 +94,7 @@ impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
             Self::Pool(g) => g.hud(),
             Self::Bowl(g) => g.hud(),
             Self::Hockey(g) => g.hud(),
+            Self::Stack(g) => g.hud(),
         }
     }
 
@@ -106,6 +111,7 @@ impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
             Self::Pool(g) => g.header_flags(),
             Self::Bowl(g) => g.header_flags(),
             Self::Hockey(g) => g.header_flags(),
+            Self::Stack(g) => g.header_flags(),
         }
     }
 }
@@ -157,6 +163,9 @@ impl<W: WorldPack> FlagshipEngine<W> {
             }
             GAME_ID_HOCKEY => {
                 ActiveGame::Hockey(Box::new(HockeyGame::new(world, utc_day, 0, safe_flags)))
+            }
+            GAME_ID_STACK => {
+                ActiveGame::Stack(Box::new(StackGame::new(world, utc_day, 0, safe_flags)))
             }
             _ => return Err(RC_INVALID_GAME),
         };
@@ -496,7 +505,8 @@ mod tests {
     use crate::core::protocol::{AudioCue, IN_LEFT};
     use crate::core::sim::{
         BowlMutator, BreakerMutator, DriftMutator, GolfMutator, HockeyMutator, Match3Mutator,
-        PinballMutator, PoolMutator, RunnerMutator, StarMutator, TowerMutator, WorldPack,
+        PinballMutator, PoolMutator, RunnerMutator, StackMutator, StarMutator, TowerMutator,
+        WorldPack,
     };
 
     #[derive(Clone, Copy)]
@@ -536,6 +546,9 @@ mod tests {
         fn hockey_title(self) -> &'static str {
             "TEST"
         }
+        fn stack_title(self) -> &'static str {
+            "TEST"
+        }
         fn runner_mutator(self) -> RunnerMutator {
             RunnerMutator::SwitchTracks
         }
@@ -568,6 +581,9 @@ mod tests {
         }
         fn hockey_mutator(self) -> HockeyMutator {
             HockeyMutator::LaserDash
+        }
+        fn stack_mutator(self) -> StackMutator {
+            StackMutator::LockClear
         }
         fn runner_bg_fog(self) -> [f32; 3] {
             [0.1; 3]
@@ -639,6 +655,9 @@ mod tests {
             "start"
         }
         fn hockey_caption_start(self) -> &'static str {
+            "start"
+        }
+        fn stack_caption_start(self) -> &'static str {
             "start"
         }
         fn runner_easter_egg_label(self) -> &'static str {

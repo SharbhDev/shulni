@@ -2,7 +2,7 @@
 
 use crate::core::sim::{
     BowlMutator, BreakerMutator, DriftMutator, GolfMutator, HockeyMutator, Match3Mutator,
-    PinballMutator, PoolMutator, RunnerMutator, StarMutator, TowerMutator, WorldPack,
+    PinballMutator, PoolMutator, RunnerMutator, StackMutator, StarMutator, TowerMutator, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -54,6 +54,10 @@ impl WorldPack for ShulniWorld {
         "FORGE RINK"
     }
 
+    fn stack_title(self) -> &'static str {
+        "FORGE STACK"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -96,6 +100,10 @@ impl WorldPack for ShulniWorld {
 
     fn hockey_mutator(self) -> HockeyMutator {
         HockeyMutator::MoltenSlapshot
+    }
+
+    fn stack_mutator(self) -> StackMutator {
+        StackMutator::MoltenRow
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -210,6 +218,10 @@ impl WorldPack for ShulniWorld {
 
     fn hockey_caption_start(self) -> &'static str {
         "Mouse or WASD/Arrows steer mallet, Space/click arms Molten Slapshot, B toggles guide. First to 7."
+    }
+
+    fn stack_caption_start(self) -> &'static str {
+        "A/D shift, W/Up rotate, S/Down soft drop, Space hard drop, B Molten Row melt. 40 lines."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

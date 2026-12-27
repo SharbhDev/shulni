@@ -14,7 +14,7 @@ const GH_PAGES_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'se
 const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'none'; font-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Cross-Origin-Opener-Policy: same-origin\n  Strict-Transport-Security: max-age=31536000\n  Permissions-Policy: bluetooth=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/assets/*\n  Cache-Control: public, max-age=300, must-revalidate\n\n/assets/fonts/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/islands/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/flagship/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n";
 const WEBSITE_HEADERS_ARCADE_SECTION: &str = "\n/learn/effects/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/arena/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/secrets/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/cas/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/ffi/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/pqc/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_HEADERS_ISLAND_SECTION: &str = "\n/learn/studio/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
-const WEBSITE_HEADERS_FLAGSHIP_SECTION: &str = "\n/learn/forge/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/crucible/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/anvil/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/citadel/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/piston/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/turbo/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/starforge/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagputt/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagcue/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagbowl/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slaghockey/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
+const WEBSITE_HEADERS_FLAGSHIP_SECTION: &str = "\n/learn/forge/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/crucible/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/anvil/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/citadel/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/piston/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/turbo/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/starforge/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagputt/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagcue/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagbowl/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slaghockey/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagstack/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_REDIRECTS: &str = "/explorer /waves/ 301\n/explorer/* /waves/:splat 301\n/specs/sn /docs/specs/sn/ 301\n/adr/0001 /docs/adr/0001-stage1-c11/ 301\n/play/effects /learn/effects/ 301\n/play/effects/* /learn/effects/ 301\n/play/arena /learn/arena/ 301\n/play/arena/* /learn/arena/ 301\n/play/secrets /learn/secrets/ 301\n/play/secrets/* /learn/secrets/ 301\n/play/cas /learn/cas/ 301\n/play/cas/* /learn/cas/ 301\n/play/ffi /learn/ffi/ 301\n/play/ffi/* /learn/ffi/ 301\n/play/pqc /learn/pqc/ 301\n/play/pqc/* /learn/pqc/ 301\n/investors https://tantrh.com/investors/ 301\n/investors/* https://tantrh.com/investors/ 301\n";
 
 #[derive(Debug, Clone)]
@@ -962,6 +962,12 @@ pub fn emit_site(
             11u32,
             "FORGE RINK",
             "Tier-2 3D air hockey with Molten Slapshot bursts for Shulni.",
+        ),
+        (
+            "slagstack",
+            12u32,
+            "FORGE STACK",
+            "Tier-2 3D tetromino stacker with Molten Row bonus and melt purge for Shulni.",
         ),
     ] {
         let route = format!("/learn/{slug}/");
@@ -2763,6 +2769,7 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
                 ("slagcue", "FORGE CUE"),
                 ("slagbowl", "FORGE BOWL"),
                 ("slaghockey", "FORGE RINK"),
+                ("slagstack", "FORGE STACK"),
             ],
         ),
         "anvil" => (
@@ -2784,6 +2791,7 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
                 ("slagcue", "FORGE CUE"),
                 ("slagbowl", "FORGE BOWL"),
                 ("slaghockey", "FORGE RINK"),
+                ("slagstack", "FORGE STACK"),
             ],
         ),
         "citadel" => (
@@ -2805,6 +2813,7 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
                 ("slagcue", "FORGE CUE"),
                 ("slagbowl", "FORGE BOWL"),
                 ("slaghockey", "FORGE RINK"),
+                ("slagstack", "FORGE STACK"),
             ],
         ),
         "piston" => (
@@ -2826,6 +2835,7 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
                 ("slagcue", "FORGE CUE"),
                 ("slagbowl", "FORGE BOWL"),
                 ("slaghockey", "FORGE RINK"),
+                ("slagstack", "FORGE STACK"),
             ],
         ),
         "turbo" => (
@@ -2847,6 +2857,7 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
                 ("slagcue", "FORGE CUE"),
                 ("slagbowl", "FORGE BOWL"),
                 ("slaghockey", "FORGE RINK"),
+                ("slagstack", "FORGE STACK"),
             ],
         ),
         "starforge" => (
@@ -2868,6 +2879,7 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
                 ("slagcue", "FORGE CUE"),
                 ("slagbowl", "FORGE BOWL"),
                 ("slaghockey", "FORGE RINK"),
+                ("slagstack", "FORGE STACK"),
             ],
         ),
         "slagputt" => (
@@ -2889,6 +2901,7 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
                 ("slagcue", "FORGE CUE"),
                 ("slagbowl", "FORGE BOWL"),
                 ("slaghockey", "FORGE RINK"),
+                ("slagstack", "FORGE STACK"),
             ],
         ),
         "slagcue" => (
@@ -2910,6 +2923,7 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
                 ("slagputt", "FORGE PUTT"),
                 ("slagbowl", "FORGE BOWL"),
                 ("slaghockey", "FORGE RINK"),
+                ("slagstack", "FORGE STACK"),
             ],
         ),
         "slagbowl" => (
@@ -2931,6 +2945,7 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
                 ("slagputt", "FORGE PUTT"),
                 ("slagcue", "FORGE CUE"),
                 ("slaghockey", "FORGE RINK"),
+                ("slagstack", "FORGE STACK"),
             ],
         ),
         "slaghockey" => (
@@ -2952,6 +2967,29 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
                 ("slagputt", "FORGE PUTT"),
                 ("slagcue", "FORGE CUE"),
                 ("slagbowl", "FORGE BOWL"),
+                ("slagstack", "FORGE STACK"),
+            ],
+        ),
+        "slagstack" => (
+            "FORGE STACK",
+            "3D tetromino stacker with Molten Row bonus clears and melt row purge.",
+            "Stacker (3D)",
+            "Start Stack",
+            "A/D shift, W/Up rotate, S/Down soft drop, Space hard drop, B Molten Row melt. 40 lines.",
+            "Lines",
+            "Level",
+            [
+                ("forge", "FOUNDRY RAIL"),
+                ("crucible", "ALLOY CRUCIBLE"),
+                ("anvil", "FORGE ANVIL"),
+                ("citadel", "ALLOY CITADEL"),
+                ("piston", "FORGE PISTON"),
+                ("turbo", "FORGE TURBO"),
+                ("starforge", "FORGE NOVA"),
+                ("slagputt", "FORGE PUTT"),
+                ("slagcue", "FORGE CUE"),
+                ("slagbowl", "FORGE BOWL"),
+                ("slaghockey", "FORGE RINK"),
             ],
         ),
         _ => (
@@ -2973,6 +3011,7 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
                 ("slagcue", "FORGE CUE"),
                 ("slagbowl", "FORGE BOWL"),
                 ("slaghockey", "FORGE RINK"),
+                ("slagstack", "FORGE STACK"),
             ],
         ),
     };
@@ -2999,7 +3038,8 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
         "slagputt" => ("08-enum-exhaust", "Verify Exhaustive Enum Match"),
         "slagcue" => ("09-borrow-yield", "Block Mutable Borrow Across Yield"),
         "slagbowl" => ("10-smt-timeout", "Clamp SMT Timeout Fail-Closed"),
-        "slaghockey" => ("01-effect-leak", "Declare Function Effects"),
+        "slaghockey" => ("11-c11-ident-guard", "Guard Emitted C11 Identifiers"),
+        "slagstack" => ("12-pqc-torsion-reject", "Reject Degenerate Ed25519 Keys"),
         _ => ("01-effect-leak", "Declare Function Effects"),
     };
     let uth_links = format!(
@@ -3106,7 +3146,8 @@ fn render_learn_hub(
 <a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TRIKA GOLF TRIAD &middot; MINI-GOLF (3D)</div><h3>FORGE PUTT</h3><p class=\"muted\">3D isometric mini-golf with MagmaBumper rebound hazards and 3 multi-stage holes.</p></div><span class=\"card-foot\">Open FORGE PUTT {}</span></a>\n\
 <a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TRIKA CUE TRIAD &middot; BILLIARDS (3D)</div><h3>FORGE CUE</h3><p class=\"muted\">3D isometric billiards with PowerBreak high-energy breaks and 3 multi-stage racks.</p></div><span class=\"card-foot\">Open FORGE CUE {}</span></a>\n\
 <a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">VYUHA BOWL QUARTET &middot; BOWLING (3D)</div><h3>FORGE BOWL</h3><p class=\"muted\">3D ten-pin bowling with Heavy Strike momentum physics and domino pin scatter.</p></div><span class=\"card-foot\">Open FORGE BOWL {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">VYUHA HOCKEY QUARTET &middot; AIR HOCKEY (3D)</div><h3>FORGE RINK</h3><p class=\"muted\">3D air hockey with Molten Slapshot bursts and first-to-7 arena matches.</p></div><span class=\"card-foot\">Open FORGE RINK {}</span></a>\n",
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">VYUHA HOCKEY QUARTET &middot; AIR HOCKEY (3D)</div><h3>FORGE RINK</h3><p class=\"muted\">3D air hockey with Molten Slapshot bursts and first-to-7 arena matches.</p></div><span class=\"card-foot\">Open FORGE RINK {}</span></a>\n\
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">VYUHA STACKER QUARTET &middot; STACKER (3D)</div><h3>FORGE STACK</h3><p class=\"muted\">3D tetromino stacker with Molten Row bonus clears and melt row purge.</p></div><span class=\"card-foot\">Open FORGE STACK {}</span></a>\n",
         resolver.href("/learn/forge/"),
         icon("arrow-right"),
         resolver.href("/learn/crucible/"),
@@ -3128,6 +3169,8 @@ fn render_learn_hub(
         resolver.href("/learn/slagbowl/"),
         icon("arrow-right"),
         resolver.href("/learn/slaghockey/"),
+        icon("arrow-right"),
+        resolver.href("/learn/slagstack/"),
         icon("arrow-right"),
     );
     let mut s = format!(
@@ -3192,6 +3235,7 @@ fn render_learn_hub(
     let slagcue_href = resolver.href("/learn/slagcue/");
     let slagbowl_href = resolver.href("/learn/slagbowl/");
     let slaghockey_href = resolver.href("/learn/slaghockey/");
+    let slagstack_href = resolver.href("/learn/slagstack/");
     s.push_str(&format!(
         "</div>\n\
 <section class=\"wave-f-proofs\" aria-label=\"Compiler Proof Receipts\">\n\
@@ -3236,7 +3280,9 @@ fn render_learn_hub(
 <div class=\"eyebrow\">VYUHA 3D BOWLING QUARTET</div>\
 <p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/bowling/\" rel=\"noopener noreferrer\">Cyber Bowl (Sharbh)</a> &middot; <a href=\"{slagbowl_href}\">Forge Bowl (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/prismbowl/\" rel=\"noopener noreferrer\">Prism Bowl (Prangri)</a> &middot; <a href=\"https://mandrh.dev/play/bowl/\" rel=\"noopener noreferrer\">Summit Bowl (Mandrh)</a></p>\
 <div class=\"eyebrow\">VYUHA 3D AIR HOCKEY QUARTET</div>\
-<p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/hockey/\" rel=\"noopener noreferrer\">Cyber Rink (Sharbh)</a> &middot; <a href=\"{slaghockey_href}\">Forge Rink (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/prismrink/\" rel=\"noopener noreferrer\">Prism Rink (Prangri)</a> &middot; <a href=\"https://mandrh.dev/play/rink/\" rel=\"noopener noreferrer\">Summit Rink (Mandrh)</a></p></div>\n\
+<p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/hockey/\" rel=\"noopener noreferrer\">Cyber Rink (Sharbh)</a> &middot; <a href=\"{slaghockey_href}\">Forge Rink (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/prismrink/\" rel=\"noopener noreferrer\">Prism Rink (Prangri)</a> &middot; <a href=\"https://mandrh.dev/play/rink/\" rel=\"noopener noreferrer\">Summit Rink (Mandrh)</a></p>\
+<div class=\"eyebrow\">VYUHA 3D BLOCK-STACKER QUARTET</div>\
+<p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/stack/\" rel=\"noopener noreferrer\">Cyber Stack (Sharbh)</a> &middot; <a href=\"{slagstack_href}\">Forge Stack (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/prismstack/\" rel=\"noopener noreferrer\">Prism Stack (Prangri)</a> &middot; <a href=\"https://mandrh.dev/play/stack/\" rel=\"noopener noreferrer\">Summit Stack (Mandrh)</a></p></div>\n\
 </section>\n",
     ));
     s

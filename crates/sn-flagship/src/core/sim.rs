@@ -124,6 +124,17 @@ pub enum HockeyMutator {
     RefractSplit,
 }
 
+/// Repo-owned mechanical mutator for the 3D Tetromino Stacker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackMutator {
+    /// Sharbh `stack`: `B` triggers Cedar Lock bottom-row purge once per level (+150).
+    LockClear,
+    /// Shulni `slagstack`: multi-row clears ignite Molten Row (+45% bonus) and `B` melts bottom row.
+    MoltenRow,
+    /// Prangri `prismstack`: consecutive clears chain Chromatic Cascade (+100 per chain).
+    ChromaticCascade,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -137,6 +148,7 @@ pub trait WorldPack: Copy {
     fn pool_title(self) -> &'static str;
     fn bowl_title(self) -> &'static str;
     fn hockey_title(self) -> &'static str;
+    fn stack_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -148,6 +160,7 @@ pub trait WorldPack: Copy {
     fn pool_mutator(self) -> PoolMutator;
     fn bowl_mutator(self) -> BowlMutator;
     fn hockey_mutator(self) -> HockeyMutator;
+    fn stack_mutator(self) -> StackMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -172,6 +185,7 @@ pub trait WorldPack: Copy {
     fn pool_caption_start(self) -> &'static str;
     fn bowl_caption_start(self) -> &'static str;
     fn hockey_caption_start(self) -> &'static str;
+    fn stack_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

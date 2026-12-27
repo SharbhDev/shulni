@@ -5,7 +5,10 @@ use crate::core::protocol::{
     AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState,
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
-use crate::core::scene::{HudSnapshot, SceneFrame, pack_header_flags, step_sparks};
+use crate::core::scene::{
+    HudSnapshot, MAT_BRUSHED_STEEL, MAT_ENERGY, MAT_LACQUER, MAT_WOOD, ParticleDraw, SceneFrame,
+    pack_header_flags, step_sparks,
+};
 use crate::core::sim::{BowlMutator, FlagshipGame, WorldPack};
 use core::f32::consts::FRAC_PI_2;
 
@@ -462,6 +465,7 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
         };
         frame.clear();
         frame.time_s = self.time_s;
+        frame.sky_mode = 1.0;
         let cam_z = if self.rolling {
             (self.bz + 9.2).clamp(-1.0, 14.5)
         } else {
@@ -487,29 +491,34 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
         } else {
             self.flash_t * 0.25
         };
+        frame.push_light([self.bx, 0.72, self.bz], 5.5, ball_rgb, 1.3);
+        frame.push_light([0.0, 1.6, HEADPIN_Z], 6.5, accent, 1.1);
 
-        // Main lane slab and dark gutters.
-        frame.trs(
+        // Main maple lane slab, steel gutters, and glowing energy rails.
+        frame.mat_trs(
             MeshId::Slab,
             [0.0, -0.05, -2.0],
             [LANE_HW * 2.0 / 9.6, 1.0, 22.8 / 8.4],
             lane_rgb,
             0.08,
+            MAT_WOOD,
         );
         for s in [-1.0_f32, 1.0_f32] {
-            frame.trs(
+            frame.mat_trs(
                 MeshId::Rail,
                 [s * GUTTER_X, 0.04, -2.0],
                 [1.4, 1.1, 22.8 / 4.2],
                 [0.10, 0.12, 0.16],
                 0.05,
+                MAT_BRUSHED_STEEL,
             );
-            frame.trs(
+            frame.mat_trs(
                 MeshId::Rail,
                 [s * (GUTTER_X + 0.34), 0.18, -2.0],
                 [0.7, 1.8, 22.8 / 4.2],
                 accent,
-                0.24,
+                0.38,
+                MAT_ENERGY,
             );
         }
 
@@ -521,26 +530,28 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
                 let t = (i as f32) / 8.0;
                 let gx = self.aim_x + self.spin * t * 1.1;
                 let gz = START_Z - t * (START_Z - HEADPIN_Z);
-                frame.trs(
+                frame.mat_trs(
                     MeshId::Orb,
                     [gx.clamp(-1.55, 1.55), 0.06, gz],
                     [0.09, 0.04, 0.09],
                     accent,
                     0.96,
+                    MAT_ENERGY,
                 );
             }
         }
 
-        // Bowling ball.
-        frame.trs(
+        // Bowling ball with lacquer clearcoat.
+        frame.mat_trs(
             MeshId::Orb,
             [self.bx, BALL_R + 0.01, self.bz],
             [BALL_R; 3],
             ball_rgb,
             0.48,
+            MAT_LACQUER,
         );
 
-        // 10 pins + refractive headpin beacon.
+        // 10 lacquer pins with neck collar rings + refractive headpin beacon.
         for p in &self.pins {
             if p.counted {
                 continue;
@@ -558,6 +569,14 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
                 pin_rgb,
                 0.22,
             );
+            frame.mat_trs(
+                MeshId::Ring,
+                [p.x, 0.56, p.z],
+                [0.14, 0.06, 0.14],
+                [0.96, 0.24, 0.22],
+                0.55,
+                MAT_LACQUER,
+            );
         }
         frame.gem(
             MeshId::CutDiamond,
@@ -572,7 +591,15 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
             0.96,
         );
 
-        frame.emit_sparks(&self.particles, 0.08, 0.38);
+        for s in &self.particles {
+            frame.particles.push(ParticleDraw::streak(
+                Vec3::new(s.0[0], s.0[1], s.0[2]),
+                Vec3::new(s.1[0], s.1[1], s.1[2]),
+                0.09 * (s.2 / 0.38).clamp(0.25, 1.0),
+                s.3,
+                0.96,
+            ));
+        }
     }
 
     fn hud(&self) -> HudSnapshot {
