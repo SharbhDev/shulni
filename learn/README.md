@@ -20,8 +20,8 @@ Every command below runs locally with stable Rust `1.92.0+` and zero external to
 
 ## Key Terms
 
-* **Vyuha:** Four sibling repositories under `SharbhDev`: `sharbh` (ADE), `shulni` (language), `prangri` (UI toolkit), and `mandrh` (OS substrate).
-* **Trika:** Three sibling repositories under `SharbhDev`: `sharbh` (ADE), `shulni` (language), and `prangri` (UI toolkit).
+* **Vyuha:** Four sibling repositories under `Tantrh`: `sharbh` (ADE), `shulni` (language), `prangri` (UI toolkit), and `mandrh` (OS substrate).
+* **Trika:** Three sibling repositories under `Tantrh`: `sharbh` (ADE), `shulni` (language), and `prangri` (UI toolkit).
 * **Lexical arenas:** Scoped memory regions that replace lifetime annotations and garbage collection.
 * **Explicit effects:** Function-level `! { ... }` rows listing allowed I/O, timer, task, allocation, FFI, and crypto effects.
 * **`edit-CAS`:** Content-addressed function-lease patching designed for safe local AI edits.
@@ -43,7 +43,7 @@ Every command below runs locally with stable Rust `1.92.0+` and zero external to
 
 ## Vyuha Learning Portals
 
-* **Sharbh ADE (`sr` / `srx`):** [sharbh.dev/learn/](https://sharbh.dev/learn/) · [SharbhDev/sharbh](https://github.com/SharbhDev/sharbh)
-* **Prangri Toolkit (`pn`):** [prangri.dev/learn/](https://prangri.dev/learn/) · [SharbhDev/prangri](https://github.com/SharbhDev/prangri)
-* **Mandrh Substrate (`mn`):** [mandrh.dev/learn/](https://mandrh.dev/learn/) · [SharbhDev/mandrh](https://github.com/SharbhDev/mandrh)
+* **Sharbh ADE (`sr` / `srx`):** [sharbh.dev/learn/](https://sharbh.dev/learn/) · [Tantrh/sharbh](https://github.com/Tantrh/sharbh)
+* **Prangri Toolkit (`pn`):** [prangri.dev/learn/](https://prangri.dev/learn/) · [Tantrh/prangri](https://github.com/Tantrh/prangri)
+* **Mandrh Substrate (`mn`):** [mandrh.dev/learn/](https://mandrh.dev/learn/) · [Tantrh/mandrh](https://github.com/Tantrh/mandrh)
 * **Contributing Policy:** [CONTRIBUTING.md](../CONTRIBUTING.md)

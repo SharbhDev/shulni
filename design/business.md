@@ -5,7 +5,7 @@
 * **Version:** `0.0.1`
 * **Status:** Proposed (Pre-Revenue)
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Vision](./vision.md) | [Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [GTM Strategy](./gtm.md) | [Landscape](./landscape.md) | [Governance](../GOVERNANCE.md) | [Trademarks](../TRADEMARKS.md) | [Sharbh Business Model](https://github.com/SharbhDev/sharbh/blob/main/design/business.md) | [Sharbh Enterprise Architecture](https://github.com/SharbhDev/sharbh/blob/main/design/enterprise.md) | [Venture Readiness](https://github.com/SharbhDev/sharbh/blob/main/design/venture.md) | [Diligence Guide](https://github.com/SharbhDev/sharbh/blob/main/design/diligence.md) | [ADR-0020](https://github.com/SharbhDev/sharbh/blob/main/adr/0020-commercial.md)
+* **References:** [Vision](./vision.md) | [Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [GTM Strategy](./gtm.md) | [Landscape](./landscape.md) | [Governance](../GOVERNANCE.md) | [Trademarks](../TRADEMARKS.md) | [Sharbh Business Model](https://github.com/Tantrh/sharbh/blob/main/design/business.md) | [Sharbh Enterprise Architecture](https://github.com/Tantrh/sharbh/blob/main/design/enterprise.md) | [Venture Readiness](https://github.com/Tantrh/sharbh/blob/main/design/venture.md) | [Diligence Guide](https://github.com/Tantrh/sharbh/blob/main/design/diligence.md) | [ADR-0020](https://github.com/Tantrh/sharbh/blob/main/adr/0020-commercial.md)
 
 > [!NOTE]
 > All revenue, pricing, margin, and deal-count figures in this document represent a **Target Model — Pre-Revenue Hypothesis**. Shulni claims zero revenue, zero customers, and zero paid SLAs during pre-`v0.1.0` work.
@@ -14,11 +14,11 @@
 
 ## Overview
 
-**Shulni (`sn` / `.sn`, `SharbhDev/shulni`)** forms the Act-2 gated R&D wing (`10%` of Sharbh Labs R&D focus and budget under the `90/10` rule) of the Sharbh Trinity. On the target `$200M` ARR `Regime 2` revenue mix in [Sharbh Enterprise Architecture](https://github.com/SharbhDev/sharbh/blob/main/design/enterprise.md), Act-2 regulated add-ons (`Shulni` plus `Prangri`) carry `<= 8%` (`$10M–$15M` ARR). Track A **Sharbh** stays permanently in pure Rust with zero Cargo dependency edges into Shulni (`K-INV-15`). Zero commercial commitments, zero paid SLAs, and zero paid marketing spend begin before `M4` (`G0`, `G2`, and `G14`) records a `Measured` pass.
+**Shulni (`sn` / `.sn`, `Tantrh/shulni`)** forms the Act-2 gated R&D wing (`10%` of Sharbh Labs R&D focus and budget under the `90/10` rule) of the Sharbh Trinity. On the target `$200M` ARR `Regime 2` revenue mix in [Sharbh Enterprise Architecture](https://github.com/Tantrh/sharbh/blob/main/design/enterprise.md), Act-2 regulated add-ons (`Shulni` plus `Prangri`) carry `<= 8%` (`$10M–$15M` ARR). Track A **Sharbh** stays permanently in pure Rust with zero Cargo dependency edges into Shulni (`K-INV-15`). Zero commercial commitments, zero paid SLAs, and zero paid marketing spend begin before `M4` (`G0`, `G2`, and `G14`) records a `Measured` pass.
 
 This repository stays `100% Apache-2.0` (`DCO` sign-off on pull requests). The runtime library (`crates/sn-base`) carries `Apache-2.0 WITH LLVM-exception`. User-compiled `.sn` binaries carry zero `NOTICE` redistribution duties, zero runtime royalties, zero per-device fees, and zero compiler DRM.
 
-Post-`M4` commercial offerings live exclusively inside private `SharbhDev/sharbh-enterprise`. Enterprises buy reproducible qualified toolchains, security SLAs, signed `DSSE` verification packs, indemnity, and escrow—never closed language features.
+Post-`M4` commercial offerings live exclusively inside private `Tantrh/sharbh-enterprise`. Enterprises buy reproducible qualified toolchains, security SLAs, signed `DSSE` verification packs, indemnity, and escrow—never closed language features.
 
 ---
 
@@ -26,12 +26,12 @@ Post-`M4` commercial offerings live exclusively inside private `SharbhDev/sharbh
 
 ```mermaid
 flowchart LR
-    subgraph Open["Public Apache-2.0 (SharbhDev/shulni)"]
+    subgraph Open["Public Apache-2.0 (Tantrh/shulni)"]
         Compiler["srx-sn Compiler + sn-lsp + C11 Emitter"]
         Runtime["crates/sn-base (Apache-2.0 WITH LLVM-exception)"]
     end
 
-    subgraph Commercial["Private Commercial (SharbhDev/sharbh-enterprise)"]
+    subgraph Commercial["Private Commercial (Tantrh/sharbh-enterprise)"]
         Sign["HSM Signer + Apple/Windows Notarization"]
         Qual["Qualified Toolchain LTS + SBOM + SLSA"]
         Packs["DSSE Contract + Stack-Bound Qualification Packs"]
@@ -51,8 +51,8 @@ flowchart LR
     CI --> Bin
 ```
 
-* **Zero entitlement code:** Do not add license checks, account gates, or telemetry into `srx-sn`, `sn-lsp`, `sn-sys`, or `sn-base`. CI enforces this boundary automatically via `cargo xtask gates check` (`check_zero_entitlement_boundary`, mirroring [Sharbh ADR-0020](https://github.com/SharbhDev/sharbh/blob/main/adr/0020-commercial.md)).
-* **First-party patent grant:** Restrict commercial MSA patent grants and IP indemnity strictly to Sharbh first-party code inside `SharbhDev/sharbh-enterprise`.
+* **Zero entitlement code:** Do not add license checks, account gates, or telemetry into `srx-sn`, `sn-lsp`, `sn-sys`, or `sn-base`. CI enforces this boundary automatically via `cargo xtask gates check` (`check_zero_entitlement_boundary`, mirroring [Sharbh ADR-0020](https://github.com/Tantrh/sharbh/blob/main/adr/0020-commercial.md)).
+* **First-party patent grant:** Restrict commercial MSA patent grants and IP indemnity strictly to Sharbh first-party code inside `Tantrh/sharbh-enterprise`.
 * **Upstream contribution rule:** Funded board-support or target improvements merge upstream under `Apache-2.0`.
 
 ---
@@ -66,7 +66,7 @@ flowchart LR
 | **Safety & Air-Gap Qualification Tier** | `$75k–$150k+/yr` | `G2` + `G5` + `G8` | Signed `DSSE` receipts for `requires`/`ensures` contracts, `.su`/`.stack_sizes` static stack bounds, `SN-INV-01` crypto isolation, crosswalks, escrow, indemnity. |
 | **Funded BSP / Target Qualification** | `$50k–$150k+` sponsorship | Pilot LOI | Target bring-up and automated regression suite merged upstream under `Apache-2.0`. |
 
-* **Global horizon alignment:** Canonical `H1–H5` SKU codes (`SN-LTS`, `SN-QUAL`), `Regime 2` gating, and custody rules live in [Sharbh Enterprise Architecture](https://github.com/SharbhDev/sharbh/blob/main/design/enterprise.md).
+* **Global horizon alignment:** Canonical `H1–H5` SKU codes (`SN-LTS`, `SN-QUAL`), `Regime 2` gating, and custody rules live in [Sharbh Enterprise Architecture](https://github.com/Tantrh/sharbh/blob/main/design/enterprise.md).
 * **Embedded LTS and safety open question (`OQ-E2`):** Post-GA embedded toolchains target `3–5+` year frozen `LTS` plus optional extended-support/escrow coverage for `5–15` year hardware lifecycles. Primary `H5` qualification standard selection (`ISO 26262 ASIL-D` vs. `IEC 61508 SIL-4`, target co-funded anchor) remains open as `OQ-E2`.
 * **Seat enforcement:** Use annual purchase orders (`POs`) and private download credentials for Customers `#1–#25`. Zero custom license DRM before `$1M` ARR.
 * **Paid moat vs. open compiler:** The language, spec, `sn-base`, and `abi/*.h` emitter stay free. Buyers pay for signed toolchain reproducibility, SLA turnaround, audit-ready `DSSE` proof receipts, indemnity, and escrow.

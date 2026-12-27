@@ -515,7 +515,7 @@ pub fn sanitize_href(
             }
             return url;
         }
-        let mut url = format!("https://github.com/SharbhDev/shulni/blob/main/{resolved}");
+        let mut url = format!("https://github.com/Tantrh/shulni/blob/main/{resolved}");
         if let Some(f) = frag {
             url.push('#');
             url.push_str(f);

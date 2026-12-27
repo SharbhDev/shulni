@@ -213,7 +213,7 @@ fn page_shell_with_meta(
 <a href=\"https://mandrh.dev/\" rel=\"noopener noreferrer\">Mandrh (OS)</a>",
     );
     mobile_links.push_str(
-        "<a href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\">GitHub Source</a>",
+        "<a href=\"https://github.com/Tantrh/shulni\" rel=\"noopener noreferrer\">GitHub Source</a>",
     );
 
     let meta_extras = match ctx.target {
@@ -323,7 +323,7 @@ fn page_shell_with_meta(
 <label class=\"mode-opt\" for=\"sn-mode-dark\" title=\"Dark mode (page preview)\">{}<span class=\"sr-only\">Dark</span></label>\
 </div>\n\
 <label class=\"cvd-toggle\" for=\"sn-cvd\" title=\"Colorblind-safe palette (page preview)\">{}<span>CVD</span></label>\n\
-<a class=\"nav-icon-btn\" href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\" aria-label=\"GitHub Repository\">{}</a>\n\
+<a class=\"nav-icon-btn\" href=\"https://github.com/Tantrh/shulni\" rel=\"noopener noreferrer\" aria-label=\"GitHub Repository\">{}</a>\n\
 <button type=\"button\" class=\"mobile-menu-btn\" popovertarget=\"mobile-nav\" aria-label=\"Open menu\">Menu</button>\n\
 </div></div><div class=\"read-progress\" aria-hidden=\"true\"></div></header>\n\
 <nav id=\"mobile-nav\" class=\"mobile-nav\" popover=\"auto\" aria-label=\"Mobile\">\
@@ -393,7 +393,7 @@ fn page_shell_with_meta(
 <li>{investors_link}</li>\
 <li><a href=\"https://sharbh.dev/contain/\" rel=\"noopener noreferrer\">Attack vs. Contain</a></li>\
 <li><a href=\"https://sharbh.dev/benchmarks/\" rel=\"noopener noreferrer\">Benchmarks</a></li>\
-<li><a href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\">Shulni Source</a></li>\
+<li><a href=\"https://github.com/Tantrh/shulni\" rel=\"noopener noreferrer\">Shulni Source</a></li>\
 </ul></div>\
 <div class=\"footer-col\"><h4>Machine Specs</h4><ul>\
 <li><a href=\"{}\">llms.txt</a></li>\
@@ -968,7 +968,7 @@ pub fn emit_site(
         insert(
             "/investors/",
             "Investors — Shulni",
-            "Informational thesis for Shulni, the 10% gated Act-2 systems programming language under SharbhDev.",
+            "Informational thesis for Shulni, the 10% gated Act-2 systems programming language under Tantrh.",
             &render_investors_page(data, bundle, island_enabled, resolver),
         );
     }
@@ -1643,7 +1643,7 @@ fn render_home(
 </div></div>\
 <div class=\"card\"><div class=\"eyebrow\">OPEN VERIFICATION STATUS</div>\
 <h3>Honest Pre-GA Progress</h3>\
-<p class=\"muted\">{} workspace crates enforce <code>#![forbid(unsafe_code)]</code>. Track live spec gaps in <a href=\"https://github.com/SharbhDev/shulni/blob/main/DEFERRED.md\" rel=\"noopener noreferrer\"><code>DEFERRED.md</code></a> and gate evidence in <a href=\"{}\"><code>/gates/</code></a>.</p>\
+<p class=\"muted\">{} workspace crates enforce <code>#![forbid(unsafe_code)]</code>. Track live spec gaps in <a href=\"https://github.com/Tantrh/shulni/blob/main/DEFERRED.md\" rel=\"noopener noreferrer\"><code>DEFERRED.md</code></a> and gate evidence in <a href=\"{}\"><code>/gates/</code></a>.</p>\
 <p class=\"muted\">{runtime_note}</p>\
 </div></div>\n\
 </div>\n\
@@ -1687,7 +1687,7 @@ fn render_home(
 <section id=\"quick-start\" class=\"home-band repro-section\" data-band=\"5\"><div class=\"card\"><h2>Quick Start</h2>\
 <p class=\"muted\">Build the compiler workspace, check all four stdlib packages, and verify this static site with Rust stable (no Node or npm).</p>\
 <div class=\"code-frame cli-card\"><div class=\"code-head\"><span class=\"code-lang\">shell</span><span class=\"cli-hint\">Click command to select</span></div>\
-<pre><code><span class=\"cli-line\"><span class=\"cli-cmd\">git clone https://github.com/SharbhDev/shulni.git &amp;&amp; cd shulni</span></span>\n\
+<pre><code><span class=\"cli-line\"><span class=\"cli-cmd\">git clone https://github.com/Tantrh/shulni.git &amp;&amp; cd shulni</span></span>\n\
 <span class=\"cli-line\"><span class=\"cli-cmd\">cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn &amp;&amp; cargo run -p srx-sn -- fix --json crates/srx-sn/probes/blood/main.sn</span></span>\n\
 <span class=\"cli-line\"><span class=\"cli-cmd\">cargo xtask verify stdlib --summary &amp;&amp; cargo xtask site check</span></span></code></pre></div>\
 </div></section>\n",
@@ -1761,10 +1761,10 @@ fn render_pitch_walkthrough_section(
 <div class=\"card\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA &middot; INFORMATIONAL THESIS</div><h2>Presentation Walkthrough</h2><p class=\"muted\">Informational thesis only &mdash; pre-revenue and pre-incorporation at <code>0.0.1</code>. Media stays hosted solely on <code>sharbh.dev</code> so this site loads zero external origins.</p></div><div class=\"btn-row\">{secondary_html}<a class=\"btn\" href=\"{}\" rel=\"noopener noreferrer\">{}</a></div></div>\n\
 <p class=\"pitch-links\">Signed release <code>pitch-v0.0.1-r5</code> (<code>a2999564e6a4</code>): \
-<a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r5/sharbh-pitch-0.0.1.pptx\" rel=\"noopener noreferrer\">PowerPoint (.pptx)</a> &middot; \
-<a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r5/sharbh-pitch-0.0.1.pdf\" rel=\"noopener noreferrer\">Tagged PDF (.pdf)</a> &middot; \
-<a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r5/SHA256SUMS\" rel=\"noopener noreferrer\">SHA256SUMS</a> &middot; \
-<a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r5/SHA256SUMS.sig\" rel=\"noopener noreferrer\">SHA256SUMS.sig</a></p>\n\
+<a href=\"https://github.com/Tantrh/sharbh/releases/download/pitch-v0.0.1-r5/sharbh-pitch-0.0.1.pptx\" rel=\"noopener noreferrer\">PowerPoint (.pptx)</a> &middot; \
+<a href=\"https://github.com/Tantrh/sharbh/releases/download/pitch-v0.0.1-r5/sharbh-pitch-0.0.1.pdf\" rel=\"noopener noreferrer\">Tagged PDF (.pdf)</a> &middot; \
+<a href=\"https://github.com/Tantrh/sharbh/releases/download/pitch-v0.0.1-r5/SHA256SUMS\" rel=\"noopener noreferrer\">SHA256SUMS</a> &middot; \
+<a href=\"https://github.com/Tantrh/sharbh/releases/download/pitch-v0.0.1-r5/SHA256SUMS.sig\" rel=\"noopener noreferrer\">SHA256SUMS.sig</a></p>\n\
 <p class=\"pitch-links\">Verify without trust: <a href=\"https://sharbh.dev/contain/\" rel=\"noopener noreferrer\">Attack vs. Contain</a> &middot; <a href=\"https://sharbh.dev/benchmarks/\" rel=\"noopener noreferrer\">Benchmarks</a> &middot; <a href=\"https://sharbh.dev/investors/#labs\" rel=\"noopener noreferrer\">Interactive Web Deck</a></p>\n\
 </div>\n\
 </section>\n",
@@ -2035,7 +2035,7 @@ fn render_investors_page(
     format!(
         "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Investors</p>\n\
 <div class=\"alert alert-note\"><span class=\"alert-head\">{} <strong>Informational Thesis Only:</strong></span> \
-This page is not an offer or solicitation to sell securities. At <code>v{}</code>, Sharbh and Shulni are pre-revenue and pre-incorporation under SharbhDev. \
+This page is not an offer or solicitation to sell securities. At <code>v{}</code>, Sharbh and Shulni are pre-revenue and pre-incorporation under Tantrh. \
 Entity formation targets Pilot #1 LOI. Qualified legal counsel must review public investor text prior to any future offering.</div>\n\
 <section class=\"hero-center\">\n\
 <div class=\"hero-pills\"><span class=\"eyebrow\">SHARBH TRIKA &middot; ACT-2 LABS (10% GATED R&amp;D)</span><span class=\"status-pill status-pill--info\">v{} &middot; Apache-2.0</span></div>\n\
@@ -2159,7 +2159,7 @@ fn render_waves_hub(bundle: &WaveBundle, resolver: &UrlResolver) -> String {
 <div class=\"eyebrow\">{} BUILD-TIME COMPILED GALLERY &middot; 0 B JS SNAPSHOTS</div>\n\
 <h1>Pre-Compiled .sn &rarr; ISO C11 Gallery</h1>\n\
 <p class=\"lead\">Every module below compiles through <code>srx_sn::check_source</code> and <code>c11::emit_c11</code> during site generation. Tracked <code>abi/*.h</code> headers pass byte-for-byte parity checks.</p>\n\
-<div class=\"alert alert-note\"><span class=\"alert-head\">{} <strong>Wave 2 Location:</strong></span> Wave 2 (<code>srx-sbc</code> KMS/DRM GUI) lives at <a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">prangri.dev</a> (<a href=\"https://github.com/SharbhDev/prangri\" rel=\"noopener noreferrer\">SharbhDev/prangri</a>). This gallery covers Waves 0, 1, 3, and 4 inside <code>SharbhDev/shulni</code>, including Wave 4 verbatim self-compilation of <code>lex.sn</code>, <code>math.sn</code>, <code>cas.sn</code>, and <code>wave4/stage2/{{parser,emitter,checker}}.sn</code> (full 3-OS <code>Stage 2a == Stage 2b</code> remains <code>v0.4.0</code>).</div>\n\
+<div class=\"alert alert-note\"><span class=\"alert-head\">{} <strong>Wave 2 Location:</strong></span> Wave 2 (<code>srx-sbc</code> KMS/DRM GUI) lives at <a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">prangri.dev</a> (<a href=\"https://github.com/Tantrh/prangri\" rel=\"noopener noreferrer\">Tantrh/prangri</a>). This gallery covers Waves 0, 1, 3, and 4 inside <code>Tantrh/shulni</code>, including Wave 4 verbatim self-compilation of <code>lex.sn</code>, <code>math.sn</code>, <code>cas.sn</code>, and <code>wave4/stage2/{{parser,emitter,checker}}.sn</code> (full 3-OS <code>Stage 2a == Stage 2b</code> remains <code>v0.4.0</code>).</div>\n\
 {flow_svg}\
 <div class=\"btn-row\"><a class=\"btn btn-primary\" href=\"{}\">{} Negative-Invariant Proofs ({}) {}</a></div>\n\
 <div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Wave</th><th>Module</th><th>LOC</th><th>Fns</th><th>Effects</th><th>Max Frame</th><th>ABI Parity</th></tr></thead><tbody>\n",
@@ -2426,7 +2426,7 @@ fn render_reference_page(data: &SiteData, resolver: &UrlResolver) -> String {
     s.push_str("</tbody></table></div>\n<h2>Shulni Glossary &amp; Nomenclature</h2>\n\
 <div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Term</th><th>Plain-English Definition</th></tr></thead><tbody>\n\
 <tr><td><strong>Shulni / Shulini</strong></td><td><code>Shulni</code> is the canonical product and repo name; historical Track B specs and <code>shulini_minimal</code> keep the Sanskrit transliteration <em>Shulini</em>.</td></tr>\n\
-<tr><td><strong>Prangri / Pratyangira</strong></td><td><code>Prangri</code> is the sibling GUI wing repo (<code>SharbhDev/prangri</code>); older docs write <em>Pratyangira</em>.</td></tr>\n\
+<tr><td><strong>Prangri / Pratyangira</strong></td><td><code>Prangri</code> is the sibling GUI wing repo (<code>Tantrh/prangri</code>); older docs write <em>Pratyangira</em>.</td></tr>\n\
 <tr><td><strong>Misery Floor</strong></td><td>Target hardware ceiling: 512 MiB ARM SBC (&le; 32 MiB idle RSS) and no-MMU RP2350 (&le; 256 KiB static SRAM).</td></tr>\n\
 <tr><td><strong>edit-CAS</strong></td><td>Ephemeral <code>@fn:k</code> function-handle patching for local 7B-14B models (not CPU compare-and-swap).</td></tr>\n\
 <tr><td><strong>SN-INV-01</strong></td><td>Static secret-opacity invariant banning <code>Clone</code>, <code>Debug</code>, <code>Eq</code>, and indexing on <code>Secret&lt;T&gt;</code>.</td></tr>\n\
@@ -2922,7 +2922,7 @@ fn render_doc_article(
     format!(
         "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / <a href=\"{}\">Docs</a> / {}</p>\n\
 <div class=\"doc-layout\">{sidebar}<article class=\"doc-article\">\
-<div class=\"doc-meta-bar\"><span class=\"status-pill status-pill--accent\">{}</span><span>{} min read</span><span>Source: <a href=\"https://github.com/SharbhDev/shulni/blob/main/{}\" rel=\"noopener noreferrer\"><code>{}</code></a></span></div>\
+<div class=\"doc-meta-bar\"><span class=\"status-pill status-pill--accent\">{}</span><span>{} min read</span><span>Source: <a href=\"https://github.com/Tantrh/shulni/blob/main/{}\" rel=\"noopener noreferrer\"><code>{}</code></a></span></div>\
 {}\n<nav class=\"doc-pager\" aria-label=\"Document pagination\">{prev_link}{next_link}</nav>\
 </article>{toc_html}</div>\n",
         resolver.href("/"),
@@ -3266,7 +3266,7 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
 <div><dt>Shadow Map</dt><dd id=\"fs-tel-sh\">&mdash;</dd></div>\
 <div><dt>HDR Format</dt><dd id=\"fs-tel-fmt\">&mdash;</dd></div>\
 </dl>\n\
-<p class=\"muted\">Pure-Rust zero-dependency <code>sn-flagship</code> engine (<code>Apache-2.0</code>). Source: <a href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\">SharbhDev/shulni</a>.</p>\n\
+<p class=\"muted\">Pure-Rust zero-dependency <code>sn-flagship</code> engine (<code>Apache-2.0</code>). Source: <a href=\"https://github.com/Tantrh/shulni\" rel=\"noopener noreferrer\">Tantrh/shulni</a>.</p>\n\
 {uth_links}\
 </details></div>\n"
         )
@@ -3361,9 +3361,9 @@ fn render_learn_hub(
 <div class=\"section-head\"><div><div class=\"eyebrow\">FIVE-MINUTE ONBOARDING &middot; 0 B JS</div><h2>Three Entry Doors</h2></div></div>\n\
 <div class=\"grid grid-2\">\n\
 <a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">DOOR 1 &middot; FIRST RUN</div><h3>Five-Minute Quickstart</h3><p class=\"muted\">Run <code>srx-sn check</code> on the blood probe, stdlib verifier, and tests with zero external tools.</p></div><span class=\"card-foot\">/learn/quickstart/</span></a>\n\
-<a class=\"card-link\" href=\"https://github.com/SharbhDev/shulni/blob/main/.agents/doors/start.md\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">DOOR 2 &middot; START WORK</div><h3>/start Front-Door</h3><p class=\"muted\">Open a fork branch or portable worktree, install local hooks, and run baseline checks.</p></div><span class=\"card-foot\">.agents/doors/start.md</span></a>\n\
-<a class=\"card-link\" href=\"https://github.com/SharbhDev/shulni/blob/main/.agents/doors/land.md\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">DOOR 3 &middot; LAND WORK</div><h3>/land Front-Door</h3><p class=\"muted\">Run path-scoped checks, add a DCO 1.1 trailer, rebase onto origin/main, and push cleanly.</p></div><span class=\"card-foot\">.agents/doors/land.md</span></a>\n\
-<a class=\"card-link\" href=\"https://github.com/SharbhDev/shulni/blob/main/CONTRIBUTING.md\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">CONTRIBUTING</div><h3>Fork &amp; Signing Policy</h3><p class=\"muted\">DCO 1.1 trailers, optional fork SSH signing, and maintainer enforcement on main.</p></div><span class=\"card-foot\">CONTRIBUTING.md</span></a>\n\
+<a class=\"card-link\" href=\"https://github.com/Tantrh/shulni/blob/main/.agents/doors/start.md\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">DOOR 2 &middot; START WORK</div><h3>/start Front-Door</h3><p class=\"muted\">Open a fork branch or portable worktree, install local hooks, and run baseline checks.</p></div><span class=\"card-foot\">.agents/doors/start.md</span></a>\n\
+<a class=\"card-link\" href=\"https://github.com/Tantrh/shulni/blob/main/.agents/doors/land.md\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">DOOR 3 &middot; LAND WORK</div><h3>/land Front-Door</h3><p class=\"muted\">Run path-scoped checks, add a DCO 1.1 trailer, rebase onto origin/main, and push cleanly.</p></div><span class=\"card-foot\">.agents/doors/land.md</span></a>\n\
+<a class=\"card-link\" href=\"https://github.com/Tantrh/shulni/blob/main/CONTRIBUTING.md\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">CONTRIBUTING</div><h3>Fork &amp; Signing Policy</h3><p class=\"muted\">DCO 1.1 trailers, optional fork SSH signing, and maintainer enforcement on main.</p></div><span class=\"card-foot\">CONTRIBUTING.md</span></a>\n\
 </div>\n\
 <p class=\"muted\">Guides: <a href=\"{}\">Onboarding Katas</a> &middot; <a href=\"{}\">Cookbook: Check</a> &middot; <a href=\"{}\">Cookbook: C11</a> &middot; <a href=\"{}\">Troubleshooting</a> &middot; Role guides: <a href=\"{}\">Intern</a> &middot; <a href=\"{}\">Developer</a> &middot; <a href=\"{}\">Architect</a> &middot; <a href=\"{}\">Manager</a></p>\n\
 </section>\n\
@@ -3478,7 +3478,7 @@ fn render_learn_doc_page(
 <article class=\"doc-article\">\n\
 <div class=\"doc-meta-bar\">\
 <span class=\"status-pill status-pill--accent\">{}</span>\
-<span>Source: <a href=\"https://github.com/SharbhDev/shulni/blob/main/{}\" rel=\"noopener noreferrer\"><code>{}</code></a></span>\
+<span>Source: <a href=\"https://github.com/Tantrh/shulni/blob/main/{}\" rel=\"noopener noreferrer\"><code>{}</code></a></span>\
 </div>\n{}\n</article>\n",
         html_escape(&resolver.href("/")),
         html_escape(&resolver.href("/learn/")),
@@ -3583,14 +3583,14 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
     s.push_str(&format!(
         "</tbody></table></div>\n\
 <h2>Typography &amp; Sharbh Nerd Font Suite</h2>\n\
-<p class=\"muted\"><code>shulni.dev</code> serves self-hosted, subsetted <code>Apache-2.0</code> WOFF 1.0 webfonts built automatically from <code>SharbhDev/sharbh</code> (<code>0 B</code> font binaries in Git, <code>font-src 'self'</code>). Body prose promotes <code>&quot;Sharbh Nerd Font&quot;</code> via <code>--sn-font-sans</code>, while code blocks and diagnostics promote <code>&quot;Sharbh Mono Nerd Font&quot;</code> and <code>&quot;Sharbh Symbols Nerd Font&quot;</code> via <code>--sn-font-mono</code>.</p>\n\
+<p class=\"muted\"><code>shulni.dev</code> serves self-hosted, subsetted <code>Apache-2.0</code> WOFF 1.0 webfonts built automatically from <code>Tantrh/sharbh</code> (<code>0 B</code> font binaries in Git, <code>font-src 'self'</code>). Body prose promotes <code>&quot;Sharbh Nerd Font&quot;</code> via <code>--sn-font-sans</code>, while code blocks and diagnostics promote <code>&quot;Sharbh Mono Nerd Font&quot;</code> and <code>&quot;Sharbh Symbols Nerd Font&quot;</code> via <code>--sn-font-mono</code>.</p>\n\
 <p><a class=\"btn btn-primary\" href=\"https://sharbh.dev/fonts/\" rel=\"noopener noreferrer\">Open Sharbh Live Font Specimen {}</a></p>\n\
 <div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>CSS Token</th><th>Family Stack</th><th>License</th><th>Role</th></tr></thead><tbody>\n\
 <tr><td><code>--sn-font-mono</code></td><td><code>&quot;Sharbh Mono Nerd Font&quot;, &quot;Sharbh Symbols Nerd Font&quot;, ui-monospace</code></td><td><code>Apache-2.0</code></td><td>Code blocks, <code>.sn</code> listings, compiler diagnostics, and PUA icons</td></tr>\n\
 <tr><td><code>--sn-font-sans</code></td><td><code>&quot;Sharbh Nerd Font&quot;, &quot;SF Pro Display&quot;, system-ui</code></td><td><code>Apache-2.0</code></td><td>Documentation prose and editorial UI</td></tr>\n\
 </tbody></table></div>\n\
 <div class=\"card prose\"><pre><code>pub fn verify_seal(a: U64, b: U64) -&gt; Bool {{\n    a != b &amp;&amp; a &gt;= 1\n}}</code></pre>\n\
-<p class=\"muted\">Install the full 14-variant desktop suite locally by running <code>cargo xtask font install</code> inside <code>SharbhDev/sharbh</code>.</p></div>\n\
+<p class=\"muted\">Install the full 14-variant desktop suite locally by running <code>cargo xtask font install</code> inside <code>Tantrh/sharbh</code>.</p></div>\n\
 <h2>Brand Asset Gallery</h2>\n\
 <section class=\"brand-carousel\" aria-roledescription=\"carousel\" aria-label=\"Brand Asset Gallery\">\n\
 <input class=\"carousel-radio\" type=\"checkbox\" id=\"art-manual\">\n\
@@ -3803,7 +3803,7 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
         "<div class=\"carousel-group\">\n{wp_primary}</div>\n<div class=\"carousel-group carousel-group--clone\" aria-hidden=\"true\">\n{wp_clone}</div>\n</div>\n</div>\n<nav class=\"carousel-dots\" aria-label=\"Wallpaper slides\">{wp_dots}</nav>\n</section>\n\
 <div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Device</th><th>Resolution</th><th>Artwork</th><th>Download</th></tr></thead><tbody>\n{wp_rows}</tbody></table></div>\n</div>\n\
 <h3 id=\"print-pack\">Print &amp; Sticker Vector Pack</h3>\n\
-<p class=\"muted\">Print-flattened Register A vector masters for personal laptop stickers and free non-profit meetup giveaways under <a href=\"https://github.com/SharbhDev/shulni/blob/main/TRADEMARKS.md\" rel=\"noopener noreferrer\">TRADEMARKS.md</a>.</p>\n\
+<p class=\"muted\">Print-flattened Register A vector masters for personal laptop stickers and free non-profit meetup giveaways under <a href=\"https://github.com/Tantrh/shulni/blob/main/TRADEMARKS.md\" rel=\"noopener noreferrer\">TRADEMARKS.md</a>.</p>\n\
 <div class=\"grid-3 print-pack-grid\">\n\
 <figure class=\"gallery-card\"><div class=\"carousel-media carousel-media--square carousel-media--contain print-media--dark\"><span class=\"carousel-badge\">256&times;256 &middot; SVG</span><img src=\"{print_dark_url}\" alt=\"Shulni dark-substrate print mark\" width=\"256\" height=\"256\" loading=\"lazy\"></div><figcaption class=\"gallery-label\"><span>Dark Substrate Mark</span><span class=\"carousel-actions\"><a class=\"carousel-btn\" href=\"{print_dark_url}\" download=\"shulni-mark-dark.svg\">Download</a></span></figcaption></figure>\n\
 <figure class=\"gallery-card\"><div class=\"carousel-media carousel-media--square carousel-media--contain print-media--light\"><span class=\"carousel-badge\">256&times;256 &middot; SVG</span><img src=\"{print_light_url}\" alt=\"Shulni light-substrate print mark\" width=\"256\" height=\"256\" loading=\"lazy\"></div><figcaption class=\"gallery-label\"><span>Light Substrate Mark</span><span class=\"carousel-actions\"><a class=\"carousel-btn\" href=\"{print_light_url}\" download=\"shulni-mark-light.svg\">Download</a></span></figcaption></figure>\n\
@@ -3966,7 +3966,7 @@ fn json_ld_escape(input: &str) -> String {
 fn render_home_json_ld(version: &str, canonical_home: &str) -> String {
     let description = "Shulni is a programming language with explicit effects and lexical arenas that compiles to strict ISO C11 and WASI 0.3 for constrained boards, MCUs, Prangri UIs, and local AI.";
     format!(
-        "<script type=\"application/ld+json\">{{\"@context\":\"https://schema.org\",\"@type\":\"SoftwareApplication\",\"name\":\"Shulni\",\"applicationCategory\":\"DeveloperApplication\",\"softwareVersion\":\"{}\",\"license\":\"https://www.apache.org/licenses/LICENSE-2.0\",\"url\":\"{}\",\"codeRepository\":\"https://github.com/SharbhDev/shulni\",\"author\":{{\"@type\":\"Person\",\"name\":\"Sarvex Jatasra\"}},\"description\":\"{}\"}}</script>\n",
+        "<script type=\"application/ld+json\">{{\"@context\":\"https://schema.org\",\"@type\":\"SoftwareApplication\",\"name\":\"Shulni\",\"applicationCategory\":\"DeveloperApplication\",\"softwareVersion\":\"{}\",\"license\":\"https://www.apache.org/licenses/LICENSE-2.0\",\"url\":\"{}\",\"codeRepository\":\"https://github.com/Tantrh/shulni\",\"author\":{{\"@type\":\"Person\",\"name\":\"Sarvex Jatasra\"}},\"description\":\"{}\"}}</script>\n",
         json_ld_escape(version),
         json_ld_escape(canonical_home),
         json_ld_escape(description),
@@ -4052,7 +4052,7 @@ fn render_changelog_rss(changelog_md: &str, resolver: &UrlResolver, version: &st
         xml.push_str("    <item>\n");
         xml.push_str(&format!("      <title>{}</title>\n", xml_escape(title)));
         xml.push_str(
-            "      <link>https://github.com/SharbhDev/shulni/blob/main/CHANGELOG.md</link>\n",
+            "      <link>https://github.com/Tantrh/shulni/blob/main/CHANGELOG.md</link>\n",
         );
         xml.push_str(&format!(
             "      <guid isPermaLink=\"false\">{}</guid>\n",

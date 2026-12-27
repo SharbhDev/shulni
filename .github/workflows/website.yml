@@ -105,7 +105,7 @@ jobs:
       - name: Checkout Sharbh font and brand tools (sparse)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: SharbhDev/sharbh
+          repository: Tantrh/sharbh
           ref: main
           path: .sharbh-fonts
           sparse-checkout: |
@@ -208,15 +208,15 @@ jobs:
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
             if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then
-              echo "::error::Missing SharbhDev org secrets CLOUDFLARE_API_TOKEN and/or CLOUDFLARE_ACCOUNT_ID on push to main; refusing to silently skip shulni.dev deploy."
+              echo "::error::Missing Tantrh org secrets CLOUDFLARE_API_TOKEN and/or CLOUDFLARE_ACCOUNT_ID on push to main; refusing to silently skip shulni.dev deploy."
               exit 1
             fi
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Missing SharbhDev org secrets CLOUDFLARE_API_TOKEN and/or CLOUDFLARE_ACCOUNT_ID; skipping live Cloudflare Pages deploy to shulni.dev."
+            echo "::warning::Missing Tantrh org secrets CLOUDFLARE_API_TOKEN and/or CLOUDFLARE_ACCOUNT_ID; skipping live Cloudflare Pages deploy to shulni.dev."
             {
               echo "### Cloudflare Pages deploy skipped"
               echo ""
-              echo "Configure \`CLOUDFLARE_API_TOKEN\` and \`CLOUDFLARE_ACCOUNT_ID\` as \`SharbhDev\` organization secrets to enable automated deploys to https://shulni.dev/."
+              echo "Configure \`CLOUDFLARE_API_TOKEN\` and \`CLOUDFLARE_ACCOUNT_ID\` as \`Tantrh\` organization secrets to enable automated deploys to https://shulni.dev/."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 

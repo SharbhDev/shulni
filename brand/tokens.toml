@@ -10,7 +10,7 @@ wing = "viewer-left"
 ui_theme_file = "brand/themes/shulni.toml"
 default_dark = "shulni-dark"
 default_light = "shulni-light"
-upstream_trinity_tokens = "https://github.com/SharbhDev/sharbh/blob/main/brand/tokens.toml"
+upstream_trinity_tokens = "https://github.com/Tantrh/sharbh/blob/main/brand/tokens.toml"
 shared_trinity_families = ["sharbh", "patra", "sandhya", "shunya", "sutra", "aranya", "loha", "yantra", "shulni", "prangri", "mandrh"]
 
 [anchors.oklch]

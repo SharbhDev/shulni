@@ -9,9 +9,9 @@
 
 ## Context
 
-Sharbh accepted [ADR-0017 (Zero-RF Air-Gap Operation and Offline Transfer Bundles)](https://github.com/SharbhDev/sharbh/blob/main/adr/0017-airgap.md) and [ADR-0018 (Orthogonal BLE 5 Proximity Mesh)](https://github.com/SharbhDev/sharbh/blob/main/adr/0018-proximity.md).
+Sharbh accepted [ADR-0017 (Zero-RF Air-Gap Operation and Offline Transfer Bundles)](https://github.com/Tantrh/sharbh/blob/main/adr/0017-airgap.md) and [ADR-0018 (Orthogonal BLE 5 Proximity Mesh)](https://github.com/Tantrh/sharbh/blob/main/adr/0018-proximity.md).
 
-Under [ADR-0005](./0005-trinity-authority.md), `SharbhDev/shulni` owns language rules, compiler crates (`srx-sn`), and stdlib (`sn-base`, `sn-sys`). Track A Sharbh keeps zero build or runtime dependency on `Shulni`.
+Under [ADR-0005](./0005-trinity-authority.md), `Tantrh/shulni` owns language rules, compiler crates (`srx-sn`), and stdlib (`sn-base`, `sn-sys`). Track A Sharbh keeps zero build or runtime dependency on `Shulni`.
 
 Shulni also ships `no_std` FIPS 203 `ML-KEM-768`, `SHAKE128`, and `X-Wing` vault KEM primitives outside `Backend Tier 1` ISO C11 (`@crypto_leaf`). Track A `srx-pqc-sys` exports `G17.5` `id-MLDSA65-Ed25519-SHA512` signing (`3,405` bytes), not `X-Wing` encap, decap, or AEAD symbols yet.
 
@@ -31,7 +31,7 @@ Shulni also ships `no_std` FIPS 203 `ML-KEM-768`, `SHAKE128`, and `X-Wing` vault
 4. **Proximity Mesh SBC and embedded boundary (`Sharbh ADR-0018`):**
    * On `512 MiB` Linux ARM SBCs, Track A `srx-proximity` runs out-of-process behind `srxd` via pure-safe `zbus` (`MIT`) to host `BlueZ` (`0 MiB` idle RSS when disabled).
    * `RP2350` (`520 KiB` SRAM, no MMU) and `sn-sys` do not run Track A `srx-proximity` in Sharbh `v0.3.0+`.
-   * Any future `sn-sys` microcontroller BLE GATT adapter lives in `SharbhDev/shulni`, stays within `G5`/`G17` memory budgets, keeps all crypto (`x25519`, `Ed25519`, `G17.5`) out of `Backend Tier 1` ISO C11, uses `WanFrame` plus `bao-tree` (`1–4 KiB` leaves), and grants zero trust elevation from physical proximity (`inv-8`).
+   * Any future `sn-sys` microcontroller BLE GATT adapter lives in `Tantrh/shulni`, stays within `G5`/`G17` memory budgets, keeps all crypto (`x25519`, `Ed25519`, `G17.5`) out of `Backend Tier 1` ISO C11, uses `WanFrame` plus `bao-tree` (`1–4 KiB` leaves), and grants zero trust elevation from physical proximity (`inv-8`).
 5. **Protected governance counts unchanged:**
    * This ADR modifies zero entries in `.srx/gates.yaml` (`18 + 7`), `.srx/c11-toolchains.yaml` (`6`), `tasks.yaml` (`30`), or `brand/themes/shulni.toml`.
 
@@ -44,6 +44,6 @@ Shulni also ships `no_std` FIPS 203 `ML-KEM-768`, `SHAKE128`, and `X-Wing` vault
 ## Cross-References
 
 * [ADR Index](./README.md) | [ADR-0001](./0001-stage1-c11.md) | [ADR-0005](./0005-trinity-authority.md)
-* [Sharbh ADR-0017: Air-Gap and Offline Bundles](https://github.com/SharbhDev/sharbh/blob/main/adr/0017-airgap.md)
-* [Sharbh ADR-0018: BLE 5 Proximity Mesh](https://github.com/SharbhDev/sharbh/blob/main/adr/0018-proximity.md)
-* [Prangri Companion ADR-0007](https://github.com/SharbhDev/prangri/blob/main/adr/0007-airgap-proximity.md)
+* [Sharbh ADR-0017: Air-Gap and Offline Bundles](https://github.com/Tantrh/sharbh/blob/main/adr/0017-airgap.md)
+* [Sharbh ADR-0018: BLE 5 Proximity Mesh](https://github.com/Tantrh/sharbh/blob/main/adr/0018-proximity.md)
+* [Prangri Companion ADR-0007](https://github.com/Tantrh/prangri/blob/main/adr/0007-airgap-proximity.md)

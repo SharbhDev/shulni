@@ -23,7 +23,7 @@
   <a href="./specs/wasm.md"><img src="https://img.shields.io/badge/Backends-ISO_C11_%C2%B7_WASI_0.3-120A16?style=flat-square" alt="Backends: ISO C11 · WASI 0.3" /></a>
   <a href="./design/roadmap.md"><img src="https://img.shields.io/badge/Status-v0.0.1_%C2%B7_Language_Preview-065F46?style=flat-square" alt="Status: v0.0.1 Language Preview" /></a>
   <a href="./Cargo.toml"><img src="https://img.shields.io/badge/Safety-forbid(unsafe__code)_%C2%B7_SN--INV--01-0F766E?style=flat-square" alt="Safety: forbid unsafe_code and SN-INV-01" /></a>
-  <a href="https://github.com/SharbhDev/shulni/actions/workflows/ci.yml"><img src="https://github.com/SharbhDev/shulni/actions/workflows/ci.yml/badge.svg" alt="CI status" /></a>
+  <a href="https://github.com/Tantrh/shulni/actions/workflows/ci.yml"><img src="https://github.com/Tantrh/shulni/actions/workflows/ci.yml/badge.svg" alt="CI status" /></a>
 </p>
 <!-- srx:sync:end:badges -->
 
@@ -48,7 +48,7 @@
 > [!NOTE]
 > **0.0.1 Trust Strip (`VERSION 0.0.1`):**
 > * **License:** `Apache-2.0` (`sn-base`: `Apache-2.0 WITH LLVM-exception`; does not imply an LLVM backend).
-> * **Privacy:** Zero cookies, zero trackers, zero accounts. Core routes on [shulni.dev](https://shulni.dev/) and all routes on [sharbhdev.github.io/shulni](https://sharbhdev.github.io/shulni) ship `0 B` JS and `0 B` WASM under `script-src 'none'`. The sandboxed [Compiler Studio](https://shulni.dev/learn/studio/), six compiler arcade labs, and nine 3D flagship labs under `/learn/` load SRI-pinned WASM on `shulni.dev`.
+> * **Privacy:** Zero cookies, zero trackers, zero accounts. Core routes on [shulni.dev](https://shulni.dev/) and all routes on [tantrh.github.io/shulni](https://tantrh.github.io/shulni) ship `0 B` JS and `0 B` WASM under `script-src 'none'`. The sandboxed [Compiler Studio](https://shulni.dev/learn/studio/), six compiler arcade labs, and nine 3D flagship labs under `/learn/` load SRI-pinned WASM on `shulni.dev`.
 > * **Inspect today (`<60s`, no install):** Open [shulni.dev/waves/](https://shulni.dev/waves/) or [shulni.dev/gates/](https://shulni.dev/gates/) to read built C11 and gate outputs.
 > * **Build from source (minutes, Rust `1.92.0+`):** Run `cargo run -p srx-sn -- emit-c11 --out-dir target/sn/blood --abi-dir target/sn/blood/abi crates/srx-sn/probes/blood/main.sn`.
 
@@ -205,5 +205,5 @@ Excluded tooling crates live outside the default workspace: `crates/sn-xtask`, `
 
 * **Community:** [SECURITY.md](./SECURITY.md) · [CONDUCT.md](./CONDUCT.md) · [SUPPORT.md](./SUPPORT.md) · [GOVERNANCE.md](./GOVERNANCE.md) · [MAINTAINERS.md](./MAINTAINERS.md) · [CHANGELOG.md](./CHANGELOG.md).
 * **Brand and rules:** [AGENTS.md](./AGENTS.md) · [principles/README.md](./principles/README.md) · [adr/README.md](./adr/README.md) · [brand/DESIGN.md](./brand/DESIGN.md) · [brand/VOICE.md](./brand/VOICE.md).
-* **Sharbh Vyuha (four repositories):** [Sharbh](https://sharbh.dev/) (`sr`/`srx` ADE) · [Shulni](https://shulni.dev/) (`sn`/`.sn` language) · [Prangri](https://prangri.dev/) (`pn` GUI toolkit) · [Mandrh](https://mandrh.dev/) ([GitHub](https://github.com/SharbhDev/mandrh), `mn` OS substrate, `ADR-0033`).
-* **Sharbh Trika thesis deck (informational only):** Pre-revenue and pre-incorporation at `0.0.1`. Read the deck on [sharbh.dev/investors/#labs](https://sharbh.dev/investors/#labs) or download signed release [`pitch-v0.0.1-r5`](https://github.com/SharbhDev/sharbh/releases/tag/pitch-v0.0.1-r5).
+* **Sharbh Vyuha (four repositories):** [Sharbh](https://sharbh.dev/) (`sr`/`srx` ADE) · [Shulni](https://shulni.dev/) (`sn`/`.sn` language) · [Prangri](https://prangri.dev/) (`pn` GUI toolkit) · [Mandrh](https://mandrh.dev/) ([GitHub](https://github.com/Tantrh/mandrh), `mn` OS substrate, `ADR-0033`).
+* **Sharbh Trika thesis deck (informational only):** Pre-revenue and pre-incorporation at `0.0.1`. Read the deck on [sharbh.dev/investors/#labs](https://sharbh.dev/investors/#labs) or download signed release [`pitch-v0.0.1-r5`](https://github.com/Tantrh/sharbh/releases/tag/pitch-v0.0.1-r5).

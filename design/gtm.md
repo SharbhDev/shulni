@@ -57,7 +57,7 @@ flowchart LR
 
 | Channel | Audience | Primary Asset |
 | :--- | :--- | :--- |
-| **GitHub (`SharbhDev/shulni`)** | Rust, C, and embedded contributors | Reproducible `G2`/`G5`/`G14` harnesses, `plan/` backlog, clean `Apache-2.0` source. |
+| **GitHub (`Tantrh/shulni`)** | Rust, C, and embedded contributors | Reproducible `G2`/`G5`/`G14` harnesses, `plan/` backlog, clean `Apache-2.0` source. |
 | **Website (`shulni.dev`)** | Evaluators and AI coding agents | Zero-JS docs, compile-fail tests, `stdlib-index.yaml`, `grammar.lark`. |
 | **HN / r/rust / r/programming / Systems Blogs** | Senior systems engineers | Post-mortems on 3-Stratum memory, `G2` 3-arm results, `RP2350` SRAM breakdown. |
 | **Agent Ecosystems (`agentlanguages.dev`, `SKILL.md`)** | Agent-harness builders | `edit-CAS` JSONL protocol spec + `llguidance` EBNF pack. |

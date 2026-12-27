@@ -61,7 +61,7 @@
 
   <!-- Divider & footer -->
   <line x1="80" y1="494" x2="736" y2="494" stroke="#648075" stroke-opacity="0.45" stroke-width="1"/>
-  <text x="80" y="538" fill="#9AB5AA" font-family="SF Mono, Menlo, Monaco, monospace" font-size="19">github.com/SharbhDev/shulni · shulni.dev</text>
+  <text x="80" y="538" fill="#9AB5AA" font-family="SF Mono, Menlo, Monaco, monospace" font-size="19">github.com/Tantrh/shulni · shulni.dev</text>
 
   <!-- Medallion backdrop -->
   <circle cx="990" cy="322" r="206" fill="url(#med-shadow)"/>

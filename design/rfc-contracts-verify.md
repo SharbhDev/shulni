@@ -18,7 +18,7 @@ This design hardens existing `requires` and `ensures` syntax in **Shulni (`sn` /
 Three separate tracks define the scope:
 
 1. **Phase 0 (`v0.1.0` Contract Hygiene in `crates/srx-sn`):** Validate `requires` and `ensures` in `Check Tier 0` (`p99 <= 100 ms`, zero SMT). Fix parsing, `result` binding, purity, `SN-INV-01` opacity, and `cas-patch --lock-contracts`.
-2. **Near-Term Equivalence Loops (`v0.1.0`–`v0.2.0`):** Pair stateless `cas-patch --lock-contracts --emit-candidate` with stateless `cargo xtask sn-diff` host C11 + UBSan equivalence testing. `srx-agent` in `SharbhDev/sharbh` runs the retry loop ([ADR-0005](../adr/0005-trinity-authority.md)).
+2. **Near-Term Equivalence Loops (`v0.1.0`–`v0.2.0`):** Pair stateless `cas-patch --lock-contracts --emit-candidate` with stateless `cargo xtask sn-diff` host C11 + UBSan equivalence testing. `srx-agent` in `Tantrh/sharbh` runs the retry loop ([ADR-0005](../adr/0005-trinity-authority.md)).
 3. **Deferred Static Verification (Post-`v0.2.0` / Post-`v0.4.0`):** Specify future static lanes (`Verify Lane V1` and optional `cvc5` `Verify Lane V2`) in a later RFC once prerequisites land. Keep both lanes outside `crates/srx-sn` and `G8` self-hosting ([SN-P05](../principles/soundness.md)).
 
 ### Terminology Disambiguation
@@ -63,7 +63,7 @@ Auditing [Fire v0.0.3.12](../dossiers/fire/README.md) (a `Z3`-backed contract la
 * Creating a new `crates/sn-verify` crate, dual LRU proof cache (`target/sn-verify-cache/`), or `V1`/`V2` engines in `v0.1.0`–`v0.2.0`.
 * User-defined function calls, quantifiers (`forall`/`exists`), proof tactics (`by decide`), `old(...)` heap predicates, or `match`/`if`/loop expressions inside `Phase 0` contracts.
 * Verifying effectful functions (`! {Io, Timer, Task, Alloc, BlockFfi, PqcKem, PqcSign, Entropy}`), cyclic `Handle<T>` graphs ([specs/memory.md](../specs/memory.md)), `Prangri` UI trees, or `@crypto_leaf` kernels.
-* Iterative optimization loop orchestration inside `SharbhDev/shulni` (`SharbhDev/sharbh` `srx-agent` owns loops per [ADR-0005](../adr/0005-trinity-authority.md)).
+* Iterative optimization loop orchestration inside `Tantrh/shulni` (`Tantrh/sharbh` `srx-agent` owns loops per [ADR-0005](../adr/0005-trinity-authority.md)).
 * Proof-guided elision of `Backend Tier 1` C11 division, shift, overflow, or bounds traps (`G9`).
 
 ---
@@ -107,7 +107,7 @@ Responsibilities split across three boundaries matching [ADR-0005](../adr/0005-t
 
 ```mermaid
 flowchart LR
-    Agent["SharbhDev/sharbh srx-agent (7B-14B Loop)"] --> CAS["srx-sn cas-patch --lock-contracts (--emit-candidate)"]
+    Agent["Tantrh/sharbh srx-agent (7B-14B Loop)"] --> CAS["srx-sn cas-patch --lock-contracts (--emit-candidate)"]
     Src["Canonical .sn Source"] --> T0["crates/srx-sn (Check Tier 0: Parse, Purity, SN-INV-01, contract_hash)"]
     T0 --> Leases["target/sn-cache/leases/ (Phase 0 Sidecars)"]
     Leases --> CAS
@@ -120,7 +120,7 @@ flowchart LR
 
 * **`crates/srx-sn` (Workspace Member, Exposes `src/lib.rs`, Self-Hosted in `v0.4.0`):** Owns `Check Tier 0` contract validation, `contract_hash`, stateless `cas-patch --lock-contracts`, and `Backend Tier 1` C11 emission. Keeps zero external Cargo dependencies and zero SMT code.
 * **`crates/sn-xtask` (Existing Excluded `std`-Only Host Tooling, Never Self-Hosted):** Hosts stateless `cargo xtask sn-diff` for standalone `shulni` CI and `srx-agent`. Reuses `srx-sn` CLI output and host C11 toolchains with zero extra crates and zero verification cache.
-* **`SharbhDev/sharbh` (`srx-agent`):** Owns iterative `7B`–`14B` prompt retries, turn caps (`<= 3` per target), and performance scoring over `srx-sn` and `sn-diff` JSONL results.
+* **`Tantrh/sharbh` (`srx-agent`):** Owns iterative `7B`–`14B` prompt retries, turn caps (`<= 3` per target), and performance scoring over `srx-sn` and `sn-diff` JSONL results.
 
 ### 2. `Check Tier 0` Contract Hardening (`crates/srx-sn`)
 
@@ -182,11 +182,11 @@ Building on [rfc-blood-matrix.md](./rfc-blood-matrix.md)'s `target/sn-cache/leas
 * **Cons:** Adds a new crate, excluded manifest maintenance, and a dual LRU cache solely for ephemeral one-shot differential checks that have near-zero reuse and lack `V1`/`V2` prerequisites (`SN-DEF-005` and typed SSA CFG).
 * **Reason for Rejection:** Premature complexity under YAGNI; stateless `cargo xtask sn-diff` delivers standalone differential testing now with zero extra crates or cache subsystems.
 
-### Alternative E: Keep C11 Differential Equivalence Strictly Inside `SharbhDev/sharbh` (`srx-agent`)
+### Alternative E: Keep C11 Differential Equivalence Strictly Inside `Tantrh/sharbh` (`srx-agent`)
 
-* **Pros:** Zero diff-driver code inside `SharbhDev/shulni`.
-* **Cons:** Blocks standalone `SharbhDev/shulni` contributors and CI from running contract-locked equivalence tests without checking out `SharbhDev/sharbh`.
-* **Reason for Rejection:** `cargo xtask sn-diff` serves both standalone `shulni` CI and `srx-agent` while keeping iterative loop control in `SharbhDev/sharbh` ([ADR-0005](../adr/0005-trinity-authority.md)).
+* **Pros:** Zero diff-driver code inside `Tantrh/shulni`.
+* **Cons:** Blocks standalone `Tantrh/shulni` contributors and CI from running contract-locked equivalence tests without checking out `Tantrh/sharbh`.
+* **Reason for Rejection:** `cargo xtask sn-diff` serves both standalone `shulni` CI and `srx-agent` while keeping iterative loop control in `Tantrh/sharbh` ([ADR-0005](../adr/0005-trinity-authority.md)).
 
 ### Alternative F: Proof-Guided Elision of `Backend Tier 1` C11 Safety Traps
 

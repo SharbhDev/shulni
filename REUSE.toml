@@ -2,7 +2,7 @@
 version = 1
 SPDX-PackageName = "shulni"
 SPDX-PackageSupplier = "Sarvex Jatasra <sarvex.jatasra@gmail.com>"
-SPDX-PackageDownloadLocation = "https://github.com/SharbhDev/shulni"
+SPDX-PackageDownloadLocation = "https://github.com/Tantrh/shulni"
 
 [[annotations]]
 path = [

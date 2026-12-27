@@ -6,7 +6,7 @@
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [AGENTS.md](../AGENTS.md) | [Roadmap](./roadmap.md) | [Plan DAG](../plan/README.md) | [Core Principles](../principles/README.md)
 
-This document defines the workflow for humans and agents developing **Shulni (`sn` / `.sn`)** inside `SharbhDev/shulni`.
+This document defines the workflow for humans and agents developing **Shulni (`sn` / `.sn`)** inside `Tantrh/shulni`.
 
 ```mermaid
 flowchart LR
@@ -34,7 +34,7 @@ flowchart LR
 | **Docs, Principles, Dossiers, Plan** | `cargo xtask docs check`, `cargo xtask plan check`, `cargo xtask gates check`. |
 | **Agent Rules & Doors (`.agents/`)** | `cargo xtask agents render`, `cargo xtask agents check`. |
 | **Static Site (`sn-site`)** | `cargo xtask site check` (verifies `website` and `gh-pages`, gzip caps, `llms-full.txt`, STE-100 copy, zero broken links). |
-| **Cross-Repo ABI Seams (`abi/*.h`)** | Run `cargo xtask sn parity-lint`, `parity-proto`, `parity-sbc`, `parity-runtime`, and `bootstrap-stage2` from `SharbhDev/sharbh`. |
+| **Cross-Repo ABI Seams (`abi/*.h`)** | Run `cargo xtask sn parity-lint`, `parity-proto`, `parity-sbc`, `parity-runtime`, and `bootstrap-stage2` from `Tantrh/sharbh`. |
 | **`G2` Agentic Benchmark & `G15` Token Caps** | `cargo xtask g2 --count-bpe-only --model qwen2.5-coder:7b --srx-sn target/release/srx-sn`, `cargo xtask g2 --suite default\|edit-xyz --backend llama-server --grammar-sn --seeds 3`. |
 
 Agents inspect, repair, and connect to `srx-sn` with `srx-sn repo-map`, `srx-sn fix`, `srx-sn mcp`, and `--max-diagnostics` / `--no-diag-cap` (see [specs/sn.md](../specs/sn.md)).
@@ -56,10 +56,10 @@ All canonical rules and command templates live under `.agents/`. Project across 
 | `/brainstorm` | Stress-test proposed language changes against permanent invariants. |
 | `/land` | Run `pre-commit` + `site check` (with optional `--reviewed-head <40-hex>`), commit with DCO + SSH sign, rebase, push, and clean worktree. |
 
-Shulni delegates `cargo xtask flow` and `cargo xtask agents render|check` to canonical `srx-flow` ([Sharbh unified `/fix` workflow design](https://github.com/SharbhDev/sharbh/blob/main/design/fix.md)).
+Shulni delegates `cargo xtask flow` and `cargo xtask agents render|check` to canonical `srx-flow` ([Sharbh unified `/fix` workflow design](https://github.com/Tantrh/sharbh/blob/main/design/fix.md)).
 
 ## 4. Protected Paths and Cross-Repo Lockstep
 
-* Do not rename or move the `.sn` files under `crates/srx-sn/probes/`, `wave1/`, `wave3/`, or `wave4/` referenced by `SharbhDev/sharbh` (`crates/srx-xtask/src/sn.rs`).
-* Keep `brand/themes/shulni.toml` byte-identical to `SharbhDev/sharbh` (`brand/themes/shulni.toml`).
+* Do not rename or move the `.sn` files under `crates/srx-sn/probes/`, `wave1/`, `wave3/`, or `wave4/` referenced by `Tantrh/sharbh` (`crates/srx-xtask/src/sn.rs`).
+* Keep `brand/themes/shulni.toml` byte-identical to `Tantrh/sharbh` (`brand/themes/shulni.toml`).
 * Keep `.srx/gates.yaml` at `18 + 7` entries, `.srx/c11-toolchains.yaml` at `6` entries, and `tasks.yaml` at `30` entries.

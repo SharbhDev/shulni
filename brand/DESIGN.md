@@ -29,7 +29,7 @@ Shulni aligns its emblem artwork and editorial UI around **Emerald Obsidian** (d
 | **Mythic Emblem Register** | Emerald wing (`#059669`), Verification seal (`#4ADE80`), Silver crescent (`#F8FAFC`), Trishula steel (`#94A3B8`) | Artwork (`hero.jpg`, `face.jpg`, `trinity-banner.jpg`, `emblem.jpg`, `icon.jpg`, `mark.svg`), badges, and `status_pass` / verified check seals. |
 | **Editorial UI Register** | `shulni-dark` canvas (`#08241A`), accent (`#10B981`), info (`#5EEAD4`); `shulni-light` canvas (`#ECFDF5`), accent (`#065F46`), info (`#0D645E`) | Low-fatigue editor surfaces, documentation portals, and syntax highlighting sourced from `brand/themes/shulni.toml`. |
 
-**Source rule:** `brand/themes/shulni.toml` stays strictly flat TOML 1.0 and drives `shulni.dev` and `sharbhdev.github.io/shulni`. Shulni mythic and CLI diagnostic tokens live separately in [tokens.toml](./tokens.toml).
+**Source rule:** `brand/themes/shulni.toml` stays strictly flat TOML 1.0 and drives `shulni.dev` and `tantrh.github.io/shulni`. Shulni mythic and CLI diagnostic tokens live separately in [tokens.toml](./tokens.toml).
 
 ## 2. Token Layers
 
@@ -60,6 +60,6 @@ Shulni aligns its emblem artwork and editorial UI around **Emerald Obsidian** (d
 * **Contrast floors:** `>= 4.5:1` for text, syntax, ANSI `0..=15`, and Mermaid; `>= 3.0:1` for borders, icons, focus rings, and disabled text.
 * **`CVD` safety:** `cvd_overlay` enforces Machado (2009) `ΔE_OK >= 0.12` across protanopia, deuteranopia, and tritanopia.
 * **`RGB565` & `DRM_FORMAT_C8` (`G13`):** Post-quantization LUTs validated by `Sharbh` `srx-docgen` preserve WCAG and `CVD` floors with zero tearing across `1,000` frames.
-* **Typography:** `shulni.dev` sets `--sn-font-mono` to `Sharbh Mono Nerd Font` and `Sharbh Symbols Nerd Font` (`Apache-2.0`). CI builds self-hosted WOFF 1.0 subsets from `SharbhDev/sharbh` (`0 B` in Git; live specimen at `https://sharbh.dev/fonts/`). UI prose defaults to native `system-ui`. Optional desktop sidecars use `Sharbh Nerd Font` (`Apache-2.0`) or `Go Mono` (`BSD-3-Clause`). Never bundle `OFL-1.1` fonts.
+* **Typography:** `shulni.dev` sets `--sn-font-mono` to `Sharbh Mono Nerd Font` and `Sharbh Symbols Nerd Font` (`Apache-2.0`). CI builds self-hosted WOFF 1.0 subsets from `Tantrh/sharbh` (`0 B` in Git; live specimen at `https://sharbh.dev/fonts/`). UI prose defaults to native `system-ui`. Optional desktop sidecars use `Sharbh Nerd Font` (`Apache-2.0`) or `Go Mono` (`BSD-3-Clause`). Never bundle `OFL-1.1` fonts.
 * **Terminal output (`NO_COLOR`):** Axis 3 precedence `NO_COLOR` or `TERM=dumb` > `TrueColor` > `ANSI-256` > `ANSI-16`. Bracketed text labels (`[PASS]`, `[ERR]`, `[STALE]`, `[PQC-SEAL]`) stay primary.
 * **Motion:** `120 ms` fast / `200 ms` normal transitions, `<= 3 Hz` flash limit, `0 ms` under `reduced_motion`.

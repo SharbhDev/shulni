@@ -6,12 +6,12 @@
 * **Standard:** ASD-STE100 Issue 9
 * **Date:** `2026-12-26`
 * **Scope:** Differential `sn_diff.rs` verification (SSA IR versus strict ISO C11), target-triple and compiler tags, OS-gated `ASAN`, `10 s` timeouts, `[T1:SHULNI]` diagnostics, and `sn-xtask` isolation.
-* **References:** [Sharbh ADR-0028](https://github.com/SharbhDev/sharbh/blob/main/adr/0028-testing.md) | [Sharbh ADR-0026](https://github.com/SharbhDev/sharbh/blob/main/adr/0026-tdd.md) | [ADR-0007](./0007-seam-contracts.md)
+* **References:** [Sharbh ADR-0028](https://github.com/Tantrh/sharbh/blob/main/adr/0028-testing.md) | [Sharbh ADR-0026](https://github.com/Tantrh/sharbh/blob/main/adr/0026-tdd.md) | [ADR-0007](./0007-seam-contracts.md)
 
 ## Context
 
-`SharbhDev/sharbh` [ADR-0028](https://github.com/SharbhDev/sharbh/blob/main/adr/0028-testing.md) amends [ADR-0026](https://github.com/SharbhDev/sharbh/blob/main/adr/0026-tdd.md) across all three Trika repositories.
-[ADR-0026](https://github.com/SharbhDev/sharbh/blob/main/adr/0026-tdd.md) cited occupied `shulni/adr/0007-testing.md`, which belongs to accepted [ADR-0007](./0007-seam-contracts.md).
+`Tantrh/sharbh` [ADR-0028](https://github.com/Tantrh/sharbh/blob/main/adr/0028-testing.md) amends [ADR-0026](https://github.com/Tantrh/sharbh/blob/main/adr/0026-tdd.md) across all three Trika repositories.
+[ADR-0026](https://github.com/Tantrh/sharbh/blob/main/adr/0026-tdd.md) cited occupied `shulni/adr/0007-testing.md`, which belongs to accepted [ADR-0007](./0007-seam-contracts.md).
 This record adopts the Trika testing contract in `shulni` without modifying [ADR-0007](./0007-seam-contracts.md).
 
 ## Decision
@@ -46,4 +46,4 @@ This record adopts the Trika testing contract in `shulni` without modifying [ADR
 * [ADR Index](./README.md)
 * [ADR-0007: Seam Contracts](./0007-seam-contracts.md)
 * [Shulni Language Spec](../specs/sn.md)
-* [Sharbh ADR-0028](https://github.com/SharbhDev/sharbh/blob/main/adr/0028-testing.md)
+* [Sharbh ADR-0028](https://github.com/Tantrh/sharbh/blob/main/adr/0028-testing.md)

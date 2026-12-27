@@ -6,8 +6,8 @@
 * **Status:** Normative (Track B Excluded — Wave 0)
 * **Standard:** ASD-STE100 Issue 9
 * **Owned Crates:** `srx-sn` (excluded Track B)
-* **Frozen ADRs:** [ADR-0001: Backend Tier 1 Strict ISO C11 Backend](../adr/0001-stage1-c11.md) | [Sharbh ADR-0009](https://github.com/SharbhDev/sharbh/blob/main/adr/0009-shulini.md)
-* **Cross-References:** [Specs Index](./README.md) | [Core Principles](https://github.com/SharbhDev/sharbh/blob/main/principles/README.md) | [P-11 Language](https://github.com/SharbhDev/sharbh/blob/main/principles/language.md) | [Two-Track Design](../design/shulni.md) | [ADR Index](../adr/README.md) | [Workspace Rules](https://github.com/SharbhDev/sharbh/blob/main/AGENTS.md) | [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/dossiers/llguidance/README.md)
+* **Frozen ADRs:** [ADR-0001: Backend Tier 1 Strict ISO C11 Backend](../adr/0001-stage1-c11.md) | [Sharbh ADR-0009](https://github.com/Tantrh/sharbh/blob/main/adr/0009-shulini.md)
+* **Cross-References:** [Specs Index](./README.md) | [Core Principles](https://github.com/Tantrh/sharbh/blob/main/principles/README.md) | [P-11 Language](https://github.com/Tantrh/sharbh/blob/main/principles/language.md) | [Two-Track Design](../design/shulni.md) | [ADR Index](../adr/README.md) | [Workspace Rules](https://github.com/Tantrh/sharbh/blob/main/AGENTS.md) | [llguidance Dossier](https://github.com/Tantrh/sharbh/blob/main/dossiers/llguidance/README.md)
 
 This document defines the Wave 0 normative contract for `srx-sn`, the bootstrap compiler for `Shulni` (`.sn`). It fixes the manifest, grammar subset, typed SSA IR, strict ISO C11 lowering, harness-side `edit-CAS` protocol, CLI contract, and resolved decisions `OQ-1` through `OQ-4`.
 
@@ -286,7 +286,7 @@ Define pinned compiler metadata in `.srx/c11-toolchains.yaml` (`schema_version: 
 
 ### `OQ-4` (Closed): `llguidance` License, Version, and Feature Gate
 
-Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/dossiers/llguidance/README.md): `guidance-ai/llguidance` `v1.11.0` carries SPDX **`MIT`** and verdict **`Foundation`**. It stays strictly optional and feature-gated (`srx-llm --features local-infer`). Root [Cargo.toml](https://github.com/SharbhDev/sharbh/blob/main/Cargo.toml) defers adding `llguidance` until the Wave 0 `G2` optional-mask arm executes with MSRV `1.92.0+` and `p95 <= 50 ms` latency verification.
+Verified in [llguidance Dossier](https://github.com/Tantrh/sharbh/blob/main/dossiers/llguidance/README.md): `guidance-ai/llguidance` `v1.11.0` carries SPDX **`MIT`** and verdict **`Foundation`**. It stays strictly optional and feature-gated (`srx-llm --features local-infer`). Root [Cargo.toml](https://github.com/Tantrh/sharbh/blob/main/Cargo.toml) defers adding `llguidance` until the Wave 0 `G2` optional-mask arm executes with MSRV `1.92.0+` and `p95 <= 50 ms` latency verification.
 
 ---
 
@@ -351,7 +351,7 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 
 ## 12. Differential Verification and `[T1:SHULNI]` Diagnostics (`ADR-0008`)
 
-`crates/sn-xtask/src/sn_diff.rs` compares Shulni SSA IR evaluation against strict ISO C11 (`-std=c11 -pedantic-errors -Werror`) output per proposed [ADR-0008](../adr/0008-testing.md) and [Sharbh ADR-0028](https://github.com/SharbhDev/sharbh/blob/main/adr/0028-testing.md).
+`crates/sn-xtask/src/sn_diff.rs` compares Shulni SSA IR evaluation against strict ISO C11 (`-std=c11 -pedantic-errors -Werror`) output per proposed [ADR-0008](../adr/0008-testing.md) and [Sharbh ADR-0028](https://github.com/Tantrh/sharbh/blob/main/adr/0028-testing.md).
 
 * **Target and compiler tags:** Every run records target triple and compiler version.
 * **OS-gated `ASAN`:** Pass `ASAN_OPTIONS=detect_leaks=0` on targets without leak detection. Omit `ASAN` on `MSVC`.

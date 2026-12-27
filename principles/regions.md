@@ -24,7 +24,7 @@ Shulni eliminates both tracing garbage collection and explicit `'a` lifetime ann
 | :--- | :--- | :--- |
 | `FrameArena` & `SlabPool` zero-alloc core | Live | `crates/sn-base` unit tests |
 | Non-storable borrow escape rejection | Planned (`v0.2.0`) | `specs/memory.md` (`SN-DEF-002`) |
-| Zero leaked observers across `50` morphs (`G6`) | Planned (`v0.2.0`) | `SharbhDev/prangri` |
+| Zero leaked observers across `50` morphs (`G6`) | Planned (`v0.2.0`) | `Tantrh/prangri` |
 
 ## 4. Refused Anti-Patterns
 

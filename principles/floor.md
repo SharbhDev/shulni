@@ -23,7 +23,7 @@ Every Shulni language feature and stdlib primitive must fit two constrained hard
 | Gate | Status | Check |
 | :--- | :--- | :--- |
 | `RP2350` zero-heap static SRAM (`G5`, `G11`) | Harness ready | `crates/srx-sn/probes/rp2350/main.sn` + `spsc.rs` |
-| SBC `<= 32 MiB` idle `VmRSS` (`G4`, `G14`) | Planned | `SharbhDev/prangri` KMS/DRM probe |
+| SBC `<= 32 MiB` idle `VmRSS` (`G4`, `G14`) | Planned | `Tantrh/prangri` KMS/DRM probe |
 | Tickless `0 Hz` idle (`G12`) | Harness ready | `crates/sn-sys/src/reactor.rs` |
 
 ## 4. Refused Anti-Patterns

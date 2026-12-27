@@ -114,8 +114,8 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     assert!(!readme_html.contains("&lt;p align="));
     assert!(readme_html.contains("<!--email_off-->"));
 
-    // Relative links fall back to SharbhDev/shulni, not SharbhDev/sharbh.
-    assert!(!readme_html.contains("github.com/SharbhDev/sharbh/blob/main/CONDUCT.md"));
+    // Relative links fall back to Tantrh/shulni, not Tantrh/sharbh.
+    assert!(!readme_html.contains("github.com/Tantrh/sharbh/blob/main/CONDUCT.md"));
 
     // Negative-invariant gallery emits real compiler error codes.
     let inv_html =
@@ -313,7 +313,7 @@ fn gh_pages_target_rewrites_base_path_and_keeps_canonical_origin() -> Result<(),
         target: SiteTarget::GhPages,
         repo,
         out: out.clone(),
-        origin: "https://sharbhdev.github.io".to_owned(),
+        origin: "https://tantrh.github.io".to_owned(),
         base_path: "/shulni".to_owned(),
         arcade_dir: None,
         island_dir: None,
@@ -422,7 +422,7 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
         target: SiteTarget::GhPages,
         repo: repo.clone(),
         out: gh_out.clone(),
-        origin: "https://sharbhdev.github.io".to_owned(),
+        origin: "https://tantrh.github.io".to_owned(),
         base_path: "/shulni".to_owned(),
         arcade_dir: Some(stage.clone()),
         island_dir: None,
@@ -657,7 +657,7 @@ fn dual_targets_surface_wallpapers_appropriately() -> Result<(), String> {
         target: SiteTarget::GhPages,
         repo,
         out: gh_out.clone(),
-        origin: "https://sharbhdev.github.io".to_owned(),
+        origin: "https://tantrh.github.io".to_owned(),
         base_path: "/shulni".to_owned(),
         arcade_dir: None,
         island_dir: None,
@@ -1046,7 +1046,7 @@ fn home_and_readme_surface_verified_capabilities_and_gate_studio_cta() -> Result
         target: SiteTarget::GhPages,
         repo: repo.clone(),
         out: gh_out.clone(),
-        origin: "https://sharbhdev.github.io".to_owned(),
+        origin: "https://tantrh.github.io".to_owned(),
         base_path: "/shulni/".to_owned(),
         arcade_dir: None,
         island_dir: None,
@@ -1245,7 +1245,7 @@ fn minimal_opencode_default_f2_and_density_modes_on_shulni_site() -> Result<(), 
         (SiteTarget::Website, "https://shulni.dev", "/", "min-web"),
         (
             SiteTarget::GhPages,
-            "https://sharbhdev.github.io",
+            "https://tantrh.github.io",
             "/shulni",
             "min-gh",
         ),

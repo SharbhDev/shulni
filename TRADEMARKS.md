@@ -8,7 +8,7 @@ This repository is licensed under `Apache-2.0` (`LICENSE`). Under Section 6 of `
 
 ## Rules
 
-* **Official marks:** `Sharbh`, `Shulni`, and `Prangri` denote official distributions published by `SharbhDev`.
+* **Official marks:** `Sharbh`, `Shulni`, and `Prangri` denote official distributions published by `Tantrh`.
 * **Technical prefix note:** `srx` serves strictly as a technical CLI, daemon, and crate prefix pending Juniper Networks Class 9/42 trademark clearance (`OQ-S3(b)`). `sn` (`Shulni`, `.sn`) and `pn` (`Prangri`) serve strictly as technical crate and file prefixes. Do not use `prx` as a binary, crate, or documentation prefix.
 * **Modified forks:** Forks that modify source code must rename binary display brands and remove official emblems so users do not confuse the fork with an official release.
 * **Nominative use:** Accurate factual statements such as "compatible with Shulni" or "built on Shulni" are permitted.

@@ -31,7 +31,7 @@ impl SiteTarget {
     pub fn default_origin(self) -> &'static str {
         match self {
             Self::Website => "https://shulni.dev",
-            Self::GhPages => "https://sharbhdev.github.io",
+            Self::GhPages => "https://tantrh.github.io",
         }
     }
 
@@ -539,7 +539,7 @@ mod tests {
     #[test]
     fn validate_origin_and_base_path_block_injection() {
         assert!(validate_origin("https://shulni.dev").is_ok());
-        assert!(validate_origin("https://sharbhdev.github.io").is_ok());
+        assert!(validate_origin("https://tantrh.github.io").is_ok());
         assert!(validate_origin("https://shulni.dev:443").is_ok());
         assert!(validate_origin("http://[::1]:8080").is_ok());
         for bad in [

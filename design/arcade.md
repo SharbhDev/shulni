@@ -5,7 +5,7 @@
 * **Version:** `0.0.1`
 * **Status:** Implemented
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Shulni Architecture](./shulni.md) | [Stage 1 C11 ADR](../adr/0001-stage1-c11.md) | [Workspace Rules](../AGENTS.md) | [Sharbh Arcade](https://github.com/SharbhDev/sharbh/blob/main/design/arcade.md)
+* **References:** [Shulni Architecture](./shulni.md) | [Stage 1 C11 ADR](../adr/0001-stage1-c11.md) | [Workspace Rules](../AGENTS.md) | [Sharbh Arcade](https://github.com/Tantrh/sharbh/blob/main/design/arcade.md)
 
 ---
 
@@ -16,9 +16,9 @@
 The arcade targets two outcomes:
 
 1. **Tactile language pedagogy:** Teach Shulni effect rows, lexical arenas, affine `Secret<T>`, `edit-CAS`, strict ISO C11, and X-Wing PQC rules.
-2. **Organic developer growth:** Turn systems engineers and Rust builders into visitors and contributors of [SharbhDev/shulni](https://github.com/SharbhDev/shulni), [SharbhDev/sharbh](https://github.com/SharbhDev/sharbh), and [SharbhDev/prangri](https://github.com/SharbhDev/prangri).
+2. **Organic developer growth:** Turn systems engineers and Rust builders into visitors and contributors of [Tantrh/shulni](https://github.com/Tantrh/shulni), [Tantrh/sharbh](https://github.com/Tantrh/sharbh), and [Tantrh/prangri](https://github.com/Tantrh/prangri).
 
-JavaScript and WebAssembly ship only on `shulni.dev/learn/{effects,arena,secrets,cas,ffi,pqc}/` when `--arcade-dir` is active (`301` redirects from `/play/*`). Every other route on `shulni.dev` and all of `sharbhdev.github.io/shulni` remain `0 B` JS and `0 B` WASM with `script-src 'none'`. Sibling hubs run at `sharbh.dev/learn/play/` (`srx-arcade`) and `prangri.dev/play/` (`pn-arcade`) for 18 Trinity games total.
+JavaScript and WebAssembly ship only on `shulni.dev/learn/{effects,arena,secrets,cas,ffi,pqc}/` when `--arcade-dir` is active (`301` redirects from `/play/*`). Every other route on `shulni.dev` and all of `tantrh.github.io/shulni` remain `0 B` JS and `0 B` WASM with `script-src 'none'`. Sibling hubs run at `sharbh.dev/learn/play/` (`srx-arcade`) and `prangri.dev/play/` (`pn-arcade`) for 18 Trinity games total.
 
 M3 to M14 add these visual and gameplay upgrades:
 
@@ -78,7 +78,7 @@ Note: SLOC counts non-blank, non-comment Rust lines outside `#[cfg(test)]` modul
 * External 3D models, texture files, recorded audio, or font files (`.ttf`, `.woff2`).
 * WebGPU/WGSL backend, Canvas2D fallback renderer, bloom, GPU bitmap HUD, PCM/reverb/HRTF audio, `COOP`/`COEP`, or `SharedArrayBuffer` in M1 and M2.
 * Cookies, Web Storage, `ServiceWorker`, accounts, analytics trackers, or backend leaderboards.
-* Shipping JS or WASM onto `sharbhdev.github.io/shulni` or any non-arcade route on `shulni.dev`.
+* Shipping JS or WASM onto `tantrh.github.io/shulni` or any non-arcade route on `shulni.dev`.
 
 ---
 
@@ -117,7 +117,7 @@ Note: SLOC counts non-blank, non-comment Rust lines outside `#[cfg(test)]` modul
 
 ```mermaid
 flowchart TD
-    subgraph ShulniRepo["SharbhDev/shulni (Excluded Tooling)"]
+    subgraph ShulniRepo["Tantrh/shulni (Excluded Tooling)"]
         Engine["crates/sn-arcade (unsafe_code forbid, 0 deps)"]
         SysAbi["crates/sn-arcade-sys (unsafe_code deny, max 200 SLOC)"]
         Stage["target/arcade (sn_arcade.wasm and boot.js)"]
@@ -127,7 +127,7 @@ flowchart TD
     subgraph Surfaces["Published Outputs"]
         MainSite["shulni.dev non-arcade (0 B JS, 0 B WASM)"]
         PlayRoute["shulni.dev/learn/effects/ (CSP Airlock and SRI)"]
-        GhPages["sharbhdev.github.io/shulni (0 B JS, 0 B WASM)"]
+        GhPages["tantrh.github.io/shulni (0 B JS, 0 B WASM)"]
     end
 
     Engine --> SysAbi
@@ -183,7 +183,7 @@ Split `deploy-website` in `.github/workflows/ci.yml` into a secretless `build` j
 
 * **Pros:** Shares engine files directly across repositories.
 * **Cons:** Breaks standalone builds and violates `shulni`'s zero cross-repo Cargo dependency boundary.
-* **Decision Trade-Off:** Keep `crates/sn-arcade` self-contained inside `SharbhDev/shulni`.
+* **Decision Trade-Off:** Keep `crates/sn-arcade` self-contained inside `Tantrh/shulni`.
 
 ### Alternative B: Block Launch on Live In-Browser `sn-host` Compilation
 
@@ -191,7 +191,7 @@ Split `deploy-website` in `.github/workflows/ci.yml` into a secretless `build` j
 * **Cons:** Delays launch until `v0.4.0` `sn-host` WASM codegen lands.
 * **Decision Trade-Off:** Use verified Wave-0 `.sn` presets in Phase 1 and add live compilation later.
 
-### Alternative C: Ship WebGL2 WASM on `sharbhdev.github.io/shulni`
+### Alternative C: Ship WebGL2 WASM on `tantrh.github.io/shulni`
 
 * **Pros:** Identical game UI on both hosts.
 * **Cons:** Violates the `0 B` JS and `0 B` WASM engineering docs mirror policy.

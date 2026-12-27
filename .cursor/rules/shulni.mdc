@@ -14,7 +14,7 @@ alwaysApply: true
 
 * Build **Shulni (`sn` / `.sn`)** in pure stable Rust (`Edition 2024`, Cargo resolver `3`, MSRV `1.92.0+`) as the explicit-effect systems language of the four-pillar Sharbh Vyuha.
 * Shulni is a Trinity-first systems and AI-native language co-designed across `v0.1.0` to `v0.4.0` to host `Prangri` edge/SBC crates and opt-in `Sharbh` leaf seams behind coarse `FoundationBridge` FFI seams (`SRX_ABI_VERSION`), while Track A host security crates stay permanently in stable Rust per Sharbh `ADR-0009`. Version `v1.0.0` opens public adoption.
-* **Authority split:** `SharbhDev/shulni` owns language grammar, typed SSA IR, compiler (`srx-sn`), stdlib (`sn-base`, `sn-sys`), principles (`SN-P01` to `SN-P12`), dossiers, GTM, and Shulni brand docs. `SharbhDev/sharbh` owns Track A/B policy (`ADR-0009`, `ADR-0010`) and cross-repo parity runners. `SharbhDev/prangri` owns `StranglerSeam` GUI contracts.
+* **Authority split:** `Tantrh/shulni` owns language grammar, typed SSA IR, compiler (`srx-sn`), stdlib (`sn-base`, `sn-sys`), principles (`SN-P01` to `SN-P12`), dossiers, GTM, and Shulni brand docs. `Tantrh/sharbh` owns Track A/B policy (`ADR-0009`, `ADR-0010`) and cross-repo parity runners. `Tantrh/prangri` owns `StranglerSeam` GUI contracts.
 * Keep core code under the `Apache-2.0` license (`LICENSE`), with `crates/sn-base` under `Apache-2.0 WITH LLVM-exception`.
 * Allow only permissive Cargo dependencies (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Unlicense`, `CC0-1.0`, `Apache-2.0 WITH LLVM-exception`).
 * Do not copy copyleft, proprietary, or source-available code, prompts, templates, or verbatim schemas.

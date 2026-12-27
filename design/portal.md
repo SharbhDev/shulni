@@ -14,7 +14,7 @@ This document defines the dual-target pure-Rust static portal (`crates/sn-site`)
 flowchart LR
     Repo["Shulni Repo Docs, Gates, and .sn Waves"] --> Gen["crates/sn-site (Pure Rust)"]
     Gen --> Web["dist/website (shulni.dev)"]
-    Gen --> Gh["dist/gh-pages (sharbhdev.github.io/shulni)"]
+    Gen --> Gh["dist/gh-pages (tantrh.github.io/shulni)"]
     Arcade["sn-arcade-sys (wasm32) + sn-arcade-boot"] --> Airlock["/learn/* CSP Airlock (6 routes)"]
     Airlock --> Web
 ```
@@ -22,9 +22,9 @@ flowchart LR
 | Target | Host | Origin and Base Path | Special Files |
 | :--- | :--- | :--- | :--- |
 | `website` | Cloudflare Pages (`shulni-web`) | `https://shulni.dev/` | `_headers`, `_redirects`, optional 6-route `/learn/*` airlock |
-| `hub` | Cloudflare Pages (`shulni-hub`) | `https://hub.shulni.dev/` | Built by `SharbhDev/hub`, `0 B` JS, `0 B` WASM, `connect-src 'none'` |
-| `market` | Cloudflare Pages (`shulni-market`) | `https://market.shulni.dev/` | Built by `SharbhDev/hub`, `0 B` JS, `0 B` WASM, `connect-src 'none'` |
-| `gh-pages` | GitHub Pages mirror | `https://sharbhdev.github.io/shulni` | `.nojekyll`, `0 B` JS, `0 B` WASM |
+| `hub` | Cloudflare Pages (`shulni-hub`) | `https://hub.shulni.dev/` | Built by `Tantrh/hub`, `0 B` JS, `0 B` WASM, `connect-src 'none'` |
+| `market` | Cloudflare Pages (`shulni-market`) | `https://market.shulni.dev/` | Built by `Tantrh/hub`, `0 B` JS, `0 B` WASM, `connect-src 'none'` |
+| `gh-pages` | GitHub Pages mirror | `https://tantrh.github.io/shulni` | `.nojekyll`, `0 B` JS, `0 B` WASM |
 
 Cloudflare Zone Dynamic Redirect Rules send permanent `301` redirects (with path and query preserved) to `https://shulni.dev` from: `www.shulni.dev`, `shulni.com`, `www.shulni.com`, and `shulni.sharbh.dev`.
 

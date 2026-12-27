@@ -1,11 +1,11 @@
 blank_issues_enabled: false
 contact_links:
   - name: Security Vulnerability Report (Private)
-    url: https://github.com/SharbhDev/shulni/security/advisories/new
+    url: https://github.com/Tantrh/shulni/security/advisories/new
     about: Do not report security issues in public. Use this link or email sarvex.jatasra@gmail.com.
   - name: Support and Documentation
     url: https://shulni.dev/docs/
     about: Read compiler specs, language principles, and gate criteria before filing an issue.
   - name: Plan Backlog
-    url: https://github.com/SharbhDev/shulni/blob/main/plan/README.md
+    url: https://github.com/Tantrh/shulni/blob/main/plan/README.md
     about: Check active epics and tasks before filing a duplicate proposal.

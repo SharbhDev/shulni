@@ -1,6 +1,6 @@
 ---
 name: worktree-commit
-description: Create a dedicated Shulni worktree, verify SSH-signed commits, rebase, push to SharbhDev/shulni main, and clean up.
+description: Create a dedicated Shulni worktree, verify SSH-signed commits, rebase, push to Tantrh/shulni main, and clean up.
 ---
 
 # Shulni Worktree Commit Workflow
@@ -10,7 +10,7 @@ description: Create a dedicated Shulni worktree, verify SSH-signed commits, reba
 * **Status:** Active Canon
 * **Standard:** ASD-STE100 Issue 9
 
-Use this skill for every parallel or multi-commit change inside `SharbhDev/shulni`.
+Use this skill for every parallel or multi-commit change inside `Tantrh/shulni`.
 
 ## Procedure
 
