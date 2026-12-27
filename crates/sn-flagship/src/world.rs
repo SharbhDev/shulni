@@ -1,8 +1,8 @@
 //! Shulni-specific `WorldPack` (`forge` foundry runner + `crucible` 8x8 Match-3).
 
 use crate::core::sim::{
-    BreakerMutator, DriftMutator, GolfMutator, Match3Mutator, PinballMutator, RunnerMutator,
-    StarMutator, TowerMutator, WorldPack,
+    BreakerMutator, DriftMutator, GolfMutator, Match3Mutator, PinballMutator, PoolMutator,
+    RunnerMutator, StarMutator, TowerMutator, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -42,6 +42,10 @@ impl WorldPack for ShulniWorld {
         "FORGE PUTT"
     }
 
+    fn pool_title(self) -> &'static str {
+        "FORGE CUE"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -72,6 +76,10 @@ impl WorldPack for ShulniWorld {
 
     fn golf_mutator(self) -> GolfMutator {
         GolfMutator::MagmaBumper
+    }
+
+    fn pool_mutator(self) -> PoolMutator {
+        PoolMutator::PowerBreak
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -174,6 +182,10 @@ impl WorldPack for ShulniWorld {
 
     fn golf_caption_start(self) -> &'static str {
         "Arrows/pointer aim, Up/Down adjust power, Space/click putts, B toggles Precision Grip."
+    }
+
+    fn pool_caption_start(self) -> &'static str {
+        "Arrows/pointer aim, Up/Down power, Space/click shoots, B toggles Fine Aim."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

@@ -1,0 +1,871 @@
+//! Pure-Rust 3D Isometric Billiards / Pool (`gid = 9`) across the Sharbh Trinity.
+
+use crate::core::math::{Mat4, Vec3, format_utc_day};
+use crate::core::protocol::{
+    AudioCue, HDR_FLAG_BOARD_ACTIVE, HDR_FLAG_GAME_OVER, HDR_FLAG_IS_MATCH3,
+    HDR_FLAG_MAGNET_ACTIVE, HDR_FLAG_REDUCED_MOTION, HDR_FLAG_VICTORY, IN_BOARD, IN_JUMP, IN_LEFT,
+    IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState, MeshId, OPT_CVD_SAFE,
+    OPT_REDUCED_MOTION, OPT_RESTART,
+};
+use crate::core::scene::{HudSnapshot, InstanceDraw, ParticleDraw, RefractiveGemDraw, SceneFrame};
+use crate::core::sim::{FlagshipGame, PoolMutator, WorldPack};
+use core::f32::consts::{FRAC_PI_2, TAU};
+
+type Spark = ([f32; 3], [f32; 3], f32, [f32; 3]);
+
+const TX: f32 = 6.8;
+const TZ: f32 = 3.6;
+const BALL_R: f32 = 0.27;
+const POCKET_R: f32 = 0.56;
+const MAX_BALLS: usize = 11;
+const MAX_PARTICLES: usize = 64;
+const POCKETS: [(f32, f32); 6] = [
+    (-TX, -TZ),
+    (TX, -TZ),
+    (-TX, TZ),
+    (TX, TZ),
+    (0.0, -TZ - 0.08),
+    (0.0, TZ + 0.08),
+];
+
+#[derive(Debug, Clone, Copy)]
+struct Ball {
+    x: f32,
+    z: f32,
+    vx: f32,
+    vz: f32,
+    active: bool,
+    is_cue: bool,
+    is_eight: bool,
+    banked: bool,
+    color_idx: u8,
+}
+
+pub struct PoolGame<W: WorldPack> {
+    world: W,
+    utc_day: u32,
+    stage: u8,
+    cvd_safe: bool,
+    reduced_motion: bool,
+    balls: [Ball; MAX_BALLS],
+    ball_n: usize,
+    aim_yaw: f32,
+    power: f32,
+    spin_lock: bool,
+    cue_thrust: f32,
+    shots_left: i32,
+    score: i64,
+    combo: i64,
+    pot_this_shot: i32,
+    shot_active: bool,
+    cue_scratched: bool,
+    last_ptr: (f32, f32),
+    flash_t: f32,
+    time_s: f32,
+    game_over: bool,
+    victory: bool,
+    caption: &'static str,
+    particles: Vec<Spark>,
+}
+
+fn is_near_pocket(x: f32, z: f32) -> bool {
+    for (px, pz) in POCKETS {
+        if (x - px).hypot(z - pz) < POCKET_R + 0.14 {
+            return true;
+        }
+    }
+    false
+}
+
+fn rack_coords(stage: u8) -> (usize, i32, [(f32, f32); MAX_BALLS - 1]) {
+    let mut pts = [(0.0_f32, 0.0_f32); MAX_BALLS - 1];
+    let sp = BALL_R * 2.08;
+    let dx = sp * 0.87;
+    let mut n = 0usize;
+    match stage % 3 {
+        0 => {
+            for col in 0..3 {
+                for row in 0..=col {
+                    pts[n] = (
+                        2.4 + (col as f32) * dx,
+                        ((row as f32) - (col as f32) * 0.5) * sp,
+                    );
+                    n += 1;
+                }
+            }
+            (n, 14, pts)
+        }
+        1 => {
+            let counts = [1usize, 2, 3, 2, 1];
+            for (col, &cnt) in counts.iter().enumerate() {
+                for row in 0..cnt {
+                    pts[n] = (
+                        1.8 + (col as f32) * dx,
+                        ((row as f32) - ((cnt - 1) as f32) * 0.5) * sp,
+                    );
+                    n += 1;
+                }
+            }
+            (n, 16, pts)
+        }
+        _ => {
+            for col in 0..4 {
+                for row in 0..=col {
+                    pts[n] = (
+                        2.1 + (col as f32) * dx,
+                        ((row as f32) - (col as f32) * 0.5) * sp,
+                    );
+                    n += 1;
+                }
+            }
+            (n, 18, pts)
+        }
+    }
+}
+
+impl<W: WorldPack> PoolGame<W> {
+    pub fn new(world: W, utc_day: u32, stage: u8, flags: u32) -> Self {
+        let mut g = Self {
+            world,
+            utc_day,
+            stage: stage % 3,
+            cvd_safe: (flags & OPT_CVD_SAFE) != 0,
+            reduced_motion: (flags & OPT_REDUCED_MOTION) != 0,
+            balls: [Ball {
+                x: 0.0,
+                z: 0.0,
+                vx: 0.0,
+                vz: 0.0,
+                active: false,
+                is_cue: false,
+                is_eight: false,
+                banked: false,
+                color_idx: 0,
+            }; MAX_BALLS],
+            ball_n: 0,
+            aim_yaw: FRAC_PI_2,
+            power: 0.72,
+            spin_lock: false,
+            cue_thrust: 0.0,
+            shots_left: 14,
+            score: 0,
+            combo: 0,
+            pot_this_shot: 0,
+            shot_active: false,
+            cue_scratched: false,
+            last_ptr: (0.0, 0.0),
+            flash_t: 0.0,
+            time_s: 0.0,
+            game_over: false,
+            victory: false,
+            caption: world.pool_caption_start(),
+            particles: Vec::with_capacity(MAX_PARTICLES),
+        };
+        g.reset_rack();
+        g
+    }
+
+    pub fn aim_yaw(&self) -> f32 {
+        self.aim_yaw
+    }
+
+    pub fn cue_x(&self) -> f32 {
+        self.balls[0].x
+    }
+
+    pub fn cue_z(&self) -> f32 {
+        self.balls[0].z
+    }
+
+    pub fn balls_left(&self) -> i32 {
+        self.balls[1..self.ball_n]
+            .iter()
+            .filter(|b| b.active)
+            .count() as i32
+    }
+
+    pub fn shots_left(&self) -> i32 {
+        self.shots_left
+    }
+
+    pub fn score(&self) -> i64 {
+        self.score
+    }
+
+    fn reset_rack(&mut self) {
+        let (obj_n, shots, pts) = rack_coords(self.stage);
+        self.balls[0] = Ball {
+            x: -3.8,
+            z: 0.0,
+            vx: 0.0,
+            vz: 0.0,
+            active: true,
+            is_cue: true,
+            is_eight: false,
+            banked: false,
+            color_idx: 0,
+        };
+        for i in 0..obj_n {
+            self.balls[i + 1] = Ball {
+                x: pts[i].0,
+                z: pts[i].1,
+                vx: 0.0,
+                vz: 0.0,
+                active: true,
+                is_cue: false,
+                is_eight: i + 1 == obj_n,
+                banked: false,
+                color_idx: (i % 6) as u8,
+            };
+        }
+        self.ball_n = obj_n + 1;
+        self.aim_yaw = FRAC_PI_2;
+        self.power = 0.76;
+        self.spin_lock = false;
+        self.cue_thrust = 0.0;
+        self.shots_left = shots;
+        self.combo = 0;
+        self.pot_this_shot = 0;
+        self.shot_active = false;
+        self.cue_scratched = false;
+        self.flash_t = 0.0;
+        self.game_over = false;
+        self.victory = false;
+        self.caption = self.world.pool_caption_start();
+        self.particles.clear();
+    }
+
+    fn settled(&self) -> bool {
+        self.balls[..self.ball_n]
+            .iter()
+            .all(|b| !b.active || b.vx.hypot(b.vz) < 0.06)
+    }
+
+    fn spawn_sparks(&mut self, x: f32, z: f32, rgb: [f32; 3], n: usize) {
+        if self.reduced_motion {
+            return;
+        }
+        for i in 0..n {
+            if self.particles.len() >= MAX_PARTICLES {
+                break;
+            }
+            let a = (i as f32) * (TAU / n.max(1) as f32) + self.time_s;
+            let spd = 1.8 + (i % 3) as f32 * 0.9;
+            self.particles
+                .push(([x, 0.28, z], [a.cos() * spd, 2.6, a.sin() * spd], 0.36, rgb));
+        }
+    }
+
+    fn cast_aim(&self, ox: f32, oz: f32, dx: f32, dz: f32) -> (f32, f32, f32, f32, bool) {
+        let mut best_t = 20.0_f32;
+        let mut nx = 0.0_f32;
+        let mut nz = 0.0_f32;
+        let mut hit_ball = false;
+        if dx > 0.001 {
+            let t = ((TX - BALL_R) - ox) / dx;
+            if t > 0.05 && t < best_t {
+                best_t = t;
+                nx = -1.0;
+                nz = 0.0;
+            }
+        } else if dx < -0.001 {
+            let t = ((-TX + BALL_R) - ox) / dx;
+            if t > 0.05 && t < best_t {
+                best_t = t;
+                nx = 1.0;
+                nz = 0.0;
+            }
+        }
+        if dz > 0.001 {
+            let t = ((TZ - BALL_R) - oz) / dz;
+            if t > 0.05 && t < best_t {
+                best_t = t;
+                nx = 0.0;
+                nz = -1.0;
+            }
+        } else if dz < -0.001 {
+            let t = ((-TZ + BALL_R) - oz) / dz;
+            if t > 0.05 && t < best_t {
+                best_t = t;
+                nx = 0.0;
+                nz = 1.0;
+            }
+        }
+        let rad = BALL_R * 2.0;
+        for b in &self.balls[1..self.ball_n] {
+            if !b.active {
+                continue;
+            }
+            let lx = b.x - ox;
+            let lz = b.z - oz;
+            let proj = lx * dx + lz * dz;
+            if proj <= 0.05 {
+                continue;
+            }
+            let perp2 = (lx * lx + lz * lz) - proj * proj;
+            if perp2 < rad * rad {
+                let t = proj - (rad * rad - perp2).sqrt();
+                if t > 0.05 && t < best_t {
+                    best_t = t;
+                    let hx = ox + dx * t;
+                    let hz = oz + dz * t;
+                    let l = (b.x - hx).hypot(b.z - hz).max(0.001);
+                    nx = (b.x - hx) / l;
+                    nz = (b.z - hz) / l;
+                    hit_ball = true;
+                }
+            }
+        }
+        (ox + dx * best_t, oz + dz * best_t, nx, nz, hit_ball)
+    }
+
+    fn strike_cue(&mut self, audio: &mut Vec<u8>) {
+        if !self.settled() || self.game_over || self.victory || self.shots_left <= 0 {
+            return;
+        }
+        let mut spd = 9.0 + self.power * 16.5;
+        if self.world.pool_mutator() == PoolMutator::PowerBreak && self.power >= 0.80 {
+            spd *= 1.18;
+        }
+        self.balls[0].vx = self.aim_yaw.sin() * spd;
+        self.balls[0].vz = self.aim_yaw.cos() * spd;
+        self.shots_left -= 1;
+        self.pot_this_shot = 0;
+        self.shot_active = true;
+        self.cue_thrust = 1.0;
+        self.caption = "Clean break!";
+        self.spawn_sparks(
+            self.balls[0].x,
+            self.balls[0].z,
+            self.world.runner_courier_visor(),
+            6,
+        );
+        audio.push(AudioCue::GemSwap as u8);
+    }
+
+    fn step_physics(&mut self, dt_s: f32, audio: &mut Vec<u8>) {
+        let mut sub_dt = dt_s * 0.25;
+        if sub_dt > 0.01 {
+            sub_dt = 0.01;
+        }
+        let drag = 0.986_f32.powf((dt_s * 60.0) * 0.25);
+        let mut hit_sfx = false;
+        let pal = self.world.match3_gem_palette(self.cvd_safe);
+        let mut sparks: Vec<(f32, f32, [f32; 3], usize)> = Vec::new();
+        for _ in 0..4 {
+            for b in &mut self.balls[..self.ball_n] {
+                if !b.active {
+                    continue;
+                }
+                b.x += b.vx * sub_dt;
+                b.z += b.vz * sub_dt;
+                b.vx *= drag;
+                b.vz *= drag;
+                if self.world.pool_mutator() == PoolMutator::RefractBank && !b.is_cue {
+                    for (px, pz) in POCKETS {
+                        let dx = px - b.x;
+                        let dz = pz - b.z;
+                        let d = dx.hypot(dz);
+                        if d > 0.05 && d < POCKET_R * 1.35 {
+                            b.vx += (dx / d) * 3.8 * sub_dt;
+                            b.vz += (dz / d) * 3.8 * sub_dt;
+                        }
+                    }
+                }
+                if !is_near_pocket(b.x, b.z) {
+                    if b.x < -TX + BALL_R {
+                        b.x = -TX + BALL_R;
+                        b.vx = b.vx.abs() * 0.86;
+                        if !b.is_cue {
+                            b.banked = true;
+                        }
+                    } else if b.x > TX - BALL_R {
+                        b.x = TX - BALL_R;
+                        b.vx = -b.vx.abs() * 0.86;
+                        if !b.is_cue {
+                            b.banked = true;
+                        }
+                    }
+                    if b.z < -TZ + BALL_R {
+                        b.z = -TZ + BALL_R;
+                        b.vz = b.vz.abs() * 0.86;
+                        if !b.is_cue {
+                            b.banked = true;
+                        }
+                    } else if b.z > TZ - BALL_R {
+                        b.z = TZ - BALL_R;
+                        b.vz = -b.vz.abs() * 0.86;
+                        if !b.is_cue {
+                            b.banked = true;
+                        }
+                    }
+                } else {
+                    b.x = b.x.clamp(-TX - 0.18, TX + 0.18);
+                    b.z = b.z.clamp(-TZ - 0.24, TZ + 0.24);
+                }
+            }
+            for i in 0..self.ball_n {
+                if !self.balls[i].active {
+                    continue;
+                }
+                for j in (i + 1)..self.ball_n {
+                    if !self.balls[j].active {
+                        continue;
+                    }
+                    let dx = self.balls[j].x - self.balls[i].x;
+                    let dz = self.balls[j].z - self.balls[i].z;
+                    let d = dx.hypot(dz);
+                    let min_d = BALL_R * 2.0;
+                    if d > 0.0001 && d < min_d {
+                        let nx = dx / d;
+                        let nz = dz / d;
+                        let ov = (min_d - d) * 0.5;
+                        self.balls[i].x -= nx * ov;
+                        self.balls[i].z -= nz * ov;
+                        self.balls[j].x += nx * ov;
+                        self.balls[j].z += nz * ov;
+                        let rvx = self.balls[j].vx - self.balls[i].vx;
+                        let rvz = self.balls[j].vz - self.balls[i].vz;
+                        let vn = rvx * nx + rvz * nz;
+                        if vn < 0.0 {
+                            let imp = -1.94 * vn * 0.5;
+                            self.balls[i].vx -= imp * nx;
+                            self.balls[i].vz -= imp * nz;
+                            self.balls[j].vx += imp * nx;
+                            self.balls[j].vz += imp * nz;
+                            if imp > 1.8 {
+                                hit_sfx = true;
+                            }
+                        }
+                    }
+                }
+            }
+            for i in 0..self.ball_n {
+                if !self.balls[i].active {
+                    continue;
+                }
+                let (bx, bz, is_cue, banked, cidx) = (
+                    self.balls[i].x,
+                    self.balls[i].z,
+                    self.balls[i].is_cue,
+                    self.balls[i].banked,
+                    self.balls[i].color_idx,
+                );
+                let mut potted = false;
+                for (px, pz) in POCKETS {
+                    if (bx - px).hypot(bz - pz) < POCKET_R {
+                        potted = true;
+                        break;
+                    }
+                }
+                if potted {
+                    self.balls[i].active = false;
+                    self.balls[i].vx = 0.0;
+                    self.balls[i].vz = 0.0;
+                    if is_cue {
+                        self.cue_scratched = true;
+                        self.combo = 0;
+                        self.score = (self.score - 100).max(0);
+                        self.caption = "Scratch! Cue ball resets (-100).";
+                        sparks.push((bx, bz, [0.98, 0.30, 0.24], 8));
+                        audio.push(AudioCue::Stumble as u8);
+                    } else {
+                        self.pot_this_shot += 1;
+                        self.combo = (self.combo + 1).min(5);
+                        let mut pts = 200 * self.combo;
+                        match self.world.pool_mutator() {
+                            PoolMutator::LaserSight if self.spin_lock => {
+                                pts = (pts * 135) / 100;
+                                self.caption = "Laser sight pot (+35%)!";
+                            }
+                            PoolMutator::PowerBreak if self.pot_this_shot >= 2 => {
+                                pts += 150;
+                                self.caption = "Molten double pot (+150)!";
+                            }
+                            PoolMutator::RefractBank if banked => {
+                                pts += 250;
+                                self.caption = "Refract bank pot (+250)!";
+                            }
+                            _ => {
+                                self.caption = "Ball pocketed!";
+                            }
+                        }
+                        self.score += pts;
+                        self.flash_t = 0.35;
+                        sparks.push((bx, bz, pal[usize::from(cidx) % 6], 10));
+                        audio.push(if self.combo > 1 {
+                            AudioCue::Cascade as u8
+                        } else {
+                            AudioCue::Pickup as u8
+                        });
+                    }
+                }
+            }
+        }
+        for (sx, sz, rgb, n) in sparks {
+            self.spawn_sparks(sx, sz, rgb, n);
+        }
+        if hit_sfx && audio.len() < 12 {
+            audio.push(AudioCue::Step as u8);
+        }
+    }
+}
+
+impl<W: WorldPack> FlagshipGame for PoolGame<W> {
+    fn tick(&mut self, dt_s: f32, input: InputState, audio: &mut Vec<u8>) {
+        let dt = dt_s.clamp(0.0, 0.05);
+        self.time_s += dt;
+        self.flash_t = (self.flash_t - dt).max(0.0);
+        self.cue_thrust = (self.cue_thrust - dt * 4.5).max(0.0);
+        self.cvd_safe = (input.options & OPT_CVD_SAFE) != 0;
+        self.reduced_motion = (input.options & OPT_REDUCED_MOTION) != 0;
+        if (input.options & OPT_RESTART) != 0 {
+            self.score = 0;
+            self.reset_rack();
+            return;
+        }
+        if (input.actions & IN_STAGE_NEXT) != 0 {
+            self.stage = (self.stage + 1) % 3;
+            self.reset_rack();
+            return;
+        }
+        if (input.actions & IN_BOARD) != 0 {
+            self.spin_lock = !self.spin_lock;
+            self.caption = if self.spin_lock {
+                "Fine aim / Laser Sight ON."
+            } else {
+                "Standard cue aim."
+            };
+        }
+
+        let turn_spd = if self.spin_lock { 0.9 } else { 1.9 };
+        if (input.actions & IN_LEFT) != 0 {
+            self.aim_yaw += turn_spd * dt;
+        }
+        if (input.actions & IN_RIGHT) != 0 {
+            self.aim_yaw -= turn_spd * dt;
+        }
+        if (input.actions & IN_JUMP) != 0 {
+            self.power = (self.power + 0.65 * dt).min(1.0);
+        }
+        if (input.actions & IN_ROLL) != 0 {
+            self.power = (self.power - 0.65 * dt).max(0.22);
+        }
+        let pd = (input.ptr_x - self.last_ptr.0).hypot(input.ptr_y - self.last_ptr.1);
+        if pd > 0.008 && self.settled() {
+            self.last_ptr = (input.ptr_x, input.ptr_y);
+            let wx = input.ptr_x * TX;
+            let wz = input.ptr_y * TZ * 1.15;
+            self.aim_yaw = (wx - self.balls[0].x).atan2(wz - self.balls[0].z);
+        }
+        if (input.actions & IN_SWAP) != 0 {
+            self.strike_cue(audio);
+        }
+
+        if !self.settled() {
+            self.step_physics(dt, audio);
+        } else {
+            for b in &mut self.balls[..self.ball_n] {
+                b.vx = 0.0;
+                b.vz = 0.0;
+                b.banked = false;
+            }
+            if self.cue_scratched {
+                self.cue_scratched = false;
+                self.balls[0].x = -3.8;
+                self.balls[0].z = 0.0;
+                self.balls[0].active = true;
+            }
+            if self.shot_active {
+                self.shot_active = false;
+                if self.pot_this_shot == 0 {
+                    self.combo = 0;
+                }
+                if self.balls_left() == 0 {
+                    self.victory = true;
+                    self.score += 500 + i64::from(self.shots_left) * 40;
+                    self.caption = "Table cleared! Press Next Stage.";
+                    audio.push(AudioCue::StageClear as u8);
+                } else if self.shots_left <= 0 {
+                    self.game_over = true;
+                    self.caption = "Out of shots! Press R to rack again.";
+                }
+            }
+        }
+
+        self.particles.retain_mut(|p| {
+            p.0[0] += p.1[0] * dt;
+            p.0[1] = (p.0[1] + p.1[1] * dt).max(0.05);
+            p.0[2] += p.1[2] * dt;
+            p.1[1] -= 7.5 * dt;
+            p.2 -= dt;
+            p.2 > 0.0
+        });
+    }
+
+    fn build_scene(&self, frame: &mut SceneFrame) {
+        let pal = self.world.match3_gem_palette(self.cvd_safe);
+        let accent = self.world.runner_courier_visor();
+        let rail_rgb = self.world.runner_rail_color();
+        let felt = match self.world.pool_mutator() {
+            PoolMutator::LaserSight => [0.06, 0.34, 0.30],
+            PoolMutator::PowerBreak => [0.22, 0.28, 0.20],
+            PoolMutator::RefractBank => [0.10, 0.20, 0.42],
+        };
+        let trim = [0.24, 0.16, 0.12];
+
+        frame.clear();
+        frame.time_s = self.time_s;
+        frame.camera.eye = Vec3::new(0.0, 16.0, 9.4);
+        frame.camera.target = Vec3::new(0.0, 0.0, 0.0);
+        frame.camera.fov_y_rad = 0.60;
+        frame.fog_color = self.world.runner_bg_fog();
+        frame.fog_density = 0.008;
+        frame.light_dir = Vec3::new(-0.34, 0.86, 0.38).normalize();
+        frame.light_color = self.world.runner_light();
+        frame.puddle_strength = 0.10;
+        frame.light_vp = Mat4::ortho(-10.0, 10.0, -7.0, 7.0, 0.5, 32.0).mul(Mat4::look_at(
+            Vec3::new(-5.0, 14.0, 8.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ));
+        frame.post_fx.is_match3 = true;
+        frame.post_fx.reduced_motion = self.reduced_motion;
+        frame.post_fx.flash_intensity = if self.reduced_motion {
+            0.0
+        } else {
+            self.flash_t * 0.22
+        };
+
+        // Felt bed.
+        frame.instances.push(InstanceDraw::new(
+            MeshId::Slab,
+            Mat4::trs([0.0, -0.05, 0.0], [14.2 / 9.6, 1.0, 7.8 / 8.4]),
+            felt,
+            0.04,
+        ));
+        // Outer table frame rails.
+        for s in [-1.0_f32, 1.0_f32] {
+            frame.instances.push(InstanceDraw::new(
+                MeshId::Rail,
+                Mat4::trrs(
+                    [0.0, 0.06, s * (TZ + 0.38)],
+                    FRAC_PI_2,
+                    0.0,
+                    0.0,
+                    [2.2, 2.2, 7.45 / 4.2],
+                ),
+                trim,
+                0.08,
+            ));
+            frame.instances.push(InstanceDraw::new(
+                MeshId::Rail,
+                Mat4::trrs(
+                    [s * (TX + 0.38), 0.06, 0.0],
+                    0.0,
+                    0.0,
+                    0.0,
+                    [2.2, 2.2, 4.18 / 4.2],
+                ),
+                trim,
+                0.08,
+            ));
+            // Segmented cushions leaving 6 pocket mouths.
+            for sx in [-3.4_f32, 3.4_f32] {
+                frame.instances.push(InstanceDraw::new(
+                    MeshId::Rail,
+                    Mat4::trrs(
+                        [sx, 0.04, s * (TZ + 0.14)],
+                        FRAC_PI_2,
+                        0.0,
+                        0.0,
+                        [1.1, 1.85, 2.70 / 4.2],
+                    ),
+                    accent,
+                    0.22,
+                ));
+            }
+            frame.instances.push(InstanceDraw::new(
+                MeshId::Rail,
+                Mat4::trrs(
+                    [s * (TX + 0.14), 0.04, 0.0],
+                    0.0,
+                    0.0,
+                    0.0,
+                    [1.1, 1.85, 2.92 / 4.2],
+                ),
+                rail_rgb,
+                0.18,
+            ));
+        }
+
+        // 6 Pockets + refractive corner/side bezel gems.
+        for (px, pz) in POCKETS {
+            frame.instances.push(InstanceDraw::new(
+                MeshId::Orb,
+                Mat4::trs([px, 0.02, pz], [0.54, 0.05, 0.54]),
+                [0.02, 0.03, 0.04],
+                0.0,
+            ));
+            frame.refractive.push(RefractiveGemDraw::new(
+                MeshId::HexPrismGem,
+                Mat4::trrs(
+                    [px * 1.03, 0.28, pz * 1.05],
+                    self.time_s * 0.9,
+                    0.0,
+                    0.0,
+                    [0.34, 0.16, 0.34],
+                ),
+                accent,
+                0.96,
+            ));
+        }
+
+        // Active balls.
+        for b in &self.balls[..self.ball_n] {
+            if !b.active {
+                continue;
+            }
+            let rgb = if b.is_cue {
+                [0.97, 0.97, 0.99]
+            } else if b.is_eight {
+                if self.cvd_safe {
+                    [0.98, 0.84, 0.18]
+                } else {
+                    [0.12, 0.14, 0.18]
+                }
+            } else {
+                pal[usize::from(b.color_idx) % 6]
+            };
+            frame.instances.push(InstanceDraw::new(
+                MeshId::Orb,
+                Mat4::trs([b.x, BALL_R + 0.02, b.z], [BALL_R; 3]),
+                rgb,
+                if b.is_cue { 0.30 } else { 0.36 },
+            ));
+        }
+
+        // 3D cue stick & aiming raycast when settled.
+        if self.settled() && self.balls[0].active && !self.game_over && !self.victory {
+            let dx = self.aim_yaw.sin();
+            let dz = self.aim_yaw.cos();
+            let pull = 1.38 + self.power * 0.55 - self.cue_thrust * 0.55;
+            frame.instances.push(InstanceDraw::new(
+                MeshId::CapsuleLimb,
+                Mat4::trrs(
+                    [
+                        self.balls[0].x - dx * pull,
+                        BALL_R + 0.30,
+                        self.balls[0].z - dz * pull,
+                    ],
+                    self.aim_yaw,
+                    FRAC_PI_2 - 0.18,
+                    0.0,
+                    [0.14, 2.2, 0.14],
+                ),
+                [0.86, 0.62, 0.32],
+                0.24,
+            ));
+            let (hx, hz, nx, nz, hit_ball) =
+                self.cast_aim(self.balls[0].x, self.balls[0].z, dx, dz);
+            let dist = (hx - self.balls[0].x).hypot(hz - self.balls[0].z);
+            let dot_col = if self.power >= 0.80 {
+                [1.0, 0.44, 0.22]
+            } else if self.spin_lock {
+                [0.24, 0.98, 0.62]
+            } else {
+                accent
+            };
+            for i in 1..=6 {
+                let d = dist * (i as f32) / 6.5;
+                frame.instances.push(InstanceDraw::new(
+                    MeshId::Orb,
+                    Mat4::trs(
+                        [self.balls[0].x + dx * d, 0.18, self.balls[0].z + dz * d],
+                        [0.12; 3],
+                    ),
+                    dot_col,
+                    0.98,
+                ));
+            }
+            frame.instances.push(InstanceDraw::new(
+                MeshId::Orb,
+                Mat4::trs([hx, 0.14, hz], [0.22, 0.06, 0.22]),
+                dot_col,
+                0.98,
+            ));
+            if self.spin_lock || self.world.pool_mutator() == PoolMutator::LaserSight {
+                let (rx, rz) = if hit_ball {
+                    (nx, nz)
+                } else {
+                    let dp = dx * nx + dz * nz;
+                    (dx - 2.0 * dp * nx, dz - 2.0 * dp * nz)
+                };
+                for i in 1..=3 {
+                    let d = (i as f32) * 0.56;
+                    frame.instances.push(InstanceDraw::new(
+                        MeshId::Orb,
+                        Mat4::trs([hx + rx * d, 0.16, hz + rz * d], [0.11; 3]),
+                        [0.98, 0.90, 0.34],
+                        0.98,
+                    ));
+                }
+            }
+        }
+
+        for p in &self.particles {
+            frame.particles.push(ParticleDraw {
+                pos: Vec3::new(p.0[0], p.0[1], p.0[2]),
+                scale: 0.09 * (p.2 / 0.36).clamp(0.25, 1.0),
+                rgb: p.3,
+                emissive: 0.95,
+            });
+        }
+    }
+
+    fn hud(&self) -> HudSnapshot {
+        HudSnapshot {
+            title: self.world.pool_title(),
+            date_utc: format_utc_day(self.utc_day),
+            score: self.score,
+            metric_a_label: "Left",
+            metric_a: i64::from(self.balls_left()),
+            metric_b_label: "Shots",
+            metric_b: i64::from(self.shots_left),
+            status: self.caption,
+            game_over: self.game_over,
+            victory: self.victory,
+            board_active: self.spin_lock,
+            magnet_active: !self.settled(),
+            share_line: format!(
+                "{} {} | Score {} | Left {} | Shots {} | Stage {}",
+                self.world.pool_title(),
+                format_utc_day(self.utc_day),
+                self.score,
+                self.balls_left(),
+                self.shots_left,
+                self.stage + 1
+            ),
+        }
+    }
+
+    fn header_flags(&self) -> u32 {
+        let mut f = HDR_FLAG_IS_MATCH3;
+        if self.game_over {
+            f |= HDR_FLAG_GAME_OVER;
+        }
+        if self.victory {
+            f |= HDR_FLAG_VICTORY;
+        }
+        if self.reduced_motion {
+            f |= HDR_FLAG_REDUCED_MOTION;
+        }
+        if self.spin_lock {
+            f |= HDR_FLAG_BOARD_ACTIVE;
+        }
+        if !self.settled() {
+            f |= HDR_FLAG_MAGNET_ACTIVE;
+        }
+        f
+    }
+}

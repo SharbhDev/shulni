@@ -91,6 +91,17 @@ pub enum GolfMutator {
     PortalPair,
 }
 
+/// Repo-owned mechanical mutator for the 3D Isometric Billiards / Pool table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PoolMutator {
+    /// Sharbh `billiards`: laser sight trajectory preview and +35% precision pot bonus.
+    LaserSight,
+    /// Shulni `slagcue`: high-power breaks hit 18% harder with +150 double-pot bonus.
+    PowerBreak,
+    /// Prangri `prismcue`: gentle pocket pull and +250 bonus on cushion-banked pots.
+    RefractBank,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -101,6 +112,7 @@ pub trait WorldPack: Copy {
     fn drift_title(self) -> &'static str;
     fn star_title(self) -> &'static str;
     fn golf_title(self) -> &'static str;
+    fn pool_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -109,6 +121,7 @@ pub trait WorldPack: Copy {
     fn drift_mutator(self) -> DriftMutator;
     fn star_mutator(self) -> StarMutator;
     fn golf_mutator(self) -> GolfMutator;
+    fn pool_mutator(self) -> PoolMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -130,6 +143,7 @@ pub trait WorldPack: Copy {
     fn drift_caption_start(self) -> &'static str;
     fn star_caption_start(self) -> &'static str;
     fn golf_caption_start(self) -> &'static str;
+    fn pool_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

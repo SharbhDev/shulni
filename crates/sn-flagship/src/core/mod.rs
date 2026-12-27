@@ -7,6 +7,7 @@ pub mod match3;
 pub mod math;
 pub mod mesh;
 pub mod pinball;
+pub mod pool;
 pub mod protocol;
 pub mod runner;
 pub mod scene;

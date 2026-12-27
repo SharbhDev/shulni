@@ -102,6 +102,7 @@ mod tests {
             p::GAME_ID_DRIFT,
             p::GAME_ID_STAR,
             p::GAME_ID_GOLF,
+            p::GAME_ID_POOL,
         ] {
             assert_eq!(flagship_init(gid, 20_812, 960, 540, 0), p::RC_OK);
             assert!(flagship_cmd_ptr().is_null());
