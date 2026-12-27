@@ -2,10 +2,9 @@
 
 use sn_verify::cache::{self, CachedVerdict};
 use sn_verify::report::sanitize_sarif_uri;
-use sn_verify::{
-    FnVerifyReport, ModuleVerifyReport, ObligationKind, Smt2EmitReport, Smt2Obligation, VerifyLane,
-    VerifyVerdict, to_sarif, write_smt2_report,
-};
+use sn_verify::{FnVerifyReport, ModuleVerifyReport, VerifyLane, VerifyVerdict, to_sarif};
+#[cfg(unix)]
+use sn_verify::{ObligationKind, Smt2EmitReport, Smt2Obligation, write_smt2_report};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;

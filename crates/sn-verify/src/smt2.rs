@@ -2032,22 +2032,7 @@ fn is_safe_smt2_filename(name: &str) -> bool {
 
 /// Writes emitted `.smt2` scripts into `out_dir` in deterministic order.
 pub fn write_smt2_report(report: &Smt2EmitReport, out_dir: &Path) -> Result<Vec<PathBuf>, String> {
-    match fs::symlink_metadata(out_dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err("smt2 out dir must be a real directory, not a symlink".to_owned());
-            }
-        }
-        Err(_) => {
-            fs::create_dir_all(out_dir)
-                .map_err(|e| scrub_secret_text(&format!("failed creating smt2 out dir: {e}")))?;
-            let meta = fs::symlink_metadata(out_dir)
-                .map_err(|e| scrub_secret_text(&format!("failed inspecting smt2 out dir: {e}")))?;
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err("smt2 out dir must be a real directory, not a symlink".to_owned());
-            }
-        }
-    }
+    crate::ensure_safe_dir_nofollow(out_dir, "smt2 out dir")?;
     let pid = std::process::id();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2186,6 +2171,10 @@ mod tests {
             fs::read_to_string(&outside).map_err(|e| e.to_string())?,
             "keep"
         );
+
+        let nested_via_link = link_dir.join("nested_out");
+        assert!(write_smt2_report(&report, &nested_via_link).is_err());
+        assert!(!real_dir.join("nested_out").exists());
 
         let _ = fs::remove_dir_all(&root);
         Ok(())

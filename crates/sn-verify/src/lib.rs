@@ -12,13 +12,18 @@ pub mod smt2;
 pub mod soundness;
 
 pub use analyzer::{FnAnalysis, ObligationKind, ObligationReport, ObligationStatus, VerifyVerdict};
-pub use cvc5::{DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, MAX_RLIMIT, SolverAnswer};
+pub use cvc5::{
+    DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, MAX_RLIMIT, MAX_TIMEOUT_MS, SolverAnswer, clamp_timeout_ms,
+};
 pub use report::{VerifySummary, to_sarif, to_sarif_multi};
 pub use smt2::{
     Smt2EmitReport, Smt2Obligation, emit_module_smt2, emit_package_smt2, emit_source_smt2,
     write_smt2_report,
 };
 pub use soundness::{SoundnessConfig, SoundnessReport, run_differential_soundness};
+
+/// Maximum `.sn` source file byte size accepted by [`read_regular_sn_file`] (`4 MiB`).
+pub const MAX_SN_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[cfg(unix)]
 pub(crate) const fn unix_o_nofollow() -> i32 {
@@ -127,8 +132,121 @@ pub(crate) const fn unix_o_nonblock() -> i32 {
 use srx_sn::frontend::Diagnostic;
 use srx_sn::inspect::scrub_secret_text;
 use srx_sn::ir::{ModuleIr, TargetProfile};
+use std::fs::{self, OpenOptions};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Rejects any existing symlink or non-directory ancestor along `dir`.
+pub fn check_safe_ancestors_nofollow(dir: &Path, label: &str) -> Result<(), String> {
+    for ancestor in dir.ancestors() {
+        if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+            continue;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(format!(
+                        "{label} must not traverse a symlink or non-directory ancestor"
+                    ));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(scrub_secret_text(&format!(
+                    "failed inspecting {label} ancestor: {err}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Verifies ancestor symlinks before creating `dir` and confirms `dir` is a non-symlink directory.
+pub fn ensure_safe_dir_nofollow(dir: &Path, label: &str) -> Result<(), String> {
+    check_safe_ancestors_nofollow(dir, label)?;
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(format!("{label} must be a real directory, not a symlink"));
+            }
+        }
+        Err(_) => {
+            fs::create_dir_all(dir)
+                .map_err(|e| scrub_secret_text(&format!("failed creating {label}: {e}")))?;
+            let meta = fs::symlink_metadata(dir)
+                .map_err(|e| scrub_secret_text(&format!("failed inspecting {label}: {e}")))?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(format!("{label} must be a real directory, not a symlink"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reads a regular UTF-8 `.sn` file with ancestor symlink checks, `O_NOFOLLOW | O_NONBLOCK`,
+/// `(dev, ino)` identity verification, and a [`MAX_SN_FILE_BYTES`] size cap.
+pub fn read_regular_sn_file(path: &Path) -> Result<String, String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        check_safe_ancestors_nofollow(parent, "input path")?;
+    }
+    let meta =
+        fs::symlink_metadata(path).map_err(|e| scrub_secret_text(&format!("read failed: {e}")))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("input path must be a regular file, not a symlink".to_owned());
+    }
+    if meta.len() > MAX_SN_FILE_BYTES {
+        return Err(format!("input file exceeds {MAX_SN_FILE_BYTES} byte limit"));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| scrub_secret_text(&format!("read failed: {e}")))?;
+    let post = file
+        .metadata()
+        .map_err(|e| scrub_secret_text(&format!("read failed: {e}")))?;
+    if !post.file_type().is_file() {
+        return Err("input path must be a regular file, not a symlink".to_owned());
+    }
+    if post.len() > MAX_SN_FILE_BYTES {
+        return Err(format!("input file exceeds {MAX_SN_FILE_BYTES} byte limit"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != post.dev() || meta.ino() != post.ino() {
+            return Err("input file changed identity while opening".to_owned());
+        }
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_SN_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| scrub_secret_text(&format!("read failed: {e}")))?;
+    if (buf.len() as u64) > MAX_SN_FILE_BYTES {
+        return Err(format!("input file exceeds {MAX_SN_FILE_BYTES} byte limit"));
+    }
+    String::from_utf8(buf).map_err(|e| scrub_secret_text(&format!("invalid UTF-8 input: {e}")))
+}
 
 /// Verification lane selector (`V1` pure-Rust default, `V2` optional out-of-process `cvc5`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
