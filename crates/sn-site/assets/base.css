@@ -1360,7 +1360,7 @@ th, td { padding: var(--sn-cell-pad); }
   align-items: center; max-width: 520px; height: 48px; padding: 4px; margin-top: 0.45rem;
   border-radius: var(--sn-r-pill); border: 1px solid var(--sn-border-strong); background: var(--sn-band);
 }
-.showcase-stage { padding: 1rem; border-radius: var(--sn-r-lg); }
+.showcase-stage { max-width: none; padding: 1rem; border-radius: var(--sn-r-lg); }
 .showcase-zones { display: grid; gap: 1rem; grid-template-columns: 1fr; }
 @media (min-width: 780px) { .showcase-zones { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .zone-card { display: flex; flex-direction: column; gap: 0.55rem; }
@@ -1463,11 +1463,19 @@ th, td { padding: var(--sn-cell-pad); }
   .bar-fill, .pipe-pkt { animation: none; }
 }
 @media (pointer: coarse) {
-  .btn, .btn-sm, .filter-pill, .mode-opt, .density-opt, .morph-opt, .morph-auto-pill, .morph-trigger,
+  .btn, .btn-sm, .filter-pill, .mode-opt,
   .stage-tab, .eff-pill, .pipe-pill {
     min-height: 44px; min-width: 44px; padding-inline: 0.9rem;
     display: inline-flex; align-items: center; justify-content: center;
   }
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .morph-trigger { min-height: 44px; height: 44px; }
+  .nav-icon-btn { min-width: 44px; min-height: 44px; width: 44px; height: 44px; }
+  .morph-auto-pill { min-height: 44px; }
+  .morph-slider { height: 52px; }
+  .morph-opt { min-height: 44px; min-width: 0; padding-inline: 0; }
+  .density-opt { min-height: 44px; height: 44px; min-width: 0; padding-inline: 0.25rem; }
 }
 
 /* Dark/Light SVG swap & Homepage Brand Showcase Strip */
