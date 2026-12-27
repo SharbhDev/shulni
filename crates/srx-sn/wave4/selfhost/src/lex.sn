@@ -180,6 +180,8 @@ pub const TK_KW_INTERFACE: U32 = 76
 
 pub const TK_KW_IMPL: U32 = 77
 
+pub const TK_STR: U32 = 78
+
 @no_trap
 pub fn src_new() -> SrcBuf ! {} {
     SrcBuf { bytes: [0; 4096], len: 0 }
@@ -471,6 +473,15 @@ pub fn scalar_ty_code(len: U32, h: U64) -> U32 ! {} {
     if len == 3 && h == 1259879 {
         return 7
     }
+    if len == 3 && h == 1208001 {
+        return 8
+    }
+    if len == 3 && h == 1208396 {
+        return 9
+    }
+    if len == 3 && h == 1439673 || len == 5 && h == 19711017819 {
+        return 10
+    }
     0
 }
 
@@ -618,6 +629,36 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
                 }
             }
             let err = push_tok(t, TK_INT, st, i - st, v, v)
+            if err != ERR_OK {
+                return err
+            }
+            continue
+        }
+        if b0 == 34 {
+            let st = i
+            i += 1
+            let slen_str: U32 = 0
+            while i < slen && s.bytes[i % SRC_CAP] != 34 {
+                if s.bytes[i % SRC_CAP] == 10 {
+                    return ERR_LEX_CHAR
+                }
+                if s.bytes[i % SRC_CAP] == 92 {
+                    if i + 1 >= slen {
+                        return ERR_LEX_CHAR
+                    }
+                    i += 2
+                    slen_str += 1
+                } else {
+                    i += 1
+                    slen_str += 1
+                }
+            }
+            if i >= slen || s.bytes[i % SRC_CAP] != 34 {
+                return ERR_LEX_CHAR
+            }
+            i += 1
+            let sv: U64 = slen_str
+            let err = push_tok(t, TK_STR, st, i - st, 0, sv)
             if err != ERR_OK {
                 return err
             }

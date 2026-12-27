@@ -1,5 +1,6 @@
 pub use check::ERR_ARITY
 pub use check::ERR_BORROW_ALIAS
+pub use check::ERR_BORROW_STORED
 pub use check::ERR_BREAK_OUTSIDE_LOOP
 pub use check::ERR_CRYPTO_LEAF_C11
 pub use check::ERR_EFFECT_LEAK
@@ -8,12 +9,14 @@ pub use check::ERR_EXTERN_NO_TRAP_UNTRUSTED
 pub use check::ERR_IFACE_MISMATCH
 pub use check::ERR_IMMUT_REF_MUT
 pub use check::ERR_INDEX_NOT_ARRAY
+pub use check::ERR_LOCK_ACROSS_YIELD
 pub use check::ERR_MOD_PRIVATE
 pub use check::ERR_MOD_UNRESOLVED
 pub use check::ERR_NON_EXHAUSTIVE_MATCH
 pub use check::ERR_NO_TRAP_OP
 pub use check::ERR_NO_TRAP_REQUIRES_ELSE
 pub use check::ERR_PUB_SEAM_INCOMPLETE
+pub use check::ERR_SECRET_CONTAINER
 pub use check::ERR_SECRET_LEAK
 pub use check::ERR_TRY_RET_MISMATCH
 pub use check::ERR_UNDEF_FN
@@ -813,6 +816,69 @@ fn push_err_yield_borrow_call(s: &mut SrcBuf) -> Unit {
     }
 }
 
+fn push_str_float_lock_ok(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 413] = [101, 120, 116, 101, 114, 110, 32, 102, 110, 32, 108, 111, 99, 107, 95, 97, 99, 113, 40, 41, 32, 45, 62, 32, 76, 111, 99, 107, 71, 117, 97, 114, 100, 32, 33, 32, 123, 125, 32, 101, 120, 116, 101, 114, 110, 32, 102, 110, 32, 117, 110, 108, 111, 99, 107, 40, 103, 58, 32, 76, 111, 99, 107, 71, 117, 97, 114, 100, 41, 32, 45, 62, 32, 85, 110, 105, 116, 32, 33, 32, 123, 125, 32, 101, 120, 116, 101, 114, 110, 32, 102, 110, 32, 105, 111, 95, 116, 105, 99, 107, 40, 41, 32, 45, 62, 32, 85, 51, 50, 32, 33, 32, 123, 73, 111, 125, 32, 112, 117, 98, 32, 102, 110, 32, 97, 100, 100, 95, 102, 54, 52, 40, 97, 58, 32, 70, 54, 52, 44, 32, 98, 58, 32, 70, 54, 52, 41, 32, 45, 62, 32, 70, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 97, 32, 43, 32, 98, 32, 125, 32, 112, 117, 98, 32, 102, 110, 32, 97, 100, 100, 95, 102, 51, 50, 40, 97, 58, 32, 70, 51, 50, 44, 32, 98, 58, 32, 70, 51, 50, 41, 32, 45, 62, 32, 70, 51, 50, 32, 33, 32, 123, 125, 32, 123, 32, 97, 32, 43, 32, 98, 32, 125, 32, 112, 117, 98, 32, 102, 110, 32, 115, 116, 114, 95, 108, 101, 110, 95, 115, 117, 109, 40, 115, 58, 32, 83, 116, 114, 41, 32, 45, 62, 32, 85, 51, 50, 32, 33, 32, 123, 125, 32, 123, 32, 108, 101, 116, 32, 97, 32, 61, 32, 34, 104, 101, 108, 108, 111, 34, 32, 108, 101, 116, 32, 98, 58, 32, 83, 116, 114, 32, 61, 32, 34, 97, 92, 110, 98, 34, 32, 97, 46, 108, 101, 110, 32, 43, 32, 98, 46, 108, 101, 110, 32, 43, 32, 115, 46, 108, 101, 110, 32, 125, 32, 112, 117, 98, 32, 102, 110, 32, 115, 97, 102, 101, 95, 108, 111, 99, 107, 95, 105, 111, 40, 41, 32, 45, 62, 32, 85, 51, 50, 32, 33, 32, 123, 73, 111, 125, 32, 123, 32, 108, 101, 116, 32, 103, 58, 32, 76, 111, 99, 107, 71, 117, 97, 114, 100, 32, 61, 32, 108, 111, 99, 107, 95, 97, 99, 113, 40, 41, 32, 117, 110, 108, 111, 99, 107, 40, 103, 41, 32, 105, 111, 95, 116, 105, 99, 107, 40, 41, 32, 125]
+    let i: U32 = 0
+    while i < 413 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_borrow_struct_field(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 52] = [115, 116, 114, 117, 99, 116, 32, 66, 97, 100, 32, 123, 32, 114, 58, 32, 38, 85, 51, 50, 32, 125, 32, 112, 117, 98, 32, 102, 110, 32, 111, 107, 40, 41, 32, 45, 62, 32, 85, 51, 50, 32, 33, 32, 123, 125, 32, 123, 32, 48, 32, 125]
+    let i: U32 = 0
+    while i < 52 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_borrow_return(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 38] = [112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 40, 120, 58, 32, 38, 85, 51, 50, 41, 32, 45, 62, 32, 38, 85, 51, 50, 32, 33, 32, 123, 125, 32, 123, 32, 120, 32, 125]
+    let i: U32 = 0
+    while i < 38 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_borrow_let_expr(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 56] = [112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 40, 41, 32, 45, 62, 32, 85, 51, 50, 32, 33, 32, 123, 125, 32, 123, 32, 108, 101, 116, 32, 120, 58, 32, 85, 51, 50, 32, 61, 32, 49, 32, 108, 101, 116, 32, 114, 32, 61, 32, 38, 120, 32, 48, 32, 125]
+    let i: U32 = 0
+    while i < 56 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_borrow_struct_lit(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 87] = [115, 116, 114, 117, 99, 116, 32, 83, 32, 123, 32, 97, 58, 32, 85, 51, 50, 32, 125, 32, 112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 40, 41, 32, 45, 62, 32, 85, 51, 50, 32, 33, 32, 123, 125, 32, 123, 32, 108, 101, 116, 32, 120, 58, 32, 85, 51, 50, 32, 61, 32, 49, 32, 108, 101, 116, 32, 115, 32, 61, 32, 83, 32, 123, 32, 97, 58, 32, 38, 120, 32, 125, 32, 115, 46, 97, 32, 125]
+    let i: U32 = 0
+    while i < 87 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_lock_across_yield(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 143] = [101, 120, 116, 101, 114, 110, 32, 102, 110, 32, 108, 111, 99, 107, 95, 97, 99, 113, 40, 41, 32, 45, 62, 32, 76, 111, 99, 107, 71, 117, 97, 114, 100, 32, 33, 32, 123, 125, 32, 101, 120, 116, 101, 114, 110, 32, 102, 110, 32, 105, 111, 95, 116, 105, 99, 107, 40, 41, 32, 45, 62, 32, 85, 51, 50, 32, 33, 32, 123, 73, 111, 125, 32, 112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 40, 41, 32, 45, 62, 32, 85, 51, 50, 32, 33, 32, 123, 73, 111, 125, 32, 123, 32, 108, 101, 116, 32, 103, 58, 32, 76, 111, 99, 107, 71, 117, 97, 114, 100, 32, 61, 32, 108, 111, 99, 107, 95, 97, 99, 113, 40, 41, 32, 105, 111, 95, 116, 105, 99, 107, 40, 41, 32, 125]
+    let i: U32 = 0
+    while i < 143 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_secret_container(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 65] = [115, 116, 114, 117, 99, 116, 32, 83, 32, 123, 32, 104, 58, 32, 72, 97, 110, 100, 108, 101, 60, 83, 101, 99, 114, 101, 116, 60, 85, 54, 52, 62, 62, 32, 125, 32, 112, 117, 98, 32, 102, 110, 32, 111, 107, 40, 41, 32, 45, 62, 32, 85, 51, 50, 32, 33, 32, 123, 125, 32, 123, 32, 48, 32, 125]
+    let i: U32 = 0
+    while i < 65 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
 pub fn stage2_load_sample(id: U32, s: &mut SrcBuf) -> Unit ! {} {
     s.len = 0
     if id == 49 {
@@ -953,6 +1019,34 @@ pub fn stage2_load_sample(id: U32, s: &mut SrcBuf) -> Unit ! {} {
     }
     if id == 83 {
         push_err_yield_borrow_call(s)
+        return
+    }
+    if id == 84 {
+        push_str_float_lock_ok(s)
+        return
+    }
+    if id == 85 {
+        push_err_borrow_struct_field(s)
+        return
+    }
+    if id == 86 {
+        push_err_borrow_return(s)
+        return
+    }
+    if id == 87 {
+        push_err_borrow_let_expr(s)
+        return
+    }
+    if id == 88 {
+        push_err_borrow_struct_lit(s)
+        return
+    }
+    if id == 89 {
+        push_err_lock_across_yield(s)
+        return
+    }
+    if id == 90 {
+        push_err_secret_container(s)
         return
     }
     if id == 42 {
@@ -1538,6 +1632,30 @@ pub fn selfhost_parity_suite() -> U32 ! {} {
     }
     if stage2_sample_compile_code(83) != ERR_YIELD_BORROW {
         return 119
+    }
+    if stage2_sample_compile_code(84) != ERR_OK {
+        return 120
+    }
+    if stage2_sample_out_len(84) == 0 {
+        return 121
+    }
+    if stage2_sample_compile_code(85) != ERR_BORROW_STORED {
+        return 122
+    }
+    if stage2_sample_compile_code(86) != ERR_BORROW_STORED {
+        return 123
+    }
+    if stage2_sample_compile_code(87) != ERR_BORROW_STORED {
+        return 124
+    }
+    if stage2_sample_compile_code(88) != ERR_BORROW_STORED {
+        return 125
+    }
+    if stage2_sample_compile_code(89) != ERR_LOCK_ACROSS_YIELD {
+        return 126
+    }
+    if stage2_sample_compile_code(90) != ERR_SECRET_CONTAINER {
+        return 127
     }
     0
 }
