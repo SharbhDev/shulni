@@ -575,12 +575,13 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
         ));
 
         for p in &self.particles {
-            frame.particles.push(ParticleDraw {
-                pos: Vec3::new(p.0[0], p.0[1], p.0[2]),
-                scale: 0.08 * (p.2 / 0.38).clamp(0.25, 1.0),
-                rgb: p.3,
-                emissive: 0.96,
-            });
+            frame.particles.push(ParticleDraw::streak(
+                Vec3::new(p.0[0], p.0[1], p.0[2]),
+                Vec3::new(p.1[0], p.1[1], p.1[2]),
+                0.08 * (p.2 / 0.38).clamp(0.25, 1.0),
+                p.3,
+                1.35,
+            ));
         }
     }
 
