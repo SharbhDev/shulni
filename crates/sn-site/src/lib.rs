@@ -531,6 +531,7 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
         opts.fonts_dir.as_deref(),
     )?;
     crate::og::write_route_og_cards(&opts.out)?;
+    crate::og::write_favicons(&opts.out)?;
     let arcade = match (opts.target, opts.arcade_dir.as_deref()) {
         (SiteTarget::Website, Some(dir)) => Some(stage_arcade_assets(dir, &opts.out)?),
         _ => None,

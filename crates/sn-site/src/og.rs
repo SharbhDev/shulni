@@ -104,6 +104,140 @@ pub fn write_route_og_cards(out_dir: &Path) -> Result<(), SiteError> {
     Ok(())
 }
 
+/// Maximum permitted size for each emitted favicon asset (`32 KiB`).
+pub const FAVICON_HARD_CAP: usize = 32_768;
+
+fn blend_px(dst: Rgb, src: Rgb, alpha: f64) -> Rgb {
+    let a = alpha.clamp(0.0, 1.0);
+    [
+        (dst[0] as f64 * (1.0 - a) + src[0] as f64 * a).round() as u8,
+        (dst[1] as f64 * (1.0 - a) + src[1] as f64 * a).round() as u8,
+        (dst[2] as f64 * (1.0 - a) + src[2] as f64 * a).round() as u8,
+    ]
+}
+
+fn lerp_rgb(a: Rgb, b: Rgb, t: f64) -> Rgb {
+    let t = t.clamp(0.0, 1.0);
+    [
+        (a[0] as f64 * (1.0 - t) + b[0] as f64 * t).round() as u8,
+        (a[1] as f64 * (1.0 - t) + b[1] as f64 * t).round() as u8,
+        (a[2] as f64 * (1.0 - t) + b[2] as f64 * t).round() as u8,
+    ]
+}
+
+fn in_tri(px: f64, py: f64, a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> bool {
+    let d1 = (px - b.0) * (a.1 - b.1) - (a.0 - b.0) * (py - b.1);
+    let d2 = (px - c.0) * (b.1 - c.1) - (b.0 - c.0) * (py - c.1);
+    let d3 = (px - a.0) * (c.1 - a.1) - (c.0 - a.0) * (py - a.1);
+    let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(has_neg && has_pos)
+}
+
+fn rounded_rect_sdf(x: f64, y: f64, cx: f64, cy: f64, hw: f64, hh: f64, r: f64) -> f64 {
+    let qx = (x - cx).abs() - (hw - r);
+    let qy = (y - cy).abs() - (hh - r);
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+fn sample_shulni_mark(u: f64, v: f64) -> Rgb {
+    let t = (v / 256.0).clamp(0.0, 1.0);
+    let mut col = lerp_rgb([0x0B, 0x24, 0x1A], [0x05, 0x13, 0x0D], t);
+    let d_rim = rounded_rect_sdf(u, v, 128.0, 128.0, 118.0, 118.0, 50.0);
+    if d_rim.abs() <= 4.5 {
+        let rim = lerp_rgb([0x6E, 0xE7, 0xB7], [0x04, 0x78, 0x57], t);
+        col = blend_px(col, rim, 0.75 * (1.0 - d_rim.abs() / 4.5));
+    }
+    // Left emerald eagle-wing blades
+    if in_tri(u, v, (126.0, 142.0), (58.0, 68.0), (120.0, 160.0))
+        || in_tri(u, v, (124.0, 166.0), (66.0, 114.0), (124.0, 182.0))
+    {
+        col = lerp_rgb(
+            [0xA7, 0xF3, 0xD0],
+            [0x10, 0xB9, 0x81],
+            ((v - 68.0) / 114.0).clamp(0.0, 1.0),
+        );
+    }
+    // Right-biased brushed-steel Trishula (x=148 center, single right outer tine)
+    let shaft = (u - 148.0).abs() <= 4.5 && (60.0..=202.0).contains(&v);
+    let spear = in_tri(u, v, (148.0, 32.0), (136.0, 70.0), (160.0, 70.0))
+        || in_tri(u, v, (148.0, 220.0), (142.0, 198.0), (154.0, 198.0));
+    let right_tine = in_tri(u, v, (188.0, 56.0), (174.0, 108.0), (152.0, 114.0))
+        || ((u - 178.0).abs() <= 6.0 && (66.0..=108.0).contains(&v));
+    let collar = rounded_rect_sdf(u, v, 148.0, 109.0, 14.0, 4.5, 3.0) <= 0.0;
+    let outer_c = (u - 148.0).powi(2) + (v - 138.0).powi(2);
+    let inner_c = (u - 148.0).powi(2) + (v - 129.0).powi(2);
+    let crescent = outer_c <= 34.0 * 34.0 && inner_c >= 29.0 * 29.0 && v >= 134.0;
+    if shaft || spear || right_tine || collar || crescent {
+        col = [0xF8, 0xFA, 0xFC];
+    }
+    col
+}
+
+fn render_favicon_rgb8_png(size: u32) -> Result<Vec<u8>, SiteError> {
+    let mut rgb = vec![0u8; (size as usize) * (size as usize) * 3];
+    let scale = 256.0 / (size as f64);
+    for y in 0..size {
+        for x in 0..size {
+            let mut r = 0u32;
+            let mut g = 0u32;
+            let mut b = 0u32;
+            for sy in 0..2 {
+                for sx in 0..2 {
+                    let u = (x as f64 + (sx as f64 + 0.5) * 0.5) * scale;
+                    let v = (y as f64 + (sy as f64 + 0.5) * 0.5) * scale;
+                    let px = sample_shulni_mark(u, v);
+                    r += px[0] as u32;
+                    g += px[1] as u32;
+                    b += px[2] as u32;
+                }
+            }
+            let idx = ((y * size + x) * 3) as usize;
+            rgb[idx] = (r / 4) as u8;
+            rgb[idx + 1] = (g / 4) as u8;
+            rgb[idx + 2] = (b / 4) as u8;
+        }
+    }
+    crate::og_card::encode_rgb8_png(size, size, &rgb)
+        .map_err(|e| SiteError::InvalidManifest(e.to_string()))
+}
+
+fn wrap_png_as_ico(png_32: &[u8]) -> Result<Vec<u8>, SiteError> {
+    let png_len = u32::try_from(png_32.len())
+        .map_err(|_| SiteError::InvalidManifest("favicon PNG exceeds u32::MAX.".to_owned()))?;
+    let mut ico = Vec::with_capacity(22 + png_32.len());
+    ico.extend_from_slice(&[
+        0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 32, 32, 0x00, 0x00, 0x01, 0x00, 0x20, 0x00,
+    ]);
+    ico.extend_from_slice(&png_len.to_le_bytes());
+    ico.extend_from_slice(&22u32.to_le_bytes());
+    ico.extend_from_slice(png_32);
+    Ok(ico)
+}
+
+/// Renders deterministic `favicon.ico`, `assets/favicon-32x32.png`, and `assets/apple-touch-icon.png`.
+pub fn write_favicons(out_dir: &Path) -> Result<(), SiteError> {
+    let assets_dir = out_dir.join("assets");
+    crate::manifest::ensure_real_dir(&assets_dir)?;
+    let png_32 = render_favicon_rgb8_png(32)?;
+    let png_180 = render_favicon_rgb8_png(180)?;
+    let ico = wrap_png_as_ico(&png_32)?;
+    if ico.len() > FAVICON_HARD_CAP
+        || png_32.len() > FAVICON_HARD_CAP
+        || png_180.len() > FAVICON_HARD_CAP
+    {
+        return Err(SiteError::BudgetExceeded(
+            "Generated favicon asset exceeds 32 KiB cap.".to_owned(),
+        ));
+    }
+    crate::manifest::write_regular_atomic(&out_dir.join("favicon.ico"), &ico)?;
+    crate::manifest::write_regular_atomic(&assets_dir.join("favicon-32x32.png"), &png_32)?;
+    crate::manifest::write_regular_atomic(&assets_dir.join("apple-touch-icon.png"), &png_180)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,5 +301,33 @@ mod tests {
         assert!(write_route_og_cards(&link.join("nested")).is_err());
         assert!(!real.join("nested").exists());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn favicons_are_deterministic_valid_ico_and_png() {
+        let out_a = std::env::temp_dir().join(format!("sn-fav-a-{}", std::process::id()));
+        let out_b = std::env::temp_dir().join(format!("sn-fav-b-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out_a);
+        let _ = fs::remove_dir_all(&out_b);
+        write_favicons(&out_a).unwrap_or_else(|e| panic!("fav a: {e}"));
+        write_favicons(&out_b).unwrap_or_else(|e| panic!("fav b: {e}"));
+        for rel in [
+            "favicon.ico",
+            "assets/favicon-32x32.png",
+            "assets/apple-touch-icon.png",
+        ] {
+            let a = fs::read(out_a.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+            let b = fs::read(out_b.join(rel)).unwrap_or_else(|e| panic!("read2 {rel}: {e}"));
+            assert_eq!(a, b, "{rel} must be deterministic");
+            assert!(!a.is_empty() && a.len() <= FAVICON_HARD_CAP);
+            if rel.ends_with(".ico") {
+                assert_eq!(&a[..8], &[0, 0, 1, 0, 1, 0, 32, 32]);
+                assert!(a.len() > 22 && a[22..].starts_with(b"\x89PNG\r\n\x1a\n"));
+            } else {
+                assert!(a.starts_with(b"\x89PNG\r\n\x1a\n"));
+            }
+        }
+        let _ = fs::remove_dir_all(&out_a);
+        let _ = fs::remove_dir_all(&out_b);
     }
 }

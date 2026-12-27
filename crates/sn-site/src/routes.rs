@@ -296,7 +296,10 @@ fn page_shell_with_meta(
 <meta name=\"twitter:card\" content=\"summary_large_image\">\n\
 <meta name=\"twitter:image\" content=\"{}\">\n\
 <link rel=\"alternate\" type=\"application/rss+xml\" title=\"Shulni Changelog\" href=\"{}\">\n\
+<link rel=\"icon\" href=\"{}\" sizes=\"32x32\">\n\
 <link rel=\"icon\" type=\"image/svg+xml\" href=\"{}\">\n\
+<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"{}\">\n\
+<link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"{}\">\n\
 <link rel=\"stylesheet\" href=\"{}\">\n\
 {extra_head}</head>\n<body>\n\
 <a class=\"skip-link\" href=\"#content\">Skip to content</a>\n\
@@ -416,7 +419,10 @@ fn page_shell_with_meta(
         html_escape(&page_title),
         html_escape(&og_image),
         html_escape(&ctx.resolver.href("/rss.xml")),
+        html_escape(&ctx.resolver.href("/favicon.ico")),
         html_escape(&ctx.resolver.asset("brand/mark.svg")),
+        html_escape(&ctx.resolver.asset("favicon-32x32.png")),
+        html_escape(&ctx.resolver.asset("apple-touch-icon.png")),
         html_escape(&ctx.resolver.asset("site.css")),
         html_escape(&ctx.resolver.href("/")),
         html_escape(&ctx.resolver.asset("brand/icon.jpg")),
@@ -3320,7 +3326,7 @@ fn render_learn_hub(
 <p class=\"muted\">Generic monomorphization and <code>100%</code> <code>stdlib</code>/<code>sn-base</code> parity landed in <code>1f18619</code>. Compiler hints landed in <code>c762258</code>. Stage 2 covers <code>256</code> functions with <code>ensures</code> and <code>Secret&lt;T&gt;</code> in <code>10c6387</code>. Tagged enum payloads and destructure match landed in <code>4dbac724</code>. <code>211/219</code> Stage 2 interface helpers are proved in <code>de5962f</code>. Bounded generic interfaces and <code>SN-MEM-02</code> yield-borrow checks landed in <code>5eedb2b</code>. <code>SN-MEM-01/03/04</code> checks, <code>Str</code> slices, and <code>F32</code>/<code>F64</code> landed in <code>2d819a4</code>. Closed static <code>interface</code>, <code>impl</code>, and method dispatch landed in <code>ed5a300c</code>.</p>\
 <span class=\"status-pill status-pill--ok\">Static Proof Card &middot; Zero WASM or boot.js Delta</span></div>\n\
 <div class=\"card\"><div class=\"eyebrow\">WASM, LSP &amp; HARDENING &middot; ZERO WASM DELTA</div><h3>WASM Codegen, sn-lsp/sn-reg Hardening, and Onboarding</h3>\
-<p class=\"muted\">Scratch local pooling, native <code>i32</code> bounds/assigns, and composite <code>let</code> copy elision landed in <code>2aa5f6f4</code>. The DWARF feature gate keeps <code>sn_island.wasm</code> under <code>200 KiB</code> in <code>1cd3e278</code>. <code>sn-lsp</code> containment, duplicate-key rejection, and bounded edits landed in <code>d660b1be</code>, <code>3e3d93ce</code>, and <code>de0c97d7</code>. <code>sn-reg</code> symlink-ancestor, bundle header/size, SemVer 2.0.0, and BiDi/NUL CLI hardening landed in <code>d8f4b6b</code>, <code>db95f43</code>, <code>fa09210</code>, and <code>1eb7d3e</code>. <code>6 Mandrh OS Games</code> Vyuha parity landed in <code>58e7c9a</code>. The <code>mandrh.dev/brand/</code> link landed in <code>1f9b3be</code>. M0 LinkedIn <code>VOICE.md</code> alignment landed in <code>9d47348</code>. <code>Forge Nova</code> landed in <code>92afeef</code>.</p>\
+<p class=\"muted\">Scratch local pooling, native <code>i32</code> bounds/assigns, and composite <code>let</code> copy elision landed in <code>2aa5f6f4</code>. The DWARF feature gate keeps <code>sn_island.wasm</code> under <code>200 KiB</code> in <code>1cd3e278</code>. <code>sn-lsp</code> and <code>sn-reg</code> hardening landed in <code>d660b1be</code> and <code>d8f4b6b</code>&ndash;<code>1eb7d3e</code>. <code>sn-xtask</code> release/DSSE/SHA256SUMS, strict <code>verify</code> flags, DCO invisible-char guards, iterative plan DAG checks, and Windows clippy landed in <code>2fea8e0</code>, <code>cbfd709</code>, <code>94a3064</code>, <code>f374fcf</code>, and <code>1846e0d</code>. Vyuha Quartet 3D flagship links landed in <code>92f336d</code>. <code>Tantrh</code> LinkedIn <code>VOICE.md</code> alignment landed in <code>6cbfad6</code>.</p>\
 <span class=\"status-pill status-pill--ok\">Static Proof Card &middot; Zero WASM or boot.js Delta</span></div>\n\
 </div>\n\
 </section>\n\
