@@ -3270,16 +3270,18 @@ fn render_learn_hub(
     }
     let citadel_href = resolver.href("/learn/citadel/");
     let piston_href = resolver.href("/learn/piston/");
+    let turbo_href = resolver.href("/learn/turbo/");
+    let starforge_href = resolver.href("/learn/starforge/");
     s.push_str(&format!(
         "</div>\n\
 <section class=\"wave-f-proofs\" aria-label=\"Compiler Proof Receipts\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">0 B JS &middot; COMMIT-VERIFIED PROOFS</div><h2>Stage 2 Self-Host, WASM, and LSP Proof Receipts</h2></div></div>\n\
 <div class=\"grid grid-2\">\n\
 <div class=\"card\"><div class=\"eyebrow\">SELF-HOST PARITY &middot; ZERO WASM DELTA</div><h3>Stage 2 Self-Host, Monomorphization, and Tagged Enums</h3>\
-<p class=\"muted\">Generic monomorphization and <code>100%</code> <code>stdlib</code>/<code>sn-base</code> parity landed in <code>1f18619</code>. Compiler hints landed in <code>c762258</code>. Stage 2 covers <code>256</code> functions with <code>ensures</code> and <code>Secret&lt;T&gt;</code> in <code>10c6387</code>. Tagged enum payloads and destructure match landed in <code>4dbac724</code>. <code>206/214</code> Stage 2 helpers are proved in <code>46a9a739</code>. Closed static <code>interface</code>, <code>impl</code>, and method dispatch landed in <code>ed5a300c</code>.</p>\
+<p class=\"muted\">Generic monomorphization and <code>100%</code> <code>stdlib</code>/<code>sn-base</code> parity landed in <code>1f18619</code>. Compiler hints landed in <code>c762258</code>. Stage 2 covers <code>256</code> functions with <code>ensures</code> and <code>Secret&lt;T&gt;</code> in <code>10c6387</code>. Tagged enum payloads and destructure match landed in <code>4dbac724</code>. <code>211/219</code> Stage 2 interface helpers are proved in <code>de5962f</code>. Bounded generic interfaces and <code>SN-MEM-02</code> yield-borrow checks landed in <code>5eedb2b</code>. Closed static <code>interface</code>, <code>impl</code>, and method dispatch landed in <code>ed5a300c</code>.</p>\
 <span class=\"status-pill status-pill--ok\">Static Proof Card &middot; Zero WASM or boot.js Delta</span></div>\n\
-<div class=\"card\"><div class=\"eyebrow\">WASM, LSP &amp; ONBOARDING &middot; ZERO WASM DELTA</div><h3>WASM Codegen, sn-lsp Hardening, Reference Catalog, and Onboarding</h3>\
-<p class=\"muted\">Scratch local pooling, native <code>i32</code> bounds/assigns, and composite <code>let</code> copy elision landed in <code>2aa5f6f4</code>. The DWARF feature gate keeps <code>sn_island.wasm</code> under <code>200 KiB</code> in <code>1cd3e278</code>. <code>sn-lsp</code> path containment, duplicate-key rejection, and bounded edits landed in <code>d660b1be</code>, <code>3e3d93ce</code>, and <code>de0c97d7</code>. Phase 1A onboarding landed in <code>d5f9f484</code>. The <code>srx-sn</code> reference catalog and <code>refcheck_core</code> landed in <code>9a5ce633</code>. Pure-Rust <code>rustls</code> Cloudflare Pages deploy replaced <code>curl</code> in <code>8e7cd333</code>. Trika cross-portal reference and search links landed in <code>46b3eb9f</code>.</p>\
+<div class=\"card\"><div class=\"eyebrow\">WASM, LSP &amp; HARDENING &middot; ZERO WASM DELTA</div><h3>WASM Codegen, sn-lsp/sn-reg Hardening, and Onboarding</h3>\
+<p class=\"muted\">Scratch local pooling, native <code>i32</code> bounds/assigns, and composite <code>let</code> copy elision landed in <code>2aa5f6f4</code>. The DWARF feature gate keeps <code>sn_island.wasm</code> under <code>200 KiB</code> in <code>1cd3e278</code>. <code>sn-lsp</code> containment, duplicate-key rejection, and bounded edits landed in <code>d660b1be</code>, <code>3e3d93ce</code>, and <code>de0c97d7</code>. <code>sn-reg</code> symlink-ancestor, bundle header/size, SemVer 2.0.0, and BiDi/NUL CLI hardening landed in <code>d8f4b6b</code>, <code>db95f43</code>, <code>fa09210</code>, and <code>1eb7d3e</code>. Phase 2 Under-the-Hood onboarding links landed in <code>a2da2c9</code>. The 3D <code>Forge Nova</code> space rail-shooter landed in <code>92afeef</code>. Pure-Rust <code>rustls</code> Pages deploy landed in <code>8e7cd333</code>.</p>\
 <span class=\"status-pill status-pill--ok\">Static Proof Card &middot; Zero WASM or boot.js Delta</span></div>\n\
 </div>\n\
 </section>\n\
@@ -3295,7 +3297,11 @@ fn render_learn_hub(
 <div class=\"card\"><div class=\"eyebrow\">TRIKA 3D TOWER DEFENSE TRIAD</div>\
 <p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/bastion/\" rel=\"noopener noreferrer\">Cyber Bastion (Sharbh)</a> &middot; <a href=\"{citadel_href}\">Alloy Citadel (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/beacon/\" rel=\"noopener noreferrer\">Prism Beacon (Prangri)</a></p>\
 <div class=\"eyebrow\">TRIKA 3D TACTICAL PINBALL TRIAD</div>\
-<p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/pinball/\" rel=\"noopener noreferrer\">Cyber Pinball (Sharbh)</a> &middot; <a href=\"{piston_href}\">Forge Piston (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/ricochet/\" rel=\"noopener noreferrer\">Prism Ricochet (Prangri)</a></p></div>\n\
+<p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/pinball/\" rel=\"noopener noreferrer\">Cyber Pinball (Sharbh)</a> &middot; <a href=\"{piston_href}\">Forge Piston (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/ricochet/\" rel=\"noopener noreferrer\">Prism Ricochet (Prangri)</a></p>\
+<div class=\"eyebrow\">TRIKA 3D DRIFT RACER TRIAD</div>\
+<p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/drift/\" rel=\"noopener noreferrer\">Cyber Drift (Sharbh)</a> &middot; <a href=\"{turbo_href}\">Forge Turbo (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/apex/\" rel=\"noopener noreferrer\">Prism Apex (Prangri)</a></p>\
+<div class=\"eyebrow\">TRIKA 3D SPACE RAIL-SHOOTER TRIAD</div>\
+<p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/vanguard/\" rel=\"noopener noreferrer\">Cyber Vanguard (Sharbh)</a> &middot; <a href=\"{starforge_href}\">Forge Nova (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/pulsar/\" rel=\"noopener noreferrer\">Prism Pulsar (Prangri)</a></p></div>\n\
 </section>\n",
     ));
     s

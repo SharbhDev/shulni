@@ -241,6 +241,7 @@ pub struct MessagingConfig {
     pub trinity_sharbh: String,
     pub trinity_shulni: String,
     pub trinity_prangri: String,
+    pub trinity_mandrh: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1041,6 +1042,7 @@ pub fn parse_messaging_yaml(text: &str) -> Result<MessagingConfig, String> {
         trinity_sharbh: req(&[get("trinity", "sharbh")], "trinity.sharbh")?,
         trinity_shulni: req(&[get("trinity", "shulni")], "trinity.shulni")?,
         trinity_prangri: req(&[get("trinity", "prangri")], "trinity.prangri")?,
+        trinity_mandrh: req(&[get("trinity", "mandrh")], "trinity.mandrh")?,
     })
 }
 
@@ -1217,8 +1219,12 @@ fn render_sync_block(
             Some(s.trim_end().to_owned())
         }
         "trinity_matrix" => Some(format!(
-            "| Pillar | Prefix | Role |\n| :--- | :--- | :--- |\n| [**Sharbh**](https://sharbh.dev/) | `sr` / `srx` | {} |\n| [**Shulni**]({}) | `sn` / `.sn` | {} |\n| [**Prangri**](https://prangri.dev/) | `pn` | {} |",
-            m.trinity_sharbh, m.canonical_url, m.trinity_shulni, m.trinity_prangri
+            "| Pillar | Prefix | Role |\n| :--- | :--- | :--- |\n| [**Sharbh**](https://sharbh.dev/) | `sr` / `srx` | {} |\n| [**Shulni**]({}) | `sn` / `.sn` | {} |\n| [**Prangri**](https://prangri.dev/) | `pn` | {} |\n| [**Mandrh**](https://mandrh.dev/) | `mn` | {} |",
+            m.trinity_sharbh,
+            m.canonical_url,
+            m.trinity_shulni,
+            m.trinity_prangri,
+            m.trinity_mandrh
         )),
         "license_footer" => Some(format!(
             "{license_summary} (the `LLVM-exception` on `sn-base` does not imply an LLVM backend) — Copyright 2026 Sarvex Jatasra (`sarvex.jatasra@gmail.com`). Zero CLA required. Permissive Cargo dependencies only ([LICENSE](./LICENSE))."
@@ -1392,6 +1398,7 @@ trinity:
   sharbh: "Sharbh desc."
   shulni: "Shulni desc."
   prangri: "Prangri desc."
+  mandrh: "Mandrh desc."
 "#;
 
     #[test]
@@ -1399,6 +1406,7 @@ trinity:
         let msg = parse_messaging_yaml(SAMPLE_MSG)?;
         assert_eq!(msg.canonical_url, "https://shulni.dev");
         assert_eq!(msg.trinity_prangri, "Prangri desc.");
+        assert_eq!(msg.trinity_mandrh, "Mandrh desc.");
 
         let crates = vec![WorkspaceCrateInfo {
             name: "sn-base".to_owned(),
@@ -1445,11 +1453,13 @@ trinity:
   sharbh: "Sharbh desc."
   shulni: "Shulni desc."
   prangri: "Prangri desc."
+  mandrh: "Mandrh desc."
 "#;
         let msg = parse_messaging_yaml(nested)?;
         assert_eq!(msg.canonical_url, "https://shulni.dev");
         assert_eq!(msg.maturity, "Language Preview");
         assert_eq!(msg.trinity_shulni, "Shulni desc.");
+        assert_eq!(msg.trinity_mandrh, "Mandrh desc.");
         let input = "<!-- srx:sync:start:one_liner -->\nold\n<!-- srx:sync:end:one_liner -->\n";
         let out = apply_sync_blocks(input, "0.0.1", &msg, "Apache-2.0", "`Apache-2.0`", &[])?;
         assert!(out.contains("Explicit systems code with zero hidden state."));
