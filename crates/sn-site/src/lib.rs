@@ -6,6 +6,7 @@ pub mod error;
 #[path = "icons/file_icons.rs"]
 pub(crate) mod file_icons;
 pub mod highlight;
+pub mod http;
 pub mod ingest;
 #[allow(dead_code)]
 #[path = "icons/ir.rs"]

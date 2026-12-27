@@ -1,21 +1,22 @@
 use crate::error::SiteError;
+use crate::http::{
+    HttpRequest, HttpsClient, MAX_ERROR_BODY_CHARS, Method, MultipartPart, encode_multipart_form,
+    validate_url_path_segment,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::fs::{self, OpenOptions};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command as ProcessCommand, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const CF_API_BASE: &str = "https://api.cloudflare.com/client/v4";
+const USER_AGENT: &str = concat!("sn-site/", env!("CARGO_PKG_VERSION"));
 const MAX_FILES: usize = 20_000;
 const MAX_BUNDLE_DEPTH: usize = 32;
 const MAX_BUNDLE_SCAN_ENTRIES: usize = 32_768;
 const MAX_ASSET_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_BATCH_BYTES: usize = 12 * 1024 * 1024;
 const MAX_BATCH_ITEMS: usize = 500;
-const MAX_ERROR_BODY_CHARS: usize = 400;
 
 const BLAKE3_IV: [u32; 8] = [
     0x6A09_E667,
@@ -36,8 +37,6 @@ const CHUNK_START: u32 = 1;
 const CHUNK_END: u32 = 2;
 const PARENT: u32 = 4;
 const ROOT: u32 = 8;
-
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone)]
 pub struct DeployOptions {
@@ -78,38 +77,6 @@ pub struct DeployBundle {
     pub assets: BTreeMap<String, AssetPayload>,
     pub headers_path: Option<PathBuf>,
     pub redirects_path: Option<PathBuf>,
-}
-
-struct TempFileGuard {
-    path: PathBuf,
-}
-
-impl TempFileGuard {
-    fn create(label: &str, bytes: &[u8]) -> Result<Self, SiteError> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = env::temp_dir().join(format!(
-            "sn-site-cf-{label}-{}-{nanos}-{seq}.tmp",
-            std::process::id()
-        ));
-        let mut file = File::create(&path)?;
-        file.write_all(bytes)?;
-        file.flush()?;
-        Ok(Self { path })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -776,66 +743,202 @@ fn json_extract_string_array(body: &str, key: &str) -> Result<Vec<String>, SiteE
 }
 
 fn validate_secret_token(token: &str, label: &str) -> Result<(), SiteError> {
-    if token.is_empty() {
-        return Err(SiteError::DeployFailure(format!(
-            "Missing required secret '{label}'."
-        )));
-    }
-    if token
-        .chars()
-        .any(|c| matches!(c, '"' | '\\' | '\r' | '\n' | '\0'))
-    {
-        return Err(SiteError::DeployFailure(format!(
-            "Secret '{label}' contains invalid control or quote characters."
-        )));
-    }
-    Ok(())
+    crate::http::validate_secret_token(token, label).map_err(SiteError::DeployFailure)
 }
 
-fn run_curl(token: &str, args: &[String], context: &str) -> Result<String, SiteError> {
-    validate_secret_token(token, "authorization token")?;
-    let mut child = ProcessCommand::new("curl")
-        .args([
-            "-fsS",
-            "--retry",
-            "4",
-            "--retry-delay",
-            "2",
-            "--retry-all-errors",
-            "--connect-timeout",
-            "15",
-            "--max-time",
-            "120",
-            "-K",
-            "-",
-        ])
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| SiteError::DeployFailure(format!("Failed to execute curl: {err}")))?;
+trait PagesTransport {
+    fn send(&self, req: &HttpRequest<'_>, context: &str) -> Result<String, SiteError>;
+}
 
-    if let Some(mut stdin) = child.stdin.take() {
-        let cfg = format!("header = \"Authorization: Bearer {token}\"\n");
-        stdin.write_all(cfg.as_bytes()).map_err(|err| {
-            SiteError::DeployFailure(format!("Failed to send curl config: {err}"))
-        })?;
+impl PagesTransport for HttpsClient {
+    fn send(&self, req: &HttpRequest<'_>, context: &str) -> Result<String, SiteError> {
+        self.send_https(req, context)
+            .map_err(SiteError::DeployFailure)
+    }
+}
+
+fn deploy_pages_with_transport(
+    opts: &DeployOptions,
+    bundle: &DeployBundle,
+    api_base: &str,
+    api_token: &str,
+    account_id: &str,
+    transport: &dyn PagesTransport,
+) -> Result<DeployReport, SiteError> {
+    validate_secret_token(api_token, "CLOUDFLARE_API_TOKEN")?;
+    validate_url_path_segment(account_id, "CLOUDFLARE_ACCOUNT_ID")
+        .map_err(SiteError::DeployFailure)?;
+    validate_url_path_segment(&opts.project, "--project").map_err(SiteError::CliUsage)?;
+
+    let total_files = bundle.manifest.len();
+    let unique_assets = bundle.assets.len();
+    let all_hashes: BTreeSet<String> = bundle.assets.keys().cloned().collect();
+
+    // Step 1: Acquire short-lived Pages upload JWT.
+    let token_url = format!(
+        "{api_base}/accounts/{account_id}/pages/projects/{}/upload-token",
+        opts.project
+    );
+    let token_body = transport.send(
+        &HttpRequest {
+            method: Method::Get,
+            url: &token_url,
+            bearer_token: api_token,
+            content_type: None,
+            body: b"",
+            user_agent: USER_AGENT,
+        },
+        "GET upload-token",
+    )?;
+    json_check_success(&token_body, "GET upload-token")?;
+    let upload_jwt = json_extract_string_field(&token_body, "jwt").ok_or_else(|| {
+        SiteError::DeployFailure("GET upload-token response missing 'jwt' field.".to_owned())
+    })?;
+    validate_secret_token(&upload_jwt, "upload JWT")?;
+
+    // Step 2: Check which asset hashes are missing on Cloudflare's edge.
+    let check_payload = encode_hashes_json(all_hashes.iter().cloned());
+    let check_url = format!("{api_base}/pages/assets/check-missing");
+    let check_body = transport.send(
+        &HttpRequest {
+            method: Method::Post,
+            url: &check_url,
+            bearer_token: &upload_jwt,
+            content_type: Some("application/json"),
+            body: check_payload.as_bytes(),
+            user_agent: USER_AGENT,
+        },
+        "POST check-missing",
+    )?;
+    json_check_success(&check_body, "POST check-missing")?;
+    let missing_vec = json_extract_string_array(&check_body, "result")?;
+    let missing: BTreeSet<String> = missing_vec.into_iter().collect();
+
+    // Step 3: Upload missing assets in bounded JSON batches.
+    let batches = plan_upload_batches(&bundle.assets, &missing);
+    let mut uploaded_assets = 0usize;
+    let upload_url = format!("{api_base}/pages/assets/upload");
+    for batch in &batches {
+        let batch_json = encode_upload_batch_json(batch);
+        let upload_body = transport.send(
+            &HttpRequest {
+                method: Method::Post,
+                url: &upload_url,
+                bearer_token: &upload_jwt,
+                content_type: Some("application/json"),
+                body: batch_json.as_bytes(),
+                user_agent: USER_AGENT,
+            },
+            "POST assets/upload",
+        )?;
+        json_check_success(&upload_body, "POST assets/upload")?;
+        uploaded_assets += batch.len();
     }
 
-    let output = child
-        .wait_with_output()
-        .map_err(|err| SiteError::DeployFailure(format!("Failed waiting for curl: {err}")))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let snippet: String = stderr.chars().take(MAX_ERROR_BODY_CHARS).collect();
-        return Err(SiteError::DeployFailure(format!(
-            "{context} failed ({}): {snippet}",
-            output.status
-        )));
+    // Step 4: Register all hashes in the project asset ledger.
+    let upsert_url = format!("{api_base}/pages/assets/upsert-hashes");
+    let upsert_body = transport.send(
+        &HttpRequest {
+            method: Method::Post,
+            url: &upsert_url,
+            bearer_token: &upload_jwt,
+            content_type: Some("application/json"),
+            body: check_payload.as_bytes(),
+            user_agent: USER_AGENT,
+        },
+        "POST upsert-hashes",
+    )?;
+    json_check_success(&upsert_body, "POST upsert-hashes")?;
+
+    // Step 5: Create the Pages deployment with manifest and edge config files.
+    let manifest_json = encode_manifest_json(&bundle.manifest);
+    let headers_bytes = match &bundle.headers_path {
+        Some(path) => Some(read_regular_asset_capped(path, MAX_ASSET_BYTES)?),
+        None => None,
+    };
+    let redirects_bytes = match &bundle.redirects_path {
+        Some(path) => Some(read_regular_asset_capped(path, MAX_ASSET_BYTES)?),
+        None => None,
+    };
+
+    let mut parts = vec![
+        MultipartPart {
+            name: "manifest",
+            filename: None,
+            content_type: Some("application/json"),
+            data: manifest_json.as_bytes(),
+        },
+        MultipartPart {
+            name: "branch",
+            filename: None,
+            content_type: None,
+            data: opts.branch.as_bytes(),
+        },
+        MultipartPart {
+            name: "commit_dirty",
+            filename: None,
+            content_type: None,
+            data: b"false",
+        },
+    ];
+    if let Some(sha) = &opts.commit_hash
+        && !sha.trim().is_empty()
+    {
+        parts.push(MultipartPart {
+            name: "commit_hash",
+            filename: None,
+            content_type: None,
+            data: sha.trim().as_bytes(),
+        });
     }
-    String::from_utf8(output.stdout).map_err(|_| {
-        SiteError::DeployFailure(format!("{context} returned non-UTF-8 response body."))
+    if let Some(bytes) = &headers_bytes {
+        parts.push(MultipartPart {
+            name: "_headers",
+            filename: Some("_headers"),
+            content_type: Some("text/plain"),
+            data: bytes,
+        });
+    }
+    if let Some(bytes) = &redirects_bytes {
+        parts.push(MultipartPart {
+            name: "_redirects",
+            filename: Some("_redirects"),
+            content_type: Some("text/plain"),
+            data: bytes,
+        });
+    }
+
+    let (multipart_ct, multipart_body) =
+        encode_multipart_form(&parts).map_err(SiteError::DeployFailure)?;
+    let deploy_url = format!(
+        "{api_base}/accounts/{account_id}/pages/projects/{}/deployments",
+        opts.project
+    );
+    let deploy_body = transport.send(
+        &HttpRequest {
+            method: Method::Post,
+            url: &deploy_url,
+            bearer_token: api_token,
+            content_type: Some(&multipart_ct),
+            body: &multipart_body,
+            user_agent: USER_AGENT,
+        },
+        "POST deployments",
+    )?;
+    json_check_success(&deploy_body, "POST deployments")?;
+
+    Ok(DeployReport {
+        project: opts.project.clone(),
+        branch: opts.branch.clone(),
+        dry_run: false,
+        total_files,
+        unique_assets,
+        uploaded_assets,
+        batch_count: batches.len(),
+        has_headers: bundle.headers_path.is_some(),
+        has_redirects: bundle.redirects_path.is_some(),
+        deployment_id: json_extract_string_field(&deploy_body, "id"),
+        deployment_url: json_extract_string_field(&deploy_body, "url"),
     })
 }
 
@@ -845,6 +948,7 @@ pub fn deploy_pages(opts: &DeployOptions) -> Result<DeployReport, SiteError> {
             "deploy requires non-empty '--project <name>'.".to_owned(),
         ));
     }
+    validate_url_path_segment(&opts.project, "--project").map_err(SiteError::CliUsage)?;
     if opts.branch.trim().is_empty() {
         return Err(SiteError::CliUsage(
             "deploy requires non-empty '--branch <name>'.".to_owned(),
@@ -892,140 +996,111 @@ pub fn deploy_pages(opts: &DeployOptions) -> Result<DeployReport, SiteError> {
         ));
     }
 
-    // Step 1: Acquire short-lived Pages upload JWT.
-    let token_url = format!(
-        "{CF_API_BASE}/accounts/{account_id}/pages/projects/{}/upload-token",
-        opts.project
-    );
-    let token_body = run_curl(&api_token, &[token_url], "GET upload-token")?;
-    json_check_success(&token_body, "GET upload-token")?;
-    let upload_jwt = json_extract_string_field(&token_body, "jwt").ok_or_else(|| {
-        SiteError::DeployFailure("GET upload-token response missing 'jwt' field.".to_owned())
-    })?;
-
-    // Step 2: Check which asset hashes are missing on Cloudflare's edge.
-    let check_payload = encode_hashes_json(all_hashes.iter().cloned());
-    let check_guard = TempFileGuard::create("check-missing", check_payload.as_bytes())?;
-    let check_url = format!("{CF_API_BASE}/pages/assets/check-missing");
-    let check_body = run_curl(
-        &upload_jwt,
-        &[
-            "-X".to_owned(),
-            "POST".to_owned(),
-            "-H".to_owned(),
-            "Content-Type: application/json".to_owned(),
-            "--data-binary".to_owned(),
-            format!("@{}", check_guard.path().display()),
-            check_url,
-        ],
-        "POST check-missing",
-    )?;
-    json_check_success(&check_body, "POST check-missing")?;
-    let missing_vec = json_extract_string_array(&check_body, "result")?;
-    let missing: BTreeSet<String> = missing_vec.into_iter().collect();
-
-    // Step 3: Upload missing assets in bounded JSON batches.
-    let batches = plan_upload_batches(&bundle.assets, &missing);
-    let mut uploaded_assets = 0usize;
-    let upload_url = format!("{CF_API_BASE}/pages/assets/upload");
-    for (idx, batch) in batches.iter().enumerate() {
-        let batch_json = encode_upload_batch_json(batch);
-        let batch_guard = TempFileGuard::create(&format!("upload-{idx}"), batch_json.as_bytes())?;
-        let upload_body = run_curl(
-            &upload_jwt,
-            &[
-                "-X".to_owned(),
-                "POST".to_owned(),
-                "-H".to_owned(),
-                "Content-Type: application/json".to_owned(),
-                "--data-binary".to_owned(),
-                format!("@{}", batch_guard.path().display()),
-                upload_url.clone(),
-            ],
-            "POST assets/upload",
-        )?;
-        json_check_success(&upload_body, "POST assets/upload")?;
-        uploaded_assets += batch.len();
-    }
-
-    // Step 4: Register all hashes in the project asset ledger.
-    let upsert_guard = TempFileGuard::create("upsert-hashes", check_payload.as_bytes())?;
-    let upsert_url = format!("{CF_API_BASE}/pages/assets/upsert-hashes");
-    let upsert_body = run_curl(
-        &upload_jwt,
-        &[
-            "-X".to_owned(),
-            "POST".to_owned(),
-            "-H".to_owned(),
-            "Content-Type: application/json".to_owned(),
-            "--data-binary".to_owned(),
-            format!("@{}", upsert_guard.path().display()),
-            upsert_url,
-        ],
-        "POST upsert-hashes",
-    )?;
-    json_check_success(&upsert_body, "POST upsert-hashes")?;
-
-    // Step 5: Create the Pages deployment with manifest and edge config files.
-    let manifest_json = encode_manifest_json(&bundle.manifest);
-    let manifest_guard = TempFileGuard::create("manifest", manifest_json.as_bytes())?;
-    let deploy_url = format!(
-        "{CF_API_BASE}/accounts/{account_id}/pages/projects/{}/deployments",
-        opts.project
-    );
-    let mut form_args = vec![
-        "-X".to_owned(),
-        "POST".to_owned(),
-        "-F".to_owned(),
-        format!(
-            "manifest=<{};type=application/json",
-            manifest_guard.path().display()
-        ),
-        "-F".to_owned(),
-        format!("branch={}", opts.branch),
-        "-F".to_owned(),
-        "commit_dirty=false".to_owned(),
-    ];
-    if let Some(sha) = &opts.commit_hash
-        && !sha.trim().is_empty()
-    {
-        form_args.push("-F".to_owned());
-        form_args.push(format!("commit_hash={}", sha.trim()));
-    }
-    if let Some(headers) = &bundle.headers_path {
-        form_args.push("-F".to_owned());
-        form_args.push(format!("_headers=@{};type=text/plain", headers.display()));
-    }
-    if let Some(redirects) = &bundle.redirects_path {
-        form_args.push("-F".to_owned());
-        form_args.push(format!(
-            "_redirects=@{};type=text/plain",
-            redirects.display()
-        ));
-    }
-    form_args.push(deploy_url);
-
-    let deploy_body = run_curl(&api_token, &form_args, "POST deployments")?;
-    json_check_success(&deploy_body, "POST deployments")?;
-
-    Ok(DeployReport {
-        project: opts.project.clone(),
-        branch: opts.branch.clone(),
-        dry_run: false,
-        total_files,
-        unique_assets,
-        uploaded_assets,
-        batch_count: batches.len(),
-        has_headers: bundle.headers_path.is_some(),
-        has_redirects: bundle.redirects_path.is_some(),
-        deployment_id: json_extract_string_field(&deploy_body, "id"),
-        deployment_url: json_extract_string_field(&deploy_body, "url"),
-    })
+    let client = HttpsClient::new().map_err(SiteError::DeployFailure)?;
+    deploy_pages_with_transport(
+        opts,
+        &bundle,
+        CF_API_BASE,
+        &api_token,
+        account_id.trim(),
+        &client,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::{parse_https_url, send_http1_over_stream};
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::thread;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    static TEST_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct LocalTcpTransport;
+
+    impl PagesTransport for LocalTcpTransport {
+        fn send(&self, req: &HttpRequest<'_>, context: &str) -> Result<String, SiteError> {
+            let parsed = parse_https_url(req.url).map_err(SiteError::DeployFailure)?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut stream = TcpStream::connect((parsed.host.as_str(), parsed.port))
+                .map_err(|e| SiteError::DeployFailure(format!("{context}: {e}")))?;
+            let resp = send_http1_over_stream(&mut stream, &parsed, req, deadline)
+                .map_err(SiteError::DeployFailure)?;
+            if !(200..=299).contains(&resp.status) {
+                let raw = String::from_utf8_lossy(&resp.body);
+                let redacted = crate::http::redact_secret(&raw, req.bearer_token);
+                return Err(SiteError::DeployFailure(format!(
+                    "{context} failed (HTTP {}): {redacted}",
+                    resp.status
+                )));
+            }
+            String::from_utf8(resp.body)
+                .map_err(|_| SiteError::DeployFailure(format!("{context}: non-UTF-8 body")))
+        }
+    }
+
+    fn spawn_mock_cf_server(
+        responses: Vec<String>,
+    ) -> Result<(u16, thread::JoinHandle<Vec<String>>), SiteError> {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| SiteError::DeployFailure(format!("bind failed: {e}")))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| SiteError::DeployFailure(format!("local_addr failed: {e}")))?
+            .port();
+        let handle = thread::spawn(move || {
+            let mut seen = Vec::new();
+            for body in responses {
+                let Ok((mut sock, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut req_buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut expected_total: Option<usize> = None;
+                while let Ok(n) = sock.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    req_buf.extend_from_slice(&chunk[..n]);
+                    if expected_total.is_none()
+                        && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        let head = String::from_utf8_lossy(&req_buf[..pos]);
+                        let cl = head
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    v.trim().parse::<usize>().ok()
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or(0);
+                        expected_total = Some(pos + 4 + cl);
+                    }
+                    if let Some(total) = expected_total
+                        && req_buf.len() >= total
+                    {
+                        break;
+                    }
+                }
+                seen.push(String::from_utf8_lossy(&req_buf).into_owned());
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes());
+                let _ = sock.flush();
+            }
+            seen
+        });
+        Ok((port, handle))
+    }
 
     fn to_hex(bytes: &[u8]) -> String {
         let mut out = String::with_capacity(bytes.len() * 2);
@@ -1099,7 +1174,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let seq = TEST_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
             "sn-site-deploy-{}-{nanos}-{seq}",
             std::process::id()
@@ -1122,5 +1197,114 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deploy_pages_five_step_flow_switches_tokens_and_encodes_multipart() -> Result<(), SiteError>
+    {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TEST_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-site-mock-cf-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("index.html"), b"<html>shulni</html>")?;
+        fs::write(
+            dir.join("_headers"),
+            b"/*\n  X-Content-Type-Options: nosniff\n",
+        )?;
+        fs::write(dir.join("_redirects"), b"/old /new 301\n")?;
+
+        let bundle = collect_deploy_bundle(&dir)?;
+        let only_hash = bundle
+            .assets
+            .keys()
+            .next()
+            .cloned()
+            .ok_or_else(|| SiteError::DeployFailure("missing asset hash".to_owned()))?;
+
+        let (port, handle) = spawn_mock_cf_server(vec![
+            r#"{"result":{"jwt":"upload-jwt-999"},"success":true,"errors":[]}"#.to_owned(),
+            format!(r#"{{"result":["{only_hash}"],"success":true,"errors":[]}}"#),
+            r#"{"result":null,"success":true,"errors":[]}"#.to_owned(),
+            r#"{"result":null,"success":true,"errors":[]}"#.to_owned(),
+            r#"{"result":{"id":"dep-42","url":"https://dep-42.shulni.pages.dev"},"success":true,"errors":[]}"#.to_owned(),
+        ])?;
+
+        let opts = DeployOptions {
+            dir: dir.clone(),
+            project: "shulni-dev".to_owned(),
+            branch: "main".to_owned(),
+            account_id: Some("acct123".to_owned()),
+            commit_hash: Some("deadbeef".to_owned()),
+            dry_run: false,
+        };
+        let api_base = format!("https://127.0.0.1:{port}/client/v4");
+        let report = deploy_pages_with_transport(
+            &opts,
+            &bundle,
+            &api_base,
+            "api-tok-111",
+            "acct123",
+            &LocalTcpTransport,
+        )?;
+        assert_eq!(report.uploaded_assets, 1);
+        assert_eq!(report.batch_count, 1);
+        assert!(report.has_headers);
+        assert!(report.has_redirects);
+        assert_eq!(report.deployment_id.as_deref(), Some("dep-42"));
+        assert_eq!(
+            report.deployment_url.as_deref(),
+            Some("https://dep-42.shulni.pages.dev")
+        );
+
+        let seen = handle
+            .join()
+            .map_err(|_| SiteError::DeployFailure("mock server panicked".to_owned()))?;
+        assert_eq!(seen.len(), 5);
+        assert!(seen[0].starts_with(
+            "GET /client/v4/accounts/acct123/pages/projects/shulni-dev/upload-token HTTP/1.1"
+        ));
+        assert!(seen[0].contains("Authorization: Bearer api-tok-111\r\n"));
+        assert!(seen[1].starts_with("POST /client/v4/pages/assets/check-missing HTTP/1.1"));
+        assert!(seen[1].contains("Authorization: Bearer upload-jwt-999\r\n"));
+        assert!(seen[2].starts_with("POST /client/v4/pages/assets/upload HTTP/1.1"));
+        assert!(seen[2].contains("Authorization: Bearer upload-jwt-999\r\n"));
+        assert!(seen[3].starts_with("POST /client/v4/pages/assets/upsert-hashes HTTP/1.1"));
+        assert!(seen[3].contains("Authorization: Bearer upload-jwt-999\r\n"));
+        assert!(seen[4].starts_with(
+            "POST /client/v4/accounts/acct123/pages/projects/shulni-dev/deployments HTTP/1.1"
+        ));
+        assert!(seen[4].contains("Authorization: Bearer api-tok-111\r\n"));
+        assert!(seen[4].contains("multipart/form-data; boundary="));
+        assert!(seen[4].contains("name=\"manifest\"\r\nContent-Type: application/json\r\n\r\n"));
+        assert!(seen[4].contains("name=\"branch\"\r\n\r\nmain\r\n"));
+        assert!(seen[4].contains("name=\"commit_dirty\"\r\n\r\nfalse\r\n"));
+        assert!(seen[4].contains("name=\"commit_hash\"\r\n\r\ndeadbeef\r\n"));
+        assert!(seen[4].contains("name=\"_headers\"; filename=\"_headers\""));
+        assert!(seen[4].contains("name=\"_redirects\"; filename=\"_redirects\""));
+
+        let bad_opts = DeployOptions {
+            project: "../evil".to_owned(),
+            ..opts
+        };
+        assert!(
+            deploy_pages_with_transport(
+                &bad_opts,
+                &bundle,
+                &api_base,
+                "api-tok-111",
+                "acct123",
+                &LocalTcpTransport,
+            )
+            .is_err()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

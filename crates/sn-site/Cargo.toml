@@ -16,6 +16,8 @@ description = "Pure-Rust zero-JS static site generator for Shulni (shulni.dev)."
 srx-sn = { path = "../srx-sn", version = "0.0.1" }
 pulldown-cmark = { version = "0.13.0", default-features = false }
 flate2 = { version = "1.1.0", default-features = false, features = ["rust_backend"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
 
 [lints.rust]
 unsafe_code = "forbid"
