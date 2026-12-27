@@ -1154,7 +1154,7 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
 {classic_drill_html}\n\
 </div>\n\
 <section class=\"trinity-arcades\">\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA ARCADES</div><h2>Play Across All Three Repositories</h2></div></div>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH VYUHA ARCADES</div><h2>Play Across All Four Repositories</h2></div></div>\n\
 <div class=\"grid grid-2\">\n\
 <a class=\"card-link\" href=\"https://sharbh.dev/learn/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">SHARBH ADE &middot; sr / srx</div><h3>6 Sharbh ADE Games</h3><p class=\"muted\">Play CEDAR: BREACH, UNDO: REWIND, TOKENS: CRUSH, LATTICE: TRISHULA, SWARM: REFINERY, and VOICE: GUARD.</p></div><span class=\"card-foot\">sharbh.dev/learn/play/</span></a>\n\
 <a class=\"card-link\" href=\"https://prangri.dev/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI TOOLKIT &middot; pn</div><h3>6 Prangri Toolkit Games</h3><p class=\"muted\">Play CAPSULE: OCCLUDE, TILE: PACER, PALETTE: G13, SEAM: FAILOVER, GLYPH: ATLAS, and FOCUS: LOCK.</p></div><span class=\"card-foot\">prangri.dev/play/</span></a>\n\
@@ -2447,7 +2447,7 @@ fn render_reference_page(data: &SiteData, resolver: &UrlResolver) -> String {
 
 fn render_trika_cross_links() -> &'static str {
     "<section id=\"trika-portals\">\n\
-<h2>Trika Reference and Search Portals</h2>\n\
+<h2>Vyuha Reference and Search Portals</h2>\n\
 <ul>\n\
 <li><a href=\"https://sharbh.dev/reference/\" rel=\"noopener noreferrer\">Sharbh Reference</a> &middot; <a href=\"https://sharbh.dev/docs/search/\" rel=\"noopener noreferrer\">Sharbh Search</a></li>\n\
 <li><a href=\"https://prangri.dev/reference/\" rel=\"noopener noreferrer\">Prangri Reference</a> &middot; <a href=\"https://prangri.dev/docs/search/\" rel=\"noopener noreferrer\">Prangri Search</a></li>\n\
@@ -3331,7 +3331,7 @@ fn render_learn_hub(
 </div>\n\
 </section>\n\
 <section class=\"trinity-arcades\">\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA ARCADES</div><h2>Play Across All Three Repositories</h2></div></div>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH VYUHA ARCADES</div><h2>Play Across All Four Repositories</h2></div></div>\n\
 <div class=\"grid grid-2\">\n\
 <a class=\"card-link\" href=\"https://sharbh.dev/learn/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">SHARBH ADE &middot; sr / srx</div><h3>6 Sharbh ADE Games</h3><p class=\"muted\">Play CEDAR: BREACH, UNDO: REWIND, TOKENS: CRUSH, LATTICE: TRISHULA, SWARM: REFINERY, and VOICE: GUARD.</p></div><span class=\"card-foot\">sharbh.dev/learn/play/</span></a>\n\
 <a class=\"card-link\" href=\"https://prangri.dev/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI TOOLKIT &middot; pn</div><h3>6 Prangri Toolkit Games</h3><p class=\"muted\">Play CAPSULE: OCCLUDE, TILE: PACER, PALETTE: G13, SEAM: FAILOVER, GLYPH: ATLAS, and FOCUS: LOCK.</p></div><span class=\"card-foot\">prangri.dev/play/</span></a>\n\
