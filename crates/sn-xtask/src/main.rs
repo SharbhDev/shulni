@@ -71,6 +71,25 @@ fn reject_extra_args(cmd: &str, extra: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn parse_min_os_value(val: &str) -> Result<usize, String> {
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "Invalid `--min-os` value '{}' (expected positive integer).",
+            sanitize_err_token(val)
+        ));
+    }
+    let parsed = val.parse::<usize>().map_err(|_| {
+        format!(
+            "Invalid `--min-os` value '{}' (expected positive integer).",
+            sanitize_err_token(val)
+        )
+    })?;
+    if parsed == 0 {
+        return Err("`--min-os` must be at least 1.".to_owned());
+    }
+    Ok(parsed)
+}
+
 fn parse_gates_bootstrap_receipts(args: &[String]) -> Result<CliAction<'_>, String> {
     let mut dir: Option<String> = None;
     let mut min_os: Option<usize> = None;
@@ -88,17 +107,18 @@ fn parse_gates_bootstrap_receipts(args: &[String]) -> Result<CliAction<'_>, Stri
                     "Missing value for `--min-os` in `gates check-bootstrap-receipts`.".to_owned(),
                 );
             };
-            let parsed = val.parse::<usize>().map_err(|_| {
-                format!(
-                    "Invalid `--min-os` value '{}' (expected positive integer).",
-                    sanitize_err_token(val)
-                )
-            })?;
-            if parsed == 0 {
-                return Err("`--min-os` must be at least 1.".to_owned());
-            }
-            min_os = Some(parsed);
+            min_os = Some(parse_min_os_value(val)?);
             i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--min-os=") {
+            if min_os.is_some() {
+                return Err(
+                    "Duplicate `--min-os` flag for `gates check-bootstrap-receipts`.".to_owned(),
+                );
+            }
+            min_os = Some(parse_min_os_value(val)?);
+            i += 1;
             continue;
         }
         if arg.starts_with('-') {
@@ -113,7 +133,11 @@ fn parse_gates_bootstrap_receipts(args: &[String]) -> Result<CliAction<'_>, Stri
                 sanitize_err_token(arg)
             ));
         }
-        if arg.trim().is_empty() || arg.contains('\0') {
+        if arg.trim().is_empty()
+            || arg
+                .chars()
+                .any(|c| c.is_control() || is_invisible_or_bidi(c))
+        {
             return Err(
                 "Invalid receipts directory path for `gates check-bootstrap-receipts`.".to_owned(),
             );
@@ -527,5 +551,45 @@ mod tests {
         assert!(!err.contains('\u{202E}'));
         assert!(err.contains("\\u{001B}"));
         assert!(err.contains("\\u{202E}"));
+    }
+
+    #[test]
+    fn bootstrap_receipts_cli_supports_equals_and_rejects_signed_or_bidi_args() {
+        assert_eq!(
+            parse_cli_args(&s(&[
+                "gates",
+                "check-bootstrap-receipts",
+                "target/receipts",
+                "--min-os=2"
+            ])),
+            Ok(CliAction::GatesCheckBootstrapReceipts {
+                dir: "target/receipts".to_owned(),
+                min_os: 2
+            })
+        );
+        assert!(
+            parse_cli_args(&s(&[
+                "gates",
+                "check-bootstrap-receipts",
+                "dir",
+                "--min-os=+1"
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_cli_args(&s(&[
+                "gates",
+                "check-bootstrap-receipts",
+                "dir",
+                "--min-os=2",
+                "--min-os",
+                "1"
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_cli_args(&s(&["gates", "check-bootstrap-receipts", "bad\u{202E}dir"])).is_err()
+        );
+        assert!(parse_cli_args(&s(&["gates", "check-bootstrap-receipts", "bad\ndir"])).is_err());
     }
 }

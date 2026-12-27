@@ -20,6 +20,66 @@ fn is_real_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
 }
 
+fn is_forbidden_text_char(ch: char) -> bool {
+    (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn is_safe_receipt_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
+fn is_safe_repo_evidence_path(repo_root: &Path, rel: &str) -> bool {
+    use std::path::Component;
+
+    if rel.is_empty() || rel.chars().any(is_forbidden_text_char) {
+        return false;
+    }
+    let rel_path = Path::new(rel);
+    if rel_path.is_absolute() {
+        return false;
+    }
+    let mut parts = Vec::new();
+    for comp in rel_path.components() {
+        match comp {
+            Component::Normal(seg) => parts.push(seg),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    if parts.is_empty() {
+        return false;
+    }
+    let mut cur = repo_root.to_path_buf();
+    let last_idx = parts.len() - 1;
+    for (idx, seg) in parts.into_iter().enumerate() {
+        cur.push(seg);
+        let Ok(meta) = fs::symlink_metadata(&cur) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() {
+            return false;
+        }
+        if idx < last_idx && !meta.file_type().is_dir() {
+            return false;
+        }
+    }
+    true
+}
+
 fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -39,6 +99,16 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, Strin
     let fmeta = file.metadata().map_err(|e| e.to_string())?;
     if !fmeta.file_type().is_file() {
         return Err(format!("path '{}' is not a regular file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != fmeta.dev() || meta.ino() != fmeta.ino() {
+            return Err(format!(
+                "path '{}' changed during open (TOCTOU rejected)",
+                path.display()
+            ));
+        }
     }
     if fmeta.len() > max_bytes {
         return Err(format!(
@@ -285,7 +355,7 @@ fn inspect_gates(raw: &str, repo_root: &Path) -> (usize, usize, Vec<String>, Vec
             let ev = val.trim().trim_matches('"').trim_matches('\'');
             if !ev.starts_with("http://") && !ev.starts_with("https://") {
                 let rel = ev.split(" (").next().unwrap_or(ev).trim();
-                if !rel.is_empty() && !repo_root.join(rel).exists() {
+                if !rel.is_empty() && !is_safe_repo_evidence_path(repo_root, rel) {
                     missing_evidence.push(rel.to_owned());
                 }
             }
@@ -320,6 +390,12 @@ fn is_bootstrap_receipt_name(path: &Path) -> bool {
 }
 
 fn parse_bootstrap_receipt(path: &Path, raw: &str) -> Result<BootstrapReceipt, String> {
+    if raw.chars().any(is_forbidden_text_char) {
+        return Err(format!(
+            "Bootstrap receipt {} contains forbidden control or invisible/BiDi character.",
+            path.display()
+        ));
+    }
     let mut schema_version: Option<String> = None;
     let mut os: Option<String> = None;
     let mut arch: Option<String> = None;
@@ -379,6 +455,15 @@ fn parse_bootstrap_receipt(path: &Path, raw: &str) -> Result<BootstrapReceipt, S
     }
     let os = os.ok_or_else(|| format!("Missing 'os' in {}.", path.display()))?;
     let arch = arch.ok_or_else(|| format!("Missing 'arch' in {}.", path.display()))?;
+    if !is_safe_receipt_token(&os) {
+        return Err(format!("Invalid 'os' token '{os}' in {}.", path.display()));
+    }
+    if !is_safe_receipt_token(&arch) {
+        return Err(format!(
+            "Invalid 'arch' token '{arch}' in {}.",
+            path.display()
+        ));
+    }
     let stage2b_sha256 =
         stage2b_sha256.ok_or_else(|| format!("Missing 'stage2b_sha256' in {}.", path.display()))?;
     let stage2c_sha256 =
@@ -441,9 +526,13 @@ fn collect_bootstrap_receipt_paths(dir: &Path) -> Result<Vec<std::path::PathBuf>
         let meta = fs::symlink_metadata(&path)
             .map_err(|e| format!("Failed to stat {}: {e}", path.display()))?;
         if meta.file_type().is_symlink() {
-            if is_bootstrap_receipt_name(&path) {
+            let is_bootstrap_entry = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.starts_with("bootstrap-"));
+            if is_bootstrap_entry {
                 return Err(format!(
-                    "Refusing symlink bootstrap receipt: {}.",
+                    "Refusing symlink bootstrap entry: {}.",
                     path.display()
                 ));
             }
@@ -767,6 +856,102 @@ mod zero_entitlement_tests {
             let target = dir.join("bootstrap-Linux.txt");
             symlink(&target, sym_dir.join("bootstrap-Linux.txt"))?;
             assert!(check_bootstrap_receipts(&sym_dir, 1).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn inspect_gates_rejects_absolute_traversal_and_symlink_evidence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::inspect_gates;
+
+        let dir = std::env::temp_dir().join(format!(
+            "sn-gates-ev-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        fs::create_dir_all(dir.join("ok_dir"))?;
+        fs::write(dir.join("ok_dir/file.txt"), "ok\n")?;
+
+        let raw_abs = "gates:\n  - id: G0\n    status: \"pass\"\n    evidence: \"/etc/passwd\"\n";
+        let (_, _, _, miss_abs) = inspect_gates(raw_abs, &dir);
+        assert_eq!(miss_abs, vec!["/etc/passwd"]);
+
+        let raw_trav = "gates:\n  - id: G0\n    status: \"pass\"\n    evidence: \"ok_dir/../ok_dir/file.txt\"\n";
+        let (_, _, _, miss_trav) = inspect_gates(raw_trav, &dir);
+        assert_eq!(miss_trav, vec!["ok_dir/../ok_dir/file.txt"]);
+
+        let raw_ok =
+            "gates:\n  - id: G0\n    status: \"pass\"\n    evidence: \"ok_dir/file.txt\"\n";
+        let (_, _, _, miss_ok) = inspect_gates(raw_ok, &dir);
+        assert!(miss_ok.is_empty());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(dir.join("ok_dir/file.txt"), dir.join("ev_link.txt"))?;
+            let raw_sym =
+                "gates:\n  - id: G0\n    status: \"pass\"\n    evidence: \"ev_link.txt\"\n";
+            let (_, _, _, miss_sym) = inspect_gates(raw_sym, &dir);
+            assert_eq!(miss_sym, vec!["ev_link.txt"]);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn check_bootstrap_receipts_rejects_bad_os_arch_tokens_and_symlink_dirs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::check_bootstrap_receipts;
+
+        let dir = std::env::temp_dir().join(format!(
+            "sn-bootstrap-hard-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        fs::create_dir_all(&dir)?;
+
+        let sha_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let sha_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+        let bad_os_dir = dir.join("bad_os");
+        fs::create_dir_all(&bad_os_dir)?;
+        fs::write(
+            bad_os_dir.join("bootstrap-Linux.txt"),
+            format!(
+                "schema_version=1\nos=Linux\narch=x86_64\nstage2b_sha256={sha_a}\nstage2c_sha256={sha_a}\nunscaled_2a_sha256={sha_b}\nunscaled_2b_sha256={sha_b}\n"
+            ),
+        )?;
+        assert!(check_bootstrap_receipts(&bad_os_dir, 1).is_err());
+
+        let bidi_dir = dir.join("bidi");
+        fs::create_dir_all(&bidi_dir)?;
+        fs::write(
+            bidi_dir.join("bootstrap-Linux.txt"),
+            format!(
+                "schema_version=1\nos=linux\narch=x86_64\u{202E}\nstage2b_sha256={sha_a}\nstage2c_sha256={sha_a}\nunscaled_2a_sha256={sha_b}\nunscaled_2b_sha256={sha_b}\n"
+            ),
+        )?;
+        assert!(check_bootstrap_receipts(&bidi_dir, 1).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = dir.join("outside");
+            fs::create_dir_all(&outside)?;
+            fs::write(
+                outside.join("bootstrap-Linux.txt"),
+                format!(
+                    "schema_version=1\nos=linux\narch=x86_64\nstage2b_sha256={sha_a}\nstage2c_sha256={sha_a}\nunscaled_2a_sha256={sha_b}\nunscaled_2b_sha256={sha_b}\n"
+                ),
+            )?;
+            let sym_root = dir.join("sym_root");
+            fs::create_dir_all(&sym_root)?;
+            symlink(&outside, sym_root.join("bootstrap-Linux"))?;
+            assert!(check_bootstrap_receipts(&sym_root, 1).is_err());
         }
 
         let _ = fs::remove_dir_all(&dir);
