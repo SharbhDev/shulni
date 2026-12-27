@@ -195,15 +195,15 @@ const BANNED_CONTRACTIONS: &[&str] = &[
 const BANNED_DRIFT_PHRASES: &[(&str, &str)] = &[
     (
         "Pure-Rust display IR",
-        "Prangri targets Shulni (.sn) exclusively per ADR-0003.",
+        "Prangri targets Shulni exclusively per ADR-0003.",
     ),
     (
         "pure-Rust GPU GUI toolkit",
-        "Prangri targets Shulni (.sn) exclusively per ADR-0003.",
+        "Prangri targets Shulni exclusively per ADR-0003.",
     ),
     (
         "pure-Rust GPU and low-memory",
-        "Prangri targets Shulni (.sn) exclusively per ADR-0003.",
+        "Prangri targets Shulni exclusively per ADR-0003.",
     ),
 ];
 
@@ -1385,7 +1385,7 @@ mod tests {
     use super::*;
 
     const SAMPLE_MSG: &str = r#"canonical_url: "https://shulni.dev"
-title: "Shulni (.sn) — Explicit Systems and UI Language"
+title: "Shulni — Explicit Systems and UI Programming Language"
 meta_description: "Meta."
 github_description: "GH."
 hero_eyebrow: "EYEBROW"
@@ -1436,7 +1436,7 @@ owner: "brand/narrative.yaml"
 standard: "ASD-STE100 Issue 9"
 site:
   canonical_url: "https://shulni.dev"
-  title: "Shulni (.sn) — Explicit Systems and UI Language"
+  title: "Shulni — Explicit Systems and UI Programming Language"
   meta_description: "Meta."
   github_description: "GH."
   hero_eyebrow: "EYEBROW"

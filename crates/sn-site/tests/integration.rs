@@ -175,7 +175,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "index.html missing cache-busted og:image URL"
     );
     assert!(
-        home_html.contains("<title>Shulni (.sn) — Explicit Systems and UI Language</title>"),
+        home_html.contains("<title>Shulni — Explicit Systems and UI Programming Language</title>"),
         "index.html missing exact canonical <title>"
     );
     assert!(

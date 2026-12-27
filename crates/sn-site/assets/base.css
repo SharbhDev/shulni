@@ -8,11 +8,8 @@
   initial-value: 0deg;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  @view-transition { navigation: auto; }
-}
-
 :root {
+  color-scheme: light dark;
   --sn-font-sans: "Sharbh Nerd Font", "SF Pro Display", "Segoe UI Variable", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --sn-font-mono: "Sharbh Mono Nerd Font", "Sharbh Symbols Nerd Font", ui-monospace, "SF Mono", "JetBrains Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --sn-ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -182,7 +179,19 @@ body {
   #pipe-src:checked ~ .pipe-controls label[for="pipe-src"],
   #pipe-ir:checked ~ .pipe-controls label[for="pipe-ir"],
   #pipe-c11:checked ~ .pipe-controls label[for="pipe-c11"],
-  #pipe-cas:checked ~ .pipe-controls label[for="pipe-cas"] {
+  #pipe-cas:checked ~ .pipe-controls label[for="pipe-cas"],
+  :root:has(#sn-mode-light:checked) .mode-opt[for="sn-mode-light"],
+  :root:has(#sn-mode-auto:checked) .mode-opt[for="sn-mode-auto"],
+  :root:has(#sn-mode-dark:checked) .mode-opt[for="sn-mode-dark"],
+  :root:has(#density-compact:checked) .density-opt[for="density-compact"],
+  :root:has(#density-normal:checked) .density-opt[for="density-normal"],
+  :root:has(#density-comfortable:checked) .density-opt[for="density-comfortable"],
+  :root:has(#morph-f0:checked) .morph-opt[for="morph-f0"],
+  :root:has(#morph-f1:checked) .morph-opt[for="morph-f1"],
+  :root:has(#morph-f2:checked) .morph-opt[for="morph-f2"],
+  :root:has(#morph-f3:checked) .morph-opt[for="morph-f3"],
+  :root:has(#morph-f4:checked) .morph-opt[for="morph-f4"],
+  :root:has(#morph-f5:checked) .morph-opt[for="morph-f5"] {
     background: Highlight; color: HighlightText; border-color: Highlight; forced-color-adjust: none;
   }
 }
@@ -416,6 +425,7 @@ strong { color: var(--sn-ink); }
   text-align: center; display: flex; flex-direction: column; align-items: center;
   padding: clamp(2rem, 4.5vw, 3.2rem) 0 clamp(1.6rem, 3vw, 2.5rem);
 }
+.hero-center > * { max-width: 100%; min-width: 0; }
 .hero-center h1 { max-width: 19ch; font-size: clamp(2.35rem, 5.2vw, 4.2rem); }
 .hero-center .lead { margin: 0 auto 1.35rem; }
 .hero-center .btn-row { justify-content: center; margin-bottom: 2rem; }
@@ -1126,6 +1136,20 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
   :root:has(#morph-f3:checked) .card-link,
   :root:has(#morph-f3:checked) .stage-card { box-shadow: none; border-color: var(--sn-border-strong); }
 }
+@media (prefers-contrast: more) {
+  .bar-fill, .pipe-pkt, .read-progress { animation: none !important; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :is(.site-header::before, [popover]::backdrop, .stage-card) {
+    background: var(--sn-panel) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+main :is(.nx-bento-card, .nx-step-pane, .nx-island-stage) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 
 /* F0 Terminal Wireframe: 0 px corners, monospace, dashed borders, zero backdrop/motion */
 :root:has(#morph-f0:checked) {
@@ -1176,6 +1200,7 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 :root:has(#morph-f1:checked) .page-backdrop,
 :root:has(#morph-f1:checked) .read-progress,
 :root:has(#morph-f1:checked) .forge-beam::before { display: none; animation: none; }
+:root:has(#morph-f1:checked) :is(.bar-fill, .pipe-pkt, .read-progress) { animation: none !important; }
 :root:has(#morph-f1:checked) .site-header::before { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--sn-band); }
 :root:has(#morph-f1:checked) .card,
 :root:has(#morph-f1:checked) .card-link,
@@ -1195,6 +1220,7 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 :root:has(#morph-f2:checked) .page-backdrop,
 :root:has(#morph-f2:checked) .page-backdrop::before,
 :root:has(#morph-f2:checked) .forge-beam::before { display: none; animation: none; }
+:root:has(#morph-f2:checked) :is(.bar-fill, .pipe-pkt, .read-progress) { animation: none !important; }
 :root:has(#morph-f2:checked) .site-header,
 :root:has(#morph-f2:checked) .header-inner { min-height: 54px; }
 :root:has(#morph-f2:checked) .site-header::before { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--sn-bg); }
@@ -1230,43 +1256,36 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
     -webkit-backdrop-filter: blur(24px) saturate(190%); backdrop-filter: blur(24px) saturate(190%);
     background: color-mix(in srgb, var(--sn-header-bg) 72%, transparent);
   }
-  :root:has(#morph-f4:checked) .card,
-  :root:has(#morph-f4:checked) .card-link,
-  :root:has(#morph-f4:checked) .stage-card,
-  :root:has(#morph-f5:checked) .card,
-  :root:has(#morph-f5:checked) .card-link,
-  :root:has(#morph-f5:checked) .stage-card {
+  :root:has(#morph-f4:checked) .stage-card {
     -webkit-backdrop-filter: blur(14px) saturate(150%); backdrop-filter: blur(14px) saturate(150%);
   }
-  :root:has(#morph-f5:checked) .card,
-  :root:has(#morph-f5:checked) .card-link,
   :root:has(#morph-f5:checked) .stage-card {
     -webkit-backdrop-filter: blur(20px) saturate(185%); backdrop-filter: blur(20px) saturate(185%);
   }
 }
 :root:has(#morph-f4:checked) .site-header,
 :root:has(#morph-f5:checked) .site-header { border-bottom: 1px solid var(--sn-border-strong); }
-:root:has(#morph-f4:checked) .card,
-:root:has(#morph-f4:checked) .card-link,
 :root:has(#morph-f4:checked) .stage-card,
-:root:has(#morph-f5:checked) .card,
-:root:has(#morph-f5:checked) .card-link,
 :root:has(#morph-f5:checked) .stage-card {
   background: color-mix(in srgb, var(--sn-panel) 84%, transparent);
   border-color: var(--sn-border-strong);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), var(--sn-shadow-lg), 0 0 38px -14px var(--sn-accent-glow);
+  box-shadow: inset 0 1px 0 var(--sn-specular), var(--sn-shadow-lg), 0 0 38px -14px var(--sn-accent-glow);
 }
-:root:has(#morph-f5:checked) .card,
-:root:has(#morph-f5:checked) .card-link,
-:root:has(#morph-f5:checked) .stage-card {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30), var(--sn-shadow-lg), 0 0 54px -10px var(--sn-accent-glow);
+:root:has(#morph-f4:checked) :is(.card, .card-link),
+:root:has(#morph-f5:checked) :is(.card, .card-link) {
+  background: var(--sn-panel);
+  border-color: var(--sn-border-strong);
+  box-shadow: inset 0 1px 0 var(--sn-specular), var(--sn-shadow-lg), 0 0 38px -14px var(--sn-accent-glow);
+}
+:root:has(#morph-f5:checked) :is(.card, .card-link, .stage-card) {
+  box-shadow: inset 0 1px 0 var(--sn-specular), var(--sn-shadow-lg), 0 0 54px -10px var(--sn-accent-glow);
 }
 :root:has(#morph-f4:checked) .card:hover,
 :root:has(#morph-f4:checked) .card-link:hover,
 :root:has(#morph-f5:checked) .card:hover,
 :root:has(#morph-f5:checked) .card-link:hover {
   transform: translateY(-5px) scale(1.01);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), var(--sn-shadow-glow), 0 22px 48px -16px var(--sn-accent-glow);
+  box-shadow: inset 0 1px 0 var(--sn-specular), var(--sn-shadow-glow), 0 22px 48px -16px var(--sn-accent-glow);
 }
 :root:has(#morph-f4:checked) .forge-beam,
 :root:has(#morph-f5:checked) .forge-beam { box-shadow: var(--sn-shadow-lg), 0 0 46px -14px var(--sn-accent-glow); }
@@ -1286,7 +1305,7 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 :root:has(#morph-f4:checked) .badge-pill,
 :root:has(#morph-f5:checked) .status-pill,
 :root:has(#morph-f5:checked) .badge-pill {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 16px -6px var(--sn-accent-glow);
+  box-shadow: inset 0 1px 0 var(--sn-specular), 0 0 16px -6px var(--sn-accent-glow);
 }
 :root:has(#morph-f4:checked) .morph-trigger,
 :root:has(#morph-f5:checked) .morph-trigger {

@@ -16,6 +16,7 @@ enum CliAction<'a> {
     GatesCheck,
     GatesCheckBootstrapReceipts { dir: String, min_os: usize },
     SiteCheck,
+    SiteSync(&'a [String]),
     Release(&'a [String]),
     SnDiff(&'a [String]),
     Verify(&'a [String]),
@@ -235,11 +236,12 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction<'_>, String> {
                 reject_extra_args("site check", &rest[1..])?;
                 Ok(CliAction::SiteCheck)
             }
+            Some("sync") => Ok(CliAction::SiteSync(&rest[1..])),
             Some(other) => Err(format!(
                 "Unknown site subcommand: '{}'.",
                 sanitize_err_token(other)
             )),
-            None => Err("Missing site subcommand (expected `check`).".to_owned()),
+            None => Err("Missing site subcommand (expected `check` or `sync`).".to_owned()),
         },
         "release" => Ok(CliAction::Release(rest)),
         "sn-diff" => Ok(CliAction::SnDiff(rest)),
@@ -316,6 +318,9 @@ fn print_usage() {
         "  site check              Verify sn-site dual-target static builds (website and gh-pages)"
     );
     println!(
+        "  site sync [--check]     Sync docs and plan, then build and verify website and gh-pages"
+    );
+    println!(
         "  release <subcmd>        Build, smoke-test, assemble, and verify Shulni release bundles"
     );
     println!("  sn-diff [flags]         Run stateless host C11 + UBSan differential equivalence");
@@ -370,6 +375,7 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         CliAction::SiteCheck => sn_xtask::site::check(&root),
+        CliAction::SiteSync(sub) => sn_xtask::site::sync(&root, sub),
         CliAction::Release(sub) => sn_xtask::release::run(&root, sub),
         CliAction::SnDiff(sub) => sn_xtask::sn_diff::run(&root, sub),
         CliAction::Verify(sub) => sn_xtask::verify::run(&root, sub),

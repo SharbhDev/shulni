@@ -4,16 +4,16 @@ standard: "ASD-STE100 Issue 9"
 
 site:
   canonical_url: "https://shulni.dev"
-  title: "Shulni (.sn) — Explicit Systems and UI Language"
-  meta_description: "Shulni (.sn) compiles explicit effects and lexical arenas to ISO C11 and WASI 0.3 for constrained boards, MCUs, Prangri UIs, and local AI."
-  github_description: "Shulni (.sn) compiles explicit effects and lexical arenas to ISO C11 and WASI 0.3 for constrained boards, MCUs, Prangri UIs, and local AI. Apache-2.0."
-  hero_eyebrow: "SHULNI (.SN) · SYSTEMS AND UI LANGUAGE"
+  title: "Shulni — Explicit Systems and UI Programming Language"
+  meta_description: "Shulni is a programming language with explicit effects and lexical arenas that compiles to ISO C11 and WASI 0.3 for boards, MCUs, Prangri UIs, and local AI."
+  github_description: "Shulni is a programming language with explicit effects and lexical arenas that compiles to ISO C11 and WASI 0.3 for constrained boards, MCUs, Prangri UIs, and local AI. Apache-2.0."
+  hero_eyebrow: "SHULNI · SYSTEMS AND UI PROGRAMMING LANGUAGE"
   backends: "ISO C11 · WASI 0.3"
 
 positioning:
   headline: "Explicit systems code with zero hidden state."
-  tagline: "Shulni (.sn) compiles explicit effects and lexical arenas to ISO C11 and WASI 0.3 for constrained boards, MCUs, Prangri UIs, and local AI."
-  subhead: "Shulni (.sn) replaces lifetimes and macros with lexical arenas and explicit effects. The compiler emits strict ISO C11 and WASI 0.3 with opaque secrets, contracts, and atomic function patches."
+  tagline: "Shulni is a programming language with explicit effects and lexical arenas that compiles to ISO C11 and WASI 0.3 for boards, MCUs, Prangri UIs, and local AI."
+  subhead: "Shulni replaces lifetimes and macros with lexical arenas and explicit effects. The compiler emits strict ISO C11 and WASI 0.3 with opaque secrets, contracts, and atomic function patches."
 
 maturity:
   stage: "pre_ga"
@@ -23,5 +23,5 @@ maturity:
 trinity:
   sharbh: "Sharbh runs local code agents across six native surfaces in five monotonic Rust layers with CoW worktrees, secret-injecting srx-proxy, Cedar policies, and instant /undo rollback."
   shulni: "Shulni compiles explicit effects, lexical arenas, opaque secrets, and contracts to strict ISO C11 and WASI 0.3 for constrained boards, MCUs, Prangri UIs, and local AI."
-  prangri: "Prangri builds security-hardened Apache-2.0 UI in Shulni (.sn) with F0-F5 Optical adaptive fidelity, 44-state contrast audits, and Safety Capsules behind StranglerSeam."
+  prangri: "Prangri builds security-hardened Apache-2.0 UI in Shulni with F0-F5 Optical adaptive fidelity, 44-state contrast audits, and Safety Capsules behind StranglerSeam."
   mandrh: "Mandrh isolates autonomous agents in hardware-verified compartments with a 12-op capability ABI, sealed Tier A/B fork_world(), zero-SSH hardened Linux UKI, and channel-bound attestation (ADR-0033)."

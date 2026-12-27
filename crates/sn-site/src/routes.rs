@@ -944,8 +944,8 @@ pub fn emit_site(
     if target == SiteTarget::Website {
         insert(
             "/investors/",
-            "Investors — Shulni (.sn)",
-            "Informational thesis for Shulni (.sn), the 10% gated Act-2 systems language under SharbhDev.",
+            "Investors — Shulni",
+            "Informational thesis for Shulni, the 10% gated Act-2 systems programming language under SharbhDev.",
             &render_investors_page(data, bundle, island_enabled, resolver),
         );
     }
@@ -1515,7 +1515,7 @@ fn render_home(
 <div class=\"stage-bar\">\
 <div class=\"stage-dots\"><span class=\"stage-dot stage-dot--a\"></span><span class=\"stage-dot stage-dot--b\"></span><span class=\"stage-dot stage-dot--c\"></span></div>\
 <div class=\"stage-tabs\">\
-<label class=\"stage-tab\" for=\"hs-1\">Source (.sn)</label>\
+<label class=\"stage-tab\" for=\"hs-1\">Shulni Source</label>\
 <label class=\"stage-tab\" for=\"hs-2\">edit-CAS Sidecar</label>\
 <label class=\"stage-tab\" for=\"hs-3\">Emitted ISO C11</label>\
 <label class=\"stage-tab\" for=\"hs-4\">Effect Row</label>\
@@ -1950,7 +1950,7 @@ fn render_investors_page(
             NxFlowNode {
                 id: "sn-if-1",
                 eyebrow: "01 Source",
-                title: "Shulni (.sn)",
+                title: "Shulni",
                 sub: "Explicit Effects",
                 tone: NxTone::Info,
             },
@@ -1984,7 +1984,7 @@ This page is not an offer or solicitation to sell securities. At <code>v{}</code
 Entity formation targets Pilot #1 LOI. Qualified legal counsel must review public investor text prior to any future offering.</div>\n\
 <section class=\"hero-center\">\n\
 <div class=\"hero-pills\"><span class=\"eyebrow\">SHARBH TRIKA &middot; ACT-2 LABS (10% GATED R&amp;D)</span><span class=\"status-pill status-pill--info\">v{} &middot; Apache-2.0</span></div>\n\
-<h1 class=\"gradient-text\">Shulni (.sn) Investor Brief</h1>\n\
+<h1 class=\"gradient-text\">Shulni Investor Brief</h1>\n\
 <p class=\"lead\">An explicit, memory-safe systems language built for strict ISO C11 and WASI 0.3 emission, gated behind public stop-loss rules with zero dependency edges into the primary Sharbh ADE.</p>\n\
 <div class=\"hero-pills\">\
 <span class=\"badge-pill\">v{}</span>\
@@ -2215,7 +2215,7 @@ fn render_wave_module_page(
 <input class=\"tab-radio\" type=\"radio\" name=\"wv\" id=\"wv-3\">\
 <input class=\"tab-radio\" type=\"radio\" name=\"wv\" id=\"wv-4\">\
 <div class=\"stage-bar\"><div class=\"stage-tabs\">\
-<label class=\"stage-tab\" for=\"wv-1\">Source (.sn)</label>\
+<label class=\"stage-tab\" for=\"wv-1\">Shulni Source</label>\
 <label class=\"stage-tab\" for=\"wv-2\">ISO C11 (.c)</label>\
 <label class=\"stage-tab\" for=\"wv-3\">ABI Header (.h)</label>\
 <label class=\"stage-tab\" for=\"wv-4\">Map &amp; Sidecar</label>\
@@ -2917,9 +2917,9 @@ fn render_studio_page(bundle: &WaveBundle, island_enabled: bool, resolver: &UrlR
 <option value=\"2\">edit-CAS Sidecar (YAML)</option>\
 <option value=\"3\">Summary (JSONL)</option>\
 <option value=\"4\">LSP Fix Plan (JSON)</option>\
-<option value=\"5\">Apply Mechanical Fixes (.sn)</option>\
+<option value=\"5\">Apply Mechanical Fixes (Shulni)</option>\
 </select></label>\n\
-<button type=\"button\" id=\"sn-run\" class=\"btn btn-primary\">Compile (.sn)</button>\n\
+<button type=\"button\" id=\"sn-run\" class=\"btn btn-primary\">Compile Shulni</button>\n\
 </div>\n\
 <label class=\"sn-studio-field\" for=\"sn-src\">Shulni Source (<code>studio.sn</code>)<textarea id=\"sn-src\" class=\"sn-studio-editor\" rows=\"11\" spellcheck=\"false\">{}</textarea></label>\n\
 </div>\n\
@@ -3802,7 +3802,7 @@ fn render_learn_katas(data: &SiteData, resolver: &UrlResolver) -> String {
 fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
     let m = &data.messaging;
     let mut s = format!(
-        "# Shulni (.sn)\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Runtime\nDocumentation and core routes run under script-src 'self' with only the SRI-pinned assets/prefs.js helper (<= 1 KiB gzip). /learn/studio/ and six arcade routes under /learn/ load SRI-pinned WASM on shulni.dev.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Five-Minute Quickstart]({})\n- [Onboarding Katas]({})\n- [Cookbook: Check and Emit]({})\n- [Troubleshooting Guide]({})\n- [Live Compiler Studio (WASM)]({})\n- [Morph Fidelity Showcase]({})\n- [Docs Hub]({})\n",
+        "# Shulni\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Runtime\nDocumentation and core routes run under script-src 'self' with only the SRI-pinned assets/prefs.js helper (<= 1 KiB gzip). /learn/studio/ and six arcade routes under /learn/ load SRI-pinned WASM on shulni.dev.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Five-Minute Quickstart]({})\n- [Onboarding Katas]({})\n- [Cookbook: Check and Emit]({})\n- [Troubleshooting Guide]({})\n- [Live Compiler Studio (WASM)]({})\n- [Morph Fidelity Showcase]({})\n- [Docs Hub]({})\n",
         m.meta_description,
         data.version,
         m.maturity,
@@ -3903,7 +3903,7 @@ fn json_ld_escape(input: &str) -> String {
 }
 
 fn render_home_json_ld(version: &str, canonical_home: &str) -> String {
-    let description = "Shulni (.sn) compiles explicit effects and lexical arenas to strict ISO C11 and WASI 0.3 for constrained boards, MCUs, Prangri UIs, and local AI.";
+    let description = "Shulni is a programming language with explicit effects and lexical arenas that compiles to strict ISO C11 and WASI 0.3 for constrained boards, MCUs, Prangri UIs, and local AI.";
     format!(
         "<script type=\"application/ld+json\">{{\"@context\":\"https://schema.org\",\"@type\":\"SoftwareApplication\",\"name\":\"Shulni\",\"applicationCategory\":\"DeveloperApplication\",\"softwareVersion\":\"{}\",\"license\":\"https://www.apache.org/licenses/LICENSE-2.0\",\"url\":\"{}\",\"codeRepository\":\"https://github.com/SharbhDev/shulni\",\"author\":{{\"@type\":\"Person\",\"name\":\"Sarvex Jatasra\"}},\"description\":\"{}\"}}</script>\n",
         json_ld_escape(version),
