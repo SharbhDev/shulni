@@ -35,6 +35,8 @@ Every command below runs locally with stable Rust `1.92.0+` and zero external to
 | [quickstart.md](./quickstart.md) | First-time contributors | Five-minute `srx-sn check`, stdlib verification, hooks, and AI rules. |
 | [cookbook-check.md](./cookbook-check.md) | First-time contributors | Format, check, emit C11, and validate docs offline. |
 | [cookbook-c11.md](./cookbook-c11.md) | Compiler and embedded engineers | Emit strict ISO C11 for `rp2350`, inspect ABI headers, and check katas. |
+| [cookbook-verify.md](./cookbook-verify.md) | All contributors | Validate `.srx/gates.yaml`, agent sync, docs checks, and all ten katas. |
+| [cookbook-wasm.md](./cookbook-wasm.md) | Runtime and web engineers | Check blood probe, SRAM budgets, katas, and static portal outputs. |
 | [troubleshooting.md](./troubleshooting.md) | All contributors | Four-part cards for compiler diagnostics and DCO hook failures. |
 | [intern.md](./intern.md) | New contributors | Repository layout, fork or worktree setup, first checks, and DCO commits. |
 | [developer.md](./developer.md) | Compiler and stdlib engineers | `srx-sn` pipeline, 3-Stratum rules, `edit-CAS`, C11 conformance, and `sn-site`. |

@@ -10,3 +10,13 @@ kata: 04-arena-budget|developer|intermediate|rustc_test|main.rs|enforces_rp2350_
 hint: 04-arena-budget|Use checked_add(used, req) and return None when the sum exceeds limit.
 kata: 05-edit-cas-lease|architect|intermediate|rustc_test|main.rs|rejects_stale_function_lease_and_applies_matching_patch|Verify edit-CAS Function Lease|Apply a patch only when expected_hash matches the active function digest.
 hint: 05-edit-cas-lease|Compare current_hash == expected_hash before returning Some(new_body).
+kata: 06-ct-zeroize|intern|beginner|rustc_test|main.rs|wipes_secret_buffer_bytes_to_zero|Zeroize Secret Buffers|Overwrite every byte of a mutable secret slice with zero in place.
+hint: 06-ct-zeroize|Loop over buf.iter_mut() and assign *slot = 0.
+kata: 07-wasm-pool|developer|intermediate|rustc_test|main.rs|reuses_released_scratch_local_before_allocating|Reuse WASM Scratch Locals|Pop freed scratch local indices before incrementing the next local counter.
+hint: 07-wasm-pool|Check free_list.pop() first and increment next_idx only when the free list is empty.
+kata: 08-enum-exhaust|developer|beginner|rustc_test|main.rs|rejects_missing_variant_in_exhaustive_match|Verify Exhaustive Enum Match|Require every declared enum variant to appear exactly once with no extra arms.
+hint: 08-enum-exhaust|Check arms.len() == variants.len() and that every variant occurs exactly once in arms.
+kata: 09-borrow-yield|architect|intermediate|rustc_test|main.rs|rejects_live_mutable_borrow_across_yield_point|Block Mutable Borrow Across Yield|Reject Yield whenever an active mutable borrow remains live (SN-MEM-02).
+hint: 09-borrow-yield|Return active_mut_borrows == 0 while allowing shared borrows.
+kata: 10-smt-timeout|architect|intermediate|rustc_test|main.rs|clamps_solver_timeout_and_fails_closed_on_unknown|Clamp SMT Timeout Fail-Closed|Clamp solver timeout to 1..=5000 ms and pass only when the result equals unsat.
+hint: 10-smt-timeout|Use timeout_ms.clamp(1, 5_000) and return result == "unsat".

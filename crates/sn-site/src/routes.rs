@@ -800,6 +800,52 @@ pub fn emit_site(
             &body,
         );
     }
+    if let Some(cookbook_md) = &data.cookbook_verify_md {
+        let rendered = render_markdown_doc(
+            cookbook_md,
+            &resolver.base_path,
+            Some("learn"),
+            &route_map,
+            &resolver.asset_versions,
+            &data.brand_dims,
+        );
+        let body = render_learn_doc_page(
+            "Cookbook: Verify",
+            "learn/cookbook-verify.md",
+            "Cookbook",
+            &rendered,
+            resolver,
+        );
+        insert(
+            "/learn/cookbook-verify/",
+            "Cookbook: Verify Gates and Katas",
+            "Validate gates, agent sync, docs checks, and all ten katas offline.",
+            &body,
+        );
+    }
+    if let Some(cookbook_md) = &data.cookbook_wasm_md {
+        let rendered = render_markdown_doc(
+            cookbook_md,
+            &resolver.base_path,
+            Some("learn"),
+            &route_map,
+            &resolver.asset_versions,
+            &data.brand_dims,
+        );
+        let body = render_learn_doc_page(
+            "Cookbook: WASM",
+            "learn/cookbook-wasm.md",
+            "Cookbook",
+            &rendered,
+            resolver,
+        );
+        insert(
+            "/learn/cookbook-wasm/",
+            "Cookbook: Blood Probe and Site",
+            "Check blood probe, static SRAM budgets, katas, and site outputs.",
+            &body,
+        );
+    }
     if !data.katas.is_empty() {
         insert(
             "/learn/katas/",
@@ -2911,8 +2957,15 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
         "<span class=\"status-pill status-pill--accent\">0 B JS Preview</span> <span class=\"status-pill status-pill--info\">Build with --flagship-dir</span>"
     };
     let (kata_id, kata_title) = match slug {
-        "crucible" | "anvil" => ("02-secret-opacity", "Compare Secrets in Constant Time"),
-        "citadel" => ("03-yield-lock", "Avoid Holding Locks Across Yield"),
+        "crucible" => ("02-secret-opacity", "Compare Secrets in Constant Time"),
+        "anvil" => ("03-yield-lock", "Avoid Holding Locks Across Yield"),
+        "citadel" => ("04-arena-budget", "Enforce RP2350 SRAM Arena Budget"),
+        "piston" => ("05-edit-cas-lease", "Verify edit-CAS Function Lease"),
+        "turbo" => ("06-ct-zeroize", "Zeroize Secret Buffers"),
+        "starforge" => ("07-wasm-pool", "Reuse WASM Scratch Locals"),
+        "slagputt" => ("08-enum-exhaust", "Verify Exhaustive Enum Match"),
+        "slagcue" => ("09-borrow-yield", "Block Mutable Borrow Across Yield"),
+        "slagbowl" => ("10-smt-timeout", "Clamp SMT Timeout Fail-Closed"),
         _ => ("01-effect-leak", "Declare Function Effects"),
     };
     let uth_links = format!(
@@ -3053,7 +3106,7 @@ fn render_learn_hub(
 <a class=\"card-link\" href=\"https://github.com/Tantrh/shulni/blob/main/.agents/doors/land.md\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">DOOR 3 &middot; LAND WORK</div><h3>/land Front-Door</h3><p class=\"muted\">Run path-scoped checks, add a DCO 1.1 trailer, rebase onto origin/main, and push cleanly.</p></div><span class=\"card-foot\">.agents/doors/land.md</span></a>\n\
 <a class=\"card-link\" href=\"https://github.com/Tantrh/shulni/blob/main/CONTRIBUTING.md\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">CONTRIBUTING</div><h3>Fork &amp; Signing Policy</h3><p class=\"muted\">DCO 1.1 trailers, optional fork SSH signing, and maintainer enforcement on main.</p></div><span class=\"card-foot\">CONTRIBUTING.md</span></a>\n\
 </div>\n\
-<p class=\"muted\">Guides: <a href=\"{}\">Onboarding Katas</a> &middot; <a href=\"{}\">Cookbook: Check</a> &middot; <a href=\"{}\">Cookbook: C11</a> &middot; <a href=\"{}\">Troubleshooting</a> &middot; Role guides: <a href=\"{}\">Intern</a> &middot; <a href=\"{}\">Developer</a> &middot; <a href=\"{}\">Architect</a> &middot; <a href=\"{}\">Manager</a></p>\n\
+<p class=\"muted\">Guides: <a href=\"{}\">Onboarding Katas</a> &middot; <a href=\"{}\">Cookbook: Check</a> &middot; <a href=\"{}\">C11</a> &middot; <a href=\"{}\">Verify</a> &middot; <a href=\"{}\">WASM</a> &middot; <a href=\"{}\">Troubleshooting</a> &middot; Role guides: <a href=\"{}\">Intern</a> &middot; <a href=\"{}\">Developer</a> &middot; <a href=\"{}\">Architect</a> &middot; <a href=\"{}\">Manager</a></p>\n\
 </section>\n\
 <div class=\"grid grid-2\">\n\
 {studio_card}{flagship_cards}",
@@ -3063,6 +3116,8 @@ fn render_learn_hub(
         resolver.href("/learn/katas/"),
         resolver.href("/learn/cookbook-check/"),
         resolver.href("/learn/cookbook-c11/"),
+        resolver.href("/learn/cookbook-verify/"),
+        resolver.href("/learn/cookbook-wasm/"),
         resolver.href("/learn/troubleshooting/"),
         resolver.href("/docs/learn/intern/"),
         resolver.href("/docs/learn/developer/"),
@@ -3553,7 +3608,7 @@ fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
     let m = &data.messaging;
     let mut s = format!(
         "# Shulni\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Runtime\nDocumentation and core routes run under script-src 'self' with only the SRI-pinned assets/prefs.js helper (<= 1 KiB gzip). /learn/studio/ and six arcade routes under /learn/ load SRI-pinned WASM on shulni.dev.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Five-Minute Quickstart]({})\n- [Onboarding Katas]({})\n- [Cookbook: Check and Emit]({})
-- [Cookbook: Emit Strict ISO C11]({})\n- [Troubleshooting Guide]({})\n- [Live Compiler Studio (WASM)]({})\n- [Morph Fidelity Showcase]({})\n- [Docs Hub]({})\n",
+- [Cookbook: Emit Strict ISO C11]({})\n- [Cookbook: Verify Gates and Katas]({})\n- [Cookbook: Blood Probe and Site]({})\n- [Troubleshooting Guide]({})\n- [Live Compiler Studio (WASM)]({})\n- [Morph Fidelity Showcase]({})\n- [Docs Hub]({})\n",
         m.meta_description,
         data.version,
         m.maturity,
@@ -3571,6 +3626,8 @@ fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
         resolver.canonical("/learn/katas/"),
         resolver.canonical("/learn/cookbook-check/"),
         resolver.canonical("/learn/cookbook-c11/"),
+        resolver.canonical("/learn/cookbook-verify/"),
+        resolver.canonical("/learn/cookbook-wasm/"),
         resolver.canonical("/learn/troubleshooting/"),
         resolver.canonical("/learn/studio/"),
         resolver.canonical("/showcase/"),

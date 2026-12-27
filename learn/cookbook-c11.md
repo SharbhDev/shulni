@@ -19,7 +19,7 @@ diagnostics:
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Learn Index](./README.md) | [Quickstart](./quickstart.md) | [Cookbook: Check](./cookbook-check.md)
 
-Use this cookbook to emit strict ISO C11 from `.sn` probes and verify all five onboarding katas offline.
+Use this cookbook to emit strict ISO C11 from `.sn` probes and verify all ten onboarding katas offline.
 Every command runs with stable Rust `1.92.0+` and zero external tool downloads.
 
 ## Prerequisites
