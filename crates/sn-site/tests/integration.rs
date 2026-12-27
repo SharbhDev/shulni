@@ -142,6 +142,10 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "index.html must contain exactly 5 top-level home-band <section> elements inside <main>"
     );
     assert!(
+        home_html.contains("<meta name=\"color-scheme\" content=\"light dark\">"),
+        "index.html must declare light dark color-scheme meta tag"
+    );
+    assert!(
         home_html.contains(
             "<meta name=\"theme-color\" media=\"(prefers-color-scheme: dark)\" content=\"#08241A\">"
         ),
@@ -153,6 +157,27 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         ),
         "index.html missing light emerald theme-color meta tag"
     );
+    assert!(
+        home_html.contains("id=\"sn-mode-auto\" checked"),
+        "index.html must default to #sn-mode-auto"
+    );
+    let nav_start = home_html
+        .find("<div class=\"nav-actions\">")
+        .ok_or("missing .nav-actions")?;
+    let nav_end = home_html[nav_start..]
+        .find("</div></div><div class=\"read-progress\"")
+        .ok_or("missing end of .nav-actions")?;
+    let nav_slice = &home_html[nav_start..nav_start + nav_end];
+    assert!(nav_slice.contains("<span class=\"sr-only\">FX</span>"));
+    assert!(nav_slice.contains("<span class=\"sr-only\">Spacing</span>"));
+    assert!(nav_slice.contains("title=\"Follow system theme\""));
+    assert!(nav_slice.contains("<span class=\"sr-only\">System</span>"));
+    assert!(nav_slice.contains("<span class=\"sr-only\">Vision</span>"));
+    assert!(!nav_slice.contains("<span>FX</span>"));
+    assert!(!nav_slice.contains("<span>Density</span>"));
+    assert!(!nav_slice.contains("<span>Vision</span>"));
+    assert!(!nav_slice.contains("density-trigger-val"));
+    assert!(!nav_slice.contains("style=\""));
     assert!(
         home_html.contains(
             "<meta property=\"og:image\" content=\"https://shulni.dev/assets/brand/social-preview.png?v="
@@ -269,7 +294,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
             "primary nav must exclude {removed}"
         );
     }
-    assert!(home_html.contains("<span>Vision</span>"));
+    assert!(home_html.contains("<span class=\"sr-only\">Vision</span>"));
     assert!(home_html.contains("aria-label=\"Color vision palette\""));
     assert!(!home_html.contains("<span>CVD</span>"));
     assert!(home_html.contains("class=\"hero-bg\""));

@@ -273,6 +273,7 @@ a:hover { color: var(--sn-link-hover); }
   color: var(--sn-prose); font-size: 0.74rem; font-weight: 700; cursor: pointer; white-space: nowrap;
 }
 .cvd-toggle:hover { border-color: var(--sn-border-strong); color: var(--sn-ink); }
+.nav-actions .cvd-toggle { width: 34px; padding: 0; justify-content: center; }
 :root:has(#sn-cvd:checked) .cvd-toggle {
   background: var(--sn-info-soft); border-color: var(--sn-info); color: var(--sn-info);
 }
@@ -1039,15 +1040,19 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 
 /* --- Layer A Pure-CSS Adaptive Fidelity & Density Popover --- */
 .morph-trigger {
-  display: inline-flex; align-items: center; gap: 0.35rem;
-  height: 34px; padding: 0 0.62rem;
+  position: relative;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 34px; height: 34px; padding: 0;
   border-radius: var(--sn-r-ctrl); border: 1px solid var(--sn-border);
-  background: var(--sn-panel); color: var(--sn-ink);
-  font-family: var(--sn-font-mono); font-size: 0.72rem; font-weight: 700;
-  cursor: pointer; white-space: nowrap; transition: border-color 140ms ease, box-shadow 140ms ease;
+  background: var(--sn-panel); color: var(--sn-prose);
+  cursor: pointer; transition: border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
-.morph-trigger:hover { border-color: var(--sn-accent); }
-.morph-trigger-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--sn-accent); }
+.morph-trigger:hover { border-color: var(--sn-accent); color: var(--sn-ink); }
+.morph-trigger-dot {
+  position: absolute; top: 5px; right: 5px;
+  width: 6px; height: 6px; border-radius: 999px; background: var(--sn-accent);
+  pointer-events: none;
+}
 .morph-trigger-val::after { content: "AUTO"; }
 :root:has(#morph-f0:checked) .morph-trigger-val::after { content: "F0"; }
 :root:has(#morph-f1:checked) .morph-trigger-val::after { content: "F1"; }
@@ -1057,17 +1062,17 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 :root:has(#morph-f5:checked) .morph-trigger-val::after { content: "F5"; }
 .morph-popover, .density-popover { width: min(320px, calc(100vw - 24px)); margin: 72px 12px auto auto; }
 .density-trigger {
-  display: inline-flex; align-items: center; gap: 0.3rem;
-  height: 34px; padding: 0 0.58rem;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 34px; height: 34px; padding: 0;
   border-radius: var(--sn-r-ctrl); border: 1px solid var(--sn-border);
   background: var(--sn-panel); color: var(--sn-prose);
-  font-family: var(--sn-font-mono); font-size: 0.72rem; font-weight: 700;
-  cursor: pointer; white-space: nowrap; transition: border-color 140ms ease;
+  cursor: pointer; transition: border-color 140ms ease, color 140ms ease;
 }
 .density-trigger:hover { border-color: var(--sn-accent); color: var(--sn-ink); }
-.density-trigger-val::after { content: "· N"; color: var(--sn-muted); }
-:root:has(#density-compact:checked) .density-trigger-val::after { content: "· C"; color: var(--sn-accent-hi); }
-:root:has(#density-comfortable:checked) .density-trigger-val::after { content: "· W"; color: var(--sn-accent-hi); }
+:root:has(#density-compact:checked) .density-trigger,
+:root:has(#density-comfortable:checked) .density-trigger {
+  border-color: var(--sn-accent); color: var(--sn-accent-hi);
+}
 .morph-auto-row {
   display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
   margin: 0.35rem 0 0.55rem;
@@ -1541,8 +1546,7 @@ th, td { padding: var(--sn-cell-pad); }
   }
 }
 @media (max-width: 640px), (pointer: coarse) {
-  .morph-trigger { min-height: 44px; height: 44px; }
-  .nav-icon-btn { min-width: 44px; min-height: 44px; width: 44px; height: 44px; }
+  .morph-trigger, .density-trigger, .nav-actions .cvd-toggle, .nav-icon-btn { min-width: 44px; min-height: 44px; width: 44px; height: 44px; }
   .morph-auto-pill { min-height: 44px; }
   .morph-slider { height: 52px; }
   .morph-opt { min-height: 44px; min-width: 0; padding-inline: 0; }

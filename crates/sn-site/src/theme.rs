@@ -881,6 +881,7 @@ pub const ICON_NAMES: &[&str] = &[
     "git-branch",
     "zap",
     "sparkles",
+    "sliders",
     "sun",
     "moon",
     "sun-moon",

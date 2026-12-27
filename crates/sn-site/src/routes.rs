@@ -270,7 +270,7 @@ fn page_shell_with_meta(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n\
 <meta charset=\"utf-8\">\n\
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-<meta name=\"color-scheme\" content=\"dark light\">\n\
+<meta name=\"color-scheme\" content=\"light dark\">\n\
 <meta name=\"theme-color\" media=\"(prefers-color-scheme: dark)\" content=\"{}\">\n\
 <meta name=\"theme-color\" media=\"(prefers-color-scheme: light)\" content=\"{}\">\n\
 {meta_extras}\
@@ -312,15 +312,15 @@ fn page_shell_with_meta(
 <a class=\"brand-link\" href=\"{}\"><img src=\"{}\" alt=\"\" width=\"30\" height=\"30\"><span>SHULNI</span><span class=\"status-pill status-pill--info nav-pill-hide\">v{} &middot; {}</span></a>\n\
 <nav class=\"nav-primary\" aria-label=\"Primary\">{nav_links}</nav>\n\
 <div class=\"nav-actions\">\n\
-<button type=\"button\" class=\"morph-trigger\" popovertarget=\"morph-popover\" aria-label=\"Morph fidelity level\"><span class=\"morph-trigger-dot\" aria-hidden=\"true\"></span><span>FX</span><span class=\"morph-trigger-val\" aria-hidden=\"true\"></span></button>\n\
-<button type=\"button\" class=\"density-trigger\" popovertarget=\"density-popover\" aria-label=\"Spacing density\"><span>Density</span><span class=\"density-trigger-val\" aria-hidden=\"true\"></span></button>\n\
+<button type=\"button\" class=\"morph-trigger\" popovertarget=\"morph-popover\" title=\"Effects (FX)\" aria-label=\"Effects (FX)\">{}<span class=\"morph-trigger-dot\" aria-hidden=\"true\"></span><span class=\"sr-only\">FX</span></button>\n\
+<button type=\"button\" class=\"density-trigger\" popovertarget=\"density-popover\" title=\"Spacing (Density)\" aria-label=\"Spacing (Density)\">{}<span class=\"sr-only\">Spacing</span></button>\n\
 <div class=\"mode-switch\" role=\"group\" aria-label=\"Page preview color mode\">\
 <label class=\"mode-opt\" for=\"sn-mode-light\" title=\"Light mode (page preview)\">{}<span class=\"sr-only\">Light</span></label>\
-<label class=\"mode-opt\" for=\"sn-mode-auto\" title=\"Follow OS color mode\">{}<span class=\"sr-only\">Auto</span></label>\
+<label class=\"mode-opt\" for=\"sn-mode-auto\" title=\"Follow system theme\">{}<span class=\"sr-only\">System</span></label>\
 <label class=\"mode-opt\" for=\"sn-mode-dark\" title=\"Dark mode (page preview)\">{}<span class=\"sr-only\">Dark</span></label>\
 </div>\n\
-<label class=\"cvd-toggle\" for=\"sn-cvd\" title=\"Color vision palette (page preview)\" aria-label=\"Color vision palette\">{}<span>Vision</span></label>\n\
-<a class=\"nav-icon-btn\" href=\"https://github.com/Tantrh/shulni\" rel=\"noopener noreferrer\" aria-label=\"GitHub Repository\">{}</a>\n\
+<label class=\"cvd-toggle\" for=\"sn-cvd\" title=\"Color vision palette (Vision)\" aria-label=\"Color vision palette\">{}<span class=\"sr-only\">Vision</span></label>\n\
+<a class=\"nav-icon-btn\" href=\"https://github.com/Tantrh/shulni\" rel=\"noopener noreferrer\" title=\"GitHub Repository\" aria-label=\"GitHub Repository\">{}</a>\n\
 <button type=\"button\" class=\"mobile-menu-btn\" popovertarget=\"mobile-nav\" aria-label=\"Open menu\">Menu</button>\n\
 </div></div><div class=\"read-progress\" aria-hidden=\"true\"></div></header>\n\
 <nav id=\"mobile-nav\" class=\"mobile-nav\" popover=\"auto\" aria-label=\"Mobile\">\
@@ -328,7 +328,7 @@ fn page_shell_with_meta(
 <div class=\"mobile-nav-list\">{mobile_links}</div>\
 <div class=\"mobile-mode-row\" role=\"group\" aria-label=\"Page preview color mode\">\
 <label class=\"mode-opt\" for=\"sn-mode-light\">{} Light</label>\
-<label class=\"mode-opt\" for=\"sn-mode-auto\">{} Auto</label>\
+<label class=\"mode-opt\" for=\"sn-mode-auto\">{} System</label>\
 <label class=\"mode-opt\" for=\"sn-mode-dark\">{} Dark</label>\
 </div>\
 <label class=\"cvd-toggle mobile-cvd-btn\" for=\"sn-cvd\" aria-label=\"Color vision palette\">{} Color vision palette (Vision)</label>\
@@ -451,6 +451,8 @@ fn page_shell_with_meta(
         html_escape(&ctx.resolver.asset("brand/icon.jpg")),
         html_escape(ctx.version),
         html_escape(ctx.nav_maturity),
+        icon("sparkles"),
+        icon("sliders"),
         icon("sun"),
         icon("sun-moon"),
         icon("moon"),
