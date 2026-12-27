@@ -1198,6 +1198,22 @@ fn resolve_expr_ty(
                 },
             }
         }
+        Expr::Call { callee, .. } => module
+            .functions
+            .iter()
+            .find(|f| f.name == *callee)
+            .map(|f| f.ret_ty.clone())
+            .or_else(|| {
+                module
+                    .externs
+                    .iter()
+                    .find(|e| e.name == *callee)
+                    .map(|e| e.ret_ty.clone())
+            }),
+        Expr::Try(inner, _) => match resolve_expr_ty(var_tys, module, inner)? {
+            IrTy::Result(ok, _) | IrTy::Option(ok) => Some(*ok),
+            _ => None,
+        },
         _ => None,
     }
 }

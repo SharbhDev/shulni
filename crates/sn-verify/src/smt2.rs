@@ -135,6 +135,7 @@ struct FnCtx {
     var_tys: BTreeMap<String, IrTy>,
     declared_syms: BTreeSet<String>,
     initial_syms: BTreeMap<String, String>,
+    shadowed_names: BTreeSet<String>,
     next_ssa: u32,
     next_fresh: u32,
 }
@@ -148,6 +149,7 @@ impl FnCtx {
             var_tys: BTreeMap::new(),
             declared_syms: BTreeSet::new(),
             initial_syms: BTreeMap::new(),
+            shadowed_names: BTreeSet::new(),
             next_ssa: 0,
             next_fresh: 0,
         }
@@ -340,6 +342,9 @@ impl<'a> SmtEmitter<'a> {
         if depth > MAX_STRUCT_DEPTH {
             return;
         }
+        if depth == 0 {
+            ctx.shadowed_names.insert(path.to_owned());
+        }
         ctx.var_tys.insert(path.to_owned(), ty.clone());
         let inner = unwrap_ref_ty(ty);
         if let Some(sort) = SmtSort::from_ir_ty(inner) {
@@ -370,6 +375,9 @@ impl<'a> SmtEmitter<'a> {
     fn declare_fresh_ty(&self, ctx: &mut FnCtx, path: &str, ty: &IrTy, depth: usize) {
         if depth > MAX_STRUCT_DEPTH {
             return;
+        }
+        if depth == 0 {
+            ctx.shadowed_names.insert(path.to_owned());
         }
         ctx.var_tys.insert(path.to_owned(), ty.clone());
         let inner = unwrap_ref_ty(ty);
@@ -474,7 +482,7 @@ impl<'a> SmtEmitter<'a> {
                         .map(|e| e.ret_ty.clone())
                 }),
             Expr::Try(inner, _) => match self.resolve_expr_ty(ctx, inner)? {
-                IrTy::Result(ok, _) => Some(*ok),
+                IrTy::Result(ok, _) | IrTy::Option(ok) => Some(*ok),
                 _ => None,
             },
             _ => None,
@@ -491,7 +499,9 @@ impl<'a> SmtEmitter<'a> {
             Expr::Ident(n, _) => {
                 if let Some((_sym, sort)) = ctx.ssa.get(n) {
                     Some(*sort)
-                } else if let Some(&sort) = self.const_sorts.get(n) {
+                } else if !ctx.shadowed_names.contains(n)
+                    && let Some(&sort) = self.const_sorts.get(n)
+                {
                     Some(sort)
                 } else {
                     self.resolve_ty(ctx, expr)
@@ -646,6 +656,7 @@ impl<'a> SmtEmitter<'a> {
                     let arm_sort = if let Some(b) = &arm.binding {
                         let mut arm_ctx = ctx.clone();
                         arm_ctx.remove_prefix(b);
+                        arm_ctx.shadowed_names.insert(b.clone());
                         if let Some(b_ty) = scrut_ty
                             .as_ref()
                             .and_then(|st| match_arm_binding_ty(self.module, st, arm))
@@ -698,7 +709,9 @@ impl<'a> SmtEmitter<'a> {
                         sort: *sort,
                         is_lit: None,
                     })
-                } else if let Some(&cval) = self.consts.get(name) {
+                } else if !ctx.shadowed_names.contains(name)
+                    && let Some(&cval) = self.consts.get(name)
+                {
                     let sort = *self.const_sorts.get(name)?;
                     match sort {
                         SmtSort::Bool => Some(EncTerm {
@@ -1191,6 +1204,7 @@ impl<'a> SmtEmitter<'a> {
                     let mut arm_ctx = ctx.clone();
                     if let Some(b) = &arm.binding {
                         arm_ctx.remove_prefix(b);
+                        arm_ctx.shadowed_names.insert(b.clone());
                         if let Some(b_ty) = scrut_ty
                             .as_ref()
                             .and_then(|st| match_arm_binding_ty(self.module, st, arm))
@@ -1252,7 +1266,7 @@ impl<'a> SmtEmitter<'a> {
     }
 
     fn walk_stmts(&mut self, stmts: &[Stmt], ctx: &mut FnCtx, check_tail_return: bool) -> bool {
-        type SavedScope = (Vec<(String, (String, SmtSort))>, Vec<(String, IrTy)>);
+        type SavedScope = (Vec<(String, (String, SmtSort))>, Vec<(String, IrTy)>, bool);
         let mut always_exits = false;
         let mut shadowed_outer: BTreeMap<String, SavedScope> = BTreeMap::new();
         for (idx, stmt) in stmts.iter().enumerate() {
@@ -1282,10 +1296,12 @@ impl<'a> SmtEmitter<'a> {
                             .filter(|(k, _)| *k == name || k.starts_with(&dot_prefix))
                             .map(|(k, t)| (k.clone(), t.clone()))
                             .collect();
-                        shadowed_outer.insert(name.clone(), (ssa_saved, ty_saved));
+                        let was_shadowed = ctx.shadowed_names.contains(name);
+                        shadowed_outer.insert(name.clone(), (ssa_saved, ty_saved, was_shadowed));
                     }
                     // Clear any shadowed binding before declaring the new local symbol.
                     ctx.remove_prefix(name);
+                    ctx.shadowed_names.insert(name.clone());
                     let declared_ty = ty.as_ref().map(IrTy::from_surface);
                     if let Some(ir_ty) = declared_ty.as_ref().or(inferred_ty.as_ref()) {
                         ctx.var_tys.insert(name.clone(), ir_ty.clone());
@@ -1293,7 +1309,8 @@ impl<'a> SmtEmitter<'a> {
                     let target_sort = declared_ty
                         .as_ref()
                         .and_then(SmtSort::from_ir_ty)
-                        .or_else(|| enc.as_ref().map(|e| e.sort));
+                        .or_else(|| enc.as_ref().map(|e| e.sort))
+                        .or_else(|| inferred_ty.as_ref().and_then(SmtSort::from_ir_ty));
                     if let Some(sort) = target_sort {
                         let sym = ctx.fresh_sym(name, sort);
                         if let Some(ref et) = enc
@@ -1429,6 +1446,7 @@ impl<'a> SmtEmitter<'a> {
                     }
                     let mut b_ctx = ctx.clone();
                     b_ctx.remove_prefix(var);
+                    b_ctx.shadowed_names.insert(var.clone());
                     if matches!(start_sort, Some(SmtSort::Bv { .. }))
                         && matches!(end_sort, Some(SmtSort::Bv { .. }))
                     {
@@ -1556,13 +1574,18 @@ impl<'a> SmtEmitter<'a> {
             }
         }
         if !always_exits {
-            for (name, (ssa_saved, ty_saved)) in shadowed_outer {
+            for (name, (ssa_saved, ty_saved, was_shadowed)) in shadowed_outer {
                 ctx.remove_prefix(&name);
                 for (k, v) in ssa_saved {
                     ctx.ssa.insert(k, v);
                 }
                 for (k, t) in ty_saved {
                     ctx.var_tys.insert(k, t);
+                }
+                if was_shadowed {
+                    ctx.shadowed_names.insert(name);
+                } else {
+                    ctx.shadowed_names.remove(&name);
                 }
             }
         }

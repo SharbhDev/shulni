@@ -725,11 +725,11 @@ pub fn let_shadow_opaque(flag: Bool, y: U32) -> U32 ! {} {
         false,
     )
     .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
-    assert!(
-        smt.skipped_unsupported_obligations > 0,
-        "expected skipped opaque obligation for shadowed let_shadow_opaque"
-    );
-    for name in ["while_break_trap", "if_expr_mutates_divisor"] {
+    for name in [
+        "while_break_trap",
+        "if_expr_mutates_divisor",
+        "let_shadow_opaque",
+    ] {
         let answers: Vec<_> = smt
             .obligations
             .iter()
@@ -2361,5 +2361,91 @@ pub fn try_u8_shift_ok(x: U8) -> Result<U64, U32> ! {} {
         VerifyVerdict::Proved,
         "expected try_u8_shift_ok Proved in V2, got {ok_f:#?}"
     );
+    Ok(())
+}
+
+#[test]
+fn v2_live_solver_const_shadow_untyped_let_and_match_arm_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+const CONST_K1: U64 = 1
+
+fn zero_u8() -> U8 ! {} {
+    0
+}
+
+fn unknown_pair() -> Result<U64, U64> ! {} {
+    Err(0)
+}
+
+pub fn smt_untyped_let_const_shadow_div() -> U64 ! {} {
+    let CONST_K1 = zero_u8()
+    100 / CONST_K1
+}
+
+pub fn smt_match_arm_const_shadow_div() -> U64 ! {} {
+    match unknown_pair() {
+        Ok(CONST_K1) => 100 / CONST_K1,
+        Err(CONST_K1) => 100 / CONST_K1,
+    }
+}
+";
+    let smt = sn_verify::emit_source_smt2(
+        "v2_const_shadow.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+
+    for name in [
+        "smt_untyped_let_const_shadow_div",
+        "smt_match_arm_const_shadow_div",
+    ] {
+        let obls: Vec<_> = smt
+            .obligations
+            .iter()
+            .filter(|o| o.fn_name == name)
+            .collect();
+        assert!(!obls.is_empty(), "expected SMT queries for {name}");
+        for obl in &obls {
+            assert!(
+                !obl.script.contains("(= (_ bv1 64) (_ bv0 64))"),
+                "{name} must not substitute shadowed module const CONST_K1:\n{}",
+                obl.script
+            );
+            let ans = sn_verify::cvc5::run_smt2_query(
+                &solver,
+                &obl.script,
+                sn_verify::DEFAULT_RLIMIT,
+                sn_verify::DEFAULT_TIMEOUT_MS,
+            );
+            assert!(
+                matches!(ans, sn_verify::SolverAnswer::Sat(_)),
+                "expected Sat for {name}, got {ans:?}\n{}",
+                obl.script
+            );
+        }
+    }
+
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("v2_const_shadow.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+    for name in [
+        "smt_untyped_let_const_shadow_div",
+        "smt_match_arm_const_shadow_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "{name} must not be Proved in V2, got {f:#?}"
+        );
+    }
     Ok(())
 }

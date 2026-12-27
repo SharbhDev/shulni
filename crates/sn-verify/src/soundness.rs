@@ -14,9 +14,9 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 90;
+const CASE_KIND_COUNT: usize = 95;
 
-const PRELUDE_FN_COUNT: usize = 13;
+const PRELUDE_FN_COUNT: usize = 18;
 const PRELUDE: &str = "\
 const CONST_M8: U8 = ~0
 const CONST_S5: I64 = 5
@@ -107,6 +107,33 @@ fn maybe_err_handle_100(flag: Bool) -> Result<Handle<U64>, Handle<U64>> ! {} {
         return Ok(Handle::new(0, 0))
     }
     Err(Handle::new(100, 0))
+}
+
+fn need_lt_k1(x: U64) -> U64 ! {} requires x < CONST_K1 ensures result == 1 {
+    if x < 1 {
+        return 1
+    }
+    0
+}
+
+fn ret_eq_k1() -> U64 ! {} ensures result == CONST_K1 {
+    1
+}
+
+fn id_lt4_i64(x: I64) -> I64 ! {} requires x < 4 ensures result < 4 {
+    x
+}
+
+fn wrap_neg_ok(limit: I64) -> Result<U64, U32> ! {} requires limit >= 0 && limit <= 4 {
+    let x: I64 = -1
+    if x < limit {
+        return Ok(x)
+    }
+    Err(1)
+}
+
+fn zero_u8() -> U8 ! {} {
+    0
 }
 ";
 
@@ -345,6 +372,11 @@ enum CaseKind {
     BuggyMatchErrShadowHandleOob,
     BuggyForMutVarSignedBelowStartOob,
     BuggyForMutVarU64WrapDiv,
+    BuggyConstShadowCalleeReqDiv,
+    BuggyConstShadowCalleeEnsDiv,
+    BuggySmtUntypedLetConstShadowDiv,
+    BuggyNarrowLetEnsuresOob,
+    BuggyWrapOkParamDiffOob,
 }
 
 impl CaseKind {
@@ -425,6 +457,11 @@ impl CaseKind {
                 | Self::BuggyMatchErrShadowHandleOob
                 | Self::BuggyForMutVarSignedBelowStartOob
                 | Self::BuggyForMutVarU64WrapDiv
+                | Self::BuggyConstShadowCalleeReqDiv
+                | Self::BuggyConstShadowCalleeEnsDiv
+                | Self::BuggySmtUntypedLetConstShadowDiv
+                | Self::BuggyNarrowLetEnsuresOob
+                | Self::BuggyWrapOkParamDiffOob
         )
     }
 }
@@ -554,7 +591,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::EnsuresAddGuarded,
             )
         }
-        12 => match (idx / 16) % 15 {
+        12 => match (idx / 16) % 16 {
             0 => (
                 format!("pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} {{\n    a / b\n}}\n"),
                 CaseKind::BuggyDiv,
@@ -637,6 +674,12 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyMatchErrShadowHandleOob,
             ),
+            14 => (
+                format!(
+                    "pub fn {fn_name}() -> U64 ! {{}} {{\n    let CONST_K1: U64 = 100\n    let v: U64 = need_lt_k1(50)\n    10 / v\n}}\n"
+                ),
+                CaseKind::BuggyConstShadowCalleeReqDiv,
+            ),
             _ => (
                 format!(
                     "pub fn {fn_name}(b: &mut BoxVal) -> U32 ! {{}} requires b.val > 0 {{\n    let _z = reset_box(b)\n    100 / b.val\n}}\n"
@@ -644,7 +687,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyForwardedMutParamDiv,
             ),
         },
-        13 => match (idx / 16) % 14 {
+        13 => match (idx / 16) % 16 {
             0 => (
                 format!(
                     "pub fn {fn_name}(x: U32, s: U32) -> U64 ! {{}} requires s < 40 {{\n    x << s\n}}\n"
@@ -721,6 +764,18 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyForMutVarSignedBelowStartOob,
             ),
+            13 => (
+                format!(
+                    "pub fn {fn_name}() -> U64 ! {{}} {{\n    let CONST_K1: U64 = 5\n    let v: U64 = ret_eq_k1()\n    10 / (v - 1)\n}}\n"
+                ),
+                CaseKind::BuggyConstShadowCalleeEnsDiv,
+            ),
+            14 => (
+                format!(
+                    "pub fn {fn_name}() -> U64 ! {{}} {{\n    let CONST_K1 = zero_u8()\n    100 / CONST_K1\n}}\n"
+                ),
+                CaseKind::BuggySmtUntypedLetConstShadowDiv,
+            ),
             _ => (
                 format!(
                     "pub fn {fn_name}(n: U64) -> Result<U64, U32> ! {{}} ensures n < 4 {{\n    let v = fail_gt3(n)?\n    Ok(v)\n}}\n"
@@ -728,7 +783,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyTryErrEnsuresViolation,
             ),
         },
-        14 => match (idx / 16) % 14 {
+        14 => match (idx / 16) % 16 {
             0 => (
                 format!(
                     "pub fn {fn_name}(x: U16, s: U32) -> U64 ! {{}} requires s < 20 {{\n    x << s\n}}\n"
@@ -806,6 +861,18 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                     "pub fn {fn_name}() -> U64 ! {{}} {{\n    for i in 1..4 {{\n        let _q: U64 = 10 / i\n        i = 18446744073709551615\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyForMutVarU64WrapDiv,
+            ),
+            13 => (
+                format!(
+                    "pub fn {fn_name}(a: [U64; 4], x: I64) -> U64 ! {{}} requires x < 4 {{\n    let idx: U8 = id_lt4_i64(x)\n    a[idx]\n}}\n"
+                ),
+                CaseKind::BuggyNarrowLetEnsuresOob,
+            ),
+            14 => (
+                format!(
+                    "pub fn {fn_name}(a: [U64; 4], limit: I64) -> Result<U64, U32> ! {{}} requires limit >= 0 && limit <= 4 {{\n    let idx: U64 = wrap_neg_ok(limit)?\n    Ok(a[idx])\n}}\n"
+                ),
+                CaseKind::BuggyWrapOkParamDiffOob,
             ),
             _ => (
                 format!(
@@ -1363,7 +1430,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 90);
+    debug_assert_eq!(CASE_KIND_COUNT, 95);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,

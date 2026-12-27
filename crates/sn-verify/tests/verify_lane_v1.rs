@@ -2245,8 +2245,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.23");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.20");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.24");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.21");
 
     let src = "\
 @trusted_extern
@@ -3258,5 +3258,140 @@ pub fn two_div_exact_line_attribution(x: U64) -> U64 ! {} {
         sn_verify::ObligationStatus::Refuted,
         "second div must be Refuted, got {div_obls:#?}"
     );
+    Ok(())
+}
+
+#[test]
+fn v1_const_capture_return_coercion_sum_const_and_option_try_soundness() -> Result<(), String> {
+    let src = "\
+const CONST_K1: U64 = 1
+const CONST_K2: U64 = 2
+
+fn need_lt_k1(x: U64) -> U64 ! {} requires x < CONST_K1 ensures result == 1 {
+    if x < 1 {
+        return 1
+    }
+    0
+}
+
+fn ret_eq_k1() -> U64 ! {} ensures result == CONST_K1 {
+    1
+}
+
+fn id_lt4_i64(x: I64) -> I64 ! {} requires x < 4 ensures result < 4 {
+    x
+}
+
+fn id_u8_lt4(x: U8) -> U8 ! {} requires x < 4 ensures result < 4 {
+    x
+}
+
+fn wrap_neg_ok(limit: I64) -> Result<U64, U32> ! {} requires limit >= 0 && limit <= 4 {
+    let x: I64 = -1
+    if x < limit {
+        return Ok(x)
+    }
+    Err(1)
+}
+
+fn opt_u8(x: U8) -> Option<U8> ! {} {
+    Some(x)
+}
+
+pub fn shadow_const_callee_req_bad() -> U64 ! {} {
+    let CONST_K1: U64 = 100
+    let v: U64 = need_lt_k1(50)
+    10 / v
+}
+
+pub fn unshadowed_callee_req_ok() -> U64 ! {} {
+    let v: U64 = need_lt_k1(0)
+    10 / v
+}
+
+pub fn shadow_const_callee_ens_bad() -> U64 ! {} {
+    let CONST_K1: U64 = 5
+    let v: U64 = ret_eq_k1()
+    10 / (v - 1)
+}
+
+pub fn unshadowed_callee_ens_ok() -> U64 ! {} {
+    let v: U64 = ret_eq_k1()
+    10 / v
+}
+
+pub fn narrow_let_ensures_bad(a: [U64; 4], x: I64) -> U64 ! {} requires x < 4 {
+    let idx: U8 = id_lt4_i64(x)
+    a[idx]
+}
+
+pub fn exact_let_ensures_ok(a: [U64; 4], x: I64) -> U64 ! {} requires x >= 0 && x < 4 {
+    let idx: I64 = id_lt4_i64(x)
+    if idx >= 0 {
+        return a[idx]
+    }
+    0
+}
+
+pub fn widen_let_ensures_ok(a: [U64; 4], x: U8) -> U64 ! {} requires x < 4 {
+    let idx: U64 = id_u8_lt4(x)
+    a[idx]
+}
+
+pub fn wrap_ok_param_diff_bad(a: [U64; 4], limit: I64) -> Result<U64, U32> ! {} requires limit >= 0 && limit <= 4 {
+    let idx: U64 = wrap_neg_ok(limit)?
+    Ok(a[idx])
+}
+
+pub fn const_sum_sub_safe(a: [U64; 9], y: U64) -> U64 ! {} requires y <= 10 {
+    if CONST_K2 <= 10 - y {
+        return a[y]
+    }
+    0
+}
+
+pub fn option_try_u8_shift_bad(x: U8) -> Option<U64> ! {} {
+    let v = opt_u8(x)?
+    Some(v << 8)
+}
+
+pub fn option_try_u8_shift_ok(x: U8) -> Option<U64> ! {} {
+    let v = opt_u8(x)?
+    Some(v << 7)
+}
+";
+    let rep = verify_source("const_coercion_v124.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "shadow_const_callee_req_bad",
+        "shadow_const_callee_ens_bad",
+        "narrow_let_ensures_bad",
+        "wrap_ok_param_diff_bad",
+        "option_try_u8_shift_bad",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "{name} must not be Proved, got {f:#?}"
+        );
+    }
+
+    for name in [
+        "unshadowed_callee_req_ok",
+        "unshadowed_callee_ens_ok",
+        "exact_let_ensures_ok",
+        "widen_let_ensures_ok",
+        "const_sum_sub_safe",
+        "option_try_u8_shift_ok",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved, got {f:#?}"
+        );
+    }
     Ok(())
 }

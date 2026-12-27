@@ -958,6 +958,7 @@ impl RelEnv {
 
         // Handle `x <= C - y` and `x < C - y` sum-bound forms only when `C - y` cannot wrap.
         if let Some(lx) = expr_to_path(lhs)
+            && !self.is_module_const(&lx, consts)
             && let Expr::Bin {
                 op: BinOp::Sub,
                 lhs: sub_l,
@@ -967,6 +968,7 @@ impl RelEnv {
             && let (li, None) = self.eval_interval(sub_l, consts)
             && li.lo == li.hi
             && let Some(ry) = expr_to_path(sub_r)
+            && !self.is_module_const(&ry, consts)
             && self.is_const_sub_wrap_free(li.lo, sub_r, &ry, consts)
         {
             match op {

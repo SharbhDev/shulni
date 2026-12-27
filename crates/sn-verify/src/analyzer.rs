@@ -283,7 +283,7 @@ impl<'a> Analyzer<'a> {
             pmap.insert(pname.clone(), arg.clone());
         }
         for req in &summary.plain_requires {
-            let sub = subst_expr(req, &pmap, None)?;
+            let sub = subst_expr(req, &pmap, None, &self.consts, env, &self.var_tys)?;
             if !env.proves_cond(&sub, &self.consts) {
                 return None;
             }
@@ -297,6 +297,7 @@ impl<'a> Analyzer<'a> {
         req_env: &RelEnv,
         bound_name: &str,
         value: &Expr,
+        bind_result: bool,
     ) {
         let call = match value {
             Expr::Try(inner, _) => inner.as_ref(),
@@ -321,7 +322,7 @@ impl<'a> Analyzer<'a> {
             let try_all_err = matches!(value, Expr::Try(..)) && summary.all_fallbacks_are_err;
             if !try_all_err {
                 let all_fb_proved = summary.fallback_requires.iter().all(|req| {
-                    subst_expr(req, &pmap, None)
+                    subst_expr(req, &pmap, None, &self.consts, req_env, &self.var_tys)
                         .is_some_and(|sub| req_env.proves_cond(&sub, &self.consts))
                 });
                 if !all_fb_proved {
@@ -345,11 +346,12 @@ impl<'a> Analyzer<'a> {
             .map(|(pname, _)| pname.clone())
             .collect();
         let res_ident = Expr::Ident(bound_name.to_owned(), *span);
+        let res_expr = bind_result.then_some(&res_ident);
         for ens in &summary.proved_ensures {
             if !aliased_params.is_empty() && expr_mentions_any_ident(ens, &aliased_params) {
                 continue;
             }
-            if let Some(sub) = subst_expr(ens, &pmap, Some(&res_ident)) {
+            if let Some(sub) = subst_expr(ens, &pmap, res_expr, &self.consts, env, &self.var_tys) {
                 env.refine_cond(&sub, true, &self.consts);
             }
         }
@@ -433,7 +435,15 @@ impl<'a> Analyzer<'a> {
                     && (callee == "Ok" || callee.ends_with("::Ok"))
                     && args.len() == 1
                 {
-                    self.record_ok_param_facts(env, Some(&args[0]));
+                    let diff_arg = if Interval::from_ir_ty(ok_ty).is_some() {
+                        let (arg_iv, _) = env.eval_interval(&args[0], &self.consts);
+                        convert_to_ty(arg_iv, ok_ty)
+                            .is_some_and(|(_, kept)| kept)
+                            .then_some(&args[0])
+                    } else {
+                        Some(&args[0])
+                    };
+                    self.record_ok_param_facts(env, diff_arg);
                     if matches!(ok_ty.as_ref(), IrTy::Handle(_)) {
                         let hiv = self
                             .eval_handle_idx_interval(env, &args[0])
@@ -574,6 +584,7 @@ impl<'a> Analyzer<'a> {
                         let mut arm_env = env.clone();
                         arm_env.clear_ty_bounds(b);
                         arm_env.invalidate_var(b);
+                        arm_env.set_var(b, Interval::top(), None);
                         if is_ok && let Some(hiv) = ok_iv {
                             let hk = handle_idx_key(b);
                             arm_env.set_ty_bound(&hk, u32_iv);
@@ -931,6 +942,7 @@ impl<'a> Analyzer<'a> {
                     self.var_tys
                         .retain(|k, _| k != name && !k.starts_with(&dot_prefix));
                     env.clear_ty_bounds(name);
+                    let mut let_kept = true;
                     if let Some(ref ir_ty) = resolved_ty {
                         self.var_tys.insert(name.clone(), ir_ty.clone());
                         if let Some(t_iv) = Interval::from_ir_ty(ir_ty) {
@@ -938,11 +950,34 @@ impl<'a> Analyzer<'a> {
                         }
                         if let Some((conv_iv, kept)) = convert_to_ty(iv, ir_ty) {
                             iv = conv_iv;
+                            let_kept = kept;
                             if !kept {
                                 form = None;
                             }
                         }
                     }
+                    let callee_out_ty = match value {
+                        Expr::Call { callee, .. } => {
+                            self.lookup_fn_ir(callee).map(|f| f.ret_ty.clone())
+                        }
+                        Expr::Try(inner, _) => {
+                            if let Expr::Call { callee, .. } = inner.as_ref() {
+                                self.lookup_fn_ir(callee).and_then(|f| match &f.ret_ty {
+                                    IrTy::Result(ok, _) => Some((**ok).clone()),
+                                    _ => None,
+                                })
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    let let_preserves_val = ty.is_none()
+                        || let_kept
+                        || callee_out_ty
+                            .as_ref()
+                            .zip(resolved_ty.as_ref())
+                            .is_some_and(|(src, dst)| ty_preserves_scalar(src, dst));
                     env.set_var(name, iv, form);
                     if let Some(ref ir_ty) = resolved_ty
                         && Interval::from_ir_ty(ir_ty).is_none()
@@ -996,23 +1031,26 @@ impl<'a> Analyzer<'a> {
                                     env.tighten(&handle_idx_key(&ap), piv);
                                 }
                             }
-                            for (pidx, field_opt, c) in &summary.ok_ret_param_diffs {
-                                if let Some(arg) = args.get(*pidx)
-                                    && let Some(ap) = arg_to_path(arg)
-                                {
-                                    let target_path = match field_opt {
-                                        Some(f) => format!("{ap}.{f}"),
-                                        None => ap,
-                                    };
-                                    if !path_conflicts_with(name, &target_path)
-                                        && !path_is_mutated(&target_path, &call_muts)
+                            if let_preserves_val {
+                                for (pidx, field_opt, c) in &summary.ok_ret_param_diffs {
+                                    if let Some(arg) = args.get(*pidx)
+                                        && let Some(ap) = arg_to_path(arg)
                                     {
-                                        env.add_diff(name, &target_path, *c);
+                                        let target_path = match field_opt {
+                                            Some(f) => format!("{ap}.{f}"),
+                                            None => ap,
+                                        };
+                                        if !path_conflicts_with(name, &target_path)
+                                            && !path_is_mutated(&target_path, &call_muts)
+                                        {
+                                            env.add_diff(name, &target_path, *c);
+                                        }
                                     }
                                 }
                             }
                         }
-                        self.apply_callee_ensures(&mut env, req_env, name, value);
+                        let bind_result = let_preserves_val && !matches!(value, Expr::Try(..));
+                        self.apply_callee_ensures(&mut env, req_env, name, value, bind_result);
                     }
                 }
                 Stmt::Assign {
@@ -1544,6 +1582,8 @@ impl<'a> Analyzer<'a> {
                         {
                             self.var_tys.insert(b.clone(), b_ty.clone());
                             self.restore_ty_bounds(&mut arm_env, b, &b_ty, 0);
+                        } else {
+                            arm_env.set_var(b, Interval::top(), None);
                         }
                         let _ = self.eval_expr(&mut arm_env, &arm.expr);
                         self.var_tys
@@ -1719,7 +1759,7 @@ impl<'a> Analyzer<'a> {
                     .map(|ex| ex.ret_ty.clone())
             }
             Expr::Try(inner, _) => match self.infer_expr_ty(inner)? {
-                IrTy::Result(ok, _) => Some(*ok),
+                IrTy::Result(ok, _) | IrTy::Option(ok) => Some(*ok),
                 _ => None,
             },
             Expr::MethodCall {
@@ -2565,10 +2605,25 @@ fn widen_if_wraps(iv: Interval, scalar_ty: &IrTy) -> Option<Interval> {
     }
 }
 
+fn ty_preserves_scalar(src_ty: &IrTy, dst_ty: &IrTy) -> bool {
+    let src = unwrap_ref_ty(src_ty);
+    let dst = unwrap_ref_ty(dst_ty);
+    if src == dst {
+        return true;
+    }
+    match (Interval::from_ir_ty(src), Interval::from_ir_ty(dst)) {
+        (Some(s), Some(d)) => s.lo >= d.lo && s.hi <= d.hi,
+        _ => false,
+    }
+}
+
 fn subst_expr(
     expr: &Expr,
     pmap: &BTreeMap<String, Expr>,
     result_expr: Option<&Expr>,
+    consts: &BTreeMap<String, i128>,
+    shadow_env: &RelEnv,
+    var_tys: &BTreeMap<String, IrTy>,
 ) -> Option<Expr> {
     match expr {
         Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) => Some(expr.clone()),
@@ -2578,12 +2633,25 @@ fn subst_expr(
             }
             if let Some(rep) = pmap.get(name) {
                 Some(rep.clone())
-            } else {
+            } else if consts.contains_key(name)
+                && !shadow_env.vars.contains_key(name)
+                && !shadow_env.ty_bounds.contains_key(name)
+                && !var_tys.contains_key(name)
+            {
                 Some(expr.clone())
+            } else {
+                None
             }
         }
         Expr::Field { target, name, span } => Some(Expr::Field {
-            target: Box::new(subst_expr(target, pmap, result_expr)?),
+            target: Box::new(subst_expr(
+                target,
+                pmap,
+                result_expr,
+                consts,
+                shadow_env,
+                var_tys,
+            )?),
             name: name.clone(),
             span: *span,
         }),
@@ -2592,14 +2660,42 @@ fn subst_expr(
             index,
             span,
         } => Some(Expr::Index {
-            target: Box::new(subst_expr(target, pmap, result_expr)?),
-            index: Box::new(subst_expr(index, pmap, result_expr)?),
+            target: Box::new(subst_expr(
+                target,
+                pmap,
+                result_expr,
+                consts,
+                shadow_env,
+                var_tys,
+            )?),
+            index: Box::new(subst_expr(
+                index,
+                pmap,
+                result_expr,
+                consts,
+                shadow_env,
+                var_tys,
+            )?),
             span: *span,
         }),
         Expr::Bin { op, lhs, rhs, span } => Some(Expr::Bin {
             op: *op,
-            lhs: Box::new(subst_expr(lhs, pmap, result_expr)?),
-            rhs: Box::new(subst_expr(rhs, pmap, result_expr)?),
+            lhs: Box::new(subst_expr(
+                lhs,
+                pmap,
+                result_expr,
+                consts,
+                shadow_env,
+                var_tys,
+            )?),
+            rhs: Box::new(subst_expr(
+                rhs,
+                pmap,
+                result_expr,
+                consts,
+                shadow_env,
+                var_tys,
+            )?),
             span: *span,
         }),
         Expr::Unary {
@@ -2608,7 +2704,14 @@ fn subst_expr(
             span,
         } => Some(Expr::Unary {
             op: *op,
-            expr: Box::new(subst_expr(inner, pmap, result_expr)?),
+            expr: Box::new(subst_expr(
+                inner,
+                pmap,
+                result_expr,
+                consts,
+                shadow_env,
+                var_tys,
+            )?),
             span: *span,
         }),
         _ => None,
