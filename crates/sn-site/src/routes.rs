@@ -3069,6 +3069,17 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
     } else {
         "<span class=\"status-pill status-pill--accent\">0 B JS Preview</span> <span class=\"status-pill status-pill--info\">Build with --flagship-dir</span>"
     };
+    let (kata_id, kata_title) = match slug {
+        "crucible" | "anvil" => ("02-secret-opacity", "Compare Secrets in Constant Time"),
+        "citadel" => ("03-yield-lock", "Avoid Holding Locks Across Yield"),
+        _ => ("01-effect-leak", "Declare Function Effects"),
+    };
+    let uth_links = format!(
+        "<p class=\"muted\">Under the Hood: <a href=\"{}\">Five-Minute Quickstart</a> &middot; <a href=\"{}#kata-{kata_id}\">Kata: {kata_title}</a> (<code>cargo xtask learn start {kata_id}</code>) &middot; <a href=\"{}\">Reference</a>.</p>\n",
+        html_escape(&resolver.href("/learn/quickstart/")),
+        html_escape(&resolver.href("/learn/katas/")),
+        html_escape(&resolver.href("/reference/")),
+    );
     let body = if enabled {
         format!(
             "<div id=\"fs-root\" class=\"fs-root\">\n\
@@ -3100,11 +3111,12 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
 <div><dt>HDR Format</dt><dd id=\"fs-tel-fmt\">&mdash;</dd></div>\
 </dl>\n\
 <p class=\"muted\">Pure-Rust zero-dependency <code>sn-flagship</code> engine (<code>Apache-2.0</code>). Source: <a href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\">SharbhDev/shulni</a>.</p>\n\
+{uth_links}\
 </details></div>\n"
         )
     } else {
         format!(
-            "<section class=\"card\"><p>{controls_note}</p><p class=\"muted\">Static zero-JS preview mode. Pass <code>--flagship-dir target/flagship</code> to <code>sn-site build</code> to enable the airlocked WebGL2 PBR runtime.</p></section>\n"
+            "<section class=\"card\"><p>{controls_note}</p><p class=\"muted\">Static zero-JS preview mode. Pass <code>--flagship-dir target/flagship</code> to <code>sn-site build</code> to enable the airlocked WebGL2 PBR runtime.</p>{uth_links}</section>\n"
         )
     };
     let tier_label = match slug {
@@ -3651,7 +3663,9 @@ fn render_learn_katas(data: &SiteData, resolver: &UrlResolver) -> String {
             html_escape(&k.id),
         ));
     }
-    s.push_str("</tbody></table></div>\n<!--/email_off-->\n");
+    s.push_str(&format!(
+        "</tbody></table></div>\n<p class=\"muted\">Practice concepts interactively in the <a href=\"{learn}\">Shulni 3D Labs Hub</a>.</p>\n<!--/email_off-->\n"
+    ));
     s
 }
 
