@@ -255,7 +255,7 @@ fn collect_pkg_recursive(
             }
             candidate
         } else {
-            if dep.path.is_empty() || dep.path.contains('\0') {
+            if dep.path.is_empty() || dep.path.chars().any(char::is_control) {
                 continue;
             }
             let dep_dir = root_dir.join(&dep.path);
@@ -316,7 +316,7 @@ pub fn discover_workspace_manifests(root: &Path) -> Vec<PathBuf> {
 
 fn scan_manifests(dir: &Path, depth: usize, out: &mut BTreeSet<PathBuf>) {
     if depth > MAX_SCAN_DEPTH
-        || out.len() >= MAX_WORKSPACE_FILES
+        || out.len() >= MAX_WORKSPACE_MANIFESTS
         || !is_regular_non_symlink_dir(dir)
     {
         return;
@@ -336,7 +336,7 @@ fn scan_manifests(dir: &Path, depth: usize, out: &mut BTreeSet<PathBuf>) {
         .collect();
     subdirs.sort();
     for sub in subdirs {
-        if out.len() >= MAX_WORKSPACE_FILES {
+        if out.len() >= MAX_WORKSPACE_MANIFESTS {
             break;
         }
         let name = sub.file_name().and_then(|n| n.to_str()).unwrap_or("");

@@ -133,6 +133,19 @@ fn write_json(val: &Json, out: &mut String) {
     }
 }
 
+fn is_escaped_special_unicode(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{007F}'..='\u{009F}'
+            | '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 fn write_json_str(s: &str, out: &mut String) {
     out.push('"');
     for ch in s.chars() {
@@ -144,11 +157,14 @@ fn write_json_str(s: &str, out: &mut String) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            '\u{7F}' => out.push_str("\\u007f"),
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
             c if (c as u32) < 0x20 => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c if is_escaped_special_unicode(c) => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    let _ = write!(out, "\\u{unit:04x}");
+                }
             }
             c => out.push(c),
         }
@@ -483,5 +499,32 @@ mod tests {
         let encoded = to_json_string(&s);
         assert_eq!(encoded, r#""a\u007fb\u2028c\u2029d""#);
         assert_eq!(parse_json(&encoded).ok(), Some(s));
+    }
+
+    #[test]
+    fn to_json_string_escapes_del_c1_bidi_and_tag_chars_and_roundtrips() {
+        let raw = "a\u{007F}\u{0085}\u{009B}\u{061C}\u{200E}\u{2028}\u{202E}\u{2066}\u{E0001}\u{E007F}é😀z";
+        let serialized = to_json_string(&Json::s(raw));
+        assert!(serialized.contains("\\u007f"), "missing DEL: {serialized}");
+        assert!(serialized.contains("\\u0085"), "missing C1: {serialized}");
+        assert!(serialized.contains("\\u009b"), "missing CSI: {serialized}");
+        assert!(serialized.contains("\\u061c"), "missing ALM: {serialized}");
+        assert!(serialized.contains("\\u200e"), "missing LRM: {serialized}");
+        assert!(serialized.contains("\\u2028"), "missing LS: {serialized}");
+        assert!(serialized.contains("\\u202e"), "missing RLO: {serialized}");
+        assert!(serialized.contains("\\u2066"), "missing LRI: {serialized}");
+        assert!(
+            serialized.contains("\\udb40\\udc01"),
+            "missing Tag surrogate pair: {serialized}"
+        );
+        assert!(
+            serialized.contains("\\udb40\\udc7f"),
+            "missing Tag end surrogate pair: {serialized}"
+        );
+        assert!(
+            serialized.contains("é😀"),
+            "normal Unicode should stay unescaped: {serialized}"
+        );
+        assert_eq!(parse_json(&serialized).ok(), Some(Json::s(raw)));
     }
 }

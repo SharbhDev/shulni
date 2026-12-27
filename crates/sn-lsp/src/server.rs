@@ -50,7 +50,11 @@ fn is_invisible_or_control(ch: char) -> bool {
 }
 
 fn is_valid_lsp_uri(uri: &str) -> bool {
-    !uri.is_empty() && uri.len() <= MAX_URI_BYTES && !uri.chars().any(is_invisible_or_control)
+    if uri.is_empty() || uri.len() > MAX_URI_BYTES || uri.chars().any(is_invisible_or_control) {
+        return false;
+    }
+    let decoded = analysis::uri_to_path(uri);
+    !decoded.is_empty() && !decoded.chars().any(is_invisible_or_control)
 }
 
 fn is_valid_config_path(raw: &str) -> bool {
@@ -257,6 +261,13 @@ impl LspServer {
                 )];
             }
         };
+        if !matches!(msg, Json::Object(_)) {
+            return vec![error_response(
+                Json::Null,
+                -32600,
+                "Invalid Request: expected JSON object.",
+            )];
+        }
         let Some(method) = msg.get("method").and_then(Json::as_str) else {
             return Vec::new();
         };
@@ -503,12 +514,23 @@ impl LspServer {
                     .unwrap_or_default();
                 for ch in changes {
                     let Some(new_text) = ch.get("text").and_then(Json::as_str) else {
-                        continue;
+                        return Vec::new();
                     };
                     if new_text.len() > MAX_DOCUMENT_BYTES {
                         return Vec::new();
                     }
-                    let range = parse_range(ch.get("range"));
+                    let range = match ch.get("range") {
+                        None | Some(Json::Null) => None,
+                        Some(raw_range) => {
+                            let Some((sl, sc, el, ec)) = parse_range(Some(raw_range)) else {
+                                return Vec::new();
+                            };
+                            if (sl, sc) > (el, ec) {
+                                return Vec::new();
+                            }
+                            Some((sl, sc, el, ec))
+                        }
+                    };
                     let next_text = analysis::apply_text_change(
                         &current_text,
                         range,
@@ -600,6 +622,9 @@ impl LspServer {
                 else {
                     return Vec::new();
                 };
+                if !is_valid_lsp_uri(uri) {
+                    return Vec::new();
+                }
                 let removed = self.docs.remove(uri);
                 let mut out = vec![publish_diagnostics(uri, None, Json::Array(Vec::new()))];
                 if let Some(doc) = removed {
@@ -942,6 +967,9 @@ impl LspServer {
                         let Some(uri) = ev.get("uri").and_then(Json::as_str) else {
                             continue;
                         };
+                        if !is_valid_lsp_uri(uri) {
+                            continue;
+                        }
                         let raw_path = analysis::uri_to_path(uri);
                         let path = Path::new(&raw_path);
                         let is_manifest =
@@ -1368,5 +1396,86 @@ mod tests {
             Some(-32600)
         );
         Ok(())
+    }
+
+    #[test]
+    fn handle_message_rejects_non_object_json_with_invalid_request() -> Result<(), String> {
+        let mut srv = LspServer::default();
+        for raw in ["[]", "42", "\"hi\"", "null", "true"] {
+            let out = srv.handle_message(raw);
+            assert_eq!(out.len(), 1, "expected error for {raw}");
+            let parsed = json::parse_json(&out[0])?;
+            assert_eq!(
+                parsed
+                    .get("error")
+                    .and_then(|e| e.get("code"))
+                    .and_then(Json::as_i64),
+                Some(-32600),
+                "unexpected error for {raw}: {parsed:?}"
+            );
+        }
+        assert!(
+            srv.handle_message(r#"{"jsonrpc":"2.0","id":1,"result":null}"#)
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn did_change_rejects_malformed_inverted_or_incomplete_changes_without_mutation() {
+        let mut srv = LspServer::default();
+        let initial = "pub fn f() -> U64 ! {} { 1 }";
+        let open = format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"file:///tx.sn","version":1,"text":"{initial}"}}}}}}"#
+        );
+        assert!(!srv.handle_message(&open).is_empty());
+
+        let malformed = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tx.sn","version":2},"contentChanges":[{"range":{"start":{"line":0}},"text":"bad"}]}}"#;
+        assert!(srv.handle_message(malformed).is_empty());
+        assert_eq!(
+            srv.docs.get("file:///tx.sn").map(|d| d.text.as_str()),
+            Some(initial)
+        );
+
+        let inverted = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tx.sn","version":3},"contentChanges":[{"range":{"start":{"line":0,"character":5},"end":{"line":0,"character":2}},"text":"bad"}]}}"#;
+        assert!(srv.handle_message(inverted).is_empty());
+        assert_eq!(
+            srv.docs.get("file:///tx.sn").map(|d| d.text.as_str()),
+            Some(initial)
+        );
+
+        let missing_text = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tx.sn","version":4},"contentChanges":[{"text":"ok"},{"range":null}]}}"#;
+        assert!(srv.handle_message(missing_text).is_empty());
+        assert_eq!(
+            srv.docs.get("file:///tx.sn").map(|d| d.text.as_str()),
+            Some(initial)
+        );
+    }
+
+    #[test]
+    fn rejects_percent_encoded_nul_and_bidi_uris_across_lifecycle() {
+        let mut srv = LspServer::default();
+        let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"file:///tmp/bad%00root"}}"#;
+        assert!(!srv.handle_message(init).is_empty());
+        assert!(srv.workspace_root.is_none());
+
+        for uri in ["file:///tmp/bad%00.sn", "file:///tmp/%E2%80%AEevil.sn"] {
+            let open = format!(
+                r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","version":1,"text":"pub fn f() -> U64 ! {{}} {{ 1 }}"}}}}}}"#
+            );
+            assert!(srv.handle_message(&open).is_empty());
+            assert!(srv.docs.is_empty());
+
+            let close = format!(
+                r#"{{"jsonrpc":"2.0","method":"textDocument/didClose","params":{{"textDocument":{{"uri":"{uri}"}}}}}}"#
+            );
+            assert!(srv.handle_message(&close).is_empty());
+
+            let watched = format!(
+                r#"{{"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles","params":{{"changes":[{{"uri":"{uri}","type":2}}]}}}}"#
+            );
+            assert!(srv.handle_message(&watched).is_empty());
+        }
+        assert_eq!(srv.watched_generation, 0);
     }
 }
