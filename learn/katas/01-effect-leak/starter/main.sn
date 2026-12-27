@@ -1,0 +1,5 @@
+extern fn emit_ping() -> Unit ! {Io}
+
+pub fn run_probe() -> Unit ! {} {
+    emit_ping()
+}

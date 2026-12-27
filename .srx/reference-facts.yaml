@@ -5,6 +5,7 @@ cmd: cargo|xtask agents check|cargo-xtask-agents-check|shipped||Verify projected
 cmd: cargo|xtask docs check|cargo-xtask-docs-check|shipped||Run doc headers, links, ASD-STE100, and refcheck checks offline.
 cmd: cargo|xtask gates check|cargo-xtask-gates-check|shipped||Validate .srx/gates.yaml and zero-entitlement invariants.
 cmd: cargo|xtask install-hooks|cargo-xtask-install-hooks|shipped||Configure Git core.hooksPath to use .githooks.
+cmd: cargo|xtask learn|cargo-xtask-learn|shipped|--all,--json|Run local onboarding katas in gitignored .srx/learn-scratch/.
 cmd: cargo|xtask site check|cargo-xtask-site-check|shipped||Build and verify website and gh-pages static outputs.
 cmd: srx-sn|budget|srx-sn-budget|shipped|--json,--max-frame-bytes,--max-sram-bytes,--profile|Check static stack-frame and SRAM budgets for one module.
 cmd: srx-sn|cas-index|srx-sn-cas-index|shipped|--cache-dir,--epoch,--profile|Emit edit-CAS symbol handles and hashes for one .sn module.

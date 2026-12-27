@@ -1,0 +1,8 @@
+schema: 1
+repo: shulni
+kata: 01-effect-leak|intern|beginner|sn_check|main.sn|EFF_LEAK|Declare Function Effects|Add the missing Io effect so run_probe compiles cleanly.
+hint: 01-effect-leak|Match the caller effect set to the extern function declaration.
+kata: 02-secret-opacity|developer|beginner|sn_check|main.sn|SN_INV_01|Compare Secrets in Constant Time|Replace direct equality with ct_eq on Secret<Bytes> values.
+hint: 02-secret-opacity|Use ct_eq(a, b) instead of a == b for secret tags.
+kata: 03-yield-lock|architect|intermediate|sn_check|main.sn|SN_IR_03|Avoid Holding Locks Across Yield|Move io_flush before acquire_lock so no guard crosses a yield point.
+hint: 03-yield-lock|Perform the Io call before you acquire the lock guard.

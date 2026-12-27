@@ -13,9 +13,10 @@ Every command below runs locally with stable Rust `1.92.0+` and zero external to
 
 | Door | Purpose | Action |
 | :--- | :--- | :--- |
-| **1. First Run** | Check a `.sn` probe and run stdlib verification locally. | Follow [quickstart.md](./quickstart.md). |
-| **2. Start Work** | Open a fork branch or portable worktree and check hooks. | Run `/start` ([.agents/doors/start.md](../.agents/doors/start.md)). |
-| **3. Land Work** | Verify changes, add a DCO 1.1 trailer, rebase, and push. | Run `/land` ([.agents/doors/land.md](../.agents/doors/land.md)). |
+| **1. First Run** | Check a `.sn` probe and run stdlib verification locally. | Follow [quickstart.md](./quickstart.md) or run `/onboard` ([.agents/doors/onboard.md](../.agents/doors/onboard.md)). |
+| **2. Practice** | Run offline `srx-sn check` katas in `.srx/learn-scratch/` (not an OS sandbox). | Run `cargo xtask learn list` ([katas.yaml](./katas.yaml)). |
+| **3. Start Work** | Open a fork branch or portable worktree and check hooks. | Run `/start` ([.agents/doors/start.md](../.agents/doors/start.md)). |
+| **4. Land Work** | Verify changes, add a DCO 1.1 trailer, rebase, and push. | Run `/land` ([.agents/doors/land.md](../.agents/doors/land.md)). |
 
 ## Key Terms
 

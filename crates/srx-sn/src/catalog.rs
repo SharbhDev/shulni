@@ -333,6 +333,14 @@ pub const XTASK_SUBCOMMANDS: &[SubcommandSpec] = &[
     },
     SubcommandSpec {
         binary: "cargo",
+        name: "xtask learn",
+        anchor: "cargo-xtask-learn",
+        maturity: "shipped",
+        flags: &["--all", "--json"],
+        summary: "Run local onboarding katas in gitignored .srx/learn-scratch/.",
+    },
+    SubcommandSpec {
+        binary: "cargo",
         name: "xtask site check",
         anchor: "cargo-xtask-site-check",
         maturity: "shipped",

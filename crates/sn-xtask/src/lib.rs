@@ -9,6 +9,8 @@ pub mod flow;
 pub mod g2;
 pub mod gates;
 pub mod hook;
+pub mod learn;
+pub mod learn_core;
 pub mod plan;
 pub mod refcheck;
 pub mod refcheck_core;

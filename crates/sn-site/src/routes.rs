@@ -468,6 +468,7 @@ fn build_route_map(docs: &[DocPage]) -> BTreeMap<String, String> {
         "learn/quickstart.md".to_owned(),
         "/learn/quickstart/".to_owned(),
     );
+    map.insert("learn/katas.yaml".to_owned(), "/learn/katas/".to_owned());
     map.entry("research/README.md".to_owned())
         .or_insert_with(|| "/docs/".to_owned());
     map.insert(".srx/gates.yaml".to_owned(), "/gates/".to_owned());
@@ -735,6 +736,14 @@ pub fn emit_site(
             "Cookbook: Check and Emit",
             "Format, type-check, emit strict ISO C11, and validate docs offline.",
             &body,
+        );
+    }
+    if !data.katas.is_empty() {
+        insert(
+            "/learn/katas/",
+            "Onboarding Katas",
+            "Offline srx-sn check exercises in a gitignored local scratch workspace.",
+            &render_learn_katas(data, resolver),
         );
     }
     {
@@ -2600,6 +2609,16 @@ fn render_search_directory(data: &SiteData, resolver: &UrlResolver) -> String {
             href: resolver.href("/gates/"),
         });
     }
+    for k in &data.katas {
+        entries.push(SearchEntry {
+            kind_code: "doc",
+            kind_label: "Kata".to_owned(),
+            pill_class: "status-pill--ok",
+            title: format!("{}: {}", k.id, k.title),
+            meta: truncate_chars(&format!("{} · {}", k.track, k.expected_fail_signature), 64),
+            href: resolver.href("/learn/katas/"),
+        });
+    }
 
     entries.sort_by(|a, b| {
         a.title
@@ -3134,13 +3153,14 @@ fn render_learn_hub(
 <a class=\"card-link\" href=\"https://github.com/SharbhDev/shulni/blob/main/.agents/doors/land.md\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">DOOR 3 &middot; LAND WORK</div><h3>/land Front-Door</h3><p class=\"muted\">Run path-scoped checks, add a DCO 1.1 trailer, rebase onto origin/main, and push cleanly.</p></div><span class=\"card-foot\">.agents/doors/land.md</span></a>\n\
 <a class=\"card-link\" href=\"https://github.com/SharbhDev/shulni/blob/main/CONTRIBUTING.md\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">CONTRIBUTING</div><h3>Fork &amp; Signing Policy</h3><p class=\"muted\">DCO 1.1 trailers, optional fork SSH signing, and maintainer enforcement on main.</p></div><span class=\"card-foot\">CONTRIBUTING.md</span></a>\n\
 </div>\n\
-<p class=\"muted\">Guides: <a href=\"{}\">Cookbook: Check</a> &middot; <a href=\"{}\">Troubleshooting</a> &middot; Role guides: <a href=\"{}\">Intern</a> &middot; <a href=\"{}\">Developer</a> &middot; <a href=\"{}\">Architect</a> &middot; <a href=\"{}\">Manager</a></p>\n\
+<p class=\"muted\">Guides: <a href=\"{}\">Onboarding Katas</a> &middot; <a href=\"{}\">Cookbook: Check</a> &middot; <a href=\"{}\">Troubleshooting</a> &middot; Role guides: <a href=\"{}\">Intern</a> &middot; <a href=\"{}\">Developer</a> &middot; <a href=\"{}\">Architect</a> &middot; <a href=\"{}\">Manager</a></p>\n\
 </section>\n\
 <div class=\"grid grid-2\">\n\
 {studio_card}{flagship_cards}",
         resolver.href("/"),
         icon("compass"),
         resolver.href("/learn/quickstart/"),
+        resolver.href("/learn/katas/"),
         resolver.href("/learn/cookbook-check/"),
         resolver.href("/learn/troubleshooting/"),
         resolver.href("/docs/learn/intern/"),
@@ -3570,10 +3590,40 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
     s
 }
 
+fn render_learn_katas(data: &SiteData, resolver: &UrlResolver) -> String {
+    let home = html_escape(&resolver.href("/"));
+    let learn = html_escape(&resolver.href("/learn/"));
+    let mut s = format!(
+        "<!--email_off-->\n<p class=\"breadcrumb\"><a href=\"{home}\">Home</a> / <a href=\"{learn}\">Learn</a> / Katas</p>\n\
+<h1>Shulni Onboarding Katas</h1>\n\
+<p class=\"lead\">Practice compiler rules locally with <code>cargo xtask learn</code>. Edits live in gitignored <code>.srx/learn-scratch/&lt;id&gt;/</code> to keep <code>git status</code> clean (not an OS security sandbox).</p>\n\
+<pre><code>cargo xtask learn list\ncargo xtask learn next\ncargo xtask learn check --all</code></pre>\n\
+<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Kata</th><th>Track</th><th>Verifier</th><th>Expected Fail</th><th>Summary &amp; Hint</th><th>Commands</th></tr></thead><tbody>\n"
+    );
+    for k in &data.katas {
+        s.push_str(&format!(
+            "<tr id=\"kata-{}\"><td><code>{}</code><br>{}</td><td>{}<br><span class=\"muted\">{}</span></td><td><code>{}</code></td><td><code>{}</code></td><td>{}<br><span class=\"muted\">Hint: {}</span></td><td><code>cargo xtask learn start {}</code><br><code>cargo xtask learn check {}</code></td></tr>\n",
+            html_escape(&k.id),
+            html_escape(&k.id),
+            html_escape(&k.title),
+            html_escape(&k.track),
+            html_escape(&k.difficulty),
+            html_escape(&k.verifier),
+            html_escape(&k.expected_fail_signature),
+            html_escape(&k.summary),
+            html_escape(&k.hint),
+            html_escape(&k.id),
+            html_escape(&k.id),
+        ));
+    }
+    s.push_str("</tbody></table></div>\n<!--/email_off-->\n");
+    s
+}
+
 fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
     let m = &data.messaging;
     let mut s = format!(
-        "# Shulni (.sn)\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Runtime\nDocumentation and core routes run under script-src 'self' with only the SRI-pinned assets/prefs.js helper (<= 1 KiB gzip). /learn/studio/ and six arcade routes under /learn/ load SRI-pinned WASM on shulni.dev.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Five-Minute Quickstart]({})\n- [Cookbook: Check and Emit]({})\n- [Troubleshooting Guide]({})\n- [Live Compiler Studio (WASM)]({})\n- [Morph Fidelity Showcase]({})\n- [Docs Hub]({})\n",
+        "# Shulni (.sn)\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Runtime\nDocumentation and core routes run under script-src 'self' with only the SRI-pinned assets/prefs.js helper (<= 1 KiB gzip). /learn/studio/ and six arcade routes under /learn/ load SRI-pinned WASM on shulni.dev.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Five-Minute Quickstart]({})\n- [Onboarding Katas]({})\n- [Cookbook: Check and Emit]({})\n- [Troubleshooting Guide]({})\n- [Live Compiler Studio (WASM)]({})\n- [Morph Fidelity Showcase]({})\n- [Docs Hub]({})\n",
         m.meta_description,
         data.version,
         m.maturity,
@@ -3588,6 +3638,7 @@ fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
         resolver.canonical("/gates/"),
         resolver.canonical("/learn/"),
         resolver.canonical("/learn/quickstart/"),
+        resolver.canonical("/learn/katas/"),
         resolver.canonical("/learn/cookbook-check/"),
         resolver.canonical("/learn/troubleshooting/"),
         resolver.canonical("/learn/studio/"),

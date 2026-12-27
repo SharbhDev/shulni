@@ -734,9 +734,13 @@ fn search_directory_covers_docs_crates_gates_and_g2_with_zero_js() -> Result<(),
         .map_err(|e| e.to_string())?;
     assert!(cookbook.contains("emit-c11"));
     assert!(!cookbook.contains("diataxis: howto"));
+    let katas = fs::read_to_string(out.join("learn/katas/index.html"))
+        .map_err(|e| e.to_string())?;
+    assert!(katas.contains("01-effect-leak"));
+    assert!(katas.contains("not an OS security sandbox"));
     let manifest_json =
         fs::read_to_string(out.join("build-manifest.json")).map_err(|e| e.to_string())?;
-    assert!(manifest_json.contains("\"cli_commands\": 25"));
+    assert!(manifest_json.contains("\"cli_commands\": 26"));
     assert!(manifest_json.contains("\"diagnostics\": 113"));
     assert!(
         sn_site::verify::verify_tier1_no_executable_scripts(

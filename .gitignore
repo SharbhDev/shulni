@@ -40,3 +40,6 @@ rustc-ice-*.txt
 
 # Generated static portal and packaging outputs
 /dist/
+
+# Local gitignored scratch workspace for cargo xtask learn (not an OS sandbox)
+.srx/learn-scratch/

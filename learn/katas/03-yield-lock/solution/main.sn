@@ -1,0 +1,7 @@
+extern fn acquire_lock() -> LockGuard ! {}
+extern fn io_flush() -> Unit ! {Io}
+
+pub fn flush_state() -> Unit ! {Io} {
+    io_flush()
+    let g = acquire_lock()
+}
