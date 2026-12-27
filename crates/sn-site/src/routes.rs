@@ -544,7 +544,7 @@ pub fn emit_site(
         .chrome
         .get("bg_canvas")
         .map(|c| c.to_hex())
-        .unwrap_or_else(|| "#F7FAF8".to_owned());
+        .unwrap_or_else(|| "#EFFDF6".to_owned());
 
     let ctx = ShellCtx {
         target,

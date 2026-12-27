@@ -153,7 +153,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     );
     assert!(
         home_html.contains(
-            "<meta name=\"theme-color\" media=\"(prefers-color-scheme: light)\" content=\"#F7FAF8\">"
+            "<meta name=\"theme-color\" media=\"(prefers-color-scheme: light)\" content=\"#EFFDF6\">"
         ),
         "index.html missing light neutral theme-color meta tag"
     );
