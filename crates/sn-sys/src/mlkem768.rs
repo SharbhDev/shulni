@@ -66,6 +66,14 @@ const GAMMAS: [u16; 128] = [
     1874, 1455, 1029, 2300, 2110, 1219, 2935, 394, 885, 2444, 2154, 1175,
 ];
 
+fn is_all_zero(slice: &[u8]) -> bool {
+    let mut acc = 0u8;
+    for &b in slice {
+        acc |= b;
+    }
+    core::hint::black_box(acc) == 0
+}
+
 fn zeroize_poly(p: &mut Poly) {
     crate::wipe::zeroize_u16s(p);
 }
@@ -594,6 +602,9 @@ pub fn xwing_encapsulate_deterministic(
     let mut pk_x = [0u8; X25519_KEY_BYTES];
     ek_m.copy_from_slice(&pk[..MLKEM768_EK_BYTES]);
     pk_x.copy_from_slice(&pk[MLKEM768_EK_BYTES..]);
+    if is_all_zero(&ek_m) || is_all_zero(&pk_x) {
+        return Err(CryptoError::VerificationFailed);
+    }
 
     let mut eseed_m = [0u8; MLKEM768_ENCAP_SEED_BYTES];
     let mut eseed_x = [0u8; X25519_KEY_BYTES];
@@ -618,7 +629,20 @@ pub fn xwing_encapsulate_deterministic(
         }
     };
     let ct_x = x25519_basepoint(&eseed_x);
-    let ss = xwing_combine(&ss_m, &ss_x, &ct_x, &pk_x);
+    let mut ss = xwing_combine(&ss_m, &ss_x, &ct_x, &pk_x);
+    if is_all_zero(&ct_m)
+        || is_all_zero(&ct_x)
+        || is_all_zero(&ss_m)
+        || is_all_zero(&ss_x)
+        || is_all_zero(&ss)
+    {
+        zeroize(&mut eseed_m);
+        zeroize(&mut eseed_x);
+        zeroize(&mut ss_m);
+        zeroize(&mut ss_x);
+        zeroize(&mut ss);
+        return Err(CryptoError::VerificationFailed);
+    }
 
     let mut ct = [0u8; XWING_CT_BYTES];
     ct[..MLKEM768_CT_BYTES].copy_from_slice(&ct_m);
@@ -701,6 +725,9 @@ pub fn x25519_mlkem768_server_encap_deterministic(
     let client_x_pk: &[u8; X25519_KEY_BYTES] = client_share[MLKEM768_EK_BYTES..]
         .try_into()
         .map_err(|_| CryptoError::VerificationFailed)?;
+    if is_all_zero(ek) || is_all_zero(client_x_pk) {
+        return Err(CryptoError::VerificationFailed);
+    }
 
     let mut x_ss = x25519_checked(server_x25519_sk, client_x_pk)?;
     let (ct, mut pq_ss) = match mlkem768_encapsulate_deterministic(ek, mlkem_encap_seed32) {
@@ -711,6 +738,11 @@ pub fn x25519_mlkem768_server_encap_deterministic(
         }
     };
     let server_x_pk = x25519_basepoint(server_x25519_sk);
+    if is_all_zero(&ct) || is_all_zero(&server_x_pk) || is_all_zero(&pq_ss) || is_all_zero(&x_ss) {
+        zeroize(&mut pq_ss);
+        zeroize(&mut x_ss);
+        return Err(CryptoError::VerificationFailed);
+    }
 
     let mut server_share = [0u8; X25519MLKEM768_SERVER_SHARE_BYTES];
     server_share[..MLKEM768_CT_BYTES].copy_from_slice(&ct);
@@ -739,9 +771,17 @@ pub fn x25519_mlkem768_client_decap(
     let server_x_pk: &[u8; X25519_KEY_BYTES] = server_share[MLKEM768_CT_BYTES..]
         .try_into()
         .map_err(|_| CryptoError::VerificationFailed)?;
+    if is_all_zero(mlkem_dk) || is_all_zero(ct) || is_all_zero(server_x_pk) {
+        return Err(CryptoError::VerificationFailed);
+    }
 
     let mut x_ss = x25519_checked(client_x25519_sk, server_x_pk)?;
     let mut pq_ss = mlkem768_decapsulate(mlkem_dk, ct);
+    if is_all_zero(&pq_ss) || is_all_zero(&x_ss) {
+        zeroize(&mut pq_ss);
+        zeroize(&mut x_ss);
+        return Err(CryptoError::VerificationFailed);
+    }
 
     let mut ss = [0u8; X25519MLKEM768_SS_BYTES];
     ss[..MLKEM768_SS_BYTES].copy_from_slice(&pq_ss);
@@ -775,6 +815,86 @@ mod tests {
         bad_ek_pk[1] = 0xFF;
         assert_eq!(
             xwing_encapsulate_deterministic(&bad_ek_pk, &eseed),
+            Err(CryptoError::VerificationFailed)
+        );
+
+        // Zeroing the ML-KEM-768 encapsulation key prefix must also fail closed.
+        let mut zero_ek_pk = xwing_keygen_deterministic(&seed);
+        zero_ek_pk[..MLKEM768_EK_BYTES].fill(0);
+        assert_eq!(
+            xwing_encapsulate_deterministic(&zero_ek_pk, &eseed),
+            Err(CryptoError::VerificationFailed)
+        );
+    }
+
+    #[test]
+    fn x25519_mlkem768_rejects_all_zero_keys_and_shares() {
+        let mlkem_seed = [0x11u8; MLKEM768_SEED_BYTES];
+        let encap_seed = [0x22u8; MLKEM768_ENCAP_SEED_BYTES];
+        let client_x_sk = [0x33u8; X25519_KEY_BYTES];
+        let server_x_sk = [0x44u8; X25519_KEY_BYTES];
+
+        let (client_share, mlkem_dk) =
+            x25519_mlkem768_client_keygen_deterministic(&mlkem_seed, &client_x_sk);
+        let encap =
+            x25519_mlkem768_server_encap_deterministic(&client_share, &encap_seed, &server_x_sk);
+        assert!(encap.is_ok());
+        let Ok((server_share, server_ss)) = encap else {
+            return;
+        };
+        assert_eq!(
+            x25519_mlkem768_client_decap(&mlkem_dk, &client_x_sk, &server_share),
+            Ok(server_ss)
+        );
+
+        assert_eq!(
+            x25519_mlkem768_server_encap_deterministic(
+                &[0u8; X25519MLKEM768_CLIENT_SHARE_BYTES],
+                &encap_seed,
+                &server_x_sk,
+            ),
+            Err(CryptoError::VerificationFailed)
+        );
+
+        let mut zero_ek_share = client_share;
+        zero_ek_share[..MLKEM768_EK_BYTES].fill(0);
+        assert_eq!(
+            x25519_mlkem768_server_encap_deterministic(&zero_ek_share, &encap_seed, &server_x_sk),
+            Err(CryptoError::VerificationFailed)
+        );
+
+        let mut zero_x_share = client_share;
+        zero_x_share[MLKEM768_EK_BYTES..].fill(0);
+        assert_eq!(
+            x25519_mlkem768_server_encap_deterministic(&zero_x_share, &encap_seed, &server_x_sk),
+            Err(CryptoError::VerificationFailed)
+        );
+
+        assert_eq!(
+            x25519_mlkem768_client_decap(&[0u8; MLKEM768_DK_BYTES], &client_x_sk, &server_share,),
+            Err(CryptoError::VerificationFailed)
+        );
+
+        assert_eq!(
+            x25519_mlkem768_client_decap(
+                &mlkem_dk,
+                &client_x_sk,
+                &[0u8; X25519MLKEM768_SERVER_SHARE_BYTES],
+            ),
+            Err(CryptoError::VerificationFailed)
+        );
+
+        let mut zero_ct_server = server_share;
+        zero_ct_server[..MLKEM768_CT_BYTES].fill(0);
+        assert_eq!(
+            x25519_mlkem768_client_decap(&mlkem_dk, &client_x_sk, &zero_ct_server),
+            Err(CryptoError::VerificationFailed)
+        );
+
+        let mut zero_x_server = server_share;
+        zero_x_server[MLKEM768_CT_BYTES..].fill(0);
+        assert_eq!(
+            x25519_mlkem768_client_decap(&mlkem_dk, &client_x_sk, &zero_x_server),
             Err(CryptoError::VerificationFailed)
         );
     }
