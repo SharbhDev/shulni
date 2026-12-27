@@ -407,7 +407,7 @@ pub fn verify_site_all(
             let redirects_path = out_dir.join("_redirects");
             if is_real_file(&redirects_path) {
                 let redirects = read_regular_utf8_capped(&redirects_path, MAX_SITE_TEXT_BYTES)?;
-                redirect_sources = parse_301_redirect_sources(&redirects);
+                redirect_sources = parse_redirect_sources(&redirects);
             }
         }
         SiteTarget::GhPages => {
@@ -552,6 +552,9 @@ pub fn verify_site_all(
             )));
         }
 
+        if target == SiteTarget::Website && !redirect_sources.is_empty() {
+            check_no_redirect_shadowing(path, &rel_out, &redirect_sources)?;
+        }
         check_external_assets(path, &html)?;
         check_img_dimensions(path, &html)?;
         check_ids_and_labels(path, &html)?;
@@ -777,6 +780,7 @@ fn verify_cloudflare_headers_all(
     for required in [
         "script-src 'self'",
         "img-src 'self'",
+        "media-src 'none'",
         "font-src 'self'",
         "frame-ancestors 'none'",
         "form-action 'none'",
@@ -787,6 +791,11 @@ fn verify_cloudflare_headers_all(
                 "_headers '/*' missing required directive '{required}'."
             )));
         }
+    }
+    if headers.contains("https://sharbh.dev") {
+        return Err(SiteError::SecurityViolation(
+            "_headers must not grant CSP exceptions for https://sharbh.dev.".to_owned(),
+        ));
     }
     for forbidden in ["'unsafe-inline'", "'unsafe-eval'", "'wasm-unsafe-eval'"] {
         if global.contains(forbidden) {
@@ -1582,10 +1591,7 @@ fn check_pre_ga_links(path: &Path, lower_html: &str) -> Result<(), SiteError> {
 }
 
 fn is_zone1_front_door(rel_out: &str) -> bool {
-    matches!(
-        rel_out,
-        "index.html" | "brand/index.html" | "investors/index.html"
-    )
+    matches!(rel_out, "index.html" | "brand/index.html")
 }
 
 fn check_zone1_terms(path: &Path, html: &str) -> Result<(), SiteError> {
@@ -1690,7 +1696,7 @@ fn check_ids_and_labels(path: &Path, html: &str) -> Result<(), SiteError> {
     Ok(())
 }
 
-fn parse_301_redirect_sources(redirects: &str) -> Vec<String> {
+fn parse_redirect_sources(redirects: &str) -> Vec<String> {
     let mut sources = Vec::new();
     for line in redirects.lines() {
         let trimmed = line.trim();
@@ -1698,11 +1704,36 @@ fn parse_301_redirect_sources(redirects: &str) -> Vec<String> {
             continue;
         }
         let parts: Vec<&str> = trimmed.split_whitespace().collect();
-        if parts.len() >= 3 && parts[2] == "301" {
+        if parts.len() >= 3 && matches!(parts[2], "301" | "302") {
             sources.push(parts[0].to_owned());
         }
     }
     sources
+}
+
+fn check_no_redirect_shadowing(
+    path: &Path,
+    rel_out: &str,
+    redirect_sources: &[String],
+) -> Result<(), SiteError> {
+    let rel = rel_out.trim_start_matches('/');
+    let route = if rel == "index.html" {
+        "/".to_owned()
+    } else if let Some(dir) = rel.strip_suffix("/index.html") {
+        format!("/{dir}/")
+    } else {
+        format!("/{rel}")
+    };
+    let pretty = route.strip_suffix(".html");
+    let shadowed = is_redirect_source(&route, redirect_sources)
+        || pretty.is_some_and(|p| is_redirect_source(p, redirect_sources));
+    if shadowed {
+        return Err(SiteError::SecurityViolation(format!(
+            "{}: emitted HTML route '{route}' shadows a _redirects 301/302 rule.",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 fn is_redirect_source(path: &str, redirect_sources: &[String]) -> bool {
@@ -1954,6 +1985,60 @@ mod tests {
         assert!(check_no_legacy_org_urls(p, "https://tantrh.github.io/shulni/").is_ok());
         assert!(check_no_legacy_org_urls(p, "https://sharbhdev.github.io/shulni/").is_err());
         assert!(check_no_legacy_org_urls(p, "https://github.com/sharbhdev/shulni").is_err());
+    }
+
+    #[test]
+    fn redirect_shadowing_guard_rejects_301_and_302_matches() {
+        let rules = "/investors https://tantrh.com/investors/ 301\n/investors/* https://tantrh.com/investors/ 301\n/tmp-page https://tantrh.com/ 302\n/tmp-dir/* https://tantrh.com/ 302\n# comment 301\n";
+        let sources = parse_redirect_sources(rules);
+        assert_eq!(sources.len(), 4);
+        assert!(
+            check_no_redirect_shadowing(
+                Path::new("investors/index.html"),
+                "investors/index.html",
+                &sources
+            )
+            .is_err()
+        );
+        assert!(
+            check_no_redirect_shadowing(Path::new("investors.html"), "investors.html", &sources)
+                .is_err()
+        );
+        assert!(
+            check_no_redirect_shadowing(
+                Path::new("investors/deck/index.html"),
+                "investors/deck/index.html",
+                &sources
+            )
+            .is_err()
+        );
+        assert!(
+            check_no_redirect_shadowing(
+                Path::new("tmp-page/index.html"),
+                "tmp-page/index.html",
+                &sources
+            )
+            .is_err()
+        );
+        assert!(
+            check_no_redirect_shadowing(
+                Path::new("tmp-dir/nested.html"),
+                "tmp-dir/nested.html",
+                &sources
+            )
+            .is_err()
+        );
+        assert!(
+            check_no_redirect_shadowing(
+                Path::new("investors-guide/index.html"),
+                "investors-guide/index.html",
+                &sources
+            )
+            .is_ok()
+        );
+        assert!(
+            check_no_redirect_shadowing(Path::new("index.html"), "index.html", &sources).is_ok()
+        );
     }
 }
 

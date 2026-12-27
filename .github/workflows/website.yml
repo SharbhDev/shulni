@@ -256,7 +256,7 @@ jobs:
             echo "ERROR: build-manifest.json did not match git_sha=${GITHUB_SHA}"
             exit 1
           fi
-          for path in "/" "/investors/" "/showcase/" "/waves/" "/waves/blood/" "/waves/stage2-lexer/" "/waves/invariants/" "/reference/" "/gates/" "/docs/" "/docs/search/" "/docs/specs/sn/" "/learn/" "/learn/studio/" "/learn/effects/" "/learn/arena/" "/learn/secrets/" "/learn/cas/" "/learn/ffi/" "/learn/pqc/" "/learn/forge/" "/learn/crucible/" "/learn/anvil/" "/learn/citadel/" "/learn/piston/" "/learn/turbo/" "/learn/starforge/" "/learn/slagputt/" "/learn/slagcue/" "/learn/slagbowl/" "/assets/flagship.css" "/assets/arcade/boot.js" "/assets/arcade/sn_arcade.wasm" "/brand/" "/llms.txt" "/llms-full.txt" "/spec/stdlib-index.yaml" "/spec/grammar.lark" "/rss.xml" "/sitemap.xml" "/robots.txt"; do
+          for path in "/" "/showcase/" "/waves/" "/waves/blood/" "/waves/stage2-lexer/" "/waves/invariants/" "/reference/" "/gates/" "/docs/" "/docs/search/" "/docs/specs/sn/" "/learn/" "/learn/studio/" "/learn/effects/" "/learn/arena/" "/learn/secrets/" "/learn/cas/" "/learn/ffi/" "/learn/pqc/" "/learn/forge/" "/learn/crucible/" "/learn/anvil/" "/learn/citadel/" "/learn/piston/" "/learn/turbo/" "/learn/starforge/" "/learn/slagputt/" "/learn/slagcue/" "/learn/slagbowl/" "/assets/flagship.css" "/assets/arcade/boot.js" "/assets/arcade/sn_arcade.wasm" "/brand/" "/llms.txt" "/llms-full.txt" "/spec/stdlib-index.yaml" "/spec/grammar.lark" "/rss.xml" "/sitemap.xml" "/robots.txt"; do
             code="000"
             for route_try in 1 2 3 4 5 6; do
               code=$(curl -sS --retry 5 --retry-delay 2 --retry-all-errors -o /dev/null -w "%{http_code}" "${base}${path}")
@@ -270,6 +270,8 @@ jobs:
           done
           headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/")
           echo "$headers" | grep -iq "script-src 'self';"
+          echo "$headers" | grep -iq "img-src 'self'"
+          echo "$headers" | grep -iq "media-src 'none'"
           echo "$headers" | grep -iq "font-src 'self'"
           echo "$headers" | grep -iq "frame-ancestors 'none'"
           echo "$headers" | grep -iq "x-frame-options: DENY"
@@ -290,9 +292,12 @@ jobs:
             echo "$wf_hdrs" | grep -iq "content-type: font/woff"
             echo "$wf_hdrs" | grep -iq "immutable"
           done
-          inv_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/investors/")
-          echo "$inv_headers" | grep -iq "script-src 'self';"
-          echo "$inv_headers" | grep -iq "media-src 'none'"
+          for inv_path in "/investors" "/investors/" "/investors/sub"; do
+            inv_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}${inv_path}")
+            echo "$inv_headers" | head -n 1 | grep -q "301"
+            echo "$inv_headers" | tr -d '\r' | grep -iq "^location: https://tantrh\.com/investors/$"
+            echo "Verified 301 ${base}${inv_path} -> https://tantrh.com/investors/"
+          done
           showcase_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/showcase/")
           echo "$showcase_headers" | grep -iq "script-src 'self';"
           for apath in "/learn/studio/" "/learn/effects/" "/learn/arena/" "/learn/secrets/" "/learn/cas/" "/learn/ffi/" "/learn/pqc/" "/learn/forge/" "/learn/crucible/" "/learn/anvil/" "/learn/citadel/" "/learn/piston/" "/learn/turbo/" "/learn/starforge/" "/learn/slagputt/" "/learn/slagcue/" "/learn/slagbowl/"; do
@@ -351,7 +356,7 @@ jobs:
             og_hdrs=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/assets/${og_rel}")
             echo "$og_hdrs" | grep -iq "content-type: image/png"
           done
-          for route in "/" "/learn/studio/" "/investors/" "/docs/specs/sn/" "/docs/security/"; do
+          for route in "/" "/learn/studio/" "/docs/specs/sn/" "/docs/security/"; do
             html=$(curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -A "Mozilla/5.0" -H "Accept: text/html" "${base}${route}")
             if echo "$html" | grep -qE 'cdn-cgi/l/email-protection|\[email protected\]|email-decode\.min\.js|cloudflareinsights\.com|rocket-loader'; then
               echo "ERROR: Cloudflare script or email obfuscation injection detected on ${route}"

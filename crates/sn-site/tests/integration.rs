@@ -51,7 +51,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     assert!(manifest.max_page_gzip_bytes <= 153_600);
     assert!(out.join("_headers").is_file());
     assert!(out.join("_redirects").is_file());
-    assert!(out.join("investors/index.html").is_file());
+    assert!(!out.join("investors/index.html").exists());
     let site_css = fs::read_to_string(out.join("assets/site.css")).map_err(|e| e.to_string())?;
     assert!(
         site_css.contains(".brand-link .nav-pill-hide"),
@@ -85,26 +85,11 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     assert!(headers.contains("Cross-Origin-Opener-Policy: same-origin"));
     assert!(headers.contains("Strict-Transport-Security: max-age=31536000"));
     assert!(headers.contains("bluetooth=()"));
-    let investors_html =
-        fs::read_to_string(out.join("investors/index.html")).map_err(|e| e.to_string())?;
-    for needle in [
-        "https://sharbh.dev/investors/#labs",
-        "investors@sharbh.dev",
-        "pitch-v0.0.1-r5",
-        "id=\"proof-strip\"",
-        "id=\"studio-cta\"",
-        "id=\"faq\"",
-        "sn-inv-faq",
-        "class=\"filter-pill\"",
-        "0 B JS",
-    ] {
-        assert!(
-            investors_html.contains(needle),
-            "investors/index.html missing {needle}"
-        );
-    }
-    assert!(!investors_html.contains("<video"));
-    assert!(!investors_html.contains("<audio"));
+    let redirects = fs::read_to_string(out.join("_redirects")).map_err(|e| e.to_string())?;
+    assert!(redirects.contains("/investors https://tantrh.com/investors/ 301"));
+    assert!(redirects.contains("/investors/* https://tantrh.com/investors/ 301"));
+    let sitemap = fs::read_to_string(out.join("sitemap.xml")).map_err(|e| e.to_string())?;
+    assert!(!sitemap.contains("/investors/"));
     assert!(out.join("spec/stdlib-index.yaml").is_file());
     assert!(out.join("spec/grammar.lark").is_file());
 
@@ -239,13 +224,14 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     for url in [
         "https://sharbh.dev/contain/",
         "https://sharbh.dev/benchmarks/",
-        "href=\"/investors/\"",
+        "href=\"https://tantrh.com/investors/\" rel=\"noopener noreferrer\"",
     ] {
         assert!(
             home_html.contains(url),
-            "index.html missing Sharbh footer link {url}"
+            "index.html missing footer link {url}"
         );
     }
+    assert!(!home_html.contains("href=\"/investors/\""));
     for cmd in [
         "srx scan --path .",
         "srx wrap --dry-run -- claude",

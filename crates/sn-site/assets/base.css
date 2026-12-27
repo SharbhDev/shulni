@@ -1037,12 +1037,6 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
   .carousel-media img { transition: none; }
 }
 
-.pitch-embed { margin: 2rem 0; }
-.pitch-media { margin: 1rem 0 0; }
-.pitch-video { display: block; width: 100%; max-width: 960px; height: auto; border-radius: 10px; border: 1px solid var(--border-subtle, #64748B); background: #070A0F; }
-.pitch-audio { width: 100%; max-width: 640px; }
-.pitch-links { margin: 1rem 0 0; font-size: 0.9rem; line-height: 1.6; }
-
 /* --- Layer A Pure-CSS Adaptive Fidelity & Density Popover --- */
 .morph-trigger {
   display: inline-flex; align-items: center; gap: 0.35rem;

@@ -15,7 +15,7 @@ const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'
 const WEBSITE_HEADERS_ARCADE_SECTION: &str = "\n/learn/effects/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/arena/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/secrets/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/cas/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/ffi/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/pqc/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_HEADERS_ISLAND_SECTION: &str = "\n/learn/studio/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_HEADERS_FLAGSHIP_SECTION: &str = "\n/learn/forge/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/crucible/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/anvil/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/citadel/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/piston/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/turbo/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/starforge/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagputt/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagcue/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagbowl/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
-const WEBSITE_REDIRECTS: &str = "/explorer /waves/ 301\n/explorer/* /waves/:splat 301\n/specs/sn /docs/specs/sn/ 301\n/adr/0001 /docs/adr/0001-stage1-c11/ 301\n/play/effects /learn/effects/ 301\n/play/effects/* /learn/effects/ 301\n/play/arena /learn/arena/ 301\n/play/arena/* /learn/arena/ 301\n/play/secrets /learn/secrets/ 301\n/play/secrets/* /learn/secrets/ 301\n/play/cas /learn/cas/ 301\n/play/cas/* /learn/cas/ 301\n/play/ffi /learn/ffi/ 301\n/play/ffi/* /learn/ffi/ 301\n/play/pqc /learn/pqc/ 301\n/play/pqc/* /learn/pqc/ 301\n";
+const WEBSITE_REDIRECTS: &str = "/explorer /waves/ 301\n/explorer/* /waves/:splat 301\n/specs/sn /docs/specs/sn/ 301\n/adr/0001 /docs/adr/0001-stage1-c11/ 301\n/play/effects /learn/effects/ 301\n/play/effects/* /learn/effects/ 301\n/play/arena /learn/arena/ 301\n/play/arena/* /learn/arena/ 301\n/play/secrets /learn/secrets/ 301\n/play/secrets/* /learn/secrets/ 301\n/play/cas /learn/cas/ 301\n/play/cas/* /learn/cas/ 301\n/play/ffi /learn/ffi/ 301\n/play/ffi/* /learn/ffi/ 301\n/play/pqc /learn/pqc/ 301\n/play/pqc/* /learn/pqc/ 301\n/investors https://tantrh.com/investors/ 301\n/investors/* https://tantrh.com/investors/ 301\n";
 
 #[derive(Debug, Clone)]
 pub struct ArcadeAssets {
@@ -196,24 +196,9 @@ fn page_shell_with_meta(
         "<a href=\"{}\"{brand_current}>Brand</a>",
         html_escape(&ctx.resolver.href("/brand/"))
     ));
-    let investors_url_mobile = if ctx.target == SiteTarget::GhPages {
-        "https://sharbh.dev/investors/#labs".to_owned()
-    } else {
-        html_escape(&ctx.resolver.href("/investors/"))
-    };
-    let investors_rel_mobile = if ctx.target == SiteTarget::GhPages {
-        " rel=\"noopener noreferrer\""
-    } else {
-        ""
-    };
-    let investors_current = if route == "/investors/" || route.starts_with("/investors/") {
-        " aria-current=\"page\""
-    } else {
-        ""
-    };
-    mobile_links.push_str(&format!(
-        "<a href=\"{investors_url_mobile}\"{investors_current}{investors_rel_mobile}>Investors</a>"
-    ));
+    mobile_links.push_str(
+        "<a href=\"https://tantrh.com/investors/\" rel=\"noopener noreferrer\">Investors</a>",
+    );
     if ctx.target == SiteTarget::Website {
         mobile_links.push_str(
             "<a href=\"https://hub.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Hub</a>\
@@ -250,16 +235,8 @@ fn page_shell_with_meta(
     } else {
         "0 B JS &middot; 0 B WASM"
     };
-    let investors_href = match ctx.target {
-        SiteTarget::Website => html_escape(&ctx.resolver.href("/investors/")),
-        SiteTarget::GhPages => "https://sharbh.dev/investors/#labs".to_owned(),
-    };
-    let investors_link = match ctx.target {
-        SiteTarget::Website => format!("<a href=\"{investors_href}\">Investors</a>"),
-        SiteTarget::GhPages => {
-            format!("<a href=\"{investors_href}\" rel=\"noopener noreferrer\">Investors</a>")
-        }
-    };
+    let investors_link =
+        "<a href=\"https://tantrh.com/investors/\" rel=\"noopener noreferrer\">Investors</a>";
     let (og_image, og_width, og_height) = match og_rel {
         Some(rel) => (
             format!("{CANONICAL_ORIGIN}{}", ctx.resolver.asset(rel)),
@@ -1021,16 +998,6 @@ pub fn emit_site(
         &showcase_html,
     );
 
-    // Dedicated Shulni Investor Brief (website only; omitted on gh-pages).
-    if target == SiteTarget::Website {
-        insert(
-            "/investors/",
-            "Investors — Shulni",
-            "Informational thesis for Shulni, the 10% gated Act-2 systems programming language under Tantrh.",
-            &render_investors_page(data, bundle, island_enabled, resolver),
-        );
-    }
-
     // 404
     let not_found = format!(
         "<h1>404 &mdash; Page Not Found</h1>\n<p>Return to <a href=\"{}\">Home</a>, <a href=\"{}\">Wave Gallery</a>, <a href=\"{}\">Reference</a>, or <a href=\"{}\">Docs Hub</a>.</p>\n",
@@ -1569,7 +1536,6 @@ fn render_home(
         "This build runs under <code>script-src 'self'</code> with only the SRI-pinned <code>assets/prefs.js</code> helper (&lt;= 1 KiB gzip)."
             .to_owned()
     };
-    let pitch_section = String::new();
 
     let (third_cta_href, third_cta_label) = if island_enabled {
         (
@@ -1747,7 +1713,6 @@ fn render_home(
 <a class=\"card-link\" href=\"https://mandrh.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">OS SUBSTRATE &middot; mn</div><h3>Mandrh</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">mandrh.dev {}</span></a>\
 </div>\n\
 </div>\n\
-{pitch_section}\
 {nx_sections}\
 </section>\n\
 <section id=\"quick-start\" class=\"home-band repro-section\" data-band=\"5\"><div class=\"card\"><h2>Quick Start</h2>\
@@ -1805,383 +1770,6 @@ fn render_home(
         ref_href = html_escape(&resolver.href("/reference/")),
         invariants_href = html_escape(&resolver.href("/waves/invariants/")),
         docs_href = html_escape(&resolver.href("/docs/")),
-    )
-}
-
-fn render_pitch_walkthrough_section(
-    section_id: &str,
-    cta_href: &str,
-    cta_label: &str,
-    secondary_cta: Option<(&str, &str)>,
-) -> String {
-    let secondary_html = match secondary_cta {
-        Some((href, label)) => format!(
-            "<a class=\"btn\" href=\"{}\">{}</a>",
-            html_escape(href),
-            html_escape(label)
-        ),
-        None => String::new(),
-    };
-    format!(
-        "<section id=\"{section_id}\" class=\"pitch-embed\" aria-label=\"Sharbh Trika Presentation Walkthrough\">\n\
-<div class=\"card\">\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA &middot; INFORMATIONAL THESIS</div><h2>Presentation Walkthrough</h2><p class=\"muted\">Informational thesis only &mdash; pre-revenue and pre-incorporation at <code>0.0.1</code>. Media stays hosted solely on <code>sharbh.dev</code> so this site loads zero external origins.</p></div><div class=\"btn-row\">{secondary_html}<a class=\"btn\" href=\"{}\" rel=\"noopener noreferrer\">{}</a></div></div>\n\
-<p class=\"pitch-links\">Signed release <code>pitch-v0.0.1-r5</code> (<code>a2999564e6a4</code>): \
-<a href=\"https://github.com/Tantrh/sharbh/releases/download/pitch-v0.0.1-r5/sharbh-pitch-0.0.1.pptx\" rel=\"noopener noreferrer\">PowerPoint (.pptx)</a> &middot; \
-<a href=\"https://github.com/Tantrh/sharbh/releases/download/pitch-v0.0.1-r5/sharbh-pitch-0.0.1.pdf\" rel=\"noopener noreferrer\">Tagged PDF (.pdf)</a> &middot; \
-<a href=\"https://github.com/Tantrh/sharbh/releases/download/pitch-v0.0.1-r5/SHA256SUMS\" rel=\"noopener noreferrer\">SHA256SUMS</a> &middot; \
-<a href=\"https://github.com/Tantrh/sharbh/releases/download/pitch-v0.0.1-r5/SHA256SUMS.sig\" rel=\"noopener noreferrer\">SHA256SUMS.sig</a></p>\n\
-<p class=\"pitch-links\">Verify without trust: <a href=\"https://sharbh.dev/contain/\" rel=\"noopener noreferrer\">Attack vs. Contain</a> &middot; <a href=\"https://sharbh.dev/benchmarks/\" rel=\"noopener noreferrer\">Benchmarks</a> &middot; <a href=\"https://sharbh.dev/investors/#labs\" rel=\"noopener noreferrer\">Interactive Web Deck</a></p>\n\
-</div>\n\
-</section>\n",
-        html_escape(cta_href),
-        html_escape(cta_label),
-    )
-}
-
-fn render_investors_page(
-    data: &SiteData,
-    bundle: &WaveBundle,
-    island_enabled: bool,
-    resolver: &UrlResolver,
-) -> String {
-    use crate::nx::{
-        NxAccordionItem, NxBadge, NxBentoCard, NxFlow, NxFlowNode, NxGauge, NxIslandCta, NxStep,
-        NxStepper, NxTone, render_accordion, render_bento, render_flow, render_gauges,
-        render_island_cta, render_stepper,
-    };
-
-    let total_gates = data.gates.primary.len() + data.gates.pqc.len();
-    let g2_tasks = data.g2.tasks.len();
-    let modules = bundle.modules.len();
-    let toolchains = data.toolchains.len();
-    let gates_val = total_gates.to_string();
-    let g2_val = g2_tasks.to_string();
-    let modules_val = modules.to_string();
-    let toolchains_val = toolchains.to_string();
-    let proof_strip = render_bento(&[
-        NxBentoCard {
-            span: 3,
-            eyebrow: "Measured",
-            title: &gates_val,
-            body: "Public Proof Gates",
-            foot: Some("ADR-0009 ledger"),
-            href: Some(&resolver.href("/gates/")),
-            tone: Some(NxTone::Ok),
-        },
-        NxBentoCard {
-            span: 3,
-            eyebrow: "Tracked",
-            title: &g2_val,
-            body: "G2 LLM Benchmark Tasks",
-            foot: Some("7B & 14B local eval"),
-            href: Some(&resolver.href("/gates/")),
-            tone: Some(NxTone::Accent),
-        },
-        NxBentoCard {
-            span: 3,
-            eyebrow: "Live .sn",
-            title: &modules_val,
-            body: "Wave Modules",
-            foot: Some("Compiled at build"),
-            href: Some(&resolver.href("/waves/")),
-            tone: Some(NxTone::Info),
-        },
-        NxBentoCard {
-            span: 3,
-            eyebrow: "ISO C11 & WASI",
-            title: &toolchains_val,
-            body: "Target Toolchains",
-            foot: Some("Zero GC emission"),
-            href: Some(&resolver.href("/reference/")),
-            tone: Some(NxTone::Ok),
-        },
-    ]);
-    let studio_cta = if island_enabled {
-        render_island_cta(&NxIslandCta {
-            eyebrow: "Airlocked Interactive Studio",
-            title: "Compile Real .sn Source in the Browser",
-            body: "This brief ships 0 B JS and 0 B WASM. Open the scoped /learn/studio/ Rust-WASM compiler studio to inspect strict ISO C11 output, ABI headers, and edit-CAS YAML live.",
-            primary_href: &resolver.href("/learn/studio/"),
-            primary_label: "Launch Live WASM Studio",
-            secondary_href: Some(&resolver.href("/waves/")),
-            secondary_label: Some("Browse .sn Waves"),
-            badges: &[
-                NxBadge {
-                    label: "Live WASM Studio",
-                    tone: NxTone::Ok,
-                },
-                NxBadge {
-                    label: "SHA-256 SRI",
-                    tone: NxTone::Info,
-                },
-                NxBadge {
-                    label: "0 Hz Idle",
-                    tone: NxTone::Accent,
-                },
-            ],
-        })
-    } else {
-        render_island_cta(&NxIslandCta {
-            eyebrow: "Zero-JS Static Preview",
-            title: "Inspect the Shulni Compiler Studio Preview",
-            body: "This build ships 0 B JS and 0 B WASM on every route. Open /learn/studio/ for the zero-JS preview or browse compiled .sn waves and ABI headers.",
-            primary_href: &resolver.href("/learn/studio/"),
-            primary_label: "Open Zero-JS Preview",
-            secondary_href: Some(&resolver.href("/waves/invariants/")),
-            secondary_label: Some("Inspect Rejection Proofs"),
-            badges: &[
-                NxBadge {
-                    label: "Zero-JS Preview",
-                    tone: NxTone::Ok,
-                },
-                NxBadge {
-                    label: "0 B WASM",
-                    tone: NxTone::Info,
-                },
-            ],
-        })
-    };
-    let faq = render_accordion(
-        "sn-inv-faq",
-        &[
-            NxAccordionItem {
-                question: "How does Sharbh prevent Shulni R&D from slowing the core ADE?",
-                answer: "Sharbh caps Act-2 Labs at a 90/10 priority split, and the K-INV-15 CI guard enforces 0 Cargo edges from all 44 Track A crates into shulni.",
-                open: true,
-            },
-            NxAccordionItem {
-                question: "What happens if Shulni fails the G2 local-LLM benchmark?",
-                answer: "The ADR-0009 tri-state stop-loss gate freezes or pivots Act-2 scope while Act-1 Sharbh ships permanently in stable pure Rust.",
-                open: false,
-            },
-            NxAccordionItem {
-                question: "Why emit strict ISO C11 and WASI 0.3 instead of tying exclusively to LLVM?",
-                answer: "Strict ISO C11 targets 256 KiB RP2350 MCUs, 512 MiB ARM boards, and deterministic fixed-point G8 bootstrap across three operating systems with zero garbage collector.",
-                open: false,
-            },
-            NxAccordionItem {
-                question: "What is the licensing and royalty model for embedded adopters?",
-                answer: "Core Shulni language and compiler crates ship under Apache-2.0 with DCO-only sign-off and zero per-device runtime royalties.",
-                open: false,
-            },
-        ],
-    );
-    let walkthrough = render_pitch_walkthrough_section(
-        "walkthrough",
-        "https://sharbh.dev/investors/",
-        "Open Full Sharbh Deck",
-        None,
-    );
-    let gate_stepper = render_stepper(&NxStepper {
-        id: "sn-inv-gates",
-        aria_label: "Shulni ADR-0009 proof gates",
-        steps: &[
-            NxStep {
-                label: "G0 Proof",
-                eyebrow: "Gate 01 · Language Core",
-                title: "Explicit Effects and Strict ISO C11",
-                body: "Compile .sn source into deterministic ISO C11 (-std=c11 -pedantic-errors -Werror) with lexical arenas and zero garbage collector.",
-                code: Some("cargo xtask sn probe --require-hardware"),
-                badges: &[
-                    NxBadge {
-                        label: "ISO C11",
-                        tone: NxTone::Ok,
-                    },
-                    NxBadge {
-                        label: "0 GC",
-                        tone: NxTone::Info,
-                    },
-                ],
-            },
-            NxStep {
-                label: "G2 LLM Parity",
-                eyebrow: "Gate 02 · Local AI Test",
-                title: "7B and 14B Model Generation Benchmark",
-                body: "Compare Shulni against constrained Rust across 30 to 50 benchmark tasks. If Shulni does not beat baseline, Act-1 Sharbh continues in Rust.",
-                code: Some("cargo xtask sn bench --require-models"),
-                badges: &[
-                    NxBadge {
-                        label: "N >= 3 Repeats",
-                        tone: NxTone::Accent,
-                    },
-                    NxBadge {
-                        label: "Stop-Loss Gate",
-                        tone: NxTone::Warn,
-                    },
-                ],
-            },
-            NxStep {
-                label: "G8 Bootstrap",
-                eyebrow: "Gate 03 · Self-Hosting",
-                title: "Fixed-Point Deterministic Bootstrap",
-                body: "Verify Stage 2b and Stage 2c outputs produce identical SHA-256 hashes across three operating systems.",
-                code: Some("cargo xtask sn bootstrap-stage2"),
-                badges: &[
-                    NxBadge {
-                        label: "SHA-256 Fixed Point",
-                        tone: NxTone::Ok,
-                    },
-                    NxBadge {
-                        label: "Zero Lock-In",
-                        tone: NxTone::Info,
-                    },
-                ],
-            },
-        ],
-    });
-    let gauges = render_gauges(&[
-        NxGauge {
-            value: "256K",
-            label: "RP2350 Static SRAM Target",
-            status: "<=256 KiB Ceiling",
-            pct: 80,
-            tone: NxTone::Info,
-            aria_label: "Target static SRAM at or below 256 KiB on RP2350",
-        },
-        NxGauge {
-            value: "0",
-            label: "Track-A Cargo Edges",
-            status: "CI Blocked",
-            pct: 100,
-            tone: NxTone::Ok,
-            aria_label: "Zero Cargo edges into Sharbh Track A",
-        },
-        NxGauge {
-            value: &gates_val,
-            label: "Public Proof Gates",
-            status: "Tracked",
-            pct: 100,
-            tone: NxTone::Accent,
-            aria_label: "Total public Shulni proof gates",
-        },
-        NxGauge {
-            value: "0%",
-            label: "Runtime Royalties",
-            status: "Apache-2.0",
-            pct: 100,
-            tone: NxTone::Ok,
-            aria_label: "Zero runtime royalties under Apache-2.0",
-        },
-    ]);
-    let compiler_flow = render_flow(&NxFlow {
-        id: "sn-inv-flow",
-        aria_label: "Shulni compiler and stop-loss verification pipeline",
-        nodes: &[
-            NxFlowNode {
-                id: "sn-if-1",
-                eyebrow: "01 Source",
-                title: "Shulni",
-                sub: "Explicit Effects",
-                tone: NxTone::Info,
-            },
-            NxFlowNode {
-                id: "sn-if-2",
-                eyebrow: "02 Verify",
-                title: "Static Arena",
-                sub: "0 GC · Bounded RAM",
-                tone: NxTone::Ok,
-            },
-            NxFlowNode {
-                id: "sn-if-3",
-                eyebrow: "03 Emit",
-                title: "ISO C11 / WASI",
-                sub: "-pedantic-errors",
-                tone: NxTone::Accent,
-            },
-            NxFlowNode {
-                id: "sn-if-4",
-                eyebrow: "04 Gate",
-                title: "ADR-0009",
-                sub: "0 Track-A Edges",
-                tone: NxTone::Warn,
-            },
-        ],
-    });
-    format!(
-        "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Investors</p>\n\
-<div class=\"alert alert-note\"><span class=\"alert-head\">{} <strong>Informational Thesis Only:</strong></span> \
-This page is not an offer or solicitation to sell securities. At <code>v{}</code>, Sharbh and Shulni are pre-revenue and pre-incorporation under Tantrh. \
-Entity formation targets Pilot #1 LOI. Qualified legal counsel must review public investor text prior to any future offering.</div>\n\
-<section class=\"hero-center\">\n\
-<div class=\"hero-pills\"><span class=\"eyebrow\">SHARBH TRIKA &middot; ACT-2 LABS (10% GATED R&amp;D)</span><span class=\"status-pill status-pill--info\">v{} &middot; Apache-2.0</span></div>\n\
-<h1 class=\"gradient-text\">Shulni Investor Brief</h1>\n\
-<p class=\"lead\">An explicit, memory-safe systems language built for strict ISO C11 and WASI 0.3 emission, gated behind public stop-loss rules with zero dependency edges into the primary Sharbh ADE.</p>\n\
-<div class=\"hero-pills\">\
-<span class=\"badge-pill\">v{}</span>\
-<span class=\"badge-pill\">{total_gates} Gates</span>\
-<span class=\"badge-pill\">{g2_tasks} G2 LLM Tasks</span>\
-<span class=\"badge-pill\">{modules} Verified .sn Waves</span>\
-<span class=\"badge-pill\">{toolchains} C11 Toolchains</span>\
-<span class=\"badge-pill\">Apache-2.0</span>\
-</div>\n\
-<div class=\"btn-row\">\
-<a class=\"btn btn-primary\" href=\"https://sharbh.dev/investors/#labs\" rel=\"noopener noreferrer\">Full 10-Slide Sharbh Deck {}</a>\
-<a class=\"btn\" href=\"{}\">{} Explore Verified Waves</a>\
-<a class=\"btn\" href=\"{}\">Inspect Gate Ledger</a>\
-</div>\n\
-<nav class=\"hero-pills\" aria-label=\"Investor brief sections\">\
-<a class=\"filter-pill\" href=\"#walkthrough\">Walkthrough</a>\
-<a class=\"filter-pill\" href=\"#proof-strip\">Proof Strip</a>\
-<a class=\"filter-pill\" href=\"#gates\">Proof Gates</a>\
-<a class=\"filter-pill\" href=\"#governance\">90/10 Split</a>\
-<a class=\"filter-pill\" href=\"#faq\">FAQ</a>\
-<a class=\"filter-pill\" href=\"#diligence\">Diligence</a>\
-</nav>\n\
-</section>\n\
-{walkthrough}\
-<section id=\"proof-strip\" class=\"nx-section\" aria-label=\"Live Repository Proof Strip\">\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">LIVE REPOSITORY TELEMETRY</div><h2>Verified Counts Across Shulni</h2></div></div>\n\
-{proof_strip}\n\
-</section>\n\
-<section id=\"gates\" class=\"nx-section\">\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">STOP-LOSS ARCHITECTURE</div><h2>Public Proof Gate Progression</h2></div></div>\n\
-{compiler_flow}\n{gate_stepper}\n{gauges}\n\
-</section>\n\
-<section id=\"studio-cta\" class=\"nx-section\" aria-label=\"Shulni Compiler Studio\">\n\
-{studio_cta}\n\
-</section>\n\
-<section id=\"governance\">\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">90/10 GOVERNANCE</div><h2>Trika Priority Split &amp; Cross-Site Briefs</h2></div></div>\n\
-<div class=\"grid grid-3\">\
-<div class=\"card\"><div class=\"eyebrow\">90% ACT-1 CORE</div><h3>Sharbh (sr / srx)</h3><p class=\"muted\">Primary pure-Rust Agentic Development Environment and local-first enterprise control plane. Ships independently with zero Track B build or runtime dependency.</p><a class=\"btn btn-sm\" href=\"https://sharbh.dev/investors/\" rel=\"noopener noreferrer\">Open Sharbh Brief {}</a></div>\
-<div class=\"card card--active\"><div class=\"eyebrow\">10% ACT-2 R&amp;D</div><h3>Shulni (sn / .sn)</h3><p class=\"muted\">Secondary language R&amp;D targeting deterministic ISO C11 output, bounded SRAM ceilings, and token-compact stdlib indexing for local models.</p><a class=\"btn btn-sm\" href=\"#walkthrough\">Viewing Active Brief</a></div>\
-<div class=\"card\"><div class=\"eyebrow\">10% ACT-2 R&amp;D</div><h3>Prangri (pn UI)</h3><p class=\"muted\">Zero-bloat UI toolkit targeting 512 MiB SBCs, 44-state contrast checks, and deterministic framebuffer proofs with zero Track A edges.</p><a class=\"btn btn-sm\" href=\"https://prangri.dev/investors/\" rel=\"noopener noreferrer\">Open Prangri Brief {}</a></div>\
-</div>\n\
-</section>\n\
-<section id=\"faq\" class=\"nx-section\" aria-label=\"Diligence Questions\">\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">DILIGENCE Q&amp;A</div><h2>Common Technical &amp; Governance Questions</h2></div></div>\n\
-{faq}\n\
-</section>\n\
-<section id=\"diligence\">\n\
-<div class=\"card\">\n\
-<div class=\"eyebrow\">PRIMARY DILIGENCE</div>\n\
-<h2>Inspect Code, Proofs, and Strategic Docs</h2>\n\
-<ul>\
-<li><a href=\"{}\">Verified .sn Wave Gallery</a> &mdash; build-time compiled source, sidecars, and emitted ISO C11.</li>\
-<li><a href=\"{}\">Gates &amp; G2 Benchmarks</a> &mdash; canonical ledger across {total_gates} gates and {g2_tasks} LLM benchmark tasks.</li>\
-<li><a href=\"{}\">Grammar, Stdlib &amp; Toolchains</a> &mdash; compact EBNF, stdlib index, and {toolchains} C11 compiler targets.</li>\
-<li><a href=\"https://sharbh.dev/docs/guides/business/\" rel=\"noopener noreferrer\">Business Model (Target Model &mdash; Pre-Revenue Hypothesis)</a></li>\
-<li><a href=\"https://sharbh.dev/docs/guides/venture/\" rel=\"noopener noreferrer\">Venture Readiness &amp; 90/10 Split</a></li>\
-<li><a href=\"https://sharbh.dev/docs/guides/diligence/\" rel=\"noopener noreferrer\">90-Second Diligence Guide</a></li>\
-</ul>\n\
-<p class=\"muted\">Direct contact: <!--email_off--><a href=\"mailto:investors@sharbh.dev\">investors@sharbh.dev</a><!--/email_off--> (informational inquiries only).</p>\n\
-</div>\n\
-</section>\n",
-        html_escape(&resolver.href("/")),
-        icon("shield-alert"),
-        html_escape(&data.version),
-        html_escape(&data.version),
-        html_escape(&data.version),
-        icon("arrow-right"),
-        html_escape(&resolver.href("/waves/")),
-        icon("code"),
-        html_escape(&resolver.href("/gates/")),
-        icon("arrow-right"),
-        icon("arrow-right"),
-        html_escape(&resolver.href("/waves/")),
-        html_escape(&resolver.href("/gates/")),
-        html_escape(&resolver.href("/reference/")),
     )
 }
 
