@@ -53,6 +53,14 @@ pub const DTN_TRANSPORT_L2CAP_COC: u8 = 2;
 
 const DTN_HKDF_INFO_PREFIX: &[u8] = b"srx.sn.dtn.xwing.chacha20poly1305.v1";
 
+fn is_all_zero(slice: &[u8]) -> bool {
+    let mut acc = 0u8;
+    for &b in slice {
+        acc |= b;
+    }
+    core::hint::black_box(acc) == 0
+}
+
 fn zeroize(buf: &mut [u8]) {
     crate::wipe::zeroize_bytes(buf);
 }
@@ -168,9 +176,9 @@ pub fn dtn_xwing_seal_into(
     out: &mut [u8],
 ) -> Result<usize, CryptoError> {
     if plaintext.is_empty()
-        || *envelope_id == [0u8; 16]
-        || *nonce == [0u8; CHACHA20_NONCE_BYTES]
-        || *encap_seed == [0u8; XWING_ENCAP_SEED_BYTES]
+        || is_all_zero(envelope_id)
+        || is_all_zero(nonce)
+        || is_all_zero(encap_seed)
     {
         return Err(CryptoError::VerificationFailed);
     }
@@ -209,6 +217,9 @@ pub fn dtn_xwing_open_into(
     if packet.len() <= DTN_XWING_OVERHEAD_BYTES {
         return Err(CryptoError::BufferTooSmall);
     }
+    if is_all_zero(recipient_seed) {
+        return Err(CryptoError::VerificationFailed);
+    }
     let (header, ct_and_tag) = packet.split_at(DTN_XWING_HEADER_BYTES);
     if header[0] != DTN_XWING_ENVELOPE_VERSION {
         return Err(CryptoError::InvalidEnvelopeVersion);
@@ -222,11 +233,14 @@ pub fn dtn_xwing_open_into(
     envelope_id.copy_from_slice(&header[1..17]);
     let mut nonce = [0u8; CHACHA20_NONCE_BYTES];
     nonce.copy_from_slice(&header[17..29]);
-    if envelope_id == [0u8; 16] || nonce == [0u8; CHACHA20_NONCE_BYTES] {
+    if is_all_zero(&envelope_id) || is_all_zero(&nonce) {
         return Err(CryptoError::VerificationFailed);
     }
     let mut ct = [0u8; XWING_CT_BYTES];
     ct.copy_from_slice(&header[29..DTN_XWING_HEADER_BYTES]);
+    if is_all_zero(&ct) {
+        return Err(CryptoError::VerificationFailed);
+    }
 
     let mut ss = xwing_decapsulate(recipient_seed, &ct);
     let key_res = derive_dtn_aead_key(&ss, &envelope_id, &nonce);
@@ -1356,6 +1370,29 @@ mod dtn_hardening_tests {
             local_origin: true,
         };
         assert_eq!(ring.insert(slot, -1), Err(CryptoError::VerificationFailed));
+    }
+
+    #[test]
+    fn dtn_open_rejects_all_zero_recipient_seed_and_ciphertext() -> Result<(), CryptoError> {
+        let seed = [0x17u8; XWING_SEED_BYTES];
+        let pk = xwing_keygen_deterministic(&seed);
+        let encap = [0x42u8; XWING_ENCAP_SEED_BYTES];
+        let env_id = [0xA5u8; 16];
+        let nonce = [0x33u8; CHACHA20_NONCE_BYTES];
+        let mut packet = [0u8; 2_048];
+        let total = dtn_xwing_seal_into(&pk, &encap, &env_id, &nonce, b"a", b"hi", &mut packet)?;
+        let mut plain = [0u8; 64];
+
+        assert_eq!(
+            dtn_xwing_open_into(&[0u8; XWING_SEED_BYTES], b"a", &packet[..total], &mut plain),
+            Err(CryptoError::VerificationFailed)
+        );
+        packet[29..DTN_XWING_HEADER_BYTES].fill(0);
+        assert_eq!(
+            dtn_xwing_open_into(&seed, b"a", &packet[..total], &mut plain),
+            Err(CryptoError::VerificationFailed)
+        );
+        Ok(())
     }
 
     struct StackFmtBuf {

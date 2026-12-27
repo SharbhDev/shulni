@@ -69,6 +69,14 @@ impl VaultSlot {
     };
 }
 
+fn is_all_zero(slice: &[u8]) -> bool {
+    let mut acc = 0u8;
+    for &b in slice {
+        acc |= b;
+    }
+    core::hint::black_box(acc) == 0
+}
+
 fn next_generation(current: u32) -> u32 {
     let next = current.wrapping_add(1);
     if next == 0 { 1 } else { next }
@@ -227,6 +235,9 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         &mut self,
         bytes: &[u8; SLOT_SECRET_BYTES],
     ) -> Result<Secret<SharedSecret>, CryptoError> {
+        if is_all_zero(bytes) {
+            return Err(CryptoError::VerificationFailed);
+        }
         self.alloc_slot(SlotKind::SharedSecret, bytes)
     }
 
@@ -544,6 +555,9 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         mlkem_ss: &[u8; XWING_SS_M_BYTES],
         peer_x_pk: &[u8; XWING_PK_X_BYTES],
     ) -> Result<([u8; XWING_CT_X_BYTES], Secret<SharedSecret>), CryptoError> {
+        if is_all_zero(mlkem_ss) || is_all_zero(peer_x_pk) {
+            return Err(CryptoError::VerificationFailed);
+        }
         let mut eph_sk = [0u8; X25519_KEY_BYTES];
         self.fill_conditioned_or_zeroize(&mut eph_sk)?;
         let ct_x = x25519_basepoint(&eph_sk);
@@ -552,6 +566,10 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         let mut ss_x = ss_x_res?;
         let mut combined = xwing_combine(mlkem_ss, &ss_x, &ct_x, peer_x_pk);
         zeroize_bytes(&mut ss_x);
+        if is_all_zero(&combined) {
+            zeroize_bytes(&mut combined);
+            return Err(CryptoError::VerificationFailed);
+        }
         let res = self.alloc_slot(SlotKind::SharedSecret, &combined);
         zeroize_bytes(&mut combined);
         res.map(|handle| (ct_x, handle))
@@ -565,6 +583,9 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         ct_x: &[u8; XWING_CT_X_BYTES],
         own_x_pk: &[u8; XWING_PK_X_BYTES],
     ) -> Result<Secret<SharedSecret>, CryptoError> {
+        if is_all_zero(mlkem_ss) || is_all_zero(ct_x) || is_all_zero(own_x_pk) {
+            return Err(CryptoError::VerificationFailed);
+        }
         let mut sk_bytes =
             *self.get_slot_bytes(x_sk.index(), x_sk.generation(), SlotKind::KemDecapKey)?;
         let ss_x_res = x25519_checked(&sk_bytes, ct_x);
@@ -572,6 +593,10 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         let mut ss_x = ss_x_res?;
         let mut combined = xwing_combine(mlkem_ss, &ss_x, ct_x, own_x_pk);
         zeroize_bytes(&mut ss_x);
+        if is_all_zero(&combined) {
+            zeroize_bytes(&mut combined);
+            return Err(CryptoError::VerificationFailed);
+        }
         let res = self.alloc_slot(SlotKind::SharedSecret, &combined);
         zeroize_bytes(&mut combined);
         res
@@ -883,7 +908,7 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
                 return Err(err);
             }
         };
-        if opened != SLOT_SECRET_BYTES {
+        if opened != SLOT_SECRET_BYTES || is_all_zero(&raw) {
             zeroize_bytes(&mut raw);
             return Err(CryptoError::VerificationFailed);
         }
@@ -1306,6 +1331,95 @@ mod tests {
             Err(CryptoError::EntropyFault)
         );
         assert_eq!(vault.active_slots(), active_before);
+        Ok(())
+    }
+
+    #[test]
+    fn vault_rejects_all_zero_shared_secret_xwing_combine_and_wrapped_seed()
+    -> Result<(), CryptoError> {
+        let mut vault =
+            McuStaticVault::<8>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+        let mut samples = [0u8; STARTUP_HEALTH_SAMPLES];
+        for (i, b) in samples.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(53).wrapping_add(19);
+        }
+        vault.entropy_mut().feed_raw_slice(&samples)?;
+
+        assert_eq!(
+            vault.import_shared_secret(&[0u8; SLOT_SECRET_BYTES]).err(),
+            Some(CryptoError::VerificationFailed)
+        );
+        assert_eq!(vault.active_slots(), 0);
+
+        let (own_pk, x_sk) = vault.generate_x25519_keypair()?;
+        assert_eq!(vault.active_slots(), 1);
+        let valid_mlkem_ss = [0x55u8; XWING_SS_M_BYTES];
+        assert_eq!(
+            vault
+                .xwing_encap_x25519_combine(&[0u8; XWING_SS_M_BYTES], &own_pk)
+                .err(),
+            Some(CryptoError::VerificationFailed)
+        );
+        assert_eq!(
+            vault
+                .xwing_encap_x25519_combine(&valid_mlkem_ss, &[0u8; XWING_PK_X_BYTES])
+                .err(),
+            Some(CryptoError::VerificationFailed)
+        );
+        assert_eq!(vault.active_slots(), 1);
+
+        let (ct_x, enc_ss) = vault.xwing_encap_x25519_combine(&valid_mlkem_ss, &own_pk)?;
+        let active_after_enc = vault.active_slots();
+        assert_eq!(
+            vault
+                .xwing_decap_x25519_combine(&[0u8; XWING_SS_M_BYTES], &x_sk, &ct_x, &own_pk)
+                .err(),
+            Some(CryptoError::VerificationFailed)
+        );
+        assert_eq!(
+            vault
+                .xwing_decap_x25519_combine(
+                    &valid_mlkem_ss,
+                    &x_sk,
+                    &[0u8; XWING_CT_X_BYTES],
+                    &own_pk
+                )
+                .err(),
+            Some(CryptoError::VerificationFailed)
+        );
+        assert_eq!(
+            vault
+                .xwing_decap_x25519_combine(&valid_mlkem_ss, &x_sk, &ct_x, &[0u8; XWING_PK_X_BYTES])
+                .err(),
+            Some(CryptoError::VerificationFailed)
+        );
+        assert_eq!(vault.active_slots(), active_after_enc);
+
+        let dec_ss = vault.xwing_decap_x25519_combine(&valid_mlkem_ss, &x_sk, &ct_x, &own_pk)?;
+        assert!(vault.ct_eq_shared(&enc_ss, &dec_ss)?);
+
+        let kek = vault.generate_aead_key()?;
+        let active_before_unwrap = vault.active_slots();
+        let mut wrapped = [0u8; XCHACHA20_NONCE_BYTES + SLOT_SECRET_BYTES + XCHACHA20_TAG_BYTES];
+        let nw = vault.seal(
+            CryptoSuite::XChaCha20Poly1305,
+            &kek,
+            Aad::new(b"wrap"),
+            &[0u8; SLOT_SECRET_BYTES],
+            &mut wrapped,
+        )?;
+        assert_eq!(
+            vault
+                .unwrap_seed(
+                    CryptoSuite::XChaCha20Poly1305,
+                    &kek,
+                    Aad::new(b"wrap"),
+                    &wrapped[..nw],
+                )
+                .err(),
+            Some(CryptoError::VerificationFailed)
+        );
+        assert_eq!(vault.active_slots(), active_before_unwrap);
         Ok(())
     }
 }
