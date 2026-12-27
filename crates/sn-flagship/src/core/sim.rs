@@ -69,6 +69,17 @@ pub enum DriftMutator {
     GhostSplit,
 }
 
+/// Repo-owned mechanical mutator for the 3D Space Rail-Shooter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StarMutator {
+    /// Sharbh `vanguard`: collecting 3 cores ignites 5.0s Aegis Overdrive (4x score).
+    AegisOverload,
+    /// Shulni `starforge`: sustained fire heats twin cannons into piercing Plasma Slag Bolts.
+    PlasmaBeam,
+    /// Prangri `pulsar`: high energy splits lasers into a triple-fan chromatic spread.
+    RefractSpread,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -77,12 +88,14 @@ pub trait WorldPack: Copy {
     fn tower_title(self) -> &'static str;
     fn pinball_title(self) -> &'static str;
     fn drift_title(self) -> &'static str;
+    fn star_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
     fn tower_mutator(self) -> TowerMutator;
     fn pinball_mutator(self) -> PinballMutator;
     fn drift_mutator(self) -> DriftMutator;
+    fn star_mutator(self) -> StarMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -102,6 +115,7 @@ pub trait WorldPack: Copy {
     fn tower_caption_start(self) -> &'static str;
     fn pinball_caption_start(self) -> &'static str;
     fn drift_caption_start(self) -> &'static str;
+    fn star_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 
