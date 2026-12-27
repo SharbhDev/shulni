@@ -11,14 +11,34 @@ pub const MAX_INPUT_BYTES: usize = 16_384;
 
 fn has_disallowed_source_char(src: &str) -> bool {
     src.chars().any(|c| {
-        c == '\0'
+        let code = c as u32;
+        (code <= 0x1F && !matches!(c, '\t' | '\n' | '\r'))
+            || (0x7F..=0x9F).contains(&code)
             || matches!(
                 c,
-                '\u{061C}'
-                    | '\u{200E}'
-                    | '\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
+                '\u{00AD}'
+                    | '\u{034F}'
+                    | '\u{0600}'..='\u{0605}'
+                    | '\u{061C}'
+                    | '\u{06DD}'
+                    | '\u{070F}'
+                    | '\u{0890}'..='\u{0891}'
+                    | '\u{08E2}'
+                    | '\u{115F}'..='\u{1160}'
+                    | '\u{17B4}'..='\u{17B5}'
+                    | '\u{180B}'..='\u{180E}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2060}'..='\u{206F}'
+                    | '\u{3164}'
+                    | '\u{FE00}'..='\u{FE0F}'
+                    | '\u{FEFF}'
+                    | '\u{FFA0}'
+                    | '\u{FFF9}'..='\u{FFFB}'
+                    | '\u{1BCA0}'..='\u{1BCA3}'
+                    | '\u{1D173}'..='\u{1D17A}'
+                    | '\u{E0000}'..='\u{E007F}'
+                    | '\u{E0100}'..='\u{E01EF}'
             )
     })
 }
@@ -83,11 +103,11 @@ impl CompilerStudio {
         if out_mode == 4 {
             let items = build_studio_fix_plan(src);
             let body = render_studio_fix_plan_json(&items);
-            let auto_cnt = items
+            let auto_cnt = items.iter().filter(|i| i.fix_kind.auto_fixable()).count();
+            let manual_cnt = items
                 .iter()
-                .filter(|i| matches!(i.fix_kind, FixKind::Mechanical))
+                .filter(|i| i.fix_kind.requires_human_approval())
                 .count();
-            let manual_cnt = items.len().saturating_sub(auto_cnt);
             self.output = body.into_bytes();
             self.status = format!(
                 "FIX PLAN · items:{} · auto:{auto_cnt} · manual:{manual_cnt} · Fix Plan (JSON) · 0 Hz idle",
@@ -291,6 +311,8 @@ fn push_json_str(out: &mut String, s: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
             c if (c as u32) < 0x20 || c == '\u{007F}' => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
@@ -379,6 +401,13 @@ fn apply_studio_mechanical_fixes(
         let mut has_applicable = false;
         for edit in &item.edits {
             if edit.applicability == "machine_applicable" {
+                if edit.start_byte > edit.end_byte
+                    || edit.end_byte > src.len()
+                    || !src.is_char_boundary(edit.start_byte)
+                    || !src.is_char_boundary(edit.end_byte)
+                {
+                    return Err("Invalid UTF-8 edit span rejected.".to_owned());
+                }
                 if edit.start_byte < prev_end {
                     return Err("Overlapping or unordered mechanical edits rejected.".to_owned());
                 }
@@ -394,13 +423,6 @@ fn apply_studio_mechanical_fixes(
     let mut working = src.to_owned();
     let mut applied = 0usize;
     for edit in edits.into_iter().rev() {
-        if edit.start_byte > edit.end_byte
-            || edit.end_byte > working.len()
-            || !working.is_char_boundary(edit.start_byte)
-            || !working.is_char_boundary(edit.end_byte)
-        {
-            return Err("Invalid UTF-8 edit span rejected.".to_owned());
-        }
         working.replace_range(edit.start_byte..edit.end_byte, &edit.replacement);
         applied += 1;
     }
@@ -573,5 +595,79 @@ mod tests {
             run_snippet("pub fn f() -> I64 ! {} { /* \u{202E} */ 0 }\n", 0);
         assert_eq!(rc_bidi, 0);
         assert!(out_bidi.contains("NUL or BiDi"));
+
+        for hostile in [
+            "pub fn f() -> I64 ! {} { /* \x1b[31m */ 0 }\n",
+            "pub fn f() -> I64 ! {} { /* \u{200B} */ 0 }\n",
+            "pub fn f() -> I64 ! {} { /* \u{E0001} */ 0 }\n",
+            "pub fn f() -> I64 ! {} { /* \u{FE0F} */ 0 }\n",
+            "pub fn f() -> I64 ! {} { /* \u{2028} */ 0 }\n",
+            "pub fn f() -> I64 ! {} { /* \x7f */ 0 }\n",
+        ] {
+            let (rc, out, _) = run_snippet(hostile, 0);
+            assert_eq!(rc, 0, "expected rejection for {hostile:?}");
+            assert!(out.contains("NUL or BiDi"));
+        }
+    }
+
+    #[test]
+    fn apply_mechanical_fixes_validates_spans_against_original_source_before_mutation() {
+        let src = "let mut x = 1;";
+        let inverted = vec![RepairItem {
+            code: "SN_MECH".to_owned(),
+            line: 1,
+            col: 1,
+            fn_name: "f".to_owned(),
+            handle: "@fn:0".to_owned(),
+            fix_kind: FixKind::Mechanical,
+            action: "apply_mechanical_fix".to_owned(),
+            message: "inverted".to_owned(),
+            edits: vec![
+                TextEdit {
+                    start_byte: 8,
+                    end_byte: 4,
+                    replacement: String::new(),
+                    applicability: "machine_applicable",
+                },
+                TextEdit {
+                    start_byte: 5,
+                    end_byte: 7,
+                    replacement: "yy".to_owned(),
+                    applicability: "machine_applicable",
+                },
+            ],
+        }];
+        assert!(apply_studio_mechanical_fixes(src, &inverted).is_err());
+
+        // Second edit is out of bounds relative to `src` even though the first edit would lengthen `working`.
+        let oob_after_growth = vec![RepairItem {
+            code: "SN_MECH".to_owned(),
+            line: 1,
+            col: 1,
+            fn_name: "f".to_owned(),
+            handle: "@fn:0".to_owned(),
+            fix_kind: FixKind::Mechanical,
+            action: "apply_mechanical_fix".to_owned(),
+            message: "oob".to_owned(),
+            edits: vec![
+                TextEdit {
+                    start_byte: 0,
+                    end_byte: 3,
+                    replacement: "x".repeat(32),
+                    applicability: "machine_applicable",
+                },
+                TextEdit {
+                    start_byte: src.len() + 2,
+                    end_byte: src.len() + 4,
+                    replacement: "y".to_owned(),
+                    applicability: "machine_applicable",
+                },
+            ],
+        }];
+        assert!(apply_studio_mechanical_fixes(src, &oob_after_growth).is_err());
+
+        let mut json = String::new();
+        push_json_str(&mut json, "a\u{2028}b\u{2029}c");
+        assert_eq!(json, "\"a\\u2028b\\u2029c\"");
     }
 }
