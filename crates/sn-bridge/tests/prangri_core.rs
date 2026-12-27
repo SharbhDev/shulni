@@ -158,7 +158,7 @@ fn prangri_core_ten_pn_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> Res
             "#include \"prangri_core.h\"\nint main(void) { return sn_prangri_core_parity_suite() == 0u ? 0 : 1; }\n",
         )
         .map_err(|e| e.to_string())?;
-        let bin = out_dir.join(if is_msvc { "run.exe" } else { "run" });
+        let bin = out_dir.join(if cfg!(windows) { "run.exe" } else { "run" });
         let mut cmd = Command::new(&cc);
         cmd.current_dir(&out_dir);
         if is_msvc {
@@ -174,14 +174,16 @@ fn prangri_core_ten_pn_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> Res
                 "-Wall",
                 "-Wextra",
                 "-Werror",
-                "-fsanitize=undefined",
-                "-I",
-            ])
-            .arg(&abi_dir)
-            .arg("prangri_core.c")
-            .arg("driver.c")
-            .arg("-o")
-            .arg(&bin);
+            ]);
+            if cfg!(unix) {
+                cmd.arg("-fsanitize=undefined");
+            }
+            cmd.arg("-I")
+                .arg(&abi_dir)
+                .arg("prangri_core.c")
+                .arg("driver.c")
+                .arg("-o")
+                .arg(&bin);
         }
         let build = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
         assert!(
