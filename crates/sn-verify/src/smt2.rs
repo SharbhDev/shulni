@@ -7,7 +7,7 @@ use crate::analyzer::{
     ObligationKind, ObligationStatus, analyze_function_with_summaries, build_module_summaries,
     build_path_expr, call_arg_mut_root, collect_expr_mutated, collect_mutated, eval_module_consts,
     is_opaque_secret_fn, is_vacuous_requires_v1, match_arm_binding_ty, mut_ref_params,
-    stmts_contain_break, unwrap_ref_ty,
+    path_is_mutated, stmts_contain_break, unwrap_ref_ty,
 };
 use crate::domain::expr_to_path;
 use crate::json_escape;
@@ -533,10 +533,14 @@ impl<'a> SmtEmitter<'a> {
                     signed: false,
                 })
             }
+            Expr::Unary { op: UnOp::Not, .. } => Some(SmtSort::Bool),
             Expr::Unary { op: UnOp::Neg, .. } => Some(SmtSort::Bv {
                 bits: 64,
                 signed: true,
             }),
+            Expr::Try(_, _) => self
+                .resolve_expr_ty(ctx, expr)
+                .and_then(|t| SmtSort::from_ir_ty(unwrap_ref_ty(&t))),
             Expr::Unary {
                 op: UnOp::BitNot, ..
             } => Some(SmtSort::Bv {
@@ -1441,10 +1445,12 @@ impl<'a> SmtEmitter<'a> {
                         } else {
                             ("bvuge", "bvult")
                         };
+                        let var_mutated = path_is_mutated(var, &mutated);
                         let iv_sym = b_ctx.fresh_sym(var, loop_sort);
                         b_ctx.var_tys.insert(var.clone(), loop_ty);
                         b_ctx.ssa.insert(var.clone(), (iv_sym.clone(), loop_sort));
-                        if let Some(ref st) = s_enc
+                        if !var_mutated
+                            && let Some(ref st) = s_enc
                             && let Some(sc) = coerce_term_to_sort(st, loop_sort)
                         {
                             b_ctx.asserts.push(format!("({ge_op} {iv_sym} {sc})"));

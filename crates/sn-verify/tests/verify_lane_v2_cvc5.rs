@@ -2227,3 +2227,139 @@ pub fn index_assign_oob_before_mut_val_bug(a: &mut [U32; 4], b: &mut BoxVal) -> 
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_for_mut_var_self_shadow_try_shift_and_exact_refute_coord() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+fn mk_res_u8(x: U8) -> Result<U8, U32> ! {} {
+    Ok(x)
+}
+
+pub fn for_shadow_end_div(n: U64, d: U64) -> U64 ! {} requires n == 4 {
+    for n in 0..n {
+        return 1 / d
+    }
+    0
+}
+
+pub fn for_mut_var_signed_oob(a: [U64; 4], lo: I64) -> U64 ! {} requires lo == 0 {
+    for i in lo..4 {
+        let _v: U64 = a[i]
+        i = -5
+    }
+    0
+}
+
+pub fn for_mut_var_u64_wrap_div() -> U64 ! {} {
+    for i in 1..4 {
+        let _q: U64 = 10 / i
+        i = 18446744073709551615
+    }
+    0
+}
+
+pub fn try_u8_shift_bad(x: U8) -> Result<U64, U32> ! {} {
+    Ok(mk_res_u8(x)? << 8)
+}
+
+pub fn try_u8_shift_ok(x: U8) -> Result<U64, U32> ! {} {
+    Ok(mk_res_u8(x)? << 7)
+}
+";
+    let smt = sn_verify::emit_source_smt2(
+        "v2_for_mut_try.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+
+    for name in [
+        "for_shadow_end_div",
+        "for_mut_var_signed_oob",
+        "for_mut_var_u64_wrap_div",
+        "try_u8_shift_bad",
+    ] {
+        let obls: Vec<_> = smt
+            .obligations
+            .iter()
+            .filter(|o| o.fn_name == name)
+            .collect();
+        assert!(!obls.is_empty(), "expected SMT queries for {name}");
+        let answers: Vec<_> = obls
+            .iter()
+            .map(|o| {
+                sn_verify::cvc5::run_smt2_query(
+                    &solver,
+                    &o.script,
+                    sn_verify::DEFAULT_RLIMIT,
+                    sn_verify::DEFAULT_TIMEOUT_MS,
+                )
+            })
+            .collect();
+        assert!(
+            answers
+                .iter()
+                .any(|a| matches!(a, sn_verify::SolverAnswer::Sat(_))),
+            "expected Sat from live solver for {name}, got {answers:?}"
+        );
+    }
+
+    let ok_obls: Vec<_> = smt
+        .obligations
+        .iter()
+        .filter(|o| o.fn_name == "try_u8_shift_ok")
+        .collect();
+    assert_eq!(ok_obls.len(), 1, "got {ok_obls:#?}");
+    let ok_ans = sn_verify::cvc5::run_smt2_query(
+        &solver,
+        &ok_obls[0].script,
+        sn_verify::DEFAULT_RLIMIT,
+        sn_verify::DEFAULT_TIMEOUT_MS,
+    );
+    assert_eq!(
+        ok_ans,
+        sn_verify::SolverAnswer::Unsat,
+        "expected Unsat for try_u8_shift_ok, got {ok_ans:?}\n{}",
+        ok_obls[0].script
+    );
+
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("v2_for_mut_try.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+    for name in [
+        "for_shadow_end_div",
+        "for_mut_var_signed_oob",
+        "for_mut_var_u64_wrap_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted in V2, got {f:#?}"
+        );
+    }
+    let try_bad_f = rep
+        .find_fn("try_u8_shift_bad")
+        .ok_or("missing try_u8_shift_bad")?;
+    assert_ne!(
+        try_bad_f.verdict,
+        VerifyVerdict::Proved,
+        "expected try_u8_shift_bad not Proved in V2, got {try_bad_f:#?}"
+    );
+    let ok_f = rep
+        .find_fn("try_u8_shift_ok")
+        .ok_or("missing try_u8_shift_ok")?;
+    assert_eq!(
+        ok_f.verdict,
+        VerifyVerdict::Proved,
+        "expected try_u8_shift_ok Proved in V2, got {ok_f:#?}"
+    );
+    Ok(())
+}

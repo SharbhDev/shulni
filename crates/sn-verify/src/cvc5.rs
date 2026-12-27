@@ -500,14 +500,29 @@ pub fn refine_function_with_v2_outcome(
                     &model,
                     Some(&smt_res.initial_syms),
                 ) {
-                    for obl in &mut v1.obligations {
-                        if obl.status == ObligationStatus::Unknown
-                            && (obl.kind.as_str(), obl.line, obl.col) == coord
-                        {
-                            obl.status = ObligationStatus::Refuted;
-                            obl.detail = hit.cex.clone();
-                            break;
-                        }
+                    let target_idx = v1
+                        .obligations
+                        .iter()
+                        .position(|o| {
+                            o.status == ObligationStatus::Unknown
+                                && (o.kind.as_str(), o.line, o.col) == (hit.kind, hit.line, hit.col)
+                        })
+                        .or_else(|| {
+                            v1.obligations.iter().position(|o| {
+                                o.status == ObligationStatus::Unknown
+                                    && (o.kind.as_str(), o.line) == (hit.kind, hit.line)
+                            })
+                        })
+                        .or_else(|| {
+                            v1.obligations.iter().position(|o| {
+                                o.status == ObligationStatus::Unknown
+                                    && (o.kind.as_str(), o.line, o.col) == coord
+                            })
+                        });
+                    if let Some(idx) = target_idx {
+                        let obl = &mut v1.obligations[idx];
+                        obl.status = ObligationStatus::Refuted;
+                        obl.detail = hit.cex.clone();
                     }
                     v1.cex = scrub_secret_text(&hit.cex);
                     break;

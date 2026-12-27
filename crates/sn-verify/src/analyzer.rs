@@ -570,14 +570,15 @@ impl<'a> Analyzer<'a> {
                 let mut joined: Option<Interval> = None;
                 for arm in arms {
                     let is_ok = arm.pat == "Ok" || arm.pat.ends_with("::Ok");
-                    let arm_iv = if is_ok
-                        && let Some(b) = &arm.binding
-                        && let Some(hiv) = ok_iv
-                    {
+                    let arm_iv = if let Some(b) = &arm.binding {
                         let mut arm_env = env.clone();
-                        let hk = handle_idx_key(b);
-                        arm_env.set_ty_bound(&hk, u32_iv);
-                        arm_env.set_var(&hk, hiv, None);
+                        arm_env.clear_ty_bounds(b);
+                        arm_env.invalidate_var(b);
+                        if is_ok && let Some(hiv) = ok_iv {
+                            let hk = handle_idx_key(b);
+                            arm_env.set_ty_bound(&hk, u32_iv);
+                            arm_env.set_var(&hk, hiv, None);
+                        }
                         self.eval_handle_idx_interval(&arm_env, &arm.expr)
                     } else {
                         self.eval_handle_idx_interval(env, &arm.expr)
@@ -925,16 +926,17 @@ impl<'a> Analyzer<'a> {
                     } else {
                         self.infer_expr_ty(value)
                     };
+                    let handle_iv = self.eval_handle_idx_interval(&env, value);
                     let dot_prefix = format!("{name}.");
                     self.var_tys
                         .retain(|k, _| k != name && !k.starts_with(&dot_prefix));
                     env.clear_ty_bounds(name);
-                    if let Some(ir_ty) = resolved_ty {
+                    if let Some(ref ir_ty) = resolved_ty {
                         self.var_tys.insert(name.clone(), ir_ty.clone());
-                        if let Some(t_iv) = Interval::from_ir_ty(&ir_ty) {
+                        if let Some(t_iv) = Interval::from_ir_ty(ir_ty) {
                             env.set_ty_bound(name, t_iv);
                         }
-                        if let Some((conv_iv, kept)) = convert_to_ty(iv, &ir_ty) {
+                        if let Some((conv_iv, kept)) = convert_to_ty(iv, ir_ty) {
                             iv = conv_iv;
                             if !kept {
                                 form = None;
@@ -942,7 +944,12 @@ impl<'a> Analyzer<'a> {
                         }
                     }
                     env.set_var(name, iv, form);
-                    if let Some(h_iv) = self.eval_handle_idx_interval(&env, value) {
+                    if let Some(ref ir_ty) = resolved_ty
+                        && Interval::from_ir_ty(ir_ty).is_none()
+                    {
+                        self.restore_ty_bounds(&mut env, name, ir_ty, 0);
+                    }
+                    if let Some(h_iv) = handle_iv {
                         let hk = handle_idx_key(name);
                         env.set_ty_bound(&hk, Interval::new(0, i128::from(u32::MAX)));
                         env.set_var(&hk, h_iv, None);
@@ -1127,11 +1134,17 @@ impl<'a> Analyzer<'a> {
                             convert_to_ty(raw_lo_iv, &loop_ty).unwrap_or((raw_lo_iv, true));
                         let (hi_iv, hi_kept) =
                             convert_to_ty(raw_hi_iv, &loop_ty).unwrap_or((raw_hi_iv, true));
-                        let iter_lo = lo_iv.lo;
+                        let var_mutated = path_is_mutated(var, &mutated);
                         let iter_hi = hi_iv.hi.saturating_sub(1);
-                        if iter_lo > iter_hi {
+                        if lo_iv.lo > iter_hi {
                             body_env.unreachable = true;
                         } else {
+                            let ty_iv = Interval::from_ir_ty(&loop_ty);
+                            let iter_lo = if var_mutated {
+                                ty_iv.map_or(i128::MIN / 4, |t| t.lo)
+                            } else {
+                                lo_iv.lo
+                            };
                             let dot_prefix = format!("{var}.");
                             let saved_tys: Vec<(String, IrTy)> = self
                                 .var_tys
@@ -1143,22 +1156,25 @@ impl<'a> Analyzer<'a> {
                                 .retain(|k, _| k != var && !k.starts_with(&dot_prefix));
                             self.var_tys.insert(var.clone(), loop_ty.clone());
                             body_env.clear_ty_bounds(var);
-                            if let Some(t_iv) = Interval::from_ir_ty(&loop_ty) {
+                            if let Some(t_iv) = ty_iv {
                                 body_env.set_ty_bound(var, t_iv);
                             }
                             body_env.set_var(var, Interval::new(iter_lo, iter_hi), None);
                             let mut end_muts = BTreeSet::new();
                             collect_expr_mutated(end, &self.mut_ref_params, &mut end_muts);
-                            if lo_kept
+                            if !var_mutated
+                                && lo_kept
                                 && let Some(LinearForm::Alias(ls)) = lo_form
                                 && !path_is_mutated(&ls, &mutated)
                                 && !path_is_mutated(&ls, &end_muts)
+                                && !path_conflicts_with(&ls, var)
                             {
                                 body_env.add_diff(&ls, var, 0);
                             }
                             if hi_kept
                                 && let Some(LinearForm::Alias(hs)) = hi_form
                                 && !path_is_mutated(&hs, &mutated)
+                                && !path_conflicts_with(&hs, var)
                             {
                                 body_env.add_diff(var, &hs, -1);
                             }
@@ -3086,17 +3102,33 @@ pub(crate) fn analyze_function_with_summaries(
         .iter()
         .any(|o| o.status == ObligationStatus::Unknown);
     if has_unknown && let Some(hit) = falsify::try_falsify(module, func, &analyzer.consts) {
-        let mut upgraded = false;
-        for obl in &mut analyzer.obligations {
-            if obl.status == ObligationStatus::Unknown
-                && (obl.line == hit.line || obl.kind.as_str() == hit.kind)
-            {
-                obl.status = ObligationStatus::Refuted;
-                obl.detail = hit.cex.clone();
-                upgraded = true;
-                break;
-            }
-        }
+        let target_idx = analyzer
+            .obligations
+            .iter()
+            .position(|o| {
+                o.status == ObligationStatus::Unknown
+                    && (o.kind.as_str(), o.line, o.col) == (hit.kind, hit.line, hit.col)
+            })
+            .or_else(|| {
+                analyzer.obligations.iter().position(|o| {
+                    o.status == ObligationStatus::Unknown
+                        && (o.kind.as_str(), o.line) == (hit.kind, hit.line)
+                })
+            })
+            .or_else(|| {
+                analyzer.obligations.iter().position(|o| {
+                    o.status == ObligationStatus::Unknown
+                        && (o.line == hit.line || o.kind.as_str() == hit.kind)
+                })
+            });
+        let upgraded = if let Some(idx) = target_idx {
+            let obl = &mut analyzer.obligations[idx];
+            obl.status = ObligationStatus::Refuted;
+            obl.detail = hit.cex.clone();
+            true
+        } else {
+            false
+        };
         if !upgraded {
             analyzer.obligations.push(ObligationReport {
                 kind: match hit.kind {
@@ -3177,7 +3209,7 @@ pub(crate) fn match_arm_binding_ty(
     }
 }
 
-fn path_is_mutated(path: &str, mutated: &BTreeSet<String>) -> bool {
+pub(crate) fn path_is_mutated(path: &str, mutated: &BTreeSet<String>) -> bool {
     mutated.iter().any(|m| {
         m == path
             || path

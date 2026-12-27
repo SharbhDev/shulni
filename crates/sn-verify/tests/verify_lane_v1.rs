@@ -2245,8 +2245,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.22");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.19");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.23");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.20");
 
     let src = "\
 @trusted_extern
@@ -3128,5 +3128,135 @@ pub fn untyped_arr_repeat_u8_shift_ok(x: U8) -> U64 ! {} {
             "expected {name} Proved, got {f:#?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn v1_for_mut_var_self_shadow_handle_match_and_exact_refute_coord_soundness() -> Result<(), String>
+{
+    let src = "\
+fn maybe_err_handle_100(flag: Bool) -> Result<Handle<U64>, Handle<U64>> ! {} {
+    if flag {
+        return Ok(Handle::new(0, 0))
+    }
+    Err(Handle::new(100, 0))
+}
+
+pub fn for_shadow_end_div(n: U64, d: U64) -> U64 ! {} requires n == 4 {
+    for n in 0..n {
+        return 1 / d
+    }
+    0
+}
+
+pub fn for_mut_var_signed_oob(a: [U64; 4], lo: I64) -> U64 ! {} requires lo == 0 {
+    for i in lo..4 {
+        let _v: U64 = a[i]
+        i = -5
+    }
+    0
+}
+
+pub fn for_mut_var_u64_wrap_div() -> U64 ! {} {
+    for i in 1..4 {
+        let _q: U64 = 10 / i
+        i = 18446744073709551615
+    }
+    0
+}
+
+pub fn for_unmutated_safe() -> U64 ! {} {
+    let acc: U64 = 0
+    for i in 1..4 {
+        acc = acc + (10 / i)
+    }
+    acc
+}
+
+pub fn match_err_shadow_handle_oob(flag: Bool, a: [U64; 4]) -> U64 ! {} {
+    let h: Handle<U64> = Handle::new(0, 0)
+    let r: Result<Handle<U64>, Handle<U64>> = maybe_err_handle_100(flag)
+    let out: Handle<U64> = match r {
+        Ok(h) => h,
+        Err(h) => h,
+    }
+    let idx: U32 = out.index()
+    a[idx]
+}
+
+pub fn handle_self_shadow_oob(a: [U64; 4]) -> U64 ! {} {
+    let idx: U32 = 100
+    let idx: Handle<U64> = Handle::new(idx, 0)
+    a[idx.index()]
+}
+
+pub fn handle_self_shadow_safe(a: [U64; 4]) -> U64 ! {} {
+    let idx: U32 = 2
+    let idx: Handle<U64> = Handle::new(idx, 0)
+    let i: U32 = idx.index()
+    a[i]
+}
+
+pub fn two_div_exact_line_attribution(x: U64) -> U64 ! {} {
+    let a: U64 = (x ^ 1) | 1
+    let q1: U64 = 100 / a
+    let q2: U64 = 100 / 0
+    q1 + q2
+}
+";
+    let rep = verify_source("for_mut_handle.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "for_shadow_end_div",
+        "for_mut_var_signed_oob",
+        "for_mut_var_u64_wrap_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted, got {f:#?}"
+        );
+    }
+
+    for name in ["for_unmutated_safe", "handle_self_shadow_safe"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved, got {f:#?}"
+        );
+    }
+
+    for name in ["match_err_shadow_handle_oob", "handle_self_shadow_oob"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "{name} must not be proved, got {f:#?}"
+        );
+    }
+
+    let two = rep
+        .find_fn("two_div_exact_line_attribution")
+        .ok_or("missing two_div_exact_line_attribution")?;
+    assert_eq!(two.verdict, VerifyVerdict::Refuted, "got {two:#?}");
+    let div_obls: Vec<_> = two
+        .obligations
+        .iter()
+        .filter(|o| o.kind == sn_verify::ObligationKind::DivZero)
+        .collect();
+    assert_eq!(div_obls.len(), 2, "got {div_obls:#?}");
+    assert_eq!(
+        div_obls[0].status,
+        sn_verify::ObligationStatus::Unknown,
+        "first div must stay Unknown, got {div_obls:#?}"
+    );
+    assert_eq!(
+        div_obls[1].status,
+        sn_verify::ObligationStatus::Refuted,
+        "second div must be Refuted, got {div_obls:#?}"
+    );
     Ok(())
 }

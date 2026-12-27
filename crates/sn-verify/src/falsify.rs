@@ -1007,7 +1007,8 @@ impl<'a> Interp<'a> {
                             break;
                         }
                     }
-                    cur = cur.saturating_add(1);
+                    let next_raw = self.env.get(var).and_then(Val::as_i128).unwrap_or(cur);
+                    cur = wrap_64_val(next_raw.wrapping_add(1), is_signed);
                 }
                 match prev_val {
                     Some(v) => {
