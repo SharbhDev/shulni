@@ -95,6 +95,9 @@ fn compile_and_run_c11_opts(
             "/fp:strict",
             "/O2",
             "/D_CRT_SECURE_NO_WARNINGS",
+            // MSVC `/O2 /W4 /WX` emits C4702 unreachable-code warnings after `sn_trap()`
+            // (`abort()`) in generated C11, whereas GCC/Clang `-O2 -Wall -Wextra -Werror` does not.
+            "/wd4702",
         ]);
         cmd.arg(format!("/I{}", include_dir.display()));
         for s in sources {
@@ -1127,8 +1130,8 @@ pub fn g10_wrap_span(s: U64, e: U64, rev: U64) -> U64 ! {{}} {{\n\
             String::from_utf8_lossy(&w_res.stderr)
         );
         assert_eq!(
-            String::from_utf8_lossy(&w_res.stdout),
-            String::from_utf8_lossy(&c_res.stdout),
+            String::from_utf8_lossy(&w_res.stdout).replace("\r\n", "\n"),
+            String::from_utf8_lossy(&c_res.stdout).replace("\r\n", "\n"),
             "wave1/proto C11 vs WASM mismatch"
         );
     }
@@ -1346,8 +1349,8 @@ pub fn g10_wrap_composer(prompt_empty: Bool, copy_mode: Bool, last_key: U64, now
             String::from_utf8_lossy(&w_res.stderr)
         );
         assert_eq!(
-            String::from_utf8_lossy(&w_res.stdout),
-            String::from_utf8_lossy(&c_res.stdout),
+            String::from_utf8_lossy(&w_res.stdout).replace("\r\n", "\n"),
+            String::from_utf8_lossy(&c_res.stdout).replace("\r\n", "\n"),
             "wave3/runtime C11 vs WASM mismatch"
         );
     }
@@ -1991,7 +1994,7 @@ fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCas
             );
             ExpandedCase {
                 decl,
-                c_call: format!("sn_{fn_name}({x}u, (int32_t)({y}))"),
+                c_call: format!("sn_{fn_name}({x}u, (int32_t)({y}ll))"),
                 js_call: format!("inst_{m}.exports.{fn_name}({x}, {y})"),
                 is_signed_ret: false,
             }

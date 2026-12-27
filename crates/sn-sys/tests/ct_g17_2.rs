@@ -247,7 +247,7 @@ fn g17_2_ct_eq_bytes_constant_time() {
     let med = median_abs_t(
         "ct_eq_bytes_4096b",
         samples,
-        32,
+        128,
         &mut state,
         |(_, b), is_a| {
             b[0] = if is_a { 0x5A } else { 0x5B };
