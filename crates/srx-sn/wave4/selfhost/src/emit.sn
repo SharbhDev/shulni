@@ -117,6 +117,16 @@ fn put_byte(o: &mut OutBuf, b: U8) -> Unit {
     }
 }
 
+fn put_bytes_u64(o: &mut OutBuf, v: U64, n: U32) -> Unit {
+    let i: U32 = 0
+    while i < n && i < 8 {
+        let sh: U64 = i * 8
+        let b: U8 = v >> sh & 255
+        put_byte(o, b)
+        i += 1
+    }
+}
+
 fn put_slice(o: &mut OutBuf, s: &SrcBuf, st: U32, ln: U32) -> Unit {
     let i: U32 = 0
     while i < ln {
@@ -171,12 +181,12 @@ fn put_indent(o: &mut OutBuf, depth: U32) -> Unit {
 }
 
 fn put_header(o: &mut OutBuf) -> Unit {
-    let h: [U8; 46] = [35, 105, 110, 99, 108, 117, 100, 101, 32, 60, 115, 116, 100, 105, 110, 116, 46, 104, 62, 10, 35, 100, 101, 102, 105, 110, 101, 32, 83, 82, 88, 95, 65, 66, 73, 95, 86, 69, 82, 83, 73, 79, 78, 32, 49, 117]
-    let i: U32 = 0
-    while i < 46 {
-        put_byte(o, h[i])
-        i += 1
-    }
+    put_bytes_u64(o, 7306093603886885155, 8)
+    put_bytes_u64(o, 8389759036009167904, 8)
+    put_bytes_u64(o, 7378413666174920750, 8)
+    put_bytes_u64(o, 6870331748532973161, 8)
+    put_bytes_u64(o, 6003937490506433089, 8)
+    put_bytes_u64(o, 128853855850313, 6)
     put_byte(o, 10)
     put_byte(o, 10)
 }
@@ -203,46 +213,39 @@ fn put_u32_dec(o: &mut OutBuf, val: U32) -> Unit {
 
 fn put_wrap_typedefs(o: &mut OutBuf, a: &AstBuf) -> Unit {
     if a.uses_result {
-        let rt: [U8; 53] = [116, 121, 112, 101, 100, 101, 102, 32, 115, 116, 114, 117, 99, 116, 32, 123, 32, 117, 105, 110, 116, 56, 95, 116, 32, 105, 115, 95, 111, 107, 59, 32, 117, 105, 110, 116, 54, 52, 95, 116, 32, 118, 97, 108, 59, 32, 125, 32, 115, 114, 120, 95, 114]
-        let rt2: [U8; 6] = [101, 115, 95, 116, 59, 10]
-        let i: U32 = 0
-        while i < 53 {
-            put_byte(o, rt[i])
-            i += 1
-        }
-        let j: U32 = 0
-        while j < 6 {
-            put_byte(o, rt2[j])
-            j += 1
-        }
+        put_bytes_u64(o, 2334664938711185780, 8)
+        put_bytes_u64(o, 8872219236440896627, 8)
+        put_bytes_u64(o, 8385483103906919712, 8)
+        put_bytes_u64(o, 2322568158926563616, 8)
+        put_bytes_u64(o, 8385478439673424245, 8)
+        put_bytes_u64(o, 2341062820896011808, 8)
+        put_bytes_u64(o, 6877952597827285619, 8)
+        put_bytes_u64(o, 670580, 3)
     }
     if a.uses_option {
-        let ot: [U8; 55] = [116, 121, 112, 101, 100, 101, 102, 32, 115, 116, 114, 117, 99, 116, 32, 123, 32, 117, 105, 110, 116, 56, 95, 116, 32, 105, 115, 95, 115, 111, 109, 101, 59, 32, 117, 105, 110, 116, 54, 52, 95, 116, 32, 118, 97, 108, 59, 32, 125, 32, 115, 114, 120, 95, 111]
-        let ot2: [U8; 6] = [112, 116, 95, 116, 59, 10]
-        let i: U32 = 0
-        while i < 55 {
-            put_byte(o, ot[i])
-            i += 1
-        }
-        let j: U32 = 0
-        while j < 6 {
-            put_byte(o, ot2[j])
-            j += 1
-        }
+        put_bytes_u64(o, 2334664938711185780, 8)
+        put_bytes_u64(o, 8872219236440896627, 8)
+        put_bytes_u64(o, 8385483103906919712, 8)
+        put_bytes_u64(o, 7308620311605504288, 8)
+        put_bytes_u64(o, 3762322556279136315, 8)
+        put_bytes_u64(o, 2322569198689088607, 8)
+        put_bytes_u64(o, 8101799225583673469, 8)
+        put_bytes_u64(o, 43947155316, 5)
     }
     if a.uses_slice {
-        let st1: [U8; 50] = [116, 121, 112, 101, 100, 101, 102, 32, 115, 116, 114, 117, 99, 116, 32, 123, 32, 117, 105, 110, 116, 51, 50, 95, 116, 32, 104, 97, 110, 100, 108, 101, 59, 32, 117, 105, 110, 116, 51, 50, 95, 116, 32, 111, 102, 102, 115, 101, 116, 59]
-        let st2: [U8; 49] = [32, 117, 105, 110, 116, 51, 50, 95, 116, 32, 108, 101, 110, 59, 32, 117, 105, 110, 116, 51, 50, 95, 116, 32, 114, 101, 115, 101, 114, 118, 101, 100, 59, 32, 125, 32, 115, 114, 120, 95, 115, 108, 105, 99, 101, 95, 116, 59, 10]
-        let i: U32 = 0
-        while i < 50 {
-            put_byte(o, st1[i])
-            i += 1
-        }
-        let j: U32 = 0
-        while j < 49 {
-            put_byte(o, st2[j])
-            j += 1
-        }
+        put_bytes_u64(o, 2334664938711185780, 8)
+        put_bytes_u64(o, 8872219236440896627, 8)
+        put_bytes_u64(o, 6859601757600314656, 8)
+        put_bytes_u64(o, 7308326720558866548, 8)
+        put_bytes_u64(o, 3617362943273148475, 8)
+        put_bytes_u64(o, 7310299210289542239, 8)
+        put_bytes_u64(o, 3707709792448428916, 8)
+        put_bytes_u64(o, 4282471810751291186, 8)
+        put_bytes_u64(o, 6859601757600314656, 8)
+        put_bytes_u64(o, 8534995790118133876, 8)
+        put_bytes_u64(o, 8246971064429274213, 8)
+        put_bytes_u64(o, 6874009710693146488, 8)
+        put_bytes_u64(o, 670580, 3)
     }
     if a.uses_result || a.uses_option || a.uses_slice {
         put_byte(o, 10)
@@ -357,10 +360,6 @@ fn put_struct_wrap_ty(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, si: U32, is_opt: B
 }
 
 fn put_struct_wrap_typedefs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
-    let r1: [U8; 32] = [116, 121, 112, 101, 100, 101, 102, 32, 115, 116, 114, 117, 99, 116, 32, 123, 32, 117, 105, 110, 116, 56, 95, 116, 32, 105, 115, 95, 111, 107, 59, 32]
-    let r2: [U8; 21] = [118, 97, 108, 59, 32, 117, 105, 110, 116, 54, 52, 95, 116, 32, 101, 114, 114, 59, 32, 125, 32]
-    let o1: [U8; 34] = [116, 121, 112, 101, 100, 101, 102, 32, 115, 116, 114, 117, 99, 116, 32, 123, 32, 117, 105, 110, 116, 56, 95, 116, 32, 105, 115, 95, 115, 111, 109, 101, 59, 32]
-    let o2: [U8; 7] = [118, 97, 108, 59, 32, 125, 32]
     let slim: U32 = a.sd_count
     if slim > STRUCT_CAP {
         slim = STRUCT_CAP
@@ -430,33 +429,26 @@ fn put_struct_wrap_typedefs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
             fi += 1
         }
         if need_res {
-            let i: U32 = 0
-            while i < 32 {
-                put_byte(o, r1[i])
-                i += 1
-            }
+            put_bytes_u64(o, 2334664938711185780, 8)
+            put_bytes_u64(o, 8872219236440896627, 8)
+            put_bytes_u64(o, 8385483103906919712, 8)
+            put_bytes_u64(o, 2322568158926563616, 8)
             put_struct_ty_name(o, s, a, si)
-            let j: U32 = 0
-            while j < 21 {
-                put_byte(o, r2[j])
-                j += 1
-            }
+            put_bytes_u64(o, 7956018998023053686, 8)
+            put_bytes_u64(o, 8243030377157113460, 8)
+            put_bytes_u64(o, 139538217842, 5)
             put_struct_wrap_ty(o, s, a, si, false, false)
             put_byte(o, 59)
             put_byte(o, 10)
         }
         if need_opt {
-            let i: U32 = 0
-            while i < 34 {
-                put_byte(o, o1[i])
-                i += 1
-            }
+            put_bytes_u64(o, 2334664938711185780, 8)
+            put_bytes_u64(o, 8872219236440896627, 8)
+            put_bytes_u64(o, 8385483103906919712, 8)
+            put_bytes_u64(o, 7308620311605504288, 8)
+            put_bytes_u64(o, 8251, 2)
             put_struct_ty_name(o, s, a, si)
-            let j: U32 = 0
-            while j < 7 {
-                put_byte(o, o2[j])
-                j += 1
-            }
+            put_bytes_u64(o, 9144776644125046, 7)
             put_struct_wrap_ty(o, s, a, si, true, false)
             put_byte(o, 59)
             put_byte(o, 10)
@@ -474,12 +466,8 @@ fn put_wrap_type_name(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, m: U32, wrap: U32,
         if rsi != 255 {
             put_struct_wrap_ty(o, s, a, rsi, false, true)
         } else {
-            let kw: [U8; 10] = [115, 114, 120, 95, 114, 101, 115, 95, 116, 32]
-            let ki: U32 = 0
-            while ki < 10 {
-                put_byte(o, kw[ki])
-                ki += 1
-            }
+            put_bytes_u64(o, 6877952597827285619, 8)
+            put_bytes_u64(o, 8308, 2)
         }
         return
     }
@@ -491,12 +479,8 @@ fn put_wrap_type_name(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, m: U32, wrap: U32,
         if osi != 255 {
             put_struct_wrap_ty(o, s, a, osi, true, true)
         } else {
-            let kw: [U8; 10] = [115, 114, 120, 95, 111, 112, 116, 95, 116, 32]
-            let ki: U32 = 0
-            while ki < 10 {
-                put_byte(o, kw[ki])
-                ki += 1
-            }
+            put_bytes_u64(o, 6878246154546999923, 8)
+            put_bytes_u64(o, 8308, 2)
         }
         return
     }
@@ -508,12 +492,8 @@ fn put_wrap_type_name(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, m: U32, wrap: U32,
 }
 
 fn put_u64_kw(o: &mut OutBuf) -> Unit {
-    let kw: [U8; 9] = [117, 105, 110, 116, 54, 52, 95, 116, 32]
-    let i: U32 = 0
-    while i < 9 {
-        put_byte(o, kw[i])
-        i += 1
-    }
+    put_bytes_u64(o, 8385478439673424245, 8)
+    put_byte(o, 32)
 }
 
 fn put_mod_prefix(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, m: U32) -> Unit {
@@ -1264,93 +1244,46 @@ fn put_enum_ty_name(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, ei: U32) -> Unit {
 fn put_scalar_ty(o: &mut OutBuf, ty_ln: U32, ty_h: U64) -> Unit {
     let sc = scalar_ty_code(ty_ln, ty_h)
     if sc == 1 {
-        let kw: [U8; 8] = [117, 105, 110, 116, 56, 95, 116, 32]
-        let i: U32 = 0
-        while i < 8 {
-            put_byte(o, kw[i])
-            i += 1
-        }
+        put_bytes_u64(o, 2338598802588330357, 8)
         return
     }
     if sc == 2 {
-        let kw: [U8; 9] = [117, 105, 110, 116, 49, 54, 95, 116, 32]
-        let i: U32 = 0
-        while i < 9 {
-            put_byte(o, kw[i])
-            i += 1
-        }
+        put_bytes_u64(o, 8385480617221843317, 8)
+        put_byte(o, 32)
         return
     }
     if sc == 3 {
-        let kw: [U8; 9] = [117, 105, 110, 116, 51, 50, 95, 116, 32]
-        let i: U32 = 0
-        while i < 9 {
-            put_byte(o, kw[i])
-            i += 1
-        }
+        put_bytes_u64(o, 8385476227765266805, 8)
+        put_byte(o, 32)
         return
     }
     if sc == 4 {
-        let kw: [U8; 7] = [105, 110, 116, 56, 95, 116, 32]
-        let i: U32 = 0
-        while i < 7 {
-            put_byte(o, kw[i])
-            i += 1
-        }
+        put_bytes_u64(o, 9135151572610665, 7)
         return
     }
     if sc == 5 {
-        let kw: [U8; 8] = [105, 110, 116, 49, 54, 95, 116, 32]
-        let i: U32 = 0
-        while i < 8 {
-            put_byte(o, kw[i])
-            i += 1
-        }
+        put_bytes_u64(o, 2338598792874716777, 8)
         return
     }
     if sc == 6 {
-        let kw: [U8; 8] = [105, 110, 116, 51, 50, 95, 116, 32]
-        let i: U32 = 0
-        while i < 8 {
-            put_byte(o, kw[i])
-            i += 1
-        }
+        put_bytes_u64(o, 2338598775728402025, 8)
         return
     }
     if sc == 7 {
-        let kw: [U8; 8] = [105, 110, 116, 54, 52, 95, 116, 32]
-        let i: U32 = 0
-        while i < 8 {
-            put_byte(o, kw[i])
-            i += 1
-        }
+        put_bytes_u64(o, 2338598784368668265, 8)
         return
     }
     if sc == 8 {
-        let kw: [U8; 6] = [102, 108, 111, 97, 116, 32]
-        let i: U32 = 0
-        while i < 6 {
-            put_byte(o, kw[i])
-            i += 1
-        }
+        put_bytes_u64(o, 35684222987366, 6)
         return
     }
     if sc == 9 {
-        let kw: [U8; 7] = [100, 111, 117, 98, 108, 101, 32]
-        let i: U32 = 0
-        while i < 7 {
-            put_byte(o, kw[i])
-            i += 1
-        }
+        put_bytes_u64(o, 9118715437477732, 7)
         return
     }
     if sc == 10 {
-        let kw: [U8; 12] = [115, 114, 120, 95, 115, 108, 105, 99, 101, 95, 116, 32]
-        let i: U32 = 0
-        while i < 12 {
-            put_byte(o, kw[i])
-            i += 1
-        }
+        put_bytes_u64(o, 7163375925088252531, 8)
+        put_bytes_u64(o, 544497509, 4)
         return
     }
     put_u64_kw(o)
@@ -1373,8 +1306,6 @@ fn put_type_name(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, m: U32, ty_ln: U32, ty_
 }
 
 fn put_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
-    let td: [U8; 21] = [116, 121, 112, 101, 100, 101, 102, 32, 117, 105, 110, 116, 51, 50, 95, 116, 32, 115, 114, 120, 95]
-    let df: [U8; 12] = [35, 100, 101, 102, 105, 110, 101, 32, 83, 82, 88, 95]
     let en_lim: U32 = a.en_count
     if en_lim > ENUM_CAP {
         en_lim = ENUM_CAP
@@ -1386,11 +1317,9 @@ fn put_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
             ei += 1
             continue
         }
-        let ti: U32 = 0
-        while ti < 21 {
-            put_byte(o, td[ti % 21])
-            ti += 1
-        }
+        put_bytes_u64(o, 2334664938711185780, 8)
+        put_bytes_u64(o, 8385476227765266805, 8)
+        put_bytes_u64(o, 410042659616, 5)
         put_mod_prefix(o, s, a, a.en_mod[eii])
         put_slice(o, s, a.en_name_st[eii], a.en_name_ln[eii])
         put_byte(o, 95)
@@ -1401,34 +1330,15 @@ fn put_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
         let vcnt = a.en_v_cnt[eii]
         let vi: U32 = 0
         while vi < vcnt {
-            let di: U32 = 0
-            while di < 12 {
-                put_byte(o, df[di % 12])
-                di += 1
-            }
+            put_bytes_u64(o, 2334393380830012451, 8)
+            put_bytes_u64(o, 1599623763, 4)
             put_mod_prefix(o, s, a, a.en_mod[eii])
             put_slice(o, s, a.en_name_st[eii], a.en_name_ln[eii])
             put_byte(o, 95)
             let evi: U32 = (vst + vi) % VARIANT_CAP
             put_slice(o, s, a.ev_name_st[evi], a.ev_name_ln[evi])
             put_byte(o, 32)
-            let digits: [U8; 12] = [0; 12]
-            let n: U32 = 0
-            let v: U32 = vi
-            if v == 0 {
-                put_byte(o, 48)
-            } else {
-                while v > 0 && n < 12 {
-                    let d: U8 = v % 10 + 48
-                    digits[n % 12] = d
-                    n += 1
-                    v = v / 10
-                }
-                while n > 0 {
-                    n -= 1
-                    put_byte(o, digits[n % 12])
-                }
-            }
+            put_u32_dec(o, vi)
             put_byte(o, 117)
             put_byte(o, 10)
             vi += 1
@@ -1439,12 +1349,6 @@ fn put_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
 }
 
 fn put_tagged_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
-    let df: [U8; 12] = [35, 100, 101, 102, 105, 110, 101, 32, 83, 82, 88, 95]
-    let td_st: [U8; 19] = [116, 121, 112, 101, 100, 101, 102, 32, 115, 116, 114, 117, 99, 116, 32, 115, 114, 120, 95]
-    let tag_f: [U8; 21] = [32, 123, 10, 32, 32, 32, 32, 117, 105, 110, 116, 51, 50, 95, 116, 32, 116, 97, 103, 59, 10]
-    let u_open: [U8; 12] = [32, 32, 32, 32, 117, 110, 105, 111, 110, 32, 123, 10]
-    let u_close: [U8; 12] = [32, 32, 32, 32, 125, 32, 100, 97, 116, 97, 59, 10]
-    let st_end: [U8; 6] = [125, 32, 115, 114, 120, 95]
     let en_lim: U32 = a.en_count
     if en_lim > ENUM_CAP {
         en_lim = ENUM_CAP
@@ -1460,11 +1364,8 @@ fn put_tagged_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
         let vcnt = a.en_v_cnt[eii]
         let vi: U32 = 0
         while vi < vcnt {
-            let di: U32 = 0
-            while di < 12 {
-                put_byte(o, df[di % 12])
-                di += 1
-            }
+            put_bytes_u64(o, 2334393380830012451, 8)
+            put_bytes_u64(o, 1599623763, 4)
             put_mod_prefix(o, s, a, a.en_mod[eii])
             put_slice(o, s, a.en_name_st[eii], a.en_name_ln[eii])
             put_byte(o, 95)
@@ -1476,23 +1377,16 @@ fn put_tagged_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
             put_byte(o, 10)
             vi += 1
         }
-        let ti: U32 = 0
-        while ti < 19 {
-            put_byte(o, td_st[ti % 19])
-            ti += 1
-        }
+        put_bytes_u64(o, 2334664938711185780, 8)
+        put_bytes_u64(o, 8295758484137473139, 8)
+        put_bytes_u64(o, 6256754, 3)
         put_mod_prefix(o, s, a, a.en_mod[eii])
         put_slice(o, s, a.en_name_st[eii], a.en_name_ln[eii])
-        let fi2: U32 = 0
-        while fi2 < 21 {
-            put_byte(o, tag_f[fi2 % 21])
-            fi2 += 1
-        }
-        let ui: U32 = 0
-        while ui < 12 {
-            put_byte(o, u_open[ui % 12])
-            ui += 1
-        }
+        put_bytes_u64(o, 8439781024040909600, 8)
+        put_bytes_u64(o, 2338598775728402025, 8)
+        put_bytes_u64(o, 43946303860, 5)
+        put_bytes_u64(o, 8028069260093825056, 8)
+        put_bytes_u64(o, 175841390, 4)
         let pvi: U32 = 0
         while pvi < vcnt {
             let evi: U32 = (vst + pvi) % VARIANT_CAP
@@ -1505,16 +1399,9 @@ fn put_tagged_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
             }
             pvi += 1
         }
-        let ci: U32 = 0
-        while ci < 12 {
-            put_byte(o, u_close[ci % 12])
-            ci += 1
-        }
-        let si: U32 = 0
-        while si < 6 {
-            put_byte(o, st_end[si % 6])
-            si += 1
-        }
+        put_bytes_u64(o, 7017769841132052512, 8)
+        put_bytes_u64(o, 171663732, 4)
+        put_bytes_u64(o, 104970920861821, 6)
         put_mod_prefix(o, s, a, a.en_mod[eii])
         put_slice(o, s, a.en_name_st[eii], a.en_name_ln[eii])
         put_byte(o, 95)
@@ -1527,7 +1414,6 @@ fn put_tagged_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
 }
 
 fn put_consts(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
-    let def: [U8; 8] = [35, 100, 101, 102, 105, 110, 101, 32]
     let cn_lim: U32 = a.cn_count
     if cn_lim > CONST_CAP {
         cn_lim = CONST_CAP
@@ -1539,11 +1425,7 @@ fn put_consts(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
             ci += 1
             continue
         }
-        let di: U32 = 0
-        while di < 8 {
-            put_byte(o, def[di & 7])
-            di += 1
-        }
+        put_bytes_u64(o, 2334393380830012451, 8)
         if a.cn_mod[cii] > 0 {
             put_byte(o, 83)
             put_byte(o, 82)
@@ -1789,7 +1671,7 @@ fn find_hoist_tmp(exs: &[U32; 16], tmps: &[U32; 16], cnt: U32, node: U32) -> U32
     65535
 }
 
-fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root: U32, try_ex: &[U32; 16], try_tmp: &[U32; 16], try_cnt: U32, ms_ex: &[U32; 16], ms_tmp: &[U32; 16], ms_cnt: U32, lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvcnt: U32) -> Unit {
+fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root: U32, try_ex: &[U32; 16], try_tmp: &[U32; 16], try_cnt: U32, ms_ex: &[U32; 16], ms_tmp: &[U32; 16], ms_cnt: U32, lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvcnt: U32, frame_mask: U64) -> Unit {
     let tags: [U32; 768] = [0; 768]
     let vals: [U32; 768] = [0; 768]
     let b_ln: [U32; 768] = [0; 768]
@@ -1806,149 +1688,93 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
         let cur_bh = b_h[sp]
         let cur_bsc = b_sc[sp]
         if tag == 25 {
-            let pfx: [U8; 12] = [40, 45, 40, 105, 110, 116, 54, 52, 95, 116, 41, 40]
-            let pi: U32 = 0
-            while pi < 12 {
-                put_byte(o, pfx[pi])
-                pi += 1
-            }
+            put_bytes_u64(o, 3762322556274093352, 8)
+            put_bytes_u64(o, 673805407, 4)
             continue
         }
         if tag == 26 {
-            let pfx: [U8; 37] = [41, 41, 32, 60, 60, 32, 51, 50, 85, 76, 76, 41, 32, 124, 32, 40, 40, 117, 105, 110, 116, 54, 52, 95, 116, 41, 40, 117, 105, 110, 116, 51, 50, 95, 116, 41, 40]
-            let pi: U32 = 0
-            while pi < 37 {
-                put_byte(o, pfx[pi])
-                pi += 1
-            }
+            put_bytes_u64(o, 3617270368787507497, 8)
+            put_bytes_u64(o, 2891447438345522261, 8)
+            put_bytes_u64(o, 6860168006088619304, 8)
+            put_bytes_u64(o, 3707709792448948596, 8)
+            put_bytes_u64(o, 172494184242, 5)
             continue
         }
         if tag == 27 {
-            let pfx: [U8; 20] = [41, 41, 32, 38, 32, 52, 50, 57, 52, 57, 54, 55, 50, 57, 53, 85, 76, 76, 41, 41]
-            let pi: U32 = 0
-            while pi < 20 {
-                put_byte(o, pfx[pi])
-                pi += 1
-            }
+            put_bytes_u64(o, 4121413921680664873, 8)
+            put_bytes_u64(o, 6139876554826987828, 8)
+            put_bytes_u64(o, 690572364, 4)
             continue
         }
         if tag == 28 {
-            let pfx: [U8; 13] = [41, 41, 32, 62, 62, 32, 51, 50, 85, 76, 76, 41, 41]
-            let pi: U32 = 0
-            while pi < 13 {
-                put_byte(o, pfx[pi])
-                pi += 1
-            }
+            put_bytes_u64(o, 3617270377410996521, 8)
+            put_bytes_u64(o, 176786525269, 5)
             continue
         }
         if tag == 29 {
-            let pfx: [U8; 35] = [41, 41, 32, 62, 62, 32, 51, 50, 85, 76, 76, 41, 32, 33, 61, 32, 48, 85, 76, 76, 32, 63, 32, 49, 85, 76, 76, 32, 58, 32, 48, 85, 76, 76, 41]
-            let pi: U32 = 0
-            while pi < 35 {
-                put_byte(o, pfx[pi])
-                pi += 1
-            }
+            put_bytes_u64(o, 3617270377410996521, 8)
+            put_bytes_u64(o, 2323049404808580181, 8)
+            put_bytes_u64(o, 3539898715064784176, 8)
+            put_bytes_u64(o, 6138441726128049237, 8)
+            put_bytes_u64(o, 2706508, 3)
             continue
         }
         if tag == 30 {
-            let sfx: [U8; 5] = [41, 46, 116, 97, 103]
-            let qi: U32 = 0
-            while qi < 5 {
-                put_byte(o, sfx[qi])
-                qi += 1
-            }
+            put_bytes_u64(o, 444016635433, 5)
             continue
         }
         if tag == 31 {
-            let sfx: [U8; 7] = [41, 46, 100, 97, 116, 97, 46]
-            let qi: U32 = 0
-            while qi < 7 {
-                put_byte(o, sfx[qi])
-                qi += 1
-            }
+            put_bytes_u64(o, 13055001406746153, 7)
             put_slice(o, s, a.ma_va_st[val % MATCH_ARM_CAP], a.ma_va_ln[val % MATCH_ARM_CAP])
             put_byte(o, 41)
             continue
         }
         if tag == 24 {
-            let sfx: [U8; 4] = [41, 32, 125, 41]
-            let qi: U32 = 0
-            while qi < 4 {
-                put_byte(o, sfx[qi])
-                qi += 1
-            }
+            put_bytes_u64(o, 696066089, 4)
             continue
         }
         if tag == 23 {
-            let sfx: [U8; 17] = [41, 44, 32, 46, 101, 114, 114, 32, 61, 32, 48, 85, 76, 76, 32, 125, 41]
-            let qi: U32 = 0
-            while qi < 17 {
-                put_byte(o, sfx[qi])
-                qi += 1
-            }
+            put_bytes_u64(o, 2338056935449832489, 8)
+            put_bytes_u64(o, 9016290344726175805, 8)
+            put_bytes_u64(o, 41, 1)
             continue
         }
         if tag == 22 {
-            let sfx: [U8; 6] = [41, 91, 48, 93, 41, 41]
-            let qi: U32 = 0
-            while qi < 6 {
-                put_byte(o, sfx[qi])
-                qi += 1
-            }
+            put_bytes_u64(o, 45257633848105, 6)
             continue
         }
         if tag == 15 {
-            let sfx: [U8; 6] = [41, 46, 118, 97, 108, 41]
-            let qi: U32 = 0
-            while qi < 6 {
-                put_byte(o, sfx[qi])
-                qi += 1
-            }
+            put_bytes_u64(o, 45545468341801, 6)
             continue
         }
         if tag == 16 {
-            let sfx: [U8; 8] = [41, 46, 105, 115, 95, 111, 107, 41]
-            let qi: U32 = 0
-            while qi < 8 {
-                put_byte(o, sfx[qi])
-                qi += 1
-            }
+            put_bytes_u64(o, 2984601633811934761, 8)
             continue
         }
         if tag == 17 {
-            let sfx: [U8; 10] = [41, 46, 105, 115, 95, 115, 111, 109, 101, 41]
-            let qi: U32 = 0
-            while qi < 10 {
-                put_byte(o, sfx[qi])
-                qi += 1
-            }
+            put_bytes_u64(o, 7885648326344388137, 8)
+            put_bytes_u64(o, 10597, 2)
             continue
         }
         if tag == 18 {
-            let pfx: [U8; 28] = [40, 115, 114, 120, 95, 114, 101, 115, 95, 116, 41, 123, 32, 49, 117, 44, 32, 40, 117, 105, 110, 116, 54, 52, 95, 116, 41, 40]
-            let qi: U32 = 0
-            while qi < 28 {
-                put_byte(o, pfx[qi])
-                qi += 1
-            }
+            put_bytes_u64(o, 8315178041377714984, 8)
+            put_bytes_u64(o, 3203520725519004767, 8)
+            put_bytes_u64(o, 3762322556279138336, 8)
+            put_bytes_u64(o, 673805407, 4)
             continue
         }
         if tag == 19 {
-            let pfx: [U8; 28] = [40, 115, 114, 120, 95, 114, 101, 115, 95, 116, 41, 123, 32, 48, 117, 44, 32, 40, 117, 105, 110, 116, 54, 52, 95, 116, 41, 40]
-            let qi: U32 = 0
-            while qi < 28 {
-                put_byte(o, pfx[qi])
-                qi += 1
-            }
+            put_bytes_u64(o, 8315178041377714984, 8)
+            put_bytes_u64(o, 3203519626007376991, 8)
+            put_bytes_u64(o, 3762322556279138336, 8)
+            put_bytes_u64(o, 673805407, 4)
             continue
         }
         if tag == 20 {
-            let pfx: [U8; 28] = [40, 115, 114, 120, 95, 111, 112, 116, 95, 116, 41, 123, 32, 49, 117, 44, 32, 40, 117, 105, 110, 116, 54, 52, 95, 116, 41, 40]
-            let qi: U32 = 0
-            while qi < 28 {
-                put_byte(o, pfx[qi])
-                qi += 1
-            }
+            put_bytes_u64(o, 8390328561624576808, 8)
+            put_bytes_u64(o, 3203520725519004767, 8)
+            put_bytes_u64(o, 3762322556279138336, 8)
+            put_bytes_u64(o, 673805407, 4)
             continue
         }
         if tag == 21 {
@@ -2136,12 +1962,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                 continue
             }
             if uk == EX_VAR && try_cnt == 999 && is_result_binding_ident(a.ex_name_ln[val], a.ex_name_h[val]) {
-                let sr: [U8; 7] = [115, 114, 120, 95, 114, 101, 116]
-                let sri: U32 = 0
-                while sri < 7 {
-                    put_byte(o, sr[sri])
-                    sri += 1
-                }
+                put_bytes_u64(o, 32762639200842355, 7)
                 continue
             }
             if uk == EX_VAR && cur_bln > 0 && a.ex_name_ln[val] == cur_bln && a.ex_name_h[val] == cur_bh {
@@ -2381,6 +2202,24 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                                 put_byte(o, 49)
                             } else {
                                 if a.ex_kind[iv_i] == EX_VAR {
+                                    if frame_mask != 0 {
+                                        let fvi: U32 = if lvcnt > 64 {
+                                            64
+                                        } else {
+                                            lvcnt
+                                        }
+                                        let one_f: U64 = 1
+                                        while fvi > 0 {
+                                            fvi -= 1
+                                            if lvln[fvi & 63] == a.ex_name_ln[iv_i] && lvh[fvi & 63] == a.ex_name_h[iv_i] {
+                                                if frame_mask & one_f << (fvi & 63) != 0 {
+                                                    put_bytes_u64(o, 7308604914263879283, 8)
+                                                    put_byte(o, 46)
+                                                }
+                                                break
+                                            }
+                                        }
+                                    }
                                     put_var_ident(o, s, a.ex_name_st[iv_i], a.ex_name_ln[iv_i])
                                 } else {
                                     put_byte(o, 48)
@@ -2887,309 +2726,321 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
         if tag == 1 {
             let b: U8 = val & 255
             put_byte(o, b)
-        } else {
-            if tag == 2 {
-                put_bin_op(o, val)
-            } else {
-                if tag == 3 {
-                    put_byte(o, 44)
-                    put_byte(o, 32)
+            continue
+        }
+        if tag == 2 {
+            put_bin_op(o, val)
+            continue
+        }
+        if tag == 3 {
+            put_byte(o, 44)
+            put_byte(o, 32)
+            continue
+        }
+        if tag == 4 {
+            put_byte(o, 46)
+            put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+            continue
+        }
+        if tag == 5 {
+            put_byte(o, 46)
+            put_slice(o, s, a.si_name_st[val], a.si_name_ln[val])
+            put_byte(o, 32)
+            put_byte(o, 61)
+            put_byte(o, 32)
+            continue
+        }
+        if tag == 6 {
+            if a.ma_pat_kind[val] == PAT_ENUM {
+                let pei: U32 = if a.ma_en_ln[val] == 0 {
+                    emit_find_unqualified_variant_enum(a, a.fn_mod[fi], a.ma_va_ln[val], a.ma_pat_val[val])
                 } else {
-                    if tag == 4 {
-                        put_byte(o, 46)
-                        put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
-                    } else {
-                        if tag == 5 {
-                            put_byte(o, 46)
-                            put_slice(o, s, a.si_name_st[val], a.si_name_ln[val])
-                            put_byte(o, 32)
-                            put_byte(o, 61)
-                            put_byte(o, 32)
-                        } else {
-                            if tag == 6 {
-                                if a.ma_pat_kind[val] == PAT_ENUM {
-                                    let pei: U32 = if a.ma_en_ln[val] == 0 {
-                                        emit_find_unqualified_variant_enum(a, a.fn_mod[fi], a.ma_va_ln[val], a.ma_pat_val[val])
-                                    } else {
-                                        find_enum_idx(a, a.fn_mod[fi], a.ma_en_ln[val], a.ma_en_h[val])
-                                    }
-                                    put_byte(o, 83)
-                                    put_byte(o, 82)
-                                    put_byte(o, 88)
-                                    put_byte(o, 95)
-                                    if pei != 255 {
-                                        put_mod_prefix(o, s, a, a.en_mod[pei])
-                                        put_slice(o, s, a.en_name_st[pei], a.en_name_ln[pei])
-                                    } else {
-                                        put_slice(o, s, a.ma_en_st[val], a.ma_en_ln[val])
-                                    }
-                                    put_byte(o, 95)
-                                    put_slice(o, s, a.ma_va_st[val], a.ma_va_ln[val])
-                                } else {
-                                    if a.ma_pat_kind[val] == PAT_INT {
-                                        put_u64(o, a.ma_pat_val[val])
-                                    }
-                                }
-                            } else {
-                                if tag == 7 {
-                                    put_byte(o, 41)
-                                    put_byte(o, 32)
-                                    put_byte(o, 63)
-                                    put_byte(o, 32)
-                                    put_byte(o, 40)
-                                } else {
-                                    if tag == 8 {
-                                        put_byte(o, 41)
-                                        put_byte(o, 32)
-                                        put_byte(o, 58)
-                                        put_byte(o, 32)
-                                    } else {
-                                        if tag == 9 {
-                                            put_byte(o, 41)
-                                            put_byte(o, 32)
-                                            put_byte(o, 61)
-                                            put_byte(o, 61)
-                                            put_byte(o, 32)
-                                        } else {
-                                            if tag == 10 {
-                                                put_byte(o, 40)
-                                                put_byte(o, 40)
-                                                put_byte(o, 40)
-                                            } else {
-                                                let k = a.ex_kind[val]
-                                                if k == EX_INT {
-                                                    put_u64(o, a.ex_val[val])
-                                                } else {
-                                                    if k == EX_BOOL {
-                                                        put_u64(o, a.ex_val[val])
-                                                    } else {
-                                                        if k == EX_VAR {
-                                                            let vi: U32 = val % EXPR_CAP
-                                                            let fii_v: U32 = fi % FN_CAP
-                                                            if cur_gfi != 255 && a.fn_cp_ln[fii_v] > 0 && a.ex_name_ln[vi] == a.fn_cp_ln[fii_v] && a.ex_name_h[vi] == a.fn_cp_h[fii_v] {
-                                                                put_u64(o, a.gf_n[cur_gfi % GEN_FN_CAP])
-                                                                continue
-                                                            }
-                                                            let rci = emit_resolve_const(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
-                                                            if rci != 255 && a.cn_mod[rci] > 0 {
-                                                                put_byte(o, 83)
-                                                                put_byte(o, 82)
-                                                                put_byte(o, 88)
-                                                                put_byte(o, 95)
-                                                                put_mod_prefix(o, s, a, a.cn_mod[rci])
-                                                                put_slice(o, s, a.cn_name_st[rci], a.cn_name_ln[rci])
-                                                            } else {
-                                                                if rci == 255 && !fn_has_var(a, fi, a.ex_name_ln[val], a.ex_name_h[val]) {
-                                                                    let uei = emit_find_unqualified_variant_enum(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
-                                                                    if uei != 255 {
-                                                                        if a.en_is_tagged[uei % ENUM_CAP] {
-                                                                            let cpfx: [U8; 6] = [40, 40, 115, 114, 120, 95]
-                                                                            let ctag: [U8; 16] = [95, 116, 41, 123, 32, 46, 116, 97, 103, 32, 61, 32, 83, 82, 88, 95]
-                                                                            let ci0: U32 = 0
-                                                                            while ci0 < 6 {
-                                                                                put_byte(o, cpfx[ci0])
-                                                                                ci0 += 1
-                                                                            }
-                                                                            put_mod_prefix(o, s, a, a.en_mod[uei % ENUM_CAP])
-                                                                            put_slice(o, s, a.en_name_st[uei % ENUM_CAP], a.en_name_ln[uei % ENUM_CAP])
-                                                                            let ci1: U32 = 0
-                                                                            while ci1 < 16 {
-                                                                                put_byte(o, ctag[ci1])
-                                                                                ci1 += 1
-                                                                            }
-                                                                            put_mod_prefix(o, s, a, a.en_mod[uei % ENUM_CAP])
-                                                                            put_slice(o, s, a.en_name_st[uei % ENUM_CAP], a.en_name_ln[uei % ENUM_CAP])
-                                                                            put_byte(o, 95)
-                                                                            put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
-                                                                            put_byte(o, 32)
-                                                                            put_byte(o, 125)
-                                                                            put_byte(o, 41)
-                                                                        } else {
-                                                                            put_byte(o, 83)
-                                                                            put_byte(o, 82)
-                                                                            put_byte(o, 88)
-                                                                            put_byte(o, 95)
-                                                                            put_mod_prefix(o, s, a, a.en_mod[uei])
-                                                                            put_slice(o, s, a.en_name_st[uei], a.en_name_ln[uei])
-                                                                            put_byte(o, 95)
-                                                                            put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
-                                                                        }
-                                                                    } else {
-                                                                        put_var_ident(o, s, a.ex_name_st[val], a.ex_name_ln[val])
-                                                                    }
-                                                                } else {
-                                                                    put_var_ident(o, s, a.ex_name_st[val], a.ex_name_ln[val])
-                                                                }
-                                                            }
-                                                        } else {
-                                                            if k == EX_ENUM_VAL {
-                                                                let rei = find_enum_idx(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
-                                                                if rei != 255 && a.en_is_tagged[rei % ENUM_CAP] {
-                                                                    let cpfx: [U8; 6] = [40, 40, 115, 114, 120, 95]
-                                                                    let ctag: [U8; 16] = [95, 116, 41, 123, 32, 46, 116, 97, 103, 32, 61, 32, 83, 82, 88, 95]
-                                                                    let ci0: U32 = 0
-                                                                    while ci0 < 6 {
-                                                                        put_byte(o, cpfx[ci0])
-                                                                        ci0 += 1
-                                                                    }
-                                                                    put_mod_prefix(o, s, a, a.en_mod[rei % ENUM_CAP])
-                                                                    put_slice(o, s, a.en_name_st[rei % ENUM_CAP], a.en_name_ln[rei % ENUM_CAP])
-                                                                    let ci1: U32 = 0
-                                                                    while ci1 < 16 {
-                                                                        put_byte(o, ctag[ci1])
-                                                                        ci1 += 1
-                                                                    }
-                                                                    put_mod_prefix(o, s, a, a.en_mod[rei % ENUM_CAP])
-                                                                    put_slice(o, s, a.en_name_st[rei % ENUM_CAP], a.en_name_ln[rei % ENUM_CAP])
-                                                                    put_byte(o, 95)
-                                                                    put_slice(o, s, a.ex_lhs[val], a.ex_rhs[val])
-                                                                    put_byte(o, 32)
-                                                                    put_byte(o, 125)
-                                                                    put_byte(o, 41)
-                                                                } else {
-                                                                    put_byte(o, 83)
-                                                                    put_byte(o, 82)
-                                                                    put_byte(o, 88)
-                                                                    put_byte(o, 95)
-                                                                    if rei != 255 {
-                                                                        put_mod_prefix(o, s, a, a.en_mod[rei])
-                                                                        put_slice(o, s, a.en_name_st[rei], a.en_name_ln[rei])
-                                                                    } else {
-                                                                        put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
-                                                                    }
-                                                                    put_byte(o, 95)
-                                                                    put_slice(o, s, a.ex_lhs[val], a.ex_rhs[val])
-                                                                }
-                                                            } else {
-                                                                if k == EX_MATCH {
-                                                                    let scrut = a.ex_lhs[val]
-                                                                    let arm_st = a.ex_rhs[val]
-                                                                    let ac = a.ex_argc[val]
-                                                                    let eff_ac: U32 = 0
-                                                                    while eff_ac < ac {
-                                                                        let gi = arm_st + eff_ac
-                                                                        eff_ac += 1
-                                                                        if a.ma_pat_kind[gi] == PAT_WILD {
-                                                                            break
-                                                                        }
-                                                                    }
-                                                                    let is_tagged_m = false
-                                                                    let ti_m: U32 = 0
-                                                                    while ti_m < eff_ac {
-                                                                        let gai: U32 = arm_st + ti_m
-                                                                        if a.ma_pat_kind[gai] == PAT_ENUM {
-                                                                            let tei: U32 = if a.ma_en_ln[gai] == 0 {
-                                                                                emit_find_unqualified_variant_enum(a, a.fn_mod[fi], a.ma_va_ln[gai], a.ma_pat_val[gai])
-                                                                            } else {
-                                                                                find_enum_idx(a, a.fn_mod[fi], a.ma_en_ln[gai], a.ma_en_h[gai])
-                                                                            }
-                                                                            if tei != 255 && a.en_is_tagged[tei % ENUM_CAP] {
-                                                                                is_tagged_m = true
-                                                                            }
-                                                                        }
-                                                                        ti_m += 1
-                                                                    }
-                                                                    if eff_ac == 1 {
-                                                                        if sp + 1 <= 768 {
-                                                                            tags[sp] = 0
-                                                                            vals[sp] = a.ma_expr[arm_st]
-                                                                            if is_tagged_m && a.ma_bind_ln[arm_st] > 0 {
-                                                                                b_ln[sp] = a.ma_bind_ln[arm_st]
-                                                                                b_h[sp] = a.ma_bind_h[arm_st]
-                                                                                b_sc[sp] = (arm_st + 1) * 65536 + scrut % 65536
-                                                                            } else {
-                                                                                b_ln[sp] = cur_bln
-                                                                                b_h[sp] = cur_bh
-                                                                                b_sc[sp] = cur_bsc
-                                                                            }
-                                                                            sp += 1
-                                                                        }
-                                                                    } else {
-                                                                        if eff_ac >= 2 && sp + eff_ac * 10 <= 768 {
-                                                                            let ci: U32 = 0
-                                                                            while ci < eff_ac - 1 {
-                                                                                tags[sp] = 1
-                                                                                vals[sp] = 41
-                                                                                sp += 1
-                                                                                ci += 1
-                                                                            }
-                                                                            let fb = arm_st + eff_ac - 1
-                                                                            tags[sp] = 1
-                                                                            vals[sp] = 41
-                                                                            tags[sp + 1] = 0
-                                                                            vals[sp + 1] = a.ma_expr[fb]
-                                                                            if is_tagged_m && a.ma_bind_ln[fb] > 0 {
-                                                                                b_ln[sp + 1] = a.ma_bind_ln[fb]
-                                                                                b_h[sp + 1] = a.ma_bind_h[fb]
-                                                                                b_sc[sp + 1] = (fb + 1) * 65536 + scrut % 65536
-                                                                            } else {
-                                                                                b_ln[sp + 1] = cur_bln
-                                                                                b_h[sp + 1] = cur_bh
-                                                                                b_sc[sp + 1] = cur_bsc
-                                                                            }
-                                                                            tags[sp + 2] = 1
-                                                                            vals[sp + 2] = 40
-                                                                            sp += 3
-                                                                            let ki = eff_ac - 1
-                                                                            while ki > 0 {
-                                                                                let ai = arm_st + ki - 1
-                                                                                tags[sp] = 8
-                                                                                vals[sp] = 0
-                                                                                tags[sp + 1] = 0
-                                                                                vals[sp + 1] = a.ma_expr[ai]
-                                                                                if is_tagged_m && a.ma_bind_ln[ai] > 0 {
-                                                                                    b_ln[sp + 1] = a.ma_bind_ln[ai]
-                                                                                    b_h[sp + 1] = a.ma_bind_h[ai]
-                                                                                    b_sc[sp + 1] = (ai + 1) * 65536 + scrut % 65536
-                                                                                } else {
-                                                                                    b_ln[sp + 1] = cur_bln
-                                                                                    b_h[sp + 1] = cur_bh
-                                                                                    b_sc[sp + 1] = cur_bsc
-                                                                                }
-                                                                                tags[sp + 2] = 7
-                                                                                vals[sp + 2] = 0
-                                                                                tags[sp + 3] = 6
-                                                                                vals[sp + 3] = ai
-                                                                                tags[sp + 4] = 9
-                                                                                vals[sp + 4] = 0
-                                                                                if is_tagged_m {
-                                                                                    tags[sp + 5] = 30
-                                                                                    vals[sp + 5] = 0
-                                                                                    tags[sp + 6] = 0
-                                                                                    vals[sp + 6] = scrut
-                                                                                    b_ln[sp + 6] = cur_bln
-                                                                                    b_h[sp + 6] = cur_bh
-                                                                                    b_sc[sp + 6] = cur_bsc
-                                                                                    tags[sp + 7] = 1
-                                                                                    vals[sp + 7] = 40
-                                                                                    tags[sp + 8] = 10
-                                                                                    vals[sp + 8] = 0
-                                                                                    sp += 9
-                                                                                } else {
-                                                                                    tags[sp + 5] = 0
-                                                                                    vals[sp + 5] = scrut
-                                                                                    b_ln[sp + 5] = cur_bln
-                                                                                    b_h[sp + 5] = cur_bh
-                                                                                    b_sc[sp + 5] = cur_bsc
-                                                                                    tags[sp + 6] = 10
-                                                                                    vals[sp + 6] = 0
-                                                                                    sp += 7
-                                                                                }
-                                                                                ki -= 1
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                    find_enum_idx(a, a.fn_mod[fi], a.ma_en_ln[val], a.ma_en_h[val])
+                }
+                put_byte(o, 83)
+                put_byte(o, 82)
+                put_byte(o, 88)
+                put_byte(o, 95)
+                if pei != 255 {
+                    put_mod_prefix(o, s, a, a.en_mod[pei])
+                    put_slice(o, s, a.en_name_st[pei], a.en_name_ln[pei])
+                } else {
+                    put_slice(o, s, a.ma_en_st[val], a.ma_en_ln[val])
+                }
+                put_byte(o, 95)
+                put_slice(o, s, a.ma_va_st[val], a.ma_va_ln[val])
+            } else {
+                if a.ma_pat_kind[val] == PAT_INT {
+                    put_u64(o, a.ma_pat_val[val])
+                }
+            }
+            continue
+        }
+        if tag == 7 {
+            put_byte(o, 41)
+            put_byte(o, 32)
+            put_byte(o, 63)
+            put_byte(o, 32)
+            put_byte(o, 40)
+            continue
+        }
+        if tag == 8 {
+            put_byte(o, 41)
+            put_byte(o, 32)
+            put_byte(o, 58)
+            put_byte(o, 32)
+            continue
+        }
+        if tag == 9 {
+            put_byte(o, 41)
+            put_byte(o, 32)
+            put_byte(o, 61)
+            put_byte(o, 61)
+            put_byte(o, 32)
+            continue
+        }
+        if tag == 10 {
+            put_byte(o, 40)
+            put_byte(o, 40)
+            put_byte(o, 40)
+            continue
+        }
+        let k = a.ex_kind[val]
+        if k == EX_INT || k == EX_BOOL {
+            put_u64(o, a.ex_val[val])
+            continue
+        }
+        if k == EX_VAR {
+            let vi: U32 = val % EXPR_CAP
+            let fii_v: U32 = fi % FN_CAP
+            if cur_gfi != 255 && a.fn_cp_ln[fii_v] > 0 && a.ex_name_ln[vi] == a.fn_cp_ln[fii_v] && a.ex_name_h[vi] == a.fn_cp_h[fii_v] {
+                put_u64(o, a.gf_n[cur_gfi % GEN_FN_CAP])
+                continue
+            }
+            let rci = emit_resolve_const(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
+            if rci != 255 && a.cn_mod[rci] > 0 {
+                put_byte(o, 83)
+                put_byte(o, 82)
+                put_byte(o, 88)
+                put_byte(o, 95)
+                put_mod_prefix(o, s, a, a.cn_mod[rci])
+                put_slice(o, s, a.cn_name_st[rci], a.cn_name_ln[rci])
+                continue
+            }
+            if rci == 255 && !fn_has_var(a, fi, a.ex_name_ln[val], a.ex_name_h[val]) {
+                let uei = emit_find_unqualified_variant_enum(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
+                if uei != 255 {
+                    if a.en_is_tagged[uei % ENUM_CAP] {
+                        let cpfx: [U8; 6] = [40, 40, 115, 114, 120, 95]
+                        let ctag: [U8; 16] = [95, 116, 41, 123, 32, 46, 116, 97, 103, 32, 61, 32, 83, 82, 88, 95]
+                        let ci0: U32 = 0
+                        while ci0 < 6 {
+                            put_byte(o, cpfx[ci0])
+                            ci0 += 1
                         }
+                        put_mod_prefix(o, s, a, a.en_mod[uei % ENUM_CAP])
+                        put_slice(o, s, a.en_name_st[uei % ENUM_CAP], a.en_name_ln[uei % ENUM_CAP])
+                        let ci1: U32 = 0
+                        while ci1 < 16 {
+                            put_byte(o, ctag[ci1])
+                            ci1 += 1
+                        }
+                        put_mod_prefix(o, s, a, a.en_mod[uei % ENUM_CAP])
+                        put_slice(o, s, a.en_name_st[uei % ENUM_CAP], a.en_name_ln[uei % ENUM_CAP])
+                        put_byte(o, 95)
+                        put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                        put_byte(o, 32)
+                        put_byte(o, 125)
+                        put_byte(o, 41)
+                    } else {
+                        put_byte(o, 83)
+                        put_byte(o, 82)
+                        put_byte(o, 88)
+                        put_byte(o, 95)
+                        put_mod_prefix(o, s, a, a.en_mod[uei])
+                        put_slice(o, s, a.en_name_st[uei], a.en_name_ln[uei])
+                        put_byte(o, 95)
+                        put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                    }
+                    continue
+                }
+            }
+            if frame_mask != 0 {
+                let fvi: U32 = if lvcnt > 64 {
+                    64
+                } else {
+                    lvcnt
+                }
+                let one_f: U64 = 1
+                while fvi > 0 {
+                    fvi -= 1
+                    if lvln[fvi & 63] == a.ex_name_ln[val] && lvh[fvi & 63] == a.ex_name_h[val] {
+                        if frame_mask & one_f << (fvi & 63) != 0 {
+                            put_bytes_u64(o, 7308604914263879283, 8)
+                            put_byte(o, 46)
+                        }
+                        break
+                    }
+                }
+            }
+            put_var_ident(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+            continue
+        }
+        if k == EX_ENUM_VAL {
+            let rei = find_enum_idx(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
+            if rei != 255 && a.en_is_tagged[rei % ENUM_CAP] {
+                let cpfx: [U8; 6] = [40, 40, 115, 114, 120, 95]
+                let ctag: [U8; 16] = [95, 116, 41, 123, 32, 46, 116, 97, 103, 32, 61, 32, 83, 82, 88, 95]
+                let ci0: U32 = 0
+                while ci0 < 6 {
+                    put_byte(o, cpfx[ci0])
+                    ci0 += 1
+                }
+                put_mod_prefix(o, s, a, a.en_mod[rei % ENUM_CAP])
+                put_slice(o, s, a.en_name_st[rei % ENUM_CAP], a.en_name_ln[rei % ENUM_CAP])
+                let ci1: U32 = 0
+                while ci1 < 16 {
+                    put_byte(o, ctag[ci1])
+                    ci1 += 1
+                }
+                put_mod_prefix(o, s, a, a.en_mod[rei % ENUM_CAP])
+                put_slice(o, s, a.en_name_st[rei % ENUM_CAP], a.en_name_ln[rei % ENUM_CAP])
+                put_byte(o, 95)
+                put_slice(o, s, a.ex_lhs[val], a.ex_rhs[val])
+                put_byte(o, 32)
+                put_byte(o, 125)
+                put_byte(o, 41)
+            } else {
+                put_byte(o, 83)
+                put_byte(o, 82)
+                put_byte(o, 88)
+                put_byte(o, 95)
+                if rei != 255 {
+                    put_mod_prefix(o, s, a, a.en_mod[rei])
+                    put_slice(o, s, a.en_name_st[rei], a.en_name_ln[rei])
+                } else {
+                    put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                }
+                put_byte(o, 95)
+                put_slice(o, s, a.ex_lhs[val], a.ex_rhs[val])
+            }
+            continue
+        }
+        if k == EX_MATCH {
+            let scrut = a.ex_lhs[val]
+            let arm_st = a.ex_rhs[val]
+            let ac = a.ex_argc[val]
+            let eff_ac: U32 = 0
+            while eff_ac < ac {
+                let gi = arm_st + eff_ac
+                eff_ac += 1
+                if a.ma_pat_kind[gi] == PAT_WILD {
+                    break
+                }
+            }
+            let is_tagged_m = false
+            let ti_m: U32 = 0
+            while ti_m < eff_ac {
+                let gai: U32 = arm_st + ti_m
+                if a.ma_pat_kind[gai] == PAT_ENUM {
+                    let tei: U32 = if a.ma_en_ln[gai] == 0 {
+                        emit_find_unqualified_variant_enum(a, a.fn_mod[fi], a.ma_va_ln[gai], a.ma_pat_val[gai])
+                    } else {
+                        find_enum_idx(a, a.fn_mod[fi], a.ma_en_ln[gai], a.ma_en_h[gai])
+                    }
+                    if tei != 255 && a.en_is_tagged[tei % ENUM_CAP] {
+                        is_tagged_m = true
+                    }
+                }
+                ti_m += 1
+            }
+            if eff_ac == 1 {
+                if sp + 1 <= 768 {
+                    tags[sp] = 0
+                    vals[sp] = a.ma_expr[arm_st]
+                    if is_tagged_m && a.ma_bind_ln[arm_st] > 0 {
+                        b_ln[sp] = a.ma_bind_ln[arm_st]
+                        b_h[sp] = a.ma_bind_h[arm_st]
+                        b_sc[sp] = (arm_st + 1) * 65536 + scrut % 65536
+                    } else {
+                        b_ln[sp] = cur_bln
+                        b_h[sp] = cur_bh
+                        b_sc[sp] = cur_bsc
+                    }
+                    sp += 1
+                }
+            } else {
+                if eff_ac >= 2 && sp + eff_ac * 10 <= 768 {
+                    let ci: U32 = 0
+                    while ci < eff_ac - 1 {
+                        tags[sp] = 1
+                        vals[sp] = 41
+                        sp += 1
+                        ci += 1
+                    }
+                    let fb = arm_st + eff_ac - 1
+                    tags[sp] = 1
+                    vals[sp] = 41
+                    tags[sp + 1] = 0
+                    vals[sp + 1] = a.ma_expr[fb]
+                    if is_tagged_m && a.ma_bind_ln[fb] > 0 {
+                        b_ln[sp + 1] = a.ma_bind_ln[fb]
+                        b_h[sp + 1] = a.ma_bind_h[fb]
+                        b_sc[sp + 1] = (fb + 1) * 65536 + scrut % 65536
+                    } else {
+                        b_ln[sp + 1] = cur_bln
+                        b_h[sp + 1] = cur_bh
+                        b_sc[sp + 1] = cur_bsc
+                    }
+                    tags[sp + 2] = 1
+                    vals[sp + 2] = 40
+                    sp += 3
+                    let ki = eff_ac - 1
+                    while ki > 0 {
+                        let ai = arm_st + ki - 1
+                        tags[sp] = 8
+                        vals[sp] = 0
+                        tags[sp + 1] = 0
+                        vals[sp + 1] = a.ma_expr[ai]
+                        if is_tagged_m && a.ma_bind_ln[ai] > 0 {
+                            b_ln[sp + 1] = a.ma_bind_ln[ai]
+                            b_h[sp + 1] = a.ma_bind_h[ai]
+                            b_sc[sp + 1] = (ai + 1) * 65536 + scrut % 65536
+                        } else {
+                            b_ln[sp + 1] = cur_bln
+                            b_h[sp + 1] = cur_bh
+                            b_sc[sp + 1] = cur_bsc
+                        }
+                        tags[sp + 2] = 7
+                        vals[sp + 2] = 0
+                        tags[sp + 3] = 6
+                        vals[sp + 3] = ai
+                        tags[sp + 4] = 9
+                        vals[sp + 4] = 0
+                        if is_tagged_m {
+                            tags[sp + 5] = 30
+                            vals[sp + 5] = 0
+                            tags[sp + 6] = 0
+                            vals[sp + 6] = scrut
+                            b_ln[sp + 6] = cur_bln
+                            b_h[sp + 6] = cur_bh
+                            b_sc[sp + 6] = cur_bsc
+                            tags[sp + 7] = 1
+                            vals[sp + 7] = 40
+                            tags[sp + 8] = 10
+                            vals[sp + 8] = 0
+                            sp += 9
+                        } else {
+                            tags[sp + 5] = 0
+                            vals[sp + 5] = scrut
+                            b_ln[sp + 5] = cur_bln
+                            b_h[sp + 5] = cur_bh
+                            b_sc[sp + 5] = cur_bsc
+                            tags[sp + 6] = 10
+                            vals[sp + 6] = 0
+                            sp += 7
+                        }
+                        ki -= 1
                     }
                 }
             }
@@ -3197,7 +3048,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
     }
 }
 
-fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root: U32, depth: U32, hc: &mut [U32; 3], try_ex: &mut [U32; 16], try_tmp: &mut [U32; 16], ms_ex: &mut [U32; 16], ms_tmp: &mut [U32; 16], lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvcnt: U32) -> Unit {
+fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root: U32, depth: U32, hc: &mut [U32; 3], try_ex: &mut [U32; 16], try_tmp: &mut [U32; 16], ms_ex: &mut [U32; 16], ms_tmp: &mut [U32; 16], lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvcnt: U32, frame_mask: U64) -> Unit {
     let st_id: [U32; 256] = [0; 256]
     let st_vis: [U32; 256] = [0; 256]
     let sp: U32 = 1
@@ -3316,23 +3167,15 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U3
                 if csi != 255 {
                     put_struct_wrap_ty(o, s, a, csi, false, true)
                 } else {
-                    let kw: [U8; 10] = [115, 114, 120, 95, 114, 101, 115, 95, 116, 32]
-                    let ki: U32 = 0
-                    while ki < 10 {
-                        put_byte(o, kw[ki])
-                        ki += 1
-                    }
+                    put_bytes_u64(o, 6877952597827285619, 8)
+                    put_bytes_u64(o, 8308, 2)
                 }
             } else {
                 if csi != 255 {
                     put_struct_wrap_ty(o, s, a, csi, true, true)
                 } else {
-                    let kw: [U8; 10] = [115, 114, 120, 95, 111, 112, 116, 95, 116, 32]
-                    let ki: U32 = 0
-                    while ki < 10 {
-                        put_byte(o, kw[ki])
-                        ki += 1
-                    }
+                    put_bytes_u64(o, 6878246154546999923, 8)
+                    put_bytes_u64(o, 8308, 2)
                 }
             }
             let pfx: [U8; 8] = [115, 114, 120, 95, 116, 114, 121, 95]
@@ -3345,7 +3188,7 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U3
             put_byte(o, 32)
             put_byte(o, 61)
             put_byte(o, 32)
-            put_expr(o, s, a, fi, cur_gfi, a.ex_lhs[id % EXPR_CAP], try_ex, try_tmp, hc[1], ms_ex, ms_tmp, hc[2], lvln, lvh, lvsty, lvety, lvcnt)
+            put_expr(o, s, a, fi, cur_gfi, a.ex_lhs[id % EXPR_CAP], try_ex, try_tmp, hc[1], ms_ex, ms_tmp, hc[2], lvln, lvh, lvsty, lvety, lvcnt, frame_mask)
             put_byte(o, 59)
             put_byte(o, 10)
             put_indent(o, depth)
@@ -3472,19 +3315,11 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U3
                     hc[0] = mid + 1
                     put_indent(o, depth)
                     if pk0 == PAT_OK || pk0 == PAT_ERR {
-                        let kw: [U8; 10] = [115, 114, 120, 95, 114, 101, 115, 95, 116, 32]
-                        let ki: U32 = 0
-                        while ki < 10 {
-                            put_byte(o, kw[ki])
-                            ki += 1
-                        }
+                        put_bytes_u64(o, 6877952597827285619, 8)
+                        put_bytes_u64(o, 8308, 2)
                     } else {
-                        let kw: [U8; 10] = [115, 114, 120, 95, 111, 112, 116, 95, 116, 32]
-                        let ki: U32 = 0
-                        while ki < 10 {
-                            put_byte(o, kw[ki])
-                            ki += 1
-                        }
+                        put_bytes_u64(o, 6878246154546999923, 8)
+                        put_bytes_u64(o, 8308, 2)
                     }
                     let pfx: [U8; 7] = [115, 114, 120, 95, 109, 115, 95]
                     let qi: U32 = 0
@@ -3496,7 +3331,7 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U3
                     put_byte(o, 32)
                     put_byte(o, 61)
                     put_byte(o, 32)
-                    put_expr(o, s, a, fi, cur_gfi, scrut, try_ex, try_tmp, hc[1], ms_ex, ms_tmp, hc[2], lvln, lvh, lvsty, lvety, lvcnt)
+                    put_expr(o, s, a, fi, cur_gfi, scrut, try_ex, try_tmp, hc[1], ms_ex, ms_tmp, hc[2], lvln, lvh, lvsty, lvety, lvcnt, frame_mask)
                     put_byte(o, 59)
                     put_byte(o, 10)
                     let mc = hc[2]
@@ -3538,7 +3373,7 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U3
                         put_byte(o, 32)
                         put_byte(o, 61)
                         put_byte(o, 32)
-                        put_expr(o, s, a, fi, cur_gfi, scrut, try_ex, try_tmp, hc[1], ms_ex, ms_tmp, hc[2], lvln, lvh, lvsty, lvety, lvcnt)
+                        put_expr(o, s, a, fi, cur_gfi, scrut, try_ex, try_tmp, hc[1], ms_ex, ms_tmp, hc[2], lvln, lvh, lvsty, lvety, lvcnt, frame_mask)
                         put_byte(o, 59)
                         put_byte(o, 10)
                         let mc = hc[2]
@@ -3692,10 +3527,6 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32) -> Uni
 }
 
 fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: Bool) -> Unit {
-    let dpfx: [U8; 13] = [115, 110, 95, 100, 105, 115, 112, 97, 116, 99, 104, 95, 95]
-    let spfx: [U8; 8] = [115, 114, 120, 95, 115, 101, 108, 102]
-    let if_cond: [U8; 21] = [105, 102, 32, 40, 115, 114, 120, 95, 115, 101, 108, 102, 46, 116, 97, 103, 32, 61, 61, 32, 83]
-    let data_acc: [U8; 14] = [115, 114, 120, 95, 115, 101, 108, 102, 46, 100, 97, 116, 97, 46]
     let ifmi: U32 = 0
     while ifmi < a.ifm_count && ifmi < IFM_CAP {
         let ei: U32 = a.ifm_iface[ifmi] % ENUM_CAP
@@ -3726,11 +3557,8 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
         } else {
             put_type_name(o, s, a, a.en_mod[ei], a.ifm_ret_ty_ln[ifmi], a.ifm_ret_ty_h[ifmi])
         }
-        let dpi: U32 = 0
-        while dpi < 13 {
-            put_byte(o, dpfx[dpi])
-            dpi += 1
-        }
+        put_bytes_u64(o, 7021238715563339379, 8)
+        put_bytes_u64(o, 409622569844, 5)
         put_mod_prefix(o, s, a, a.en_mod[ei])
         put_slice(o, s, a.en_name_st[ei], a.en_name_ln[ei])
         put_byte(o, 95)
@@ -3738,11 +3566,7 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
         put_slice(o, s, a.ifm_name_st[ifmi], a.ifm_name_ln[ifmi])
         put_byte(o, 40)
         put_enum_ty_name(o, s, a, ei)
-        let spi: U32 = 0
-        while spi < 8 {
-            put_byte(o, spfx[spi])
-            spi += 1
-        }
+        put_bytes_u64(o, 7380385435550773875, 8)
         let pst = a.fn_p_st[ffi0]
         let pcnt = a.ifm_p_cnt[ifmi]
         let pi: U32 = 1
@@ -3802,11 +3626,9 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
             }
             put_indent(o, 1)
             if vi + 1 < vcnt {
-                let ci0: U32 = 0
-                while ci0 < 21 {
-                    put_byte(o, if_cond[ci0])
-                    ci0 += 1
-                }
+                put_bytes_u64(o, 6879374269728450153, 8)
+                put_bytes_u64(o, 7449363001283208563, 8)
+                put_bytes_u64(o, 357023169824, 5)
                 put_byte(o, 82)
                 put_byte(o, 88)
                 put_byte(o, 95)
@@ -3820,12 +3642,7 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
                 put_byte(o, 32)
             }
             if !a.ifm_ret_is_unit[ifmi] {
-                let ret_kw: [U8; 7] = [114, 101, 116, 117, 114, 110, 32]
-                let rki: U32 = 0
-                while rki < 7 {
-                    put_byte(o, ret_kw[rki])
-                    rki += 1
-                }
+                put_bytes_u64(o, 9128637130630514, 7)
             }
             put_byte(o, 115)
             put_byte(o, 110)
@@ -3846,11 +3663,8 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
                     put_byte(o, 38)
                 }
             }
-            let dai: U32 = 0
-            while dai < 14 {
-                put_byte(o, data_acc[dai])
-                dai += 1
-            }
+            put_bytes_u64(o, 7380385435550773875, 8)
+            put_bytes_u64(o, 50996099245102, 6)
             put_slice(o, s, a.ev_name_st[evi], a.ev_name_ln[evi])
             let api: U32 = 1
             while api < pcnt {
@@ -3880,7 +3694,7 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
     }
 }
 
-fn put_ensures_checks(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, bi: U32, cur_gfi: U32, depth: U32, try_ex: &[U32; 16], try_tmp: &[U32; 16], ms_ex: &[U32; 16], ms_tmp: &[U32; 16], lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvcnt: U32) -> Unit {
+fn put_ensures_checks(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, bi: U32, cur_gfi: U32, depth: U32, try_ex: &[U32; 16], try_tmp: &[U32; 16], ms_ex: &[U32; 16], ms_tmp: &[U32; 16], lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvcnt: U32, frame_mask: U64) -> Unit {
     let epfx: [U8; 6] = [105, 102, 32, 40, 33, 40]
     let esfx: [U8; 16] = [41, 41, 32, 123, 32, 97, 98, 111, 114, 116, 40, 41, 59, 32, 125, 10]
     let bii: U32 = bi % FN_CAP
@@ -3894,7 +3708,7 @@ fn put_ensures_checks(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, bi: U32, cur_gfi: 
                 put_byte(o, epfx[ei])
                 ei += 1
             }
-            put_expr(o, s, a, bii, cur_gfi, a.req_cond[gr], try_ex, try_tmp, 999, ms_ex, ms_tmp, 0, lvln, lvh, lvsty, lvety, lvcnt)
+            put_expr(o, s, a, bii, cur_gfi, a.req_cond[gr], try_ex, try_tmp, 999, ms_ex, ms_tmp, 0, lvln, lvh, lvsty, lvety, lvcnt, frame_mask)
             let ej: U32 = 0
             while ej < 16 {
                 put_byte(o, esfx[ej])
@@ -3903,6 +3717,287 @@ fn put_ensures_checks(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, bi: U32, cur_gfi: 
         }
         ri += 1
     }
+}
+
+fn expr_has_yield(a: &AstBuf, cur_mod: U32, root: U32) -> Bool {
+    let stk: [U32; 64] = [0; 64]
+    let sp: U32 = 1
+    stk[0] = root
+    while sp > 0 {
+        sp -= 1
+        let ei: U32 = stk[sp & 63] % EXPR_CAP
+        let k = a.ex_kind[ei]
+        if k == EX_CALL {
+            let op = a.ex_op[ei]
+            if op == 0 {
+                let cal = find_fn_idx(a, cur_mod, a.ex_name_ln[ei], a.ex_name_h[ei])
+                if cal != 255 && a.fn_eff_mask[cal % FN_CAP] & 202 != 0 {
+                    return true
+                }
+            } else {
+                if op == 2 {
+                    let tm = emit_find_mod(a, a.ex_rhs[ei], a.ex_val[ei])
+                    if tm != 255 {
+                        let cal = emit_find_fn_in_mod(a, tm, a.ex_name_ln[ei], a.ex_name_h[ei])
+                        if cal != 255 && a.fn_eff_mask[cal % FN_CAP] & 202 != 0 {
+                            return true
+                        }
+                    }
+                } else {
+                    if op == 3 {
+                        let ii: U32 = 0
+                        while ii < a.ifm_count && ii < IFM_CAP {
+                            if a.ifm_name_ln[ii] == a.ex_name_ln[ei] && a.ifm_name_h[ii] == a.ex_name_h[ei] && a.ifm_eff_mask[ii] & 202 != 0 {
+                                return true
+                            }
+                            ii += 1
+                        }
+                        let fi: U32 = 0
+                        while fi < a.fn_count && fi < FN_CAP {
+                            if a.fn_impl_if[fi] < ENUM_CAP && a.fn_name_ln[fi] == a.ex_name_ln[ei] && a.fn_name_h[fi] == a.ex_name_h[ei] && a.fn_eff_mask[fi] & 202 != 0 {
+                                return true
+                            }
+                            fi += 1
+                        }
+                    }
+                }
+            }
+            let ca = a.ex_lhs[ei]
+            let ac = a.ex_argc[ei]
+            let ai: U32 = 0
+            while ai < ac && sp < 64 {
+                stk[sp] = a.ca_expr[(ca + ai) % CALL_ARG_CAP]
+                sp += 1
+                ai += 1
+            }
+        } else {
+            if k == EX_BIN || k == EX_INDEX {
+                if sp + 2 <= 64 {
+                    stk[sp] = a.ex_lhs[ei]
+                    stk[sp + 1] = a.ex_rhs[ei]
+                    sp += 2
+                }
+            } else {
+                if k == EX_UNARY || k == EX_BORROW || k == EX_FIELD || k == EX_TRY || k == EX_ARR_REPEAT || k == EX_WRAP && a.ex_argc[ei] >= 1 {
+                    if sp < 64 {
+                        stk[sp] = a.ex_lhs[ei]
+                        sp += 1
+                    }
+                } else {
+                    if k == EX_IF && sp + 3 <= 64 {
+                        stk[sp] = a.ex_lhs[ei]
+                        stk[sp + 1] = a.ex_rhs[ei]
+                        stk[sp + 2] = a.ex_argc[ei]
+                        sp += 3
+                    } else {
+                        if k == EX_ARR_LIT {
+                            let ca = a.ex_lhs[ei]
+                            let ac = a.ex_argc[ei]
+                            let ai: U32 = 0
+                            while ai < ac && sp < 64 {
+                                stk[sp] = a.ca_expr[(ca + ai) % CALL_ARG_CAP]
+                                sp += 1
+                                ai += 1
+                            }
+                        } else {
+                            if k == EX_STRUCT_LIT {
+                                let ist = a.ex_lhs[ei]
+                                let ac = a.ex_argc[ei]
+                                let ai: U32 = 0
+                                while ai < ac && sp < 64 {
+                                    stk[sp] = a.si_expr[(ist + ai) % 64]
+                                    sp += 1
+                                    ai += 1
+                                }
+                            } else {
+                                if k == EX_MATCH {
+                                    if sp < 64 {
+                                        stk[sp] = a.ex_lhs[ei]
+                                        sp += 1
+                                    }
+                                    let mst = a.ex_rhs[ei]
+                                    let ac = a.ex_argc[ei]
+                                    let ai: U32 = 0
+                                    while ai < ac && sp < 64 {
+                                        stk[sp] = a.ma_expr[(mst + ai) % MATCH_ARM_CAP]
+                                        sp += 1
+                                        ai += 1
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn put_yield_frame_decl(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, bi: U32, cur_gfi: U32) -> Unit {
+    let fii: U32 = bi % FN_CAP
+    put_bytes_u64(o, 2334664938711185780, 8)
+    put_bytes_u64(o, 8872219236440896627, 8)
+    put_byte(o, 10)
+    put_bytes_u64(o, 8389759107608879136, 8)
+    put_bytes_u64(o, 7022364302205989427, 8)
+    put_bytes_u64(o, 171664756, 4)
+    put_bytes_u64(o, 8389759107608879136, 8)
+    put_bytes_u64(o, 8532469855677264435, 8)
+    put_bytes_u64(o, 4283879221486575461, 8)
+    put_byte(o, 10)
+    let fln: [U32; 64] = [0; 64]
+    let fh: [U64; 64] = [0; 64]
+    let lvsty: [U32; 64] = [255; 64]
+    let lvety: [U32; 64] = [255; 64]
+    let fcnt: U32 = 0
+    let pi: U32 = 0
+    while pi < a.fn_p_cnt[fii] && fcnt < 64 {
+        let gp: U32 = (a.fn_p_st[fii] + pi) % PARAM_CAP
+        let p_tln: U32 = a.p_ty_ln[gp]
+        let p_th: U64 = a.p_ty_h[gp]
+        if cur_gfi != 255 && a.fn_tp_ln[fii] > 0 && p_tln == a.fn_tp_ln[fii] && p_th == a.fn_tp_h[fii] {
+            let g_i: U32 = cur_gfi % GEN_FN_CAP
+            p_tln = a.gf_ty_ln[g_i]
+            p_th = a.gf_ty_h[g_i]
+        }
+        put_indent(o, 1)
+        if a.p_arr_len[gp] > 0 {
+            put_type_name(o, s, a, a.fn_mod[fii], p_tln, p_th)
+            put_var_ident(o, s, a.p_name_st[gp], a.p_name_ln[gp])
+            put_byte(o, 91)
+            put_u32_dec(o, a.p_arr_len[gp])
+            put_byte(o, 93)
+        } else {
+            put_wrap_type_name(o, s, a, a.fn_mod[fii], a.p_wrap[gp], p_tln, p_th)
+            put_var_ident(o, s, a.p_name_st[gp], a.p_name_ln[gp])
+        }
+        put_byte(o, 59)
+        put_byte(o, 10)
+        fln[fcnt] = a.p_name_ln[gp]
+        fh[fcnt] = a.p_name_h[gp]
+        if a.p_arr_len[gp] == 0 && p_tln > 0 {
+            lvsty[fcnt] = find_struct_idx(a, a.fn_mod[fii], p_tln, p_th)
+            if a.p_wrap[gp] == WRAP_NONE {
+                lvety[fcnt] = find_enum_idx(a, a.fn_mod[fii], p_tln, p_th)
+            }
+        }
+        fcnt += 1
+        pi += 1
+    }
+    let bdepth: U32 = 1
+    let si: U32 = 0
+    while si < a.fn_s_cnt[fii] {
+        let gs: U32 = (a.fn_s_st[fii] + si) % STMT_CAP
+        let sk = a.st_kind[gs]
+        if sk == ST_LOOP_START || sk == ST_FOR_START || sk == ST_WHILE_START || sk == ST_IF_START {
+            bdepth += 1
+        } else {
+            if sk == ST_BLOCK_END {
+                if bdepth > 1 {
+                    bdepth -= 1
+                }
+            } else {
+                if sk == ST_LET && bdepth == 1 {
+                    let dup = false
+                    let di: U32 = 0
+                    while di < fcnt {
+                        if fln[di & 63] == a.st_name_ln[gs] && fh[di & 63] == a.st_name_h[gs] {
+                            dup = true
+                            break
+                        }
+                        di += 1
+                    }
+                    if !dup && fcnt < 64 {
+                        let alen = a.st_arr_len[gs]
+                        let le_i: U32 = a.st_expr[gs] % EXPR_CAP
+                        if alen == 0 && (a.ex_kind[le_i] == EX_ARR_REPEAT || a.ex_kind[le_i] == EX_ARR_LIT) {
+                            alen = a.ex_val[le_i] & 4294967295
+                        }
+                        let wty = a.st_wrap[gs]
+                        let sty: U32 = 255
+                        let ety: U32 = 255
+                        let lt_ln: U32 = a.st_ty_ln[gs]
+                        let lt_h: U64 = a.st_ty_h[gs]
+                        if cur_gfi != 255 && a.fn_tp_ln[fii] > 0 && lt_ln == a.fn_tp_ln[fii] && lt_h == a.fn_tp_h[fii] {
+                            let g_i: U32 = cur_gfi % GEN_FN_CAP
+                            lt_ln = a.gf_ty_ln[g_i]
+                            lt_h = a.gf_ty_h[g_i]
+                        }
+                        if alen == 0 && lt_ln > 0 && wty == WRAP_NONE {
+                            sty = find_struct_idx(a, a.fn_mod[fii], lt_ln, lt_h)
+                            ety = find_enum_idx(a, a.fn_mod[fii], lt_ln, lt_h)
+                        } else {
+                            if alen == 0 && wty == WRAP_NONE {
+                                sty = emit_expr_struct_ty(a, a.fn_mod[fii], a.st_expr[gs], &fln, &fh, &lvsty, &lvety, fcnt)
+                                ety = emit_expr_enum_ty(a, a.fn_mod[fii], a.st_expr[gs], &fln, &fh, &lvsty, &lvety, fcnt)
+                            }
+                        }
+                        put_indent(o, 1)
+                        if alen > 0 {
+                            put_type_name(o, s, a, a.fn_mod[fii], lt_ln, lt_h)
+                            put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
+                            put_byte(o, 91)
+                            put_u32_dec(o, alen)
+                            put_byte(o, 93)
+                        } else {
+                            if wty != WRAP_NONE {
+                                put_wrap_type_name(o, s, a, a.fn_mod[fii], wty, lt_ln, lt_h)
+                            } else {
+                                if sty != 255 {
+                                    put_struct_ty_name(o, s, a, sty)
+                                } else {
+                                    if ety != 255 {
+                                        put_enum_ty_name(o, s, a, ety)
+                                    } else {
+                                        if lt_ln == 0 && a.ex_kind[le_i] == EX_STR {
+                                            put_scalar_ty(o, 3, 1439673)
+                                        } else {
+                                            if lt_ln == 0 && a.ex_kind[le_i] == EX_CALL {
+                                                let lcal: U32 = 255
+                                                if a.ex_op[le_i] == 2 {
+                                                    let ltm = emit_find_mod(a, a.ex_rhs[le_i], a.ex_val[le_i])
+                                                    if ltm != 255 {
+                                                        lcal = emit_find_fn_in_mod(a, ltm, a.ex_name_ln[le_i], a.ex_name_h[le_i])
+                                                    }
+                                                } else {
+                                                    if a.ex_op[le_i] == 0 {
+                                                        lcal = find_fn_idx(a, a.fn_mod[fii], a.ex_name_ln[le_i], a.ex_name_h[le_i])
+                                                    }
+                                                }
+                                                if lcal != 255 && a.fn_ret_wrap[lcal % FN_CAP] == WRAP_NONE && scalar_ty_code(a.fn_ret_ty_ln[lcal % FN_CAP], a.fn_ret_ty_h[lcal % FN_CAP]) >= 8 {
+                                                    lt_ln = a.fn_ret_ty_ln[lcal % FN_CAP]
+                                                    lt_h = a.fn_ret_ty_h[lcal % FN_CAP]
+                                                }
+                                            }
+                                            put_scalar_ty(o, lt_ln, lt_h)
+                                        }
+                                    }
+                                }
+                            }
+                            put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
+                        }
+                        put_byte(o, 59)
+                        put_byte(o, 10)
+                        fln[fcnt] = a.st_name_ln[gs]
+                        fh[fcnt] = a.st_name_h[gs]
+                        lvsty[fcnt] = sty
+                        lvety[fcnt] = ety
+                        fcnt += 1
+                    }
+                }
+            }
+        }
+        si += 1
+    }
+    put_bytes_u64(o, 6874020671547383933, 8)
+    put_mod_prefix(o, s, a, a.fn_mod[fii])
+    put_slice(o, s, a.fn_name_st[fii], a.fn_name_ln[fii])
+    if cur_gfi != 255 {
+        let g_i: U32 = cur_gfi % GEN_FN_CAP
+        put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
+    }
+    put_bytes_u64(o, 43121341535, 5)
 }
 
 pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
@@ -3918,12 +4013,9 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
         eri0 += 1
     }
     if any_ens {
-        let inc: [U8; 21] = [35, 105, 110, 99, 108, 117, 100, 101, 32, 60, 115, 116, 100, 108, 105, 98, 46, 104, 62, 10, 10]
-        let ii: U32 = 0
-        while ii < 21 {
-            put_byte(o, inc[ii])
-            ii += 1
-        }
+        put_bytes_u64(o, 7306093603886885155, 8)
+        put_bytes_u64(o, 7091318266977795104, 8)
+        put_bytes_u64(o, 43121535022, 5)
     }
     put_wrap_typedefs(o, a)
     put_consts(o, s, a)
@@ -3968,26 +4060,27 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                 bi = a.gf_fn[pidx % GEN_FN_CAP] % FN_CAP
                 cur_gfi = pidx
             }
+            let is_yield: Bool = a.fn_eff_mask[bi % FN_CAP] & 202 != 0
+            if is_yield {
+                put_yield_frame_decl(o, s, a, bi, cur_gfi)
+            }
             put_sig(o, s, a, bi, cur_gfi)
             put_byte(o, 32)
             put_byte(o, 123)
             put_byte(o, 10)
-            let upi: U32 = 0
-            while upi < a.fn_p_cnt[bi] {
-                let ugp: U32 = (a.fn_p_st[bi] + upi) % PARAM_CAP
-                if a.p_name_ln[ugp] > 0 && s.bytes[a.p_name_st[ugp] % SRC_CAP] == 95 {
-                    let vd: [U8; 6] = [40, 118, 111, 105, 100, 41]
-                    put_indent(o, 1)
-                    let vdi: U32 = 0
-                    while vdi < 6 {
-                        put_byte(o, vd[vdi])
-                        vdi += 1
+            if !is_yield {
+                let upi: U32 = 0
+                while upi < a.fn_p_cnt[bi] {
+                    let ugp: U32 = (a.fn_p_st[bi] + upi) % PARAM_CAP
+                    if a.p_name_ln[ugp] > 0 && s.bytes[a.p_name_st[ugp] % SRC_CAP] == 95 {
+                        put_indent(o, 1)
+                        put_bytes_u64(o, 45511242380840, 6)
+                        put_slice(o, s, a.p_name_st[ugp], a.p_name_ln[ugp])
+                        put_byte(o, 59)
+                        put_byte(o, 10)
                     }
-                    put_slice(o, s, a.p_name_st[ugp], a.p_name_ln[ugp])
-                    put_byte(o, 59)
-                    put_byte(o, 10)
+                    upi += 1
                 }
-                upi += 1
             }
             let try_ex: [U32; 16] = [0; 16]
             let try_tmp: [U32; 16] = [0; 16]
@@ -4048,20 +4141,14 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                         put_byte(o, 40)
                         put_byte(o, 33)
                         put_byte(o, 40)
-                        put_expr(o, s, a, bi, cur_gfi, a.req_cond[gr], &try_ex, &try_tmp, 0, &ms_ex, &ms_tmp, 0, &lvln, &lvh, &lvsty, &lvety, lvcnt)
+                        put_expr(o, s, a, bi, cur_gfi, a.req_cond[gr], &try_ex, &try_tmp, 0, &ms_ex, &ms_tmp, 0, &lvln, &lvh, &lvsty, &lvety, lvcnt, 0)
                         put_byte(o, 41)
                         put_byte(o, 41)
                         put_byte(o, 32)
                         put_byte(o, 123)
                         put_byte(o, 32)
-                        put_byte(o, 114)
-                        put_byte(o, 101)
-                        put_byte(o, 116)
-                        put_byte(o, 117)
-                        put_byte(o, 114)
-                        put_byte(o, 110)
-                        put_byte(o, 32)
-                        put_expr(o, s, a, bi, cur_gfi, a.req_else[gr], &try_ex, &try_tmp, 0, &ms_ex, &ms_tmp, 0, &lvln, &lvh, &lvsty, &lvety, lvcnt)
+                        put_bytes_u64(o, 9128637130630514, 7)
+                        put_expr(o, s, a, bi, cur_gfi, a.req_else[gr], &try_ex, &try_tmp, 0, &ms_ex, &ms_tmp, 0, &lvln, &lvh, &lvsty, &lvety, lvcnt, 0)
                         put_byte(o, 59)
                         put_byte(o, 32)
                         put_byte(o, 125)
@@ -4070,55 +4157,192 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                 }
                 ri += 1
             }
+            let frame_mask: U64 = 0
+            let one_f: U64 = 1
+            let bdepth: U32 = 1
+            let y_state: U32 = 0
+            let last_was_top_ret: Bool = false
             let depth: U32 = 1
+            if is_yield {
+                put_indent(o, 1)
+                put_bytes_u64(o, 104889231438406, 6)
+                put_mod_prefix(o, s, a, a.fn_mod[bi])
+                put_slice(o, s, a.fn_name_st[bi], a.fn_name_ln[bi])
+                if cur_gfi != 255 {
+                    let g_i: U32 = cur_gfi % GEN_FN_CAP
+                    put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
+                }
+                put_bytes_u64(o, 8243381095930819679, 8)
+                put_bytes_u64(o, 2340499878257716577, 8)
+                put_bytes_u64(o, 43947728944, 5)
+                let cpi: U32 = 0
+                while cpi < a.fn_p_cnt[bi] && cpi < 64 {
+                    let gp: U32 = (a.fn_p_st[bi] + cpi) % PARAM_CAP
+                    frame_mask = frame_mask | one_f << (cpi & 63)
+                    put_indent(o, 1)
+                    if a.p_arr_len[gp] > 0 {
+                        put_bytes_u64(o, 7956019031930204006, 8)
+                        put_bytes_u64(o, 8246971026831062644, 8)
+                        put_bytes_u64(o, 3467838922491518840, 8)
+                        put_bytes_u64(o, 8679126014167370837, 8)
+                        put_bytes_u64(o, 35442613903711, 6)
+                        put_u32_dec(o, a.p_arr_len[gp])
+                        put_bytes_u64(o, 8679126014167370837, 8)
+                        put_bytes_u64(o, 3539896562549875039, 8)
+                        put_bytes_u64(o, 9142577316777045, 7)
+                        put_bytes_u64(o, 7308604914263879283, 8)
+                        put_byte(o, 46)
+                        put_var_ident(o, s, a.p_name_st[gp], a.p_name_ln[gp])
+                        put_bytes_u64(o, 6731018180752470875, 8)
+                        put_bytes_u64(o, 2112800, 3)
+                        put_var_ident(o, s, a.p_name_st[gp], a.p_name_ln[gp])
+                        put_byte(o, 91)
+                        put_byte(o, 115)
+                        put_byte(o, 114)
+                        put_byte(o, 120)
+                        put_byte(o, 95)
+                        put_byte(o, 97)
+                        put_byte(o, 105)
+                        put_byte(o, 93)
+                        put_byte(o, 59)
+                        put_byte(o, 32)
+                        put_byte(o, 125)
+                        put_byte(o, 10)
+                    } else {
+                        put_bytes_u64(o, 7308604914263879283, 8)
+                        put_byte(o, 46)
+                        put_var_ident(o, s, a.p_name_st[gp], a.p_name_ln[gp])
+                        put_byte(o, 32)
+                        put_byte(o, 61)
+                        put_byte(o, 32)
+                        put_var_ident(o, s, a.p_name_st[gp], a.p_name_ln[gp])
+                        put_byte(o, 59)
+                        put_byte(o, 10)
+                    }
+                    cpi += 1
+                }
+                if !a.fn_ret_is_unit[bi] {
+                    let rln: U32 = a.fn_ret_ty_ln[bi]
+                    let rh: U64 = a.fn_ret_ty_h[bi]
+                    if cur_gfi != 255 && a.fn_tp_ln[bi] > 0 && rln == a.fn_tp_ln[bi] && rh == a.fn_tp_h[bi] {
+                        let g_i: U32 = cur_gfi % GEN_FN_CAP
+                        rln = a.gf_ty_ln[g_i]
+                        rh = a.gf_ty_h[g_i]
+                    }
+                    put_indent(o, 1)
+                    let emitted_yr = false
+                    let rsi: U32 = 255
+                    if a.fn_ret_wrap[bi] == WRAP_NONE {
+                        rsi = find_struct_idx(a, a.fn_mod[bi], rln, rh)
+                        if cur_gfi != 255 && rsi != 255 && a.sd_gen_ord[rsi % STRUCT_CAP] != 0 {
+                            let g_i: U32 = cur_gfi % GEN_FN_CAP
+                            put_byte(o, 115)
+                            put_byte(o, 114)
+                            put_byte(o, 120)
+                            put_byte(o, 95)
+                            put_mod_prefix(o, s, a, a.sd_mod[rsi % STRUCT_CAP])
+                            put_slice(o, s, a.sd_name_st[rsi % STRUCT_CAP], a.sd_name_ln[rsi % STRUCT_CAP])
+                            put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
+                            put_byte(o, 95)
+                            put_byte(o, 116)
+                            put_byte(o, 32)
+                            emitted_yr = true
+                        }
+                    }
+                    if !emitted_yr {
+                        put_wrap_type_name(o, s, a, a.fn_mod[bi], a.fn_ret_wrap[bi], rln, rh)
+                    }
+                    put_bytes_u64(o, 32762639200842355, 7)
+                    let rei: U32 = find_enum_idx(a, a.fn_mod[bi], rln, rh)
+                    if a.fn_ret_wrap[bi] != WRAP_NONE || rsi != 255 || rei != 255 && a.en_is_tagged[rei % ENUM_CAP] || scalar_ty_code(rln, rh) == 10 {
+                        put_bytes_u64(o, 9016259370058530080, 8)
+                        put_bytes_u64(o, 2619, 2)
+                    } else {
+                        put_bytes_u64(o, 11249326767392, 6)
+                    }
+                }
+                put_indent(o, 1)
+                put_bytes_u64(o, 2338598802588330357, 8)
+                put_bytes_u64(o, 2334393406565871219, 8)
+                put_bytes_u64(o, 11250485436477, 6)
+                put_indent(o, 1)
+                put_bytes_u64(o, 8297917933412771959, 8)
+                put_bytes_u64(o, 4404631960558002030, 8)
+                put_bytes_u64(o, 755232724946526269, 8)
+                put_indent(o, 2)
+                put_bytes_u64(o, 2891425737135978355, 8)
+                put_bytes_u64(o, 7308604914263879283, 8)
+                put_bytes_u64(o, 2317495033784464174, 8)
+                put_bytes_u64(o, 2683, 2)
+                put_indent(o, 2)
+                put_bytes_u64(o, 139141013859, 5)
+                put_u32_dec(o, 0)
+                put_bytes_u64(o, 45015382645, 5)
+                depth = 3
+            }
             let si: U32 = 0
             while si < a.fn_s_cnt[bi] {
                 let gs = a.fn_s_st[bi] + si
                 let sk = a.st_kind[gs]
+                let check_y: Bool = false
                 hc[1] = 0
                 hc[2] = 0
                 if sk == ST_LOOP_START {
-                    let lp: [U8; 10] = [102, 111, 114, 32, 40, 59, 59, 41, 32, 123]
                     put_indent(o, depth)
-                    let lpi3: U32 = 0
-                    while lpi3 < 10 {
-                        put_byte(o, lp[lpi3])
-                        lpi3 += 1
-                    }
+                    put_bytes_u64(o, 2971033422710075238, 8)
+                    put_bytes_u64(o, 31520, 2)
                     put_byte(o, 10)
                     if lsp < 64 {
                         lscope[lsp] = lvcnt
                         lsp += 1
                     }
+                    if bdepth == 1 {
+                        last_was_top_ret = false
+                    }
+                    bdepth += 1
                     depth += 1
                     si += 1
                     continue
                 }
                 if sk == ST_BREAK {
-                    let bk: [U8; 7] = [98, 114, 101, 97, 107, 59, 10]
                     put_indent(o, depth)
-                    let bki: U32 = 0
-                    while bki < 7 {
-                        put_byte(o, bk[bki])
-                        bki += 1
+                    put_bytes_u64(o, 2880082148684386, 7)
+                    if bdepth == 1 {
+                        last_was_top_ret = false
                     }
                     si += 1
                     continue
                 }
                 if sk == ST_CONTINUE {
-                    let ct: [U8; 10] = [99, 111, 110, 116, 105, 110, 117, 101, 59, 10]
                     put_indent(o, depth)
-                    let cti: U32 = 0
-                    while cti < 10 {
-                        put_byte(o, ct[cti])
-                        cti += 1
+                    put_bytes_u64(o, 7310870969309884259, 8)
+                    put_bytes_u64(o, 2619, 2)
+                    if bdepth == 1 {
+                        last_was_top_ret = false
                     }
                     si += 1
                     continue
                 }
                 if sk == ST_FIELD_ASSIGN {
-                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt)
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
                     put_indent(o, depth)
+                    if frame_mask != 0 {
+                        let fvi: U32 = if lvcnt > 64 {
+                            64
+                        } else {
+                            lvcnt
+                        }
+                        while fvi > 0 {
+                            fvi -= 1
+                            if lvln[fvi & 63] == a.st_name_ln[gs] && lvh[fvi & 63] == a.st_name_h[gs] {
+                                if frame_mask & one_f << (fvi & 63) != 0 {
+                                    put_bytes_u64(o, 7308604914263879283, 8)
+                                    put_byte(o, 46)
+                                }
+                                break
+                            }
+                        }
+                    }
                     put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
                     if fn_param_ref_kind(a, bi, a.st_name_ln[gs], a.st_name_h[gs]) != 0 {
                         put_byte(o, 45)
@@ -4137,16 +4361,35 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     }
                     put_byte(o, 61)
                     put_byte(o, 32)
-                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
+                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
                     put_byte(o, 59)
                     put_byte(o, 10)
-                    si += 1
-                    continue
+                    if bdepth == 1 {
+                        last_was_top_ret = false
+                    }
+                    check_y = true
                 }
                 if sk == ST_FIELD_INDEX_ASSIGN {
-                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr2[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt)
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr2[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
                     put_indent(o, depth)
+                    if frame_mask != 0 {
+                        let fvi: U32 = if lvcnt > 64 {
+                            64
+                        } else {
+                            lvcnt
+                        }
+                        while fvi > 0 {
+                            fvi -= 1
+                            if lvln[fvi & 63] == a.st_name_ln[gs] && lvh[fvi & 63] == a.st_name_h[gs] {
+                                if frame_mask & one_f << (fvi & 63) != 0 {
+                                    put_bytes_u64(o, 7308604914263879283, 8)
+                                    put_byte(o, 46)
+                                }
+                                break
+                            }
+                        }
+                    }
                     put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
                     if fn_param_ref_kind(a, bi, a.st_name_ln[gs], a.st_name_h[gs]) != 0 {
                         put_byte(o, 45)
@@ -4156,19 +4399,21 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     }
                     put_slice(o, s, a.st_ty_st[gs], a.st_ty_ln[gs])
                     put_byte(o, 91)
-                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
+                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
                     put_byte(o, 93)
                     put_byte(o, 32)
                     put_byte(o, 61)
                     put_byte(o, 32)
-                    put_expr(o, s, a, bi, cur_gfi, a.st_expr2[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
+                    put_expr(o, s, a, bi, cur_gfi, a.st_expr2[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
                     put_byte(o, 59)
                     put_byte(o, 10)
-                    si += 1
-                    continue
+                    if bdepth == 1 {
+                        last_was_top_ret = false
+                    }
+                    check_y = true
                 }
                 if sk == ST_LET {
-                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt)
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
                     let sty: U32 = 255
                     let ety: U32 = 255
                     let wty: U32 = a.st_wrap[gs]
@@ -4264,6 +4509,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                             let_gfi = cur_gfi
                         }
                     }
+                    let rhs_lvcnt: U32 = lvcnt
                     if lvcnt < 64 {
                         lvln[lvcnt] = a.st_name_ln[gs]
                         lvh[lvcnt] = a.st_name_h[gs]
@@ -4275,155 +4521,177 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     }
                     if alen > 0 {
                         let init_ex = a.st_expr[gs]
-                        put_indent(o, depth)
-                        put_type_name(o, s, a, a.fn_mod[bi], a.st_ty_ln[gs], a.st_ty_h[gs])
-                        put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
-                        put_byte(o, 91)
-                        let ad: [U8; 12] = [0; 12]
-                        let an: U32 = 0
-                        let av: U32 = alen
-                        while av > 0 {
-                            let d: U8 = av % 10 + 48
-                            ad[an] = d
-                            an += 1
-                            av = av / 10
-                        }
-                        while an > 0 {
-                            an -= 1
-                            put_byte(o, ad[an])
-                        }
-                        put_byte(o, 93)
-                        if a.ex_kind[init_ex] == EX_ARR_LIT {
-                            put_byte(o, 32)
-                            put_byte(o, 61)
-                            put_byte(o, 32)
-                            put_expr(o, s, a, bi, cur_gfi, init_ex, &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                            put_byte(o, 59)
-                            put_byte(o, 10)
-                        } else {
-                            let az: [U8; 9] = [32, 61, 32, 123, 32, 48, 32, 125, 59]
-                            let azi: U32 = 0
-                            while azi < 9 {
-                                put_byte(o, az[azi])
-                                azi += 1
-                            }
-                            put_byte(o, 10)
-                            if a.ex_kind[init_ex] == EX_ARR_REPEAT {
-                                let iv = a.ex_lhs[init_ex]
-                                if !((a.ex_kind[iv] == EX_INT || a.ex_kind[iv] == EX_BOOL) && a.ex_val[iv] == 0) {
-                                    let lp: [U8; 38] = [102, 111, 114, 32, 40, 117, 105, 110, 116, 54, 52, 95, 116, 32, 115, 114, 120, 95, 97, 105, 32, 61, 32, 48, 85, 76, 76, 59, 32, 115, 114, 120, 95, 97, 105, 32, 60, 32]
-                                    let stp: [U8; 23] = [85, 76, 76, 59, 32, 115, 114, 120, 95, 97, 105, 32, 43, 61, 32, 49, 85, 76, 76, 41, 32, 123, 32]
-                                    let asg: [U8; 11] = [91, 115, 114, 120, 95, 97, 105, 93, 32, 61, 32]
+                        if is_yield && bdepth == 1 {
+                            if a.ex_kind[init_ex] == EX_ARR_LIT {
+                                let ca_l = a.ex_lhs[init_ex]
+                                let ac_l = a.ex_argc[init_ex]
+                                let ai_l: U32 = 0
+                                while ai_l < ac_l {
                                     put_indent(o, depth)
-                                    let lpi2: U32 = 0
-                                    while lpi2 < 38 {
-                                        put_byte(o, lp[lpi2])
-                                        lpi2 += 1
-                                    }
-                                    put_u32_dec(o, alen)
-                                    let lsi: U32 = 0
-                                    while lsi < 23 {
-                                        put_byte(o, stp[lsi])
-                                        lsi += 1
-                                    }
+                                    put_bytes_u64(o, 7308604914263879283, 8)
+                                    put_byte(o, 46)
                                     put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
-                                    let agi: U32 = 0
-                                    while agi < 11 {
-                                        put_byte(o, asg[agi])
-                                        agi += 1
-                                    }
-                                    put_expr(o, s, a, bi, cur_gfi, iv, &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                                    put_byte(o, 59)
+                                    put_byte(o, 91)
+                                    put_u32_dec(o, ai_l)
+                                    put_byte(o, 93)
                                     put_byte(o, 32)
-                                    put_byte(o, 125)
+                                    put_byte(o, 61)
+                                    put_byte(o, 32)
+                                    put_expr(o, s, a, bi, cur_gfi, a.ca_expr[(ca_l + ai_l) % CALL_ARG_CAP], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, rhs_lvcnt, frame_mask)
+                                    put_byte(o, 59)
                                     put_byte(o, 10)
+                                    ai_l += 1
+                                }
+                            } else {
+                                if a.ex_kind[init_ex] == EX_ARR_REPEAT {
+                                    let iv = a.ex_lhs[init_ex]
+                                    if !((a.ex_kind[iv] == EX_INT || a.ex_kind[iv] == EX_BOOL) && a.ex_val[iv] == 0) {
+                                        put_indent(o, depth)
+                                        put_bytes_u64(o, 7956019031930204006, 8)
+                                        put_bytes_u64(o, 8246971026831062644, 8)
+                                        put_bytes_u64(o, 3467838922491518840, 8)
+                                        put_bytes_u64(o, 8679126014167370837, 8)
+                                        put_bytes_u64(o, 35442613903711, 6)
+                                        put_u32_dec(o, alen)
+                                        put_bytes_u64(o, 8679126014167370837, 8)
+                                        put_bytes_u64(o, 3539896562549875039, 8)
+                                        put_bytes_u64(o, 9142577316777045, 7)
+                                        put_bytes_u64(o, 7308604914263879283, 8)
+                                        put_byte(o, 46)
+                                        put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
+                                        put_bytes_u64(o, 6731018180752470875, 8)
+                                        put_bytes_u64(o, 2112800, 3)
+                                        put_expr(o, s, a, bi, cur_gfi, iv, &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, rhs_lvcnt, frame_mask)
+                                        put_byte(o, 59)
+                                        put_byte(o, 32)
+                                        put_byte(o, 125)
+                                        put_byte(o, 10)
+                                    }
+                                }
+                            }
+                            if lvcnt > 0 && lvcnt <= 64 {
+                                frame_mask = frame_mask | one_f << (lvcnt - 1 & 63)
+                            }
+                        } else {
+                            put_indent(o, depth)
+                            put_type_name(o, s, a, a.fn_mod[bi], a.st_ty_ln[gs], a.st_ty_h[gs])
+                            put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
+                            put_byte(o, 91)
+                            put_u32_dec(o, alen)
+                            put_byte(o, 93)
+                            if a.ex_kind[init_ex] == EX_ARR_LIT {
+                                put_byte(o, 32)
+                                put_byte(o, 61)
+                                put_byte(o, 32)
+                                put_expr(o, s, a, bi, cur_gfi, init_ex, &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, rhs_lvcnt, frame_mask)
+                                put_byte(o, 59)
+                                put_byte(o, 10)
+                            } else {
+                                put_bytes_u64(o, 9016259370058530080, 8)
+                                put_bytes_u64(o, 59, 1)
+                                put_byte(o, 10)
+                                if a.ex_kind[init_ex] == EX_ARR_REPEAT {
+                                    let iv = a.ex_lhs[init_ex]
+                                    if !((a.ex_kind[iv] == EX_INT || a.ex_kind[iv] == EX_BOOL) && a.ex_val[iv] == 0) {
+                                        put_indent(o, depth)
+                                        put_bytes_u64(o, 7956019031930204006, 8)
+                                        put_bytes_u64(o, 8246971026831062644, 8)
+                                        put_bytes_u64(o, 3467838922491518840, 8)
+                                        put_bytes_u64(o, 8679126014167370837, 8)
+                                        put_bytes_u64(o, 35442613903711, 6)
+                                        put_u32_dec(o, alen)
+                                        put_bytes_u64(o, 8679126014167370837, 8)
+                                        put_bytes_u64(o, 3539896562549875039, 8)
+                                        put_bytes_u64(o, 9142577316777045, 7)
+                                        put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
+                                        put_bytes_u64(o, 6731018180752470875, 8)
+                                        put_bytes_u64(o, 2112800, 3)
+                                        put_expr(o, s, a, bi, cur_gfi, iv, &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, rhs_lvcnt, frame_mask)
+                                        put_byte(o, 59)
+                                        put_byte(o, 32)
+                                        put_byte(o, 125)
+                                        put_byte(o, 10)
+                                    }
                                 }
                             }
                         }
                     } else {
                         put_indent(o, depth)
-                        if wty == WRAP_RESULT {
-                            if sty != 255 {
-                                put_struct_wrap_ty(o, s, a, sty, false, true)
-                            } else {
-                                let kw: [U8; 10] = [115, 114, 120, 95, 114, 101, 115, 95, 116, 32]
-                                let ki: U32 = 0
-                                while ki < 10 {
-                                    put_byte(o, kw[ki])
-                                    ki += 1
-                                }
-                            }
+                        if is_yield && bdepth == 1 {
+                            put_bytes_u64(o, 7308604914263879283, 8)
+                            put_byte(o, 46)
                         } else {
-                            if wty == WRAP_OPTION {
+                            if wty == WRAP_RESULT {
                                 if sty != 255 {
-                                    put_struct_wrap_ty(o, s, a, sty, true, true)
+                                    put_struct_wrap_ty(o, s, a, sty, false, true)
                                 } else {
-                                    let kw: [U8; 10] = [115, 114, 120, 95, 111, 112, 116, 95, 116, 32]
-                                    let ki: U32 = 0
-                                    while ki < 10 {
-                                        put_byte(o, kw[ki])
-                                        ki += 1
-                                    }
+                                    put_bytes_u64(o, 6877952597827285619, 8)
+                                    put_bytes_u64(o, 8308, 2)
                                 }
                             } else {
-                                if sty != 255 {
-                                    if a.sd_gen_ord[sty % STRUCT_CAP] != 0 && let_gfi != 255 {
-                                        let g_i: U32 = let_gfi % GEN_FN_CAP
-                                        put_byte(o, 115)
-                                        put_byte(o, 114)
-                                        put_byte(o, 120)
-                                        put_byte(o, 95)
-                                        put_mod_prefix(o, s, a, a.sd_mod[sty % STRUCT_CAP])
-                                        put_slice(o, s, a.sd_name_st[sty % STRUCT_CAP], a.sd_name_ln[sty % STRUCT_CAP])
-                                        put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
-                                        put_byte(o, 95)
-                                        put_byte(o, 116)
-                                        put_byte(o, 32)
+                                if wty == WRAP_OPTION {
+                                    if sty != 255 {
+                                        put_struct_wrap_ty(o, s, a, sty, true, true)
                                     } else {
-                                        put_struct_ty_name(o, s, a, sty)
+                                        put_bytes_u64(o, 6878246154546999923, 8)
+                                        put_bytes_u64(o, 8308, 2)
                                     }
                                 } else {
-                                    if ety != 255 {
-                                        put_enum_ty_name(o, s, a, ety)
-                                    } else {
-                                        let lt_ln: U32 = a.st_ty_ln[gs]
-                                        let lt_h: U64 = a.st_ty_h[gs]
-                                        if cur_gfi != 255 && a.fn_tp_ln[bi] > 0 && lt_ln == a.fn_tp_ln[bi] && lt_h == a.fn_tp_h[bi] {
-                                            let g_i: U32 = cur_gfi % GEN_FN_CAP
-                                            lt_ln = a.gf_ty_ln[g_i]
-                                            lt_h = a.gf_ty_h[g_i]
+                                    if sty != 255 {
+                                        if a.sd_gen_ord[sty % STRUCT_CAP] != 0 && let_gfi != 255 {
+                                            let g_i: U32 = let_gfi % GEN_FN_CAP
+                                            put_byte(o, 115)
+                                            put_byte(o, 114)
+                                            put_byte(o, 120)
+                                            put_byte(o, 95)
+                                            put_mod_prefix(o, s, a, a.sd_mod[sty % STRUCT_CAP])
+                                            put_slice(o, s, a.sd_name_st[sty % STRUCT_CAP], a.sd_name_ln[sty % STRUCT_CAP])
+                                            put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
+                                            put_byte(o, 95)
+                                            put_byte(o, 116)
+                                            put_byte(o, 32)
+                                        } else {
+                                            put_struct_ty_name(o, s, a, sty)
                                         }
-                                        if lt_ln == 0 {
-                                            let le_i: U32 = a.st_expr[gs] % EXPR_CAP
-                                            if a.ex_kind[le_i] == EX_STR {
-                                                let skw: [U8; 12] = [115, 114, 120, 95, 115, 108, 105, 99, 101, 95, 116, 32]
-                                                let ski: U32 = 0
-                                                while ski < 12 {
-                                                    put_byte(o, skw[ski])
-                                                    ski += 1
+                                    } else {
+                                        if ety != 255 {
+                                            put_enum_ty_name(o, s, a, ety)
+                                        } else {
+                                            let lt_ln: U32 = a.st_ty_ln[gs]
+                                            let lt_h: U64 = a.st_ty_h[gs]
+                                            if cur_gfi != 255 && a.fn_tp_ln[bi] > 0 && lt_ln == a.fn_tp_ln[bi] && lt_h == a.fn_tp_h[bi] {
+                                                let g_i: U32 = cur_gfi % GEN_FN_CAP
+                                                lt_ln = a.gf_ty_ln[g_i]
+                                                lt_h = a.gf_ty_h[g_i]
+                                            }
+                                            if lt_ln == 0 {
+                                                let le_i: U32 = a.st_expr[gs] % EXPR_CAP
+                                                if a.ex_kind[le_i] == EX_STR {
+                                                    put_bytes_u64(o, 7163375925088252531, 8)
+                                                    put_bytes_u64(o, 544497509, 4)
+                                                } else {
+                                                    if a.ex_kind[le_i] == EX_CALL {
+                                                        let lcal: U32 = 255
+                                                        if a.ex_op[le_i] == 2 {
+                                                            let ltm = emit_find_mod(a, a.ex_rhs[le_i], a.ex_val[le_i])
+                                                            if ltm != 255 {
+                                                                lcal = emit_find_fn_in_mod(a, ltm, a.ex_name_ln[le_i], a.ex_name_h[le_i])
+                                                            }
+                                                        } else {
+                                                            if a.ex_op[le_i] == 0 {
+                                                                lcal = find_fn_idx(a, a.fn_mod[bi], a.ex_name_ln[le_i], a.ex_name_h[le_i])
+                                                            }
+                                                        }
+                                                        if lcal != 255 && a.fn_ret_wrap[lcal % FN_CAP] == WRAP_NONE && scalar_ty_code(a.fn_ret_ty_ln[lcal % FN_CAP], a.fn_ret_ty_h[lcal % FN_CAP]) >= 8 {
+                                                            lt_ln = a.fn_ret_ty_ln[lcal % FN_CAP]
+                                                            lt_h = a.fn_ret_ty_h[lcal % FN_CAP]
+                                                        }
+                                                    }
+                                                    put_scalar_ty(o, lt_ln, lt_h)
                                                 }
                                             } else {
-                                                if a.ex_kind[le_i] == EX_CALL {
-                                                    let lcal: U32 = 255
-                                                    if a.ex_op[le_i] == 2 {
-                                                        let ltm = emit_find_mod(a, a.ex_rhs[le_i], a.ex_val[le_i])
-                                                        if ltm != 255 {
-                                                            lcal = emit_find_fn_in_mod(a, ltm, a.ex_name_ln[le_i], a.ex_name_h[le_i])
-                                                        }
-                                                    } else {
-                                                        if a.ex_op[le_i] == 0 {
-                                                            lcal = find_fn_idx(a, a.fn_mod[bi], a.ex_name_ln[le_i], a.ex_name_h[le_i])
-                                                        }
-                                                    }
-                                                    if lcal != 255 && a.fn_ret_wrap[lcal % FN_CAP] == WRAP_NONE && scalar_ty_code(a.fn_ret_ty_ln[lcal % FN_CAP], a.fn_ret_ty_h[lcal % FN_CAP]) >= 8 {
-                                                        lt_ln = a.fn_ret_ty_ln[lcal % FN_CAP]
-                                                        lt_h = a.fn_ret_ty_h[lcal % FN_CAP]
-                                                    }
-                                                }
                                                 put_scalar_ty(o, lt_ln, lt_h)
                                             }
-                                        } else {
-                                            put_scalar_ty(o, lt_ln, lt_h)
                                         }
                                     }
                                 }
@@ -4440,296 +4708,422 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                             put_byte(o, 32)
                             put_byte(o, 125)
                         } else {
-                            put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
+                            put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, rhs_lvcnt, frame_mask)
                         }
                         put_byte(o, 59)
                         put_byte(o, 10)
-                        if a.st_name_ln[gs] > 0 && s.bytes[a.st_name_st[gs] % SRC_CAP] == 95 {
-                            let vd: [U8; 6] = [40, 118, 111, 105, 100, 41]
-                            put_indent(o, depth)
-                            let vdi: U32 = 0
-                            while vdi < 6 {
-                                put_byte(o, vd[vdi])
-                                vdi += 1
+                        if is_yield && bdepth == 1 {
+                            if lvcnt > 0 && lvcnt <= 64 {
+                                frame_mask = frame_mask | one_f << (lvcnt - 1 & 63)
                             }
-                            put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
-                            put_byte(o, 59)
-                            put_byte(o, 10)
+                        } else {
+                            if a.st_name_ln[gs] > 0 && s.bytes[a.st_name_st[gs] % SRC_CAP] == 95 {
+                                put_indent(o, depth)
+                                put_bytes_u64(o, 45511242380840, 6)
+                                put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
+                                put_byte(o, 59)
+                                put_byte(o, 10)
+                            }
                         }
                     }
-                } else {
-                    if sk == ST_INDEX_ASSIGN {
-                        emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                        emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr2[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                        put_indent(o, depth)
-                        put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
-                        put_byte(o, 91)
-                        put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                        put_byte(o, 93)
-                        put_byte(o, 32)
-                        put_byte(o, 61)
-                        put_byte(o, 32)
-                        put_expr(o, s, a, bi, cur_gfi, a.st_expr2[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                        put_byte(o, 59)
-                        put_byte(o, 10)
-                    } else {
-                        if sk == ST_ASSIGN {
-                            emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt)
+                    if bdepth == 1 {
+                        last_was_top_ret = false
+                    }
+                    check_y = true
+                }
+                if sk == ST_INDEX_ASSIGN {
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr2[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                    put_indent(o, depth)
+                    if frame_mask != 0 {
+                        let fvi: U32 = if lvcnt > 64 {
+                            64
+                        } else {
+                            lvcnt
+                        }
+                        while fvi > 0 {
+                            fvi -= 1
+                            if lvln[fvi & 63] == a.st_name_ln[gs] && lvh[fvi & 63] == a.st_name_h[gs] {
+                                if frame_mask & one_f << (fvi & 63) != 0 {
+                                    put_bytes_u64(o, 7308604914263879283, 8)
+                                    put_byte(o, 46)
+                                }
+                                break
+                            }
+                        }
+                    }
+                    put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
+                    put_byte(o, 91)
+                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                    put_byte(o, 93)
+                    put_byte(o, 32)
+                    put_byte(o, 61)
+                    put_byte(o, 32)
+                    put_expr(o, s, a, bi, cur_gfi, a.st_expr2[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                    put_byte(o, 59)
+                    put_byte(o, 10)
+                    if bdepth == 1 {
+                        last_was_top_ret = false
+                    }
+                    check_y = true
+                }
+                if sk == ST_ASSIGN {
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                    put_indent(o, depth)
+                    if frame_mask != 0 {
+                        let fvi: U32 = if lvcnt > 64 {
+                            64
+                        } else {
+                            lvcnt
+                        }
+                        while fvi > 0 {
+                            fvi -= 1
+                            if lvln[fvi & 63] == a.st_name_ln[gs] && lvh[fvi & 63] == a.st_name_h[gs] {
+                                if frame_mask & one_f << (fvi & 63) != 0 {
+                                    put_bytes_u64(o, 7308604914263879283, 8)
+                                    put_byte(o, 46)
+                                }
+                                break
+                            }
+                        }
+                    }
+                    put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
+                    put_byte(o, 32)
+                    put_byte(o, 61)
+                    put_byte(o, 32)
+                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                    put_byte(o, 59)
+                    put_byte(o, 10)
+                    if bdepth == 1 {
+                        last_was_top_ret = false
+                    }
+                    check_y = true
+                }
+                if sk == ST_RETURN {
+                    if is_yield && bdepth == 1 {
+                        if a.st_arr_len[gs] != 1 {
+                            emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
                             put_indent(o, depth)
-                            put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
-                            put_byte(o, 32)
-                            put_byte(o, 61)
-                            put_byte(o, 32)
-                            put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
+                            put_bytes_u64(o, 2338605648414536307, 8)
+                            put_bytes_u64(o, 8253, 2)
+                            put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
                             put_byte(o, 59)
                             put_byte(o, 10)
+                        }
+                        put_indent(o, depth)
+                        put_bytes_u64(o, 2334393406565871219, 8)
+                        put_bytes_u64(o, 11250485502013, 6)
+                        put_indent(o, depth)
+                        put_bytes_u64(o, 2880082148684386, 7)
+                        last_was_top_ret = true
+                    } else {
+                        if a.st_arr_len[gs] == 1 {
+                            if has_ens {
+                                put_ensures_checks(o, s, a, bi, cur_gfi, depth, &try_ex, &try_tmp, &ms_ex, &ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                            }
+                            put_indent(o, depth)
+                            put_bytes_u64(o, 737304401881097586, 8)
                         } else {
-                            if sk == ST_RETURN {
-                                if a.st_arr_len[gs] == 1 {
-                                    if has_ens {
-                                        put_ensures_checks(o, s, a, bi, cur_gfi, depth, &try_ex, &try_tmp, &ms_ex, &ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                                    }
-                                    let rn: [U8; 8] = [114, 101, 116, 117, 114, 110, 59, 10]
-                                    put_indent(o, depth)
-                                    let rni: U32 = 0
-                                    while rni < 8 {
-                                        put_byte(o, rn[rni])
-                                        rni += 1
-                                    }
-                                } else {
-                                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                                    put_indent(o, depth)
-                                    if has_ens {
-                                        let rln: U32 = a.fn_ret_ty_ln[bi]
-                                        let rh: U64 = a.fn_ret_ty_h[bi]
-                                        if cur_gfi != 255 && a.fn_tp_ln[bi] > 0 && rln == a.fn_tp_ln[bi] && rh == a.fn_tp_h[bi] {
-                                            let g_i: U32 = cur_gfi % GEN_FN_CAP
-                                            rln = a.gf_ty_ln[g_i]
-                                            rh = a.gf_ty_h[g_i]
-                                        }
-                                        let emitted_gr = false
-                                        if a.fn_ret_wrap[bi] == WRAP_NONE && cur_gfi != 255 {
-                                            let rsi = find_struct_idx(a, a.fn_mod[bi], rln, rh)
-                                            if rsi != 255 && a.sd_gen_ord[rsi % STRUCT_CAP] != 0 {
-                                                let g_i: U32 = cur_gfi % GEN_FN_CAP
-                                                put_byte(o, 115)
-                                                put_byte(o, 114)
-                                                put_byte(o, 120)
-                                                put_byte(o, 95)
-                                                put_mod_prefix(o, s, a, a.sd_mod[rsi % STRUCT_CAP])
-                                                put_slice(o, s, a.sd_name_st[rsi % STRUCT_CAP], a.sd_name_ln[rsi % STRUCT_CAP])
-                                                put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
-                                                put_byte(o, 95)
-                                                put_byte(o, 116)
-                                                put_byte(o, 32)
-                                                emitted_gr = true
-                                            }
-                                        }
-                                        if !emitted_gr {
-                                            put_wrap_type_name(o, s, a, a.fn_mod[bi], a.fn_ret_wrap[bi], rln, rh)
-                                        }
-                                        let eq_sr: [U8; 10] = [115, 114, 120, 95, 114, 101, 116, 32, 61, 32]
-                                        let eqi: U32 = 0
-                                        while eqi < 10 {
-                                            put_byte(o, eq_sr[eqi])
-                                            eqi += 1
-                                        }
-                                        put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                                        put_byte(o, 59)
-                                        put_byte(o, 10)
-                                        put_ensures_checks(o, s, a, bi, cur_gfi, depth, &try_ex, &try_tmp, &ms_ex, &ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                                        put_indent(o, depth)
-                                        let rt_sr: [U8; 16] = [114, 101, 116, 117, 114, 110, 32, 115, 114, 120, 95, 114, 101, 116, 59, 10]
-                                        let rti: U32 = 0
-                                        while rti < 16 {
-                                            put_byte(o, rt_sr[rti])
-                                            rti += 1
-                                        }
-                                    } else {
+                            emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                            put_indent(o, depth)
+                            if has_ens {
+                                let rln: U32 = a.fn_ret_ty_ln[bi]
+                                let rh: U64 = a.fn_ret_ty_h[bi]
+                                if cur_gfi != 255 && a.fn_tp_ln[bi] > 0 && rln == a.fn_tp_ln[bi] && rh == a.fn_tp_h[bi] {
+                                    let g_i: U32 = cur_gfi % GEN_FN_CAP
+                                    rln = a.gf_ty_ln[g_i]
+                                    rh = a.gf_ty_h[g_i]
+                                }
+                                let emitted_gr = false
+                                if a.fn_ret_wrap[bi] == WRAP_NONE && cur_gfi != 255 {
+                                    let rsi = find_struct_idx(a, a.fn_mod[bi], rln, rh)
+                                    if rsi != 255 && a.sd_gen_ord[rsi % STRUCT_CAP] != 0 {
+                                        let g_i: U32 = cur_gfi % GEN_FN_CAP
+                                        put_byte(o, 115)
                                         put_byte(o, 114)
-                                        put_byte(o, 101)
+                                        put_byte(o, 120)
+                                        put_byte(o, 95)
+                                        put_mod_prefix(o, s, a, a.sd_mod[rsi % STRUCT_CAP])
+                                        put_slice(o, s, a.sd_name_st[rsi % STRUCT_CAP], a.sd_name_ln[rsi % STRUCT_CAP])
+                                        put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
+                                        put_byte(o, 95)
                                         put_byte(o, 116)
-                                        put_byte(o, 117)
-                                        put_byte(o, 114)
-                                        put_byte(o, 110)
                                         put_byte(o, 32)
-                                        put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                                        put_byte(o, 59)
-                                        put_byte(o, 10)
+                                        emitted_gr = true
                                     }
                                 }
+                                if !emitted_gr {
+                                    put_wrap_type_name(o, s, a, a.fn_mod[bi], a.fn_ret_wrap[bi], rln, rh)
+                                }
+                                put_bytes_u64(o, 2338605648414536307, 8)
+                                put_bytes_u64(o, 8253, 2)
+                                put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                                put_byte(o, 59)
+                                put_byte(o, 10)
+                                put_ensures_checks(o, s, a, bi, cur_gfi, depth, &try_ex, &try_tmp, &ms_ex, &ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                                put_indent(o, depth)
+                                put_bytes_u64(o, 9128637130630514, 7)
+                                put_bytes_u64(o, 32762639200842355, 7)
+                                put_byte(o, 59)
+                                put_byte(o, 10)
                             } else {
-                                if sk == ST_CALL {
-                                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                                    put_indent(o, depth)
-                                    let is_unit_call = false
-                                    let ce_id = a.st_expr[gs]
-                                    if a.ex_kind[ce_id] == EX_CALL {
-                                        let cfi: U32 = 255
-                                        if a.ex_op[ce_id] == 2 {
-                                            let c_tm = emit_find_mod(a, a.ex_rhs[ce_id], a.ex_val[ce_id])
-                                            if c_tm != 255 {
-                                                cfi = emit_find_fn_in_mod(a, c_tm, a.ex_name_ln[ce_id], a.ex_name_h[ce_id])
-                                            }
-                                        } else {
-                                            cfi = find_fn_idx(a, a.fn_mod[bi], a.ex_name_ln[ce_id], a.ex_name_h[ce_id])
-                                        }
-                                        if cfi != 255 && a.fn_ret_is_unit[cfi] {
-                                            is_unit_call = true
-                                        }
-                                    }
-                                    if !is_unit_call {
-                                        put_byte(o, 40)
-                                        put_byte(o, 118)
-                                        put_byte(o, 111)
-                                        put_byte(o, 105)
-                                        put_byte(o, 100)
-                                        put_byte(o, 41)
-                                    }
-                                    put_expr(o, s, a, bi, cur_gfi, ce_id, &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                                    put_byte(o, 59)
-                                    put_byte(o, 10)
-                                } else {
-                                    if sk == ST_IF_START {
-                                        emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                                        put_indent(o, depth)
-                                        put_byte(o, 105)
-                                        put_byte(o, 102)
-                                        put_byte(o, 32)
-                                        if a.ex_kind[a.st_expr[gs]] == EX_BIN {
-                                            put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                                        } else {
-                                            put_byte(o, 40)
-                                            put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                                            put_byte(o, 41)
-                                        }
-                                        put_byte(o, 32)
-                                        put_byte(o, 123)
-                                        put_byte(o, 10)
-                                        if lsp < 64 {
-                                            lscope[lsp] = lvcnt
-                                            lsp += 1
-                                        }
-                                        depth += 1
-                                    } else {
-                                        if sk == ST_ELSE {
-                                            if depth > 1 {
-                                                depth -= 1
-                                            }
-                                            if lsp > 0 {
-                                                lvcnt = lscope[lsp - 1]
-                                            }
-                                            put_indent(o, depth)
-                                            put_byte(o, 125)
-                                            put_byte(o, 32)
-                                            put_byte(o, 101)
-                                            put_byte(o, 108)
-                                            put_byte(o, 115)
-                                            put_byte(o, 101)
-                                            put_byte(o, 32)
-                                            put_byte(o, 123)
-                                            put_byte(o, 10)
-                                            depth += 1
-                                        } else {
-                                            if sk == ST_WHILE_START {
-                                                emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                                                put_indent(o, depth)
-                                                put_byte(o, 119)
-                                                put_byte(o, 104)
-                                                put_byte(o, 105)
-                                                put_byte(o, 108)
-                                                put_byte(o, 101)
-                                                put_byte(o, 32)
-                                                if a.ex_kind[a.st_expr[gs]] == EX_BIN {
-                                                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                                                } else {
-                                                    put_byte(o, 40)
-                                                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                                                    put_byte(o, 41)
-                                                }
-                                                put_byte(o, 32)
-                                                put_byte(o, 123)
-                                                put_byte(o, 10)
-                                                if lsp < 64 {
-                                                    lscope[lsp] = lvcnt
-                                                    lsp += 1
-                                                }
-                                                depth += 1
-                                            } else {
-                                                if sk == ST_FOR_START {
-                                                    let fh: [U8; 14] = [102, 111, 114, 32, 40, 117, 105, 110, 116, 54, 52, 95, 116, 32]
-                                                    let fstep: [U8; 11] = [32, 43, 61, 32, 49, 85, 76, 76, 41, 32, 123]
-                                                    put_indent(o, depth)
-                                                    let fi2: U32 = 0
-                                                    while fi2 < 14 {
-                                                        put_byte(o, fh[fi2])
-                                                        fi2 += 1
-                                                    }
-                                                    put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
-                                                    put_byte(o, 32)
-                                                    put_byte(o, 61)
-                                                    put_byte(o, 32)
-                                                    put_byte(o, 40)
-                                                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                                                    put_byte(o, 41)
-                                                    put_byte(o, 59)
-                                                    put_byte(o, 32)
-                                                    put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
-                                                    put_byte(o, 32)
-                                                    put_byte(o, 60)
-                                                    put_byte(o, 32)
-                                                    put_byte(o, 40)
-                                                    put_expr(o, s, a, bi, cur_gfi, a.st_expr2[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt)
-                                                    put_byte(o, 41)
-                                                    put_byte(o, 59)
-                                                    put_byte(o, 32)
-                                                    put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
-                                                    let fsi: U32 = 0
-                                                    while fsi < 11 {
-                                                        put_byte(o, fstep[fsi])
-                                                        fsi += 1
-                                                    }
-                                                    put_byte(o, 10)
-                                                    if lsp < 64 {
-                                                        lscope[lsp] = lvcnt
-                                                        lsp += 1
-                                                    }
-                                                    if lvcnt < 64 {
-                                                        lvln[lvcnt] = a.st_name_ln[gs]
-                                                        lvh[lvcnt] = a.st_name_h[gs]
-                                                        lvsty[lvcnt] = 255
-                                                        lvety[lvcnt] = 255
-                                                        lvwrap[lvcnt] = 0
-                                                        lvgfi[lvcnt] = 255
-                                                        lvcnt += 1
-                                                    }
-                                                    depth += 1
-                                                } else {
-                                                    if sk == ST_BLOCK_END {
-                                                        if depth > 1 {
-                                                            depth -= 1
-                                                        }
-                                                        if lsp > 0 {
-                                                            lsp -= 1
-                                                            lvcnt = lscope[lsp]
-                                                        }
-                                                        put_indent(o, depth)
-                                                        put_byte(o, 125)
-                                                        put_byte(o, 10)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                                put_bytes_u64(o, 9128637130630514, 7)
+                                put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                                put_byte(o, 59)
+                                put_byte(o, 10)
                             }
                         }
                     }
                 }
+                if sk == ST_CALL {
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                    put_indent(o, depth)
+                    let is_unit_call = false
+                    let ce_id = a.st_expr[gs]
+                    if a.ex_kind[ce_id] == EX_CALL {
+                        let cfi: U32 = 255
+                        if a.ex_op[ce_id] == 2 {
+                            let c_tm = emit_find_mod(a, a.ex_rhs[ce_id], a.ex_val[ce_id])
+                            if c_tm != 255 {
+                                cfi = emit_find_fn_in_mod(a, c_tm, a.ex_name_ln[ce_id], a.ex_name_h[ce_id])
+                            }
+                        } else {
+                            cfi = find_fn_idx(a, a.fn_mod[bi], a.ex_name_ln[ce_id], a.ex_name_h[ce_id])
+                        }
+                        if cfi != 255 && a.fn_ret_is_unit[cfi] {
+                            is_unit_call = true
+                        }
+                    }
+                    if !is_unit_call {
+                        put_bytes_u64(o, 45511242380840, 6)
+                    }
+                    put_expr(o, s, a, bi, cur_gfi, ce_id, &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                    put_byte(o, 59)
+                    put_byte(o, 10)
+                    if bdepth == 1 {
+                        last_was_top_ret = false
+                    }
+                    check_y = true
+                }
+                if sk == ST_IF_START {
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                    put_indent(o, depth)
+                    put_byte(o, 105)
+                    put_byte(o, 102)
+                    put_byte(o, 32)
+                    if a.ex_kind[a.st_expr[gs]] == EX_BIN {
+                        put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                    } else {
+                        put_byte(o, 40)
+                        put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                        put_byte(o, 41)
+                    }
+                    put_byte(o, 32)
+                    put_byte(o, 123)
+                    put_byte(o, 10)
+                    if lsp < 64 {
+                        lscope[lsp] = lvcnt
+                        lsp += 1
+                    }
+                    if bdepth == 1 {
+                        last_was_top_ret = false
+                    }
+                    bdepth += 1
+                    depth += 1
+                }
+                if sk == ST_ELSE {
+                    if depth > 1 {
+                        depth -= 1
+                    }
+                    if lsp > 0 {
+                        lvcnt = lscope[lsp - 1]
+                    }
+                    if lvcnt == 0 {
+                        frame_mask = 0
+                    } else {
+                        if lvcnt < 64 {
+                            frame_mask = frame_mask & (one_f << lvcnt) - one_f
+                        }
+                    }
+                    put_indent(o, depth)
+                    put_byte(o, 125)
+                    put_byte(o, 32)
+                    put_byte(o, 101)
+                    put_byte(o, 108)
+                    put_byte(o, 115)
+                    put_byte(o, 101)
+                    put_byte(o, 32)
+                    put_byte(o, 123)
+                    put_byte(o, 10)
+                    depth += 1
+                }
+                if sk == ST_WHILE_START {
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                    put_indent(o, depth)
+                    put_byte(o, 119)
+                    put_byte(o, 104)
+                    put_byte(o, 105)
+                    put_byte(o, 108)
+                    put_byte(o, 101)
+                    put_byte(o, 32)
+                    if a.ex_kind[a.st_expr[gs]] == EX_BIN {
+                        put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                    } else {
+                        put_byte(o, 40)
+                        put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                        put_byte(o, 41)
+                    }
+                    put_byte(o, 32)
+                    put_byte(o, 123)
+                    put_byte(o, 10)
+                    if lsp < 64 {
+                        lscope[lsp] = lvcnt
+                        lsp += 1
+                    }
+                    if bdepth == 1 {
+                        last_was_top_ret = false
+                    }
+                    bdepth += 1
+                    depth += 1
+                }
+                if sk == ST_FOR_START {
+                    put_indent(o, depth)
+                    put_bytes_u64(o, 7956019031930204006, 8)
+                    put_bytes_u64(o, 35684185552500, 6)
+                    put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
+                    put_byte(o, 32)
+                    put_byte(o, 61)
+                    put_byte(o, 32)
+                    put_byte(o, 40)
+                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                    put_byte(o, 41)
+                    put_byte(o, 59)
+                    put_byte(o, 32)
+                    put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
+                    put_byte(o, 32)
+                    put_byte(o, 60)
+                    put_byte(o, 32)
+                    put_byte(o, 40)
+                    put_expr(o, s, a, bi, cur_gfi, a.st_expr2[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                    put_byte(o, 41)
+                    put_byte(o, 59)
+                    put_byte(o, 32)
+                    put_slice(o, s, a.st_name_st[gs], a.st_name_ln[gs])
+                    put_bytes_u64(o, 5497862914595171104, 8)
+                    put_bytes_u64(o, 8069161, 3)
+                    put_byte(o, 10)
+                    if lsp < 64 {
+                        lscope[lsp] = lvcnt
+                        lsp += 1
+                    }
+                    if lvcnt < 64 {
+                        lvln[lvcnt] = a.st_name_ln[gs]
+                        lvh[lvcnt] = a.st_name_h[gs]
+                        lvsty[lvcnt] = 255
+                        lvety[lvcnt] = 255
+                        lvwrap[lvcnt] = 0
+                        lvgfi[lvcnt] = 255
+                        lvcnt += 1
+                    }
+                    if bdepth == 1 {
+                        last_was_top_ret = false
+                    }
+                    bdepth += 1
+                    depth += 1
+                }
+                if sk == ST_BLOCK_END {
+                    if depth > 1 {
+                        depth -= 1
+                    }
+                    if bdepth > 1 {
+                        bdepth -= 1
+                    }
+                    if lsp > 0 {
+                        lsp -= 1
+                        lvcnt = lscope[lsp]
+                    }
+                    if lvcnt == 0 {
+                        frame_mask = 0
+                    } else {
+                        if lvcnt < 64 {
+                            frame_mask = frame_mask & (one_f << lvcnt) - one_f
+                        }
+                    }
+                    if bdepth == 1 {
+                        last_was_top_ret = false
+                    }
+                    put_indent(o, depth)
+                    put_byte(o, 125)
+                    put_byte(o, 10)
+                }
+                if is_yield && bdepth == 1 && check_y && si + 1 < a.fn_s_cnt[bi] {
+                    let hy: Bool = expr_has_yield(a, a.fn_mod[bi], a.st_expr[gs])
+                    if !hy && (sk == ST_INDEX_ASSIGN || sk == ST_FIELD_INDEX_ASSIGN) {
+                        hy = expr_has_yield(a, a.fn_mod[bi], a.st_expr2[gs])
+                    }
+                    if hy {
+                        y_state += 1
+                        put_indent(o, depth)
+                        put_bytes_u64(o, 7308604914263879283, 8)
+                        put_bytes_u64(o, 4404631986093978414, 8)
+                        put_bytes_u64(o, 32, 1)
+                        put_u32_dec(o, y_state)
+                        put_bytes_u64(o, 670581, 3)
+                        put_indent(o, depth)
+                        put_bytes_u64(o, 2880082148684386, 7)
+                        put_indent(o, 2)
+                        put_byte(o, 125)
+                        put_byte(o, 10)
+                        put_indent(o, 2)
+                        put_bytes_u64(o, 139141013859, 5)
+                        put_u32_dec(o, y_state)
+                        put_bytes_u64(o, 45015382645, 5)
+                    }
+                }
                 si += 1
             }
-            if has_ens && a.fn_ret_is_unit[bi] {
-                put_ensures_checks(o, s, a, bi, cur_gfi, 1, &try_ex, &try_tmp, &ms_ex, &ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt)
+            if is_yield {
+                if !last_was_top_ret {
+                    put_indent(o, depth)
+                    put_bytes_u64(o, 2334393406565871219, 8)
+                    put_bytes_u64(o, 11250485502013, 6)
+                    put_indent(o, depth)
+                    put_bytes_u64(o, 2880082148684386, 7)
+                }
+                put_indent(o, 2)
+                put_byte(o, 125)
+                put_byte(o, 10)
+                put_indent(o, 2)
+                put_bytes_u64(o, 4212110802899330404, 8)
+                put_bytes_u64(o, 686880, 3)
+                put_indent(o, 3)
+                put_bytes_u64(o, 2334393406565871219, 8)
+                put_bytes_u64(o, 11250485502013, 6)
+                put_indent(o, 3)
+                put_bytes_u64(o, 2880082148684386, 7)
+                put_indent(o, 2)
+                put_byte(o, 125)
+                put_byte(o, 10)
+                put_indent(o, 2)
+                put_byte(o, 125)
+                put_byte(o, 10)
+                put_indent(o, 1)
+                put_byte(o, 125)
+                put_byte(o, 10)
+                if has_ens {
+                    put_ensures_checks(o, s, a, bi, cur_gfi, 1, &try_ex, &try_tmp, &ms_ex, &ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                }
+                if !a.fn_ret_is_unit[bi] {
+                    put_indent(o, 1)
+                    put_bytes_u64(o, 9128637130630514, 7)
+                    put_bytes_u64(o, 32762639200842355, 7)
+                    put_byte(o, 59)
+                    put_byte(o, 10)
+                }
+            } else {
+                if has_ens && a.fn_ret_is_unit[bi] {
+                    put_ensures_checks(o, s, a, bi, cur_gfi, 1, &try_ex, &try_tmp, &ms_ex, &ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
+                }
             }
             put_byte(o, 125)
             put_byte(o, 10)

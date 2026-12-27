@@ -12,7 +12,7 @@ imports = ["lex", "parse"]
 [[module]]
 name = "emit"
 path = "src/emit.sn"
-sha256 = "9b448bb7b3444ae1d3f1ab73334569f3f1cf1d2ff81088dfdd11a787994f3012"
+sha256 = "884766c3c0638b0c32304c2fbdb4425a72e3403c45e36a3c80d97a9e6d953952"
 imports = ["lex", "parse"]
 
 [[module]]
@@ -30,5 +30,5 @@ imports = ["lex"]
 [[module]]
 name = "stage2_core"
 path = "src/lib.sn"
-sha256 = "03143c37d1e3be98ae79cebc5519b8007bccc03b0d604c2d55bc26346e94f9fb"
+sha256 = "e7acb1649e1d2366907ea9d41f8d5bc0adfd5497b088b1e07a4c9c4eecea34e7"
 imports = ["check", "emit", "lex", "parse"]

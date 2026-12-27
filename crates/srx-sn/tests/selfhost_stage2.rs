@@ -411,7 +411,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "selfhost_parity_suite failed: %u\n", suite);
         return 10;
     }
-    if (argc == 39) {
+    if (argc == 41) {
         if (dump_sample(1u, argv[1]) != 0) return 11;
         if (dump_sample(2u, argv[2]) != 0) return 12;
         if (dump_sample(3u, argv[3]) != 0) return 13;
@@ -450,8 +450,10 @@ int main(int argc, char **argv) {
         if (dump_sample(75u, argv[36]) != 0) return 46;
         if (dump_sample(79u, argv[37]) != 0) return 47;
         if (dump_sample(84u, argv[38]) != 0) return 48;
+        if (dump_sample(91u, argv[39]) != 0) return 49;
+        if (dump_sample(92u, argv[40]) != 0) return 50;
     }
-    for (uint32_t id = 1u; id <= 90u; id += 1u) {
+    for (uint32_t id = 1u; id <= 92u; id += 1u) {
         uint32_t code = sn_stage2_sample_compile_code(id);
         uint32_t len = sn_stage2_sample_out_len(id);
         uint64_t dig = sn_stage2_sample_out_digest(id);
@@ -510,6 +512,8 @@ int main(int argc, char **argv) {
         let s75 = out_dir.join("emitted_iface_impl_dispatch.c");
         let s79 = out_dir.join("emitted_bounded_gen_iface.c");
         let s84 = out_dir.join("emitted_str_float_lock_ok.c");
+        let s91 = out_dir.join("emitted_yield_state_machine_ok.c");
+        let s92 = out_dir.join("emitted_yield_req_ens_ok.c");
         let run = Command::new(&bin)
             .arg(&s1)
             .arg(&s2)
@@ -549,6 +553,8 @@ int main(int argc, char **argv) {
             .arg(&s75)
             .arg(&s79)
             .arg(&s84)
+            .arg(&s91)
+            .arg(&s92)
             .output()
             .map_err(|e| format!("run stage2 c11: {e}"))?;
         assert!(
@@ -577,7 +583,7 @@ int main(int argc, char **argv) {
                 .map_err(|e| e.to_string())?;
             c11_digests.push((code, len, dig));
         }
-        assert_eq!(c11_digests.len(), 90);
+        assert_eq!(c11_digests.len(), 92);
 
         // Compile & execute the actual ISO C11 emitted BY the pure-.sn Stage 2 compiler!
         let check_dir = dir.join("emitted_check");
@@ -621,13 +627,37 @@ int main(int argc, char **argv) {
         let emitted_s75 = fs::read_to_string(&s75).map_err(|e| e.to_string())?;
         let emitted_s79 = fs::read_to_string(&s79).map_err(|e| e.to_string())?;
         let emitted_s84 = fs::read_to_string(&s84).map_err(|e| e.to_string())?;
+        let emitted_s91 = fs::read_to_string(&s91).map_err(|e| e.to_string())?;
+        let emitted_s92 = fs::read_to_string(&s92).map_err(|e| e.to_string())?;
+        assert!(
+            emitted_s91.contains("Frame_yield_pipeline_t")
+                && emitted_s91.contains("Frame_yield_branch_t")
+                && emitted_s91.contains("switch (sn_frame.state)")
+                && emitted_s91.contains("case 0u:")
+                && emitted_s91.contains("case 1u:")
+                && emitted_s91.contains("case 2u:")
+                && emitted_s91.contains("sn_frame.state = 1u;")
+                && emitted_s91.contains("sn_frame.state = 2u;")
+                && emitted_s91.contains("sn_done = 1u;"),
+            "missing expected s91 C11 state-machine output:\n{emitted_s91}"
+        );
+        assert!(
+            emitted_s92.contains("Frame_yield_checked_t")
+                && emitted_s92.contains("switch (sn_frame.state)")
+                && emitted_s92.contains("case 0u:")
+                && emitted_s92.contains("case 1u:")
+                && emitted_s92.contains("sn_frame.state = 1u;")
+                && emitted_s92.contains("abort()"),
+            "missing expected s92 C11 state-machine output:\n{emitted_s92}"
+        );
         assert!(
             emitted_s84.contains("srx_slice_t")
                 && emitted_s84.contains("(srx_slice_t){0u, 0u, 5u, 0u}")
                 && emitted_s84.contains("(srx_slice_t){0u, 0u, 3u, 0u}")
                 && emitted_s84.contains("float sn_add_f32")
                 && emitted_s84.contains("double sn_add_f64")
-                && emitted_s84.contains("sn_safe_lock_io"),
+                && emitted_s84.contains("sn_safe_lock_io")
+                && emitted_s84.contains("Frame_safe_lock_io_t"),
             "missing expected s84 C11 output:\n{emitted_s84}"
         );
         assert!(
@@ -821,6 +851,8 @@ int main(int argc, char **argv) {
         fs::write(check_dir.join("s75.c"), &emitted_s75).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s79.c"), &emitted_s79).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s84.c"), &emitted_s84).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s91.c"), &emitted_s91).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s92.c"), &emitted_s92).map_err(|e| e.to_string())?;
         fs::write(
             &harness,
             r#"
@@ -1104,6 +1136,76 @@ int main(void) {
             "emitted s84 C11 execution failed ({:?}): {}",
             exec_s84.status.code(),
             String::from_utf8_lossy(&exec_s84.stderr)
+        );
+        let s91_harness = check_dir.join("s91_harness.c");
+        fs::write(
+            &s91_harness,
+            r#"
+#include <stdint.h>
+uint32_t io_step(uint32_t v) { return v * 2u + 1u; }
+uint32_t sn_yield_pipeline(uint32_t x);
+uint32_t sn_yield_branch(uint32_t x);
+int main(void) {
+    if (sn_yield_pipeline(3u) != 26u) return 91;
+    if (sn_yield_branch(2u) != 11u) return 92;
+    if (sn_yield_branch(6u) != 37u) return 93;
+    return 0;
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        let s91_bin = check_dir.join(if is_msvc { "exec_s91.exe" } else { "exec_s91" });
+        compile_c11(
+            &cc,
+            is_msvc,
+            &check_dir,
+            &check_dir,
+            &["s91.c", "s91_harness.c"],
+            &s91_bin,
+            true,
+        )?;
+        let exec_s91 = Command::new(&s91_bin)
+            .output()
+            .map_err(|e| format!("run emitted s91 c11: {e}"))?;
+        assert!(
+            exec_s91.status.success(),
+            "emitted s91 C11 execution failed ({:?}): {}",
+            exec_s91.status.code(),
+            String::from_utf8_lossy(&exec_s91.stderr)
+        );
+        let s92_harness = check_dir.join("s92_harness.c");
+        fs::write(
+            &s92_harness,
+            r#"
+#include <stdint.h>
+uint32_t io_bump(uint32_t v) { return v + 10u; }
+uint32_t sn_yield_checked(uint32_t x);
+int main(void) {
+    if (sn_yield_checked(0u) != 0u) return 94;
+    if (sn_yield_checked(5u) != 15u) return 95;
+    return 0;
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        let s92_bin = check_dir.join(if is_msvc { "exec_s92.exe" } else { "exec_s92" });
+        compile_c11(
+            &cc,
+            is_msvc,
+            &check_dir,
+            &check_dir,
+            &["s92.c", "s92_harness.c"],
+            &s92_bin,
+            true,
+        )?;
+        let exec_s92 = Command::new(&s92_bin)
+            .output()
+            .map_err(|e| format!("run emitted s92 c11: {e}"))?;
+        assert!(
+            exec_s92.status.success(),
+            "emitted s92 C11 execution failed ({:?}): {}",
+            exec_s92.status.code(),
+            String::from_utf8_lossy(&exec_s92.stderr)
         );
 
         // 3b. Verbatim self-compilation of live wave4/selfhost/src/lex.sn core items.
@@ -1466,7 +1568,7 @@ int main(void) {
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         let js = format!(
-            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=90;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
+            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=92;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
         );
         let out = Command::new("node")
             .args(["-e", &js])
