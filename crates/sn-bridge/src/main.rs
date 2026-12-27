@@ -27,15 +27,15 @@ enum BridgeCommand {
     Emit { seam_sel: String, out_dir: PathBuf },
 }
 
-fn has_control_chars(s: &str) -> bool {
-    s.chars().any(char::is_control)
-}
-
 fn set_seam_arg(seam_sel: &mut Option<String>, val: &str) -> Result<(), String> {
     if seam_sel.is_some() {
         return Err("Duplicate --seam argument.".to_owned());
     }
-    if val.is_empty() || val.starts_with('-') || has_control_chars(val) {
+    if val.trim().is_empty()
+        || val.starts_with('-')
+        || val.chars().any(char::is_whitespace)
+        || schema::has_control_or_invisible(val)
+    {
         return Err("--seam requires a valid non-empty seam name.".to_owned());
     }
     *seam_sel = Some(val.to_owned());
@@ -46,7 +46,7 @@ fn set_out_dir_arg(out_dir: &mut Option<PathBuf>, val: &str) -> Result<(), Strin
     if out_dir.is_some() {
         return Err("Duplicate --out-dir argument.".to_owned());
     }
-    if val.is_empty() || has_control_chars(val) {
+    if val.trim().is_empty() || val.starts_with('-') || schema::has_control_or_invisible(val) {
         return Err("--out-dir requires a valid non-empty directory path.".to_owned());
     }
     *out_dir = Some(PathBuf::from(val));
@@ -314,5 +314,18 @@ mod tests {
             parse_cli_args(&args(&["emit", "--seam=bad\nname", "--out-dir=/tmp/out"])).is_err()
         );
         assert!(parse_cli_args(&args(&["emit", "--out-dir=/tmp/\0out"])).is_err());
+        assert!(parse_cli_args(&args(&["emit", "--out-dir", "--seam", "all"])).is_err());
+        assert!(parse_cli_args(&args(&["emit", "--out-dir", "   "])).is_err());
+        assert!(
+            parse_cli_args(&args(&["emit", "--seam", "   ", "--out-dir", "/tmp/out"])).is_err()
+        );
+        assert!(
+            parse_cli_args(&args(&["emit", "--seam", "a b", "--out-dir", "/tmp/out"])).is_err()
+        );
+        assert!(
+            parse_cli_args(&args(&["emit", "--seam=all\u{200B}", "--out-dir=/tmp/out"])).is_err()
+        );
+        assert!(parse_cli_args(&args(&["emit", "--out-dir=/tmp/out\u{202E}txt"])).is_err());
+        assert!(parse_cli_args(&args(&["emit", "--out-dir=/tmp/out\u{3164}"])).is_err());
     }
 }

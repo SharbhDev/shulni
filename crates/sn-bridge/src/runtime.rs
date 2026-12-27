@@ -2,7 +2,9 @@
 //! `catch_unwind` boundary containment, `SRX_BACKEND_<CRATE>` rollback routing, and `N-1`
 //! additive schema envelope decoding (`specs/abi.md` §1–3).
 
-use crate::schema::{AdeCrate, BridgeCrate, SRX_ABI_VERSION};
+use crate::schema::{
+    AdeCrate, BridgeCrate, SRX_ABI_VERSION, has_control_or_invisible, is_invisible_or_format,
+};
 use core::mem::{offset_of, size_of};
 use sn_base::{BufLease, LeaseError, SlabPool};
 use std::collections::{BTreeMap, BTreeSet};
@@ -382,7 +384,7 @@ pub enum BackendRoute {
 
 /// Parses a `SRX_BACKEND_<CRATE>` value (`"rust"` or `"sn"`).
 pub fn parse_backend_route(raw: &str) -> Result<BackendRoute, BridgeStatus> {
-    match raw.trim() {
+    match raw.trim_matches([' ', '\t']) {
         "rust" => Ok(BackendRoute::Rust),
         "sn" => Ok(BackendRoute::Sn),
         _ => Err(BridgeStatus::InvalidRoute),
@@ -435,24 +437,9 @@ pub const MAX_ENVELOPE_BYTES: usize = 64 * 1024;
 /// Maximum key-value fields accepted by [`decode_additive_envelope`].
 pub const MAX_ENVELOPE_FIELDS: usize = 256;
 
-const fn is_invisible_or_format_char(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{FE00}'..='\u{FE0F}'
-            | '\u{FEFF}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
-}
-
-fn has_forbidden_envelope_chars(s: &str) -> bool {
+fn has_forbidden_line_chars(s: &str) -> bool {
     s.chars()
-        .any(|c| c.is_control() || is_invisible_or_format_char(c))
+        .any(|c| (c.is_control() && c != '\t') || is_invisible_or_format(c))
 }
 
 /// Decodes a `key = value` schema envelope, preserving unknown additive keys safely.
@@ -471,19 +458,22 @@ pub fn decode_additive_envelope(
     let mut field_count = 0usize;
 
     for raw in lines.lines() {
-        let line = raw.trim();
+        if has_forbidden_line_chars(raw) {
+            return Err(BridgeStatus::SchemaUnsupported);
+        }
+        let line = raw.trim_matches([' ', '\t']);
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         let Some((k, v)) = line.split_once('=') else {
             return Err(BridgeStatus::SchemaUnsupported);
         };
-        let key = k.trim();
-        let val = v.trim();
+        let key = k.trim_matches([' ', '\t']);
+        let val = v.trim_matches([' ', '\t']);
         if key.is_empty()
             || key.chars().any(char::is_whitespace)
-            || has_forbidden_envelope_chars(key)
-            || has_forbidden_envelope_chars(val)
+            || has_control_or_invisible(key)
+            || has_control_or_invisible(val)
         {
             return Err(BridgeStatus::SchemaUnsupported);
         }
@@ -652,5 +642,45 @@ mod tests {
             Err(BridgeStatus::SchemaUnsupported)
         );
         Ok(())
+    }
+
+    #[test]
+    fn route_and_envelope_reject_pre_trim_control_comment_bidi_and_unicode_fillers() {
+        assert_eq!(parse_backend_route(" rust "), Ok(BackendRoute::Rust));
+        assert_eq!(parse_backend_route("\tsn\t"), Ok(BackendRoute::Sn));
+        for bad_route in [
+            "rust\n",
+            "sn\r\n",
+            "\x0Crust",
+            "\u{2028}sn",
+            "rust\u{200B}",
+            "\u{FEFF}sn",
+        ] {
+            assert_eq!(
+                parse_backend_route(bad_route),
+                Err(BridgeStatus::InvalidRoute),
+                "bad route accepted: {bad_route:?}"
+            );
+        }
+
+        // Valid CRLF envelope still decodes cleanly.
+        assert!(
+            decode_additive_envelope("schema_version = 1\r\nname = ok\r\n", &["name"], 1).is_ok()
+        );
+
+        for bad_env in [
+            "schema_version = 1\nname = ok\x0C\n",
+            "schema_version = 1\n\u{2028}name = ok\n",
+            "schema_version = 1\nname = ok\r",
+            "schema_version = 1\n# evil\u{202E}comment\n",
+            "schema_version = 1\nname = a\u{3164}b\n",
+            "\u{FEFF}schema_version = 1\n",
+        ] {
+            assert_eq!(
+                decode_additive_envelope(bad_env, &["name"], 1),
+                Err(BridgeStatus::SchemaUnsupported),
+                "bad envelope accepted: {bad_env:?}"
+            );
+        }
     }
 }
