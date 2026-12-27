@@ -48,7 +48,7 @@
 > [!NOTE]
 > **0.0.1 Trust Strip (`VERSION 0.0.1`):**
 > * **License:** `Apache-2.0` (`sn-base`: `Apache-2.0 WITH LLVM-exception`; does not imply an LLVM backend).
-> * **Privacy:** Zero cookies, zero trackers, zero accounts. Core routes on [shulni.dev](https://shulni.dev/) and all routes on [tantrh.github.io/shulni](https://tantrh.github.io/shulni) ship `0 B` JS and `0 B` WASM under `script-src 'none'`. The sandboxed [Compiler Studio](https://shulni.dev/learn/studio/), six compiler arcade labs, and ten 3D flagship labs under `/learn/` load SRI-pinned WASM on `shulni.dev`.
+> * **Privacy:** Zero cookies, zero trackers, zero accounts. Core routes on [shulni.dev](https://shulni.dev/) and all routes on [tantrh.github.io/shulni](https://tantrh.github.io/shulni) ship `0 B` JS and `0 B` WASM under `script-src 'none'`. The sandboxed [Compiler Studio](https://shulni.dev/learn/studio/), six compiler arcade labs, and thirteen 3D flagship labs under `/learn/` load SRI-pinned WASM on `shulni.dev`.
 > * **Inspect today (`<60s`, no install):** Open [shulni.dev/waves/](https://shulni.dev/waves/) or [shulni.dev/gates/](https://shulni.dev/gates/) to read built C11 and gate outputs.
 > * **Build from source (minutes, Rust `1.92.0+`):** Run `cargo run -p srx-sn -- emit-c11 --out-dir target/sn/blood --abi-dir target/sn/blood/abi crates/srx-sn/probes/blood/main.sn`.
 
