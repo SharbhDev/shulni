@@ -169,7 +169,8 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         .ok_or("missing end of .nav-actions")?;
     let nav_slice = &home_html[nav_start..nav_start + nav_end];
     assert!(nav_slice.contains("<span class=\"sr-only\">FX</span>"));
-    assert!(!nav_slice.contains("density-trigger"));
+    assert!(nav_slice.contains("density-trigger"));
+    assert!(nav_slice.contains("<span class=\"sr-only\">Spacing</span>"));
     assert!(nav_slice.contains("title=\"Follow system theme\""));
     assert!(nav_slice.contains("<span class=\"sr-only\">System</span>"));
     assert!(nav_slice.contains("<span class=\"sr-only\">Vision</span>"));
@@ -840,19 +841,27 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     assert!(index.contains("id=\"morph-auto\" checked"));
     assert!(index.contains("id=\"morph-popover\""));
     assert!(index.contains("popovertarget=\"morph-popover\""));
-    assert!(!index.contains("id=\"density-popover\""));
-    assert!(!index.contains("popovertarget=\"density-popover\""));
-    assert!(!index.contains("class=\"density-trigger\""));
+    assert!(index.contains("id=\"density-popover\""));
+    assert!(index.contains("popovertarget=\"density-popover\""));
+    assert!(index.contains("class=\"density-trigger\""));
     let pop_start = index
         .find("id=\"morph-popover\"")
         .ok_or("missing #morph-popover")?;
     let pop_end = index[pop_start..]
-        .find("</div>\n<main")
+        .find("</div>\n<div id=\"density-popover\"")
         .ok_or("missing end of #morph-popover")?;
     let pop_slice = &index[pop_start..pop_start + pop_end];
-    assert!(pop_slice.contains("for=\"density-compact\""));
-    assert!(pop_slice.contains("for=\"density-normal\""));
-    assert!(pop_slice.contains("for=\"density-comfortable\""));
+    assert!(!pop_slice.contains("for=\"density-compact\""));
+    let dpop_start = index
+        .find("id=\"density-popover\"")
+        .ok_or("missing #density-popover")?;
+    let dpop_end = index[dpop_start..]
+        .find("</div>\n<main")
+        .ok_or("missing end of #density-popover")?;
+    let dpop_slice = &index[dpop_start..dpop_start + dpop_end];
+    assert!(dpop_slice.contains("for=\"density-compact\""));
+    assert!(dpop_slice.contains("for=\"density-normal\""));
+    assert!(dpop_slice.contains("for=\"density-comfortable\""));
     let mnav_start = index
         .find("id=\"mobile-nav\"")
         .ok_or("missing #mobile-nav")?;
@@ -1338,8 +1347,8 @@ fn minimal_opencode_default_f2_and_density_modes_on_shulni_site() -> Result<(), 
         assert!(index.contains("id=\"morph-auto\" checked"));
         assert!(index.contains("id=\"morph-popover\""));
         assert!(index.contains("popovertarget=\"morph-popover\""));
-        assert!(!index.contains("id=\"density-popover\""));
-        assert!(!index.contains("class=\"density-trigger\""));
+        assert!(index.contains("id=\"density-popover\""));
+        assert!(index.contains("class=\"density-trigger\""));
         assert!(index.contains("name=\"sn-density\""));
         assert!(index.contains("id=\"density-compact\""));
         assert!(index.contains("id=\"density-normal\" checked"));
