@@ -57,11 +57,12 @@ fn read_regular_text_capped(path: &Path, max_bytes: usize) -> Option<String> {
     String::from_utf8(buf).ok()
 }
 
-/// Shared read-only view of open buffers, workspace root, and optional air-gapped depot.
+/// Shared read-only view of open buffers, workspace root, folders, and optional air-gapped depot.
 #[derive(Clone, Copy, Debug)]
 pub struct WorkspaceScope<'a> {
     pub open_docs: &'a BTreeMap<String, DocumentState>,
     pub workspace_root: Option<&'a Path>,
+    pub workspace_folders: &'a [PathBuf],
     pub depot_dir: Option<&'a Path>,
     /// Unit of every LSP `character` in results built from this scope.
     pub position_encoding: PositionEncoding,
@@ -358,6 +359,7 @@ pub fn collect_workspace_sources(
         WorkspaceScope {
             open_docs,
             workspace_root,
+            workspace_folders: &[],
             depot_dir: None,
             position_encoding: PositionEncoding::default(),
         },
@@ -382,6 +384,11 @@ pub fn collect_workspace_sources_with_depot(
     }
     if let Some(root) = scope.workspace_root {
         for m in discover_workspace_manifests(root) {
+            manifests.insert(m);
+        }
+    }
+    for folder in scope.workspace_folders {
+        for m in discover_workspace_manifests(folder) {
             manifests.insert(m);
         }
     }

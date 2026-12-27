@@ -725,3 +725,132 @@ pub fn use_draw(c: &Canvas) -> U32 ! {} {
     }
     Ok(())
 }
+
+#[test]
+fn semantic_tokens_delta_follows_negotiated_position_encoding() -> Result<(), String> {
+    let src = "const _S: Str = \"é😀\"; pub fn go() -> U32 ! {} { 1 }\n";
+    let uri = "file:///tmp/sn-lsp-st-delta-pos.sn";
+    // `const _S: Str = "` (17) + `é` (1/2) + `😀` (2/4) + `"; pub fn ` (10) = 30/33.
+    for (offered, expected_enc, expected_col) in
+        [(&[][..], "utf-16", 30), (&["utf-8"][..], "utf-8", 33)]
+    {
+        let mut server = LspServer::new(TargetProfile::HostOsSlab);
+        assert_eq!(start(&mut server, offered)?.as_deref(), Some(expected_enc));
+        send(
+            &mut server,
+            &Json::obj([
+                ("jsonrpc", Json::s("2.0")),
+                ("method", Json::s("textDocument/didOpen")),
+                (
+                    "params",
+                    Json::obj([(
+                        "textDocument",
+                        Json::obj([
+                            ("uri", Json::s(uri)),
+                            ("version", Json::Number(1)),
+                            ("text", Json::s(src)),
+                        ]),
+                    )]),
+                ),
+            ]),
+        )?;
+        let full1 = send(
+            &mut server,
+            &request(
+                2,
+                "textDocument/semanticTokens/full",
+                Json::obj([("textDocument", Json::obj([("uri", Json::s(uri))]))]),
+            ),
+        )?;
+        let rid1 = full1[0]
+            .get("result")
+            .and_then(|r| r.get("resultId"))
+            .and_then(Json::as_str)
+            .ok_or("missing resultId")?
+            .to_owned();
+        let mut data1: Vec<i64> = full1[0]
+            .get("result")
+            .and_then(|r| r.get("data"))
+            .and_then(Json::as_array)
+            .ok_or("missing data")?
+            .iter()
+            .filter_map(Json::as_i64)
+            .collect();
+
+        // Rename `go` -> `run` at negotiated column.
+        send(
+            &mut server,
+            &Json::obj([
+                ("jsonrpc", Json::s("2.0")),
+                ("method", Json::s("textDocument/didChange")),
+                (
+                    "params",
+                    Json::obj([
+                        (
+                            "textDocument",
+                            Json::obj([("uri", Json::s(uri)), ("version", Json::Number(2))]),
+                        ),
+                        (
+                            "contentChanges",
+                            Json::Array(vec![Json::obj([
+                                (
+                                    "range",
+                                    Json::obj([
+                                        ("start", position(0, expected_col)),
+                                        ("end", position(0, expected_col + 2)),
+                                    ]),
+                                ),
+                                ("text", Json::s("run")),
+                            ])]),
+                        ),
+                    ]),
+                ),
+            ]),
+        )?;
+        let delta = send(
+            &mut server,
+            &request(
+                3,
+                "textDocument/semanticTokens/full/delta",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    ("previousResultId", Json::s(&rid1)),
+                ]),
+            ),
+        )?;
+        let edits = delta[0]
+            .get("result")
+            .and_then(|r| r.get("edits"))
+            .and_then(Json::as_array)
+            .ok_or("missing delta edits")?;
+        assert_eq!(edits.len(), 1);
+        for edit in edits {
+            let st = edit.get("start").and_then(Json::as_i64).unwrap_or(0) as usize;
+            let del = edit.get("deleteCount").and_then(Json::as_i64).unwrap_or(0) as usize;
+            let ins: Vec<i64> = edit
+                .get("data")
+                .and_then(Json::as_array)
+                .map(|a| a.iter().filter_map(Json::as_i64).collect())
+                .unwrap_or_default();
+            data1.splice(st..st + del, ins);
+        }
+        let full2 = send(
+            &mut server,
+            &request(
+                4,
+                "textDocument/semanticTokens/full",
+                Json::obj([("textDocument", Json::obj([("uri", Json::s(uri))]))]),
+            ),
+        )?;
+        let data2: Vec<i64> = full2[0]
+            .get("result")
+            .and_then(|r| r.get("data"))
+            .and_then(Json::as_array)
+            .ok_or("missing full2 data")?
+            .iter()
+            .filter_map(Json::as_i64)
+            .collect();
+        assert_eq!(data1, data2);
+    }
+    Ok(())
+}

@@ -141,7 +141,12 @@ fn lsp_lifecycle_initialize_diagnostics_hover_symbols_definition_formatting_and_
             .and_then(Json::as_bool),
         Some(true)
     );
-    assert!(caps.get("completionProvider").is_some());
+    assert_eq!(
+        caps.get("completionProvider")
+            .and_then(|c| c.get("resolveProvider"))
+            .and_then(Json::as_bool),
+        Some(true)
+    );
 
     // Open an intentionally unformatted valid .sn module (unsorted effects, extra spaces).
     let src = "\
@@ -730,6 +735,13 @@ fn lsp_semantic_tokens_and_effect_contract_inlay_hints() -> Result<(), String> {
     assert_eq!(
         caps.get("semanticTokensProvider")
             .and_then(|s| s.get("range"))
+            .and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        caps.get("semanticTokensProvider")
+            .and_then(|s| s.get("full"))
+            .and_then(|f| f.get("delta"))
             .and_then(Json::as_bool),
         Some(true)
     );
@@ -4791,6 +4803,538 @@ fn workspace_folders_initialize_and_did_change_workspace_folders() -> Result<(),
         &server.handle_message(&json::to_json_string(&Json::obj([
             ("jsonrpc", Json::s("2.0")),
             ("id", Json::Number(7)),
+            ("method", Json::s("textDocument/diagnostic")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(scratch_uri))])),
+                    ("previousResultId", Json::s(&rid1)),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    assert_eq!(
+        diag2
+            .get("result")
+            .and_then(|r| r.get("kind"))
+            .and_then(Json::as_str),
+        Some("full")
+    );
+
+    let _ = fs::remove_dir_all(&base);
+    Ok(())
+}
+
+#[test]
+fn semantic_tokens_full_delta_computes_minimal_edits_and_falls_back_on_miss() -> Result<(), String>
+{
+    let apply_edits = |base: &[i64], edits: &[Json]| -> Vec<i64> {
+        let mut out = base.to_vec();
+        for edit in edits {
+            let start = edit.get("start").and_then(Json::as_i64).unwrap_or(0) as usize;
+            let del = edit.get("deleteCount").and_then(Json::as_i64).unwrap_or(0) as usize;
+            let data: Vec<i64> = edit
+                .get("data")
+                .and_then(Json::as_array)
+                .map(|arr| arr.iter().filter_map(Json::as_i64).collect())
+                .unwrap_or_default();
+            let end = start.saturating_add(del).min(out.len());
+            out.splice(start..end, data);
+        }
+        out
+    };
+
+    let src = "\
+// header
+pub fn add(a: U32, b: U32) -> U32 ! {} {
+    a + b
+}
+";
+    let uri = "file:///workspace/st_delta.sn";
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([])),
+    ])));
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(uri)),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(src)),
+                ]),
+            )]),
+        ),
+    ])));
+
+    // 1. Initial full request returns resultId + data.
+    let full1 = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(2)),
+            ("method", Json::s("textDocument/semanticTokens/full")),
+            (
+                "params",
+                Json::obj([("textDocument", Json::obj([("uri", Json::s(uri))]))]),
+            ),
+        ])))[0],
+    )?;
+    let rid1 = full1
+        .get("result")
+        .and_then(|r| r.get("resultId"))
+        .and_then(Json::as_str)
+        .ok_or("missing full1 resultId")?
+        .to_owned();
+    let data1: Vec<i64> = full1
+        .get("result")
+        .and_then(|r| r.get("data"))
+        .and_then(Json::as_array)
+        .ok_or("missing full1 data")?
+        .iter()
+        .filter_map(Json::as_i64)
+        .collect();
+    assert!(!data1.is_empty());
+
+    // 2. Same previousResultId returns empty edits.
+    let same = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(3)),
+            ("method", Json::s("textDocument/semanticTokens/full/delta")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    ("previousResultId", Json::s(&rid1)),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    assert_eq!(
+        same.get("result")
+            .and_then(|r| r.get("resultId"))
+            .and_then(Json::as_str),
+        Some(rid1.as_str())
+    );
+    assert_eq!(
+        same.get("result")
+            .and_then(|r| r.get("edits"))
+            .and_then(Json::as_array)
+            .map(<[_]>::len),
+        Some(0)
+    );
+
+    // 3. Edit line 2 (`+` -> `+ 1 +`) and verify delta reconstructs fresh full data exactly.
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didChange")),
+        (
+            "params",
+            Json::obj([
+                (
+                    "textDocument",
+                    Json::obj([("uri", Json::s(uri)), ("version", Json::Number(2))]),
+                ),
+                (
+                    "contentChanges",
+                    Json::Array(vec![Json::obj([
+                        (
+                            "range",
+                            Json::obj([
+                                (
+                                    "start",
+                                    Json::obj([
+                                        ("line", Json::Number(2)),
+                                        ("character", Json::Number(4)),
+                                    ]),
+                                ),
+                                (
+                                    "end",
+                                    Json::obj([
+                                        ("line", Json::Number(2)),
+                                        ("character", Json::Number(9)),
+                                    ]),
+                                ),
+                            ]),
+                        ),
+                        ("text", Json::s("a + 1 + b")),
+                    ])]),
+                ),
+            ]),
+        ),
+    ])));
+    let delta = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(4)),
+            ("method", Json::s("textDocument/semanticTokens/full/delta")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    ("previousResultId", Json::s(&rid1)),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    let edits = delta
+        .get("result")
+        .and_then(|r| r.get("edits"))
+        .and_then(Json::as_array)
+        .ok_or("missing delta edits")?;
+    assert_eq!(edits.len(), 1);
+    let reconstructed = apply_edits(&data1, edits);
+
+    let full2 = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(5)),
+            ("method", Json::s("textDocument/semanticTokens/full")),
+            (
+                "params",
+                Json::obj([("textDocument", Json::obj([("uri", Json::s(uri))]))]),
+            ),
+        ])))[0],
+    )?;
+    let data2: Vec<i64> = full2
+        .get("result")
+        .and_then(|r| r.get("data"))
+        .and_then(Json::as_array)
+        .ok_or("missing full2 data")?
+        .iter()
+        .filter_map(Json::as_i64)
+        .collect();
+    assert_eq!(reconstructed, data2);
+
+    // 4. Stale previousResultId falls back to full data payload.
+    let miss = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(6)),
+            ("method", Json::s("textDocument/semanticTokens/full/delta")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    ("previousResultId", Json::s("stale-id")),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    assert!(miss.get("result").and_then(|r| r.get("data")).is_some());
+    assert!(miss.get("result").and_then(|r| r.get("edits")).is_none());
+
+    // 5. Closing clears cache so reopening + old resultId falls back to full data.
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didClose")),
+        (
+            "params",
+            Json::obj([("textDocument", Json::obj([("uri", Json::s(uri))]))]),
+        ),
+    ])));
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(uri)),
+                    ("version", Json::Number(3)),
+                    ("text", Json::s(src)),
+                ]),
+            )]),
+        ),
+    ])));
+    let after_close = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(7)),
+            ("method", Json::s("textDocument/semanticTokens/full/delta")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    ("previousResultId", Json::s(&rid1)),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    assert!(
+        after_close
+            .get("result")
+            .and_then(|r| r.get("data"))
+            .is_some()
+    );
+    Ok(())
+}
+
+#[test]
+fn completion_item_resolve_enriches_docs_and_scrubs_secrets() -> Result<(), String> {
+    let uri = "file:///workspace/resolve_demo.sn";
+    let src = "\
+pub struct Widget {
+    w: U32,
+}
+
+@no_trap
+pub fn compute(a: U32) -> U32 ! {Io} {
+    a
+}
+";
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([])),
+    ])));
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(uri)),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(src)),
+                ]),
+            )]),
+        ),
+    ])));
+
+    let comp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(2)),
+            ("method", Json::s("textDocument/completion")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    (
+                        "position",
+                        Json::obj([("line", Json::Number(6)), ("character", Json::Number(4))]),
+                    ),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    let items = comp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing completion items")?;
+
+    let resolve_item = |srv: &mut LspServer, id: i64, item: &Json| -> Result<String, String> {
+        let resp = json::parse_json(
+            &srv.handle_message(&json::to_json_string(&Json::obj([
+                ("jsonrpc", Json::s("2.0")),
+                ("id", Json::Number(id)),
+                ("method", Json::s("completionItem/resolve")),
+                ("params", item.clone()),
+            ])))[0],
+        )?;
+        let doc = resp
+            .get("result")
+            .and_then(|r| r.get("documentation"))
+            .ok_or("missing documentation")?;
+        assert_eq!(doc.get("kind").and_then(Json::as_str), Some("markdown"));
+        Ok(doc
+            .get("value")
+            .and_then(Json::as_str)
+            .unwrap_or("")
+            .to_owned())
+    };
+
+    for (idx, (label, needle)) in [
+        ("compute", "fn compute(a: U32) -> U32 ! {Io}"),
+        ("Widget", "struct Widget"),
+        ("@no_trap", "@no_trap"),
+        ("Io", "Effect `Io`"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let item = items
+            .iter()
+            .find(|c| c.get("label").and_then(Json::as_str) == Some(label))
+            .ok_or_else(|| format!("missing completion item {label}"))?;
+        let md = resolve_item(&mut server, 10 + idx as i64, item)?;
+        assert!(md.contains(needle), "expected {needle:?} in {md:?}");
+    }
+
+    // Forged out-of-workspace data.uri must not leak or panic.
+    let forged = Json::obj([
+        ("label", Json::s("UnknownThing")),
+        ("data", Json::obj([("uri", Json::s("file:///etc/passwd"))])),
+    ]);
+    let forged_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(20)),
+            ("method", Json::s("completionItem/resolve")),
+            ("params", forged),
+        ])))[0],
+    )?;
+    assert!(
+        forged_resp
+            .get("result")
+            .and_then(|r| r.get("documentation"))
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn multi_root_workspace_folders_discovers_all_roots() -> Result<(), String> {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let base = std::env::temp_dir().join(format!("sn-lsp-mrwf-{}-{nanos}", std::process::id()));
+    let pkg_a = base.join("pkg_a");
+    let pkg_b = base.join("pkg_b");
+    let pkg_c = base.join("pkg_c");
+    for (dir, pkg_name, fn_name) in [
+        (&pkg_a, "mr_alpha", "alpha_only"),
+        (&pkg_b, "mr_beta", "beta_only"),
+        (&pkg_c, "mr_gamma", "gamma_only"),
+    ] {
+        fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
+        fs::write(
+            dir.join("sn.toml"),
+            format!(
+                "[package]\nname = \"{pkg_name}\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n"
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            dir.join("src/lib.sn"),
+            format!("pub fn {fn_name}() -> U32 ! {{}} {{ 1 }}\n"),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    let uri_a = sn_lsp::workspace::path_to_file_uri(&pkg_a);
+    let uri_b = sn_lsp::workspace::path_to_file_uri(&pkg_b);
+    let uri_c = sn_lsp::workspace::path_to_file_uri(&pkg_c);
+    let scratch_uri = "file:///workspace/mr_scratch.sn";
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        (
+            "params",
+            Json::obj([(
+                "workspaceFolders",
+                Json::Array(vec![
+                    Json::obj([("uri", Json::s(&uri_a)), ("name", Json::s("pkg_a"))]),
+                    Json::obj([("uri", Json::s(&uri_b)), ("name", Json::s("pkg_b"))]),
+                ]),
+            )]),
+        ),
+    ])));
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(scratch_uri)),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s("pub fn ping() -> U32 ! {} { 0 }\n")),
+                ]),
+            )]),
+        ),
+    ])));
+
+    let sym_names = |srv: &mut LspServer, id: i64, query: &str| -> Result<Vec<String>, String> {
+        let resp = json::parse_json(
+            &srv.handle_message(&json::to_json_string(&Json::obj([
+                ("jsonrpc", Json::s("2.0")),
+                ("id", Json::Number(id)),
+                ("method", Json::s("workspace/symbol")),
+                ("params", Json::obj([("query", Json::s(query))])),
+            ])))[0],
+        )?;
+        Ok(resp
+            .get("result")
+            .and_then(Json::as_array)
+            .ok_or("missing symbol array")?
+            .iter()
+            .filter_map(|s| s.get("name").and_then(Json::as_str).map(str::to_owned))
+            .collect())
+    };
+
+    assert!(sym_names(&mut server, 2, "alpha_only")?.contains(&"alpha_only".to_owned()));
+    assert!(sym_names(&mut server, 3, "beta_only")?.contains(&"beta_only".to_owned()));
+    assert!(!sym_names(&mut server, 4, "gamma_only")?.contains(&"gamma_only".to_owned()));
+
+    let diag1 = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(5)),
+            ("method", Json::s("textDocument/diagnostic")),
+            (
+                "params",
+                Json::obj([("textDocument", Json::obj([("uri", Json::s(scratch_uri))]))]),
+            ),
+        ])))[0],
+    )?;
+    let rid1 = diag1
+        .get("result")
+        .and_then(|r| r.get("resultId"))
+        .and_then(Json::as_str)
+        .ok_or("missing resultId")?
+        .to_owned();
+
+    // Adding a 3rd folder updates symbol discovery and invalidates pull-diagnostic resultId.
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("workspace/didChangeWorkspaceFolders")),
+        (
+            "params",
+            Json::obj([(
+                "event",
+                Json::obj([
+                    (
+                        "added",
+                        Json::Array(vec![Json::obj([
+                            ("uri", Json::s(&uri_c)),
+                            ("name", Json::s("pkg_c")),
+                        ])]),
+                    ),
+                    ("removed", Json::Array(Vec::new())),
+                ]),
+            )]),
+        ),
+    ])));
+    assert!(sym_names(&mut server, 6, "alpha_only")?.contains(&"alpha_only".to_owned()));
+    assert!(sym_names(&mut server, 7, "beta_only")?.contains(&"beta_only".to_owned()));
+    assert!(sym_names(&mut server, 8, "gamma_only")?.contains(&"gamma_only".to_owned()));
+
+    let diag2 = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(9)),
             ("method", Json::s("textDocument/diagnostic")),
             (
                 "params",

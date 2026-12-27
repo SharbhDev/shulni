@@ -68,6 +68,7 @@ fn is_valid_config_path(raw: &str) -> bool {
 #[derive(Debug)]
 pub struct LspServer {
     docs: BTreeMap<String, DocumentState>,
+    semantic_token_cache: BTreeMap<String, (String, Vec<u32>)>,
     workspace_root: Option<PathBuf>,
     workspace_folders: Vec<PathBuf>,
     depot_dir: Option<PathBuf>,
@@ -96,6 +97,7 @@ impl LspServer {
     pub fn with_depot(profile: TargetProfile, depot_dir: Option<PathBuf>) -> Self {
         Self {
             docs: BTreeMap::new(),
+            semantic_token_cache: BTreeMap::new(),
             workspace_root: None,
             workspace_folders: Vec::new(),
             depot_dir,
@@ -124,6 +126,11 @@ impl LspServer {
             "uri={uri}\nver={}\nhash={}\ngen={}\nprof={:?}\ndepot={depot}\nroot={root}\n",
             doc.version, doc.content_hash, self.watched_generation, self.profile
         );
+        for folder in &self.workspace_folders {
+            material.push_str("folder=");
+            material.push_str(&folder.display().to_string());
+            material.push('\n');
+        }
         for (other_uri, other_doc) in &self.docs {
             material.push_str(other_uri);
             material.push(':');
@@ -148,10 +155,21 @@ impl LspServer {
         &self.workspace_folders
     }
 
+    fn semantic_token_result_id(&self, uri: &str, doc: &DocumentState) -> String {
+        let material = format!(
+            "st\nuri={uri}\nver={}\nhash={}\nenc={}\n",
+            doc.version,
+            doc.content_hash,
+            self.position_encoding.as_str()
+        );
+        srx_sn::sha256::sha256_hex(material.as_bytes())
+    }
+
     fn workspace_scope(&self) -> WorkspaceScope<'_> {
         WorkspaceScope {
             open_docs: &self.docs,
             workspace_root: self.workspace_root.as_deref(),
+            workspace_folders: &self.workspace_folders,
             depot_dir: self.depot_dir.as_deref(),
             position_encoding: self.position_encoding,
         }
@@ -466,21 +484,24 @@ impl LspServer {
                                             ),
                                         ]),
                                     ),
-                                    ("full", Json::Bool(true)),
+                                    ("full", Json::obj([("delta", Json::Bool(true))])),
                                     ("range", Json::Bool(true)),
                                 ]),
                             ),
                             (
                                 "completionProvider",
-                                Json::obj([(
-                                    "triggerCharacters",
-                                    Json::Array(vec![
-                                        Json::s(":"),
-                                        Json::s("."),
-                                        Json::s("{"),
-                                        Json::s("@"),
-                                    ]),
-                                )]),
+                                Json::obj([
+                                    ("resolveProvider", Json::Bool(true)),
+                                    (
+                                        "triggerCharacters",
+                                        Json::Array(vec![
+                                            Json::s(":"),
+                                            Json::s("."),
+                                            Json::s("{"),
+                                            Json::s("@"),
+                                        ]),
+                                    ),
+                                ]),
                             ),
                             (
                                 "workspace",
@@ -688,6 +709,7 @@ impl LspServer {
                     return Vec::new();
                 }
                 let removed = self.docs.remove(uri);
+                self.semantic_token_cache.remove(uri);
                 let mut out = vec![publish_diagnostics(uri, None, Json::Array(Vec::new()))];
                 if let Some(doc) = removed {
                     let changed_path = PathBuf::from(&doc.path);
@@ -820,11 +842,47 @@ impl LspServer {
                     .unwrap_or_else(|| Json::Array(Vec::new()));
                 reply_ok(id, res)
             }
+            "completionItem/resolve" => {
+                let scope = self.workspace_scope();
+                let res = params
+                    .map(|item| analysis::resolve_completion_item_in_scope_json(item, scope))
+                    .unwrap_or(Json::Null);
+                reply_ok(id, res)
+            }
             "textDocument/semanticTokens/full" => {
-                let res = extract_uri(params)
-                    .and_then(|u| self.docs.get(u))
-                    .map(analysis::semantic_tokens_full_json)
-                    .unwrap_or_else(|| Json::obj([("data", Json::Array(Vec::new()))]));
+                let res = match extract_uri(params).and_then(|u| self.docs.get(u).map(|d| (u, d))) {
+                    Some((u, doc)) => {
+                        let raw = analysis::semantic_tokens_raw(doc);
+                        let result_id = self.semantic_token_result_id(u, doc);
+                        let json = analysis::semantic_tokens_full_with_id_json(&result_id, &raw);
+                        self.semantic_token_cache
+                            .insert(u.to_owned(), (result_id, raw));
+                        json
+                    }
+                    None => Json::obj([("data", Json::Array(Vec::new()))]),
+                };
+                reply_ok(id, res)
+            }
+            "textDocument/semanticTokens/full/delta" => {
+                let prev_id = params
+                    .and_then(|p| p.get("previousResultId"))
+                    .and_then(Json::as_str);
+                let res = match extract_uri(params).and_then(|u| self.docs.get(u).map(|d| (u, d))) {
+                    Some((u, doc)) => {
+                        let raw = analysis::semantic_tokens_raw(doc);
+                        let result_id = self.semantic_token_result_id(u, doc);
+                        let json = match (prev_id, self.semantic_token_cache.get(u)) {
+                            (Some(pid), Some((cached_id, cached_raw))) if pid == cached_id => {
+                                analysis::semantic_tokens_delta_json(&result_id, cached_raw, &raw)
+                            }
+                            _ => analysis::semantic_tokens_full_with_id_json(&result_id, &raw),
+                        };
+                        self.semantic_token_cache
+                            .insert(u.to_owned(), (result_id, raw));
+                        json
+                    }
+                    None => Json::obj([("data", Json::Array(Vec::new()))]),
+                };
                 reply_ok(id, res)
             }
             "textDocument/semanticTokens/range" => {

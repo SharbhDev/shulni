@@ -211,6 +211,7 @@ fn call_hierarchy_enforces_result_cap_and_depth_guard() -> Result<(), String> {
     let scope = WorkspaceScope {
         open_docs: &open_docs,
         workspace_root: None,
+        workspace_folders: &[],
         depot_dir: None,
         position_encoding: PositionEncoding::default(),
     };
@@ -238,6 +239,7 @@ fn call_hierarchy_enforces_result_cap_and_depth_guard() -> Result<(), String> {
     let deep_scope = WorkspaceScope {
         open_docs: &deep_docs,
         workspace_root: None,
+        workspace_folders: &[],
         depot_dir: None,
         position_encoding: PositionEncoding::default(),
     };
@@ -268,6 +270,7 @@ fn implementation_and_selection_range_enforce_caps() {
     let scope = WorkspaceScope {
         open_docs: &open_docs,
         workspace_root: None,
+        workspace_folders: &[],
         depot_dir: None,
         position_encoding: PositionEncoding::default(),
     };
@@ -315,6 +318,7 @@ fn document_link_and_code_lens_enforce_caps() {
     let scope = WorkspaceScope {
         open_docs: &open_docs,
         workspace_root: None,
+        workspace_folders: &[],
         depot_dir: None,
         position_encoding: PositionEncoding::default(),
     };
@@ -481,6 +485,7 @@ fn type_hierarchy_and_workspace_diagnostic_enforce_caps() -> Result<(), String> 
     let scope = sn_lsp::workspace::WorkspaceScope {
         open_docs: &open_docs,
         workspace_root: None,
+        workspace_folders: &[],
         depot_dir: None,
         position_encoding: doc.position_encoding,
     };
@@ -538,6 +543,7 @@ fn completion_and_workspace_folders_enforce_caps() -> Result<(), String> {
     let scope = sn_lsp::workspace::WorkspaceScope {
         open_docs: &open_docs,
         workspace_root: None,
+        workspace_folders: &[],
         depot_dir: None,
         position_encoding: doc.position_encoding,
     };
@@ -566,4 +572,46 @@ fn completion_and_workspace_folders_enforce_caps() -> Result<(), String> {
     )));
     assert_eq!(server.workspace_folders().len(), MAX_WORKSPACE_FOLDERS);
     Ok(())
+}
+
+#[test]
+fn semantic_tokens_delta_and_completion_resolve_enforce_caps() {
+    use sn_lsp::analysis::MAX_COMPLETION_RESOLVE_LABEL_BYTES;
+
+    let open_docs = BTreeMap::new();
+    let scope = sn_lsp::workspace::WorkspaceScope {
+        open_docs: &open_docs,
+        workspace_root: None,
+        workspace_folders: &[],
+        depot_dir: None,
+        position_encoding: sn_lsp::text_pos::PositionEncoding::Utf16,
+    };
+    let huge_label = "x".repeat(MAX_COMPLETION_RESOLVE_LABEL_BYTES + 16);
+    let item = Json::obj([("label", Json::s(huge_label))]);
+    let resolved = analysis::resolve_completion_item_in_scope_json(&item, scope);
+    assert!(resolved.get("documentation").is_none());
+
+    let mut prev: Vec<u32> = (0..(16_384 * 5)).map(|i| i as u32).collect();
+    let mut next = prev.clone();
+    next[50_000] = 999_999;
+    let delta = analysis::semantic_tokens_delta_json("r2", &prev, &next);
+    let edits = delta.get("edits").and_then(Json::as_array).unwrap_or(&[]);
+    assert_eq!(edits.len(), 1);
+    let st = edits[0].get("start").and_then(Json::as_i64).unwrap_or(0) as usize;
+    let del = edits[0]
+        .get("deleteCount")
+        .and_then(Json::as_i64)
+        .unwrap_or(0) as usize;
+    let ins: Vec<u32> = edits[0]
+        .get("data")
+        .and_then(Json::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Json::as_i64)
+                .map(|v| v as u32)
+                .collect()
+        })
+        .unwrap_or_default();
+    prev.splice(st..st + del, ins);
+    assert_eq!(prev, next);
 }

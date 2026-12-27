@@ -667,156 +667,195 @@ pub fn hover_json(doc: &DocumentState, line0: usize, col0: usize) -> Json {
 }
 
 fn build_hover_markdown(doc: &DocumentState, word: &str) -> Option<String> {
-    if let Some(ast) = &doc.ast {
-        if let Some(f) = ast.functions.iter().find(|f| f.name == word) {
-            let vis = if f.is_pub { "pub " } else { "" };
-            let params: Vec<String> = f
-                .params
-                .iter()
-                .map(|p| format!("{}: {}", p.name, format_ty(&p.ty)))
-                .collect();
-            let eff = f.effects.as_deref().map(format_effects).unwrap_or_default();
-            let attr_names = f.attrs.canonical_names();
-            let attr_prefix = if attr_names.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "{}\n",
-                    attr_names
-                        .into_iter()
-                        .map(|n| format!("@{n}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                )
-            };
-            let mut out = format!(
-                "```shulni\n{attr_prefix}{vis}fn {}({}) -> {} {eff}\n```",
-                f.name,
-                params.join(", "),
-                format_ty(&f.ret_ty)
-            );
-            let (guards, _, _) = count_contracts(&f.contracts);
-            if let Some(fi) = doc
-                .ir
-                .as_ref()
-                .and_then(|ir| ir.functions.iter().find(|fi| fi.name == f.name))
-            {
-                let mode = if fi.has_yield {
-                    "yielding"
-                } else {
-                    "non-yielding"
-                };
-                let _ = write!(
-                    out,
-                    "\n\n*Frame:* `{} B` ({mode}) | *Contracts:* `{}`",
-                    fi.frame_layout.frame_bytes,
-                    f.contracts.len()
-                );
-                if guards > 0 {
-                    let _ = write!(out, " | *Seam Guards:* `{guards}` (`requires ... else`)");
-                }
-            } else if guards > 0 {
-                let _ = write!(out, "\n\n*Seam Guards:* `{guards}` (`requires ... else`)");
-            }
-            return Some(out);
-        }
-        if let Some(s) = ast.structs.iter().find(|s| s.name == word) {
-            let vis = if s.is_pub { "pub " } else { "" };
-            let fields: Vec<String> = s
-                .fields
-                .iter()
-                .map(|fld| format!("    {}: {},", fld.name, format_ty(&fld.ty)))
-                .collect();
-            let mut out = format!(
-                "```shulni\n{vis}struct {} {{\n{}\n}}\n```",
-                s.name,
-                fields.join("\n")
-            );
-            if let Some(si) = doc
-                .ir
-                .as_ref()
-                .and_then(|ir| ir.structs.iter().find(|si| si.name == s.name))
-            {
-                let _ = write!(
-                    out,
-                    "\n\n*Layout:* `{} B` (align `{} B`)",
-                    si.size, si.align
-                );
-            }
-            return Some(out);
-        }
-        if let Some(en) = ast.enums.iter().find(|en| en.name == word) {
-            let vis = if en.is_pub { "pub " } else { "" };
-            let variants: Vec<String> = en
-                .variants
-                .iter()
-                .map(|v| match &v.payload {
-                    Some(p) => format!("    {}({}),", v.name, format_ty(p)),
-                    None => format!("    {},", v.name),
-                })
-                .collect();
-            return Some(format!(
-                "```shulni\n{vis}enum {} {{\n{}\n}}\n```",
-                en.name,
-                variants.join("\n")
-            ));
-        }
-        if let Some(c) = ast.consts.iter().find(|c| c.name == word) {
-            let vis = if c.is_pub { "pub " } else { "" };
-            return Some(format!(
-                "```shulni\n{vis}const {}: {}\n```",
-                c.name,
-                format_ty(&c.ty)
-            ));
-        }
-        if let Some(ex) = ast.externs.iter().find(|ex| ex.name == word) {
-            let params: Vec<String> = ex
-                .params
-                .iter()
-                .map(|p| format!("{}: {}", p.name, format_ty(&p.ty)))
-                .collect();
-            let attr_names = ex.attrs.canonical_names();
-            let attr_prefix = if attr_names.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "{}\n",
-                    attr_names
-                        .into_iter()
-                        .map(|n| format!("@{n}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                )
-            };
-            let mut out = format!(
-                "```shulni\n{attr_prefix}extern fn {}({}) -> {} {}\n```",
-                ex.name,
-                params.join(", "),
-                format_ty(&ex.ret_ty),
-                format_effects(&ex.effects)
-            );
-            if ex.attrs.is_trusted_extern {
-                out.push_str(
-                    "\n\n`@trusted_extern`: pairs with `@no_trap` to permit calls from `@no_trap` functions.",
-                );
-            }
-            if ex.attrs.is_allow_secret {
-                out.push_str(
-                    "\n\n`@allow_secret`: permitted `Secret<T>` handle boundary (`SN-INV-01`).",
-                );
-            }
-            return Some(out);
-        }
-        if let Some(iface) = ast.interfaces.iter().find(|i| i.name == word) {
-            let vis = if iface.is_pub { "pub " } else { "" };
-            return Some(format!(
-                "```shulni\n{vis}interface {} ({} methods)\n```",
-                iface.name,
-                iface.methods.len()
-            ));
-        }
+    if let Some(ast) = &doc.ast
+        && let Some(md) = build_ast_symbol_markdown(ast, doc.ir.as_ref(), word)
+    {
+        return Some(md);
     }
+    build_builtin_hover_markdown(word)
+}
 
+fn build_ast_symbol_markdown(
+    ast: &Module,
+    ir: Option<&srx_sn::ir::ModuleIr>,
+    word: &str,
+) -> Option<String> {
+    if let Some(f) = ast.functions.iter().find(|f| f.name == word) {
+        let vis = if f.is_pub { "pub " } else { "" };
+        let params: Vec<String> = f
+            .params
+            .iter()
+            .map(|p| format!("{}: {}", p.name, format_ty(&p.ty)))
+            .collect();
+        let eff = f.effects.as_deref().map(format_effects).unwrap_or_default();
+        let attr_names = f.attrs.canonical_names();
+        let attr_prefix = if attr_names.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "{}\n",
+                attr_names
+                    .into_iter()
+                    .map(|n| format!("@{n}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        };
+        let mut out = format!(
+            "```shulni\n{attr_prefix}{vis}fn {}({}) -> {} {eff}\n```",
+            f.name,
+            params.join(", "),
+            format_ty(&f.ret_ty)
+        );
+        let (guards, _, _) = count_contracts(&f.contracts);
+        if let Some(fi) = ir.and_then(|m| m.functions.iter().find(|fi| fi.name == f.name)) {
+            let mode = if fi.has_yield {
+                "yielding"
+            } else {
+                "non-yielding"
+            };
+            let _ = write!(
+                out,
+                "\n\n*Frame:* `{} B` ({mode}) | *Contracts:* `{}`",
+                fi.frame_layout.frame_bytes,
+                f.contracts.len()
+            );
+            if guards > 0 {
+                let _ = write!(out, " | *Seam Guards:* `{guards}` (`requires ... else`)");
+            }
+        } else if guards > 0 {
+            let _ = write!(out, "\n\n*Seam Guards:* `{guards}` (`requires ... else`)");
+        }
+        return Some(out);
+    }
+    if let Some(m) = ast
+        .impls
+        .iter()
+        .flat_map(|im| im.methods.iter())
+        .find(|m| m.name == word)
+    {
+        let vis = if m.is_pub { "pub " } else { "" };
+        let params: Vec<String> = m
+            .params
+            .iter()
+            .map(|p| format!("{}: {}", p.name, format_ty(&p.ty)))
+            .collect();
+        let eff = m.effects.as_deref().map(format_effects).unwrap_or_default();
+        let attr_names = m.attrs.canonical_names();
+        let attr_prefix = if attr_names.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "{}\n",
+                attr_names
+                    .into_iter()
+                    .map(|n| format!("@{n}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        };
+        return Some(format!(
+            "```shulni\n{attr_prefix}{vis}fn {}({}) -> {} {eff}\n```",
+            m.name,
+            params.join(", "),
+            format_ty(&m.ret_ty)
+        ));
+    }
+    if let Some(s) = ast.structs.iter().find(|s| s.name == word) {
+        let vis = if s.is_pub { "pub " } else { "" };
+        let fields: Vec<String> = s
+            .fields
+            .iter()
+            .map(|fld| format!("    {}: {},", fld.name, format_ty(&fld.ty)))
+            .collect();
+        let mut out = format!(
+            "```shulni\n{vis}struct {} {{\n{}\n}}\n```",
+            s.name,
+            fields.join("\n")
+        );
+        if let Some(si) = ir.and_then(|m| m.structs.iter().find(|si| si.name == s.name)) {
+            let _ = write!(
+                out,
+                "\n\n*Layout:* `{} B` (align `{} B`)",
+                si.size, si.align
+            );
+        }
+        return Some(out);
+    }
+    if let Some(en) = ast.enums.iter().find(|en| en.name == word) {
+        let vis = if en.is_pub { "pub " } else { "" };
+        let variants: Vec<String> = en
+            .variants
+            .iter()
+            .map(|v| match &v.payload {
+                Some(p) => format!("    {}({}),", v.name, format_ty(p)),
+                None => format!("    {},", v.name),
+            })
+            .collect();
+        return Some(format!(
+            "```shulni\n{vis}enum {} {{\n{}\n}}\n```",
+            en.name,
+            variants.join("\n")
+        ));
+    }
+    if let Some(c) = ast.consts.iter().find(|c| c.name == word) {
+        let vis = if c.is_pub { "pub " } else { "" };
+        return Some(format!(
+            "```shulni\n{vis}const {}: {}\n```",
+            c.name,
+            format_ty(&c.ty)
+        ));
+    }
+    if let Some(ex) = ast.externs.iter().find(|ex| ex.name == word) {
+        let params: Vec<String> = ex
+            .params
+            .iter()
+            .map(|p| format!("{}: {}", p.name, format_ty(&p.ty)))
+            .collect();
+        let attr_names = ex.attrs.canonical_names();
+        let attr_prefix = if attr_names.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "{}\n",
+                attr_names
+                    .into_iter()
+                    .map(|n| format!("@{n}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        };
+        let mut out = format!(
+            "```shulni\n{attr_prefix}extern fn {}({}) -> {} {}\n```",
+            ex.name,
+            params.join(", "),
+            format_ty(&ex.ret_ty),
+            format_effects(&ex.effects)
+        );
+        if ex.attrs.is_trusted_extern {
+            out.push_str(
+                "\n\n`@trusted_extern`: pairs with `@no_trap` to permit calls from `@no_trap` functions.",
+            );
+        }
+        if ex.attrs.is_allow_secret {
+            out.push_str(
+                "\n\n`@allow_secret`: permitted `Secret<T>` handle boundary (`SN-INV-01`).",
+            );
+        }
+        return Some(out);
+    }
+    if let Some(iface) = ast.interfaces.iter().find(|i| i.name == word) {
+        let vis = if iface.is_pub { "pub " } else { "" };
+        return Some(format!(
+            "```shulni\n{vis}interface {} ({} methods)\n```",
+            iface.name,
+            iface.methods.len()
+        ));
+    }
+    None
+}
+
+fn build_builtin_hover_markdown(word: &str) -> Option<String> {
     match word {
         "Io" | "Timer" | "Task" | "BlockFfi" => Some(format!(
             "Effect `{word}` (yielding): requires state-machine hoisting across suspension points (`G12`)."
@@ -832,6 +871,17 @@ fn build_hover_markdown(doc: &DocumentState, word: &str) -> Option<String> {
         ),
         "Handle" => Some(
             "`Handle<T>`: ABA-safe packed `(index, generation)` `u64` handle with `.index()`, `.generation()`, and `.is_valid()`.".to_owned(),
+        ),
+        "index" => Some("`Handle<T>::index(&self) -> U32`: extracts the packed slot index.".to_owned()),
+        "generation" => {
+            Some("`Handle<T>::generation(&self) -> U32`: extracts the ABA generation tag.".to_owned())
+        }
+        "is_valid" => {
+            Some("`Handle<T>::is_valid(&self) -> Bool`: checks whether the handle generation is non-zero.".to_owned())
+        }
+        "new" => Some(
+            "`Handle::new(index: U32, generation: U32) -> Handle<T>`: packs an ABA-safe handle."
+                .to_owned(),
         ),
         "ArenaSlice" => Some(
             "`ArenaSlice`: `16 B` offset-only descriptor (`arena_id`, `offset`, `len`, `reserved`) safe across yield points (`G12`).".to_owned(),
@@ -1310,6 +1360,64 @@ fn matches_prefix(candidate: &str, prefix: &str) -> bool {
     candidate[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
+/// Maximum label byte length accepted by `completionItem/resolve`.
+pub const MAX_COMPLETION_RESOLVE_LABEL_BYTES: usize = 256;
+
+/// Resolves Markdown documentation for a completion item using open docs, builtins, and workspace modules.
+pub fn resolve_completion_item_in_scope_json(item: &Json, scope: WorkspaceScope<'_>) -> Json {
+    let Json::Object(mut map) = item.clone() else {
+        return item.clone();
+    };
+    let Some(label) = map
+        .get("label")
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= MAX_COMPLETION_RESOLVE_LABEL_BYTES)
+        .map(str::to_owned)
+    else {
+        return Json::Object(map);
+    };
+    let bare = label.strip_prefix('@').unwrap_or(label.as_str());
+    let origin_uri = map
+        .get("data")
+        .and_then(|d| d.get("uri"))
+        .and_then(Json::as_str);
+
+    let mut md: Option<String> = None;
+    if let Some(uri) = origin_uri
+        && let Some(doc) = scope.open_docs.get(uri)
+    {
+        md = build_hover_markdown(doc, &label).or_else(|| build_hover_markdown(doc, bare));
+    }
+    if md.is_none() {
+        md = build_builtin_hover_markdown(bare);
+    }
+    if md.is_none() {
+        for doc in scope.open_docs.values() {
+            if let Some(found) = build_hover_markdown(doc, &label) {
+                md = Some(found);
+                break;
+            }
+        }
+    }
+    if md.is_none() {
+        let ws = build_safe_workspace_map(None, scope);
+        for (_, _, m_ast) in parse_workspace_modules(&ws) {
+            if let Some(found) = build_ast_symbol_markdown(&m_ast, None, &label) {
+                md = Some(found);
+                break;
+            }
+        }
+    }
+    if let Some(text) = md {
+        let scrubbed = inspect::scrub_secret_text(&text);
+        map.insert(
+            "documentation".to_owned(),
+            Json::obj([("kind", Json::s("markdown")), ("value", Json::s(scrubbed))]),
+        );
+    }
+    Json::Object(map)
+}
+
 fn push_completion(
     items: &mut Vec<Json>,
     seen: &mut BTreeSet<String>,
@@ -1663,7 +1771,16 @@ pub fn completion_in_scope_json(
             push_completion(&mut items, &mut seen, attr.to_owned(), 14, "attribute");
         }
     }
+    attach_completion_origin_uri(&mut items, &doc.uri);
     Json::Array(items)
+}
+
+fn attach_completion_origin_uri(items: &mut [Json], uri: &str) {
+    for item in items.iter_mut() {
+        if let Json::Object(map) = item {
+            map.insert("data".to_owned(), Json::obj([("uri", Json::s(uri))]));
+        }
+    }
 }
 
 /// LSP `semanticTokens` legend token types for Shulni (`.sn`).
@@ -1695,9 +1812,65 @@ const TOK_NUMBER: u32 = 6;
 const TOK_COMMENT: u32 = 7;
 const TOK_OPERATOR: u32 = 8;
 
+/// Returns raw delta-encoded 5-tuple semantic tokens for `doc`.
+pub fn semantic_tokens_raw(doc: &DocumentState) -> Vec<u32> {
+    semantic_tokens_raw_in_range(doc, None)
+}
+
+fn u32_slice_to_json(data: &[u32]) -> Json {
+    Json::Array(data.iter().map(|&n| Json::Number(i64::from(n))).collect())
+}
+
+/// Renders LSP `SemanticTokens` response containing `resultId` and full `data`.
+pub fn semantic_tokens_full_with_id_json(result_id: &str, data: &[u32]) -> Json {
+    Json::obj([
+        ("resultId", Json::s(result_id)),
+        ("data", u32_slice_to_json(data)),
+    ])
+}
+
+/// Renders LSP `SemanticTokensDelta` comparing `prev` and `next` as a single minimal splice.
+pub fn semantic_tokens_delta_json(result_id: &str, prev: &[u32], next: &[u32]) -> Json {
+    let mut prefix = 0usize;
+    let min_len = prev.len().min(next.len());
+    while prefix < min_len && prev[prefix] == next[prefix] {
+        prefix += 1;
+    }
+    if prefix == prev.len() && prefix == next.len() {
+        return Json::obj([
+            ("resultId", Json::s(result_id)),
+            ("edits", Json::Array(Vec::new())),
+        ]);
+    }
+    let mut suffix = 0usize;
+    while prefix + suffix < prev.len()
+        && prefix + suffix < next.len()
+        && prev[prev.len() - 1 - suffix] == next[next.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let delete_count = prev.len() - prefix - suffix;
+    let inserted = &next[prefix..next.len() - suffix];
+    let mut edit = vec![
+        ("start", Json::Number(i64::try_from(prefix).unwrap_or(0))),
+        (
+            "deleteCount",
+            Json::Number(i64::try_from(delete_count).unwrap_or(0)),
+        ),
+    ];
+    if !inserted.is_empty() {
+        edit.push(("data", u32_slice_to_json(inserted)));
+    }
+    Json::obj([
+        ("resultId", Json::s(result_id)),
+        ("edits", Json::Array(vec![Json::obj(edit)])),
+    ])
+}
+
 /// Returns LSP `textDocument/semanticTokens/full` delta-encoded 5-tuple data.
 pub fn semantic_tokens_full_json(doc: &DocumentState) -> Json {
-    semantic_tokens_in_range_json(doc, None)
+    let data = semantic_tokens_raw_in_range(doc, None);
+    Json::obj([("data", u32_slice_to_json(&data))])
 }
 
 /// Returns LSP `textDocument/semanticTokens/range` delta-encoded 5-tuple data
@@ -1716,10 +1889,14 @@ pub fn semantic_tokens_range_json(
     if (sl, sc) >= (el, ec) {
         return Json::obj([("data", Json::Array(Vec::new()))]);
     }
-    semantic_tokens_in_range_json(doc, Some((sl, sc, el, ec)))
+    let data = semantic_tokens_raw_in_range(doc, Some((sl, sc, el, ec)));
+    Json::obj([("data", u32_slice_to_json(&data))])
 }
 
-fn semantic_tokens_in_range_json(doc: &DocumentState, range: Option<(u32, u32, u32, u32)>) -> Json {
+fn semantic_tokens_raw_in_range(
+    doc: &DocumentState,
+    range: Option<(u32, u32, u32, u32)>,
+) -> Vec<u32> {
     let keywords: BTreeSet<&str> = KEYWORDS.iter().copied().collect();
     let effects: BTreeSet<&str> = guide::REQUIRED_EFFECTS.iter().copied().collect();
     let prim_types: BTreeSet<&str> = PRIMITIVE_TYPES.iter().copied().collect();
@@ -1839,12 +2016,12 @@ fn semantic_tokens_in_range_json(doc: &DocumentState, range: Option<(u32, u32, u
         }
     }
 
-    Json::obj([("data", Json::Array(buf.data))])
+    buf.data
 }
 
 #[derive(Default)]
 struct SemanticTokenBuf {
-    data: Vec<Json>,
+    data: Vec<u32>,
     count: usize,
     prev_line: u32,
     prev_col: u32,
@@ -1871,11 +2048,11 @@ impl SemanticTokenBuf {
         } else {
             col
         };
-        self.data.push(Json::Number(i64::from(delta_line)));
-        self.data.push(Json::Number(i64::from(delta_start)));
-        self.data.push(Json::Number(i64::from(len)));
-        self.data.push(Json::Number(i64::from(tok_type)));
-        self.data.push(Json::Number(i64::from(mods)));
+        self.data.push(delta_line);
+        self.data.push(delta_start);
+        self.data.push(len);
+        self.data.push(tok_type);
+        self.data.push(mods);
         self.prev_line = line;
         self.prev_col = col;
         self.count += 1;
@@ -2056,6 +2233,7 @@ pub fn definition_in_workspace_json(
         WorkspaceScope {
             open_docs,
             workspace_root,
+            workspace_folders: &[],
             depot_dir: None,
             position_encoding: PositionEncoding::default(),
         },
@@ -2099,6 +2277,7 @@ pub fn workspace_symbols_json(
         WorkspaceScope {
             open_docs,
             workspace_root,
+            workspace_folders: &[],
             depot_dir: None,
             position_encoding: PositionEncoding::default(),
         },
@@ -2267,6 +2446,7 @@ pub fn references_json(
         WorkspaceScope {
             open_docs,
             workspace_root,
+            workspace_folders: &[],
             depot_dir: None,
             position_encoding: PositionEncoding::default(),
         },
@@ -2519,6 +2699,7 @@ pub fn signature_help_json(
         WorkspaceScope {
             open_docs,
             workspace_root,
+            workspace_folders: &[],
             depot_dir: None,
             position_encoding: PositionEncoding::default(),
         },
@@ -2809,6 +2990,7 @@ pub fn rename_json(
         WorkspaceScope {
             open_docs,
             workspace_root,
+            workspace_folders: &[],
             depot_dir: None,
             position_encoding: PositionEncoding::default(),
         },
@@ -3366,6 +3548,7 @@ pub fn type_definition_json(
         WorkspaceScope {
             open_docs,
             workspace_root,
+            workspace_folders: &[],
             depot_dir: None,
             position_encoding: doc.position_encoding,
         },
@@ -4153,6 +4336,7 @@ pub fn implementation_json(
         WorkspaceScope {
             open_docs,
             workspace_root,
+            workspace_folders: &[],
             depot_dir: None,
             position_encoding: doc.position_encoding,
         },
@@ -4559,6 +4743,7 @@ pub fn document_links_json(
         WorkspaceScope {
             open_docs,
             workspace_root,
+            workspace_folders: &[],
             depot_dir: None,
             position_encoding: doc.position_encoding,
         },
@@ -4636,6 +4821,7 @@ pub fn code_lens_json(
         WorkspaceScope {
             open_docs,
             workspace_root,
+            workspace_folders: &[],
             depot_dir: None,
             position_encoding: doc.position_encoding,
         },
