@@ -2,6 +2,7 @@
 //! `K-INV-12` telemetry canary redaction helpers (`G17.7`).
 
 use crate::runtime::{BridgeStatus, FoundationHost, MAX_BATCH_OPS, StreamFrameMeta};
+use crate::schema::is_invisible_or_format;
 use sn_base::crypto::{
     X25519MLKEM768_CLIENT_SHARE_BYTES, X25519MLKEM768_SERVER_SHARE_BYTES,
     validate_x25519_mlkem768_shares,
@@ -76,18 +77,24 @@ pub fn build_x25519_mlkem768_client_hello(
     client_share: &[u8; X25519MLKEM768_CLIENT_SHARE_BYTES],
     padding_bytes: usize,
 ) -> Vec<u8> {
-    let sni_bytes = &sni.as_bytes()[..sni.len().min(255)];
+    let mut sni_end = sni.len().min(255);
+    while sni_end > 0 && !sni.is_char_boundary(sni_end) {
+        sni_end -= 1;
+    }
+    let sni_bytes = &sni.as_bytes()[..sni_end];
     let pad_len = padding_bytes.min(16_384);
 
     let mut exts = Vec::with_capacity(sni_bytes.len() + client_share.len() + pad_len + 32);
 
-    // Extension 0x0000: server_name (SNI).
-    push_u16_be(&mut exts, 0x0000);
-    push_u16_be(&mut exts, sni_bytes.len() + 5);
-    push_u16_be(&mut exts, sni_bytes.len() + 3);
-    exts.push(0x00); // host_name
-    push_u16_be(&mut exts, sni_bytes.len());
-    exts.extend_from_slice(sni_bytes);
+    // Extension 0x0000: server_name (SNI); RFC 6066 §3 forbids zero-length HostName.
+    if !sni_bytes.is_empty() {
+        push_u16_be(&mut exts, 0x0000);
+        push_u16_be(&mut exts, sni_bytes.len() + 5);
+        push_u16_be(&mut exts, sni_bytes.len() + 3);
+        exts.push(0x00); // host_name
+        push_u16_be(&mut exts, sni_bytes.len());
+        exts.extend_from_slice(sni_bytes);
+    }
 
     // Extension 0x0033: key_share (X25519MLKEM768).
     let entry_len = 2 + 2 + client_share.len();
@@ -136,21 +143,6 @@ fn is_all_zero(bytes: &[u8]) -> bool {
     core::hint::black_box(acc) == 0
 }
 
-fn is_invisible_or_bidi(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{FE00}'..='\u{FE0F}'
-            | '\u{FEFF}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
-}
-
 fn normalize_for_canary_scan(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
@@ -169,7 +161,7 @@ fn normalize_for_canary_scan(input: &str) -> String {
                     let _ = chars.next();
                     let mut prev_esc = false;
                     for c in chars.by_ref() {
-                        if c == '\x07' || (prev_esc && c == '\\') {
+                        if c == '\x07' || c == '\u{009c}' || (prev_esc && c == '\\') {
                             break;
                         }
                         prev_esc = c == '\x1b';
@@ -179,7 +171,7 @@ fn normalize_for_canary_scan(input: &str) -> String {
                     let _ = chars.next();
                     let mut prev_esc = false;
                     for c in chars.by_ref() {
-                        if prev_esc && c == '\\' {
+                        if c == '\u{009c}' || (prev_esc && c == '\\') {
                             break;
                         }
                         prev_esc = c == '\x1b';
@@ -192,7 +184,35 @@ fn normalize_for_canary_scan(input: &str) -> String {
             }
             continue;
         }
-        if is_invisible_or_bidi(ch) || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')) {
+        if ch == '\u{009b}' {
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if ch == '\u{009d}' {
+            let mut prev_esc = false;
+            for c in chars.by_ref() {
+                if c == '\x07' || c == '\u{009c}' || (prev_esc && c == '\\') {
+                    break;
+                }
+                prev_esc = c == '\x1b';
+            }
+            continue;
+        }
+        if matches!(ch, '\u{0090}' | '\u{0098}' | '\u{009e}' | '\u{009f}') {
+            let mut prev_esc = false;
+            for c in chars.by_ref() {
+                if c == '\u{009c}' || (prev_esc && c == '\\') {
+                    break;
+                }
+                prev_esc = c == '\x1b';
+            }
+            continue;
+        }
+        if is_invisible_or_format(ch) || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')) {
             continue;
         }
         out.push(ch);
@@ -242,13 +262,12 @@ pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeSta
         .checked_add(2 + cs_len)
         .ok_or(BridgeStatus::SchemaUnsupported)?;
 
-    let cm_len = usize::from(*record.get(pos).ok_or(BridgeStatus::SchemaUnsupported)?);
-    if cm_len < 1 {
+    // RFC 8446 §4.1.2: legacy_compression_methods MUST be exactly [0x01, 0x00].
+    let cm_end = pos.checked_add(2).ok_or(BridgeStatus::SchemaUnsupported)?;
+    if record.get(pos..cm_end) != Some(&[0x01, 0x00]) {
         return Err(BridgeStatus::SchemaUnsupported);
     }
-    pos = pos
-        .checked_add(1 + cm_len)
-        .ok_or(BridgeStatus::SchemaUnsupported)?;
+    pos = cm_end;
 
     let ext_total = read_u16_be(record, pos).ok_or(BridgeStatus::SchemaUnsupported)?;
     pos = pos.checked_add(2).ok_or(BridgeStatus::SchemaUnsupported)?;
@@ -290,10 +309,14 @@ pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeSta
             let send = spos
                 .checked_add(list_len)
                 .ok_or(BridgeStatus::SchemaUnsupported)?;
+            let mut seen_groups = BTreeSet::new();
             while spos < send {
                 let group = read_u16_be(record, spos).ok_or(BridgeStatus::SchemaUnsupported)?;
                 let key_len =
                     read_u16_be(record, spos + 2).ok_or(BridgeStatus::SchemaUnsupported)?;
+                if key_len == 0 || !seen_groups.insert(group) {
+                    return Err(BridgeStatus::SchemaUnsupported);
+                }
                 spos = spos.checked_add(4).ok_or(BridgeStatus::SchemaUnsupported)?;
                 let key_end = spos
                     .checked_add(key_len)
@@ -302,9 +325,6 @@ pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeSta
                     return Err(BridgeStatus::SchemaUnsupported);
                 }
                 if group == usize::from(TLS_GROUP_X25519_MLKEM768) {
-                    if matched_share.is_some() {
-                        return Err(BridgeStatus::SchemaUnsupported);
-                    }
                     let share = record
                         .get(spos..key_end)
                         .ok_or(BridgeStatus::SchemaUnsupported)?;
@@ -562,6 +582,112 @@ mod pqc_mtu_hardening_tests {
         let osc_st = "tok=SRX-SEC\x1b]8;;https://ex.com\x1b\\RET:osc_st_secret";
 
         for raw in [nul_split, bs_split, osc_bel, osc_st] {
+            assert!(contains_secret_canary(raw), "missed canary: {raw:?}");
+            let scrubbed = scrub_telemetry_record(raw);
+            assert!(
+                !contains_secret_canary(&scrubbed),
+                "canary leaked after scrub: {scrubbed:?}"
+            );
+            assert!(scrubbed.contains(TELEMETRY_REDACTED_TAG));
+        }
+    }
+
+    #[test]
+    fn client_hello_enforces_rfc8446_compression_unique_groups_and_empty_sni() {
+        let good = [0x42u8; X25519MLKEM768_CLIENT_SHARE_BYTES];
+
+        // Non-null legacy_compression_methods [0x01, 0x01] rejected (RFC 8446 §4.1.2).
+        let mut non_null_cm = build_x25519_mlkem768_client_hello("api.sharbh.dev", &good, 0);
+        let cm_off = 9 + 34 + 1 + 2 + 2;
+        assert_eq!(&non_null_cm[cm_off..cm_off + 2], &[0x01, 0x00]);
+        non_null_cm[cm_off + 1] = 0x01;
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&non_null_cm),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        // Multi-byte legacy_compression_methods [0x02, 0x00, 0x01] rejected.
+        let mut multi_cm = build_x25519_mlkem768_client_hello("api.sharbh.dev", &good, 0);
+        multi_cm[cm_off] = 0x02;
+        multi_cm.insert(cm_off + 2, 0x01);
+        let new_rec_len = (multi_cm.len() - 5) as u16;
+        let new_hs_len = (multi_cm.len() - 9) as u32;
+        multi_cm[3..5].copy_from_slice(&new_rec_len.to_be_bytes());
+        multi_cm[6..9].copy_from_slice(&new_hs_len.to_be_bytes()[1..4]);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&multi_cm),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        // Duplicate non-PQC NamedGroup (0x001d twice) and zero-length key_exchange rejected.
+        let mut ks_entries = Vec::new();
+        // Entry 1: X25519 (0x001d), 32 bytes.
+        ks_entries.extend_from_slice(&[0x00, 0x1d, 0x00, 0x20]);
+        ks_entries.extend_from_slice(&[0x11u8; 32]);
+        // Entry 2: duplicate X25519 (0x001d), 32 bytes.
+        ks_entries.extend_from_slice(&[0x00, 0x1d, 0x00, 0x20]);
+        ks_entries.extend_from_slice(&[0x22u8; 32]);
+        // Entry 3: valid X25519MLKEM768.
+        ks_entries.extend_from_slice(&TLS_GROUP_X25519_MLKEM768.to_be_bytes());
+        ks_entries.extend_from_slice(&(good.len() as u16).to_be_bytes());
+        ks_entries.extend_from_slice(&good);
+        let dup_group_rec = wrap_single_key_share_client_hello(&ks_entries);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&dup_group_rec),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        let mut empty_entry = Vec::new();
+        empty_entry.extend_from_slice(&[0x00, 0x1d, 0x00, 0x00]); // empty key_exchange
+        empty_entry.extend_from_slice(&TLS_GROUP_X25519_MLKEM768.to_be_bytes());
+        empty_entry.extend_from_slice(&(good.len() as u16).to_be_bytes());
+        empty_entry.extend_from_slice(&good);
+        let empty_key_rec = wrap_single_key_share_client_hello(&empty_entry);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&empty_key_rec),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        // Empty SNI omits RFC 6066-invalid zero-length server_name extension and parses cleanly.
+        let empty_sni = build_x25519_mlkem768_client_hello("", &good, 0);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&empty_sni),
+            Ok(good.as_slice())
+        );
+        // First extension type right after ext_total must be key_share (0x0033), not 0x0000.
+        let first_ext_off = 9 + 34 + 1 + 2 + 2 + 2 + 2;
+        assert_eq!(&empty_sni[first_ext_off..first_ext_off + 2], &[0x00, 0x33]);
+    }
+
+    fn wrap_single_key_share_client_hello(ks_entries: &[u8]) -> Vec<u8> {
+        let mut exts = Vec::new();
+        push_u16_be(&mut exts, 0x0033);
+        push_u16_be(&mut exts, 2 + ks_entries.len());
+        push_u16_be(&mut exts, ks_entries.len());
+        exts.extend_from_slice(ks_entries);
+        let mut body = vec![0x03, 0x03];
+        body.extend_from_slice(&[0x55u8; 32]);
+        body.push(0x00);
+        body.extend_from_slice(&[0x00, 0x02, 0x13, 0x01, 0x01, 0x00]);
+        push_u16_be(&mut body, exts.len());
+        body.extend_from_slice(&exts);
+        let mut rec = vec![0x16, 0x03, 0x01];
+        push_u16_be(&mut rec, 4 + body.len());
+        rec.push(0x01);
+        push_u24_be(&mut rec, body.len());
+        rec.extend_from_slice(&body);
+        rec
+    }
+
+    #[test]
+    fn scrubs_c1_ansi_and_unicode_filler_split_canaries() {
+        let c1_csi = "tok=ghp\u{009B}31m_c1_csi_secret";
+        let c1_osc = "tok=SRX-PQC-\u{009D}0;title\u{009C}SK1:c1_osc_secret";
+        let hangul_filler = "tok=sk_live\u{3164}_filler_secret";
+        let mongolian_sep = "tok=SRX-SEC\u{180E}RET:mvs_secret";
+        let line_sep = "tok=AK\u{2028}IAIOSFODNN7EXAMPLE";
+
+        for raw in [c1_csi, c1_osc, hangul_filler, mongolian_sep, line_sep] {
             assert!(contains_secret_canary(raw), "missed canary: {raw:?}");
             let scrubbed = scrub_telemetry_record(raw);
             assert!(
