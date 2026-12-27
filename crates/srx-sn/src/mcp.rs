@@ -32,7 +32,48 @@ const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        for ancestor in parent.ancestors() {
+            if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+                continue;
+            }
+            match fs::symlink_metadata(ancestor) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                        return Err(format!(
+                            "Refusing to traverse symlink or non-directory ancestor '{}'.",
+                            ancestor.display()
+                        ));
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    return Err(format!(
+                        "Failed inspecting ancestor '{}': {err}",
+                        ancestor.display()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn read_regular_utf8_capped(path: &Path, max_bytes: usize) -> Result<String, String> {
+    check_safe_ancestors_nofollow(path)?;
     let pre = fs::symlink_metadata(path)
         .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
     if pre.file_type().is_symlink() || !pre.file_type().is_file() {
@@ -99,6 +140,7 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: usize) -> Result<String, Str
 }
 
 fn check_target_not_symlink(path: &Path) -> Result<(), String> {
+    check_safe_ancestors_nofollow(path)?;
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -210,20 +252,7 @@ impl Json {
         }
     }
 
-    fn as_i64(&self) -> Option<i64> {
-        match self {
-            Self::Number(n) => Some(*n),
-            _ => None,
-        }
-    }
-
-    fn as_bool(&self) -> Option<bool> {
-        match self {
-            Self::Bool(b) => Some(*b),
-            _ => None,
-        }
-    }
-
+    #[cfg(test)]
     fn as_array(&self) -> Option<&[Json]> {
         match self {
             Self::Array(items) => Some(items.as_slice()),
@@ -287,21 +316,7 @@ fn write_json(val: &Json, out: &mut String) {
 
 fn write_json_str(s: &str, out: &mut String) {
     out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
+    out.push_str(&inspect::json_escape(s));
     out.push('"');
 }
 
@@ -478,11 +493,10 @@ impl<'a> Parser<'a> {
                                 if !(0xDC00..=0xDFFF).contains(&low) {
                                     return Err("Invalid low surrogate in JSON string.".to_owned());
                                 }
-                                let scalar = 0x1_0000u32
-                                    + ((u32::from(code) - 0xD800) << 10)
-                                    + (u32::from(low) - 0xDC00);
-                                let ch = char::from_u32(scalar)
-                                    .ok_or_else(|| "Invalid surrogate scalar.".to_owned())?;
+                                let ch = char::decode_utf16([code, low])
+                                    .next()
+                                    .ok_or_else(|| "Invalid surrogate scalar.".to_owned())?
+                                    .map_err(|_| "Invalid surrogate scalar.".to_owned())?;
                                 out.push(ch);
                             } else {
                                 let ch = char::from_u32(u32::from(code)).ok_or_else(|| {
@@ -555,6 +569,9 @@ impl<'a> Parser<'a> {
                 return Err(format!("Expected ':' at position {}.", self.pos));
             }
             let val = self.parse_value(depth)?;
+            if map.contains_key(&key) {
+                return Err(format!("Duplicate JSON object key '{key}'."));
+            }
             map.insert(key, val);
             self.skip_ws();
             match self.bump() {
@@ -651,16 +668,28 @@ fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<(Framing, String)>,
                     "MCP header count exceeds maximum {MAX_MCP_HEADER_COUNT}."
                 ));
             }
-            if let Some((name, val)) = hdr.split_once(':')
-                && name.trim().eq_ignore_ascii_case("content-length")
+            let Some((name, val)) = hdr.split_once(':') else {
+                return Err("Malformed MCP header line: missing ':'.".to_owned());
+            };
+            let trimmed_name = name.trim();
+            if trimmed_name.is_empty()
+                || !trimmed_name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
             {
+                return Err("Malformed MCP header name.".to_owned());
+            }
+            if trimmed_name.eq_ignore_ascii_case("content-length") {
                 if content_length.is_some() {
                     return Err("Duplicate Content-Length header.".to_owned());
                 }
-                let len = val
-                    .trim()
+                let trimmed_val = val.trim();
+                if trimmed_val.is_empty() || !trimmed_val.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(format!("Invalid Content-Length header '{trimmed_val}'."));
+                }
+                let len = trimmed_val
                     .parse::<usize>()
-                    .map_err(|_| format!("Invalid Content-Length header '{}'.", val.trim()))?;
+                    .map_err(|_| format!("Invalid Content-Length header '{trimmed_val}'."))?;
                 if len == 0 || len > MAX_MCP_MESSAGE_BYTES {
                     return Err(format!("Content-Length {len} out of allowed bounds."));
                 }
@@ -893,14 +922,74 @@ fn tools_list_payload() -> Json {
     Json::obj([("tools", Json::Array(tools))])
 }
 
+fn opt_str_arg<'a>(args: &'a Json, key: &str) -> Result<Option<&'a str>, String> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(Json::Str(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err(format!("Invalid '{key}' argument: expected string.")),
+    }
+}
+
+fn opt_bool_arg(args: &Json, key: &str) -> Result<Option<bool>, String> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(Json::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(format!("Invalid '{key}' argument: expected boolean.")),
+    }
+}
+
+fn opt_nonneg_u64_arg(args: &Json, key: &str) -> Result<Option<u64>, String> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(Json::Number(n)) => u64::try_from(*n)
+            .map(Some)
+            .map_err(|_| format!("Invalid '{key}' argument: expected non-negative integer.")),
+        Some(_) => Err(format!(
+            "Invalid '{key}' argument: expected non-negative integer."
+        )),
+    }
+}
+
+fn opt_nonneg_usize_arg(args: &Json, key: &str) -> Result<Option<usize>, String> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(Json::Number(n)) => usize::try_from(*n)
+            .map(Some)
+            .map_err(|_| format!("Invalid '{key}' argument: expected non-negative integer.")),
+        Some(_) => Err(format!(
+            "Invalid '{key}' argument: expected non-negative integer."
+        )),
+    }
+}
+
+fn opt_str_list_arg(args: &Json, key: &str) -> Result<Vec<PathBuf>, String> {
+    match args.get(key) {
+        None => Ok(Vec::new()),
+        Some(Json::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(s) = item.as_str() else {
+                    return Err(format!(
+                        "Invalid '{key}' argument: expected array of strings."
+                    ));
+                };
+                out.push(PathBuf::from(s));
+            }
+            Ok(out)
+        }
+        Some(_) => Err(format!(
+            "Invalid '{key}' argument: expected array of strings."
+        )),
+    }
+}
+
 fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
     match name {
         "shulni_stdlib_index" => {
-            let max_tokens = args
-                .get("max_tokens")
-                .and_then(Json::as_i64)
-                .and_then(|v| usize::try_from(v).ok())
-                .unwrap_or(guide::MAX_STDLIB_INDEX_TOKENS);
+            let max_tokens = match opt_nonneg_usize_arg(args, "max_tokens") {
+                Ok(v) => v.unwrap_or(guide::MAX_STDLIB_INDEX_TOKENS),
+                Err(e) => return tool_text_result(&e, true),
+            };
             let idx = guide::render_stdlib_index();
             match guide::validate_stdlib_index(&idx, max_tokens) {
                 Ok(_) => tool_text_result(&idx, false),
@@ -911,21 +1000,14 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
             let Some(path) = args.get("path").and_then(Json::as_str) else {
                 return tool_text_result("Missing required string argument 'path'.", true);
             };
-            let seeds: Vec<PathBuf> = args
-                .get("seeds")
-                .and_then(Json::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Json::as_str)
-                        .map(PathBuf::from)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let max_tokens = args
-                .get("max_tokens")
-                .and_then(Json::as_i64)
-                .and_then(|v| usize::try_from(v).ok())
-                .unwrap_or(repomap::DEFAULT_REPO_MAP_MAX_TOKENS);
+            let seeds = match opt_str_list_arg(args, "seeds") {
+                Ok(v) => v,
+                Err(e) => return tool_text_result(&e, true),
+            };
+            let max_tokens = match opt_nonneg_usize_arg(args, "max_tokens") {
+                Ok(v) => v.unwrap_or(repomap::DEFAULT_REPO_MAP_MAX_TOKENS),
+                Err(e) => return tool_text_result(&e, true),
+            };
             match repomap::build_repo_map(&[PathBuf::from(path)], &seeds) {
                 Ok(map) => {
                     tool_text_result(&repomap::render_repo_map_text(&map, max_tokens), false)
@@ -937,15 +1019,14 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
             let Some(file) = args.get("file").and_then(Json::as_str) else {
                 return tool_text_result("Missing required string argument 'file'.", true);
             };
-            let cache_dir = args
-                .get("cache_dir")
-                .and_then(Json::as_str)
-                .map_or_else(|| default_cache_dir.to_path_buf(), PathBuf::from);
-            let epoch = args
-                .get("epoch")
-                .and_then(Json::as_i64)
-                .and_then(|v| u64::try_from(v).ok())
-                .unwrap_or(0);
+            let cache_dir = match opt_str_arg(args, "cache_dir") {
+                Ok(v) => v.map_or_else(|| default_cache_dir.to_path_buf(), PathBuf::from),
+                Err(e) => return tool_text_result(&e, true),
+            };
+            let epoch = match opt_nonneg_u64_arg(args, "epoch") {
+                Ok(v) => v.unwrap_or(0),
+                Err(e) => return tool_text_result(&e, true),
+            };
             let src = match read_regular_utf8_capped(Path::new(file), MAX_MCP_SOURCE_BYTES) {
                 Ok(s) => s,
                 Err(e) => return tool_text_result(&format!("Failed reading '{file}': {e}"), true),
@@ -980,19 +1061,30 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
             let Some(new_content) = args.get("new_content").and_then(Json::as_str) else {
                 return tool_text_result("Missing required string argument 'new_content'.", true);
             };
-            let cache_dir = args
-                .get("cache_dir")
-                .and_then(Json::as_str)
-                .map_or_else(|| default_cache_dir.to_path_buf(), PathBuf::from);
-            let epoch = args
-                .get("epoch")
-                .and_then(Json::as_i64)
-                .and_then(|v| u64::try_from(v).ok())
-                .unwrap_or(0);
-            let lock_contracts = args
-                .get("lock_contracts")
-                .and_then(Json::as_bool)
-                .unwrap_or(true);
+            let cache_dir = match opt_str_arg(args, "cache_dir") {
+                Ok(v) => v.map_or_else(|| default_cache_dir.to_path_buf(), PathBuf::from),
+                Err(e) => return tool_text_result(&e, true),
+            };
+            let epoch = match opt_nonneg_u64_arg(args, "epoch") {
+                Ok(v) => v.unwrap_or(0),
+                Err(e) => return tool_text_result(&e, true),
+            };
+            let lock_contracts = match opt_bool_arg(args, "lock_contracts") {
+                Ok(v) => v.unwrap_or(true),
+                Err(e) => return tool_text_result(&e, true),
+            };
+            let expect_body_hash = match opt_str_arg(args, "expect_body_hash") {
+                Ok(v) => v,
+                Err(e) => return tool_text_result(&e, true),
+            };
+            let expect_sig_hash = match opt_str_arg(args, "expect_sig_hash") {
+                Ok(v) => v,
+                Err(e) => return tool_text_result(&e, true),
+            };
+            let expect_file_hash = match opt_str_arg(args, "expect_file_hash") {
+                Ok(v) => v,
+                Err(e) => return tool_text_result(&e, true),
+            };
             let target = PathBuf::from(file);
             let sidecar = match cas::load_lease_sidecar(&cache_dir, epoch, &target) {
                 Ok(s) => s,
@@ -1007,17 +1099,11 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
             let op = cas::PatchOp {
                 target_file: target.clone(),
                 handle: handle.to_owned(),
-                expect_body_hash: args
-                    .get("expect_body_hash")
-                    .and_then(Json::as_str)
+                expect_body_hash: expect_body_hash
                     .map_or_else(|| lease.body_hash.clone(), str::to_owned),
-                expect_sig_hash: args
-                    .get("expect_sig_hash")
-                    .and_then(Json::as_str)
+                expect_sig_hash: expect_sig_hash
                     .map_or_else(|| lease.sig_hash.clone(), str::to_owned),
-                expect_file_hash: args
-                    .get("expect_file_hash")
-                    .and_then(Json::as_str)
+                expect_file_hash: expect_file_hash
                     .map_or_else(|| sidecar.file_hash.clone(), str::to_owned),
                 start_byte: None,
                 end_byte: None,
@@ -1093,11 +1179,10 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                     );
                 }
             };
-            let max_diagnostics = args
-                .get("max_diagnostics")
-                .and_then(Json::as_i64)
-                .and_then(|v| usize::try_from(v).ok())
-                .unwrap_or(cas::DEFAULT_MAX_DIAGNOSTICS);
+            let max_diagnostics = match opt_nonneg_usize_arg(args, "max_diagnostics") {
+                Ok(v) => v.unwrap_or(cas::DEFAULT_MAX_DIAGNOSTICS),
+                Err(e) => return tool_text_result(&e, true),
+            };
             let src = match read_regular_utf8_capped(Path::new(file), MAX_MCP_SOURCE_BYTES) {
                 Ok(s) => s,
                 Err(e) => return tool_text_result(&format!("Failed reading '{file}': {e}"), true),
@@ -1150,7 +1235,10 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
             let Some(file) = args.get("file").and_then(Json::as_str) else {
                 return tool_text_result("Missing required string argument 'file'.", true);
             };
-            let dry_run = args.get("dry_run").and_then(Json::as_bool).unwrap_or(false);
+            let dry_run = match opt_bool_arg(args, "dry_run") {
+                Ok(v) => v.unwrap_or(false),
+                Err(e) => return tool_text_result(&e, true),
+            };
             let src = match read_regular_utf8_capped(Path::new(file), MAX_MCP_SOURCE_BYTES) {
                 Ok(s) => s,
                 Err(e) => return tool_text_result(&format!("Failed reading '{file}': {e}"), true),
@@ -1195,21 +1283,38 @@ fn handle_request(req: &Json, default_cache_dir: &Path) -> Option<Json> {
             "Invalid Request: expected JSON object.",
         ));
     }
-    let id = req.get("id").cloned();
-
-    // Notifications omit `id` and expect no reply.
-    let id = id?;
+    let id = match req.get("id") {
+        None => None,
+        Some(v @ (Json::Null | Json::Number(_) | Json::Str(_))) => Some(v.clone()),
+        Some(_) => {
+            return Some(jsonrpc_err(
+                Json::Null,
+                -32600,
+                "Invalid Request: 'id' must be a string, number, or null.",
+            ));
+        }
+    };
+    if req.get("jsonrpc").and_then(Json::as_str) != Some("2.0") {
+        return Some(jsonrpc_err(
+            id.unwrap_or(Json::Null),
+            -32600,
+            "Invalid Request: 'jsonrpc' must be \"2.0\".",
+        ));
+    }
     let Some(method) = req
         .get("method")
         .and_then(Json::as_str)
         .filter(|m| !m.is_empty())
     else {
         return Some(jsonrpc_err(
-            id,
+            id.unwrap_or(Json::Null),
             -32600,
             "Invalid Request: missing string 'method'.",
         ));
     };
+
+    // Notifications omit `id` and expect no reply.
+    let id = id?;
 
     let resp = match method {
         "initialize" => jsonrpc_ok(
@@ -1229,13 +1334,26 @@ fn handle_request(req: &Json, default_cache_dir: &Path) -> Option<Json> {
         "ping" => jsonrpc_ok(id, Json::obj([])),
         "tools/list" => jsonrpc_ok(id, tools_list_payload()),
         "tools/call" => {
-            let params = req.get("params");
-            let tool_name = params
-                .and_then(|p| p.get("name"))
+            let Some(params @ Json::Object(_)) = req.get("params") else {
+                return Some(jsonrpc_err(
+                    id,
+                    -32602,
+                    "Invalid params: expected JSON object.",
+                ));
+            };
+            let Some(tool_name) = params
+                .get("name")
                 .and_then(Json::as_str)
-                .unwrap_or("");
+                .filter(|n| !n.is_empty())
+            else {
+                return Some(jsonrpc_err(
+                    id,
+                    -32602,
+                    "Invalid params: missing non-empty string 'name'.",
+                ));
+            };
             let empty_args = Json::obj([]);
-            let args = match params.and_then(|p| p.get("arguments")) {
+            let args = match params.get("arguments") {
                 None => &empty_args,
                 Some(v @ Json::Object(_)) => v,
                 Some(_) => {
@@ -1503,30 +1621,170 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let dir = unique_dir("symlink");
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let outside = dir.join("outside.sn");
+        let real_dir = dir.join("real");
+        let nested_dir = real_dir.join("nested");
+        fs::create_dir_all(&nested_dir).map_err(|e| e.to_string())?;
+        let outside = real_dir.join("outside.sn");
+        let nested_outside = nested_dir.join("outside.sn");
         let orig = "pub fn demo(x: U32) -> U32 ! {} { let mut y: U32 = x + 1; y }\n";
         fs::write(&outside, orig).map_err(|e| e.to_string())?;
-        let link = dir.join("link.sn");
+        fs::write(&nested_outside, orig).map_err(|e| e.to_string())?;
+        let link = real_dir.join("link.sn");
         symlink(&outside, &link).map_err(|e| e.to_string())?;
-        let link_json = to_json_string(&Json::s(link.display().to_string()));
+        let link_dir = dir.join("link_dir");
+        symlink(&real_dir, &link_dir).map_err(|e| e.to_string())?;
 
-        let check_req = format!(
-            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_check\",\"arguments\":{{\"file\":{link_json}}}}}}}\n"
-        );
-        let check_out = run_stdio(&check_req, &dir)?;
-        assert!(check_out.contains("\"isError\":true"), "got: {check_out}");
-        assert!(check_out.contains("symlink"), "got: {check_out}");
+        for path in [
+            link,
+            link_dir.join("outside.sn"),
+            link_dir.join("nested/outside.sn"),
+        ] {
+            let path_json = to_json_string(&Json::s(path.display().to_string()));
+            let check_req = format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_check\",\"arguments\":{{\"file\":{path_json}}}}}}}\n"
+            );
+            let check_out = run_stdio(&check_req, &dir)?;
+            assert!(check_out.contains("\"isError\":true"), "got: {check_out}");
+            assert!(check_out.contains("symlink"), "got: {check_out}");
 
-        let fix_req = format!(
-            "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":{link_json},\"dry_run\":false}}}}}}\n"
-        );
-        let fix_out = run_stdio(&fix_req, &dir)?;
-        assert!(fix_out.contains("\"isError\":true"), "got: {fix_out}");
+            let fix_req = format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":{path_json},\"dry_run\":false}}}}}}\n"
+            );
+            let fix_out = run_stdio(&fix_req, &dir)?;
+            assert!(fix_out.contains("\"isError\":true"), "got: {fix_out}");
+        }
         assert_eq!(
             fs::read_to_string(&outside).map_err(|e| e.to_string())?,
             orig
         );
+        assert_eq!(
+            fs::read_to_string(&nested_outside).map_err(|e| e.to_string())?,
+            orig
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_escapes_del_c1_bidi_and_unicode_tags_in_responses() -> Result<(), String> {
+        let dir = unique_dir("invisible");
+        let payload = "a\u{007F}b\u{0085}c\u{202E}d\u{2028}e\u{E0001}f";
+        let encoded = to_json_string(&Json::s(payload));
+        assert!(encoded.contains("\\u007f"), "got: {encoded}");
+        assert!(encoded.contains("\\u0085"), "got: {encoded}");
+        assert!(encoded.contains("\\u202e"), "got: {encoded}");
+        assert!(encoded.contains("\\u2028"), "got: {encoded}");
+        assert!(encoded.contains("\\udb40\\udc01"), "got: {encoded}");
+        assert!(!encoded.contains('\u{007F}'));
+        assert!(!encoded.contains('\u{0085}'));
+        assert!(!encoded.contains('\u{202E}'));
+        assert!(!encoded.contains('\u{2028}'));
+        assert!(!encoded.contains('\u{E0001}'));
+
+        let req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"{payload}\",\"arguments\":{{}}}}}}\n"
+        );
+        let out = run_stdio(&req, &dir)?;
+        assert!(!out.contains('\u{202E}'), "raw BiDi in output: {out}");
+        assert!(!out.contains('\u{E0001}'), "raw Tag in output: {out}");
+        assert!(out.contains("\\u202e"), "missing escaped BiDi: {out}");
+        assert!(out.contains("\\udb40\\udc01"), "missing escaped Tag: {out}");
+
+        let rocket = parse_json("\"\\ud83d\\ude80\"")?;
+        assert_eq!(rocket.as_str(), Some("🚀"));
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_rejects_duplicate_keys_invalid_headers_and_bad_jsonrpc_envelopes() -> Result<(), String>
+    {
+        let dir = unique_dir("envelopes");
+        assert!(parse_json("{\"a\":1,\"a\":2}").is_err());
+
+        for bad_hdr in [
+            "NoColonHere\r\n\r\n{}",
+            "Bad Name: 1\r\nContent-Length: 2\r\n\r\n{}",
+            "Content-Length: +2\r\n\r\n{}",
+        ] {
+            let mut cursor = Cursor::new(bad_hdr.as_bytes());
+            assert!(
+                read_message(&mut cursor).is_err(),
+                "expected error for header: {bad_hdr:?}"
+            );
+        }
+
+        let bad_ver = run_stdio("{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"ping\"}\n", &dir)?;
+        assert!(bad_ver.contains("-32600"), "got: {bad_ver}");
+
+        let missing_ver = run_stdio("{\"id\":1,\"method\":\"ping\"}\n", &dir)?;
+        assert!(missing_ver.contains("-32600"), "got: {missing_ver}");
+
+        let bad_id_bool = run_stdio(
+            "{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"ping\"}\n",
+            &dir,
+        )?;
+        assert!(bad_id_bool.contains("-32600"), "got: {bad_id_bool}");
+
+        let bad_id_obj = run_stdio(
+            "{\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"ping\"}\n",
+            &dir,
+        )?;
+        assert!(bad_id_obj.contains("-32600"), "got: {bad_id_obj}");
+
+        let bad_params = run_stdio(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":[]}\n",
+            &dir,
+        )?;
+        assert!(bad_params.contains("-32602"), "got: {bad_params}");
+
+        let missing_name = run_stdio(
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{}}\n",
+            &dir,
+        )?;
+        assert!(missing_name.contains("-32602"), "got: {missing_name}");
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_fails_closed_on_mistyped_and_negative_tool_arguments() -> Result<(), String> {
+        let dir = unique_dir("typed-args");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let file = dir.join("fixme.sn");
+        let orig = "pub fn demo(x: U32) -> U32 ! {} { let mut y: U32 = x + 1; y }\n";
+        fs::write(&file, orig).map_err(|e| e.to_string())?;
+        let file_json = to_json_string(&Json::s(file.display().to_string()));
+
+        let bad_calls = [
+            format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":{file_json},\"dry_run\":\"true\"}}}}}}\n"
+            ),
+            format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_check\",\"arguments\":{{\"file\":{file_json},\"max_diagnostics\":-1}}}}}}\n"
+            ),
+            format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_cas_index\",\"arguments\":{{\"file\":{file_json},\"epoch\":-1}}}}}}\n"
+            ),
+            format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_cas_index\",\"arguments\":{{\"file\":{file_json},\"cache_dir\":7}}}}}}\n"
+            ),
+            format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_cas_patch\",\"arguments\":{{\"file\":{file_json},\"handle\":\"@fn:0\",\"new_content\":\"x\",\"lock_contracts\":\"false\"}}}}}}\n"
+            ),
+            format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_repo_map\",\"arguments\":{{\"path\":{file_json},\"seeds\":[123]}}}}}}\n"
+            ),
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"shulni_stdlib_index\",\"arguments\":{\"max_tokens\":\"abc\"}}}\n".to_owned(),
+        ];
+
+        for req in bad_calls {
+            let out = run_stdio(&req, &dir)?;
+            assert!(
+                out.contains("\"isError\":true"),
+                "expected isError=true for {req}: got {out}"
+            );
+        }
+        assert_eq!(fs::read_to_string(&file).map_err(|e| e.to_string())?, orig);
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
