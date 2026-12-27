@@ -500,6 +500,17 @@ impl<W: WorldPack> RunnerGame<W> {
         let base_y = self.player_y + bob;
         let torso_y = base_y + if rolling { 0.56 } else { 1.12 };
         let pitch = if rolling { -1.15 } else { 0.16 };
+        let support_y = self.support_height(self.lane);
+        let jump_h = (self.player_y - support_y).max(0.0);
+        let sh_s = (0.72 - jump_h * 0.10).clamp(0.32, 0.72);
+        let sh_d = (0.76 - jump_h * 0.14).clamp(0.24, 0.76);
+        out.push(InstanceDraw::contact_shadow(
+            [self.lane_x, support_y + 0.018, 0.0],
+            sh_s,
+            sh_s,
+            [0.18, 0.21, 0.25],
+            sh_d,
+        ));
 
         // 12-bone articulated industrial exo-courier: pelvis, torso, head, visor,
         // L/R shoulders, L/R forearms, L/R thighs, L/R calves.
@@ -563,10 +574,53 @@ impl<W: WorldPack> RunnerGame<W> {
             1.65,
             MAT_ENERGY,
         ));
-        // Arms (upper + lower pairs).
+        // Armored thruster backpack + dual glowing jets.
+        out.push(InstanceDraw::with_mat(
+            MeshId::BevelCube,
+            Mat4::trrs(
+                [self.lane_x, torso_y + 0.02, 0.26],
+                0.0,
+                pitch,
+                bank,
+                [0.42, 0.44, 0.22],
+            ),
+            armor,
+            0.06,
+            MAT_BRUSHED_STEEL,
+        ));
+        for side in [-0.12_f32, 0.12_f32] {
+            out.push(InstanceDraw::with_mat(
+                MeshId::Orb,
+                Mat4::trs(
+                    [self.lane_x + side, torso_y - 0.18, 0.34],
+                    [0.10, 0.14, 0.10],
+                ),
+                visor,
+                if !self.grounded || self.board_t > 0.0 {
+                    2.2
+                } else {
+                    1.1
+                },
+                MAT_ENERGY,
+            ));
+        }
+        // Shoulder pauldrons + arms (upper + lower pairs).
         for (side, sgn) in [(-1.0f32, 1.0f32), (1.0, -1.0)] {
             let sw = stride * sgn * 0.72;
             let sx = self.lane_x + side * 0.36;
+            out.push(InstanceDraw::with_mat(
+                MeshId::Orb,
+                Mat4::trrs(
+                    [sx, torso_y + 0.24, 0.0],
+                    0.0,
+                    pitch,
+                    bank,
+                    [0.24, 0.14, 0.24],
+                ),
+                [0.86, 0.90, 0.96],
+                0.06,
+                MAT_CHROME,
+            ));
             out.push(InstanceDraw::with_mat(
                 MeshId::CapsuleLimb,
                 Mat4::trrs(
@@ -618,6 +672,19 @@ impl<W: WorldPack> RunnerGame<W> {
                 armor,
                 0.05,
                 MAT_BRUSHED_STEEL,
+            ));
+            out.push(InstanceDraw::with_mat(
+                MeshId::BevelCube,
+                Mat4::trrs(
+                    [lx, (ly - 0.50).max(0.08), sw * 0.28 - 0.06],
+                    0.0,
+                    0.0,
+                    0.0,
+                    [0.20, 0.12, 0.34],
+                ),
+                [0.10, 0.12, 0.16],
+                0.04,
+                MAT_CARBON,
             ));
         }
         // 4-segment Verlet trailing scarf.
@@ -1142,6 +1209,23 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                     };
                     frame.mat_trs(mesh, [x, 0.0, ob.z], [1.0; 3], col, em, mat);
                     if ob.kind == ObstacleKind::Train {
+                        frame.instances.push(InstanceDraw::contact_shadow(
+                            [x, 0.018, ob.z],
+                            1.15,
+                            4.3,
+                            [0.18, 0.21, 0.25],
+                            0.78,
+                        ));
+                        for wx in [-1.03_f32, 1.03_f32] {
+                            frame.mat_trs(
+                                MeshId::Rail,
+                                [x + wx, 1.65, ob.z],
+                                [0.22, 0.38, 0.84],
+                                [1.0, 0.88, 0.62],
+                                0.65,
+                                MAT_ENERGY,
+                            );
+                        }
                         for hx in [-0.46_f32, 0.46_f32] {
                             frame.mat_trs(
                                 MeshId::Orb,

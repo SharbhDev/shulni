@@ -106,6 +106,7 @@ pub struct BreakerGame<W: WorldPack> {
     pub capsules: Vec<Capsule>,
     pub bolts: Vec<LaserBolt>,
     pub particles: Vec<(Vec3, Vec3, f32, [f32; 3])>,
+    rings: Vec<([f32; 2], f32, [f32; 3])>,
     pub cvd_safe: bool,
     pub reduced_motion: bool,
     pub time_s: f32,
@@ -143,6 +144,7 @@ impl<W: WorldPack> BreakerGame<W> {
             capsules: Vec::with_capacity(12),
             bolts: Vec::with_capacity(16),
             particles: Vec::with_capacity(128),
+            rings: Vec::with_capacity(16),
             cvd_safe: options & OPT_CVD_SAFE != 0,
             reduced_motion: options & OPT_REDUCED_MOTION != 0,
             time_s: 0.0,
@@ -344,6 +346,9 @@ impl<W: WorldPack> BreakerGame<W> {
         self.combo = (self.combo + 1).min(12);
         self.score += 100 + i64::from(self.combo) * 15;
         self.emit_burst(bx, by, rgb, 6);
+        if !self.reduced_motion && self.rings.len() < 16 {
+            self.rings.push(([bx, by], 0.0, rgb));
+        }
         audio.push(AudioCue::GemMatch as u8);
         self.maybe_drop_capsule(bx, by);
 
@@ -675,6 +680,10 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
             p.2 -= dt_s;
         }
         self.particles.retain(|p| p.2 > 0.0);
+        self.rings.retain_mut(|r| {
+            r.1 += dt_s;
+            r.1 < 0.36
+        });
 
         if self.remaining_destructible() == 0 {
             self.victory = true;
@@ -826,6 +835,14 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
             if self.magnet_t > 0.0 { 0.58 } else { 0.12 },
             MAT_BRUSHED_STEEL,
         );
+        frame.mat_trs(
+            MeshId::BevelCube,
+            [self.paddle_x, PADDLE_Y, 0.47],
+            [self.paddle_half_w * 1.68, PADDLE_HALF_H * 0.62, 0.06],
+            rail_col,
+            0.95 + (self.time_s * 5.0).sin().abs() * 0.55,
+            MAT_ENERGY,
+        );
         if self.laser_t > 0.0 {
             let off = (self.paddle_half_w - 0.18).max(0.25);
             for side in [-1.0f32, 1.0] {
@@ -900,6 +917,15 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
                 (p.2 * 0.38).max(0.05),
                 p.3,
                 1.65,
+            ));
+        }
+        for r in &self.rings {
+            let t = r.1 / 0.36;
+            frame.particles.push(ParticleDraw::ring(
+                Vec3::new(r.0[0], r.0[1], 0.32),
+                0.38 + t * 1.25,
+                r.2,
+                (1.0 - t) * 1.5,
             ));
         }
     }

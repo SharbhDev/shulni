@@ -92,6 +92,7 @@ pub struct StarGame<W: WorldPack> {
     rocks: Vec<Rock>,
     cores: Vec<CoreOrb>,
     particles: Vec<(Vec3, Vec3, f32, [f32; 3])>,
+    rings: Vec<(Vec3, f32, [f32; 3])>,
     started: bool,
     last_actions: u32,
     flash_t: f32,
@@ -142,6 +143,7 @@ impl<W: WorldPack> StarGame<W> {
             rocks: Vec::with_capacity(32),
             cores: Vec::with_capacity(12),
             particles: Vec::with_capacity(MAX_PARTICLES),
+            rings: Vec::with_capacity(16),
             started: false,
             last_actions: 0,
             flash_t: 0.0,
@@ -361,7 +363,11 @@ impl<W: WorldPack> StarGame<W> {
         self.energy = (self.energy + if kind == 3 { 12.0 } else { 6.0 }).min(100.0);
         self.kills_in_wave += 1;
         let pal = self.world.match3_gem_palette(self.cvd_safe);
-        self.spawn_burst(Vec3::new(x, y, z), pal[usize::from(kind) % 6], 8);
+        let burst_col = pal[usize::from(kind) % 6];
+        self.spawn_burst(Vec3::new(x, y, z), burst_col, 8);
+        if !self.reduced_motion && self.rings.len() < 16 {
+            self.rings.push((Vec3::new(x, y, z), 0.0, burst_col));
+        }
         if self.rng.next_f32() > 0.62 && self.cores.len() < 6 {
             self.cores.push(CoreOrb { x, y, z, rot: 0.0 });
         }
@@ -596,6 +602,13 @@ impl<W: WorldPack> FlagshipGame for StarGame<W> {
                     [1.0, 0.80, 0.22],
                     18,
                 );
+                if !self.reduced_motion && self.rings.len() < 16 {
+                    self.rings.push((
+                        Vec3::new(self.boss_x, self.boss_y, self.boss_z),
+                        0.0,
+                        [1.0, 0.56, 0.18],
+                    ));
+                }
                 audio.push(AudioCue::StageClear as u8);
                 if self.wave >= MAX_WAVES {
                     self.victory = true;
@@ -657,6 +670,10 @@ impl<W: WorldPack> FlagshipGame for StarGame<W> {
             p.0 = p.0.add(p.1.scale(dt));
             p.2 -= dt;
             p.2 > 0.0
+        });
+        self.rings.retain_mut(|r| {
+            r.1 += dt;
+            r.1 < 0.45
         });
     }
 
@@ -789,6 +806,21 @@ impl<W: WorldPack> FlagshipGame for StarGame<W> {
                 2.0,
             ));
         }
+        let muzzle_em = if self.fire_cd > 0.08 { 2.4 } else { 0.85 };
+        for side in [-1.42_f32, 1.42_f32] {
+            frame.mat_trs(
+                MeshId::Orb,
+                [
+                    self.ship_x + side * roll.cos(),
+                    self.ship_y + side * roll.sin(),
+                    SHIP_Z + 0.08,
+                ],
+                [if self.fire_cd > 0.08 { 0.22 } else { 0.12 }; 3],
+                accent,
+                muzzle_em,
+                MAT_ENERGY,
+            );
+        }
         if self.roll_t > 0.0 {
             frame.particles.push(ParticleDraw::ring(
                 Vec3::new(self.ship_x, self.ship_y, SHIP_Z),
@@ -845,6 +877,16 @@ impl<W: WorldPack> FlagshipGame for StarGame<W> {
                     1.65,
                     MAT_ENERGY,
                 );
+                for es in [-0.26_f32, 0.26_f32] {
+                    frame.mat_trs(
+                        MeshId::Orb,
+                        [r.x + es, r.y, r.z + 0.56],
+                        [0.18; 3],
+                        [1.0, 0.42, 0.18],
+                        1.9,
+                        MAT_ENERGY,
+                    );
+                }
             } else {
                 let mesh = match r.kind {
                     1 => MeshId::HexPrismGem,
@@ -860,6 +902,15 @@ impl<W: WorldPack> FlagshipGame for StarGame<W> {
                     0.90,
                 );
             }
+        }
+        for r in &self.rings {
+            let t = r.1 / 0.45;
+            frame.particles.push(ParticleDraw::ring(
+                r.0,
+                0.55 + t * 2.4,
+                r.2,
+                (1.0 - t) * 1.9,
+            ));
         }
 
         for c in &self.cores {

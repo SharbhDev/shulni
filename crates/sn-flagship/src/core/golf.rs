@@ -6,11 +6,11 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_CHROME, MAT_FELT, MAT_LACQUER, MAT_WOOD, ParticleDraw, SceneFrame,
-    pack_header_flags,
+    HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CHROME, MAT_FELT, MAT_GOLF_BALL, MAT_LACQUER,
+    MAT_WOOD, ParticleDraw, SceneFrame, pack_header_flags,
 };
 use crate::core::sim::{FlagshipGame, GolfMutator, WorldPack};
-use core::f32::consts::FRAC_PI_2;
+use core::f32::consts::{FRAC_PI_2, TAU};
 
 const GX: f32 = 7.6;
 const GZ: f32 = 4.6;
@@ -177,6 +177,9 @@ pub struct GolfGame<W: WorldPack> {
     bz: f32,
     vx: f32,
     vz: f32,
+    roll_x: f32,
+    roll_z: f32,
+    swing_t: f32,
     aim_yaw: f32,
     power: f32,
     strokes: i32,
@@ -214,6 +217,9 @@ impl<W: WorldPack> GolfGame<W> {
             bz: def.sz,
             vx: 0.0,
             vz: 0.0,
+            roll_x: 0.0,
+            roll_z: 0.0,
+            swing_t: 0.0,
             aim_yaw: (def.hx - def.sx).atan2(def.hz - def.sz),
             power: 0.68,
             strokes: 0,
@@ -269,6 +275,9 @@ impl<W: WorldPack> GolfGame<W> {
         self.bz = self.def.sz;
         self.vx = 0.0;
         self.vz = 0.0;
+        self.roll_x = 0.0;
+        self.roll_z = 0.0;
+        self.swing_t = 0.0;
         self.strokes = 0;
         self.boost_used = false;
         self.portal_cd = 0.0;
@@ -321,6 +330,8 @@ impl<W: WorldPack> GolfGame<W> {
         for _ in 0..sub {
             self.bx += self.vx * hdt;
             self.bz += self.vz * hdt;
+            self.roll_x = (self.roll_x + (self.vz * hdt) / BALL_R).rem_euclid(TAU);
+            self.roll_z = (self.roll_z - (self.vx * hdt) / BALL_R).rem_euclid(TAU);
             self.vx *= drag;
             self.vz *= drag;
 
@@ -477,6 +488,7 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
         let dt = dt_s.min(0.05);
         self.time_s += dt;
         self.flash_t = (self.flash_t - dt).max(0.0);
+        self.swing_t = (self.swing_t - dt).max(0.0);
         self.portal_cd = (self.portal_cd - dt).max(0.0);
 
         if self.hole_wait > 0.0 {
@@ -530,6 +542,7 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
                 let spd = 4.5 + self.power * 13.5;
                 self.vx = self.aim_yaw.sin() * spd;
                 self.vz = self.aim_yaw.cos() * spd;
+                self.swing_t = 0.28;
                 self.strokes += 1;
                 self.spawn_sparks(self.bx, self.bz, [1.0, 1.0, 1.0], 6);
                 self.caption = "Putt away!";
@@ -761,14 +774,52 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
         }
 
         if self.hole_wait <= 0.0 {
-            frame.mat_trs(
+            frame.instances.push(InstanceDraw::contact_shadow(
+                [self.bx, -0.036, self.bz],
+                BALL_R * 1.38,
+                BALL_R * 1.38,
+                turf,
+                0.74,
+            ));
+            frame.mat_trrs(
                 MeshId::Orb,
                 [self.bx, BALL_R + 0.02, self.bz],
+                [0.0, self.roll_x, self.roll_z],
                 [BALL_R * 1.06; 3],
                 [0.98, 0.98, 1.0],
                 0.04,
-                MAT_LACQUER,
+                MAT_GOLF_BALL,
             );
+            if self.ball_speed() < 0.08 || self.swing_t > 0.0 {
+                let (dx, dz) = (self.aim_yaw.sin(), self.aim_yaw.cos());
+                let back = if self.swing_t > 0.0 {
+                    -0.45 + (1.0 - self.swing_t / 0.28) * 0.95
+                } else {
+                    -0.30 - self.power * 0.45
+                };
+                let px = self.bx + dx * back;
+                let pz = self.bz + dz * back;
+                frame.mat_trrs(
+                    MeshId::BevelCube,
+                    [px, BALL_R + 0.04, pz],
+                    [self.aim_yaw, 0.0, 0.0],
+                    [0.52, 0.18, 0.12],
+                    [0.86, 0.90, 0.96],
+                    0.05,
+                    MAT_CHROME,
+                );
+                let sx = dz * 0.22;
+                let sz = -dx * 0.22;
+                frame.mat_trrs(
+                    MeshId::CapsuleLimb,
+                    [px + sx, BALL_R + 0.86, pz + sz],
+                    [self.aim_yaw, 0.0, 0.18],
+                    [0.07, 1.65, 0.07],
+                    [0.72, 0.76, 0.82],
+                    0.02,
+                    MAT_BRUSHED_STEEL,
+                );
+            }
         } else {
             frame.particles.push(ParticleDraw::ring(
                 Vec3::new(self.def.hx, 0.20, self.def.hz),

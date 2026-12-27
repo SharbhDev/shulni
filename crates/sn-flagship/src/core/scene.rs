@@ -5,7 +5,8 @@ use crate::core::protocol::MeshId;
 
 // PBR material presets: [metallic, roughness, clearcoat, pattern_id].
 // Pattern IDs: 0=Clean/Lacquer/Chrome, 1=WetAsphalt, 2=BrushedSteel, 3=Felt/Turf,
-// 4=VarnishedWood, 5=CarbonFiber, 6=AnimatedEnergy.
+// 4=VarnishedWood, 5=CarbonFiber, 6=AnimatedEnergy, 7=SolidBall, 8=StripeBall,
+// 9=GolfBall, 10=ContactShadow.
 pub const MAT_DEFAULT: [f32; 4] = [0.22, 0.36, 0.12, 0.0];
 pub const MAT_LACQUER: [f32; 4] = [0.05, 0.08, 1.0, 0.0];
 pub const MAT_CHROME: [f32; 4] = [0.98, 0.07, 0.35, 0.0];
@@ -15,6 +16,10 @@ pub const MAT_FELT: [f32; 4] = [0.0, 0.88, 0.0, 3.0];
 pub const MAT_WOOD: [f32; 4] = [0.02, 0.30, 0.70, 4.0];
 pub const MAT_CARBON: [f32; 4] = [0.24, 0.28, 0.55, 5.0];
 pub const MAT_ENERGY: [f32; 4] = [0.0, 0.12, 0.0, 6.0];
+pub const MAT_BALL_SOLID: [f32; 4] = [0.04, 0.07, 1.0, 7.0];
+pub const MAT_BALL_STRIPE: [f32; 4] = [0.04, 0.07, 1.0, 8.0];
+pub const MAT_GOLF_BALL: [f32; 4] = [0.02, 0.16, 0.88, 9.0];
+pub const MAT_CONTACT_SHADOW: [f32; 4] = [0.0, 0.96, 0.0, 10.0];
 
 /// Packed 96-byte instanced draw payload (model matrix + PBR color/emissive + material).
 #[derive(Debug, Clone, Copy)]
@@ -55,6 +60,23 @@ impl InstanceDraw {
     pub const fn mat(mut self, mat: [f32; 4]) -> Self {
         self.mat = mat;
         self
+    }
+
+    /// Flat soft radial contact shadow disc (rendered via `MeshId::Orb` with `pid == 10`).
+    pub fn contact_shadow(
+        pos: [f32; 3],
+        rx: f32,
+        rz: f32,
+        floor_rgb: [f32; 3],
+        darkness: f32,
+    ) -> Self {
+        Self::with_mat(
+            MeshId::Orb,
+            Mat4::trs(pos, [rx, 0.012, rz]),
+            floor_rgb,
+            darkness.clamp(0.15, 0.90),
+            MAT_CONTACT_SHADOW,
+        )
     }
 
     pub fn pack_96(&self) -> [f32; 24] {

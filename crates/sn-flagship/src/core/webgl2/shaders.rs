@@ -260,6 +260,35 @@ void main(){
   }else if(pid==6){
     float pl=0.65+0.35*sin(vW.z*4.5-uTime*7.5+vW.x*2.0);
     em*=pl*1.45;
+  }else if(pid==7){
+    vec2 md=vec2(fract(vUv.x*2.0)-0.5,(vUv.y-0.5)*1.55);
+    float r=length(md);
+    float spot=1.0-smoothstep(0.125,0.145,r);
+    float dotC=1.0-smoothstep(0.040,0.055,r);
+    base=mix(base,vec3(0.96,0.95,0.90),spot);
+    base=mix(base,vec3(0.08,0.09,0.12),dotC*0.85);
+  }else if(pid==8){
+    float band=1.0-smoothstep(0.19,0.22,abs(vUv.y-0.5));
+    base=mix(vec3(0.96,0.95,0.90),base,band);
+    vec2 md=vec2(fract(vUv.x*2.0)-0.5,(vUv.y-0.5)*1.55);
+    float r=length(md);
+    float spot=1.0-smoothstep(0.125,0.145,r);
+    float dotC=1.0-smoothstep(0.040,0.055,r);
+    base=mix(base,vec3(0.96,0.95,0.90),spot);
+    base=mix(base,vec3(0.08,0.09,0.12),dotC*0.85);
+  }else if(pid==9){
+    vec2 dg=fract(vec2(vUv.x*24.0,vUv.y*12.0))-0.5;
+    float dm=1.0-smoothstep(0.14,0.34,length(dg));
+    float eq=1.0-smoothstep(0.014,0.026,abs(vUv.y-0.5));
+    N=normalize(N+vec3(dg.x,0.0,dg.y)*0.22*dm);
+    base=mix(base*(1.0-dm*0.09),vec3(0.14,0.20,0.30),eq*0.82);
+    rough=mix(rough,0.28,dm*0.5);
+  }else if(pid==10){
+    float rad=clamp(sin(clamp(vUv.y,0.0,0.5)*3.14159),0.0,1.0);
+    float dark=clamp(em,0.0,0.90)*(1.0-smoothstep(0.10,0.98,rad));
+    base*=1.0-dark;
+    N=vec3(0.0,1.0,0.0);
+    em=0.0;
   }
   vec3 F0=mix(vec3(0.04),base,metal);
   vec3 L=normalize(uLd);

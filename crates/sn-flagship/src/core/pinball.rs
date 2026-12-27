@@ -6,7 +6,8 @@ use crate::core::protocol::{
     OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_CARBON, MAT_CHROME, MAT_ENERGY, ParticleDraw, SceneFrame, pack_header_flags,
+    HudSnapshot, InstanceDraw, MAT_CARBON, MAT_CHROME, MAT_ENERGY, ParticleDraw, SceneFrame,
+    pack_header_flags,
 };
 use crate::core::sim::{FlagshipGame, PinballMutator, WorldPack};
 
@@ -1152,6 +1153,14 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
                 em,
                 MAT_ENERGY,
             );
+            if bm.flash > 0.02 && !self.reduced_motion {
+                frame.particles.push(ParticleDraw::ring(
+                    Vec3::new(bm.x, 0.24, bm.z),
+                    0.85 + (1.0 - bm.flash.min(1.0)) * 1.15,
+                    col,
+                    bm.flash * 1.8,
+                ));
+            }
             frame.gem_trrs(
                 MeshId::CutDiamond,
                 [bm.x, 0.38, bm.z],
@@ -1211,6 +1220,13 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
             } else {
                 [0.94, 0.97, 1.0]
             };
+            frame.instances.push(InstanceDraw::contact_shadow(
+                [b.x, -0.126, b.z],
+                0.30,
+                0.30,
+                [0.09, 0.12, 0.19],
+                0.76,
+            ));
             frame.mat_trs(
                 MeshId::Orb,
                 [b.x, 0.22, b.z],

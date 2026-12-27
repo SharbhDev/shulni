@@ -6,11 +6,11 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_ENERGY, MAT_LACQUER, MAT_WOOD, ParticleDraw, SceneFrame,
-    pack_header_flags, step_sparks,
+    HudSnapshot, InstanceDraw, MAT_BALL_STRIPE, MAT_BRUSHED_STEEL, MAT_ENERGY, MAT_LACQUER,
+    MAT_WOOD, ParticleDraw, SceneFrame, pack_header_flags, step_sparks,
 };
 use crate::core::sim::{BowlMutator, FlagshipGame, WorldPack};
-use core::f32::consts::FRAC_PI_2;
+use core::f32::consts::{FRAC_PI_2, TAU};
 
 type Spark = ([f32; 3], [f32; 3], f32, [f32; 3]);
 
@@ -46,6 +46,8 @@ pub struct BowlGame<W: WorldPack> {
     bz: f32,
     vx: f32,
     vz: f32,
+    roll_x: f32,
+    roll_z: f32,
     rolling: bool,
     in_gutter: bool,
     aim_x: f32,
@@ -132,6 +134,8 @@ impl<W: WorldPack> BowlGame<W> {
             bz: START_Z,
             vx: 0.0,
             vz: 0.0,
+            roll_x: 0.0,
+            roll_z: 0.0,
             rolling: false,
             in_gutter: false,
             aim_x: 0.0,
@@ -297,6 +301,8 @@ impl<W: WorldPack> BowlGame<W> {
         }
         self.bx += self.vx * dt;
         self.bz += self.vz * dt;
+        self.roll_x = (self.roll_x + (self.vz * dt) / BALL_R).rem_euclid(TAU);
+        self.roll_z = (self.roll_z - (self.vx * dt) / BALL_R).rem_euclid(TAU);
         self.vz *= 1.0 - (0.04 * dt);
 
         if !self.in_gutter && self.bz > HEADPIN_Z - 1.5 && self.bx.abs() > LANE_HW - BALL_R * 0.4 {
@@ -541,17 +547,25 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
             }
         }
 
-        // Bowling ball with lacquer clearcoat.
-        frame.mat_trs(
+        // Bowling ball with striped medallion + ground contact shadow.
+        frame.instances.push(InstanceDraw::contact_shadow(
+            [self.bx, -0.036, self.bz],
+            BALL_R * 1.38,
+            BALL_R * 1.38,
+            lane_rgb,
+            0.74,
+        ));
+        frame.mat_trrs(
             MeshId::Orb,
             [self.bx, BALL_R + 0.01, self.bz],
+            [0.0, self.roll_x, self.roll_z],
             [BALL_R; 3],
             ball_rgb,
-            0.48,
-            MAT_LACQUER,
+            0.16,
+            MAT_BALL_STRIPE,
         );
 
-        // 10 lacquer pins with neck collar rings + refractive headpin beacon.
+        // 10 lacquer pins with neck collar rings, contact shadows, + refractive headpin beacon.
         for p in &self.pins {
             if p.counted {
                 continue;
@@ -561,6 +575,13 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
             } else {
                 [0.96, 0.96, 0.98]
             };
+            frame.instances.push(InstanceDraw::contact_shadow(
+                [p.x, -0.036, p.z],
+                0.22,
+                0.22,
+                lane_rgb,
+                0.65,
+            ));
             frame.trrs(
                 MeshId::CapsuleLimb,
                 [p.x, 0.38, p.z],

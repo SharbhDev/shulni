@@ -24,13 +24,15 @@ if(!sc)return;
 const gid=+(sc.dataset.gameId||1),wasmUrl=sc.dataset.wasm||"",wasmSri=sc.dataset.wasmSri||"";
 const cv=$("fs-canvas"),root=$("fs-root");
 if(!cv||!root)return;
+cv.tabIndex=0;
 const gl=cv.getContext("webgl2",{{antialias:false,alpha:false,powerPreference:"high-performance"}});
 if(!gl){{const s=$("fs-status");if(s)s.textContent="WebGL2 unavailable on this browser.";return;}}
 const hasF=!!gl.getExtension("EXT_color_buffer_float");
 const hasL=!!gl.getExtension("OES_texture_float_linear");
 const useRgbm=(hasF&&hasL)?0:1;
 let ex=null,mem=null,act=0,opt=matchMedia("(prefers-reduced-motion:reduce)").matches?{OPT_REDUCED_MOTION}:0;
-let muted=false,ac=null,nBuf=null,raf=0,last=0,lost=false,running=false,bakeMs=0,dprCap=Math.min(devicePixelRatio||1,1.75),shSz=1024;
+let muted=false,ac=null,nBuf=null,raf=0,last=0,lost=false,running=false,starting=false,bakeMs=0,dprCap=Math.min(devicePixelRatio||1,1.75),shSz=1024;
+addEventListener("keydown",e=>{{if((starting||running)&&!(D.activeElement&&/INPUT|TEXTAREA|SELECT/.test(D.activeElement.tagName))&&(e.code==="Space"||e.key===" "||e.key==="ArrowUp"||e.key==="ArrowDown"||e.key==="ArrowLeft"||e.key==="ArrowRight"))e.preventDefault();}},{{capture:true}});
 let fSamples=[],selCell=null,dragStart=null,shareLine="",lastPtr=[0,0],cellSwap=[0,0,0,0],stageReq=0,padPrev=0,keysHeld=0;
 let progs=[],meshes=[],instBuf=null,fboSh=null,texSh=null,fboSc=null,texSc=null,depSc=null,fboCp=null,texCp=null,fboB0=null,texB0=null,fboB1=null,texB1=null;
 let texA=null,texN=null,texE=null,fullW=960,fullH=540,vA=0;
@@ -280,11 +282,12 @@ function towerCell(ev){{
 function queueSwap(a,b){{if(Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])===1){{cellSwap=[a[0],a[1],b[0],b[1]];act|={IN_SWAP};}}}}
 function bindInput(){{
   const kb=e=>{{
-    const k=e.key.toLowerCase();
+    if(D.activeElement&&/INPUT|TEXTAREA|SELECT/.test(D.activeElement.tagName))return;
+    const k=e.key.toLowerCase(),sp=k===" "||e.code==="Space";
     if(k==="arrowleft"||k==="a"||(gid===5&&k==="z")){{act|={IN_LEFT};keysHeld|={IN_LEFT};}}
     else if(k==="arrowright"||k==="d"||(gid===5&&k==="/")){{act|={IN_RIGHT};keysHeld|={IN_RIGHT};}}
     else if(k==="arrowup"||k==="w"){{act|={IN_JUMP};if(gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===13)keysHeld|={IN_JUMP};}}
-    else if(k===" "||k==="enter"){{const f=gid===4||gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===12?{IN_SWAP}:{IN_JUMP};act|=f;if(gid===5||gid===6||gid===7)keysHeld|=f;}}
+    else if(sp||k==="enter"){{const f=gid===4||gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===12?{IN_SWAP}:{IN_JUMP};act|=f;if(gid===5||gid===6||gid===7)keysHeld|=f;}}
     else if(k==="arrowdown"||k==="s"){{act|={IN_ROLL};if(gid===5||gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===12||gid===13)keysHeld|={IN_ROLL};}}
     else if(k==="b")act|={IN_BOARD};
     else if(gid===4&&(k==="1"||k==="2"||k==="3"||k==="4"))cellSwap[1]=+k;
@@ -294,16 +297,17 @@ function bindInput(){{
     e.preventDefault();
   }};
   const ku=e=>{{
-    const k=e.key.toLowerCase();
+    const k=e.key.toLowerCase(),sp=k===" "||e.code==="Space";
+    if(running&&sp)e.preventDefault();
     if(k==="arrowleft"||k==="a"||(gid===5&&k==="z"))keysHeld&=~{IN_LEFT};
     else if(k==="arrowright"||k==="d"||(gid===5&&k==="/"))keysHeld&=~{IN_RIGHT};
-    else if(gid===5&&(k===" "||k==="enter"))keysHeld&=~{IN_JUMP};
+    else if(gid===5&&(sp||k==="enter"))keysHeld&=~{IN_JUMP};
     else if(gid===5&&(k==="arrowdown"||k==="s"))keysHeld&=~{IN_ROLL};
     else if((gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===13)&&(k==="arrowup"||k==="w"))keysHeld&=~{IN_JUMP};
-    else if((gid===6||gid===7)&&(k===" "||k==="enter"))keysHeld&=~{IN_SWAP};
+    else if((gid===6||gid===7)&&(sp||k==="enter"))keysHeld&=~{IN_SWAP};
     else if((gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===12||gid===13)&&(k==="arrowdown"||k==="s"))keysHeld&=~{IN_ROLL};
   }};
-  addEventListener("keydown",kb);
+  addEventListener("keydown",kb,{{capture:true}});
   addEventListener("keyup",ku);
   addEventListener("blur",()=>{{keysHeld=0;}});
   cv.addEventListener("pointermove",e=>{{
@@ -312,6 +316,7 @@ function bindInput(){{
     else if(gid===4){{const tc=towerCell(e);if(tc)selCell=tc;}}
   }});
   cv.addEventListener("pointerdown",e=>{{
+    cv.focus({{preventScroll:true}});
     if(gid===3){{const r=cv.getBoundingClientRect();lastPtr=[((e.clientX-r.left)/Math.max(1,r.width))*2-1,1];act|={IN_JUMP};return;}}
     if(gid===7){{const r=cv.getBoundingClientRect();lastPtr=[((e.clientX-r.left)/Math.max(1,r.width))*2-1,((e.clientY-r.top)/Math.max(1,r.height))*2-1];act|={IN_SWAP};keysHeld|={IN_SWAP};return;}}
     if(gid===8||gid===9||gid===10||gid===11||gid===12||gid===13){{const r=cv.getBoundingClientRect();lastPtr=[((e.clientX-r.left)/Math.max(1,r.width))*2-1,((e.clientY-r.top)/Math.max(1,r.height))*2-1];act|={IN_SWAP};return;}}
@@ -356,9 +361,9 @@ async function start(){{
   ex=mod.instance.exports;mem=ex.memory;fit();
   const day=Math.floor(Date.now()/86400000);
   ex.flagship_init(gid,day,fullW,fullH,opt);
-  bindInput();running=true;last=0;raf=requestAnimationFrame(stepFrame);
+  bindInput();running=true;starting=false;last=0;raf=requestAnimationFrame(stepFrame);
 }}
-const btn=$("fs-start");if(btn)btn.addEventListener("click",()=>{{btn.classList.add("fs-hidden");start().catch(()=>{{const s=$("fs-status");if(s)s.textContent="Failed to initialize engine.";}});}});
+const btn=$("fs-start");if(btn)btn.addEventListener("click",()=>{{btn.classList.add("fs-hidden");btn.blur();cv.focus({{preventScroll:true}});starting=true;start().catch(()=>{{starting=false;const s=$("fs-status");if(s)s.textContent="Failed to initialize engine.";}});}});
 }})();
 "#
     )
@@ -375,5 +380,8 @@ mod tests {
         assert!(js.contains("if(32+audC+cmdB>len||hof+hsz>len)return;"));
         assert!(js.contains("/^sha(256|384|512)-[A-Za-z0-9+/=]+$/.test(wasmSri)"));
         assert!(js.contains("if(!res.ok)throw new Error(\"wasm fetch failed\");"));
+        assert!(js.contains("cv.tabIndex=0;"));
+        assert!(js.contains("e.code===\"Space\""));
+        assert!(js.contains("{capture:true}"));
     }
 }

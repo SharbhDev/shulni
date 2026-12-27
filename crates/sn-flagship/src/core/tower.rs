@@ -6,8 +6,8 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY,
-    ParticleDraw, SceneFrame, pack_header_flags,
+    HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
+    MAT_ENERGY, ParticleDraw, SceneFrame, pack_header_flags,
 };
 use crate::core::sim::{FlagshipGame, TowerMutator, WorldPack};
 
@@ -1127,6 +1127,13 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
             } else {
                 0.08
             };
+            frame.instances.push(InstanceDraw::contact_shadow(
+                [p.x, 0.162, p.z],
+                0.62,
+                0.62,
+                [0.13, 0.17, 0.25],
+                0.72,
+            ));
             frame.trrs(
                 MeshId::BevelCube,
                 [p.x, 0.08 + lv_h * 0.5, p.z],
@@ -1193,6 +1200,13 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
                 rgb
             };
             let rot = if mesh == MeshId::BevelCube { diag } else { 0.0 };
+            frame.instances.push(InstanceDraw::contact_shadow(
+                [e.pos.x, 0.015, e.pos.z],
+                0.40,
+                0.40,
+                [0.16, 0.38, 0.54],
+                0.68,
+            ));
             frame.trrs(
                 mesh,
                 e.pos.to_array(),
@@ -1201,6 +1215,14 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
                 draw_rgb,
                 em,
             );
+        }
+        if self.emp_flash > 0.05 && !self.reduced_motion {
+            frame.particles.push(ParticleDraw::ring(
+                Vec3::new(0.0, 0.18, 0.0),
+                1.6 + (1.0 - self.emp_flash.min(1.0)) * 5.2,
+                [0.24, 0.88, 1.0],
+                self.emp_flash * 1.5,
+            ));
         }
 
         for p in &self.projs {

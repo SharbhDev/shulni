@@ -6,15 +6,15 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY,
-    MAT_LACQUER, ParticleDraw, SceneFrame, pack_header_flags,
+    HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
+    MAT_ENERGY, MAT_LACQUER, ParticleDraw, SceneFrame, pack_header_flags,
 };
 use crate::core::sim::{DriftMutator, FlagshipGame, WorldPack};
 use core::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 const SEG_COUNT: usize = 72;
 const TRACK_HALF_W: f32 = 2.65;
-const CRAFT_HALF_W: f32 = 0.68;
+const CRAFT_HALF_W: f32 = 0.94;
 const MAX_LAPS: i32 = 3;
 const MAX_PARTICLES: usize = 64;
 const GATE_SEGS: [usize; 4] = [9, 27, 45, 63];
@@ -762,30 +762,65 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
 
         let visual_yaw = self.yaw + self.drift_yaw;
         let boost = self.boost_t > 0.0;
+        let car_s = 0.86_f32;
         let body_col = if boost {
             [1.0, 0.42, 0.14]
         } else {
             self.world.runner_train_color()
         };
+        let (sy, cy) = (visual_yaw.sin(), visual_yaw.cos());
+        let roll_ang = -self.drift_yaw * 0.22;
+        let pitch_ang = if boost { -0.05 } else { 0.0 };
+        frame.push_light([self.x, 0.45, self.z], 6.5, accent, 1.3);
+        frame.instances.push(InstanceDraw::with_mat(
+            MeshId::Orb,
+            Mat4::trrs(
+                [self.x, -0.046, self.z],
+                visual_yaw,
+                0.0,
+                0.0,
+                [1.05, 0.012, 1.65],
+            ),
+            [0.11, 0.14, 0.20],
+            0.78,
+            crate::core::scene::MAT_CONTACT_SHADOW,
+        ));
+        frame.mat_trrs(
+            MeshId::Rail,
+            [self.x, 0.08, self.z],
+            [visual_yaw, pitch_ang, roll_ang],
+            [0.52 * car_s, 0.08, (2.2 * car_s) / 8.4],
+            accent,
+            if boost { 1.45 } else { 0.95 },
+            MAT_ENERGY,
+        );
         frame.mat_trrs(
             MeshId::DriftCar,
             [self.x, 0.16, self.z],
-            [
-                visual_yaw,
-                if boost { -0.05 } else { 0.0 },
-                -self.drift_yaw * 0.22,
-            ],
-            [1.0; 3],
+            [visual_yaw, pitch_ang, roll_ang],
+            [car_s; 3],
             body_col,
             if boost { 0.35 } else { 0.04 },
             MAT_LACQUER,
         );
-        let (sy, cy) = (visual_yaw.sin(), visual_yaw.cos());
+        frame.gem_trrs(
+            MeshId::CutDiamond,
+            [
+                self.x - sy * 0.08 * car_s,
+                0.56 * car_s + 0.12,
+                self.z - cy * 0.08 * car_s,
+            ],
+            [visual_yaw, pitch_ang, roll_ang],
+            [0.48 * car_s, 0.16 * car_s, 0.72 * car_s],
+            accent,
+            0.94,
+        );
+        let spin_w = self.time_s * self.speed * 1.4;
         for (wx, wz) in [
-            (-0.84_f32, 0.98_f32),
-            (0.84, 0.98),
-            (-0.86, -0.96),
-            (0.86, -0.96),
+            (-0.84_f32 * car_s, 0.98_f32 * car_s),
+            (0.84 * car_s, 0.98 * car_s),
+            (-0.86 * car_s, -0.96 * car_s),
+            (0.86 * car_s, -0.96 * car_s),
         ] {
             let (px, pz) = (self.x + cy * wx + sy * wz, self.z - sy * wx + cy * wz);
             let steer = if wz > 0.0 {
@@ -795,43 +830,52 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
             };
             frame.mat_trrs(
                 MeshId::Ring,
-                [px, 0.28, pz],
-                [visual_yaw + steer, 0.0, FRAC_PI_2],
-                [0.46, 0.65, 0.46],
+                [px, 0.25, pz],
+                [visual_yaw + steer, spin_w, FRAC_PI_2],
+                [0.46 * car_s, 0.65 * car_s, 0.46 * car_s],
                 [0.06, 0.07, 0.09],
                 0.0,
                 MAT_CARBON,
             );
+            frame.mat_trrs(
+                MeshId::BevelCube,
+                [px, 0.25, pz],
+                [visual_yaw + steer, spin_w, 0.0],
+                [0.10 * car_s, 0.34 * car_s, 0.08 * car_s],
+                [0.86, 0.90, 0.96],
+                0.08,
+                MAT_CHROME,
+            );
             frame.mat_trs(
                 MeshId::Orb,
-                [px, 0.28, pz],
-                [0.24; 3],
+                [px, 0.25, pz],
+                [0.24 * car_s; 3],
                 [0.86, 0.90, 0.96],
                 0.05,
                 MAT_CHROME,
             );
         }
-        for side in [-0.56_f32, 0.56_f32] {
+        for side in [-0.56_f32 * car_s, 0.56_f32 * car_s] {
             frame.mat_trs(
                 MeshId::Orb,
                 [
-                    self.x + sy * 1.56 + cy * side,
-                    0.34,
-                    self.z + cy * 1.56 - sy * side,
+                    self.x + sy * 1.56 * car_s + cy * side,
+                    0.32,
+                    self.z + cy * 1.56 * car_s - sy * side,
                 ],
-                [0.18, 0.12, 0.12],
+                [0.18 * car_s, 0.12 * car_s, 0.12 * car_s],
                 [1.0, 0.96, 0.80],
                 2.2,
                 MAT_ENERGY,
             );
             let (bx, bz) = (
-                self.x - sy * 1.62 + cy * side * 0.72,
-                self.z - cy * 1.62 - sy * side * 0.72,
+                self.x - sy * 1.62 * car_s + cy * side * 0.72,
+                self.z - cy * 1.62 * car_s - sy * side * 0.72,
             );
             frame.mat_trs(
                 MeshId::Orb,
-                [bx, 0.34, bz],
-                [if boost { 0.28 } else { 0.16 }; 3],
+                [bx, 0.32, bz],
+                [if boost { 0.28 * car_s } else { 0.16 * car_s }; 3],
                 if boost {
                     [1.0, 0.65, 0.16]
                 } else {
@@ -840,10 +884,23 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
                 if boost { 2.4 } else { 1.4 },
                 MAT_ENERGY,
             );
+            if self.speed > 6.0 && !self.reduced_motion {
+                frame.particles.push(ParticleDraw::streak(
+                    Vec3::new(bx - sy * 0.12, 0.28, bz - cy * 0.12),
+                    Vec3::new(
+                        -sy * (if boost { 9.0 } else { 3.5 }),
+                        0.0,
+                        -cy * (if boost { 9.0 } else { 3.5 }),
+                    ),
+                    if boost { 0.18 } else { 0.09 },
+                    if boost { [1.0, 0.62, 0.18] } else { accent },
+                    if boost { 2.2 } else { 1.1 },
+                ));
+            }
         }
         if boost {
             frame.particles.push(ParticleDraw::ring(
-                Vec3::new(self.x - sy * 1.9, 0.34, self.z - cy * 1.9),
+                Vec3::new(self.x - sy * 1.9 * car_s, 0.34, self.z - cy * 1.9 * car_s),
                 0.85 + (self.time_s * 12.0).sin().abs() * 0.25,
                 [1.0, 0.58, 0.16],
                 1.6,
@@ -855,7 +912,7 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
             MeshId::DriftCar,
             [gx, 0.16, gz],
             [gyaw, 0.0, 0.0],
-            [0.95; 3],
+            [0.95 * car_s; 3],
             pal[4],
             0.88,
         );
