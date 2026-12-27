@@ -3353,6 +3353,7 @@ fn render_learn_hub(
     let turbo_href = resolver.href("/learn/turbo/");
     let starforge_href = resolver.href("/learn/starforge/");
     let slagputt_href = resolver.href("/learn/slagputt/");
+    let slagcue_href = resolver.href("/learn/slagcue/");
     s.push_str(&format!(
         "</div>\n\
 <section class=\"wave-f-proofs\" aria-label=\"Compiler Proof Receipts\">\n\
@@ -3391,7 +3392,9 @@ fn render_learn_hub(
 <div class=\"eyebrow\">VYUHA 3D SPACE RAIL-SHOOTER QUARTET</div>\
 <p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/vanguard/\" rel=\"noopener noreferrer\">Cyber Vanguard (Sharbh)</a> &middot; <a href=\"{starforge_href}\">Forge Nova (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/pulsar/\" rel=\"noopener noreferrer\">Prism Pulsar (Prangri)</a> &middot; <a href=\"https://mandrh.dev/play/sentinel/\" rel=\"noopener noreferrer\">Summit Sentinel (Mandrh)</a></p>\
 <div class=\"eyebrow\">VYUHA 3D MINI-GOLF QUARTET</div>\
-<p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/green/\" rel=\"noopener noreferrer\">Cyber Green (Sharbh)</a> &middot; <a href=\"{slagputt_href}\">Forge Putt (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/prismputt/\" rel=\"noopener noreferrer\">Prism Putt (Prangri)</a> &middot; <a href=\"https://mandrh.dev/play/green/\" rel=\"noopener noreferrer\">Summit Green (Mandrh)</a></p></div>\n\
+<p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/green/\" rel=\"noopener noreferrer\">Cyber Green (Sharbh)</a> &middot; <a href=\"{slagputt_href}\">Forge Putt (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/prismputt/\" rel=\"noopener noreferrer\">Prism Putt (Prangri)</a> &middot; <a href=\"https://mandrh.dev/play/green/\" rel=\"noopener noreferrer\">Summit Green (Mandrh)</a></p>\
+<div class=\"eyebrow\">VYUHA 3D BILLIARDS QUARTET</div>\
+<p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/billiards/\" rel=\"noopener noreferrer\">Cyber Cue (Sharbh)</a> &middot; <a href=\"{slagcue_href}\">Forge Cue (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/prismcue/\" rel=\"noopener noreferrer\">Prism Cue (Prangri)</a> &middot; <a href=\"https://mandrh.dev/play/cue/\" rel=\"noopener noreferrer\">Summit Cue (Mandrh)</a></p></div>\n\
 </section>\n",
     ));
     s
