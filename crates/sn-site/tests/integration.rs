@@ -467,6 +467,7 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
         for url in [
             "https://sharbh.dev/learn/play/",
             "https://prangri.dev/play/",
+            "https://mandrh.dev/play/",
         ] {
             assert!(html.contains(url), "{rel} missing {url}");
         }
@@ -483,6 +484,7 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
     for url in [
         "https://sharbh.dev/learn/play/",
         "https://prangri.dev/play/",
+        "https://mandrh.dev/play/",
         "https://mandrh.dev/learn/",
     ] {
         assert!(learn_html.contains(url), "learn hub missing {url}");
