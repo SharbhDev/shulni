@@ -2438,6 +2438,7 @@ fn render_trika_cross_links() -> &'static str {
 <ul>\n\
 <li><a href=\"https://sharbh.dev/reference/\" rel=\"noopener noreferrer\">Sharbh Reference</a> &middot; <a href=\"https://sharbh.dev/docs/search/\" rel=\"noopener noreferrer\">Sharbh Search</a></li>\n\
 <li><a href=\"https://prangri.dev/reference/\" rel=\"noopener noreferrer\">Prangri Reference</a> &middot; <a href=\"https://prangri.dev/docs/search/\" rel=\"noopener noreferrer\">Prangri Search</a></li>\n\
+<li><a href=\"https://mandrh.dev/reference/\" rel=\"noopener noreferrer\">Mandrh Reference</a> &middot; <a href=\"https://mandrh.dev/docs/search/\" rel=\"noopener noreferrer\">Mandrh Search</a></li>\n\
 </ul>\n\
 </section>\n"
 }
@@ -3289,6 +3290,7 @@ fn render_learn_hub(
 <a class=\"card-link\" href=\"https://prangri.dev/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI TOOLKIT &middot; pn</div><h3>6 Prangri Toolkit Games</h3><p class=\"muted\">Play CAPSULE: OCCLUDE, TILE: PACER, PALETTE: G13, SEAM: FAILOVER, GLYPH: ATLAS, and FOCUS: LOCK.</p></div><span class=\"card-foot\">prangri.dev/play/</span></a>\n\
 <a class=\"card-link\" href=\"https://sharbh.dev/learn/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">SHARBH LEARN HUB &middot; sr / srx</div><h3>Sharbh Onboarding Hub</h3><p class=\"muted\">Five-minute quickstart, role guides, and contributor workflow for the ADE.</p></div><span class=\"card-foot\">sharbh.dev/learn/</span></a>\n\
 <a class=\"card-link\" href=\"https://prangri.dev/learn/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI LEARN HUB &middot; pn</div><h3>Prangri Onboarding Hub</h3><p class=\"muted\">Five-minute quickstart, role guides, and contributor workflow for the UI toolkit.</p></div><span class=\"card-foot\">prangri.dev/learn/</span></a>\n\
+<a class=\"card-link\" href=\"https://mandrh.dev/learn/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">MANDRH LEARN HUB &middot; mn</div><h3>Mandrh Onboarding Hub</h3><p class=\"muted\">Five-minute quickstart, role guides, katas, and contributor workflow for the OS substrate.</p></div><span class=\"card-foot\">mandrh.dev/learn/</span></a>\n\
 </div>\n\
 <div class=\"card\"><div class=\"eyebrow\">TRIKA 3D TOWER DEFENSE TRIAD</div>\
 <p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/bastion/\" rel=\"noopener noreferrer\">Cyber Bastion (Sharbh)</a> &middot; <a href=\"{citadel_href}\">Alloy Citadel (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/beacon/\" rel=\"noopener noreferrer\">Prism Beacon (Prangri)</a></p>\

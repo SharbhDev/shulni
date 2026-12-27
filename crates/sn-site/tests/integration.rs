@@ -483,6 +483,7 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
     for url in [
         "https://sharbh.dev/learn/play/",
         "https://prangri.dev/play/",
+        "https://mandrh.dev/learn/",
     ] {
         assert!(learn_html.contains(url), "learn hub missing {url}");
     }
@@ -725,6 +726,8 @@ fn search_directory_covers_docs_crates_gates_and_g2_with_zero_js() -> Result<(),
         fs::read_to_string(out.join("reference/index.html")).map_err(|e| e.to_string())?;
     assert!(reference.contains("id=\"diag-EFF_LEAK\""));
     assert!(reference.contains("id=\"cmd-srx-sn-check\""));
+    assert!(reference.contains("https://mandrh.dev/reference/"));
+    assert!(reference.contains("https://mandrh.dev/docs/search/"));
     assert!(reference.contains("<!--email_off-->"));
     let trouble = fs::read_to_string(out.join("learn/troubleshooting/index.html"))
         .map_err(|e| e.to_string())?;
