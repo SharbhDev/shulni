@@ -1,50 +1,9 @@
 //! Git hook installer and pre-commit / commit-msg / pre-tool runners.
 
-use std::fs::{self, OpenOptions};
-use std::io::Read;
 use std::path::Path;
 use std::process::Command;
 
 const MAX_COMMIT_MSG_BYTES: u64 = 256 * 1024;
-
-fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(format!(
-            "path '{}' must be a regular non-symlink file",
-            path.display()
-        ));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let file = opts.open(path).map_err(|e| e.to_string())?;
-    let fmeta = file.metadata().map_err(|e| e.to_string())?;
-    if !fmeta.file_type().is_file() {
-        return Err(format!("path '{}' is not a regular file", path.display()));
-    }
-    if fmeta.len() > max_bytes {
-        return Err(format!(
-            "file '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        ));
-    }
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)
-        .map_err(|e| e.to_string())?;
-    if buf.len() as u64 > max_bytes {
-        return Err(format!(
-            "file '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        ));
-    }
-    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8: {e}"))
-}
 
 pub const HOOK_NAMES: &[&str] = &["pre-commit", "commit-msg"];
 
@@ -60,6 +19,7 @@ pub fn install_hooks(repo_root: &Path) -> Result<(), String> {
     }
     #[cfg(unix)]
     {
+        use std::fs;
         use std::os::unix::fs::PermissionsExt;
         for name in HOOK_NAMES {
             let path = repo_root.join(".githooks").join(name);
@@ -75,12 +35,16 @@ pub fn install_hooks(repo_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn is_bidi_or_control(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-        )
+fn is_valid_dco_email(email: &str) -> bool {
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && !email.chars().any(|c| {
+            c.is_whitespace() || matches!(c, '<' | '>') || crate::is_control_or_invisible(c)
+        })
 }
 
 pub fn validate_dco_message(text: &str) -> Result<(), String> {
@@ -94,15 +58,17 @@ pub fn validate_dco_message(text: &str) -> Result<(), String> {
         }
         if let Some(rest) = line.strip_prefix("Signed-off-by:") {
             let value = rest.trim();
-            if value.chars().any(is_bidi_or_control) {
-                return Err("Signed-off-by trailer contains control or BiDi characters.".to_owned());
+            if value.chars().any(crate::is_control_or_invisible) {
+                return Err(
+                    "Signed-off-by trailer contains control or invisible characters.".to_owned(),
+                );
             }
             if let Some((name, email_part)) = value.rsplit_once('<')
                 && let Some(email) = email_part.strip_suffix('>')
             {
                 let name = name.trim();
                 let email = email.trim();
-                if !name.is_empty() && email.contains('@') && !email.contains(' ') {
+                if !name.is_empty() && is_valid_dco_email(email) {
                     has_valid_sob = true;
                 }
             }
@@ -118,15 +84,20 @@ pub fn validate_dco_message(text: &str) -> Result<(), String> {
 }
 
 pub fn commit_msg(repo_root: &Path, args: &[String]) -> Result<(), String> {
-    let Some(msg_path) = args.first() else {
-        return Err("Missing commit message file path for commit-msg hook.".to_owned());
+    let [msg_path] = args else {
+        return Err(
+            "Expected exactly one commit message file path for commit-msg hook.".to_owned(),
+        );
     };
+    if msg_path.is_empty() || msg_path.chars().any(crate::is_control_or_invisible) {
+        return Err("Invalid commit message file path for commit-msg hook.".to_owned());
+    }
     let path = if Path::new(msg_path).is_absolute() {
         Path::new(msg_path).to_path_buf()
     } else {
         repo_root.join(msg_path)
     };
-    let content = read_regular_utf8_capped(&path, MAX_COMMIT_MSG_BYTES)
+    let content = crate::read_regular_utf8_capped(&path, MAX_COMMIT_MSG_BYTES)
         .map_err(|e| format!("Failed reading commit message '{}': {e}", path.display()))?;
     validate_dco_message(&content)
 }
@@ -302,6 +273,26 @@ mod tests {
         assert!(validate_dco_message("feat: x\n# Signed-off-by: Dev <dev@example.com>\n").is_err());
         assert!(validate_dco_message("feat: x\n\nSigned-off-by: <dev@example.com>\n").is_err());
         assert!(validate_dco_message("feat: x\n\nSigned-off-by: Dev <invalid>\n").is_err());
+        assert!(validate_dco_message("feat: x\n\nSigned-off-by: Dev <@>\n").is_err());
+        assert!(validate_dco_message("feat: x\n\nSigned-off-by: Dev <a@@b.com>\n").is_err());
+        assert!(validate_dco_message("feat: x\n\nSigned-off-by: Dev <a@b\t.com>\n").is_err());
+        assert!(
+            validate_dco_message("feat: x\n\nSigned-off-by: Dev\u{200B} <dev@example.com>\n")
+                .is_err()
+        );
+        assert!(
+            validate_dco_message("feat: x\n\nSigned-off-by: Dev <dev\u{E0041}@example.com>\n")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn commit_msg_rejects_extra_empty_and_control_arguments() {
+        let dir = std::env::temp_dir();
+        assert!(super::commit_msg(&dir, &[]).is_err());
+        assert!(super::commit_msg(&dir, &["a".to_owned(), "b".to_owned()]).is_err());
+        assert!(super::commit_msg(&dir, &[String::new()]).is_err());
+        assert!(super::commit_msg(&dir, &["bad\x1bmsg".to_owned()]).is_err());
     }
 
     #[test]
