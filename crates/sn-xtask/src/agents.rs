@@ -7,7 +7,7 @@ use crate::sha256::sha256_hex;
 
 /// Locked SHA-256 of `agents_core.rs` (kept byte-identical with `pn-xtask`).
 pub const EXPECTED_AGENTS_CORE_SHA256: &str =
-    "b551f2e31580329cb6e22bf28c9a1dd36d93bba4d5a096693156e7517294e61a";
+    "bc6b0025d57da39755ec00f973d60446ffd7e403365230fbf1591f338d96c8a0";
 
 const CONFIG: RepoConfig = RepoConfig {
     rule_stem: "shulni",

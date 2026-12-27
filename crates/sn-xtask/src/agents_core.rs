@@ -1,7 +1,7 @@
 //! Shared zero-dependency front-door and agent-runtime projection core.
 //!
-//! Mirrored byte-identically between `pn-xtask` (`SharbhDev/prangri`) and
-//! `sn-xtask` (`SharbhDev/shulni`). Keep SHA-256 parity locked across both
+//! Mirrored byte-identically between `pn-xtask` (`Tantrh/prangri`) and
+//! `sn-xtask` (`Tantrh/shulni`). Keep SHA-256 parity locked across both
 //! repositories.
 
 use std::collections::BTreeSet;
