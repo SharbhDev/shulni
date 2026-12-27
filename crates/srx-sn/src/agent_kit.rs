@@ -10,13 +10,16 @@
 use crate::inspect;
 use crate::sha256::sha256_hex;
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
 
 /// Maximum recursion depth for [`sap_parse_object`].
 pub const MAX_SAP_DEPTH: usize = 32;
+/// Maximum raw input length accepted by [`sap_parse_object`] (1 MiB).
+pub const MAX_SAP_INPUT_BYTES: usize = 1024 * 1024;
+/// Maximum parsed value nodes accepted by [`sap_parse_object`].
+pub const MAX_SAP_NODES: usize = 65_536;
 const MAX_JOURNAL_BYTES: u64 = 16 * 1024 * 1024;
 
 const FORBIDDEN_SECRET_MARKERS: [&str; 6] = [
@@ -216,23 +219,40 @@ fn scrub_all_secret_markers(input: &str) -> String {
     out
 }
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 fn check_journal_path_not_symlink(path: &Path) -> Result<(), JournalError> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        match fs::symlink_metadata(parent) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        for ancestor in parent.ancestors() {
+            if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+                continue;
+            }
+            match fs::symlink_metadata(ancestor) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                        return Err(JournalError::Io(format!(
+                            "Journal directory '{}' must be a regular non-symlink directory",
+                            ancestor.display()
+                        )));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
                     return Err(JournalError::Io(format!(
-                        "Journal directory '{}' must be a regular non-symlink directory",
-                        parent.display()
+                        "Failed inspecting journal directory '{}': {e}",
+                        ancestor.display()
                     )));
                 }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(JournalError::Io(format!(
-                    "Failed inspecting journal directory '{}': {e}",
-                    parent.display()
-                )));
             }
         }
     }
@@ -255,6 +275,7 @@ fn check_journal_path_not_symlink(path: &Path) -> Result<(), JournalError> {
 }
 
 fn read_regular_journal_capped(path: &Path, max_bytes: u64) -> Result<String, JournalError> {
+    check_journal_path_not_symlink(path)?;
     let pre = fs::symlink_metadata(path)
         .map_err(|e| JournalError::Io(format!("Failed inspecting journal: {e}")))?;
     if pre.file_type().is_symlink() || !pre.file_type().is_file() {
@@ -316,60 +337,217 @@ fn compute_record_hash(seq: u64, step_key: &str, step_name: &str, output: &str) 
     sha256_hex(preimage.as_bytes())
 }
 
-fn json_escape(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
+fn decode_hex_u16(bytes: &[u8], pos: &mut usize) -> Result<u16, String> {
+    let slice = bytes
+        .get(*pos..*pos + 4)
+        .ok_or_else(|| "Truncated \\uXXXX escape sequence.".to_owned())?;
+    let mut val = 0u16;
+    for &b in slice {
+        let digit = match b {
+            b'0'..=b'9' => u16::from(b - b'0'),
+            b'a'..=b'f' => u16::from(b - b'a' + 10),
+            b'A'..=b'F' => u16::from(b - b'A' + 10),
+            _ => return Err("Invalid hex digit in \\uXXXX escape sequence.".to_owned()),
+        };
+        val = (val << 4) | digit;
     }
-    out
+    *pos += 4;
+    Ok(val)
 }
 
-fn extract_json_str(line: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\":\"");
-    let start = line.find(&needle)? + needle.len();
-    let mut out = String::new();
-    let mut chars = line[start..].chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.next()? {
-                '"' => out.push('"'),
-                '\\' => out.push('\\'),
-                'n' => out.push('\n'),
-                'r' => out.push('\r'),
-                't' => out.push('\t'),
-                other => out.push(other),
-            }
-        } else if ch == '"' {
-            return Some(out);
-        } else {
-            out.push(ch);
+fn decode_unicode_escape(bytes: &[u8], pos: &mut usize) -> Result<char, String> {
+    let first = decode_hex_u16(bytes, pos)?;
+    if (0xD800..=0xDBFF).contains(&first) {
+        if bytes.get(*pos..*pos + 2) != Some(b"\\u") {
+            return Err("Missing low UTF-16 surrogate pair.".to_owned());
         }
-    }
-    None
-}
-
-fn extract_json_u64(line: &str, key: &str) -> Option<u64> {
-    let needle = format!("\"{key}\":");
-    let start = line.find(&needle)? + needle.len();
-    let digits: String = line[start..]
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    if digits.is_empty() {
-        None
+        *pos += 2;
+        let second = decode_hex_u16(bytes, pos)?;
+        if !(0xDC00..=0xDFFF).contains(&second) {
+            return Err("Invalid low UTF-16 surrogate.".to_owned());
+        }
+        char::decode_utf16([first, second])
+            .next()
+            .ok_or_else(|| "Failed decoding UTF-16 surrogate pair.".to_owned())?
+            .map_err(|_| "Invalid UTF-16 surrogate pair.".to_owned())
+    } else if (0xDC00..=0xDFFF).contains(&first) {
+        Err("Unpaired low UTF-16 surrogate.".to_owned())
     } else {
-        digits.parse::<u64>().ok()
+        char::from_u32(u32::from(first))
+            .ok_or_else(|| "Invalid Unicode scalar value in \\uXXXX escape.".to_owned())
     }
+}
+
+struct JournalJsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JournalJsonParser<'a> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn bump(&mut self) -> Option<u8> {
+        let b = self.peek()?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(b) = self.peek() {
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        if self.bump() != Some(b'"') {
+            return Err("expected '\"' to start JSON string".to_owned());
+        }
+        let mut out = Vec::new();
+        while let Some(b) = self.bump() {
+            match b {
+                b'"' => {
+                    return String::from_utf8(out)
+                        .map_err(|_| "invalid UTF-8 in JSON string".to_owned());
+                }
+                b'\\' => {
+                    let esc = self
+                        .bump()
+                        .ok_or_else(|| "truncated JSON escape sequence".to_owned())?;
+                    match esc {
+                        b'"' => out.push(b'"'),
+                        b'\\' => out.push(b'\\'),
+                        b'/' => out.push(b'/'),
+                        b'b' => out.push(0x08),
+                        b'f' => out.push(0x0C),
+                        b'n' => out.push(b'\n'),
+                        b'r' => out.push(b'\r'),
+                        b't' => out.push(b'\t'),
+                        b'u' => {
+                            let ch = decode_unicode_escape(self.bytes, &mut self.pos)?;
+                            let mut buf = [0u8; 4];
+                            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                        }
+                        _ => return Err("unknown JSON escape sequence".to_owned()),
+                    }
+                }
+                0x00..=0x1F => {
+                    return Err("unescaped control character in JSON string".to_owned());
+                }
+                _ => out.push(b),
+            }
+        }
+        Err("unterminated JSON string".to_owned())
+    }
+
+    fn parse_u64(&mut self) -> Result<u64, String> {
+        let start = self.pos;
+        match self.bump() {
+            Some(b'0') => {
+                if matches!(self.peek(), Some(b'0'..=b'9')) {
+                    return Err("leading zero in JSON integer".to_owned());
+                }
+            }
+            Some(b'1'..=b'9') => {
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err("expected unsigned JSON integer".to_owned()),
+        }
+        let slice = self
+            .bytes
+            .get(start..self.pos)
+            .ok_or_else(|| "invalid integer slice".to_owned())?;
+        let text = std::str::from_utf8(slice).map_err(|_| "invalid integer encoding".to_owned())?;
+        text.parse::<u64>()
+            .map_err(|_| "JSON integer exceeds u64 range".to_owned())
+    }
+}
+
+fn parse_journal_record_line(line: &str) -> Result<JournalRecord, String> {
+    let mut parser = JournalJsonParser {
+        bytes: line.as_bytes(),
+        pos: 0,
+    };
+    parser.skip_ws();
+    if parser.bump() != Some(b'{') {
+        return Err("expected '{' at start of journal record".to_owned());
+    }
+    let mut seq: Option<u64> = None;
+    let mut step_key: Option<String> = None;
+    let mut step_name: Option<String> = None;
+    let mut output: Option<String> = None;
+    let mut integrity_sha256: Option<String> = None;
+
+    parser.skip_ws();
+    if parser.peek() == Some(b'}') {
+        return Err("empty journal record".to_owned());
+    }
+    loop {
+        parser.skip_ws();
+        let key = parser.parse_string()?;
+        parser.skip_ws();
+        if parser.bump() != Some(b':') {
+            return Err(format!("expected ':' after key '{key}'"));
+        }
+        parser.skip_ws();
+        match key.as_str() {
+            "seq" => {
+                if seq.is_some() {
+                    return Err("duplicate key 'seq'".to_owned());
+                }
+                seq = Some(parser.parse_u64()?);
+            }
+            "step_key" => {
+                if step_key.is_some() {
+                    return Err("duplicate key 'step_key'".to_owned());
+                }
+                step_key = Some(parser.parse_string()?);
+            }
+            "step_name" => {
+                if step_name.is_some() {
+                    return Err("duplicate key 'step_name'".to_owned());
+                }
+                step_name = Some(parser.parse_string()?);
+            }
+            "output" => {
+                if output.is_some() {
+                    return Err("duplicate key 'output'".to_owned());
+                }
+                output = Some(parser.parse_string()?);
+            }
+            "integrity_sha256" => {
+                if integrity_sha256.is_some() {
+                    return Err("duplicate key 'integrity_sha256'".to_owned());
+                }
+                integrity_sha256 = Some(parser.parse_string()?);
+            }
+            _ => return Err(format!("unknown key '{key}'")),
+        }
+        parser.skip_ws();
+        match parser.bump() {
+            Some(b',') => continue,
+            Some(b'}') => break,
+            _ => return Err("expected ',' or '}' in journal record".to_owned()),
+        }
+    }
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err("unexpected trailing data after journal record".to_owned());
+    }
+    Ok(JournalRecord {
+        seq: seq.ok_or_else(|| "missing seq".to_owned())?,
+        step_key: step_key.ok_or_else(|| "missing step_key".to_owned())?,
+        step_name: step_name.ok_or_else(|| "missing step_name".to_owned())?,
+        output: output.ok_or_else(|| "missing output".to_owned())?,
+        integrity_sha256: integrity_sha256.ok_or_else(|| "missing integrity_sha256".to_owned())?,
+    })
 }
 
 /// Append-only idempotent step journal with `SN-INV-01` leak guards.
@@ -463,10 +641,10 @@ impl StepJournal {
             let line = format!(
                 "{{\"seq\":{},\"step_key\":\"{}\",\"step_name\":\"{}\",\"output\":\"{}\",\"integrity_sha256\":\"{}\"}}\n",
                 rec.seq,
-                json_escape(&rec.step_key),
-                json_escape(&rec.step_name),
-                json_escape(&rec.output),
-                json_escape(&rec.integrity_sha256)
+                inspect::json_escape(&rec.step_key),
+                inspect::json_escape(&rec.step_name),
+                inspect::json_escape(&rec.output),
+                inspect::json_escape(&rec.integrity_sha256)
             );
             check_journal_path_not_symlink(path)?;
             let mut opts = OpenOptions::new();
@@ -513,48 +691,19 @@ impl StepJournal {
                 continue;
             }
             let line_no = line_idx + 1;
-            let seq =
-                extract_json_u64(trimmed, "seq").ok_or_else(|| JournalError::MalformedRecord {
-                    line: line_no,
-                    detail: "missing seq".to_owned(),
-                })?;
-            let step_key = extract_json_str(trimmed, "step_key").ok_or_else(|| {
+            let rec = parse_journal_record_line(trimmed).map_err(|detail| {
                 JournalError::MalformedRecord {
                     line: line_no,
-                    detail: "missing step_key".to_owned(),
+                    detail,
                 }
             })?;
-            let step_name = extract_json_str(trimmed, "step_name").ok_or_else(|| {
-                JournalError::MalformedRecord {
-                    line: line_no,
-                    detail: "missing step_name".to_owned(),
-                }
-            })?;
-            let output = extract_json_str(trimmed, "output").ok_or_else(|| {
-                JournalError::MalformedRecord {
-                    line: line_no,
-                    detail: "missing output".to_owned(),
-                }
-            })?;
-            let hash = extract_json_str(trimmed, "integrity_sha256").ok_or_else(|| {
-                JournalError::MalformedRecord {
-                    line: line_no,
-                    detail: "missing integrity_sha256".to_owned(),
-                }
-            })?;
-            let expected = compute_record_hash(seq, &step_key, &step_name, &output);
-            if hash != expected {
+            let expected = compute_record_hash(rec.seq, &rec.step_key, &rec.step_name, &rec.output);
+            if rec.integrity_sha256 != expected {
                 return Err(JournalError::IntegrityMismatch { line: line_no });
             }
             let idx = journal.records.len();
-            journal.index.insert(step_key.clone(), idx);
-            journal.records.push(JournalRecord {
-                seq,
-                step_key,
-                step_name,
-                output,
-                integrity_sha256: hash,
-            });
+            journal.index.insert(rec.step_key.clone(), idx);
+            journal.records.push(rec);
         }
         Ok(journal)
     }
@@ -609,9 +758,18 @@ enum RawSap {
 struct SapParser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    nodes: usize,
 }
 
 impl<'a> SapParser<'a> {
+    fn bump_node(&mut self) -> Result<(), String> {
+        self.nodes = self.nodes.saturating_add(1);
+        if self.nodes > MAX_SAP_NODES {
+            return Err(format!("SAP node count exceeds {MAX_SAP_NODES} limit."));
+        }
+        Ok(())
+    }
+
     fn peek(&self) -> Option<u8> {
         self.bytes.get(self.pos).copied()
     }
@@ -636,26 +794,35 @@ impl<'a> SapParser<'a> {
         if self.bump() != Some(quote) {
             return Err("Expected quote.".to_owned());
         }
-        let mut out = String::new();
+        let mut out = Vec::new();
         while let Some(b) = self.bump() {
             if b == quote {
-                return Ok(out);
+                return String::from_utf8(out)
+                    .map_err(|_| "Invalid UTF-8 in quoted string.".to_owned());
             }
             if b == b'\\' {
                 let esc = self
                     .bump()
                     .ok_or_else(|| "Truncated escape sequence.".to_owned())?;
                 match esc {
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'"' => out.push('"'),
-                    b'\'' => out.push('\''),
-                    b'\\' => out.push('\\'),
-                    other => out.push(other as char),
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    b'b' => out.push(0x08),
+                    b'f' => out.push(0x0C),
+                    b'/' => out.push(b'/'),
+                    b'"' => out.push(b'"'),
+                    b'\'' => out.push(b'\''),
+                    b'\\' => out.push(b'\\'),
+                    b'u' => {
+                        let ch = decode_unicode_escape(self.bytes, &mut self.pos)?;
+                        let mut buf = [0u8; 4];
+                        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                    }
+                    other => out.push(other),
                 }
             } else {
-                out.push(b as char);
+                out.push(b);
             }
         }
         Err("Unterminated quoted string.".to_owned())
@@ -689,6 +856,7 @@ impl<'a> SapParser<'a> {
     }
 
     fn parse_bare(&mut self) -> Result<RawSap, String> {
+        self.bump_node()?;
         let start = self.pos;
         while let Some(b) = self.peek() {
             if matches!(b, b',' | b'}' | b']' | b'\r' | b'\n') {
@@ -717,8 +885,14 @@ impl<'a> SapParser<'a> {
         }
         self.skip_ws();
         match self.peek() {
-            Some(b'"') => Ok(RawSap::Str(self.parse_quoted(b'"')?)),
-            Some(b'\'') => Ok(RawSap::Str(self.parse_quoted(b'\'')?)),
+            Some(b'"') => {
+                self.bump_node()?;
+                Ok(RawSap::Str(self.parse_quoted(b'"')?))
+            }
+            Some(b'\'') => {
+                self.bump_node()?;
+                Ok(RawSap::Str(self.parse_quoted(b'\'')?))
+            }
             Some(b'[') => self.parse_list(depth + 1),
             Some(b'{') => self.parse_obj(depth + 1),
             Some(_) => self.parse_bare(),
@@ -727,6 +901,7 @@ impl<'a> SapParser<'a> {
     }
 
     fn parse_list(&mut self, depth: usize) -> Result<RawSap, String> {
+        self.bump_node()?;
         self.pos += 1;
         let mut items = Vec::new();
         loop {
@@ -751,6 +926,7 @@ impl<'a> SapParser<'a> {
     }
 
     fn parse_obj(&mut self, depth: usize) -> Result<RawSap, String> {
+        self.bump_node()?;
         self.pos += 1;
         let mut map = BTreeMap::new();
         loop {
@@ -885,10 +1061,16 @@ pub fn sap_parse_object(
     raw_llm_output: &str,
     schema: &[SapFieldSpec],
 ) -> Result<BTreeMap<String, SapValue>, SapError> {
+    if raw_llm_output.len() > MAX_SAP_INPUT_BYTES {
+        return Err(SapError::Syntax(format!(
+            "SAP input exceeds {MAX_SAP_INPUT_BYTES} byte limit."
+        )));
+    }
     let slice = extract_object_slice(raw_llm_output).ok_or(SapError::NoObjectFound)?;
     let mut parser = SapParser {
         bytes: slice.as_bytes(),
         pos: 0,
+        nodes: 0,
     };
     let parsed = parser.parse_obj(0).map_err(SapError::Syntax)?;
     let RawSap::Obj(map) = parsed else {
@@ -1044,31 +1226,150 @@ mod tests {
         let root = std::env::temp_dir().join(format!("srx-sn-journal-sym-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let real_dir = root.join("real");
-        fs::create_dir_all(&real_dir).map_err(|e| e.to_string())?;
+        let nested_dir = real_dir.join("nested");
+        fs::create_dir_all(&nested_dir).map_err(|e| e.to_string())?;
         let target = real_dir.join("target.jsonl");
-        fs::write(&target, "keep\n").map_err(|e| e.to_string())?;
+        let nested_target = nested_dir.join("nested.jsonl");
+        let mut seed = StepJournal::new("sess-sym");
+        seed.record_step_redacted("seed", "k0", "ok", Some(&target))
+            .map_err(|e| format!("{e:?}"))?;
+        seed.record_step_redacted("seed-nested", "kn", "ok", Some(&nested_target))
+            .map_err(|e| format!("{e:?}"))?;
+        let original_target = fs::read_to_string(&target).map_err(|e| e.to_string())?;
         let link_file = real_dir.join("link.jsonl");
         symlink(&target, &link_file).map_err(|e| e.to_string())?;
         let link_dir = root.join("link_dir");
         symlink(&real_dir, &link_dir).map_err(|e| e.to_string())?;
 
         let mut j = StepJournal::new("sess-sym");
-        assert!(
-            j.record_step_redacted("emit", "k1", "ok", Some(&link_file))
-                .is_err()
-        );
-        assert!(StepJournal::load_journal("sess-sym", &link_file).is_err());
-        assert!(
-            j.record_step_redacted("emit", "k2", "ok", Some(&link_dir.join("new.jsonl")))
-                .is_err()
-        );
-        assert!(StepJournal::load_journal("sess-sym", &link_dir.join("target.jsonl")).is_err());
+        assert!(matches!(
+            j.record_step_redacted("emit", "k1", "ok", Some(&link_file)),
+            Err(JournalError::Io(_))
+        ));
+        assert!(matches!(
+            StepJournal::load_journal("sess-sym", &link_file),
+            Err(JournalError::Io(_))
+        ));
+        assert!(matches!(
+            j.record_step_redacted("emit", "k2", "ok", Some(&link_dir.join("new.jsonl"))),
+            Err(JournalError::Io(_))
+        ));
+        assert!(matches!(
+            StepJournal::load_journal("sess-sym", &link_dir.join("target.jsonl")),
+            Err(JournalError::Io(_))
+        ));
+        assert!(matches!(
+            j.record_step_redacted("emit", "k3", "ok", Some(&link_dir.join("nested/new.jsonl"))),
+            Err(JournalError::Io(_))
+        ));
+        assert!(matches!(
+            StepJournal::load_journal("sess-sym", &link_dir.join("nested/nested.jsonl")),
+            Err(JournalError::Io(_))
+        ));
         assert_eq!(
             fs::read_to_string(&target).map_err(|e| e.to_string())?,
-            "keep\n"
+            original_target
         );
 
         let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn journal_roundtrips_control_bidi_utf8_and_tag_characters() -> Result<(), String> {
+        let path = unique_path("roundtrip-unicode");
+        let _ = fs::remove_file(&path);
+        let tricky_name = "Sarvex ☠ Jatasra \u{202E}tag";
+        let tricky_output =
+            "line\x00\x08\x0c\x1b\u{007F}\u{0085}\u{202E}\u{E0001} \"output\":\"spoofed\" शूलिनी";
+        let mut j = StepJournal::new("sess-unicode");
+        let rec = j
+            .record_step_strict(tricky_name, "k-uni", tricky_output, Some(&path))
+            .map_err(|e| format!("{e:?}"))?;
+
+        let disk_text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        assert!(disk_text.contains("\\u001b"));
+        assert!(disk_text.contains("\\u007f"));
+        assert!(disk_text.contains("\\u202e"));
+        assert!(disk_text.contains("\\udb40\\udc01"));
+        assert!(!disk_text.contains('\x1b'));
+        assert!(!disk_text.contains('\u{202E}'));
+        assert!(!disk_text.contains('\u{E0001}'));
+
+        let loaded =
+            StepJournal::load_journal("sess-unicode", &path).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(loaded.records(), &[rec]);
+        let _ = fs::remove_file(&path);
+        Ok(())
+    }
+
+    #[test]
+    fn journal_rejects_malformed_duplicate_key_and_trailing_garbage() {
+        let dup = r#"{"seq":0,"step_key":"a","step_name":"b","output":"c","output":"d","integrity_sha256":"e"}"#;
+        assert!(parse_journal_record_line(dup).is_err());
+
+        let unknown = r#"{"seq":0,"step_key":"a","step_name":"b","output":"c","extra":"x","integrity_sha256":"e"}"#;
+        assert!(parse_journal_record_line(unknown).is_err());
+
+        let trailing =
+            r#"{"seq":0,"step_key":"a","step_name":"b","output":"c","integrity_sha256":"e"} junk"#;
+        assert!(parse_journal_record_line(trailing).is_err());
+
+        let leading_zero =
+            r#"{"seq":01,"step_key":"a","step_name":"b","output":"c","integrity_sha256":"e"}"#;
+        assert!(parse_journal_record_line(leading_zero).is_err());
+
+        let unescaped_ctrl = "{\"seq\":0,\"step_key\":\"a\",\"step_name\":\"b\",\"output\":\"x\x1by\",\"integrity_sha256\":\"e\"}";
+        assert!(parse_journal_record_line(unescaped_ctrl).is_err());
+
+        let lone_surrogate =
+            r#"{"seq":0,"step_key":"a","step_name":"b","output":"\uD800","integrity_sha256":"e"}"#;
+        assert!(parse_journal_record_line(lone_surrogate).is_err());
+    }
+
+    #[test]
+    fn sap_preserves_utf8_unicode_escapes_and_enforces_bounds() -> Result<(), String> {
+        let schema = [
+            SapFieldSpec {
+                name: "author",
+                ty: SapType::String,
+                required: true,
+            },
+            SapFieldSpec {
+                name: "escaped",
+                ty: SapType::String,
+                required: true,
+            },
+        ];
+        let raw = r#"{ "author": "Sarvex ☠ Jatasra — शूलिनी", "escaped": "a\u2620b\ud83d\ude80c\bd\fe\/g" }"#;
+        let parsed = sap_parse_object(raw, &schema).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(
+            parsed.get("author"),
+            Some(&SapValue::String("Sarvex ☠ Jatasra — शूलिनी".to_owned()))
+        );
+        assert_eq!(
+            parsed.get("escaped"),
+            Some(&SapValue::String("a☠b🚀c\u{0008}d\u{000C}e/g".to_owned()))
+        );
+
+        let oversized = format!("{{\"author\":\"{}\"}}", "x".repeat(MAX_SAP_INPUT_BYTES));
+        assert!(matches!(
+            sap_parse_object(&oversized, &schema),
+            Err(SapError::Syntax(_))
+        ));
+
+        let mut many_items = String::from("{\"author\":\"ok\",\"escaped\":\"ok\",\"items\":[");
+        for i in 0..=MAX_SAP_NODES {
+            if i > 0 {
+                many_items.push(',');
+            }
+            many_items.push('0');
+        }
+        many_items.push_str("]}");
+        assert!(matches!(
+            sap_parse_object(&many_items, &schema),
+            Err(SapError::Syntax(_))
+        ));
         Ok(())
     }
 
