@@ -1445,7 +1445,6 @@ fn put_consts(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
 }
 
 fn put_structs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
-    let td: [U8; 19] = [116, 121, 112, 101, 100, 101, 102, 32, 115, 116, 114, 117, 99, 116, 32, 115, 114, 120, 95]
     let sd_lim: U32 = a.sd_count
     if sd_lim > STRUCT_CAP {
         sd_lim = STRUCT_CAP
@@ -1457,11 +1456,9 @@ fn put_structs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
             sdi += 1
             continue
         }
-        let ti: U32 = 0
-        while ti < 19 {
-            put_byte(o, td[ti % 19])
-            ti += 1
-        }
+        put_bytes_u64(o, 2334664938711185780, 8)
+        put_bytes_u64(o, 8295758484137473139, 8)
+        put_bytes_u64(o, 6256754, 3)
         put_mod_prefix(o, s, a, a.sd_mod[sdii])
         put_slice(o, s, a.sd_name_st[sdii], a.sd_name_ln[sdii])
         put_byte(o, 32)
@@ -1511,11 +1508,9 @@ fn put_structs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
             gsi += 1
             continue
         }
-        let ti: U32 = 0
-        while ti < 19 {
-            put_byte(o, td[ti % 19])
-            ti += 1
-        }
+        put_bytes_u64(o, 2334664938711185780, 8)
+        put_bytes_u64(o, 8295758484137473139, 8)
+        put_bytes_u64(o, 6256754, 3)
         put_mod_prefix(o, s, a, a.sd_mod[sdii])
         put_slice(o, s, a.sd_name_st[sdii], a.sd_name_ln[sdii])
         put_gen_suffix(o, s, a.gs_ty_st[g_i], a.gs_ty_ln[g_i], a.gs_n[g_i])
@@ -1729,6 +1724,11 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
             put_byte(o, 41)
             continue
         }
+        if tag == 32 {
+            put_bytes_u64(o, 8389759107743099945, 8)
+            put_bytes_u64(o, 44158511166518, 6)
+            continue
+        }
         if tag == 24 {
             put_bytes_u64(o, 696066089, 4)
             continue
@@ -1796,12 +1796,8 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
             continue
         }
         if tag == 13 {
-            let pfx: [U8; 13] = [40, 126, 40, 117, 105, 110, 116, 54, 52, 95, 116, 41, 40]
-            let pi: U32 = 0
-            while pi < 13 {
-                put_byte(o, pfx[pi])
-                pi += 1
-            }
+            put_bytes_u64(o, 3923882574562754088, 8)
+            put_bytes_u64(o, 172494184244, 5)
             continue
         }
         if tag == 14 {
@@ -1813,40 +1809,22 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
         if tag == 0 {
             let mt = find_hoist_tmp(ms_ex, ms_tmp, ms_cnt, val)
             if mt != 65535 {
-                let pfx: [U8; 7] = [115, 114, 120, 95, 109, 115, 95]
-                let qi: U32 = 0
-                while qi < 7 {
-                    put_byte(o, pfx[qi])
-                    qi += 1
-                }
+                put_bytes_u64(o, 26867036377870963, 7)
                 put_u32_dec(o, mt)
                 continue
             }
             let uk = a.ex_kind[val]
             if uk == EX_STR {
-                let pfx: [U8; 22] = [40, 115, 114, 120, 95, 115, 108, 105, 99, 101, 95, 116, 41, 123, 48, 117, 44, 32, 48, 117, 44, 32]
-                let sfx: [U8; 6] = [117, 44, 32, 48, 117, 125]
-                let qi: U32 = 0
-                while qi < 22 {
-                    put_byte(o, pfx[qi])
-                    qi += 1
-                }
+                put_bytes_u64(o, 7596573525347037992, 8)
+                put_bytes_u64(o, 8444384719295964515, 8)
+                put_bytes_u64(o, 35375316738092, 6)
                 put_u32_dec(o, a.ex_val[val % EXPR_CAP] & 4294967295)
-                let qj: U32 = 0
-                while qj < 6 {
-                    put_byte(o, sfx[qj])
-                    qj += 1
-                }
+                put_bytes_u64(o, 137942272060533, 6)
                 continue
             }
             if uk == EX_TRY {
                 let tt = find_hoist_tmp(try_ex, try_tmp, try_cnt, val)
-                let pfx: [U8; 8] = [115, 114, 120, 95, 116, 114, 121, 95]
-                let qi: U32 = 0
-                while qi < 8 {
-                    put_byte(o, pfx[qi])
-                    qi += 1
-                }
+                put_bytes_u64(o, 6879655749928645235, 8)
                 put_u32_dec(o, tt)
                 put_byte(o, 46)
                 put_byte(o, 118)
@@ -1873,44 +1851,35 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                 }
                 if wsi != 255 {
                     if wop == 4 {
-                        let nb: [U8; 19] = [41, 123, 32, 46, 105, 115, 95, 115, 111, 109, 101, 32, 61, 32, 48, 117, 32, 125, 41]
                         put_byte(o, 40)
                         put_byte(o, 40)
                         put_struct_wrap_ty(o, s, a, wsi, true, false)
-                        let qi: U32 = 0
-                        while qi < 19 {
-                            put_byte(o, nb[qi])
-                            qi += 1
-                        }
+                        put_bytes_u64(o, 8313490332731865897, 8)
+                        put_bytes_u64(o, 8444284748228291951, 8)
+                        put_bytes_u64(o, 2719008, 3)
                         continue
                     }
                     put_byte(o, 40)
                     put_byte(o, 40)
                     if wop == 1 {
-                        let pfx: [U8; 24] = [41, 123, 32, 46, 105, 115, 95, 111, 107, 32, 61, 32, 49, 117, 44, 32, 46, 118, 97, 108, 32, 61, 32, 40]
                         put_struct_wrap_ty(o, s, a, wsi, false, false)
-                        let qi: U32 = 0
-                        while qi < 24 {
-                            put_byte(o, pfx[qi])
-                            qi += 1
-                        }
+                        put_bytes_u64(o, 8025259956580154153, 8)
+                        put_bytes_u64(o, 2318356762043687019, 8)
+                        put_bytes_u64(o, 2891378170238432814, 8)
                     } else {
                         if wop == 2 {
-                            let pfx: [U8; 34] = [41, 123, 32, 46, 105, 115, 95, 111, 107, 32, 61, 32, 48, 117, 44, 32, 46, 101, 114, 114, 32, 61, 32, 40, 117, 105, 110, 116, 54, 52, 95, 116, 41, 40]
                             put_struct_wrap_ty(o, s, a, wsi, false, false)
-                            let qi: U32 = 0
-                            while qi < 34 {
-                                put_byte(o, pfx[qi])
-                                qi += 1
-                            }
+                            put_bytes_u64(o, 8025259956580154153, 8)
+                            put_bytes_u64(o, 2318356757748719723, 8)
+                            put_bytes_u64(o, 2891378170340205870, 8)
+                            put_bytes_u64(o, 8385478439673424245, 8)
+                            put_bytes_u64(o, 10281, 2)
                         } else {
-                            let pfx: [U8; 26] = [41, 123, 32, 46, 105, 115, 95, 115, 111, 109, 101, 32, 61, 32, 49, 117, 44, 32, 46, 118, 97, 108, 32, 61, 32, 40]
                             put_struct_wrap_ty(o, s, a, wsi, true, false)
-                            let qi: U32 = 0
-                            while qi < 26 {
-                                put_byte(o, pfx[qi])
-                                qi += 1
-                            }
+                            put_bytes_u64(o, 8313490332731865897, 8)
+                            put_bytes_u64(o, 8444566223205002607, 8)
+                            put_bytes_u64(o, 4404639601418706988, 8)
+                            put_bytes_u64(o, 10272, 2)
                         }
                     }
                     if sp + 2 <= 768 {
@@ -1930,12 +1899,9 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                     continue
                 }
                 if wop == 4 {
-                    let nb: [U8; 22] = [40, 115, 114, 120, 95, 111, 112, 116, 95, 116, 41, 123, 32, 48, 117, 44, 32, 48, 85, 76, 76, 32]
-                    let qi: U32 = 0
-                    while qi < 22 {
-                        put_byte(o, nb[qi])
-                        qi += 1
-                    }
+                    put_bytes_u64(o, 8390328561624576808, 8)
+                    put_bytes_u64(o, 3203519626007376991, 8)
+                    put_bytes_u64(o, 35512070254624, 6)
                     put_byte(o, 125)
                     continue
                 }
@@ -2040,12 +2006,9 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                 let uop = a.ex_op[val % EXPR_CAP]
                 if uop == UN_HANDLE_INDEX || uop == UN_HANDLE_GEN {
                     if sp + 2 <= 768 {
-                        let pfx: [U8; 24] = [40, 40, 117, 105, 110, 116, 51, 50, 95, 116, 41, 40, 40, 40, 117, 105, 110, 116, 54, 52, 95, 116, 41, 40]
-                        let pi: U32 = 0
-                        while pi < 24 {
-                            put_byte(o, pfx[pi])
-                            pi += 1
-                        }
+                        put_bytes_u64(o, 3617362943273150504, 8)
+                        put_bytes_u64(o, 7599024099195188319, 8)
+                        put_bytes_u64(o, 2893972187808953454, 8)
                         if uop == UN_HANDLE_INDEX {
                             tags[sp] = 27
                         } else {
@@ -2063,12 +2026,8 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                 }
                 if uop == UN_HANDLE_VALID {
                     if sp + 2 <= 768 {
-                        let pfx: [U8; 14] = [40, 40, 40, 40, 117, 105, 110, 116, 54, 52, 95, 116, 41, 40]
-                        let pi: U32 = 0
-                        while pi < 14 {
-                            put_byte(o, pfx[pi])
-                            pi += 1
-                        }
+                        put_bytes_u64(o, 8389759107743623208, 8)
+                        put_bytes_u64(o, 44158511166518, 6)
                         tags[sp] = 29
                         vals[sp] = 0
                         tags[sp + 1] = 0
@@ -2305,12 +2264,9 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                 if a.ex_op[val % EXPR_CAP] == 1 && a.ex_argc[val % EXPR_CAP] == 2 {
                     let ca_st = a.ex_lhs[val % EXPR_CAP]
                     if sp + 6 <= 768 {
-                        let pfx: [U8; 24] = [40, 40, 40, 40, 117, 105, 110, 116, 54, 52, 95, 116, 41, 40, 117, 105, 110, 116, 51, 50, 95, 116, 41, 40]
-                        let pi: U32 = 0
-                        while pi < 24 {
-                            put_byte(o, pfx[pi])
-                            pi += 1
-                        }
+                        put_bytes_u64(o, 8389759107743623208, 8)
+                        put_bytes_u64(o, 7599024104768746550, 8)
+                        put_bytes_u64(o, 2893972187775202414, 8)
                         tags[sp] = 1
                         vals[sp] = 41
                         tags[sp + 1] = 1
@@ -2330,6 +2286,32 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                         b_h[sp + 5] = cur_bh
                         b_sc[sp + 5] = cur_bsc
                         sp += 6
+                    }
+                    continue
+                }
+                if a.ex_op[val % EXPR_CAP] == 0 && a.ex_name_ln[val % EXPR_CAP] == 5 && a.ex_name_h[val % EXPR_CAP] == 29417914374 && a.ex_argc[val % EXPR_CAP] == 2 {
+                    let ca_st = a.ex_lhs[val % EXPR_CAP]
+                    put_bytes_u64(o, 7160563374344401523, 8)
+                    put_bytes_u64(o, 7599024100423851892, 8)
+                    put_bytes_u64(o, 2893972187808953454, 8)
+                    if sp + 5 <= 768 {
+                        tags[sp] = 1
+                        vals[sp] = 41
+                        tags[sp + 1] = 1
+                        vals[sp + 1] = 41
+                        tags[sp + 2] = 0
+                        vals[sp + 2] = a.ca_expr[(ca_st + 1) % CALL_ARG_CAP]
+                        b_ln[sp + 2] = cur_bln
+                        b_h[sp + 2] = cur_bh
+                        b_sc[sp + 2] = cur_bsc
+                        tags[sp + 3] = 32
+                        vals[sp + 3] = 0
+                        tags[sp + 4] = 0
+                        vals[sp + 4] = a.ca_expr[ca_st % CALL_ARG_CAP]
+                        b_ln[sp + 4] = cur_bln
+                        b_h[sp + 4] = cur_bh
+                        b_sc[sp + 4] = cur_bsc
+                        sp += 5
                     }
                     continue
                 }
@@ -2382,12 +2364,8 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                         put_byte(o, 95)
                         put_slice(o, s, a.fn_name_st[m_callee], a.fn_name_ln[m_callee])
                     } else {
-                        let dpfx: [U8; 13] = [115, 110, 95, 100, 105, 115, 112, 97, 116, 99, 104, 95, 95]
-                        let dpi: U32 = 0
-                        while dpi < 13 {
-                            put_byte(o, dpfx[dpi])
-                            dpi += 1
-                        }
+                        put_bytes_u64(o, 7021238715563339379, 8)
+                        put_bytes_u64(o, 409622569844, 5)
                         if m_iface != 255 {
                             put_mod_prefix(o, s, a, a.en_mod[m_iface % ENUM_CAP])
                             put_slice(o, s, a.en_name_st[m_iface % ENUM_CAP], a.en_name_ln[m_iface % ENUM_CAP])
@@ -2458,37 +2436,18 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                     }
                 }
                 if ctor_ei != 255 {
-                    let cpfx: [U8; 6] = [40, 40, 115, 114, 120, 95]
-                    let ctag: [U8; 16] = [95, 116, 41, 123, 32, 46, 116, 97, 103, 32, 61, 32, 83, 82, 88, 95]
-                    let cdat: [U8; 8] = [44, 32, 46, 100, 97, 116, 97, 46]
-                    let ceq: [U8; 4] = [32, 61, 32, 40]
-                    let ci0: U32 = 0
-                    while ci0 < 6 {
-                        put_byte(o, cpfx[ci0])
-                        ci0 += 1
-                    }
+                    put_bytes_u64(o, 104970920863784, 6)
                     put_mod_prefix(o, s, a, a.en_mod[ctor_ei % ENUM_CAP])
                     put_slice(o, s, a.en_name_st[ctor_ei % ENUM_CAP], a.en_name_ln[ctor_ei % ENUM_CAP])
-                    let ci1: U32 = 0
-                    while ci1 < 16 {
-                        put_byte(o, ctag[ci1])
-                        ci1 += 1
-                    }
+                    put_bytes_u64(o, 7022288436017591391, 8)
+                    put_bytes_u64(o, 6870331748530331751, 8)
                     put_mod_prefix(o, s, a, a.en_mod[ctor_ei % ENUM_CAP])
                     put_slice(o, s, a.en_name_st[ctor_ei % ENUM_CAP], a.en_name_ln[ctor_ei % ENUM_CAP])
                     put_byte(o, 95)
                     put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
-                    let ci2: U32 = 0
-                    while ci2 < 8 {
-                        put_byte(o, cdat[ci2])
-                        ci2 += 1
-                    }
+                    put_bytes_u64(o, 3342080360127012908, 8)
                     put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
-                    let ci3: U32 = 0
-                    while ci3 < 4 {
-                        put_byte(o, ceq[ci3])
-                        ci3 += 1
-                    }
+                    put_bytes_u64(o, 673201440, 4)
                     if sp + 2 <= 768 {
                         tags[sp] = 24
                         vals[sp] = 0
@@ -2831,20 +2790,11 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                 let uei = emit_find_unqualified_variant_enum(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
                 if uei != 255 {
                     if a.en_is_tagged[uei % ENUM_CAP] {
-                        let cpfx: [U8; 6] = [40, 40, 115, 114, 120, 95]
-                        let ctag: [U8; 16] = [95, 116, 41, 123, 32, 46, 116, 97, 103, 32, 61, 32, 83, 82, 88, 95]
-                        let ci0: U32 = 0
-                        while ci0 < 6 {
-                            put_byte(o, cpfx[ci0])
-                            ci0 += 1
-                        }
+                        put_bytes_u64(o, 104970920863784, 6)
                         put_mod_prefix(o, s, a, a.en_mod[uei % ENUM_CAP])
                         put_slice(o, s, a.en_name_st[uei % ENUM_CAP], a.en_name_ln[uei % ENUM_CAP])
-                        let ci1: U32 = 0
-                        while ci1 < 16 {
-                            put_byte(o, ctag[ci1])
-                            ci1 += 1
-                        }
+                        put_bytes_u64(o, 7022288436017591391, 8)
+                        put_bytes_u64(o, 6870331748530331751, 8)
                         put_mod_prefix(o, s, a, a.en_mod[uei % ENUM_CAP])
                         put_slice(o, s, a.en_name_st[uei % ENUM_CAP], a.en_name_ln[uei % ENUM_CAP])
                         put_byte(o, 95)
@@ -2889,20 +2839,11 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
         if k == EX_ENUM_VAL {
             let rei = find_enum_idx(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
             if rei != 255 && a.en_is_tagged[rei % ENUM_CAP] {
-                let cpfx: [U8; 6] = [40, 40, 115, 114, 120, 95]
-                let ctag: [U8; 16] = [95, 116, 41, 123, 32, 46, 116, 97, 103, 32, 61, 32, 83, 82, 88, 95]
-                let ci0: U32 = 0
-                while ci0 < 6 {
-                    put_byte(o, cpfx[ci0])
-                    ci0 += 1
-                }
+                put_bytes_u64(o, 104970920863784, 6)
                 put_mod_prefix(o, s, a, a.en_mod[rei % ENUM_CAP])
                 put_slice(o, s, a.en_name_st[rei % ENUM_CAP], a.en_name_ln[rei % ENUM_CAP])
-                let ci1: U32 = 0
-                while ci1 < 16 {
-                    put_byte(o, ctag[ci1])
-                    ci1 += 1
-                }
+                put_bytes_u64(o, 7022288436017591391, 8)
+                put_bytes_u64(o, 6870331748530331751, 8)
                 put_mod_prefix(o, s, a, a.en_mod[rei % ENUM_CAP])
                 put_slice(o, s, a.en_name_st[rei % ENUM_CAP], a.en_name_ln[rei % ENUM_CAP])
                 put_byte(o, 95)
@@ -3178,12 +3119,7 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U3
                     put_bytes_u64(o, 8308, 2)
                 }
             }
-            let pfx: [U8; 8] = [115, 114, 120, 95, 116, 114, 121, 95]
-            let qi: U32 = 0
-            while qi < 8 {
-                put_byte(o, pfx[qi])
-                qi += 1
-            }
+            put_bytes_u64(o, 6879655749928645235, 8)
             put_u32_dec(o, tid)
             put_byte(o, 32)
             put_byte(o, 61)
@@ -3193,20 +3129,14 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U3
             put_byte(o, 10)
             put_indent(o, depth)
             if wrap == WRAP_RESULT {
-                let g1: [U8; 13] = [105, 102, 32, 40, 33, 115, 114, 120, 95, 116, 114, 121, 95]
-                let gi: U32 = 0
-                while gi < 13 {
-                    put_byte(o, g1[gi])
-                    gi += 1
-                }
+                put_bytes_u64(o, 8679126018140694121, 8)
+                put_bytes_u64(o, 410059437151, 5)
                 put_u32_dec(o, tid)
                 if fsi == 255 && csi == 255 {
-                    let g2: [U8; 25] = [46, 105, 115, 95, 111, 107, 41, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 115, 114, 120, 95, 116, 114, 121, 95]
-                    let gj: U32 = 0
-                    while gj < 25 {
-                        put_byte(o, g2[gj])
-                        gj += 1
-                    }
+                    put_bytes_u64(o, 2317501609345771822, 8)
+                    put_bytes_u64(o, 7958552634295722107, 8)
+                    put_bytes_u64(o, 8751184979325776672, 8)
+                    put_bytes_u64(o, 95, 1)
                     put_u32_dec(o, tid)
                     put_byte(o, 59)
                     put_byte(o, 32)
@@ -3214,84 +3144,54 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U3
                     put_byte(o, 10)
                 } else {
                     if fsi == 255 {
-                        let g2: [U8; 42] = [46, 105, 115, 95, 111, 107, 41, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 40, 115, 114, 120, 95, 114, 101, 115, 95, 116, 41, 123, 32, 48, 117, 44, 32, 115, 114, 120, 95, 116, 114, 121, 95]
-                        let gj: U32 = 0
-                        while gj < 42 {
-                            put_byte(o, g2[gj])
-                            gj += 1
-                        }
+                        put_bytes_u64(o, 2317501609345771822, 8)
+                        put_bytes_u64(o, 7958552634295722107, 8)
+                        put_bytes_u64(o, 7310010116096600096, 8)
+                        put_bytes_u64(o, 8444285014668238707, 8)
+                        put_bytes_u64(o, 8247321788543082540, 8)
+                        put_bytes_u64(o, 24441, 2)
                         put_u32_dec(o, tid)
-                        let g3: [U8; 8] = [46, 101, 114, 114, 32, 125, 59, 32]
-                        let gk: U32 = 0
-                        while gk < 8 {
-                            put_byte(o, g3[gk])
-                            gk += 1
-                        }
+                        put_bytes_u64(o, 2322587611152147758, 8)
                         put_byte(o, 125)
                         put_byte(o, 10)
                     } else {
-                        let g2: [U8; 18] = [46, 105, 115, 95, 111, 107, 41, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 40]
-                        let gj: U32 = 0
-                        while gj < 18 {
-                            put_byte(o, g2[gj])
-                            gj += 1
-                        }
+                        put_bytes_u64(o, 2317501609345771822, 8)
+                        put_bytes_u64(o, 7958552634295722107, 8)
+                        put_bytes_u64(o, 10272, 2)
                         put_struct_wrap_ty(o, s, a, fsi, false, false)
-                        let g3: [U8; 23] = [41, 123, 32, 46, 105, 115, 95, 111, 107, 32, 61, 32, 48, 117, 44, 32, 46, 101, 114, 114, 32, 61, 32]
-                        let gk: U32 = 0
-                        while gk < 23 {
-                            put_byte(o, g3[gk])
-                            gk += 1
-                        }
-                        let gm: U32 = 0
-                        while gm < 8 {
-                            put_byte(o, pfx[gm])
-                            gm += 1
-                        }
+                        put_bytes_u64(o, 8025259956580154153, 8)
+                        put_bytes_u64(o, 2318356757748719723, 8)
+                        put_bytes_u64(o, 9074408823088430, 7)
+                        put_bytes_u64(o, 6879655749928645235, 8)
                         put_u32_dec(o, tid)
-                        let g4: [U8; 9] = [46, 101, 114, 114, 32, 125, 59, 32, 125]
-                        let g4v: [U8; 9] = [46, 118, 97, 108, 32, 125, 59, 32, 125]
-                        let gl: U32 = 0
-                        while gl < 9 {
-                            if csi != 255 {
-                                put_byte(o, g4[gl])
-                            } else {
-                                put_byte(o, g4v[gl])
-                            }
-                            gl += 1
+                        if csi != 255 {
+                            put_bytes_u64(o, 2322587611152147758, 8)
+                        } else {
+                            put_bytes_u64(o, 2322587611050374702, 8)
                         }
+                        put_byte(o, 125)
                         put_byte(o, 10)
                     }
                 }
             } else {
-                let g1: [U8; 13] = [105, 102, 32, 40, 33, 115, 114, 120, 95, 116, 114, 121, 95]
-                let gi: U32 = 0
-                while gi < 13 {
-                    put_byte(o, g1[gi])
-                    gi += 1
-                }
+                put_bytes_u64(o, 8679126018140694121, 8)
+                put_bytes_u64(o, 410059437151, 5)
                 put_u32_dec(o, tid)
                 if fsi == 255 {
-                    let g2: [U8; 45] = [46, 105, 115, 95, 115, 111, 109, 101, 41, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 40, 115, 114, 120, 95, 111, 112, 116, 95, 116, 41, 123, 32, 48, 117, 44, 32, 48, 85, 76, 76, 32, 125, 59, 32, 125]
-                    let gj: U32 = 0
-                    while gj < 45 {
-                        put_byte(o, g2[gj])
-                        gj += 1
-                    }
+                    put_bytes_u64(o, 7308620311605504302, 8)
+                    put_bytes_u64(o, 8463501140581621801, 8)
+                    put_bytes_u64(o, 6879374269728452210, 8)
+                    put_bytes_u64(o, 2340510011143516271, 8)
+                    put_bytes_u64(o, 5497862910299108656, 8)
+                    put_bytes_u64(o, 537411681568, 5)
                 } else {
-                    let g2: [U8; 20] = [46, 105, 115, 95, 115, 111, 109, 101, 41, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 40]
-                    let gj: U32 = 0
-                    while gj < 20 {
-                        put_byte(o, g2[gj])
-                        gj += 1
-                    }
+                    put_bytes_u64(o, 7308620311605504302, 8)
+                    put_bytes_u64(o, 8463501140581621801, 8)
+                    put_bytes_u64(o, 673214066, 4)
                     put_struct_wrap_ty(o, s, a, fsi, true, false)
-                    let g3: [U8; 21] = [41, 123, 32, 46, 105, 115, 95, 115, 111, 109, 101, 32, 61, 32, 48, 117, 32, 125, 59, 32, 125]
-                    let gk: U32 = 0
-                    while gk < 21 {
-                        put_byte(o, g3[gk])
-                        gk += 1
-                    }
+                    put_bytes_u64(o, 8313490332731865897, 8)
+                    put_bytes_u64(o, 8444284748228291951, 8)
+                    put_bytes_u64(o, 537411681568, 5)
                 }
                 put_byte(o, 10)
             }
@@ -3321,12 +3221,7 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U3
                         put_bytes_u64(o, 6878246154546999923, 8)
                         put_bytes_u64(o, 8308, 2)
                     }
-                    let pfx: [U8; 7] = [115, 114, 120, 95, 109, 115, 95]
-                    let qi: U32 = 0
-                    while qi < 7 {
-                        put_byte(o, pfx[qi])
-                        qi += 1
-                    }
+                    put_bytes_u64(o, 26867036377870963, 7)
                     put_u32_dec(o, mid)
                     put_byte(o, 32)
                     put_byte(o, 61)
@@ -3363,12 +3258,7 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U3
                         hc[0] = mid + 1
                         put_indent(o, depth)
                         put_enum_ty_name(o, s, a, h_tei)
-                        let pfx: [U8; 7] = [115, 114, 120, 95, 109, 115, 95]
-                        let qi: U32 = 0
-                        while qi < 7 {
-                            put_byte(o, pfx[qi])
-                            qi += 1
-                        }
+                        put_bytes_u64(o, 26867036377870963, 7)
                         put_u32_dec(o, mid)
                         put_byte(o, 32)
                         put_byte(o, 61)
@@ -3390,19 +3280,10 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U3
 fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32) -> Unit {
     let fii: U32 = fi % FN_CAP
     if a.fn_is_extern[fii] {
-        let ek: [U8; 7] = [101, 120, 116, 101, 114, 110, 32]
-        let ei: U32 = 0
-        while ei < 7 {
-            put_byte(o, ek[ei])
-            ei += 1
-        }
+        put_bytes_u64(o, 9128636862199909, 7)
     }
     if a.fn_ret_is_unit[fii] {
-        put_byte(o, 118)
-        put_byte(o, 111)
-        put_byte(o, 105)
-        put_byte(o, 100)
-        put_byte(o, 32)
+        put_bytes_u64(o, 139123584886, 5)
     } else {
         let rln: U32 = a.fn_ret_ty_ln[fii]
         let rh: U64 = a.fn_ret_ty_h[fii]
@@ -3695,25 +3576,16 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
 }
 
 fn put_ensures_checks(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, bi: U32, cur_gfi: U32, depth: U32, try_ex: &[U32; 16], try_tmp: &[U32; 16], ms_ex: &[U32; 16], ms_tmp: &[U32; 16], lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvcnt: U32, frame_mask: U64) -> Unit {
-    let epfx: [U8; 6] = [105, 102, 32, 40, 33, 40]
-    let esfx: [U8; 16] = [41, 41, 32, 123, 32, 97, 98, 111, 114, 116, 40, 41, 59, 32, 125, 10]
     let bii: U32 = bi % FN_CAP
     let ri: U32 = 0
     while ri < a.fn_req_cnt[bii] {
         let gr: U32 = (a.fn_req_st[bii] + ri) % REQ_CAP
         if gr < REQ_CAP && a.req_is_ensures[gr] {
             put_indent(o, depth)
-            let ei: U32 = 0
-            while ei < 6 {
-                put_byte(o, epfx[ei])
-                ei += 1
-            }
+            put_bytes_u64(o, 44122872243817, 6)
             put_expr(o, s, a, bii, cur_gfi, a.req_cond[gr], try_ex, try_tmp, 999, ms_ex, ms_tmp, 0, lvln, lvh, lvsty, lvety, lvcnt, frame_mask)
-            let ej: U32 = 0
-            while ej < 16 {
-                put_byte(o, esfx[ej])
-                ej += 1
-            }
+            put_bytes_u64(o, 8026084278060198185, 8)
+            put_bytes_u64(o, 755795750933787762, 8)
         }
         ri += 1
     }
@@ -4016,6 +3888,24 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
         put_bytes_u64(o, 7306093603886885155, 8)
         put_bytes_u64(o, 7091318266977795104, 8)
         put_bytes_u64(o, 43121535022, 5)
+    }
+    let any_ct_eq: Bool = false
+    let cei0: U32 = 0
+    while cei0 < a.ex_count && cei0 < EXPR_CAP {
+        if a.ex_kind[cei0] == EX_CALL && a.ex_op[cei0] == 0 && a.ex_name_ln[cei0] == 5 && a.ex_name_h[cei0] == 29417914374 {
+            any_ct_eq = true
+            break
+        }
+        cei0 += 1
+    }
+    if any_ct_eq {
+        put_bytes_u64(o, 8439867139299768421, 8)
+        put_bytes_u64(o, 8295758465934323305, 8)
+        put_bytes_u64(o, 8386651859080673394, 8)
+        put_bytes_u64(o, 8389759107748423007, 8)
+        put_bytes_u64(o, 2318334700208206902, 8)
+        put_bytes_u64(o, 8385478439673424245, 8)
+        put_bytes_u64(o, 11039058518560, 6)
     }
     put_wrap_typedefs(o, a)
     put_consts(o, s, a)

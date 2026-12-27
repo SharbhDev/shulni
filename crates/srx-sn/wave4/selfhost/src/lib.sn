@@ -6,6 +6,8 @@ pub use check::ERR_CRYPTO_LEAF_C11
 pub use check::ERR_EFFECT_LEAK
 pub use check::ERR_EFFECT_RECURSION
 pub use check::ERR_EXTERN_NO_TRAP_UNTRUSTED
+pub use check::ERR_FLOAT_COND
+pub use check::ERR_FLOAT_OP
 pub use check::ERR_IFACE_MISMATCH
 pub use check::ERR_IMMUT_REF_MUT
 pub use check::ERR_INDEX_NOT_ARRAY
@@ -897,6 +899,78 @@ fn push_yield_req_ens_ok(s: &mut SrcBuf) -> Unit {
     }
 }
 
+fn push_ct_eq_secret_ok(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 167] = [64, 97, 108, 108, 111, 119, 95, 115, 101, 99, 114, 101, 116, 32, 112, 117, 98, 32, 102, 110, 32, 99, 109, 112, 95, 115, 101, 99, 114, 101, 116, 40, 97, 58, 32, 83, 101, 99, 114, 101, 116, 60, 85, 54, 52, 62, 44, 32, 98, 58, 32, 83, 101, 99, 114, 101, 116, 60, 85, 54, 52, 62, 41, 32, 45, 62, 32, 66, 111, 111, 108, 32, 33, 32, 123, 125, 32, 123, 32, 99, 116, 95, 101, 113, 40, 97, 44, 32, 98, 41, 32, 125, 32, 64, 97, 108, 108, 111, 119, 95, 115, 101, 99, 114, 101, 116, 32, 112, 117, 98, 32, 102, 110, 32, 112, 97, 115, 115, 95, 115, 101, 99, 114, 101, 116, 40, 115, 58, 32, 83, 101, 99, 114, 101, 116, 60, 85, 54, 52, 62, 41, 32, 45, 62, 32, 83, 101, 99, 114, 101, 116, 60, 85, 54, 52, 62, 32, 33, 32, 123, 125, 32, 123, 32, 115, 32, 125]
+    let i: U32 = 0
+    while i < 167 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_secret_binop(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 80] = [64, 97, 108, 108, 111, 119, 95, 115, 101, 99, 114, 101, 116, 32, 112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 40, 97, 58, 32, 83, 101, 99, 114, 101, 116, 60, 85, 54, 52, 62, 44, 32, 98, 58, 32, 83, 101, 99, 114, 101, 116, 60, 85, 54, 52, 62, 41, 32, 45, 62, 32, 66, 111, 111, 108, 32, 33, 32, 123, 125, 32, 123, 32, 97, 32, 61, 61, 32, 98, 32, 125]
+    let i: U32 = 0
+    while i < 80 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_secret_ret_leak(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 58] = [64, 97, 108, 108, 111, 119, 95, 115, 101, 99, 114, 101, 116, 32, 112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 40, 115, 58, 32, 83, 101, 99, 114, 101, 116, 60, 85, 54, 52, 62, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 115, 32, 125]
+    let i: U32 = 0
+    while i < 58 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_secret_for_bound(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 98] = [64, 97, 108, 108, 111, 119, 95, 115, 101, 99, 114, 101, 116, 32, 112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 40, 110, 58, 32, 83, 101, 99, 114, 101, 116, 60, 85, 54, 52, 62, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 108, 101, 116, 32, 116, 58, 32, 85, 54, 52, 32, 61, 32, 48, 32, 102, 111, 114, 32, 105, 32, 105, 110, 32, 48, 46, 46, 110, 32, 123, 32, 116, 32, 43, 61, 32, 49, 32, 125, 32, 116, 32, 125]
+    let i: U32 = 0
+    while i < 98 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_ct_eq_in_contract(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 102] = [64, 97, 108, 108, 111, 119, 95, 115, 101, 99, 114, 101, 116, 32, 112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 40, 97, 58, 32, 83, 101, 99, 114, 101, 116, 60, 85, 54, 52, 62, 44, 32, 98, 58, 32, 83, 101, 99, 114, 101, 116, 60, 85, 54, 52, 62, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 114, 101, 113, 117, 105, 114, 101, 115, 32, 99, 116, 95, 101, 113, 40, 97, 44, 32, 98, 41, 32, 101, 108, 115, 101, 32, 48, 32, 123, 32, 49, 32, 125]
+    let i: U32 = 0
+    while i < 102 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_float_bitop(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 48] = [112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 40, 97, 58, 32, 70, 54, 52, 44, 32, 98, 58, 32, 70, 54, 52, 41, 32, 45, 62, 32, 70, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 97, 32, 37, 32, 98, 32, 125]
+    let i: U32 = 0
+    while i < 48 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_float_cond(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 54] = [112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 40, 120, 58, 32, 70, 51, 50, 41, 32, 45, 62, 32, 85, 51, 50, 32, 33, 32, 123, 125, 32, 123, 32, 105, 102, 32, 120, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 49, 32, 125, 32, 48, 32, 125]
+    let i: U32 = 0
+    while i < 54 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_float_unary_not(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 38] = [112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 40, 120, 58, 32, 70, 54, 52, 41, 32, 45, 62, 32, 66, 111, 111, 108, 32, 33, 32, 123, 125, 32, 123, 32, 33, 120, 32, 125]
+    let i: U32 = 0
+    while i < 38 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
 pub fn stage2_load_sample(id: U32, s: &mut SrcBuf) -> Unit ! {} {
     s.len = 0
     if id == 91 {
@@ -905,6 +979,38 @@ pub fn stage2_load_sample(id: U32, s: &mut SrcBuf) -> Unit ! {} {
     }
     if id == 92 {
         push_yield_req_ens_ok(s)
+        return
+    }
+    if id == 93 {
+        push_ct_eq_secret_ok(s)
+        return
+    }
+    if id == 94 {
+        push_err_secret_binop(s)
+        return
+    }
+    if id == 95 {
+        push_err_secret_ret_leak(s)
+        return
+    }
+    if id == 96 {
+        push_err_secret_for_bound(s)
+        return
+    }
+    if id == 97 {
+        push_err_ct_eq_in_contract(s)
+        return
+    }
+    if id == 98 {
+        push_err_float_bitop(s)
+        return
+    }
+    if id == 99 {
+        push_err_float_cond(s)
+        return
+    }
+    if id == 100 {
+        push_err_float_unary_not(s)
         return
     }
     if id == 49 {
@@ -1694,6 +1800,33 @@ pub fn selfhost_parity_suite() -> U32 ! {} {
     }
     if stage2_sample_out_len(92) == 0 {
         return 131
+    }
+    if stage2_sample_compile_code(93) != ERR_OK {
+        return 132
+    }
+    if stage2_sample_out_len(93) == 0 {
+        return 133
+    }
+    if stage2_sample_compile_code(94) != ERR_SECRET_LEAK {
+        return 134
+    }
+    if stage2_sample_compile_code(95) != ERR_SECRET_LEAK {
+        return 135
+    }
+    if stage2_sample_compile_code(96) != ERR_SECRET_LEAK {
+        return 136
+    }
+    if stage2_sample_compile_code(97) != ERR_SECRET_LEAK {
+        return 137
+    }
+    if stage2_sample_compile_code(98) != ERR_FLOAT_OP {
+        return 138
+    }
+    if stage2_sample_compile_code(99) != ERR_FLOAT_COND {
+        return 139
+    }
+    if stage2_sample_compile_code(100) != ERR_FLOAT_OP {
+        return 140
     }
     0
 }
