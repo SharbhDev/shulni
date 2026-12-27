@@ -20,14 +20,16 @@ const {instance}=await WebAssembly.instantiate(await res.arrayBuffer(),{});
 const ex=instance.exports;if(!ex.studio_init())throw new Error("init failed");
 const te=new TextEncoder(),td=new TextDecoder();
 const run=sync=>{
-const cap=ex.studio_in_cap(),bytes=te.encode(src.value);
+const cap=ex.studio_in_cap(),ip=ex.studio_in_ptr(),b=ex.memory.buffer,bytes=te.encode(src.value);
+if(!ip||!cap||ip+cap>b.byteLength){say("WASM input buffer unavailable.","warn");return;}
 if(bytes.length>cap){say("Input exceeds "+cap+" B cap.","warn");return;}
-new Uint8Array(ex.memory.buffer,ex.studio_in_ptr(),cap).set(bytes,0);
-ex.studio_compile(bytes.length,+md.value||0);
-const m=ex.memory.buffer,txt=td.decode(new Uint8Array(m,ex.studio_out_ptr(),ex.studio_out_len()));
-const msg=td.decode(new Uint8Array(m,ex.studio_status_ptr(),ex.studio_status_len()));
+new Uint8Array(b,ip,cap).set(bytes,0);
+const rc=ex.studio_compile(bytes.length,+md.value||0);
+const m=ex.memory.buffer,bl=m.byteLength,op=ex.studio_out_ptr(),ol=ex.studio_out_len(),sp=ex.studio_status_ptr(),sl=ex.studio_status_len();
+const txt=ol&&op&&op+ol<=bl?td.decode(new Uint8Array(m,op,ol)):"";
+const msg=sl&&sp&&sp+sl<=bl?td.decode(new Uint8Array(m,sp,sl)):"ERROR (invalid WASM response)";
 out.textContent=txt;if(sg)sg.classList.add("studio-stage-live");
-const err=/EFF_LEAK|C11_NO_CRYPTO|SN_NO_TRAP|SN_IR_|error|reject/i.test(msg);
+const err=rc===0||/EFF_LEAK|C11_NO_CRYPTO|SN_NO_TRAP|SN_IR_|error|reject/i.test(msg);
 const man=/manual:[1-9]/.test(msg);
 const fix=/^(FIX PLAN|FIXED)/.test(msg);
 const tone=err?"danger":man?"warn":"ok";
@@ -67,5 +69,9 @@ mod tests {
         assert!(STUDIO_BOOT_JS.len() < 4096);
         assert!(STUDIO_BOOT_JS.contains("Number.isInteger(i)"));
         assert!(STUDIO_BOOT_JS.contains("el.selectedIndex<0"));
+        assert!(STUDIO_BOOT_JS.contains("if(!ip||!cap||ip+cap>b.byteLength)"));
+        assert!(STUDIO_BOOT_JS.contains("op+ol<=bl"));
+        assert!(STUDIO_BOOT_JS.contains("sp+sl<=bl"));
+        assert!(STUDIO_BOOT_JS.contains("const err=rc===0||"));
     }
 }
