@@ -1,6 +1,6 @@
-//! Five GLSL ES 3.00 shader pairs (`<= 24,576 B` raw combined) with RGBM fallback.
+//! Thirteen GLSL ES 3.00 shaders (`<= 24,576 B` raw combined) with sky dome, PBR v2, and VFX.
 
-/// Fullscreen triangle vertex shader shared by Bake, Bloom, and Composite passes.
+/// Fullscreen triangle vertex shader shared by Bake, Sky, Bloom, and Composite passes.
 pub const VS_FULL: &str = r#"#version 300 es
 precision highp float;
 out vec2 vUv;
@@ -10,7 +10,7 @@ void main(){
   gl_Position=vec4(p*2.0-1.0,0.0,1.0);
 }"#;
 
-/// Pass 0: Procedural tileable PBR albedo/roughness/normal + corrugated metal baker.
+/// Pass 0: Procedural tileable PBR albedo/roughness/normal + multi-light HDR studio env map.
 pub const FS_BAKE: &str = r#"#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -24,31 +24,99 @@ float n2(vec2 p){
 float fbm(vec2 p){float s=0.0,a=0.5;for(int i=0;i<4;i++){s+=a*n2(p);p*=2.03;a*=0.5;}return s;}
 void main(){
   if(uMode<0.5){
-    // Surface albedo + roughness(a) with wet puddle mask.
-    float g=fbm(vUv*12.0);
-    float seam=step(0.96,fract(vUv.x*4.0))+step(0.96,fract(vUv.y*4.0));
-    float pud=smoothstep(0.54,0.68,fbm(vUv*5.0+3.1));
-    float rough=mix(clamp(0.42+g*0.32,0.18,0.86),0.06,pud);
-    vec3 col=mix(vec3(0.24,0.27,0.32)*(0.82+0.34*g),vec3(0.11,0.13,0.17),min(seam,1.0));
+    float g=fbm(vUv*14.0);
+    float seam=step(0.965,fract(vUv.x*4.0))+step(0.965,fract(vUv.y*4.0));
+    float pud=smoothstep(0.52,0.68,fbm(vUv*5.0+3.1));
+    float rough=mix(clamp(0.42+g*0.30,0.18,0.86),0.05,pud);
+    vec3 col=mix(vec3(0.24,0.26,0.31)*(0.82+0.36*g),vec3(0.10,0.12,0.16),min(seam,1.0));
     o=vec4(col,rough);
   }else if(uMode<1.5){
-    // Tangent-space normal derived from height field.
     float e=0.004;
-    float cx=fbm((vUv+vec2(e,0))*14.0)-fbm((vUv-vec2(e,0))*14.0);
-    float cy=fbm((vUv+vec2(0,e))*14.0)-fbm((vUv-vec2(0,e))*14.0);
-    vec3 n=normalize(vec3(-cx*2.8,-cy*2.8,1.0));
+    float cx=fbm((vUv+vec2(e,0))*16.0)-fbm((vUv-vec2(e,0))*16.0);
+    float cy=fbm((vUv+vec2(0,e))*16.0)-fbm((vUv-vec2(0,e))*16.0);
+    vec3 n=normalize(vec3(-cx*3.2,-cy*3.2,1.0));
     o=vec4(n*0.5+0.5,1.0);
   }else{
-    // Procedural sky/studio RGBM-safe environment map.
-    float y=vUv.y;
-    vec3 sky=mix(vec3(0.06,0.10,0.18),vec3(0.28,0.52,0.86),smoothstep(0.0,1.0,y));
-    float band=exp(-pow((y-0.55)*9.0,2.0))*0.9;
-    float sun=pow(max(dot(normalize(vec3(vUv*2.0-1.0,0.8)),normalize(vec3(-0.35,0.65,0.55))),0.0),32.0);
-    vec3 hdr=sky+vec3(0.18,0.38,0.62)*band+vec3(1.8,1.5,1.1)*sun;
+    float az=(vUv.x-0.5)*6.28318;
+    float el=(vUv.y-0.5)*3.14159;
+    vec3 rd=normalize(vec3(cos(el)*cos(az),sin(el),cos(el)*sin(az)));
+    float up=smoothstep(-0.15,0.85,rd.y);
+    vec3 sky=mix(vec3(0.08,0.09,0.14),vec3(0.22,0.40,0.72),up);
+    float hBand=exp(-pow((rd.y-0.04)*7.5,2.0));
+    float key=pow(max(dot(rd,normalize(vec3(-0.45,0.68,0.52))),0.0),28.0);
+    float rim=pow(max(dot(rd,normalize(vec3(0.65,0.32,-0.65))),0.0),16.0);
+    float strip=smoothstep(0.68,0.92,abs(rd.x))*exp(-pow((rd.y-0.48)*5.0,2.0));
+    vec3 hdr=sky+vec3(0.32,0.48,0.72)*hBand+vec3(2.8,2.3,1.8)*key+vec3(0.45,1.15,1.65)*rim+vec3(1.1)*strip;
     float mx=max(max(hdr.r,hdr.g),max(hdr.b,1e-4));
     float m=clamp(ceil(mx*255.0/6.0)/255.0,0.0,1.0);
     o=vec4(hdr/(m*6.0+1e-4),m);
   }
+}"#;
+
+/// Pass 2a: Procedural atmospheric sky, deep-space nebula starfield, and studio cyclorama.
+pub const FS_SKY: &str = r#"#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform mat4 uInvVp;
+uniform vec3 uEye;
+uniform vec3 uLd;
+uniform vec3 uLc;
+uniform vec3 uFogC;
+uniform float uTime;
+uniform float uSkyMode;
+out vec4 o;
+float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float n2(vec2 p){
+  vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
+  return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);
+}
+float fbm(vec2 p){float s=0.0,a=0.5;for(int i=0;i<3;i++){s+=a*n2(p);p*=2.1;a*=0.5;}return s;}
+void main(){
+  vec4 wp=uInvVp*vec4(vUv*2.0-1.0,1.0,1.0);
+  vec3 rd=normalize(wp.xyz/max(wp.w,1e-4)-uEye);
+  vec3 L=normalize(uLd);
+  vec3 col;
+  if(uSkyMode<0.5){
+    float elev=clamp(rd.y,0.0,1.0);
+    vec3 zen=mix(uFogC*0.28,vec3(0.015,0.025,0.065),0.72);
+    vec3 hor=mix(uFogC*0.85,uLc*0.26,0.28);
+    col=mix(hor,zen,pow(elev,0.48));
+    float band=exp(-pow(rd.y*7.0,2.0));
+    col+=mix(uFogC*0.7,uLc*0.42,0.40)*band*0.45;
+    if(rd.y>0.01){
+      vec2 cuv=rd.xz/(rd.y+0.26)*1.25+vec2(uTime*0.018,uTime*0.006);
+      float cl=smoothstep(0.48,0.82,fbm(cuv));
+      col=mix(col,col*1.5+uLc*0.14,cl*smoothstep(0.01,0.20,rd.y)*0.45);
+    }
+    float sun=pow(max(dot(rd,L),0.0),64.0);
+    float glow=pow(max(dot(rd,L),0.0),7.0);
+    col+=uLc*(sun*1.55+glow*0.16);
+    col=mix(uFogC*0.42,col,smoothstep(-0.18,0.02,rd.y));
+  }else if(uSkyMode<1.5){
+    vec2 suv=rd.xy/(abs(rd.z)+0.85)*2.4;
+    float neb=fbm(suv*1.5+vec2(uTime*0.012,-uTime*0.007));
+    float neb2=fbm(suv*2.6-vec2(2.4,uTime*0.009));
+    col=vec3(0.008,0.012,0.028)+vec3(0.09,0.03,0.22)*smoothstep(0.36,0.82,neb)+vec3(0.02,0.14,0.26)*smoothstep(0.44,0.86,neb2);
+    vec2 sg=suv*34.0;
+    vec2 si=floor(sg);
+    vec2 sf=fract(sg)-0.5;
+    float st=h(si+vec2(rd.z>0.0?0.0:31.7));
+    if(st>0.975){
+      float d=length(sf-(vec2(fract(st*13.7),fract(st*29.3))-0.5)*0.45);
+      float pt=smoothstep(0.18,0.02,d);
+      float tw=0.65+0.35*sin(uTime*3.2+st*240.0);
+      col+=mix(vec3(0.75,0.88,1.0),vec3(1.0,0.90,0.72),fract(st*91.3))*pt*tw*1.65;
+    }
+    float sun=pow(max(dot(rd,L),0.0),96.0);
+    col+=uLc*sun*1.8;
+  }else{
+    float d=clamp(vUv.y,0.0,1.0);
+    vec3 base=mix(uFogC*0.28,uFogC*0.72+vec3(0.015,0.02,0.035),smoothstep(0.0,0.78,d));
+    float spot=exp(-dot(vUv-vec2(0.5,0.56),vUv-vec2(0.5,0.56))*3.4);
+    float soft=exp(-pow((vUv.y-0.96)*8.0,2.0))*0.18;
+    col=base+uLc*spot*0.14+vec3(0.28,0.34,0.44)*soft;
+  }
+  o=vec4(col,1.0);
 }"#;
 
 /// Pass 1: Instanced shadow-depth vertex & fragment shader.
@@ -63,7 +131,7 @@ pub const FS_SHADOW: &str = r#"#version 300 es
 precision mediump float;
 void main(){}"#;
 
-/// Pass 2: Instanced Forward PBR + GGX + Cubemap IBL + PCF Shadow + Wet Puddles.
+/// Pass 2b: Instanced Forward Cook-Torrance GGX PBR + Clearcoat + 7 Procedural Materials + 4 Point Lights.
 pub const VS_PBR: &str = r#"#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
@@ -71,19 +139,23 @@ layout(location=1) in vec3 aNrm;
 layout(location=2) in vec2 aUv;
 layout(location=3) in mat4 iMod;
 layout(location=7) in vec4 iCol;
+layout(location=8) in vec4 iMat;
 uniform mat4 uVp;
 uniform mat4 uLvp;
 out vec3 vW;
 out vec3 vN;
 out vec2 vUv;
 out vec4 vCol;
+out vec4 vMat;
 out vec4 vSh;
 void main(){
   vec4 wp=iMod*vec4(aPos,1.0);
+  vec3 sc2=vec3(dot(iMod[0].xyz,iMod[0].xyz),dot(iMod[1].xyz,iMod[1].xyz),dot(iMod[2].xyz,iMod[2].xyz));
   vW=wp.xyz;
-  vN=normalize(mat3(iMod)*aNrm);
+  vN=normalize(mat3(iMod)*(aNrm/max(sc2,vec3(1e-4))));
   vUv=aUv;
   vCol=iCol;
+  vMat=iMat;
   vSh=uLvp*wp;
   gl_Position=uVp*wp;
 }"#;
@@ -94,6 +166,7 @@ in vec3 vW;
 in vec3 vN;
 in vec2 vUv;
 in vec4 vCol;
+in vec4 vMat;
 in vec4 vSh;
 uniform vec3 uEye;
 uniform vec3 uLd;
@@ -102,6 +175,9 @@ uniform vec3 uFogC;
 uniform float uFogD;
 uniform float uPud;
 uniform float uUseRgbm;
+uniform float uTime;
+uniform vec4 uPtPos[4];
+uniform vec4 uPtCol[4];
 uniform sampler2D uTexA;
 uniform sampler2D uTexN;
 uniform sampler2D uEnv;
@@ -111,52 +187,146 @@ vec3 decEnv(vec2 uv){
   vec4 s=texture(uEnv,uv);
   return s.rgb*(s.a*6.0)*(uUseRgbm>0.5?0.85:1.0);
 }
+float ggxD(float ndh,float a2){
+  float d=ndh*ndh*(a2-1.0)+1.0;
+  return a2/(3.14159*d*d+1e-4);
+}
+float ggxG(float ndv,float ndl,float k){
+  float gv=ndv/(ndv*(1.0-k)+k);
+  float gl=ndl/(ndl*(1.0-k)+k);
+  return gv*gl;
+}
+vec3 evalLight(vec3 N,vec3 V,vec3 L,vec3 rad,vec3 base,vec3 F0,float rough,float metal,float cc){
+  float ndl=max(dot(N,L),0.0);
+  if(ndl<=0.0)return vec3(0.0);
+  vec3 H=normalize(L+V);
+  float ndv=max(dot(N,V),1e-3);
+  float ndh=max(dot(N,H),0.0);
+  float hdv=max(dot(H,V),0.0);
+  float a=rough*rough,a2=a*a,k=((rough+1.0)*(rough+1.0))*0.125;
+  vec3 F=F0+(1.0-F0)*pow(1.0-hdv,5.0);
+  vec3 spec=F*(ggxD(ndh,a2)*ggxG(ndv,ndl,k)/(4.0*ndv*ndl+1e-4));
+  vec3 kD=(1.0-F)*(1.0-metal);
+  float cA2=0.045*0.045*0.045*0.045;
+  float cF=0.04+0.96*pow(1.0-hdv,5.0);
+  vec3 coat=vec3(cc*cF*ggxD(ndh,cA2)*0.22);
+  return (kD*base/3.14159+spec+coat)*rad*ndl;
+}
 float shPcf(vec4 sc,float ndl){
   vec3 p=sc.xyz/max(sc.w,1e-4)*0.5+0.5;
   if(p.x<0.0||p.x>1.0||p.y<0.0||p.y>1.0||p.z>1.0)return 1.0;
-  float b=max(0.0025*(1.0-ndl),0.0008);
+  float b=max(0.0022*(1.0-ndl),0.0007);
   vec2 ts=1.0/vec2(textureSize(uShadow,0));
   float s=0.0;
-  s+=p.z-b<=texture(uShadow,p.xy+ts*vec2(-0.7,-0.7)).r?1.0:0.0;
-  s+=p.z-b<=texture(uShadow,p.xy+ts*vec2( 0.7,-0.7)).r?1.0:0.0;
-  s+=p.z-b<=texture(uShadow,p.xy+ts*vec2(-0.7, 0.7)).r?1.0:0.0;
-  s+=p.z-b<=texture(uShadow,p.xy+ts*vec2( 0.7, 0.7)).r?1.0:0.0;
-  return s*0.25;
+  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+    s+=p.z-b<=texture(uShadow,p.xy+ts*vec2(float(x),float(y))).r?1.0:0.0;
+  }
+  return s*0.111111;
 }
 void main(){
-  vec2 tuv=vW.xz*0.18+vUv*0.35;
-  vec4 alb=texture(uTexA,tuv);
-  vec3 tn=texture(uTexN,tuv).xyz*2.0-1.0;
-  vec3 N=normalize(vN+vec3(tn.x,0.0,tn.y)*0.18);
+  int pid=int(vMat.w+0.5);
+  float metal=clamp(vMat.x,0.0,1.0);
+  float rough=clamp(vMat.y,0.04,0.96);
+  float cc=clamp(vMat.z,0.0,1.0);
+  vec3 base=vCol.rgb;
+  float em=vCol.a;
+  vec3 N=normalize(vN);
   vec3 V=normalize(uEye-vW);
+  if(pid==1){
+    vec2 tuv=vW.xz*0.18;
+    vec4 alb=texture(uTexA,tuv);
+    vec3 tn=texture(uTexN,tuv).xyz*2.0-1.0;
+    float rip=sin(length(fract(vW.xz*0.6)-0.5)*36.0-uTime*8.0)*exp(-length(fract(vW.xz*0.6)-0.5)*6.0);
+    float pud=smoothstep(0.32,0.06,alb.a)*uPud;
+    N=normalize(N+vec3(tn.x*0.24+rip*0.04*pud,0.0,tn.y*0.24+rip*0.04*pud));
+    base=mix(base,base*alb.rgb*2.35,0.48);
+    rough=mix(rough,0.04,pud);
+    cc=max(cc,pud*0.9);
+  }else if(pid==2){
+    float br=0.92+0.08*sin(vW.x*32.0+vW.z*26.0);
+    float sm=smoothstep(0.95,0.99,abs(sin(vW.y*6.28)))+smoothstep(0.96,0.99,abs(sin(vW.z*1.8)));
+    base*=br*mix(1.0,0.68,min(sm,1.0));
+  }else if(pid==3){
+    float wv=0.94+0.06*sin(vW.x*55.0)*cos(vW.z*55.0);
+    float str=0.94+0.06*step(0.5,fract(vW.z*0.35));
+    float vel=pow(1.0-max(dot(N,V),0.0),3.0)*0.12;
+    base=base*wv*str+vec3(vel*0.55);
+  }else if(pid==4){
+    float gr=sin(vW.x*18.0+sin(vW.z*3.2)*2.6+vW.y*12.0)*0.5+0.5;
+    base=mix(base*0.64,base*1.20,gr);
+  }else if(pid==5){
+    float cf=0.82+0.18*sin((vW.x+vW.z)*44.0)*sin((vW.x-vW.z)*44.0);
+    base*=cf;
+  }else if(pid==6){
+    float pl=0.65+0.35*sin(vW.z*4.5-uTime*7.5+vW.x*2.0);
+    em*=pl*1.45;
+  }
+  vec3 F0=mix(vec3(0.04),base,metal);
   vec3 L=normalize(uLd);
-  vec3 H=normalize(L+V);
   float ndl=max(dot(N,L),0.0);
-  float ndv=max(dot(N,V),1e-3);
-  float ndh=max(dot(N,H),0.0);
-  float floorMask=smoothstep(0.35,0.02,vW.y);
-  float rough=mix(clamp(alb.a,0.16,0.82),mix(alb.a,0.06,uPud),floorMask);
-  float a2=rough*rough*rough*rough;
-  float d=(ndh*ndh*(a2-1.0)+1.0);
-  float D=a2/(3.14159*d*d+1e-4);
-  vec3 F0=mix(vec3(0.04),vCol.rgb,0.35);
-  vec3 F=F0+(1.0-F0)*pow(1.0-ndv,5.0);
-  vec3 base=vCol.rgb*mix(vec3(1.0),alb.rgb*2.1,0.55);
   float sh=shPcf(vSh,ndl);
-  vec3 dir=(base*(1.0-F)+F*D*0.28)*uLc*ndl*sh;
+  vec3 lit=evalLight(N,V,L,uLc*1.35,base,F0,rough,metal,cc)*sh;
+  for(int i=0;i<4;i++){
+    float rad=uPtPos[i].w;
+    if(rad>0.0){
+      vec3 d=uPtPos[i].xyz-vW;
+      float dist=length(d);
+      if(dist<rad){
+        float att=pow(1.0-dist/rad,2.0)/(1.0+0.12*dist*dist);
+        lit+=evalLight(N,V,d/max(dist,1e-3),uPtCol[i].rgb*uPtCol[i].a*att*2.6,base,F0,rough,metal,cc);
+      }
+    }
+  }
   vec3 R=reflect(-V,N);
   vec2 euv=vec2(atan(R.z,R.x)*0.15915+0.5,R.y*0.5+0.5);
-  vec3 ibl=decEnv(euv)*mix(0.32,0.95,1.0-rough);
-  float pudStreak=floorMask*uPud*pow(max(dot(R,L),0.0),42.0)*1.3;
-  float ao=0.55+0.45*clamp(vW.y*0.9,0.0,1.0);
-  vec3 lit=(dir+base*0.24*ao+ibl*F*0.55+uLc*pudStreak)+vCol.rgb*vCol.a*0.82;
+  float ndv=max(dot(N,V),1e-3);
+  vec3 Fr=F0+(max(vec3(1.0-rough),F0)-F0)*pow(1.0-ndv,5.0);
+  vec3 ibl=decEnv(euv)*mix(0.28,1.10,1.0-rough);
+  float ao=0.52+0.48*clamp(vW.y*0.85+0.25,0.0,1.0);
+  vec3 hemi=mix(uFogC*0.55+vec3(0.04),vec3(0.26,0.34,0.48)+uLc*0.18,N.y*0.5+0.5);
+  float rim=pow(1.0-ndv,3.4)*0.22*(1.0-rough*0.5);
+  vec3 finalL=lit+base*(1.0-metal)*hemi*0.58*ao+ibl*(Fr+vec3(cc*0.18))*0.65+uLc*rim+vCol.rgb*em;
   float dist=length(uEye-vW);
   float fog=1.0-exp(-uFogD*uFogD*dist*dist);
-  vec3 col=mix(lit,uFogC,clamp(fog,0.0,0.88));
-  o=vec4(col,1.0);
+  o=vec4(mix(finalL,uFogC,clamp(fog,0.0,0.86)),1.0);
 }"#;
 
-/// Pass 3: Half-res `SceneCopy` + 3-tap RGB chromatic dispersion refraction (Match-3 gems).
+/// Pass 2c: Additive volumetric VFX shader (sparks, streaks, shockwave rings, plumes).
+pub const VS_VFX: &str = r#"#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNrm;
+layout(location=3) in mat4 iMod;
+layout(location=7) in vec4 iCol;
+uniform mat4 uVp;
+out vec3 vW;
+out vec3 vN;
+out vec4 vCol;
+void main(){
+  vec4 wp=iMod*vec4(aPos,1.0);
+  vec3 sc2=vec3(dot(iMod[0].xyz,iMod[0].xyz),dot(iMod[1].xyz,iMod[1].xyz),dot(iMod[2].xyz,iMod[2].xyz));
+  vW=wp.xyz;
+  vN=normalize(mat3(iMod)*(aNrm/max(sc2,vec3(1e-4))));
+  vCol=iCol;
+  gl_Position=uVp*wp;
+}"#;
+
+pub const FS_VFX: &str = r#"#version 300 es
+precision highp float;
+in vec3 vW;
+in vec3 vN;
+in vec4 vCol;
+uniform vec3 uEye;
+out vec4 o;
+void main(){
+  vec3 V=normalize(uEye-vW);
+  float core=pow(max(abs(dot(normalize(vN),V)),0.05),0.85);
+  float lum=0.45+core*1.55;
+  vec3 c=vCol.rgb*vCol.a*lum;
+  o=vec4(c+vec3(pow(core,4.0)*vCol.a*0.35),1.0);
+}"#;
+
+/// Pass 3: Half-res `SceneCopy` + 3-tap RGB chromatic dispersion refraction (gems/canopies).
 pub const VS_GEM: &str = r#"#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
@@ -170,8 +340,9 @@ out vec4 vCol;
 out vec4 vClip;
 void main(){
   vec4 wp=iMod*vec4(aPos,1.0);
+  vec3 sc2=vec3(dot(iMod[0].xyz,iMod[0].xyz),dot(iMod[1].xyz,iMod[1].xyz),dot(iMod[2].xyz,iMod[2].xyz));
   vW=wp.xyz;
-  vN=normalize(mat3(iMod)*aNrm);
+  vN=normalize(mat3(iMod)*(aNrm/max(sc2,vec3(1e-4))));
   vCol=iCol;
   vClip=uVp*wp;
   gl_Position=vClip;
@@ -185,7 +356,9 @@ in vec4 vCol;
 in vec4 vClip;
 uniform vec3 uEye;
 uniform vec3 uLd;
+uniform vec3 uLc;
 uniform float uUseRgbm;
+uniform float uTime;
 uniform sampler2D uSceneCopy;
 uniform sampler2D uEnv;
 out vec4 o;
@@ -198,22 +371,22 @@ void main(){
   vec3 V=normalize(uEye-vW);
   vec3 L=normalize(uLd);
   vec2 suv=(vClip.xy/max(vClip.w,1e-4))*0.5+0.5;
-  vec2 disp=N.xy*0.028;
-  float r=texture(uSceneCopy,clamp(suv+disp*1.25,0.002,0.998)).r;
+  vec2 disp=N.xy*0.032;
+  float r=texture(uSceneCopy,clamp(suv+disp*1.35,0.002,0.998)).r;
   float g=texture(uSceneCopy,clamp(suv+disp*1.00,0.002,0.998)).g;
-  float b=texture(uSceneCopy,clamp(suv+disp*0.75,0.002,0.998)).b;
+  float b=texture(uSceneCopy,clamp(suv+disp*0.65,0.002,0.998)).b;
   vec3 beer=exp(-(vec3(1.0)-vCol.rgb)*vCol.a*1.75);
   vec3 refr=vec3(r,g,b)*beer;
-  float fres=pow(1.0-max(dot(N,V),0.0),3.2);
+  float fres=pow(1.0-max(dot(N,V),0.0),3.0);
   vec3 R=reflect(-V,N);
   vec2 euv=vec2(atan(R.z,R.x)*0.15915+0.5,R.y*0.5+0.5);
-  vec3 spec=decEnv(euv)*fres*0.52+vec3(1.0)*pow(max(dot(N,normalize(L+V)),0.0),64.0)*0.90;
-  float internal=pow(max(dot(N,vec3(0.0,0.0,1.0)),0.0),2.0)*0.24;
-  vec3 col=refr*0.76+vCol.rgb*(0.30+internal)+spec;
+  vec3 spec=decEnv(euv)*fres*0.68+uLc*pow(max(dot(N,normalize(L+V)),0.0),96.0)*1.45;
+  float caus=0.22+0.16*sin(dot(N,vec3(4.0,7.0,5.0))+uTime*2.8);
+  vec3 col=refr*0.74+vCol.rgb*(0.30+caus)+spec;
   o=vec4(col,1.0);
 }"#;
 
-/// Pass 4a: Quarter-res bright-pass + separable Kawase blur.
+/// Pass 4a: Quarter-res soft-knee HDR bright-pass + dual-Kawase blur.
 pub const FS_BLOOM: &str = r#"#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -225,8 +398,8 @@ void main(){
   if(uThresh>0.0){
     vec3 c=texture(uSrc,vUv).rgb;
     float lum=dot(c,vec3(0.2126,0.7152,0.0722));
-    float w=smoothstep(uThresh,uThresh+0.35,lum);
-    o=vec4(c*w,1.0);
+    float w=smoothstep(uThresh-0.25,uThresh+0.45,lum);
+    o=vec4(min(c,vec3(6.0))*w,1.0);
   }else{
     vec3 s=texture(uSrc,vUv+vec2( uStep.x, uStep.y)).rgb;
     s+=texture(uSrc,vUv+vec2(-uStep.x, uStep.y)).rgb;
@@ -236,7 +409,7 @@ void main(){
   }
 }"#;
 
-/// Pass 4b: ACES filmic tonemap + vignette + IGN anti-banding dither.
+/// Pass 4b: ACES filmic tonemap + radial chromatic aberration + vignette + IGN dither.
 pub const FS_COMPOSITE: &str = r#"#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -246,14 +419,19 @@ uniform float uExp;
 uniform float uBloomS;
 uniform float uVig;
 uniform float uFlash;
+uniform float uChroma;
 out vec4 o;
 vec3 aces(vec3 x){return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0);}
 void main(){
-  vec3 c=texture(uScene,vUv).rgb+texture(uBloom,vUv).rgb*uBloomS;
+  vec2 q=vUv-0.5;
+  vec2 off=q*uChroma*0.016;
+  vec3 sc=uChroma>0.001?vec3(texture(uScene,vUv+off).r,texture(uScene,vUv).g,texture(uScene,vUv-off).b):texture(uScene,vUv).rgb;
+  vec3 c=sc+texture(uBloom,vUv).rgb*uBloomS;
   c*=uExp;
   c=aces(c);
-  vec2 q=vUv-0.5;
-  c*=1.0-dot(q,q)*uVig*1.6;
+  float lum=dot(c,vec3(0.299,0.587,0.114));
+  c=mix(vec3(lum),c,1.10);
+  c*=1.0-dot(q,q)*uVig*1.55;
   c+=vec3(uFlash*0.24);
   float ign=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));
   c+=(ign-0.5)/255.0;
@@ -264,10 +442,13 @@ void main(){
 pub const fn total_glsl_bytes() -> usize {
     VS_FULL.len()
         + FS_BAKE.len()
+        + FS_SKY.len()
         + VS_SHADOW.len()
         + FS_SHADOW.len()
         + VS_PBR.len()
         + FS_PBR.len()
+        + VS_VFX.len()
+        + FS_VFX.len()
         + VS_GEM.len()
         + FS_GEM.len()
         + FS_BLOOM.len()

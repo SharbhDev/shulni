@@ -6,7 +6,10 @@ use crate::core::protocol::{
     HDR_FLAG_REDUCED_MOTION, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, InputState, MeshId,
     OPT_REDUCED_MOTION, OPT_RESTART,
 };
-use crate::core::scene::{HudSnapshot, InstanceDraw, ParticleDraw, SceneFrame};
+use crate::core::scene::{
+    HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
+    MAT_ENERGY, MAT_LACQUER, ParticleDraw, SceneFrame,
+};
 use crate::core::sim::{FlagshipGame, RunnerMutator, WorldPack};
 
 pub const LANE_X: [f32; 3] = [-2.55, 0.0, 2.55];
@@ -501,7 +504,7 @@ impl<W: WorldPack> RunnerGame<W> {
 
         // 12-bone articulated industrial exo-courier: pelvis, torso, head, visor,
         // L/R shoulders, L/R forearms, L/R thighs, L/R calves.
-        out.push(InstanceDraw::new(
+        out.push(InstanceDraw::with_mat(
             MeshId::BevelCube,
             Mat4::trrs(
                 [self.lane_x, torso_y - 0.32, 0.0],
@@ -511,9 +514,10 @@ impl<W: WorldPack> RunnerGame<W> {
                 [0.44, 0.24, 0.30],
             ),
             armor,
-            0.08,
+            0.06,
+            MAT_CARBON,
         ));
-        out.push(InstanceDraw::new(
+        out.push(InstanceDraw::with_mat(
             MeshId::BevelCube,
             Mat4::trrs(
                 [self.lane_x, torso_y, 0.0],
@@ -523,45 +527,48 @@ impl<W: WorldPack> RunnerGame<W> {
                 [0.58, 0.62, 0.40],
             ),
             armor,
-            0.12,
+            0.08,
+            MAT_LACQUER,
         ));
-        out.push(InstanceDraw::new(
-            MeshId::BevelCube,
+        out.push(InstanceDraw::with_mat(
+            MeshId::Orb,
             Mat4::trrs(
                 [
                     self.lane_x,
-                    torso_y + if rolling { 0.22 } else { 0.46 },
-                    -0.05,
+                    torso_y + if rolling { 0.22 } else { 0.48 },
+                    -0.04,
                 ],
                 0.0,
                 pitch * 0.6,
                 bank,
-                [0.42, 0.38, 0.44],
+                [0.52, 0.48, 0.54],
             ),
             armor,
-            0.15,
+            0.10,
+            MAT_LACQUER,
         ));
-        out.push(InstanceDraw::new(
+        out.push(InstanceDraw::with_mat(
             MeshId::BevelCube,
             Mat4::trrs(
                 [
                     self.lane_x,
-                    torso_y + if rolling { 0.24 } else { 0.48 },
-                    -0.22,
+                    torso_y + if rolling { 0.24 } else { 0.49 },
+                    -0.23,
                 ],
                 0.0,
                 pitch * 0.6,
                 bank,
-                [0.36, 0.14, 0.14],
+                [0.36, 0.13, 0.14],
             ),
             visor,
-            1.45,
+            1.65,
+            MAT_ENERGY,
         ));
         // Arms (upper + lower pairs).
         for (side, sgn) in [(-1.0f32, 1.0f32), (1.0, -1.0)] {
             let sw = stride * sgn * 0.72;
             let sx = self.lane_x + side * 0.36;
-            out.push(InstanceDraw::new(
+            out.push(InstanceDraw::with_mat(
                 MeshId::CapsuleLimb,
                 Mat4::trrs(
                     [sx, torso_y + 0.08, sw * 0.15],
@@ -571,9 +578,10 @@ impl<W: WorldPack> RunnerGame<W> {
                     [0.32, 0.46, 0.32],
                 ),
                 armor,
-                0.10,
+                0.06,
+                MAT_LACQUER,
             ));
-            out.push(InstanceDraw::new(
+            out.push(InstanceDraw::with_mat(
                 MeshId::CapsuleLimb,
                 Mat4::trrs(
                     [sx + side * 0.04, torso_y - 0.18, sw * 0.28 - 0.1],
@@ -583,7 +591,8 @@ impl<W: WorldPack> RunnerGame<W> {
                     [0.24, 0.40, 0.24],
                 ),
                 armor,
-                0.10,
+                0.06,
+                MAT_BRUSHED_STEEL,
             ));
         }
         // Legs (thigh + calf pairs).
@@ -591,13 +600,14 @@ impl<W: WorldPack> RunnerGame<W> {
             let sw = stride * sgn * 0.85;
             let lx = self.lane_x + side * 0.18;
             let ly = base_y + if rolling { 0.30 } else { 0.56 };
-            out.push(InstanceDraw::new(
+            out.push(InstanceDraw::with_mat(
                 MeshId::CapsuleLimb,
                 Mat4::trrs([lx, ly, sw * 0.18], 0.0, sw, 0.0, [0.36, 0.52, 0.36]),
                 armor,
-                0.08,
+                0.05,
+                MAT_CARBON,
             ));
-            out.push(InstanceDraw::new(
+            out.push(InstanceDraw::with_mat(
                 MeshId::CapsuleLimb,
                 Mat4::trrs(
                     [lx, (ly - 0.30).max(0.14), sw * 0.28],
@@ -607,7 +617,8 @@ impl<W: WorldPack> RunnerGame<W> {
                     [0.28, 0.46, 0.28],
                 ),
                 armor,
-                0.08,
+                0.05,
+                MAT_BRUSHED_STEEL,
             ));
         }
         // 4-segment Verlet trailing scarf.
@@ -918,8 +929,9 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
     fn build_scene(&self, frame: &mut SceneFrame) {
         frame.clear();
         frame.time_s = self.time_s;
+        frame.sky_mode = 0.0;
         frame.fog_color = self.world.runner_bg_fog();
-        frame.fog_density = 0.015;
+        frame.fog_density = 0.014;
         frame.light_color = self.world.runner_light();
         frame.light_dir = Vec3::new(-0.42, 0.82, 0.36).normalize();
         frame.puddle_strength = self.world.runner_puddle_strength();
@@ -928,8 +940,10 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
         } else {
             (self.time_s * 54.0).sin() * self.shake_t * 0.45
         };
+        let visor = self.world.runner_courier_visor();
         frame.camera.eye = Vec3::new(self.lane_x * 0.42 + shake, 4.9 + self.player_y * 0.45, 7.6);
         frame.camera.target = Vec3::new(self.lane_x * 0.35, 1.35 + self.player_y * 0.35, -10.5);
+        frame.camera.fov_y_rad = (0.94 + (self.speed - 16.0).max(0.0) * 0.008).min(1.08);
         frame.post_fx.is_match3 = false;
         frame.post_fx.reduced_motion = self.reduced_motion;
         frame.post_fx.flash_intensity = if self.reduced_motion {
@@ -937,6 +951,30 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
         } else {
             self.flash_t
         };
+        frame.post_fx.chroma_aberration = if self.board_t > 0.0 {
+            0.28
+        } else {
+            (self.shake_t * 1.4).min(0.45)
+        };
+        frame.push_light(
+            [self.lane_x, self.player_y + 1.1, 0.3],
+            9.5,
+            visor,
+            if self.board_t > 0.0 { 2.4 } else { 1.4 },
+        );
+        if let Some(tr) = self
+            .obstacles
+            .iter()
+            .filter(|o| o.kind == ObstacleKind::Train && o.z < 2.0 && o.z > -32.0)
+            .max_by(|a, b| a.z.total_cmp(&b.z))
+        {
+            frame.push_light(
+                [LANE_X[usize::from(tr.lane)], 1.4, tr.z + 4.4],
+                12.0,
+                [1.0, 0.90, 0.65],
+                2.2,
+            );
+        }
         let light_pos = frame.light_dir.scale(26.0).add(Vec3::new(0.0, 0.0, -14.0));
         let light_view = Mat4::look_at(
             light_pos,
@@ -952,19 +990,21 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
         // Repeating wet concrete trackbed slabs + steel rails + switch junctions.
         for i in 0..14 {
             let z = 8.4 - (i as f32) * 8.4 + scroll;
-            frame.instances.push(InstanceDraw::new(
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::Slab,
                 Mat4::translation(0.0, 0.0, z),
                 [0.18, 0.21, 0.25],
                 0.0,
+                MAT_ASPHALT_WET,
             ));
             for &lx in &LANE_X {
                 for off in [-0.72f32, 0.72] {
-                    frame.instances.push(InstanceDraw::new(
+                    frame.instances.push(InstanceDraw::with_mat(
                         MeshId::Rail,
                         Mat4::translation(lx + off, 0.0, z),
                         rail_col,
-                        0.06,
+                        0.04,
+                        MAT_CHROME,
                     ));
                 }
             }
@@ -1076,18 +1116,36 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                     }
                 }
                 _ => {
-                    let (mesh, col, em) = match ob.kind {
-                        ObstacleKind::Train => (MeshId::TrainCar, train_col, 0.14),
-                        ObstacleKind::Ramp => (MeshId::Ramp, [0.92, 0.68, 0.20], 0.18),
-                        ObstacleKind::LowBarrier => (MeshId::LowBarrier, [0.96, 0.34, 0.18], 0.40),
-                        _ => (MeshId::HighBarrier, [0.96, 0.26, 0.32], 0.42),
+                    let (mesh, col, em, mat) = match ob.kind {
+                        ObstacleKind::Train => {
+                            (MeshId::TrainCar, train_col, 0.08, MAT_BRUSHED_STEEL)
+                        }
+                        ObstacleKind::Ramp => {
+                            (MeshId::Ramp, [0.92, 0.68, 0.20], 0.14, MAT_BRUSHED_STEEL)
+                        }
+                        ObstacleKind::LowBarrier => {
+                            (MeshId::LowBarrier, [0.96, 0.34, 0.18], 0.35, MAT_LACQUER)
+                        }
+                        _ => (MeshId::HighBarrier, [0.96, 0.26, 0.32], 0.38, MAT_LACQUER),
                     };
-                    frame.instances.push(InstanceDraw::new(
+                    frame.instances.push(InstanceDraw::with_mat(
                         mesh,
                         Mat4::translation(x, 0.0, ob.z),
                         col,
                         em,
+                        mat,
                     ));
+                    if ob.kind == ObstacleKind::Train {
+                        for hx in [-0.46_f32, 0.46_f32] {
+                            frame.instances.push(InstanceDraw::with_mat(
+                                MeshId::Orb,
+                                Mat4::trs([x + hx, 0.88, ob.z + 4.22], [0.28, 0.22, 0.12]),
+                                [1.0, 0.94, 0.72],
+                                2.2,
+                                MAT_ENERGY,
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -1129,13 +1187,42 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
             [1.0, 0.24, 0.24],
             1.6,
         ));
+        if self.board_t > 0.0 {
+            let r = 1.2 + (self.time_s * 6.0).sin() * 0.12;
+            frame.particles.push(ParticleDraw::ring(
+                Vec3::new(self.lane_x, self.player_y + 0.12, 0.0),
+                r,
+                visor,
+                1.35,
+            ));
+        }
+        if !self.reduced_motion {
+            for k in 0..10 {
+                let fk = k as f32;
+                let rx = ((fk * 3.7 + self.time_s * 0.6).sin()) * 5.2;
+                let rz = 4.0 - ((self.distance * 1.8 + fk * 4.3) % 36.0);
+                let ry = 1.0 + ((fk * 2.1 + self.time_s * 2.4).cos().abs()) * 3.8;
+                frame.particles.push(ParticleDraw::streak(
+                    Vec3::new(rx, ry, rz),
+                    Vec3::new(0.0, -2.5, self.speed * 0.6),
+                    0.06,
+                    match self.world.runner_mutator() {
+                        RunnerMutator::FoundryThermal => [1.0, 0.56, 0.18],
+                        RunnerMutator::ShatterSkyway => [0.55, 0.88, 1.0],
+                        RunnerMutator::SwitchTracks => [0.60, 0.78, 1.0],
+                    },
+                    0.75,
+                ));
+            }
+        }
         for sp in &self.sparks {
-            frame.particles.push(ParticleDraw {
-                pos: sp.0,
-                scale: (sp.2 * 0.55).max(0.06),
-                rgb: sp.3,
-                emissive: 1.5,
-            });
+            frame.particles.push(ParticleDraw::streak(
+                sp.0,
+                sp.1,
+                (sp.2 * 0.42).max(0.05),
+                sp.3,
+                1.8,
+            ));
         }
     }
 

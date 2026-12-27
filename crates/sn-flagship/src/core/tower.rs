@@ -7,7 +7,10 @@ use crate::core::protocol::{
     IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState, MeshId, OPT_CVD_SAFE,
     OPT_REDUCED_MOTION, OPT_RESTART,
 };
-use crate::core::scene::{HudSnapshot, InstanceDraw, ParticleDraw, RefractiveGemDraw, SceneFrame};
+use crate::core::scene::{
+    HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
+    MAT_ENERGY, ParticleDraw, RefractiveGemDraw, SceneFrame,
+};
 use crate::core::sim::{FlagshipGame, TowerMutator, WorldPack};
 
 pub const COLS: usize = 9;
@@ -964,14 +967,27 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
         let diag = core::f32::consts::FRAC_PI_4;
         frame.clear();
         frame.time_s = self.time_s;
+        frame.sky_mode = 0.0;
         frame.camera.eye = Vec3::new(0.0, 10.4, 7.6);
         frame.camera.target = Vec3::new(0.0, 0.0, 0.10);
         frame.camera.fov_y_rad = 0.74;
         frame.fog_color = self.world.runner_bg_fog();
-        frame.fog_density = 0.012;
+        frame.fog_density = 0.011;
         frame.light_dir = Vec3::new(-0.38, 0.85, 0.35).normalize();
         frame.light_color = self.world.runner_light();
-        frame.puddle_strength = 0.12;
+        frame.puddle_strength = 0.38;
+        if let Some(&(er, ec)) = self.path.last() {
+            let ep = tile_world(er, ec);
+            frame.push_light(
+                [ep.x, 1.4, ep.z],
+                10.0,
+                self.world.runner_courier_visor(),
+                2.0,
+            );
+        }
+        if let Some(b) = self.beams.first() {
+            frame.push_light([b.b.x, 1.2, b.b.z], 7.0, b.rgb, 2.2);
+        }
         frame.light_vp = Mat4::ortho(-7.5, 7.5, -6.5, 6.5, 0.5, 28.0).mul(Mat4::look_at(
             Vec3::new(-4.5, 11.0, 5.0),
             Vec3::new(0.0, 0.0, 0.0),
@@ -986,11 +1002,12 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
         };
 
         // Base plateau and 4 flat perimeter rails framing the 9x7 grid.
-        frame.instances.push(InstanceDraw::new(
+        frame.instances.push(InstanceDraw::with_mat(
             MeshId::Slab,
             Mat4::trs([0.0, -0.14, 0.0], [1.05, 1.4, 0.92]),
             self.world.match3_board_color(),
             0.0,
+            MAT_ASPHALT_WET,
         ));
         let rail_rgb = self.world.runner_rail_color();
         for z in [-3.74_f32, 3.74_f32] {
@@ -1040,11 +1057,12 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
                 } else {
                     (0.00, [1.24, 0.30, 1.24], [0.13, 0.17, 0.25], 0.02)
                 };
-                frame.instances.push(InstanceDraw::new(
+                frame.instances.push(InstanceDraw::with_mat(
                     MeshId::BevelCube,
                     Mat4::trrs([p.x, y, p.z], diag, 0.0, 0.0, scale),
                     rgb,
                     em,
+                    if on_path { MAT_ENERGY } else { MAT_CARBON },
                 ));
             }
         }
@@ -1138,17 +1156,18 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
             match t.kind {
                 TowerKind::Pulse => {
                     let recoil = t.recoil * 0.08;
-                    frame.instances.push(InstanceDraw::new(
-                        MeshId::CapsuleLimb,
+                    frame.instances.push(InstanceDraw::with_mat(
+                        MeshId::Turret,
                         Mat4::trrs(
-                            [p.x, lv_h + 0.34 - recoil, p.z],
+                            [p.x, lv_h + 0.16, p.z - recoil * 0.4],
                             t.yaw,
-                            0.35,
                             0.0,
-                            [0.26, 0.46, 0.26],
+                            0.0,
+                            [0.72, 0.78, 0.72],
                         ),
                         rgb,
-                        0.50,
+                        0.28,
+                        MAT_BRUSHED_STEEL,
                     ));
                 }
                 TowerKind::Prism => {
@@ -1166,11 +1185,18 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
                     ));
                 }
                 TowerKind::Mortar => {
-                    frame.instances.push(InstanceDraw::new(
-                        MeshId::BevelCube,
-                        Mat4::trrs([p.x, lv_h + 0.30, p.z], t.yaw, 0.0, 0.0, [0.55, 0.45, 0.65]),
+                    frame.instances.push(InstanceDraw::with_mat(
+                        MeshId::Turret,
+                        Mat4::trrs(
+                            [p.x, lv_h + 0.18, p.z],
+                            t.yaw,
+                            -0.28,
+                            0.0,
+                            [0.88, 0.92, 0.88],
+                        ),
                         rgb,
-                        0.35,
+                        0.24,
+                        MAT_CHROME,
                     ));
                 }
                 TowerKind::Relay => {
@@ -1250,12 +1276,13 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
         }
 
         for p in &self.particles {
-            frame.particles.push(ParticleDraw {
-                pos: p.0,
-                scale: 0.07 * (p.2 / 0.38).clamp(0.25, 1.0),
-                rgb: p.3,
-                emissive: 0.9,
-            });
+            frame.particles.push(ParticleDraw::streak(
+                p.0,
+                p.1,
+                0.08 * (p.2 / 0.38).clamp(0.25, 1.0),
+                p.3,
+                1.5,
+            ));
         }
     }
 

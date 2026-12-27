@@ -7,7 +7,10 @@ use crate::core::protocol::{
     IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, InputState, MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION,
     OPT_RESTART,
 };
-use crate::core::scene::{HudSnapshot, InstanceDraw, ParticleDraw, RefractiveGemDraw, SceneFrame};
+use crate::core::scene::{
+    HudSnapshot, InstanceDraw, MAT_CARBON, MAT_CHROME, MAT_ENERGY, ParticleDraw, RefractiveGemDraw,
+    SceneFrame,
+};
 use crate::core::sim::{FlagshipGame, PinballMutator, WorldPack};
 
 const X_MIN: f32 = -3.20;
@@ -996,14 +999,19 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
 
         frame.clear();
         frame.time_s = self.time_s;
+        frame.sky_mode = 2.0;
         frame.camera.eye = Vec3::new(0.0, 10.2, 8.8);
         frame.camera.target = Vec3::new(0.0, 0.0, 0.35);
         frame.camera.fov_y_rad = 0.72;
         frame.fog_color = self.world.runner_bg_fog();
-        frame.fog_density = 0.011;
+        frame.fog_density = 0.008;
         frame.light_dir = Vec3::new(-0.34, 0.86, 0.38).normalize();
         frame.light_color = self.world.runner_light();
-        frame.puddle_strength = 0.16;
+        frame.puddle_strength = 0.0;
+        if let Some(b) = self.balls.first() {
+            frame.push_light([b.x, 1.2, b.z], 8.5, accent, 1.9);
+        }
+        frame.push_light([CORE_POS.0, 1.4, CORE_POS.1], 9.0, pal[2], 1.5);
         frame.light_vp = Mat4::ortho(-6.5, 6.5, -7.0, 7.0, 0.5, 28.0).mul(Mat4::look_at(
             Vec3::new(-3.8, 12.0, 5.2),
             Vec3::new(0.0, 0.0, 0.0),
@@ -1017,28 +1025,29 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
             self.flash_t * 0.28
         };
 
-        // Main playfield deck (Slab local: 9.6 x 0.2 x 8.4).
-        frame.instances.push(InstanceDraw::new(
+        frame.instances.push(InstanceDraw::with_mat(
             MeshId::Slab,
             Mat4::trs([0.0, -0.14, 0.0], [0.72, 1.4, 1.22]),
             [0.09, 0.12, 0.19],
             0.0,
+            MAT_CARBON,
         ));
 
-        // Perimeter cabinet rails (Rail local length = 8.4).
-        frame.instances.push(InstanceDraw::new(
+        frame.instances.push(InstanceDraw::with_mat(
             MeshId::Rail,
             Mat4::trs([-3.32, -0.02, 0.0], [1.15, 1.35, 1.19]),
             rail_rgb,
-            0.14,
+            0.06,
+            MAT_CHROME,
         ));
-        frame.instances.push(InstanceDraw::new(
+        frame.instances.push(InstanceDraw::with_mat(
             MeshId::Rail,
             Mat4::trs([3.32, -0.02, 0.0], [1.15, 1.35, 1.19]),
             rail_rgb,
-            0.14,
+            0.06,
+            MAT_CHROME,
         ));
-        frame.instances.push(InstanceDraw::new(
+        frame.instances.push(InstanceDraw::with_mat(
             MeshId::Rail,
             Mat4::trrs(
                 [0.0, -0.02, -4.96],
@@ -1048,7 +1057,8 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
                 [1.15, 1.35, 0.80],
             ),
             rail_rgb,
-            0.14,
+            0.06,
+            MAT_CHROME,
         ));
         // Bottom apron flanking rails.
         for x in [-2.35_f32, 2.35_f32] {
@@ -1138,21 +1148,18 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
             ));
         }
 
-        // 3 Pop Bumpers (pedestal + refractive CutDiamond dome).
         for bm in &self.bumpers {
             let col = pal[bm.hue % 6];
-            let em = 0.24 + bm.flash * 2.0 + if self.overdrive_t > 0.0 { 0.35 } else { 0.0 };
-            frame.instances.push(InstanceDraw::new(
-                MeshId::BevelCube,
-                Mat4::trrs(
-                    [bm.x, 0.04, bm.z],
-                    diag,
-                    0.0,
-                    0.0,
-                    [0.92 + bm.flash * 0.22, 0.28, 0.92 + bm.flash * 0.22],
+            let em = 0.28 + bm.flash * 2.2 + if self.overdrive_t > 0.0 { 0.40 } else { 0.0 };
+            frame.instances.push(InstanceDraw::with_mat(
+                MeshId::Ring,
+                Mat4::trs(
+                    [bm.x, 0.12, bm.z],
+                    [1.06 + bm.flash * 0.28, 0.72, 1.06 + bm.flash * 0.28],
                 ),
                 col,
                 em,
+                MAT_ENERGY,
             ));
             frame.refractive.push(RefractiveGemDraw::new(
                 MeshId::CutDiamond,
@@ -1221,41 +1228,42 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
             rail_rgb,
         );
 
-        // Pinballs + subtle emissive trails.
         for b in &self.balls {
             let ball_col = if self.overdrive_t > 0.0 {
                 [1.0, 0.62, 0.18]
             } else if self.balls.len() > 1 {
                 accent
             } else {
-                [0.92, 0.96, 1.0]
+                [0.94, 0.97, 1.0]
             };
-            frame.instances.push(InstanceDraw::new(
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::Orb,
-                Mat4::trs([b.x, 0.20, b.z], [0.54; 3]),
+                Mat4::trs([b.x, 0.22, b.z], [0.56; 3]),
                 ball_col,
-                0.55,
+                0.08,
+                MAT_CHROME,
             ));
             for (i, &(tx, tz)) in b.trail.iter().enumerate().skip(1) {
-                let s = 0.28 - (i as f32) * 0.06;
-                if s > 0.05 {
-                    frame.instances.push(InstanceDraw::new(
-                        MeshId::Orb,
-                        Mat4::trs([tx, 0.16, tz], [s; 3]),
+                let s = 0.22 - (i as f32) * 0.05;
+                if s > 0.04 {
+                    frame.particles.push(ParticleDraw::dot(
+                        Vec3::new(tx, 0.18, tz),
+                        s,
                         ball_col,
-                        0.28,
+                        0.78,
                     ));
                 }
             }
         }
 
         for p in &self.particles {
-            frame.particles.push(ParticleDraw {
-                pos: p.0,
-                scale: 0.07 * (p.2 / 0.36).clamp(0.25, 1.0),
-                rgb: p.3,
-                emissive: 0.95,
-            });
+            frame.particles.push(ParticleDraw::streak(
+                p.0,
+                p.1,
+                0.08 * (p.2 / 0.36).clamp(0.25, 1.0),
+                p.3,
+                1.55,
+            ));
         }
     }
 

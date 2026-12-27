@@ -5,7 +5,10 @@ use crate::core::protocol::{
     AudioCue, HDR_FLAG_GAME_OVER, HDR_FLAG_IS_MATCH3, HDR_FLAG_REDUCED_MOTION, HDR_FLAG_VICTORY,
     IN_STAGE_NEXT, IN_SWAP, InputState, MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
-use crate::core::scene::{HudSnapshot, InstanceDraw, ParticleDraw, RefractiveGemDraw, SceneFrame};
+use crate::core::scene::{
+    HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_ENERGY, ParticleDraw,
+    RefractiveGemDraw, SceneFrame,
+};
 use crate::core::sim::{FlagshipGame, Match3Mutator, WorldPack};
 
 pub const MAX_GRID: usize = 9;
@@ -846,11 +849,22 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
     fn build_scene(&self, frame: &mut SceneFrame) {
         frame.clear();
         frame.time_s = self.time_s;
+        frame.sky_mode = 2.0;
         frame.fog_color = [0.04, 0.05, 0.09];
-        frame.fog_density = 0.008;
+        frame.fog_density = 0.006;
         frame.light_color = [1.0, 0.96, 0.92];
         frame.light_dir = Vec3::new(-0.35, 0.72, 0.60).normalize();
-        frame.puddle_strength = 0.25;
+        frame.puddle_strength = 0.0;
+        frame.push_light([0.0, 2.5, 4.5], 14.0, [0.85, 0.92, 1.0], 1.5);
+        if let Some(&(br, bc, _)) = self.beam_flash.first() {
+            let half = (self.size as f32 - 1.0) * 0.5;
+            frame.push_light(
+                [(bc as f32 - half) * 1.08, (half - br as f32) * 1.08, 1.2],
+                12.0,
+                [0.28, 0.96, 1.0],
+                2.8,
+            );
+        }
         let shake = if self.reduced_motion || self.invalid_shake_t <= 0.0 {
             0.0
         } else {
@@ -873,11 +887,12 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
         ));
 
         // Opaque sculpted vault backing board.
-        frame.instances.push(InstanceDraw::new(
+        frame.instances.push(InstanceDraw::with_mat(
             MeshId::BoardFrame,
             Mat4::translation(0.0, 0.0, -0.4),
             self.world.match3_board_color(),
-            0.05,
+            0.02,
+            MAT_CARBON,
         ));
 
         let palette = self.world.match3_gem_palette(self.cvd_safe);
@@ -899,11 +914,12 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                 let x = (c as f32 - half) * 1.08;
                 let y = (half - r as f32) * 1.08;
                 // Recessed cell socket.
-                frame.instances.push(InstanceDraw::new(
+                frame.instances.push(InstanceDraw::with_mat(
                     MeshId::BevelCube,
                     Mat4::trs([x, y, -0.28], [0.92, 0.92, 0.14]),
                     [0.09, 0.11, 0.16],
                     0.0,
+                    MAT_BRUSHED_STEEL,
                 ));
                 if self.sel_cell == Some((r, c)) {
                     let pulse = if self.reduced_motion {
@@ -974,7 +990,7 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                     SpecialKind::Wrapped => [0.98; 3],
                     SpecialKind::StripeH => [1.05, 0.80, 0.90],
                     SpecialKind::StripeV => [0.80, 1.05, 0.90],
-                    SpecialKind::None => [0.88; 3],
+                    SpecialKind::None => [0.78; 3],
                 };
                 frame.refractive.push(RefractiveGemDraw::new(
                     mesh,
@@ -997,26 +1013,35 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
             let by = (half - br as f32) * 1.08;
             let span = self.size as f32 * 1.08;
             let w = (bt * 0.45).max(0.08);
-            frame.instances.push(InstanceDraw::new(
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::BevelCube,
                 Mat4::trs([0.0, by, 0.42], [span, w, 0.14]),
                 [0.24, 0.94, 1.0],
                 1.65,
+                MAT_ENERGY,
             ));
-            frame.instances.push(InstanceDraw::new(
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::BevelCube,
                 Mat4::trs([bx, 0.0, 0.42], [w, span, 0.14]),
                 [0.98, 0.34, 0.78],
                 1.65,
+                MAT_ENERGY,
+            ));
+            frame.particles.push(ParticleDraw::ring(
+                Vec3::new(bx, by, 0.48),
+                0.7 + (0.4 - bt).max(0.0) * 4.0,
+                [0.42, 0.96, 1.0],
+                1.7,
             ));
         }
         for p in &self.particles {
-            frame.particles.push(ParticleDraw {
-                pos: p.0,
-                scale: (p.2 * 0.42).max(0.05),
-                rgb: p.3,
-                emissive: 1.4,
-            });
+            frame.particles.push(ParticleDraw::streak(
+                p.0,
+                p.1,
+                (p.2 * 0.42).max(0.05),
+                p.3,
+                1.65,
+            ));
         }
     }
 

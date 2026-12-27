@@ -6,7 +6,10 @@ use crate::core::protocol::{
     HDR_FLAG_MAGNET_ACTIVE, HDR_FLAG_REDUCED_MOTION, HDR_FLAG_VICTORY, IN_BOARD, IN_JUMP, IN_LEFT,
     IN_RIGHT, IN_STAGE_NEXT, InputState, MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
-use crate::core::scene::{HudSnapshot, InstanceDraw, ParticleDraw, RefractiveGemDraw, SceneFrame};
+use crate::core::scene::{
+    HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER,
+    ParticleDraw, RefractiveGemDraw, SceneFrame,
+};
 use crate::core::sim::{BreakerMutator, FlagshipGame, WorldPack};
 
 pub const ARENA_W: f32 = 5.2;
@@ -698,11 +701,24 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
     fn build_scene(&self, frame: &mut SceneFrame) {
         frame.clear();
         frame.time_s = self.time_s;
+        frame.sky_mode = 2.0;
         frame.fog_color = [0.04, 0.05, 0.09];
-        frame.fog_density = 0.008;
+        frame.fog_density = 0.006;
         frame.light_color = self.world.runner_light();
         frame.light_dir = Vec3::new(-0.32, 0.76, 0.58).normalize();
-        frame.puddle_strength = 0.35;
+        frame.puddle_strength = 0.0;
+        if let Some(b) = self.balls.first() {
+            frame.push_light(
+                [b.x, b.y, 1.4],
+                10.0,
+                if b.pierce_t > 0.0 {
+                    [1.0, 0.48, 0.14]
+                } else {
+                    self.world.runner_courier_visor()
+                },
+                2.0,
+            );
+        }
         let shake = if self.reduced_motion || self.shake_t <= 0.0 {
             0.0
         } else {
@@ -724,29 +740,32 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
             Vec3::new(0.0, 1.0, 0.0),
         ));
 
-        frame.instances.push(InstanceDraw::new(
+        frame.instances.push(InstanceDraw::with_mat(
             MeshId::BoardFrame,
             Mat4::trs([0.0, 0.0, -0.55], [1.14, 1.04, 1.0]),
             self.world.match3_board_color(),
-            0.06,
+            0.02,
+            MAT_CARBON,
         ));
         let rail_col = self.world.runner_courier_visor();
         for side in [-1.0f32, 1.0] {
-            frame.instances.push(InstanceDraw::new(
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::BevelCube,
                 Mat4::trs([side * (ARENA_W + 0.16), 0.0, 0.12], [0.24, 9.6, 0.44]),
                 rail_col,
-                0.42,
+                0.38,
+                MAT_CHROME,
             ));
         }
-        frame.instances.push(InstanceDraw::new(
+        frame.instances.push(InstanceDraw::with_mat(
             MeshId::BevelCube,
             Mat4::trs(
                 [0.0, ARENA_TOP + 0.16, 0.12],
                 [ARENA_W * 2.0 + 0.56, 0.24, 0.44],
             ),
             rail_col,
-            0.42,
+            0.38,
+            MAT_CHROME,
         ));
 
         let pal = self.world.match3_gem_palette(self.cvd_safe);
@@ -784,11 +803,16 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
                 BrickKind::Bumper => ([0.82, 0.88, 0.96], 0.35 + br.hit_flash * 3.0),
                 _ => (base, 0.22 + br.hit_flash * 2.0),
             };
-            frame.instances.push(InstanceDraw::new(
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::BevelCube,
                 Mat4::trs([br.x, br.y, 0.18], [br.w, br.h, 0.42]),
                 col,
                 em,
+                if br.kind == BrickKind::Armored {
+                    MAT_BRUSHED_STEEL
+                } else {
+                    MAT_LACQUER
+                },
             ));
         }
 
@@ -797,14 +821,15 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
         } else {
             self.world.runner_courier_armor()
         };
-        frame.instances.push(InstanceDraw::new(
+        frame.instances.push(InstanceDraw::with_mat(
             MeshId::BevelCube,
             Mat4::trs(
                 [self.paddle_x, PADDLE_Y, 0.22],
                 [self.paddle_half_w * 2.0, PADDLE_HALF_H * 2.0, 0.48],
             ),
             pad_col,
-            if self.magnet_t > 0.0 { 0.72 } else { 0.28 },
+            if self.magnet_t > 0.0 { 0.58 } else { 0.12 },
+            MAT_BRUSHED_STEEL,
         ));
         if self.laser_t > 0.0 {
             let off = (self.paddle_half_w - 0.18).max(0.25);
@@ -827,20 +852,25 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
             } else {
                 [0.98, 0.96, 1.0]
             };
-            frame.instances.push(InstanceDraw::new(
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::Orb,
-                Mat4::trs([b.x, b.y, 0.28], [b.radius * 2.0; 3]),
+                Mat4::trs([b.x, b.y, 0.28], [b.radius * 2.2; 3]),
                 col,
-                if b.pierce_t > 0.0 { 1.55 } else { 1.15 },
+                if b.pierce_t > 0.0 { 1.55 } else { 0.55 },
+                if b.pierce_t > 0.0 {
+                    MAT_ENERGY
+                } else {
+                    MAT_CHROME
+                },
             ));
             if !self.reduced_motion {
                 for (ti, &(tx, ty)) in b.trail.iter().enumerate() {
                     let s = b.radius * (1.2 - ti as f32 * 0.24);
-                    frame.instances.push(InstanceDraw::new(
-                        MeshId::Orb,
-                        Mat4::trs([tx, ty, 0.24], [s; 3]),
+                    frame.particles.push(ParticleDraw::dot(
+                        Vec3::new(tx, ty, 0.24),
+                        s * 0.65,
                         col,
-                        0.42 - ti as f32 * 0.08,
+                        0.85 - ti as f32 * 0.18,
                     ));
                 }
             }
@@ -870,12 +900,13 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
             ));
         }
         for p in &self.particles {
-            frame.particles.push(ParticleDraw {
-                pos: p.0,
-                scale: (p.2 * 0.38).max(0.05),
-                rgb: p.3,
-                emissive: 1.45,
-            });
+            frame.particles.push(ParticleDraw::streak(
+                p.0,
+                p.1,
+                (p.2 * 0.38).max(0.05),
+                p.3,
+                1.65,
+            ));
         }
     }
 

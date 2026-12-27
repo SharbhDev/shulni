@@ -7,7 +7,10 @@ use crate::core::protocol::{
     IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState, MeshId, OPT_CVD_SAFE,
     OPT_REDUCED_MOTION, OPT_RESTART,
 };
-use crate::core::scene::{HudSnapshot, InstanceDraw, ParticleDraw, RefractiveGemDraw, SceneFrame};
+use crate::core::scene::{
+    HudSnapshot, InstanceDraw, MAT_CHROME, MAT_ENERGY, MAT_FELT, MAT_LACQUER, MAT_WOOD,
+    ParticleDraw, RefractiveGemDraw, SceneFrame,
+};
 use crate::core::sim::{FlagshipGame, PoolMutator, WorldPack};
 use core::f32::consts::{FRAC_PI_2, TAU};
 
@@ -606,24 +609,25 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
     fn build_scene(&self, frame: &mut SceneFrame) {
         let pal = self.world.match3_gem_palette(self.cvd_safe);
         let accent = self.world.runner_courier_visor();
-        let rail_rgb = self.world.runner_rail_color();
+        let _rail_rgb = self.world.runner_rail_color();
         let felt = match self.world.pool_mutator() {
             PoolMutator::LaserSight => [0.06, 0.34, 0.30],
             PoolMutator::PowerBreak => [0.22, 0.28, 0.20],
             PoolMutator::RefractBank => [0.10, 0.20, 0.42],
         };
-        let trim = [0.24, 0.16, 0.12];
+        let trim = [0.34, 0.14, 0.08];
 
         frame.clear();
         frame.time_s = self.time_s;
+        frame.sky_mode = 2.0;
         frame.camera.eye = Vec3::new(0.0, 16.0, 9.4);
         frame.camera.target = Vec3::new(0.0, 0.0, 0.0);
         frame.camera.fov_y_rad = 0.60;
         frame.fog_color = self.world.runner_bg_fog();
-        frame.fog_density = 0.008;
+        frame.fog_density = 0.006;
         frame.light_dir = Vec3::new(-0.34, 0.86, 0.38).normalize();
-        frame.light_color = self.world.runner_light();
-        frame.puddle_strength = 0.10;
+        frame.light_color = [1.0, 0.96, 0.88];
+        frame.puddle_strength = 0.0;
         frame.light_vp = Mat4::ortho(-10.0, 10.0, -7.0, 7.0, 0.5, 32.0).mul(Mat4::look_at(
             Vec3::new(-5.0, 14.0, 8.0),
             Vec3::new(0.0, 0.0, 0.0),
@@ -636,17 +640,18 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
         } else {
             self.flash_t * 0.22
         };
+        frame.push_light([-3.2, 6.5, 0.0], 16.0, [1.0, 0.95, 0.84], 1.8);
+        frame.push_light([3.2, 6.5, 0.0], 16.0, [1.0, 0.95, 0.84], 1.8);
 
-        // Felt bed.
-        frame.instances.push(InstanceDraw::new(
+        frame.instances.push(InstanceDraw::with_mat(
             MeshId::Slab,
             Mat4::trs([0.0, -0.05, 0.0], [14.2 / 9.6, 1.0, 7.8 / 8.4]),
             felt,
-            0.04,
+            0.0,
+            MAT_FELT,
         ));
-        // Outer table frame rails.
         for s in [-1.0_f32, 1.0_f32] {
-            frame.instances.push(InstanceDraw::new(
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::Rail,
                 Mat4::trrs(
                     [0.0, 0.06, s * (TZ + 0.38)],
@@ -656,9 +661,10 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
                     [2.2, 2.2, 7.45 / 4.2],
                 ),
                 trim,
-                0.08,
+                0.0,
+                MAT_WOOD,
             ));
-            frame.instances.push(InstanceDraw::new(
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::Rail,
                 Mat4::trrs(
                     [s * (TX + 0.38), 0.06, 0.0],
@@ -668,11 +674,11 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
                     [2.2, 2.2, 4.18 / 4.2],
                 ),
                 trim,
-                0.08,
+                0.0,
+                MAT_WOOD,
             ));
-            // Segmented cushions leaving 6 pocket mouths.
             for sx in [-3.4_f32, 3.4_f32] {
-                frame.instances.push(InstanceDraw::new(
+                frame.instances.push(InstanceDraw::with_mat(
                     MeshId::Rail,
                     Mat4::trrs(
                         [sx, 0.04, s * (TZ + 0.14)],
@@ -681,11 +687,12 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
                         0.0,
                         [1.1, 1.85, 2.70 / 4.2],
                     ),
-                    accent,
-                    0.22,
+                    felt,
+                    0.0,
+                    MAT_FELT,
                 ));
             }
-            frame.instances.push(InstanceDraw::new(
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::Rail,
                 Mat4::trrs(
                     [s * (TX + 0.14), 0.04, 0.0],
@@ -694,18 +701,25 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
                     0.0,
                     [1.1, 1.85, 2.92 / 4.2],
                 ),
-                rail_rgb,
-                0.18,
+                felt,
+                0.0,
+                MAT_FELT,
             ));
         }
 
-        // 6 Pockets + refractive corner/side bezel gems.
         for (px, pz) in POCKETS {
             frame.instances.push(InstanceDraw::new(
                 MeshId::Orb,
-                Mat4::trs([px, 0.02, pz], [0.54, 0.05, 0.54]),
-                [0.02, 0.03, 0.04],
+                Mat4::trs([px, 0.02, pz], [0.56, 0.05, 0.56]),
+                [0.01, 0.01, 0.02],
                 0.0,
+            ));
+            frame.instances.push(InstanceDraw::with_mat(
+                MeshId::Ring,
+                Mat4::trs([px, 0.18, pz], [0.68, 0.42, 0.68]),
+                [0.86, 0.68, 0.28],
+                0.04,
+                MAT_CHROME,
             ));
             frame.refractive.push(RefractiveGemDraw::new(
                 MeshId::HexPrismGem,
@@ -714,57 +728,88 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
                     self.time_s * 0.9,
                     0.0,
                     0.0,
-                    [0.34, 0.16, 0.34],
+                    [0.24, 0.14, 0.24],
                 ),
                 accent,
                 0.96,
             ));
         }
 
-        // Active balls.
         for b in &self.balls[..self.ball_n] {
             if !b.active {
                 continue;
             }
             let rgb = if b.is_cue {
-                [0.97, 0.97, 0.99]
+                [0.97, 0.96, 0.92]
             } else if b.is_eight {
                 if self.cvd_safe {
                     [0.98, 0.84, 0.18]
                 } else {
-                    [0.12, 0.14, 0.18]
+                    [0.08, 0.09, 0.12]
                 }
             } else {
                 pal[usize::from(b.color_idx) % 6]
             };
-            frame.instances.push(InstanceDraw::new(
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::Orb,
-                Mat4::trs([b.x, BALL_R + 0.02, b.z], [BALL_R; 3]),
+                Mat4::trs([b.x, BALL_R + 0.02, b.z], [BALL_R * 1.06; 3]),
                 rgb,
-                if b.is_cue { 0.30 } else { 0.36 },
+                0.02,
+                MAT_LACQUER,
             ));
         }
 
-        // 3D cue stick & aiming raycast when settled.
         if self.settled() && self.balls[0].active && !self.game_over && !self.victory {
             let dx = self.aim_yaw.sin();
             let dz = self.aim_yaw.cos();
             let pull = 1.38 + self.power * 0.55 - self.cue_thrust * 0.55;
-            frame.instances.push(InstanceDraw::new(
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::CapsuleLimb,
                 Mat4::trrs(
                     [
-                        self.balls[0].x - dx * pull,
-                        BALL_R + 0.30,
-                        self.balls[0].z - dz * pull,
+                        self.balls[0].x - dx * (pull + 0.6),
+                        BALL_R + 0.34,
+                        self.balls[0].z - dz * (pull + 0.6),
                     ],
                     self.aim_yaw,
                     FRAC_PI_2 - 0.18,
                     0.0,
-                    [0.14, 2.2, 0.14],
+                    [0.14, 1.5, 0.14],
                 ),
-                [0.86, 0.62, 0.32],
-                0.24,
+                [0.42, 0.20, 0.12],
+                0.0,
+                MAT_WOOD,
+            ));
+            frame.instances.push(InstanceDraw::with_mat(
+                MeshId::CapsuleLimb,
+                Mat4::trrs(
+                    [
+                        self.balls[0].x - dx * (pull - 0.35),
+                        BALL_R + 0.22,
+                        self.balls[0].z - dz * (pull - 0.35),
+                    ],
+                    self.aim_yaw,
+                    FRAC_PI_2 - 0.18,
+                    0.0,
+                    [0.09, 1.2, 0.09],
+                ),
+                [0.88, 0.72, 0.48],
+                0.0,
+                MAT_WOOD,
+            ));
+            frame.instances.push(InstanceDraw::with_mat(
+                MeshId::Orb,
+                Mat4::trs(
+                    [
+                        self.balls[0].x - dx * (pull - 0.72),
+                        BALL_R + 0.15,
+                        self.balls[0].z - dz * (pull - 0.72),
+                    ],
+                    [0.08; 3],
+                ),
+                [0.18, 0.56, 0.92],
+                0.15,
+                MAT_ENERGY,
             ));
             let (hx, hz, nx, nz, hit_ball) =
                 self.cast_aim(self.balls[0].x, self.balls[0].z, dx, dz);
@@ -814,12 +859,13 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
         }
 
         for p in &self.particles {
-            frame.particles.push(ParticleDraw {
-                pos: Vec3::new(p.0[0], p.0[1], p.0[2]),
-                scale: 0.09 * (p.2 / 0.36).clamp(0.25, 1.0),
-                rgb: p.3,
-                emissive: 0.95,
-            });
+            frame.particles.push(ParticleDraw::streak(
+                Vec3::new(p.0[0], p.0[1], p.0[2]),
+                Vec3::new(p.1[0], p.1[1], p.1[2]),
+                0.09 * (p.2 / 0.36).clamp(0.25, 1.0),
+                p.3,
+                1.35,
+            ));
         }
     }
 

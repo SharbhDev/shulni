@@ -7,7 +7,10 @@ use crate::core::protocol::{
     IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState, MeshId, OPT_CVD_SAFE,
     OPT_REDUCED_MOTION, OPT_RESTART,
 };
-use crate::core::scene::{HudSnapshot, InstanceDraw, ParticleDraw, RefractiveGemDraw, SceneFrame};
+use crate::core::scene::{
+    HudSnapshot, InstanceDraw, MAT_CHROME, MAT_FELT, MAT_LACQUER, MAT_WOOD, ParticleDraw,
+    RefractiveGemDraw, SceneFrame,
+};
 use crate::core::sim::{FlagshipGame, GolfMutator, WorldPack};
 use core::f32::consts::FRAC_PI_2;
 
@@ -558,14 +561,15 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
 
         frame.clear();
         frame.time_s = self.time_s;
+        frame.sky_mode = 2.0;
         frame.camera.eye = Vec3::new(0.0, 14.2, 12.8);
         frame.camera.target = Vec3::new(0.0, 0.0, 0.2);
         frame.camera.fov_y_rad = 0.64;
         frame.fog_color = self.world.runner_bg_fog();
-        frame.fog_density = 0.008;
+        frame.fog_density = 0.006;
         frame.light_dir = Vec3::new(-0.34, 0.86, 0.38).normalize();
         frame.light_color = self.world.runner_light();
-        frame.puddle_strength = 0.14;
+        frame.puddle_strength = 0.0;
         frame.light_vp = Mat4::ortho(-10.0, 10.0, -8.0, 8.0, 0.5, 32.0).mul(Mat4::look_at(
             Vec3::new(-5.0, 14.0, 8.0),
             Vec3::new(0.0, 0.0, 0.0),
@@ -578,8 +582,15 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
         } else {
             self.flash_t * 0.25
         };
+        frame.push_light(
+            [self.def.hx, 2.2, self.def.hz],
+            11.0,
+            [1.0, 0.90, 0.72],
+            1.5,
+        );
+        frame.push_light([self.bx, 1.8, self.bz], 8.0, accent, 1.1);
 
-        frame.instances.push(InstanceDraw::new(
+        frame.instances.push(InstanceDraw::with_mat(
             MeshId::Slab,
             Mat4::trrs(
                 [0.0, -0.05, 0.0],
@@ -589,16 +600,18 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
                 [15.4 / 9.6, 1.0, 9.4 / 8.4],
             ),
             turf,
-            0.04,
+            0.0,
+            MAT_FELT,
         ));
         for side in [-1.0_f32, 1.0_f32] {
-            frame.instances.push(InstanceDraw::new(
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::Rail,
                 Mat4::trrs([side * GX, 0.08, 0.0], 0.0, 0.0, 0.0, [1.6, 2.2, 9.4 / 8.4]),
-                rail_rgb,
-                0.18,
+                [0.36, 0.22, 0.14],
+                0.0,
+                MAT_WOOD,
             ));
-            frame.instances.push(InstanceDraw::new(
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::Rail,
                 Mat4::trrs(
                     [0.0, 0.08, side * GZ],
@@ -607,8 +620,9 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
                     0.0,
                     [1.6, 2.2, 15.6 / 8.4],
                 ),
-                accent,
-                0.24,
+                [0.36, 0.22, 0.14],
+                0.0,
+                MAT_WOOD,
             ));
         }
 
@@ -648,32 +662,49 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
             accent,
             0.35,
         ));
-        frame.instances.push(InstanceDraw::new(
+        frame.instances.push(InstanceDraw::with_mat(
             MeshId::Orb,
             Mat4::trs([self.def.hx, 0.02, self.def.hz], [0.56, 0.06, 0.56]),
-            [0.03, 0.04, 0.06],
+            [0.02, 0.03, 0.04],
             0.0,
+            MAT_LACQUER,
         ));
-        frame.instances.push(InstanceDraw::new(
-            MeshId::CapsuleLimb,
-            Mat4::trs([self.def.hx, 0.96, self.def.hz], [0.24, 1.95, 0.24]),
+        frame.instances.push(InstanceDraw::with_mat(
+            MeshId::Ring,
+            Mat4::trs([self.def.hx, 0.08, self.def.hz], [0.68, 0.45, 0.68]),
             [0.92, 0.94, 0.98],
-            0.22,
+            0.08,
+            MAT_CHROME,
+        ));
+        frame.instances.push(InstanceDraw::with_mat(
+            MeshId::CapsuleLimb,
+            Mat4::trs([self.def.hx, 0.96, self.def.hz], [0.22, 1.95, 0.22]),
+            [0.92, 0.94, 0.98],
+            0.08,
+            MAT_CHROME,
         ));
         let flag_rgb = if self.spin_lock {
             [0.24, 0.98, 0.62]
         } else {
             [0.98, 0.34, 0.28]
         };
-        frame.instances.push(InstanceDraw::new(
-            MeshId::Slab,
-            Mat4::trs(
-                [self.def.hx + 0.34, 1.84, self.def.hz],
-                [0.34 / 4.8, 1.4, 0.07 / 4.2],
-            ),
-            flag_rgb,
-            0.52,
-        ));
+        for seg in 0..3 {
+            let fs = seg as f32;
+            let wave = (self.time_s * 5.2 - fs * 1.1).sin() * (0.04 + fs * 0.035);
+            frame.instances.push(InstanceDraw::with_mat(
+                MeshId::Slab,
+                Mat4::trrs(
+                    [self.def.hx + 0.14 + fs * 0.22, 1.84, self.def.hz + wave],
+                    wave * 1.2,
+                    0.0,
+                    0.0,
+                    [0.13 / 4.8, 1.35 - fs * 0.15, 0.05 / 4.2],
+                ),
+                flag_rgb,
+                0.42,
+                MAT_FELT,
+            ));
+        }
         frame.refractive.push(RefractiveGemDraw::new(
             MeshId::CutDiamond,
             Mat4::trrs(
@@ -756,21 +787,30 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
         }
 
         if self.hole_wait <= 0.0 {
-            frame.instances.push(InstanceDraw::new(
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::Orb,
-                Mat4::trs([self.bx, BALL_R + 0.02, self.bz], [BALL_R; 3]),
-                [0.96, 0.97, 1.0],
-                0.28,
+                Mat4::trs([self.bx, BALL_R + 0.02, self.bz], [BALL_R * 1.06; 3]),
+                [0.98, 0.98, 1.0],
+                0.04,
+                MAT_LACQUER,
+            ));
+        } else {
+            frame.particles.push(ParticleDraw::ring(
+                Vec3::new(self.def.hx, 0.20, self.def.hz),
+                0.55 + (1.2 - self.hole_wait).max(0.0) * 1.6,
+                flag_rgb,
+                1.8,
             ));
         }
 
         for p in &self.particles {
-            frame.particles.push(ParticleDraw {
-                pos: p.0,
-                scale: 0.09 * (p.2 / 0.36).clamp(0.25, 1.0),
-                rgb: p.3,
-                emissive: 0.95,
-            });
+            frame.particles.push(ParticleDraw::streak(
+                p.0,
+                p.1,
+                0.09 * (p.2 / 0.36).clamp(0.25, 1.0),
+                p.3,
+                1.45,
+            ));
         }
     }
 

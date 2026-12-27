@@ -7,7 +7,10 @@ use crate::core::protocol::{
     IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState, MeshId, OPT_CVD_SAFE,
     OPT_REDUCED_MOTION, OPT_RESTART,
 };
-use crate::core::scene::{HudSnapshot, InstanceDraw, ParticleDraw, RefractiveGemDraw, SceneFrame};
+use crate::core::scene::{
+    HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
+    MAT_ENERGY, MAT_LACQUER, ParticleDraw, RefractiveGemDraw, SceneFrame,
+};
 use crate::core::sim::{DriftMutator, FlagshipGame, WorldPack};
 use core::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
@@ -571,22 +574,23 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
 
         frame.clear();
         frame.time_s = self.time_s;
+        frame.sky_mode = 0.0;
         frame.camera.eye = Vec3::new(
-            self.x - self.yaw.sin() * 2.6,
-            15.0,
-            self.z + 14.6 - self.yaw.cos() * 2.0,
+            self.x - self.yaw.sin() * 2.4,
+            13.2,
+            self.z + 12.8 - self.yaw.cos() * 1.8,
         );
         frame.camera.target = Vec3::new(
             self.x + self.yaw.sin() * 2.6,
             0.0,
             self.z + self.yaw.cos() * 2.6,
         );
-        frame.camera.fov_y_rad = 0.72;
+        frame.camera.fov_y_rad = (0.72_f32 + if self.boost_t > 0.0 { 0.08 } else { 0.0 }).min(0.84);
         frame.fog_color = self.world.runner_bg_fog();
         frame.fog_density = 0.011;
         frame.light_dir = Vec3::new(-0.36, 0.86, 0.36).normalize();
         frame.light_color = self.world.runner_light();
-        frame.puddle_strength = 0.22;
+        frame.puddle_strength = 0.65;
         frame.light_vp = Mat4::ortho(-20.0, 20.0, -20.0, 20.0, 0.5, 42.0).mul(Mat4::look_at(
             Vec3::new(self.x - 8.0, 18.0, self.z + 8.0),
             Vec3::new(self.x, 0.0, self.z),
@@ -594,11 +598,38 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
         ));
         frame.post_fx.is_match3 = true;
         frame.post_fx.reduced_motion = self.reduced_motion;
+        frame.post_fx.chroma_aberration = if self.boost_t > 0.0 { 0.32 } else { 0.0 };
         frame.post_fx.flash_intensity = if self.reduced_motion {
             0.0
         } else {
             self.flash_t * 0.26
         };
+        frame.push_light(
+            [
+                self.x + self.yaw.sin() * 2.2,
+                0.9,
+                self.z + self.yaw.cos() * 2.2,
+            ],
+            11.0,
+            [1.0, 0.96, 0.84],
+            2.1,
+        );
+        if self.boost_t > 0.0 || self.drifting {
+            frame.push_light(
+                [
+                    self.x - self.yaw.sin() * 1.4,
+                    0.6,
+                    self.z - self.yaw.cos() * 1.4,
+                ],
+                8.5,
+                if self.boost_t > 0.0 {
+                    [1.0, 0.52, 0.14]
+                } else {
+                    accent
+                },
+                2.4,
+            );
+        }
 
         // Road ribbon slabs, centerline dashes, and watertight vertex-to-vertex curbs.
         let road_w = TRACK_HALF_W * 2.0 + 0.16;
@@ -609,7 +640,7 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
                 [0.11, 0.14, 0.20]
             };
             let slab_y = -0.06 - ((i % 2) as f32) * 0.004;
-            frame.instances.push(InstanceDraw::new(
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::Slab,
                 Mat4::trrs(
                     [seg.cx, slab_y, seg.cz],
@@ -620,9 +651,10 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
                 ),
                 slab_col,
                 if i == 0 { 0.14 } else { 0.0 },
+                MAT_ASPHALT_WET,
             ));
             if i % 2 == 0 && i != 0 {
-                frame.instances.push(InstanceDraw::new(
+                frame.instances.push(InstanceDraw::with_mat(
                     MeshId::Rail,
                     Mat4::trrs(
                         [seg.cx, -0.02, seg.cz],
@@ -633,11 +665,17 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
                     ),
                     accent,
                     0.26,
+                    MAT_ENERGY,
                 ));
             }
             let curb_col = if seg.curb_accent { accent } else { rail_rgb };
-            let curb_em = if seg.curb_accent { 0.32 } else { 0.08 };
-            frame.instances.push(InstanceDraw::new(
+            let curb_em = if seg.curb_accent { 0.48 } else { 0.04 };
+            let curb_mat = if seg.curb_accent {
+                MAT_ENERGY
+            } else {
+                MAT_BRUSHED_STEEL
+            };
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::Rail,
                 Mat4::trrs(
                     [seg.l_cx, 0.02, seg.l_cz],
@@ -648,8 +686,9 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
                 ),
                 curb_col,
                 curb_em,
+                curb_mat,
             ));
-            frame.instances.push(InstanceDraw::new(
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::Rail,
                 Mat4::trrs(
                     [seg.r_cx, 0.02, seg.r_cz],
@@ -660,6 +699,7 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
                 ),
                 curb_col,
                 curb_em,
+                curb_mat,
             ));
         }
 
@@ -748,86 +788,121 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
             ));
         }
 
-        // Articulated 3D Cyber Drift Craft.
+        // Sculpted GT Supercar with 4 spinning tires, chrome hubs, headlights & nitro plumes.
         let visual_yaw = self.yaw + self.drift_yaw;
-        frame.instances.push(InstanceDraw::new(
-            MeshId::Hoverboard,
+        let body_col = if self.boost_t > 0.0 {
+            [1.0, 0.42, 0.14]
+        } else {
+            self.world.runner_train_color()
+        };
+        let pitch = if self.boost_t > 0.0 { -0.05 } else { 0.0 };
+        frame.instances.push(InstanceDraw::with_mat(
+            MeshId::DriftCar,
             Mat4::trrs(
-                [self.x, 0.22, self.z],
+                [self.x, 0.16, self.z],
                 visual_yaw,
-                0.0,
-                -self.drift_yaw * 0.25,
-                [1.45, 1.2, 1.12],
+                pitch,
+                -self.drift_yaw * 0.22,
+                [1.0, 1.0, 1.0],
             ),
-            self.world.runner_courier_armor(),
-            0.12,
+            body_col,
+            if self.boost_t > 0.0 { 0.35 } else { 0.04 },
+            MAT_LACQUER,
         ));
-        frame.instances.push(InstanceDraw::new(
-            MeshId::BevelCube,
-            Mat4::trrs(
-                [self.x, 0.40, self.z],
-                visual_yaw + FRAC_PI_4,
-                0.0,
-                0.0,
-                [0.78, 0.38, 1.28],
-            ),
-            if self.boost_t > 0.0 {
-                [1.0, 0.56, 0.16]
+        let sy = visual_yaw.sin();
+        let cy = visual_yaw.cos();
+        for (wx, wz) in [
+            (-0.84_f32, 0.98_f32),
+            (0.84, 0.98),
+            (-0.86, -0.96),
+            (0.86, -0.96),
+        ] {
+            let px = self.x + cy * wx + sy * wz;
+            let pz = self.z - sy * wx + cy * wz;
+            let steer = if wz > 0.0 {
+                -self.drift_yaw * 0.45
             } else {
-                self.world.runner_train_color()
-            },
-            if self.boost_t > 0.0 { 0.55 } else { 0.15 },
-        ));
-        frame.refractive.push(RefractiveGemDraw::new(
-            MeshId::CutDiamond,
-            Mat4::trrs(
-                [
-                    self.x + visual_yaw.sin() * 0.14,
-                    0.62,
-                    self.z + visual_yaw.cos() * 0.14,
-                ],
-                visual_yaw,
+                0.0
+            };
+            frame.instances.push(InstanceDraw::with_mat(
+                MeshId::Ring,
+                Mat4::trrs(
+                    [px, 0.28, pz],
+                    visual_yaw + steer,
+                    0.0,
+                    FRAC_PI_2,
+                    [0.46, 0.65, 0.46],
+                ),
+                [0.06, 0.07, 0.09],
                 0.0,
-                0.0,
-                [0.42, 0.28, 0.55],
-            ),
-            accent,
-            0.94,
-        ));
-        for side in [-1.0_f32, 1.0_f32] {
-            let bx = self.x - visual_yaw.sin() * 0.72 + visual_yaw.cos() * side * 0.30;
-            let bz = self.z - visual_yaw.cos() * 0.72 - visual_yaw.sin() * side * 0.30;
-            frame.instances.push(InstanceDraw::new(
+                MAT_CARBON,
+            ));
+            frame.instances.push(InstanceDraw::with_mat(
+                MeshId::Orb,
+                Mat4::trs([px, 0.28, pz], [0.24; 3]),
+                [0.86, 0.90, 0.96],
+                0.05,
+                MAT_CHROME,
+            ));
+        }
+        for side in [-0.56_f32, 0.56_f32] {
+            frame.instances.push(InstanceDraw::with_mat(
                 MeshId::Orb,
                 Mat4::trs(
-                    [bx, 0.28, bz],
-                    [if self.boost_t > 0.0 { 0.36 } else { 0.22 }; 3],
+                    [
+                        self.x + sy * 1.56 + cy * side,
+                        0.34,
+                        self.z + cy * 1.56 - sy * side,
+                    ],
+                    [0.18, 0.12, 0.12],
+                ),
+                [1.0, 0.96, 0.80],
+                2.2,
+                MAT_ENERGY,
+            ));
+            let bx = self.x - sy * 1.62 + cy * side * 0.72;
+            let bz = self.z - cy * 1.62 - sy * side * 0.72;
+            frame.instances.push(InstanceDraw::with_mat(
+                MeshId::Orb,
+                Mat4::trs(
+                    [bx, 0.34, bz],
+                    [if self.boost_t > 0.0 { 0.28 } else { 0.16 }; 3],
                 ),
                 if self.boost_t > 0.0 {
-                    [1.0, 0.72, 0.18]
+                    [1.0, 0.65, 0.16]
                 } else {
-                    accent
+                    [1.0, 0.16, 0.18]
                 },
-                if self.boost_t > 0.0 { 1.1 } else { 0.75 },
+                if self.boost_t > 0.0 { 2.4 } else { 1.4 },
+                MAT_ENERGY,
+            ));
+        }
+        if self.boost_t > 0.0 {
+            frame.particles.push(ParticleDraw::ring(
+                Vec3::new(self.x - sy * 1.9, 0.34, self.z - cy * 1.9),
+                0.85 + (self.time_s * 12.0).sin().abs() * 0.25,
+                [1.0, 0.58, 0.16],
+                1.6,
             ));
         }
 
         // Ghost / Pace rival craft.
         let (gx, gz, gyaw) = self.sample_spline(self.ghost_u);
         frame.refractive.push(RefractiveGemDraw::new(
-            MeshId::OctaGem,
-            Mat4::trrs([gx, 0.44, gz], gyaw, 0.0, 0.0, [0.52, 0.34, 0.72]),
+            MeshId::DriftCar,
+            Mat4::trrs([gx, 0.16, gz], gyaw, 0.0, 0.0, [0.95, 0.95, 0.95]),
             pal[4],
             0.88,
         ));
 
         for p in &self.particles {
-            frame.particles.push(ParticleDraw {
-                pos: p.0,
-                scale: 0.08 * (p.2 / 0.30).clamp(0.25, 1.0),
-                rgb: p.3,
-                emissive: 0.95,
-            });
+            frame.particles.push(ParticleDraw::streak(
+                p.0,
+                p.1,
+                0.08 * (p.2 / 0.30).clamp(0.25, 1.0),
+                p.3,
+                1.45,
+            ));
         }
     }
 

@@ -24,7 +24,8 @@ use crate::core::sim::{FlagshipGame, WorldPack};
 use crate::core::star::StarGame;
 use crate::core::tower::TowerGame;
 use crate::core::webgl2::shaders::{
-    FS_BAKE, FS_BLOOM, FS_COMPOSITE, FS_GEM, FS_PBR, FS_SHADOW, VS_FULL, VS_GEM, VS_PBR, VS_SHADOW,
+    FS_BAKE, FS_BLOOM, FS_COMPOSITE, FS_GEM, FS_PBR, FS_SHADOW, FS_SKY, FS_VFX, VS_FULL, VS_GEM,
+    VS_PBR, VS_SHADOW, VS_VFX,
 };
 
 enum ActiveGame<W: WorldPack> {
@@ -266,6 +267,9 @@ impl<W: WorldPack> FlagshipEngine<W> {
             FS_GEM,
             FS_BLOOM,
             FS_COMPOSITE,
+            FS_SKY,
+            VS_VFX,
+            FS_VFX,
         ];
         self.cmd_buf.push(CmdOp::UploadShaders as u8);
         for s in shaders {
@@ -293,20 +297,11 @@ impl<W: WorldPack> FlagshipEngine<W> {
             self.frame.camera.up,
         );
         let vp = proj.mul(view);
+        let inv_vp = vp.inverse();
 
-        // Bucket opaque instances + particles by MeshId for hardware instancing.
-        let mut buckets: [Vec<[f32; 20]>; MESH_COUNT] = core::array::from_fn(|_| Vec::new());
+        let mut buckets: [Vec<[f32; 24]>; MESH_COUNT] = core::array::from_fn(|_| Vec::new());
         for inst in &self.frame.instances {
-            buckets[inst.mesh as usize].push(inst.pack_80());
-        }
-        for pt in &self.frame.particles {
-            let draw = InstanceDraw::new(
-                MeshId::BevelCube,
-                Mat4::trs(pt.pos.to_array(), [pt.scale; 3]),
-                pt.rgb,
-                pt.emissive,
-            );
-            buckets[MeshId::BevelCube as usize].push(draw.pack_80());
+            buckets[inst.mesh as usize].push(inst.pack_96());
         }
 
         // Pass 1: Shadow Depth Map.
@@ -316,13 +311,14 @@ impl<W: WorldPack> FlagshipEngine<W> {
             if batch.is_empty() || mid == MeshId::Slab as usize {
                 continue;
             }
-            self.push_instanced(CmdOp::DrawInstanced, mid as u8, batch);
+            self.push_instanced_96(CmdOp::DrawInstanced, mid as u8, batch);
             draws += 1;
         }
 
-        // Pass 2: Instanced Forward PBR.
+        // Pass 2a + 2b: Sky Dome + Instanced Forward Cook-Torrance GGX PBR.
         self.cmd_buf.push(CmdOp::BeginPbr as u8);
         push_mat4(&mut self.cmd_buf, &vp.0);
+        push_mat4(&mut self.cmd_buf, &inv_vp.0);
         push_mat4(&mut self.cmd_buf, &self.frame.light_vp.0);
         for c in self.frame.camera.eye.to_array() {
             push_f32(&mut self.cmd_buf, c);
@@ -338,15 +334,27 @@ impl<W: WorldPack> FlagshipEngine<W> {
         }
         push_f32(&mut self.cmd_buf, self.frame.fog_density);
         push_f32(&mut self.cmd_buf, self.frame.puddle_strength);
+        push_f32(&mut self.cmd_buf, self.frame.time_s);
+        push_f32(&mut self.cmd_buf, self.frame.sky_mode);
+        for p in &self.frame.point_lights {
+            for &v in p {
+                push_f32(&mut self.cmd_buf, v);
+            }
+        }
+        for p in &self.frame.point_colors {
+            for &v in p {
+                push_f32(&mut self.cmd_buf, v);
+            }
+        }
         for (mid, batch) in buckets.iter().enumerate() {
             if batch.is_empty() {
                 continue;
             }
-            self.push_instanced(CmdOp::DrawInstanced, mid as u8, batch);
+            self.push_instanced_96(CmdOp::DrawInstanced, mid as u8, batch);
             draws += 1;
         }
 
-        // Pass 3: Refractive Gems (Match-3 only).
+        // Pass 3: Refractive Gems & Optical Canopies.
         if self.frame.post_fx.is_match3 && !self.frame.refractive.is_empty() {
             let mut gem_buckets: [Vec<[f32; 20]>; MESH_COUNT] =
                 core::array::from_fn(|_| Vec::new());
@@ -361,26 +369,82 @@ impl<W: WorldPack> FlagshipEngine<W> {
             for c in self.frame.light_dir.to_array() {
                 push_f32(&mut self.cmd_buf, c);
             }
+            for c in self.frame.light_color {
+                push_f32(&mut self.cmd_buf, c);
+            }
+            push_f32(&mut self.cmd_buf, self.frame.time_s);
             for (mid, batch) in gem_buckets.iter().enumerate() {
                 if batch.is_empty() {
                     continue;
                 }
-                self.push_instanced(CmdOp::DrawRefract, mid as u8, batch);
+                self.push_instanced_80(CmdOp::DrawRefract, mid as u8, batch);
                 draws += 1;
             }
         }
 
-        // Pass 4: Bloom + ACES + Vignette + IGN Dither composite.
+        // Pass 2c: Additive Volumetric VFX (sparks, streaks, shockwaves, plumes).
+        if !self.frame.particles.is_empty() {
+            let mut vfx_buckets: [Vec<[f32; 20]>; MESH_COUNT] =
+                core::array::from_fn(|_| Vec::new());
+            for pt in &self.frame.particles {
+                let model = if pt.mesh == MeshId::Ring {
+                    Mat4::trs(pt.pos.to_array(), [pt.scale, pt.scale * 0.28, pt.scale])
+                } else if pt.vel.len() > 0.05 {
+                    let stretch = (pt.scale * (1.5 + pt.vel.len() * 0.22)).min(pt.scale * 6.5);
+                    Mat4::look_dir(pt.pos, pt.vel, [pt.scale * 0.55, stretch, pt.scale * 0.55])
+                } else {
+                    Mat4::trs(pt.pos.to_array(), [pt.scale; 3])
+                };
+                let draw = InstanceDraw::new(pt.mesh, model, pt.rgb, pt.emissive);
+                let m = draw.model;
+                let c = draw.color;
+                vfx_buckets[pt.mesh as usize].push([
+                    m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11],
+                    m[12], m[13], m[14], m[15], c[0], c[1], c[2], c[3],
+                ]);
+            }
+            self.cmd_buf.push(CmdOp::BeginVfx as u8);
+            push_mat4(&mut self.cmd_buf, &vp.0);
+            for c in self.frame.camera.eye.to_array() {
+                push_f32(&mut self.cmd_buf, c);
+            }
+            for (mid, batch) in vfx_buckets.iter().enumerate() {
+                if batch.is_empty() {
+                    continue;
+                }
+                self.push_instanced_80(CmdOp::DrawVfx, mid as u8, batch);
+                draws += 1;
+            }
+        }
+
+        // Pass 4: Dual-Kawase Bloom + ACES + Chromatic Aberration + Vignette + IGN Dither.
+        let chroma = if self.frame.post_fx.reduced_motion {
+            0.0
+        } else {
+            self.frame.post_fx.chroma_aberration.clamp(0.0, 1.0)
+        };
         self.cmd_buf.push(CmdOp::EndComposite as u8);
         push_f32(&mut self.cmd_buf, self.frame.post_fx.bloom_threshold);
         push_f32(&mut self.cmd_buf, self.frame.post_fx.bloom_strength);
         push_f32(&mut self.cmd_buf, self.frame.post_fx.exposure);
         push_f32(&mut self.cmd_buf, self.frame.post_fx.vignette);
         push_f32(&mut self.cmd_buf, self.frame.post_fx.flash_intensity);
+        push_f32(&mut self.cmd_buf, chroma);
         draws
     }
 
-    fn push_instanced(&mut self, op: CmdOp, mesh_id: u8, batch: &[[f32; 20]]) {
+    fn push_instanced_80(&mut self, op: CmdOp, mesh_id: u8, batch: &[[f32; 20]]) {
+        self.cmd_buf.push(op as u8);
+        self.cmd_buf.push(mesh_id);
+        push_u32(&mut self.cmd_buf, batch.len() as u32);
+        for row in batch {
+            for &v in row {
+                push_f32(&mut self.cmd_buf, v);
+            }
+        }
+    }
+
+    fn push_instanced_96(&mut self, op: CmdOp, mesh_id: u8, batch: &[[f32; 24]]) {
         self.cmd_buf.push(op as u8);
         self.cmd_buf.push(mesh_id);
         push_u32(&mut self.cmd_buf, batch.len() as u32);

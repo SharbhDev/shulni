@@ -7,7 +7,7 @@ use crate::core::protocol::{
 };
 use core::mem::offset_of;
 
-/// Emit the self-contained WebGL2 multi-pass PBR bootstrap script.
+/// Emit the self-contained WebGL2 PBR v2 bootstrap script.
 pub fn emit_boot_js() -> String {
     let o_mag = offset_of!(FlagshipHeader, magic);
     let o_ver = offset_of!(FlagshipHeader, abi_version);
@@ -30,13 +30,15 @@ const hasF=!!gl.getExtension("EXT_color_buffer_float");
 const hasL=!!gl.getExtension("OES_texture_float_linear");
 const useRgbm=(hasF&&hasL)?0:1;
 let ex=null,mem=null,act=0,opt=matchMedia("(prefers-reduced-motion:reduce)").matches?{OPT_REDUCED_MOTION}:0;
-let muted=false,ac=null,raf=0,last=0,lost=false,running=false,bakeMs=0,dprCap=Math.min(devicePixelRatio||1,1.75),shSz=1024;
+let muted=false,ac=null,nBuf=null,raf=0,last=0,lost=false,running=false,bakeMs=0,dprCap=Math.min(devicePixelRatio||1,1.75),shSz=1024;
 let fSamples=[],selCell=null,dragStart=null,shareLine="",lastPtr=[0,0],cellSwap=[0,0,0,0],stageReq=0,padPrev=0,keysHeld=0;
 let progs=[],meshes=[],instBuf=null,fboSh=null,texSh=null,fboSc=null,texSc=null,depSc=null,fboCp=null,texCp=null,fboB0=null,texB0=null,fboB1=null,texB1=null;
 let texA=null,texN=null,texE=null,fullW=960,fullH=540,vA=0;
 function mkProg(vs,fs){{
-  const s=(t,src)=>{{const o=gl.createShader(t);gl.shaderSource(o,src);gl.compileShader(o);return o;}};
-  const p=gl.createProgram();gl.attachShader(p,s(35633,vs));gl.attachShader(p,s(35632,fs));gl.linkProgram(p);return p;
+  const s=(t,src)=>{{const o=gl.createShader(t);gl.shaderSource(o,src);gl.compileShader(o);if(!gl.getShaderParameter(o,35713))console.error("GLSL",gl.getShaderInfoLog(o));return o;}};
+  const p=gl.createProgram();gl.attachShader(p,s(35633,vs));gl.attachShader(p,s(35632,fs));gl.linkProgram(p);
+  if(!gl.getProgramParameter(p,35714))console.error("LINK",gl.getProgramInfoLog(p));
+  return p;
 }}
 function mkTex(w,h,ifmt,fmt,typ,lin){{
   const t=gl.createTexture();gl.bindTexture(3553,t);
@@ -79,18 +81,22 @@ function bake(){{
 }}
 function fit(){{
   const r=cv.getBoundingClientRect();
-  fullW=Math.max(320,Math.round(r.width*dprCap));fullH=Math.max(200,Math.round(r.height*dprCap));
-  if(cv.width!==fullW||cv.height!==fullH){{cv.width=fullW;cv.height=fullH;allocTargets();if(ex)ex.flagship_resize(fullW,fullH);}}
+  fullW=Math.max(320,Math.round((r.width||960)*dprCap));
+  fullH=Math.max(180,Math.round((r.height||540)*dprCap));
+  if(cv.width!==fullW||cv.height!==fullH){{cv.width=fullW;cv.height=fullH;if(progs.length)allocTargets();if(ex)ex.flagship_resize(fullW,fullH);}}
 }}
 function playCue(id){{
-  if(muted)return;if(!ac){{const A=window.AudioContext||window.webkitAudioContext;if(!A)return;ac=new A();}}
+  if(muted)return;
+  if(!ac){{const C=window.AudioContext||window.webkitAudioContext;if(!C)return;ac=new C();nBuf=ac.createBuffer(1,ac.sampleRate*0.18,ac.sampleRate);const ch=nBuf.getChannelData(0);for(let i=0;i<ch.length;i++)ch[i]=(Math.random()*2-1)*Math.exp(-i/1200);}}
   if(ac.state==="suspended")ac.resume().catch(()=>{{}});
-  const t=ac.currentTime,o=ac.createOscillator(),g=ac.createGain();
+  const t=ac.currentTime,o=ac.createOscillator(),o2=ac.createOscillator(),g=ac.createGain();
   const hz=[0,120,260,340,180,587,440,145,92,420,160,523,659,784,880][id]||320;
-  o.type=id===8||id===7?"sawtooth":(id>=11?"triangle":"sine");
-  o.frequency.setValueAtTime(hz,t);o.frequency.exponentialRampToValueAtTime(id>=11?hz*1.5:hz*0.6,t+0.11);
-  g.gain.setValueAtTime(0.08,t);g.gain.exponentialRampToValueAtTime(0.001,t+0.12);
-  o.connect(g);g.connect(ac.destination);o.start(t);o.stop(t+0.13);
+  o.type=id===8||id===7?"sawtooth":(id>=11?"triangle":"sine");o2.type="sine";
+  o.frequency.setValueAtTime(hz,t);o.frequency.exponentialRampToValueAtTime(id>=11?hz*1.5:hz*0.58,t+0.13);
+  o2.frequency.setValueAtTime(hz*2,t);o2.frequency.exponentialRampToValueAtTime(hz*(id>=11?3:1.1),t+0.1);
+  g.gain.setValueAtTime(0.085,t);g.gain.exponentialRampToValueAtTime(0.001,t+0.15);
+  o.connect(g);o2.connect(g);g.connect(ac.destination);o.start(t);o2.start(t);o.stop(t+0.16);o2.stop(t+0.12);
+  if(nBuf&&(id===7||id===8||id===13||id===14||id===3||id===4)){{const ns=ac.createBufferSource(),nf=ac.createBiquadFilter(),ng=ac.createGain();ns.buffer=nBuf;nf.type="bandpass";nf.frequency.value=id===8?420:1400;ng.gain.setValueAtTime(id===8?0.12:0.06,t);ng.gain.exponentialRampToValueAtTime(0.001,t+0.14);ns.connect(nf);nf.connect(ng);ng.connect(ac.destination);ns.start(t);}}
   if(id===7||id===8||id===13){{const gp=navigator.getGamepads?.()?.[0];gp?.vibrationActuator?.playEffect?.("dual-rumble",{{duration:90,weakMagnitude:0.35,strongMagnitude:0.6}})?.catch?.(()=>{{}});}}
 }}
 function pollPad(){{
@@ -104,10 +110,12 @@ function pollPad(){{
   if(b(2))cur|={IN_BOARD};
   act|=cur&~padPrev;padPrev=cur;
 }}
-function bindInst(matLoc,colLoc,cnt,arr){{
+function bindInst(stride,cnt,arr,hasCol,hasMat){{
   gl.bindBuffer(34962,instBuf);gl.bufferData(34962,arr,35048);
-  for(let k=0;k<4;k++){{gl.enableVertexAttribArray(matLoc+k);gl.vertexAttribPointer(matLoc+k,4,5126,false,80,k*16);gl.vertexAttribDivisor(matLoc+k,1);}}
-  gl.enableVertexAttribArray(colLoc);gl.vertexAttribPointer(colLoc,4,5126,false,80,64);gl.vertexAttribDivisor(colLoc,1);
+  for(let k=0;k<4;k++){{gl.enableVertexAttribArray(3+k);gl.vertexAttribPointer(3+k,4,5126,false,stride,k*16);gl.vertexAttribDivisor(3+k,1);}}
+  if(hasCol){{gl.enableVertexAttribArray(7);gl.vertexAttribPointer(7,4,5126,false,stride,64);gl.vertexAttribDivisor(7,1);}}
+  if(hasMat){{gl.enableVertexAttribArray(8);gl.vertexAttribPointer(8,4,5126,false,stride,80);gl.vertexAttribDivisor(8,1);}}
+  else gl.disableVertexAttribArray(8);
 }}
 function exec(ptr,len){{
   if(len<32)return;
@@ -120,13 +128,14 @@ function exec(ptr,len){{
   const rU=()=>{{const v=new DataView(mem.buffer).getUint32(o,true);o+=4;return v;}};
   const rF=()=>{{const v=new DataView(mem.buffer).getFloat32(o,true);o+=4;return v;}};
   const rM=()=>{{const a=new Float32Array(16);for(let i=0;i<16;i++)a[i]=rF();return a;}};
+  const rA=n=>{{const a=new Float32Array(n);for(let i=0;i<n;i++)a[i]=rF();return a;}};
   const rS=()=>{{const n=rU();const s=dec.decode(new Uint8Array(mem.buffer,o,n));o+=n;return s;}};
-  let cp=null;
+  let cp=null,inSh=false;
   while(o<end){{
     const op=new Uint8Array(mem.buffer,o,1)[0];o++;
     if(op===1){{
-      const s0=rS(),s1=rS(),s2=rS(),s3=rS(),s4=rS(),s5=rS(),s6=rS(),s7=rS(),s8=rS(),s9=rS();
-      progs=[mkProg(s0,s1),mkProg(s2,s3),mkProg(s4,s5),mkProg(s6,s7),mkProg(s0,s8),mkProg(s0,s9)];
+      const s=[];for(let i=0;i<13;i++)s.push(rS());
+      progs=[mkProg(s[0],s[1]),mkProg(s[2],s[3]),mkProg(s[4],s[5]),mkProg(s[6],s[7]),mkProg(s[0],s[8]),mkProg(s[0],s[9]),mkProg(s[0],s[10]),mkProg(s[11],s[12])];
       instBuf=gl.createBuffer();vA=gl.createVertexArray();
     }}else if(op===2){{bake();allocTargets();}}
     else if(op===3){{
@@ -141,12 +150,23 @@ function exec(ptr,len){{
       gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,2,5126,false,32,24);
       meshes[mid]={{vao,ic}};
     }}else if(op===4){{
-      const lvp=rM();cp=progs[1];gl.bindFramebuffer(36160,fboSh);gl.viewport(0,0,shSz,shSz);
-      gl.enable(2929);gl.clear(256);gl.useProgram(cp);gl.uniformMatrix4fv(gl.getUniformLocation(cp,"uLvp"),false,lvp);
+      const lvp=rM();inSh=true;cp=progs[1];gl.bindFramebuffer(36160,fboSh);gl.viewport(0,0,shSz,shSz);
+      gl.disable(3042);gl.depthMask(true);gl.enable(2929);gl.clear(256);gl.useProgram(cp);gl.uniformMatrix4fv(gl.getUniformLocation(cp,"uLvp"),false,lvp);
     }}else if(op===5){{
-      const vp=rM(),lvp=rM(),ex_=rF(),ey_=rF(),ez_=rF(),lx=rF(),ly=rF(),lz=rF(),lr=rF(),lg=rF(),lb=rF(),fr=rF(),fg=rF(),fb=rF(),fd=rF(),pu=rF();
-      cp=progs[2];gl.bindFramebuffer(36160,fboSc);gl.viewport(0,0,fullW,fullH);
-      gl.enable(2929);gl.clearColor(fr,fg,fb,1);gl.clear(16640);gl.useProgram(cp);
+      inSh=false;
+      const vp=rM(),ivp=rM(),lvp=rM(),ex_=rF(),ey_=rF(),ez_=rF(),lx=rF(),ly=rF(),lz=rF(),lr=rF(),lg=rF(),lb=rF(),fr=rF(),fg=rF(),fb=rF(),fd=rF(),pu=rF(),tm=rF(),sm=rF(),pp=rA(16),pc=rA(16);
+      gl.bindFramebuffer(36160,fboSc);gl.viewport(0,0,fullW,fullH);gl.disable(3042);
+      gl.depthMask(true);gl.clearColor(fr,fg,fb,1);gl.clear(16640);
+      const sk=progs[6];gl.disable(2929);gl.depthMask(false);gl.useProgram(sk);gl.bindVertexArray(vA);
+      gl.uniformMatrix4fv(gl.getUniformLocation(sk,"uInvVp"),false,ivp);
+      gl.uniform3f(gl.getUniformLocation(sk,"uEye"),ex_,ey_,ez_);
+      gl.uniform3f(gl.getUniformLocation(sk,"uLd"),lx,ly,lz);
+      gl.uniform3f(gl.getUniformLocation(sk,"uLc"),lr,lg,lb);
+      gl.uniform3f(gl.getUniformLocation(sk,"uFogC"),fr,fg,fb);
+      gl.uniform1f(gl.getUniformLocation(sk,"uTime"),tm);
+      gl.uniform1f(gl.getUniformLocation(sk,"uSkyMode"),sm);
+      gl.drawArrays(4,0,3);
+      gl.depthMask(true);gl.enable(2929);cp=progs[2];gl.useProgram(cp);
       gl.uniformMatrix4fv(gl.getUniformLocation(cp,"uVp"),false,vp);
       gl.uniformMatrix4fv(gl.getUniformLocation(cp,"uLvp"),false,lvp);
       gl.uniform3f(gl.getUniformLocation(cp,"uEye"),ex_,ey_,ez_);
@@ -156,38 +176,56 @@ function exec(ptr,len){{
       gl.uniform1f(gl.getUniformLocation(cp,"uFogD"),fd);
       gl.uniform1f(gl.getUniformLocation(cp,"uPud"),pu);
       gl.uniform1f(gl.getUniformLocation(cp,"uUseRgbm"),useRgbm);
+      gl.uniform1f(gl.getUniformLocation(cp,"uTime"),tm);
+      gl.uniform4fv(gl.getUniformLocation(cp,"uPtPos[0]"),pp);
+      gl.uniform4fv(gl.getUniformLocation(cp,"uPtCol[0]"),pc);
       const bindT=(u,i,t)=>{{gl.activeTexture(33984+i);gl.bindTexture(3553,t);gl.uniform1i(gl.getUniformLocation(cp,u),i);}};
       bindT("uTexA",0,texA);bindT("uTexN",1,texN);bindT("uEnv",2,texE);bindT("uShadow",3,texSh);
-    }}else if(op===6||op===8){{
+    }}else if(op===6||op===8||op===11){{
       const mid=new Uint8Array(mem.buffer,o,1)[0];o++;const cnt=rU();
-      const arr=new Float32Array(mem.buffer.slice(o,o+cnt*80));o+=cnt*80;
-      const m=meshes[mid];if(m&&cnt>0){{gl.bindVertexArray(m.vao);bindInst(3,7,cnt,arr);gl.drawElementsInstanced(4,m.ic,5123,0,cnt);}}
+      const nf=op===6?24:20,st=nf*4;
+      const arr=new Float32Array(mem.buffer.slice(o,o+cnt*st));o+=cnt*st;
+      const m=meshes[mid];if(!m)continue;
+      gl.bindVertexArray(m.vao);bindInst(st,cnt,arr,op!==6||!inSh,op===6&&!inSh);
+      gl.drawElementsInstanced(4,m.ic,5123,0,cnt);
     }}else if(op===7){{
+      const vp=rM(),ex_=rF(),ey_=rF(),ez_=rF(),lx=rF(),ly=rF(),lz=rF(),lr=rF(),lg=rF(),lb=rF(),tm=rF();
       gl.bindFramebuffer(36008,fboSc);gl.bindFramebuffer(36009,fboCp);
       gl.blitFramebuffer(0,0,fullW,fullH,0,0,Math.max(1,fullW>>1),Math.max(1,fullH>>1),16384,9729);
-      const vp=rM(),ex_=rF(),ey_=rF(),ez_=rF(),lx=rF(),ly=rF(),lz=rF();
-      cp=progs[3];gl.bindFramebuffer(36160,fboSc);gl.viewport(0,0,fullW,fullH);gl.useProgram(cp);
+      gl.bindFramebuffer(36160,fboSc);gl.viewport(0,0,fullW,fullH);gl.disable(3042);gl.depthMask(true);gl.enable(2929);
+      cp=progs[3];gl.useProgram(cp);
       gl.uniformMatrix4fv(gl.getUniformLocation(cp,"uVp"),false,vp);
       gl.uniform3f(gl.getUniformLocation(cp,"uEye"),ex_,ey_,ez_);
       gl.uniform3f(gl.getUniformLocation(cp,"uLd"),lx,ly,lz);
+      gl.uniform3f(gl.getUniformLocation(cp,"uLc"),lr,lg,lb);
       gl.uniform1f(gl.getUniformLocation(cp,"uUseRgbm"),useRgbm);
+      gl.uniform1f(gl.getUniformLocation(cp,"uTime"),tm);
       gl.activeTexture(33984);gl.bindTexture(3553,texCp);gl.uniform1i(gl.getUniformLocation(cp,"uSceneCopy"),0);
       gl.activeTexture(33985);gl.bindTexture(3553,texE);gl.uniform1i(gl.getUniformLocation(cp,"uEnv"),1);
+    }}else if(op===10){{
+      const vp=rM(),ex_=rF(),ey_=rF(),ez_=rF();
+      cp=progs[7];gl.bindFramebuffer(36160,fboSc);gl.viewport(0,0,fullW,fullH);
+      gl.enable(2929);gl.depthMask(false);gl.enable(3042);gl.blendFunc(1,1);
+      gl.useProgram(cp);gl.uniformMatrix4fv(gl.getUniformLocation(cp,"uVp"),false,vp);
+      gl.uniform3f(gl.getUniformLocation(cp,"uEye"),ex_,ey_,ez_);
     }}else if(op===9){{
-      const bt=rF(),bs=rF(),xp=rF(),vg=rF(),fl=rF();
-      const bw=Math.max(1,fullW>>2),bh=Math.max(1,fullH>>2);
-      gl.bindVertexArray(vA);gl.disable(2929);
-      const bp=progs[4];gl.useProgram(bp);gl.viewport(0,0,bw,bh);
-      gl.bindFramebuffer(36160,fboB0);gl.activeTexture(33984);gl.bindTexture(3553,texSc);
+      const bt=rF(),bs=rF(),xp=rF(),vg=rF(),fl=rF(),ch=rF();
+      gl.disable(3042);gl.depthMask(true);gl.disable(2929);gl.bindVertexArray(vA);
+      const bw=Math.max(1,fullW>>2),bh=Math.max(1,fullH>>2),bp=progs[4];
+      gl.useProgram(bp);gl.viewport(0,0,bw,bh);gl.bindFramebuffer(36160,fboB0);
+      gl.activeTexture(33984);gl.bindTexture(3553,texSc);
       gl.uniform1i(gl.getUniformLocation(bp,"uSrc"),0);gl.uniform1f(gl.getUniformLocation(bp,"uThresh"),bt);gl.drawArrays(4,0,3);
-      gl.uniform1f(gl.getUniformLocation(bp,"uThresh"),0);gl.uniform2f(gl.getUniformLocation(bp,"uStep"),1.5/bw,1.5/bh);
-      gl.bindFramebuffer(36160,fboB1);gl.bindTexture(3553,texB0);gl.drawArrays(4,0,3);
-      gl.bindFramebuffer(36160,fboB0);gl.bindTexture(3553,texB1);gl.drawArrays(4,0,3);
+      gl.uniform1f(gl.getUniformLocation(bp,"uThresh"),0);
+      for(let k=0;k<4;k++){{
+        const s=0.8+k*1.1;gl.uniform2f(gl.getUniformLocation(bp,"uStep"),s/bw,s/bh);
+        gl.bindFramebuffer(36160,(k&1)?fboB0:fboB1);gl.bindTexture(3553,(k&1)?texB1:texB0);gl.drawArrays(4,0,3);
+      }}
       const fp=progs[5];gl.useProgram(fp);gl.bindFramebuffer(36160,null);gl.viewport(0,0,fullW,fullH);
       gl.activeTexture(33984);gl.bindTexture(3553,texSc);gl.uniform1i(gl.getUniformLocation(fp,"uScene"),0);
       gl.activeTexture(33985);gl.bindTexture(3553,texB0);gl.uniform1i(gl.getUniformLocation(fp,"uBloom"),1);
       gl.uniform1f(gl.getUniformLocation(fp,"uExp"),xp);gl.uniform1f(gl.getUniformLocation(fp,"uBloomS"),bs);
       gl.uniform1f(gl.getUniformLocation(fp,"uVig"),vg);gl.uniform1f(gl.getUniformLocation(fp,"uFlash"),fl);
+      gl.uniform1f(gl.getUniformLocation(fp,"uChroma"),ch);
       gl.drawArrays(4,0,3);
     }}else break;
   }}

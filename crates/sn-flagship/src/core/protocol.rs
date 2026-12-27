@@ -144,9 +144,13 @@ pub enum MeshId {
     PrismTeardrop = 13,
     StarFacet = 14,
     BoardFrame = 15,
+    Ring = 16,
+    DriftCar = 17,
+    Starfighter = 18,
+    Turret = 19,
 }
 
-pub const MESH_COUNT: usize = 16;
+pub const MESH_COUNT: usize = 20;
 
 /// Multi-pass WebGL2 command opcodes read by `boot.js`.
 #[repr(u8)]
@@ -161,6 +165,8 @@ pub enum CmdOp {
     BeginRefract = 7,
     DrawRefract = 8,
     EndComposite = 9,
+    BeginVfx = 10,
+    DrawVfx = 11,
 }
 
 /// Zero-asset WebAudio synthesis cue IDs.

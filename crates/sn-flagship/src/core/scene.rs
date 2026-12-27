@@ -3,13 +3,28 @@
 use crate::core::math::{Mat4, Vec3};
 use crate::core::protocol::MeshId;
 
-/// Packed 80-byte instanced draw payload (column-major model matrix + PBR color/material).
+// PBR material presets: [metallic, roughness, clearcoat, pattern_id].
+// Pattern IDs: 0=Clean/Lacquer/Chrome, 1=WetAsphalt, 2=BrushedSteel, 3=Felt/Turf,
+// 4=VarnishedWood, 5=CarbonFiber, 6=AnimatedEnergy.
+pub const MAT_DEFAULT: [f32; 4] = [0.22, 0.36, 0.12, 0.0];
+pub const MAT_LACQUER: [f32; 4] = [0.05, 0.08, 1.0, 0.0];
+pub const MAT_CHROME: [f32; 4] = [0.98, 0.07, 0.35, 0.0];
+pub const MAT_BRUSHED_STEEL: [f32; 4] = [0.85, 0.28, 0.15, 2.0];
+pub const MAT_ASPHALT_WET: [f32; 4] = [0.04, 0.44, 0.35, 1.0];
+pub const MAT_FELT: [f32; 4] = [0.0, 0.88, 0.0, 3.0];
+pub const MAT_WOOD: [f32; 4] = [0.02, 0.30, 0.70, 4.0];
+pub const MAT_CARBON: [f32; 4] = [0.24, 0.28, 0.55, 5.0];
+pub const MAT_ENERGY: [f32; 4] = [0.0, 0.12, 0.0, 6.0];
+
+/// Packed 96-byte instanced draw payload (model matrix + PBR color/emissive + material).
 #[derive(Debug, Clone, Copy)]
 pub struct InstanceDraw {
     pub mesh: MeshId,
     pub model: [f32; 16],
     /// `[r, g, b, emissive_strength]`
     pub color: [f32; 4],
+    /// `[metallic, roughness, clearcoat, pattern_id]`
+    pub mat: [f32; 4],
 }
 
 impl InstanceDraw {
@@ -18,20 +33,42 @@ impl InstanceDraw {
             mesh,
             model: model.0,
             color: [rgb[0], rgb[1], rgb[2], emissive],
+            mat: MAT_DEFAULT,
         }
     }
 
-    pub fn pack_80(&self) -> [f32; 20] {
+    pub const fn with_mat(
+        mesh: MeshId,
+        model: Mat4,
+        rgb: [f32; 3],
+        emissive: f32,
+        mat: [f32; 4],
+    ) -> Self {
+        Self {
+            mesh,
+            model: model.0,
+            color: [rgb[0], rgb[1], rgb[2], emissive],
+            mat,
+        }
+    }
+
+    pub const fn mat(mut self, mat: [f32; 4]) -> Self {
+        self.mat = mat;
+        self
+    }
+
+    pub fn pack_96(&self) -> [f32; 24] {
         let m = self.model;
         let c = self.color;
+        let t = self.mat;
         [
             m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13],
-            m[14], m[15], c[0], c[1], c[2], c[3],
+            m[14], m[15], c[0], c[1], c[2], c[3], t[0], t[1], t[2], t[3],
         ]
     }
 }
 
-/// Refractive polyhedral gem draw rendered in Pass 3 (Match-3 only).
+/// Refractive polyhedral gem draw rendered in Pass 3 (Match-3 / optical objects).
 #[derive(Debug, Clone, Copy)]
 pub struct RefractiveGemDraw {
     pub mesh: MeshId,
@@ -59,13 +96,50 @@ impl RefractiveGemDraw {
     }
 }
 
-/// Small additive particle rendered as instanced bevel cube or orb.
+/// Additive volumetric VFX draw (sparks, streaks, shockwave rings, energy flares).
 #[derive(Debug, Clone, Copy)]
 pub struct ParticleDraw {
     pub pos: Vec3,
+    pub vel: Vec3,
     pub scale: f32,
     pub rgb: [f32; 3],
     pub emissive: f32,
+    pub mesh: MeshId,
+}
+
+impl ParticleDraw {
+    pub const fn dot(pos: Vec3, scale: f32, rgb: [f32; 3], emissive: f32) -> Self {
+        Self {
+            pos,
+            vel: Vec3::new(0.0, 0.0, 0.0),
+            scale,
+            rgb,
+            emissive,
+            mesh: MeshId::Orb,
+        }
+    }
+
+    pub const fn streak(pos: Vec3, vel: Vec3, scale: f32, rgb: [f32; 3], emissive: f32) -> Self {
+        Self {
+            pos,
+            vel,
+            scale,
+            rgb,
+            emissive,
+            mesh: MeshId::CapsuleLimb,
+        }
+    }
+
+    pub const fn ring(pos: Vec3, radius: f32, rgb: [f32; 3], emissive: f32) -> Self {
+        Self {
+            pos,
+            vel: Vec3::new(0.0, 0.0, 0.0),
+            scale: radius,
+            rgb,
+            emissive,
+            mesh: MeshId::Ring,
+        }
+    }
 }
 
 /// Camera and lighting description for one frame.
@@ -100,6 +174,7 @@ pub struct PostFxParams {
     pub exposure: f32,
     pub vignette: f32,
     pub flash_intensity: f32,
+    pub chroma_aberration: f32,
     pub reduced_motion: bool,
     pub is_match3: bool,
 }
@@ -107,11 +182,12 @@ pub struct PostFxParams {
 impl Default for PostFxParams {
     fn default() -> Self {
         Self {
-            bloom_threshold: 1.15,
-            bloom_strength: 0.24,
-            exposure: 0.98,
-            vignette: 0.38,
+            bloom_threshold: 1.12,
+            bloom_strength: 0.34,
+            exposure: 1.02,
+            vignette: 0.36,
             flash_intensity: 0.0,
+            chroma_aberration: 0.0,
             reduced_motion: false,
             is_match3: false,
         }
@@ -122,6 +198,7 @@ impl Default for PostFxParams {
 #[derive(Debug, Clone)]
 pub struct SceneFrame {
     pub time_s: f32,
+    pub sky_mode: f32,
     pub camera: CameraDesc,
     pub light_dir: Vec3,
     pub light_color: [f32; 3],
@@ -129,6 +206,8 @@ pub struct SceneFrame {
     pub fog_density: f32,
     pub puddle_strength: f32,
     pub light_vp: Mat4,
+    pub point_lights: [[f32; 4]; 4],
+    pub point_colors: [[f32; 4]; 4],
     pub instances: Vec<InstanceDraw>,
     pub refractive: Vec<RefractiveGemDraw>,
     pub particles: Vec<ParticleDraw>,
@@ -139,6 +218,7 @@ impl Default for SceneFrame {
     fn default() -> Self {
         Self {
             time_s: 0.0,
+            sky_mode: 0.0,
             camera: CameraDesc::default(),
             light_dir: Vec3::new(-0.42, 0.82, 0.38).normalize(),
             light_color: [1.0, 0.96, 0.88],
@@ -146,9 +226,11 @@ impl Default for SceneFrame {
             fog_density: 0.018,
             puddle_strength: 0.72,
             light_vp: Mat4::identity(),
-            instances: Vec::with_capacity(256),
+            point_lights: [[0.0; 4]; 4],
+            point_colors: [[0.0; 4]; 4],
+            instances: Vec::with_capacity(320),
             refractive: Vec::with_capacity(96),
-            particles: Vec::with_capacity(96),
+            particles: Vec::with_capacity(128),
             post_fx: PostFxParams::default(),
         }
     }
@@ -156,9 +238,24 @@ impl Default for SceneFrame {
 
 impl SceneFrame {
     pub fn clear(&mut self) {
+        self.sky_mode = 0.0;
+        self.point_lights = [[0.0; 4]; 4];
+        self.point_colors = [[0.0; 4]; 4];
+        self.post_fx.chroma_aberration = 0.0;
+        self.post_fx.flash_intensity = 0.0;
         self.instances.clear();
         self.refractive.clear();
         self.particles.clear();
+    }
+
+    pub fn push_light(&mut self, pos: [f32; 3], radius: f32, rgb: [f32; 3], intensity: f32) {
+        for i in 0..4 {
+            if self.point_lights[i][3] <= 0.0 {
+                self.point_lights[i] = [pos[0], pos[1], pos[2], radius];
+                self.point_colors[i] = [rgb[0], rgb[1], rgb[2], intensity];
+                return;
+            }
+        }
     }
 }
 

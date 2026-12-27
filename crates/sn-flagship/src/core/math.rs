@@ -249,6 +249,95 @@ impl Mat4 {
             1.0,
         ])
     }
+
+    /// Build a world transform orienting local `+Y` along normalized `dir`.
+    pub fn look_dir(pos: Vec3, dir: Vec3, scale: [f32; 3]) -> Self {
+        let y = if dir.len() > 1e-5 {
+            dir.normalize()
+        } else {
+            Vec3::new(0.0, 1.0, 0.0)
+        };
+        let ref_up = if y.y.abs() < 0.92 {
+            Vec3::new(0.0, 1.0, 0.0)
+        } else {
+            Vec3::new(1.0, 0.0, 0.0)
+        };
+        let x = ref_up.cross(y).normalize();
+        let z = x.cross(y).normalize();
+        Self([
+            x.x * scale[0],
+            x.y * scale[0],
+            x.z * scale[0],
+            0.0,
+            y.x * scale[1],
+            y.y * scale[1],
+            y.z * scale[1],
+            0.0,
+            z.x * scale[2],
+            z.y * scale[2],
+            z.z * scale[2],
+            0.0,
+            pos.x,
+            pos.y,
+            pos.z,
+            1.0,
+        ])
+    }
+
+    /// Exact 4x4 matrix inverse via cofactors; returns identity if singular or non-finite.
+    pub fn inverse(self) -> Self {
+        let m = self.0;
+        let a2323 = m[10] * m[15] - m[11] * m[14];
+        let a1323 = m[9] * m[15] - m[11] * m[13];
+        let a1223 = m[9] * m[14] - m[10] * m[13];
+        let a0323 = m[8] * m[15] - m[11] * m[12];
+        let a0223 = m[8] * m[14] - m[10] * m[12];
+        let a0123 = m[8] * m[13] - m[9] * m[12];
+        let a2313 = m[6] * m[15] - m[7] * m[14];
+        let a1313 = m[5] * m[15] - m[7] * m[13];
+        let a1213 = m[5] * m[14] - m[6] * m[13];
+        let a2312 = m[6] * m[11] - m[7] * m[10];
+        let a1312 = m[5] * m[11] - m[7] * m[9];
+        let a1212 = m[5] * m[10] - m[6] * m[9];
+        let a0313 = m[4] * m[15] - m[7] * m[12];
+        let a0213 = m[4] * m[14] - m[6] * m[12];
+        let a0312 = m[4] * m[11] - m[7] * m[8];
+        let a0212 = m[4] * m[10] - m[6] * m[8];
+        let a0113 = m[4] * m[13] - m[5] * m[12];
+        let a0112 = m[4] * m[9] - m[5] * m[8];
+
+        let det = m[0] * (m[5] * a2323 - m[6] * a1323 + m[7] * a1223)
+            - m[1] * (m[4] * a2323 - m[6] * a0323 + m[7] * a0223)
+            + m[2] * (m[4] * a1323 - m[5] * a0323 + m[7] * a0123)
+            - m[3] * (m[4] * a1223 - m[5] * a0223 + m[6] * a0123);
+        if !det.is_finite() || det.abs() < 1e-8 {
+            return Self::identity();
+        }
+        let id = 1.0 / det;
+        let out = [
+            id * (m[5] * a2323 - m[6] * a1323 + m[7] * a1223),
+            id * -(m[1] * a2323 - m[2] * a1323 + m[3] * a1223),
+            id * (m[1] * a2313 - m[2] * a1313 + m[3] * a1213),
+            id * -(m[1] * a2312 - m[2] * a1312 + m[3] * a1212),
+            id * -(m[4] * a2323 - m[6] * a0323 + m[7] * a0223),
+            id * (m[0] * a2323 - m[2] * a0323 + m[3] * a0223),
+            id * -(m[0] * a2313 - m[2] * a0313 + m[3] * a0213),
+            id * (m[0] * a2312 - m[2] * a0312 + m[3] * a0212),
+            id * (m[4] * a1323 - m[5] * a0323 + m[7] * a0123),
+            id * -(m[0] * a1323 - m[1] * a0323 + m[3] * a0123),
+            id * (m[0] * a1313 - m[1] * a0313 + m[3] * a0113),
+            id * -(m[0] * a1312 - m[1] * a0312 + m[3] * a0112),
+            id * -(m[4] * a1223 - m[5] * a0223 + m[6] * a0123),
+            id * (m[0] * a1223 - m[1] * a0223 + m[3] * a0123),
+            id * -(m[0] * a1213 - m[1] * a0213 + m[2] * a0113),
+            id * (m[0] * a1212 - m[1] * a0212 + m[2] * a0112),
+        ];
+        if out.iter().all(|v| v.is_finite()) {
+            Self(out)
+        } else {
+            Self::identity()
+        }
+    }
 }
 
 /// Deterministic `SplitMix64` PRNG for daily seeds and procedural chunks.
