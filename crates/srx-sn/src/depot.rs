@@ -10,7 +10,61 @@ use std::path::Path;
 
 const MAX_DEPOT_FILE_BYTES: usize = 16 * 1024 * 1024;
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        for ancestor in parent.ancestors() {
+            if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+                continue;
+            }
+            match fs::symlink_metadata(ancestor) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                        return Err(format!(
+                            "Refusing to traverse symlink or non-directory ancestor '{}'.",
+                            ancestor.display()
+                        ));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    return Err(format!(
+                        "Failed inspecting ancestor '{}': {err}",
+                        ancestor.display()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
+    check_safe_ancestors_nofollow(dir)?;
+    let dir_meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Err(format!(
+            "Refusing to load symlink or non-directory depot '{}'.",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
 fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    check_safe_ancestors_nofollow(path)?;
     let pre = fs::symlink_metadata(path)
         .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
     if pre.file_type().is_symlink() || !pre.file_type().is_file() {
@@ -416,13 +470,16 @@ const fn is_bidi_or_invisible(ch: char) -> bool {
             | '\u{034F}'
             | '\u{061C}'
             | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'
+            | '\u{2029}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{2069}'
             | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
-/// Strips ANSI CSI/OSC escapes, C0/C1 control chars (except `\n` and `\t`), and BiDi/invisible chars.
+/// Strips ANSI CSI/OSC/DCS/PM/APC/SOS escapes, C0/C1 control chars (except `\n` and `\t`), and BiDi/invisible/Tag chars.
 pub fn sanitize_lane_b_diff(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
@@ -437,7 +494,7 @@ pub fn sanitize_lane_b_diff(input: &str) -> String {
                         }
                     }
                 }
-                Some(']') => {
+                Some(']' | 'P' | '^' | '_' | 'X') => {
                     let _ = chars.next();
                     while let Some(c) = chars.next() {
                         if c == '\x07' {
@@ -553,6 +610,34 @@ pub fn select_padding_bucket(payload_len: usize) -> Result<usize, DepotPolicyErr
     Err(DepotPolicyError::InvalidPayloadSize(payload_len))
 }
 
+fn parse_manifest_sha256_line(line: &str) -> Option<Result<String, DepotPolicyError>> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let after_key = trimmed.strip_prefix("sha256_hex")?;
+    if !after_key.starts_with(|c: char| c.is_ascii_whitespace() || c == '=') {
+        return None;
+    }
+    let Some(after_eq) = after_key.trim_start().strip_prefix('=') else {
+        return Some(Err(DepotPolicyError::UnpinnedOrUnknownDigest(
+            trimmed.to_owned(),
+        )));
+    };
+    let val = after_eq.trim();
+    let Some(inner) = val.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return Some(Err(DepotPolicyError::UnpinnedOrUnknownDigest(
+            trimmed.to_owned(),
+        )));
+    };
+    if inner.contains('"') {
+        return Some(Err(DepotPolicyError::UnpinnedOrUnknownDigest(
+            trimmed.to_owned(),
+        )));
+    }
+    Some(Ok(inner.to_owned()))
+}
+
 /// Verifies every `sha256_hex` entry in an offline `.srx-depot/manifest.toml` against
 /// pinned `OQ-1` C11 digests and a verified `G8` `Stage 2a == Stage 2b` bootstrap digest.
 pub fn verify_shulni_depot_manifest_pins(
@@ -580,9 +665,10 @@ pub fn verify_shulni_depot_manifest_pins(
 
     let mut verified = Vec::new();
     for line in manifest_toml.lines() {
-        let Some(hex) = parse_quoted_yaml_value(line, "sha256_hex =") else {
+        let Some(hex_res) = parse_manifest_sha256_line(line) else {
             continue;
         };
+        let hex = hex_res?;
         if !is_valid_pinned_sha256(&hex) {
             return Err(DepotPolicyError::UnpinnedOrUnknownDigest(hex));
         }
@@ -634,7 +720,7 @@ fn unquote_depot_yaml(raw: &str) -> String {
     }
 }
 
-/// Rejects empty, backslash, NUL, or newline characters in manifest dependency paths.
+/// Rejects empty, backslash, control, BiDi, or Tag characters in manifest dependency paths.
 /// Containment policy (absolute paths, `..`, symlinks) is enforced by `pkg.rs`.
 pub fn validate_manifest_dep_path_syntax(rel: &str) -> Result<(), String> {
     if rel.is_empty() {
@@ -643,13 +729,16 @@ pub fn validate_manifest_dep_path_syntax(rel: &str) -> Result<(), String> {
     if rel.contains('\\') || rel.contains('\0') {
         return Err(format!("Unsafe path rejected: '{rel}'."));
     }
-    if rel.contains('\n') || rel.contains('\r') {
-        return Err(format!("Control character in path: '{rel}'."));
+    if rel
+        .chars()
+        .any(|c| c.is_control() || is_bidi_or_invisible(c))
+    {
+        return Err(format!("Control or invisible character in path: '{rel}'."));
     }
     Ok(())
 }
 
-/// Rejects empty, absolute, backslash, drive-prefixed, control-char, or empty-segment paths.
+/// Rejects empty, absolute, backslash, drive-prefixed, control/invisible-char, or empty-segment paths.
 /// Allows relative `..` segments syntactically; callers enforce canonical root containment.
 pub fn validate_path_hygiene(rel: &str) -> Result<(), String> {
     if rel.is_empty() {
@@ -658,8 +747,11 @@ pub fn validate_path_hygiene(rel: &str) -> Result<(), String> {
     if rel.starts_with('/') || rel.contains('\\') || rel.contains('\0') || rel.contains(':') {
         return Err(format!("Unsafe path rejected: '{rel}'."));
     }
-    if rel.contains('\n') || rel.contains('\r') {
-        return Err(format!("Control character in path: '{rel}'."));
+    if rel
+        .chars()
+        .any(|c| c.is_control() || is_bidi_or_invisible(c))
+    {
+        return Err(format!("Control or invisible character in path: '{rel}'."));
     }
     for seg in rel.split('/') {
         if seg.is_empty() {
@@ -714,10 +806,17 @@ fn finalize_depot_entry(
 /// Parses an air-gapped `sn.depot.yaml` index rendered by `sn-reg resolve`.
 pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
     let mut schema_version = 0u32;
+    let mut seen_schema = false;
     let mut root_name = String::new();
+    let mut seen_root_name = false;
     let mut root_version = String::new();
+    let mut seen_root_version = false;
     let mut packages = BTreeMap::new();
     let mut cur: Option<DepotPkgEntry> = None;
+    let mut seen_version = false;
+    let mut seen_dir_name = false;
+    let mut seen_sha256 = false;
+    let mut seen_mcu_ready = false;
 
     for raw_line in yaml.lines() {
         let trimmed = raw_line.trim();
@@ -727,6 +826,10 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
         if let Some(rest) = trimmed.strip_prefix("schema_version:")
             && cur.is_none()
         {
+            if seen_schema {
+                return Err("Duplicate schema_version in sn.depot.yaml.".to_owned());
+            }
+            seen_schema = true;
             schema_version = rest
                 .trim()
                 .parse::<u32>()
@@ -736,12 +839,20 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
         if let Some(rest) = trimmed.strip_prefix("root_name:")
             && cur.is_none()
         {
+            if seen_root_name {
+                return Err("Duplicate root_name in sn.depot.yaml.".to_owned());
+            }
+            seen_root_name = true;
             root_name = unquote_depot_yaml(rest);
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("root_version:")
             && cur.is_none()
         {
+            if seen_root_version {
+                return Err("Duplicate root_version in sn.depot.yaml.".to_owned());
+            }
+            seen_root_version = true;
             root_version = unquote_depot_yaml(rest);
             continue;
         }
@@ -749,6 +860,10 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
             if let Some(prev) = cur.take() {
                 finalize_depot_entry(&mut packages, prev)?;
             }
+            seen_version = false;
+            seen_dir_name = false;
+            seen_sha256 = false;
+            seen_mcu_ready = false;
             cur = Some(DepotPkgEntry {
                 name: unquote_depot_yaml(rest),
                 version: String::new(),
@@ -760,12 +875,40 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
         }
         if let Some(entry) = cur.as_mut() {
             if let Some(rest) = trimmed.strip_prefix("version:") {
+                if seen_version {
+                    return Err(format!(
+                        "Duplicate version field for package '{}'.",
+                        entry.name
+                    ));
+                }
+                seen_version = true;
                 entry.version = unquote_depot_yaml(rest);
             } else if let Some(rest) = trimmed.strip_prefix("dir_name:") {
+                if seen_dir_name {
+                    return Err(format!(
+                        "Duplicate dir_name field for package '{}'.",
+                        entry.name
+                    ));
+                }
+                seen_dir_name = true;
                 entry.dir_name = unquote_depot_yaml(rest);
             } else if let Some(rest) = trimmed.strip_prefix("sha256:") {
+                if seen_sha256 {
+                    return Err(format!(
+                        "Duplicate sha256 field for package '{}'.",
+                        entry.name
+                    ));
+                }
+                seen_sha256 = true;
                 entry.sha256 = unquote_depot_yaml(rest);
             } else if let Some(rest) = trimmed.strip_prefix("mcu_ready:") {
+                if seen_mcu_ready {
+                    return Err(format!(
+                        "Duplicate mcu_ready field for package '{}'.",
+                        entry.name
+                    ));
+                }
+                seen_mcu_ready = true;
                 entry.mcu_ready = match rest.trim() {
                     "true" => true,
                     "false" => false,
@@ -801,19 +944,32 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
 
 /// Loads and validates `<depot_dir>/sn.depot.yaml`.
 pub fn load_depot_index(depot_dir: &Path) -> Result<DepotIndex, String> {
-    let dir_meta = fs::symlink_metadata(depot_dir)
-        .map_err(|e| format!("Failed inspecting '{}': {e}", depot_dir.display()))?;
-    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
-        return Err(format!(
-            "Refusing to load symlink or non-directory depot '{}'.",
-            depot_dir.display()
-        ));
-    }
+    check_safe_dir_nofollow(depot_dir)?;
     let depot_path = depot_dir.join(DEPOT_INDEX_FILE);
     let raw_bytes = read_regular_file_capped(&depot_path, MAX_DEPOT_FILE_BYTES)?;
     let raw = String::from_utf8(raw_bytes)
         .map_err(|e| format!("Invalid UTF-8 in '{}': {e}", depot_path.display()))?;
     parse_depot_index(&raw)
+}
+
+fn finalize_lock_module(
+    records: &mut Vec<(String, String)>,
+    path: Option<String>,
+    sha: Option<String>,
+) -> Result<(), String> {
+    let rel_path = path
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| "sn.lock [[module]] block missing path field.".to_owned())?;
+    let expected_sha = sha.ok_or_else(|| {
+        format!("sn.lock [[module]] block for '{rel_path}' missing sha256 field.")
+    })?;
+    if !is_valid_pinned_sha256(&expected_sha) {
+        return Err(format!(
+            "Invalid or unpinned sha256 in sn.lock for '{rel_path}': '{expected_sha}'."
+        ));
+    }
+    records.push((rel_path, expected_sha));
+    Ok(())
 }
 
 /// Computes the canonical `SN-BUNDLE-V1` `SHA-256` digest of a materialized depot package.
@@ -824,6 +980,8 @@ pub fn compute_materialized_bundle_sha256(
     entry_rel: &str,
     mcu_ready: bool,
 ) -> Result<String, String> {
+    check_safe_dir_nofollow(pkg_dir)?;
+    validate_safe_rel_path(entry_rel)?;
     let manifest_path = pkg_dir.join("sn.toml");
     let manifest_bytes = read_regular_file_capped(&manifest_path, MAX_DEPOT_FILE_BYTES)?;
     let manifest_sha256 = crate::sha256::sha256_hex(&manifest_bytes);
@@ -835,13 +993,17 @@ pub fn compute_materialized_bundle_sha256(
         std::str::from_utf8(&lock_bytes).map_err(|e| format!("sn.lock is not valid UTF-8: {e}"))?;
 
     let mut lock_schema = 0u32;
+    let mut seen_schema = false;
     let mut lock_name = String::new();
+    let mut seen_name = false;
     let mut lock_version = String::new();
+    let mut seen_version = false;
     let mut lock_manifest_sha = String::new();
+    let mut seen_manifest_sha = false;
     let mut mod_records: Vec<(String, String)> = Vec::new();
     let mut in_module = false;
-    let mut cur_path = String::new();
-    let mut cur_sha = String::new();
+    let mut cur_path: Option<String> = None;
+    let mut cur_sha: Option<String> = None;
 
     for raw_line in lock_text.lines() {
         let line = raw_line.trim();
@@ -849,35 +1011,57 @@ pub fn compute_materialized_bundle_sha256(
             continue;
         }
         if line == "[[module]]" {
-            if in_module && !cur_path.is_empty() {
-                mod_records.push((cur_path.clone(), cur_sha.clone()));
+            if in_module {
+                finalize_lock_module(&mut mod_records, cur_path.take(), cur_sha.take())?;
             }
             in_module = true;
-            cur_path.clear();
-            cur_sha.clear();
+            cur_path = None;
+            cur_sha = None;
             continue;
         }
         if !in_module {
             if let Some(rest) = line.strip_prefix("schema_version =") {
+                if seen_schema {
+                    return Err("Duplicate schema_version in sn.lock.".to_owned());
+                }
+                seen_schema = true;
                 lock_schema = rest
                     .trim()
                     .parse::<u32>()
                     .map_err(|_| format!("Invalid sn.lock schema_version '{rest}'."))?;
             } else if let Some(rest) = line.strip_prefix("package_name =") {
+                if seen_name {
+                    return Err("Duplicate package_name in sn.lock.".to_owned());
+                }
+                seen_name = true;
                 lock_name = unquote_depot_yaml(rest);
             } else if let Some(rest) = line.strip_prefix("package_version =") {
+                if seen_version {
+                    return Err("Duplicate package_version in sn.lock.".to_owned());
+                }
+                seen_version = true;
                 lock_version = unquote_depot_yaml(rest);
             } else if let Some(rest) = line.strip_prefix("manifest_sha256 =") {
+                if seen_manifest_sha {
+                    return Err("Duplicate manifest_sha256 in sn.lock.".to_owned());
+                }
+                seen_manifest_sha = true;
                 lock_manifest_sha = unquote_depot_yaml(rest);
             }
         } else if let Some(rest) = line.strip_prefix("path =") {
-            cur_path = unquote_depot_yaml(rest);
+            if cur_path.is_some() {
+                return Err("Duplicate path field in sn.lock [[module]] block.".to_owned());
+            }
+            cur_path = Some(unquote_depot_yaml(rest));
         } else if let Some(rest) = line.strip_prefix("sha256 =") {
-            cur_sha = unquote_depot_yaml(rest);
+            if cur_sha.is_some() {
+                return Err("Duplicate sha256 field in sn.lock [[module]] block.".to_owned());
+            }
+            cur_sha = Some(unquote_depot_yaml(rest));
         }
     }
-    if in_module && !cur_path.is_empty() {
-        mod_records.push((cur_path, cur_sha));
+    if in_module {
+        finalize_lock_module(&mut mod_records, cur_path.take(), cur_sha.take())?;
     }
 
     if lock_schema != 1 {
@@ -905,6 +1089,9 @@ pub fn compute_materialized_bundle_sha256(
             continue;
         }
         validate_safe_rel_path(&rel_path)?;
+        if file_map.contains_key(&rel_path) {
+            return Err(format!("Duplicate module path '{rel_path}' in sn.lock."));
+        }
         let mod_file = pkg_dir.join(&rel_path);
         let mod_bytes = read_regular_file_capped(&mod_file, MAX_DEPOT_FILE_BYTES)?;
         let actual_sha = crate::sha256::sha256_hex(&mod_bytes);
@@ -1174,9 +1361,140 @@ mod tests {
             fs::write(&outside, "schema_version: 1\n").map_err(|e| e.to_string())?;
             std::os::unix::fs::symlink(&outside, &big).map_err(|e| e.to_string())?;
             assert!(load_depot_index(&dir).is_err());
+
+            // Reject symlinked ancestor directories on depot load.
+            let real_parent = dir.join("real_parent");
+            let real_depot = real_parent.join("depot");
+            fs::create_dir_all(&real_depot).map_err(|e| e.to_string())?;
+            let valid_sha = crate::sha256::sha256_hex(b"pkg");
+            let valid_yaml = format!(
+                "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{valid_sha}\"\n    mcu_ready: true\n"
+            );
+            fs::write(real_depot.join(DEPOT_INDEX_FILE), &valid_yaml).map_err(|e| e.to_string())?;
+            assert!(load_depot_index(&real_depot).is_ok());
+            let link_parent = dir.join("link_parent");
+            std::os::unix::fs::symlink(&real_parent, &link_parent).map_err(|e| e.to_string())?;
+            assert!(load_depot_index(&link_parent.join("depot")).is_err());
+
+            // Reject symlinked src/ subdirectory inside a materialized package bundle.
+            let pkg_dir = dir.join("pkg");
+            let real_src = dir.join("real_src");
+            fs::create_dir_all(&pkg_dir).map_err(|e| e.to_string())?;
+            fs::create_dir_all(&real_src).map_err(|e| e.to_string())?;
+            let manifest = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n";
+            let lib_src = "pub fn ok() -> U32 ! {} { 1 }\n";
+            let m_sha = crate::sha256::sha256_hex(manifest.as_bytes());
+            let l_sha = crate::sha256::sha256_hex(lib_src.as_bytes());
+            let lock = format!(
+                "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{m_sha}\"\n\n[[module]]\nname = \"a\"\npath = \"src/lib.sn\"\nsha256 = \"{l_sha}\"\nimports = []\n"
+            );
+            fs::write(pkg_dir.join("sn.toml"), manifest).map_err(|e| e.to_string())?;
+            fs::write(pkg_dir.join("sn.lock"), lock).map_err(|e| e.to_string())?;
+            fs::write(real_src.join("lib.sn"), lib_src).map_err(|e| e.to_string())?;
+            std::os::unix::fs::symlink(&real_src, pkg_dir.join("src"))
+                .map_err(|e| e.to_string())?;
+            assert!(
+                compute_materialized_bundle_sha256(&pkg_dir, "a", "0.1.0", "src/lib.sn", true)
+                    .is_err()
+            );
         }
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn sanitize_lane_b_diff_strips_tags_line_seps_and_dcs_apc_sequences() {
+        let raw = "a\u{E0001}b\u{2028}c\u{2029}d\x1bPpayload\x1b\\e\x1b^pm\x1b\\f\x1b_apc\x1b\\g";
+        assert_eq!(sanitize_lane_b_diff(raw), "abcdefg");
+    }
+
+    #[test]
+    fn path_validators_reject_control_bidi_and_tag_characters() {
+        for bad in [
+            "a\x1bb",
+            "a\tb",
+            "a\u{007F}b",
+            "a\u{0085}b",
+            "a\u{202E}b",
+            "a\u{2028}b",
+            "a\u{E0001}b",
+        ] {
+            assert!(
+                validate_manifest_dep_path_syntax(bad).is_err(),
+                "expected syntax rejection for {bad:?}"
+            );
+            assert!(
+                validate_path_hygiene(bad).is_err(),
+                "expected hygiene rejection for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_pins_and_depot_index_reject_malformed_and_duplicate_fields() {
+        let pin = crate::sha256::sha256_hex(b"valid-pin");
+        for bad_manifest in [
+            format!("sha256_hex = \"{pin}\"\nsha256_hex = {pin}\n"),
+            format!("sha256_hex = \"{pin}\"\nsha256_hex = '{pin}'\n"),
+            format!("sha256_hex = \"{pin}\" # trailing comment\n"),
+        ] {
+            assert!(
+                verify_shulni_depot_manifest_pins(
+                    &bad_manifest,
+                    std::slice::from_ref(&pin),
+                    &pin,
+                    &pin
+                )
+                .is_err(),
+                "expected rejection for manifest: {bad_manifest:?}"
+            );
+        }
+
+        let dup_schema = format!(
+            "schema_version: 1\nschema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_index(&dup_schema).is_err());
+
+        let dup_pkg_sha = format!(
+            "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{pin}\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_index(&dup_pkg_sha).is_err());
+    }
+
+    #[test]
+    fn bundle_sha256_rejects_duplicate_or_incomplete_lock_modules() -> Result<(), String> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pkg_dir =
+            std::env::temp_dir().join(format!("srx-sn-depot-lock-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(pkg_dir.join("src")).map_err(|e| e.to_string())?;
+        let manifest = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n";
+        let lib_src = "pub fn ok() -> U32 ! {} { 1 }\n";
+        let m_sha = crate::sha256::sha256_hex(manifest.as_bytes());
+        let l_sha = crate::sha256::sha256_hex(lib_src.as_bytes());
+        fs::write(pkg_dir.join("sn.toml"), manifest).map_err(|e| e.to_string())?;
+        fs::write(pkg_dir.join("src/lib.sn"), lib_src).map_err(|e| e.to_string())?;
+
+        let dup_lock = format!(
+            "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{m_sha}\"\n\n[[module]]\nname = \"a\"\npath = \"src/lib.sn\"\nsha256 = \"{l_sha}\"\nimports = []\n\n[[module]]\nname = \"a\"\npath = \"src/lib.sn\"\nsha256 = \"{l_sha}\"\nimports = []\n"
+        );
+        fs::write(pkg_dir.join("sn.lock"), dup_lock).map_err(|e| e.to_string())?;
+        assert!(
+            compute_materialized_bundle_sha256(&pkg_dir, "a", "0.1.0", "src/lib.sn", true).is_err()
+        );
+
+        let missing_sha_lock = format!(
+            "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{m_sha}\"\n\n[[module]]\nname = \"a\"\npath = \"src/lib.sn\"\nimports = []\n"
+        );
+        fs::write(pkg_dir.join("sn.lock"), missing_sha_lock).map_err(|e| e.to_string())?;
+        assert!(
+            compute_materialized_bundle_sha256(&pkg_dir, "a", "0.1.0", "src/lib.sn", true).is_err()
+        );
+
+        let _ = fs::remove_dir_all(&pkg_dir);
         Ok(())
     }
 }
