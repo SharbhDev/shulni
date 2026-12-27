@@ -1,8 +1,8 @@
-# Shulni Emerald Brand Token Manifest (schema_version = 1).
+# Shulni Emerald Brand Token Manifest (schema_version = 2).
 # Keep brand/themes/shulni.toml strictly flat TOML 1.0.
 
 [meta]
-schema_version = 1
+schema_version = 2
 version = "0.0.1"
 pillar = "shulni"
 code = "sn"
@@ -10,6 +10,16 @@ wing = "viewer-left"
 ui_theme_file = "brand/themes/shulni.toml"
 default_dark = "shulni-dark"
 default_light = "shulni-light"
+upstream_trinity_tokens = "https://github.com/SharbhDev/sharbh/blob/main/brand/tokens.toml"
+shared_trinity_families = ["sharbh", "patra", "sandhya", "shunya", "sutra", "aranya", "loha", "yantra", "shulni", "prangri", "mandrh"]
+
+[anchors.oklch]
+emerald-obsidian = [0.236, 0.039, 166.4]
+mint-emerald-frost = [0.979, 0.017, 162.6]
+emerald-wing = [0.596, 0.127, 163.2]
+emerald-accent-dark = [0.696, 0.149, 162.5]
+forest-emerald-light = [0.432, 0.086, 166.6]
+silver-crescent = [0.984, 0.003, 247.9]
 
 [emblem]
 emerald_wing = "#059669"

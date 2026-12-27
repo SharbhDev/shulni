@@ -1,5 +1,5 @@
 ---
-schema_version: 1
+schema_version: 2
 version: "0.0.1"
 brand_register_mode: "dual-register"
 emblem_primary: "#059669"
