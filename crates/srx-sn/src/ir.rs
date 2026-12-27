@@ -1768,7 +1768,10 @@ pub fn lower_and_check_with_config(
                     &module.file,
                     c.span,
                     &f.name,
-                    format!("Contract predicate must evaluate to Bool, found {c_ty:?}."),
+                    format!(
+                        "Contract predicate must evaluate to Bool, found {}.",
+                        format_ir_ty_surface(&c_ty)
+                    ),
                     FixKind::Mechanical,
                 ));
             }
@@ -1864,13 +1867,21 @@ pub fn lower_and_check_with_config(
                     && errs.len() == fb_prev_errs
                     && !fallback_expr_matches_ty(fb, &fn_ret_ir, &locals_scope, &ty_ctx)
                 {
+                    let ret_s = format_ir_ty_surface(&fn_ret_ir);
+                    let hint = match &fn_ret_ir {
+                        IrTy::Result(_, _) => {
+                            " Hint: wrap the fallback in 'Ok(...)' or 'Err(...)'."
+                        }
+                        IrTy::Option(_) => " Hint: wrap the fallback in 'Some(...)' or 'None'.",
+                        _ => "",
+                    };
                     errs.push(make_diag(
                         crate::catalog::DIAG_SN_CONTRACT_FALLBACK_TYPE,
                         &module.file,
                         fb.span(),
                         &f.name,
                         format!(
-                            "Contract fallback expression type does not match return type {fn_ret_ir:?}."
+                            "Contract fallback expression type does not match return type {ret_s}.{hint}"
                         ),
                         FixKind::Mechanical,
                     ));
@@ -3814,12 +3825,19 @@ fn check_expr(
                     && matches!(method.as_str(), "index" | "generation" | "is_valid")
                     && args.is_empty();
                 if !is_allowed_handle_method {
+                    let rty_s = format_ir_ty_surface(&rty);
+                    let hint = match &rty {
+                        IrTy::Result(_, _) | IrTy::Option(_) => format!(
+                            " Hint: unwrap '{rty_s}' with 'match' or '?' first; only 'Handle<T>' supports '.index()', '.generation()', and '.is_valid()'."
+                        ),
+                        _ => " Hint: Shulni uses free functions or 'match'; only 'Handle<T>' supports '.index()', '.generation()', and '.is_valid()'.".to_owned(),
+                    };
                     errs.push(make_diag(
                         crate::catalog::DIAG_IR_BAD_METHOD,
                         file,
                         *span,
                         fn_name,
-                        format!("Unsupported method call '{method}' on type {rty:?}."),
+                        format!("Unsupported method call '{method}' on type {rty_s}.{hint}"),
                         FixKind::Mechanical,
                     ));
                 }
@@ -4228,8 +4246,8 @@ fn check_expr(
                         *span,
                         fn_name,
                         format!(
-                            "Operator '?' requires Option or Result, found {:?}.",
-                            other.0
+                            "Operator '?' requires Option or Result, found {}.",
+                            format_ir_ty_surface(other.0)
                         ),
                         FixKind::Mechanical,
                     ));
@@ -5439,12 +5457,18 @@ fn validate_contract_ir_expr(
                     || ty_ctx.tagged_variants.contains_key(id)
                     || is_enum_variant;
                 if !resolved {
+                    let msg = match crate::guide::suggest_unknown_ident_hint(id) {
+                        Some(hint) => {
+                            format!("Unbound identifier '{id}' in contract predicate. {hint}")
+                        }
+                        None => format!("Unbound identifier '{id}' in contract predicate."),
+                    };
                     errs.push(make_diag(
                         crate::catalog::DIAG_CONTRACT_UNBOUND_IDENT,
                         file,
                         *sp,
                         fn_name,
-                        format!("Unbound identifier '{id}' in contract predicate."),
+                        msg,
                         FixKind::Mechanical,
                     ));
                 }
@@ -5890,12 +5914,16 @@ fn validate_contract_fallback_ir_expr(
                 || ty_ctx.tagged_variants.contains_key(id)
                 || is_enum_variant;
             if !resolved {
+                let msg = match crate::guide::suggest_unknown_ident_hint(id) {
+                    Some(hint) => format!("Unbound identifier '{id}' in contract fallback. {hint}"),
+                    None => format!("Unbound identifier '{id}' in contract fallback."),
+                };
                 errs.push(make_diag(
                     crate::catalog::DIAG_CONTRACT_UNBOUND_IDENT,
                     file,
                     *sp,
                     fn_name,
-                    format!("Unbound identifier '{id}' in contract fallback."),
+                    msg,
                     FixKind::Mechanical,
                 ));
             }
@@ -6953,8 +6981,9 @@ impl<'a> NoTrapCtx<'a> {
                     self.emit_violation(
                         *span,
                         format!(
-                            "Operator '?' type {ity:?} does not match enclosing return type {:?} in '@no_trap'.",
-                            self.fn_ret_ty
+                            "Operator '?' type {} does not match enclosing return type {} in '@no_trap'.",
+                            format_ir_ty_surface(&ity),
+                            format_ir_ty_surface(self.fn_ret_ty)
                         ),
                     );
                 }

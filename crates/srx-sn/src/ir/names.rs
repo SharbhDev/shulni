@@ -129,11 +129,15 @@ impl NameCheck<'_> {
 
     fn assign_target(&mut self, name: &str, span: Span) {
         if !self.is_local(name) {
-            self.unknown(
-                crate::catalog::DIAG_IR_UNKNOWN_IDENT,
-                span,
-                format!("Assignment to undeclared variable '{name}'. Declare it with 'let'."),
-            );
+            let fused = format!("mut{name}");
+            let msg = if self.is_local(&fused) {
+                format!(
+                    "Assignment to undeclared variable '{name}'. Hint: variable '{fused}' is in scope (Shulni bindings are mutable by default; write 'let {name} = ...', not 'let mut {name}')."
+                )
+            } else {
+                format!("Assignment to undeclared variable '{name}'. Declare it with 'let'.")
+            };
+            self.unknown(crate::catalog::DIAG_IR_UNKNOWN_IDENT, span, msg);
         }
     }
 
@@ -192,9 +196,16 @@ impl NameCheck<'_> {
             Expr::Int(..) | Expr::Bool(..) | Expr::Str(..) => {}
             Expr::Ident(name, span) => {
                 if !self.is_value(name) {
-                    let msg = match crate::guide::suggest_unknown_ident_hint(name) {
-                        Some(hint) => format!("Unknown identifier '{name}'. {hint}"),
-                        None => format!("Unknown identifier '{name}'."),
+                    let fused = format!("mut{name}");
+                    let msg = if self.is_local(&fused) {
+                        format!(
+                            "Unknown identifier '{name}'. Hint: variable '{fused}' is in scope (Shulni bindings are mutable by default; write 'let {name} = ...', not 'let mut {name}')."
+                        )
+                    } else {
+                        match crate::guide::suggest_unknown_ident_hint(name) {
+                            Some(hint) => format!("Unknown identifier '{name}'. {hint}"),
+                            None => format!("Unknown identifier '{name}'."),
+                        }
                     };
                     self.unknown(crate::catalog::DIAG_IR_UNKNOWN_IDENT, *span, msg);
                 }

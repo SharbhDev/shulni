@@ -9222,6 +9222,7 @@ fn g2_llama_gbnf_export_validates_and_matches_cli() -> Result<(), String> {
     assert!(rules >= 35, "expected rich GBNF grammar, got {rules} rules");
     assert!(gbnf.contains("root ::= \"```sn\\n\""));
     assert!(gbnf.contains("let-name ::="));
+    assert!(!gbnf.contains("\"t\" [A-Za-z0-9_]+"));
     assert!(gbnf.contains("stmt-sep ::="));
     assert!(gbnf.contains("fn-attrs ::="));
     assert!(gbnf.contains("type-ident ::= [A-Z] [A-Za-z0-9_]*"));
@@ -9462,6 +9463,36 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "arity_arena_write_byte",
         "use sn_base::slice::FrameArena256\nuse sn_base::slice::ArenaSlice\nuse sn_base::slice::arena_write_byte\npub fn f(a: &mut FrameArena256, s: ArenaSlice) -> U32 ! {} { let _r = arena_write_byte(a, s, 0)\n 0 }\n",
         "Expected signature: arena_write_byte(&mut FrameArena256, ArenaSlice, U32, U8).",
+    );
+    check_hint(
+        "mut_fused_ident",
+        "pub fn f() -> U32 ! {} { let mutx = 0\n x = 1\n x }\n",
+        "variable 'mutx' is in scope",
+    );
+    check_hint(
+        "let_some_fused_call",
+        "pub fn f(x: U32) -> U32 ! {} { letSome(x) }\n",
+        "no 'if let' / 'while let'",
+    );
+    check_hint(
+        "contract_unbound_u64_max",
+        "pub fn f(x: U64) -> U64 ! {} requires x > 0 else U64_MAX { x }\n",
+        "use sn_base::math::U64_MAX",
+    );
+    check_pkg_hint(
+        "contract_fallback_surface_ty",
+        "use sn_base::slice::SliceError\npub fn f(x: U32) -> Result<U8, SliceError> ! {} requires x > 0 else 0 { Ok(1) }\n",
+        "Result<U8, SliceError>. Hint: wrap the fallback in 'Ok(...)' or 'Err(...)'.",
+    );
+    check_hint(
+        "bad_method_on_result",
+        "pub fn f(r: Result<Handle<U64>, U32>) -> Bool ! {} { r.is_valid() }\n",
+        "on type Result<Handle<U64>, U32>. Hint: unwrap 'Result<Handle<U64>, U32>' with 'match' or '?'",
+    );
+    check_hint(
+        "bad_try_surface_ty",
+        "pub fn f(x: U64) -> Result<U64, U32> ! {} { let y = x?\n Ok(y) }\n",
+        "requires Option or Result, found U64.",
     );
     Ok(())
 }

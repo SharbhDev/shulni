@@ -373,7 +373,7 @@ type-list ::= type-arg (ws "," ws type-arg)* (ws ",")?
 block ::= "{" ws (stmt (stmt-sep stmt)* (hws ";")?)? ws "}"
 stmt ::= let-stmt | index-assign-stmt | assign-stmt | while-stmt | for-stmt | return-stmt | break-stmt | continue-stmt | expr-stmt
 let-stmt ::= "let" hws1 let-name (hws ":" hws type-expr)? hws "=" ws expr
-let-name ::= "m" ("u" ("t" [A-Za-z0-9_]+ | [A-Za-su-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-ln-z_] [A-Za-z0-9_]*
+let-name ::= "m" ("u" ([A-Za-su-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-ln-z_] [A-Za-z0-9_]*
 index-assign-stmt ::= ident ("." ident)* hws "[" ws expr ws "]" hws assign-op ws expr
 assign-stmt ::= ident ("." ident)* hws assign-op ws expr
 assign-op ::= "<<=" | ">>=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "="
@@ -1583,6 +1583,12 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
             {
                 return Some(
                     "Hint: add a space after 'return' (e.g. 'return Err(...)' or 'return Ok(...)')."
+                        .to_owned(),
+                );
+            }
+            if matches!(callee, "letSome" | "letOk" | "letErr") {
+                return Some(
+                    "Hint: Shulni has no 'if let' / 'while let'; use 'match' on Option/Result."
                         .to_owned(),
                 );
             }
