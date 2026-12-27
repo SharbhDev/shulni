@@ -6,7 +6,7 @@
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Vision & SWOT](./vision.md) | [Roadmap](./roadmap.md) | [Core Principles](../principles/README.md) | [Compiler Spec](../specs/sn.md) | [Memory Spec](../specs/memory.md) | [ABI Spec](../specs/abi.md) | [WASM Spec](../specs/wasm.md) | [ADR Index](../adr/README.md)
 
-This document defines the standalone architecture of **Shulni (`sn` / `.sn`)**, the Right Wing (*Dakshinacara*) programming language of the Sharbh Trinity. Cross-repo Track A/B migration policy lives in [Sharbh ADR-0009](https://github.com/SharbhDev/sharbh/blob/main/adr/0009-shulini.md) and Track A PQC runtime changes live in [Sharbh ADR-0010](https://github.com/SharbhDev/sharbh/blob/main/adr/0010-pqc.md).
+This document defines the standalone architecture of **Shulni (`sn` / `.sn`)**, the explicit-effect systems language of the four-pillar `Sharbh Vyuha`. Cross-repo Track A/B migration policy lives in [Sharbh ADR-0009](https://github.com/SharbhDev/sharbh/blob/main/adr/0009-shulini.md) and Track A PQC runtime changes live in [Sharbh ADR-0010](https://github.com/SharbhDev/sharbh/blob/main/adr/0010-pqc.md).
 
 ## 1. Compiler Pipeline and Backend Ladder
 
