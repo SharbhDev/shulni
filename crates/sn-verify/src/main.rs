@@ -40,16 +40,48 @@ fn main() -> ExitCode {
     }
 }
 
+fn set_once_flag(slot: &mut bool, flag: &str) -> Result<(), String> {
+    if *slot {
+        return Err(format!("duplicate flag {flag}"));
+    }
+    *slot = true;
+    Ok(())
+}
+
+fn set_once_val<T>(slot: &mut Option<T>, val: T, flag: &str) -> Result<(), String> {
+    if slot.is_some() {
+        return Err(format!("duplicate flag {flag}"));
+    }
+    *slot = Some(val);
+    Ok(())
+}
+
+fn set_once_path(slot: &mut Option<PathBuf>, raw: &str, flag: &str) -> Result<(), String> {
+    if raw.is_empty() {
+        return Err(format!("empty path for {flag}"));
+    }
+    set_once_val(slot, PathBuf::from(raw), flag)
+}
+
 fn run() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
+    ExitCode::from(run_args(&args))
+}
+
+fn run_args(args: &[String]) -> u8 {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         eprintln!(
             "usage: sn-verify <check <file.sn> | pkg-check <sn.toml> | emit-smt2 <file.sn|sn.toml> --out-dir <dir> | soundness [--count <n>]> [--lane=v1|v2] [--cvc5 <path>] [--rlimit <n>] [--timeout-ms <ms>] [--solver-samples <n>] [--no-solver] [--json] [--sarif] [--summary] [--cache-dir <dir>] [--strict-no-trap] [--all]"
         );
-        return ExitCode::from(2);
+        return 2;
     }
 
     let cmd = args[0].as_str();
+    if !matches!(cmd, "check" | "pkg-check" | "emit-smt2" | "soundness") {
+        eprintln!("error: unknown subcommand '{cmd}'");
+        return 2;
+    }
+
     let mut targets: Vec<PathBuf> = Vec::new();
     let mut out_dir: Option<PathBuf> = None;
     let mut json = false;
@@ -58,127 +90,199 @@ fn run() -> ExitCode {
     let mut all = false;
     let mut strict_no_trap = false;
     let mut no_solver = false;
-    let mut soundness_count: usize = 500;
-    let mut solver_samples: usize = 2;
+    let mut soundness_count_opt: Option<usize> = None;
+    let mut solver_samples_opt: Option<usize> = None;
     let mut cache_dir: Option<PathBuf> = None;
-    let mut lane = VerifyLane::V1;
+    let mut lane_opt: Option<VerifyLane> = None;
     let mut cvc5_path: Option<PathBuf> = None;
-    let mut rlimit = DEFAULT_RLIMIT;
-    let mut timeout_ms = DEFAULT_TIMEOUT_MS;
+    let mut rlimit_opt: Option<u64> = None;
+    let mut timeout_ms_opt: Option<u64> = None;
     let mut i = 1usize;
     while i < args.len() {
         match args[i].as_str() {
-            "--json" => json = true,
-            "--sarif" => sarif = true,
-            "--summary" => summary = true,
-            "--all" => all = true,
-            "--strict-no-trap" => strict_no_trap = true,
-            "--no-solver" => no_solver = true,
+            "--json" => {
+                if let Err(err) = set_once_flag(&mut json, "--json") {
+                    eprintln!("error: {err}");
+                    return 2;
+                }
+            }
+            "--sarif" => {
+                if let Err(err) = set_once_flag(&mut sarif, "--sarif") {
+                    eprintln!("error: {err}");
+                    return 2;
+                }
+            }
+            "--summary" => {
+                if let Err(err) = set_once_flag(&mut summary, "--summary") {
+                    eprintln!("error: {err}");
+                    return 2;
+                }
+            }
+            "--all" => {
+                if let Err(err) = set_once_flag(&mut all, "--all") {
+                    eprintln!("error: {err}");
+                    return 2;
+                }
+            }
+            "--strict-no-trap" => {
+                if let Err(err) = set_once_flag(&mut strict_no_trap, "--strict-no-trap") {
+                    eprintln!("error: {err}");
+                    return 2;
+                }
+            }
+            "--no-solver" => {
+                if let Err(err) = set_once_flag(&mut no_solver, "--no-solver") {
+                    eprintln!("error: {err}");
+                    return 2;
+                }
+            }
             "--count" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
                     eprintln!("error: missing value for --count");
-                    return ExitCode::from(2);
+                    return 2;
                 };
                 let Ok(n) = val.parse::<usize>() else {
                     eprintln!("error: invalid --count '{val}'");
-                    return ExitCode::from(2);
+                    return 2;
                 };
-                soundness_count = n;
+                if let Err(err) = set_once_val(&mut soundness_count_opt, n, "--count") {
+                    eprintln!("error: {err}");
+                    return 2;
+                }
             }
             "--solver-samples" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
                     eprintln!("error: missing value for --solver-samples");
-                    return ExitCode::from(2);
+                    return 2;
                 };
                 let Ok(n) = val.parse::<usize>() else {
                     eprintln!("error: invalid --solver-samples '{val}'");
-                    return ExitCode::from(2);
+                    return 2;
                 };
-                solver_samples = n;
+                if let Err(err) = set_once_val(&mut solver_samples_opt, n, "--solver-samples") {
+                    eprintln!("error: {err}");
+                    return 2;
+                }
             }
             "--lane" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
                     eprintln!("error: missing value for --lane");
-                    return ExitCode::from(2);
+                    return 2;
                 };
                 let Some(parsed) = parse_lane(val) else {
                     eprintln!("error: invalid --lane '{val}' (expected v1 or v2)");
-                    return ExitCode::from(2);
+                    return 2;
                 };
-                lane = parsed;
+                if let Err(err) = set_once_val(&mut lane_opt, parsed, "--lane") {
+                    eprintln!("error: {err}");
+                    return 2;
+                }
             }
             arg if arg.starts_with("--lane=") => {
                 let val = &arg["--lane=".len()..];
                 let Some(parsed) = parse_lane(val) else {
                     eprintln!("error: invalid --lane '{val}' (expected v1 or v2)");
-                    return ExitCode::from(2);
+                    return 2;
                 };
-                lane = parsed;
+                if let Err(err) = set_once_val(&mut lane_opt, parsed, "--lane") {
+                    eprintln!("error: {err}");
+                    return 2;
+                }
             }
             "--cvc5" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
                     eprintln!("error: missing value for --cvc5");
-                    return ExitCode::from(2);
+                    return 2;
                 };
-                cvc5_path = Some(PathBuf::from(val));
+                if let Err(err) = set_once_path(&mut cvc5_path, val, "--cvc5") {
+                    eprintln!("error: {err}");
+                    return 2;
+                }
             }
             "--rlimit" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
                     eprintln!("error: missing value for --rlimit");
-                    return ExitCode::from(2);
+                    return 2;
                 };
                 let Ok(n) = val.parse::<u64>() else {
                     eprintln!("error: invalid --rlimit '{val}'");
-                    return ExitCode::from(2);
+                    return 2;
                 };
-                rlimit = n;
+                if let Err(err) = set_once_val(&mut rlimit_opt, n, "--rlimit") {
+                    eprintln!("error: {err}");
+                    return 2;
+                }
             }
             "--timeout-ms" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
                     eprintln!("error: missing value for --timeout-ms");
-                    return ExitCode::from(2);
+                    return 2;
                 };
                 let Ok(n) = val.parse::<u64>() else {
                     eprintln!("error: invalid --timeout-ms '{val}'");
-                    return ExitCode::from(2);
+                    return 2;
                 };
-                timeout_ms = n;
+                if let Err(err) = set_once_val(&mut timeout_ms_opt, n, "--timeout-ms") {
+                    eprintln!("error: {err}");
+                    return 2;
+                }
             }
             "--cache-dir" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
                     eprintln!("error: missing value for --cache-dir");
-                    return ExitCode::from(2);
+                    return 2;
                 };
-                cache_dir = Some(PathBuf::from(val));
+                if let Err(err) = set_once_path(&mut cache_dir, val, "--cache-dir") {
+                    eprintln!("error: {err}");
+                    return 2;
+                }
             }
             "--out-dir" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
                     eprintln!("error: missing value for --out-dir");
-                    return ExitCode::from(2);
+                    return 2;
                 };
-                out_dir = Some(PathBuf::from(val));
+                if let Err(err) = set_once_path(&mut out_dir, val, "--out-dir") {
+                    eprintln!("error: {err}");
+                    return 2;
+                }
             }
             other if other.starts_with('-') => {
                 eprintln!("error: unknown flag '{other}'");
-                return ExitCode::from(2);
+                return 2;
+            }
+            "" => {
+                eprintln!("error: empty input path");
+                return 2;
             }
             path => targets.push(PathBuf::from(path)),
         }
         i += 1;
     }
 
+    if sarif && (json || summary) {
+        eprintln!("error: --sarif cannot be combined with --json or --summary");
+        return 2;
+    }
+
+    let soundness_count = soundness_count_opt.unwrap_or(500);
+    let solver_samples = solver_samples_opt.unwrap_or(2);
+    let lane = lane_opt.unwrap_or(VerifyLane::V1);
+    let rlimit = rlimit_opt.unwrap_or(DEFAULT_RLIMIT);
+    let timeout_ms = timeout_ms_opt.unwrap_or(DEFAULT_TIMEOUT_MS);
+
     if cmd == "soundness" {
         if !targets.is_empty() {
             eprintln!("error: soundness does not accept positional input paths");
-            return ExitCode::from(2);
+            return 2;
         }
         let solver_path = if no_solver {
             None
@@ -199,22 +303,18 @@ fn run() -> ExitCode {
                 } else {
                     println!("{}", rep.to_summary());
                 }
-                if rep.disagreements == 0 {
-                    ExitCode::SUCCESS
-                } else {
-                    ExitCode::from(1)
-                }
+                if rep.disagreements == 0 { 0 } else { 1 }
             }
             Err(msg) => {
                 eprintln!("error: {}", scrub_secret_text(&msg));
-                ExitCode::from(1)
+                1
             }
         };
     }
 
     if targets.is_empty() {
         eprintln!("error: missing input path");
-        return ExitCode::from(2);
+        return 2;
     }
     let config = VerifyConfig {
         cache_dir,
@@ -229,12 +329,12 @@ fn run() -> ExitCode {
     if cmd == "emit-smt2" {
         if targets.len() > 1 {
             eprintln!("error: emit-smt2 accepts exactly one input path");
-            return ExitCode::from(2);
+            return 2;
         }
         let target_path = &targets[0];
         let Some(dir) = out_dir else {
             eprintln!("error: missing --out-dir <dir> for emit-smt2");
-            return ExitCode::from(2);
+            return 2;
         };
         let only_unknown = !all;
         let smt_res = if target_path.file_name() == Some(OsStr::new("sn.toml")) {
@@ -249,7 +349,7 @@ fn run() -> ExitCode {
                 ),
                 Err(msg) => {
                     eprintln!("error: {msg}");
-                    return ExitCode::from(2);
+                    return 2;
                 }
             }
         };
@@ -264,12 +364,12 @@ fn run() -> ExitCode {
                         .join("; "),
                 );
                 eprintln!("error: {msg}");
-                return ExitCode::from(2);
+                return 2;
             }
         };
         if let Err(msg) = write_smt2_report(&report, &dir) {
             eprintln!("error: {msg}");
-            return ExitCode::from(2);
+            return 2;
         }
         if json {
             for obl in &report.obligations {
@@ -284,7 +384,7 @@ fn run() -> ExitCode {
                 report.skipped_unsupported_obligations
             );
         }
-        return ExitCode::SUCCESS;
+        return 0;
     }
 
     let mut results: Vec<(String, sn_verify::ModuleVerifyReport)> =
@@ -304,14 +404,14 @@ fn run() -> ExitCode {
             }),
             other => {
                 eprintln!("error: unknown subcommand '{other}'");
-                return ExitCode::from(2);
+                return 2;
             }
         };
         let report = match report {
             Ok(r) => r,
             Err(msg) => {
                 eprintln!("error: {msg}");
-                return ExitCode::from(2);
+                return 2;
             }
         };
         if report.has_refuted() || (config.strict_no_trap && report.has_strict_no_trap_failure()) {
@@ -363,11 +463,7 @@ fn run() -> ExitCode {
         }
     }
 
-    if any_failed {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
-    }
+    if any_failed { 1 } else { 0 }
 }
 
 fn run_check(path: &Path, config: &VerifyConfig) -> Result<sn_verify::ModuleVerifyReport, String> {
@@ -434,5 +530,22 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn cli_rejects_unknown_subcommand_duplicate_flags_empty_paths_and_conflicting_modes() {
+        let mk = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(run_args(&mk(&["bogus"])), 2);
+        assert_eq!(run_args(&mk(&["check", "a.sn", "--json", "--json"])), 2);
+        assert_eq!(
+            run_args(&mk(&["check", "a.sn", "--lane=v1", "--lane", "v2"])),
+            2
+        );
+        assert_eq!(run_args(&mk(&["check", "a.sn", "--cvc5", ""])), 2);
+        assert_eq!(run_args(&mk(&["check", "a.sn", "--cache-dir", ""])), 2);
+        assert_eq!(run_args(&mk(&["emit-smt2", "a.sn", "--out-dir", ""])), 2);
+        assert_eq!(run_args(&mk(&["check", ""])), 2);
+        assert_eq!(run_args(&mk(&["check", "a.sn", "--sarif", "--json"])), 2);
+        assert_eq!(run_args(&mk(&["check", "a.sn", "--sarif", "--summary"])), 2);
     }
 }
