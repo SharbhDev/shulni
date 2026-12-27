@@ -2,19 +2,15 @@
 
 use crate::core::math::{Mat4, Vec3, format_utc_day};
 use crate::core::protocol::{
-    AudioCue, HDR_FLAG_BOARD_ACTIVE, HDR_FLAG_GAME_OVER, HDR_FLAG_IS_MATCH3,
-    HDR_FLAG_MAGNET_ACTIVE, HDR_FLAG_REDUCED_MOTION, HDR_FLAG_VICTORY, IN_BOARD, IN_JUMP, IN_LEFT,
-    IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState, MeshId, OPT_CVD_SAFE,
-    OPT_REDUCED_MOTION, OPT_RESTART,
+    AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState,
+    MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_CHROME, MAT_ENERGY, MAT_FELT, MAT_LACQUER, MAT_WOOD,
-    ParticleDraw, RefractiveGemDraw, SceneFrame,
+    HudSnapshot, MAT_CHROME, MAT_ENERGY, MAT_FELT, MAT_LACQUER, MAT_WOOD, ParticleDraw, SceneFrame,
+    Spark, pack_header_flags, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, PoolMutator, WorldPack};
 use core::f32::consts::{FRAC_PI_2, TAU};
-
-type Spark = ([f32; 3], [f32; 3], f32, [f32; 3]);
 
 const TX: f32 = 6.8;
 const TZ: f32 = 3.6;
@@ -596,14 +592,7 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
             }
         }
 
-        self.particles.retain_mut(|p| {
-            p.0[0] += p.1[0] * dt;
-            p.0[1] = (p.0[1] + p.1[1] * dt).max(0.05);
-            p.0[2] += p.1[2] * dt;
-            p.1[1] -= 7.5 * dt;
-            p.2 -= dt;
-            p.2 > 0.0
-        });
+        step_sparks(&mut self.particles, dt, 7.5);
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
@@ -643,96 +632,77 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
         frame.push_light([-3.2, 6.5, 0.0], 16.0, [1.0, 0.95, 0.84], 1.8);
         frame.push_light([3.2, 6.5, 0.0], 16.0, [1.0, 0.95, 0.84], 1.8);
 
-        frame.instances.push(InstanceDraw::with_mat(
+        frame.mat_trs(
             MeshId::Slab,
-            Mat4::trs([0.0, -0.05, 0.0], [14.2 / 9.6, 1.0, 7.8 / 8.4]),
+            [0.0, -0.05, 0.0],
+            [14.2 / 9.6, 1.0, 7.8 / 8.4],
             felt,
             0.0,
             MAT_FELT,
-        ));
+        );
         for s in [-1.0_f32, 1.0_f32] {
-            frame.instances.push(InstanceDraw::with_mat(
+            frame.mat_trrs(
                 MeshId::Rail,
-                Mat4::trrs(
-                    [0.0, 0.06, s * (TZ + 0.38)],
-                    FRAC_PI_2,
-                    0.0,
-                    0.0,
-                    [2.2, 2.2, 7.45 / 4.2],
-                ),
+                [0.0, 0.06, s * (TZ + 0.38)],
+                [FRAC_PI_2, 0.0, 0.0],
+                [2.2, 2.2, 7.45 / 4.2],
                 trim,
                 0.0,
                 MAT_WOOD,
-            ));
-            frame.instances.push(InstanceDraw::with_mat(
+            );
+            frame.mat_trs(
                 MeshId::Rail,
-                Mat4::trrs(
-                    [s * (TX + 0.38), 0.06, 0.0],
-                    0.0,
-                    0.0,
-                    0.0,
-                    [2.2, 2.2, 4.18 / 4.2],
-                ),
+                [s * (TX + 0.38), 0.06, 0.0],
+                [2.2, 2.2, 4.18 / 4.2],
                 trim,
                 0.0,
                 MAT_WOOD,
-            ));
+            );
             for sx in [-3.4_f32, 3.4_f32] {
-                frame.instances.push(InstanceDraw::with_mat(
+                frame.mat_trrs(
                     MeshId::Rail,
-                    Mat4::trrs(
-                        [sx, 0.04, s * (TZ + 0.14)],
-                        FRAC_PI_2,
-                        0.0,
-                        0.0,
-                        [1.1, 1.85, 2.70 / 4.2],
-                    ),
+                    [sx, 0.04, s * (TZ + 0.14)],
+                    [FRAC_PI_2, 0.0, 0.0],
+                    [1.1, 1.85, 2.70 / 4.2],
                     felt,
                     0.0,
                     MAT_FELT,
-                ));
+                );
             }
-            frame.instances.push(InstanceDraw::with_mat(
+            frame.mat_trs(
                 MeshId::Rail,
-                Mat4::trrs(
-                    [s * (TX + 0.14), 0.04, 0.0],
-                    0.0,
-                    0.0,
-                    0.0,
-                    [1.1, 1.85, 2.92 / 4.2],
-                ),
+                [s * (TX + 0.14), 0.04, 0.0],
+                [1.1, 1.85, 2.92 / 4.2],
                 felt,
                 0.0,
                 MAT_FELT,
-            ));
+            );
         }
 
         for (px, pz) in POCKETS {
-            frame.instances.push(InstanceDraw::new(
+            frame.trs(
                 MeshId::Orb,
-                Mat4::trs([px, 0.02, pz], [0.56, 0.05, 0.56]),
+                [px, 0.02, pz],
+                [0.56, 0.05, 0.56],
                 [0.01, 0.01, 0.02],
                 0.0,
-            ));
-            frame.instances.push(InstanceDraw::with_mat(
+            );
+            frame.mat_trs(
                 MeshId::Ring,
-                Mat4::trs([px, 0.18, pz], [0.68, 0.42, 0.68]),
+                [px, 0.18, pz],
+                [0.68, 0.42, 0.68],
                 [0.86, 0.68, 0.28],
                 0.04,
                 MAT_CHROME,
-            ));
-            frame.refractive.push(RefractiveGemDraw::new(
+            );
+            frame.gem_trrs(
                 MeshId::HexPrismGem,
-                Mat4::trrs(
-                    [px * 1.03, 0.28, pz * 1.05],
-                    self.time_s * 0.9,
-                    0.0,
-                    0.0,
-                    [0.24, 0.14, 0.24],
-                ),
+                [px * 1.03, 0.28, pz * 1.05],
+                [self.time_s * 0.9, 0.0, 0.0],
+                [0.24, 0.14, 0.24],
                 accent,
                 0.96,
-            ));
+            );
         }
 
         for b in &self.balls[..self.ball_n] {
@@ -750,70 +720,60 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
             } else {
                 pal[usize::from(b.color_idx) % 6]
             };
-            frame.instances.push(InstanceDraw::with_mat(
+            frame.mat_trs(
                 MeshId::Orb,
-                Mat4::trs([b.x, BALL_R + 0.02, b.z], [BALL_R * 1.06; 3]),
+                [b.x, BALL_R + 0.02, b.z],
+                [BALL_R * 1.06; 3],
                 rgb,
                 0.02,
                 MAT_LACQUER,
-            ));
+            );
         }
 
         if self.settled() && self.balls[0].active && !self.game_over && !self.victory {
-            let dx = self.aim_yaw.sin();
-            let dz = self.aim_yaw.cos();
+            let (dx, dz) = (self.aim_yaw.sin(), self.aim_yaw.cos());
             let pull = 1.38 + self.power * 0.55 - self.cue_thrust * 0.55;
-            frame.instances.push(InstanceDraw::with_mat(
+            let b0 = self.balls[0];
+            frame.mat_trrs(
                 MeshId::CapsuleLimb,
-                Mat4::trrs(
-                    [
-                        self.balls[0].x - dx * (pull + 0.6),
-                        BALL_R + 0.34,
-                        self.balls[0].z - dz * (pull + 0.6),
-                    ],
-                    self.aim_yaw,
-                    FRAC_PI_2 - 0.18,
-                    0.0,
-                    [0.14, 1.5, 0.14],
-                ),
+                [
+                    b0.x - dx * (pull + 0.6),
+                    BALL_R + 0.34,
+                    b0.z - dz * (pull + 0.6),
+                ],
+                [self.aim_yaw, FRAC_PI_2 - 0.18, 0.0],
+                [0.14, 1.5, 0.14],
                 [0.42, 0.20, 0.12],
                 0.0,
                 MAT_WOOD,
-            ));
-            frame.instances.push(InstanceDraw::with_mat(
+            );
+            frame.mat_trrs(
                 MeshId::CapsuleLimb,
-                Mat4::trrs(
-                    [
-                        self.balls[0].x - dx * (pull - 0.35),
-                        BALL_R + 0.22,
-                        self.balls[0].z - dz * (pull - 0.35),
-                    ],
-                    self.aim_yaw,
-                    FRAC_PI_2 - 0.18,
-                    0.0,
-                    [0.09, 1.2, 0.09],
-                ),
+                [
+                    b0.x - dx * (pull - 0.35),
+                    BALL_R + 0.22,
+                    b0.z - dz * (pull - 0.35),
+                ],
+                [self.aim_yaw, FRAC_PI_2 - 0.18, 0.0],
+                [0.09, 1.2, 0.09],
                 [0.88, 0.72, 0.48],
                 0.0,
                 MAT_WOOD,
-            ));
-            frame.instances.push(InstanceDraw::with_mat(
+            );
+            frame.mat_trs(
                 MeshId::Orb,
-                Mat4::trs(
-                    [
-                        self.balls[0].x - dx * (pull - 0.72),
-                        BALL_R + 0.15,
-                        self.balls[0].z - dz * (pull - 0.72),
-                    ],
-                    [0.08; 3],
-                ),
+                [
+                    b0.x - dx * (pull - 0.72),
+                    BALL_R + 0.15,
+                    b0.z - dz * (pull - 0.72),
+                ],
+                [0.08; 3],
                 [0.18, 0.56, 0.92],
                 0.15,
                 MAT_ENERGY,
-            ));
-            let (hx, hz, nx, nz, hit_ball) =
-                self.cast_aim(self.balls[0].x, self.balls[0].z, dx, dz);
-            let dist = (hx - self.balls[0].x).hypot(hz - self.balls[0].z);
+            );
+            let (hx, hz, nx, nz, hit_ball) = self.cast_aim(b0.x, b0.z, dx, dz);
+            let dist = (hx - b0.x).hypot(hz - b0.z);
             let dot_col = if self.power >= 0.80 {
                 [1.0, 0.44, 0.22]
             } else if self.spin_lock {
@@ -823,22 +783,21 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
             };
             for i in 1..=6 {
                 let d = dist * (i as f32) / 6.5;
-                frame.instances.push(InstanceDraw::new(
+                frame.trs(
                     MeshId::Orb,
-                    Mat4::trs(
-                        [self.balls[0].x + dx * d, 0.18, self.balls[0].z + dz * d],
-                        [0.12; 3],
-                    ),
+                    [b0.x + dx * d, 0.18, b0.z + dz * d],
+                    [0.12; 3],
                     dot_col,
                     0.98,
-                ));
+                );
             }
-            frame.instances.push(InstanceDraw::new(
+            frame.trs(
                 MeshId::Orb,
-                Mat4::trs([hx, 0.14, hz], [0.22, 0.06, 0.22]),
+                [hx, 0.14, hz],
+                [0.22, 0.06, 0.22],
                 dot_col,
                 0.98,
-            ));
+            );
             if self.spin_lock || self.world.pool_mutator() == PoolMutator::LaserSight {
                 let (rx, rz) = if hit_ball {
                     (nx, nz)
@@ -848,12 +807,13 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
                 };
                 for i in 1..=3 {
                     let d = (i as f32) * 0.56;
-                    frame.instances.push(InstanceDraw::new(
+                    frame.trs(
                         MeshId::Orb,
-                        Mat4::trs([hx + rx * d, 0.16, hz + rz * d], [0.11; 3]),
+                        [hx + rx * d, 0.16, hz + rz * d],
+                        [0.11; 3],
                         [0.98, 0.90, 0.34],
                         0.98,
-                    ));
+                    );
                 }
             }
         }
@@ -896,22 +856,13 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
     }
 
     fn header_flags(&self) -> u32 {
-        let mut f = HDR_FLAG_IS_MATCH3;
-        if self.game_over {
-            f |= HDR_FLAG_GAME_OVER;
-        }
-        if self.victory {
-            f |= HDR_FLAG_VICTORY;
-        }
-        if self.reduced_motion {
-            f |= HDR_FLAG_REDUCED_MOTION;
-        }
-        if self.spin_lock {
-            f |= HDR_FLAG_BOARD_ACTIVE;
-        }
-        if !self.settled() {
-            f |= HDR_FLAG_MAGNET_ACTIVE;
-        }
-        f
+        pack_header_flags(
+            true,
+            self.game_over,
+            self.victory,
+            self.reduced_motion,
+            self.spin_lock,
+            !self.settled(),
+        )
     }
 }

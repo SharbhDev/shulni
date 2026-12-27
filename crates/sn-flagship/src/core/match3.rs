@@ -2,12 +2,12 @@
 
 use crate::core::math::{Mat4, SplitMix64, Vec3, format_utc_day};
 use crate::core::protocol::{
-    AudioCue, HDR_FLAG_GAME_OVER, HDR_FLAG_IS_MATCH3, HDR_FLAG_REDUCED_MOTION, HDR_FLAG_VICTORY,
-    IN_STAGE_NEXT, IN_SWAP, InputState, MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
+    AudioCue, IN_STAGE_NEXT, IN_SWAP, InputState, MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION,
+    OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_ENERGY, ParticleDraw,
-    RefractiveGemDraw, SceneFrame,
+    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_ENERGY, ParticleDraw, SceneFrame,
+    pack_header_flags,
 };
 use crate::core::sim::{FlagshipGame, Match3Mutator, WorldPack};
 
@@ -886,14 +886,14 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
             Vec3::new(0.0, 1.0, 0.0),
         ));
 
-        // Opaque sculpted vault backing board.
-        frame.instances.push(InstanceDraw::with_mat(
+        frame.mat_trs(
             MeshId::BoardFrame,
-            Mat4::translation(0.0, 0.0, -0.4),
+            [0.0, 0.0, -0.4],
+            [1.0, 1.0, 1.0],
             self.world.match3_board_color(),
             0.02,
             MAT_CARBON,
-        ));
+        );
 
         let palette = self.world.match3_gem_palette(self.cvd_safe);
         let seal_col = self.world.match3_seal_color();
@@ -901,38 +901,39 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
         let half = (self.size as f32 - 1.0) * 0.5;
         if let Some(conv) = self.conveyor_row {
             let cy = (half - conv as f32) * 1.08;
-            let width = self.size as f32 * 1.10;
-            frame.instances.push(InstanceDraw::new(
+            frame.trs(
                 MeshId::BevelCube,
-                Mat4::trs([0.0, cy, -0.22], [width, 0.22, 0.14]),
+                [0.0, cy, -0.22],
+                [self.size as f32 * 1.10, 0.22, 0.14],
                 [0.92, 0.68, 0.20],
                 0.72,
-            ));
+            );
         }
         for r in 0..self.size {
             for c in 0..self.size {
                 let x = (c as f32 - half) * 1.08;
                 let y = (half - r as f32) * 1.08;
-                // Recessed cell socket.
-                frame.instances.push(InstanceDraw::with_mat(
+                frame.mat_trs(
                     MeshId::BevelCube,
-                    Mat4::trs([x, y, -0.28], [0.92, 0.92, 0.14]),
+                    [x, y, -0.28],
+                    [0.92, 0.92, 0.14],
                     [0.09, 0.11, 0.16],
                     0.0,
                     MAT_BRUSHED_STEEL,
-                ));
+                );
                 if self.sel_cell == Some((r, c)) {
                     let pulse = if self.reduced_motion {
                         1.0
                     } else {
                         1.0 + (self.time_s * 8.0).sin() * 0.04
                     };
-                    frame.instances.push(InstanceDraw::new(
+                    frame.trs(
                         MeshId::BevelCube,
-                        Mat4::trs([x, y, -0.06], [1.06 * pulse, 1.06 * pulse, 0.12]),
+                        [x, y, -0.06],
+                        [1.06 * pulse, 1.06 * pulse, 0.12],
                         [0.98, 0.88, 0.36],
                         1.45,
-                    ));
+                    );
                 }
                 let id = self.idx(r, c);
                 let dy = self.drop_y[id];
@@ -940,42 +941,41 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                     continue;
                 };
                 if cell.sealed {
-                    frame.instances.push(InstanceDraw::new(
+                    frame.trs(
                         MeshId::BevelCube,
-                        Mat4::trs([x, y, 0.02], [1.02, 1.02, 0.30]),
+                        [x, y, 0.02],
+                        [1.02, 1.02, 0.30],
                         seal_col,
                         0.45,
-                    ));
+                    );
                 }
                 if cell.tainted {
-                    frame.instances.push(InstanceDraw::new(
+                    frame.trs(
                         MeshId::BevelCube,
-                        Mat4::trs([x, y, -0.14], [1.0, 1.0, 0.24]),
+                        [x, y, -0.14],
+                        [1.0, 1.0, 0.24],
                         taint_col,
                         0.55,
-                    ));
+                    );
                 }
                 if cell.mirror {
-                    frame.instances.push(InstanceDraw::new(
+                    frame.trrs(
                         MeshId::BevelCube,
-                        Mat4::trrs(
-                            [x, y, -0.02],
-                            0.0,
-                            0.0,
-                            core::f32::consts::FRAC_PI_4,
-                            [0.84, 0.84, 0.16],
-                        ),
+                        [x, y, -0.02],
+                        [0.0, 0.0, core::f32::consts::FRAC_PI_4],
+                        [0.84, 0.84, 0.16],
                         [0.40, 0.94, 1.0],
                         0.85,
-                    ));
+                    );
                 }
                 if cell.ingot {
-                    frame.instances.push(InstanceDraw::new(
+                    frame.trs(
                         MeshId::BevelCube,
-                        Mat4::trs([x, y + dy, 0.16], [0.84, 0.62, 0.42]),
+                        [x, y + dy, 0.16],
+                        [0.84, 0.62, 0.42],
                         [0.98, 0.76, 0.20],
                         0.65,
-                    ));
+                    );
                     continue;
                 }
                 let rgb = palette[usize::from(cell.color.min(5))];
@@ -992,20 +992,23 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                     SpecialKind::StripeV => [0.80, 1.05, 0.90],
                     SpecialKind::None => [0.78; 3],
                 };
-                frame.refractive.push(RefractiveGemDraw::new(
+                let gcol = if cell.special == SpecialKind::PrismBomb {
+                    [1.0, 0.98, 1.0]
+                } else {
+                    rgb
+                };
+                frame.gem_trrs(
                     mesh,
-                    Mat4::trrs([x, y + dy, 0.20], ry, 0.22, 0.0, sc),
-                    if cell.special == SpecialKind::PrismBomb {
-                        [1.0, 0.98, 1.0]
-                    } else {
-                        rgb
-                    },
+                    [x, y + dy, 0.20],
+                    [ry, 0.22, 0.0],
+                    sc,
+                    gcol,
                     if cell.special == SpecialKind::None {
                         0.88
                     } else {
                         1.35
                     },
-                ));
+                );
             }
         }
         for &(br, bc, bt) in &self.beam_flash {
@@ -1013,20 +1016,22 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
             let by = (half - br as f32) * 1.08;
             let span = self.size as f32 * 1.08;
             let w = (bt * 0.45).max(0.08);
-            frame.instances.push(InstanceDraw::with_mat(
+            frame.mat_trs(
                 MeshId::BevelCube,
-                Mat4::trs([0.0, by, 0.42], [span, w, 0.14]),
+                [0.0, by, 0.42],
+                [span, w, 0.14],
                 [0.24, 0.94, 1.0],
                 1.65,
                 MAT_ENERGY,
-            ));
-            frame.instances.push(InstanceDraw::with_mat(
+            );
+            frame.mat_trs(
                 MeshId::BevelCube,
-                Mat4::trs([bx, 0.0, 0.42], [w, span, 0.14]),
+                [bx, 0.0, 0.42],
+                [w, span, 0.14],
                 [0.98, 0.34, 0.78],
                 1.65,
                 MAT_ENERGY,
-            ));
+            );
             frame.particles.push(ParticleDraw::ring(
                 Vec3::new(bx, by, 0.48),
                 0.7 + (0.4 - bt).max(0.0) * 4.0,
@@ -1078,16 +1083,13 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
     }
 
     fn header_flags(&self) -> u32 {
-        let mut f = HDR_FLAG_IS_MATCH3;
-        if self.game_over {
-            f |= HDR_FLAG_GAME_OVER;
-        }
-        if self.victory {
-            f |= HDR_FLAG_VICTORY;
-        }
-        if self.reduced_motion {
-            f |= HDR_FLAG_REDUCED_MOTION;
-        }
-        f
+        pack_header_flags(
+            true,
+            self.game_over,
+            self.victory,
+            self.reduced_motion,
+            false,
+            false,
+        )
     }
 }

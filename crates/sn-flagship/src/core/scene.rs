@@ -309,9 +309,46 @@ impl SceneFrame {
         ));
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn mat_trrs(
+        &mut self,
+        mesh: MeshId,
+        pos: [f32; 3],
+        rot: [f32; 3],
+        scale: [f32; 3],
+        rgb: [f32; 3],
+        emissive: f32,
+        mat: [f32; 4],
+    ) {
+        self.instances.push(InstanceDraw::with_mat(
+            mesh,
+            Mat4::trrs(pos, rot[0], rot[1], rot[2], scale),
+            rgb,
+            emissive,
+            mat,
+        ));
+    }
+
     pub fn gem(&mut self, mesh: MeshId, model: Mat4, rgb: [f32; 3], density: f32) {
         self.refractive
             .push(RefractiveGemDraw::new(mesh, model, rgb, density));
+    }
+
+    pub fn gem_trrs(
+        &mut self,
+        mesh: MeshId,
+        pos: [f32; 3],
+        rot: [f32; 3],
+        scale: [f32; 3],
+        rgb: [f32; 3],
+        density: f32,
+    ) {
+        self.gem(
+            mesh,
+            Mat4::trrs(pos, rot[0], rot[1], rot[2], scale),
+            rgb,
+            density,
+        );
     }
 
     pub fn emit_sparks(&mut self, sparks: &[Spark], scale: f32, max_life: f32) {

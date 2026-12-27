@@ -2,14 +2,11 @@
 
 use crate::core::math::{Mat4, SplitMix64, Vec3, format_utc_day};
 use crate::core::protocol::{
-    AudioCue, HDR_FLAG_BOARD_ACTIVE, HDR_FLAG_GAME_OVER, HDR_FLAG_IS_MATCH3,
-    HDR_FLAG_MAGNET_ACTIVE, HDR_FLAG_REDUCED_MOTION, HDR_FLAG_VICTORY, IN_BOARD, IN_JUMP, IN_LEFT,
-    IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, InputState, MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION,
-    OPT_RESTART,
+    AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, InputState, MeshId,
+    OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_CARBON, MAT_CHROME, MAT_ENERGY, ParticleDraw, RefractiveGemDraw,
-    SceneFrame,
+    HudSnapshot, MAT_CARBON, MAT_CHROME, MAT_ENERGY, ParticleDraw, SceneFrame, pack_header_flags,
 };
 use crate::core::sim::{FlagshipGame, PinballMutator, WorldPack};
 
@@ -1025,190 +1022,168 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
             self.flash_t * 0.28
         };
 
-        frame.instances.push(InstanceDraw::with_mat(
+        frame.mat_trs(
             MeshId::Slab,
-            Mat4::trs([0.0, -0.14, 0.0], [0.72, 1.4, 1.22]),
+            [0.0, -0.14, 0.0],
+            [0.72, 1.4, 1.22],
             [0.09, 0.12, 0.19],
             0.0,
             MAT_CARBON,
-        ));
-
-        frame.instances.push(InstanceDraw::with_mat(
+        );
+        frame.mat_trs(
             MeshId::Rail,
-            Mat4::trs([-3.32, -0.02, 0.0], [1.15, 1.35, 1.19]),
+            [-3.32, -0.02, 0.0],
+            [1.15, 1.35, 1.19],
             rail_rgb,
             0.06,
             MAT_CHROME,
-        ));
-        frame.instances.push(InstanceDraw::with_mat(
+        );
+        frame.mat_trs(
             MeshId::Rail,
-            Mat4::trs([3.32, -0.02, 0.0], [1.15, 1.35, 1.19]),
+            [3.32, -0.02, 0.0],
+            [1.15, 1.35, 1.19],
             rail_rgb,
             0.06,
             MAT_CHROME,
-        ));
-        frame.instances.push(InstanceDraw::with_mat(
+        );
+        frame.mat_trrs(
             MeshId::Rail,
-            Mat4::trrs(
-                [0.0, -0.02, -4.96],
-                core::f32::consts::FRAC_PI_2,
-                0.0,
-                0.0,
-                [1.15, 1.35, 0.80],
-            ),
+            [0.0, -0.02, -4.96],
+            [core::f32::consts::FRAC_PI_2, 0.0, 0.0],
+            [1.15, 1.35, 0.80],
             rail_rgb,
             0.06,
             MAT_CHROME,
-        ));
-        // Bottom apron flanking rails.
+        );
         for x in [-2.35_f32, 2.35_f32] {
-            frame.instances.push(InstanceDraw::new(
+            frame.trrs(
                 MeshId::Rail,
-                Mat4::trrs(
-                    [x, -0.02, 4.88],
-                    core::f32::consts::FRAC_PI_2,
-                    0.0,
-                    0.0,
-                    [1.1, 1.2, 0.24],
-                ),
+                [x, -0.02, 4.88],
+                [core::f32::consts::FRAC_PI_2, 0.0, 0.0],
+                [1.1, 1.2, 0.24],
                 rail_rgb,
                 0.14,
-            ));
+            );
         }
-        // Shooter divider rail.
-        frame.instances.push(InstanceDraw::new(
+        frame.trs(
             MeshId::Rail,
-            Mat4::trs([DIV_X, -0.02, 1.05], [0.85, 1.2, 0.86]),
+            [DIV_X, -0.02, 1.05],
+            [0.85, 1.2, 0.86],
             accent,
             0.22,
-        ));
+        );
 
-        // Decorative glowing lane chevron pads + top rollover indicators.
         for i in 0..3 {
             let z = 1.65 - (i as f32) * 0.90;
-            let glow = if self.overdrive_t > 0.0 {
+            let od = self.overdrive_t > 0.0;
+            let glow = if od {
                 0.55
             } else {
                 0.14 + 0.08 * ((self.time_s * 3.0 + i as f32).sin() * 0.5 + 0.5)
             };
-            let c = if self.overdrive_t > 0.0 {
-                [1.0, 0.48, 0.12]
-            } else {
-                accent
-            };
-            frame.instances.push(InstanceDraw::new(
+            let c = if od { [1.0, 0.48, 0.12] } else { accent };
+            frame.trrs(
                 MeshId::BevelCube,
-                Mat4::trrs([PLAY_CX, -0.10, z], diag, 0.0, 0.0, [0.55, 0.06, 0.42]),
+                [PLAY_CX, -0.10, z],
+                [diag, 0.0, 0.0],
+                [0.55, 0.06, 0.42],
                 c,
                 glow,
-            ));
+            );
         }
         for ro in &self.rollovers {
-            let em = if ro.lit { 0.88 } else { 0.12 };
-            let col = if ro.lit {
-                [0.24, 0.96, 0.72]
+            let (col, em) = if ro.lit {
+                ([0.24, 0.96, 0.72], 0.88)
             } else {
-                [0.18, 0.26, 0.36]
+                ([0.18, 0.26, 0.36], 0.12)
             };
-            frame.instances.push(InstanceDraw::new(
+            frame.trrs(
                 MeshId::BevelCube,
-                Mat4::trrs([ro.x, -0.06, ro.z], diag, 0.0, 0.0, [0.46, 0.10, 0.68]),
+                [ro.x, -0.06, ro.z],
+                [diag, 0.0, 0.0],
+                [0.46, 0.10, 0.68],
                 col,
                 em,
-            ));
+            );
         }
 
-        // Angled inlane guide rails.
         push_rail_segment(frame, -2.95, 2.35, FLIP_L_X, FLIP_Z, rail_rgb, 0.18);
         push_rail_segment(frame, 2.23, 2.35, FLIP_R_X, FLIP_Z, rail_rgb, 0.18);
-
-        // Twin slingshots.
         for sl in &self.slings {
             let col = if sl.flash > 0.0 {
                 [1.0, 0.94, 0.46]
             } else {
                 pal[2]
             };
-            let em = 0.28 + sl.flash * 2.2;
-            push_rail_segment(frame, sl.ax, sl.az, sl.bx, sl.bz, col, em);
+            push_rail_segment(
+                frame,
+                sl.ax,
+                sl.az,
+                sl.bx,
+                sl.bz,
+                col,
+                0.28 + sl.flash * 2.2,
+            );
         }
-
-        // Drop targets.
         for t in &self.targets {
             let (y, sy, em) = if t.down {
                 (-0.11, 0.06, 0.04)
             } else {
                 (0.08, 0.38, 0.35 + t.flash * 1.4)
             };
-            frame.instances.push(InstanceDraw::new(
+            frame.trrs(
                 MeshId::BevelCube,
-                Mat4::trrs([t.x, y, t.z], diag, 0.0, 0.0, [0.34, sy, 0.56]),
+                [t.x, y, t.z],
+                [diag, 0.0, 0.0],
+                [0.34, sy, 0.56],
                 pal[3],
                 em,
-            ));
+            );
         }
-
         for bm in &self.bumpers {
             let col = pal[bm.hue % 6];
             let em = 0.28 + bm.flash * 2.2 + if self.overdrive_t > 0.0 { 0.40 } else { 0.0 };
-            frame.instances.push(InstanceDraw::with_mat(
+            let r = 1.06 + bm.flash * 0.28;
+            frame.mat_trs(
                 MeshId::Ring,
-                Mat4::trs(
-                    [bm.x, 0.12, bm.z],
-                    [1.06 + bm.flash * 0.28, 0.72, 1.06 + bm.flash * 0.28],
-                ),
+                [bm.x, 0.12, bm.z],
+                [r, 0.72, r],
                 col,
                 em,
                 MAT_ENERGY,
-            ));
-            frame.refractive.push(RefractiveGemDraw::new(
+            );
+            frame.gem_trrs(
                 MeshId::CutDiamond,
-                Mat4::trrs(
-                    [bm.x, 0.38, bm.z],
-                    self.time_s * 1.5,
-                    0.0,
-                    0.0,
-                    [0.64 + bm.flash * 0.18; 3],
-                ),
+                [bm.x, 0.38, bm.z],
+                [self.time_s * 1.5, 0.0, 0.0],
+                [0.64 + bm.flash * 0.18; 3],
                 col,
                 0.92,
-            ));
+            );
         }
 
-        // Center Mutator Core.
         let core_col = match self.world.pinball_mutator() {
             PinballMutator::CedarLock => accent,
             PinballMutator::MagmaBoost => [1.0, 0.48, 0.12],
             PinballMutator::ChromaticSplit => [0.84, 0.38, 1.0],
         };
-        frame.refractive.push(RefractiveGemDraw::new(
+        frame.gem_trrs(
             MeshId::StarFacet,
-            Mat4::trrs(
-                [CORE_POS.0, 0.38 + self.core_flash * 0.14, CORE_POS.1],
-                self.time_s * 2.1,
-                0.0,
-                0.0,
-                [0.72 + self.core_flash * 0.20; 3],
-            ),
+            [CORE_POS.0, 0.38 + self.core_flash * 0.14, CORE_POS.1],
+            [self.time_s * 2.1, 0.0, 0.0],
+            [0.72 + self.core_flash * 0.20; 3],
             core_col,
             0.94,
-        ));
+        );
 
-        // Articulated plunger rod in shooter lane.
-        frame.instances.push(InstanceDraw::new(
+        frame.trrs(
             MeshId::CapsuleLimb,
-            Mat4::trrs(
-                [SHOOTER_X, 0.14, SHOOTER_Z + 0.46 + self.plunger * 0.45],
-                0.0,
-                core::f32::consts::FRAC_PI_2,
-                0.0,
-                [0.55, 0.72, 0.55],
-            ),
+            [SHOOTER_X, 0.14, SHOOTER_Z + 0.46 + self.plunger * 0.45],
+            [0.0, core::f32::consts::FRAC_PI_2, 0.0],
+            [0.55, 0.72, 0.55],
             accent,
             0.25 + self.plunger * 0.7,
-        ));
-
-        // Twin flippers (pivot cap + scaled Rail blade).
+        );
         push_flipper_mesh(
             frame,
             FLIP_L_X,
@@ -1236,13 +1211,14 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
             } else {
                 [0.94, 0.97, 1.0]
             };
-            frame.instances.push(InstanceDraw::with_mat(
+            frame.mat_trs(
                 MeshId::Orb,
-                Mat4::trs([b.x, 0.22, b.z], [0.56; 3]),
+                [b.x, 0.22, b.z],
+                [0.56; 3],
                 ball_col,
                 0.08,
                 MAT_CHROME,
-            ));
+            );
             for (i, &(tx, tz)) in b.trail.iter().enumerate().skip(1) {
                 let s = 0.22 - (i as f32) * 0.05;
                 if s > 0.04 {
@@ -1255,7 +1231,6 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
                 }
             }
         }
-
         for p in &self.particles {
             frame.particles.push(ParticleDraw::streak(
                 p.0,
@@ -1294,23 +1269,14 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
     }
 
     fn header_flags(&self) -> u32 {
-        let mut f = HDR_FLAG_IS_MATCH3;
-        if self.game_over {
-            f |= HDR_FLAG_GAME_OVER;
-        }
-        if self.victory {
-            f |= HDR_FLAG_VICTORY;
-        }
-        if self.reduced_motion {
-            f |= HDR_FLAG_REDUCED_MOTION;
-        }
-        if self.overdrive_t > 0.0 || self.ball_save_t > 0.0 {
-            f |= HDR_FLAG_BOARD_ACTIVE;
-        }
-        if self.balls.len() > 1 {
-            f |= HDR_FLAG_MAGNET_ACTIVE;
-        }
-        f
+        pack_header_flags(
+            true,
+            self.game_over,
+            self.victory,
+            self.reduced_motion,
+            self.overdrive_t > 0.0 || self.ball_save_t > 0.0,
+            self.balls.len() > 1,
+        )
     }
 }
 
@@ -1323,22 +1289,16 @@ fn push_rail_segment(
     rgb: [f32; 3],
     em: f32,
 ) {
-    let dx = bx - ax;
-    let dz = bz - az;
+    let (dx, dz) = (bx - ax, bz - az);
     let len = (dx * dx + dz * dz).sqrt().max(0.05);
-    let yaw = dx.atan2(dz);
-    frame.instances.push(InstanceDraw::new(
+    frame.trrs(
         MeshId::Rail,
-        Mat4::trrs(
-            [(ax + bx) * 0.5, 0.02, (az + bz) * 0.5],
-            yaw,
-            0.0,
-            0.0,
-            [0.85, 0.90, len / 8.4],
-        ),
+        [(ax + bx) * 0.5, 0.02, (az + bz) * 0.5],
+        [dx.atan2(dz), 0.0, 0.0],
+        [0.85, 0.90, len / 8.4],
         rgb,
         em,
-    ));
+    );
 }
 
 fn push_flipper_mesh(
@@ -1350,27 +1310,17 @@ fn push_flipper_mesh(
     blade_rgb: [f32; 3],
     cap_rgb: [f32; 3],
 ) {
-    let ex = px + dir * FLIP_LEN * angle.cos();
-    let ez = pz + FLIP_LEN * angle.sin();
-    let dx = ex - px;
-    let dz = ez - pz;
-    let yaw = dx.atan2(dz);
-    frame.instances.push(InstanceDraw::new(
-        MeshId::Orb,
-        Mat4::trs([px, 0.14, pz], [0.40; 3]),
-        cap_rgb,
-        0.25,
-    ));
-    frame.instances.push(InstanceDraw::new(
+    let (ex, ez) = (
+        px + dir * FLIP_LEN * angle.cos(),
+        pz + FLIP_LEN * angle.sin(),
+    );
+    frame.trs(MeshId::Orb, [px, 0.14, pz], [0.40; 3], cap_rgb, 0.25);
+    frame.trrs(
         MeshId::Rail,
-        Mat4::trrs(
-            [(px + ex) * 0.5, 0.08, (pz + ez) * 0.5],
-            yaw,
-            0.0,
-            0.0,
-            [1.15, 1.05, FLIP_LEN / 8.4],
-        ),
+        [(px + ex) * 0.5, 0.08, (pz + ez) * 0.5],
+        [(ex - px).atan2(ez - pz), 0.0, 0.0],
+        [1.15, 1.05, FLIP_LEN / 8.4],
         blade_rgb,
         0.48,
-    ));
+    );
 }

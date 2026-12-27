@@ -2,13 +2,12 @@
 
 use crate::core::math::{Mat4, SplitMix64, Vec3, format_utc_day};
 use crate::core::protocol::{
-    AudioCue, HDR_FLAG_BOARD_ACTIVE, HDR_FLAG_GAME_OVER, HDR_FLAG_IS_MATCH3,
-    HDR_FLAG_MAGNET_ACTIVE, HDR_FLAG_REDUCED_MOTION, HDR_FLAG_VICTORY, IN_BOARD, IN_JUMP, IN_LEFT,
-    IN_RIGHT, IN_STAGE_NEXT, InputState, MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
+    AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_STAGE_NEXT, InputState, MeshId,
+    OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER,
-    ParticleDraw, RefractiveGemDraw, SceneFrame,
+    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, ParticleDraw,
+    SceneFrame, pack_header_flags,
 };
 use crate::core::sim::{BreakerMutator, FlagshipGame, WorldPack};
 
@@ -740,33 +739,33 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
             Vec3::new(0.0, 1.0, 0.0),
         ));
 
-        frame.instances.push(InstanceDraw::with_mat(
+        frame.mat_trs(
             MeshId::BoardFrame,
-            Mat4::trs([0.0, 0.0, -0.55], [1.14, 1.04, 1.0]),
+            [0.0, 0.0, -0.55],
+            [1.14, 1.04, 1.0],
             self.world.match3_board_color(),
             0.02,
             MAT_CARBON,
-        ));
+        );
         let rail_col = self.world.runner_courier_visor();
         for side in [-1.0f32, 1.0] {
-            frame.instances.push(InstanceDraw::with_mat(
+            frame.mat_trs(
                 MeshId::BevelCube,
-                Mat4::trs([side * (ARENA_W + 0.16), 0.0, 0.12], [0.24, 9.6, 0.44]),
+                [side * (ARENA_W + 0.16), 0.0, 0.12],
+                [0.24, 9.6, 0.44],
                 rail_col,
                 0.38,
                 MAT_CHROME,
-            ));
+            );
         }
-        frame.instances.push(InstanceDraw::with_mat(
+        frame.mat_trs(
             MeshId::BevelCube,
-            Mat4::trs(
-                [0.0, ARENA_TOP + 0.16, 0.12],
-                [ARENA_W * 2.0 + 0.56, 0.24, 0.44],
-            ),
+            [0.0, ARENA_TOP + 0.16, 0.12],
+            [ARENA_W * 2.0 + 0.56, 0.24, 0.44],
             rail_col,
             0.38,
             MAT_CHROME,
-        ));
+        );
 
         let pal = self.world.match3_gem_palette(self.cvd_safe);
         for br in &self.bricks {
@@ -780,18 +779,14 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
                 } else {
                     self.time_s * 1.1 + br.x * 0.4
                 };
-                frame.refractive.push(RefractiveGemDraw::new(
+                frame.gem_trrs(
                     MeshId::CutDiamond,
-                    Mat4::trrs(
-                        [br.x, br.y, 0.22],
-                        ry,
-                        0.15,
-                        0.0,
-                        [br.w * 0.85, br.h * 1.35, 0.55],
-                    ),
+                    [br.x, br.y, 0.22],
+                    [ry, 0.15, 0.0],
+                    [br.w * 0.85, br.h * 1.35, 0.55],
                     base,
                     1.20,
-                ));
+                );
                 continue;
             }
             let (col, em) = match br.kind {
@@ -803,17 +798,19 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
                 BrickKind::Bumper => ([0.82, 0.88, 0.96], 0.35 + br.hit_flash * 3.0),
                 _ => (base, 0.22 + br.hit_flash * 2.0),
             };
-            frame.instances.push(InstanceDraw::with_mat(
+            let mat = if br.kind == BrickKind::Armored {
+                MAT_BRUSHED_STEEL
+            } else {
+                MAT_LACQUER
+            };
+            frame.mat_trs(
                 MeshId::BevelCube,
-                Mat4::trs([br.x, br.y, 0.18], [br.w, br.h, 0.42]),
+                [br.x, br.y, 0.18],
+                [br.w, br.h, 0.42],
                 col,
                 em,
-                if br.kind == BrickKind::Armored {
-                    MAT_BRUSHED_STEEL
-                } else {
-                    MAT_LACQUER
-                },
-            ));
+                mat,
+            );
         }
 
         let pad_col = if self.magnet_t > 0.0 {
@@ -821,48 +818,42 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
         } else {
             self.world.runner_courier_armor()
         };
-        frame.instances.push(InstanceDraw::with_mat(
+        frame.mat_trs(
             MeshId::BevelCube,
-            Mat4::trs(
-                [self.paddle_x, PADDLE_Y, 0.22],
-                [self.paddle_half_w * 2.0, PADDLE_HALF_H * 2.0, 0.48],
-            ),
+            [self.paddle_x, PADDLE_Y, 0.22],
+            [self.paddle_half_w * 2.0, PADDLE_HALF_H * 2.0, 0.48],
             pad_col,
             if self.magnet_t > 0.0 { 0.58 } else { 0.12 },
             MAT_BRUSHED_STEEL,
-        ));
+        );
         if self.laser_t > 0.0 {
             let off = (self.paddle_half_w - 0.18).max(0.25);
             for side in [-1.0f32, 1.0] {
-                frame.instances.push(InstanceDraw::new(
+                frame.trs(
                     MeshId::BevelCube,
-                    Mat4::trs(
-                        [self.paddle_x + side * off, PADDLE_Y + 0.24, 0.24],
-                        [0.16, 0.28, 0.24],
-                    ),
+                    [self.paddle_x + side * off, PADDLE_Y + 0.24, 0.24],
+                    [0.16, 0.28, 0.24],
                     [1.0, 0.34, 0.22],
                     1.35,
-                ));
+                );
             }
         }
 
         for b in &self.balls {
-            let col = if b.pierce_t > 0.0 {
+            let pierce = b.pierce_t > 0.0;
+            let col = if pierce {
                 [1.0, 0.48, 0.14]
             } else {
                 [0.98, 0.96, 1.0]
             };
-            frame.instances.push(InstanceDraw::with_mat(
+            frame.mat_trs(
                 MeshId::Orb,
-                Mat4::trs([b.x, b.y, 0.28], [b.radius * 2.2; 3]),
+                [b.x, b.y, 0.28],
+                [b.radius * 2.2; 3],
                 col,
-                if b.pierce_t > 0.0 { 1.55 } else { 0.55 },
-                if b.pierce_t > 0.0 {
-                    MAT_ENERGY
-                } else {
-                    MAT_CHROME
-                },
-            ));
+                if pierce { 1.55 } else { 0.55 },
+                if pierce { MAT_ENERGY } else { MAT_CHROME },
+            );
             if !self.reduced_motion {
                 for (ti, &(tx, ty)) in b.trail.iter().enumerate() {
                     let s = b.radius * (1.2 - ti as f32 * 0.24);
@@ -884,20 +875,23 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
                 PowerKind::Magnet => [0.98, 0.80, 0.22],
                 PowerKind::Pierce => [1.0, 0.50, 0.14],
             };
-            frame.refractive.push(RefractiveGemDraw::new(
+            frame.gem_trrs(
                 MeshId::OctaGem,
-                Mat4::trrs([cap.x, cap.y, 0.26], self.time_s * 2.8, 0.3, 0.0, [0.46; 3]),
+                [cap.x, cap.y, 0.26],
+                [self.time_s * 2.8, 0.3, 0.0],
+                [0.46; 3],
                 col,
                 1.30,
-            ));
+            );
         }
         for bolt in &self.bolts {
-            frame.instances.push(InstanceDraw::new(
+            frame.trs(
                 MeshId::BevelCube,
-                Mat4::trs([bolt.x, bolt.y, 0.26], [0.12, 0.56, 0.14]),
+                [bolt.x, bolt.y, 0.26],
+                [0.12, 0.56, 0.14],
                 [1.0, 0.44, 0.22],
                 1.60,
-            ));
+            );
         }
         for p in &self.particles {
             frame.particles.push(ParticleDraw::streak(
@@ -939,22 +933,13 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
     }
 
     fn header_flags(&self) -> u32 {
-        let mut f = HDR_FLAG_IS_MATCH3;
-        if self.game_over {
-            f |= HDR_FLAG_GAME_OVER;
-        }
-        if self.victory {
-            f |= HDR_FLAG_VICTORY;
-        }
-        if self.reduced_motion {
-            f |= HDR_FLAG_REDUCED_MOTION;
-        }
-        if self.laser_t > 0.0 {
-            f |= HDR_FLAG_BOARD_ACTIVE;
-        }
-        if self.magnet_t > 0.0 {
-            f |= HDR_FLAG_MAGNET_ACTIVE;
-        }
-        f
+        pack_header_flags(
+            true,
+            self.game_over,
+            self.victory,
+            self.reduced_motion,
+            self.laser_t > 0.0,
+            self.magnet_t > 0.0,
+        )
     }
 }

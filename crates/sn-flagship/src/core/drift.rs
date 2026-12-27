@@ -2,14 +2,12 @@
 
 use crate::core::math::{Mat4, SplitMix64, Vec3, format_utc_day};
 use crate::core::protocol::{
-    AudioCue, HDR_FLAG_BOARD_ACTIVE, HDR_FLAG_GAME_OVER, HDR_FLAG_IS_MATCH3,
-    HDR_FLAG_MAGNET_ACTIVE, HDR_FLAG_REDUCED_MOTION, HDR_FLAG_VICTORY, IN_BOARD, IN_JUMP, IN_LEFT,
-    IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState, MeshId, OPT_CVD_SAFE,
-    OPT_REDUCED_MOTION, OPT_RESTART,
+    AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState,
+    MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
-    MAT_ENERGY, MAT_LACQUER, ParticleDraw, RefractiveGemDraw, SceneFrame,
+    HudSnapshot, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY,
+    MAT_LACQUER, ParticleDraw, SceneFrame, pack_header_flags,
 };
 use crate::core::sim::{DriftMutator, FlagshipGame, WorldPack};
 use core::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
@@ -640,101 +638,73 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
                 [0.11, 0.14, 0.20]
             };
             let slab_y = -0.06 - ((i % 2) as f32) * 0.004;
-            frame.instances.push(InstanceDraw::with_mat(
+            frame.mat_trrs(
                 MeshId::Slab,
-                Mat4::trrs(
-                    [seg.cx, slab_y, seg.cz],
-                    seg.yaw,
-                    0.0,
-                    0.0,
-                    [road_w / 9.6, 0.8, (seg.len * 1.65) / 8.4],
-                ),
+                [seg.cx, slab_y, seg.cz],
+                [seg.yaw, 0.0, 0.0],
+                [road_w / 9.6, 0.8, (seg.len * 1.65) / 8.4],
                 slab_col,
                 if i == 0 { 0.14 } else { 0.0 },
                 MAT_ASPHALT_WET,
-            ));
+            );
             if i % 2 == 0 && i != 0 {
-                frame.instances.push(InstanceDraw::with_mat(
+                frame.mat_trrs(
                     MeshId::Rail,
-                    Mat4::trrs(
-                        [seg.cx, -0.02, seg.cz],
-                        seg.yaw,
-                        0.0,
-                        0.0,
-                        [0.55, 0.14, (seg.len * 0.52) / 8.4],
-                    ),
+                    [seg.cx, -0.02, seg.cz],
+                    [seg.yaw, 0.0, 0.0],
+                    [0.55, 0.14, (seg.len * 0.52) / 8.4],
                     accent,
                     0.26,
                     MAT_ENERGY,
-                ));
+                );
             }
-            let curb_col = if seg.curb_accent { accent } else { rail_rgb };
-            let curb_em = if seg.curb_accent { 0.48 } else { 0.04 };
-            let curb_mat = if seg.curb_accent {
-                MAT_ENERGY
+            let (curb_col, curb_em, curb_mat) = if seg.curb_accent {
+                (accent, 0.48, MAT_ENERGY)
             } else {
-                MAT_BRUSHED_STEEL
+                (rail_rgb, 0.04, MAT_BRUSHED_STEEL)
             };
-            frame.instances.push(InstanceDraw::with_mat(
+            frame.mat_trrs(
                 MeshId::Rail,
-                Mat4::trrs(
-                    [seg.l_cx, 0.02, seg.l_cz],
-                    seg.l_yaw,
-                    0.0,
-                    0.0,
-                    [0.95, 1.15, (seg.l_len + 0.12) / 8.4],
-                ),
+                [seg.l_cx, 0.02, seg.l_cz],
+                [seg.l_yaw, 0.0, 0.0],
+                [0.95, 1.15, (seg.l_len + 0.12) / 8.4],
                 curb_col,
                 curb_em,
                 curb_mat,
-            ));
-            frame.instances.push(InstanceDraw::with_mat(
+            );
+            frame.mat_trrs(
                 MeshId::Rail,
-                Mat4::trrs(
-                    [seg.r_cx, 0.02, seg.r_cz],
-                    seg.r_yaw,
-                    0.0,
-                    0.0,
-                    [0.95, 1.15, (seg.r_len + 0.12) / 8.4],
-                ),
+                [seg.r_cx, 0.02, seg.r_cz],
+                [seg.r_yaw, 0.0, 0.0],
+                [0.95, 1.15, (seg.r_len + 0.12) / 8.4],
                 curb_col,
                 curb_em,
                 curb_mat,
-            ));
+            );
         }
 
-        // Start/Finish gantry at segment 0.
         let s0 = self.segs[0];
         for side in [-1.0_f32, 1.0_f32] {
             let px = s0.cx + s0.nx * side * (TRACK_HALF_W + 0.2);
             let pz = s0.cz + s0.nz * side * (TRACK_HALF_W + 0.2);
-            frame.instances.push(InstanceDraw::new(
+            frame.trrs(
                 MeshId::BevelCube,
-                Mat4::trrs(
-                    [px, 0.95, pz],
-                    s0.yaw + FRAC_PI_4,
-                    0.0,
-                    0.0,
-                    [0.55, 2.5, 0.55],
-                ),
+                [px, 0.95, pz],
+                [s0.yaw + FRAC_PI_4, 0.0, 0.0],
+                [0.55, 2.5, 0.55],
                 rail_rgb,
                 0.20,
-            ));
+            );
         }
-        frame.instances.push(InstanceDraw::new(
+        frame.trrs(
             MeshId::Rail,
-            Mat4::trrs(
-                [s0.cx, 1.95, s0.cz],
-                s0.yaw + FRAC_PI_2,
-                0.0,
-                0.0,
-                [1.4, 1.2, (road_w + 0.6) / 8.4],
-            ),
+            [s0.cx, 1.95, s0.cz],
+            [s0.yaw + FRAC_PI_2, 0.0, 0.0],
+            [1.4, 1.2, (road_w + 0.6) / 8.4],
             accent,
             0.55,
-        ));
+        );
 
-        // 4 Apex Slipstream / Boost Gates.
         for (gi, &gs) in GATE_SEGS.iter().enumerate() {
             let g = self.segs[gs];
             let active = self.gate_cd[gi] <= 0.0;
@@ -743,141 +713,135 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
             } else {
                 [0.22, 0.26, 0.34]
             };
-            frame.instances.push(InstanceDraw::new(
+            frame.trrs(
                 MeshId::Rail,
-                Mat4::trrs(
-                    [g.cx, -0.01, g.cz],
-                    g.yaw + FRAC_PI_2,
-                    0.0,
-                    0.0,
-                    [1.8, 0.25, (TRACK_HALF_W * 2.0 - 0.5) / 8.4],
-                ),
+                [g.cx, -0.01, g.cz],
+                [g.yaw + FRAC_PI_2, 0.0, 0.0],
+                [1.8, 0.25, (TRACK_HALF_W * 2.0 - 0.5) / 8.4],
                 col,
                 if active { 0.58 } else { 0.08 },
-            ));
+            );
             for side in [-1.0_f32, 1.0_f32] {
                 let px = g.cx + g.nx * side * (TRACK_HALF_W - 0.1);
                 let pz = g.cz + g.nz * side * (TRACK_HALF_W - 0.1);
-                frame.refractive.push(RefractiveGemDraw::new(
+                frame.gem_trrs(
                     MeshId::CutDiamond,
-                    Mat4::trrs([px, 0.72, pz], self.time_s * 1.8, 0.0, 0.0, [0.46; 3]),
+                    [px, 0.72, pz],
+                    [self.time_s * 1.8, 0.0, 0.0],
+                    [0.46; 3],
                     col,
                     0.92,
-                ));
+                );
             }
         }
 
-        // 12 scenic outer skyline monoliths with rooftop beacons.
         for k in 0..12_usize {
             let ang = (k as f32) * TAU / 12.0;
             let rad = 23.5 + ((k % 3) as f32) * 2.0;
-            let mx = ang.cos() * rad;
-            let mz = ang.sin() * rad;
-            let h = 3.6 + ((k * 7) % 5) as f32 * 0.9;
-            frame.instances.push(InstanceDraw::new(
+            let (mx, mz, h) = (
+                ang.cos() * rad,
+                ang.sin() * rad,
+                3.6 + ((k * 7) % 5) as f32 * 0.9,
+            );
+            frame.trrs(
                 MeshId::BevelCube,
-                Mat4::trrs([mx, h * 0.5 - 0.4, mz], FRAC_PI_4, 0.0, 0.0, [2.6, h, 2.6]),
+                [mx, h * 0.5 - 0.4, mz],
+                [FRAC_PI_4, 0.0, 0.0],
+                [2.6, h, 2.6],
                 [0.09, 0.12, 0.18],
                 0.08,
-            ));
-            frame.instances.push(InstanceDraw::new(
+            );
+            frame.trs(
                 MeshId::Orb,
-                Mat4::trs([mx, h + 0.1, mz], [0.42; 3]),
+                [mx, h + 0.1, mz],
+                [0.42; 3],
                 if k % 2 == 0 { accent } else { pal[k % 6] },
                 0.85,
-            ));
+            );
         }
 
-        // Sculpted GT Supercar with 4 spinning tires, chrome hubs, headlights & nitro plumes.
         let visual_yaw = self.yaw + self.drift_yaw;
-        let body_col = if self.boost_t > 0.0 {
+        let boost = self.boost_t > 0.0;
+        let body_col = if boost {
             [1.0, 0.42, 0.14]
         } else {
             self.world.runner_train_color()
         };
-        let pitch = if self.boost_t > 0.0 { -0.05 } else { 0.0 };
-        frame.instances.push(InstanceDraw::with_mat(
+        frame.mat_trrs(
             MeshId::DriftCar,
-            Mat4::trrs(
-                [self.x, 0.16, self.z],
+            [self.x, 0.16, self.z],
+            [
                 visual_yaw,
-                pitch,
+                if boost { -0.05 } else { 0.0 },
                 -self.drift_yaw * 0.22,
-                [1.0, 1.0, 1.0],
-            ),
+            ],
+            [1.0; 3],
             body_col,
-            if self.boost_t > 0.0 { 0.35 } else { 0.04 },
+            if boost { 0.35 } else { 0.04 },
             MAT_LACQUER,
-        ));
-        let sy = visual_yaw.sin();
-        let cy = visual_yaw.cos();
+        );
+        let (sy, cy) = (visual_yaw.sin(), visual_yaw.cos());
         for (wx, wz) in [
             (-0.84_f32, 0.98_f32),
             (0.84, 0.98),
             (-0.86, -0.96),
             (0.86, -0.96),
         ] {
-            let px = self.x + cy * wx + sy * wz;
-            let pz = self.z - sy * wx + cy * wz;
+            let (px, pz) = (self.x + cy * wx + sy * wz, self.z - sy * wx + cy * wz);
             let steer = if wz > 0.0 {
                 -self.drift_yaw * 0.45
             } else {
                 0.0
             };
-            frame.instances.push(InstanceDraw::with_mat(
+            frame.mat_trrs(
                 MeshId::Ring,
-                Mat4::trrs(
-                    [px, 0.28, pz],
-                    visual_yaw + steer,
-                    0.0,
-                    FRAC_PI_2,
-                    [0.46, 0.65, 0.46],
-                ),
+                [px, 0.28, pz],
+                [visual_yaw + steer, 0.0, FRAC_PI_2],
+                [0.46, 0.65, 0.46],
                 [0.06, 0.07, 0.09],
                 0.0,
                 MAT_CARBON,
-            ));
-            frame.instances.push(InstanceDraw::with_mat(
+            );
+            frame.mat_trs(
                 MeshId::Orb,
-                Mat4::trs([px, 0.28, pz], [0.24; 3]),
+                [px, 0.28, pz],
+                [0.24; 3],
                 [0.86, 0.90, 0.96],
                 0.05,
                 MAT_CHROME,
-            ));
+            );
         }
         for side in [-0.56_f32, 0.56_f32] {
-            frame.instances.push(InstanceDraw::with_mat(
+            frame.mat_trs(
                 MeshId::Orb,
-                Mat4::trs(
-                    [
-                        self.x + sy * 1.56 + cy * side,
-                        0.34,
-                        self.z + cy * 1.56 - sy * side,
-                    ],
-                    [0.18, 0.12, 0.12],
-                ),
+                [
+                    self.x + sy * 1.56 + cy * side,
+                    0.34,
+                    self.z + cy * 1.56 - sy * side,
+                ],
+                [0.18, 0.12, 0.12],
                 [1.0, 0.96, 0.80],
                 2.2,
                 MAT_ENERGY,
-            ));
-            let bx = self.x - sy * 1.62 + cy * side * 0.72;
-            let bz = self.z - cy * 1.62 - sy * side * 0.72;
-            frame.instances.push(InstanceDraw::with_mat(
+            );
+            let (bx, bz) = (
+                self.x - sy * 1.62 + cy * side * 0.72,
+                self.z - cy * 1.62 - sy * side * 0.72,
+            );
+            frame.mat_trs(
                 MeshId::Orb,
-                Mat4::trs(
-                    [bx, 0.34, bz],
-                    [if self.boost_t > 0.0 { 0.28 } else { 0.16 }; 3],
-                ),
-                if self.boost_t > 0.0 {
+                [bx, 0.34, bz],
+                [if boost { 0.28 } else { 0.16 }; 3],
+                if boost {
                     [1.0, 0.65, 0.16]
                 } else {
                     [1.0, 0.16, 0.18]
                 },
-                if self.boost_t > 0.0 { 2.4 } else { 1.4 },
+                if boost { 2.4 } else { 1.4 },
                 MAT_ENERGY,
-            ));
+            );
         }
-        if self.boost_t > 0.0 {
+        if boost {
             frame.particles.push(ParticleDraw::ring(
                 Vec3::new(self.x - sy * 1.9, 0.34, self.z - cy * 1.9),
                 0.85 + (self.time_s * 12.0).sin().abs() * 0.25,
@@ -886,15 +850,15 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
             ));
         }
 
-        // Ghost / Pace rival craft.
         let (gx, gz, gyaw) = self.sample_spline(self.ghost_u);
-        frame.refractive.push(RefractiveGemDraw::new(
+        frame.gem_trrs(
             MeshId::DriftCar,
-            Mat4::trrs([gx, 0.16, gz], gyaw, 0.0, 0.0, [0.95, 0.95, 0.95]),
+            [gx, 0.16, gz],
+            [gyaw, 0.0, 0.0],
+            [0.95; 3],
             pal[4],
             0.88,
-        ));
-
+        );
         for p in &self.particles {
             frame.particles.push(ParticleDraw::streak(
                 p.0,
@@ -934,22 +898,13 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
     }
 
     fn header_flags(&self) -> u32 {
-        let mut f = HDR_FLAG_IS_MATCH3;
-        if self.game_over {
-            f |= HDR_FLAG_GAME_OVER;
-        }
-        if self.victory {
-            f |= HDR_FLAG_VICTORY;
-        }
-        if self.reduced_motion {
-            f |= HDR_FLAG_REDUCED_MOTION;
-        }
-        if self.boost_t > 0.0 || self.drifting {
-            f |= HDR_FLAG_BOARD_ACTIVE;
-        }
-        if self.drift_chain > 0 {
-            f |= HDR_FLAG_MAGNET_ACTIVE;
-        }
-        f
+        pack_header_flags(
+            true,
+            self.game_over,
+            self.victory,
+            self.reduced_motion,
+            self.boost_t > 0.0 || self.drifting,
+            self.drift_chain > 0,
+        )
     }
 }

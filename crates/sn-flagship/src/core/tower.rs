@@ -2,14 +2,12 @@
 
 use crate::core::math::{Mat4, SplitMix64, Vec3, format_utc_day};
 use crate::core::protocol::{
-    AudioCue, HDR_FLAG_BOARD_ACTIVE, HDR_FLAG_GAME_OVER, HDR_FLAG_IS_MATCH3,
-    HDR_FLAG_MAGNET_ACTIVE, HDR_FLAG_REDUCED_MOTION, HDR_FLAG_VICTORY, IN_BOARD, IN_JUMP, IN_LEFT,
-    IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState, MeshId, OPT_CVD_SAFE,
-    OPT_REDUCED_MOTION, OPT_RESTART,
+    AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState,
+    MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
-    MAT_ENERGY, ParticleDraw, RefractiveGemDraw, SceneFrame,
+    HudSnapshot, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY,
+    ParticleDraw, SceneFrame, pack_header_flags,
 };
 use crate::core::sim::{FlagshipGame, TowerMutator, WorldPack};
 
@@ -1001,36 +999,33 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
             self.flash_t * 0.28
         };
 
-        // Base plateau and 4 flat perimeter rails framing the 9x7 grid.
-        frame.instances.push(InstanceDraw::with_mat(
+        frame.mat_trs(
             MeshId::Slab,
-            Mat4::trs([0.0, -0.14, 0.0], [1.05, 1.4, 0.92]),
+            [0.0, -0.14, 0.0],
+            [1.05, 1.4, 0.92],
             self.world.match3_board_color(),
             0.0,
             MAT_ASPHALT_WET,
-        ));
+        );
         let rail_rgb = self.world.runner_rail_color();
         for z in [-3.74_f32, 3.74_f32] {
-            frame.instances.push(InstanceDraw::new(
+            frame.trrs(
                 MeshId::Rail,
-                Mat4::trrs(
-                    [0.0, -0.10, z],
-                    core::f32::consts::FRAC_PI_2,
-                    0.0,
-                    0.0,
-                    [1.1, 1.0, 1.15],
-                ),
+                [0.0, -0.10, z],
+                [core::f32::consts::FRAC_PI_2, 0.0, 0.0],
+                [1.1, 1.0, 1.15],
                 rail_rgb,
                 0.10,
-            ));
+            );
         }
         for x in [-4.74_f32, 4.74_f32] {
-            frame.instances.push(InstanceDraw::new(
+            frame.trs(
                 MeshId::Rail,
-                Mat4::trrs([x, -0.10, 0.0], 0.0, 0.0, 0.0, [1.1, 1.0, 0.90]),
+                [x, -0.10, 0.0],
+                [1.1, 1.0, 0.90],
                 rail_rgb,
                 0.10,
-            ));
+            );
         }
 
         let is_slag = self.world.tower_mutator() == TowerMutator::SlagMoat;
@@ -1046,8 +1041,6 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
                         ([0.72, 0.26, 0.08], 0.30 + 0.14 * mutator_pulse)
                     } else if is_emp && (2..=6).contains(&c) {
                         ([0.12, 0.50, 0.68], 0.22 + self.emp_flash * 0.55)
-                    } else if is_emp {
-                        ([0.16, 0.38, 0.54], 0.14)
                     } else if is_refract {
                         ([0.22, 0.50, 0.76], 0.20 + 0.08 * mutator_pulse)
                     } else {
@@ -1057,17 +1050,18 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
                 } else {
                     (0.00, [1.24, 0.30, 1.24], [0.13, 0.17, 0.25], 0.02)
                 };
-                frame.instances.push(InstanceDraw::with_mat(
+                frame.mat_trrs(
                     MeshId::BevelCube,
-                    Mat4::trrs([p.x, y, p.z], diag, 0.0, 0.0, scale),
+                    [p.x, y, p.z],
+                    [diag, 0.0, 0.0],
+                    scale,
                     rgb,
                     em,
                     if on_path { MAT_ENERGY } else { MAT_CARBON },
-                ));
+                );
             }
         }
 
-        // Subtle glowing flow beacons along the serpentine path.
         let beacon_rgb = if is_slag {
             [1.0, 0.62, 0.18]
         } else {
@@ -1076,62 +1070,54 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
         for (i, &(r, c)) in self.path.iter().enumerate() {
             if i > 0 && i + 1 < self.path.len() && i % 2 == 1 {
                 let p = tile_world(r, c);
-                frame.instances.push(InstanceDraw::new(
-                    MeshId::Orb,
-                    Mat4::trs([p.x, -0.01, p.z], [0.09; 3]),
-                    beacon_rgb,
-                    0.75,
-                ));
+                frame.trs(MeshId::Orb, [p.x, -0.01, p.z], [0.09; 3], beacon_rgb, 0.75);
             }
         }
-
-        // Spawn portal and Energy Core plinth.
         if let Some(&(sr, sc)) = self.path.first() {
             let sp = tile_world(sr, sc);
-            frame.instances.push(InstanceDraw::new(
+            frame.trs(
                 MeshId::Orb,
-                Mat4::trs([sp.x, 0.44, sp.z], [0.36; 3]),
+                [sp.x, 0.44, sp.z],
+                [0.36; 3],
                 [0.98, 0.24, 0.34],
                 0.90,
-            ));
+            );
         }
         if let Some(&(er, ec)) = self.path.last() {
             let ep = tile_world(er, ec);
-            frame.instances.push(InstanceDraw::new(
+            frame.trrs(
                 MeshId::BevelCube,
-                Mat4::trrs([ep.x, 0.14, ep.z], diag, 0.0, 0.0, [0.95, 0.55, 0.95]),
-                self.world.runner_rail_color(),
+                [ep.x, 0.14, ep.z],
+                [diag, 0.0, 0.0],
+                [0.95, 0.55, 0.95],
+                rail_rgb,
                 0.20,
-            ));
-            frame.refractive.push(RefractiveGemDraw::new(
+            );
+            frame.gem_trrs(
                 MeshId::CutDiamond,
-                Mat4::trrs(
-                    [ep.x, 0.78 + (self.time_s * 2.2).sin() * 0.08, ep.z],
-                    self.time_s * 1.1,
-                    0.0,
-                    0.0,
-                    [0.42; 3],
-                ),
+                [ep.x, 0.78 + (self.time_s * 2.2).sin() * 0.08, ep.z],
+                [self.time_s * 1.1, 0.0, 0.0],
+                [0.42; 3],
                 self.world.runner_courier_visor(),
                 0.92,
-            ));
+            );
         }
 
-        // Cursor highlight pad.
         let cp = tile_world(self.cursor_r, self.cursor_c);
         let cur_rgb = if self.is_path[cell_idx(self.cursor_r, self.cursor_c)] {
             [0.98, 0.28, 0.28]
         } else {
             self.tower_color(self.selected)
         };
-        frame.instances.push(InstanceDraw::new(
+        frame.trrs(
             MeshId::BevelCube,
-            Mat4::trrs([cp.x, 0.09, cp.z], diag, 0.0, 0.0, [1.30, 0.06, 1.30]),
+            [cp.x, 0.09, cp.z],
+            [diag, 0.0, 0.0],
+            [1.30, 0.06, 1.30],
             cur_rgb,
             0.65,
-        ));
+        );
 
-        // Towers (distinct silhouette per kind + refractive spires for Prism/Relay).
         for t in &self.towers {
             let p = tile_world(t.row, t.col);
             let rgb = self.tower_color(t.kind);
@@ -1141,82 +1127,52 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
             } else {
                 0.08
             };
-            frame.instances.push(InstanceDraw::new(
+            frame.trrs(
                 MeshId::BevelCube,
-                Mat4::trrs(
-                    [p.x, 0.08 + lv_h * 0.5, p.z],
-                    diag,
-                    0.0,
-                    0.0,
-                    [0.82, lv_h * 1.4, 0.82],
-                ),
+                [p.x, 0.08 + lv_h * 0.5, p.z],
+                [diag, 0.0, 0.0],
+                [0.82, lv_h * 1.4, 0.82],
                 [0.26, 0.31, 0.40],
                 boost_em,
-            ));
+            );
             match t.kind {
-                TowerKind::Pulse => {
-                    let recoil = t.recoil * 0.08;
-                    frame.instances.push(InstanceDraw::with_mat(
-                        MeshId::Turret,
-                        Mat4::trrs(
-                            [p.x, lv_h + 0.16, p.z - recoil * 0.4],
-                            t.yaw,
-                            0.0,
-                            0.0,
-                            [0.72, 0.78, 0.72],
-                        ),
-                        rgb,
-                        0.28,
-                        MAT_BRUSHED_STEEL,
-                    ));
-                }
-                TowerKind::Prism => {
-                    frame.refractive.push(RefractiveGemDraw::new(
-                        MeshId::CutDiamond,
-                        Mat4::trrs(
-                            [p.x, lv_h + 0.52, p.z],
-                            self.time_s * 1.4,
-                            0.0,
-                            0.0,
-                            [0.34 + f32::from(t.level) * 0.04; 3],
-                        ),
-                        rgb,
-                        0.95,
-                    ));
-                }
-                TowerKind::Mortar => {
-                    frame.instances.push(InstanceDraw::with_mat(
-                        MeshId::Turret,
-                        Mat4::trrs(
-                            [p.x, lv_h + 0.18, p.z],
-                            t.yaw,
-                            -0.28,
-                            0.0,
-                            [0.88, 0.92, 0.88],
-                        ),
-                        rgb,
-                        0.24,
-                        MAT_CHROME,
-                    ));
-                }
-                TowerKind::Relay => {
-                    frame.refractive.push(RefractiveGemDraw::new(
-                        MeshId::OctaGem,
-                        Mat4::trrs(
-                            [p.x, lv_h + 0.48, p.z],
-                            -self.time_s * 1.8,
-                            0.0,
-                            0.0,
-                            [0.32 + f32::from(t.level) * 0.04; 3],
-                        ),
-                        rgb,
-                        0.92,
-                    ));
-                }
+                TowerKind::Pulse => frame.mat_trrs(
+                    MeshId::Turret,
+                    [p.x, lv_h + 0.16, p.z - t.recoil * 0.032],
+                    [t.yaw, 0.0, 0.0],
+                    [0.72, 0.78, 0.72],
+                    rgb,
+                    0.28,
+                    MAT_BRUSHED_STEEL,
+                ),
+                TowerKind::Prism => frame.gem_trrs(
+                    MeshId::CutDiamond,
+                    [p.x, lv_h + 0.52, p.z],
+                    [self.time_s * 1.4, 0.0, 0.0],
+                    [0.34 + f32::from(t.level) * 0.04; 3],
+                    rgb,
+                    0.95,
+                ),
+                TowerKind::Mortar => frame.mat_trrs(
+                    MeshId::Turret,
+                    [p.x, lv_h + 0.18, p.z],
+                    [t.yaw, -0.28, 0.0],
+                    [0.88, 0.92, 0.88],
+                    rgb,
+                    0.24,
+                    MAT_CHROME,
+                ),
+                TowerKind::Relay => frame.gem_trrs(
+                    MeshId::OctaGem,
+                    [p.x, lv_h + 0.48, p.z],
+                    [-self.time_s * 1.8, 0.0, 0.0],
+                    [0.32 + f32::from(t.level) * 0.04; 3],
+                    rgb,
+                    0.92,
+                ),
             }
         }
 
-        // Enemies.
         for e in &self.enemies {
             let (mesh, sc, rgb) = match e.kind {
                 EnemyKind::Scout => (MeshId::Orb, 0.34, [0.98, 0.38, 0.28]),
@@ -1236,45 +1192,43 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
             } else {
                 rgb
             };
-            let mat = if mesh == MeshId::BevelCube {
-                Mat4::trrs(e.pos.to_array(), diag, 0.0, 0.0, [sc; 3])
-            } else {
-                Mat4::trs(e.pos.to_array(), [sc; 3])
-            };
-            frame
-                .instances
-                .push(InstanceDraw::new(mesh, mat, draw_rgb, em));
+            let rot = if mesh == MeshId::BevelCube { diag } else { 0.0 };
+            frame.trrs(
+                mesh,
+                e.pos.to_array(),
+                [rot, 0.0, 0.0],
+                [sc; 3],
+                draw_rgb,
+                em,
+            );
         }
 
-        // Projectiles.
         for p in &self.projs {
             let sc = if p.kind == TowerKind::Mortar {
                 0.15
             } else {
                 0.09
             };
-            frame.instances.push(InstanceDraw::new(
+            frame.trs(
                 MeshId::Orb,
-                Mat4::trs(p.pos.to_array(), [sc; 3]),
+                p.pos.to_array(),
+                [sc; 3],
                 [1.0, 0.90, 0.42],
                 1.0,
-            ));
+            );
         }
-
-        // Optical beams rendered via Rail segments (local length 8.4).
         for b in &self.beams {
             let mid = b.a.add(b.b).scale(0.5);
             let d = b.b.sub(b.a);
-            let len = d.len().max(0.05);
-            let yaw = d.x.atan2(d.z);
-            frame.instances.push(InstanceDraw::new(
+            frame.trrs(
                 MeshId::Rail,
-                Mat4::trrs(mid.to_array(), yaw, 0.0, 0.0, [0.55, 0.55, len / 8.4]),
+                mid.to_array(),
+                [d.x.atan2(d.z), 0.0, 0.0],
+                [0.55, 0.55, d.len().max(0.05) / 8.4],
                 b.rgb,
                 1.2,
-            ));
+            );
         }
-
         for p in &self.particles {
             frame.particles.push(ParticleDraw::streak(
                 p.0,
@@ -1321,22 +1275,13 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
     }
 
     fn header_flags(&self) -> u32 {
-        let mut f = HDR_FLAG_IS_MATCH3;
-        if self.game_over {
-            f |= HDR_FLAG_GAME_OVER;
-        }
-        if self.victory {
-            f |= HDR_FLAG_VICTORY;
-        }
-        if self.reduced_motion {
-            f |= HDR_FLAG_REDUCED_MOTION;
-        }
-        if self.emp_flash > 0.05 {
-            f |= HDR_FLAG_BOARD_ACTIVE;
-        }
-        if self.towers.iter().any(|t| t.kind == TowerKind::Relay) {
-            f |= HDR_FLAG_MAGNET_ACTIVE;
-        }
-        f
+        pack_header_flags(
+            true,
+            self.game_over,
+            self.victory,
+            self.reduced_motion,
+            self.emp_flash > 0.05,
+            self.towers.iter().any(|t| t.kind == TowerKind::Relay),
+        )
     }
 }

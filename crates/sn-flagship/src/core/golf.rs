@@ -2,14 +2,12 @@
 
 use crate::core::math::{Mat4, SplitMix64, Vec3, format_utc_day};
 use crate::core::protocol::{
-    AudioCue, HDR_FLAG_BOARD_ACTIVE, HDR_FLAG_GAME_OVER, HDR_FLAG_IS_MATCH3,
-    HDR_FLAG_MAGNET_ACTIVE, HDR_FLAG_REDUCED_MOTION, HDR_FLAG_VICTORY, IN_BOARD, IN_JUMP, IN_LEFT,
-    IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState, MeshId, OPT_CVD_SAFE,
-    OPT_REDUCED_MOTION, OPT_RESTART,
+    AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState,
+    MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_CHROME, MAT_FELT, MAT_LACQUER, MAT_WOOD, ParticleDraw,
-    RefractiveGemDraw, SceneFrame,
+    HudSnapshot, MAT_CHROME, MAT_FELT, MAT_LACQUER, MAT_WOOD, ParticleDraw, SceneFrame,
+    pack_header_flags,
 };
 use crate::core::sim::{FlagshipGame, GolfMutator, WorldPack};
 use core::f32::consts::FRAC_PI_2;
@@ -590,99 +588,85 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
         );
         frame.push_light([self.bx, 1.8, self.bz], 8.0, accent, 1.1);
 
-        frame.instances.push(InstanceDraw::with_mat(
+        frame.mat_trs(
             MeshId::Slab,
-            Mat4::trrs(
-                [0.0, -0.05, 0.0],
-                0.0,
-                0.0,
-                0.0,
-                [15.4 / 9.6, 1.0, 9.4 / 8.4],
-            ),
+            [0.0, -0.05, 0.0],
+            [15.4 / 9.6, 1.0, 9.4 / 8.4],
             turf,
             0.0,
             MAT_FELT,
-        ));
+        );
         for side in [-1.0_f32, 1.0_f32] {
-            frame.instances.push(InstanceDraw::with_mat(
+            frame.mat_trs(
                 MeshId::Rail,
-                Mat4::trrs([side * GX, 0.08, 0.0], 0.0, 0.0, 0.0, [1.6, 2.2, 9.4 / 8.4]),
+                [side * GX, 0.08, 0.0],
+                [1.6, 2.2, 9.4 / 8.4],
                 [0.36, 0.22, 0.14],
                 0.0,
                 MAT_WOOD,
-            ));
-            frame.instances.push(InstanceDraw::with_mat(
+            );
+            frame.mat_trrs(
                 MeshId::Rail,
-                Mat4::trrs(
-                    [0.0, 0.08, side * GZ],
-                    FRAC_PI_2,
-                    0.0,
-                    0.0,
-                    [1.6, 2.2, 15.6 / 8.4],
-                ),
+                [0.0, 0.08, side * GZ],
+                [FRAC_PI_2, 0.0, 0.0],
+                [1.6, 2.2, 15.6 / 8.4],
                 [0.36, 0.22, 0.14],
                 0.0,
                 MAT_WOOD,
-            ));
+            );
         }
 
         for b in &self.def.blocks[..self.def.block_n] {
-            frame.instances.push(InstanceDraw::new(
+            frame.trs(
                 MeshId::Rail,
-                Mat4::trrs(
-                    [b.cx, 0.0, b.cz],
-                    0.0,
-                    0.0,
-                    0.0,
-                    [b.hx / 0.13, 2.4, b.hz / 4.2],
-                ),
+                [b.cx, 0.0, b.cz],
+                [b.hx / 0.13, 2.4, b.hz / 4.2],
                 rail_rgb,
                 0.18,
-            ));
+            );
         }
 
         let gate_z =
             self.def.gate_cz + (self.time_s * self.def.gate_spd).sin() * self.def.gate_span;
-        frame.instances.push(InstanceDraw::new(
+        frame.trs(
             MeshId::Rail,
-            Mat4::trrs(
-                [self.def.gate_cx, 0.14, gate_z],
-                0.0,
-                0.0,
-                0.0,
-                [2.2, 1.9, 1.72 / 8.4],
-            ),
+            [self.def.gate_cx, 0.14, gate_z],
+            [2.2, 1.9, 1.72 / 8.4],
             pal[2],
             0.42,
-        ));
+        );
 
-        frame.instances.push(InstanceDraw::new(
+        frame.trs(
             MeshId::Orb,
-            Mat4::trs([self.def.sx, 0.02, self.def.sz], [0.46, 0.06, 0.46]),
+            [self.def.sx, 0.02, self.def.sz],
+            [0.46, 0.06, 0.46],
             accent,
             0.35,
-        ));
-        frame.instances.push(InstanceDraw::with_mat(
+        );
+        frame.mat_trs(
             MeshId::Orb,
-            Mat4::trs([self.def.hx, 0.02, self.def.hz], [0.56, 0.06, 0.56]),
+            [self.def.hx, 0.02, self.def.hz],
+            [0.56, 0.06, 0.56],
             [0.02, 0.03, 0.04],
             0.0,
             MAT_LACQUER,
-        ));
-        frame.instances.push(InstanceDraw::with_mat(
+        );
+        frame.mat_trs(
             MeshId::Ring,
-            Mat4::trs([self.def.hx, 0.08, self.def.hz], [0.68, 0.45, 0.68]),
+            [self.def.hx, 0.08, self.def.hz],
+            [0.68, 0.45, 0.68],
             [0.92, 0.94, 0.98],
             0.08,
             MAT_CHROME,
-        ));
-        frame.instances.push(InstanceDraw::with_mat(
+        );
+        frame.mat_trs(
             MeshId::CapsuleLimb,
-            Mat4::trs([self.def.hx, 0.96, self.def.hz], [0.22, 1.95, 0.22]),
+            [self.def.hx, 0.96, self.def.hz],
+            [0.22, 1.95, 0.22],
             [0.92, 0.94, 0.98],
             0.08,
             MAT_CHROME,
-        ));
+        );
         let flag_rgb = if self.spin_lock {
             [0.24, 0.98, 0.62]
         } else {
@@ -691,76 +675,63 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
         for seg in 0..3 {
             let fs = seg as f32;
             let wave = (self.time_s * 5.2 - fs * 1.1).sin() * (0.04 + fs * 0.035);
-            frame.instances.push(InstanceDraw::with_mat(
+            frame.mat_trrs(
                 MeshId::Slab,
-                Mat4::trrs(
-                    [self.def.hx + 0.14 + fs * 0.22, 1.84, self.def.hz + wave],
-                    wave * 1.2,
-                    0.0,
-                    0.0,
-                    [0.13 / 4.8, 1.35 - fs * 0.15, 0.05 / 4.2],
-                ),
+                [self.def.hx + 0.14 + fs * 0.22, 1.84, self.def.hz + wave],
+                [wave * 1.2, 0.0, 0.0],
+                [0.13 / 4.8, 1.35 - fs * 0.15, 0.05 / 4.2],
                 flag_rgb,
                 0.42,
                 MAT_FELT,
-            ));
+            );
         }
-        frame.refractive.push(RefractiveGemDraw::new(
+        frame.gem_trrs(
             MeshId::CutDiamond,
-            Mat4::trrs(
-                [self.def.hx, 2.04, self.def.hz],
-                self.time_s * 1.6,
-                0.0,
-                0.0,
-                [0.24, 0.34, 0.24],
-            ),
+            [self.def.hx, 2.04, self.def.hz],
+            [self.time_s * 1.6, 0.0, 0.0],
+            [0.24, 0.34, 0.24],
             flag_rgb,
             0.94,
-        ));
+        );
 
         match self.world.golf_mutator() {
             GolfMutator::GravWell => {
-                frame.instances.push(InstanceDraw::new(
+                frame.trrs(
                     MeshId::Rail,
-                    Mat4::trrs(
-                        [self.def.boost_x, 0.03, self.def.boost_z],
-                        self.def.boost_dir_x.atan2(self.def.boost_dir_z),
-                        0.0,
-                        0.0,
-                        [3.2, 0.25, 2.1 / 8.4],
-                    ),
+                    [self.def.boost_x, 0.03, self.def.boost_z],
+                    [self.def.boost_dir_x.atan2(self.def.boost_dir_z), 0.0, 0.0],
+                    [3.2, 0.25, 2.1 / 8.4],
                     accent,
                     0.58,
-                ));
+                );
             }
             GolfMutator::MagmaBumper => {
                 for &(px, pz) in &self.def.bmp {
-                    frame.refractive.push(RefractiveGemDraw::new(
+                    frame.gem_trrs(
                         MeshId::OctaGem,
-                        Mat4::trrs([px, 0.34, pz], self.time_s * 1.5, 0.0, 0.0, [0.54; 3]),
+                        [px, 0.34, pz],
+                        [self.time_s * 1.5, 0.0, 0.0],
+                        [0.54; 3],
                         [1.0, 0.50, 0.14],
                         0.92,
-                    ));
+                    );
                 }
             }
             GolfMutator::PortalPair => {
                 for (i, &(px, pz)) in [self.def.p1, self.def.p2].iter().enumerate() {
-                    frame.refractive.push(RefractiveGemDraw::new(
+                    let col = if i == 0 {
+                        [0.30, 0.92, 1.0]
+                    } else {
+                        [0.96, 0.36, 0.94]
+                    };
+                    frame.gem_trrs(
                         MeshId::HexPrismGem,
-                        Mat4::trrs(
-                            [px, 0.30, pz],
-                            self.time_s * 2.0,
-                            0.0,
-                            0.0,
-                            [0.58, 0.32, 0.58],
-                        ),
-                        if i == 0 {
-                            [0.30, 0.92, 1.0]
-                        } else {
-                            [0.96, 0.36, 0.94]
-                        },
+                        [px, 0.30, pz],
+                        [self.time_s * 2.0, 0.0, 0.0],
+                        [0.58, 0.32, 0.58],
+                        col,
                         0.94,
-                    ));
+                    );
                 }
             }
         }
@@ -775,25 +746,29 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
             };
             for i in 1..=6 {
                 let d = (i as f32) * (0.48 + self.power * 0.38);
-                let px = self.bx + self.aim_yaw.sin() * d;
-                let pz = self.bz + self.aim_yaw.cos() * d;
-                frame.instances.push(InstanceDraw::new(
+                frame.trs(
                     MeshId::Orb,
-                    Mat4::trs([px, 0.16, pz], [0.12 - (i as f32) * 0.008; 3]),
+                    [
+                        self.bx + self.aim_yaw.sin() * d,
+                        0.16,
+                        self.bz + self.aim_yaw.cos() * d,
+                    ],
+                    [0.12 - (i as f32) * 0.008; 3],
                     dot_col,
                     0.92,
-                ));
+                );
             }
         }
 
         if self.hole_wait <= 0.0 {
-            frame.instances.push(InstanceDraw::with_mat(
+            frame.mat_trs(
                 MeshId::Orb,
-                Mat4::trs([self.bx, BALL_R + 0.02, self.bz], [BALL_R * 1.06; 3]),
+                [self.bx, BALL_R + 0.02, self.bz],
+                [BALL_R * 1.06; 3],
                 [0.98, 0.98, 1.0],
                 0.04,
                 MAT_LACQUER,
-            ));
+            );
         } else {
             frame.particles.push(ParticleDraw::ring(
                 Vec3::new(self.def.hx, 0.20, self.def.hz),
@@ -843,22 +818,13 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
     }
 
     fn header_flags(&self) -> u32 {
-        let mut f = HDR_FLAG_IS_MATCH3;
-        if self.game_over {
-            f |= HDR_FLAG_GAME_OVER;
-        }
-        if self.victory {
-            f |= HDR_FLAG_VICTORY;
-        }
-        if self.reduced_motion {
-            f |= HDR_FLAG_REDUCED_MOTION;
-        }
-        if self.spin_lock {
-            f |= HDR_FLAG_BOARD_ACTIVE;
-        }
-        if self.hole_wait > 0.0 {
-            f |= HDR_FLAG_MAGNET_ACTIVE;
-        }
-        f
+        pack_header_flags(
+            true,
+            self.game_over,
+            self.victory,
+            self.reduced_motion,
+            self.spin_lock,
+            self.hole_wait > 0.0,
+        )
     }
 }
