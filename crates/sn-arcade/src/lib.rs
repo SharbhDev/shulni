@@ -99,6 +99,15 @@ impl ArcadeEngine {
         {
             self.game.tick(0.0, step_input, &mut self.audio_events);
         }
+        if stepped
+            || step_input.lane_click <= 2
+            || step_input.preset_choice <= 2
+            || (step_input.options & OPT_RESTART != 0)
+        {
+            self.input_buf[1] = 255;
+            self.input_buf[2] = 255;
+            self.input_buf[3] &= !OPT_RESTART;
+        }
         if self.audio_events.len() > MAX_AUDIO_EVENTS {
             self.audio_events.truncate(MAX_AUDIO_EVENTS);
         }
@@ -368,6 +377,19 @@ mod tests {
         assert_eq!(e.game.hp, 100);
         assert_eq!(e.game.score, 0);
         assert!(!e.game.game_over);
+        // One-shot restart/lane_click/preset_choice must not replay on subsequent ticks.
+        e.game.score = 123;
+        e.input_buf[1] = 0;
+        e.input_buf[2] = 0;
+        assert_eq!(e.tick(8_333), RC_OK);
+        assert_eq!(e.game.score, 473);
+        assert_eq!(e.input_buf[1], 255);
+        assert_eq!(e.input_buf[2], 255);
+        assert_eq!(e.input_buf[3] & OPT_RESTART, 0);
+        e.game.player_lane = 2;
+        assert_eq!(e.tick(TICK_US), RC_OK);
+        assert_eq!(e.game.player_lane, 2);
+        assert_eq!(e.game.score, 473);
     }
 
     #[test]

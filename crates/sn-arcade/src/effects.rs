@@ -1641,14 +1641,16 @@ impl EffectsGame {
     pub fn hud_json(&self) -> String {
         let date = format_utc_day(self.utc_day);
         let spec = self.kind.spec();
-        let grade = score_grade_for(self.kind, self.score);
-        let rule = self
-            .active_preset
-            .map(|p| p.snippet_for(self.kind))
-            .unwrap_or(spec.default_rule);
-        let summary = format!(
-            "SHULNI {} {date} | {grade} | Score {} | Streak {} | Perfect {} | SRAM {} KiB | Fastest {} ms | {}",
+        let grade = json_escape(score_grade_for(self.kind, self.score));
+        let rule = json_escape(
+            self.active_preset
+                .map(|p| p.snippet_for(self.kind))
+                .unwrap_or(spec.default_rule),
+        );
+        let summary_raw = format!(
+            "SHULNI {} {date} | {} | Score {} | Streak {} | Perfect {} | SRAM {} KiB | Fastest {} ms | {}",
             spec.tag,
+            score_grade_for(self.kind, self.score),
             self.score,
             self.streak,
             self.perfect_hits,
@@ -1656,6 +1658,7 @@ impl EffectsGame {
             self.fastest_ms,
             spec.url
         );
+        let summary = json_escape(&summary_raw);
         let boss_hp = self
             .payloads
             .iter()
@@ -1667,11 +1670,35 @@ impl EffectsGame {
         let (w, hp, sc, fc) = (self.wave, self.hp, self.score, self.focus);
         let (sk, st, ph) = (self.sram_kib, self.streak, self.perfect_hits);
         let (vl, pr, xr) = (self.veil_active, self.preset_open, self.xray);
-        let (ov, wn, cp) = (self.game_over, self.victory, self.caption);
+        let (ov, wn) = (self.game_over, self.victory);
+        let cp = json_escape(self.caption);
         format!(
             "{{\"wave\":{w},\"hp\":{hp},\"score\":{sc},\"focus\":{fc},\"sram_kib\":{sk},\"streak\":{st},\"grade\":\"{grade}\",\"veil\":{vl},\"preset\":{pr},\"xray\":{xr},\"focus_on\":{focus_on},\"overdrive\":{overdrive},\"boss_hp\":{boss_hp},\"perfect\":{perfect},\"mult\":{mult},\"perf_hits\":{ph},\"over\":{ov},\"won\":{wn},\"caption\":\"{cp}\",\"rule_sn\":\"{rule}\",\"summary\":\"{summary}\"}}"
         )
     }
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let code = c as u32;
+                let hi = char::from_digit((code >> 4) & 0xF, 16).unwrap_or('0');
+                let lo = char::from_digit(code & 0xF, 16).unwrap_or('0');
+                out.push_str("\\u00");
+                out.push(hi);
+                out.push(lo);
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1714,5 +1741,15 @@ mod tests {
             assert!(draws > 0);
             assert!(out.len() > 16);
         }
+    }
+
+    #[test]
+    fn hud_json_escapes_quotes_backslashes_and_controls_per_rfc8259() {
+        let mut g = EffectsGame::new(20_809, 0);
+        g.caption = "bad\"quote\\slash\nline\x07";
+        let json = g.hud_json();
+        assert!(json.contains("\"caption\":\"bad\\\"quote\\\\slash\\nline\\u0007\""));
+        assert!(!json.contains('\n'));
+        assert!(!json.contains('\x07'));
     }
 }
