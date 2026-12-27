@@ -472,13 +472,18 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], 
                     }
                 } else {
                     if a.ex_op[ci] == 3 {
-                        let rc_ex = a.ca_expr[a.ex_lhs[ci] % CALL_ARG_CAP] % EXPR_CAP
+                        let cai: U32 = a.ex_lhs[ci] % CALL_ARG_CAP
                         let r_si: U32 = 255
-                        if a.ex_kind[rc_ex] == EX_STRUCT_LIT {
-                            r_si = resolve_struct(a, m, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
-                        } else {
-                            if a.ex_kind[rc_ex] == EX_VAR {
-                                r_si = var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                        if cai < CALL_ARG_CAP {
+                            let rc_ex: U32 = a.ca_expr[cai] % EXPR_CAP
+                            if rc_ex < EXPR_CAP {
+                                if a.ex_kind[rc_ex] == EX_STRUCT_LIT {
+                                    r_si = resolve_struct(a, m, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                                } else {
+                                    if a.ex_kind[rc_ex] == EX_VAR {
+                                        r_si = var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                                    }
+                                }
                             }
                         }
                         if r_si != 255 {
@@ -808,13 +813,18 @@ fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vs
             }
         } else {
             if a.ex_op[ei] == 3 {
-                let rc_ex = a.ca_expr[a.ex_lhs[ei] % CALL_ARG_CAP] % EXPR_CAP
+                let cai: U32 = a.ex_lhs[ei] % CALL_ARG_CAP
                 let r_si: U32 = 255
-                if a.ex_kind[rc_ex] == EX_STRUCT_LIT {
-                    r_si = resolve_struct(a, m, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
-                } else {
-                    if a.ex_kind[rc_ex] == EX_VAR {
-                        r_si = var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                if cai < CALL_ARG_CAP {
+                    let rc_ex: U32 = a.ca_expr[cai] % EXPR_CAP
+                    if rc_ex < EXPR_CAP {
+                        if a.ex_kind[rc_ex] == EX_STRUCT_LIT {
+                            r_si = resolve_struct(a, m, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                        } else {
+                            if a.ex_kind[rc_ex] == EX_VAR {
+                                r_si = var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                            }
+                        }
                     }
                 }
                 if r_si != 255 {

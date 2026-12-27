@@ -803,13 +803,18 @@ fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 
                     }
                 } else {
                     if a.ex_op[ci] == 3 {
-                        let rc_ex = a.ca_expr[a.ex_lhs[ci] % CALL_ARG_CAP] % EXPR_CAP
+                        let cai: U32 = a.ex_lhs[ci] % CALL_ARG_CAP
                         let r_si: U32 = 255
-                        if a.ex_kind[rc_ex] == EX_STRUCT_LIT {
-                            r_si = find_struct_idx(a, m, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
-                        } else {
-                            if a.ex_kind[rc_ex] == EX_VAR {
-                                r_si = emit_var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                        if cai < CALL_ARG_CAP {
+                            let rc_ex: U32 = a.ca_expr[cai] % EXPR_CAP
+                            if rc_ex < EXPR_CAP {
+                                if a.ex_kind[rc_ex] == EX_STRUCT_LIT {
+                                    r_si = find_struct_idx(a, m, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                                } else {
+                                    if a.ex_kind[rc_ex] == EX_VAR {
+                                        r_si = emit_var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                                    }
+                                }
                             }
                         }
                         if r_si != 255 {
@@ -1095,13 +1100,18 @@ fn emit_expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64
             }
         } else {
             if a.ex_op[ei] == 3 {
-                let rc_ex = a.ca_expr[a.ex_lhs[ei] % CALL_ARG_CAP] % EXPR_CAP
+                let cai: U32 = a.ex_lhs[ei] % CALL_ARG_CAP
                 let r_si: U32 = 255
-                if a.ex_kind[rc_ex] == EX_STRUCT_LIT {
-                    r_si = find_struct_idx(a, m, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
-                } else {
-                    if a.ex_kind[rc_ex] == EX_VAR {
-                        r_si = emit_var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                if cai < CALL_ARG_CAP {
+                    let rc_ex: U32 = a.ca_expr[cai] % EXPR_CAP
+                    if rc_ex < EXPR_CAP {
+                        if a.ex_kind[rc_ex] == EX_STRUCT_LIT {
+                            r_si = find_struct_idx(a, m, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                        } else {
+                            if a.ex_kind[rc_ex] == EX_VAR {
+                                r_si = emit_var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[rc_ex], a.ex_name_h[rc_ex])
+                            }
+                        }
                     }
                 }
                 if r_si != 255 {
@@ -3456,14 +3466,16 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32) -> Uni
         put_byte(o, 95)
         if a.fn_impl_if[fii] < ENUM_CAP {
             let if_ei_s: U32 = a.fn_impl_if[fii] % ENUM_CAP
-            put_mod_prefix(o, s, a, a.en_mod[if_ei_s])
-            put_slice(o, s, a.en_name_st[if_ei_s], a.en_name_ln[if_ei_s])
-            put_byte(o, 95)
-            put_byte(o, 95)
-            put_slice(o, s, a.fn_impl_ty_st[fii], a.fn_impl_ty_ln[fii])
-            put_byte(o, 95)
-            put_byte(o, 95)
-            put_slice(o, s, a.fn_name_st[fii], a.fn_name_ln[fii])
+            if if_ei_s < ENUM_CAP {
+                put_mod_prefix(o, s, a, a.en_mod[if_ei_s])
+                put_slice(o, s, a.en_name_st[if_ei_s], a.en_name_ln[if_ei_s])
+                put_byte(o, 95)
+                put_byte(o, 95)
+                put_slice(o, s, a.fn_impl_ty_st[fii], a.fn_impl_ty_ln[fii])
+                put_byte(o, 95)
+                put_byte(o, 95)
+                put_slice(o, s, a.fn_name_st[fii], a.fn_name_ln[fii])
+            }
         } else {
             put_mod_prefix(o, s, a, a.fn_mod[fii])
             put_slice(o, s, a.fn_name_st[fii], a.fn_name_ln[fii])
@@ -3547,7 +3559,7 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
     let ifmi: U32 = 0
     while ifmi < a.ifm_count && ifmi < IFM_CAP {
         let ei: U32 = a.ifm_iface[ifmi] % ENUM_CAP
-        if !a.en_is_iface[ei] || a.en_v_cnt[ei] == 0 {
+        if ei >= ENUM_CAP || !a.en_is_iface[ei] || a.en_v_cnt[ei] == 0 {
             ifmi += 1
             continue
         }
@@ -3560,7 +3572,8 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
             }
             ffi += 1
         }
-        if first_fi == 255 {
+        let ffi0: U32 = first_fi % FN_CAP
+        if first_fi == 255 || ffi0 >= FN_CAP {
             ifmi += 1
             continue
         }
@@ -3590,7 +3603,7 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
             put_byte(o, spfx[spi])
             spi += 1
         }
-        let pst = a.fn_p_st[first_fi]
+        let pst = a.fn_p_st[ffi0]
         let pcnt = a.ifm_p_cnt[ifmi]
         let pi: U32 = 1
         while pi < pcnt {
@@ -3606,9 +3619,9 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
                 put_byte(o, 32)
             }
             if a.p_arr_len[gp] > 0 {
-                put_type_name(o, s, a, a.fn_mod[first_fi], a.p_ty_ln[gp], a.p_ty_h[gp])
+                put_type_name(o, s, a, a.fn_mod[ffi0], a.p_ty_ln[gp], a.p_ty_h[gp])
             } else {
-                put_wrap_type_name(o, s, a, a.fn_mod[first_fi], a.p_wrap[gp], a.p_ty_ln[gp], a.p_ty_h[gp])
+                put_wrap_type_name(o, s, a, a.fn_mod[ffi0], a.p_wrap[gp], a.p_ty_ln[gp], a.p_ty_h[gp])
             }
             if a.p_ref_kind[gp] != 0 {
                 put_byte(o, 42)
@@ -3686,8 +3699,12 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
             put_byte(o, 95)
             put_slice(o, s, a.ifm_name_st[ifmi], a.ifm_name_ln[ifmi])
             put_byte(o, 40)
-            if a.p_ref_kind[a.fn_p_st[mfi] % PARAM_CAP] != 0 {
-                put_byte(o, 38)
+            let mfi0: U32 = mfi % FN_CAP
+            if mfi0 < FN_CAP {
+                let mp0: U32 = a.fn_p_st[mfi0] % PARAM_CAP
+                if mp0 < PARAM_CAP && a.p_ref_kind[mp0] != 0 {
+                    put_byte(o, 38)
+                }
             }
             let dai: U32 = 0
             while dai < 14 {
