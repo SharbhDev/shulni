@@ -302,8 +302,11 @@ extern-attrs ::= ("@allow_secret" ws)? ("@trusted_extern" ws)? ("@no_trap" ws)?
 vis ::= "pub" ws1
 
 use-def ::= vis? "use" ws1 mod-path (ws1 "as" ws1 ident)? ws ";"?
-mod-path ::= ident ("::" ident)+
+mod-path ::= ident ("::" ident)* "::" use-item
+use-item ::= "U" ("n" ("i" ([A-Za-su-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-hj-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-mo-z0-9_] [A-Za-z0-9_]* | "") | "H" ("a" ("n" ("d" ("l" ([A-Za-df-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-km-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-ce-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-mo-z0-9_] [A-Za-z0-9_]* | "") | [A-Zb-z0-9_] [A-Za-z0-9_]* | "") | [A-GI-TV-Za-z_] [A-Za-z0-9_]*
 path-ident ::= ident ("::" ident)*
+val-ident ::= "U" ("n" ("i" ([A-Za-su-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-hj-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-mo-z0-9_] [A-Za-z0-9_]* | "") | "l" ("e" ("t" ("m" ("u" ([A-Za-su-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-ln-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-su-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-df-z0-9_] [A-Za-z0-9_]* | "") | [A-TV-Za-km-z_] [A-Za-z0-9_]*
+val-path ::= val-ident ("::" ident)*
 expr-path ::= ident ("::" ("<" ws type-list ws ">" | ident))*
 
 type-params ::= "<" ws type-param (ws "," ws type-param)* (ws ",")? ws ">"
@@ -404,7 +407,7 @@ method-suffix ::= "." ("index" | "generation" | "is_valid") ws "(" ws ")"
 field-suffix ::= "." ident
 index-suffix ::= "[" ws expr ws "]"
 
-primary ::= if-expr | loop-expr | match-expr | call-expr | array-lit | struct-lit | int | string | bool | path-ident | "(" ws expr ws ")"
+primary ::= if-expr | loop-expr | match-expr | call-expr | array-lit | struct-lit | int | string | bool | val-path | "(" ws expr ws ")"
 
 ns-expr ::= ns-logic-or
 ns-logic-or ::= ns-logic-and (ws "||" ws ns-logic-and)*
@@ -419,7 +422,7 @@ ns-additive ::= ns-multiplicative (ws ("+" | "-") ws ns-multiplicative)*
 ns-multiplicative ::= ns-unary (ws ("*" | "/" | "%") ws ns-unary)*
 ns-unary ::= ("-" | "!" | "~" | "&" ws ("mut" ws1)?) ws ns-unary | ns-postfix
 ns-postfix ::= ns-primary (ws (try-suffix | method-suffix | field-suffix | index-suffix))*
-ns-primary ::= call-expr | array-lit | int | string | bool | path-ident | "(" ws expr ws ")"
+ns-primary ::= call-expr | array-lit | int | string | bool | val-path | "(" ws expr ws ")"
 
 call-expr ::= expr-path ws "(" ws arg-list? ws ")"
 array-lit ::= "[" ws (expr ws ";" ws (int | ident) | arg-list?) ws "]"

@@ -9224,6 +9224,8 @@ fn g2_llama_gbnf_export_validates_and_matches_cli() -> Result<(), String> {
     assert!(gbnf.contains("let-name ::="));
     assert!(!gbnf.contains("\"t\" [A-Za-z0-9_]+"));
     assert!(gbnf.contains("assign-ident ::="));
+    assert!(gbnf.contains("use-item ::="));
+    assert!(gbnf.contains("val-path ::="));
     assert!(gbnf.contains("stmt-sep ::="));
     assert!(gbnf.contains("fn-attrs ::="));
     assert!(gbnf.contains("type-ident ::= [A-Z] [A-Za-z0-9_]*"));
