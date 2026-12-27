@@ -313,7 +313,6 @@ fn page_shell_with_meta(
 <nav class=\"nav-primary\" aria-label=\"Primary\">{nav_links}</nav>\n\
 <div class=\"nav-actions\">\n\
 <button type=\"button\" class=\"morph-trigger\" popovertarget=\"morph-popover\" title=\"Effects (FX)\" aria-label=\"Effects (FX)\">{}<span class=\"morph-trigger-dot\" aria-hidden=\"true\"></span><span class=\"sr-only\">FX</span></button>\n\
-<button type=\"button\" class=\"density-trigger\" popovertarget=\"density-popover\" title=\"Spacing (Density)\" aria-label=\"Spacing (Density)\">{}<span class=\"sr-only\">Spacing</span></button>\n\
 <div class=\"mode-switch\" role=\"group\" aria-label=\"Page preview color mode\">\
 <label class=\"mode-opt\" for=\"sn-mode-light\" title=\"Light mode (page preview)\">{}<span class=\"sr-only\">Light</span></label>\
 <label class=\"mode-opt\" for=\"sn-mode-auto\" title=\"Follow system theme\">{}<span class=\"sr-only\">System</span></label>\
@@ -378,16 +377,15 @@ fn page_shell_with_meta(
 <span class=\"morph-cap morph-cap--f4\">F4 Layered unlocks frosted glass cards, Display-P3 accents, and a finite 280 ms settle pass.</span>\n\
 <span class=\"morph-cap morph-cap--f5\">F5 Optical unlocks specular glass, HDR/P3 highlights, radiant auras, and full visual fidelity.</span>\n\
 </p>\n\
-<a class=\"morph-pop-link\" href=\"{}\">Morph Fidelity Showcase &rarr;</a>\n\
-</div>\n\
-<div id=\"density-popover\" class=\"density-popover\" popover=\"auto\" aria-label=\"Spacing density\">\n\
-<div class=\"pop-head\"><strong>Spacing (Density)</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"density-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
+<div class=\"morph-density-row\">\n\
+<div class=\"density-head\"><strong>Spacing (Density)</strong></div>\n\
 <div class=\"density-slider\" role=\"group\" aria-label=\"Spacing density\">\
 <label class=\"density-opt\" for=\"density-compact\" title=\"Compact spacing\">Compact</label>\
 <label class=\"density-opt\" for=\"density-normal\" title=\"Normal spacing\">Normal</label>\
 <label class=\"density-opt\" for=\"density-comfortable\" title=\"Comfortable spacing\">Comfortable</label>\
 </div>\n\
-<p class=\"morph-caption\">Adjust card padding, grid gaps, and vertical section rhythm across all pages.</p>\n\
+</div>\n\
+<a class=\"morph-pop-link\" href=\"{}\">Morph Fidelity Showcase &rarr;</a>\n\
 </div>\n\
 <main id=\"content\"><div class=\"container\">\n<!--email_off-->\n{body_html}\n<!--/email_off-->\n</div></main>\n\
 <footer class=\"site-footer\"><!--email_off--><div class=\"footer-cols\">\
@@ -452,7 +450,6 @@ fn page_shell_with_meta(
         html_escape(ctx.version),
         html_escape(ctx.nav_maturity),
         icon("sparkles"),
-        icon("sliders"),
         icon("sun"),
         icon("sun-moon"),
         icon("moon"),

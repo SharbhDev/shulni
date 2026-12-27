@@ -317,7 +317,7 @@ a:hover { color: var(--sn-link-hover); }
 .nav-icon-btn:hover, .mobile-menu-btn:hover { border-color: var(--sn-border-strong); color: var(--sn-ink); }
 
 @media (max-width: 640px), (pointer: coarse) and (max-width: 760px) {
-  .nav-actions .morph-trigger, .nav-actions .density-trigger, .nav-actions .mode-switch, .nav-actions .cvd-toggle, .brand-link .nav-pill-hide, .status-pill.nav-pill-hide { display: none; }
+  .nav-actions .mode-switch, .nav-actions .cvd-toggle, .brand-link .nav-pill-hide, .status-pill.nav-pill-hide { display: none; }
 }
 @media (max-width: 1360px) {
   .brand-link .nav-pill-hide, .status-pill.nav-pill-hide { display: none; }
@@ -1071,19 +1071,8 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 :root:has(#morph-f3:checked) .morph-trigger-val::after { content: "F3"; }
 :root:has(#morph-f4:checked) .morph-trigger-val::after { content: "F4"; }
 :root:has(#morph-f5:checked) .morph-trigger-val::after { content: "F5"; }
-.morph-popover, .density-popover { width: min(320px, calc(100vw - 24px)); margin: 72px 12px auto auto; }
-.density-trigger {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 34px; height: 34px; padding: 0;
-  border-radius: var(--sn-r-ctrl); border: 1px solid var(--sn-border);
-  background: var(--sn-panel); color: var(--sn-prose);
-  cursor: pointer; transition: border-color 140ms ease, color 140ms ease;
-}
-.density-trigger:hover { border-color: var(--sn-accent); color: var(--sn-ink); }
-:root:has(#density-compact:checked) .density-trigger,
-:root:has(#density-comfortable:checked) .density-trigger {
-  border-color: var(--sn-accent); color: var(--sn-accent-hi);
-}
+.morph-popover { width: min(320px, calc(100vw - 24px)); margin: 72px 12px auto auto; }
+.morph-density-row { margin-top: 0.65rem; padding-top: 0.6rem; border-top: 1px solid var(--sn-border); }
 .morph-auto-row {
   display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
   margin: 0.35rem 0 0.55rem;
@@ -1284,7 +1273,6 @@ main :is(.nx-bento-card, .nx-step-pane, .nx-island-stage) {
 :root:has(#morph-f2:checked) .mobile-menu-btn,
 :root:has(#morph-f2:checked) .mode-switch,
 :root:has(#morph-f2:checked) .morph-trigger,
-:root:has(#morph-f2:checked) .density-trigger,
 :root:has(#morph-f2:checked) .cvd-toggle { height: 34px; border-radius: var(--sn-r-sm); transform: none; }
 :root:has(#morph-f2:checked) .gradient-text,
 :root:has(#morph-f2:checked) .mega-stat { background: none; -webkit-text-fill-color: currentColor; color: var(--sn-ink); }
@@ -1557,7 +1545,7 @@ th, td { padding: var(--sn-cell-pad); }
   }
 }
 @media (max-width: 640px), (pointer: coarse) {
-  .morph-trigger, .density-trigger, .nav-actions .cvd-toggle, .nav-icon-btn { min-width: 44px; min-height: 44px; width: 44px; height: 44px; }
+  .morph-trigger, .nav-actions .cvd-toggle, .nav-icon-btn { min-width: 44px; min-height: 44px; width: 44px; height: 44px; }
   .morph-auto-pill { min-height: 44px; }
   .morph-slider { height: 52px; }
   .morph-opt { min-height: 44px; min-width: 0; padding-inline: 0; }
