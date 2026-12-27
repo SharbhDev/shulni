@@ -209,7 +209,8 @@ fn page_shell_with_meta(
     }
     mobile_links.push_str(
         "<a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (ADE)</a>\
-<a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">Prangri (UI)</a>",
+<a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">Prangri (UI)</a>\
+<a href=\"https://mandrh.dev/\" rel=\"noopener noreferrer\">Mandrh (OS)</a>",
     );
     mobile_links.push_str(
         "<a href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\">GitHub Source</a>",
@@ -385,6 +386,7 @@ fn page_shell_with_meta(
 <li><a href=\"https://hub.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Hub</a></li>\
 <li><a href=\"https://market.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Marketplace</a></li>\
 <li><a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">Prangri</a></li>\
+<li><a href=\"https://mandrh.dev/\" rel=\"noopener noreferrer\">Mandrh</a></li>\
 <li>{investors_link}</li>\
 <li><a href=\"https://sharbh.dev/contain/\" rel=\"noopener noreferrer\">Attack vs. Contain</a></li>\
 <li><a href=\"https://sharbh.dev/benchmarks/\" rel=\"noopener noreferrer\">Benchmarks</a></li>\
@@ -1594,15 +1596,16 @@ fn render_home(
 </section>\n\
 <section class=\"home-band\" data-band=\"4\">\n\
 <div>\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA</div><h2>Three Repositories, Clear Boundaries</h2></div><div class=\"btn-row\"><a class=\"btn\" href=\"{}\">Wordmark Lockups</a><a class=\"btn\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh ADE {}</a></div></div>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA</div><h2>Four Repositories, Clear Boundaries (Sharbh Vyuha)</h2></div><div class=\"btn-row\"><a class=\"btn\" href=\"{}\">Wordmark Lockups</a><a class=\"btn\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh ADE {}</a></div></div>\n\
 <div class=\"home-brand-showcase\">\
 <figure class=\"media-frame\"><a href=\"{brand_href}\"><img src=\"{foundry_url}\" alt=\"Shulni Hybrid Wave 5 emerald cobra foundry sculpture\" width=\"1344\" height=\"756\" loading=\"lazy\"></a><figcaption class=\"media-caption\"><span>Emerald Foundry &middot; Hybrid Wave 5 + Cobra</span><a href=\"{brand_href}\">Brand Studio &rarr;</a></figcaption></figure>\
 <figure class=\"media-frame media-frame--lockup\"><a href=\"{lockups_href}\"><img class=\"svg-dark\" src=\"{lockup_dark_url}\" alt=\"Shulni horizontal wordmark lockup\" width=\"520\" height=\"128\" loading=\"lazy\"><img class=\"svg-light\" src=\"{lockup_light_url}\" alt=\"Shulni horizontal wordmark lockup\" width=\"520\" height=\"128\" loading=\"lazy\"></a><figcaption class=\"media-caption\"><span>Wordmark Lockup &middot; Light / Dark</span><a href=\"{lockups_href}\">Download SVG &rarr;</a></figcaption></figure>\
 </div>\n\
-<div class=\"grid grid-3\">\
+<div class=\"grid grid-2\">\
 <a class=\"card-link\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">HOST ADE &middot; sr / srx</div><h3>Sharbh</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">sharbh.dev {}</span></a>\
 <a class=\"card-link\" href=\"https://prangri.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">UI TOOLKIT &middot; pn</div><h3>Prangri</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">prangri.dev {}</span></a>\
 <div class=\"card card--active\"><div><div class=\"eyebrow\">LANGUAGE &middot; sn / .sn (You Are Here)</div><h3>Shulni</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">shulni.dev</span></div>\
+<a class=\"card-link\" href=\"https://mandrh.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">OS SUBSTRATE &middot; mn</div><h3>Mandrh</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">mandrh.dev {}</span></a>\
 </div>\n\
 </div>\n\
 {pitch_section}\
@@ -1647,6 +1650,8 @@ fn render_home(
         html_escape(&m.trinity_prangri),
         icon("arrow-right"),
         html_escape(&m.trinity_shulni),
+        html_escape(&m.trinity_mandrh),
+        icon("arrow-right"),
         nx_sections =
             render_shulni_nx_sections(data.crates.len(), drill_count, island_enabled, resolver),
         brand_href = html_escape(&resolver.href("/brand/")),
@@ -3685,8 +3690,9 @@ fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
 - [Shulni Marketplace (market.shulni.dev)](https://market.shulni.dev/)\n\
 - [Prangri (prangri.dev)](https://prangri.dev/): {}\n\
 - [Prangri Hub (hub.prangri.dev)](https://hub.prangri.dev/)\n\
-- [Prangri Marketplace (market.prangri.dev)](https://market.prangri.dev/)\n",
-        m.trinity_sharbh, m.trinity_shulni, m.trinity_prangri
+- [Prangri Marketplace (market.prangri.dev)](https://market.prangri.dev/)\n\
+- [Mandrh (mandrh.dev)](https://mandrh.dev/): {}\n",
+        m.trinity_sharbh, m.trinity_shulni, m.trinity_prangri, m.trinity_mandrh
     ));
     s.push_str("\n## Documentation\n");
     for d in &data.docs {

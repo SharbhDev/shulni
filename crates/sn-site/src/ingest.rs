@@ -132,7 +132,10 @@ pub struct MessagingConfig {
     pub trinity_sharbh: String,
     pub trinity_shulni: String,
     pub trinity_prangri: String,
+    pub trinity_mandrh: String,
 }
+
+const DEFAULT_MANDRH_BLURB: &str = "Mandrh isolates autonomous agents in hardware-verified compartments with a 12-op capability ABI, sealed Tier A/B fork_world(), zero-SSH hardened Linux UKI, and channel-bound attestation (ADR-0033).";
 
 #[derive(Debug, Clone)]
 pub struct CrateSummary {
@@ -686,6 +689,8 @@ fn parse_messaging_yaml(text: &str) -> Result<MessagingConfig, SiteError> {
         trinity_sharbh: req(&[get("trinity", "sharbh")], "trinity.sharbh")?,
         trinity_shulni: req(&[get("trinity", "shulni")], "trinity.shulni")?,
         trinity_prangri: req(&[get("trinity", "prangri")], "trinity.prangri")?,
+        trinity_mandrh: get("trinity", "mandrh")
+            .unwrap_or_else(|| DEFAULT_MANDRH_BLURB.to_owned()),
     })
 }
 

@@ -24,11 +24,19 @@
 * **Prerelease space:** `bio_x` plus a `24`-char `t.co` URL measures `118/160` at `v0.1.0-alpha.10`.
 * **Deferred channels:** `Instagram`, `Threads`, and `YouTube` wait until those accounts publish posts.
 
+## Sharbh Vyuha Ecosystem
+
+Sharbh (`sr`/`srx`, Act-1 core), Shulni (`sn`/`.sn`, systems language), Prangri (`pn`, UI toolkit), and Mandrh (`mn`, capability-isolated Agentic OS substrate per `ADR-0033`) form the four-pillar Sharbh Vyuha (`VYOO-hah`).
+
+* **Sharbh Voice Kit:** [https://github.com/SharbhDev/sharbh/blob/main/brand/VOICE.md](https://github.com/SharbhDev/sharbh/blob/main/brand/VOICE.md)
+* **Prangri Voice Kit:** [https://github.com/SharbhDev/prangri/blob/main/brand/VOICE.md](https://github.com/SharbhDev/prangri/blob/main/brand/VOICE.md)
+* **Mandrh Voice Kit:** [https://github.com/SharbhDev/mandrh/blob/main/brand/VOICE.md](https://github.com/SharbhDev/mandrh/blob/main/brand/VOICE.md)
+
 ## Pronunciation, Spelling, and Guardrails
 
-* **Pronunciation:** `SHOOL-nee` (`/ˈʃuːlniː/`).
-* **Spelling:** Write `Shulni`, not `Shulini` or `Shoolini`.
-* **Prefixes:** Keep `srx`, `sn`, and `pn` out of brand-layer copy. Follow [TRADEMARKS.md](../TRADEMARKS.md).
+* **Pronunciation:** `SHOOL-nee` (`/ˈʃuːlniː/`), `SHAHRB`, `PRAHN-gree`, `MAHN-dr`.
+* **Spelling:** Write `Sharbh`, `Shulni` (not `Shulini` or `Shoolini`), `Prangri`, and `Mandrh` (not `Mandr`, `Mandri`, or `Mandru`).
+* **Prefixes:** Keep `srx`, `sn`, `pn`, and `mn` out of brand-layer copy. Follow [TRADEMARKS.md](../TRADEMARKS.md).
 * **Author string:** Use plain ASCII `Sarvex Jatasra` in public, legal, and brand docs. Keep `Sarvex ☠ Jatasra` for Git commits only.
 * **License wording:** Short slots state `Apache-2.0.` only. Full-length slots note that `sn-base` adds `LLVM-exception` (not an LLVM backend).
 * **Origin notes:** Archival imagery rules stay in [Iconography](./ICONOGRAPHY.md) (`viewer-left`, emerald wing in `trinity-banner.jpg`).

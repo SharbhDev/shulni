@@ -158,9 +158,9 @@ Excluded tooling crates live outside the default workspace: `crates/sn-xtask`, `
 <!-- srx:sync:start:trinity_matrix -->
 | Pillar | Prefix | Role |
 | :--- | :--- | :--- |
-| [**Sharbh**](https://sharbh.dev/) | `sr` / `srx` | Sharbh runs local code agents across six native surfaces with Cedar policies and OS sandboxes. Track A stays permanently in stable Rust per ADR-0009. |
-| [**Shulni**](https://shulni.dev) | `sn` / `.sn` | Shulni compiles explicit effects and lexical arenas to strict ISO C11 and WASI 0.3. It powers Prangri UIs, constrained boards, MCUs, and local AI workflows. |
-| [**Prangri**](https://prangri.dev/) | `pn` | Prangri builds security-hardened Apache-2.0 UI in Shulni (.sn) for 512 MiB boards, mobile, tablet, desktop, web, and TV. It ships Safety Capsules behind StranglerSeam per ADR-0003. |
+| [**Sharbh**](https://sharbh.dev/) | `sr` / `srx` | Sharbh runs local code agents across six native surfaces in five monotonic Rust layers with CoW worktrees, secret-injecting srx-proxy, Cedar policies, and instant /undo rollback. |
+| [**Shulni**](https://shulni.dev) | `sn` / `.sn` | Shulni compiles explicit effects, lexical arenas, opaque secrets, and contracts to strict ISO C11 and WASI 0.3 for constrained boards, MCUs, Prangri UIs, and local AI. |
+| [**Prangri**](https://prangri.dev/) | `pn` | Prangri builds security-hardened Apache-2.0 UI in Shulni (.sn) with F0-F5 Optical adaptive fidelity, 44-state contrast audits, and Safety Capsules behind StranglerSeam. |
 <!-- srx:sync:end:trinity_matrix -->
 
 <p align="center">
@@ -204,4 +204,5 @@ Excluded tooling crates live outside the default workspace: `crates/sn-xtask`, `
 
 * **Community:** [SECURITY.md](./SECURITY.md) · [CONDUCT.md](./CONDUCT.md) · [SUPPORT.md](./SUPPORT.md) · [GOVERNANCE.md](./GOVERNANCE.md) · [MAINTAINERS.md](./MAINTAINERS.md) · [CHANGELOG.md](./CHANGELOG.md).
 * **Brand and rules:** [AGENTS.md](./AGENTS.md) · [principles/README.md](./principles/README.md) · [adr/README.md](./adr/README.md) · [brand/DESIGN.md](./brand/DESIGN.md) · [brand/VOICE.md](./brand/VOICE.md).
+* **Sharbh Vyuha (four repositories):** [Sharbh](https://sharbh.dev/) (`sr`/`srx` ADE) · [Shulni](https://shulni.dev/) (`sn`/`.sn` language) · [Prangri](https://prangri.dev/) (`pn` GUI toolkit) · [Mandrh](https://mandrh.dev/) ([GitHub](https://github.com/SharbhDev/mandrh), `mn` OS substrate, `ADR-0033`).
 * **Sharbh Trika thesis deck (informational only):** Pre-revenue and pre-incorporation at `0.0.1`. Read the deck on [sharbh.dev/investors/#labs](https://sharbh.dev/investors/#labs) or download signed release [`pitch-v0.0.1-r5`](https://github.com/SharbhDev/sharbh/releases/tag/pitch-v0.0.1-r5).
