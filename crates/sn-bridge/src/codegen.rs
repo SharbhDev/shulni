@@ -6,7 +6,7 @@ use crate::schema::{self, BridgeSeamSpec, SRX_ABI_VERSION};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -120,6 +120,7 @@ fn validate_seam_filename(name: &str) -> Result<(), String> {
         || name == "."
         || name == ".."
         || name.starts_with('-')
+        || schema::is_windows_reserved_name(name)
         || !name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
@@ -133,22 +134,49 @@ fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
     if dir.as_os_str().is_empty() {
         return Ok(());
     }
-    if let Ok(meta) = fs::symlink_metadata(dir)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
-    {
-        return Err(format!(
-            "Refusing to use symlink or non-directory '{}'.",
-            dir.display()
-        ));
+    let mut to_create: Vec<PathBuf> = Vec::new();
+    let mut cur = dir;
+    loop {
+        match fs::symlink_metadata(cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(format!(
+                        "Refusing to use symlink or non-directory '{}'.",
+                        cur.display()
+                    ));
+                }
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                to_create.push(cur.to_path_buf());
+                match cur.parent() {
+                    Some(parent) if !parent.as_os_str().is_empty() && parent != cur => {
+                        cur = parent;
+                    }
+                    _ => break,
+                }
+            }
+            Err(err) => {
+                return Err(format!("Failed inspecting '{}': {err}", cur.display()));
+            }
+        }
     }
-    fs::create_dir_all(dir).map_err(|e| format!("Failed creating '{}': {e}", dir.display()))?;
-    let meta = fs::symlink_metadata(dir)
-        .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        return Err(format!(
-            "Refusing to use symlink or non-directory '{}'.",
-            dir.display()
-        ));
+    for sub in to_create.into_iter().rev() {
+        match fs::create_dir(&sub) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(format!("Failed creating '{}': {err}", sub.display()));
+            }
+        }
+        let meta = fs::symlink_metadata(&sub)
+            .map_err(|e| format!("Failed inspecting '{}': {e}", sub.display()))?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(format!(
+                "Refusing to use symlink or non-directory '{}'.",
+                sub.display()
+            ));
+        }
     }
     Ok(())
 }
@@ -550,7 +578,6 @@ pub fn write_emitted_seam(emitted: &EmittedSeam, out_dir: &Path) -> Result<(), S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn unique_temp_dir(tag: &str) -> PathBuf {
@@ -659,6 +686,47 @@ mod tests {
                 .c11_header
                 .contains("_Static_assert(sizeof(srx_slice_t) == 16u,")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn write_emitted_seam_rejects_windows_reserved_seam_names() {
+        let dir = unique_temp_dir("win-reserved");
+        for reserved in ["nul", "CON", "aux", "prn", "com1", "LPT9"] {
+            let seam = EmittedSeam {
+                seam_name: reserved.to_owned(),
+                sn_source: "// sn\n".to_owned(),
+                c11_header: "// h\n".to_owned(),
+                rust_host_stub: "// rs\n".to_owned(),
+            };
+            assert!(
+                write_emitted_seam(&seam, &dir).is_err(),
+                "reserved seam name '{reserved}' should be rejected"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_emitted_seam_rejects_nested_symlink_ancestor_out_dir() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_temp_dir("symlink-ancestor");
+        let outside = dir.join("outside");
+        let link = dir.join("out_link");
+        fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+        symlink(&outside, &link).map_err(|e| e.to_string())?;
+        let nested_out = link.join("nested").join("deep");
+        let seam = EmittedSeam {
+            seam_name: "demo_seam".to_owned(),
+            sn_source: "// sn\n".to_owned(),
+            c11_header: "// h\n".to_owned(),
+            rust_host_stub: "// rs\n".to_owned(),
+        };
+        assert!(write_emitted_seam(&seam, &nested_out).is_err());
+        assert!(!outside.join("nested").exists());
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 }
