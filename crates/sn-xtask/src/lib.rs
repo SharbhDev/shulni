@@ -29,18 +29,28 @@ const MAX_VERSION_FILE_BYTES: u64 = 64 * 1024;
 const MAX_WALK_DEPTH: usize = 64;
 const MAX_WALK_ENTRIES: usize = 32_768;
 
-const fn is_invisible_or_bidi(c: char) -> bool {
+pub(crate) const fn is_invisible_or_bidi(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
             | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
             | '\u{E0000}'..='\u{E007F}'
     )
+}
+
+pub(crate) fn is_control_or_invisible(c: char) -> bool {
+    c.is_control() || is_invisible_or_bidi(c)
 }
 
 pub(crate) fn json_escape(input: &str) -> String {
@@ -171,7 +181,7 @@ pub(crate) const fn unix_o_nonblock() -> i32 {
     }
 }
 
-fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(format!(

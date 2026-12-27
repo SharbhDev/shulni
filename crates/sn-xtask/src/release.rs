@@ -1,7 +1,7 @@
 //! Zero-dependency pure-Rust release pipeline for Shulni (`dist`, `smoke`, `assemble`, `verify`).
 
 use crate::sha256::sha256_file;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::{self, DirEntry, OpenOptions};
 use std::io::{Read, Write};
@@ -216,11 +216,11 @@ fn resolve_abs(path: &Path) -> Result<PathBuf, String> {
     Ok(cwd.join(path))
 }
 
-fn is_bidi_control(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-    )
+fn validate_path_arg(raw: &str, flag: &str) -> Result<PathBuf, String> {
+    if raw.is_empty() || raw.chars().any(crate::is_control_or_invisible) {
+        return Err(format!("Invalid {flag} path value."));
+    }
+    resolve_abs(Path::new(raw))
 }
 
 fn validate_version(version: &str) -> Result<(), String> {
@@ -377,8 +377,9 @@ fn cmd_dist(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let version = crate::read_version(repo_root)?;
     validate_version(&version)?;
     let mut triples: Vec<String> = Vec::new();
-    let mut profile = "dist".to_owned();
-    let mut out_dir = repo_root.join("dist").join(format!("v{version}"));
+    let mut seen_triples: BTreeSet<String> = BTreeSet::new();
+    let mut profile: Option<String> = None;
+    let mut out_dir_opt: Option<PathBuf> = None;
     let mut dry_run = false;
 
     let mut i = 0;
@@ -387,24 +388,41 @@ fn cmd_dist(repo_root: &Path, args: &[String]) -> Result<(), String> {
             "--triple" => {
                 let raw = next_val(args, &mut i, "--triple")?;
                 validate_triple(raw)?;
+                if !seen_triples.insert(raw.to_owned()) {
+                    return Err(format!("Duplicate --triple '{raw}'."));
+                }
                 triples.push(raw.to_owned());
             }
             "--profile" => {
+                if profile.is_some() {
+                    return Err("Duplicate --profile flag.".to_owned());
+                }
                 let raw = next_val(args, &mut i, "--profile")?;
                 if !matches!(raw, "dist" | "release") {
                     return Err(format!("Invalid --profile '{raw}'. Use dist or release."));
                 }
-                profile = raw.to_owned();
+                profile = Some(raw.to_owned());
             }
             "--out" => {
+                if out_dir_opt.is_some() {
+                    return Err("Duplicate --out flag.".to_owned());
+                }
                 let raw = next_val(args, &mut i, "--out")?;
-                out_dir = resolve_abs(Path::new(raw))?;
+                out_dir_opt = Some(validate_path_arg(raw, "--out")?);
             }
-            "--dry-run" => dry_run = true,
+            "--dry-run" => {
+                if dry_run {
+                    return Err("Duplicate --dry-run flag.".to_owned());
+                }
+                dry_run = true;
+            }
             other => return Err(format!("Unknown release dist argument '{other}'.")),
         }
         i += 1;
     }
+
+    let profile = profile.unwrap_or_else(|| "dist".to_owned());
+    let out_dir = out_dir_opt.unwrap_or_else(|| repo_root.join("dist").join(format!("v{version}")));
 
     if triples.is_empty() {
         triples.push(host_triple());
@@ -505,6 +523,23 @@ fn cmd_dist(repo_root: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_archive_entry_path(raw: &str) -> Result<(), String> {
+    let entry = raw.trim();
+    if entry.is_empty() {
+        return Ok(());
+    }
+    if entry.chars().any(crate::is_control_or_invisible) {
+        return Err("Unsafe control or invisible character in archive path.".to_owned());
+    }
+    if entry.starts_with('/') || entry.starts_with('\\') || entry.contains(':') {
+        return Err(format!("Unsafe absolute or drive archive path: '{entry}'"));
+    }
+    if entry.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err(format!("Unsafe parent traversal in archive: '{entry}'"));
+    }
+    Ok(())
+}
+
 fn validate_tar_entries(archive: &Path) -> Result<(), String> {
     let out = Command::new("tar")
         .arg("-tzf")
@@ -516,16 +551,7 @@ fn validate_tar_entries(archive: &Path) -> Result<(), String> {
     }
     let listing = String::from_utf8_lossy(&out.stdout);
     for raw in listing.lines() {
-        let entry = raw.trim();
-        if entry.is_empty() {
-            continue;
-        }
-        if entry.starts_with('/') || entry.starts_with('\\') {
-            return Err(format!("Unsafe absolute archive path: '{entry}'"));
-        }
-        if entry.split(['/', '\\']).any(|seg| seg == "..") {
-            return Err(format!("Unsafe parent traversal in archive: '{entry}'"));
-        }
+        validate_archive_entry_path(raw)?;
     }
     Ok(())
 }
@@ -536,11 +562,13 @@ fn cmd_smoke(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--archive" => {
-                archive = Some(resolve_abs(Path::new(next_val(
-                    args,
-                    &mut i,
+                if archive.is_some() {
+                    return Err("Duplicate --archive flag.".to_owned());
+                }
+                archive = Some(validate_path_arg(
+                    next_val(args, &mut i, "--archive")?,
                     "--archive",
-                )?))?);
+                )?);
             }
             other => return Err(format!("Unknown release smoke argument '{other}'.")),
         }
@@ -601,8 +629,11 @@ fn cmd_smoke(args: &[String]) -> Result<(), String> {
         };
         for bin in RELEASE_BINS {
             let p = bin_path(bin);
-            if !p.is_file() {
-                return Err(format!("Smoke archive missing binary '{}'.", p.display()));
+            if !is_real_file(&p) {
+                return Err(format!(
+                    "Smoke archive missing regular binary '{}'.",
+                    p.display()
+                ));
             }
         }
         let stdlib = if is_zip {
@@ -610,8 +641,8 @@ fn cmd_smoke(args: &[String]) -> Result<(), String> {
         } else {
             extract.join("share/shulni/stdlib")
         };
-        if !stdlib.is_dir() {
-            return Err("Smoke archive missing stdlib directory.".to_owned());
+        if !is_real_dir(&stdlib) {
+            return Err("Smoke archive missing regular stdlib directory.".to_owned());
         }
 
         run_cmd(
@@ -835,17 +866,21 @@ fn render_feed_json(
         if idx > 0 {
             items.push_str(",\n");
         }
+        let url = dl_url(version, &a.name);
         items.push_str(&format!(
             "    {{\"name\": \"{}\", \"target\": \"{}\", \"bytes\": {}, \"sha256\": \"{}\", \"url\": \"{}\"}}",
-            a.name,
-            a.target,
+            crate::json_escape(&a.name),
+            crate::json_escape(&a.target),
             a.bytes,
-            a.sha256,
-            dl_url(version, &a.name)
+            crate::json_escape(&a.sha256),
+            crate::json_escape(&url)
         ));
     }
     format!(
-        "{{\n  \"schema_version\": 1,\n  \"project\": \"shulni\",\n  \"version\": \"{version}\",\n  \"channel\": \"{channel}\",\n  \"published_at\": \"{published_at}\",\n  \"artifacts\": [\n{items}\n  ]\n}}\n"
+        "{{\n  \"schema_version\": 1,\n  \"project\": \"shulni\",\n  \"version\": \"{}\",\n  \"channel\": \"{}\",\n  \"published_at\": \"{}\",\n  \"artifacts\": [\n{items}\n  ]\n}}\n",
+        crate::json_escape(version),
+        crate::json_escape(channel),
+        crate::json_escape(published_at),
     )
 }
 
@@ -888,7 +923,7 @@ fn b64_val(b: u8) -> Option<u32> {
     }
 }
 
-/// Pure-Rust RFC 4648 base64 decoder.
+/// Pure-Rust RFC 4648 canonical base64 decoder.
 pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
     let bytes = input.as_bytes();
     if !bytes.len().is_multiple_of(4) {
@@ -901,6 +936,12 @@ pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
         let c1 = b64_val(bytes[i + 1]).ok_or("Invalid base64 char.")?;
         let p2 = bytes[i + 2] == b'=';
         let p3 = bytes[i + 3] == b'=';
+        if p2 && !p3 {
+            return Err("Invalid base64 padding.".to_owned());
+        }
+        if (p2 || p3) && i + 4 != bytes.len() {
+            return Err("Unexpected non-terminal base64 padding.".to_owned());
+        }
         let c2 = if p2 {
             0
         } else {
@@ -911,6 +952,9 @@ pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
         } else {
             b64_val(bytes[i + 3]).ok_or("Invalid base64 char.")?
         };
+        if (p2 && (c1 & 0x0F) != 0) || (!p2 && p3 && (c2 & 0x03) != 0) {
+            return Err("Non-canonical base64 padding bits.".to_owned());
+        }
         let n = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
         out.push(((n >> 16) & 0xFF) as u8);
         if !p2 {
@@ -946,12 +990,15 @@ pub fn render_cyclonedx_1_6_sbom(version: &str, artifacts: &BTreeMap<String, Art
     for a in artifacts.values() {
         comps.push_str(",\n");
         comps.push_str(&format!(
-            "    {{\"type\": \"file\", \"name\": \"{}\", \"version\": \"{version}\", \"hashes\": [{{\"alg\": \"SHA-256\", \"content\": \"{}\"}}]}}",
-            a.name, a.sha256
+            "    {{\"type\": \"file\", \"name\": \"{}\", \"version\": \"{}\", \"hashes\": [{{\"alg\": \"SHA-256\", \"content\": \"{}\"}}]}}",
+            crate::json_escape(&a.name),
+            crate::json_escape(version),
+            crate::json_escape(&a.sha256)
         ));
     }
+    let esc_version = crate::json_escape(version);
     format!(
-        "{{\n  \"bomFormat\": \"CycloneDX\",\n  \"specVersion\": \"1.6\",\n  \"version\": 1,\n  \"metadata\": {{\n    \"component\": {{\n      \"type\": \"application\",\n      \"name\": \"shulni\",\n      \"version\": \"{version}\",\n      \"licenses\": [{{\"license\": {{\"id\": \"Apache-2.0\"}}}}]\n    }}\n  }},\n  \"components\": [\n{comps}\n  ]\n}}\n"
+        "{{\n  \"bomFormat\": \"CycloneDX\",\n  \"specVersion\": \"1.6\",\n  \"version\": 1,\n  \"metadata\": {{\n    \"component\": {{\n      \"type\": \"application\",\n      \"name\": \"shulni\",\n      \"version\": \"{esc_version}\",\n      \"licenses\": [{{\"license\": {{\"id\": \"Apache-2.0\"}}}}]\n    }}\n  }},\n  \"components\": [\n{comps}\n  ]\n}}\n"
     )
 }
 
@@ -963,11 +1010,14 @@ pub fn render_dsse_intoto_provenance(version: &str, subjects: &[(&str, &str)]) -
             subj_json.push(',');
         }
         subj_json.push_str(&format!(
-            "{{\"name\":\"{name}\",\"digest\":{{\"sha256\":\"{sha256}\"}}}}"
+            "{{\"name\":\"{}\",\"digest\":{{\"sha256\":\"{}\"}}}}",
+            crate::json_escape(name),
+            crate::json_escape(sha256)
         ));
     }
     let statement = format!(
-        "{{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[{subj_json}],\"predicateType\":\"https://slsa.dev/provenance/v1\",\"predicate\":{{\"buildDefinition\":{{\"buildType\":\"https://shulni.dev/release/v1\",\"externalParameters\":{{\"repository\":\"{REPO_URL}\",\"version\":\"{version}\"}}}}}}}}"
+        "{{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[{subj_json}],\"predicateType\":\"https://slsa.dev/provenance/v1\",\"predicate\":{{\"buildDefinition\":{{\"buildType\":\"https://shulni.dev/release/v1\",\"externalParameters\":{{\"repository\":\"{REPO_URL}\",\"version\":\"{}\"}}}}}}}}",
+        crate::json_escape(version)
     );
     let payload_b64 = base64_encode(statement.as_bytes());
     format!(
@@ -977,7 +1027,7 @@ pub fn render_dsse_intoto_provenance(version: &str, subjects: &[(&str, &str)]) -
 
 fn verify_dsse_envelope(raw: &str, expected_digests: &[String]) -> Result<(), String> {
     let line = raw.trim();
-    if !line.contains("\"payloadType\":\"application/vnd.in-toto+json\"") {
+    if line.contains('\n') || !line.contains("\"payloadType\":\"application/vnd.in-toto+json\"") {
         return Err("DSSE envelope missing in-toto payloadType.".to_owned());
     }
     let marker = "\"payload\":\"";
@@ -987,6 +1037,9 @@ fn verify_dsse_envelope(raw: &str, expected_digests: &[String]) -> Result<(), St
         + marker.len();
     let tail = line.get(start..).ok_or("Truncated DSSE payload.")?;
     let end = tail.find('"').ok_or("Unterminated DSSE payload string.")?;
+    if tail[end + 1..].contains(marker) {
+        return Err("DSSE envelope contains duplicate payload field.".to_owned());
+    }
     let decoded = base64_decode(&tail[..end])?;
     let stmt =
         std::str::from_utf8(&decoded).map_err(|e| format!("Invalid UTF-8 DSSE statement: {e}"))?;
@@ -994,7 +1047,8 @@ fn verify_dsse_envelope(raw: &str, expected_digests: &[String]) -> Result<(), St
         return Err("DSSE statement missing in-toto v1 _type.".to_owned());
     }
     for digest in expected_digests {
-        if !stmt.contains(digest) {
+        let needle = format!("\"sha256\":\"{digest}\"");
+        if !stmt.contains(&needle) {
             return Err(format!(
                 "DSSE provenance missing subject digest '{digest}'."
             ));
@@ -1037,7 +1091,7 @@ fn write_sha256sums(out_dir: &Path) -> Result<(), String> {
 
 fn ensure_regular_safe(path: &Path, label: &str) -> Result<(), String> {
     let s = path.to_string_lossy();
-    if s.starts_with('-') || s.chars().any(|c| c.is_control() || is_bidi_control(c)) {
+    if s.starts_with('-') || s.chars().any(crate::is_control_or_invisible) {
         return Err(format!("Unsafe {label} path."));
     }
     let meta = fs::symlink_metadata(path)
@@ -1060,15 +1114,24 @@ fn write_file_mkp(path: &Path, content: &str) -> Result<(), String> {
 fn cmd_assemble(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let version = crate::read_version(repo_root)?;
     validate_version(&version)?;
-    let mut out_dir = repo_root.join("dist").join(format!("v{version}"));
+    let mut out_dir_opt: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--out" => out_dir = resolve_abs(Path::new(next_val(args, &mut i, "--out")?))?,
+            "--out" => {
+                if out_dir_opt.is_some() {
+                    return Err("Duplicate --out flag.".to_owned());
+                }
+                out_dir_opt = Some(validate_path_arg(
+                    next_val(args, &mut i, "--out")?,
+                    "--out",
+                )?);
+            }
             other => return Err(format!("Unknown release assemble argument '{other}'.")),
         }
         i += 1;
     }
+    let out_dir = out_dir_opt.unwrap_or_else(|| repo_root.join("dist").join(format!("v{version}")));
     assemble_dir(&version, &out_dir)
 }
 
@@ -1137,25 +1200,41 @@ pub fn assemble_dir(version: &str, out_dir: &Path) -> Result<(), String> {
 }
 
 fn cmd_verify(args: &[String]) -> Result<(), String> {
-    let mut out_dir = PathBuf::from("dist");
+    let mut out_dir_opt: Option<PathBuf> = None;
     let mut signers: Option<PathBuf> = None;
     let mut principal: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--out" => out_dir = resolve_abs(Path::new(next_val(args, &mut i, "--out")?))?,
-            "--signers" => {
-                signers = Some(resolve_abs(Path::new(next_val(
-                    args,
-                    &mut i,
-                    "--signers",
-                )?))?)
+            "--out" => {
+                if out_dir_opt.is_some() {
+                    return Err("Duplicate --out flag.".to_owned());
+                }
+                out_dir_opt = Some(validate_path_arg(
+                    next_val(args, &mut i, "--out")?,
+                    "--out",
+                )?);
             }
-            "--principal" => principal = Some(next_val(args, &mut i, "--principal")?.to_owned()),
+            "--signers" => {
+                if signers.is_some() {
+                    return Err("Duplicate --signers flag.".to_owned());
+                }
+                signers = Some(validate_path_arg(
+                    next_val(args, &mut i, "--signers")?,
+                    "--signers",
+                )?);
+            }
+            "--principal" => {
+                if principal.is_some() {
+                    return Err("Duplicate --principal flag.".to_owned());
+                }
+                principal = Some(next_val(args, &mut i, "--principal")?.to_owned());
+            }
             other => return Err(format!("Unknown release verify argument '{other}'.")),
         }
         i += 1;
     }
+    let out_dir = out_dir_opt.unwrap_or_else(|| PathBuf::from("dist"));
     let sign_pair = match (signers.as_deref(), principal.as_deref()) {
         (Some(s), Some(p)) => Some((s, p)),
         (None, None) => None,
@@ -1174,6 +1253,7 @@ pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usiz
     let text = read_regular_utf8_capped(&sums_path, MAX_RELEASE_META_BYTES)
         .map_err(|e| format!("Cannot read {}: {e}", sums_path.display()))?;
     let mut count = 0usize;
+    let mut seen_names = BTreeSet::new();
     let mut archive_digests = Vec::new();
     let mut cdx_names = Vec::new();
     let mut dsse_names = Vec::new();
@@ -1191,6 +1271,13 @@ pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usiz
         if !is_safe_artifact_filename(name) {
             return Err(format!(
                 "Unsafe artifact filename '{}' on line {}",
+                name,
+                idx + 1
+            ));
+        }
+        if !seen_names.insert(name.to_owned()) {
+            return Err(format!(
+                "Duplicate artifact filename '{}' on line {}",
                 name,
                 idx + 1
             ));
@@ -1234,7 +1321,7 @@ pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usiz
             || principal.starts_with('-')
             || principal
                 .chars()
-                .any(|c| c.is_whitespace() || c.is_control() || is_bidi_control(c))
+                .any(|c| c.is_whitespace() || crate::is_control_or_invisible(c))
         {
             return Err("Invalid signing principal.".to_owned());
         }
@@ -1399,5 +1486,65 @@ mod tests {
             assert!(verify_dir(&dir, None).is_err());
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn base64_decode_enforces_rfc4648_canonical_padding_and_feed_escapes_json() {
+        assert_eq!(base64_decode("QQ=="), Ok(b"A".to_vec()));
+        assert_eq!(base64_decode("QUI="), Ok(b"AB".to_vec()));
+        // Mid-string padding, invalid =X padding, and non-zero trailing pad bits must fail.
+        assert!(base64_decode("QQ==QQ==").is_err());
+        assert!(base64_decode("QQ=A").is_err());
+        assert!(base64_decode("QR==").is_err());
+        assert!(base64_decode("QUJ=").is_err());
+
+        let feed = render_feed_json(
+            "0.1.0",
+            "stable",
+            "2026\"inject\n\u{202E}",
+            &BTreeMap::new(),
+        );
+        assert!(feed.contains("\"published_at\": \"2026\\\"inject\\n\\u202e\""));
+        assert!(!feed.contains('\u{202E}'));
+
+        assert!(validate_archive_entry_path("bin/srx-sn").is_ok());
+        assert!(validate_archive_entry_path("C:evil.exe").is_err());
+        assert!(validate_archive_entry_path("bin/bad\x1b").is_err());
+        assert!(validate_archive_entry_path("bin/bad\u{202E}").is_err());
+        assert!(validate_archive_entry_path("../escape").is_err());
+    }
+
+    #[test]
+    fn verify_dir_rejects_duplicate_sha256sums_and_dsse_rejects_duplicate_payload() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = env::temp_dir().join(format!(
+            "sn-xtask-rel-dup-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(&dir).is_ok());
+
+        let zero_sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        assert!(fs::write(dir.join("a.bin"), b"").is_ok());
+        assert!(
+            fs::write(
+                dir.join("SHA256SUMS"),
+                format!("{zero_sha}  a.bin\n{zero_sha}  a.bin\n")
+            )
+            .is_ok()
+        );
+        let err = verify_dir(&dir, None).err().unwrap_or_default();
+        assert!(err.contains("Duplicate artifact filename"), "got: {err}");
+        let _ = fs::remove_dir_all(&dir);
+
+        let dup_dsse = "{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"e30=\",\"payload\":\"e30=\"}\n";
+        assert!(verify_dsse_envelope(dup_dsse, &[]).is_err());
+
+        let args = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(cmd_smoke(&args(&["--archive", "a", "--archive", "b"])).is_err());
+        assert!(cmd_smoke(&args(&["--archive", ""])).is_err());
+        assert!(cmd_verify(&args(&["--out", "a", "--out", "b"])).is_err());
+        assert!(cmd_verify(&args(&["--principal", "a", "--principal", "b"])).is_err());
     }
 }
