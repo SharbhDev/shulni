@@ -689,8 +689,7 @@ fn parse_messaging_yaml(text: &str) -> Result<MessagingConfig, SiteError> {
         trinity_sharbh: req(&[get("trinity", "sharbh")], "trinity.sharbh")?,
         trinity_shulni: req(&[get("trinity", "shulni")], "trinity.shulni")?,
         trinity_prangri: req(&[get("trinity", "prangri")], "trinity.prangri")?,
-        trinity_mandrh: get("trinity", "mandrh")
-            .unwrap_or_else(|| DEFAULT_MANDRH_BLURB.to_owned()),
+        trinity_mandrh: get("trinity", "mandrh").unwrap_or_else(|| DEFAULT_MANDRH_BLURB.to_owned()),
     })
 }
 

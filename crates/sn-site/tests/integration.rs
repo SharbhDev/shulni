@@ -734,8 +734,8 @@ fn search_directory_covers_docs_crates_gates_and_g2_with_zero_js() -> Result<(),
         .map_err(|e| e.to_string())?;
     assert!(cookbook.contains("emit-c11"));
     assert!(!cookbook.contains("diataxis: howto"));
-    let katas = fs::read_to_string(out.join("learn/katas/index.html"))
-        .map_err(|e| e.to_string())?;
+    let katas =
+        fs::read_to_string(out.join("learn/katas/index.html")).map_err(|e| e.to_string())?;
     assert!(katas.contains("01-effect-leak"));
     assert!(katas.contains("not an OS security sandbox"));
     let manifest_json =
