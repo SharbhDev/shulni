@@ -5,7 +5,7 @@
 * **Version:** `0.0.1`
 * **Status:** Active
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Design System](./DESIGN.md) | [Iconography](./ICONOGRAPHY.md) | [Social Kit](./social/README.md) | [Trademark Policy](../TRADEMARKS.md) | [Upstream Voice Kit](https://github.com/SharbhDev/sharbh/blob/main/brand/VOICE.md)
+* **References:** [Design System](./DESIGN.md) | [Iconography](./ICONOGRAPHY.md) | [Social Kit](./social/README.md) | [Trademark Policy](../TRADEMARKS.md) | [Upstream Voice Kit](https://github.com/SharbhDev/sharbh/blob/main/brand/VOICE.md) | [LinkedIn Presence](https://github.com/SharbhDev/sharbh/blob/main/design/linkedin.md)
 
 > **License precedence:** All first-party `Shulni` code uses `Apache-2.0` per [LICENSE](../LICENSE). `crates/sn-base` adds `Apache-2.0 WITH LLVM-exception`. This rule overrides any outdated `MIT` label in other docs.
 
@@ -17,12 +17,18 @@
 | `slogan_readme` | `60` | `Register A` | `Explicit systems code with zero hidden state.` |
 | `og_description` | `155` | `Register A` | `Shulni (.sn) compiles explicit effects and lexical arenas to ISO C11 and WASI 0.3 for constrained boards, MCUs, Prangri UIs, and local AI.` |
 | `bio_x` | `160` weighted | `Register A` | `Shulni (.sn) compiles explicit effects and lexical arenas to ISO C11 and WASI 0.3 for constrained boards, MCUs, Prangri UIs, and local AI.` |
-| `bio_linkedin_co` | `120` | `Register A` | `Systems and UI language with explicit effects, lexical arenas, and ISO C11 plus WASI 0.3 output. Apache-2.0.` |
-| `bio_linkedin_about` | `250` words | `Register A` | `Shulni is a systems language with explicit effects, lexical arenas, and strict ISO C11 output for small devices. It omits manual lifetime annotations and macros so developers and local models edit short modules with clear effect rules. Core crates use Apache-2.0. The sn-base standard library adds LLVM-exception (it does not imply an LLVM backend). Status (v0.0.1): The bootstrap compiler and language specifications are published in SharbhDev/shulni.` |
+| `bio_linkedin_co` | `120` | `Register A (deferred until G0 and G2 pass)` | `Systems and UI language with explicit effects, lexical arenas, and ISO C11 plus WASI 0.3 output. Apache-2.0.` |
+| `bio_linkedin_about` | `250` words | `Register A (deferred until G0 and G2 pass)` | `Shulni is a systems language with explicit effects, lexical arenas, and strict ISO C11 output for small devices. It omits manual lifetime annotations and macros so developers and local models edit short modules with clear effect rules. Core crates use Apache-2.0. The sn-base standard library adds LLVM-exception (it does not imply an LLVM backend). Status (v0.0.1): The bootstrap compiler and language specifications are published in SharbhDev/shulni.` |
 | `bio_github` | `350` | `Register A` | `Shulni (.sn) compiles explicit effects and lexical arenas to ISO C11 and WASI 0.3 for constrained boards, MCUs, Prangri UIs, and local AI. Apache-2.0.` |
 
 * **Prerelease space:** `bio_x` plus a `24`-char `t.co` URL measures `118/160` at `v0.1.0-alpha.10`.
-* **Deferred channels:** `Instagram`, `Threads`, and `YouTube` wait until those accounts publish posts.
+* **Deferred channels:** `Instagram`, `Threads`, `YouTube`, and dedicated LinkedIn Showcase and Product Pages wait until `G0` and `G2` pass (`ADR-0009`).
+
+## LinkedIn `M0` Posture
+
+* **Umbrella `M0` presence:** At `v0.0.1`, `Shulni` appears inside the `SharbhDev` Company Page (`/company/sharbhdev`) `About` section and pinned overview post in `90/10` Sharbh-first framing.
+* **Expansion gate:** Dedicated `Shulni` LinkedIn Showcase and Product Pages stay deferred until stop-loss gates `G0` and `G2` pass (`ADR-0009`). On a stop-loss pause, update `SharbhDev` `Slot B` status text and note `Prangri` coupling (`ADR-0003`).
+* **Zone-1, assets, and policy boundary:** Use plain-English `"Sharbh ecosystem"` (keep `Sharbh Vyuha` in Zone-2 per `ADR-0033`), default `Register A` geometric marks, plain ASCII `Sarvex Jatasra`, and technical content only (no investor links or Lead Gen forms at `M0`).
 
 ## Sharbh Vyuha Ecosystem
 
