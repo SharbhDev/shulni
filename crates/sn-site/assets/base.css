@@ -145,11 +145,11 @@ body {
   background-size: 56px 56px;
 }
 .page-backdrop::before {
-  content: ""; position: absolute; inset: -10% -10% auto -10%; height: 640px; opacity: 0.48;
+  content: ""; position: absolute; inset: 0; opacity: 0.42;
   background:
-    radial-gradient(ellipse 56% 52% at 50% 0%, var(--sn-aura-1), transparent 72%),
-    radial-gradient(ellipse 38% 42% at 20% 10%, var(--sn-aura-2), transparent 72%),
-    radial-gradient(ellipse 38% 42% at 80% 10%, var(--sn-aura-2), transparent 72%);
+    radial-gradient(ellipse 64% 48% at 50% 0%, var(--sn-aura-1), transparent 72%),
+    radial-gradient(ellipse 40% 44% at 18% 36%, var(--sn-aura-2), transparent 72%),
+    radial-gradient(ellipse 40% 44% at 82% 68%, var(--sn-aura-2), transparent 72%);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -424,8 +424,8 @@ strong { color: var(--sn-ink); }
 .btn:hover .arrow-glide, .card-link:hover .arrow-glide { transform: translateX(4px); }
 
 /* Hero & Orbital Beam */
-.hero-band { position: relative; isolation: isolate; }
-.hero-bg { position: absolute; inset: -1.5rem -1rem -0.5rem; z-index: -1; pointer-events: none; background: var(--sn-bg); border-radius: var(--sn-r-lg); }
+.hero-band { position: relative; }
+.hero-bg { position: fixed; inset: 0; z-index: -1; pointer-events: none; background: var(--sn-bg); border-radius: 0; }
 .hero-bg::before {
   content: ""; position: absolute; inset: 0; border-radius: inherit;
   background-position: center top; background-size: cover; background-repeat: no-repeat;
@@ -434,8 +434,8 @@ strong { color: var(--sn-ink); }
 .hero-bg::after {
   content: ""; position: absolute; inset: 0; border-radius: inherit;
   background:
-    radial-gradient(ellipse 68% 62% at 50% 34%, color-mix(in srgb, var(--sn-bg) 82%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 92%, transparent) 68%, var(--sn-bg) 100%),
-    linear-gradient(to bottom, color-mix(in srgb, var(--sn-bg) 35%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 70%, transparent) 62%, var(--sn-bg) 100%);
+    radial-gradient(ellipse 76% 68% at 50% 28%, color-mix(in srgb, var(--sn-bg) 72%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 82%, transparent) 68%, color-mix(in srgb, var(--sn-bg) 92%, transparent) 100%),
+    linear-gradient(to bottom, color-mix(in srgb, var(--sn-bg) 24%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 48%, transparent) 65%, color-mix(in srgb, var(--sn-bg) 72%, transparent) 100%);
 }
 @media (prefers-color-scheme: light) {
   :root:has(#sn-mode-auto:checked) .hero-bg::before,
@@ -443,15 +443,15 @@ strong { color: var(--sn-ink); }
   :root:has(#sn-mode-auto:checked) .hero-bg::after,
   :root:not(:has(.theme-radio)) .hero-bg::after {
     background:
-      radial-gradient(ellipse 74% 60% at 50% 24%, transparent 0%, color-mix(in srgb, var(--sn-bg) 32%, transparent) 66%, var(--sn-bg) 100%),
-      linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--sn-bg) 22%, transparent) 60%, var(--sn-bg) 98%);
+      radial-gradient(ellipse 80% 72% at 50% 28%, transparent 0%, color-mix(in srgb, var(--sn-bg) 24%, transparent) 72%, color-mix(in srgb, var(--sn-bg) 45%, transparent) 100%),
+      linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--sn-bg) 18%, transparent) 70%, color-mix(in srgb, var(--sn-bg) 38%, transparent) 100%);
   }
 }
 :root:has(#sn-mode-light:checked) .hero-bg::before { background-image: url("brand/hero-light.svg"); opacity: 0.9; }
 :root:has(#sn-mode-light:checked) .hero-bg::after {
   background:
-    radial-gradient(ellipse 74% 60% at 50% 24%, transparent 0%, color-mix(in srgb, var(--sn-bg) 32%, transparent) 66%, var(--sn-bg) 100%),
-    linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--sn-bg) 22%, transparent) 60%, var(--sn-bg) 98%);
+    radial-gradient(ellipse 80% 72% at 50% 28%, transparent 0%, color-mix(in srgb, var(--sn-bg) 24%, transparent) 72%, color-mix(in srgb, var(--sn-bg) 45%, transparent) 100%),
+    linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--sn-bg) 18%, transparent) 70%, color-mix(in srgb, var(--sn-bg) 38%, transparent) 100%);
 }
 @media (min-width: 720px) and (prefers-color-scheme: dark) {
   :root:not(:has(#sn-mode-light:checked)) .hero-bg::before { background-image: url("brand/foundry-hero.jpg"); opacity: 0.22; }
