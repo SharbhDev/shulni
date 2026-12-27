@@ -1,15 +1,16 @@
 //! Multi-pass WebGL2 command buffer encoder batching draws by `MeshId`.
 
+use crate::core::bowl::BowlGame;
 use crate::core::breaker::BreakerGame;
 use crate::core::match3::Match3Game;
 use crate::core::math::{Mat4, TICK_US};
 use crate::core::mesh::{MeshData, build_all_meshes};
 use crate::core::protocol::{
     CMD_FRAME_CAP, CMD_INIT_CAP, CmdOp, FLAGSHIP_ABI_VERSION, FLAGSHIP_MAGIC, FlagshipHeader,
-    GAME_ID_BREAKER, GAME_ID_DRIFT, GAME_ID_GOLF, GAME_ID_METRO, GAME_ID_PINBALL, GAME_ID_POOL,
-    GAME_ID_STAR, GAME_ID_TOWER, GAME_ID_VAULT, HEADER_SIZE, InputState, MAX_AUDIO_EVENTS,
-    MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST, OPT_REDUCED_MOTION, OPT_RESTART,
-    RC_INVALID_GAME, RC_OK, RC_OVERFLOW, push_f32, push_mat4, push_u32,
+    GAME_ID_BOWL, GAME_ID_BREAKER, GAME_ID_DRIFT, GAME_ID_GOLF, GAME_ID_METRO, GAME_ID_PINBALL,
+    GAME_ID_POOL, GAME_ID_STAR, GAME_ID_TOWER, GAME_ID_VAULT, HEADER_SIZE, InputState,
+    MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST, OPT_REDUCED_MOTION,
+    OPT_RESTART, RC_INVALID_GAME, RC_OK, RC_OVERFLOW, push_f32, push_mat4, push_u32,
 };
 
 const ALL_INIT_OPT_FLAGS: u32 = OPT_CVD_SAFE | OPT_HIGH_CONTRAST | OPT_REDUCED_MOTION;
@@ -36,6 +37,7 @@ enum ActiveGame<W: WorldPack> {
     Star(Box<StarGame<W>>),
     Golf(Box<GolfGame<W>>),
     Pool(Box<PoolGame<W>>),
+    Bowl(Box<BowlGame<W>>),
 }
 
 impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
@@ -50,6 +52,7 @@ impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
             Self::Star(g) => g.tick(dt_s, input, audio),
             Self::Golf(g) => g.tick(dt_s, input, audio),
             Self::Pool(g) => g.tick(dt_s, input, audio),
+            Self::Bowl(g) => g.tick(dt_s, input, audio),
         }
     }
 
@@ -64,6 +67,7 @@ impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
             Self::Star(g) => g.build_scene(frame),
             Self::Golf(g) => g.build_scene(frame),
             Self::Pool(g) => g.build_scene(frame),
+            Self::Bowl(g) => g.build_scene(frame),
         }
     }
 
@@ -78,6 +82,7 @@ impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
             Self::Star(g) => g.hud(),
             Self::Golf(g) => g.hud(),
             Self::Pool(g) => g.hud(),
+            Self::Bowl(g) => g.hud(),
         }
     }
 
@@ -92,6 +97,7 @@ impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
             Self::Star(g) => g.header_flags(),
             Self::Golf(g) => g.header_flags(),
             Self::Pool(g) => g.header_flags(),
+            Self::Bowl(g) => g.header_flags(),
         }
     }
 }
@@ -137,6 +143,9 @@ impl<W: WorldPack> FlagshipEngine<W> {
             }
             GAME_ID_POOL => {
                 ActiveGame::Pool(Box::new(PoolGame::new(world, utc_day, 0, safe_flags)))
+            }
+            GAME_ID_BOWL => {
+                ActiveGame::Bowl(Box::new(BowlGame::new(world, utc_day, 0, safe_flags)))
             }
             _ => return Err(RC_INVALID_GAME),
         };
@@ -412,8 +421,8 @@ mod tests {
     use super::*;
     use crate::core::protocol::{AudioCue, IN_LEFT};
     use crate::core::sim::{
-        BreakerMutator, DriftMutator, GolfMutator, Match3Mutator, PinballMutator, PoolMutator,
-        RunnerMutator, StarMutator, TowerMutator, WorldPack,
+        BowlMutator, BreakerMutator, DriftMutator, GolfMutator, Match3Mutator, PinballMutator,
+        PoolMutator, RunnerMutator, StarMutator, TowerMutator, WorldPack,
     };
 
     #[derive(Clone, Copy)]
@@ -447,6 +456,9 @@ mod tests {
         fn pool_title(self) -> &'static str {
             "TEST"
         }
+        fn bowl_title(self) -> &'static str {
+            "TEST"
+        }
         fn runner_mutator(self) -> RunnerMutator {
             RunnerMutator::SwitchTracks
         }
@@ -473,6 +485,9 @@ mod tests {
         }
         fn pool_mutator(self) -> PoolMutator {
             PoolMutator::LaserSight
+        }
+        fn bowl_mutator(self) -> BowlMutator {
+            BowlMutator::LaserPin
         }
         fn runner_bg_fog(self) -> [f32; 3] {
             [0.1; 3]
@@ -538,6 +553,9 @@ mod tests {
             "start"
         }
         fn pool_caption_start(self) -> &'static str {
+            "start"
+        }
+        fn bowl_caption_start(self) -> &'static str {
             "start"
         }
         fn runner_easter_egg_label(self) -> &'static str {

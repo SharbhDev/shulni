@@ -1,0 +1,651 @@
+//! Pure-Rust 3D Ten-Pin Bowling (`gid = 10`) across the Sharbh Trinity.
+
+use crate::core::math::{Mat4, Vec3, format_utc_day};
+use crate::core::protocol::{
+    AudioCue, HDR_FLAG_BOARD_ACTIVE, HDR_FLAG_GAME_OVER, HDR_FLAG_IS_MATCH3,
+    HDR_FLAG_MAGNET_ACTIVE, HDR_FLAG_REDUCED_MOTION, HDR_FLAG_VICTORY, IN_BOARD, IN_JUMP, IN_LEFT,
+    IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState, MeshId, OPT_CVD_SAFE,
+    OPT_REDUCED_MOTION, OPT_RESTART,
+};
+use crate::core::scene::{HudSnapshot, InstanceDraw, ParticleDraw, RefractiveGemDraw, SceneFrame};
+use crate::core::sim::{BowlMutator, FlagshipGame, WorldPack};
+use core::f32::consts::FRAC_PI_2;
+
+type Spark = ([f32; 3], [f32; 3], f32, [f32; 3]);
+
+const LANE_HW: f32 = 1.65;
+const GUTTER_X: f32 = 1.98;
+const BALL_R: f32 = 0.24;
+const PIN_R: f32 = 0.13;
+const START_Z: f32 = 8.4;
+const HEADPIN_Z: f32 = -8.6;
+const END_Z: f32 = -12.6;
+const MAX_PARTICLES: usize = 48;
+
+#[derive(Debug, Clone, Copy)]
+struct Pin {
+    x: f32,
+    z: f32,
+    vx: f32,
+    vz: f32,
+    tilt: f32,
+    vtilt: f32,
+    standing: bool,
+    counted: bool,
+}
+
+pub struct BowlGame<W: WorldPack> {
+    world: W,
+    utc_day: u32,
+    oil_pattern: u8,
+    cvd_safe: bool,
+    reduced_motion: bool,
+    pins: [Pin; 10],
+    bx: f32,
+    bz: f32,
+    vx: f32,
+    vz: f32,
+    rolling: bool,
+    in_gutter: bool,
+    aim_x: f32,
+    spin: f32,
+    power: f32,
+    mutator_on: bool,
+    rolls: [u8; 21],
+    roll_n: usize,
+    frame_idx: u8,
+    ball_in_frame: u8,
+    bonus_score: i64,
+    roll_pins: u8,
+    settle_t: f32,
+    last_ptr: (f32, f32),
+    flash_t: f32,
+    time_s: f32,
+    game_over: bool,
+    victory: bool,
+    caption: &'static str,
+    particles: Vec<Spark>,
+}
+
+fn rack_pins() -> [Pin; 10] {
+    let mut pins = [Pin {
+        x: 0.0,
+        z: 0.0,
+        vx: 0.0,
+        vz: 0.0,
+        tilt: 0.0,
+        vtilt: 0.0,
+        standing: true,
+        counted: false,
+    }; 10];
+    let dx = 0.68_f32;
+    let dz = 0.60_f32;
+    let mut i = 0usize;
+    for row in 0..4 {
+        for col in 0..=row {
+            pins[i].x = ((col as f32) - (row as f32) * 0.5) * dx;
+            pins[i].z = HEADPIN_Z - (row as f32) * dz;
+            i += 1;
+        }
+    }
+    pins
+}
+
+pub fn tenpin_score(rolls: &[u8; 21], roll_n: usize) -> i64 {
+    let mut total = 0_i64;
+    let mut i = 0usize;
+    for _ in 0..10 {
+        if i >= roll_n {
+            break;
+        }
+        let r0 = i64::from(rolls[i]);
+        if r0 == 10 {
+            let b1 = rolls.get(i + 1).copied().unwrap_or(0);
+            let b2 = rolls.get(i + 2).copied().unwrap_or(0);
+            total += 10 + i64::from(b1) + i64::from(b2);
+            i += 1;
+        } else {
+            let r1 = i64::from(rolls.get(i + 1).copied().unwrap_or(0));
+            if r0 + r1 == 10 {
+                let b = rolls.get(i + 2).copied().unwrap_or(0);
+                total += 10 + i64::from(b);
+            } else {
+                total += r0 + r1;
+            }
+            i += 2;
+        }
+    }
+    total
+}
+
+impl<W: WorldPack> BowlGame<W> {
+    pub fn new(world: W, utc_day: u32, oil_pattern: u8, flags: u32) -> Self {
+        let mut g = Self {
+            world,
+            utc_day,
+            oil_pattern: oil_pattern % 3,
+            cvd_safe: (flags & OPT_CVD_SAFE) != 0,
+            reduced_motion: (flags & OPT_REDUCED_MOTION) != 0,
+            pins: rack_pins(),
+            bx: 0.0,
+            bz: START_Z,
+            vx: 0.0,
+            vz: 0.0,
+            rolling: false,
+            in_gutter: false,
+            aim_x: 0.0,
+            spin: 0.0,
+            power: 0.78,
+            mutator_on: true,
+            rolls: [0; 21],
+            roll_n: 0,
+            frame_idx: 0,
+            ball_in_frame: 0,
+            bonus_score: 0,
+            roll_pins: 0,
+            settle_t: 0.0,
+            last_ptr: (0.0, 0.0),
+            flash_t: 0.0,
+            time_s: 0.0,
+            game_over: false,
+            victory: false,
+            caption: world.bowl_caption_start(),
+            particles: Vec::with_capacity(MAX_PARTICLES),
+        };
+        g.bx = g.aim_x;
+        g
+    }
+
+    pub fn aim_x(&self) -> f32 {
+        self.aim_x
+    }
+
+    pub fn ball_z(&self) -> f32 {
+        self.bz
+    }
+
+    pub fn standing_pins(&self) -> u8 {
+        self.pins.iter().filter(|p| p.standing).count() as u8
+    }
+
+    pub fn score(&self) -> i64 {
+        tenpin_score(&self.rolls, self.roll_n) + self.bonus_score
+    }
+
+    pub fn roll_now(&mut self, audio: &mut Vec<u8>) {
+        if self.rolling || self.victory || self.game_over {
+            return;
+        }
+        self.bx = self.aim_x;
+        self.bz = START_Z;
+        let speed = 11.5 + self.power * 7.5;
+        self.vx = -self.spin * 0.45;
+        self.vz = -speed;
+        self.rolling = true;
+        self.in_gutter = false;
+        self.roll_pins = 0;
+        self.settle_t = 0.0;
+        audio.push(AudioCue::LaneShift as u8);
+    }
+
+    fn spawn_sparks(&mut self, x: f32, z: f32, rgb: [f32; 3], n: usize) {
+        if self.reduced_motion {
+            return;
+        }
+        for i in 0..n {
+            if self.particles.len() >= MAX_PARTICLES {
+                break;
+            }
+            let a = (i as f32) * 1.15 + self.time_s * 3.0;
+            self.particles.push((
+                [x, 0.36, z],
+                [a.cos() * 2.8, 2.4 + (i % 3) as f32 * 0.8, a.sin() * 2.8],
+                0.38,
+                rgb,
+            ));
+        }
+    }
+
+    fn finish_roll(&mut self, audio: &mut Vec<u8>) {
+        let knocked = self.roll_pins.min(10);
+        if self.roll_n < 21 {
+            self.rolls[self.roll_n] = knocked;
+            self.roll_n += 1;
+        }
+        self.rolling = false;
+        let standing = self.standing_pins();
+        if self.frame_idx < 9 {
+            if self.ball_in_frame == 0 && knocked == 10 {
+                self.bonus_score += match self.world.bowl_mutator() {
+                    BowlMutator::LaserPin if self.mutator_on => 25,
+                    BowlMutator::HeavyStrike => 50,
+                    BowlMutator::RefractSplit => 30,
+                    _ => 0,
+                };
+                self.frame_idx += 1;
+                self.pins = rack_pins();
+                self.caption = "STRIKE! Full pin rack reset.";
+                self.flash_t = 0.55;
+                audio.push(AudioCue::StageClear as u8);
+            } else if self.ball_in_frame == 0 {
+                self.ball_in_frame = 1;
+                self.caption = if standing == 0 {
+                    "Spare line clear!"
+                } else {
+                    "Second ball: pick up the spare."
+                };
+                self.pins
+                    .iter_mut()
+                    .filter(|p| !p.standing)
+                    .for_each(|p| p.counted = true);
+            } else {
+                self.frame_idx += 1;
+                self.ball_in_frame = 0;
+                self.caption = if standing == 0 {
+                    audio.push(AudioCue::SpecialBlast as u8);
+                    "SPARE! Clean rack bonus active."
+                } else {
+                    "Next frame ready."
+                };
+                self.pins = rack_pins();
+            }
+        } else {
+            let f10_done = (self.ball_in_frame == 1 && self.rolls[self.roll_n - 2] + knocked < 10)
+                || self.ball_in_frame >= 2;
+            if f10_done {
+                self.victory = true;
+                self.caption = "10 frames complete! Press Next Stage or R.";
+                audio.push(AudioCue::StageClear as u8);
+            } else {
+                self.ball_in_frame += 1;
+                if standing == 0 {
+                    self.pins = rack_pins();
+                    self.caption = "Frame 10 bonus roll! Full rack.";
+                } else {
+                    self.pins
+                        .iter_mut()
+                        .filter(|p| !p.standing)
+                        .for_each(|p| p.counted = true);
+                    self.caption = "Frame 10 roll continues.";
+                }
+            }
+        }
+        self.bx = self.aim_x;
+        self.bz = START_Z;
+        self.vx = 0.0;
+        self.vz = 0.0;
+    }
+
+    fn step_physics(&mut self, dt: f32, audio: &mut Vec<u8>) {
+        if self.in_gutter {
+            self.bx += ((if self.bx < 0.0 { -GUTTER_X } else { GUTTER_X }) - self.bx) * 10.0 * dt;
+            self.vx = 0.0;
+        } else {
+            let pattern_hook = match self.oil_pattern {
+                0 => 2.1,
+                1 => 2.9,
+                _ => 1.5,
+            };
+            let hook_mul = if self.world.bowl_mutator() == BowlMutator::RefractSplit {
+                1.22
+            } else {
+                1.0
+            };
+            self.vx += self.spin * pattern_hook * hook_mul * dt;
+            self.vx *= 1.0 - (0.35 * dt);
+        }
+        self.bx += self.vx * dt;
+        self.bz += self.vz * dt;
+        self.vz *= 1.0 - (0.04 * dt);
+
+        if !self.in_gutter && self.bz > HEADPIN_Z - 1.5 && self.bx.abs() > LANE_HW - BALL_R * 0.4 {
+            self.in_gutter = true;
+            self.caption = "Gutter ball! Adjust aim or hook.";
+            audio.push(AudioCue::Stumble as u8);
+        }
+
+        let mass_boost = if self.world.bowl_mutator() == BowlMutator::HeavyStrike && self.mutator_on
+        {
+            1.22
+        } else {
+            1.0
+        };
+        let min_bp = BALL_R + PIN_R;
+        if !self.in_gutter {
+            let mut hit_sparks: Vec<(f32, f32)> = Vec::new();
+            for p in &mut self.pins {
+                if !p.standing {
+                    continue;
+                }
+                let dx = p.x - self.bx;
+                let dz = p.z - self.bz;
+                let dist = dx.hypot(dz);
+                if dist < min_bp {
+                    let nx = if dist > 1e-4 { dx / dist } else { 0.0 };
+                    let nz = if dist > 1e-4 { dz / dist } else { -1.0 };
+                    p.standing = false;
+                    p.vx += (nx * 5.2 + self.vx * 0.6) * mass_boost;
+                    p.vz += (nz * 6.8 + self.vz * 0.72) * mass_boost;
+                    p.vtilt = 8.5 * mass_boost;
+                    self.vx -= nx * 0.35;
+                    self.roll_pins += 1;
+                    hit_sparks.push((p.x, p.z));
+                }
+            }
+            if !hit_sparks.is_empty() {
+                audio.push(AudioCue::GemMatch as u8);
+                let col = self.world.runner_courier_visor();
+                for (hx, hz) in hit_sparks {
+                    self.spawn_sparks(hx, hz, col, 4);
+                }
+            }
+        }
+
+        // Pin-to-pin domino scatter (single fixed pass, zero allocation).
+        let min_pp = PIN_R * 2.55;
+        let snap = self.pins;
+        let magnet = self.world.bowl_mutator() == BowlMutator::RefractSplit && self.mutator_on;
+        for i in 0..10 {
+            if !self.pins[i].standing {
+                continue;
+            }
+            for (j, other) in snap.iter().enumerate() {
+                if i == j || other.standing || other.counted {
+                    continue;
+                }
+                let dx = self.pins[i].x - other.x;
+                let dz = self.pins[i].z - other.z;
+                let dist = dx.hypot(dz);
+                let reach = if magnet { min_pp * 1.28 } else { min_pp };
+                if dist < reach && other.vx.hypot(other.vz) > 1.2 {
+                    self.pins[i].standing = false;
+                    self.pins[i].vx = other.vx * 0.72 + dx * 2.8;
+                    self.pins[i].vz = other.vz * 0.72 + dz * 2.8;
+                    self.pins[i].vtilt = 7.2;
+                    self.roll_pins += 1;
+                    break;
+                }
+            }
+        }
+
+        for p in &mut self.pins {
+            if !p.standing && !p.counted {
+                p.x += p.vx * dt;
+                p.z += p.vz * dt;
+                p.vx *= 1.0 - (2.4 * dt).min(0.9);
+                p.vz *= 1.0 - (2.4 * dt).min(0.9);
+                p.tilt = (p.tilt + p.vtilt * dt).min(FRAC_PI_2);
+            }
+        }
+
+        if self.bz <= END_Z {
+            self.settle_t += dt;
+            if self.settle_t >= 0.45 {
+                self.finish_roll(audio);
+            }
+        }
+    }
+}
+
+impl<W: WorldPack> FlagshipGame for BowlGame<W> {
+    fn tick(&mut self, dt_s: f32, input: InputState, audio: &mut Vec<u8>) {
+        if (input.options & OPT_RESTART) != 0 {
+            *self = Self::new(
+                self.world,
+                self.utc_day,
+                self.oil_pattern,
+                input.options & (OPT_CVD_SAFE | OPT_REDUCED_MOTION),
+            );
+            return;
+        }
+        if (input.actions & IN_STAGE_NEXT) != 0 && self.victory {
+            *self = Self::new(
+                self.world,
+                self.utc_day,
+                self.oil_pattern + 1,
+                input.options & (OPT_CVD_SAFE | OPT_REDUCED_MOTION),
+            );
+            return;
+        }
+        self.cvd_safe = (input.options & OPT_CVD_SAFE) != 0;
+        self.reduced_motion = (input.options & OPT_REDUCED_MOTION) != 0;
+        let dt = dt_s.clamp(0.0, 0.05);
+        self.time_s += dt;
+        self.flash_t = (self.flash_t - dt).max(0.0);
+
+        if (input.actions & IN_BOARD) != 0 {
+            self.mutator_on = !self.mutator_on;
+            audio.push(AudioCue::BoardOn as u8);
+        }
+        if !self.rolling && !self.victory && !self.game_over {
+            let step = 1.65 * dt.max(0.016);
+            if (input.actions & IN_LEFT) != 0 {
+                self.aim_x = (self.aim_x - step).clamp(-1.45, 1.45);
+                self.spin = (self.spin - 0.9 * dt.max(0.016)).clamp(-1.0, 1.0);
+            }
+            if (input.actions & IN_RIGHT) != 0 {
+                self.aim_x = (self.aim_x + step).clamp(-1.45, 1.45);
+                self.spin = (self.spin + 0.9 * dt.max(0.016)).clamp(-1.0, 1.0);
+            }
+            if (input.actions & IN_JUMP) != 0 {
+                self.power = (self.power + 0.48 * dt.max(0.016)).clamp(0.45, 1.0);
+            }
+            if (input.actions & IN_ROLL) != 0 {
+                self.power = (self.power - 0.48 * dt.max(0.016)).clamp(0.45, 1.0);
+            }
+            let ptr = (input.ptr_x, input.ptr_y);
+            if (ptr.0 - self.last_ptr.0).abs() > 0.005 || (ptr.1 - self.last_ptr.1).abs() > 0.005 {
+                self.aim_x = (ptr.0 * 1.45).clamp(-1.45, 1.45);
+                self.spin = ptr.1.clamp(-1.0, 1.0);
+                self.last_ptr = ptr;
+            }
+            self.bx = self.aim_x;
+            if (input.actions & IN_SWAP) != 0 {
+                self.roll_now(audio);
+            }
+        } else if self.rolling {
+            self.step_physics(dt, audio);
+        }
+
+        self.particles.retain_mut(|p| {
+            p.0[0] += p.1[0] * dt;
+            p.0[1] = (p.0[1] + p.1[1] * dt).max(0.05);
+            p.0[2] += p.1[2] * dt;
+            p.1[1] -= 7.5 * dt;
+            p.2 -= dt;
+            p.2 > 0.0
+        });
+    }
+
+    fn build_scene(&self, frame: &mut SceneFrame) {
+        let accent = self.world.runner_courier_visor();
+        let lane_rgb = match self.world.bowl_mutator() {
+            BowlMutator::LaserPin => [0.68, 0.50, 0.28],
+            BowlMutator::HeavyStrike => [0.58, 0.36, 0.22],
+            BowlMutator::RefractSplit => [0.36, 0.52, 0.68],
+        };
+        let ball_rgb = match self.world.bowl_mutator() {
+            BowlMutator::LaserPin => [0.12, 0.84, 0.96],
+            BowlMutator::HeavyStrike => [0.96, 0.42, 0.14],
+            BowlMutator::RefractSplit => [0.76, 0.36, 0.98],
+        };
+        frame.clear();
+        frame.time_s = self.time_s;
+        let cam_z = if self.rolling {
+            (self.bz + 9.2).clamp(-1.0, 14.5)
+        } else {
+            14.5
+        };
+        frame.camera.eye = Vec3::new(self.bx * 0.22, 4.9, cam_z);
+        frame.camera.target = Vec3::new(0.0, 0.2, HEADPIN_Z + 1.4);
+        frame.camera.fov_y_rad = 0.62;
+        frame.fog_color = self.world.runner_bg_fog();
+        frame.fog_density = 0.012;
+        frame.light_dir = Vec3::new(-0.26, 0.88, 0.42).normalize();
+        frame.light_color = self.world.runner_light();
+        frame.puddle_strength = 0.42;
+        frame.light_vp = Mat4::ortho(-5.0, 5.0, -14.0, 14.0, 0.5, 34.0).mul(Mat4::look_at(
+            Vec3::new(-4.0, 14.0, 4.0),
+            Vec3::new(0.0, 0.0, -2.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ));
+        frame.post_fx.is_match3 = true;
+        frame.post_fx.reduced_motion = self.reduced_motion;
+        frame.post_fx.flash_intensity = if self.reduced_motion {
+            0.0
+        } else {
+            self.flash_t * 0.25
+        };
+
+        // Main lane slab and dark gutters.
+        frame.instances.push(InstanceDraw::new(
+            MeshId::Slab,
+            Mat4::trs([0.0, -0.05, -2.0], [LANE_HW * 2.0 / 9.6, 1.0, 22.8 / 8.4]),
+            lane_rgb,
+            0.08,
+        ));
+        for s in [-1.0_f32, 1.0_f32] {
+            frame.instances.push(InstanceDraw::new(
+                MeshId::Rail,
+                Mat4::trs([s * GUTTER_X, 0.04, -2.0], [1.4, 1.1, 22.8 / 4.2]),
+                [0.10, 0.12, 0.16],
+                0.05,
+            ));
+            frame.instances.push(InstanceDraw::new(
+                MeshId::Rail,
+                Mat4::trs([s * (GUTTER_X + 0.34), 0.18, -2.0], [0.7, 1.8, 22.8 / 4.2]),
+                accent,
+                0.24,
+            ));
+        }
+
+        // Laser/guide dots along the lane.
+        let show_guide = !self.rolling
+            && (self.mutator_on || self.world.bowl_mutator() == BowlMutator::LaserPin);
+        if show_guide {
+            for i in 1..=7 {
+                let t = (i as f32) / 8.0;
+                let gx = self.aim_x + self.spin * t * 1.1;
+                let gz = START_Z - t * (START_Z - HEADPIN_Z);
+                frame.instances.push(InstanceDraw::new(
+                    MeshId::Orb,
+                    Mat4::trs([gx.clamp(-1.55, 1.55), 0.06, gz], [0.09, 0.04, 0.09]),
+                    accent,
+                    0.96,
+                ));
+            }
+        }
+
+        // Bowling ball.
+        frame.instances.push(InstanceDraw::new(
+            MeshId::Orb,
+            Mat4::trs([self.bx, BALL_R + 0.01, self.bz], [BALL_R; 3]),
+            ball_rgb,
+            0.48,
+        ));
+
+        // 10 pins + refractive headpin beacon.
+        for p in &self.pins {
+            if p.counted {
+                continue;
+            }
+            let pin_rgb = if self.cvd_safe {
+                [0.98, 0.94, 0.86]
+            } else {
+                [0.96, 0.96, 0.98]
+            };
+            frame.instances.push(InstanceDraw::new(
+                MeshId::CapsuleLimb,
+                Mat4::trrs([p.x, 0.38, p.z], 0.0, p.tilt, 0.0, [0.18, 0.56, 0.18]),
+                pin_rgb,
+                0.22,
+            ));
+        }
+        frame.refractive.push(RefractiveGemDraw::new(
+            MeshId::CutDiamond,
+            Mat4::trrs(
+                [0.0, 1.55, HEADPIN_Z - 1.2],
+                self.time_s,
+                0.0,
+                0.0,
+                [0.36; 3],
+            ),
+            accent,
+            0.96,
+        ));
+
+        for p in &self.particles {
+            frame.particles.push(ParticleDraw {
+                pos: Vec3::new(p.0[0], p.0[1], p.0[2]),
+                scale: 0.08 * (p.2 / 0.38).clamp(0.25, 1.0),
+                rgb: p.3,
+                emissive: 0.96,
+            });
+        }
+    }
+
+    fn hud(&self) -> HudSnapshot {
+        HudSnapshot {
+            title: self.world.bowl_title(),
+            date_utc: format_utc_day(self.utc_day),
+            score: self.score(),
+            metric_a_label: "Frame",
+            metric_a: i64::from(self.frame_idx + 1),
+            metric_b_label: "Pins",
+            metric_b: i64::from(self.standing_pins()),
+            status: self.caption,
+            game_over: self.game_over,
+            victory: self.victory,
+            board_active: self.mutator_on,
+            magnet_active: self.rolling,
+            share_line: format!(
+                "{} {} | Score {} | Frame {}/10 | Pins {}",
+                self.world.bowl_title(),
+                format_utc_day(self.utc_day),
+                self.score(),
+                self.frame_idx + 1,
+                self.standing_pins()
+            ),
+        }
+    }
+
+    fn header_flags(&self) -> u32 {
+        let mut f = HDR_FLAG_IS_MATCH3;
+        if self.game_over {
+            f |= HDR_FLAG_GAME_OVER;
+        }
+        if self.victory {
+            f |= HDR_FLAG_VICTORY;
+        }
+        if self.reduced_motion {
+            f |= HDR_FLAG_REDUCED_MOTION;
+        }
+        if self.mutator_on {
+            f |= HDR_FLAG_BOARD_ACTIVE;
+        }
+        if self.rolling {
+            f |= HDR_FLAG_MAGNET_ACTIVE;
+        }
+        f
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tenpin_score;
+
+    #[test]
+    fn perfect_game_and_spare_scoring_match_tenpin_rules() {
+        let mut perfect = [0u8; 21];
+        for slot in perfect.iter_mut().take(12) {
+            *slot = 10;
+        }
+        assert_eq!(tenpin_score(&perfect, 12), 300);
+
+        let mut spares = [0u8; 21];
+        for slot in spares.iter_mut() {
+            *slot = 5;
+        }
+        assert_eq!(tenpin_score(&spares, 21), 150);
+    }
+}

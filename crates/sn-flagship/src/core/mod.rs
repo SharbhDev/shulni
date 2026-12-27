@@ -1,5 +1,6 @@
 //! Byte-identical engine core synced across Trinity repositories.
 
+pub mod bowl;
 pub mod breaker;
 pub mod drift;
 pub mod golf;
