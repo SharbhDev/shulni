@@ -49,7 +49,7 @@ fn read_dir_bounded(dir: &Path) -> Result<Vec<fs::DirEntry>, SiteError> {
 pub const BASE_CSS: &str = include_str!("../assets/base.css");
 pub const NX_CSS: &str = include_str!("../assets/nx.css");
 pub const PREFS_JS_REL: &str = "assets/prefs.js";
-pub const PREFS_JS: &str = "(()=>{try{const s=localStorage,g=[[\"sn-morph\",\"sn_morph\"],[\"sn-mode\",\"sn_theme\"],[\"sn-density\",\"sn_density\"]];g.forEach(([n,k])=>{const v=s.getItem(k),e=v&&document.getElementById(v);if(e&&e.name===n)e.checked=true;});const c=document.getElementById(\"sn-cvd\");if(c&&s.getItem(\"sn_vision\")===\"1\")c.checked=true;document.addEventListener(\"change\",ev=>{const t=ev.target;if(!t||!t.id)return;for(const[n,k]of g){if(t.name===n&&t.checked){s.setItem(k,t.id);return;}}if(t.id===\"sn-cvd\")s.setItem(\"sn_vision\",t.checked?\"1\":\"0\");});}catch(_){}})();";
+pub const PREFS_JS: &str = "(()=>{try{const s=localStorage,g=[[\"sn-morph\",\"sn_morph\"],[\"sn-mode\",\"sn_theme_v2\"],[\"sn-density\",\"sn_density\"]];g.forEach(([n,k])=>{const v=s.getItem(k),e=v&&document.getElementById(v);if(e&&e.name===n)e.checked=true;});const c=document.getElementById(\"sn-cvd\");if(c&&s.getItem(\"sn_vision\")===\"1\")c.checked=true;document.addEventListener(\"change\",ev=>{const t=ev.target;if(!t||!t.id)return;for(const[n,k]of g){if(t.name===n&&t.checked){s.setItem(k,t.id);return;}}if(t.id===\"sn-cvd\")s.setItem(\"sn_vision\",t.checked?\"1\":\"0\");});}catch(_){}})();";
 
 /// Returns the deterministic SHA-256 SRI hash for `assets/prefs.js`.
 pub fn prefs_js_sri() -> String {
@@ -883,6 +883,7 @@ pub const ICON_NAMES: &[&str] = &[
     "sparkles",
     "sliders",
     "sun",
+    "monitor",
     "moon",
     "sun-moon",
     "github",
@@ -897,6 +898,30 @@ pub fn icon(name: &str) -> &'static str {
     use std::sync::OnceLock;
 
     const FALLBACK: &str = r#"<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="12" cy="12" r="9"/></svg>"#;
+    match name {
+        "sparkles" => {
+            return r#"<svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3L14.2 9.8L21 12L14.2 14.2L12 21L9.8 14.2L3 12L9.8 9.8Z"/></svg>"#;
+        }
+        "sliders" => {
+            return r#"<svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6H20M4 12H20M4 18H20"/><circle cx="9" cy="6" r="2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="2" fill="currentColor" stroke="none"/><circle cx="11" cy="18" r="2" fill="currentColor" stroke="none"/></svg>"#;
+        }
+        "sun" => {
+            return r#"<svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3V5M12 19V21M3 12H5M19 12H21M5.6 5.6L7 7M17 17L18.4 18.4M5.6 18.4L7 17M17 7L18.4 5.6"/></svg>"#;
+        }
+        "monitor" => {
+            return r#"<svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20H16M12 16V20"/></svg>"#;
+        }
+        "moon" => {
+            return r#"<svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4A6.5 6.5 0 0 0 20 14.5Z"/></svg>"#;
+        }
+        "eye" => {
+            return r#"<svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12C4.5 7.5 8 5.5 12 5.5C16 5.5 19.5 7.5 22 12C19.5 16.5 16 18.5 12 18.5C8 18.5 4.5 16.5 2 12Z"/><circle cx="12" cy="12" r="2.75"/></svg>"#;
+        }
+        "github" => {
+            return r#"<svg class="icon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.79 23.4c.6.11.82-.26.82-.58v-2.03c-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.33-1.76-1.33-1.76-1.09-.74.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.66-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.63-5.48 5.92.43.37.81 1.1.81 2.22v3.29c0 .32.22.7.83.58A12 12 0 0 0 12 .5Z"/></svg>"#;
+        }
+        _ => {}
+    }
     static CACHE: OnceLock<HashMap<&'static str, String>> = OnceLock::new();
 
     let cache = CACHE.get_or_init(|| {

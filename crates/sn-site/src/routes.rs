@@ -446,17 +446,17 @@ fn page_shell_with_meta(
         html_escape(&ctx.resolver.asset("apple-touch-icon.png")),
         html_escape(&ctx.resolver.asset("site.css")),
         html_escape(&ctx.resolver.href("/")),
-        html_escape(&ctx.resolver.asset("brand/icon.jpg")),
+        html_escape(&ctx.resolver.asset("brand/mark.svg")),
         html_escape(ctx.version),
         html_escape(ctx.nav_maturity),
         icon("sparkles"),
         icon("sun"),
-        icon("sun-moon"),
+        icon("monitor"),
         icon("moon"),
         icon("eye"),
         icon("github"),
         icon("sun"),
-        icon("sun-moon"),
+        icon("monitor"),
         icon("moon"),
         icon("eye"),
         html_escape(&ctx.resolver.href("/showcase/")),
@@ -544,7 +544,7 @@ pub fn emit_site(
         .chrome
         .get("bg_canvas")
         .map(|c| c.to_hex())
-        .unwrap_or_else(|| "#ECFDF5".to_owned());
+        .unwrap_or_else(|| "#F7FAF8".to_owned());
 
     let ctx = ShellCtx {
         target,
@@ -1604,8 +1604,8 @@ fn render_home(
         "<section class=\"home-band hero-band\" data-band=\"1\">\n\
 <div class=\"hero-bg\" aria-hidden=\"true\"></div>\n\
 <div class=\"hero-center\">\n\
-<img class=\"hero-mark\" src=\"{}\" alt=\"Shulni Hybrid Wave 5 + Cobra emblem\" width=\"76\" height=\"76\">\n\
-<div class=\"hero-pills\"><span class=\"eyebrow\">{}</span><span class=\"status-pill status-pill--info\"><span class=\"beacon-dot\"></span>v{} &middot; {}</span></div>\n\
+<img class=\"hero-mark\" src=\"{}\" alt=\"Shulni Hybrid Wave 5 + Cobra emblem\" width=\"64\" height=\"64\">\n\
+<div class=\"hero-badge\"><span class=\"beacon-dot\"></span><span>SHULNI</span><span class=\"hero-sep\" aria-hidden=\"true\">&middot;</span><span>SYSTEMS &amp; UI LANGUAGE</span><span class=\"hero-sep\" aria-hidden=\"true\">&middot;</span><span>v{}</span><span class=\"hero-sep\" aria-hidden=\"true\">&middot;</span><span>{}</span></div>\n\
 <h1 class=\"gradient-text\">{}</h1>\n\
 <p class=\"lead\">{}</p>\n\
 <div class=\"btn-row\">\
@@ -1773,8 +1773,7 @@ fn render_home(
 <span class=\"cli-line\"><span class=\"cli-cmd\">cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn &amp;&amp; cargo run -p srx-sn -- fix --json crates/srx-sn/probes/blood/main.sn</span></span>\n\
 <span class=\"cli-line\"><span class=\"cli-cmd\">cargo xtask verify stdlib --summary &amp;&amp; cargo xtask site check</span></span></code></pre></div>\
 </div></section>\n",
-        html_escape(&resolver.asset("brand/icon.jpg")),
-        html_escape(&m.hero_eyebrow),
+        html_escape(&resolver.asset("brand/mark.svg")),
         html_escape(&data.version),
         html_escape(&m.maturity),
         html_escape(&m.hero_h1),

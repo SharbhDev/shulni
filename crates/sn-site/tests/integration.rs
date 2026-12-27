@@ -153,9 +153,9 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     );
     assert!(
         home_html.contains(
-            "<meta name=\"theme-color\" media=\"(prefers-color-scheme: light)\" content=\"#ECFDF5\">"
+            "<meta name=\"theme-color\" media=\"(prefers-color-scheme: light)\" content=\"#F7FAF8\">"
         ),
-        "index.html missing light emerald theme-color meta tag"
+        "index.html missing light neutral theme-color meta tag"
     );
     assert!(
         home_html.contains("id=\"sn-mode-auto\" checked"),
@@ -312,7 +312,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     let sitemap_xml = fs::read_to_string(out.join("sitemap.xml")).map_err(|e| e.to_string())?;
     assert!(sitemap_xml.contains("<lastmod>"));
     let prefs_js = fs::read_to_string(out.join("assets/prefs.js")).map_err(|e| e.to_string())?;
-    for key in ["sn_morph", "sn_theme", "sn_density", "sn_vision"] {
+    for key in ["sn_morph", "sn_theme_v2", "sn_density", "sn_vision"] {
         assert!(prefs_js.contains(key), "prefs.js missing {key}");
     }
     assert!(!prefs_js.contains("srx_"));
