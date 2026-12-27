@@ -109,15 +109,15 @@ jobs:
           ref: main
           path: .sharbh-fonts
           sparse-checkout: |
-            crates/srx-font
-            crates/srx-brand
+            tools/srx-font
+            tools/srx-brand
             crates/srx-icons
 
       - name: Build Sharbh Nerd Font web subsets
-        run: cargo run --release --manifest-path .sharbh-fonts/crates/srx-font/Cargo.toml -- web-subset --out-dir target/web-fonts
+        run: cargo run --release --manifest-path .sharbh-fonts/tools/srx-font/Cargo.toml -- web-subset --out-dir target/web-fonts
 
       - name: Verify Shulni brand manifest and derived assets
-        run: cargo run --release --manifest-path .sharbh-fonts/crates/srx-brand/Cargo.toml -- check --pillar shulni --repo .
+        run: cargo run --release --manifest-path .sharbh-fonts/tools/srx-brand/Cargo.toml -- check --pillar shulni --repo .
 
       - name: Build Shulni website (shulni.dev)
         env:
