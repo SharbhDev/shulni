@@ -3059,7 +3059,7 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
     let tier_label = match slug {
         "citadel" => "TRIKA TD TRIAD",
         "piston" => "TRIKA PINBALL TRIAD",
-        _ => "TIER-2 FLAGSHIP",
+        _ => "3D LAB",
     };
     format!(
         "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / <a href=\"{}\">Learn</a> / {title}</p>\n\
@@ -3105,9 +3105,9 @@ fn render_learn_hub(
         )
     };
     let flagship_cards = format!(
-        "<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TIER-2 FLAGSHIP &middot; RUNNER</div><h3>FOUNDRY RAIL</h3><p class=\"muted\">3-lane WebGL2 PBR endless runner with thermal updrafts, swinging crane ladles, and 12-bone rig.</p></div><span class=\"card-foot\">Open FOUNDRY RAIL {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TIER-2 FLAGSHIP &middot; MATCH-3 (8x8)</div><h3>ALLOY CRUCIBLE</h3><p class=\"muted\">Refractive 8x8 WebGL2 PBR match-3 with brass conveyor row, falling alloy ingots, and special combo chains.</p></div><span class=\"card-foot\">Open ALLOY CRUCIBLE {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TIER-2 FLAGSHIP &middot; BRICK-BREAKER (3D)</div><h3>FORGE ANVIL</h3><p class=\"muted\">3D physics WebGL2 PBR brick-breaker with molten slag armor, twin laser bolts, and refractive alloy crystals.</p></div><span class=\"card-foot\">Open FORGE ANVIL {}</span></a>\n\
+        "<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">3D LAB &middot; RUNNER</div><h3>FOUNDRY RAIL</h3><p class=\"muted\">3-lane WebGL2 PBR endless runner with thermal updrafts, swinging crane ladles, and 12-bone rig.</p></div><span class=\"card-foot\">Open FOUNDRY RAIL {}</span></a>\n\
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">3D LAB &middot; MATCH-3 (8x8)</div><h3>ALLOY CRUCIBLE</h3><p class=\"muted\">Refractive 8x8 WebGL2 PBR match-3 with brass conveyor row, falling alloy ingots, and special combo chains.</p></div><span class=\"card-foot\">Open ALLOY CRUCIBLE {}</span></a>\n\
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">3D LAB &middot; BRICK-BREAKER (3D)</div><h3>FORGE ANVIL</h3><p class=\"muted\">3D physics WebGL2 PBR brick-breaker with molten slag armor, twin laser bolts, and refractive alloy crystals.</p></div><span class=\"card-foot\">Open FORGE ANVIL {}</span></a>\n\
 <a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TRIKA TD TRIAD &middot; TOWER DEFENSE (3D)</div><h3>ALLOY CITADEL</h3><p class=\"muted\">3D Tactical Tower Defense with heated slag moat burn DPS, Relay beacons, and 8 enemy waves.</p></div><span class=\"card-foot\">Open ALLOY CITADEL {}</span></a>\n\
 <a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TRIKA PINBALL TRIAD &middot; PINBALL (3D)</div><h3>FORGE PISTON</h3><p class=\"muted\">3D Tactical Pinball with Magma Boost 6s overdrive (+45% bumper score), drop targets, and neon slingshots.</p></div><span class=\"card-foot\">Open FORGE PISTON {}</span></a>\n",
         resolver.href("/learn/forge/"),
