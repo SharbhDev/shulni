@@ -1,7 +1,9 @@
 //! Zero-dependency SARIF 2.1.0 and compact summary formatters for `sn-verify`.
 
-use crate::{FnVerifyReport, ModuleVerifyReport, ObligationStatus, VerifyVerdict, json_escape};
-use srx_sn::inspect::scrub_secret_text;
+use crate::{
+    FnVerifyReport, ModuleVerifyReport, ObligationStatus, VerifyVerdict, json_escape,
+    sanitize_diagnostic_text,
+};
 
 const SARIF_SCHEMA: &str = "https://json.schemastore.org/sarif-2.1.0.json";
 const TOOL_INFO_URI: &str = "https://shulni.dev";
@@ -118,31 +120,35 @@ impl VerifySummary {
 /// Sanitizes an artifact path so zero host paths or secrets appear in SARIF (`K-INV-12`).
 pub fn sanitize_sarif_uri(raw: &str) -> String {
     let norm = raw.replace('\\', "/");
-    let has_host_prefix = norm.starts_with('/')
-        || (norm.len() >= 3 && norm.as_bytes()[1] == b':' && norm.as_bytes()[2] == b'/');
+    let has_drive_prefix =
+        norm.len() >= 2 && norm.as_bytes()[0].is_ascii_alphabetic() && norm.as_bytes()[1] == b':';
+    let has_traversal = norm.split('/').any(|seg| seg == "..");
+    let has_host_prefix = norm.starts_with('/') || has_drive_prefix || has_traversal;
     let candidate = if has_host_prefix {
         let mut anchored: Option<&str> = None;
         for anchor in ["/stdlib/", "/crates/", "/examples/", "/bench/", "/design/"] {
             if let Some(idx) = norm.rfind(anchor) {
-                anchored = Some(&norm[idx + 1..]);
-                break;
+                let tail = &norm[idx + 1..];
+                if !tail.split('/').any(|seg| seg == "..") {
+                    anchored = Some(tail);
+                    break;
+                }
             }
         }
         match anchored {
             Some(rel) => rel.to_owned(),
-            None => norm
-                .rsplit('/')
-                .find(|seg| !seg.is_empty())
-                .unwrap_or("module.sn")
-                .to_owned(),
+            None => {
+                let tail = if has_drive_prefix { &norm[2..] } else { &norm };
+                tail.rsplit('/')
+                    .find(|seg| !seg.is_empty() && *seg != "." && *seg != "..")
+                    .unwrap_or("module.sn")
+                    .to_owned()
+            }
         }
     } else {
         norm.trim_start_matches("./").to_owned()
     };
-    let scrubbed = scrub_secret_text(&candidate)
-        .replace(['\n', '\r', '\t'], " ")
-        .trim()
-        .to_owned();
+    let scrubbed = sanitize_diagnostic_text(&candidate).trim().to_owned();
     if scrubbed.is_empty() {
         "module.sn".to_owned()
     } else {
@@ -175,7 +181,7 @@ fn push_result(
     line: usize,
     col: usize,
 ) {
-    let safe_msg = scrub_secret_text(message).replace(['\n', '\r', '\t'], " ");
+    let safe_msg = sanitize_diagnostic_text(message);
     let start_line = line.max(1);
     let start_col = col.max(1);
     results.push(format!(
@@ -359,4 +365,56 @@ pub fn to_sarif_multi(items: &[(&ModuleVerifyReport, &str)]) -> String {
 /// Renders a [`ModuleVerifyReport`] as a deterministic **SARIF 2.1.0** JSON document.
 pub fn to_sarif(report: &ModuleVerifyReport, artifact_uri: &str) -> String {
     to_sarif_multi(&[(report, artifact_uri)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_sarif_uri_strips_traversal_drive_relative_controls_and_bidi() {
+        assert_eq!(sanitize_sarif_uri("../../secret/demo.sn"), "demo.sn");
+        assert_eq!(sanitize_sarif_uri("C:secret.sn"), "secret.sn");
+        assert_eq!(sanitize_sarif_uri("/stdlib/../etc/passwd"), "passwd");
+        assert_eq!(
+            sanitize_sarif_uri("src/ok\x1b\u{202E}\u{200B}\u{E0041}.sn"),
+            "src/ok.sn"
+        );
+        assert_eq!(sanitize_sarif_uri("../../../.."), "module.sn");
+    }
+
+    #[test]
+    fn sarif_and_jsonl_strip_controls_and_invisible_bidi_chars() {
+        let rep = ModuleVerifyReport {
+            functions: vec![FnVerifyReport {
+                handle: "@fn:0".to_owned(),
+                name: "f".to_owned(),
+                lane: crate::VerifyLane::V1,
+                solver_rlimit: 0,
+                is_no_trap: false,
+                verdict: VerifyVerdict::Refuted,
+                proved: 0,
+                refuted: 1,
+                unknown: 0,
+                vacuous: false,
+                verify_ms: 0,
+                cache_hit: false,
+                cex: "OBL_DIV\x1b\u{202E}\u{E0041} div=0".to_owned(),
+                obligations: Vec::new(),
+            }],
+            trusted_extern_fns: 0,
+            crypto_leaf_fns: 0,
+            assumed_requires_fns: 0,
+        };
+        let jsonl = rep.functions[0].to_jsonl();
+        assert!(!jsonl.contains('\x1b'));
+        assert!(!jsonl.contains('\u{202E}'));
+        assert!(!jsonl.contains('\u{E0041}'));
+
+        let sarif = to_sarif(&rep, "C:secret/\u{202E}demo.sn");
+        assert!(!sarif.contains('\x1b'));
+        assert!(!sarif.contains('\u{202E}'));
+        assert!(!sarif.contains('\u{E0041}'));
+        assert!(sarif.contains("\"uri\":\"demo.sn\""));
+    }
 }

@@ -313,7 +313,7 @@ pub struct FnVerifyReport {
 impl FnVerifyReport {
     /// Emits a single `K-INV-12`-scrubbed JSONL line.
     pub fn to_jsonl(&self) -> String {
-        let safe_cex = scrub_secret_text(&self.cex).replace(['\n', '\r', '\t'], " ");
+        let safe_cex = sanitize_diagnostic_text(&self.cex);
         if self.lane == VerifyLane::V2 {
             format!(
                 "{{\"h\":\"{}\",\"fn\":\"{}\",\"lane\":\"v2\",\"solver_rlimit\":{},\"no_trap\":{},\"verdict\":\"{}\",\"proved\":{},\"refuted\":{},\"unknown\":{},\"vacuous\":{},\"verify_ms\":{},\"cache_hit\":{},\"cex\":\"{}\"}}",
@@ -643,6 +643,40 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
 
 fn elapsed_ms(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+pub(crate) fn is_invisible_or_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+pub(crate) fn sanitize_diagnostic_text(raw: &str) -> String {
+    let scrubbed = scrub_secret_text(raw);
+    let mut out = String::with_capacity(scrubbed.len());
+    for ch in scrubbed.chars() {
+        if matches!(ch, '\n' | '\r' | '\t') {
+            out.push(' ');
+        } else if ch == '\0' || ch.is_control() || is_invisible_or_bidi(ch) {
+            continue;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 pub(crate) fn json_escape(input: &str) -> String {
