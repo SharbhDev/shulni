@@ -22,9 +22,11 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_RLIMIT: u64 = 100_000;
 pub const MAX_RLIMIT: u64 = 1_000_000;
 pub const DEFAULT_TIMEOUT_MS: u64 = 2_000;
+pub const MAX_TIMEOUT_MS: u64 = 300_000;
 const MAX_STDOUT_BYTES: u64 = 64 * 1024;
 const VERSION_TIMEOUT_MS: u64 = 2_000;
 const MAX_VERSION_BYTES: u64 = 4 * 1024;
+const MAX_MODEL_EXPR_DEPTH: usize = 32;
 
 /// Parsed response from one out-of-process `cvc5` invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +44,15 @@ pub fn clamp_rlimit(rlimit: u64) -> u64 {
         DEFAULT_RLIMIT
     } else {
         rlimit.min(MAX_RLIMIT)
+    }
+}
+
+/// Normalizes `--timeout-ms` to `[1, MAX_TIMEOUT_MS]`, defaulting `0` to `DEFAULT_TIMEOUT_MS`.
+pub fn clamp_timeout_ms(timeout_ms: u64) -> u64 {
+    if timeout_ms == 0 {
+        DEFAULT_TIMEOUT_MS
+    } else {
+        timeout_ms.min(MAX_TIMEOUT_MS)
     }
 }
 
@@ -72,12 +83,13 @@ fn wait_with_bounded_stdout(
         _ => None,
     };
 
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let eff_timeout = clamp_timeout_ms(timeout_ms);
+    let deadline = Instant::now().checked_add(Duration::from_millis(eff_timeout));
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break Some(st),
             Ok(None) => {
-                if Instant::now() >= deadline {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
                     let _ = child.kill();
                     let _ = child.wait();
                     break None;
@@ -131,11 +143,7 @@ fn is_z3_binary(bin: &Path) -> bool {
 /// Runs a single `SMT-LIB 2.6` query against an out-of-process `cvc5` or `z3` binary.
 pub fn run_smt2_query(cvc5_bin: &Path, script: &str, rlimit: u64, timeout_ms: u64) -> SolverAnswer {
     let eff_rlimit = clamp_rlimit(rlimit);
-    let eff_timeout = if timeout_ms == 0 {
-        DEFAULT_TIMEOUT_MS
-    } else {
-        timeout_ms
-    };
+    let eff_timeout = clamp_timeout_ms(timeout_ms);
     let rlimit_arg = if is_z3_binary(cvc5_bin) {
         format!("rlimit={eff_rlimit}")
     } else {
@@ -157,7 +165,7 @@ pub fn run_smt2_query(cvc5_bin: &Path, script: &str, rlimit: u64, timeout_ms: u6
         Err(e) => return SolverAnswer::Unavailable(scrub_secret_text(&e.to_string())),
     };
 
-    let Ok((_status, bytes)) = wait_with_bounded_stdout(
+    let Ok((status, bytes)) = wait_with_bounded_stdout(
         child,
         MAX_STDOUT_BYTES,
         eff_timeout,
@@ -165,18 +173,33 @@ pub fn run_smt2_query(cvc5_bin: &Path, script: &str, rlimit: u64, timeout_ms: u6
     ) else {
         return SolverAnswer::Timeout;
     };
-
     let text = String::from_utf8_lossy(&bytes);
-    let first = text
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("");
-    match first {
-        "unsat" => SolverAnswer::Unsat,
-        "sat" => SolverAnswer::Sat(parse_smt2_model(&text)),
-        _ => SolverAnswer::Unknown,
+    parse_solver_output(script, status.code(), &text)
+}
+
+fn is_expected_get_model_error(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.starts_with("(error \"") && lower.ends_with("\")") && lower.contains("model")
+}
+
+fn parse_solver_output(script: &str, exit_code: Option<i32>, stdout: &str) -> SolverAnswer {
+    let mut lines = stdout.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next().unwrap_or("");
+    if exit_code == Some(0) {
+        return match first {
+            "unsat" => SolverAnswer::Unsat,
+            "sat" => SolverAnswer::Sat(parse_smt2_model(stdout)),
+            _ => SolverAnswer::Unknown,
+        };
     }
+    if exit_code == Some(1)
+        && first == "unsat"
+        && script.contains("(get-model)")
+        && lines.all(is_expected_get_model_error)
+    {
+        return SolverAnswer::Unsat;
+    }
+    SolverAnswer::Unknown
 }
 
 /// Parses `(define-fun <name> () <sort> <value>)` entries from `cvc5` `(get-model)` output.
@@ -211,28 +234,55 @@ pub fn parse_smt2_model(output: &str) -> BTreeMap<String, i128> {
 
 fn tokenize_sexp(input: &str) -> Vec<String> {
     let mut tokens = Vec::new();
-    for line in input.lines() {
-        let code = line.split(';').next().unwrap_or("");
-        let mut cur = String::new();
-        for ch in code.chars() {
-            match ch {
-                '(' | ')' => {
-                    if !cur.is_empty() {
-                        tokens.push(std::mem::take(&mut cur));
-                    }
-                    tokens.push(ch.to_string());
-                }
-                c if c.is_whitespace() => {
-                    if !cur.is_empty() {
-                        tokens.push(std::mem::take(&mut cur));
-                    }
-                }
-                c => cur.push(c),
+    let mut cur = String::new();
+    let mut in_quoted = false;
+    let mut in_comment = false;
+
+    for ch in input.chars() {
+        if in_comment {
+            if ch == '\n' {
+                in_comment = false;
             }
+            continue;
         }
-        if !cur.is_empty() {
-            tokens.push(cur);
+        if in_quoted {
+            cur.push(ch);
+            if ch == '|' {
+                in_quoted = false;
+                tokens.push(std::mem::take(&mut cur));
+            }
+            continue;
         }
+        match ch {
+            ';' => {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+                in_comment = true;
+            }
+            '|' => {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+                cur.push('|');
+                in_quoted = true;
+            }
+            '(' | ')' => {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+                tokens.push(ch.to_string());
+            }
+            c if c.is_whitespace() => {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
     }
     tokens
 }
@@ -261,6 +311,13 @@ fn skip_sexp(tokens: &[String], start: usize) -> Option<usize> {
 }
 
 fn parse_model_value(tokens: &[String], start: usize) -> Option<(i128, usize)> {
+    parse_model_value_depth(tokens, start, 0)
+}
+
+fn parse_model_value_depth(tokens: &[String], start: usize, depth: usize) -> Option<(i128, usize)> {
+    if depth >= MAX_MODEL_EXPR_DEPTH {
+        return None;
+    }
     let tok = tokens.get(start)?;
     if tok == "(" {
         let op = tokens.get(start + 1)?.as_str();
@@ -272,9 +329,14 @@ fn parse_model_value(tokens: &[String], start: usize) -> Option<(i128, usize)> {
             return Some((i128::from_le_bytes(u.to_le_bytes()), close));
         }
         if op == "bvneg" {
-            let (inner, _after) = parse_model_value(tokens, start + 2)?;
+            let (inner, _after) = parse_model_value_depth(tokens, start + 2, depth + 1)?;
             let close = skip_sexp(tokens, start)?;
             return Some((inner.wrapping_neg(), close));
+        }
+        if op == "-" {
+            let (inner, _after) = parse_model_value_depth(tokens, start + 2, depth + 1)?;
+            let close = skip_sexp(tokens, start)?;
+            return Some((inner.checked_neg()?, close));
         }
         return None;
     }
@@ -509,5 +571,119 @@ pub fn refine_function_with_v2_outcome(
     V2RefineOutcome {
         analysis: v1,
         cacheable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_timeout_ms_bounds_zero_and_u64_max() {
+        assert_eq!(clamp_timeout_ms(0), DEFAULT_TIMEOUT_MS);
+        assert_eq!(clamp_timeout_ms(500), 500);
+        assert_eq!(clamp_timeout_ms(u64::MAX), MAX_TIMEOUT_MS);
+    }
+
+    #[test]
+    fn parse_smt2_model_handles_quoted_symbols_negative_ints_and_deep_nesting() {
+        let model = "\
+(
+  (define-fun |foo bar; (x)| () Int (- 42))
+  (define-fun y () (_ BitVec 32) (_ bv7 32))
+  (define-fun z () Bool true)
+)
+";
+        let parsed = parse_smt2_model(model);
+        assert_eq!(parsed.get("foo bar; (x)"), Some(&-42));
+        assert_eq!(parsed.get("y"), Some(&7));
+        assert_eq!(parsed.get("z"), Some(&1));
+
+        // Deeply nested bvneg must fail cleanly without stack overflow.
+        let deep_open = "(bvneg ".repeat(200);
+        let deep_close = ")".repeat(200);
+        let deep = format!("((define-fun bad () (_ BitVec 32) {deep_open}#x00000001{deep_close}))");
+        let parsed_deep = parse_smt2_model(&deep);
+        assert!(!parsed_deep.contains_key("bad"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_smt2_query_rejects_nonzero_exit_even_if_stdout_says_unsat() -> Result<(), String> {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-verify-cvc5-exit-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let script = dir.join("fake-cvc5.sh");
+        fs::write(&script, "#!/bin/sh\necho unsat\nexit 1\n").map_err(|e| e.to_string())?;
+        let mut perms = fs::metadata(&script)
+            .map_err(|e| e.to_string())?
+            .permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms.clone()).map_err(|e| e.to_string())?;
+
+        let ans = run_smt2_query(&script, "(check-sat)\n", 1000, u64::MAX);
+        assert_eq!(ans, SolverAnswer::Unknown);
+
+        let z3_script = dir.join("fake-z3-unsat.sh");
+        fs::write(
+            &z3_script,
+            "#!/bin/sh\necho unsat\necho '(error \"line 4 column 10: model is not available\")'\nexit 1\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::set_permissions(&z3_script, perms).map_err(|e| e.to_string())?;
+
+        let z3_ans = run_smt2_query(&z3_script, "(check-sat)\n(get-model)\n", 1000, u64::MAX);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(z3_ans, SolverAnswer::Unsat);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_solver_output_handles_z3_unsat_get_model_exit_1_fail_closed() {
+        let with_model = "(check-sat)\n(get-model)\n";
+        let without_model = "(check-sat)\n";
+        let z3_out = "unsat\n(error \"line 14 column 10: model is not available\")\n";
+        let cvc5_out =
+            "unsat\n(error \"cannot get model unless immediately preceded by SAT response.\")\n";
+        let syntax_err = "unsat\n(error \"line 2 column 1: unexpected token\")\n";
+
+        assert_eq!(
+            parse_solver_output(with_model, Some(1), z3_out),
+            SolverAnswer::Unsat
+        );
+        assert_eq!(
+            parse_solver_output(with_model, Some(1), cvc5_out),
+            SolverAnswer::Unsat
+        );
+        assert_eq!(
+            parse_solver_output(without_model, Some(1), z3_out),
+            SolverAnswer::Unknown
+        );
+        assert_eq!(
+            parse_solver_output(with_model, Some(1), syntax_err),
+            SolverAnswer::Unknown
+        );
+        assert_eq!(
+            parse_solver_output(with_model, None, z3_out),
+            SolverAnswer::Unknown
+        );
+        assert_eq!(
+            parse_solver_output(with_model, Some(2), z3_out),
+            SolverAnswer::Unknown
+        );
+        assert_eq!(
+            parse_solver_output(with_model, Some(1), "sat\n"),
+            SolverAnswer::Unknown
+        );
     }
 }
