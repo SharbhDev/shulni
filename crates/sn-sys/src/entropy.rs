@@ -248,17 +248,25 @@ impl ConditionedEntropy {
         self.startup_samples
     }
 
+    fn latch_fault(&mut self) {
+        self.faulted = true;
+        zeroize_bytes(&mut self.state);
+        self.startup_samples = 0;
+        self.bytes_since_reseed = 0;
+        self.power_loss_reseed_required = true;
+    }
+
     /// Runs `RCT` and `APT`, latches faults fail-closed, and mixes `sample` into state.
     pub fn feed_raw_sample(&mut self, sample: u8) -> Result<(), CryptoError> {
         if self.faulted {
             return Err(CryptoError::EntropyFault);
         }
         if let Err(err) = self.rct.observe(sample) {
-            self.faulted = true;
+            self.latch_fault();
             return Err(err);
         }
         if let Err(err) = self.apt.observe(sample) {
-            self.faulted = true;
+            self.latch_fault();
             return Err(err);
         }
 
@@ -286,6 +294,8 @@ impl ConditionedEntropy {
 
     /// Clears state after a power-loss event and mandates a fresh startup reseed.
     pub fn notify_power_loss(&mut self) {
+        self.rct.reset();
+        self.apt.reset();
         zeroize_bytes(&mut self.state);
         self.startup_samples = 0;
         self.bytes_since_reseed = 0;
@@ -306,10 +316,12 @@ impl ConditionedEntropy {
     /// Emits conditioned output bytes and ratchets internal state for forward secrecy.
     pub fn fill_conditioned_bytes(&mut self, out: &mut [u8]) -> Result<(), CryptoError> {
         if !self.is_ready() {
+            zeroize_bytes(out);
             return Err(CryptoError::EntropyFault);
         }
         let next_total = self.bytes_since_reseed.saturating_add(out.len() as u64);
         if next_total > MAX_BYTES_PER_RESEED {
+            zeroize_bytes(out);
             return Err(CryptoError::EntropyFault);
         }
 
@@ -681,6 +693,51 @@ mod tests {
         assert_eq!(out_a, out_b);
         assert_eq!(pool_a.bytes_since_reseed, 48);
         assert_eq!(pool_b.bytes_since_reseed, 48);
+        Ok(())
+    }
+
+    #[test]
+    fn entropy_fault_wipes_state_and_error_output_and_power_loss_resets_health_windows()
+    -> Result<(), CryptoError> {
+        let mut pool = ConditionedEntropy::with_cutoffs(SiliconStepping::HostOs, 4, 16)?;
+        let mut samples = [0u8; STARTUP_HEALTH_SAMPLES];
+        for (i, b) in samples.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(37).wrapping_add(5);
+        }
+        pool.feed_raw_slice(&samples)?;
+        assert!(pool.is_ready());
+        assert!(pool.state.iter().any(|&b| b != 0));
+
+        pool.feed_raw_sample(0xAA)?;
+        pool.feed_raw_sample(0xAA)?;
+        pool.feed_raw_sample(0xAA)?;
+        assert_eq!(pool.rct.run_len, 3);
+
+        pool.notify_power_loss();
+        assert!(pool.rct.last_sample.is_none());
+        assert_eq!(pool.rct.run_len, 0);
+        assert!(pool.apt.window_ref.is_none());
+        assert_eq!(pool.apt.window_count, 0);
+        assert_eq!(pool.apt.matches, 0);
+        assert_eq!(pool.feed_raw_sample(0xAA), Ok(()));
+
+        pool.feed_raw_slice(&samples)?;
+        assert!(pool.is_ready());
+
+        pool.feed_raw_sample(0xBB)?;
+        pool.feed_raw_sample(0xBB)?;
+        pool.feed_raw_sample(0xBB)?;
+        assert_eq!(pool.feed_raw_sample(0xBB), Err(CryptoError::EntropyFault));
+        assert!(pool.is_faulted());
+        assert!(!pool.is_ready());
+        assert!(pool.state.iter().all(|&b| b == 0));
+
+        let mut dirty = [0xA5u8; 32];
+        assert_eq!(
+            pool.fill_conditioned_bytes(&mut dirty),
+            Err(CryptoError::EntropyFault)
+        );
+        assert_eq!(dirty, [0u8; 32]);
         Ok(())
     }
 }

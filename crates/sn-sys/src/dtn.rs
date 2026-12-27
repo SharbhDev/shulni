@@ -735,7 +735,7 @@ impl SnDtnDeliveryTombstone {
         delivered_ns: i64,
         seed: &[u8; ED25519_SEED_BYTES],
     ) -> Result<Self, CryptoError> {
-        if bundle_id == [0u8; 32] || delivered_ns <= 0 {
+        if is_all_zero(&bundle_id) || delivered_ns <= 0 || is_all_zero(seed) {
             return Err(CryptoError::VerificationFailed);
         }
         let tombstone_vk = ed25519_public_key(seed);
@@ -751,9 +751,10 @@ impl SnDtnDeliveryTombstone {
 
     /// Verifies this tombstone against `expected_vk` using constant-time key comparison.
     pub fn verify(&self, expected_vk: &[u8; ED25519_PUBLIC_KEY_BYTES]) -> Result<(), CryptoError> {
-        if self.bundle_id == [0u8; 32]
+        if is_all_zero(&self.bundle_id)
             || self.delivered_ns <= 0
-            || *expected_vk == [0u8; ED25519_PUBLIC_KEY_BYTES]
+            || is_all_zero(expected_vk)
+            || is_all_zero(&self.signature)
             || !ct_eq_bytes(&self.tombstone_vk, expected_vk)
         {
             return Err(CryptoError::VerificationFailed);
@@ -764,9 +765,10 @@ impl SnDtnDeliveryTombstone {
 
     /// Encodes this tombstone into 137 bytes (`version || bundle_id || delivered_ns || vk || sig`).
     pub fn encode_into(&self, out: &mut [u8]) -> Result<usize, CryptoError> {
-        if self.bundle_id == [0u8; 32]
+        if is_all_zero(&self.bundle_id)
             || self.delivered_ns <= 0
-            || self.tombstone_vk == [0u8; ED25519_PUBLIC_KEY_BYTES]
+            || is_all_zero(&self.tombstone_vk)
+            || is_all_zero(&self.signature)
         {
             return Err(CryptoError::VerificationFailed);
         }
@@ -798,9 +800,10 @@ impl SnDtnDeliveryTombstone {
         tombstone_vk.copy_from_slice(&raw[41..73]);
         let mut signature = [0u8; ED25519_SIGNATURE_BYTES];
         signature.copy_from_slice(&raw[73..137]);
-        if bundle_id == [0u8; 32]
+        if is_all_zero(&bundle_id)
             || delivered_ns <= 0
-            || tombstone_vk == [0u8; ED25519_PUBLIC_KEY_BYTES]
+            || is_all_zero(&tombstone_vk)
+            || is_all_zero(&signature)
         {
             return Err(CryptoError::VerificationFailed);
         }
@@ -903,7 +906,7 @@ impl<const MAX_REVOKED: usize> Drop for SnDtnDiscoveryEpoch<MAX_REVOKED> {
 impl<const MAX_REVOKED: usize> SnDtnDiscoveryEpoch<MAX_REVOKED> {
     /// Initializes epoch `1`, rejecting an all-zero `initial_seed`.
     pub fn try_new(initial_seed: [u8; 32]) -> Result<Self, CryptoError> {
-        if initial_seed.iter().fold(0u8, |acc, &b| acc | b) == 0 {
+        if is_all_zero(&initial_seed) {
             return Err(CryptoError::VerificationFailed);
         }
         Ok(Self {
@@ -961,7 +964,7 @@ impl<const MAX_REVOKED: usize> SnDtnDiscoveryEpoch<MAX_REVOKED> {
         if frame.epoch == 0 || frame.epoch != self.epoch {
             return false;
         }
-        if self.k_disc.iter().fold(0u8, |acc, &b| acc | b) == 0 {
+        if is_all_zero(&self.k_disc) {
             return false;
         }
         let expected = self.beacon_tag(frame.time_slot);
@@ -974,9 +977,7 @@ impl<const MAX_REVOKED: usize> SnDtnDiscoveryEpoch<MAX_REVOKED> {
         revoked_peer_id: [u8; 32],
         mut fresh_entropy: [u8; 32],
     ) -> Result<u64, CryptoError> {
-        if revoked_peer_id.iter().fold(0u8, |acc, &b| acc | b) == 0
-            || fresh_entropy.iter().fold(0u8, |acc, &b| acc | b) == 0
-        {
+        if is_all_zero(&revoked_peer_id) || is_all_zero(&fresh_entropy) {
             zeroize(&mut fresh_entropy);
             return Err(CryptoError::VerificationFailed);
         }
@@ -1005,6 +1006,10 @@ impl<const MAX_REVOKED: usize> SnDtnDiscoveryEpoch<MAX_REVOKED> {
 
         let mut next_key = hmac_sha256(&self.k_disc, &material);
         zeroize(&mut material);
+        if is_all_zero(&next_key) {
+            zeroize(&mut next_key);
+            return Err(CryptoError::VerificationFailed);
+        }
         zeroize(&mut self.k_disc);
         self.k_disc.copy_from_slice(&next_key);
         zeroize(&mut next_key);
@@ -1461,6 +1466,41 @@ mod dtn_hardening_tests {
         assert!(!epoch.verify_beacon(&old_beacon));
         let new_beacon = epoch.emit_beacon(7);
         assert!(epoch.verify_beacon(&new_beacon));
+        Ok(())
+    }
+
+    #[test]
+    fn tombstone_rejects_all_zero_seed_and_signature() -> Result<(), CryptoError> {
+        assert_eq!(
+            SnDtnDeliveryTombstone::sign([0x11u8; 32], 1_000, &[0u8; ED25519_SEED_BYTES]),
+            Err(CryptoError::VerificationFailed)
+        );
+
+        let mut tomb =
+            SnDtnDeliveryTombstone::sign([0x11u8; 32], 1_000, &[0x22u8; ED25519_SEED_BYTES])?;
+        let mut wire = [0u8; SN_DTN_TOMBSTONE_WIRE_BYTES];
+        assert_eq!(tomb.encode_into(&mut wire)?, SN_DTN_TOMBSTONE_WIRE_BYTES);
+        let decoded = SnDtnDeliveryTombstone::decode_from(&wire)?;
+        assert_eq!(decoded.verify(&tomb.tombstone_vk), Ok(()));
+
+        tomb.signature = [0u8; ED25519_SIGNATURE_BYTES];
+        assert_eq!(
+            tomb.verify(&tomb.tombstone_vk),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert_eq!(
+            tomb.encode_into(&mut wire),
+            Err(CryptoError::VerificationFailed)
+        );
+
+        let valid =
+            SnDtnDeliveryTombstone::sign([0x11u8; 32], 1_000, &[0x22u8; ED25519_SEED_BYTES])?;
+        assert_eq!(valid.encode_into(&mut wire)?, SN_DTN_TOMBSTONE_WIRE_BYTES);
+        wire[73..137].fill(0);
+        assert_eq!(
+            SnDtnDeliveryTombstone::decode_from(&wire),
+            Err(CryptoError::VerificationFailed)
+        );
         Ok(())
     }
 }
