@@ -1,9 +1,9 @@
 //! Git-native backlog parser, Tarjan/DFS cycle checker, and `plan/README.md` generator.
 
-use crate::collect_files_with_ext;
+use crate::{collect_files_with_ext, read_regular_utf8_capped};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -29,45 +29,6 @@ fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("failed inspecting '{}': {e}", path.display())),
     }
-}
-
-fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(format!(
-            "path '{}' must be a regular non-symlink file",
-            path.display()
-        ));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let file = opts.open(path).map_err(|e| e.to_string())?;
-    let fmeta = file.metadata().map_err(|e| e.to_string())?;
-    if !fmeta.file_type().is_file() {
-        return Err(format!("path '{}' is not a regular file", path.display()));
-    }
-    if fmeta.len() > max_bytes {
-        return Err(format!(
-            "file '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        ));
-    }
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)
-        .map_err(|e| e.to_string())?;
-    if (buf.len() as u64) > max_bytes {
-        return Err(format!(
-            "file '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        ));
-    }
-    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8 in '{}': {e}", path.display()))
 }
 
 fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -177,6 +138,13 @@ pub fn load_plan(repo_root: &Path) -> Result<PlanModel, String> {
     Ok(model)
 }
 
+fn is_valid_plan_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 pub fn validate_model(model: &PlanModel) -> Result<(), String> {
     let valid_statuses = [
         "backlog",
@@ -191,6 +159,9 @@ pub fn validate_model(model: &PlanModel) -> Result<(), String> {
     let task_keys: BTreeSet<&str> = model.tasks.iter().map(|t| t.key.as_str()).collect();
 
     for e in &model.epics {
+        if !is_valid_plan_key(&e.key) {
+            return Err(format!("Epic key '{}' contains invalid characters.", e.key));
+        }
         if !valid_statuses.contains(&e.status.as_str()) {
             return Err(format!(
                 "Epic '{}' has invalid status '{}'.",
@@ -200,6 +171,9 @@ pub fn validate_model(model: &PlanModel) -> Result<(), String> {
     }
     let mut adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for t in &model.tasks {
+        if !is_valid_plan_key(&t.key) {
+            return Err(format!("Task key '{}' contains invalid characters.", t.key));
+        }
         if !valid_statuses.contains(&t.status.as_str()) {
             return Err(format!(
                 "Task '{}' has invalid status '{}'.",
@@ -224,44 +198,44 @@ pub fn validate_model(model: &PlanModel) -> Result<(), String> {
 }
 
 pub fn detect_cycles(adj: &BTreeMap<&str, Vec<&str>>) -> Result<(), String> {
-    // Three-color DFS: 0 = unvisited, 1 = visiting, 2 = done.
+    // Iterative three-color DFS: 0 = unvisited, 1 = visiting, 2 = done.
     let mut state: BTreeMap<&str, u8> = BTreeMap::new();
-    let mut stack: Vec<&str> = Vec::new();
-    for &node in adj.keys() {
-        if state.get(node).copied().unwrap_or(0) == 0 {
-            dfs_cycle(node, adj, &mut state, &mut stack)?;
+    let mut path: Vec<&str> = Vec::new();
+    let mut frames: Vec<(&str, usize)> = Vec::new();
+    for &start_node in adj.keys() {
+        if state.get(start_node).copied().unwrap_or(0) != 0 {
+            continue;
+        }
+        state.insert(start_node, 1);
+        path.push(start_node);
+        frames.push((start_node, 0));
+        while let Some((node, next_idx)) = frames.last_mut() {
+            let cur = *node;
+            let neighbors = adj.get(cur).map(Vec::as_slice).unwrap_or(&[]);
+            if let Some(&next) = neighbors.get(*next_idx) {
+                *next_idx += 1;
+                let st = state.get(next).copied().unwrap_or(0);
+                if st == 1 {
+                    let start = path.iter().position(|&n| n == next).unwrap_or(0);
+                    let mut cycle: Vec<&str> = path[start..].to_vec();
+                    cycle.push(next);
+                    return Err(format!(
+                        "Dependency cycle detected in plan/: {}",
+                        cycle.join(" -> ")
+                    ));
+                }
+                if st == 0 {
+                    state.insert(next, 1);
+                    path.push(next);
+                    frames.push((next, 0));
+                }
+            } else {
+                frames.pop();
+                path.pop();
+                state.insert(cur, 2);
+            }
         }
     }
-    Ok(())
-}
-
-fn dfs_cycle<'a>(
-    node: &'a str,
-    adj: &BTreeMap<&'a str, Vec<&'a str>>,
-    state: &mut BTreeMap<&'a str, u8>,
-    stack: &mut Vec<&'a str>,
-) -> Result<(), String> {
-    state.insert(node, 1);
-    stack.push(node);
-    if let Some(neighbors) = adj.get(node) {
-        for &next in neighbors {
-            let st = state.get(next).copied().unwrap_or(0);
-            if st == 1 {
-                let start = stack.iter().position(|&n| n == next).unwrap_or(0);
-                let mut cycle: Vec<&str> = stack[start..].to_vec();
-                cycle.push(next);
-                return Err(format!(
-                    "Dependency cycle detected in plan/: {}",
-                    cycle.join(" -> ")
-                ));
-            }
-            if st == 0 {
-                dfs_cycle(next, adj, state, stack)?;
-            }
-        }
-    }
-    stack.pop();
-    state.insert(node, 2);
     Ok(())
 }
 
@@ -367,6 +341,41 @@ fn build_summary(model: &PlanModel) -> String {
     )
 }
 
+fn sanitize_md_cell(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(ch, '\n' | '\r' | '\t') {
+            out.push(' ');
+        } else if crate::is_control_or_invisible(ch) {
+            continue;
+        } else if ch == '|' {
+            out.push_str("\\|");
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn sanitize_mermaid_label(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(54));
+    for ch in raw.chars() {
+        if out.chars().count() >= 54 {
+            break;
+        }
+        if matches!(ch, '\n' | '\r' | '\t') {
+            out.push(' ');
+        } else if crate::is_control_or_invisible(ch) {
+            continue;
+        } else if matches!(ch, '"' | '[' | ']' | '`') {
+            out.push('\'');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn build_epics_table(model: &PlanModel) -> String {
     let mut s = String::from(
         "| Epic | Status | Priority | Milestone | Progress | Title |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n",
@@ -380,7 +389,12 @@ fn build_epics_table(model: &PlanModel) -> String {
             .count();
         s.push_str(&format!(
             "| [`{}`]({}) | `{}` | `{}` | `{}` | `{done}/{total}` | {} |\n",
-            e.key, e.rel_path, e.status, e.priority, e.milestone, e.title
+            e.key,
+            e.rel_path,
+            e.status,
+            e.priority,
+            sanitize_md_cell(&e.milestone),
+            sanitize_md_cell(&e.title)
         ));
     }
     s
@@ -398,8 +412,7 @@ fn build_dag(model: &PlanModel) -> String {
             "todo" => "TODO",
             _ => "PLAN",
         };
-        let label = t.title.replace('"', "'");
-        let short: String = label.chars().take(54).collect();
+        let short = sanitize_mermaid_label(&t.title);
         s.push_str(&format!("    {nid}[\"[{tag}] {short}\"]\n"));
     }
     for t in &model.tasks {
@@ -429,8 +442,15 @@ fn build_kanban_table(model: &PlanModel) -> String {
             t.satisfies_gates.join(", ")
         };
         s.push_str(&format!(
-            "| [`{}`]({}) | `{}` | `{}` | `{}` | `{}` | {gates} | {deps} | {} |\n",
-            t.key, t.rel_path, t.status, t.priority, t.epic, t.milestone, t.title
+            "| [`{}`]({}) | `{}` | `{}` | `{}` | `{}` | {} | {deps} | {} |\n",
+            t.key,
+            t.rel_path,
+            t.status,
+            t.priority,
+            t.epic,
+            sanitize_md_cell(&t.milestone),
+            sanitize_md_cell(&gates),
+            sanitize_md_cell(&t.title)
         ));
     }
     s
@@ -463,6 +483,11 @@ fn parse_item(rel: &str, text: &str, expected_kind: &str) -> Result<PlanItem, St
             section = sec.trim().to_owned();
             continue;
         }
+        if trimmed.chars().any(crate::is_control_or_invisible) {
+            return Err(format!(
+                "{rel}: metadata contains forbidden control or invisible characters."
+            ));
+        }
         let Some((raw_k, raw_v)) = trimmed.split_once('=') else {
             return Err(format!("{rel}: invalid metadata line '{trimmed}'."));
         };
@@ -471,6 +496,9 @@ fn parse_item(rel: &str, text: &str, expected_kind: &str) -> Result<PlanItem, St
         } else {
             format!("{section}.{}", raw_k.trim())
         };
+        if kv.contains_key(&key) || arrays.contains_key(&key) {
+            return Err(format!("{rel}: duplicate metadata field '{key}'."));
+        }
         let val = raw_v.trim();
         if val.starts_with('[') && val.ends_with(']') {
             let inner = &val[1..val.len() - 1];
@@ -522,7 +550,25 @@ fn parse_item(rel: &str, text: &str, expected_kind: &str) -> Result<PlanItem, St
 
 fn unquote(raw: &str) -> String {
     if let Some(s) = raw.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
-        s.replace("\\\"", "\"")
+        let mut out = String::with_capacity(s.len());
+        let mut chars = s.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\'
+                && let Some(next) = chars.next()
+            {
+                match next {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    other => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        out
     } else if let Some(s) = raw.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
         s.to_owned()
     } else {
@@ -607,5 +653,77 @@ priority = \"P0\"
         assert!(check(&dir).is_err());
         assert!(sync(&dir).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_duplicate_keys_invalid_key_chars_and_sanitizes_dag_and_tables() {
+        let dup_meta = "\
+<!-- srx:plan:meta -->
+```toml
+kind = \"epic\"
+key = \"EP-1\"
+key = \"EP-2\"
+title = \"Core\"
+status = \"in_progress\"
+priority = \"P0\"
+```
+";
+        assert!(parse_item("./epics/dup.md", dup_meta, "epic").is_err());
+
+        let bad_model = PlanModel {
+            epics: vec![PlanItem {
+                key: "EP 1;evil".to_owned(),
+                kind: "epic".to_owned(),
+                title: "A | B\nC".to_owned(),
+                status: "todo".to_owned(),
+                priority: "P0".to_owned(),
+                epic: String::new(),
+                milestone: "M1".to_owned(),
+                depends_on: Vec::new(),
+                satisfies_gates: Vec::new(),
+                rel_path: "./epics/bad.md".to_owned(),
+            }],
+            tasks: Vec::new(),
+        };
+        assert!(validate_model(&bad_model).is_err());
+
+        let ok_model = PlanModel {
+            epics: vec![PlanItem {
+                key: "EP-1".to_owned(),
+                kind: "epic".to_owned(),
+                title: "Pipe | Title\u{202E}".to_owned(),
+                status: "todo".to_owned(),
+                priority: "P0".to_owned(),
+                epic: String::new(),
+                milestone: "M1".to_owned(),
+                depends_on: Vec::new(),
+                satisfies_gates: Vec::new(),
+                rel_path: "./epics/ep1.md".to_owned(),
+            }],
+            tasks: vec![PlanItem {
+                key: "T-1".to_owned(),
+                kind: "task".to_owned(),
+                title: "Break ]\"[ `edge`\nline2".to_owned(),
+                status: "todo".to_owned(),
+                priority: "P0".to_owned(),
+                epic: "EP-1".to_owned(),
+                milestone: "M1".to_owned(),
+                depends_on: Vec::new(),
+                satisfies_gates: Vec::new(),
+                rel_path: "./tasks/t1.md".to_owned(),
+            }],
+        };
+        assert!(validate_model(&ok_model).is_ok());
+        let rendered = render_readme(README_TEMPLATE, &ok_model).unwrap_or_default();
+        assert!(rendered.contains("Pipe \\| Title"));
+        assert!(!rendered.contains('\u{202E}'));
+        assert!(rendered.contains("n_T_1[\"[TODO] Break ''' 'edge' line2\"]"));
+
+        // Iterative cycle detector handles cycles cleanly.
+        let mut cyc = BTreeMap::new();
+        cyc.insert("A", vec!["B"]);
+        cyc.insert("B", vec!["A"]);
+        let err = detect_cycles(&cyc).err().unwrap_or_default();
+        assert!(err.contains("A -> B -> A"), "unexpected: {err}");
     }
 }
