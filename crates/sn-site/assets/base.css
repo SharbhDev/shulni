@@ -303,7 +303,7 @@ a:hover { color: var(--sn-link-hover); }
   text-decoration: none; cursor: pointer;
 }
 .nav-icon-btn { width: 34px; }
-.mobile-menu-btn { padding: 0 0.75rem; min-height: 40px; }
+.mobile-menu-btn { padding: 0 0.75rem; min-height: 44px; min-width: 44px; }
 .nav-icon-btn:hover, .mobile-menu-btn:hover { border-color: var(--sn-border-strong); color: var(--sn-ink); }
 
 @media (max-width: 640px) {
@@ -873,7 +873,7 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 /* Footer */
 .site-footer { border-top: 1px solid var(--sn-border); background: var(--sn-band); margin-top: 3rem; padding-top: 2.2rem; }
 .footer-cols {
-  max-width: 1260px; margin: 0 auto; padding-inline: var(--sn-container-px);
+  max-width: 1280px; margin: 0 auto; padding-inline: var(--sn-container-px);
   display: grid; gap: var(--sn-sp-5); grid-template-columns: repeat(2, minmax(0, 1fr)); padding-bottom: 1.8rem;
 }
 @media (min-width: 780px) { .footer-cols { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
