@@ -1769,7 +1769,7 @@ pub fn lower_and_check_with_config(
                     c.span,
                     &f.name,
                     format!(
-                        "Contract predicate must evaluate to Bool, found {}.",
+                        "Contract predicate must evaluate to Bool, found {}. Hint: use a boolean comparison like 'x > 0' or 'len <= 256' (calls are not allowed in contracts).",
                         format_ir_ty_surface(&c_ty)
                     ),
                     FixKind::Mechanical,
@@ -4766,16 +4766,9 @@ fn check_ty_known(
     match ty {
         Ty::Named(n) => {
             if !known.contains(n) {
-                let msg = if let Some(path) = crate::guide::suggest_stdlib_import(n) {
-                    format!("Unknown type '{n}'. Hint: add 'use {path}'.")
-                } else if let Some(prim) = crate::guide::suggest_builtin_type(n) {
-                    format!("Unknown type '{n}'. Hint: use Shulni primitive '{prim}'.")
-                } else if crate::guide::is_effect_symbol(n) {
-                    format!(
-                        "Unknown type '{n}'. Hint: '{n}' is an effect name for '! {{{n}}}', not a type."
-                    )
-                } else {
-                    format!("Unknown type '{n}'.")
+                let msg = match crate::guide::suggest_unknown_type_hint(n) {
+                    Some(hint) => format!("Unknown type '{n}'. {hint}"),
+                    None => format!("Unknown type '{n}'."),
                 };
                 errs.push(make_diag(
                     crate::catalog::DIAG_IR_UNKNOWN_TYPE,
@@ -4789,16 +4782,9 @@ fn check_ty_known(
         }
         Ty::Generic(n, args) => {
             if !known.contains(n) {
-                let msg = if let Some(path) = crate::guide::suggest_stdlib_import(n) {
-                    format!("Unknown generic type '{n}'. Hint: add 'use {path}'.")
-                } else if let Some(prim) = crate::guide::suggest_builtin_type(n) {
-                    format!("Unknown generic type '{n}'. Hint: use Shulni primitive '{prim}'.")
-                } else if crate::guide::is_effect_symbol(n) {
-                    format!(
-                        "Unknown generic type '{n}'. Hint: '{n}' is an effect name for '! {{{n}}}', not a type."
-                    )
-                } else {
-                    format!("Unknown generic type '{n}'.")
+                let msg = match crate::guide::suggest_unknown_type_hint(n) {
+                    Some(hint) => format!("Unknown generic type '{n}'. {hint}"),
+                    None => format!("Unknown generic type '{n}'."),
                 };
                 errs.push(make_diag(
                     crate::catalog::DIAG_IR_UNKNOWN_TYPE,

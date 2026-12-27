@@ -495,8 +495,10 @@ impl<'a> MonoCtx<'a> {
                     let concrete = self.instantiate_enum(e_decl, &resolved_args, span, depth + 1);
                     return Ty::Named(concrete);
                 }
-                let msg = match crate::guide::suggest_non_generic_type_hint(name) {
-                    Some(hint) => format!("Unknown generic type '{name}'. {hint}"),
+                let hint = crate::guide::suggest_non_generic_type_hint(name)
+                    .or_else(|| crate::guide::suggest_unknown_type_hint(name));
+                let msg = match hint {
+                    Some(h) => format!("Unknown generic type '{name}'. {h}"),
                     None => format!("Unknown generic type '{name}'."),
                 };
                 self.errs.push(mono_diag(

@@ -9223,6 +9223,7 @@ fn g2_llama_gbnf_export_validates_and_matches_cli() -> Result<(), String> {
     assert!(gbnf.contains("root ::= \"```sn\\n\""));
     assert!(gbnf.contains("let-name ::="));
     assert!(!gbnf.contains("\"t\" [A-Za-z0-9_]+"));
+    assert!(gbnf.contains("assign-ident ::="));
     assert!(gbnf.contains("stmt-sep ::="));
     assert!(gbnf.contains("fn-attrs ::="));
     assert!(gbnf.contains("type-ident ::= [A-Z] [A-Za-z0-9_]*"));
@@ -9553,6 +9554,36 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "unknown_interface_hint",
         "pub struct S { x: U32 }\nimpl State for S { pub fn k(s: S) -> U32 ! {} { s.x } }\npub fn ok() -> U32 ! {} { 0 }\n",
         "declare 'interface State { ... }' before 'impl'",
+    );
+    check_hint(
+        "fn_mut_banned_generic",
+        "pub fn f(cb: FnMut<U32>) -> U32 ! {} { 0 }\n",
+        "bans closures and function pointers",
+    );
+    check_hint(
+        "fn_banned_named",
+        "pub fn f(cb: Fn) -> U32 ! {} { 0 }\n",
+        "bans closures and function pointers",
+    );
+    check_hint(
+        "unbound_type_param_e",
+        "pub fn f() -> Result<U32, E> ! {} { Ok(0) }\n",
+        "declare '<E>' on the fn/struct or use a concrete type",
+    );
+    check_hint(
+        "contract_not_bool_hint",
+        "pub fn f(x: U64) -> U64 ! {} requires x { x }\n",
+        "boolean comparison",
+    );
+    check_hint(
+        "for_in_expr_hint",
+        "pub fn f() -> U32 ! {} { let _x = for\n 0 }\n",
+        "'for'/'while' are statements, not expressions",
+    );
+    check_hint(
+        "generic_e_new_call",
+        "pub fn f() -> U32 ! {} { E::new() }\n",
+        "concrete struct/enum instead of generic placeholder 'E::new'",
     );
     Ok(())
 }

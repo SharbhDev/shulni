@@ -374,8 +374,9 @@ block ::= "{" ws (stmt (stmt-sep stmt)* (hws ";")?)? ws "}"
 stmt ::= let-stmt | index-assign-stmt | assign-stmt | while-stmt | for-stmt | return-stmt | break-stmt | continue-stmt | expr-stmt
 let-stmt ::= "let" hws1 let-name (hws ":" hws type-expr)? hws "=" ws expr
 let-name ::= "m" ("u" ([A-Za-su-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-ln-z_] [A-Za-z0-9_]*
-index-assign-stmt ::= ident ("." ident)* hws "[" ws expr ws "]" hws assign-op ws expr
-assign-stmt ::= ident ("." ident)* hws assign-op ws expr
+assign-ident ::= "l" ("e" ("t" ("m" ("u" ([A-Za-su-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-ln-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-su-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-df-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-km-z_] [A-Za-z0-9_]*
+index-assign-stmt ::= assign-ident ("." ident)* hws "[" ws expr ws "]" hws assign-op ws expr
+assign-stmt ::= assign-ident ("." ident)* hws assign-op ws expr
 assign-op ::= "<<=" | ">>=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "="
 while-stmt ::= "while" ws1 ns-expr ws block
 for-stmt ::= "for" ws1 ident ws1 "in" ws1 ns-expr ws ".." ws ns-expr ws block
@@ -1316,6 +1317,10 @@ pub fn suggest_unknown_ident_hint(name: &str) -> Option<String> {
         "extern" => Some(
             "Hint: declare 'extern fn' at top level, not inside a function body.".to_owned(),
         ),
+        "for" | "while" => Some(
+            "Hint: 'for'/'while' are statements, not expressions; write 'for i in 0..n { ... }' as a statement inside '{ ... }'."
+                .to_owned(),
+        ),
         _ => {
             if name.starts_with("letmut") && name.len() > 6 {
                 return Some(
@@ -1557,6 +1562,33 @@ pub fn suggest_rust_only_stdlib_hint(item: &str) -> Option<&'static str> {
     }
 }
 
+/// Returns an actionable hint for an unknown named or generic type.
+pub fn suggest_unknown_type_hint(name: &str) -> Option<String> {
+    if let Some(path) = suggest_stdlib_import(name) {
+        return Some(format!("Hint: add 'use {path}'."));
+    }
+    if let Some(prim) = suggest_builtin_type(name) {
+        return Some(format!("Hint: use Shulni primitive '{prim}'."));
+    }
+    if is_effect_symbol(name) {
+        return Some(format!(
+            "Hint: '{name}' is an effect name for '! {{{name}}}', not a type."
+        ));
+    }
+    if matches!(name, "Fn" | "FnMut" | "FnOnce") {
+        return Some(
+            "Hint: Shulni bans closures and function pointers (SN-IR-02); call a concrete function directly or dispatch via 'match' on an enum."
+                .to_owned(),
+        );
+    }
+    if matches!(name, "T" | "E" | "K" | "V" | "U") {
+        return Some(format!(
+            "Hint: declare '<{name}>' on the fn/struct or use a concrete type (e.g. 'U32' or a local enum)."
+        ));
+    }
+    None
+}
+
 /// Returns an actionable hint for a call to an unknown function or path.
 pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
     if let Some(path) = suggest_stdlib_import(callee) {
@@ -1571,7 +1603,7 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
                 .to_owned(),
         ),
         "ArenaSlice::new" | "arena_slice" => Some(
-            "Hint: allocate ArenaSlice via 'use sn_base::slice::arena_alloc_zeroed' or accept 'ArenaSlice' as a parameter."
+            "Hint: allocate ArenaSlice via 'use sn_base::slice::arena_alloc_zeroed' and call 'arena_alloc_zeroed(&mut arena, len)', or accept 'ArenaSlice' as a parameter."
                 .to_owned(),
         ),
         "Bytes::new" | "Bytes::from" => Some(
@@ -1634,6 +1666,14 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
                     "Hint: Shulni integers have no 'from_le_bytes'/'to_le_bytes' methods; pack or unpack bytes with bit shifts ('<<', '>>', '|', '& 0xff')."
                         .to_owned(),
                 );
+            }
+            if let Some((head, method)) = callee.split_once("::")
+                && matches!(head, "T" | "E" | "K" | "V" | "U")
+                && method == "new"
+            {
+                return Some(format!(
+                    "Hint: declare a concrete struct/enum instead of generic placeholder '{head}::{method}'."
+                ));
             }
             let root = callee.split("::").next().unwrap_or(callee);
             if callee.contains("::") && is_effect_symbol(root) {
