@@ -2,12 +2,10 @@
 
 use crate::core::math::{Mat4, Vec3, format_utc_day};
 use crate::core::protocol::{
-    AudioCue, HDR_FLAG_BOARD_ACTIVE, HDR_FLAG_GAME_OVER, HDR_FLAG_IS_MATCH3,
-    HDR_FLAG_MAGNET_ACTIVE, HDR_FLAG_REDUCED_MOTION, HDR_FLAG_VICTORY, IN_BOARD, IN_JUMP, IN_LEFT,
-    IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState, MeshId, OPT_CVD_SAFE,
-    OPT_REDUCED_MOTION, OPT_RESTART,
+    AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState,
+    MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
-use crate::core::scene::{HudSnapshot, InstanceDraw, ParticleDraw, RefractiveGemDraw, SceneFrame};
+use crate::core::scene::{HudSnapshot, SceneFrame, pack_header_flags, step_sparks};
 use crate::core::sim::{BowlMutator, FlagshipGame, WorldPack};
 use core::f32::consts::FRAC_PI_2;
 
@@ -447,14 +445,7 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
             self.step_physics(dt, audio);
         }
 
-        self.particles.retain_mut(|p| {
-            p.0[0] += p.1[0] * dt;
-            p.0[1] = (p.0[1] + p.1[1] * dt).max(0.05);
-            p.0[2] += p.1[2] * dt;
-            p.1[1] -= 7.5 * dt;
-            p.2 -= dt;
-            p.2 > 0.0
-        });
+        step_sparks(&mut self.particles, dt, 7.5);
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
@@ -498,25 +489,28 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
         };
 
         // Main lane slab and dark gutters.
-        frame.instances.push(InstanceDraw::new(
+        frame.trs(
             MeshId::Slab,
-            Mat4::trs([0.0, -0.05, -2.0], [LANE_HW * 2.0 / 9.6, 1.0, 22.8 / 8.4]),
+            [0.0, -0.05, -2.0],
+            [LANE_HW * 2.0 / 9.6, 1.0, 22.8 / 8.4],
             lane_rgb,
             0.08,
-        ));
+        );
         for s in [-1.0_f32, 1.0_f32] {
-            frame.instances.push(InstanceDraw::new(
+            frame.trs(
                 MeshId::Rail,
-                Mat4::trs([s * GUTTER_X, 0.04, -2.0], [1.4, 1.1, 22.8 / 4.2]),
+                [s * GUTTER_X, 0.04, -2.0],
+                [1.4, 1.1, 22.8 / 4.2],
                 [0.10, 0.12, 0.16],
                 0.05,
-            ));
-            frame.instances.push(InstanceDraw::new(
+            );
+            frame.trs(
                 MeshId::Rail,
-                Mat4::trs([s * (GUTTER_X + 0.34), 0.18, -2.0], [0.7, 1.8, 22.8 / 4.2]),
+                [s * (GUTTER_X + 0.34), 0.18, -2.0],
+                [0.7, 1.8, 22.8 / 4.2],
                 accent,
                 0.24,
-            ));
+            );
         }
 
         // Laser/guide dots along the lane.
@@ -527,22 +521,24 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
                 let t = (i as f32) / 8.0;
                 let gx = self.aim_x + self.spin * t * 1.1;
                 let gz = START_Z - t * (START_Z - HEADPIN_Z);
-                frame.instances.push(InstanceDraw::new(
+                frame.trs(
                     MeshId::Orb,
-                    Mat4::trs([gx.clamp(-1.55, 1.55), 0.06, gz], [0.09, 0.04, 0.09]),
+                    [gx.clamp(-1.55, 1.55), 0.06, gz],
+                    [0.09, 0.04, 0.09],
                     accent,
                     0.96,
-                ));
+                );
             }
         }
 
         // Bowling ball.
-        frame.instances.push(InstanceDraw::new(
+        frame.trs(
             MeshId::Orb,
-            Mat4::trs([self.bx, BALL_R + 0.01, self.bz], [BALL_R; 3]),
+            [self.bx, BALL_R + 0.01, self.bz],
+            [BALL_R; 3],
             ball_rgb,
             0.48,
-        ));
+        );
 
         // 10 pins + refractive headpin beacon.
         for p in &self.pins {
@@ -554,14 +550,16 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
             } else {
                 [0.96, 0.96, 0.98]
             };
-            frame.instances.push(InstanceDraw::new(
+            frame.trrs(
                 MeshId::CapsuleLimb,
-                Mat4::trrs([p.x, 0.38, p.z], 0.0, p.tilt, 0.0, [0.18, 0.56, 0.18]),
+                [p.x, 0.38, p.z],
+                [0.0, p.tilt, 0.0],
+                [0.18, 0.56, 0.18],
                 pin_rgb,
                 0.22,
-            ));
+            );
         }
-        frame.refractive.push(RefractiveGemDraw::new(
+        frame.gem(
             MeshId::CutDiamond,
             Mat4::trrs(
                 [0.0, 1.55, HEADPIN_Z - 1.2],
@@ -572,17 +570,9 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
             ),
             accent,
             0.96,
-        ));
+        );
 
-        for p in &self.particles {
-            frame.particles.push(ParticleDraw::streak(
-                Vec3::new(p.0[0], p.0[1], p.0[2]),
-                Vec3::new(p.1[0], p.1[1], p.1[2]),
-                0.08 * (p.2 / 0.38).clamp(0.25, 1.0),
-                p.3,
-                1.35,
-            ));
-        }
+        frame.emit_sparks(&self.particles, 0.08, 0.38);
     }
 
     fn hud(&self) -> HudSnapshot {
@@ -611,23 +601,14 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
     }
 
     fn header_flags(&self) -> u32 {
-        let mut f = HDR_FLAG_IS_MATCH3;
-        if self.game_over {
-            f |= HDR_FLAG_GAME_OVER;
-        }
-        if self.victory {
-            f |= HDR_FLAG_VICTORY;
-        }
-        if self.reduced_motion {
-            f |= HDR_FLAG_REDUCED_MOTION;
-        }
-        if self.mutator_on {
-            f |= HDR_FLAG_BOARD_ACTIVE;
-        }
-        if self.rolling {
-            f |= HDR_FLAG_MAGNET_ACTIVE;
-        }
-        f
+        pack_header_flags(
+            true,
+            self.game_over,
+            self.victory,
+            self.reduced_motion,
+            self.mutator_on,
+            self.rolling,
+        )
     }
 }
 

@@ -148,4 +148,35 @@ mod tests {
         }
         assert!(g.standing_pins() < 10);
     }
+
+    #[test]
+    fn forge_rink_initializes_hits_and_scores() {
+        use crate::core::hockey::HockeyGame;
+        use crate::core::protocol::{GAME_ID_HOCKEY, IN_SWAP, InputState};
+        use crate::core::sim::FlagshipGame;
+
+        let mut e = match FlagshipEngine::new(ShulniWorld, GAME_ID_HOCKEY, 20_812, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("hockey init failed"),
+        };
+        assert_eq!(e.tick(16_667), RC_OK);
+        assert!(e.render().is_ok_and(|n| n > 1_000));
+        assert!(e.last_draw_calls() <= 40);
+
+        let mut g = HockeyGame::new(ShulniWorld, 20_812, 0, 0);
+        let mut aud = Vec::new();
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_SWAP,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        g.set_puck_for_test(0.0, -5.2, 0.0, -14.0);
+        for _ in 0..6 {
+            g.tick(1.0 / 60.0, InputState::default(), &mut aud);
+        }
+        assert_eq!(g.player_goals(), 1);
+    }
 }

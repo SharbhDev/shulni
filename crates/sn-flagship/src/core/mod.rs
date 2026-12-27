@@ -4,6 +4,7 @@ pub mod bowl;
 pub mod breaker;
 pub mod drift;
 pub mod golf;
+pub mod hockey;
 pub mod match3;
 pub mod math;
 pub mod mesh;

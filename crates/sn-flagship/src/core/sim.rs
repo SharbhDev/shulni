@@ -113,6 +113,17 @@ pub enum BowlMutator {
     RefractSplit,
 }
 
+/// Repo-owned mechanical mutator for the 3D Air Hockey rink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HockeyMutator {
+    /// Sharbh `hockey`: center laser dash burst (1.35x strike) + bank aim guide.
+    LaserDash,
+    /// Shulni `slaghockey`: heated molten slapshot (1.40x strike) + +50 Forge Goal bonus.
+    MoltenSlapshot,
+    /// Prangri `prismrink`: refractive corner prism bumpers (1.25x rebound) + +75 Bank Goal bonus.
+    RefractSplit,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -125,6 +136,7 @@ pub trait WorldPack: Copy {
     fn golf_title(self) -> &'static str;
     fn pool_title(self) -> &'static str;
     fn bowl_title(self) -> &'static str;
+    fn hockey_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -135,6 +147,7 @@ pub trait WorldPack: Copy {
     fn golf_mutator(self) -> GolfMutator;
     fn pool_mutator(self) -> PoolMutator;
     fn bowl_mutator(self) -> BowlMutator;
+    fn hockey_mutator(self) -> HockeyMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -158,6 +171,7 @@ pub trait WorldPack: Copy {
     fn golf_caption_start(self) -> &'static str;
     fn pool_caption_start(self) -> &'static str;
     fn bowl_caption_start(self) -> &'static str;
+    fn hockey_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

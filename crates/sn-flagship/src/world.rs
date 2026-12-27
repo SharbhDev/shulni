@@ -1,8 +1,8 @@
 //! Shulni-specific `WorldPack` (`forge` foundry runner + `crucible` 8x8 Match-3).
 
 use crate::core::sim::{
-    BowlMutator, BreakerMutator, DriftMutator, GolfMutator, Match3Mutator, PinballMutator,
-    PoolMutator, RunnerMutator, StarMutator, TowerMutator, WorldPack,
+    BowlMutator, BreakerMutator, DriftMutator, GolfMutator, HockeyMutator, Match3Mutator,
+    PinballMutator, PoolMutator, RunnerMutator, StarMutator, TowerMutator, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -50,6 +50,10 @@ impl WorldPack for ShulniWorld {
         "FORGE BOWL"
     }
 
+    fn hockey_title(self) -> &'static str {
+        "FORGE RINK"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -88,6 +92,10 @@ impl WorldPack for ShulniWorld {
 
     fn bowl_mutator(self) -> BowlMutator {
         BowlMutator::HeavyStrike
+    }
+
+    fn hockey_mutator(self) -> HockeyMutator {
+        HockeyMutator::MoltenSlapshot
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -198,6 +206,10 @@ impl WorldPack for ShulniWorld {
 
     fn bowl_caption_start(self) -> &'static str {
         "Arrows/pointer aim and spin, Up/Down power, Space/click bowls, B toggles Heavy Strike."
+    }
+
+    fn hockey_caption_start(self) -> &'static str {
+        "Mouse or WASD/Arrows steer mallet, Space/click arms Molten Slapshot, B toggles guide. First to 7."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

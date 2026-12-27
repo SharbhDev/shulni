@@ -257,6 +257,121 @@ impl SceneFrame {
             }
         }
     }
+
+    pub fn draw(&mut self, mesh: MeshId, model: Mat4, rgb: [f32; 3], emissive: f32) {
+        self.instances
+            .push(InstanceDraw::new(mesh, model, rgb, emissive));
+    }
+
+    pub fn trs(
+        &mut self,
+        mesh: MeshId,
+        pos: [f32; 3],
+        scale: [f32; 3],
+        rgb: [f32; 3],
+        emissive: f32,
+    ) {
+        self.draw(mesh, Mat4::trs(pos, scale), rgb, emissive);
+    }
+
+    pub fn trrs(
+        &mut self,
+        mesh: MeshId,
+        pos: [f32; 3],
+        rot: [f32; 3],
+        scale: [f32; 3],
+        rgb: [f32; 3],
+        emissive: f32,
+    ) {
+        self.draw(
+            mesh,
+            Mat4::trrs(pos, rot[0], rot[1], rot[2], scale),
+            rgb,
+            emissive,
+        );
+    }
+
+    pub fn mat_trs(
+        &mut self,
+        mesh: MeshId,
+        pos: [f32; 3],
+        scale: [f32; 3],
+        rgb: [f32; 3],
+        emissive: f32,
+        mat: [f32; 4],
+    ) {
+        self.instances.push(InstanceDraw::with_mat(
+            mesh,
+            Mat4::trs(pos, scale),
+            rgb,
+            emissive,
+            mat,
+        ));
+    }
+
+    pub fn gem(&mut self, mesh: MeshId, model: Mat4, rgb: [f32; 3], density: f32) {
+        self.refractive
+            .push(RefractiveGemDraw::new(mesh, model, rgb, density));
+    }
+
+    pub fn emit_sparks(&mut self, sparks: &[Spark], scale: f32, max_life: f32) {
+        let inv = if max_life > 1e-4 { 1.0 / max_life } else { 1.0 };
+        for s in sparks {
+            self.particles.push(ParticleDraw::dot(
+                Vec3::new(s.0[0], s.0[1], s.0[2]),
+                scale * (s.2 * inv).clamp(0.25, 1.0),
+                s.3,
+                0.96,
+            ));
+        }
+    }
+}
+
+pub type Spark = ([f32; 3], [f32; 3], f32, [f32; 3]);
+
+pub fn step_sparks(sparks: &mut Vec<Spark>, dt: f32, grav: f32) {
+    sparks.retain_mut(|s| {
+        s.2 -= dt;
+        s.0[0] += s.1[0] * dt;
+        s.0[1] = (s.0[1] + s.1[1] * dt).max(0.05);
+        s.0[2] += s.1[2] * dt;
+        s.1[1] -= grav * dt;
+        s.2 > 0.0
+    });
+}
+
+pub const fn pack_header_flags(
+    is_match3: bool,
+    game_over: bool,
+    victory: bool,
+    reduced_motion: bool,
+    board_active: bool,
+    magnet_active: bool,
+) -> u32 {
+    use crate::core::protocol::{
+        HDR_FLAG_BOARD_ACTIVE, HDR_FLAG_GAME_OVER, HDR_FLAG_IS_MATCH3, HDR_FLAG_MAGNET_ACTIVE,
+        HDR_FLAG_REDUCED_MOTION, HDR_FLAG_VICTORY,
+    };
+    let mut f = 0u32;
+    if is_match3 {
+        f |= HDR_FLAG_IS_MATCH3;
+    }
+    if game_over {
+        f |= HDR_FLAG_GAME_OVER;
+    }
+    if victory {
+        f |= HDR_FLAG_VICTORY;
+    }
+    if reduced_motion {
+        f |= HDR_FLAG_REDUCED_MOTION;
+    }
+    if board_active {
+        f |= HDR_FLAG_BOARD_ACTIVE;
+    }
+    if magnet_active {
+        f |= HDR_FLAG_MAGNET_ACTIVE;
+    }
+    f
 }
 
 /// Minimal HUD payload serialized to JSON for static-class DOM updates.
