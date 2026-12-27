@@ -2,167 +2,14 @@
 
 use sn_verify::{
     DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, SoundnessConfig, VerifyConfig, VerifyLane,
-    emit_package_smt2, emit_source_smt2, run_differential_soundness, soundness, to_sarif_multi,
-    verify_package, verify_source, write_smt2_report,
+    emit_package_smt2, emit_source_smt2, read_regular_sn_file, run_differential_soundness,
+    soundness, to_sarif_multi, verify_package, verify_source, write_smt2_report,
 };
 use srx_sn::inspect::scrub_secret_text;
 use std::env;
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-
-const MAX_SN_FILE_BYTES: u64 = 4 * 1024 * 1024;
-
-#[cfg(unix)]
-const fn unix_o_nofollow() -> i32 {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "ios"
-    ))]
-    {
-        0x0100
-    }
-    #[cfg(all(
-        target_os = "linux",
-        any(
-            target_arch = "aarch64",
-            target_arch = "arm",
-            target_arch = "powerpc",
-            target_arch = "powerpc64"
-        )
-    ))]
-    {
-        // Linux arch/{arm,arm64,powerpc}/include/uapi/asm/fcntl.h: O_NOFOLLOW = 0100000 (0x8000).
-        0o100000
-    }
-    #[cfg(all(
-        target_os = "linux",
-        not(any(
-            target_arch = "aarch64",
-            target_arch = "arm",
-            target_arch = "powerpc",
-            target_arch = "powerpc64"
-        ))
-    ))]
-    {
-        // Linux include/uapi/asm-generic/fcntl.h: O_NOFOLLOW = 0400000 (0x20000).
-        0o400000
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "ios",
-        target_os = "linux"
-    )))]
-    {
-        0
-    }
-}
-
-#[cfg(unix)]
-const fn unix_o_nonblock() -> i32 {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "ios"
-    ))]
-    {
-        0x0004
-    }
-    #[cfg(all(
-        target_os = "linux",
-        not(any(
-            target_arch = "mips",
-            target_arch = "mips64",
-            target_arch = "sparc",
-            target_arch = "sparc64"
-        ))
-    ))]
-    {
-        // Linux include/uapi/asm-generic/fcntl.h: O_NONBLOCK = 04000 (0x0800).
-        0o4000
-    }
-    #[cfg(all(target_os = "linux", any(target_arch = "mips", target_arch = "mips64")))]
-    {
-        0x0080
-    }
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "sparc", target_arch = "sparc64")
-    ))]
-    {
-        0x4000
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "ios",
-        target_os = "linux"
-    )))]
-    {
-        0
-    }
-}
-
-fn read_regular_sn_file(path: &Path) -> Result<String, String> {
-    let meta =
-        fs::symlink_metadata(path).map_err(|e| scrub_secret_text(&format!("read failed: {e}")))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err("input path must be a regular file, not a symlink".to_owned());
-    }
-    if meta.len() > MAX_SN_FILE_BYTES {
-        return Err(format!("input file exceeds {MAX_SN_FILE_BYTES} byte limit"));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
-    }
-    let file = opts
-        .open(path)
-        .map_err(|e| scrub_secret_text(&format!("read failed: {e}")))?;
-    let post = file
-        .metadata()
-        .map_err(|e| scrub_secret_text(&format!("read failed: {e}")))?;
-    if !post.file_type().is_file() {
-        return Err("input path must be a regular file, not a symlink".to_owned());
-    }
-    if post.len() > MAX_SN_FILE_BYTES {
-        return Err(format!("input file exceeds {MAX_SN_FILE_BYTES} byte limit"));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.dev() != post.dev() || meta.ino() != post.ino() {
-            return Err("input file changed identity while opening".to_owned());
-        }
-    }
-    let mut buf = Vec::new();
-    file.take(MAX_SN_FILE_BYTES.saturating_add(1))
-        .read_to_end(&mut buf)
-        .map_err(|e| scrub_secret_text(&format!("read failed: {e}")))?;
-    if (buf.len() as u64) > MAX_SN_FILE_BYTES {
-        return Err(format!("input file exceeds {MAX_SN_FILE_BYTES} byte limit"));
-    }
-    String::from_utf8(buf).map_err(|e| scrub_secret_text(&format!("invalid UTF-8 input: {e}")))
-}
 
 fn parse_lane(raw: &str) -> Option<VerifyLane> {
     match raw {
@@ -540,6 +387,8 @@ fn run_check(path: &Path, config: &VerifyConfig) -> Result<sn_verify::ModuleVeri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sn_verify::MAX_SN_FILE_BYTES;
+    use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -574,6 +423,13 @@ mod tests {
             let link = dir.join("link.sn");
             symlink(&good, &link).map_err(|e| e.to_string())?;
             assert!(read_regular_sn_file(&link).is_err());
+
+            let outside = dir.join("outside_dir");
+            fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+            fs::write(outside.join("ok.sn"), "fn f() -> U64 { 1 }\n").map_err(|e| e.to_string())?;
+            let dir_link = dir.join("dir_link");
+            symlink(&outside, &dir_link).map_err(|e| e.to_string())?;
+            assert!(read_regular_sn_file(&dir_link.join("ok.sn")).is_err());
         }
 
         let _ = fs::remove_dir_all(&dir);

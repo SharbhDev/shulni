@@ -2,6 +2,7 @@
 
 use srx_sn::inspect::scrub_secret_text;
 use srx_sn::sha256::sha256_hex;
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -90,6 +91,7 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
     if !is_valid_cache_key(key) {
         return None;
     }
+    crate::check_safe_ancestors_nofollow(cache_dir, "cache directory").ok()?;
     let dir_meta = fs::symlink_metadata(cache_dir).ok()?;
     if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
         return None;
@@ -133,32 +135,41 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
     let mut unknown = 0usize;
     let mut vacuous = false;
     let mut cex = String::new();
+    let mut seen_keys = BTreeSet::new();
     for line in text.lines() {
-        if let Some(v) = line.strip_prefix("no_trap=") {
-            is_no_trap = match v {
-                "true" => Some(true),
-                "false" => Some(false),
-                _ => return None,
-            };
-        } else if let Some(v) = line.strip_prefix("verdict=") {
-            if !is_valid_verdict(v) {
-                return None;
+        if line.is_empty() {
+            continue;
+        }
+        let (field, val) = line.split_once('=')?;
+        if !seen_keys.insert(field) {
+            return None;
+        }
+        match field {
+            "no_trap" => {
+                is_no_trap = match val {
+                    "true" => Some(true),
+                    "false" => Some(false),
+                    _ => return None,
+                };
             }
-            verdict = Some(v.to_owned());
-        } else if let Some(v) = line.strip_prefix("proved=") {
-            proved = v.parse::<usize>().ok()?;
-        } else if let Some(v) = line.strip_prefix("refuted=") {
-            refuted = v.parse::<usize>().ok()?;
-        } else if let Some(v) = line.strip_prefix("unknown=") {
-            unknown = v.parse::<usize>().ok()?;
-        } else if let Some(v) = line.strip_prefix("vacuous=") {
-            vacuous = match v {
-                "true" => true,
-                "false" => false,
-                _ => return None,
-            };
-        } else if let Some(v) = line.strip_prefix("cex=") {
-            cex = scrub_secret_text(v).replace(['\n', '\r'], " ");
+            "verdict" => {
+                if !is_valid_verdict(val) {
+                    return None;
+                }
+                verdict = Some(val.to_owned());
+            }
+            "proved" => proved = val.parse::<usize>().ok()?,
+            "refuted" => refuted = val.parse::<usize>().ok()?,
+            "unknown" => unknown = val.parse::<usize>().ok()?,
+            "vacuous" => {
+                vacuous = match val {
+                    "true" => true,
+                    "false" => false,
+                    _ => return None,
+                };
+            }
+            "cex" => cex = scrub_secret_text(val).replace(['\n', '\r'], " "),
+            _ => return None,
         }
     }
     Some(CachedVerdict {
@@ -176,22 +187,10 @@ fn store_ext(cache_dir: &Path, key: &str, ext: &str, entry: &CachedVerdict) -> R
     if !is_valid_cache_key(key) {
         return Err("invalid cache key".to_owned());
     }
-    match fs::symlink_metadata(cache_dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err("cache directory must be a real directory, not a symlink".to_owned());
-            }
-        }
-        Err(_) => {
-            fs::create_dir_all(cache_dir)
-                .map_err(|e| scrub_secret_text(&format!("failed creating cache dir: {e}")))?;
-            let meta = fs::symlink_metadata(cache_dir)
-                .map_err(|e| scrub_secret_text(&format!("failed inspecting cache dir: {e}")))?;
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err("cache directory must be a real directory, not a symlink".to_owned());
-            }
-        }
+    if !is_valid_verdict(&entry.verdict) {
+        return Err("invalid cached verdict".to_owned());
     }
+    crate::ensure_safe_dir_nofollow(cache_dir, "cache directory")?;
     let dst = cache_dir.join(format!("{key}.{ext}"));
     if let Ok(meta) = fs::symlink_metadata(&dst)
         && (meta.file_type().is_symlink() || !meta.file_type().is_file())
@@ -332,7 +331,40 @@ mod tests {
             "keep"
         );
 
+        let nested_via_link = link_dir.join("nested_cache");
+        assert!(store(&nested_via_link, &key, &entry).is_err());
+        assert!(!real_dir.join("nested_cache").exists());
+
         let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn cache_rejects_invalid_verdict_store_and_duplicate_or_unknown_keys_on_load()
+    -> Result<(), String> {
+        let dir = unique_temp_dir("strict");
+        let key = "c".repeat(64);
+        let mut bad_entry = sample_verdict();
+        bad_entry.verdict = "forged".to_owned();
+        assert!(store(&dir, &key, &bad_entry).is_err());
+
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let p = dir.join(format!("{key}.v1"));
+        fs::write(
+            &p,
+            "no_trap=false\nverdict=refuted\nverdict=proved\nproved=1\nrefuted=0\nunknown=0\ncex=\n",
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(load(&dir, &key).is_none());
+
+        fs::write(
+            &p,
+            "no_trap=false\nverdict=proved\nextra=1\nproved=1\nrefuted=0\nunknown=0\ncex=\n",
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(load(&dir, &key).is_none());
+
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 }
