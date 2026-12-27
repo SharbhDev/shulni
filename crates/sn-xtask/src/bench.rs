@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,6 +19,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_BENCH_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SU_DIR_ENTRIES: usize = 4096;
+const MAX_FIXTURE_LOC: usize = 1_000_000;
+const MAX_G0_CHECK_ITERS: usize = 100_000;
+const MAX_G0_CHECK_WARMUP: usize = 10_000;
 
 fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
@@ -56,6 +59,13 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, Strin
     if !fmeta.file_type().is_file() {
         return Err(format!("path '{}' is not a regular file", path.display()));
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != fmeta.dev() || meta.ino() != fmeta.ino() {
+            return Err(format!("path '{}' changed during open", path.display()));
+        }
+    }
     if fmeta.len() > max_bytes {
         return Err(format!(
             "file '{}' exceeds {max_bytes} byte limit",
@@ -82,21 +92,66 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    if !crate::is_real_dir(parent) {
+        return Err(format!(
+            "parent directory '{}' must be a real non-symlink directory",
+            parent.display()
+        ));
+    }
     let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("bench");
     let pid = std::process::id();
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
 
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+    let mut created = None;
+    for _ in 0..64 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+            opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+        }
+        match opts.open(&tmp) {
+            Ok(file) => {
+                created = Some((tmp, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!(
+                    "failed creating temp file '{}': {e}",
+                    tmp.display()
+                ));
+            }
+        }
     }
-    let mut file = opts
-        .open(&tmp)
-        .map_err(|e| format!("failed creating temp file '{}': {e}", tmp.display()))?;
+    let Some((tmp, mut file)) = created else {
+        return Err(format!(
+            "failed creating unique temp file in '{}'",
+            parent.display()
+        ));
+    };
+    let meta = match file.metadata() {
+        Ok(m) => m,
+        Err(e) => {
+            drop(file);
+            let _ = fs::remove_file(&tmp);
+            return Err(format!(
+                "failed inspecting temp file '{}': {e}",
+                tmp.display()
+            ));
+        }
+    };
+    if !meta.file_type().is_file() {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "temp file '{}' is not a regular file",
+            tmp.display()
+        ));
+    }
     if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         drop(file);
         let _ = fs::remove_file(&tmp);
@@ -183,16 +238,34 @@ struct TempDirGuard {
 
 impl TempDirGuard {
     fn create(prefix: &str) -> Result<Self, String> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+        let base = std::env::temp_dir();
         let pid = std::process::id();
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("{prefix}-{pid}-{nanos}-{seq}"));
-        fs::create_dir_all(&path)
-            .map_err(|e| format!("failed creating temp dir '{}': {e}", path.display()))?;
-        Ok(Self { path })
+        for _ in 0..64 {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = base.join(format!("{prefix}-{pid}-{nanos}-{seq}"));
+            let mut builder = DirBuilder::new();
+            builder.recursive(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(format!(
+                        "failed creating temp dir '{}': {e}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        Err(format!("failed creating unique temp dir for '{prefix}'"))
     }
 
     fn path(&self) -> &Path {
@@ -212,19 +285,48 @@ fn json_str(raw: &str) -> String {
 
 fn next_flag_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String, String> {
     *idx += 1;
-    args.get(*idx)
-        .cloned()
-        .ok_or_else(|| format!("missing value for {flag}"))
+    let val = args
+        .get(*idx)
+        .ok_or_else(|| format!("missing value for {flag}"))?;
+    if val.is_empty() || val.chars().any(crate::is_control_or_invisible) {
+        return Err(format!(
+            "invalid value for {flag}: empty or contains forbidden control/invisible characters"
+        ));
+    }
+    Ok(val.clone())
 }
 
 fn parse_usize_flag(val: &str, flag: &str) -> Result<usize, String> {
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "invalid integer for {flag} ('{val}'): expected unsigned ASCII digits"
+        ));
+    }
     val.parse::<usize>()
         .map_err(|e| format!("invalid integer for {flag} ('{val}'): {e}"))
 }
 
 fn parse_u64_flag(val: &str, flag: &str) -> Result<u64, String> {
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "invalid integer for {flag} ('{val}'): expected unsigned ASCII digits"
+        ));
+    }
     val.parse::<u64>()
         .map_err(|e| format!("invalid integer for {flag} ('{val}'): {e}"))
+}
+
+fn ensure_real_parent_dir(parent: &Path) -> Result<(), String> {
+    if let Ok(meta) = fs::symlink_metadata(parent)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+    {
+        return Err(format!(
+            "parent '{}' must be a real non-symlink directory",
+            parent.display()
+        ));
+    }
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("failed creating dir '{}': {e}", parent.display()))
 }
 
 fn print_bench_usage() {
@@ -385,24 +487,48 @@ fn run_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let mut verifier: Option<String> = None;
     let mut file_path: Option<PathBuf> = None;
     let mut srx_sn: Option<PathBuf> = None;
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
 
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
-            "--list-verifiers" => list_verifiers = true,
-            "--self-test" => self_test = true,
+        let flag = args[i].as_str();
+        match flag {
+            "--list-verifiers" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate verify flag: '--list-verifiers'".to_owned());
+                }
+                list_verifiers = true;
+            }
+            "--self-test" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate verify flag: '--self-test'".to_owned());
+                }
+                self_test = true;
+            }
             "--check-tasks" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate verify flag: '--check-tasks'".to_owned());
+                }
                 let raw = next_flag_value(args, &mut i, "--check-tasks")?;
                 check_tasks = Some(resolve_input_path(repo_root, &raw));
             }
             "--verifier" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate verify flag: '--verifier'".to_owned());
+                }
                 verifier = Some(next_flag_value(args, &mut i, "--verifier")?);
             }
             "--file" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate verify flag: '--file'".to_owned());
+                }
                 let raw = next_flag_value(args, &mut i, "--file")?;
                 file_path = Some(resolve_input_path(repo_root, &raw));
             }
             "--srx-sn" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate verify flag: '--srx-sn'".to_owned());
+                }
                 let raw = next_flag_value(args, &mut i, "--srx-sn")?;
                 srx_sn = Some(resolve_input_path(repo_root, &raw));
             }
@@ -484,6 +610,10 @@ fn run_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
+    if file_path.is_some() {
+        return Err("--file requires --verifier".to_owned());
+    }
+
     println!(
         "Usage: cargo xtask bench verify [--list-verifiers] [--self-test] [--check-tasks <path>] [--verifier <label> --file <path>] [--srx-sn <bin>]"
     );
@@ -510,21 +640,44 @@ fn run_bpe(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let mut model = "qwen2.5-coder:7b".to_owned();
     let mut ollama_url = "http://127.0.0.1:11434".to_owned();
     let mut srx_sn: Option<String> = None;
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
 
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
-            "--self-test" => self_test = true,
+        let flag = args[i].as_str();
+        match flag {
+            "--self-test" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate bpe flag: '--self-test'".to_owned());
+                }
+                self_test = true;
+            }
             "--max-tokens" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate bpe flag: '--max-tokens'".to_owned());
+                }
                 let raw = next_flag_value(args, &mut i, "--max-tokens")?;
                 max_tokens = parse_usize_flag(&raw, "--max-tokens")?;
             }
-            "--model" => model = next_flag_value(args, &mut i, "--model")?,
-            "--endpoint" | "--ollama-url" => {
-                let flag = args[i].clone();
-                ollama_url = next_flag_value(args, &mut i, &flag)?;
+            "--model" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate bpe flag: '--model'".to_owned());
+                }
+                model = next_flag_value(args, &mut i, "--model")?;
             }
-            "--srx-sn" => srx_sn = Some(next_flag_value(args, &mut i, "--srx-sn")?),
+            "--endpoint" | "--ollama-url" => {
+                if !seen.insert("--endpoint") {
+                    return Err(format!("Duplicate bpe flag: '{flag}'"));
+                }
+                let flag_owned = flag.to_owned();
+                ollama_url = next_flag_value(args, &mut i, &flag_owned)?;
+            }
+            "--srx-sn" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate bpe flag: '--srx-sn'".to_owned());
+                }
+                srx_sn = Some(next_flag_value(args, &mut i, "--srx-sn")?);
+            }
             "-h" | "--help" => {
                 println!(
                     "Usage: cargo xtask bench bpe [--self-test] [--max-tokens <n>] [--model <name>] [--endpoint <url>] [--srx-sn <bin>]"
@@ -603,20 +756,39 @@ fn run_fixtures(args: &[String]) -> Result<(), String> {
     let mut loc: usize = 10_000;
     let mut seed: u64 = 42;
     let mut out_path: Option<PathBuf> = None;
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
 
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
-            "--self-test" => self_test = true,
+        let flag = args[i].as_str();
+        match flag {
+            "--self-test" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate fixtures flag: '--self-test'".to_owned());
+                }
+                self_test = true;
+            }
             "--loc" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate fixtures flag: '--loc'".to_owned());
+                }
                 let raw = next_flag_value(args, &mut i, "--loc")?;
                 loc = parse_usize_flag(&raw, "--loc")?;
+                if loc == 0 || loc > MAX_FIXTURE_LOC {
+                    return Err(format!("--loc must be in 1..={MAX_FIXTURE_LOC}"));
+                }
             }
             "--seed" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate fixtures flag: '--seed'".to_owned());
+                }
                 let raw = next_flag_value(args, &mut i, "--seed")?;
                 seed = parse_u64_flag(&raw, "--seed")?;
             }
             "--out" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate fixtures flag: '--out'".to_owned());
+                }
                 out_path = Some(PathBuf::from(next_flag_value(args, &mut i, "--out")?));
             }
             "-h" | "--help" => {
@@ -651,8 +823,7 @@ fn run_fixtures(args: &[String]) -> Result<(), String> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("failed creating dir '{}': {e}", parent.display()))?;
+            ensure_real_parent_dir(parent)?;
         }
         write_atomic_nofollow(&path, corpus.as_bytes())
             .map_err(|e| format!("failed writing '{}': {e}", path.display()))?;
@@ -917,18 +1088,34 @@ fn run_sram(args: &[String]) -> Result<(), String> {
     let mut c_file: Option<PathBuf> = None;
     let mut abi_dir: Option<PathBuf> = None;
     let mut spsc_ring_bytes: u64 = DEFAULT_SPSC_RING_BYTES;
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
 
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
-            "--self-test" => self_test = true,
+        let flag = args[i].as_str();
+        match flag {
+            "--self-test" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate sram flag: '--self-test'".to_owned());
+                }
+                self_test = true;
+            }
             "--c-file" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate sram flag: '--c-file'".to_owned());
+                }
                 c_file = Some(PathBuf::from(next_flag_value(args, &mut i, "--c-file")?));
             }
             "--abi-dir" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate sram flag: '--abi-dir'".to_owned());
+                }
                 abi_dir = Some(PathBuf::from(next_flag_value(args, &mut i, "--abi-dir")?));
             }
             "--spsc-ring-bytes" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate sram flag: '--spsc-ring-bytes'".to_owned());
+                }
                 let raw = next_flag_value(args, &mut i, "--spsc-ring-bytes")?;
                 spsc_ring_bytes = parse_u64_flag(&raw, "--spsc-ring-bytes")?;
             }
@@ -1108,31 +1295,68 @@ fn run_g0(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let mut check_warmup: usize = 10;
     let mut json_out: Option<PathBuf> = None;
     let mut srx_sn_explicit: Option<PathBuf> = None;
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
 
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
-            "--self-test" => self_test = true,
+        let flag = args[i].as_str();
+        match flag {
+            "--self-test" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g0 flag: '--self-test'".to_owned());
+                }
+                self_test = true;
+            }
             "--iters" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g0 flag: '--iters'".to_owned());
+                }
                 let raw = next_flag_value(args, &mut i, "--iters")?;
                 iters = parse_u64_flag(&raw, "--iters")?;
+                if iters == 0 {
+                    return Err("--iters must be >= 1".to_owned());
+                }
             }
             "--rounds" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g0 flag: '--rounds'".to_owned());
+                }
                 let raw = next_flag_value(args, &mut i, "--rounds")?;
                 rounds = parse_u64_flag(&raw, "--rounds")?;
+                if rounds == 0 {
+                    return Err("--rounds must be >= 1".to_owned());
+                }
             }
             "--check-iters" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g0 flag: '--check-iters'".to_owned());
+                }
                 let raw = next_flag_value(args, &mut i, "--check-iters")?;
                 check_iters = parse_usize_flag(&raw, "--check-iters")?;
+                if check_iters == 0 || check_iters > MAX_G0_CHECK_ITERS {
+                    return Err(format!("--check-iters must be in 1..={MAX_G0_CHECK_ITERS}"));
+                }
             }
             "--check-warmup" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g0 flag: '--check-warmup'".to_owned());
+                }
                 let raw = next_flag_value(args, &mut i, "--check-warmup")?;
                 check_warmup = parse_usize_flag(&raw, "--check-warmup")?;
+                if check_warmup > MAX_G0_CHECK_WARMUP {
+                    return Err(format!("--check-warmup must be <= {MAX_G0_CHECK_WARMUP}"));
+                }
             }
             "--json-out" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g0 flag: '--json-out'".to_owned());
+                }
                 json_out = Some(PathBuf::from(next_flag_value(args, &mut i, "--json-out")?));
             }
             "--srx-sn" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g0 flag: '--srx-sn'".to_owned());
+                }
                 let raw = next_flag_value(args, &mut i, "--srx-sn")?;
                 srx_sn_explicit = Some(resolve_input_path(repo_root, &raw));
             }
@@ -1342,8 +1566,7 @@ fn run_g0(repo_root: &Path, args: &[String]) -> Result<(), String> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("failed creating dir '{}': {e}", parent.display()))?;
+            ensure_real_parent_dir(parent)?;
         }
         write_atomic_nofollow(&path, format!("{report}\n").as_bytes())
             .map_err(|e| format!("failed writing '{}': {e}", path.display()))?;
@@ -1436,6 +1659,76 @@ mod tests {
         run_g0_self_test()?;
         assert!(parse_blood_parity_line("unrelated output").is_none());
         assert_eq!(percentile_ns(&[], 99), 0.0);
+        Ok(())
+    }
+
+    #[test]
+    fn cli_parsers_reject_signed_duplicates_controls_and_bounds() {
+        assert!(parse_usize_flag("+10", "--loc").is_err());
+        assert!(parse_usize_flag("", "--loc").is_err());
+        assert!(parse_usize_flag("12a", "--loc").is_err());
+        assert!(parse_u64_flag("+10", "--seed").is_err());
+        assert!(parse_u64_flag("", "--seed").is_err());
+        assert!(parse_u64_flag("12a", "--seed").is_err());
+
+        assert!(
+            run_fixtures(&[
+                "--loc".to_owned(),
+                "1".to_owned(),
+                "--loc".to_owned(),
+                "2".to_owned()
+            ])
+            .is_err()
+        );
+        assert!(run_fixtures(&["--loc".to_owned(), "0".to_owned()]).is_err());
+        assert!(run_fixtures(&["--loc".to_owned(), "2000000".to_owned()]).is_err());
+        assert!(run_fixtures(&["--out".to_owned(), "out\u{202E}.sn".to_owned()]).is_err());
+
+        let root = Path::new(".");
+        assert!(run_verify(root, &["--self-test".to_owned(), "--self-test".to_owned()]).is_err());
+        assert!(run_verify(root, &["--file".to_owned(), "a.sn".to_owned()]).is_err());
+        assert!(
+            run_bpe(
+                root,
+                &[
+                    "--endpoint".to_owned(),
+                    "http://127.0.0.1:11434".to_owned(),
+                    "--ollama-url".to_owned(),
+                    "http://127.0.0.1:11434".to_owned()
+                ]
+            )
+            .is_err()
+        );
+        assert!(run_bpe(root, &["--model".to_owned(), "m\nx".to_owned()]).is_err());
+        assert!(run_sram(&["--self-test".to_owned(), "--self-test".to_owned()]).is_err());
+        assert!(run_sram(&["--spsc-ring-bytes".to_owned(), "+64".to_owned()]).is_err());
+        assert!(run_g0(root, &["--check-iters".to_owned(), "100001".to_owned()]).is_err());
+        assert!(run_g0(root, &["--check-warmup".to_owned(), "10001".to_owned()]).is_err());
+        assert!(run_g0(root, &["--iters".to_owned(), "0".to_owned()]).is_err());
+        assert!(run_g0(root, &["--rounds".to_owned(), "0".to_owned()]).is_err());
+        assert!(
+            run_g0(
+                root,
+                &["--json-out".to_owned(), "a\u{202E}.json".to_owned()]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn temp_dir_guard_creates_private_dir_and_cleans_up() -> Result<(), String> {
+        let path = {
+            let guard = TempDirGuard::create("sn-bench-priv")?;
+            let meta = fs::symlink_metadata(guard.path()).map_err(|e| e.to_string())?;
+            assert!(meta.file_type().is_dir() && !meta.file_type().is_symlink());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+            }
+            guard.path().to_path_buf()
+        };
+        assert!(!path.exists());
         Ok(())
     }
 }

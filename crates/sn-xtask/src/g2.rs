@@ -4,9 +4,9 @@
 //! `crates/srx-sn/bench/llm/tasks.yaml` without modifying it, grades all 20 verifier labels
 //! plus live `srx-sn check` on `.sn` arms, and reports task-clustered 95% bootstrap CIs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_G2_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_HTTP_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_G2_SEEDS: usize = 64;
 
 fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
@@ -52,6 +54,13 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, Strin
     if !fmeta.file_type().is_file() {
         return Err(format!("path '{}' is not a regular file", path.display()));
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != fmeta.dev() || meta.ino() != fmeta.ino() {
+            return Err(format!("path '{}' changed during open", path.display()));
+        }
+    }
     if fmeta.len() > max_bytes {
         return Err(format!(
             "file '{}' exceeds {max_bytes} byte limit",
@@ -78,21 +87,66 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    if !crate::is_real_dir(parent) {
+        return Err(format!(
+            "parent directory '{}' must be a real non-symlink directory",
+            parent.display()
+        ));
+    }
     let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("g2");
     let pid = std::process::id();
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
 
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+    let mut created = None;
+    for _ in 0..64 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+            opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+        }
+        match opts.open(&tmp) {
+            Ok(file) => {
+                created = Some((tmp, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!(
+                    "failed creating temp file '{}': {e}",
+                    tmp.display()
+                ));
+            }
+        }
     }
-    let mut file = opts
-        .open(&tmp)
-        .map_err(|e| format!("failed creating temp file '{}': {e}", tmp.display()))?;
+    let Some((tmp, mut file)) = created else {
+        return Err(format!(
+            "failed creating unique temp file in '{}'",
+            parent.display()
+        ));
+    };
+    let meta = match file.metadata() {
+        Ok(m) => m,
+        Err(e) => {
+            drop(file);
+            let _ = fs::remove_file(&tmp);
+            return Err(format!(
+                "failed inspecting temp file '{}': {e}",
+                tmp.display()
+            ));
+        }
+    };
+    if !meta.file_type().is_file() {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "temp file '{}' is not a regular file",
+            tmp.display()
+        ));
+    }
     if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         drop(file);
         let _ = fs::remove_file(&tmp);
@@ -331,6 +385,25 @@ fn default_arms() -> Vec<Arm> {
     ]
 }
 
+fn parse_strict_usize(raw: &str, flag: &str) -> Result<usize, String> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "Bad {flag} '{raw}': expected unsigned ASCII digits."
+        ));
+    }
+    raw.parse::<usize>()
+        .map_err(|e| format!("Bad {flag} '{raw}': {e}"))
+}
+
+fn validate_arg_value(raw: &str, flag: &str) -> Result<(), String> {
+    if raw.is_empty() || raw.chars().any(crate::is_control_or_invisible) {
+        return Err(format!(
+            "Invalid {flag} value: empty or contains forbidden control/invisible characters."
+        ));
+    }
+    Ok(())
+}
+
 fn parse_args(args: &[String]) -> Result<Config, String> {
     let mut cfg = Config {
         suite: Suite::Default,
@@ -349,53 +422,99 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         count_bpe_only: false,
         with_bpe: false,
     };
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut i = 0usize;
     while i < args.len() {
-        match args[i].as_str() {
-            "--self-test" => cfg.self_test = true,
-            "--count-bpe-only" => cfg.count_bpe_only = true,
-            "--with-bpe" => cfg.with_bpe = true,
-            "--grammar-sn" => cfg.grammar_sn = true,
+        let flag = args[i].as_str();
+        match flag {
+            "--self-test" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g2 flag '--self-test'.".to_owned());
+                }
+                cfg.self_test = true;
+            }
+            "--count-bpe-only" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g2 flag '--count-bpe-only'.".to_owned());
+                }
+                cfg.count_bpe_only = true;
+            }
+            "--with-bpe" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g2 flag '--with-bpe'.".to_owned());
+                }
+                cfg.with_bpe = true;
+            }
+            "--grammar-sn" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g2 flag '--grammar-sn'.".to_owned());
+                }
+                cfg.grammar_sn = true;
+            }
             "--suite" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g2 flag '--suite'.".to_owned());
+                }
                 i += 1;
                 let raw = args
                     .get(i)
                     .ok_or_else(|| "g2 --suite requires 'default' or 'edit-xyz'.".to_owned())?;
+                validate_arg_value(raw, "--suite")?;
                 cfg.suite = Suite::parse(raw)?;
             }
             "--backend" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g2 flag '--backend'.".to_owned());
+                }
                 i += 1;
                 let raw = args.get(i).ok_or_else(|| {
                     "g2 --backend requires 'ollama' or 'llama-server'.".to_owned()
                 })?;
+                validate_arg_value(raw, "--backend")?;
                 cfg.backend = Backend::parse(raw)?;
             }
             "--grammar-gbnf" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g2 flag '--grammar-gbnf'.".to_owned());
+                }
                 i += 1;
                 let raw = args
                     .get(i)
                     .ok_or_else(|| "g2 --grammar-gbnf requires a file path.".to_owned())?;
+                validate_arg_value(raw, "--grammar-gbnf")?;
                 cfg.grammar_gbnf = Some(PathBuf::from(raw));
             }
             "--model" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g2 flag '--model'.".to_owned());
+                }
                 i += 1;
-                cfg.model = args
+                let raw = args
                     .get(i)
-                    .ok_or_else(|| "g2 --model requires a value.".to_owned())?
-                    .clone();
+                    .ok_or_else(|| "g2 --model requires a value.".to_owned())?;
+                validate_arg_value(raw, "--model")?;
+                cfg.model = raw.clone();
             }
             "--endpoint" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g2 flag '--endpoint'.".to_owned());
+                }
                 i += 1;
-                cfg.endpoint = args
+                let raw = args
                     .get(i)
-                    .ok_or_else(|| "g2 --endpoint requires a URL.".to_owned())?
-                    .clone();
+                    .ok_or_else(|| "g2 --endpoint requires a URL.".to_owned())?;
+                validate_arg_value(raw, "--endpoint")?;
+                cfg.endpoint = raw.clone();
             }
             "--arms" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g2 flag '--arms'.".to_owned());
+                }
                 i += 1;
                 let raw = args
                     .get(i)
                     .ok_or_else(|| "g2 --arms requires a comma-separated list.".to_owned())?;
+                validate_arg_value(raw, "--arms")?;
                 let mut parsed = Vec::new();
                 for part in raw.split(',').filter(|s| !s.trim().is_empty()) {
                     let a = Arm::parse(part)?;
@@ -409,10 +528,14 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 cfg.arms = parsed;
             }
             "--tasks" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g2 flag '--tasks'.".to_owned());
+                }
                 i += 1;
                 let raw = args
                     .get(i)
                     .ok_or_else(|| "g2 --tasks requires 'all' or task IDs.".to_owned())?;
+                validate_arg_value(raw, "--tasks")?;
                 if raw.trim() == "all" {
                     cfg.task_filter = None;
                 } else {
@@ -428,43 +551,55 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 }
             }
             "--seeds" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g2 flag '--seeds'.".to_owned());
+                }
                 i += 1;
                 let raw = args
                     .get(i)
                     .ok_or_else(|| "g2 --seeds requires an integer.".to_owned())?;
-                let n = raw
-                    .parse::<usize>()
-                    .map_err(|e| format!("Bad --seeds '{raw}': {e}"))?;
-                if n == 0 {
-                    return Err("--seeds must be >= 1.".to_owned());
+                validate_arg_value(raw, "--seeds")?;
+                let n = parse_strict_usize(raw, "--seeds")?;
+                if !(1..=MAX_G2_SEEDS).contains(&n) {
+                    return Err(format!("--seeds must be in 1..={MAX_G2_SEEDS}."));
                 }
                 cfg.seeds = n;
             }
             "--max-repair-turns" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g2 flag '--max-repair-turns'.".to_owned());
+                }
                 i += 1;
                 let raw = args
                     .get(i)
                     .ok_or_else(|| "g2 --max-repair-turns requires 0..=3.".to_owned())?;
-                let n = raw
-                    .parse::<usize>()
-                    .map_err(|e| format!("Bad --max-repair-turns '{raw}': {e}"))?;
+                validate_arg_value(raw, "--max-repair-turns")?;
+                let n = parse_strict_usize(raw, "--max-repair-turns")?;
                 if n > 3 {
                     return Err("--max-repair-turns must be <= 3.".to_owned());
                 }
                 cfg.max_repair_turns = n;
             }
             "--srx-sn" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g2 flag '--srx-sn'.".to_owned());
+                }
                 i += 1;
                 let raw = args
                     .get(i)
                     .ok_or_else(|| "g2 --srx-sn requires a binary path.".to_owned())?;
+                validate_arg_value(raw, "--srx-sn")?;
                 cfg.srx_sn_bin = Some(PathBuf::from(raw));
             }
             "--out-json" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate g2 flag '--out-json'.".to_owned());
+                }
                 i += 1;
                 let raw = args
                     .get(i)
                     .ok_or_else(|| "g2 --out-json requires a file path.".to_owned())?;
+                validate_arg_value(raw, "--out-json")?;
                 cfg.out_json = Some(PathBuf::from(raw));
             }
             other => return Err(format!("Unknown g2 argument '{other}'.")),
@@ -657,6 +792,14 @@ fn write_output_file(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
+        if let Ok(m) = fs::symlink_metadata(parent)
+            && (m.file_type().is_symlink() || !m.file_type().is_dir())
+        {
+            return Err(format!(
+                "Parent '{}' must be a real non-symlink directory.",
+                parent.display()
+            ));
+        }
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed creating '{}': {e}", parent.display()))?;
     }
@@ -700,13 +843,30 @@ fn run_srx_sn_capture(bin: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn make_temp_dir(label: &str) -> Result<PathBuf, String> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO)
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("sn-xtask-{label}-{}-{nanos}", std::process::id()));
-    fs::create_dir_all(&dir).map_err(|e| format!("Failed creating temp dir: {e}"))?;
-    Ok(dir)
+    static TMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+    let base = std::env::temp_dir();
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+            .as_nanos();
+        let seq = TMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = base.join(format!("sn-xtask-{label}-{pid}-{nanos}-{seq}"));
+        let mut builder = DirBuilder::new();
+        builder.recursive(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Failed creating temp dir: {e}")),
+        }
+    }
+    Err("Failed creating unique temp dir.".to_owned())
 }
 
 fn guide_topic_for_category(category: &str) -> &'static str {
@@ -1084,9 +1244,22 @@ fn sn_uses_stdlib(code: &str) -> bool {
 }
 
 fn escape_toml_path(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
+    let s = path.to_string_lossy();
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn check_sn_compiler(
@@ -1806,24 +1979,78 @@ struct Endpoint {
 
 impl Endpoint {
     fn parse(raw: &str) -> Result<Self, String> {
+        if raw.is_empty()
+            || raw
+                .chars()
+                .any(|c| crate::is_control_or_invisible(c) || c.is_ascii_whitespace())
+        {
+            return Err(format!("Invalid endpoint URL '{raw}'."));
+        }
         let rest = raw
             .strip_prefix("http://")
             .ok_or_else(|| format!("Only http:// endpoints supported, got '{raw}'."))?;
         let authority = rest.split('/').next().unwrap_or(rest);
-        if let Some((h, p)) = authority.rsplit_once(':') {
-            let port = p
-                .parse::<u16>()
-                .map_err(|e| format!("Bad port in '{raw}': {e}"))?;
-            Ok(Self {
-                host: h.to_owned(),
-                port,
-            })
-        } else {
-            Ok(Self {
-                host: authority.to_owned(),
-                port: 80,
-            })
+        if authority.is_empty()
+            || authority.contains('@')
+            || authority.contains('?')
+            || authority.contains('#')
+            || authority.contains('\\')
+        {
+            return Err(format!("Invalid endpoint authority in '{raw}'."));
         }
+        let (host, port_str, is_ipv6) = if let Some(after_open) = authority.strip_prefix('[') {
+            let (inner, tail) = after_open
+                .split_once(']')
+                .ok_or_else(|| format!("Unterminated IPv6 literal in '{raw}'."))?;
+            if inner.is_empty()
+                || inner.len() > 64
+                || !inner
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+            {
+                return Err(format!("Invalid IPv6 host in '{raw}'."));
+            }
+            let p = if tail.is_empty() {
+                "80"
+            } else if let Some(port_part) = tail.strip_prefix(':') {
+                port_part
+            } else {
+                return Err(format!("Invalid port suffix in '{raw}'."));
+            };
+            (inner, p, true)
+        } else {
+            if authority.contains('[') || authority.contains(']') {
+                return Err(format!("Invalid bracket in endpoint '{raw}'."));
+            }
+            if let Some((h, p)) = authority.rsplit_once(':') {
+                (h, p, false)
+            } else {
+                (authority, "80", false)
+            }
+        };
+        if host.is_empty() || host.len() > 253 {
+            return Err(format!("Invalid host in '{raw}'."));
+        }
+        if !is_ipv6
+            && !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        {
+            return Err(format!("Invalid host characters in '{raw}'."));
+        }
+        if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("Bad port in '{raw}': expected ASCII digits."));
+        }
+        let port = port_str
+            .parse::<u16>()
+            .map_err(|e| format!("Bad port in '{raw}': {e}"))?;
+        if port == 0 {
+            return Err(format!("Bad port in '{raw}': port must be >= 1."));
+        }
+        Ok(Self {
+            host: host.to_owned(),
+            port,
+        })
     }
 }
 
@@ -1833,6 +2060,16 @@ fn http_request(
     path: &str,
     json_body: Option<&str>,
 ) -> Result<String, String> {
+    if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase()) {
+        return Err(format!("Invalid HTTP method '{method}'."));
+    }
+    if !path.starts_with('/')
+        || path
+            .chars()
+            .any(|c| crate::is_control_or_invisible(c) || c.is_ascii_whitespace())
+    {
+        return Err(format!("Invalid HTTP path '{path}'."));
+    }
     let addr = (endpoint.host.as_str(), endpoint.port)
         .to_socket_addrs()
         .map_err(|e| {
@@ -1848,27 +2085,33 @@ fn http_request(
     let _ = stream.set_read_timeout(Some(Duration::from_secs(HTTP_TIMEOUT_SECS)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(HTTP_TIMEOUT_SECS)));
 
+    let host_header = if endpoint.host.contains(':') {
+        format!("[{}]:{}", endpoint.host, endpoint.port)
+    } else {
+        format!("{}:{}", endpoint.host, endpoint.port)
+    };
     let body = json_body.unwrap_or("");
     let req = if json_body.is_some() {
         format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            endpoint.host,
-            endpoint.port,
+            "{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
     } else {
-        format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\r\n",
-            endpoint.host, endpoint.port
-        )
+        format!("{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n\r\n")
     };
     stream
         .write_all(req.as_bytes())
         .map_err(|e| format!("Write failed: {e}"))?;
     let mut raw = Vec::new();
     stream
+        .take(MAX_HTTP_RESPONSE_BYTES.saturating_add(1))
         .read_to_end(&mut raw)
         .map_err(|e| format!("Read failed: {e}"))?;
+    if (raw.len() as u64) > MAX_HTTP_RESPONSE_BYTES {
+        return Err(format!(
+            "HTTP response exceeds {MAX_HTTP_RESPONSE_BYTES} byte limit."
+        ));
+    }
     parse_http_response(&raw)
 }
 
@@ -1879,12 +2122,68 @@ fn parse_http_response(raw: &[u8]) -> Result<String, String> {
         .ok_or_else(|| "Malformed HTTP response (missing header terminator).".to_owned())?;
     let head = String::from_utf8_lossy(&raw[..sep]);
     let body_bytes = &raw[sep + 4..];
-    let is_chunked = head.lines().any(|l| {
-        l.to_ascii_lowercase().starts_with("transfer-encoding:")
-            && l.to_ascii_lowercase().contains("chunked")
-    });
+
+    let mut lines = head.lines();
+    let status_line = lines
+        .next()
+        .ok_or_else(|| "Malformed HTTP response (missing status line).".to_owned())?
+        .trim_end_matches('\r');
+    let after_ver = status_line
+        .strip_prefix("HTTP/1.1 ")
+        .or_else(|| status_line.strip_prefix("HTTP/1.0 "))
+        .ok_or_else(|| format!("Malformed HTTP status line '{status_line}'."))?;
+    let status_digits = after_ver.split(' ').next().unwrap_or("");
+    if status_digits.len() != 3 || !status_digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("Malformed HTTP status code in '{status_line}'."));
+    }
+    let status = status_digits
+        .parse::<u16>()
+        .map_err(|e| format!("Bad HTTP status code '{status_digits}': {e}"))?;
+    if !(200..=299).contains(&status) {
+        return Err(format!("HTTP error status {status}."));
+    }
+
+    let mut is_chunked = false;
+    let mut content_length: Option<usize> = None;
+    for raw_line in lines {
+        let line = raw_line.trim_end_matches('\r');
+        let Some((name, val)) = line.split_once(':') else {
+            continue;
+        };
+        let lower_name = name.trim().to_ascii_lowercase();
+        let trimmed_val = val.trim();
+        if lower_name == "transfer-encoding" {
+            if trimmed_val.to_ascii_lowercase().contains("chunked") {
+                is_chunked = true;
+            }
+        } else if lower_name == "content-length" {
+            if trimmed_val.is_empty() || !trimmed_val.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("Invalid Content-Length header '{trimmed_val}'."));
+            }
+            let len = trimmed_val
+                .parse::<usize>()
+                .map_err(|e| format!("Bad Content-Length '{trimmed_val}': {e}"))?;
+            if (len as u64) > MAX_HTTP_RESPONSE_BYTES {
+                return Err(format!(
+                    "HTTP Content-Length {len} exceeds {MAX_HTTP_RESPONSE_BYTES} byte limit."
+                ));
+            }
+            if let Some(prev) = content_length
+                && prev != len
+            {
+                return Err("Conflicting duplicate Content-Length headers.".to_owned());
+            }
+            content_length = Some(len);
+        }
+    }
+
     let decoded = if is_chunked {
         decode_chunked_body(body_bytes)?
+    } else if let Some(len) = content_length {
+        if body_bytes.len() < len {
+            return Err("Truncated HTTP response body (shorter than Content-Length).".to_owned());
+        }
+        body_bytes[..len].to_vec()
     } else {
         body_bytes.to_vec()
     };
@@ -1892,24 +2191,39 @@ fn parse_http_response(raw: &[u8]) -> Result<String, String> {
 }
 
 fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, String> {
+    let max_bytes = MAX_HTTP_RESPONSE_BYTES as usize;
     let mut out = Vec::new();
+    let mut saw_terminator = false;
     while let Some(pos) = data.windows(2).position(|w| w == b"\r\n") {
         let size_line = String::from_utf8_lossy(&data[..pos]);
         let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        if size_hex.is_empty() || !size_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("Bad chunk size '{size_hex}'."));
+        }
         let size = usize::from_str_radix(size_hex, 16)
             .map_err(|e| format!("Bad chunk size '{size_hex}': {e}"))?;
         data = &data[pos + 2..];
         if size == 0 {
+            saw_terminator = true;
             break;
+        }
+        if size > max_bytes || out.len() > max_bytes - size {
+            return Err(format!(
+                "Chunked HTTP body exceeds {MAX_HTTP_RESPONSE_BYTES} byte limit."
+            ));
         }
         if data.len() < size {
             return Err("Truncated chunked HTTP body.".to_owned());
         }
         out.extend_from_slice(&data[..size]);
         data = &data[size..];
-        if data.starts_with(b"\r\n") {
-            data = &data[2..];
+        if !data.starts_with(b"\r\n") {
+            return Err("Malformed chunked HTTP body (missing chunk CRLF).".to_owned());
         }
+        data = &data[2..];
+    }
+    if !saw_terminator {
+        return Err("Unterminated chunked HTTP body.".to_owned());
     }
     Ok(out)
 }
@@ -1925,6 +2239,18 @@ fn find_json_value_start<'a>(json: &'a str, key: &str) -> Option<&'a str> {
         search = &search[pos + needle.len()..];
     }
     None
+}
+
+fn parse_hex4(chars: &mut std::str::Chars<'_>) -> Option<u16> {
+    let mut hex = String::with_capacity(4);
+    for _ in 0..4 {
+        let ch = chars.next()?;
+        if !ch.is_ascii_hexdigit() {
+            return None;
+        }
+        hex.push(ch);
+    }
+    u16::from_str_radix(&hex, 16).ok()
 }
 
 fn json_extract_string(json: &str, key: &str) -> Option<String> {
@@ -1944,16 +2270,25 @@ fn json_extract_string(json: &str, key: &str) -> Option<String> {
                 'r' => out.push('\r'),
                 't' => out.push('\t'),
                 'u' => {
-                    let mut hex = String::with_capacity(4);
-                    for _ in 0..4 {
-                        hex.push(chars.next()?);
-                    }
-                    let code = u32::from_str_radix(&hex, 16).ok()?;
-                    if let Some(decoded) = char::from_u32(code) {
-                        out.push(decoded);
+                    let code = parse_hex4(&mut chars)?;
+                    if (0xD800..=0xDBFF).contains(&code) {
+                        if chars.next()? != '\\' || chars.next()? != 'u' {
+                            return None;
+                        }
+                        let low = parse_hex4(&mut chars)?;
+                        if !(0xDC00..=0xDFFF).contains(&low) {
+                            return None;
+                        }
+                        let scalar =
+                            0x10000 + (((code - 0xD800) as u32) << 10) + ((low - 0xDC00) as u32);
+                        out.push(char::from_u32(scalar)?);
+                    } else if (0xDC00..=0xDFFF).contains(&code) {
+                        return None;
+                    } else {
+                        out.push(char::from_u32(code as u32)?);
                     }
                 }
-                other => out.push(other),
+                _ => return None,
             }
         } else if ch == '"' {
             return Some(out);
@@ -2506,5 +2841,90 @@ mod tests {
         assert!(parse_llama_tokenize_count("{\"tokens\": [1, \"x\"]}").is_err());
         assert!(parse_llama_tokenize_count("{\"tokens\": [1, 2").is_err());
         Ok(())
+    }
+
+    #[test]
+    fn endpoint_parse_validates_ipv6_userinfo_ports_and_controls() -> Result<(), String> {
+        let ep1 = Endpoint::parse("http://127.0.0.1:11434")?;
+        assert_eq!(ep1.host, "127.0.0.1");
+        assert_eq!(ep1.port, 11434);
+        let ep2 = Endpoint::parse("http://[::1]:11434")?;
+        assert_eq!(ep2.host, "::1");
+        assert_eq!(ep2.port, 11434);
+        let ep3 = Endpoint::parse("http://localhost")?;
+        assert_eq!(ep3.host, "localhost");
+        assert_eq!(ep3.port, 80);
+
+        for bad in [
+            "https://127.0.0.1:11434",
+            "http://127.0.0.1:11434\r\nX: 1",
+            "http://127.0.0.1:11434/path with space",
+            "http://127.0.0.1\u{202E}:11434",
+            "http://127.0.0.1@evil.example:80",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:+80",
+            "http://:11434",
+            "http://[::1",
+        ] {
+            assert!(Endpoint::parse(bad).is_err(), "expected error for {bad:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn http_response_parser_enforces_status_content_length_and_chunk_framing() {
+        assert!(parse_http_response(b"HTTP/1.1 500 Internal Server Error\r\n\r\nerr").is_err());
+        assert!(parse_http_response(b"HTTP/1.1 404 Not Found\r\n\r\n").is_err());
+        assert!(parse_http_response(b"ICY 200 OK\r\n\r\n{}").is_err());
+        assert!(
+            parse_http_response(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort").is_err()
+        );
+        assert!(
+            parse_http_response(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nabc"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_http_response(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_http_response(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi0\r\n\r\n"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_http_response(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+2\r\nhi\r\n0\r\n\r\n"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn json_extract_string_decodes_surrogate_pairs_and_rejects_lone_surrogates() {
+        assert_eq!(
+            json_extract_string("{\"s\":\"\\uD83D\\uDE00\"}", "s").as_deref(),
+            Some("😀")
+        );
+        assert!(json_extract_string("{\"s\":\"\\uD83D\"}", "s").is_none());
+        assert!(json_extract_string("{\"s\":\"\\uDE00\"}", "s").is_none());
+    }
+
+    #[test]
+    fn parse_args_rejects_duplicates_signed_seeds_controls_and_escapes_toml_paths() {
+        assert!(parse_args(&["--self-test".to_owned(), "--self-test".to_owned()]).is_err());
+        assert!(parse_args(&["--seeds".to_owned(), "+3".to_owned()]).is_err());
+        assert!(parse_args(&["--seeds".to_owned(), "65".to_owned()]).is_err());
+        assert!(parse_args(&["--model".to_owned(), "m\u{202E}x".to_owned()]).is_err());
+        assert!(parse_args(&["--out-json".to_owned(), "a\nb.json".to_owned()]).is_err());
+        assert_eq!(
+            escape_toml_path(Path::new("/tmp/a\nb\rc")),
+            "/tmp/a\\nb\\rc"
+        );
     }
 }
