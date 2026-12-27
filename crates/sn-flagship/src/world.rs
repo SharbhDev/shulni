@@ -1,7 +1,8 @@
 //! Shulni-specific `WorldPack` (`forge` foundry runner + `crucible` 8x8 Match-3).
 
 use crate::core::sim::{
-    BreakerMutator, Match3Mutator, PinballMutator, RunnerMutator, TowerMutator, WorldPack,
+    BreakerMutator, DriftMutator, Match3Mutator, PinballMutator, RunnerMutator, TowerMutator,
+    WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -29,6 +30,10 @@ impl WorldPack for ShulniWorld {
         "FORGE PISTON"
     }
 
+    fn drift_title(self) -> &'static str {
+        "FORGE TURBO"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -47,6 +52,10 @@ impl WorldPack for ShulniWorld {
 
     fn pinball_mutator(self) -> PinballMutator {
         PinballMutator::MagmaBoost
+    }
+
+    fn drift_mutator(self) -> DriftMutator {
+        DriftMutator::ThermalNitro
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -137,6 +146,10 @@ impl WorldPack for ShulniWorld {
 
     fn pinball_caption_start(self) -> &'static str {
         "Space/Down launches plunger. Left/Right (A/D or Z//) flip; B nudges."
+    }
+
+    fn drift_caption_start(self) -> &'static str {
+        "Up/W accelerates, Left/Right steer, Space drifts, B fires Nitro."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

@@ -6,13 +6,14 @@ use crate::core::math::{Mat4, TICK_US};
 use crate::core::mesh::{MeshData, build_all_meshes};
 use crate::core::protocol::{
     CMD_FRAME_CAP, CMD_INIT_CAP, CmdOp, FLAGSHIP_ABI_VERSION, FLAGSHIP_MAGIC, FlagshipHeader,
-    GAME_ID_BREAKER, GAME_ID_METRO, GAME_ID_PINBALL, GAME_ID_TOWER, GAME_ID_VAULT, HEADER_SIZE,
-    InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST,
+    GAME_ID_BREAKER, GAME_ID_DRIFT, GAME_ID_METRO, GAME_ID_PINBALL, GAME_ID_TOWER, GAME_ID_VAULT,
+    HEADER_SIZE, InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST,
     OPT_REDUCED_MOTION, OPT_RESTART, RC_INVALID_GAME, RC_OK, RC_OVERFLOW, push_f32, push_mat4,
     push_u32,
 };
 
 const ALL_INIT_OPT_FLAGS: u32 = OPT_CVD_SAFE | OPT_HIGH_CONTRAST | OPT_REDUCED_MOTION;
+use crate::core::drift::DriftGame;
 use crate::core::pinball::PinballGame;
 use crate::core::runner::RunnerGame;
 use crate::core::scene::{InstanceDraw, SceneFrame};
@@ -28,6 +29,7 @@ enum ActiveGame<W: WorldPack> {
     Breaker(BreakerGame<W>),
     Tower(TowerGame<W>),
     Pinball(PinballGame<W>),
+    Drift(Box<DriftGame<W>>),
 }
 
 impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
@@ -38,6 +40,7 @@ impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
             Self::Breaker(g) => g.tick(dt_s, input, audio),
             Self::Tower(g) => g.tick(dt_s, input, audio),
             Self::Pinball(g) => g.tick(dt_s, input, audio),
+            Self::Drift(g) => g.tick(dt_s, input, audio),
         }
     }
 
@@ -48,6 +51,7 @@ impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
             Self::Breaker(g) => g.build_scene(frame),
             Self::Tower(g) => g.build_scene(frame),
             Self::Pinball(g) => g.build_scene(frame),
+            Self::Drift(g) => g.build_scene(frame),
         }
     }
 
@@ -58,6 +62,7 @@ impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
             Self::Breaker(g) => g.hud(),
             Self::Tower(g) => g.hud(),
             Self::Pinball(g) => g.hud(),
+            Self::Drift(g) => g.hud(),
         }
     }
 
@@ -68,6 +73,7 @@ impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
             Self::Breaker(g) => g.header_flags(),
             Self::Tower(g) => g.header_flags(),
             Self::Pinball(g) => g.header_flags(),
+            Self::Drift(g) => g.header_flags(),
         }
     }
 }
@@ -102,6 +108,9 @@ impl<W: WorldPack> FlagshipEngine<W> {
             GAME_ID_BREAKER => ActiveGame::Breaker(BreakerGame::new(world, utc_day, 0, safe_flags)),
             GAME_ID_TOWER => ActiveGame::Tower(TowerGame::new(world, utc_day, 0, safe_flags)),
             GAME_ID_PINBALL => ActiveGame::Pinball(PinballGame::new(world, utc_day, 0, safe_flags)),
+            GAME_ID_DRIFT => {
+                ActiveGame::Drift(Box::new(DriftGame::new(world, utc_day, 0, safe_flags)))
+            }
             _ => return Err(RC_INVALID_GAME),
         };
         Ok(Self {
@@ -376,7 +385,8 @@ mod tests {
     use super::*;
     use crate::core::protocol::{AudioCue, IN_LEFT};
     use crate::core::sim::{
-        BreakerMutator, Match3Mutator, PinballMutator, RunnerMutator, TowerMutator, WorldPack,
+        BreakerMutator, DriftMutator, Match3Mutator, PinballMutator, RunnerMutator, TowerMutator,
+        WorldPack,
     };
 
     #[derive(Clone, Copy)]
@@ -398,6 +408,9 @@ mod tests {
         fn pinball_title(self) -> &'static str {
             "TEST"
         }
+        fn drift_title(self) -> &'static str {
+            "TEST"
+        }
         fn runner_mutator(self) -> RunnerMutator {
             RunnerMutator::SwitchTracks
         }
@@ -412,6 +425,9 @@ mod tests {
         }
         fn pinball_mutator(self) -> PinballMutator {
             PinballMutator::CedarLock
+        }
+        fn drift_mutator(self) -> DriftMutator {
+            DriftMutator::SlipstreamGate
         }
         fn runner_bg_fog(self) -> [f32; 3] {
             [0.1; 3]
@@ -465,6 +481,9 @@ mod tests {
             "start"
         }
         fn pinball_caption_start(self) -> &'static str {
+            "start"
+        }
+        fn drift_caption_start(self) -> &'static str {
             "start"
         }
         fn runner_easter_egg_label(self) -> &'static str {

@@ -58,6 +58,17 @@ pub enum PinballMutator {
     ChromaticSplit,
 }
 
+/// Repo-owned mechanical mutator for the 3D Cyber Drift racer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriftMutator {
+    /// Sharbh `drift`: glowing apex slipstream gates refill Nitro (+35%) and chain 1x-3x score.
+    SlipstreamGate,
+    /// Shulni `turbo`: sustained corner drifts ignite Foundry Afterburner (+28% top speed).
+    ThermalNitro,
+    /// Prangri `apex`: refractive Chromatic Ghost paces the racing line; leading earns split bonus.
+    GhostSplit,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -65,11 +76,13 @@ pub trait WorldPack: Copy {
     fn breaker_title(self) -> &'static str;
     fn tower_title(self) -> &'static str;
     fn pinball_title(self) -> &'static str;
+    fn drift_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
     fn tower_mutator(self) -> TowerMutator;
     fn pinball_mutator(self) -> PinballMutator;
+    fn drift_mutator(self) -> DriftMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -88,6 +101,7 @@ pub trait WorldPack: Copy {
     fn breaker_caption_start(self) -> &'static str;
     fn tower_caption_start(self) -> &'static str;
     fn pinball_caption_start(self) -> &'static str;
+    fn drift_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

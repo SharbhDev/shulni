@@ -99,6 +99,7 @@ mod tests {
             p::GAME_ID_BREAKER,
             p::GAME_ID_TOWER,
             p::GAME_ID_PINBALL,
+            p::GAME_ID_DRIFT,
         ] {
             assert_eq!(flagship_init(gid, 20_812, 960, 540, 0), p::RC_OK);
             assert!(flagship_cmd_ptr().is_null());
