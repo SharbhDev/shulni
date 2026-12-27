@@ -813,7 +813,14 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     let css = fs::read_to_string(out.join("assets/site.css")).map_err(|e| e.to_string())?;
     assert!(css.contains("border: 1px dashed var(--sn-border-strong)"));
     assert!(css.contains("--sn-r-sm: 2px"));
-    assert!(css.contains("color-mix(in srgb, var(--sn-panel) 84%, transparent)"));
+    assert!(css.contains("color-mix(in srgb, var(--sn-panel) 88%, transparent)"));
+    assert!(css.contains("clip-path: inset(50%);"));
+    assert!(index.contains("Prototype &middot; v0.0.1 Pre-GA"));
+    assert!(index.contains("class=\"cli-strip\""));
+    assert!(index.contains("Select command"));
+    assert!(index.contains("cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn"));
+    assert!(index.contains("class=\"proof-receipt\""));
+    assert!(!index.contains("Copy command"));
     assert!(css.contains("animation: orbit-beam 280ms ease-out 1"));
     assert!(!css.contains("orbit-beam 5.5s linear infinite"));
     assert!(!index.contains("role=\"radiogroup\""));

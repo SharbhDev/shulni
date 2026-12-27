@@ -1507,13 +1507,17 @@ fn render_home(
 <a class=\"btn\" href=\"{}\">{} Inspect Compiled Examples</a>\
 <a class=\"btn\" href=\"{third_cta_href}\">{third_cta_label}</a>\
 </div>\n\
+<div class=\"cli-strip\">\
+<div class=\"cli-strip-head\"><span class=\"cli-strip-label\">Select command</span><span class=\"cli-strip-note\">Source build &middot; Rust stable required</span></div>\
+<pre class=\"cli-strip-pre\"><code>cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn</code></pre>\
+</div>\n\
 <div class=\"forge-beam\"><div class=\"stage-card\">\
 <input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-1\" checked>\
 <input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-2\">\
 <input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-3\">\
 <input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-4\">\
 <div class=\"stage-bar\">\
-<div class=\"stage-dots\"><span class=\"stage-dot stage-dot--a\"></span><span class=\"stage-dot stage-dot--b\"></span><span class=\"stage-dot stage-dot--c\"></span></div>\
+<div class=\"stage-meta\"><div class=\"stage-dots\"><span class=\"stage-dot stage-dot--a\"></span><span class=\"stage-dot stage-dot--b\"></span><span class=\"stage-dot stage-dot--c\"></span></div><span class=\"status-pill status-pill--accent stage-maturity\">Prototype &middot; v{hero_ver} Pre-GA</span></div>\
 <div class=\"stage-tabs\">\
 <label class=\"stage-tab\" for=\"hs-1\">Shulni Source</label>\
 <label class=\"stage-tab\" for=\"hs-2\">edit-CAS Sidecar</label>\
@@ -1555,6 +1559,13 @@ fn render_home(
 <div class=\"rail-cell\"><span class=\"rail-num\">0 B JS</span><span class=\"rail-lbl\">{runtime_lbl}</span></div>\
 <div class=\"rail-cell\"><span class=\"rail-num\">Apache-2.0</span><span class=\"rail-lbl\">Zero Royalties</span></div>\
 </div></div>\n\
+<details class=\"proof-receipt\">\
+<summary>Build-Verified Hero Receipt &mdash; Blood Probe to ISO C11</summary>\
+<div class=\"proof-receipt-body\">\
+<p>The stage above renders real output from <code>crates/srx-sn/probes/blood/main.sn</code> at build time with zero hand-written excerpts.</p>\
+<p class=\"proof-receipt-links\"><a href=\"{waves_blood_href}\">Inspect /waves/blood/ &rarr;</a><a href=\"{waves_href}\">All Wave Modules &rarr;</a><a href=\"{gates_href}\">Gate Ledger &rarr;</a></p>\
+</div>\
+</details>\n\
 </section>\n\
 <section class=\"home-band\" data-band=\"2\">\n\
 <div>\n\
@@ -1587,6 +1598,13 @@ fn render_home(
 <div class=\"pipe-detail pipe-detail-c11\"><strong>C11 &amp; WASI Backends</strong><p>Emits strict <code>-std=c11 -pedantic-errors</code> code with byte-exact <code>abi/*.h</code> headers alongside WASI 0.3 modules.</p></div>\
 <div class=\"pipe-detail pipe-detail-cas\"><strong>edit-CAS &amp; Local Agents</strong><p>Tracks function epochs with <code>@fn:k</code> leases and emits compact JSONL diagnostics tuned for 7B&ndash;14B local models.</p></div>\
 </div></div>\n\
+<details class=\"proof-receipt\">\
+<summary>Proof Receipt &mdash; Effect Rows and Dual Backends</summary>\
+<div class=\"proof-receipt-body\">\
+<p>Declared effect rows, lexical arenas, and <code>abi/*.h</code> parity fail closed during static checks before C11 or WASI emission.</p>\
+<p class=\"proof-receipt-links\"><a href=\"{ref_href}\">Language Reference &rarr;</a><a href=\"{invariants_href}\">Rejection Proofs &rarr;</a><a href=\"{docs_href}\">Design Docs &rarr;</a></p>\
+</div>\
+</details>\n\
 </div>\n\
 </section>\n\
 <section class=\"home-band\" data-band=\"3\">\n\
@@ -1617,6 +1635,13 @@ fn render_home(
 <div class=\"card\"><div class=\"eyebrow\">03 &middot; OFFLINE &amp; PQC</div><h3>Air-Gapped Depots &amp; PQC Zeroization</h3><p class=\"muted\">Offline <code>--depot</code>, <code>SN-BUNDLE-V1</code>, and <code>SN-INV-01</code> <code>PQC_ENVELOPE_V2</code> pair with <code>sn-sys</code> X25519/X-Wing/ML-DSA-65 zeroization and weak-key rejection.</p></div>\
 <div class=\"card\"><div class=\"eyebrow\">04 &middot; C11 LOWERING &amp; SMT</div><h3>Blood <code>-O3</code> Parity &amp; <code>SARIF 2.1.0</code></h3><p class=\"muted\">Native <code>uint32</code> lowering, <code>G2 Run 4</code> receipts, pure-Rust verifier (<code>cargo xtask verify stdlib --summary</code>), and optional <code>cvc5</code> Lane V2.</p></div>\
 </div>\n\
+<details class=\"proof-receipt\">\
+<summary>Proof Receipt &mdash; Gates, Self-Host, and Spec Gaps</summary>\
+<div class=\"proof-receipt-body\">\
+<p>Verify gate verdicts, <code>G2</code> task receipts, and tracked pre-GA gaps directly against repository ledgers.</p>\
+<p class=\"proof-receipt-links\"><a href=\"{gates_href}\">Inspect /gates/ &rarr;</a><a href=\"{docs_href}\">Inspect /docs/ &rarr;</a><a href=\"{waves_href}\">Inspect /waves/ &rarr;</a></p>\
+</div>\
+</details>\n\
 </div>\n\
 </section>\n\
 <section class=\"home-band\" data-band=\"4\">\n\
@@ -1684,6 +1709,13 @@ fn render_home(
         foundry_url = html_escape(&resolver.asset("brand/foundry-hero.jpg")),
         lockup_dark_url = html_escape(&resolver.asset("brand/lockup-dark.svg")),
         lockup_light_url = html_escape(&resolver.asset("brand/lockup-light.svg")),
+        hero_ver = html_escape(&data.version),
+        waves_blood_href = html_escape(&resolver.href("/waves/blood/")),
+        waves_href = html_escape(&resolver.href("/waves/")),
+        gates_href = html_escape(&resolver.href("/gates/")),
+        ref_href = html_escape(&resolver.href("/reference/")),
+        invariants_href = html_escape(&resolver.href("/waves/invariants/")),
+        docs_href = html_escape(&resolver.href("/docs/")),
     )
 }
 

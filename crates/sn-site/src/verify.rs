@@ -33,6 +33,7 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, SiteE
     })
 }
 
+pub const INDEX_RAW_HARD_CAP: usize = 131_072;
 pub const PAGE_GZIP_HARD_CAP: usize = 153_600;
 pub const SITE_CSS_GZIP_HARD_CAP: usize = 32_768;
 pub const PREFS_JS_GZIP_HARD_CAP: usize = 1_024;
@@ -391,6 +392,7 @@ pub fn verify_site_all(
     let total_bytes = acc.total_bytes;
     let html_files = acc.html_files;
 
+    let mut redirect_sources: Vec<String> = Vec::new();
     match target {
         SiteTarget::Website => {
             let headers_path = out_dir.join("_headers");
@@ -401,6 +403,11 @@ pub fn verify_site_all(
             }
             let headers = read_regular_utf8_capped(&headers_path, MAX_SITE_TEXT_BYTES)?;
             verify_cloudflare_headers_all(&headers, allow_arcade, allow_island, allow_flagship)?;
+            let redirects_path = out_dir.join("_redirects");
+            if is_real_file(&redirects_path) {
+                let redirects = read_regular_utf8_capped(&redirects_path, MAX_SITE_TEXT_BYTES)?;
+                redirect_sources = parse_301_redirect_sources(&redirects);
+            }
         }
         SiteTarget::GhPages => {
             if !is_real_file(&out_dir.join(".nojekyll")) {
@@ -541,7 +548,21 @@ pub fn verify_site_all(
         check_external_assets(path, &html)?;
         check_img_dimensions(path, &html)?;
         check_ids_and_labels(path, &html)?;
-        check_internal_links(out_dir, path, &html, base_path, &mut broken)?;
+        check_internal_links(
+            out_dir,
+            path,
+            &html,
+            base_path,
+            &redirect_sources,
+            &mut broken,
+        )?;
+
+        if rel_out == "index.html" && bytes.len() > INDEX_RAW_HARD_CAP {
+            return Err(SiteError::BudgetExceeded(format!(
+                "{rel_out} raw size {} B exceeds {INDEX_RAW_HARD_CAP} B (128 KiB) cap.",
+                bytes.len()
+            )));
+        }
 
         let gz_len = deterministic_gzip_len(&bytes)?;
         if gz_len > max_gzip {
@@ -729,6 +750,7 @@ fn verify_cloudflare_headers_all(
         .ok_or_else(|| SiteError::SecurityViolation("_headers missing '/*' section.".to_owned()))?;
     for required in [
         "script-src 'self'",
+        "img-src 'self'",
         "font-src 'self'",
         "frame-ancestors 'none'",
         "form-action 'none'",
@@ -1573,11 +1595,45 @@ fn check_ids_and_labels(path: &Path, html: &str) -> Result<(), SiteError> {
     Ok(())
 }
 
+fn parse_301_redirect_sources(redirects: &str) -> Vec<String> {
+    let mut sources = Vec::new();
+    for line in redirects.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        if parts.len() >= 3 && parts[2] == "301" {
+            sources.push(parts[0].to_owned());
+        }
+    }
+    sources
+}
+
+fn is_redirect_source(path: &str, redirect_sources: &[String]) -> bool {
+    let norm = if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("/{path}")
+    };
+    let trimmed = norm.trim_end_matches('/');
+    redirect_sources.iter().any(|src| {
+        if let Some(prefix) = src.strip_suffix("/*") {
+            let p = prefix.trim_end_matches('/');
+            norm.starts_with(&format!("{p}/"))
+        } else {
+            let s = src.trim_end_matches('/');
+            trimmed == s
+        }
+    })
+}
+
 fn check_internal_links(
     out_dir: &Path,
     page_path: &Path,
     html: &str,
     base_path: &str,
+    redirect_sources: &[String],
     broken: &mut usize,
 ) -> Result<(), SiteError> {
     let bp = base_path.trim_end_matches('/');
@@ -1606,6 +1662,11 @@ fn check_internal_links(
             } else {
                 path_part
             };
+            if is_redirect_source(stripped, redirect_sources) {
+                eprintln!("REDIRECT SOURCE LINK in {}: '{raw}'", page_path.display());
+                *broken += 1;
+                continue;
+            }
             let rel = stripped.trim_start_matches('/');
             if rel == "build-manifest.json" {
                 continue;
