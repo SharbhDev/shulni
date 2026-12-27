@@ -69,10 +69,26 @@ pub fn print_usage() {
 }
 
 fn validate_path_flag(flag: &str, val: &str) -> Result<PathBuf, String> {
-    if val.is_empty() || val.contains('\0') || val.starts_with('-') {
-        return Err(format!("Invalid {flag} path value '{val}'."));
+    if val.is_empty() || val.starts_with('-') || val.chars().any(crate::is_control_or_invisible) {
+        return Err(format!("Invalid {flag} path value."));
     }
     Ok(PathBuf::from(val))
+}
+
+fn parse_unsigned_usize(flag: &str, val: &str) -> Result<usize, String> {
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("Invalid {flag} value '{val}'."));
+    }
+    val.parse::<usize>()
+        .map_err(|_| format!("Invalid {flag} value '{val}'."))
+}
+
+fn parse_unsigned_u64(flag: &str, val: &str) -> Result<u64, String> {
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("Invalid {flag} value '{val}'."));
+    }
+    val.parse::<u64>()
+        .map_err(|_| format!("Invalid {flag} value '{val}'."))
 }
 
 pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
@@ -80,6 +96,9 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
         return Err("Missing verify subcommand (expected check, pkg-check, or stdlib).".to_owned());
     };
     if matches!(first, "-h" | "--help" | "help") {
+        if args.len() > 1 {
+            return Err(format!("Unexpected arguments after '{first}'."));
+        }
         return Ok(VerifyArgs {
             action: VerifyAction::Help,
             json: false,
@@ -112,36 +131,70 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
     let mut i = 1usize;
     while i < args.len() {
         match args[i].as_str() {
-            "--json" => json = true,
-            "--sarif" => sarif = true,
-            "--summary" => summary = true,
-            "--all" => all = true,
-            "--no-solver" => no_solver = true,
-            "--strict-no-trap" => strict_no_trap = true,
+            "--json" => {
+                if json {
+                    return Err("Duplicate --json flag.".to_owned());
+                }
+                json = true;
+            }
+            "--sarif" => {
+                if sarif {
+                    return Err("Duplicate --sarif flag.".to_owned());
+                }
+                sarif = true;
+            }
+            "--summary" => {
+                if summary {
+                    return Err("Duplicate --summary flag.".to_owned());
+                }
+                summary = true;
+            }
+            "--all" => {
+                if all {
+                    return Err("Duplicate --all flag.".to_owned());
+                }
+                all = true;
+            }
+            "--no-solver" => {
+                if no_solver {
+                    return Err("Duplicate --no-solver flag.".to_owned());
+                }
+                no_solver = true;
+            }
+            "--strict-no-trap" => {
+                if strict_no_trap {
+                    return Err("Duplicate --strict-no-trap flag.".to_owned());
+                }
+                strict_no_trap = true;
+            }
             "--count" => {
+                if count.is_some() {
+                    return Err("Duplicate --count flag.".to_owned());
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err("Missing value for --count.".to_owned());
                 };
-                let n = val
-                    .parse::<usize>()
-                    .map_err(|_| format!("Invalid --count value '{val}'."))?;
+                let n = parse_unsigned_usize("--count", val)?;
                 if n == 0 {
                     return Err("--count must be >= 1.".to_owned());
                 }
                 count = Some(n);
             }
             "--solver-samples" => {
+                if solver_samples.is_some() {
+                    return Err("Duplicate --solver-samples flag.".to_owned());
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err("Missing value for --solver-samples.".to_owned());
                 };
-                let n = val
-                    .parse::<usize>()
-                    .map_err(|_| format!("Invalid --solver-samples value '{val}'."))?;
-                solver_samples = Some(n);
+                solver_samples = Some(parse_unsigned_usize("--solver-samples", val)?);
             }
             "--lane" => {
+                if lane.is_some() {
+                    return Err("Duplicate --lane flag.".to_owned());
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err("Missing value for --lane.".to_owned());
@@ -152,6 +205,9 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 lane = Some(val.clone());
             }
             arg if arg.starts_with("--lane=") => {
+                if lane.is_some() {
+                    return Err("Duplicate --lane flag.".to_owned());
+                }
                 let val = &arg["--lane=".len()..];
                 if !matches!(val, "v1" | "v2") {
                     return Err(format!("Invalid --lane value '{val}' (expected v1 or v2)."));
@@ -159,6 +215,9 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 lane = Some(val.to_owned());
             }
             "--cvc5" => {
+                if cvc5.is_some() {
+                    return Err("Duplicate --cvc5 flag.".to_owned());
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err("Missing value for --cvc5.".to_owned());
@@ -166,32 +225,37 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 cvc5 = Some(validate_path_flag("--cvc5", val)?);
             }
             "--rlimit" => {
+                if rlimit.is_some() {
+                    return Err("Duplicate --rlimit flag.".to_owned());
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err("Missing value for --rlimit.".to_owned());
                 };
-                let n = val
-                    .parse::<u64>()
-                    .map_err(|_| format!("Invalid --rlimit value '{val}'."))?;
+                let n = parse_unsigned_u64("--rlimit", val)?;
                 if n == 0 {
                     return Err("Invalid --rlimit value '0' (must be > 0).".to_owned());
                 }
                 rlimit = Some(n);
             }
             "--timeout-ms" => {
+                if timeout_ms.is_some() {
+                    return Err("Duplicate --timeout-ms flag.".to_owned());
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err("Missing value for --timeout-ms.".to_owned());
                 };
-                let n = val
-                    .parse::<u64>()
-                    .map_err(|_| format!("Invalid --timeout-ms value '{val}'."))?;
+                let n = parse_unsigned_u64("--timeout-ms", val)?;
                 if n == 0 {
                     return Err("Invalid --timeout-ms value '0' (must be > 0).".to_owned());
                 }
                 timeout_ms = Some(n);
             }
             "--cache-dir" => {
+                if cache_dir.is_some() {
+                    return Err("Duplicate --cache-dir flag.".to_owned());
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err("Missing value for --cache-dir.".to_owned());
@@ -199,6 +263,9 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 cache_dir = Some(validate_path_flag("--cache-dir", val)?);
             }
             "--out-dir" => {
+                if out_dir.is_some() {
+                    return Err("Duplicate --out-dir flag.".to_owned());
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err("Missing value for --out-dir.".to_owned());
@@ -206,6 +273,9 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 out_dir = Some(validate_path_flag("--out-dir", val)?);
             }
             "-h" | "--help" => {
+                if args.len() != 2 {
+                    return Err("Unexpected arguments alongside --help.".to_owned());
+                }
                 return Ok(VerifyArgs {
                     action: VerifyAction::Help,
                     json: false,
@@ -223,8 +293,8 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 return Err(format!("Unknown verify flag: '{other}'."));
             }
             path => {
-                if path.is_empty() || path.contains('\0') {
-                    return Err(format!("Invalid target path argument '{path}'."));
+                if path.is_empty() || path.chars().any(crate::is_control_or_invisible) {
+                    return Err("Invalid target path argument.".to_owned());
                 }
                 if target.is_some() {
                     return Err(format!("Unexpected extra argument: '{path}'."));
@@ -236,28 +306,52 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
     }
 
     let action = match first {
-        "check" => {
-            let Some(path) = target else {
-                return Err("Missing <file.sn> path for 'verify check'.".to_owned());
-            };
-            VerifyAction::Check { path }
-        }
-        "pkg-check" => {
-            let Some(path) = target else {
-                return Err("Missing <sn.toml> path for 'verify pkg-check'.".to_owned());
-            };
-            VerifyAction::PkgCheck { path }
-        }
-        "stdlib" => {
-            if let Some(extra) = target {
+        "check" | "pkg-check" | "stdlib" => {
+            if out_dir.is_some() || all || count.is_some() || solver_samples.is_some() || no_solver
+            {
                 return Err(format!(
-                    "Unexpected path argument '{}' for 'verify stdlib'.",
-                    extra.display()
+                    "Incompatible emit-smt2/soundness flag for 'verify {first}'."
                 ));
             }
-            VerifyAction::Stdlib
+            match first {
+                "check" => {
+                    let Some(path) = target else {
+                        return Err("Missing <file.sn> path for 'verify check'.".to_owned());
+                    };
+                    VerifyAction::Check { path }
+                }
+                "pkg-check" => {
+                    let Some(path) = target else {
+                        return Err("Missing <sn.toml> path for 'verify pkg-check'.".to_owned());
+                    };
+                    VerifyAction::PkgCheck { path }
+                }
+                _ => {
+                    if let Some(extra) = target {
+                        return Err(format!(
+                            "Unexpected path argument '{}' for 'verify stdlib'.",
+                            extra.display()
+                        ));
+                    }
+                    VerifyAction::Stdlib
+                }
+            }
         }
         "emit-smt2" => {
+            if sarif
+                || summary
+                || cache_dir.is_some()
+                || strict_no_trap
+                || lane.is_some()
+                || cvc5.is_some()
+                || rlimit.is_some()
+                || timeout_ms.is_some()
+                || count.is_some()
+                || solver_samples.is_some()
+                || no_solver
+            {
+                return Err("Incompatible flag for 'verify emit-smt2'.".to_owned());
+            }
             let Some(path) = target else {
                 return Err("Missing <file.sn|sn.toml> path for 'verify emit-smt2'.".to_owned());
             };
@@ -267,6 +361,16 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
             VerifyAction::EmitSmt2 { path, out_dir, all }
         }
         "soundness" => {
+            if sarif
+                || summary
+                || cache_dir.is_some()
+                || strict_no_trap
+                || lane.is_some()
+                || out_dir.is_some()
+                || all
+            {
+                return Err("Incompatible flag for 'verify soundness'.".to_owned());
+            }
             if let Some(extra) = target {
                 return Err(format!(
                     "Unexpected path argument '{}' for 'verify soundness'.",
@@ -665,5 +769,19 @@ mod tests {
         assert!(parse_args(&strs(&["check", "a.sn", "--cache-dir", ""])).is_err());
         assert!(parse_args(&strs(&["emit-smt2", "a.sn", "--out-dir", "-bad"])).is_err());
         assert!(parse_args(&strs(&["check", "a\0b.sn"])).is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_incompatible_signed_and_bidi_args() {
+        assert!(parse_args(&strs(&["--help", "extra"])).is_err());
+        assert!(parse_args(&strs(&["check", "a.sn", "--json", "--json"])).is_err());
+        assert!(parse_args(&strs(&["check", "a.sn", "--lane=v1", "--lane=v2"])).is_err());
+        assert!(parse_args(&strs(&["check", "a.sn", "--rlimit", "+100"])).is_err());
+        assert!(parse_args(&strs(&["soundness", "--count", "+5"])).is_err());
+        assert!(parse_args(&strs(&["check", "a.sn", "--out-dir", "out"])).is_err());
+        assert!(parse_args(&strs(&["emit-smt2", "a.sn", "--out-dir", "out", "--sarif"])).is_err());
+        assert!(parse_args(&strs(&["soundness", "--sarif"])).is_err());
+        assert!(parse_args(&strs(&["check", "bad\u{202E}.sn"])).is_err());
+        assert!(parse_args(&strs(&["check", "a.sn", "--cache-dir", "dir\x1b"])).is_err());
     }
 }
