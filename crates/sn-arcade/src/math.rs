@@ -36,9 +36,16 @@ impl Vec3 {
         if !self.x.is_finite() || !self.y.is_finite() || !self.z.is_finite() {
             return Self::new(0.0, 1.0, 0.0);
         }
-        let len = (self.dot(self)).sqrt();
-        if len.is_finite() && len > 1e-6 {
-            Self::new(self.x / len, self.y / len, self.z / len)
+        let scale = self.x.abs().max(self.y.abs()).max(self.z.abs());
+        if scale <= 1e-6 {
+            return Self::new(0.0, 1.0, 0.0);
+        }
+        let sx = self.x / scale;
+        let sy = self.y / scale;
+        let sz = self.z / scale;
+        let len = (sx * sx + sy * sy + sz * sz).sqrt();
+        if len.is_finite() && len > 0.0 {
+            Self::new(sx / len, sy / len, sz / len)
         } else {
             Self::new(0.0, 1.0, 0.0)
         }
@@ -91,7 +98,8 @@ impl Mat4 {
     }
 
     pub fn rotate_y(angle: f32) -> Self {
-        let (s, c) = angle.sin_cos();
+        let safe = if angle.is_finite() { angle } else { 0.0 };
+        let (s, c) = safe.sin_cos();
         let mut m = Self::identity();
         m.0[0] = c;
         m.0[2] = -s;
@@ -101,7 +109,8 @@ impl Mat4 {
     }
 
     pub fn rotate_x(angle: f32) -> Self {
-        let (s, c) = angle.sin_cos();
+        let safe = if angle.is_finite() { angle } else { 0.0 };
+        let (s, c) = safe.sin_cos();
         let mut m = Self::identity();
         m.0[5] = c;
         m.0[6] = s;
@@ -157,6 +166,16 @@ impl Mat4 {
     }
 
     pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Self {
+        let sanitize = |v: Vec3, fallback: Vec3| {
+            if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() {
+                v
+            } else {
+                fallback
+            }
+        };
+        let eye = sanitize(eye, Vec3::new(0.0, 0.0, 0.0));
+        let target = sanitize(target, Vec3::new(0.0, 0.0, -1.0));
+        let up = sanitize(up, Vec3::new(0.0, 1.0, 0.0));
         let f = target.delta(eye).normalize();
         let raw_s = f.cross(up);
         let raw_s_sq = raw_s.dot(raw_s);
@@ -348,5 +367,24 @@ mod tests {
             (up_len_sq - 1.0).abs() < 1e-4,
             "up row degenerate: {up_len_sq}"
         );
+    }
+
+    #[test]
+    fn huge_normalize_preserves_direction_and_nonfinite_rotations_and_look_at_stay_finite() {
+        let huge = Vec3::new(1e30, 1e30, 1e30).normalize();
+        assert!((huge.x - huge.y).abs() < 1e-5);
+        assert!((huge.dot(huge) - 1.0).abs() < 1e-5);
+
+        assert_eq!(Mat4::rotate_x(f32::NAN), Mat4::identity());
+        assert_eq!(Mat4::rotate_y(f32::INFINITY), Mat4::identity());
+        let trrs = Mat4::trrs([0.0, 1.0, 2.0], f32::NAN, f32::NEG_INFINITY, [1.0; 3]);
+        assert!(trrs.0.iter().all(|v| v.is_finite()));
+
+        let view = Mat4::look_at(
+            Vec3::new(f32::NAN, 1.0, 2.0),
+            Vec3::new(0.0, f32::INFINITY, 0.0),
+            Vec3::new(0.0, f32::NEG_INFINITY, 0.0),
+        );
+        assert!(view.0.iter().all(|v| v.is_finite()));
     }
 }
