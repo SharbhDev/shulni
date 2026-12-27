@@ -637,3 +637,91 @@ fn type_hierarchy_and_semantic_tokens_range_follow_negotiated_position_encoding(
     }
     Ok(())
 }
+
+#[test]
+fn completion_and_declaration_follow_negotiated_position_encoding() -> Result<(), String> {
+    let src = "\
+const _S: Str = \"é😀\"; pub interface Drawable { fn draw(x: U32) -> U32 ! {} }
+pub struct Canvas { v: U32 }
+impl Drawable for Canvas {
+    pub fn draw(x: U32) -> U32 ! {} {
+        x + 1
+    }
+}
+pub fn use_draw(c: &Canvas) -> U32 ! {} {
+    let _p: Str = \"é😀\"; c.draw(1)
+}
+";
+    let uri = "file:///tmp/sn-lsp-cd-pos.sn";
+    // Line 0: `const _S: Str = "` (17) + `é` (1/2) + `😀` (2/4) + `"; pub interface Drawable { fn ` (31) = 51/54.
+    // Line 8: `    let _p: Str = "` (19) + `é` (1/2) + `😀` (2/4) + `"; c.` (5) = 27/30.
+    for (offered, expected_enc, iface_col, call_col) in [
+        (&[][..], "utf-16", 51, 27),
+        (&["utf-8"][..], "utf-8", 54, 30),
+    ] {
+        let mut server = LspServer::new(TargetProfile::HostOsSlab);
+        assert_eq!(start(&mut server, offered)?.as_deref(), Some(expected_enc));
+        send(
+            &mut server,
+            &Json::obj([
+                ("jsonrpc", Json::s("2.0")),
+                ("method", Json::s("textDocument/didOpen")),
+                (
+                    "params",
+                    Json::obj([(
+                        "textDocument",
+                        Json::obj([
+                            ("uri", Json::s(uri)),
+                            ("version", Json::Number(1)),
+                            ("text", Json::s(src)),
+                        ]),
+                    )]),
+                ),
+            ]),
+        )?;
+        let comp = send(
+            &mut server,
+            &request(
+                2,
+                "textDocument/completion",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    ("position", position(8, call_col)),
+                ]),
+            ),
+        )?;
+        let labels: Vec<&str> = comp
+            .first()
+            .and_then(|r| r.get("result")?.as_array())
+            .ok_or("missing completion array")?
+            .iter()
+            .filter_map(|c| c.get("label")?.as_str())
+            .collect();
+        assert!(
+            labels.contains(&"v") && labels.contains(&"draw"),
+            "expected Canvas members after non-ASCII string ({expected_enc}), got {labels:?}"
+        );
+
+        let decl = send(
+            &mut server,
+            &request(
+                3,
+                "textDocument/declaration",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    ("position", position(8, call_col + 1)),
+                ]),
+            ),
+        )?;
+        let start_pos = decl
+            .first()
+            .and_then(|r| r.get("result")?.get("range")?.get("start"))
+            .ok_or("missing declaration range start")?;
+        assert_eq!(start_pos.get("line").and_then(Json::as_i64), Some(0));
+        assert_eq!(
+            start_pos.get("character").and_then(Json::as_i64),
+            Some(iface_col)
+        );
+    }
+    Ok(())
+}

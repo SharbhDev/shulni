@@ -520,3 +520,50 @@ fn type_hierarchy_and_workspace_diagnostic_enforce_caps() -> Result<(), String> 
     );
     Ok(())
 }
+
+#[test]
+fn completion_and_workspace_folders_enforce_caps() -> Result<(), String> {
+    use sn_lsp::analysis::MAX_COMPLETION_ITEMS;
+    use sn_lsp::server::MAX_WORKSPACE_FOLDERS;
+
+    let mut src = String::from("pub struct Big {\n");
+    for i in 0..(MAX_COMPLETION_ITEMS + 20) {
+        src.push_str(&format!("    f{i}: U32,\n"));
+    }
+    src.push_str("}\npub fn use_big(b: &Big) -> U32 ! {} {\n    b.\n}\n");
+    let uri = "file:///tmp/sn-lsp-comp-cap.sn";
+    let doc = analysis::analyze_document(uri, 1, src, TargetProfile::HostOsSlab);
+    let mut open_docs = BTreeMap::new();
+    open_docs.insert(uri.to_owned(), doc.clone());
+    let scope = sn_lsp::workspace::WorkspaceScope {
+        open_docs: &open_docs,
+        workspace_root: None,
+        depot_dir: None,
+        position_encoding: doc.position_encoding,
+    };
+    let line_no = MAX_COMPLETION_ITEMS + 20 + 3;
+    let items = analysis::completion_in_scope_json(&doc, scope, line_no, 6);
+    assert_eq!(items.as_array().map(<[_]>::len), Some(MAX_COMPLETION_ITEMS));
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let added: Vec<Json> = (0..(MAX_WORKSPACE_FOLDERS + 40))
+        .map(|i| {
+            Json::obj([
+                ("uri", Json::s(format!("file:///tmp/wf_{i}"))),
+                ("name", Json::s(format!("wf_{i}"))),
+            ])
+        })
+        .collect();
+    let _ = server.handle_message(&json::to_json_string(&notification(
+        "workspace/didChangeWorkspaceFolders",
+        Json::obj([(
+            "event",
+            Json::obj([
+                ("added", Json::Array(added)),
+                ("removed", Json::Array(Vec::new())),
+            ]),
+        )]),
+    )));
+    assert_eq!(server.workspace_folders().len(), MAX_WORKSPACE_FOLDERS);
+    Ok(())
+}

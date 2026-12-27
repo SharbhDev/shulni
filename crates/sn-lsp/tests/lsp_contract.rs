@@ -66,7 +66,25 @@ fn lsp_lifecycle_initialize_diagnostics_hover_symbols_definition_formatting_and_
         Some(true)
     );
     assert_eq!(
+        caps.get("declarationProvider").and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
         caps.get("typeDefinitionProvider").and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        caps.get("workspace")
+            .and_then(|w| w.get("workspaceFolders"))
+            .and_then(|wf| wf.get("supported"))
+            .and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        caps.get("workspace")
+            .and_then(|w| w.get("workspaceFolders"))
+            .and_then(|wf| wf.get("changeNotifications"))
+            .and_then(Json::as_bool),
         Some(true)
     );
     assert_eq!(
@@ -4179,5 +4197,618 @@ pub fn use_alloc() -> U64 ! {Alloc} {
             "expected cleared diagnostics on host profile, got {msg:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn context_aware_completion_covers_dot_path_effect_attr_and_locals() -> Result<(), String> {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pkg_dir = std::env::temp_dir().join(format!("sn-lsp-comp-{}-{nanos}", std::process::id()));
+    let src_dir = pkg_dir.join("src");
+    fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+    fs::write(
+        pkg_dir.join("sn.toml"),
+        "[package]\nname = \"comp_demo\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let iface_path = src_dir.join("iface.sn");
+    let iface_src = "\
+pub interface Measurable {
+    fn size(self: &Box) -> U32 ! {}
+}
+";
+    let models_path = src_dir.join("models.sn");
+    let models_src = "\
+use iface::Measurable
+
+pub struct Box {
+    w: U32,
+}
+
+pub enum Shape {
+    Dot,
+    Circle(U32),
+}
+
+impl Measurable for Box {
+    pub fn size(self: &Box) -> U32 ! {} {
+        self.w
+    }
+}
+
+fn private_helper() -> U32 ! {} {
+    0
+}
+";
+    let main_path = src_dir.join("main.sn");
+    let main_src = "\
+use iface::Measurable
+use models::Box
+use models::Shape
+
+@no
+pub fn run(b: &Box, h: Handle<Box>) -> U32 ! { Io,  {
+    let local_val: U32 = 1
+    let _x = b.
+    let _y = h.
+    let _z = Shape::
+    let _w = Handle::
+    let _m = models::
+    local_v
+}
+";
+    fs::write(&iface_path, iface_src).map_err(|e| e.to_string())?;
+    fs::write(&models_path, models_src).map_err(|e| e.to_string())?;
+    fs::write(&main_path, main_src).map_err(|e| e.to_string())?;
+
+    let root_uri = sn_lsp::workspace::path_to_file_uri(&pkg_dir);
+    let main_uri = sn_lsp::workspace::path_to_file_uri(&main_path);
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([("rootUri", Json::s(&root_uri))])),
+    ])));
+
+    let open_main = |srv: &mut LspServer, ver: i64, text: &str| {
+        let _ = srv.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("method", Json::s("textDocument/didOpen")),
+            (
+                "params",
+                Json::obj([(
+                    "textDocument",
+                    Json::obj([
+                        ("uri", Json::s(&main_uri)),
+                        ("version", Json::Number(ver)),
+                        ("text", Json::s(text)),
+                    ]),
+                )]),
+            ),
+        ])));
+    };
+    let complete_at =
+        |srv: &mut LspServer, id: i64, line: i64, ch: i64| -> Result<Vec<(String, i64)>, String> {
+            let resp = json::parse_json(
+                &srv.handle_message(&json::to_json_string(&Json::obj([
+                    ("jsonrpc", Json::s("2.0")),
+                    ("id", Json::Number(id)),
+                    ("method", Json::s("textDocument/completion")),
+                    (
+                        "params",
+                        Json::obj([
+                            ("textDocument", Json::obj([("uri", Json::s(&main_uri))])),
+                            (
+                                "position",
+                                Json::obj([
+                                    ("line", Json::Number(line)),
+                                    ("character", Json::Number(ch)),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ])))[0],
+            )?;
+            let arr = resp
+                .get("result")
+                .and_then(Json::as_array)
+                .ok_or("missing completion array")?;
+            Ok(arr
+                .iter()
+                .filter_map(|c| {
+                    Some((
+                        c.get("label")?.as_str()?.to_owned(),
+                        c.get("kind")?.as_i64()?,
+                    ))
+                })
+                .collect())
+        };
+
+    // Valid parseable buffer for line-isolated mid-edit recovery tests.
+    let valid_main = "\
+use iface::Measurable
+use models::Box
+use models::Shape
+
+pub fn run(b: &Box, h: Handle<Box>) -> U32 ! {} {
+    let local_val: U32 = 1
+    b.w + local_val
+}
+";
+    // Line 4: `@no`
+    let attr_src = valid_main.replacen("pub fn run", "@no\npub fn run", 1);
+    open_main(&mut server, 1, &attr_src);
+    let attrs = complete_at(&mut server, 2, 4, 3)?;
+    assert_eq!(attrs, vec![("@no_trap".to_owned(), 14)]);
+
+    // Line 4: effect row `! { Io, `
+    let eff_src = valid_main.replace("! {} {", "! { Io,  {");
+    open_main(&mut server, 2, &eff_src);
+    let effs = complete_at(&mut server, 3, 4, 52)?;
+    let eff_labels: Vec<&str> = effs.iter().map(|(l, _)| l.as_str()).collect();
+    assert!(!eff_labels.contains(&"Io"), "must skip already-present Io");
+    assert!(
+        !eff_labels.contains(&"while"),
+        "must not emit keywords inside effect row"
+    );
+    for expected in [
+        "Timer", "Task", "Alloc", "BlockFfi", "PqcKem", "PqcSign", "Entropy",
+    ] {
+        assert!(
+            eff_labels.contains(&expected),
+            "missing effect {expected} in {eff_labels:?}"
+        );
+    }
+
+    // Line 6: mid-edit dot completion on `b.` (recovers AST by replacing line 6).
+    let box_dot_src = valid_main.replace("b.w + local_val", "b.");
+    open_main(&mut server, 3, &box_dot_src);
+    let b_items = complete_at(&mut server, 4, 6, 6)?;
+    assert!(
+        b_items.contains(&("w".to_owned(), 5)),
+        "expected field w (5), got {b_items:?}"
+    );
+    assert!(
+        b_items.contains(&("size".to_owned(), 2)),
+        "expected method size (2), got {b_items:?}"
+    );
+    assert!(
+        !b_items.iter().any(|(l, _)| l == "while"),
+        "dot completion must exclude keywords"
+    );
+
+    // Line 6: dot completion on `h.` (`Handle<Box>`).
+    let handle_dot_src = valid_main.replace("b.w + local_val", "h.");
+    open_main(&mut server, 4, &handle_dot_src);
+    let h_items = complete_at(&mut server, 5, 6, 6)?;
+    for name in ["index", "generation", "is_valid"] {
+        assert!(
+            h_items.contains(&(name.to_owned(), 2)),
+            "expected Handle method {name}, got {h_items:?}"
+        );
+    }
+
+    // Line 6: path completion on `Shape::`.
+    let enum_path_src = valid_main.replace("b.w + local_val", "Shape::");
+    open_main(&mut server, 5, &enum_path_src);
+    let s_items = complete_at(&mut server, 6, 6, 11)?;
+    assert!(
+        s_items.contains(&("Dot".to_owned(), 20)) && s_items.contains(&("Circle".to_owned(), 20)),
+        "expected enum variants [Dot, Circle], got {s_items:?}"
+    );
+
+    // Line 6: path completion on `Handle::`.
+    let handle_path_src = valid_main.replace("b.w + local_val", "Handle::");
+    open_main(&mut server, 6, &handle_path_src);
+    let hn_items = complete_at(&mut server, 7, 6, 12)?;
+    assert_eq!(hn_items, vec![("new".to_owned(), 3)]);
+
+    // Line 6: path completion on `models::`.
+    let mod_path_src = valid_main.replace("b.w + local_val", "models::");
+    open_main(&mut server, 7, &mod_path_src);
+    let m_items = complete_at(&mut server, 8, 6, 12)?;
+    let m_labels: Vec<&str> = m_items.iter().map(|(l, _)| l.as_str()).collect();
+    assert!(
+        m_labels.contains(&"Box") && m_labels.contains(&"Shape"),
+        "expected pub items from models.sn, got {m_labels:?}"
+    );
+    assert!(
+        !m_labels.contains(&"private_helper"),
+        "must not expose private module items"
+    );
+
+    // Line 6: general identifier completion includes params/locals and excludes forbidden keywords.
+    open_main(&mut server, 8, valid_main);
+    let gen_items = complete_at(&mut server, 9, 6, 4)?;
+    let gen_labels: Vec<&str> = gen_items.iter().map(|(l, _)| l.as_str()).collect();
+    assert!(
+        gen_labels.contains(&"local_val") && gen_labels.contains(&"b") && gen_labels.contains(&"h"),
+        "expected locals/params in {gen_labels:?}"
+    );
+    for bad in guide::FORBIDDEN_KEYWORDS {
+        assert!(
+            !gen_labels.contains(&bad),
+            "forbidden keyword {bad} must not appear in completion"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&pkg_dir);
+    Ok(())
+}
+
+#[test]
+fn declaration_jumps_from_impl_method_and_call_to_interface_method() -> Result<(), String> {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pkg_dir = std::env::temp_dir().join(format!("sn-lsp-decl-{}-{nanos}", std::process::id()));
+    let src_dir = pkg_dir.join("src");
+    fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+    fs::write(
+        pkg_dir.join("sn.toml"),
+        "[package]\nname = \"decl_demo\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let iface_path = src_dir.join("iface.sn");
+    let iface_src = "\
+pub interface Measurable {
+    fn size(self: &Box) -> U32 ! {}
+}
+";
+    let models_path = src_dir.join("models.sn");
+    let models_src = "\
+use iface::Measurable
+
+pub struct Box {
+    w: U32,
+}
+
+impl Measurable for Box {
+    pub fn size(self: &Box) -> U32 ! {} {
+        self.w
+    }
+}
+";
+    let main_path = src_dir.join("main.sn");
+    let main_src = "\
+use iface::Measurable
+use models::Box
+
+pub fn run(b: &Box) -> U32 ! {} {
+    b.size()
+}
+";
+    fs::write(&iface_path, iface_src).map_err(|e| e.to_string())?;
+    fs::write(&models_path, models_src).map_err(|e| e.to_string())?;
+    fs::write(&main_path, main_src).map_err(|e| e.to_string())?;
+
+    let root_uri = sn_lsp::workspace::path_to_file_uri(&pkg_dir);
+    let iface_uri = sn_lsp::workspace::path_to_file_uri(&iface_path);
+    let models_uri = sn_lsp::workspace::path_to_file_uri(&models_path);
+    let main_uri = sn_lsp::workspace::path_to_file_uri(&main_path);
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([("rootUri", Json::s(&root_uri))])),
+    ])));
+    for (uri, text) in [
+        (&iface_uri, iface_src),
+        (&models_uri, models_src),
+        (&main_uri, main_src),
+    ] {
+        let _ = server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("method", Json::s("textDocument/didOpen")),
+            (
+                "params",
+                Json::obj([(
+                    "textDocument",
+                    Json::obj([
+                        ("uri", Json::s(uri)),
+                        ("version", Json::Number(1)),
+                        ("text", Json::s(text)),
+                    ]),
+                )]),
+            ),
+        ])));
+    }
+
+    let decl_at =
+        |srv: &mut LspServer, id: i64, uri: &str, line: i64, ch: i64| -> Result<Json, String> {
+            let resp = json::parse_json(
+                &srv.handle_message(&json::to_json_string(&Json::obj([
+                    ("jsonrpc", Json::s("2.0")),
+                    ("id", Json::Number(id)),
+                    ("method", Json::s("textDocument/declaration")),
+                    (
+                        "params",
+                        Json::obj([
+                            ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                            (
+                                "position",
+                                Json::obj([
+                                    ("line", Json::Number(line)),
+                                    ("character", Json::Number(ch)),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ])))[0],
+            )?;
+            Ok(resp.get("result").cloned().unwrap_or(Json::Null))
+        };
+
+    // 1. From `impl` method `size` -> interface method `size` in iface.sn line 1.
+    let from_impl = decl_at(&mut server, 2, &models_uri, 7, 12)?;
+    assert_eq!(
+        from_impl.get("uri").and_then(Json::as_str),
+        Some(iface_uri.as_str())
+    );
+    assert_eq!(
+        from_impl
+            .get("range")
+            .and_then(|r| r.get("start"))
+            .and_then(|s| s.get("line"))
+            .and_then(Json::as_i64),
+        Some(1)
+    );
+
+    // 2. From dot-method call `b.size()` -> interface method `size` in iface.sn line 1.
+    let from_call = decl_at(&mut server, 3, &main_uri, 4, 7)?;
+    assert_eq!(
+        from_call.get("uri").and_then(Json::as_str),
+        Some(iface_uri.as_str())
+    );
+    assert_eq!(
+        from_call
+            .get("range")
+            .and_then(|r| r.get("start"))
+            .and_then(|s| s.get("line"))
+            .and_then(Json::as_i64),
+        Some(1)
+    );
+
+    // 3. Regular struct reference `Box` falls back to definition in models.sn.
+    let fallback = decl_at(&mut server, 4, &main_uri, 3, 16)?;
+    assert_eq!(
+        fallback.get("uri").and_then(Json::as_str),
+        Some(models_uri.as_str())
+    );
+
+    let _ = fs::remove_dir_all(&pkg_dir);
+    Ok(())
+}
+
+#[test]
+fn workspace_folders_initialize_and_did_change_workspace_folders() -> Result<(), String> {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let base = std::env::temp_dir().join(format!("sn-lsp-wf-{}-{nanos}", std::process::id()));
+    let pkg_a = base.join("pkg_a");
+    let pkg_b = base.join("pkg_b");
+    fs::create_dir_all(pkg_a.join("src")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(pkg_b.join("src")).map_err(|e| e.to_string())?;
+    fs::write(
+        pkg_a.join("sn.toml"),
+        "[package]\nname = \"alpha_pkg\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        pkg_a.join("src/lib.sn"),
+        "pub fn alpha_only() -> U32 ! {} { 1 }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        pkg_b.join("sn.toml"),
+        "[package]\nname = \"beta_pkg\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        pkg_b.join("src/lib.sn"),
+        "pub fn beta_only() -> U32 ! {} { 2 }\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let pkg_a_uri = sn_lsp::workspace::path_to_file_uri(&pkg_a);
+    let pkg_b_uri = sn_lsp::workspace::path_to_file_uri(&pkg_b);
+    let scratch_uri = "file:///workspace/scratch.sn";
+    let scratch_src = "pub fn ping() -> U32 ! {} { 0 }\n";
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        (
+            "params",
+            Json::obj([(
+                "workspaceFolders",
+                Json::Array(vec![Json::obj([
+                    ("uri", Json::s(&pkg_a_uri)),
+                    ("name", Json::s("pkg_a")),
+                ])]),
+            )]),
+        ),
+    ])));
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(scratch_uri)),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(scratch_src)),
+                ]),
+            )]),
+        ),
+    ])));
+
+    let sym_names = |srv: &mut LspServer, id: i64, query: &str| -> Result<Vec<String>, String> {
+        let resp = json::parse_json(
+            &srv.handle_message(&json::to_json_string(&Json::obj([
+                ("jsonrpc", Json::s("2.0")),
+                ("id", Json::Number(id)),
+                ("method", Json::s("workspace/symbol")),
+                ("params", Json::obj([("query", Json::s(query))])),
+            ])))[0],
+        )?;
+        Ok(resp
+            .get("result")
+            .and_then(Json::as_array)
+            .ok_or("missing symbol array")?
+            .iter()
+            .filter_map(|s| s.get("name").and_then(Json::as_str).map(str::to_owned))
+            .collect())
+    };
+
+    assert!(sym_names(&mut server, 2, "alpha_only")?.contains(&"alpha_only".to_owned()));
+    assert!(!sym_names(&mut server, 3, "beta_only")?.contains(&"beta_only".to_owned()));
+
+    let diag1 = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(4)),
+            ("method", Json::s("textDocument/diagnostic")),
+            (
+                "params",
+                Json::obj([("textDocument", Json::obj([("uri", Json::s(scratch_uri))]))]),
+            ),
+        ])))[0],
+    )?;
+    let rid1 = diag1
+        .get("result")
+        .and_then(|r| r.get("resultId"))
+        .and_then(Json::as_str)
+        .ok_or("missing resultId")?
+        .to_owned();
+
+    // No-op duplicate add does not trigger re-analysis.
+    let runs_before = server.analysis_runs();
+    let noop = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("workspace/didChangeWorkspaceFolders")),
+        (
+            "params",
+            Json::obj([(
+                "event",
+                Json::obj([
+                    (
+                        "added",
+                        Json::Array(vec![Json::obj([
+                            ("uri", Json::s(&pkg_a_uri)),
+                            ("name", Json::s("pkg_a")),
+                        ])]),
+                    ),
+                    ("removed", Json::Array(Vec::new())),
+                ]),
+            )]),
+        ),
+    ])));
+    assert!(noop.is_empty());
+    assert_eq!(server.analysis_runs(), runs_before);
+
+    // BiDi / control-char folder URI is silently ignored.
+    let bidi = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("workspace/didChangeWorkspaceFolders")),
+        (
+            "params",
+            Json::obj([(
+                "event",
+                Json::obj([
+                    (
+                        "added",
+                        Json::Array(vec![Json::obj([
+                            ("uri", Json::s("file:///tmp/\u{202E}evil")),
+                            ("name", Json::s("evil")),
+                        ])]),
+                    ),
+                    ("removed", Json::Array(Vec::new())),
+                ]),
+            )]),
+        ),
+    ])));
+    assert!(bidi.is_empty());
+    assert_eq!(server.workspace_folders().len(), 1);
+
+    // Swap pkg_a -> pkg_b refreshes open docs, invalidates resultId, and switches symbol scope.
+    let swap_notifs = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("workspace/didChangeWorkspaceFolders")),
+        (
+            "params",
+            Json::obj([(
+                "event",
+                Json::obj([
+                    (
+                        "added",
+                        Json::Array(vec![Json::obj([
+                            ("uri", Json::s(&pkg_b_uri)),
+                            ("name", Json::s("pkg_b")),
+                        ])]),
+                    ),
+                    (
+                        "removed",
+                        Json::Array(vec![Json::obj([
+                            ("uri", Json::s(&pkg_a_uri)),
+                            ("name", Json::s("pkg_a")),
+                        ])]),
+                    ),
+                ]),
+            )]),
+        ),
+    ])));
+    assert_eq!(swap_notifs.len(), 1);
+    assert!(sym_names(&mut server, 5, "beta_only")?.contains(&"beta_only".to_owned()));
+    assert!(!sym_names(&mut server, 6, "alpha_only")?.contains(&"alpha_only".to_owned()));
+
+    let diag2 = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(7)),
+            ("method", Json::s("textDocument/diagnostic")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(scratch_uri))])),
+                    ("previousResultId", Json::s(&rid1)),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    assert_eq!(
+        diag2
+            .get("result")
+            .and_then(|r| r.get("kind"))
+            .and_then(Json::as_str),
+        Some("full")
+    );
+
+    let _ = fs::remove_dir_all(&base);
     Ok(())
 }

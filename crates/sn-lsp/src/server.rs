@@ -22,6 +22,9 @@ pub const MAX_WATCHED_FILE_CHANGES: usize = 256;
 /// Maximum `previousResultIds` entries processed in one `workspace/diagnostic` request.
 pub const MAX_WORKSPACE_DIAGNOSTIC_PREVIOUS_IDS: usize = 512;
 
+/// Maximum workspace folders tracked via `initialize` and `workspace/didChangeWorkspaceFolders`.
+pub const MAX_WORKSPACE_FOLDERS: usize = 64;
+
 /// Maximum UTF-8 byte length permitted for a document URI or configured path.
 pub const MAX_URI_BYTES: usize = 4_096;
 
@@ -66,6 +69,7 @@ fn is_valid_config_path(raw: &str) -> bool {
 pub struct LspServer {
     docs: BTreeMap<String, DocumentState>,
     workspace_root: Option<PathBuf>,
+    workspace_folders: Vec<PathBuf>,
     depot_dir: Option<PathBuf>,
     profile: TargetProfile,
     position_encoding: PositionEncoding,
@@ -93,6 +97,7 @@ impl LspServer {
         Self {
             docs: BTreeMap::new(),
             workspace_root: None,
+            workspace_folders: Vec::new(),
             depot_dir,
             profile,
             position_encoding: PositionEncoding::default(),
@@ -110,8 +115,13 @@ impl LspServer {
             .as_deref()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
+        let root = self
+            .workspace_root
+            .as_deref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
         let mut material = format!(
-            "uri={uri}\nver={}\nhash={}\ngen={}\nprof={:?}\ndepot={depot}\n",
+            "uri={uri}\nver={}\nhash={}\ngen={}\nprof={:?}\ndepot={depot}\nroot={root}\n",
             doc.version, doc.content_hash, self.watched_generation, self.profile
         );
         for (other_uri, other_doc) in &self.docs {
@@ -131,6 +141,11 @@ impl LspServer {
     /// Returns the active offline depot directory, if configured.
     pub fn depot_dir(&self) -> Option<&Path> {
         self.depot_dir.as_deref()
+    }
+
+    /// Returns the active workspace folders in registration order.
+    pub fn workspace_folders(&self) -> &[PathBuf] {
+        &self.workspace_folders
     }
 
     fn workspace_scope(&self) -> WorkspaceScope<'_> {
@@ -329,6 +344,37 @@ impl LspServer {
                 {
                     self.workspace_root = Some(PathBuf::from(root_path));
                 }
+                if let Some(folders) = params
+                    .and_then(|p| p.get("workspaceFolders"))
+                    .and_then(Json::as_array)
+                {
+                    let mut seen_norm: BTreeSet<PathBuf> = BTreeSet::new();
+                    for f in folders.iter().take(MAX_WORKSPACE_FOLDERS) {
+                        let Some(uri) = f
+                            .get("uri")
+                            .and_then(Json::as_str)
+                            .filter(|s| is_valid_lsp_uri(s))
+                        else {
+                            continue;
+                        };
+                        let raw_path = analysis::uri_to_path(uri);
+                        if raw_path.is_empty() {
+                            continue;
+                        }
+                        let path = PathBuf::from(raw_path);
+                        let norm = workspace::normalize_path(&path);
+                        if seen_norm.insert(norm) {
+                            self.workspace_folders.push(path);
+                        }
+                    }
+                }
+                if self.workspace_root.is_none() {
+                    self.workspace_root = self.workspace_folders.first().cloned();
+                } else if self.workspace_folders.is_empty()
+                    && let Some(root) = &self.workspace_root
+                {
+                    self.workspace_folders.push(root.clone());
+                }
                 let offered = params
                     .and_then(|p| p.get("capabilities"))
                     .and_then(|c| c.get("general"))
@@ -361,6 +407,7 @@ impl LspServer {
                             ("documentSymbolProvider", Json::Bool(true)),
                             ("workspaceSymbolProvider", Json::Bool(true)),
                             ("definitionProvider", Json::Bool(true)),
+                            ("declarationProvider", Json::Bool(true)),
                             ("typeDefinitionProvider", Json::Bool(true)),
                             ("implementationProvider", Json::Bool(true)),
                             ("selectionRangeProvider", Json::Bool(true)),
@@ -427,7 +474,22 @@ impl LspServer {
                                 "completionProvider",
                                 Json::obj([(
                                     "triggerCharacters",
-                                    Json::Array(vec![Json::s(":"), Json::s("."), Json::s("{")]),
+                                    Json::Array(vec![
+                                        Json::s(":"),
+                                        Json::s("."),
+                                        Json::s("{"),
+                                        Json::s("@"),
+                                    ]),
+                                )]),
+                            ),
+                            (
+                                "workspace",
+                                Json::obj([(
+                                    "workspaceFolders",
+                                    Json::obj([
+                                        ("supported", Json::Bool(true)),
+                                        ("changeNotifications", Json::Bool(true)),
+                                    ]),
                                 )]),
                             ),
                         ]),
@@ -670,6 +732,18 @@ impl LspServer {
                 };
                 reply_ok(id, res)
             }
+            "textDocument/declaration" => {
+                let scope = self.workspace_scope();
+                let res = match (extract_uri(params), extract_pos(params)) {
+                    (Some(u), Some((line, col))) => self
+                        .docs
+                        .get(u)
+                        .map(|d| analysis::declaration_in_scope_json(d, scope, line, col))
+                        .unwrap_or(Json::Null),
+                    _ => Json::Null,
+                };
+                reply_ok(id, res)
+            }
             "workspace/symbol" => {
                 let query = params
                     .and_then(|p| p.get("query"))
@@ -734,9 +808,15 @@ impl LspServer {
                 reply_ok(id, res)
             }
             "textDocument/completion" => {
+                let scope = self.workspace_scope();
                 let res = extract_uri(params)
                     .and_then(|u| self.docs.get(u))
-                    .map(analysis::completion_json)
+                    .map(|d| match extract_pos(params) {
+                        Some((line, col)) => {
+                            analysis::completion_in_scope_json(d, scope, line, col)
+                        }
+                        None => analysis::completion_json(d),
+                    })
                     .unwrap_or_else(|| Json::Array(Vec::new()));
                 reply_ok(id, res)
             }
@@ -936,6 +1016,82 @@ impl LspServer {
                 }
                 self.profile = new_profile;
                 self.depot_dir = new_depot;
+                self.watched_generation = self.watched_generation.saturating_add(1);
+                let to_refresh: Vec<(String, i64, String)> = self
+                    .docs
+                    .iter()
+                    .map(|(u, d)| (u.clone(), d.version, d.text.clone()))
+                    .collect();
+                let overlays = self.open_overlays();
+                let mut out = Vec::with_capacity(to_refresh.len());
+                for (u, version, text) in to_refresh {
+                    let state = self.analyze_with_overlays(&u, version, text, &overlays);
+                    out.push(publish_diagnostics(
+                        &u,
+                        Some(version),
+                        analysis::diagnostics_json(&state),
+                    ));
+                    self.docs.insert(u, state);
+                }
+                out
+            }
+            "workspace/didChangeWorkspaceFolders" => {
+                let Some(event) = params.and_then(|p| p.get("event")) else {
+                    return Vec::new();
+                };
+                let mut next_folders = self.workspace_folders.clone();
+                if let Some(removed) = event.get("removed").and_then(Json::as_array) {
+                    let mut remove_norm: BTreeSet<PathBuf> = BTreeSet::new();
+                    for f in removed.iter().take(MAX_WORKSPACE_FOLDERS) {
+                        let Some(uri) = f
+                            .get("uri")
+                            .and_then(Json::as_str)
+                            .filter(|s| is_valid_lsp_uri(s))
+                        else {
+                            continue;
+                        };
+                        let raw_path = analysis::uri_to_path(uri);
+                        if !raw_path.is_empty() {
+                            remove_norm.insert(workspace::normalize_path(Path::new(&raw_path)));
+                        }
+                    }
+                    if !remove_norm.is_empty() {
+                        next_folders
+                            .retain(|p| !remove_norm.contains(&workspace::normalize_path(p)));
+                    }
+                }
+                if let Some(added) = event.get("added").and_then(Json::as_array) {
+                    for f in added.iter().take(MAX_WORKSPACE_FOLDERS) {
+                        if next_folders.len() >= MAX_WORKSPACE_FOLDERS {
+                            break;
+                        }
+                        let Some(uri) = f
+                            .get("uri")
+                            .and_then(Json::as_str)
+                            .filter(|s| is_valid_lsp_uri(s))
+                        else {
+                            continue;
+                        };
+                        let raw_path = analysis::uri_to_path(uri);
+                        if raw_path.is_empty() {
+                            continue;
+                        }
+                        let path = PathBuf::from(raw_path);
+                        let norm = workspace::normalize_path(&path);
+                        if !next_folders
+                            .iter()
+                            .any(|existing| workspace::normalize_path(existing) == norm)
+                        {
+                            next_folders.push(path);
+                        }
+                    }
+                }
+                let next_root = next_folders.first().cloned();
+                if next_folders == self.workspace_folders && next_root == self.workspace_root {
+                    return Vec::new();
+                }
+                self.workspace_folders = next_folders;
+                self.workspace_root = next_root;
                 self.watched_generation = self.watched_generation.saturating_add(1);
                 let to_refresh: Vec<(String, i64, String)> = self
                     .docs

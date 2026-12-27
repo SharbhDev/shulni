@@ -1213,6 +1213,459 @@ pub fn completion_json(doc: &DocumentState) -> Json {
     Json::Array(items)
 }
 
+/// Maximum completion items returned by context-aware `textDocument/completion`.
+pub const MAX_COMPLETION_ITEMS: usize = 512;
+
+fn parse_ast_or_recover_line(doc: &DocumentState, line0: usize) -> Option<Module> {
+    if let Some(ast) = &doc.ast {
+        return Some(ast.clone());
+    }
+    if doc.text.len() > MAX_ANALYSIS_FILE_BYTES {
+        return None;
+    }
+    let lines: Vec<&str> = doc.text.lines().collect();
+    if line0 >= lines.len() {
+        return None;
+    }
+    for replacement in ["", "0"] {
+        let mut candidate = String::with_capacity(doc.text.len().saturating_add(1));
+        for (idx, line) in lines.iter().enumerate() {
+            if idx == line0 {
+                candidate.push_str(replacement);
+            } else {
+                candidate.push_str(line);
+            }
+            candidate.push('\n');
+        }
+        if let Ok(ast) = frontend::parse_module(&doc.path, &candidate) {
+            return Some(ast);
+        }
+    }
+    None
+}
+
+fn is_handle_ty(ty: &Ty) -> bool {
+    match ty {
+        Ty::Ref { inner, .. } => is_handle_ty(inner),
+        Ty::Generic(name, _) | Ty::Named(name) => name.rsplit("::").next() == Some("Handle"),
+        Ty::Array(_, _) | Ty::ArrayParam(_, _) | Ty::ConstInt(_) => false,
+    }
+}
+
+fn collect_local_handles_stmts(stmts: &[frontend::Stmt], out: &mut BTreeSet<String>, depth: usize) {
+    if depth >= MAX_AST_WALK_DEPTH {
+        return;
+    }
+    for stmt in stmts {
+        match stmt {
+            frontend::Stmt::Let { name, ty, .. } => {
+                if ty.as_ref().is_some_and(is_handle_ty) {
+                    out.insert(name.clone());
+                }
+            }
+            frontend::Stmt::While { body, .. } | frontend::Stmt::ForRange { body, .. } => {
+                collect_local_handles_stmts(body, out, depth + 1);
+            }
+            frontend::Stmt::Expr(expr) => match expr {
+                frontend::Expr::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    collect_local_handles_stmts(then_body, out, depth + 1);
+                    collect_local_handles_stmts(else_body, out, depth + 1);
+                }
+                frontend::Expr::Loop { body, .. } => {
+                    collect_local_handles_stmts(body, out, depth + 1);
+                }
+                _ => {}
+            },
+            frontend::Stmt::Assign { .. }
+            | frontend::Stmt::IndexAssign { .. }
+            | frontend::Stmt::Return { .. }
+            | frontend::Stmt::Break(_)
+            | frontend::Stmt::Continue(_) => {}
+        }
+    }
+}
+
+fn collect_local_handle_names(enclosing_fn: &frontend::FnDecl) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for p in &enclosing_fn.params {
+        if is_handle_ty(&p.ty) {
+            out.insert(p.name.clone());
+        }
+    }
+    collect_local_handles_stmts(&enclosing_fn.body, &mut out, 0);
+    out
+}
+
+fn matches_prefix(candidate: &str, prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return true;
+    }
+    if candidate.len() < prefix.len() || !candidate.is_char_boundary(prefix.len()) {
+        return false;
+    }
+    candidate[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+fn push_completion(
+    items: &mut Vec<Json>,
+    seen: &mut BTreeSet<String>,
+    label: String,
+    kind: i64,
+    detail: impl Into<String>,
+) {
+    if items.len() >= MAX_COMPLETION_ITEMS {
+        return;
+    }
+    if seen.insert(label.clone()) {
+        items.push(Json::obj([
+            ("label", Json::s(label)),
+            ("kind", Json::Number(kind)),
+            ("detail", Json::s(detail.into())),
+        ]));
+    }
+}
+
+fn extract_ident_before(s: &str) -> Option<&str> {
+    let trimmed = s.trim_end();
+    let bytes = trimmed.as_bytes();
+    let mut start = bytes.len();
+    while start > 0 && is_ident_char(char::from(bytes[start - 1])) {
+        start -= 1;
+    }
+    if start == bytes.len() {
+        return None;
+    }
+    trimmed.get(start..)
+}
+
+fn push_pub_module_completions(
+    ast: &Module,
+    prefix: &str,
+    items: &mut Vec<Json>,
+    seen: &mut BTreeSet<String>,
+) {
+    for f in &ast.functions {
+        if f.is_pub && matches_prefix(&f.name, prefix) {
+            push_completion(items, seen, f.name.clone(), 3, fn_detail(f));
+        }
+    }
+    for e in &ast.externs {
+        if matches_prefix(&e.name, prefix) {
+            push_completion(items, seen, e.name.clone(), 3, "extern fn");
+        }
+    }
+    for s in &ast.structs {
+        if s.is_pub && matches_prefix(&s.name, prefix) {
+            push_completion(items, seen, s.name.clone(), 22, "struct");
+        }
+    }
+    for en in &ast.enums {
+        if en.is_pub && matches_prefix(&en.name, prefix) {
+            push_completion(items, seen, en.name.clone(), 13, "enum");
+        }
+    }
+    for iface in &ast.interfaces {
+        if iface.is_pub && matches_prefix(&iface.name, prefix) {
+            push_completion(items, seen, iface.name.clone(), 8, "interface");
+        }
+    }
+    for c in &ast.consts {
+        if c.is_pub && matches_prefix(&c.name, prefix) {
+            push_completion(items, seen, c.name.clone(), 21, c.ty.to_string());
+        }
+    }
+}
+
+/// Renders context-aware LSP `CompletionItem[]` at `(line0, col0)` across `scope`.
+///
+/// Handles effect rows (`! {`), attributes (`@`), `::` paths (enums, `Handle::new`, modules),
+/// `.` member access (struct fields, `impl` methods, `Handle` methods), and general locals/items.
+/// Strictly excludes every keyword in `guide::FORBIDDEN_KEYWORDS`.
+pub fn completion_in_scope_json(
+    doc: &DocumentState,
+    scope: WorkspaceScope<'_>,
+    line0: usize,
+    col0: usize,
+) -> Json {
+    let Some(line) = doc.text.lines().nth(line0) else {
+        return completion_json(doc);
+    };
+    let cursor_byte = doc.position_encoding.byte_offset(line, col0);
+    let Some(before) = line.get(..cursor_byte) else {
+        return completion_json(doc);
+    };
+    let bytes = before.as_bytes();
+    let mut ident_start = bytes.len();
+    while ident_start > 0 && is_ident_char(char::from(bytes[ident_start - 1])) {
+        ident_start -= 1;
+    }
+    let prefix = before.get(ident_start..).unwrap_or("");
+    let raw_head = before.get(..ident_start).unwrap_or("");
+    let head = raw_head.trim_end();
+
+    let mut seen = BTreeSet::new();
+    let mut items = Vec::new();
+
+    // Context A: Effect row (`! { ...`).
+    if let Some(brace_idx) = before.rfind('{')
+        && !before[brace_idx + 1..].contains('}')
+        && before[..brace_idx].trim_end().ends_with('!')
+    {
+        let present: BTreeSet<&str> = before
+            .get(brace_idx + 1..ident_start)
+            .unwrap_or("")
+            .split(|c: char| !is_ident_char(c))
+            .filter(|s| !s.is_empty())
+            .collect();
+        for &eff in &guide::REQUIRED_EFFECTS {
+            if !present.contains(eff) && matches_prefix(eff, prefix) {
+                push_completion(&mut items, &mut seen, eff.to_owned(), 13, "effect");
+            }
+        }
+        return Json::Array(items);
+    }
+
+    // Context B: Attribute (`@<prefix>`).
+    if raw_head.ends_with('@') {
+        for &attr in ITEM_ATTRIBUTES {
+            let bare = attr.strip_prefix('@').unwrap_or(attr);
+            if matches_prefix(bare, prefix) {
+                push_completion(&mut items, &mut seen, attr.to_owned(), 14, "attribute");
+            }
+        }
+        return Json::Array(items);
+    }
+
+    // Context C: Path `::` (`<qualifier>::<prefix>`).
+    if let Some(before_colons) = head.strip_suffix("::")
+        && let Some(qualifier) = extract_ident_before(before_colons)
+    {
+        if qualifier == "Handle" && matches_prefix("new", prefix) {
+            push_completion(
+                &mut items,
+                &mut seen,
+                "new".to_owned(),
+                3,
+                "fn(index: U32, generation: U32) -> Handle<T>",
+            );
+        }
+        let maybe_ast = parse_ast_or_recover_line(doc, line0);
+        let ws = build_safe_workspace_map(Some(doc), scope);
+        let modules = parse_workspace_modules(&ws);
+        let canon = maybe_ast
+            .as_ref()
+            .map(|a| resolve_use_canon_name(a, qualifier))
+            .unwrap_or_else(|| qualifier.to_owned());
+
+        let mut enum_found = None;
+        if let Some(ast) = &maybe_ast {
+            enum_found = ast.enums.iter().find(|e| e.name == canon);
+        }
+        if enum_found.is_none() {
+            enum_found = modules
+                .iter()
+                .find_map(|(_, _, m_ast)| m_ast.enums.iter().find(|e| e.name == canon));
+        }
+        if let Some(en) = enum_found {
+            for v in &en.variants {
+                if matches_prefix(&v.name, prefix) {
+                    let detail = match &v.payload {
+                        Some(ty) => format!("{canon}::{}({ty})", v.name),
+                        None => format!("{canon}::{}", v.name),
+                    };
+                    push_completion(&mut items, &mut seen, v.name.clone(), 20, detail);
+                }
+            }
+        }
+
+        let mod_stem = format!("{qualifier}.sn");
+        for (path, text) in &ws.sources {
+            if path.file_name().and_then(|n| n.to_str()) == Some(mod_stem.as_str())
+                && let Ok(mod_ast) = frontend::parse_module(&path.display().to_string(), text)
+            {
+                push_pub_module_completions(&mod_ast, prefix, &mut items, &mut seen);
+            }
+        }
+        return Json::Array(items);
+    }
+
+    // Context D: Dot member (`<recv>.<prefix>`).
+    if let Some(before_dot) = head.strip_suffix('.')
+        && let Some(recv) = extract_ident_before(before_dot)
+    {
+        let Some(ast) = parse_ast_or_recover_line(doc, line0) else {
+            return Json::Array(Vec::new());
+        };
+        if let Some(enclosing_fn) = find_enclosing_fn(&ast, line0) {
+            if collect_local_handle_names(enclosing_fn).contains(recv) {
+                for (name, sig) in [
+                    ("index", "fn() -> U32"),
+                    ("generation", "fn() -> U32"),
+                    ("is_valid", "fn() -> Bool"),
+                ] {
+                    if matches_prefix(name, prefix) {
+                        push_completion(&mut items, &mut seen, name.to_owned(), 2, sig);
+                    }
+                }
+                return Json::Array(items);
+            }
+            let ws = build_safe_workspace_map(Some(doc), scope);
+            let mut locals = BTreeMap::new();
+            for p in &enclosing_fn.params {
+                if let Some(tname) = extract_named_type(&p.ty) {
+                    locals.insert(p.name.clone(), tname.to_owned());
+                }
+            }
+            collect_stmt_local_types(&enclosing_fn.body, &ast, &ws.sources, &mut locals, 0);
+            let raw_ty = locals.get(recv).cloned().or_else(|| {
+                ast.consts
+                    .iter()
+                    .find(|c| c.name == recv)
+                    .and_then(|c| extract_named_type(&c.ty).map(str::to_owned))
+            });
+            if let Some(raw_ty) = raw_ty {
+                let canon_ty = resolve_use_canon_name(&ast, &raw_ty);
+                let modules = parse_workspace_modules(&ws);
+                let struct_decl = ast.structs.iter().find(|s| s.name == canon_ty).or_else(|| {
+                    modules
+                        .iter()
+                        .find_map(|(_, _, m_ast)| m_ast.structs.iter().find(|s| s.name == canon_ty))
+                });
+                if let Some(s) = struct_decl {
+                    for f in &s.fields {
+                        if matches_prefix(&f.name, prefix) {
+                            push_completion(
+                                &mut items,
+                                &mut seen,
+                                f.name.clone(),
+                                5,
+                                f.ty.to_string(),
+                            );
+                        }
+                    }
+                }
+                let mut emit_impls = |m_ast: &Module| {
+                    for im in &m_ast.impls {
+                        let Some(im_ty) = extract_named_type(&im.target_ty) else {
+                            continue;
+                        };
+                        if resolve_use_canon_name(m_ast, im_ty) != canon_ty {
+                            continue;
+                        }
+                        for m in &im.methods {
+                            if matches_prefix(&m.name, prefix) {
+                                push_completion(
+                                    &mut items,
+                                    &mut seen,
+                                    m.name.clone(),
+                                    2,
+                                    fn_detail(m),
+                                );
+                            }
+                        }
+                    }
+                };
+                emit_impls(&ast);
+                for (_, _, m_ast) in &modules {
+                    emit_impls(m_ast);
+                }
+            }
+        }
+        return Json::Array(items);
+    }
+
+    // Context E: General identifier completion.
+    if let Some(ast) = parse_ast_or_recover_line(doc, line0) {
+        if let Some(enclosing_fn) = find_enclosing_fn(&ast, line0) {
+            for p in &enclosing_fn.params {
+                if matches_prefix(&p.name, prefix) {
+                    push_completion(&mut items, &mut seen, p.name.clone(), 6, p.ty.to_string());
+                }
+            }
+            let mut bindings = BTreeSet::new();
+            collect_binding_names_stmts(&enclosing_fn.body, &mut bindings, 0);
+            for b in bindings {
+                if matches_prefix(&b, prefix) {
+                    push_completion(&mut items, &mut seen, b, 6, "local");
+                }
+            }
+        }
+        for u in &ast.uses {
+            if let Some(local) = u
+                .alias
+                .as_deref()
+                .or_else(|| u.path.last().map(String::as_str))
+                && matches_prefix(local, prefix)
+            {
+                push_completion(
+                    &mut items,
+                    &mut seen,
+                    local.to_owned(),
+                    9,
+                    format!("use {}", u.path.join("::")),
+                );
+            }
+        }
+        for f in &ast.functions {
+            if matches_prefix(&f.name, prefix) {
+                push_completion(&mut items, &mut seen, f.name.clone(), 3, fn_detail(f));
+            }
+        }
+        for e in &ast.externs {
+            if matches_prefix(&e.name, prefix) {
+                push_completion(&mut items, &mut seen, e.name.clone(), 3, "extern fn");
+            }
+        }
+        for s in &ast.structs {
+            if matches_prefix(&s.name, prefix) {
+                push_completion(&mut items, &mut seen, s.name.clone(), 22, "struct");
+            }
+        }
+        for en in &ast.enums {
+            if matches_prefix(&en.name, prefix) {
+                push_completion(&mut items, &mut seen, en.name.clone(), 13, "enum");
+            }
+        }
+        for iface in &ast.interfaces {
+            if matches_prefix(&iface.name, prefix) {
+                push_completion(&mut items, &mut seen, iface.name.clone(), 8, "interface");
+            }
+        }
+        for c in &ast.consts {
+            if matches_prefix(&c.name, prefix) {
+                push_completion(&mut items, &mut seen, c.name.clone(), 21, c.ty.to_string());
+            }
+        }
+    }
+
+    let forbidden: BTreeSet<&str> = guide::FORBIDDEN_KEYWORDS.iter().copied().collect();
+    for &kw in KEYWORDS {
+        if !forbidden.contains(kw) && matches_prefix(kw, prefix) {
+            push_completion(&mut items, &mut seen, kw.to_owned(), 14, "keyword");
+        }
+    }
+    for &ty in PRIMITIVE_TYPES {
+        if matches_prefix(ty, prefix) {
+            push_completion(&mut items, &mut seen, ty.to_owned(), 22, "type");
+        }
+    }
+    for &eff in &guide::REQUIRED_EFFECTS {
+        if matches_prefix(eff, prefix) {
+            push_completion(&mut items, &mut seen, eff.to_owned(), 13, "effect");
+        }
+    }
+    for &attr in ITEM_ATTRIBUTES {
+        if matches_prefix(attr, prefix) {
+            push_completion(&mut items, &mut seen, attr.to_owned(), 14, "attribute");
+        }
+    }
+    Json::Array(items)
+}
+
 /// LSP `semanticTokens` legend token types for Shulni (`.sn`).
 pub const SEMANTIC_TOKEN_TYPES: &[&str] = &[
     "keyword",
@@ -4941,4 +5394,113 @@ pub fn type_hierarchy_subtypes_in_scope_json(item: &Json, scope: WorkspaceScope<
         }
     }
     Json::Array(found.into_values().collect())
+}
+
+fn find_interface_method_location(
+    doc: &DocumentState,
+    modules: &[(String, String, Module)],
+    iface_name: &str,
+    method_name: &str,
+    encoding: PositionEncoding,
+) -> Option<Json> {
+    if let Some(ast) = &doc.ast
+        && let Some(iface) = ast.interfaces.iter().find(|i| i.name == iface_name)
+        && let Some(method) = iface.methods.iter().find(|m| m.name == method_name)
+    {
+        let (sl, sc, el, ec) = span_to_lsp_range(&doc.text, method.span, encoding);
+        return Some(Json::obj([
+            ("uri", Json::s(doc.uri.clone())),
+            ("range", lsp_range_json(sl, sc, el, ec)),
+        ]));
+    }
+    for (uri, text, m_ast) in modules {
+        if let Some(iface) = m_ast.interfaces.iter().find(|i| i.name == iface_name)
+            && let Some(method) = iface.methods.iter().find(|m| m.name == method_name)
+        {
+            let (sl, sc, el, ec) = span_to_lsp_range(text, method.span, encoding);
+            return Some(Json::obj([
+                ("uri", Json::s(uri.clone())),
+                ("range", lsp_range_json(sl, sc, el, ec)),
+            ]));
+        }
+    }
+    None
+}
+
+/// Renders LSP `Location | null` for `textDocument/declaration`.
+///
+/// Jumps from `impl` methods and dot-method calls to the declaring `interface` method,
+/// falling back to `definition_in_scope_json` for all other symbols.
+pub fn declaration_in_scope_json(
+    doc: &DocumentState,
+    scope: WorkspaceScope<'_>,
+    line0: usize,
+    col0: usize,
+) -> Json {
+    let Some(word) = word_at_position(&doc.text, line0, col0, doc.position_encoding) else {
+        return Json::Null;
+    };
+    if let Some(ast) = &doc.ast {
+        let ws = build_safe_workspace_map(Some(doc), scope);
+        let modules = parse_workspace_modules(&ws);
+        let line1 = line0.saturating_add(1);
+
+        // Check 1: cursor inside an `impl` block on one of its methods.
+        for im in &ast.impls {
+            let end_line = im.span.end_line.max(im.span.line);
+            if im.span.line <= line1
+                && line1 <= end_line
+                && im.methods.iter().any(|m| m.name == word)
+            {
+                let iface_name = resolve_use_canon_name(ast, &im.interface_name);
+                if let Some(loc) = find_interface_method_location(
+                    doc,
+                    &modules,
+                    &iface_name,
+                    &word,
+                    scope.position_encoding,
+                ) {
+                    return loc;
+                }
+            }
+        }
+
+        // Check 2: dot-method call `<recv>.<method>`.
+        if let Some(recv) = receiver_before_dot(&doc.text, line0, col0, doc.position_encoding)
+            && let Some(enclosing_fn) = find_enclosing_fn(ast, line0)
+        {
+            let mut locals = BTreeMap::new();
+            for p in &enclosing_fn.params {
+                if let Some(tname) = extract_named_type(&p.ty) {
+                    locals.insert(p.name.clone(), tname.to_owned());
+                }
+            }
+            collect_stmt_local_types(&enclosing_fn.body, ast, &ws.sources, &mut locals, 0);
+            if let Some(raw_ty) = locals.get(&recv) {
+                let canon_ty = resolve_use_canon_name(ast, raw_ty);
+                for (_, _, m_ast) in &modules {
+                    for im in &m_ast.impls {
+                        let Some(im_ty) = extract_named_type(&im.target_ty) else {
+                            continue;
+                        };
+                        if resolve_use_canon_name(m_ast, im_ty) == canon_ty
+                            && im.methods.iter().any(|m| m.name == word)
+                        {
+                            let iface_name = resolve_use_canon_name(m_ast, &im.interface_name);
+                            if let Some(loc) = find_interface_method_location(
+                                doc,
+                                &modules,
+                                &iface_name,
+                                &word,
+                                scope.position_encoding,
+                            ) {
+                                return loc;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    definition_in_scope_json(doc, scope, line0, col0)
 }
