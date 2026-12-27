@@ -586,3 +586,149 @@ fn verify_depot_with_strict_caps_rejects_unauthorized_effects() -> Result<(), St
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn sn_reg_binary_handles_max_tree_depth_without_stack_overflow() -> Result<(), String> {
+    use srx_sn::frontend::MAX_TREE_DEPTH;
+
+    let dir = temp_dir("max-tree-depth");
+    let ok_dir = dir.join("deep_ok");
+    let over_dir = dir.join("deep_over");
+    let reg_dir = dir.join("reg");
+    let depot_dir = dir.join("depot");
+    fs::create_dir_all(ok_dir.join("src")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(over_dir.join("src")).map_err(|e| e.to_string())?;
+
+    let ok_src = format!(
+        "pub fn deep_ok(v: U64) -> U64 ! {{}} {{\n    v{}\n}}\n",
+        " + v".repeat(MAX_TREE_DEPTH - 2)
+    );
+    let over_src = format!(
+        "pub fn deep_over(v: U64) -> U64 ! {{}} {{\n    v{}\n}}\n",
+        " + v".repeat(MAX_TREE_DEPTH + 2)
+    );
+    fs::write(
+        ok_dir.join("sn.toml"),
+        "[package]\nname = \"deep_ok\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(ok_dir.join("src/lib.sn"), ok_src).map_err(|e| e.to_string())?;
+    fs::write(
+        over_dir.join("sn.toml"),
+        "[package]\nname = \"deep_over\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(over_dir.join("src/lib.sn"), over_src).map_err(|e| e.to_string())?;
+
+    let ok_manifest = ok_dir.join("sn.toml");
+    let lock_res = std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            let loaded = pkg::load_package(&ok_manifest).map_err(|e| format!("{e:?}"))?;
+            Ok::<String, String>(pkg::render_lockfile(&loaded.lock))
+        })
+        .map_err(|e| e.to_string())?
+        .join()
+        .map_err(|_| "lock generation thread panicked".to_owned())??;
+    fs::write(ok_dir.join("sn.lock"), lock_res).map_err(|e| e.to_string())?;
+
+    let bin = env!("CARGO_BIN_EXE_sn-reg");
+    let pub_ok = Command::new(bin)
+        .args([
+            "publish",
+            "--registry",
+            reg_dir.to_str().ok_or("non-utf8 reg_dir")?,
+            ok_dir.join("sn.toml").to_str().ok_or("non-utf8 manifest")?,
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let pub_ok_out = String::from_utf8_lossy(&pub_ok.stdout);
+    let pub_ok_err = String::from_utf8_lossy(&pub_ok.stderr);
+    assert!(
+        pub_ok.status.success() && pub_ok_out.contains("published deep_ok@0.1.0"),
+        "publish deep_ok failed: status={:?} stdout={pub_ok_out} stderr={pub_ok_err}",
+        pub_ok.status
+    );
+
+    let res_ok = Command::new(bin)
+        .args([
+            "resolve",
+            "--registry",
+            reg_dir.to_str().ok_or("non-utf8 reg_dir")?,
+            "deep_ok",
+            "0.1.0",
+            "--out",
+            depot_dir.to_str().ok_or("non-utf8 depot_dir")?,
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        res_ok.status.success(),
+        "resolve deep_ok failed: stderr={}",
+        String::from_utf8_lossy(&res_ok.stderr)
+    );
+
+    let ver_ok = Command::new(bin)
+        .args([
+            "verify-depot",
+            "--dir",
+            depot_dir.to_str().ok_or("non-utf8 depot_dir")?,
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let ver_ok_out = String::from_utf8_lossy(&ver_ok.stdout);
+    assert!(
+        ver_ok.status.success() && ver_ok_out.contains("OK: verified depot deep_ok@0.1.0"),
+        "verify-depot deep_ok failed: stdout={ver_ok_out} stderr={}",
+        String::from_utf8_lossy(&ver_ok.stderr)
+    );
+
+    let pub_over = Command::new(bin)
+        .args([
+            "publish",
+            "--registry",
+            reg_dir.to_str().ok_or("non-utf8 reg_dir")?,
+            over_dir
+                .join("sn.toml")
+                .to_str()
+                .ok_or("non-utf8 over manifest")?,
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let pub_over_err = String::from_utf8_lossy(&pub_over.stderr);
+    assert!(
+        !pub_over.status.success() && pub_over.status.code().is_some(),
+        "expected clean exit failure for deep_over, got status={:?}",
+        pub_over.status
+    );
+    assert!(
+        pub_over_err.contains("SYN_NEST_DEPTH") || pub_over_err.to_lowercase().contains("depth"),
+        "expected depth error in stderr, got {pub_over_err}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn sn_reg_binary_sanitizes_terminal_escapes_and_secrets_in_stderr() -> Result<(), String> {
+    let secret = "SRX-PQC-SK1:testsecret123";
+    let bad_cmd = format!("bad\x1b[31m\x1b]0;evil\x07\u{202E}{secret}");
+    let out = Command::new(env!("CARGO_BIN_EXE_sn-reg"))
+        .arg(&bad_cmd)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("ERROR:"),
+        "missing ERROR prefix in {stderr:?}"
+    );
+    assert!(!stderr.contains('\x1b'), "ESC leaked in {stderr:?}");
+    assert!(!stderr.contains('\u{202E}'), "BiDi leaked in {stderr:?}");
+    assert!(
+        !stderr.contains("testsecret123"),
+        "secret leaked in {stderr:?}"
+    );
+    Ok(())
+}

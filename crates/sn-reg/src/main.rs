@@ -58,42 +58,117 @@ fn print_usage() {
     println!("  --version | --help");
 }
 
+/// Worker thread stack matching `srx_sn::frontend::MAX_TREE_DEPTH` (512) and
+/// `crates/srx-sn/src/main.rs` so deep valid `.sn` ASTs do not overflow the default main stack.
+const MAIN_STACK_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CLI_ARG_BYTES: usize = 4_096;
+const MAX_STDERR_SANITIZE_BYTES: usize = 8 * 1024;
+
 fn parse_profile(raw: &str) -> Result<TargetProfile, String> {
     match raw {
         "host" | "HostOsSlab" => Ok(TargetProfile::HostOsSlab),
-        "rp2350" | "mcu" | "McuStaticVault" => Ok(TargetProfile::McuStaticVault),
+        "rp2350" | "mcu" | "McuStaticVault" | "McuRp2350" => Ok(TargetProfile::McuStaticVault),
         other => Err(format!(
             "Unknown profile '{other}'. Expected 'host' or 'rp2350'."
         )),
     }
 }
 
+fn is_invisible_or_control(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 fn has_control_or_invisible(s: &str) -> bool {
-    s.chars().any(|ch| {
-        ch.is_control()
-            || matches!(
-                ch,
-                '\u{00AD}'
-                    | '\u{034F}'
-                    | '\u{061C}'
-                    | '\u{115F}'..='\u{1160}'
-                    | '\u{17B4}'..='\u{17B5}'
-                    | '\u{180E}'
-                    | '\u{200B}'..='\u{200F}'
-                    | '\u{2028}'..='\u{202E}'
-                    | '\u{2060}'..='\u{206F}'
-                    | '\u{3164}'
-                    | '\u{FEFF}'
-                    | '\u{FFA0}'
-                    | '\u{FFF9}'..='\u{FFFB}'
-                    | '\u{E0000}'..='\u{E007F}'
-            )
-    })
+    s.chars().any(is_invisible_or_control)
+}
+
+fn sanitize_terminal_text(raw: &str) -> String {
+    let scrubbed = srx_sn::inspect::scrub_secret_text(raw);
+    let mut out = String::with_capacity(scrubbed.len().min(MAX_STDERR_SANITIZE_BYTES));
+    let mut chars = scrubbed.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            _ if is_invisible_or_control(c) && !matches!(c, '\n' | '\t') => {}
+            _ => {
+                if out.len().saturating_add(c.len_utf8()) > MAX_STDERR_SANITIZE_BYTES {
+                    break;
+                }
+                out.push(c);
+            }
+        }
+    }
+    out
 }
 
 fn validate_cli_arg(label: &str, value: &str) -> Result<(), String> {
-    if value.is_empty() {
+    if value.trim().is_empty() {
         return Err(format!("{label} requires a non-empty value."));
+    }
+    if value.len() > MAX_CLI_ARG_BYTES {
+        return Err(format!(
+            "{label} exceeds maximum length of {MAX_CLI_ARG_BYTES} bytes."
+        ));
     }
     if has_control_or_invisible(value) {
         return Err(format!(
@@ -468,7 +543,7 @@ fn run() -> Result<(), String> {
             let report = RegistryStore::open(registry).audit_all()?;
             if !report.failures.is_empty() {
                 for f in &report.failures {
-                    eprintln!("AUDIT FAIL: {f}");
+                    eprintln!("AUDIT FAIL: {}", sanitize_terminal_text(f));
                 }
                 return Err(format!(
                     "Audit failed: {}/{} verified.",
@@ -494,10 +569,21 @@ fn run() -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let outcome = match std::thread::Builder::new()
+        .name("sn-reg-main".to_owned())
+        .stack_size(MAIN_STACK_BYTES)
+        .spawn(run)
+    {
+        Ok(handle) => match handle.join() {
+            Ok(res) => res,
+            Err(_) => Err("sn-reg worker thread panicked.".to_owned()),
+        },
+        Err(_) => run(),
+    };
+    match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
-            eprintln!("ERROR: {msg}");
+            eprintln!("ERROR: {}", sanitize_terminal_text(&msg));
             ExitCode::FAILURE
         }
     }
@@ -699,5 +785,32 @@ mod tests {
             .is_err()
         );
         assert!(parse_cli_args(&args(&["verify-depot", "--dir=dep\x07ot"])).is_err());
+    }
+
+    #[test]
+    fn sanitize_terminal_text_strips_escapes_bidi_and_secrets() {
+        let secret = "SRX-PQC-SK1:testsecret123";
+        let raw = format!("err\x1b[31m\x1b]0;title\x07\u{202E}\u{E0001} {secret} ok");
+        let out = sanitize_terminal_text(&raw);
+        assert!(!out.contains('\x1b'), "ESC leaked in {out:?}");
+        assert!(!out.contains('\u{202E}'), "BiDi leaked in {out:?}");
+        assert!(!out.contains('\u{E0001}'), "tag leaked in {out:?}");
+        assert!(!out.contains("testsecret123"), "secret leaked in {out:?}");
+        assert!(out.contains("err") && out.contains("ok"), "got {out:?}");
+    }
+
+    #[test]
+    fn rejects_whitespace_only_and_oversized_cli_args_and_accepts_mcu_rp2350() {
+        assert_eq!(
+            parse_profile("McuRp2350"),
+            Ok(TargetProfile::McuStaticVault)
+        );
+        assert!(parse_cli_args(&args(&["list", "--registry", "   "])).is_err());
+        assert!(parse_cli_args(&args(&["verify-depot", "--dir", "\t  "])).is_err());
+        let huge = "a".repeat(MAX_CLI_ARG_BYTES + 1);
+        assert!(parse_cli_args(&args(&["list", "--registry", &huge])).is_err());
+        assert!(
+            parse_cli_args(&args(&["fetch", "--registry=r", &huge, "1.0.0", "--out=o"])).is_err()
+        );
     }
 }
