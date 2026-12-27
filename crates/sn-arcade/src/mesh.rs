@@ -56,8 +56,14 @@ impl MeshData {
     /// Encode this mesh as a `CmdOp::UploadMesh` record.
     pub fn encode_upload(&self, out: &mut Vec<u8>) {
         let v_count = self.vertex_count().min(usize::from(u16::MAX));
-        let tri_count = self.tris.len().min(usize::from(u16::MAX));
-        let line_count = self.lines.len().min(usize::from(u16::MAX));
+        let (tri_count, line_count) = if v_count == 0 {
+            (0, 0)
+        } else {
+            let tc = self.tris.len().min(usize::from(u16::MAX));
+            let lc = self.lines.len().min(usize::from(u16::MAX));
+            (tc - (tc % 3), lc - (lc % 2))
+        };
+        let max_idx = v_count.saturating_sub(1) as u16;
         out.push(CmdOp::UploadMesh as u8);
         out.push(self.id as u8);
         for v in [v_count as u16, tri_count as u16, line_count as u16] {
@@ -70,7 +76,7 @@ impl MeshData {
             .iter()
             .chain(self.lines[..line_count].iter())
         {
-            out.extend_from_slice(&i.to_le_bytes());
+            out.extend_from_slice(&i.min(max_idx).to_le_bytes());
         }
     }
 }
@@ -228,6 +234,40 @@ mod tests {
             let lc = u16::from_le_bytes([out[6], out[7]]) as usize;
             assert_eq!(vc, mesh.vertex_count());
             assert_eq!(out.len(), 8 + vc * 24 + (tc + lc) * 2);
+        }
+    }
+
+    #[test]
+    fn encode_upload_aligns_primitives_clamps_oob_indices_and_handles_empty_mesh() {
+        let empty = MeshData {
+            id: MeshId::Shard,
+            verts: Vec::new(),
+            tris: vec![0, 1, 2],
+            lines: vec![0, 1],
+        };
+        let mut out_empty = Vec::new();
+        empty.encode_upload(&mut out_empty);
+        assert_eq!(u16::from_le_bytes([out_empty[2], out_empty[3]]), 0);
+        assert_eq!(u16::from_le_bytes([out_empty[4], out_empty[5]]), 0);
+        assert_eq!(u16::from_le_bytes([out_empty[6], out_empty[7]]), 0);
+        assert_eq!(out_empty.len(), 8);
+
+        let unaligned = MeshData {
+            id: MeshId::Shard,
+            verts: vec![0.0; 12],
+            tris: vec![0, 1, 99, 1],
+            lines: vec![0, 50, 1],
+        };
+        let mut out = Vec::new();
+        unaligned.encode_upload(&mut out);
+        let vc = u16::from_le_bytes([out[2], out[3]]) as usize;
+        let tc = u16::from_le_bytes([out[4], out[5]]) as usize;
+        let lc = u16::from_le_bytes([out[6], out[7]]) as usize;
+        assert_eq!((vc, tc, lc), (2, 3, 2));
+        let idx_off = 8 + vc * 24;
+        for slot in 0..(tc + lc) {
+            let idx = u16::from_le_bytes([out[idx_off + slot * 2], out[idx_off + slot * 2 + 1]]);
+            assert!(idx < vc as u16, "emitted out-of-bounds index {idx}");
         }
     }
 }
