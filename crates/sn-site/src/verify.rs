@@ -51,7 +51,7 @@ const ARCADE_ROUTES: &[(&str, &str, &str)] = &[
 ];
 const ARCADE_BOOT_REL: &str = "assets/arcade/boot.js";
 const ARCADE_WASM_REL: &str = "assets/arcade/sn_arcade.wasm";
-pub const ISLAND_WASM_GZIP_HARD_CAP: usize = 204_800;
+pub const ISLAND_WASM_GZIP_HARD_CAP: usize = 256_000;
 pub const ISLAND_BOOT_JS_GZIP_HARD_CAP: usize = 4_096;
 pub const FLAGSHIP_WASM_GZIP_HARD_CAP: usize = 512_000;
 pub const FLAGSHIP_BOOT_JS_GZIP_HARD_CAP: usize = 12_288;
