@@ -207,4 +207,31 @@ mod tests {
         );
         assert!(g.lines() >= 1);
     }
+
+    #[test]
+    fn forge_maze_initializes_moves_and_renders() {
+        use crate::core::maze::MazeGame;
+        use crate::core::protocol::{GAME_ID_MAZE, IN_BOARD, IN_LEFT, InputState};
+        use crate::core::sim::FlagshipGame;
+
+        let mut e = match FlagshipEngine::new(ShulniWorld, GAME_ID_MAZE, 20_812, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("maze init failed"),
+        };
+        assert_eq!(e.tick(16_667), RC_OK);
+        assert!(e.render().is_ok_and(|n| n > 1_000));
+
+        let mut g = MazeGame::new(ShulniWorld, 20_812, 0, 0);
+        let mut aud = Vec::new();
+        g.set_player_for_test(1.0, 1.0);
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_LEFT | IN_BOARD,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.fright_active());
+    }
 }

@@ -16,6 +16,7 @@ pub const GAME_ID_POOL: u32 = 9;
 pub const GAME_ID_BOWL: u32 = 10;
 pub const GAME_ID_HOCKEY: u32 = 11;
 pub const GAME_ID_STACK: u32 = 12;
+pub const GAME_ID_MAZE: u32 = 13;
 
 pub const CMD_INIT_CAP: usize = 1_048_576; // 1 MiB init buffer
 pub const CMD_FRAME_CAP: usize = 262_144; // 256 KiB per-frame buffer

@@ -7,6 +7,7 @@ pub mod golf;
 pub mod hockey;
 pub mod match3;
 pub mod math;
+pub mod maze;
 pub mod mesh;
 pub mod pinball;
 pub mod pool;
