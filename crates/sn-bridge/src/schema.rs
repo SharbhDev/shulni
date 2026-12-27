@@ -290,7 +290,11 @@ const fn align_up(val: usize, align: usize) -> usize {
         return val;
     }
     let rem = val % align;
-    if rem == 0 { val } else { val + (align - rem) }
+    if rem == 0 {
+        val
+    } else {
+        val.saturating_add(align - rem)
+    }
 }
 
 /// Parameter descriptor across `.sn`, C11, and Rust boundaries.
@@ -334,6 +338,66 @@ pub const fn verify_abi_version(caller_abi: u32) -> Result<(), &'static str> {
     }
 }
 
+/// Returns `true` if `c` is an invisible, BiDi, filler, line/paragraph separator,
+/// variation selector, or Unicode Tag format character.
+pub const fn is_invisible_or_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{2029}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
+}
+
+/// Returns `true` if `s` contains any ASCII/Unicode control or invisible/BiDi/format character.
+pub fn has_control_or_invisible(s: &str) -> bool {
+    s.chars()
+        .any(|c| c.is_control() || is_invisible_or_format(c))
+}
+
+pub(crate) fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let lower = stem.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
 fn is_valid_seam_name(s: &str) -> bool {
     let mut bytes = s.bytes();
     let Some(first) = bytes.next() else {
@@ -341,6 +405,7 @@ fn is_valid_seam_name(s: &str) -> bool {
     };
     first.is_ascii_lowercase()
         && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && !is_windows_reserved_name(s)
 }
 
 fn is_valid_ascii_ident(s: &str) -> bool {
@@ -352,20 +417,87 @@ fn is_valid_ascii_ident(s: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn is_valid_abi_type_spelling(s: &str) -> bool {
-    !s.is_empty()
-        && !s.starts_with(' ')
-        && !s.ends_with(' ')
-        && !s.contains("  ")
-        && !s.contains(":::")
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b' '))
+fn is_reserved_codegen_ident(s: &str) -> bool {
+    matches!(
+        s,
+        "as" | "async"
+            | "auto"
+            | "await"
+            | "break"
+            | "case"
+            | "char"
+            | "const"
+            | "continue"
+            | "crate"
+            | "default"
+            | "do"
+            | "double"
+            | "dyn"
+            | "else"
+            | "enum"
+            | "extern"
+            | "false"
+            | "float"
+            | "fn"
+            | "for"
+            | "goto"
+            | "if"
+            | "impl"
+            | "in"
+            | "inline"
+            | "int"
+            | "let"
+            | "long"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "register"
+            | "restrict"
+            | "return"
+            | "self"
+            | "Self"
+            | "short"
+            | "signed"
+            | "sizeof"
+            | "static"
+            | "struct"
+            | "super"
+            | "switch"
+            | "trait"
+            | "true"
+            | "type"
+            | "typedef"
+            | "union"
+            | "unsafe"
+            | "unsigned"
+            | "use"
+            | "void"
+            | "volatile"
+            | "where"
+            | "while"
+    )
+}
+
+fn is_valid_sn_type_spelling(s: &str) -> bool {
+    is_valid_ascii_ident(s)
+}
+
+fn is_valid_c_type_spelling(s: &str) -> bool {
+    !s.is_empty() && s.split(' ').all(is_valid_ascii_ident)
+}
+
+fn is_valid_rust_type_spelling(s: &str) -> bool {
+    !s.is_empty() && s.split("::").all(is_valid_ascii_ident)
 }
 
 fn contains_secret_generic(ty_str: &str) -> bool {
     let compact: String = ty_str
         .chars()
-        .filter(|c| !c.is_ascii_whitespace())
+        .filter(|&c| !c.is_whitespace() && !is_invisible_or_format(c))
         .map(|c| c.to_ascii_lowercase())
         .collect();
     compact.contains("secret<")
@@ -379,6 +511,18 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
     } else if !is_valid_seam_name(spec.seam_name) {
         errs.push(format!(
             "Seam name '{}' is not a valid lowercase ASCII identifier.",
+            spec.seam_name
+        ));
+    }
+    if spec.handle_type.trim().is_empty() || has_control_or_invisible(spec.handle_type) {
+        errs.push(format!(
+            "Seam '{}' must declare a valid non-empty handle_type without control/invisible chars.",
+            spec.seam_name
+        ));
+    }
+    if spec.prohibited_note.trim().is_empty() || has_control_or_invisible(spec.prohibited_note) {
+        errs.push(format!(
+            "Seam '{}' must declare a valid non-empty prohibited_note without control/invisible chars.",
             spec.seam_name
         ));
     }
@@ -400,6 +544,11 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
         if !is_valid_ascii_ident(s.name) {
             errs.push(format!(
                 "Struct '{}' in seam '{}' is not a valid ASCII identifier.",
+                s.name, spec.seam_name
+            ));
+        } else if is_reserved_codegen_ident(s.name) {
+            errs.push(format!(
+                "Struct '{}' in seam '{}' uses a reserved C11/Rust keyword.",
                 s.name, spec.seam_name
             ));
         }
@@ -429,6 +578,11 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
                     "Field '{}.{}' in seam '{}' is not a valid ASCII identifier.",
                     s.name, f.name, spec.seam_name
                 ));
+            } else if is_reserved_codegen_ident(f.name) {
+                errs.push(format!(
+                    "Field '{}.{}' in seam '{}' uses a reserved C11/Rust keyword.",
+                    s.name, f.name, spec.seam_name
+                ));
             }
             if !seen_fields.insert(f.name) {
                 errs.push(format!(
@@ -446,11 +600,23 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
         }
     }
 
+    let abi_version_helper = format!("{}_abi_version", spec.seam_name);
     let mut seen_ops = BTreeSet::new();
     for op in &spec.ops {
         if !is_valid_ascii_ident(op.name) {
             errs.push(format!(
                 "Operation '{}' in seam '{}' is not a valid ASCII identifier.",
+                op.name, spec.seam_name
+            ));
+        } else if is_reserved_codegen_ident(op.name) {
+            errs.push(format!(
+                "Operation '{}' in seam '{}' uses a reserved C11/Rust keyword.",
+                op.name, spec.seam_name
+            ));
+        }
+        if op.name == abi_version_helper {
+            errs.push(format!(
+                "Operation '{}' in seam '{}' collides with generated ABI version helper.",
                 op.name, spec.seam_name
             ));
         }
@@ -497,6 +663,11 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
                     "Parameter '{}.{}' in seam '{}' is not a valid ASCII identifier.",
                     op.name, p.name, spec.seam_name
                 ));
+            } else if is_reserved_codegen_ident(p.name) {
+                errs.push(format!(
+                    "Parameter '{}.{}' in seam '{}' uses a reserved C11/Rust keyword.",
+                    op.name, p.name, spec.seam_name
+                ));
             }
             if !seen_params.insert(p.name) {
                 errs.push(format!(
@@ -504,7 +675,11 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
                     op.name, p.name, spec.seam_name
                 ));
             }
-            for ty_str in [p.sn_ty, p.c_ty, p.rust_ty] {
+            for (ty_str, is_valid_ty) in [
+                (p.sn_ty, is_valid_sn_type_spelling(p.sn_ty)),
+                (p.c_ty, is_valid_c_type_spelling(p.c_ty)),
+                (p.rust_ty, is_valid_rust_type_spelling(p.rust_ty)),
+            ] {
                 let mut flagged = false;
                 if ty_str.contains("*mut") || ty_str.contains("*const") || ty_str.contains('*') {
                     errs.push(format!(
@@ -527,7 +702,7 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
                     ));
                     flagged = true;
                 }
-                if !flagged && !is_valid_abi_type_spelling(ty_str) {
+                if !flagged && !is_valid_ty {
                     errs.push(format!(
                         "Parameter '{}.{}' uses invalid ABI type spelling '{ty_str}'.",
                         op.name, p.name
@@ -535,7 +710,11 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
                 }
             }
         }
-        for ret_str in [op.ret_sn, op.ret_c, op.ret_rust] {
+        for (ret_str, is_valid_ty) in [
+            (op.ret_sn, is_valid_sn_type_spelling(op.ret_sn)),
+            (op.ret_c, is_valid_c_type_spelling(op.ret_c)),
+            (op.ret_rust, is_valid_rust_type_spelling(op.ret_rust)),
+        ] {
             let mut flagged = false;
             if ret_str.contains('*') || ret_str.contains('&') || contains_secret_generic(ret_str) {
                 errs.push(format!(
@@ -544,7 +723,7 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
                 ));
                 flagged = true;
             }
-            if !flagged && !is_valid_abi_type_spelling(ret_str) {
+            if !flagged && !is_valid_ty {
                 errs.push(format!(
                     "Return type '{ret_str}' of '{}' uses invalid ABI type spelling.",
                     op.name
@@ -1181,5 +1360,108 @@ mod tests {
         assert!(errs.iter().any(|e| e.contains("foo; bar")));
         assert!(errs.iter().any(|e| e.contains("plaintext secret")));
         assert!(errs.iter().any(|e| e.contains("cannot carry Secret<T>")));
+    }
+
+    #[test]
+    fn validate_seam_spec_rejects_malformed_types_keywords_reserved_names_and_helper_collisions() {
+        let bad = BridgeSeamSpec {
+            kind: BridgeCrate::Ropey,
+            seam_name: "nul",
+            handle_type: "Handle\u{202E}",
+            prohibited_note: "   ",
+            structs: vec![PodStructSpec {
+                name: "struct",
+                fields: vec![PodField {
+                    name: "return",
+                    ty: PodTy::U32,
+                }],
+            }],
+            ops: vec![
+                BridgeOpSpec {
+                    name: "nul_abi_version",
+                    params: vec![
+                        BridgeParam {
+                            name: "fn",
+                            sn_ty: "U32 foo",
+                            c_ty: "foo::bar",
+                            rust_ty: "::bad::",
+                        },
+                        BridgeParam {
+                            name: "zw",
+                            sn_ty: "Secret\u{200B}<U64>",
+                            c_ty: "123bad",
+                            rust_ty: ":",
+                        },
+                    ],
+                    ret_sn: "123",
+                    ret_c: "uint32_t  extra",
+                    ret_rust: "u32 extra",
+                    effects: vec![],
+                    is_batched: true,
+                },
+                BridgeOpSpec {
+                    name: "match",
+                    params: vec![],
+                    ret_sn: "U32",
+                    ret_c: "uint32_t",
+                    ret_rust: "u32",
+                    effects: vec![],
+                    is_batched: true,
+                },
+            ],
+        };
+        let errs = validate_seam_spec(&bad).err().unwrap_or_default();
+        assert!(errs.iter().any(|e| e.contains("Seam name 'nul'")));
+        assert!(errs.iter().any(|e| e.contains("handle_type")));
+        assert!(errs.iter().any(|e| e.contains("prohibited_note")));
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("Struct 'struct'") && e.contains("reserved"))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("Field 'struct.return'") && e.contains("reserved"))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("generated ABI version helper"))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("Operation 'match'") && e.contains("reserved"))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("Parameter 'nul_abi_version.fn'") && e.contains("reserved"))
+        );
+        assert!(errs.iter().any(|e| e.contains("Secret<T>")));
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("invalid ABI type spelling 'U32 foo'"))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("invalid ABI type spelling 'foo::bar'"))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("invalid ABI type spelling '::bad::'"))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("invalid ABI type spelling '123bad'"))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("invalid ABI type spelling ':'"))
+        );
+        assert!(errs.iter().any(|e| e.contains("Return type '123'")));
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("Return type 'uint32_t  extra'"))
+        );
+        assert!(errs.iter().any(|e| e.contains("Return type 'u32 extra'")));
+
+        assert_eq!(align_up(usize::MAX, 8), usize::MAX);
     }
 }
