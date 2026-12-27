@@ -3303,6 +3303,9 @@ fn render_learn_hub(
             icon("arrow-right"),
         ));
     }
+    let forge_href = resolver.href("/learn/forge/");
+    let crucible_href = resolver.href("/learn/crucible/");
+    let anvil_href = resolver.href("/learn/anvil/");
     let citadel_href = resolver.href("/learn/citadel/");
     let piston_href = resolver.href("/learn/piston/");
     let turbo_href = resolver.href("/learn/turbo/");
@@ -3330,7 +3333,13 @@ fn render_learn_hub(
 <a class=\"card-link\" href=\"https://prangri.dev/learn/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI LEARN HUB &middot; pn</div><h3>Prangri Onboarding Hub</h3><p class=\"muted\">Five-minute quickstart, role guides, and contributor workflow for the UI toolkit.</p></div><span class=\"card-foot\">prangri.dev/learn/</span></a>\n\
 <a class=\"card-link\" href=\"https://mandrh.dev/learn/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">MANDRH LEARN HUB &middot; mn</div><h3>Mandrh Onboarding Hub</h3><p class=\"muted\">Five-minute quickstart, role guides, katas, and contributor workflow for the OS substrate.</p></div><span class=\"card-foot\">mandrh.dev/learn/</span></a>\n\
 </div>\n\
-<div class=\"card\"><div class=\"eyebrow\">VYUHA 3D TOWER DEFENSE QUARTET</div>\
+<div class=\"card\"><div class=\"eyebrow\">VYUHA 3D RUNNER QUARTET</div>\
+<p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/metro/\" rel=\"noopener noreferrer\">Metro Rail (Sharbh)</a> &middot; <a href=\"{forge_href}\">Forge Runner (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/skyrail/\" rel=\"noopener noreferrer\">Skyrail (Prangri)</a> &middot; <a href=\"https://mandrh.dev/play/ridge/\" rel=\"noopener noreferrer\">Summit Ridge (Mandrh)</a></p>\
+<div class=\"eyebrow\">VYUHA 3D MATCH-3 QUARTET</div>\
+<p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/vault/\" rel=\"noopener noreferrer\">Obsidian Vault (Sharbh)</a> &middot; <a href=\"{crucible_href}\">Crucible Match (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/prism/\" rel=\"noopener noreferrer\">Prism Match (Prangri)</a> &middot; <a href=\"https://mandrh.dev/play/vault/\" rel=\"noopener noreferrer\">Summit Vault (Mandrh)</a></p>\
+<div class=\"eyebrow\">VYUHA 3D BRICK-BREAKER QUARTET</div>\
+<p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/breaker/\" rel=\"noopener noreferrer\">Vault Breaker (Sharbh)</a> &middot; <a href=\"{anvil_href}\">Anvil Breaker (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/shatter/\" rel=\"noopener noreferrer\">Prism Shatter (Prangri)</a> &middot; <a href=\"https://mandrh.dev/play/breaker/\" rel=\"noopener noreferrer\">Summit Breaker (Mandrh)</a></p>\
+<div class=\"eyebrow\">VYUHA 3D TOWER DEFENSE QUARTET</div>\
 <p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/bastion/\" rel=\"noopener noreferrer\">Cyber Bastion (Sharbh)</a> &middot; <a href=\"{citadel_href}\">Alloy Citadel (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/beacon/\" rel=\"noopener noreferrer\">Prism Beacon (Prangri)</a> &middot; <a href=\"https://mandrh.dev/play/summit/\" rel=\"noopener noreferrer\">Summit Bastion (Mandrh)</a></p>\
 <div class=\"eyebrow\">VYUHA 3D TACTICAL PINBALL QUARTET</div>\
 <p class=\"muted\"><a href=\"https://sharbh.dev/learn/play/pinball/\" rel=\"noopener noreferrer\">Cyber Pinball (Sharbh)</a> &middot; <a href=\"{piston_href}\">Forge Piston (Shulni)</a> &middot; <a href=\"https://prangri.dev/play/ricochet/\" rel=\"noopener noreferrer\">Prism Ricochet (Prangri)</a> &middot; <a href=\"https://mandrh.dev/play/latch/\" rel=\"noopener noreferrer\">Summit Latch (Mandrh)</a></p>\
