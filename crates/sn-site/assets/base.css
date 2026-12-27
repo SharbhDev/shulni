@@ -646,12 +646,12 @@ strong { color: var(--sn-ink); }
 .cli-hint { color: var(--sn-muted); margin-left: auto; font-size: 0.68rem; }
 .code-frame pre { margin: 0; padding: 0.95rem 1.05rem; overflow-x: auto; }
 code {
-  font-family: var(--sn-font-mono); font-size: 0.85em; overflow-wrap: anywhere;
+  font-family: var(--sn-font-mono); font-size: 0.85em; font-weight: 500; overflow-wrap: anywhere;
   font-variant-ligatures: none; font-feature-settings: "calt" 0, "liga" 0;
   background: var(--sn-elevated); border: 1px solid var(--sn-border); border-radius: 5px;
   padding: 0.06rem 0.32rem; color: var(--sn-ink);
 }
-pre code { background: none; border: 0; padding: 0; font-size: 0.86rem; line-height: 1.58; overflow-wrap: normal; }
+pre code { background: none; border: 0; padding: 0; font-size: 0.86rem; font-weight: 400; line-height: 1.58; overflow-wrap: normal; }
 .cli-line::before { content: "$ "; color: var(--sn-accent-hi); user-select: none; }
 .cli-cmd { user-select: all; cursor: pointer; }
 .syn-kw { color: var(--sn-syn-kw); font-weight: 700; }
