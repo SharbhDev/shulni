@@ -440,8 +440,19 @@ strong { color: var(--sn-ink); }
 @media (prefers-color-scheme: light) {
   :root:has(#sn-mode-auto:checked) .hero-bg::before,
   :root:not(:has(.theme-radio)) .hero-bg::before { background-image: url("brand/hero-light.svg"); opacity: 0.9; }
+  :root:has(#sn-mode-auto:checked) .hero-bg::after,
+  :root:not(:has(.theme-radio)) .hero-bg::after {
+    background:
+      radial-gradient(ellipse 74% 60% at 50% 24%, transparent 0%, color-mix(in srgb, var(--sn-bg) 32%, transparent) 66%, var(--sn-bg) 100%),
+      linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--sn-bg) 22%, transparent) 60%, var(--sn-bg) 98%);
+  }
 }
 :root:has(#sn-mode-light:checked) .hero-bg::before { background-image: url("brand/hero-light.svg"); opacity: 0.9; }
+:root:has(#sn-mode-light:checked) .hero-bg::after {
+  background:
+    radial-gradient(ellipse 74% 60% at 50% 24%, transparent 0%, color-mix(in srgb, var(--sn-bg) 32%, transparent) 66%, var(--sn-bg) 100%),
+    linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--sn-bg) 22%, transparent) 60%, var(--sn-bg) 98%);
+}
 @media (min-width: 720px) and (prefers-color-scheme: dark) {
   :root:not(:has(#sn-mode-light:checked)) .hero-bg::before { background-image: url("brand/foundry-hero.jpg"); opacity: 0.22; }
 }
