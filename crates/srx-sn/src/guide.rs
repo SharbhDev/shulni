@@ -1305,7 +1305,24 @@ pub fn suggest_unknown_ident_hint(name: &str) -> Option<String> {
             "Hint: Shulni has no 'static mut' globals; pass mutable state as a '&mut' fn parameter or declare a local 'let' binding."
                 .to_owned(),
         ),
+        "break" | "continue" => Some(
+            "Hint: 'break'/'continue' are statements inside 'loop'/'while'/'for', not 'match' arm expressions; use a flag or 'if' inside the loop."
+                .to_owned(),
+        ),
+        "let" => Some(
+            "Hint: 'let' is a statement, not an expression; Shulni has no 'if let' / 'while let' (use 'match')."
+                .to_owned(),
+        ),
+        "extern" => Some(
+            "Hint: declare 'extern fn' at top level, not inside a function body.".to_owned(),
+        ),
         _ => {
+            if name.starts_with("letmut") && name.len() > 6 {
+                return Some(
+                    "Hint: declare mutable variables with 'let <name> = ...' (Shulni bindings are mutable by default; do not write 'let mut')."
+                        .to_owned(),
+                );
+            }
             let root = name.split("::").next().unwrap_or(name);
             suggest_stdlib_import(root)
                 .map(|path| format!("Hint: add 'use {path}'."))
@@ -1553,8 +1570,8 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
             "Hint: Shulni has no 'Handle::invalid'; pass a Handle<T> parameter or return Option<Handle<T>> / Result<Handle<T>, E>."
                 .to_owned(),
         ),
-        "ArenaSlice::new" => Some(
-            "Hint: allocate ArenaSlice via 'use sn_base::slice::arena_alloc_zeroed' or accept ArenaSlice as a parameter."
+        "ArenaSlice::new" | "arena_slice" => Some(
+            "Hint: allocate ArenaSlice via 'use sn_base::slice::arena_alloc_zeroed' or accept 'ArenaSlice' as a parameter."
                 .to_owned(),
         ),
         "Bytes::new" | "Bytes::from" => Some(
@@ -1589,6 +1606,32 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
             if matches!(callee, "letSome" | "letOk" | "letErr") {
                 return Some(
                     "Hint: Shulni has no 'if let' / 'while let'; use 'match' on Option/Result."
+                        .to_owned(),
+                );
+            }
+            if let Some((head, method)) = callee.split_once("::")
+                && matches!(
+                    head,
+                    "U16"
+                        | "U32"
+                        | "U64"
+                        | "I16"
+                        | "I32"
+                        | "I64"
+                        | "u16"
+                        | "u32"
+                        | "u64"
+                        | "i16"
+                        | "i32"
+                        | "i64"
+                )
+                && matches!(
+                    method,
+                    "from_le_bytes" | "to_le_bytes" | "from_be_bytes" | "to_be_bytes"
+                )
+            {
+                return Some(
+                    "Hint: Shulni integers have no 'from_le_bytes'/'to_le_bytes' methods; pack or unpack bytes with bit shifts ('<<', '>>', '|', '& 0xff')."
                         .to_owned(),
                 );
             }

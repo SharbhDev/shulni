@@ -9494,6 +9494,66 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "pub fn f(x: U64) -> Result<U64, U32> ! {} { let y = x?\n Ok(y) }\n",
         "requires Option or Result, found U64.",
     );
+    check_pkg_hint(
+        "pkg_available_exports",
+        "use sn_sys::entropy::entropy_next_u8\npub fn ok() -> U32 ! {} { 0 }\n",
+        "Available exports:",
+    );
+    check_pkg_hint(
+        "pkg_available_exports_member",
+        "use sn_sys::entropy::entropy_next_u8\npub fn ok() -> U32 ! {} { 0 }\n",
+        "entropy_new",
+    );
+    check_pkg_hint(
+        "pkg_available_variants",
+        "use sn_base::slice::SliceError::Bogus\npub fn ok() -> U32 ! {} { 0 }\n",
+        "Available variants:",
+    );
+    check_pkg_hint(
+        "pkg_available_variants_member",
+        "use sn_base::slice::SliceError::Bogus\npub fn ok() -> U32 ! {} { 0 }\n",
+        "OutOfBounds",
+    );
+    check_hint(
+        "break_in_match_arm",
+        "pub fn f(x: U32) -> U32 ! {} { match x { 0 => break, _ => 1 } }\n",
+        "not 'match' arm expressions",
+    );
+    check_hint(
+        "extern_in_body",
+        "pub fn f() -> U32 ! {} { extern }\n",
+        "declare 'extern fn' at top level",
+    );
+    check_hint(
+        "letmut_fused_ident",
+        "pub fn f() -> U32 ! {} { letmut_count = 1\n letmut_count }\n",
+        "do not write 'let mut'",
+    );
+    check_hint(
+        "u64_from_le_bytes",
+        "pub fn f(b: U8) -> U64 ! {} { U64::from_le_bytes(b) }\n",
+        "bit shifts",
+    );
+    check_hint(
+        "eff_leak_hint",
+        "extern fn do_io() -> U32 ! {Io}\npub fn f() -> U32 ! {} { do_io() }\n",
+        "add 'Io' to '! { ... }' on 'f'",
+    );
+    check_hint(
+        "no_trap_callee_hint",
+        "fn h() -> U32 ! {} { 1 }\n@no_trap pub fn f() -> U32 ! {} { h() }\n",
+        "remove '@no_trap' from 'f' or mark 'h' with '@no_trap'",
+    );
+    check_hint(
+        "bad_try_ret_hint",
+        "fn step() -> Result<U32, U32> ! {} { Ok(1) }\npub fn f() -> U32 ! {} { step()? }\n",
+        "found U32. Hint: change the return type to 'Result<..., E>' or handle it with 'match'.",
+    );
+    check_hint(
+        "unknown_interface_hint",
+        "pub struct S { x: U32 }\nimpl State for S { pub fn k(s: S) -> U32 ! {} { s.x } }\npub fn ok() -> U32 ! {} { 0 }\n",
+        "declare 'interface State { ... }' before 'impl'",
+    );
     Ok(())
 }
 

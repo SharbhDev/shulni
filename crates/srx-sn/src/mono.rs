@@ -1598,7 +1598,10 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, Vec<Diagnostic>> {
                 crate::catalog::DIAG_GEN_UNKNOWN_INTERFACE,
                 &module.file,
                 imp.span,
-                format!("Unknown interface '{}'.", imp.interface_name),
+                format!(
+                    "Unknown interface '{}'. Hint: declare 'interface {} {{ ... }}' before 'impl', or use free functions / 'match'.",
+                    imp.interface_name, imp.interface_name
+                ),
                 FixKind::Mechanical,
             ));
             continue;

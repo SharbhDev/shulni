@@ -1897,7 +1897,26 @@ fn lookup_export<'a>(
         } else if let Some(hint) = crate::guide::suggest_stdlib_variant_hint(item_name) {
             format!("Module '{target_mod}' has no item '{item_name}'. {hint}")
         } else {
-            format!("Module '{target_mod}' has no item '{item_name}'.")
+            let mut avail: Vec<&str> = target_exports
+                .items
+                .iter()
+                .filter(|(_, e)| e.is_pub)
+                .map(|(k, _)| k.as_str())
+                .collect();
+            avail.sort_unstable();
+            if avail.is_empty() {
+                format!("Module '{target_mod}' has no item '{item_name}'.")
+            } else if avail.len() > 12 {
+                format!(
+                    "Module '{target_mod}' has no item '{item_name}'. Available exports: {}, ...",
+                    avail[..12].join(", ")
+                )
+            } else {
+                format!(
+                    "Module '{target_mod}' has no item '{item_name}'. Available exports: {}.",
+                    avail.join(", ")
+                )
+            }
         };
         errs.push(pkg_diag(
             crate::catalog::DIAG_MOD_UNRESOLVED,
@@ -1921,11 +1940,20 @@ fn lookup_export<'a>(
     if item_segs.len() == 2 {
         let var_name = &item_segs[1];
         if !entry.variants.contains_key(var_name) {
+            let mut avail: Vec<&str> = entry.variants.keys().map(String::as_str).collect();
+            avail.sort_unstable();
+            let suffix = if avail.is_empty() {
+                String::new()
+            } else if avail.len() > 12 {
+                format!(" Available variants: {}, ...", avail[..12].join(", "))
+            } else {
+                format!(" Available variants: {}.", avail.join(", "))
+            };
             errs.push(pkg_diag(
                 crate::catalog::DIAG_MOD_UNRESOLVED,
                 file_str,
                 span,
-                format!("Enum '{target_mod}::{item_name}' has no variant '{var_name}'."),
+                format!("Enum '{target_mod}::{item_name}' has no variant '{var_name}'.{suffix}"),
                 FixKind::Mechanical,
             ));
             return None;

@@ -2384,15 +2384,15 @@ pub fn lower_and_check_with_config(
                 .into_iter()
                 .map(Effect::as_str)
                 .collect();
+            let missing_list = missing.join(", ");
             errs.push(make_diag(
                 crate::catalog::DIAG_EFF_LEAK,
                 &module.file,
                 f.span,
                 &f.name,
                 format!(
-                    "Function '{}' uses undeclared effects: {}.",
-                    f.name,
-                    missing.join(", ")
+                    "Function '{}' uses undeclared effects: {missing_list}. Hint: add '{missing_list}' to '! {{ ... }}' on '{}'.",
+                    f.name, f.name
                 ),
                 FixKind::SignatureWidening,
             ));
@@ -4223,8 +4223,10 @@ fn check_expr(
                         file,
                         *span,
                         fn_name,
-                        "Operator '?' on Option<T> requires enclosing function to return Option<_>."
-                            .to_owned(),
+                        format!(
+                            "Operator '?' on Option<T> requires enclosing function to return Option<_>, found {}. Hint: change the return type to 'Option<...>' or handle it with 'match'.",
+                            format_ir_ty_surface(fn_ret_ty)
+                        ),
                         FixKind::Mechanical,
                     ));
                 }
@@ -4234,8 +4236,10 @@ fn check_expr(
                         file,
                         *span,
                         fn_name,
-                        "Operator '?' on Result<T, E> requires enclosing function to return Result<_, E>."
-                            .to_owned(),
+                        format!(
+                            "Operator '?' on Result<T, E> requires enclosing function to return Result<_, E>, found {}. Hint: change the return type to 'Result<..., E>' or handle it with 'match'.",
+                            format_ir_ty_surface(fn_ret_ty)
+                        ),
                         FixKind::Mechanical,
                     ));
                 }
@@ -6940,8 +6944,8 @@ impl<'a> NoTrapCtx<'a> {
                         self.emit_violation(
                             *span,
                             format!(
-                                "Call to non-'@no_trap' function '{callee}' is forbidden inside '@no_trap' function '{}'.",
-                                self.fn_name
+                                "Call to non-'@no_trap' function '{callee}' is forbidden inside '@no_trap' function '{}'. Hint: remove '@no_trap' from '{}' or mark '{callee}' with '@no_trap'.",
+                                self.fn_name, self.fn_name
                             ),
                         );
                     }

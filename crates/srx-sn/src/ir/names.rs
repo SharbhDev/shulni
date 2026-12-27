@@ -134,6 +134,10 @@ impl NameCheck<'_> {
                 format!(
                     "Assignment to undeclared variable '{name}'. Hint: variable '{fused}' is in scope (Shulni bindings are mutable by default; write 'let {name} = ...', not 'let mut {name}')."
                 )
+            } else if name.starts_with("letmut") && name.len() > 6 {
+                format!(
+                    "Assignment to undeclared variable '{name}'. Hint: declare mutable variables with 'let <name> = ...' (Shulni bindings are mutable by default; do not write 'let mut')."
+                )
             } else {
                 format!("Assignment to undeclared variable '{name}'. Declare it with 'let'.")
             };
