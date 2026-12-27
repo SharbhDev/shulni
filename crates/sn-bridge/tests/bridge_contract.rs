@@ -589,7 +589,7 @@ fn sharbh_core_seven_ade_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> R
             "#include \"sharbh_core.h\"\nint main(void) { return sn_sharbh_core_parity_suite() == 0u ? 0 : 1; }\n",
         )
         .map_err(|e| e.to_string())?;
-        let bin = out_dir.join(if is_msvc { "run.exe" } else { "run" });
+        let bin = out_dir.join(if cfg!(windows) { "run.exe" } else { "run" });
         let mut cmd = Command::new(&cc);
         cmd.current_dir(&out_dir);
         if is_msvc {
@@ -605,14 +605,16 @@ fn sharbh_core_seven_ade_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> R
                 "-Wall",
                 "-Wextra",
                 "-Werror",
-                "-fsanitize=undefined",
-                "-I",
-            ])
-            .arg(&abi_dir)
-            .arg("sharbh_core.c")
-            .arg("driver.c")
-            .arg("-o")
-            .arg(&bin);
+            ]);
+            if cfg!(unix) {
+                cmd.arg("-fsanitize=undefined");
+            }
+            cmd.arg("-I")
+                .arg(&abi_dir)
+                .arg("sharbh_core.c")
+                .arg("driver.c")
+                .arg("-o")
+                .arg(&bin);
         }
         let build = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
         assert!(
@@ -761,7 +763,11 @@ int main(void) {
 }
 ";
         fs::write(&driver, driver_c).map_err(|e| e.to_string())?;
-        let exe = out_dir.join(if is_msvc { "shadow.exe" } else { "shadow" });
+        let exe = out_dir.join(if cfg!(windows) {
+            "shadow.exe"
+        } else {
+            "shadow"
+        });
         let mut cmd = Command::new(&cc);
         cmd.current_dir(&out_dir);
         if is_msvc {
@@ -777,14 +783,16 @@ int main(void) {
                 "-Wall",
                 "-Wextra",
                 "-Werror",
-                "-fsanitize=undefined",
-                "-I",
-            ])
-            .arg(&abi_dir)
-            .arg("sharbh_core.c")
-            .arg("driver.c")
-            .arg("-o")
-            .arg(&exe);
+            ]);
+            if cfg!(unix) {
+                cmd.arg("-fsanitize=undefined");
+            }
+            cmd.arg("-I")
+                .arg(&abi_dir)
+                .arg("sharbh_core.c")
+                .arg("driver.c")
+                .arg("-o")
+                .arg(&exe);
         }
         let build = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
         assert!(
@@ -936,7 +944,7 @@ int main(void) {
 }
 ";
         fs::write(&driver, driver_c).map_err(|e| e.to_string())?;
-        let exe = out_dir.join(if is_msvc { "drain.exe" } else { "drain" });
+        let exe = out_dir.join(if cfg!(windows) { "drain.exe" } else { "drain" });
         let mut cmd = Command::new(&cc);
         cmd.current_dir(&out_dir);
         if is_msvc {
@@ -952,14 +960,16 @@ int main(void) {
                 "-Wall",
                 "-Wextra",
                 "-Werror",
-                "-fsanitize=undefined",
-                "-I",
-            ])
-            .arg(&abi_dir)
-            .arg("sharbh_core.c")
-            .arg("driver.c")
-            .arg("-o")
-            .arg(&exe);
+            ]);
+            if cfg!(unix) {
+                cmd.arg("-fsanitize=undefined");
+            }
+            cmd.arg("-I")
+                .arg(&abi_dir)
+                .arg("sharbh_core.c")
+                .arg("driver.c")
+                .arg("-o")
+                .arg(&exe);
         }
         let build = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
         assert!(
