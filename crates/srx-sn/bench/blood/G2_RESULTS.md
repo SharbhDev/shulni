@@ -330,7 +330,32 @@ Run 16 split the Run 15 prose back into `15` short, individual named positive-on
 * **Dominant remaining bottleneck:** Combined `pass@repair` stayed at `45.56%` (`-4.44 pp` vs Run 14 `50.00%`, `-5.55 pp` vs `14B` `constrained_rust` `51.11%`). One cluster dominated `[IR_UNKNOWN_IDENT]`: `reactor` (`17`) plus `block_pools` (`5`) accounted for `22` of `57` errors (`38.6%`).
 * **Run 16 exact diagnostic counts:** `57` `[IR_UNKNOWN_IDENT]` (top: `17` `reactor`, `6` `unimplemented`, `6` `Unit`, `5` `block_pools`, `3` `ring`, `3` `requires`, `2` `operation_count`, `2` `_`), `9` `[IR_UNKNOWN_FN]`, `6` `[SYN_EXPECTED]`, `6` `[MOD_UNRESOLVED]`, `5` `[IR_CALL_ARITY]`, `4` `[MOD_NOT_FOUND]`, `3` `[SYN_EXPR]`, `3` `[SN_MEM_02]`, `3` `[SN_CONTRACT_FALLBACK_TYPE]`, `3` `[IR_BAD_METHOD]`, `2` `[IR_UNKNOWN_TYPE]`, `1` `[SYN_IDENT]`, `1` `[GEN_UNKNOWN_INTERFACE]`.
 
-## 21. Follow-Up Actions
+## 21. Run 17: GBNF Token-Fusion Guards and Surface Diagnostics (`14B`, `7B`, and `edit-xyz`)
 
-* Add explicit `reactor` / `block_pools` parameter guidance and repair hints to target the `22`-error `guide:reactor` cluster while keeping `stdlib-index <= 1,350` BPE tokens and `guide:reactor <= 400`.
+Run 17 measured commits `c762258`, `663894b`, `be9b5ec`, `1e791e0`, and `50ae9d9` on `llama-server` with `--grammar-sn` and `max_repair_turns = 1`.
+
+* Those commits added surface-formatted `IrTy` diagnostics, expected call signatures, available field/export/variant lists, and closure/type-param/contract/control hints.
+* They also added `let-name`, `assign-ident`, `use-item`, and `val-path` guards in `LLAMA_GBNF` to stop BPE token fusion and builtin imports.
+* **Exact `7B` BPE budgets (`12/12` pass):** `stdlib-index = 1,314 / 2,000`, `crypto-index-slice = 174 / 260`, `guide:reactor = 384 / 400`, `blood-guide-card = 208 / 400`. All runs had `over_budget_turns = 0`.
+
+| Model / Suite / Arm (`srx-sn`, `--grammar-sn`) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `default` `shulni_with_guide_pull` | `90` | `83.33%` / `83.33%` | `33.33%` / `57.69%` | `35.56%` `[20.00%, 51.11%]` | **`53.33%`** `[37.78%, 66.67%]` | **`60.00%` / `60.00%`** | `2,672` | `1,469.7 s` |
+| `14B` `edit-xyz` `shulni_with_guide_pull` | `30` | `100.00%` / `100.00%` | `66.67%` / `76.67%` | `66.67%` `[36.67%, 93.33%]` | **`76.67%`** `[53.33%, 96.67%]` | **`100.00%` / `100.00%`** | `2,675` | `368.2 s` |
+| `14B` `edit-xyz` `shulni_minimal` | `30` | `100.00%` / `100.00%` | `30.00%` / `46.67%` | `30.00%` `[6.67%, 56.67%]` | `46.67%` `[23.33%, 70.00%]` | `33.33%` / `66.67%` | `2,167` | `428.5 s` |
+| `7B` `default` `shulni_with_guide_pull` | `90` | `83.33%` / `83.33%` | `29.49%` / `42.31%` | `32.22%` `[16.67%, 47.78%]` | `43.33%` `[25.56%, 61.11%]` | `20.00%` / `20.00%` | `2,579` | `706.1 s` |
+
+* **Measured gains over Run 16 (`14B` `default`):** Combined `pass@repair` rose `45.56%` to **`53.33%`** (`+7.77 pp`, `+2.22 pp` above `14B` `constrained_rust` `51.11%`).
+* `compiler_pass_repair` rose `44.87%` to **`57.69%`** (`+12.82 pp`, `+24.36 pp` single-turn repair lift). `pass@1` rose `34.44%` to `35.56%`.
+* `[IR_UNKNOWN_IDENT]` fell `57` to **`21`** (`-63.2%`). `reactor` (`17`), `block_pools` (`5`), `ring` (`3`), `Unit` value (`6`), and `Unit` import (`4`) all dropped to **`0`**.
+* `[SYN_EXPECTED]` fell `6` to `3`, `[MOD_UNRESOLVED]` fell `6` to `4`, `[IR_UNKNOWN_FN]` fell `9` to `8`, and `[IR_BAD_METHOD]` fell `3` to `2`.
+* `[SYN_EXPR]` (`3`), `[SN_CONTRACT_FALLBACK_TYPE]` (`3`), `[GEN_UNKNOWN_INTERFACE]` (`1`), and `[SYN_IDENT]` (`1`) all dropped to `0`.
+* **Run 17 exact diagnostic counts (`14B` `default`):** `21` `[IR_UNKNOWN_IDENT]` (top: `6` `unimplemented`, `3` `requires`, `2` `j`, `2` `e`), `8` `[IR_UNKNOWN_FN]`, `7` `[MOD_NOT_FOUND]`, `5` `[SN_MEM_02]`, `5` `[IR_CALL_ARITY]`, `4` `[MOD_UNRESOLVED]`, `3` `[SYN_EXPECTED]`, `3` `[IR_UNKNOWN_TYPE]`, `2` `[IR_BAD_TRY]`, `2` `[IR_BAD_METHOD]`, `1` `[GEN_CONST_ARG]`.
+* **Observed GBNF edge case:** Blocking exact `Handle` inside `use-item` caused `1` degenerate `HandleU64Array16...` identifier loop on `14B` `default` and `1` on `14B` `edit-xyz`.
+
+## 22. Follow-Up Actions
+
+* Cap identifier length in `LLAMA_GBNF` `use-item` or handle `Handle` prefix drift to stop `HandleU64Array16...` runaway loops.
+* Reduce the remaining `14B` `default` cluster (`6` `unimplemented`, `5` `[SN_MEM_02]`, `5` `[IR_CALL_ARITY]`, `3` `requires`) while keeping `stdlib-index <= 1,350` BPE tokens.
+* Reduce repeated `ArenaSlice::new` calls on `7B` `default` (`pqc_opacity = 20.00%`).
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
