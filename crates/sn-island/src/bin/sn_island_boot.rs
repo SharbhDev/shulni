@@ -132,21 +132,69 @@ fn check_regular_target_or_missing(path: &Path) -> io::Result<()> {
     }
 }
 
-fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-        let meta = fs::symlink_metadata(parent)?;
+fn ensure_safe_dir_nofollow(dir: &Path) -> io::Result<()> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let mut to_create: Vec<PathBuf> = Vec::new();
+    let mut cur = dir;
+    loop {
+        match fs::symlink_metadata(cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "refusing to write under symlink or non-directory {}",
+                            cur.display()
+                        ),
+                    ));
+                }
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                to_create.push(cur.to_path_buf());
+                match cur.parent() {
+                    Some(parent) if !parent.as_os_str().is_empty() && parent != cur => {
+                        cur = parent;
+                    }
+                    _ => break,
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    for sub in to_create.into_iter().rev() {
+        match fs::create_dir(&sub) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+        let meta = fs::symlink_metadata(&sub)?;
         if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
-                    "refusing to write under symlink parent {}",
-                    parent.display()
+                    "refusing to write under symlink or non-directory {}",
+                    sub.display()
                 ),
             ));
         }
+    }
+    Ok(())
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if path.file_name().is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "output path must name a file",
+        ));
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_safe_dir_nofollow(parent)?;
     }
     check_regular_target_or_missing(path)?;
     let parent = path
@@ -212,18 +260,130 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum BootCommand {
+    Out(PathBuf),
+    Help,
+    Version,
+}
+
+fn is_invisible_or_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
+}
+
+fn validate_out_path(val: &str) -> Result<PathBuf, String> {
+    if val.trim().is_empty()
+        || val.starts_with('-')
+        || val
+            .chars()
+            .any(|c| c.is_control() || is_invisible_or_format(c))
+    {
+        return Err("--out requires a valid non-empty file path.".to_owned());
+    }
+    let path = PathBuf::from(val);
+    if path.file_name().is_none() {
+        return Err("--out path must name a file.".to_owned());
+    }
+    Ok(path)
+}
+
+fn parse_cli_args(args: &[String]) -> Result<BootCommand, String> {
+    if args.is_empty() {
+        return Err("Usage: sn-island-boot --out <path>".to_owned());
+    }
+    let mut out: Option<PathBuf> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--help" | "-h" => {
+                if args.len() > 1 {
+                    return Err(format!("Unexpected arguments with '{}'.", args[i]));
+                }
+                return Ok(BootCommand::Help);
+            }
+            "--version" | "-V" => {
+                if args.len() > 1 {
+                    return Err(format!("Unexpected arguments with '{}'.", args[i]));
+                }
+                return Ok(BootCommand::Version);
+            }
+            "--out" => {
+                if out.is_some() {
+                    return Err("Duplicate --out argument.".to_owned());
+                }
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("--out requires a file path.".to_owned());
+                };
+                out = Some(validate_out_path(val)?);
+            }
+            other => {
+                if let Some(val) = other.strip_prefix("--out=") {
+                    if out.is_some() {
+                        return Err("Duplicate --out argument.".to_owned());
+                    }
+                    out = Some(validate_out_path(val)?);
+                } else {
+                    return Err(format!("Unknown argument '{other}'."));
+                }
+            }
+        }
+        i += 1;
+    }
+    out.map(BootCommand::Out)
+        .ok_or_else(|| "Usage: sn-island-boot --out <path>".to_owned())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.len() != 2 || args[0] != "--out" {
-        eprintln!("Usage: sn-island-boot --out <path>");
-        return ExitCode::from(2);
+    match parse_cli_args(&args) {
+        Ok(BootCommand::Help) => {
+            println!("Usage: sn-island-boot --out <path>");
+            ExitCode::SUCCESS
+        }
+        Ok(BootCommand::Version) => {
+            println!("sn-island-boot {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        Ok(BootCommand::Out(out)) => {
+            if let Err(err) =
+                write_atomic_nofollow(&out, sn_island::boot::STUDIO_BOOT_JS.as_bytes())
+            {
+                eprintln!("Failed to write output: {err}");
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            eprintln!("{msg}");
+            ExitCode::from(2)
+        }
     }
-    let out = PathBuf::from(&args[1]);
-    if let Err(err) = write_atomic_nofollow(&out, sn_island::boot::STUDIO_BOOT_JS.as_bytes()) {
-        eprintln!("Failed to write '{}': {err}", out.display());
-        return ExitCode::FAILURE;
-    }
-    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -266,5 +426,61 @@ mod tests {
         assert_eq!(fs::read_to_string(&victim)?, "keep");
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_nofollow_rejects_symlink_ancestor_on_missing_nested_dir() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("sn-island-anc-{}-{nanos}", std::process::id()));
+        let outside = dir.join("outside");
+        let base = dir.join("base");
+        fs::create_dir_all(&outside)?;
+        fs::create_dir_all(&base)?;
+        let link = base.join("escape");
+        symlink(&outside, &link)?;
+
+        let target = link.join("nested").join("boot.js");
+        assert!(write_atomic_nofollow(&target, b"// nope\n").is_err());
+        assert!(!outside.join("nested").exists());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_cli_args_enforces_strict_flags_and_safe_paths() {
+        let s = |v: &str| v.to_owned();
+        assert_eq!(
+            parse_cli_args(&[s("--out"), s("dist/boot.js")]),
+            Ok(BootCommand::Out(PathBuf::from("dist/boot.js")))
+        );
+        assert_eq!(
+            parse_cli_args(&[s("--out=dist/boot.js")]),
+            Ok(BootCommand::Out(PathBuf::from("dist/boot.js")))
+        );
+        assert_eq!(parse_cli_args(&[s("--help")]), Ok(BootCommand::Help));
+        assert_eq!(parse_cli_args(&[s("--version")]), Ok(BootCommand::Version));
+
+        for bad in [
+            vec![],
+            vec![s("--out")],
+            vec![s("--out"), s("   ")],
+            vec![s("--out"), s("-other")],
+            vec![s("--out"), s("bad\nboot.js")],
+            vec![s("--out"), s("bad\u{202E}boot.js")],
+            vec![s("--out"), s("bad\u{E0001}boot.js")],
+            vec![s("--out"), s("..")],
+            vec![s("--out"), s("a.js"), s("--out"), s("b.js")],
+            vec![s("--help"), s("--out"), s("a.js")],
+            vec![s("--unknown")],
+        ] {
+            assert!(parse_cli_args(&bad).is_err(), "expected err for {bad:?}");
+        }
     }
 }
