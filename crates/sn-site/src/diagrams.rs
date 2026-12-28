@@ -71,6 +71,8 @@ pub fn render_compiler_pipeline_svg() -> &'static str {
 pub const MAX_MERMAID_NODES: usize = 250;
 pub const MAX_MERMAID_EDGES: usize = 1_024;
 pub const MAX_MERMAID_BYTES: usize = 32 * 1024;
+pub const MAX_MERMAID_SUBGRAPHS: usize = 64;
+const MAX_MERMAID_SUBGRAPH_DEPTH: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayoutRect {
@@ -93,25 +95,10 @@ pub fn sanitize_mermaid_block(raw: &str) -> Option<String> {
     }
     let mut kept = Vec::new();
     for line in raw.lines() {
-        if line.chars().any(|c| {
-            (c.is_control() && c != '\t')
-                || matches!(
-                    c,
-                    '\u{00AD}'
-                        | '\u{034F}'
-                        | '\u{061C}'
-                        | '\u{115F}'..='\u{1160}'
-                        | '\u{17B4}'..='\u{17B5}'
-                        | '\u{180E}'
-                        | '\u{200B}'..='\u{200F}'
-                        | '\u{2028}'..='\u{202E}'
-                        | '\u{2060}'..='\u{206F}'
-                        | '\u{3164}'
-                        | '\u{FEFF}'
-                        | '\u{FFA0}'
-                        | '\u{E0000}'..='\u{E007F}'
-                )
-        }) {
+        if line
+            .chars()
+            .any(|c| (c.is_control() && c != '\t') || crate::is_bidi_or_invisible(c))
+        {
             continue;
         }
         let trimmed = line.trim();
@@ -210,6 +197,11 @@ pub fn compile_mermaid_layout(src: &str) -> Option<(Vec<LayoutRect>, String)> {
             continue;
         }
         if lower.starts_with("subgraph ") {
+            if subgraphs.len() >= MAX_MERMAID_SUBGRAPHS
+                || sg_stack.len() >= MAX_MERMAID_SUBGRAPH_DEPTH
+            {
+                return None;
+            }
             let rest = line[9..].trim();
             let (_id, lbl) = parse_node_token(rest);
             let idx = subgraphs.len();
@@ -737,5 +729,31 @@ mod bidi_control_tests {
             compile_mermaid_layout(&huge).is_none(),
             "quadratic fanout exceeding MAX_MERMAID_EDGES must be rejected"
         );
+    }
+
+    #[test]
+    fn sanitize_strips_interlinear_annotations_and_layout_caps_subgraphs() {
+        for ch in ['\u{FFF9}', '\u{FFFA}', '\u{FFFB}'] {
+            let src = format!("flowchart TD\nA --> B\nX[{ch}bad] --> Y\n");
+            let out = sanitize_mermaid_block(&src).unwrap_or_default();
+            assert!(out.contains("A --> B"));
+            assert!(!out.contains("bad"));
+        }
+
+        let mut deep = String::from("flowchart TD\n");
+        for i in 0..=super::MAX_MERMAID_SUBGRAPH_DEPTH {
+            deep.push_str(&format!("subgraph G{i}\n"));
+        }
+        deep.push_str("A --> B\n");
+        for _ in 0..=super::MAX_MERMAID_SUBGRAPH_DEPTH {
+            deep.push_str("end\n");
+        }
+        assert!(compile_mermaid_layout(&deep).is_none());
+
+        let mut many = String::from("flowchart TD\n");
+        for i in 0..=super::MAX_MERMAID_SUBGRAPHS {
+            many.push_str(&format!("subgraph S{i}\nA --> B\nend\n"));
+        }
+        assert!(compile_mermaid_layout(&many).is_none());
     }
 }

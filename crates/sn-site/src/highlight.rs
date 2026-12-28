@@ -1,5 +1,17 @@
 use crate::markdown::html_escape;
 
+fn find_info_attr<'a>(rest: &'a str, needle: &str) -> Option<&'a str> {
+    let mut search_from = 0usize;
+    while let Some(rel) = rest[search_from..].find(needle) {
+        let pos = search_from + rel;
+        if pos == 0 || rest.as_bytes()[pos - 1].is_ascii_whitespace() {
+            return Some(&rest[pos + needle.len()..]);
+        }
+        search_from = pos + needle.len();
+    }
+    None
+}
+
 /// Parse a fenced code block info string into `(lang, optional title)`.
 pub fn parse_info_string(info: &str) -> (&str, Option<&str>) {
     let trimmed = info.trim();
@@ -10,11 +22,9 @@ pub fn parse_info_string(info: &str) -> (&str, Option<&str>) {
         Some((l, r)) => (l, r.trim()),
         None => (trimmed, ""),
     };
-    let title = if let Some(pos) = rest.find("title=\"") {
-        let after = &rest[pos + 7..];
+    let title = if let Some(after) = find_info_attr(rest, "title=\"") {
         after.find('"').map(|end| &after[..end])
-    } else if let Some(pos) = rest.find("title=") {
-        let after = &rest[pos + 6..];
+    } else if let Some(after) = find_info_attr(rest, "title=") {
         Some(after.split_whitespace().next().unwrap_or(after))
     } else {
         None
@@ -789,5 +799,18 @@ mod tests {
     fn highlight_rust_preserves_closing_bracket_inside_attribute_string() {
         let html = highlight_code("rust", "#[doc = \"a]b\"]\nfn f() {}");
         assert!(html.contains("<span class=\"syn-prop\">#[doc = &quot;a]b&quot;]</span>"));
+    }
+
+    #[test]
+    fn parse_info_string_requires_whitespace_boundary_for_title() {
+        assert_eq!(parse_info_string("rust subtitle=\"nope\""), ("rust", None));
+        assert_eq!(
+            parse_info_string("rust subtitle=\"nope\" title=\"ok.rs\""),
+            ("rust", Some("ok.rs"))
+        );
+        assert_eq!(
+            parse_info_string("sn title=main.sn"),
+            ("sn", Some("main.sn"))
+        );
     }
 }

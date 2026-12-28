@@ -919,6 +919,7 @@ pub fn write_theme_and_assets(
 
 /// Removes files in `out_dir/assets/brand` not referenced by any HTML or `assets/*.css`.
 pub fn prune_unreferenced_brand_assets(out_dir: &Path) -> Result<(), SiteError> {
+    crate::reject_symlink_ancestors(out_dir)?;
     if !is_real_dir(out_dir)? {
         return Ok(());
     }
@@ -1066,7 +1067,7 @@ fn parse_gif_dims(b: &[u8]) -> Option<(u32, u32)> {
 }
 
 fn parse_png_dims(b: &[u8]) -> Option<(u32, u32)> {
-    if b.len() < 24 || &b[0..8] != b"\x89PNG\r\n\x1a\n" {
+    if b.len() < 24 || &b[0..8] != b"\x89PNG\r\n\x1a\n" || &b[8..16] != b"\x00\x00\x00\x0dIHDR" {
         return None;
     }
     let w = u32::from_be_bytes([b[16], b[17], b[18], b[19]]);
@@ -1079,21 +1080,33 @@ fn parse_jpeg_dims(b: &[u8]) -> Option<(u32, u32)> {
         return None;
     }
     let mut i = 2usize;
-    while i + 9 < b.len() {
+    while i + 1 < b.len() {
         if b[i] != 0xFF {
             i += 1;
             continue;
         }
+        while i + 1 < b.len() && b[i + 1] == 0xFF {
+            i += 1;
+        }
+        if i + 1 >= b.len() {
+            break;
+        }
         let marker = b[i + 1];
-        if marker == 0xD8 || marker == 0xD9 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+        if marker == 0xD9 || marker == 0xDA {
+            return None;
+        }
+        if marker == 0xD8 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
             i += 2;
             continue;
         }
-        let seg_len = usize::from(u16::from_be_bytes([b[i + 2], b[i + 3]]));
-        if seg_len < 2 {
+        if i + 3 >= b.len() {
             return None;
         }
-        if matches!(marker, 0xC0..=0xC2) && i + 9 <= b.len() {
+        let seg_len = usize::from(u16::from_be_bytes([b[i + 2], b[i + 3]]));
+        if seg_len < 2 || i.saturating_add(2).saturating_add(seg_len) > b.len() {
+            return None;
+        }
+        if matches!(marker, 0xC0..=0xC2) && seg_len >= 7 && i + 9 <= b.len() {
             let h = u32::from(u16::from_be_bytes([b[i + 5], b[i + 6]]));
             let w = u32::from(u16::from_be_bytes([b[i + 7], b[i + 8]]));
             return (w > 0 && h > 0).then_some((w, h));
@@ -1103,36 +1116,63 @@ fn parse_jpeg_dims(b: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
+fn find_svg_attr_val<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
+    let needle = format!("{attr}=\"");
+    let mut search_from = 0usize;
+    while let Some(rel) = tag[search_from..].find(&needle) {
+        let pos = search_from + rel;
+        if pos > 0 && tag.as_bytes()[pos - 1].is_ascii_whitespace() {
+            let val_start = pos + needle.len();
+            let val_end = tag[val_start..].find('"')?;
+            return Some(&tag[val_start..val_start + val_end]);
+        }
+        search_from = pos + needle.len();
+    }
+    None
+}
+
+fn parse_positive_finite_dim(raw: &str) -> Option<u32> {
+    let v = raw.parse::<f64>().ok()?;
+    if !v.is_finite() || v <= 0.0 || v > f64::from(u32::MAX) {
+        return None;
+    }
+    let r = v.round();
+    (r >= 1.0 && r <= f64::from(u32::MAX)).then_some(r as u32)
+}
+
 fn parse_svg_dims(b: &[u8]) -> Option<(u32, u32)> {
     let text = std::str::from_utf8(b).ok()?;
     let tag_start = text.find("<svg")?;
     let tag_end = text[tag_start..].find('>')?;
     let tag = &text[tag_start..tag_start + tag_end];
     if let (Some(w), Some(h)) = (
-        extract_svg_num(tag, "width=\""),
-        extract_svg_num(tag, "height=\""),
+        extract_svg_num(tag, "width"),
+        extract_svg_num(tag, "height"),
     ) {
         return Some((w, h));
     }
-    let vb_start = tag.find("viewBox=\"")? + 9;
-    let vb_end = tag[vb_start..].find('"')?;
-    let parts: Vec<f64> = tag[vb_start..vb_start + vb_end]
+    let vb = find_svg_attr_val(tag, "viewBox")?;
+    let raw_parts: Vec<&str> = vb
         .split(|c: char| c.is_whitespace() || c == ',')
         .filter(|s| !s.is_empty())
-        .filter_map(|s| s.parse::<f64>().ok())
         .collect();
-    if parts.len() == 4 && parts[2] > 0.0 && parts[3] > 0.0 {
-        return Some((parts[2].round() as u32, parts[3].round() as u32));
+    if raw_parts.len() == 4
+        && raw_parts[0].parse::<f64>().is_ok_and(f64::is_finite)
+        && raw_parts[1].parse::<f64>().is_ok_and(f64::is_finite)
+        && let (Some(w), Some(h)) = (
+            parse_positive_finite_dim(raw_parts[2]),
+            parse_positive_finite_dim(raw_parts[3]),
+        )
+    {
+        return Some((w, h));
     }
     None
 }
 
-fn extract_svg_num(tag: &str, needle: &str) -> Option<u32> {
-    let start = tag.find(needle)? + needle.len();
-    let end = tag[start..].find('"')?;
-    let raw = tag[start..start + end].trim().trim_end_matches("px");
-    let v = raw.parse::<f64>().ok()?;
-    (v > 0.0).then_some(v.round() as u32)
+fn extract_svg_num(tag: &str, attr: &str) -> Option<u32> {
+    let val = find_svg_attr_val(tag, attr)?.trim();
+    let raw = val.strip_suffix("px").unwrap_or(val);
+    parse_positive_finite_dim(raw)
 }
 
 pub fn load_brand_asset_dims(repo_root: &Path) -> BTreeMap<String, (u32, u32)> {
@@ -1333,5 +1373,71 @@ mod hardening_tests {
         assert_eq!(fs::read(&outside).ok().as_deref(), Some(&b"keep"[..]));
         assert!(read_regular_capped(&link, 64).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn image_dimension_parsers_reject_malformed_png_jpeg_and_svg_edge_cases() {
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR");
+        png.extend_from_slice(&32u32.to_be_bytes());
+        png.extend_from_slice(&16u32.to_be_bytes());
+        assert_eq!(parse_png_dims(&png), Some((32, 16)));
+        let mut bad_png = png;
+        bad_png[12..16].copy_from_slice(b"FAKE");
+        assert_eq!(parse_png_dims(&bad_png), None);
+
+        // JPEG with fill byte before SOF0 and exact segment length.
+        let jpeg_ok = [
+            0xFF, 0xD8, 0xFF, 0xFF, 0xC0, 0x00, 0x07, 0x08, 0x00, 0x30, 0x00, 0x40,
+        ];
+        assert_eq!(parse_jpeg_dims(&jpeg_ok), Some((64, 48)));
+        // Fake SOF0 after SOS must not be parsed.
+        let jpeg_after_sos = [
+            0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xC0, 0x00, 0x07, 0x08, 0x00, 0x30, 0x00,
+            0x40,
+        ];
+        assert_eq!(parse_jpeg_dims(&jpeg_after_sos), None);
+        // Truncated segment length must return None.
+        let jpeg_trunc = [0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x20, 0x08, 0x00, 0x30, 0x00];
+        assert_eq!(parse_jpeg_dims(&jpeg_trunc), None);
+
+        assert_eq!(
+            parse_svg_dims(br#"<svg stroke-width="2" width="120px" height="80px"></svg>"#),
+            Some((120, 80))
+        );
+        assert_eq!(
+            parse_svg_dims(br#"<svg width="inf" height="10"></svg>"#),
+            None
+        );
+        assert_eq!(
+            parse_svg_dims(br#"<svg viewBox="0 0 inf inf"></svg>"#),
+            None
+        );
+        assert_eq!(
+            parse_svg_dims(br#"<svg width="100pxpx" height="50"></svg>"#),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prune_unreferenced_brand_assets_rejects_symlink_ancestor_dir() {
+        use std::os::unix::fs::symlink;
+
+        let base = unique_temp_dir("prune-anc");
+        let real_dir = base.join("real");
+        let link_dir = base.join("link");
+        let brand_dir = real_dir.join("assets/brand");
+        assert!(fs::create_dir_all(&brand_dir).is_ok());
+        let asset = brand_dir.join("unused.svg");
+        assert!(fs::write(&asset, b"<svg/>").is_ok());
+        assert!(symlink(&real_dir, &link_dir).is_ok());
+
+        assert!(matches!(
+            prune_unreferenced_brand_assets(&link_dir),
+            Err(SiteError::SecurityViolation(_))
+        ));
+        assert!(asset.exists());
+        let _ = fs::remove_dir_all(&base);
     }
 }
