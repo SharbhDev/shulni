@@ -293,19 +293,24 @@ jobs:
           for wf_path in dist/website/assets/fonts/*.woff; do
             [ -f "$wf_path" ] || continue
             wf="$(basename "$wf_path")"
-            wf_code="000"
+            wf_ok=false
             for wf_try in 1 2 3 4 5 6; do
-              wf_code=$(curl -sS --retry 5 --retry-delay 2 --retry-all-errors -o /dev/null -w "%{http_code}" "${base}/assets/fonts/${wf}")
-              echo "${base}/assets/fonts/${wf} -> HTTP ${wf_code} (attempt ${wf_try})"
-              if [ "$wf_code" -eq 200 ]; then
+              wf_hdrs=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/assets/fonts/${wf}" || true)
+              wf_status=$(echo "$wf_hdrs" | head -n 1 | tr -d '\r')
+              echo "${base}/assets/fonts/${wf} -> ${wf_status} (attempt ${wf_try})"
+              if echo "$wf_status" | grep -q " 200" \
+                && echo "$wf_hdrs" | grep -iq "content-type: font/woff" \
+                && echo "$wf_hdrs" | grep -iq "immutable"; then
+                wf_ok=true
                 break
               fi
               sleep 5
             done
-            test "$wf_code" -eq 200
-            wf_hdrs=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/assets/fonts/${wf}")
-            echo "$wf_hdrs" | grep -iq "content-type: font/woff"
-            echo "$wf_hdrs" | grep -iq "immutable"
+            if [ "$wf_ok" != "true" ]; then
+              echo "ERROR: font header check failed for ${base}/assets/fonts/${wf}"
+              echo "$wf_hdrs"
+              exit 1
+            fi
           done
           for inv_path in "/investors" "/investors/" "/investors/sub"; do
             inv_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}${inv_path}")
