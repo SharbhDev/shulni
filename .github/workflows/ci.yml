@@ -121,6 +121,16 @@ jobs:
           cargo test --release -p srx-sn --test conformance -- --skip ten_thousand_loc
           cargo test --release -p srx-sn --test conformance ten_thousand_loc -- --test-threads=1
 
+      - name: Check ADR-0009 seed-poisoning guard (PR)
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags --depth=1 origin "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"
+          cargo xtask gates check-seed-guard --base "${{ github.event.pull_request.base.sha }}" --head "${{ github.event.pull_request.head.sha }}"
+
+      - name: Run multi-CC DDC proof (GCC vs Clang, ADR-0009)
+        if: runner.os == 'Linux'
+        run: cargo xtask compiler ddc --cc-a gcc --cc-b clang --c-std c11 --require-distinct --out target/ddc --receipt target/ddc-receipt-Linux.txt
+
   c23-check:
     name: Non-blocking ISO C23 and C++23 conformance (ADR-0011)
     runs-on: ubuntu-latest

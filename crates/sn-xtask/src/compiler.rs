@@ -1,13 +1,28 @@
 //! Pure-Rust convenience wrapper for offline ISO C23 `stage0_min.c` bootstrap builds (`ADR-0009`).
 
+use crate::cc_driver::{CStd, CcDriver, CcToolchain, CompileOpts};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+const STAGE0_EXPORT_ROOTS: &str = "stage0_entry__stage0_includes_subsystem,stage0_entry__stage0_validate_input_bytes,stage0_entry__stage0_validate_c_std,stage0_entry__stage0_status_code,stage0_entry__stage0_ddc_all_match,stage0_entry__stage0_ddc_quorum_ok,stage0_entry__stage0_resolve_backend,stage0_entry__stage0_backend_exit_code";
+const MAX_VERSION_LINE_CHARS: usize = 160;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompilerAction {
     Help,
-    Build { cc: String, out_dir: PathBuf },
+    Build {
+        cc: String,
+        out_dir: PathBuf,
+    },
+    Ddc {
+        cc_a: Option<String>,
+        cc_b: Option<String>,
+        c_std: CStd,
+        out_dir: PathBuf,
+        receipt: Option<PathBuf>,
+        require_distinct: bool,
+    },
 }
 
 const MAX_TOKEN_BYTES: usize = 4_096;
@@ -28,17 +43,166 @@ pub fn print_usage() {
     println!(
         "  Compile bootstrap/stage0/stage0_min.c with ISO C23 and emit stage2a.c (ADR-0009 Phase 2)."
     );
+    println!(
+        "       cargo xtask compiler ddc [--cc-a <cc>] [--cc-b <cc>] [--c-std <c11|c23>] [--out <dir>] [--receipt <path>] [--require-distinct]"
+    );
+    println!(
+        "  Verify dual-CC Stage 0 seed pruning and Stage 2a -> 2b == 2c SHA-256 DDC (ADR-0009)."
+    );
+}
+
+fn parse_c_std_ddc(raw: &str) -> Result<CStd, String> {
+    let val = validate_token("--c-std", raw)?;
+    let parsed = CStd::parse(Some(&val))?;
+    if !matches!(parsed, CStd::C11 | CStd::C23) {
+        return Err(format!(
+            "Invalid --c-std '{val}' for `compiler ddc` (expected 'c11' or 'c23')."
+        ));
+    }
+    Ok(parsed)
+}
+
+fn parse_ddc_args(args: &[String]) -> Result<CompilerAction, String> {
+    let mut cc_a: Option<String> = None;
+    let mut cc_b: Option<String> = None;
+    let mut c_std: Option<CStd> = None;
+    let mut out_dir: Option<PathBuf> = None;
+    let mut receipt: Option<PathBuf> = None;
+    let mut require_distinct = false;
+    let mut i = 1usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if let Some(val) = arg.strip_prefix("--cc-a=") {
+            if cc_a.is_some() {
+                return Err("Duplicate --cc-a flag for `compiler ddc`.".to_owned());
+            }
+            cc_a = Some(validate_token("--cc-a", val)?);
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--cc-b=") {
+            if cc_b.is_some() {
+                return Err("Duplicate --cc-b flag for `compiler ddc`.".to_owned());
+            }
+            cc_b = Some(validate_token("--cc-b", val)?);
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--c-std=") {
+            if c_std.is_some() {
+                return Err("Duplicate --c-std flag for `compiler ddc`.".to_owned());
+            }
+            c_std = Some(parse_c_std_ddc(val)?);
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--out=") {
+            if out_dir.is_some() {
+                return Err("Duplicate --out flag for `compiler ddc`.".to_owned());
+            }
+            out_dir = Some(PathBuf::from(validate_token("--out", val)?));
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--receipt=") {
+            if receipt.is_some() {
+                return Err("Duplicate --receipt flag for `compiler ddc`.".to_owned());
+            }
+            receipt = Some(PathBuf::from(validate_token("--receipt", val)?));
+            i += 1;
+            continue;
+        }
+        match arg {
+            "--cc-a" => {
+                if cc_a.is_some() {
+                    return Err("Duplicate --cc-a flag for `compiler ddc`.".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --cc-a.".to_owned());
+                };
+                cc_a = Some(validate_token("--cc-a", val)?);
+                i += 2;
+            }
+            "--cc-b" => {
+                if cc_b.is_some() {
+                    return Err("Duplicate --cc-b flag for `compiler ddc`.".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --cc-b.".to_owned());
+                };
+                cc_b = Some(validate_token("--cc-b", val)?);
+                i += 2;
+            }
+            "--c-std" => {
+                if c_std.is_some() {
+                    return Err("Duplicate --c-std flag for `compiler ddc`.".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --c-std.".to_owned());
+                };
+                c_std = Some(parse_c_std_ddc(val)?);
+                i += 2;
+            }
+            "--out" => {
+                if out_dir.is_some() {
+                    return Err("Duplicate --out flag for `compiler ddc`.".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --out.".to_owned());
+                };
+                out_dir = Some(PathBuf::from(validate_token("--out", val)?));
+                i += 2;
+            }
+            "--receipt" => {
+                if receipt.is_some() {
+                    return Err("Duplicate --receipt flag for `compiler ddc`.".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --receipt.".to_owned());
+                };
+                receipt = Some(PathBuf::from(validate_token("--receipt", val)?));
+                i += 2;
+            }
+            "--require-distinct" => {
+                if require_distinct {
+                    return Err("Duplicate --require-distinct flag for `compiler ddc`.".to_owned());
+                }
+                require_distinct = true;
+                i += 1;
+            }
+            "-h" | "--help" => {
+                if args.len() != 2 {
+                    return Err("Unexpected arguments alongside --help.".to_owned());
+                }
+                return Ok(CompilerAction::Help);
+            }
+            other => {
+                return Err(format!("Unknown argument '{other}' for `compiler ddc`."));
+            }
+        }
+    }
+    Ok(CompilerAction::Ddc {
+        cc_a,
+        cc_b,
+        c_std: c_std.unwrap_or(CStd::C11),
+        out_dir: out_dir.unwrap_or_else(|| PathBuf::from("target/ddc")),
+        receipt,
+        require_distinct,
+    })
 }
 
 pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
     let Some(first) = args.first().map(String::as_str) else {
-        return Err("Missing compiler subcommand (expected `build`).".to_owned());
+        return Err("Missing compiler subcommand (expected `build` or `ddc`).".to_owned());
     };
     if matches!(first, "-h" | "--help" | "help") {
         if args.len() > 1 {
             return Err(format!("Unexpected arguments after '{first}'."));
         }
         return Ok(CompilerAction::Help);
+    }
+    if first == "ddc" {
+        return parse_ddc_args(args);
     }
     if first != "build" {
         return Err(format!("Unknown compiler subcommand: '{first}'."));
@@ -160,12 +324,396 @@ fn reject_symlink_output_target(path: &Path) -> Result<(), String> {
     }
 }
 
+fn query_compiler_version(tc: &CcToolchain) -> String {
+    let flag = if matches!(tc.driver, CcDriver::MsvcCl | CcDriver::ClangCl) {
+        "/?"
+    } else {
+        "--version"
+    };
+    let Ok(out) = Command::new(&tc.bin).arg(flag).output() else {
+        return String::new();
+    };
+    let raw = if !out.stdout.is_empty() {
+        out.stdout
+    } else {
+        out.stderr
+    };
+    let text = String::from_utf8_lossy(&raw);
+    let line = text.lines().next().unwrap_or("").trim();
+    line.chars()
+        .filter(|&c| !crate::is_control_or_invisible(c))
+        .take(MAX_VERSION_LINE_CHARS)
+        .collect()
+}
+
+fn toolchains_are_distinct(bin_a: &str, ver_a: &str, bin_b: &str, ver_b: &str) -> bool {
+    let norm_a = ver_a.trim();
+    let norm_b = ver_b.trim();
+    bin_a != bin_b && !norm_a.is_empty() && !norm_b.is_empty() && norm_a != norm_b
+}
+
+fn run_checked_cmd(cmd: &mut Command, label: &str) -> Result<(), String> {
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed spawning {label}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{label} failed ({:?}): {}",
+            out.status.code(),
+            crate::verify::sanitize_stderr_snippet(&out.stderr)
+        ));
+    }
+    Ok(())
+}
+
+fn compile_with_tc(
+    tc: &CcToolchain,
+    include_dir: &Path,
+    sources: &[&Path],
+    output: &Path,
+    label: &str,
+) -> Result<(), String> {
+    reject_symlink_output_target(output)?;
+    let mut cmd = tc.build_command(&[include_dir], sources, output, &CompileOpts::default())?;
+    run_checked_cmd(&mut cmd, label)
+}
+
+fn resolve_ddc_toolchains(
+    cc_a: Option<&str>,
+    cc_b: Option<&str>,
+    c_std: CStd,
+    require_distinct: bool,
+) -> Result<(CcToolchain, CcToolchain, bool), String> {
+    let tc_a = match cc_a {
+        Some(bin) => CcToolchain::from_parts(bin.to_owned(), c_std)?,
+        None => CcToolchain::detect()?.ok_or("No C compiler detected for compiler ddc.")?,
+    };
+    let tc_a = CcToolchain::from_parts(tc_a.bin, c_std)?;
+    let tc_b = match cc_b {
+        Some(bin) => CcToolchain::from_parts(bin.to_owned(), c_std)?,
+        None => {
+            let alt = if tc_a.bin.to_ascii_lowercase().contains("clang") {
+                "gcc"
+            } else {
+                "clang"
+            };
+            if Command::new(alt)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+            {
+                CcToolchain::from_parts(alt.to_owned(), c_std)?
+            } else {
+                tc_a.clone()
+            }
+        }
+    };
+    let ver_a = query_compiler_version(&tc_a);
+    let ver_b = query_compiler_version(&tc_b);
+    let distinct = toolchains_are_distinct(&tc_a.bin, &ver_a, &tc_b.bin, &ver_b);
+    if require_distinct && !distinct {
+        return Err(format!(
+            "Distinct C compilers required (--require-distinct), but '{}' and '{}' resolved to the same toolchain.",
+            tc_a.bin, tc_b.bin
+        ));
+    }
+    Ok((tc_a, tc_b, distinct))
+}
+
+fn exe_name(stem: &str) -> String {
+    format!("{stem}{}", std::env::consts::EXE_SUFFIX)
+}
+
+fn seed_driver_c_source() -> &'static str {
+    concat!(
+        "#include \"srx_sn_compiler.h\"\n",
+        "int main(void) {\n",
+        "    if (!sn_stage0_entry__stage0_includes_subsystem(SRX_STAGE0_ENTRY__STAGE0SUBSYSTEM_STAGE0_ENTRY__SUBLEX)) return 1;\n",
+        "    if (sn_stage0_entry__stage0_includes_subsystem(SRX_STAGE0_ENTRY__STAGE0SUBSYSTEM_STAGE0_ENTRY__SUBLSP)) return 2;\n",
+        "    if (sn_stage0_entry__stage0_status_code(sn_stage0_entry__stage0_validate_input_bytes(0u)) != 1u) return 3;\n",
+        "    if (sn_stage0_entry__stage0_status_code(sn_stage0_entry__stage0_validate_c_std(11u)) != 0u) return 4;\n",
+        "    if (sn_stage0_entry__stage0_status_code(sn_stage0_entry__stage0_validate_c_std(23u)) != 0u) return 5;\n",
+        "    if (!sn_stage0_entry__stage0_ddc_all_match(1u, 2u, 1u, 2u, 1u, 2u)) return 6;\n",
+        "    if (!sn_stage0_entry__stage0_ddc_quorum_ok(1u, 2u, 1u, 2u, 3u, 4u)) return 7;\n",
+        "    if (sn_stage0_entry__stage0_backend_exit_code(sn_stage0_entry__stage0_resolve_backend(1u, 1u)) != 4u) return 8;\n",
+        "    return 0;\n",
+        "}\n",
+    )
+}
+
+fn run_ddc(
+    repo_root: &Path,
+    cc_a: Option<&str>,
+    cc_b: Option<&str>,
+    c_std: CStd,
+    out_dir: &Path,
+    receipt: Option<&Path>,
+    require_distinct: bool,
+) -> Result<(), String> {
+    let out_abs = if out_dir.is_absolute() {
+        out_dir.to_path_buf()
+    } else {
+        repo_root.join(out_dir)
+    };
+    let receipt_abs = receipt.map(|p| {
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            repo_root.join(p)
+        }
+    });
+    reject_symlink_ancestors(&out_abs)?;
+    if let Some(ref rpath) = receipt_abs {
+        if let Some(parent) = rpath.parent().filter(|p| !p.as_os_str().is_empty()) {
+            reject_symlink_ancestors(parent)?;
+        }
+        reject_symlink_output_target(rpath)?;
+    }
+
+    let (tc_a, tc_b, distinct) = resolve_ddc_toolchains(cc_a, cc_b, c_std, require_distinct)?;
+    let srx_sn = crate::verify::resolve_srx_sn_for_probe(repo_root)?;
+
+    let seed_dir = out_abs.join("stage0_seed");
+    let seed_abi = seed_dir.join("abi");
+    let s2a_dir = out_abs.join("stage2a");
+    let s2a_abi = s2a_dir.join("abi");
+    let s2b_a_dir = out_abs.join("stage2b_a");
+    let s2b_a_abi = s2b_a_dir.join("abi");
+    let s2b_b_dir = out_abs.join("stage2b_b");
+    let s2b_b_abi = s2b_b_dir.join("abi");
+    let s2c_a_dir = out_abs.join("stage2c_a");
+    let s2c_a_abi = s2c_a_dir.join("abi");
+    let s2c_b_dir = out_abs.join("stage2c_b");
+    let s2c_b_abi = s2c_b_dir.join("abi");
+    for d in [
+        &seed_abi, &s2a_abi, &s2b_a_abi, &s2b_b_abi, &s2c_a_abi, &s2c_b_abi,
+    ] {
+        reject_symlink_ancestors(d)?;
+        fs::create_dir_all(d).map_err(|e| format!("Failed creating '{}': {e}", d.display()))?;
+    }
+
+    // Check 1: DCE-pruned compiler/srx-sn stage0_entry seed on both toolchains.
+    let compiler_manifest = repo_root.join("compiler/srx-sn/sn.toml");
+    run_checked_cmd(
+        Command::new(&srx_sn)
+            .args([
+                "pkg-emit-c11",
+                "--profile",
+                "host",
+                "--locked",
+                "--export-roots",
+                STAGE0_EXPORT_ROOTS,
+                "--out-dir",
+            ])
+            .arg(&seed_dir)
+            .arg("--abi-dir")
+            .arg(&seed_abi)
+            .arg(&compiler_manifest),
+        "srx-sn pkg-emit-c11 stage0_entry",
+    )?;
+    let seed_c = seed_dir.join("srx_sn_compiler.c");
+    let seed_c_bytes =
+        fs::read(&seed_c).map_err(|e| format!("Failed reading '{}': {e}", seed_c.display()))?;
+    let seed_c_text = String::from_utf8_lossy(&seed_c_bytes);
+    let stage0_pruned_loc = seed_c_text.lines().count();
+    let stage0_pruned_c_sha256 = crate::sha256::sha256_hex(&seed_c_bytes);
+
+    let seed_driver = seed_dir.join("seed_driver.c");
+    reject_symlink_output_target(&seed_driver)?;
+    crate::bench::write_atomic_nofollow(&seed_driver, seed_driver_c_source().as_bytes())?;
+
+    let seed_bin_a = seed_dir.join(exe_name("seed_a"));
+    let seed_bin_b = seed_dir.join(exe_name("seed_b"));
+    compile_with_tc(
+        &tc_a,
+        &seed_abi,
+        &[&seed_c, &seed_driver],
+        &seed_bin_a,
+        "compile stage0_seed (cc_a)",
+    )?;
+    compile_with_tc(
+        &tc_b,
+        &seed_abi,
+        &[&seed_c, &seed_driver],
+        &seed_bin_b,
+        "compile stage0_seed (cc_b)",
+    )?;
+    run_checked_cmd(&mut Command::new(&seed_bin_a), "run stage0_seed (cc_a)")?;
+    run_checked_cmd(&mut Command::new(&seed_bin_b), "run stage0_seed (cc_b)")?;
+
+    // Check 2: Two-stage multi-CC DDC (Stage 2a -> Stage 2b -> Stage 2c) on wave4/stage2/lexer.sn.
+    let lexer_sn = repo_root.join("wave4/stage2/lexer.sn");
+    let driver_c = repo_root.join("wave4/stage2/stage2_driver.c");
+    run_checked_cmd(
+        Command::new(&srx_sn)
+            .args(["emit-c11", "--out-dir"])
+            .arg(&s2a_dir)
+            .arg("--abi-dir")
+            .arg(&s2a_abi)
+            .arg(&lexer_sn),
+        "srx-sn emit-c11 lexer.sn",
+    )?;
+    let s2a_c = s2a_dir.join("lexer.c");
+    let s2a_h = s2a_abi.join("lexer.h");
+    let s2a_bin_a = s2a_dir.join(exe_name("stage2a_a"));
+    let s2a_bin_b = s2a_dir.join(exe_name("stage2a_b"));
+    compile_with_tc(
+        &tc_a,
+        &s2a_abi,
+        &[&s2a_c, &driver_c],
+        &s2a_bin_a,
+        "compile stage2a (cc_a)",
+    )?;
+    compile_with_tc(
+        &tc_b,
+        &s2a_abi,
+        &[&s2a_c, &driver_c],
+        &s2a_bin_b,
+        "compile stage2a (cc_b)",
+    )?;
+    run_checked_cmd(
+        Command::new(&s2a_bin_a).arg("--self-test"),
+        "stage2a_a --self-test",
+    )?;
+    run_checked_cmd(
+        Command::new(&s2a_bin_b).arg("--self-test"),
+        "stage2a_b --self-test",
+    )?;
+
+    let s2b_a_c = s2b_a_dir.join("lexer.c");
+    let s2b_a_h = s2b_a_abi.join("lexer.h");
+    let s2b_b_c = s2b_b_dir.join("lexer.c");
+    let s2b_b_h = s2b_b_abi.join("lexer.h");
+    run_checked_cmd(
+        Command::new(&s2a_bin_a)
+            .arg("--bootstrap-emit")
+            .arg(&lexer_sn)
+            .arg(&s2a_c)
+            .arg(&s2a_h)
+            .arg(&s2b_a_c)
+            .arg(&s2b_a_h),
+        "stage2a_a --bootstrap-emit",
+    )?;
+    run_checked_cmd(
+        Command::new(&s2a_bin_b)
+            .arg("--bootstrap-emit")
+            .arg(&lexer_sn)
+            .arg(&s2a_c)
+            .arg(&s2a_h)
+            .arg(&s2b_b_c)
+            .arg(&s2b_b_h),
+        "stage2a_b --bootstrap-emit",
+    )?;
+
+    let s2b_bin_a = s2b_a_dir.join(exe_name("stage2b_a"));
+    let s2b_bin_b = s2b_b_dir.join(exe_name("stage2b_b"));
+    compile_with_tc(
+        &tc_a,
+        &s2b_a_abi,
+        &[&s2b_a_c, &driver_c],
+        &s2b_bin_a,
+        "compile stage2b (cc_a)",
+    )?;
+    compile_with_tc(
+        &tc_b,
+        &s2b_b_abi,
+        &[&s2b_b_c, &driver_c],
+        &s2b_bin_b,
+        "compile stage2b (cc_b)",
+    )?;
+
+    let s2c_a_c = s2c_a_dir.join("lexer.c");
+    let s2c_a_h = s2c_a_abi.join("lexer.h");
+    let s2c_b_c = s2c_b_dir.join("lexer.c");
+    let s2c_b_h = s2c_b_abi.join("lexer.h");
+    run_checked_cmd(
+        Command::new(&s2b_bin_a)
+            .arg("--bootstrap-emit")
+            .arg(&lexer_sn)
+            .arg(&s2b_a_c)
+            .arg(&s2b_a_h)
+            .arg(&s2c_a_c)
+            .arg(&s2c_a_h),
+        "stage2b_a --bootstrap-emit",
+    )?;
+    run_checked_cmd(
+        Command::new(&s2b_bin_b)
+            .arg("--bootstrap-emit")
+            .arg(&lexer_sn)
+            .arg(&s2b_b_c)
+            .arg(&s2b_b_h)
+            .arg(&s2c_b_c)
+            .arg(&s2c_b_h),
+        "stage2b_b --bootstrap-emit",
+    )?;
+
+    let hash_file = |p: &Path| -> Result<String, String> {
+        let bytes = fs::read(p).map_err(|e| format!("Failed reading '{}': {e}", p.display()))?;
+        Ok(crate::sha256::sha256_hex(&bytes))
+    };
+    let h_2b_a_c = hash_file(&s2b_a_c)?;
+    let h_2b_b_c = hash_file(&s2b_b_c)?;
+    let h_2c_a_c = hash_file(&s2c_a_c)?;
+    let h_2c_b_c = hash_file(&s2c_b_c)?;
+    if h_2b_a_c != h_2b_b_c || h_2b_a_c != h_2c_a_c || h_2b_a_c != h_2c_b_c {
+        return Err(format!(
+            "Multi-CC DDC C mismatch: 2b_a={h_2b_a_c} 2b_b={h_2b_b_c} 2c_a={h_2c_a_c} 2c_b={h_2c_b_c}"
+        ));
+    }
+    let h_2b_a_h = hash_file(&s2b_a_h)?;
+    let h_2b_b_h = hash_file(&s2b_b_h)?;
+    let h_2c_a_h = hash_file(&s2c_a_h)?;
+    let h_2c_b_h = hash_file(&s2c_b_h)?;
+    if h_2b_a_h != h_2b_b_h || h_2b_a_h != h_2c_a_h || h_2b_a_h != h_2c_b_h {
+        return Err(format!(
+            "Multi-CC DDC H mismatch: 2b_a={h_2b_a_h} 2b_b={h_2b_b_h} 2c_a={h_2c_a_h} 2c_b={h_2c_b_h}"
+        ));
+    }
+
+    let receipt_text = format!(
+        "ddc_schema_version=1\nc_std={}\ncc_a={}\ncc_b={}\ndistinct_compilers={}\nstage0_pruned_loc={}\nstage0_pruned_c_sha256={}\nstage2b_c_sha256={}\nstage2b_h_sha256={}\nstatus=PASS\n",
+        c_std.as_str(),
+        tc_a.bin,
+        tc_b.bin,
+        distinct,
+        stage0_pruned_loc,
+        stage0_pruned_c_sha256,
+        h_2b_a_c,
+        h_2b_a_h,
+    );
+    if let Some(ref rpath) = receipt_abs {
+        if let Some(parent) = rpath.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating '{}': {e}", parent.display()))?;
+        }
+        crate::bench::write_atomic_nofollow(rpath, receipt_text.as_bytes())?;
+    }
+    print!("{receipt_text}");
+    Ok(())
+}
+
 pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
     match parse_args(raw_args)? {
         CompilerAction::Help => {
             print_usage();
             Ok(())
         }
+        CompilerAction::Ddc {
+            cc_a,
+            cc_b,
+            c_std,
+            out_dir,
+            receipt,
+            require_distinct,
+        } => run_ddc(
+            repo_root,
+            cc_a.as_deref(),
+            cc_b.as_deref(),
+            c_std,
+            &out_dir,
+            receipt.as_deref(),
+            require_distinct,
+        ),
         CompilerAction::Build { cc, out_dir } => {
             let seed = repo_root.join("bootstrap/stage0/stage0_min.c");
             let entry = repo_root.join("compiler/srx-sn/src/main.sn");
@@ -338,5 +886,114 @@ mod tests {
         if let Err(msg) = res {
             assert!(msg.contains("stage0_min.c"), "unexpected error: {msg}");
         }
+    }
+
+    #[test]
+    fn parses_compiler_ddc_args_and_rejects_bad_flags() {
+        use crate::cc_driver::CStd;
+        assert_eq!(
+            parse_args(&strs(&["ddc"])),
+            Ok(CompilerAction::Ddc {
+                cc_a: None,
+                cc_b: None,
+                c_std: CStd::C11,
+                out_dir: PathBuf::from("target/ddc"),
+                receipt: None,
+                require_distinct: false,
+            })
+        );
+        assert_eq!(
+            parse_args(&strs(&[
+                "ddc",
+                "--cc-a",
+                "gcc",
+                "--cc-b=clang",
+                "--c-std=c23",
+                "--out",
+                "out/ddc",
+                "--receipt=out/r.txt",
+                "--require-distinct",
+            ])),
+            Ok(CompilerAction::Ddc {
+                cc_a: Some("gcc".to_owned()),
+                cc_b: Some("clang".to_owned()),
+                c_std: CStd::C23,
+                out_dir: PathBuf::from("out/ddc"),
+                receipt: Some(PathBuf::from("out/r.txt")),
+                require_distinct: true,
+            })
+        );
+        assert_eq!(
+            parse_args(&strs(&["ddc", "--help"])),
+            Ok(CompilerAction::Help)
+        );
+        assert!(parse_args(&strs(&["ddc", "--c-std=c++23"])).is_err());
+        assert!(parse_args(&strs(&["ddc", "--cc-a", "gcc", "--cc-a=clang"])).is_err());
+        assert!(parse_args(&strs(&["ddc", "--cc-b", "gcc", "--cc-b=clang"])).is_err());
+        assert!(parse_args(&strs(&["ddc", "--require-distinct", "--require-distinct"])).is_err());
+        assert!(parse_args(&strs(&["ddc", "--receipt", "bad\u{202E}"])).is_err());
+        assert!(parse_args(&strs(&["ddc", "--cc-a", "-bad"])).is_err());
+        let oversized = "a".repeat(super::MAX_TOKEN_BYTES + 1);
+        assert!(parse_args(&strs(&["ddc", "--cc-b", &oversized])).is_err());
+    }
+
+    #[test]
+    fn ddc_rejects_identical_toolchains_when_require_distinct() {
+        assert!(!super::toolchains_are_distinct(
+            "clang",
+            "Apple clang version 21.0.0",
+            "gcc",
+            "Apple clang version 21.0.0",
+        ));
+        assert!(!super::toolchains_are_distinct(
+            "clang",
+            "clang 21.0.0",
+            "clang",
+            "gcc 14.2.0",
+        ));
+        assert!(!super::toolchains_are_distinct(
+            "gcc", "", "clang", "clang 21"
+        ));
+        assert!(super::toolchains_are_distinct(
+            "gcc",
+            "gcc (Ubuntu 13.3.0) 13.3.0",
+            "clang",
+            "Ubuntu clang version 18.1.3",
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compiler_ddc_rejects_symlink_out_and_receipt() -> Result<(), String> {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let dir =
+            std::env::temp_dir().join(format!("sn-xtask-compiler-ddc-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let real_out = dir.join("real_out");
+        let link_out = dir.join("link_out");
+        let dummy = dir.join("dummy");
+        let receipt_link = dir.join("receipt_link.txt");
+        fs::create_dir_all(&real_out).map_err(|e| e.to_string())?;
+        fs::write(&dummy, b"x").map_err(|e| e.to_string())?;
+        symlink(&real_out, &link_out).map_err(|e| e.to_string())?;
+        symlink(&dummy, &receipt_link).map_err(|e| e.to_string())?;
+
+        let out_str = link_out.display().to_string();
+        assert!(run(&dir, &strs(&["ddc", "--out", &out_str])).is_err());
+
+        let valid_out = dir.join("valid_out").display().to_string();
+        let rec_str = receipt_link.display().to_string();
+        assert!(
+            run(
+                &dir,
+                &strs(&["ddc", "--out", &valid_out, "--receipt", &rec_str])
+            )
+            .is_err()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

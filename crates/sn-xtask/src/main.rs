@@ -525,6 +525,12 @@ fn print_usage() {
     println!("  compiler build [--cc <cc>] [--out <dir>]");
     println!("                          Build stage0_min.c with ISO C23 and emit stage2a.c");
     println!(
+        "  compiler ddc [--cc-a <cc>] [--cc-b <cc>] [--c-std <c11|c23>] [--out <dir>] [--receipt <path>] [--require-distinct]"
+    );
+    println!(
+        "                          Verify dual-CC Stage 0 seed and Stage 2a->2b==2c SHA-256 DDC"
+    );
+    println!(
         "  site check              Verify sn-site dual-target static builds (website and gh-pages)"
     );
     println!(

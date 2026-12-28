@@ -558,7 +558,7 @@ fn check_safe_ancestors_nofollow(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn sanitize_stderr_snippet(raw: &[u8]) -> String {
+pub(crate) fn sanitize_stderr_snippet(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw);
     let trimmed = text.trim();
     let mut end = trimmed.len().min(MAX_STDERR_SNIPPET_BYTES);
@@ -677,7 +677,7 @@ fn write_regular_bytes_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String>
     crate::bench::write_atomic_nofollow(path, bytes)
 }
 
-fn resolve_srx_sn_for_probe(repo_root: &Path) -> Result<PathBuf, String> {
+pub(crate) fn resolve_srx_sn_for_probe(repo_root: &Path) -> Result<PathBuf, String> {
     if let Some(env_bin) = std::env::var_os("SRX_SN_BIN") {
         return validate_env_bin_path(&env_bin, "SRX_SN_BIN");
     }
