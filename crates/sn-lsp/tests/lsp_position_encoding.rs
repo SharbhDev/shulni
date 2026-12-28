@@ -910,3 +910,109 @@ fn on_type_formatting_brace_follows_negotiated_position_encoding() -> Result<(),
     }
     Ok(())
 }
+
+#[test]
+fn resolve_providers_preserve_utf16_and_utf8_positions() -> Result<(), String> {
+    let src = "const _S: Str = \"é😀\"; pub fn go() -> U32 ! {} { 1 }\n";
+    let uri = "file:///tmp/sn-lsp-resolve-pos.sn";
+    // `const _S: Str = "` (17) + `é` (1/2) + `😀` (2/4) + `"; pub fn ` (10) = 30/33.
+    // End of line: `const _S: Str = "` (17) + `é` (1/2) + `😀` (2/4) + `"; pub fn go() -> U32 ! {} { 1 }` (32) = 52/55.
+    for (offered, expected_enc, expected_fn_col, expected_hint_col) in [
+        (&[][..], "utf-16", 30, 52),
+        (&["utf-8"][..], "utf-8", 33, 55),
+    ] {
+        let mut server = LspServer::new(TargetProfile::HostOsSlab);
+        assert_eq!(start(&mut server, offered)?.as_deref(), Some(expected_enc));
+        send(
+            &mut server,
+            &Json::obj([
+                ("jsonrpc", Json::s("2.0")),
+                ("method", Json::s("textDocument/didOpen")),
+                (
+                    "params",
+                    Json::obj([(
+                        "textDocument",
+                        Json::obj([
+                            ("uri", Json::s(uri)),
+                            ("version", Json::Number(1)),
+                            ("text", Json::s(src)),
+                        ]),
+                    )]),
+                ),
+            ]),
+        )?;
+        let hints = send(
+            &mut server,
+            &request(
+                2,
+                "textDocument/inlayHint",
+                Json::obj([("textDocument", Json::obj([("uri", Json::s(uri))]))]),
+            ),
+        )?;
+        let hint = hints[0]
+            .get("result")
+            .and_then(Json::as_array)
+            .and_then(|a| a.first())
+            .ok_or("missing inlayHint")?;
+        let hint_res = send(&mut server, &request(3, "inlayHint/resolve", hint.clone()))?;
+        assert_eq!(
+            hint_res[0]
+                .get("result")
+                .and_then(|r| r.get("position"))
+                .and_then(|p| p.get("character"))
+                .and_then(Json::as_i64),
+            Some(expected_hint_col)
+        );
+        assert!(
+            hint_res[0]
+                .get("result")
+                .and_then(|r| r.get("tooltip"))
+                .and_then(|t| t.get("value"))
+                .and_then(Json::as_str)
+                .is_some_and(|v| v.contains("fn go"))
+        );
+
+        let lenses = send(
+            &mut server,
+            &request(
+                4,
+                "textDocument/codeLens",
+                Json::obj([("textDocument", Json::obj([("uri", Json::s(uri))]))]),
+            ),
+        )?;
+        let lens = lenses[0]
+            .get("result")
+            .and_then(Json::as_array)
+            .and_then(|a| a.first())
+            .ok_or("missing codeLens")?;
+        let stripped = match lens.clone() {
+            Json::Object(mut m) => {
+                m.remove("command");
+                Json::Object(m)
+            }
+            other => other,
+        };
+        let lens_res = send(&mut server, &request(5, "codeLens/resolve", stripped))?;
+        assert_eq!(
+            lens_res[0]
+                .get("result")
+                .and_then(|r| r.get("range"))
+                .and_then(|rg| rg.get("start"))
+                .and_then(|s| s.get("character"))
+                .and_then(Json::as_i64),
+            Some(expected_fn_col)
+        );
+        assert_eq!(
+            lens_res[0]
+                .get("result")
+                .and_then(|r| r.get("command"))
+                .and_then(|c| c.get("arguments"))
+                .and_then(Json::as_array)
+                .and_then(|a| a.get(1))
+                .and_then(|p| p.get("character"))
+                .and_then(Json::as_i64),
+            Some(expected_fn_col)
+        );
+    }
+    Ok(())
+}

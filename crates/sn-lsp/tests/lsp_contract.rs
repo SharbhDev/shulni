@@ -6,6 +6,7 @@ use sn_lsp::transport;
 use srx_sn::frontend;
 use srx_sn::guide;
 use srx_sn::ir::TargetProfile;
+use std::fs;
 use std::io::{BufReader, Cursor, Write};
 use std::process::{Command, Stdio};
 
@@ -143,14 +144,28 @@ fn lsp_lifecycle_initialize_diagnostics_hover_symbols_definition_formatting_and_
         caps.get("documentLinkProvider")
             .and_then(|d| d.get("resolveProvider"))
             .and_then(Json::as_bool),
-        Some(false)
+        Some(true)
     );
     assert_eq!(
         caps.get("codeLensProvider")
             .and_then(|c| c.get("resolveProvider"))
             .and_then(Json::as_bool),
-        Some(false)
+        Some(true)
     );
+    let file_ops = caps
+        .get("workspace")
+        .and_then(|w| w.get("fileOperations"))
+        .ok_or("missing workspace.fileOperations capability")?;
+    for key in ["didCreate", "didRename", "didDelete"] {
+        assert!(
+            file_ops
+                .get(key)
+                .and_then(|v| v.get("filters"))
+                .and_then(Json::as_array)
+                .is_some_and(|a| !a.is_empty()),
+            "missing workspace.fileOperations.{key}.filters"
+        );
+    }
     assert_eq!(
         caps.get("linkedEditingRangeProvider")
             .and_then(Json::as_bool),
@@ -755,7 +770,9 @@ fn lsp_semantic_tokens_and_effect_contract_inlay_hints() -> Result<(), String> {
         .and_then(|r| r.get("capabilities"))
         .ok_or("missing capabilities")?;
     assert_eq!(
-        caps.get("inlayHintProvider").and_then(Json::as_bool),
+        caps.get("inlayHintProvider")
+            .and_then(|p| p.get("resolveProvider"))
+            .and_then(Json::as_bool),
         Some(true)
     );
     assert!(caps.get("semanticTokensProvider").is_some());
@@ -5717,5 +5734,445 @@ fn execute_command_runs_organize_imports_format_and_rejects_unknown() -> Result<
             .and_then(Json::as_i64),
         Some(-32602)
     );
+    Ok(())
+}
+
+fn temp_test_dir(label: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    std::env::temp_dir().join(format!("sn-lsp-{label}-{}-{nanos}", std::process::id()))
+}
+
+#[test]
+fn inlay_hint_code_lens_and_document_link_resolve_end_to_end() -> Result<(), String> {
+    let dir = temp_test_dir("resolve-providers");
+    let pkg_dir = dir.join("pkg");
+    let src_dir = pkg_dir.join("src");
+    let _ = fs::create_dir_all(&src_dir);
+    let _ = fs::write(
+        pkg_dir.join("sn.toml"),
+        "[package]\nname = \"resolve-demo\"\nversion = \"0.1.0\"\n",
+    );
+    let math_path = src_dir.join("math.sn");
+    let main_path = src_dir.join("main.sn");
+    let caller_path = src_dir.join("caller.sn");
+    let math_src = "\
+pub struct Vec2 {
+    x: U32,
+}
+pub fn add_one(x: U32) -> U32 ! {} {
+    x + 1
+}
+fn helper(x: U32) -> U32 ! {} {
+    x
+}
+";
+    let main_src = "\
+use math::add_one
+
+@crypto_leaf
+pub fn seal_key(k: U32) -> U32 ! {} requires k > 0 {
+    add_one(k)
+}
+";
+    let caller_src = "\
+use math::add_one
+pub fn invoke(v: U32) -> U32 ! {} {
+    add_one(v)
+}
+";
+    let _ = fs::write(&math_path, math_src);
+    let _ = fs::write(&main_path, main_src);
+    let math_uri = format!("file://{}", math_path.display());
+    let main_uri = format!("file://{}", main_path.display());
+    let caller_uri = format!("file://{}", caller_path.display());
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        (
+            "params",
+            Json::obj([
+                ("rootUri", Json::s(format!("file://{}", pkg_dir.display()))),
+                ("capabilities", Json::obj([])),
+            ]),
+        ),
+    ])));
+    for (uri, text) in [(&math_uri, math_src), (&main_uri, main_src)] {
+        server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("method", Json::s("textDocument/didOpen")),
+            (
+                "params",
+                Json::obj([(
+                    "textDocument",
+                    Json::obj([
+                        ("uri", Json::s(uri)),
+                        ("version", Json::Number(1)),
+                        ("text", Json::s(text)),
+                    ]),
+                )]),
+            ),
+        ])));
+    }
+
+    // 1. inlayHint/resolve attaches markdown tooltip with signature and @crypto_leaf note.
+    let hints_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(2)),
+            ("method", Json::s("textDocument/inlayHint")),
+            (
+                "params",
+                Json::obj([("textDocument", Json::obj([("uri", Json::s(&main_uri))]))]),
+            ),
+        ])))[0],
+    )?;
+    let hint = hints_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .ok_or("missing inlayHint")?;
+    assert_eq!(
+        hint.get("data")
+            .and_then(|d| d.get("name"))
+            .and_then(Json::as_str),
+        Some("seal_key")
+    );
+    let hint_resolved = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(3)),
+            ("method", Json::s("inlayHint/resolve")),
+            ("params", hint.clone()),
+        ])))[0],
+    )?;
+    let tooltip_md = hint_resolved
+        .get("result")
+        .and_then(|r| r.get("tooltip"))
+        .and_then(|t| t.get("value"))
+        .and_then(Json::as_str)
+        .ok_or("missing resolved inlayHint tooltip")?;
+    assert!(tooltip_md.contains("fn seal_key"), "got: {tooltip_md}");
+    assert!(
+        tooltip_md.contains("Backend Tier 1 ISO C11"),
+        "expected @crypto_leaf note, got: {tooltip_md}"
+    );
+
+    // 2. documentLink/resolve restores target URI and reports exported pub item count.
+    let links_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(4)),
+            ("method", Json::s("textDocument/documentLink")),
+            (
+                "params",
+                Json::obj([("textDocument", Json::obj([("uri", Json::s(&main_uri))]))]),
+            ),
+        ])))[0],
+    )?;
+    let link = links_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .ok_or("missing documentLink")?;
+    assert_eq!(
+        link.get("data")
+            .and_then(|d| d.get("module"))
+            .and_then(Json::as_str),
+        Some("math::add_one")
+    );
+    let stripped_link = match link.clone() {
+        Json::Object(mut m) => {
+            m.remove("target");
+            m.remove("tooltip");
+            Json::Object(m)
+        }
+        other => other,
+    };
+    let link_resolved = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(5)),
+            ("method", Json::s("documentLink/resolve")),
+            ("params", stripped_link),
+        ])))[0],
+    )?;
+    assert_eq!(
+        link_resolved
+            .get("result")
+            .and_then(|r| r.get("target"))
+            .and_then(Json::as_str),
+        Some(math_uri.as_str())
+    );
+    let link_tip = link_resolved
+        .get("result")
+        .and_then(|r| r.get("tooltip"))
+        .and_then(Json::as_str)
+        .ok_or("missing resolved documentLink tooltip")?;
+    assert!(
+        link_tip.contains("math.sn (2 pub items)"),
+        "expected 2 pub items tooltip, got: {link_tip}"
+    );
+
+    // 3. codeLens/resolve recomputes fresh caller count after stripping command and opening caller.
+    let lens_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(6)),
+            ("method", Json::s("textDocument/codeLens")),
+            (
+                "params",
+                Json::obj([("textDocument", Json::obj([("uri", Json::s(&math_uri))]))]),
+            ),
+        ])))[0],
+    )?;
+    let add_one_lens = lens_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .and_then(|a| {
+            a.iter().find(|item| {
+                item.get("data")
+                    .and_then(|d| d.get("name"))
+                    .and_then(Json::as_str)
+                    == Some("add_one")
+            })
+        })
+        .ok_or("missing add_one codeLens")?;
+    assert_eq!(
+        add_one_lens
+            .get("command")
+            .and_then(|c| c.get("title"))
+            .and_then(Json::as_str),
+        Some("1 caller")
+    );
+    server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(&caller_uri)),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(caller_src)),
+                ]),
+            )]),
+        ),
+    ])));
+    let stripped_lens = match add_one_lens.clone() {
+        Json::Object(mut m) => {
+            m.remove("command");
+            Json::Object(m)
+        }
+        other => other,
+    };
+    let lens_resolved = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(7)),
+            ("method", Json::s("codeLens/resolve")),
+            ("params", stripped_lens),
+        ])))[0],
+    )?;
+    assert_eq!(
+        lens_resolved
+            .get("result")
+            .and_then(|r| r.get("command"))
+            .and_then(|c| c.get("title"))
+            .and_then(Json::as_str),
+        Some("2 callers")
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn workspace_file_operations_sync_open_docs_and_diagnostics() -> Result<(), String> {
+    let dir = temp_test_dir("file-ops");
+    let pkg_dir = dir.join("pkg");
+    let src_dir = pkg_dir.join("src");
+    let _ = fs::create_dir_all(&src_dir);
+    let _ = fs::write(
+        pkg_dir.join("sn.toml"),
+        "[package]\nname = \"fileops_demo\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n",
+    );
+    let lib_path = src_dir.join("helper.sn");
+    let moved_path = src_dir.join("helper_v2.sn");
+    let main_path = src_dir.join("main.sn");
+    let lib_src = "pub fn double(x: U32) -> U32 ! {} { x + x }\n";
+    let main_src = "use helper::double\npub fn run(x: U32) -> U32 ! {} { double(x) }\n";
+    let _ = fs::write(&main_path, main_src);
+
+    let lib_uri = format!("file://{}", lib_path.display());
+    let moved_uri = format!("file://{}", moved_path.display());
+    let main_uri = format!("file://{}", main_path.display());
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        (
+            "params",
+            Json::obj([
+                ("rootUri", Json::s(format!("file://{}", pkg_dir.display()))),
+                ("capabilities", Json::obj([])),
+            ]),
+        ),
+    ])));
+    let open_out = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(&main_uri)),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(main_src)),
+                ]),
+            )]),
+        ),
+    ])));
+    let init_diags = json::parse_json(&open_out[0])?;
+    let init_diag_count = init_diags
+        .get("params")
+        .and_then(|p| p.get("diagnostics"))
+        .and_then(Json::as_array)
+        .map(<[_]>::len)
+        .unwrap_or(0);
+    assert!(
+        init_diag_count > 0,
+        "expected missing import diagnostic, got: {init_diags:?}"
+    );
+
+    // 1. didCreateFiles triggers sibling refresh and clears the missing-import error.
+    let _ = fs::write(&lib_path, lib_src);
+    let created_out = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("workspace/didCreateFiles")),
+        (
+            "params",
+            Json::obj([(
+                "files",
+                Json::Array(vec![Json::obj([("uri", Json::s(&lib_uri))])]),
+            )]),
+        ),
+    ])));
+    assert!(!created_out.is_empty());
+    let after_create = json::parse_json(&created_out[0])?;
+    assert_eq!(
+        after_create
+            .get("params")
+            .and_then(|p| p.get("uri"))
+            .and_then(Json::as_str),
+        Some(main_uri.as_str())
+    );
+    assert_eq!(
+        after_create
+            .get("params")
+            .and_then(|p| p.get("diagnostics"))
+            .and_then(Json::as_array)
+            .map(<[_]>::len),
+        Some(0)
+    );
+
+    // 2. Open helper.sn, then didRenameFiles moves buffer to helper_v2.sn.
+    server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(&lib_uri)),
+                    ("version", Json::Number(3)),
+                    ("text", Json::s(lib_src)),
+                ]),
+            )]),
+        ),
+    ])));
+    let _ = fs::remove_file(&lib_path);
+    let _ = fs::write(&moved_path, lib_src);
+    let renamed_out = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("workspace/didRenameFiles")),
+        (
+            "params",
+            Json::obj([(
+                "files",
+                Json::Array(vec![Json::obj([
+                    ("oldUri", Json::s(&lib_uri)),
+                    ("newUri", Json::s(&moved_uri)),
+                ])]),
+            )]),
+        ),
+    ])));
+    let mut saw_cleared_old = false;
+    let mut saw_new_uri = false;
+    let mut saw_main_refreshed = false;
+    for msg in &renamed_out {
+        let parsed = json::parse_json(msg)?;
+        let uri = parsed
+            .get("params")
+            .and_then(|p| p.get("uri"))
+            .and_then(Json::as_str);
+        let diags = parsed
+            .get("params")
+            .and_then(|p| p.get("diagnostics"))
+            .and_then(Json::as_array);
+        if uri == Some(lib_uri.as_str()) && diags.map(<[_]>::len) == Some(0) {
+            saw_cleared_old = true;
+        }
+        if uri == Some(moved_uri.as_str()) {
+            saw_new_uri = true;
+        }
+        if uri == Some(main_uri.as_str()) {
+            saw_main_refreshed = true;
+        }
+    }
+    assert!(saw_cleared_old, "expected oldUri diagnostics cleared");
+    assert!(saw_new_uri, "expected newUri diagnostics published");
+    assert!(saw_main_refreshed, "expected sibling main.sn refreshed");
+
+    // 3. didDeleteFiles removes moved doc and clears its diagnostics.
+    let deleted_out = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("workspace/didDeleteFiles")),
+        (
+            "params",
+            Json::obj([(
+                "files",
+                Json::Array(vec![Json::obj([("uri", Json::s(&moved_uri))])]),
+            )]),
+        ),
+    ])));
+    assert!(
+        deleted_out.iter().any(|m| {
+            json::parse_json(m).ok().is_some_and(|p| {
+                p.get("params")
+                    .and_then(|q| q.get("uri"))
+                    .and_then(Json::as_str)
+                    == Some(moved_uri.as_str())
+                    && p.get("params")
+                        .and_then(|q| q.get("diagnostics"))
+                        .and_then(Json::as_array)
+                        .map(<[_]>::len)
+                        == Some(0)
+            })
+        }),
+        "expected deleted URI diagnostics cleared"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

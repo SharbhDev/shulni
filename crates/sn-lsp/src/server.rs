@@ -19,6 +19,9 @@ pub const MAX_DOCUMENT_BYTES: usize = transport::MAX_LSP_MESSAGE_BYTES;
 /// Maximum watched-file change events processed in one `workspace/didChangeWatchedFiles` notification.
 pub const MAX_WATCHED_FILE_CHANGES: usize = 256;
 
+/// Maximum file operation entries processed in one `workspace/did{Create,Rename,Delete}Files` notification.
+pub const MAX_FILE_OPERATIONS: usize = 128;
+
 /// Maximum `previousResultIds` entries processed in one `workspace/diagnostic` request.
 pub const MAX_WORKSPACE_DIAGNOSTIC_PREVIOUS_IDS: usize = 512;
 
@@ -65,6 +68,43 @@ fn is_valid_lsp_uri(uri: &str) -> bool {
 
 fn is_valid_config_path(raw: &str) -> bool {
     !raw.is_empty() && raw.len() <= MAX_URI_BYTES && !raw.chars().any(is_invisible_or_control)
+}
+
+fn file_operation_registration() -> Json {
+    Json::obj([(
+        "filters",
+        Json::Array(vec![Json::obj([
+            ("scheme", Json::s("file")),
+            ("pattern", Json::obj([("glob", Json::s("**/*.{sn,toml}"))])),
+        ])]),
+    )])
+}
+
+fn record_affected_uri(
+    uri: &str,
+    changed_paths: &mut BTreeSet<PathBuf>,
+    affected_manifests: &mut BTreeSet<PathBuf>,
+    any_manifest_changed: &mut bool,
+) -> bool {
+    if !is_valid_lsp_uri(uri) {
+        return false;
+    }
+    let raw_path = analysis::uri_to_path(uri);
+    let path = Path::new(&raw_path);
+    let is_manifest = path.file_name().and_then(|n| n.to_str()) == Some("sn.toml");
+    let is_sn = raw_path.ends_with(".sn");
+    if !is_sn && !is_manifest {
+        return false;
+    }
+    let norm = workspace::normalize_path(path);
+    if is_manifest {
+        *any_manifest_changed = true;
+        affected_manifests.insert(norm.clone());
+    } else if let Some(m) = workspace::find_package_manifest(&norm) {
+        affected_manifests.insert(workspace::normalize_path(&m));
+    }
+    changed_paths.insert(norm);
+    true
 }
 
 /// In-memory and stdio-capable Shulni LSP server.
@@ -254,6 +294,46 @@ impl LspServer {
                 analysis::diagnostics_json(&state),
             ));
             self.docs.insert(sib_uri, state);
+        }
+        out
+    }
+
+    fn refresh_affected_open_docs(
+        &mut self,
+        changed_paths: &BTreeSet<PathBuf>,
+        affected_manifests: &BTreeSet<PathBuf>,
+        any_manifest_changed: bool,
+        skip_uris: &BTreeSet<String>,
+    ) -> Vec<String> {
+        let to_refresh: Vec<(String, i64, String)> = self
+            .docs
+            .iter()
+            .filter_map(|(u, d)| {
+                if skip_uris.contains(u) {
+                    return None;
+                }
+                let dp = workspace::normalize_path(Path::new(&d.path));
+                let in_changed = changed_paths.contains(&dp);
+                let in_manifest = workspace::find_package_manifest(&dp)
+                    .is_some_and(|m| affected_manifests.contains(&workspace::normalize_path(&m)));
+                let fallback_all = affected_manifests.is_empty() && any_manifest_changed;
+                if in_changed || in_manifest || fallback_all {
+                    Some((u.clone(), d.version, d.text.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let overlays = self.open_overlays();
+        let mut out = Vec::with_capacity(to_refresh.len());
+        for (u, version, text) in to_refresh {
+            let state = self.analyze_with_overlays(&u, version, text, &overlays);
+            out.push(publish_diagnostics(
+                &u,
+                Some(version),
+                analysis::diagnostics_json(&state),
+            ));
+            self.docs.insert(u, state);
         }
         out
     }
@@ -473,13 +553,16 @@ impl LspServer {
                             ),
                             (
                                 "documentLinkProvider",
-                                Json::obj([("resolveProvider", Json::Bool(false))]),
+                                Json::obj([("resolveProvider", Json::Bool(true))]),
                             ),
                             (
                                 "codeLensProvider",
-                                Json::obj([("resolveProvider", Json::Bool(false))]),
+                                Json::obj([("resolveProvider", Json::Bool(true))]),
                             ),
-                            ("inlayHintProvider", Json::Bool(true)),
+                            (
+                                "inlayHintProvider",
+                                Json::obj([("resolveProvider", Json::Bool(true))]),
+                            ),
                             (
                                 "signatureHelpProvider",
                                 Json::obj([(
@@ -534,13 +617,23 @@ impl LspServer {
                             ),
                             (
                                 "workspace",
-                                Json::obj([(
-                                    "workspaceFolders",
-                                    Json::obj([
-                                        ("supported", Json::Bool(true)),
-                                        ("changeNotifications", Json::Bool(true)),
-                                    ]),
-                                )]),
+                                Json::obj([
+                                    (
+                                        "workspaceFolders",
+                                        Json::obj([
+                                            ("supported", Json::Bool(true)),
+                                            ("changeNotifications", Json::Bool(true)),
+                                        ]),
+                                    ),
+                                    (
+                                        "fileOperations",
+                                        Json::obj([
+                                            ("didCreate", file_operation_registration()),
+                                            ("didRename", file_operation_registration()),
+                                            ("didDelete", file_operation_registration()),
+                                        ]),
+                                    ),
+                                ]),
                             ),
                         ]),
                     ),
@@ -1282,63 +1375,181 @@ impl LspServer {
                     .and_then(Json::as_array)
                 {
                     for ev in changes.iter().take(MAX_WATCHED_FILE_CHANGES) {
-                        let Some(uri) = ev.get("uri").and_then(Json::as_str) else {
-                            continue;
-                        };
-                        if !is_valid_lsp_uri(uri) {
-                            continue;
+                        if let Some(uri) = ev.get("uri").and_then(Json::as_str) {
+                            record_affected_uri(
+                                uri,
+                                &mut changed_paths,
+                                &mut affected_manifests,
+                                &mut any_manifest_changed,
+                            );
                         }
-                        let raw_path = analysis::uri_to_path(uri);
-                        let path = Path::new(&raw_path);
-                        let is_manifest =
-                            path.file_name().and_then(|n| n.to_str()) == Some("sn.toml");
-                        let is_sn = raw_path.ends_with(".sn");
-                        if !is_sn && !is_manifest {
-                            continue;
-                        }
-                        let norm = workspace::normalize_path(path);
-                        if is_manifest {
-                            any_manifest_changed = true;
-                            affected_manifests.insert(norm.clone());
-                        } else if let Some(m) = workspace::find_package_manifest(&norm) {
-                            affected_manifests.insert(workspace::normalize_path(&m));
-                        }
-                        changed_paths.insert(norm);
                     }
                 }
                 if changed_paths.is_empty() {
                     return Vec::new();
                 }
                 self.watched_generation = self.watched_generation.saturating_add(1);
-                let to_refresh: Vec<(String, i64, String)> = self
-                    .docs
-                    .iter()
-                    .filter_map(|(u, d)| {
-                        let dp = workspace::normalize_path(Path::new(&d.path));
-                        let in_changed = changed_paths.contains(&dp);
-                        let in_manifest = workspace::find_package_manifest(&dp).is_some_and(|m| {
-                            affected_manifests.contains(&workspace::normalize_path(&m))
-                        });
-                        let fallback_all = affected_manifests.is_empty() && any_manifest_changed;
-                        if in_changed || in_manifest || fallback_all {
-                            Some((u.clone(), d.version, d.text.clone()))
-                        } else {
-                            None
+                let empty_skip = BTreeSet::new();
+                self.refresh_affected_open_docs(
+                    &changed_paths,
+                    &affected_manifests,
+                    any_manifest_changed,
+                    &empty_skip,
+                )
+            }
+            "workspace/didCreateFiles" => {
+                let mut changed_paths: BTreeSet<PathBuf> = BTreeSet::new();
+                let mut affected_manifests: BTreeSet<PathBuf> = BTreeSet::new();
+                let mut any_manifest_changed = false;
+                if let Some(files) = params.and_then(|p| p.get("files")).and_then(Json::as_array) {
+                    for entry in files.iter().take(MAX_FILE_OPERATIONS) {
+                        if let Some(uri) = entry.get("uri").and_then(Json::as_str) {
+                            record_affected_uri(
+                                uri,
+                                &mut changed_paths,
+                                &mut affected_manifests,
+                                &mut any_manifest_changed,
+                            );
                         }
-                    })
-                    .collect();
-                let overlays = self.open_overlays();
-                let mut out = Vec::new();
-                for (u, version, text) in to_refresh {
-                    let state = self.analyze_with_overlays(&u, version, text, &overlays);
-                    out.push(publish_diagnostics(
-                        &u,
-                        Some(version),
-                        analysis::diagnostics_json(&state),
-                    ));
-                    self.docs.insert(u, state);
+                    }
                 }
+                if changed_paths.is_empty() {
+                    return Vec::new();
+                }
+                self.watched_generation = self.watched_generation.saturating_add(1);
+                let empty_skip = BTreeSet::new();
+                self.refresh_affected_open_docs(
+                    &changed_paths,
+                    &affected_manifests,
+                    any_manifest_changed,
+                    &empty_skip,
+                )
+            }
+            "workspace/didDeleteFiles" => {
+                let mut changed_paths: BTreeSet<PathBuf> = BTreeSet::new();
+                let mut affected_manifests: BTreeSet<PathBuf> = BTreeSet::new();
+                let mut any_manifest_changed = false;
+                let mut out = Vec::new();
+                if let Some(files) = params.and_then(|p| p.get("files")).and_then(Json::as_array) {
+                    for entry in files.iter().take(MAX_FILE_OPERATIONS) {
+                        let Some(uri) = entry.get("uri").and_then(Json::as_str) else {
+                            continue;
+                        };
+                        if !record_affected_uri(
+                            uri,
+                            &mut changed_paths,
+                            &mut affected_manifests,
+                            &mut any_manifest_changed,
+                        ) {
+                            continue;
+                        }
+                        if analysis::uri_to_path(uri).ends_with(".sn")
+                            && self.docs.remove(uri).is_some()
+                        {
+                            self.semantic_token_cache.remove(uri);
+                            out.push(publish_diagnostics(uri, None, Json::Array(Vec::new())));
+                        }
+                    }
+                }
+                if changed_paths.is_empty() && out.is_empty() {
+                    return Vec::new();
+                }
+                self.watched_generation = self.watched_generation.saturating_add(1);
+                let empty_skip = BTreeSet::new();
+                out.extend(self.refresh_affected_open_docs(
+                    &changed_paths,
+                    &affected_manifests,
+                    any_manifest_changed,
+                    &empty_skip,
+                ));
                 out
+            }
+            "workspace/didRenameFiles" => {
+                let mut changed_paths: BTreeSet<PathBuf> = BTreeSet::new();
+                let mut affected_manifests: BTreeSet<PathBuf> = BTreeSet::new();
+                let mut any_manifest_changed = false;
+                let mut moved_docs: Vec<(String, i64, String)> = Vec::new();
+                let mut out = Vec::new();
+                if let Some(files) = params.and_then(|p| p.get("files")).and_then(Json::as_array) {
+                    for entry in files.iter().take(MAX_FILE_OPERATIONS) {
+                        let (Some(old_uri), Some(new_uri)) = (
+                            entry.get("oldUri").and_then(Json::as_str),
+                            entry.get("newUri").and_then(Json::as_str),
+                        ) else {
+                            continue;
+                        };
+                        if !is_valid_lsp_uri(old_uri) || !is_valid_lsp_uri(new_uri) {
+                            continue;
+                        }
+                        let old_hit = record_affected_uri(
+                            old_uri,
+                            &mut changed_paths,
+                            &mut affected_manifests,
+                            &mut any_manifest_changed,
+                        );
+                        let new_hit = record_affected_uri(
+                            new_uri,
+                            &mut changed_paths,
+                            &mut affected_manifests,
+                            &mut any_manifest_changed,
+                        );
+                        if !old_hit && !new_hit {
+                            continue;
+                        }
+                        if let Some(old_doc) = self.docs.remove(old_uri) {
+                            self.semantic_token_cache.remove(old_uri);
+                            out.push(publish_diagnostics(old_uri, None, Json::Array(Vec::new())));
+                            if analysis::uri_to_path(new_uri).ends_with(".sn")
+                                && !self.docs.contains_key(new_uri)
+                                && self.docs.len() + moved_docs.len() < MAX_OPEN_DOCUMENTS
+                                && !moved_docs.iter().any(|(u, _, _)| u == new_uri)
+                            {
+                                moved_docs.push((
+                                    new_uri.to_owned(),
+                                    old_doc.version,
+                                    old_doc.text,
+                                ));
+                            }
+                        }
+                    }
+                }
+                if changed_paths.is_empty() && out.is_empty() {
+                    return Vec::new();
+                }
+                let mut skip_uris = BTreeSet::new();
+                if !moved_docs.is_empty() {
+                    let mut overlays = self.open_overlays();
+                    for (new_uri, _, text) in &moved_docs {
+                        let new_path =
+                            workspace::normalize_path(Path::new(&analysis::uri_to_path(new_uri)));
+                        overlays.insert(new_path, text.clone());
+                    }
+                    for (new_uri, version, text) in moved_docs {
+                        let state = self.analyze_with_overlays(&new_uri, version, text, &overlays);
+                        out.push(publish_diagnostics(
+                            &new_uri,
+                            Some(version),
+                            analysis::diagnostics_json(&state),
+                        ));
+                        self.docs.insert(new_uri.clone(), state);
+                        skip_uris.insert(new_uri);
+                    }
+                }
+                self.watched_generation = self.watched_generation.saturating_add(1);
+                out.extend(self.refresh_affected_open_docs(
+                    &changed_paths,
+                    &affected_manifests,
+                    any_manifest_changed,
+                    &skip_uris,
+                ));
+                out
+            }
+            "inlayHint/resolve" => {
+                let scope = self.workspace_scope();
+                let res = params
+                    .map(|p| analysis::resolve_inlay_hint_in_scope_json(p, scope))
+                    .unwrap_or(Json::Null);
+                reply_ok(id, res)
             }
             "textDocument/documentLink" => {
                 let scope = self.workspace_scope();
@@ -1348,12 +1559,26 @@ impl LspServer {
                     .unwrap_or_else(|| Json::Array(Vec::new()));
                 reply_ok(id, res)
             }
+            "documentLink/resolve" => {
+                let scope = self.workspace_scope();
+                let res = params
+                    .map(|p| analysis::resolve_document_link_in_scope_json(p, scope))
+                    .unwrap_or(Json::Null);
+                reply_ok(id, res)
+            }
             "textDocument/codeLens" => {
                 let scope = self.workspace_scope();
                 let res = extract_uri(params)
                     .and_then(|u| self.docs.get(u))
                     .map(|d| analysis::code_lens_in_scope_json(d, scope))
                     .unwrap_or_else(|| Json::Array(Vec::new()));
+                reply_ok(id, res)
+            }
+            "codeLens/resolve" => {
+                let scope = self.workspace_scope();
+                let res = params
+                    .map(|p| analysis::resolve_code_lens_in_scope_json(p, scope))
+                    .unwrap_or(Json::Null);
                 reply_ok(id, res)
             }
             "textDocument/prepareCallHierarchy" => {

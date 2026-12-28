@@ -663,3 +663,85 @@ fn on_type_formatting_and_code_action_only_enforce_caps() -> Result<(), String> 
     );
     Ok(())
 }
+
+#[test]
+fn resolve_providers_and_file_operations_enforce_caps_and_uri_hygiene() -> Result<(), String> {
+    use sn_lsp::analysis::MAX_RESOLVE_IDENTIFIER_BYTES;
+    use sn_lsp::server::MAX_FILE_OPERATIONS;
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let oversized = "a".repeat(MAX_RESOLVE_IDENTIFIER_BYTES + 16);
+    for method in [
+        "inlayHint/resolve",
+        "codeLens/resolve",
+        "documentLink/resolve",
+    ] {
+        let non_obj = json::parse_json(
+            &server.handle_message(&json::to_json_string(&request(1, method, Json::Null)))[0],
+        )?;
+        assert_eq!(non_obj.get("result"), Some(&Json::Null));
+
+        let payload = Json::obj([(
+            "data",
+            Json::obj([
+                ("uri", Json::s("file:///tmp/missing.sn")),
+                ("name", Json::s(&oversized)),
+                ("module", Json::s(&oversized)),
+                ("kind", Json::s("callers")),
+            ]),
+        )]);
+        let resp = json::parse_json(
+            &server.handle_message(&json::to_json_string(&request(2, method, payload)))[0],
+        )?;
+        let res = resp.get("result").ok_or("missing resolve result")?;
+        assert!(res.get("tooltip").is_none());
+        assert!(res.get("command").is_none());
+        assert!(res.get("target").is_none());
+    }
+
+    let create_files: Vec<Json> = (0..(MAX_FILE_OPERATIONS + 20))
+        .map(|i| Json::obj([("uri", Json::s(format!("file:///tmp/f_{i}.sn")))]))
+        .collect();
+    assert!(
+        server
+            .handle_message(&json::to_json_string(&notification(
+                "workspace/didCreateFiles",
+                Json::obj([("files", Json::Array(create_files))]),
+            )))
+            .is_empty()
+    );
+
+    let rename_files: Vec<Json> = (0..(MAX_FILE_OPERATIONS + 20))
+        .map(|i| {
+            Json::obj([
+                ("oldUri", Json::s(format!("file:///tmp/old_{i}.sn"))),
+                ("newUri", Json::s(format!("file:///tmp/new_{i}.sn"))),
+            ])
+        })
+        .collect();
+    assert!(
+        server
+            .handle_message(&json::to_json_string(&notification(
+                "workspace/didRenameFiles",
+                Json::obj([("files", Json::Array(rename_files))]),
+            )))
+            .is_empty()
+    );
+
+    let bidi_delete = notification(
+        "workspace/didDeleteFiles",
+        Json::obj([(
+            "files",
+            Json::Array(vec![Json::obj([(
+                "uri",
+                Json::s("file:///tmp/\u{202E}evil.sn"),
+            )])]),
+        )]),
+    );
+    assert!(
+        server
+            .handle_message(&json::to_json_string(&bidi_delete))
+            .is_empty()
+    );
+    Ok(())
+}

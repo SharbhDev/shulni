@@ -2233,6 +2233,11 @@ impl SemanticTokenBuf {
     }
 }
 
+/// Maximum UTF-8 byte length permitted for identifier/module fields in LSP resolve payloads.
+pub const MAX_RESOLVE_IDENTIFIER_BYTES: usize = 256;
+
+const MAX_RESOLVE_URI_BYTES: usize = 4_096;
+
 /// Returns LSP `textDocument/inlayHint` entries summarizing effect rows, `@crypto_leaf`, and contracts.
 pub fn inlay_hints_json(doc: &DocumentState, start_line0: usize, end_line0: usize) -> Json {
     let Some(ast) = &doc.ast else {
@@ -2272,6 +2277,14 @@ pub fn inlay_hints_json(doc: &DocumentState, start_line0: usize, end_line0: usiz
             ("label", Json::s(label)),
             ("kind", Json::Number(1)),
             ("paddingLeft", Json::Bool(true)),
+            (
+                "data",
+                Json::obj([
+                    ("uri", Json::s(doc.uri.clone())),
+                    ("name", Json::s(ex.name.clone())),
+                    ("kind", Json::s("extern")),
+                ]),
+            ),
         ]));
     }
     for f in &ast.functions {
@@ -2327,9 +2340,61 @@ pub fn inlay_hints_json(doc: &DocumentState, start_line0: usize, end_line0: usiz
             ("label", Json::s(label)),
             ("kind", Json::Number(1)),
             ("paddingLeft", Json::Bool(true)),
+            (
+                "data",
+                Json::obj([
+                    ("uri", Json::s(doc.uri.clone())),
+                    ("name", Json::s(f.name.clone())),
+                    ("kind", Json::s("fn")),
+                ]),
+            ),
         ]));
     }
     Json::Array(hints)
+}
+
+/// Resolves Markdown tooltip details for an LSP `inlayHint/resolve` request.
+pub fn resolve_inlay_hint_in_scope_json(hint: &Json, scope: WorkspaceScope<'_>) -> Json {
+    let Json::Object(mut map) = hint.clone() else {
+        return hint.clone();
+    };
+    let uri = map
+        .get("data")
+        .and_then(|d| d.get("uri"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= MAX_RESOLVE_URI_BYTES)
+        .map(str::to_owned);
+    let name = map
+        .get("data")
+        .and_then(|d| d.get("name"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= MAX_RESOLVE_IDENTIFIER_BYTES)
+        .map(str::to_owned);
+    let (Some(uri), Some(name)) = (uri, name) else {
+        return Json::Object(map);
+    };
+    let Some(doc) = scope.open_docs.get(&uri) else {
+        return Json::Object(map);
+    };
+    let Some(mut md) = build_hover_markdown(doc, &name) else {
+        return Json::Object(map);
+    };
+    let is_crypto_leaf = doc.ast.as_ref().is_some_and(|ast| {
+        ast.functions
+            .iter()
+            .any(|f| f.name == name && f.attrs.is_crypto_leaf)
+    });
+    let crypto_note = "*@crypto_leaf:* excluded from Backend Tier 1 ISO C11 emission.";
+    if is_crypto_leaf && !md.contains(crypto_note) {
+        md.push_str("\n\n");
+        md.push_str(crypto_note);
+    }
+    let scrubbed = inspect::scrub_secret_text(&md);
+    map.insert(
+        "tooltip".to_owned(),
+        Json::obj([("kind", Json::s("markdown")), ("value", Json::s(scrubbed))]),
+    );
+    Json::Object(map)
 }
 
 const MAX_WORKSPACE_SYMBOLS: usize = 256;
@@ -4979,9 +5044,110 @@ pub fn document_links_in_scope_json(doc: &DocumentState, scope: WorkspaceScope<'
             ("range", lsp_range_json(sl, sc, el, ec)),
             ("target", Json::s(target_uri)),
             ("tooltip", Json::s(tooltip)),
+            (
+                "data",
+                Json::obj([
+                    ("uri", Json::s(doc.uri.clone())),
+                    ("module", Json::s(joined)),
+                ]),
+            ),
         ]));
     }
     Json::Array(links)
+}
+
+fn path_matches_module_segments(path: &Path, segs: &[&str]) -> bool {
+    if segs.len() < 2 || segs.iter().any(|s| s.is_empty()) {
+        return false;
+    }
+    let mod_stem = format!("{}.sn", segs[segs.len() - 2]);
+    if path.file_name().and_then(|n| n.to_str()) != Some(mod_stem.as_str()) {
+        return false;
+    }
+    if segs.len() >= 3 {
+        let hint = segs[segs.len() - 3].replace('_', "-");
+        let raw = path.display().to_string();
+        if !raw.contains(&hint) && !raw.contains(&hint.replace('-', "_")) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Resolves target URI and exported public item summary for an LSP `documentLink/resolve` request.
+pub fn resolve_document_link_in_scope_json(link: &Json, scope: WorkspaceScope<'_>) -> Json {
+    let Json::Object(mut map) = link.clone() else {
+        return link.clone();
+    };
+    let uri = map
+        .get("data")
+        .and_then(|d| d.get("uri"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= MAX_RESOLVE_URI_BYTES)
+        .map(str::to_owned);
+    let module = map
+        .get("data")
+        .and_then(|d| d.get("module"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= MAX_RESOLVE_IDENTIFIER_BYTES)
+        .map(str::to_owned);
+    let (Some(uri), Some(module)) = (uri, module) else {
+        return Json::Object(map);
+    };
+    let origin_doc = scope.open_docs.get(&uri);
+    let ws = build_safe_workspace_map(origin_doc, scope);
+    let ast_match = origin_doc
+        .and_then(|d| d.ast.as_ref())
+        .and_then(|ast| ast.uses.iter().find(|u| u.path.join("::") == module))
+        .and_then(|u| {
+            ws.sources
+                .iter()
+                .find(|(path, _)| path_matches_use_hint(path, u))
+        });
+    let resolved = ast_match.or_else(|| {
+        let segs: Vec<&str> = module.split("::").collect();
+        if segs.len() < 2 || segs.iter().any(|s| s.is_empty()) {
+            return None;
+        }
+        ws.sources
+            .iter()
+            .find(|(path, _)| path_matches_module_segments(path, &segs))
+    });
+    let Some((target_path, target_text)) = resolved else {
+        return Json::Object(map);
+    };
+    let target_uri = ws
+        .path_to_uri
+        .get(target_path)
+        .cloned()
+        .unwrap_or_else(|| workspace::path_to_file_uri(target_path));
+    let filename = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&module);
+    let tooltip = if let Ok(target_ast) =
+        frontend::parse_module(&target_path.display().to_string(), target_text)
+    {
+        let pub_count = target_ast.functions.iter().filter(|f| f.is_pub).count()
+            + target_ast.structs.iter().filter(|s| s.is_pub).count()
+            + target_ast.enums.iter().filter(|e| e.is_pub).count()
+            + target_ast.consts.iter().filter(|c| c.is_pub).count()
+            + target_ast.interfaces.iter().filter(|i| i.is_pub).count();
+        let noun = if pub_count == 1 {
+            "pub item"
+        } else {
+            "pub items"
+        };
+        format!("Open {filename} ({pub_count} {noun})")
+    } else {
+        format!("Open {filename}")
+    };
+    map.insert("target".to_owned(), Json::s(target_uri));
+    map.insert(
+        "tooltip".to_owned(),
+        Json::s(inspect::scrub_secret_text(&tooltip)),
+    );
+    Json::Object(map)
 }
 
 /// Renders LSP `CodeLens[]` for `textDocument/codeLens` across `open_docs` and `workspace_root`.
@@ -5124,6 +5290,14 @@ pub fn code_lens_in_scope_json(doc: &DocumentState, scope: WorkspaceScope<'_>) -
                         ),
                     ]),
                 ),
+                (
+                    "data",
+                    Json::obj([
+                        ("uri", Json::s(doc.uri.clone())),
+                        ("name", Json::s(name.to_owned())),
+                        ("kind", Json::s("impls")),
+                    ]),
+                ),
             ]);
             out.push(((sl, sc, title), lens));
         };
@@ -5176,6 +5350,14 @@ pub fn code_lens_in_scope_json(doc: &DocumentState, scope: WorkspaceScope<'_>) -
                     ),
                 ]),
             ),
+            (
+                "data",
+                Json::obj([
+                    ("uri", Json::s(doc.uri.clone())),
+                    ("name", Json::s(f.name.clone())),
+                    ("kind", Json::s("callers")),
+                ]),
+            ),
         ]);
         lenses.push(((ssl, ssc, title), lens));
     }
@@ -5183,6 +5365,81 @@ pub fn code_lens_in_scope_json(doc: &DocumentState, scope: WorkspaceScope<'_>) -
     lenses.sort_by(|a, b| a.0.cmp(&b.0));
     lenses.truncate(MAX_CODE_LENSES);
     Json::Array(lenses.into_iter().map(|(_, lens)| lens).collect())
+}
+
+/// Recomputes fresh command metadata for an LSP `codeLens/resolve` request.
+pub fn resolve_code_lens_in_scope_json(lens: &Json, scope: WorkspaceScope<'_>) -> Json {
+    let Json::Object(mut map) = lens.clone() else {
+        return lens.clone();
+    };
+    let uri = map
+        .get("data")
+        .and_then(|d| d.get("uri"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= MAX_RESOLVE_URI_BYTES)
+        .map(str::to_owned);
+    let name = map
+        .get("data")
+        .and_then(|d| d.get("name"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= MAX_RESOLVE_IDENTIFIER_BYTES)
+        .map(str::to_owned);
+    let kind = map
+        .get("data")
+        .and_then(|d| d.get("kind"))
+        .and_then(Json::as_str)
+        .filter(|k| matches!(*k, "impls" | "callers"))
+        .map(str::to_owned);
+    let (Some(uri), Some(name), Some(kind)) = (uri, name, kind) else {
+        return Json::Object(map);
+    };
+    let Some(doc) = scope.open_docs.get(&uri) else {
+        return Json::Object(map);
+    };
+    let fresh = code_lens_in_scope_json(doc, scope);
+    let Some(items) = fresh.as_array() else {
+        return Json::Object(map);
+    };
+    let req_line = map
+        .get("range")
+        .and_then(|r| r.get("start"))
+        .and_then(|s| s.get("line"))
+        .and_then(Json::as_i64);
+    let matches_data = |item: &Json| -> bool {
+        item.get("data")
+            .and_then(|d| d.get("name"))
+            .and_then(Json::as_str)
+            == Some(name.as_str())
+            && item
+                .get("data")
+                .and_then(|d| d.get("kind"))
+                .and_then(Json::as_str)
+                == Some(kind.as_str())
+    };
+    let matched = req_line
+        .and_then(|line| {
+            items.iter().find(|item| {
+                matches_data(item)
+                    && item
+                        .get("range")
+                        .and_then(|r| r.get("start"))
+                        .and_then(|s| s.get("line"))
+                        .and_then(Json::as_i64)
+                        == Some(line)
+            })
+        })
+        .or_else(|| items.iter().find(|item| matches_data(item)));
+    if let Some(found) = matched {
+        if let Some(cmd) = found.get("command") {
+            map.insert("command".to_owned(), cmd.clone());
+        }
+        if !map.contains_key("range")
+            && let Some(range) = found.get("range")
+        {
+            map.insert("range".to_owned(), range.clone());
+        }
+    }
+    Json::Object(map)
 }
 
 /// Maximum linked ranges returned by `textDocument/linkedEditingRange`.
