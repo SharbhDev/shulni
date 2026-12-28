@@ -1323,6 +1323,75 @@ impl<const MAX_BYTES: usize> SnOpticalQrAssembler<MAX_BYTES> {
     }
 }
 
+/// Canonical padding buckets shared with `srx-collab` (`ADR-0018`).
+pub const SN_DTN_PAD_BUCKETS: &[usize] = &[512, 1_024, 2_048, 4_096, 16_384, 65_536, 262_144];
+/// Length prefix (`u32` LE) prepended inside padded DTN envelopes.
+pub const SN_DTN_PAD_LEN_PREFIX_BYTES: usize = 4;
+
+/// Returns the smallest canonical bucket in [`SN_DTN_PAD_BUCKETS`] for `plain_len` bytes.
+#[must_use]
+pub const fn sn_dtn_select_pad_bucket(plain_len: usize) -> Option<usize> {
+    if plain_len == 0 {
+        return None;
+    }
+    let Some(framed) = plain_len.checked_add(SN_DTN_PAD_LEN_PREFIX_BYTES) else {
+        return None;
+    };
+    let mut i = 0usize;
+    while i < SN_DTN_PAD_BUCKETS.len() {
+        let bucket = SN_DTN_PAD_BUCKETS[i];
+        if framed <= bucket {
+            return Some(bucket);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Prefixes `plain` with its `u32` LE length and zero-pads to the smallest canonical bucket in `out`.
+pub fn sn_dtn_pad_into(plain: &[u8], out: &mut [u8]) -> Result<usize, CryptoError> {
+    let bucket = sn_dtn_select_pad_bucket(plain.len()).ok_or(CryptoError::VerificationFailed)?;
+    if out.len() < bucket {
+        return Err(CryptoError::BufferTooSmall);
+    }
+    let len_u32 = u32::try_from(plain.len()).map_err(|_| CryptoError::VerificationFailed)?;
+    out[..SN_DTN_PAD_LEN_PREFIX_BYTES].copy_from_slice(&len_u32.to_le_bytes());
+    let end = SN_DTN_PAD_LEN_PREFIX_BYTES + plain.len();
+    out[SN_DTN_PAD_LEN_PREFIX_BYTES..end].copy_from_slice(plain);
+    out[end..bucket].fill(0);
+    Ok(bucket)
+}
+
+/// Validates canonical minimal bucket sizing and zero tail padding, returning the inner payload slice.
+pub fn sn_dtn_unpad(padded: &[u8]) -> Result<&[u8], CryptoError> {
+    let mut is_canonical = false;
+    let mut i = 0usize;
+    while i < SN_DTN_PAD_BUCKETS.len() {
+        if SN_DTN_PAD_BUCKETS[i] == padded.len() {
+            is_canonical = true;
+            break;
+        }
+        i += 1;
+    }
+    if !is_canonical {
+        return Err(CryptoError::VerificationFailed);
+    }
+    let inner_len = u32::from_le_bytes([padded[0], padded[1], padded[2], padded[3]]) as usize;
+    let end = inner_len
+        .checked_add(SN_DTN_PAD_LEN_PREFIX_BYTES)
+        .ok_or(CryptoError::VerificationFailed)?;
+    if inner_len == 0 || end > padded.len() {
+        return Err(CryptoError::VerificationFailed);
+    }
+    if sn_dtn_select_pad_bucket(inner_len) != Some(padded.len()) {
+        return Err(CryptoError::VerificationFailed);
+    }
+    if padded[end..].iter().fold(0u8, |acc, &b| acc | b) != 0 {
+        return Err(CryptoError::VerificationFailed);
+    }
+    Ok(&padded[SN_DTN_PAD_LEN_PREFIX_BYTES..end])
+}
+
 #[cfg(test)]
 mod dtn_hardening_tests {
     use super::*;

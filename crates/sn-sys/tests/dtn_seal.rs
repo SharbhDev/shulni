@@ -908,3 +908,77 @@ fn sn_optical_qr_assembler_out_of_order_zero_alloc_and_fail_closed() {
     assert_eq!(tiny.received_count(), 0);
     assert_eq!(tiny.buffered_bytes(), 0);
 }
+
+#[test]
+fn sn_dtn_envelope_padding_buckets_and_fail_closed() {
+    use sn_sys::{
+        SN_DTN_PAD_BUCKETS, SN_DTN_PAD_LEN_PREFIX_BYTES, SN_DTN_TOMBSTONE_WIRE_BYTES,
+        SnDtnDeliveryTombstone, sn_dtn_pad_into, sn_dtn_select_pad_bucket, sn_dtn_unpad,
+    };
+
+    assert_eq!(SN_DTN_PAD_LEN_PREFIX_BYTES, 4);
+    assert_eq!(SN_DTN_PAD_BUCKETS[0], 512);
+    assert_eq!(sn_dtn_select_pad_bucket(0), None);
+    assert_eq!(sn_dtn_select_pad_bucket(1), Some(512));
+    assert_eq!(sn_dtn_select_pad_bucket(508), Some(512));
+    assert_eq!(sn_dtn_select_pad_bucket(509), Some(1_024));
+    assert_eq!(sn_dtn_select_pad_bucket(4_092), Some(4_096));
+    assert_eq!(sn_dtn_select_pad_bucket(4_093), Some(16_384));
+    assert_eq!(sn_dtn_select_pad_bucket(262_140), Some(262_144));
+    assert_eq!(sn_dtn_select_pad_bucket(262_141), None);
+
+    // Round-trip 137-byte tombstone into 512-byte bucket.
+    let tomb = SnDtnDeliveryTombstone::sign([0x55u8; 32], 1_700_000_005, &[0x31u8; 32])
+        .unwrap_or_else(|e| panic!("sign tombstone failed: {e:?}"));
+    let mut tomb_wire = [0u8; SN_DTN_TOMBSTONE_WIRE_BYTES];
+    assert_eq!(
+        tomb.encode_into(&mut tomb_wire),
+        Ok(SN_DTN_TOMBSTONE_WIRE_BYTES)
+    );
+    let mut buf = [0xAAu8; 1_024];
+    assert_eq!(sn_dtn_pad_into(&tomb_wire, &mut buf), Ok(512));
+    assert_eq!(sn_dtn_unpad(&buf[..512]), Ok(&tomb_wire[..]));
+
+    // Round-trip 510-byte payload into 1024-byte bucket.
+    let med = [0x42u8; 510];
+    assert_eq!(sn_dtn_pad_into(&med, &mut buf), Ok(1_024));
+    assert_eq!(sn_dtn_unpad(&buf[..1_024]), Ok(&med[..]));
+
+    // Fail-closed checks: empty input, short out, non-canonical bucket, non-minimal bucket,
+    // zero inner len, oversized inner len, and non-zero padding tail byte.
+    assert_eq!(
+        sn_dtn_pad_into(b"", &mut buf),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        sn_dtn_pad_into(&tomb_wire, &mut buf[..511]),
+        Err(CryptoError::BufferTooSmall)
+    );
+    assert_eq!(
+        sn_dtn_unpad(&buf[..513]),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut non_minimal = [0u8; 1_024];
+    non_minimal[..4].copy_from_slice(&10u32.to_le_bytes());
+    assert_eq!(
+        sn_dtn_unpad(&non_minimal),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut zero_len = [0u8; 512];
+    assert_eq!(
+        sn_dtn_unpad(&zero_len),
+        Err(CryptoError::VerificationFailed)
+    );
+    zero_len[..4].copy_from_slice(&509u32.to_le_bytes());
+    assert_eq!(
+        sn_dtn_unpad(&zero_len),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut dirty_tail = [0u8; 512];
+    assert_eq!(sn_dtn_pad_into(&tomb_wire, &mut dirty_tail), Ok(512));
+    dirty_tail[511] = 1;
+    assert_eq!(
+        sn_dtn_unpad(&dirty_tail),
+        Err(CryptoError::VerificationFailed)
+    );
+}
