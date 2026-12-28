@@ -11,8 +11,8 @@ This dashboard tracks Shulni SemVer milestones (`v0.0.1` to `v1.0.0`) with `sati
 ## Summary
 
 <!-- srx:plan:start:summary -->
-* **Epics:** 6 | **Tasks:** 26 (`19` done, `5` in progress, `0` in review, `0` blocked, `2` todo, `0` backlog, `0` cancelled)
-* **Next Ready Task:** none
+* **Epics:** 6 | **Tasks:** 28 (`19` done, `5` in progress, `0` in review, `0` blocked, `4` todo, `0` backlog, `0` cancelled)
+* **Next Ready Task:** `t-v01-agent-loop` (Ship the v0.1.0 agent edit loop)
 <!-- srx:plan:end:summary -->
 
 ## Epics
@@ -21,8 +21,8 @@ This dashboard tracks Shulni SemVer milestones (`v0.0.1` to `v1.0.0`) with `sati
 | Epic | Status | Priority | Milestone | Progress | Title |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [`e-canon-foundation`](./epics/e-canon-foundation.md) | `done` | `p0` | `v0.0.1` | `6/6` | Standalone Canon, Dossiers, GTM, and Pure-Rust Tooling |
-| [`e-v01-bootstrap`](./epics/e-v01-bootstrap.md) | `todo` | `p0` | `v0.1.0` | `5/6` | Bootstrap Parity, Real Types, and Yield Lowering |
-| [`e-v02-prangri-host`](./epics/e-v02-prangri-host.md) | `in_progress` | `p1` | `v0.2.0` | `4/5` | Modules, Generics, 3-Stratum Memory, and Prangri Hosting |
+| [`e-v01-bootstrap`](./epics/e-v01-bootstrap.md) | `todo` | `p0` | `v0.1.0` | `5/7` | Bootstrap Parity, Real Types, and Yield Lowering |
+| [`e-v02-prangri-host`](./epics/e-v02-prangri-host.md) | `in_progress` | `p1` | `v0.2.0` | `4/6` | Modules, Generics, 3-Stratum Memory, and Prangri Hosting |
 | [`e-v03-sharbh-wasi`](./epics/e-v03-sharbh-wasi.md) | `in_progress` | `p1` | `v0.3.0` | `2/3` | Backend Tier 2 WASI 0.3, FoundationBridge, and Sharbh Core |
 | [`e-v04-selfhost-lsp`](./epics/e-v04-selfhost-lsp.md) | `in_progress` | `p2` | `v0.4.0` | `2/5` | Full Self-Hosted Stage 2a==2b, LSP, and OQ-5 Eval |
 | [`e-v10-ga-public`](./epics/e-v10-ga-public.md) | `todo` | `p2` | `v1.0.0` | `0/1` | Public v1.0.0 Freeze, Registry, Fuzz, Soak, and GTM Launch |
@@ -43,12 +43,14 @@ flowchart TD
     n_t_v01_ebnf_sync["[DONE] Sync guide.rs LLGUIDANCE_EBNF with frontend.rs grammar"]
     n_t_v01_real_types["[DONE] Lower Result, Option, tagged enums, and fixed arrays"]
     n_t_v01_yield_hoisting["[DONE] Implement multi-block Yield state-machine hoisting"]
+    n_t_v01_agent_loop["[TODO] Ship the v0.1.0 agent edit loop"]
     n_t_v01_blood_eval["[DONE] Run Phase 1 G0 hardware and supplemental G2 Blood eval"]
     n_t_v01_hw_probes["[WIP] Execute physical G0, G2, G5, and G14 benchmark runs"]
     n_t_v02_borrows_handles["[DONE] Enforce non-storable borrows and Handle<T> SlabPool"]
     n_t_v02_generics["[DONE] Add monomorphized generics and closed static interface"]
     n_t_v02_modules["[DONE] Implement sn.toml package manifest and module loader"]
     n_t_v02_prangri_10["[WIP] Host all 10 Prangri pn-* runtime crates in Shulni"]
+    n_t_v02_sn_cli["[TODO] Ship one .sn CLI program"]
     n_t_v02_sn_stdlib["[DONE] Port sn-base and sn-sys core into native .sn modules"]
     n_t_v03_seam_contracts["[DONE] Implement seam contracts, @no_trap lint, and fault tel"]
     n_t_v03_sharbh_core["[WIP] Add FoundationBridge seams and host Sharbh ADE core"]
@@ -68,6 +70,7 @@ flowchart TD
     n_t_canon_site_wire --> n_t_v01_ebnf_sync
     n_t_v01_ebnf_sync --> n_t_v01_real_types
     n_t_v01_real_types --> n_t_v01_yield_hoisting
+    n_t_v01_compiler_hardening --> n_t_v01_agent_loop
     n_t_v01_compiler_hardening --> n_t_v01_blood_eval
     n_t_v01_yield_hoisting --> n_t_v01_hw_probes
     n_t_v02_generics --> n_t_v02_borrows_handles
@@ -75,6 +78,7 @@ flowchart TD
     n_t_v01_yield_hoisting --> n_t_v02_modules
     n_t_v02_sn_stdlib --> n_t_v02_prangri_10
     n_t_v01_hw_probes --> n_t_v02_prangri_10
+    n_t_v02_sn_stdlib --> n_t_v02_sn_cli
     n_t_v02_borrows_handles --> n_t_v02_sn_stdlib
     n_t_v01_compiler_hardening --> n_t_v03_seam_contracts
     n_t_v02_sn_stdlib --> n_t_v03_seam_contracts
@@ -110,12 +114,14 @@ flowchart TD
 | [`t-v01-ebnf-sync`](./tasks/t-v01-ebnf-sync.md) | `done` | `p0` | `e-v01-bootstrap` | `v0.1.0` | G2, G15 | t-canon-site-wire | Sync guide.rs LLGUIDANCE_EBNF with frontend.rs grammar |
 | [`t-v01-real-types`](./tasks/t-v01-real-types.md) | `done` | `p0` | `e-v01-bootstrap` | `v0.1.0` | G9, G16 | t-v01-ebnf-sync | Lower Result, Option, tagged enums, and fixed arrays |
 | [`t-v01-yield-hoisting`](./tasks/t-v01-yield-hoisting.md) | `done` | `p0` | `e-v01-bootstrap` | `v0.1.0` | G11, G12 | t-v01-real-types | Implement multi-block Yield state-machine hoisting |
+| [`t-v01-agent-loop`](./tasks/t-v01-agent-loop.md) | `todo` | `p1` | `e-v01-bootstrap` | `v0.1.0` | G2, G15 | t-v01-compiler-hardening | Ship the v0.1.0 agent edit loop |
 | [`t-v01-blood-eval`](./tasks/t-v01-blood-eval.md) | `done` | `p1` | `e-v01-bootstrap` | `v0.1.0` | G0, G2, G5 | t-v01-compiler-hardening | Run Phase 1 G0 hardware and supplemental G2 Blood evaluation |
 | [`t-v01-hw-probes`](./tasks/t-v01-hw-probes.md) | `in_progress` | `p1` | `e-v01-bootstrap` | `v0.1.0` | G0, G2, G5, G14 | t-v01-yield-hoisting | Execute physical G0, G2, G5, and G14 benchmark runs |
 | [`t-v02-borrows-handles`](./tasks/t-v02-borrows-handles.md) | `done` | `p1` | `e-v02-prangri-host` | `v0.2.0` | G6, G12 | t-v02-generics | Enforce non-storable borrows and Handle<T> SlabPool |
 | [`t-v02-generics`](./tasks/t-v02-generics.md) | `done` | `p1` | `e-v02-prangri-host` | `v0.2.0` | G11, G16 | t-v02-modules | Add monomorphized generics and closed static interfaces |
 | [`t-v02-modules`](./tasks/t-v02-modules.md) | `done` | `p1` | `e-v02-prangri-host` | `v0.2.0` | G1, G15 | t-v01-yield-hoisting | Implement sn.toml package manifest and module loader |
 | [`t-v02-prangri-10`](./tasks/t-v02-prangri-10.md) | `in_progress` | `p1` | `e-v02-prangri-host` | `v0.2.0` | G4, G6, G13, G14, G16 | t-v02-sn-stdlib, t-v01-hw-probes | Host all 10 Prangri pn-* runtime crates in Shulni |
+| [`t-v02-sn-cli`](./tasks/t-v02-sn-cli.md) | `todo` | `p1` | `e-v02-prangri-host` | `v0.2.0` | G0, G15 | t-v02-sn-stdlib | Ship one .sn CLI program |
 | [`t-v02-sn-stdlib`](./tasks/t-v02-sn-stdlib.md) | `done` | `p1` | `e-v02-prangri-host` | `v0.2.0` | G5, G11, G15 | t-v02-borrows-handles | Port sn-base and sn-sys core into native .sn modules |
 | [`t-v03-seam-contracts`](./tasks/t-v03-seam-contracts.md) | `done` | `p1` | `e-v03-sharbh-wasi` | `v0.3.0` | G1, G2, G5, G7, G8, G9, G10, G15, G16, G17.6 | t-v01-compiler-hardening, t-v02-sn-stdlib, t-v03-wasm-backend | Implement seam contracts, @no_trap lint, and fault telemetry |
 | [`t-v03-sharbh-core`](./tasks/t-v03-sharbh-core.md) | `in_progress` | `p1` | `e-v03-sharbh-wasi` | `v0.3.0` | G3, G7, G12, G16, G17 | t-v03-wasm-backend, t-v02-prangri-10 | Add FoundationBridge seams and host Sharbh ADE core |

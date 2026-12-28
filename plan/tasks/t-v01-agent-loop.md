@@ -1,0 +1,19 @@
+<!-- srx:plan:meta -->
+```toml
+schema_version = 1
+key = "t-v01-agent-loop"
+kind = "task"
+title = "Ship the v0.1.0 agent edit loop"
+status = "todo"
+priority = "p1"
+epic = "e-v01-bootstrap"
+depends_on = ["t-v01-compiler-hardening"]
+
+[ext]
+milestone = "v0.1.0"
+satisfies_gates = ["G2", "G15"]
+```
+
+# Ship the v0.1.0 agent edit loop
+
+Rewrite `llms.txt` as an operator procedure. Ship a minimal `SKILL.md` for the first probe edit. Default MCP writes to preview and copy. Commit only after the reviewed digest matches. Add a thin `search` and `execute` facade over the six live MCP tools. Publish a 60-second `probes/blood/main.sn` repair demo. Place live `G0`, `G2`, and `G5` receipts on the first screen. Keep canonical `.sn` source as the authority.
