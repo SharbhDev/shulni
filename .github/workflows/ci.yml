@@ -70,6 +70,9 @@ jobs:
           cargo xtask verify check --strict-no-trap --summary wave4/stage2/lexer.sn
           cargo xtask verify check --strict-no-trap --summary wave4/stage2/parser.sn
           cargo xtask verify pkg-check --strict-no-trap --summary wave4/selfhost/sn.toml
+          cargo xtask verify pkg-check --strict-no-trap --summary tools/sn-verify/sn.toml
+          cargo xtask verify pkg-check --strict-no-trap --summary compiler/srx-sn/sn.toml
+          SRX_BACKEND_SN_VERIFY=sn cargo xtask verify pkg-check --strict-no-trap --summary compiler/srx-sn/sn.toml
           cargo xtask docs check
           cargo xtask plan check
           cargo xtask agents check

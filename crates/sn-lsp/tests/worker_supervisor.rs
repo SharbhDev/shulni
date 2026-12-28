@@ -464,3 +464,128 @@ fn lsp_server_with_worker_delegates_type_def_impl_call_hierarchy_and_pull_diagno
     );
     Ok(())
 }
+
+#[test]
+fn lsp_server_with_worker_delegates_definition_declaration_symbols_and_formatting()
+-> Result<(), String> {
+    use sn_lsp::json::{self, Json};
+    use sn_lsp::{LspProfile, LspServer};
+
+    let mut server = LspServer::with_worker(
+        LspProfile::HostOsSlab,
+        None,
+        WorkerClientConfig {
+            base_backoff_ms: 0,
+            max_restarts: 3,
+            ..WorkerClientConfig::default()
+        },
+    );
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#;
+    let _ = server.handle_message(init);
+
+    let uri = "file:///virtual/fmt_syms.sn";
+    let src = "const K: U32 = 7\nstruct Point { x: U32 }\nextern fn ext_op(v: U32) -> U32 ! {Io}\npub fn helper(x: U32) -> U32 ! {} { x + K }\npub fn entry(p: Point) -> U32 ! {Io} { ext_op(helper(p.x)) }\n";
+    let open = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","version":1,"text":{}}}}}}}"#,
+        json::to_json_string(&Json::s(src))
+    );
+    let _ = server.handle_message(&open);
+
+    // 1. textDocument/documentSymbol
+    let sym_req = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol","params":{{"textDocument":{{"uri":"{uri}"}}}}}}"#
+    );
+    let sym_resp = json::parse_json(&server.handle_message(&sym_req)[0])?;
+    let syms = sym_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing documentSymbol array")?;
+    assert!(syms.len() >= 5, "expected >= 5 symbols: {syms:?}");
+    assert!(
+        syms.iter()
+            .any(|s| s.get("name").and_then(Json::as_str) == Some("Point"))
+    );
+    assert!(
+        syms.iter()
+            .any(|s| s.get("name").and_then(Json::as_str) == Some("ext_op"))
+    );
+    assert!(
+        syms.iter()
+            .any(|s| s.get("name").and_then(Json::as_str) == Some("K"))
+    );
+
+    // 2. textDocument/definition on `helper` call inside `entry`.
+    let def_req = format!(
+        r#"{{"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":4,"character":47}}}}}}"#
+    );
+    let def_resp = json::parse_json(&server.handle_message(&def_req)[0])?;
+    let def_line = def_resp
+        .get("result")
+        .and_then(|r| r.get("range"))
+        .and_then(|r| r.get("start"))
+        .and_then(|s| s.get("line"))
+        .and_then(Json::as_i64);
+    assert_eq!(def_line, Some(3), "expected helper at line 3: {def_resp:?}");
+
+    // 3. textDocument/declaration on `ext_op` call inside `entry`.
+    let decl_req = format!(
+        r#"{{"jsonrpc":"2.0","id":4,"method":"textDocument/declaration","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":4,"character":40}}}}}}"#
+    );
+    let decl_resp = json::parse_json(&server.handle_message(&decl_req)[0])?;
+    let decl_line = decl_resp
+        .get("result")
+        .and_then(|r| r.get("range"))
+        .and_then(|r| r.get("start"))
+        .and_then(|s| s.get("line"))
+        .and_then(Json::as_i64);
+    assert_eq!(
+        decl_line,
+        Some(2),
+        "expected ext_op at line 2: {decl_resp:?}"
+    );
+
+    // 4. textDocument/formatting returns one edit with canonical .sn output.
+    let fmt_req = format!(
+        r#"{{"jsonrpc":"2.0","id":5,"method":"textDocument/formatting","params":{{"textDocument":{{"uri":"{uri}"}},"options":{{"tabSize":4,"insertSpaces":true}}}}}}"#
+    );
+    let fmt_resp = json::parse_json(&server.handle_message(&fmt_req)[0])?;
+    let edits = fmt_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing formatting array")?;
+    assert_eq!(edits.len(), 1, "expected 1 format edit: {fmt_resp:?}");
+    let new_text = edits[0]
+        .get("newText")
+        .and_then(Json::as_str)
+        .ok_or("missing formatting newText")?;
+    assert_ne!(new_text, src);
+    assert!(new_text.contains("pub fn helper"));
+
+    // 5. Degraded mode returns empty arrays / null safely.
+    for _ in 0..4 {
+        server.terminate_worker();
+        let _ = server.handle_message(&sym_req);
+    }
+    assert!(server.worker_is_degraded());
+    let sym_deg = json::parse_json(&server.handle_message(&sym_req)[0])?;
+    assert_eq!(
+        sym_deg
+            .get("result")
+            .and_then(Json::as_array)
+            .map(|a| a.len()),
+        Some(0)
+    );
+    let def_deg = json::parse_json(&server.handle_message(&def_req)[0])?;
+    assert_eq!(def_deg.get("result"), Some(&Json::Null));
+    let decl_deg = json::parse_json(&server.handle_message(&decl_req)[0])?;
+    assert_eq!(decl_deg.get("result"), Some(&Json::Null));
+    let fmt_deg = json::parse_json(&server.handle_message(&fmt_req)[0])?;
+    assert_eq!(
+        fmt_deg
+            .get("result")
+            .and_then(Json::as_array)
+            .map(|a| a.len()),
+        Some(0)
+    );
+    Ok(())
+}

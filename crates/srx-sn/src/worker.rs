@@ -793,6 +793,169 @@ fn find_type_decl(path: &str, name: &str, ast: &Module) -> Option<Json> {
     None
 }
 
+fn query_definition(path: &str, sym: Option<&str>, ast: Option<&Module>) -> Json {
+    let (Some(name), Some(m)) = (sym, ast) else {
+        return Json::Null;
+    };
+    if let Some(f) = m.functions.iter().find(|f| f.name == name) {
+        return Json::obj([
+            ("path", Json::s(scrub(path))),
+            ("name", Json::s(scrub(&f.name))),
+            ("item_kind", Json::s("function")),
+            ("line", Json::Number(f.span.line.max(1) as i64)),
+            ("col", Json::Number(f.span.col.max(1) as i64)),
+        ]);
+    }
+    if let Some(decl) = find_type_decl(path, name, m) {
+        return decl;
+    }
+    if let Some(c) = m.consts.iter().find(|c| c.name == name) {
+        return Json::obj([
+            ("path", Json::s(scrub(path))),
+            ("name", Json::s(scrub(&c.name))),
+            ("item_kind", Json::s("const")),
+            ("line", Json::Number(c.span.line.max(1) as i64)),
+            ("col", Json::Number(c.span.col.max(1) as i64)),
+        ]);
+    }
+    if let Some(ex) = m.externs.iter().find(|x| x.name == name) {
+        return Json::obj([
+            ("path", Json::s(scrub(path))),
+            ("name", Json::s(scrub(&ex.name))),
+            ("item_kind", Json::s("extern")),
+            ("line", Json::Number(ex.span.line.max(1) as i64)),
+            ("col", Json::Number(ex.span.col.max(1) as i64)),
+        ]);
+    }
+    for en in &m.enums {
+        if en.variants.iter().any(|v| v.name == name) {
+            return Json::obj([
+                ("path", Json::s(scrub(path))),
+                ("name", Json::s(scrub(&en.name))),
+                ("item_kind", Json::s("enum")),
+                ("line", Json::Number(en.span.line.max(1) as i64)),
+                ("col", Json::Number(en.span.col.max(1) as i64)),
+            ]);
+        }
+    }
+    Json::Null
+}
+
+fn query_declaration(path: &str, sym: Option<&str>, ast: Option<&Module>) -> Json {
+    let (Some(name), Some(m)) = (sym, ast) else {
+        return Json::Null;
+    };
+    if let Some(ex) = m.externs.iter().find(|x| x.name == name) {
+        return Json::obj([
+            ("path", Json::s(scrub(path))),
+            ("name", Json::s(scrub(&ex.name))),
+            ("item_kind", Json::s("extern")),
+            ("line", Json::Number(ex.span.line.max(1) as i64)),
+            ("col", Json::Number(ex.span.col.max(1) as i64)),
+        ]);
+    }
+    query_definition(path, sym, ast)
+}
+
+fn query_document_symbols(ast: Option<&Module>, ir: Option<&ModuleIr>) -> Vec<Json> {
+    let Some(m) = ast else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for s in &m.structs {
+        let detail = ir
+            .and_then(|mod_ir| mod_ir.structs.iter().find(|si| si.name == s.name))
+            .map(|si| format!("{} B, align {} B", si.size, si.align))
+            .unwrap_or_else(|| "struct".to_owned());
+        out.push(Json::obj([
+            ("name", Json::s(scrub(&s.name))),
+            ("detail", Json::s(scrub(&detail))),
+            ("kind", Json::Number(23)),
+            ("line", Json::Number(s.span.line.max(1) as i64)),
+            ("col", Json::Number(s.span.col.max(1) as i64)),
+        ]));
+    }
+    for en in &m.enums {
+        out.push(Json::obj([
+            ("name", Json::s(scrub(&en.name))),
+            (
+                "detail",
+                Json::s(scrub(&format!("enum ({} variants)", en.variants.len()))),
+            ),
+            ("kind", Json::Number(10)),
+            ("line", Json::Number(en.span.line.max(1) as i64)),
+            ("col", Json::Number(en.span.col.max(1) as i64)),
+        ]));
+    }
+    for iface in &m.interfaces {
+        out.push(Json::obj([
+            ("name", Json::s(scrub(&iface.name))),
+            (
+                "detail",
+                Json::s(scrub(&format!(
+                    "interface ({} methods)",
+                    iface.methods.len()
+                ))),
+            ),
+            ("kind", Json::Number(11)),
+            ("line", Json::Number(iface.span.line.max(1) as i64)),
+            ("col", Json::Number(iface.span.col.max(1) as i64)),
+        ]));
+    }
+    for c in &m.consts {
+        out.push(Json::obj([
+            ("name", Json::s(scrub(&c.name))),
+            ("detail", Json::s("const")),
+            ("kind", Json::Number(14)),
+            ("line", Json::Number(c.span.line.max(1) as i64)),
+            ("col", Json::Number(c.span.col.max(1) as i64)),
+        ]));
+    }
+    for ex in &m.externs {
+        out.push(Json::obj([
+            ("name", Json::s(scrub(&ex.name))),
+            ("detail", Json::s("extern fn")),
+            ("kind", Json::Number(12)),
+            ("line", Json::Number(ex.span.line.max(1) as i64)),
+            ("col", Json::Number(ex.span.col.max(1) as i64)),
+        ]));
+    }
+    for f in &m.functions {
+        out.push(Json::obj([
+            ("name", Json::s(scrub(&f.name))),
+            ("detail", Json::s("fn")),
+            ("kind", Json::Number(12)),
+            ("line", Json::Number(f.span.line.max(1) as i64)),
+            ("col", Json::Number(f.span.col.max(1) as i64)),
+        ]));
+    }
+    out
+}
+
+fn query_formatting(text: &str, ast: Option<&Module>) -> Json {
+    let Some(m) = ast else {
+        return Json::obj([
+            ("kind", Json::s("formatting")),
+            ("changed", Json::Bool(false)),
+            ("formatted", Json::Null),
+        ]);
+    };
+    let formatted = frontend::format_module(m);
+    let changed = formatted != text;
+    Json::obj([
+        ("kind", Json::s("formatting")),
+        ("changed", Json::Bool(changed)),
+        (
+            "formatted",
+            if changed {
+                Json::s(formatted)
+            } else {
+                Json::Null
+            },
+        ),
+    ])
+}
+
 fn query_type_def(path: &str, sym: Option<&str>, ast: Option<&Module>) -> Json {
     let (Some(name), Some(m)) = (sym, ast) else {
         return Json::Null;
@@ -1142,11 +1305,29 @@ fn handle_lsp_query(
                 ("ranges", Json::Array(ranges)),
             ])
         }
+        "definition" => Json::obj([
+            ("kind", Json::s("definition")),
+            ("symbol", sym.map_or(Json::Null, |s| Json::s(scrub(s)))),
+            ("location", query_definition(path, sym, ast.as_ref())),
+        ]),
+        "declaration" => Json::obj([
+            ("kind", Json::s("declaration")),
+            ("symbol", sym.map_or(Json::Null, |s| Json::s(scrub(s)))),
+            ("location", query_declaration(path, sym, ast.as_ref())),
+        ]),
+        "document_symbols" => Json::obj([
+            ("kind", Json::s("document_symbols")),
+            (
+                "symbols",
+                Json::Array(query_document_symbols(ast.as_ref(), ir.as_ref())),
+            ),
+        ]),
+        "formatting" => query_formatting(&text, ast.as_ref()),
         other => {
             return err_envelope(
                 id,
                 &format!(
-                    "Unknown lsp_query kind '{other}' (expected hover, type_def, impl, call_hierarchy, selection_range, or diagnostics)."
+                    "Unknown lsp_query kind '{other}' (expected hover, type_def, impl, call_hierarchy, selection_range, diagnostics, definition, declaration, document_symbols, or formatting)."
                 ),
             );
         }
@@ -1345,6 +1526,116 @@ mod tests {
             assert_eq!(resp.get("ok").and_then(Json::as_bool), Some(false));
         }
         let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn serve_stdio_handles_definition_declaration_symbols_and_formatting() -> Result<(), String> {
+        let src = "const K: U32 = 7\nstruct Point { x: U32 }\nextern fn ext_op(v: U32) -> U32 ! {Io}\npub fn helper(x: U32) -> U32 ! {} { x + K }\npub fn entry(p: Point) -> U32 ! {Io} { ext_op(helper(p.x)) }\n";
+        let reqs = [
+            format!(
+                r#"{{"id":1,"op":"overlay_update","params":{{"path":"virtual/fmt.sn","version":1,"text":"{}"}}}}"#,
+                inspect::json_escape(src)
+            ),
+            r#"{"id":2,"op":"lsp_query","params":{"kind":"document_symbols","path":"virtual/fmt.sn","line":0,"col":0,"version":1}}"#.to_owned(),
+            r#"{"id":3,"op":"lsp_query","params":{"kind":"definition","path":"virtual/fmt.sn","line":4,"col":47,"version":1}}"#.to_owned(),
+            r#"{"id":4,"op":"lsp_query","params":{"kind":"declaration","path":"virtual/fmt.sn","line":4,"col":40,"version":1}}"#.to_owned(),
+            r#"{"id":5,"op":"lsp_query","params":{"kind":"formatting","path":"virtual/fmt.sn","line":0,"col":0,"version":1}}"#.to_owned(),
+        ];
+        let mut input = Vec::new();
+        for r in &reqs {
+            input.extend_from_slice(format!("Content-Length: {}\r\n\r\n{r}", r.len()).as_bytes());
+        }
+        let mut out = Vec::new();
+        serve_stdio(
+            &mut std::io::Cursor::new(input),
+            &mut out,
+            WorkerConfig::default(),
+        )?;
+
+        let mut reader = std::io::Cursor::new(out);
+        let mut resps = Vec::new();
+        while let Some((_, body)) = mcp::read_message(&mut reader)? {
+            resps.push(mcp::parse_json(&body)?);
+        }
+        assert_eq!(resps.len(), 5);
+
+        let Some(Json::Array(syms)) = resps[1].get("payload").and_then(|p| p.get("symbols")) else {
+            return Err(format!("missing symbols: {:?}", resps[1]));
+        };
+        assert!(syms.len() >= 5, "expected >= 5 symbols, got {syms:?}");
+        assert!(
+            syms.iter()
+                .any(|s| s.get("name").and_then(Json::as_str) == Some("Point")
+                    && s.get("kind").and_then(Json::as_i64) == Some(23))
+        );
+
+        let def_line = resps[2]
+            .get("payload")
+            .and_then(|p| p.get("location"))
+            .and_then(|l| l.get("line"))
+            .and_then(Json::as_i64);
+        assert_eq!(
+            def_line,
+            Some(4),
+            "expected helper def line 4: {:?}",
+            resps[2]
+        );
+
+        let decl_line = resps[3]
+            .get("payload")
+            .and_then(|p| p.get("location"))
+            .and_then(|l| l.get("line"))
+            .and_then(Json::as_i64);
+        assert_eq!(
+            decl_line,
+            Some(3),
+            "expected ext_op decl line 3: {:?}",
+            resps[3]
+        );
+
+        let formatted = resps[4]
+            .get("payload")
+            .and_then(|p| p.get("formatted"))
+            .and_then(Json::as_str)
+            .ok_or("expected formatted text")?;
+        assert_eq!(
+            resps[4]
+                .get("payload")
+                .and_then(|p| p.get("changed"))
+                .and_then(Json::as_bool),
+            Some(true)
+        );
+
+        let reqs2 = [
+            format!(
+                r#"{{"id":6,"op":"overlay_update","params":{{"path":"virtual/fmt.sn","version":2,"text":"{}"}}}}"#,
+                inspect::json_escape(formatted)
+            ),
+            r#"{"id":7,"op":"lsp_query","params":{"kind":"formatting","path":"virtual/fmt.sn","line":0,"col":0,"version":2}}"#.to_owned(),
+        ];
+        let mut input2 = Vec::new();
+        for r in &reqs2 {
+            input2.extend_from_slice(format!("Content-Length: {}\r\n\r\n{r}", r.len()).as_bytes());
+        }
+        let mut out2 = Vec::new();
+        serve_stdio(
+            &mut std::io::Cursor::new(input2),
+            &mut out2,
+            WorkerConfig::default(),
+        )?;
+        let mut reader2 = std::io::Cursor::new(out2);
+        let mut resps2 = Vec::new();
+        while let Some((_, body)) = mcp::read_message(&mut reader2)? {
+            resps2.push(mcp::parse_json(&body)?);
+        }
+        assert_eq!(
+            resps2[1]
+                .get("payload")
+                .and_then(|p| p.get("changed"))
+                .and_then(Json::as_bool),
+            Some(false)
+        );
         Ok(())
     }
 }
