@@ -1912,6 +1912,7 @@ pub fn verify_output(label: &str, src: &str) -> (bool, &'static str) {
             src.contains("expect_body_hash")
                 || src.contains("expect_sig_hash")
                 || src.contains("StaleHandle")
+                || src.contains("StaleGeneration")
                 || src.contains("exit 2"),
             "checked edit-CAS stale lease rejection markers",
         ),

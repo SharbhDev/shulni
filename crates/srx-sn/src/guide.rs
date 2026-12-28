@@ -877,7 +877,7 @@ crate: sn-base
 summary: \"Bounded bump-arena slices (FrameArena256, ArenaSlice 16 B, SliceError).\"
 apis: [\"arena_new(U32)->FrameArena256\", \"arena_alloc_zeroed(&mut FrameArena256, U32)->Result<ArenaSlice,SliceError>\", \"arena_validate_slice(&FrameArena256, ArenaSlice)->Result<U32,SliceError>\", \"arena_write_byte(&mut FrameArena256, ArenaSlice, U32, U8)->Result<U32,SliceError>\", \"arena_read_byte(&FrameArena256, ArenaSlice, U32)->Result<U8,SliceError>\", \"arena_remaining(&FrameArena256)->U32\", \"arena_reset(&mut FrameArena256)->Unit\"]
 variants: \"SliceError(OutOfMemory|WrongArena|OutOfBounds|SizeOverflow)\"
-invariants: \"Bounds-checked; allocate ArenaSlice via arena_alloc_zeroed (never ArenaSlice::new); import FrameArena256/SliceError when named; use trap_add_u64 for overflow and SRX_ABI_VERSION for ABI checks.\"
+invariants: \"Bounds-checked; allocate ArenaSlice via arena_alloc_zeroed (never ArenaSlice::new); import FrameArena256/SliceError when named.\"
 example: |
   use sn_base::slice::FrameArena256
   use sn_base::slice::arena_new
@@ -937,7 +937,7 @@ example: |
   @allow_secret
   extern fn kem_op(h: Secret<Bytes>) -> U64 ! {PqcKem}
   @allow_secret
-  extern fn sig_verify(m: Secret<Bytes>, s: Secret<Bytes>) -> Bool ! {PqcSign}
+  extern fn sig_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>) -> Bool ! {PqcSign}
   @trusted_extern @no_trap
   extern fn rand_u64() -> U64 ! {Entropy}
   pub fn eq(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool ! {} { ct_eq(a, b) }
@@ -1916,12 +1916,17 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
                 .to_owned(),
         ),
         "sig_verify" => Some(
-            "Hint: 'sig_verify' is not a builtin; declare '@allow_secret extern fn sig_verify(m: Secret<Bytes>, s: Secret<Bytes>) -> Bool ! {PqcSign}' at top level."
+            "Hint: 'sig_verify' is not a builtin; declare '@allow_secret extern fn sig_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>) -> Bool ! {PqcSign}' at top level."
                 .to_owned(),
         ),
         "rand_u64" => Some(
             "Hint: 'rand_u64' is not a builtin; declare '@trusted_extern @no_trap extern fn rand_u64() -> U64 ! {Entropy}' at top level."
                 .to_owned(),
+        ),
+        "trap_add_u32" | "trap_sub_u32" | "trap_mul_u32" | "trap_div_u32" | "trap_rem_u32" => Some(
+            format!(
+                "Hint: '{callee}' is not a stdlib function; use 'trap_add_u64'/'trap_sub_u64' (U64) or 'saturating_add_u32'/'saturating_sub_u32' (U32)."
+            ),
         ),
         _ => {
             if callee.starts_with("return")

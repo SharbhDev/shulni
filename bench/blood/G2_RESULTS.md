@@ -453,3 +453,36 @@ Run 21 measured commit `ca46252` on `llama-server` with `--grammar-sn` and `max_
 * Restore `14B` `edit-xyz` `E-10` (`2/3` to `3/3`) by keeping `guide:slice` free of unrelated math noise and checking `cas_stale_reject` verifier coverage.
 * Close the remaining `14B` `default` cluster (`11` `requires`/`ensures` in `{ body }`, `7` `[IR_CALL_ARITY]`, `3` `trap_add_u32`/`trap_sub_u32` on `T-14`).
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
+
+## 27. Run 22: Wave 16 Guide and Verifier Follow-Ups
+
+Run 22 measured the uncommitted Wave 16 follow-ups on base commit `067289c`. The run used `llama-server 1.2.0` (`build 13368`) with `--grammar-sn` and `max_repair_turns = 1`.
+
+* The follow-ups set `guide:crypto` `sig_verify` to `Secret<Bytes>` parameters.
+* They removed math and ABI noise from `guide:slice`.
+* They accepted `StaleGeneration` in `cas_stale_reject`.
+* They added `sig_verify`, `rand_u64`, and `trap_*_u32` hints.
+* Local Ollama has `qwen2.5-coder:14b` only. The `7B` model is absent, so this run leaves `7B` unmeasured.
+* **Exact `14B` BPE budgets (`12/12` pass):** `stdlib-index = 1,314 / 2,000`, `crypto-index-slice = 174 / 260`, `guide:base = 250 / 400`, `guide:slice = 308 / 400`, `guide:crypto = 393 / 400`, `guide:reactor = 384 / 400`, `blood-guide-card = 208 / 400`. All runs had `over_budget_turns = 0`.
+
+| Model / Suite / Arm (`srx-sn`, `--grammar-sn`) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `default` `shulni_with_guide_pull` | `90` | `84.44%` / `85.56%` | `42.31%` / **`67.95%`** | `40.00%` `[26.67%, 54.44%]` | **`62.22%`** `[46.67%, 76.67%]` | **`60.00%` / `60.00%`** | `2,407` | `1,542.1 s` |
+| `14B` `edit-xyz` `shulni_with_guide_pull` | `30` | `100.00%` / `100.00%` | `66.67%` / `70.00%` | `66.67%` `[36.67%, 93.33%]` | **`70.00%`** `[43.33%, 93.33%]` | **`100.00%` / `100.00%`** | `2,463` | `369.1 s` |
+| `14B` `edit-xyz` `shulni_minimal` | `30` | `100.00%` / `100.00%` | `30.00%` / `40.00%` | `30.00%` `[6.67%, 56.67%]` | **`40.00%`** `[20.00%, 63.33%]` | `33.33%` / `33.33%` | `2,096` | `312.2 s` |
+| `7B` `default` `shulni_with_guide_pull` | `0` | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured | n/a | n/a |
+
+* **`14B` `default`:** Combined `pass@repair` rose `61.11%` to **`62.22%`** (`56 / 90`, **`+1.11 pp`** vs Run 21). This score beats `14B` `constrained_rust` (`51.11%`) by **`+11.11 pp`** and `raw_rust` (`56.67%`) by **`+5.55 pp`**.
+* Combined `pass@1` fell `45.56%` to `40.00%` (`-5.56 pp`). `compiler_pass_repair` rose `65.38%` to **`67.95%`**. `pqc_opacity` held `60.00%`.
+* `T-25` reached `3/3`. `T-24` stayed `0/3` because the model declared `pqc_verify` without `@allow_secret`.
+* Zero `trap_add_u32` or `trap_sub_u32` diagnostics appeared. Body-placed `requires` and `ensures` stayed at `4` plus `4` identifier errors.
+* **`14B` `edit-xyz`:** `shulni_with_guide_pull` held **`70.00%`**. `E-10` rose `0/3` to `1/3` (`E-10_43` passed repair). `shulni_minimal` rose `36.67%` to **`40.00%`**.
+* **Run 22 exact diagnostic counts (`14B` `default`):** `18` `[IR_CALL_ARITY]`, `17` `[IR_UNKNOWN_IDENT]`, `13` `[SN_INV_01]`, `6` `[IR_UNKNOWN_TYPE]`, `4` `[SN_MEM_02]`, `2` `[SYN_EXPECTED]`, `2` `[IR_BAD_TRY]`, `2` `[IR_BAD_METHOD]`, `2` `[CONTRACT_NOT_BOOL]`, `1` `[SYN_ITEM]`, `1` `[SYN_EXPR]`, `1` `[SYN_ATTR]`.
+
+## 28. Remaining Follow-Up Actions
+
+* Repair `14B` `T-24` so models mark `pqc_verify` or `sig_verify` with `@allow_secret` and return a non-secret `Bool`.
+* Restore `14B` `edit-xyz` `E-10` from `1/3` toward `3/3`. Seed `42` still hits `[IR_BAD_TRY]`. Seed `44` still truncates.
+* Close the remaining `14B` `default` cluster (`[IR_CALL_ARITY]` `18`, body-placed `requires`/`ensures`).
+* Remeasure `7B` after `qwen2.5-coder:7b` is present in local Ollama tags.
+* Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.

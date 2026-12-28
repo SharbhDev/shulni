@@ -9557,13 +9557,14 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
     assert!(crypto_card.contains("! {PqcSign}"));
     assert!(crypto_card.contains("! {Entropy}"));
     assert!(crypto_card.contains("@trusted_extern @no_trap"));
-    assert!(crypto_card.contains("sig_verify(m: Secret<Bytes>"));
+    assert!(crypto_card.contains("sig_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>"));
     let base_card = srx_sn::guide::render_guide_card("base")?;
     assert!(base_card.contains("requires idx < 4 else 0"));
     assert!(base_card.contains("LeaseError::StaleGeneration"));
     let slice_card = srx_sn::guide::render_guide_card("slice")?;
-    assert!(slice_card.contains("trap_add_u64"));
-    assert!(slice_card.contains("SRX_ABI_VERSION"));
+    assert!(slice_card.contains("arena_alloc_zeroed"));
+    assert!(!slice_card.contains("trap_add_u64"));
+    assert!(!slice_card.contains("SRX_ABI_VERSION"));
     check_hint(
         "secret_new_hint",
         "pub fn f() -> U32 ! {} { let _s = Secret::new()\n 0 }\n",
@@ -9578,6 +9579,11 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "rand_u64_hint",
         "pub fn f() -> U64 ! {Entropy} { rand_u64() }\n",
         "@trusted_extern @no_trap extern fn rand_u64",
+    );
+    check_hint(
+        "trap_add_u32_hint",
+        "pub fn f(a: U32, b: U32) -> U32 ! {} { trap_add_u32(a, b) }\n",
+        "trap_add_u64",
     );
     check_hint(
         "sn_inv_01_non_secret_param_hint",
