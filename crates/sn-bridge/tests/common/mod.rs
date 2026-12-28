@@ -426,6 +426,9 @@ pub fn build_local_cc_cmd(
                     }
                     cmd.arg(s);
                 }
+                if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    cmd.arg(format!("/Fo:{}/", parent.display()));
+                }
                 cmd.arg(format!("/Fe:{}", out.display()));
             }
         }
@@ -461,6 +464,9 @@ pub fn build_local_cc_cmd(
                         cmd.arg("/Tp");
                     }
                     cmd.arg(s);
+                }
+                if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    cmd.arg(format!("/Fo:{}/", parent.display()));
                 }
                 cmd.arg(format!("/Fe:{}", out.display()));
             }

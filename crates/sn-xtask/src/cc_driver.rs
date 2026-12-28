@@ -430,6 +430,9 @@ impl CcToolchain {
                     cmd.arg("/c");
                     cmd.arg(format!("/Fo:{}", output.display()));
                 } else {
+                    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        cmd.arg(format!("/Fo:{}/", parent.display()));
+                    }
                     cmd.arg(format!("/Fe:{}", output.display()));
                 }
                 for src in sources {
@@ -497,6 +500,9 @@ impl CcToolchain {
                     cmd.arg("/c");
                     cmd.arg(format!("/Fo:{}", output.display()));
                 } else {
+                    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        cmd.arg(format!("/Fo:{}/", parent.display()));
+                    }
                     cmd.arg(format!("/Fe:{}", output.display()));
                 }
                 for src in sources {
@@ -693,7 +699,7 @@ mod tests {
         let inc = Path::new("abi");
         let src = Path::new("mod.c");
         let obj = Path::new("helper.obj");
-        let out = Path::new("mod.exe");
+        let out = Path::new("build/mod.exe");
 
         let ccl = CcToolchain::from_parts("clang-cl.exe", CStd::Cpp23)?;
         let ccl_args: Vec<_> = ccl
@@ -708,6 +714,8 @@ mod tests {
             .position(|a| a == "/Tp")
             .ok_or_else(|| "missing /Tp for clang-cl".to_owned())?;
         assert_eq!(ccl_args.get(ccl_tp + 1).map(String::as_str), Some("mod.c"));
+        assert!(ccl_args.contains(&"/Fo:build/".to_owned()));
+        assert!(ccl_args.contains(&"/Fe:build/mod.exe".to_owned()));
 
         let msvc = CcToolchain::from_parts("cl.exe", CStd::Cpp23)?;
         let msvc_args: Vec<_> = msvc
@@ -725,6 +733,8 @@ mod tests {
             msvc_args.get(msvc_tp + 1).map(String::as_str),
             Some("mod.c")
         );
+        assert!(msvc_args.contains(&"/Fo:build/".to_owned()));
+        assert!(msvc_args.contains(&"/Fe:build/mod.exe".to_owned()));
         assert!(msvc_args.contains(&"/std:c++23".to_owned()));
         assert!(!msvc_args.contains(&"/std:c++23preview".to_owned()));
         Ok(())

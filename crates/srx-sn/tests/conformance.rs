@@ -10235,7 +10235,7 @@ pub fn run_kw(x: U32) -> U32 ! {} {
     let out_dir = dir.join("out");
     let abi_dir = dir.join("abi");
     write_artifacts(&artifacts, &out_dir, &abi_dir, "kw_cuj1")?;
-    let drv = out_dir.join("driver.c");
+    let drv = out_dir.join("kw_cuj1_driver.c");
     fs::write(
         &drv,
         "#include \"kw_cuj1.h\"\nint main(void) { return sn_run_kw(0u) > 0u ? 0 : 1; }\n",
@@ -10260,7 +10260,8 @@ pub fn run_kw(x: U32) -> U32 ! {} {
         .map_err(|e| e.to_string())?;
     assert!(
         out11.status.success(),
-        "C11 kw compile failed:\n{}",
+        "C11 kw compile failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out11.stdout),
         String::from_utf8_lossy(&out11.stderr)
     );
     assert!(
@@ -10305,7 +10306,8 @@ pub fn run_kw(x: U32) -> U32 ! {} {
                 .map_err(|e| e.to_string())?;
             assert!(
                 out23.status.success(),
-                "C23 kw compile failed:\n{}",
+                "C23 kw compile failed:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&out23.stdout),
                 String::from_utf8_lossy(&out23.stderr)
             );
             assert!(
@@ -10408,7 +10410,7 @@ pub fn run_cpp_kw(x: U32) -> U32 ! {} {
     let abi_dir = dir.join("abi");
     write_artifacts(&artifacts, &out_dir, &abi_dir, "cpp_kw")?;
     let c_file = out_dir.join("cpp_kw.c");
-    let drv = out_dir.join("driver.c");
+    let drv = out_dir.join("cpp_kw_driver.c");
     fs::write(
         &drv,
         "\
@@ -10482,8 +10484,9 @@ int main(void) { return sn_run_cpp_kw(0u) == 36u ? 0 : 1; }
             .map_err(|e| e.to_string())?;
         assert!(
             out.status.success(),
-            "{} kw compile failed:\n{}",
+            "{} kw compile failed:\nstdout: {}\nstderr: {}",
             std_sel.as_str(),
+            String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(

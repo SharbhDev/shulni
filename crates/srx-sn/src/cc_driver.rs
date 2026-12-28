@@ -466,6 +466,9 @@ impl CcToolchain {
                     cmd.arg("/c");
                     cmd.arg(format!("/Fo:{}", output.display()));
                 } else {
+                    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        cmd.arg(format!("/Fo:{}/", parent.display()));
+                    }
                     cmd.arg(format!("/Fe:{}", output.display()));
                 }
                 for src in sources {
@@ -530,6 +533,9 @@ impl CcToolchain {
                     cmd.arg("/c");
                     cmd.arg(format!("/Fo:{}", output.display()));
                 } else {
+                    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        cmd.arg(format!("/Fo:{}/", parent.display()));
+                    }
                     cmd.arg(format!("/Fe:{}", output.display()));
                 }
                 for src in sources {
@@ -605,7 +611,9 @@ mod tests {
 
         let ccl = CcToolchain::from_parts("clang-cl.exe", CStd::Cpp23)?;
         let win_obj = Path::new("helper.obj");
-        let cmd_ccl = ccl.build_command(&[inc], &[src, win_obj], out, &CompileOpts::default())?;
+        let win_out = Path::new("build/mod.exe");
+        let cmd_ccl =
+            ccl.build_command(&[inc], &[src, win_obj], win_out, &CompileOpts::default())?;
         let args_ccl: Vec<_> = cmd_ccl
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -617,6 +625,8 @@ mod tests {
             .position(|a| a == "/Tp")
             .ok_or_else(|| "missing /Tp for clang-cl".to_owned())?;
         assert_eq!(args_ccl.get(ccl_tp + 1).map(String::as_str), Some("mod.c"));
+        assert!(args_ccl.contains(&"/Fo:build/".to_owned()));
+        assert!(args_ccl.contains(&"/Fe:build/mod.exe".to_owned()));
         assert!(args_ccl.contains(&"/clang:-std=c++23".to_owned()));
         assert!(args_ccl.contains(&"/clang:-fno-exceptions".to_owned()));
         assert!(args_ccl.contains(&"/clang:-fno-rtti".to_owned()));
@@ -626,7 +636,7 @@ mod tests {
             extra_flags: &["/experimental:c11atomics"],
             ..CompileOpts::default()
         };
-        let cmd_msvc = msvc.build_command(&[inc], &[src, win_obj], out, &opts)?;
+        let cmd_msvc = msvc.build_command(&[inc], &[src, win_obj], win_out, &opts)?;
         let args_msvc: Vec<_> = cmd_msvc
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -641,6 +651,8 @@ mod tests {
             args_msvc.get(msvc_tp + 1).map(String::as_str),
             Some("mod.c")
         );
+        assert!(args_msvc.contains(&"/Fo:build/".to_owned()));
+        assert!(args_msvc.contains(&"/Fe:build/mod.exe".to_owned()));
         assert!(args_msvc.contains(&"/std:c++23".to_owned()));
         assert!(!args_msvc.contains(&"/std:c++23preview".to_owned()));
         assert!(args_msvc.contains(&"/EHs-c-".to_owned()));
