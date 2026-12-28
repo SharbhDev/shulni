@@ -311,7 +311,7 @@ fn page_shell_with_meta(
 {prefs_script_tag}\
 <div class=\"page-backdrop\" aria-hidden=\"true\"></div>\n\
 <header class=\"site-header\"><div class=\"header-inner\">\n\
-<a class=\"brand-link\" href=\"{}\"><img src=\"{}\" alt=\"\" width=\"30\" height=\"30\"><span>SHULNI</span><span class=\"status-pill status-pill--info nav-pill-hide\">v{} &middot; {}</span></a>\n\
+<a class=\"brand-link\" href=\"{}\"><img class=\"brand-mark--dark\" src=\"{}\" alt=\"\" width=\"30\" height=\"30\"><img class=\"brand-mark--light\" src=\"{}\" alt=\"\" width=\"30\" height=\"30\"><span>SHULNI</span><span class=\"status-pill status-pill--info nav-pill-hide\">v{} &middot; {}</span></a>\n\
 <nav class=\"nav-primary\" aria-label=\"Primary\">{nav_links}</nav>\n\
 <div class=\"nav-actions\">\n\
 <button type=\"button\" class=\"morph-trigger\" popovertarget=\"morph-popover\" title=\"Effects\" aria-label=\"Effects\">{}<span class=\"morph-trigger-dot\" aria-hidden=\"true\"></span><span class=\"sr-only\">FX</span></button>\n\
@@ -456,6 +456,7 @@ fn page_shell_with_meta(
         crate::theme::community_theme_radios(),
         html_escape(&ctx.resolver.href("/")),
         html_escape(&ctx.resolver.asset("brand/mark.svg")),
+        html_escape(&ctx.resolver.asset("brand/mark-light.svg")),
         html_escape(ctx.version),
         html_escape(ctx.nav_maturity),
         icon("sparkles"),
