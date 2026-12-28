@@ -266,6 +266,12 @@ impl<'a> SmtEmitter<'a> {
         self.skipped_coords.insert((kind.as_str(), line, col));
     }
 
+    fn expr_has_mutation(&self, expr: &Expr) -> bool {
+        let mut muts = BTreeSet::new();
+        collect_expr_mutated(expr, &self.mut_ref_params, &mut muts);
+        !muts.is_empty()
+    }
+
     fn should_emit(&self, kind: ObligationKind, line: usize, col: usize) -> bool {
         match &self.target_unknown {
             None => true,
@@ -800,8 +806,12 @@ impl<'a> SmtEmitter<'a> {
                 })
             }
             Expr::MethodCall {
-                receiver, method, ..
-            } if matches!(method.as_str(), "index" | "generation")
+                receiver,
+                method,
+                args,
+                ..
+            } if args.is_empty()
+                && matches!(method.as_str(), "index" | "generation")
                 && self
                     .resolve_ty(ctx, receiver)
                     .or_else(|| self.resolve_expr_ty(ctx, receiver))
@@ -820,7 +830,10 @@ impl<'a> SmtEmitter<'a> {
                     is_lit: None,
                 })
             }
-            Expr::Index { target, .. } => {
+            Expr::Index { target, index, .. } => {
+                if self.expr_has_mutation(target) || self.expr_has_mutation(index) {
+                    return None;
+                }
                 let tgt = self.resolve_expr_ty(ctx, target)?;
                 let IrTy::Array(elem, _) = unwrap_ref_ty(&tgt) else {
                     return None;
@@ -989,6 +1002,10 @@ impl<'a> SmtEmitter<'a> {
         if !self.should_emit(ObligationKind::Bounds, line, col) {
             return;
         }
+        if self.expr_has_mutation(idx_expr) {
+            self.record_skipped(ObligationKind::Bounds, line, col);
+            return;
+        }
         let Some(n) = len else {
             self.record_skipped(ObligationKind::Bounds, line, col);
             return;
@@ -1027,6 +1044,10 @@ impl<'a> SmtEmitter<'a> {
         if !self.should_emit(ObligationKind::DivZero, line, col) {
             return;
         }
+        if self.expr_has_mutation(lhs) || self.expr_has_mutation(rhs) {
+            self.record_skipped(ObligationKind::DivZero, line, col);
+            return;
+        }
         let (Some(lt), Some(rt)) = (self.encode_expr(ctx, lhs), self.encode_expr(ctx, rhs)) else {
             self.record_skipped(ObligationKind::DivZero, line, col);
             return;
@@ -1052,6 +1073,10 @@ impl<'a> SmtEmitter<'a> {
 
     fn emit_shift(&mut self, ctx: &mut FnCtx, lhs: &Expr, rhs: &Expr, line: usize, col: usize) {
         if !self.should_emit(ObligationKind::ShiftRange, line, col) {
+            return;
+        }
+        if self.expr_has_mutation(rhs) {
+            self.record_skipped(ObligationKind::ShiftRange, line, col);
             return;
         }
         let Some(rt) = self.encode_expr(ctx, rhs) else {
@@ -1095,6 +1120,7 @@ impl<'a> SmtEmitter<'a> {
         let mut r_ctx = ctx.clone();
         if self.func.ret_ty != IrTy::Unit {
             let coerced_ret = if let Some(re) = ret_expr
+                && !self.expr_has_mutation(re)
                 && let Some(ret_sort) = SmtSort::from_ir_ty(&self.func.ret_ty)
                 && let Some(rt) = self.encode_expr(&mut r_ctx, re)
                 && let Some(coerced) = coerce_term_to_sort(&rt, ret_sort)

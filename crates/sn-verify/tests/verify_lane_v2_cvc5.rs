@@ -2749,3 +2749,93 @@ pub fn if_bitnot_i8_signed_neg_div(flag: Bool, x: I8) -> U64 ! {} {
     );
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_mutating_index_and_match_ident_break_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+pub fn smt_index_mut_same_var_div(a: [U64; 4], flag: Bool) -> U64 ! {} {
+    let y: U64 = 1
+    let d: U64 = (y + 0) + 1 - (0 * a[if flag {
+        y = 2
+        0
+    } else {
+        y = 2
+        0
+    }] + y)
+    10 / d
+}
+
+pub fn smt_return_mut_ensures(a: [U64; 4], flag: Bool) -> U64 ! {} ensures result == 1 {
+    let y: U64 = 1
+    return (y + 0) + 1 - (0 * a[if flag {
+        y = 2
+        0
+    } else {
+        y = 2
+        0
+    }] + y)
+}
+
+pub fn while_for_header_break_div(flag: Bool, x: U64) -> U64 ! {} {
+    while flag {
+        for _j in (if x == 0 {
+            break
+        } else {
+            0
+        })..1 {
+        }
+    }
+    if flag {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn safe_pure_index_and_while(a: [U64; 4], flag: Bool, x: U64) -> U64 ! {} {
+    let y: U64 = 1
+    let d: U64 = (y + 0) + 1 - (0 * a[0])
+    while flag {
+        match x {
+            0 => 1,
+            _ => 0,
+        }
+    }
+    if flag {
+        return 10 / 0
+    }
+    10 / d
+}
+";
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("v2_mut_expr_break.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in [
+        "smt_index_mut_same_var_div",
+        "smt_return_mut_ensures",
+        "while_for_header_break_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} not Proved in V2, got {f:#?}"
+        );
+    }
+
+    let ok_f = rep
+        .find_fn("safe_pure_index_and_while")
+        .ok_or("missing safe_pure_index_and_while")?;
+    assert_eq!(
+        ok_f.verdict,
+        VerifyVerdict::Proved,
+        "expected safe_pure_index_and_while Proved in V2, got {ok_f:#?}"
+    );
+    Ok(())
+}

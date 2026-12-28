@@ -313,6 +313,7 @@ struct Interp<'a> {
     env: BTreeMap<String, Val>,
     steps: usize,
     cells: usize,
+    loop_depth: usize,
 }
 
 impl<'a> Interp<'a> {
@@ -334,6 +335,7 @@ impl<'a> Interp<'a> {
             env,
             steps: 0,
             cells: 0,
+            loop_depth: 0,
         }
     }
 
@@ -486,6 +488,12 @@ impl<'a> Interp<'a> {
             Expr::Int(v, _) => Ok(Val::Int(i128::from(*v))),
             Expr::Bool(b, _) => Ok(Val::Bool(*b)),
             Expr::Ident(n, _) => {
+                if n == "break" && self.loop_depth > 0 {
+                    return Err(Flow::Break);
+                }
+                if n == "continue" && self.loop_depth > 0 {
+                    return Err(Flow::Continue);
+                }
                 if let Some(size) = self.env.get(n).map(Val::cells) {
                     self.charge(size)?;
                     self.env.get(n).cloned().ok_or(Flow::Abort)
@@ -1038,6 +1046,7 @@ impl<'a> Interp<'a> {
                 let prev_ty = self.var_tys.insert(var.clone(), loop_ty);
                 let mut result: Result<Option<Val>, Flow> = Ok(None);
                 let mut cur = lo;
+                self.loop_depth += 1;
                 while cur < hi {
                     if !self.tick() {
                         result = Err(Flow::Abort);
@@ -1055,6 +1064,7 @@ impl<'a> Interp<'a> {
                     let next_raw = self.env.get(var).and_then(Val::as_i128).unwrap_or(cur);
                     cur = wrap_64_val(next_raw.wrapping_add(1), is_signed);
                 }
+                self.loop_depth -= 1;
                 match prev_val {
                     Some(v) => {
                         self.env.insert(var.clone(), v);
@@ -1074,15 +1084,27 @@ impl<'a> Interp<'a> {
                 result
             }
             Stmt::While { cond, body, .. } => {
+                let mut res = Ok(None);
+                self.loop_depth += 1;
                 loop {
                     if !self.tick() {
-                        return Err(Flow::Abort);
+                        res = Err(Flow::Abort);
+                        break;
                     }
                     let c = match self.eval_expr(cond) {
-                        Ok(v) => v.as_bool().ok_or(Flow::Abort)?,
+                        Ok(v) => match v.as_bool() {
+                            Some(b) => b,
+                            None => {
+                                res = Err(Flow::Abort);
+                                break;
+                            }
+                        },
                         Err(Flow::Break) => break,
                         Err(Flow::Continue) => continue,
-                        Err(other) => return Err(other),
+                        Err(other) => {
+                            res = Err(other);
+                            break;
+                        }
                     };
                     if !c {
                         break;
@@ -1090,10 +1112,14 @@ impl<'a> Interp<'a> {
                     match self.eval_block_val(body) {
                         Ok(_) | Err(Flow::Continue) => {}
                         Err(Flow::Break) => break,
-                        Err(other) => return Err(other),
+                        Err(other) => {
+                            res = Err(other);
+                            break;
+                        }
                     }
                 }
-                Ok(None)
+                self.loop_depth -= 1;
+                res
             }
             Stmt::Expr(e) => Ok(Some(self.eval_expr(e)?)),
         }

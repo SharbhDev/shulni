@@ -182,6 +182,19 @@ impl<'a> Analyzer<'a> {
         self.is_param_mutated(pname) || self.shadowed_params.contains(pname)
     }
 
+    fn expr_has_mutation(&self, expr: &Expr) -> bool {
+        let mut muts = BTreeSet::new();
+        collect_expr_mutated(expr, &self.mut_ref_params, &mut muts);
+        !muts.is_empty()
+    }
+
+    fn args_have_eval_mutation(&self, args: &[Expr]) -> bool {
+        args.iter().any(|arg| match arg {
+            Expr::Borrow { target, .. } => self.expr_has_mutation(target),
+            other => self.expr_has_mutation(other),
+        })
+    }
+
     fn init_base_env(&mut self) -> RelEnv {
         let mut env = RelEnv::default();
         for c in &self.module.consts {
@@ -310,6 +323,9 @@ impl<'a> Analyzer<'a> {
         args: &[Expr],
     ) -> Option<BTreeMap<String, Option<Expr>>> {
         if summary.param_names.len() != args.len() || summary.param_tys.len() != args.len() {
+            return None;
+        }
+        if self.args_have_eval_mutation(args) {
             return None;
         }
         let mut pmap = BTreeMap::new();
@@ -471,13 +487,17 @@ impl<'a> Analyzer<'a> {
         if env.unreachable {
             return;
         }
+        let ret_mutates = self.expr_has_mutation(ret_expr);
         match &self.func.ret_ty {
             IrTy::Result(ok_ty, _) => {
                 if let Expr::Call { callee, args, .. } = ret_expr
                     && (callee == "Ok" || callee.ends_with("::Ok"))
                     && args.len() == 1
                 {
-                    let diff_arg = if Interval::from_ir_ty(ok_ty).is_some() {
+                    let arg_mutates = ret_mutates || self.expr_has_mutation(&args[0]);
+                    let diff_arg = if arg_mutates {
+                        None
+                    } else if Interval::from_ir_ty(ok_ty).is_some() {
                         let (arg_iv, _) = env.eval_interval(&args[0], &self.consts);
                         convert_to_ty(arg_iv, ok_ty)
                             .is_some_and(|(_, kept)| kept)
@@ -487,9 +507,12 @@ impl<'a> Analyzer<'a> {
                     };
                     self.record_ok_param_facts(env, diff_arg);
                     if matches!(ok_ty.as_ref(), IrTy::Handle(_)) {
-                        let hiv = self
-                            .eval_handle_idx_interval(env, &args[0])
-                            .unwrap_or_else(|| Interval::new(0, i128::from(u32::MAX)));
+                        let hiv = if arg_mutates {
+                            Interval::new(0, i128::from(u32::MAX))
+                        } else {
+                            self.eval_handle_idx_interval(env, &args[0])
+                                .unwrap_or_else(|| Interval::new(0, i128::from(u32::MAX)))
+                        };
                         self.ok_handle_idx = Some(match self.ok_handle_idx {
                             None => hiv,
                             Some(prev) => prev.join(hiv),
@@ -497,8 +520,12 @@ impl<'a> Analyzer<'a> {
                         self.ok_handle_idx_seen = true;
                     }
                     if Interval::from_ir_ty(ok_ty).is_some() {
-                        let (iv, _) = env.eval_interval(&args[0], &self.consts);
-                        let widened = widen_if_wraps(iv, ok_ty);
+                        let widened = if arg_mutates {
+                            Some(Interval::from_ir_ty(ok_ty).unwrap_or_else(Interval::top))
+                        } else {
+                            let (iv, _) = env.eval_interval(&args[0], &self.consts);
+                            widen_if_wraps(iv, ok_ty)
+                        };
                         match (self.ok_ret, widened) {
                             (None, w) => self.ok_ret = w,
                             (Some(prev), Some(w)) => self.ok_ret = Some(prev.join(w)),
@@ -531,9 +558,12 @@ impl<'a> Analyzer<'a> {
                 }
             }
             IrTy::Handle(_) => {
-                let hiv = self
-                    .eval_handle_idx_interval(env, ret_expr)
-                    .unwrap_or_else(|| Interval::new(0, i128::from(u32::MAX)));
+                let hiv = if ret_mutates {
+                    Interval::new(0, i128::from(u32::MAX))
+                } else {
+                    self.eval_handle_idx_interval(env, ret_expr)
+                        .unwrap_or_else(|| Interval::new(0, i128::from(u32::MAX)))
+                };
                 self.direct_handle_idx = Some(match self.direct_handle_idx {
                     None => hiv,
                     Some(prev) => prev.join(hiv),
@@ -541,14 +571,22 @@ impl<'a> Analyzer<'a> {
                 self.direct_handle_idx_seen = true;
             }
             scalar_ty if Interval::from_ir_ty(scalar_ty).is_some() => {
-                let (iv, _) = env.eval_interval(ret_expr, &self.consts);
-                if let Some(w) = widen_if_wraps(iv, scalar_ty) {
+                if ret_mutates {
+                    let w = Interval::from_ir_ty(scalar_ty).unwrap_or_else(Interval::top);
                     self.direct_ret = Some(match self.direct_ret {
                         None => w,
                         Some(prev) => prev.join(w),
                     });
                 } else {
-                    self.direct_ret = Some(Interval::top());
+                    let (iv, _) = env.eval_interval(ret_expr, &self.consts);
+                    if let Some(w) = widen_if_wraps(iv, scalar_ty) {
+                        self.direct_ret = Some(match self.direct_ret {
+                            None => w,
+                            Some(prev) => prev.join(w),
+                        });
+                    } else {
+                        self.direct_ret = Some(Interval::top());
+                    }
                 }
                 self.direct_ret_seen = true;
             }
@@ -590,6 +628,9 @@ impl<'a> Analyzer<'a> {
                 if (callee == "Handle::new" || callee.ends_with("::Handle::new"))
                     && args.len() == 2 =>
             {
+                if self.args_have_eval_mutation(args) {
+                    return Some(u32_iv);
+                }
                 let (iv, _) = env.eval_interval(&args[0], &self.consts);
                 Some(widen_if_wraps(iv, &IrTy::U32).unwrap_or(u32_iv))
             }
@@ -697,6 +738,16 @@ impl<'a> Analyzer<'a> {
         line: usize,
         col: usize,
     ) {
+        if self.expr_has_mutation(idx_expr) {
+            self.obligations.push(ObligationReport {
+                kind: ObligationKind::Bounds,
+                line,
+                col,
+                status: ObligationStatus::Unknown,
+                detail: "index expression mutates state".to_owned(),
+            });
+            return;
+        }
         let (iv, _) = env.eval_interval(idx_expr, &self.consts);
         let Some(n) = len else {
             self.obligations.push(ObligationReport {
@@ -770,6 +821,16 @@ impl<'a> Analyzer<'a> {
     }
 
     fn record_div(&mut self, env: &RelEnv, lhs: &Expr, rhs: &Expr, line: usize, col: usize) {
+        if self.expr_has_mutation(lhs) || self.expr_has_mutation(rhs) {
+            self.obligations.push(ObligationReport {
+                kind: ObligationKind::DivZero,
+                line,
+                col,
+                status: ObligationStatus::Unknown,
+                detail: "division operand mutates state".to_owned(),
+            });
+            return;
+        }
         let rhs_path = expr_to_path(rhs);
         let (ri, _) = env.eval_interval(rhs, &self.consts);
         let lhs_ty = self.resolve_ty(lhs).or_else(|| self.infer_expr_ty(lhs));
@@ -838,6 +899,16 @@ impl<'a> Analyzer<'a> {
     }
 
     fn record_shift(&mut self, env: &RelEnv, lhs: &Expr, rhs: &Expr, line: usize, col: usize) {
+        if self.expr_has_mutation(rhs) {
+            self.obligations.push(ObligationReport {
+                kind: ObligationKind::ShiftRange,
+                line,
+                col,
+                status: ObligationStatus::Unknown,
+                detail: "shift amount mutates state".to_owned(),
+            });
+            return;
+        }
         let lhs_ty = self.resolve_ty(lhs).or_else(|| self.infer_expr_ty(lhs));
         let Some(width) = lhs_ty.as_ref().map(shift_bit_width) else {
             self.obligations.push(ObligationReport {
@@ -873,7 +944,9 @@ impl<'a> Analyzer<'a> {
         {
             return;
         }
-        let ret_eval = ret_expr.map(|re| env.eval_interval(re, &self.consts));
+        let ret_eval = ret_expr
+            .filter(|re| !self.expr_has_mutation(re))
+            .map(|re| env.eval_interval(re, &self.consts));
         let mut r_env = env.clone();
         if self.func.ret_ty != IrTy::Unit {
             r_env.clear_ty_bounds("result");
@@ -1142,7 +1215,11 @@ impl<'a> Analyzer<'a> {
                             rhs: Box::new(value.clone()),
                             span: *span,
                         };
-                        let (mut next, _) = env.eval_interval(&compound, &self.consts);
+                        let mut next = if self.expr_has_mutation(value) {
+                            Interval::top()
+                        } else {
+                            env.eval_interval(&compound, &self.consts).0
+                        };
                         if let Some((conv_iv, _)) = self
                             .resolve_path_ty(name, fields)
                             .and_then(|t| convert_to_ty(next, &t))
@@ -1521,11 +1598,19 @@ impl<'a> Analyzer<'a> {
                         let _ = self.eval_expr(env, rhs);
                     }
                 }
-                env.eval_interval(expr, &self.consts)
+                if self.expr_has_mutation(lhs) || self.expr_has_mutation(rhs) {
+                    (Interval::top(), None)
+                } else {
+                    env.eval_interval(expr, &self.consts)
+                }
             }
             Expr::Unary { expr: inner, .. } => {
                 let _ = self.eval_expr(env, inner);
-                env.eval_interval(expr, &self.consts)
+                if self.expr_has_mutation(inner) {
+                    (Interval::top(), None)
+                } else {
+                    env.eval_interval(expr, &self.consts)
+                }
             }
             Expr::Call { callee, args, .. } => {
                 for a in args {
@@ -1724,7 +1809,11 @@ impl<'a> Analyzer<'a> {
             }
             Expr::Borrow { target, .. } | Expr::Field { target, .. } => {
                 let _ = self.eval_expr(env, target);
-                env.eval_interval(expr, &self.consts)
+                if self.expr_has_mutation(target) {
+                    (Interval::top(), None)
+                } else {
+                    env.eval_interval(expr, &self.consts)
+                }
             }
             _ => env.eval_interval(expr, &self.consts),
         }
@@ -2477,7 +2566,8 @@ pub(crate) fn collect_expr_mutated(
 pub(crate) fn stmts_contain_break(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|stmt| match stmt {
         Stmt::Break(_) => true,
-        Stmt::Continue(_) | Stmt::While { .. } | Stmt::ForRange { .. } => false,
+        Stmt::Continue(_) | Stmt::While { .. } => false,
+        Stmt::ForRange { start, end, .. } => expr_contains_break(start) || expr_contains_break(end),
         Stmt::Let { value, .. } | Stmt::Assign { value, .. } => expr_contains_break(value),
         Stmt::IndexAssign { index, value, .. } => {
             expr_contains_break(index) || expr_contains_break(value)
@@ -2490,6 +2580,7 @@ pub(crate) fn stmts_contain_break(stmts: &[Stmt]) -> bool {
 pub(crate) fn expr_contains_break(expr: &Expr) -> bool {
     match expr {
         Expr::Loop { .. } => false,
+        Expr::Ident(n, _) if n == "break" => true,
         Expr::If {
             cond,
             then_body,

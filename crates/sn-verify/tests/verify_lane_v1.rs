@@ -2246,8 +2246,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.27");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.24");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.28");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.25");
 
     let src = "\
 @trusted_extern
@@ -4359,6 +4359,177 @@ pub fn if_one_exit_i8_bitand_shift_safe(flag: Bool, x: I8, y: I8) -> U64 ! {} {
     }
 
     for name in ["result_pred_pure_ok", "if_one_exit_i8_bitand_shift_safe"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved, got {f:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_mutating_subexpr_handle_arg_and_match_ident_break_soundness() -> Result<(), String> {
+    let src = "\
+fn foo_nz(a: U64, b: U64) -> U64 ! {} requires a > 0 ensures result > 0 {
+    a
+}
+
+pub fn bin_lhs_mut_by_rhs_div(flag: Bool) -> U64 ! {} {
+    let x: U64 = 0
+    let y: U64 = (x + 0) + 0 * (if flag {
+        x = 5
+        0
+    } else {
+        x = 5
+        0
+    })
+    10 / y
+}
+
+pub fn smt_index_mut_same_var_div(a: [U64; 4], flag: Bool) -> U64 ! {} {
+    let y: U64 = 1
+    let d: U64 = (y + 0) + 1 - (0 * a[if flag {
+        y = 2
+        0
+    } else {
+        y = 2
+        0
+    }] + y)
+    10 / d
+}
+
+pub fn index_mut_inside_idx_oob(a: [U64; 4], flag: Bool) -> U64 ! {} {
+    let i: U64 = 10
+    a[(i + 0) + 0 * (if flag {
+        i = 0
+        0
+    } else {
+        i = 0
+        0
+    })]
+}
+
+pub fn handle_new_arg_mut_oob(a: [U64; 4], flag: Bool) -> U64 ! {} {
+    let i: U32 = 10
+    let h: Handle<U64> = Handle::new(i + 0, if flag {
+        i = 0
+        1
+    } else {
+        i = 0
+        1
+    })
+    let idx: U32 = h.index()
+    a[idx]
+}
+
+pub fn while_for_header_break_div(flag: Bool, x: U64) -> U64 ! {} {
+    while flag {
+        for _j in (if x == 0 {
+            break
+        } else {
+            0
+        })..1 {
+        }
+    }
+    if flag {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn smt_return_mut_ensures(a: [U64; 4], flag: Bool) -> U64 ! {} ensures result == 1 {
+    let y: U64 = 1
+    return (y + 0) + 1 - (0 * a[if flag {
+        y = 2
+        0
+    } else {
+        y = 2
+        0
+    }] + y)
+}
+
+pub fn callee_arg_mut_req_div(flag: Bool) -> U64 ! {} {
+    let x: U64 = 0
+    let r: U64 = foo_nz(x + 0, if flag {
+        x = 5
+        0
+    } else {
+        x = 5
+        0
+    })
+    10 / r
+}
+
+pub fn shift_rhs_mut(flag: Bool, x: U64) -> U64 ! {} {
+    let k: U64 = 100
+    x << ((k + 0) + 0 * (if flag {
+        k = 0
+        0
+    } else {
+        k = 0
+        0
+    }))
+}
+
+pub fn safe_handle_new_bounds(a: [U64; 4], i: U32) -> U64 ! {} requires i < 4 {
+    let h: Handle<U64> = Handle::new(i, 1)
+    let idx: U32 = h.index()
+    a[idx]
+}
+
+pub fn safe_while_match_no_break(flag: Bool, x: U64) -> U64 ! {} {
+    while flag == true {
+        match x {
+            0 => 1,
+            _ => 0,
+        }
+    }
+    if flag == true {
+        return 10 / 0
+    }
+    0
+}
+";
+    let rep = verify_source("mut_expr_break_v128.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "bin_lhs_mut_by_rhs_div",
+        "smt_index_mut_same_var_div",
+        "index_mut_inside_idx_oob",
+        "while_for_header_break_div",
+        "smt_return_mut_ensures",
+        "shift_rhs_mut",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted, got {f:#?}"
+        );
+    }
+
+    let h_bad = rep
+        .find_fn("handle_new_arg_mut_oob")
+        .ok_or("missing handle_new_arg_mut_oob")?;
+    assert_eq!(
+        h_bad.verdict,
+        VerifyVerdict::Unknown,
+        "expected handle_new_arg_mut_oob Unknown, got {h_bad:#?}"
+    );
+
+    let c_bad = rep
+        .find_fn("callee_arg_mut_req_div")
+        .ok_or("missing callee_arg_mut_req_div")?;
+    assert_ne!(
+        c_bad.verdict,
+        VerifyVerdict::Proved,
+        "expected callee_arg_mut_req_div not Proved, got {c_bad:#?}"
+    );
+
+    for name in ["safe_handle_new_bounds", "safe_while_match_no_break"] {
         let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
         assert_eq!(
             f.verdict,
