@@ -1,23 +1,24 @@
-# Shulni Backend Tier 1 C11/C23 Segmented Core Design (`ADR-0010`)
+# Shulni Backend Tier 1 Polyglot `C11 ∩ C23 ∩ C++23` Design (`ADR-0011`)
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
-* **Status:** Proposed
-* **Date:** `2026-12-27`
+* **Status:** Accepted
+* **Date:** `2026-12-28`
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [ADR-0001](../adr/0001-stage1-c11.md) | [ADR-0004](../adr/0004-wasm-backend.md) | [AGENTS.md](../AGENTS.md) | [Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [GTM Strategy](./gtm.md) | [C11 Dossier](../dossiers/c11/README.md) | [Feature Freeze](../features/freeze.md) | [Principles](../principles/README.md) | [Specs: Language](../specs/sn.md) | [Specs: ABI](../specs/abi.md) | [DEFERRED.md](../DEFERRED.md) | [Toolchains](../.srx/c11-toolchains.yaml) | [Gates Ledger](../.srx/gates.yaml) | [Tasks Manifest](../bench/llm/tasks.yaml) | [Oracle Retirement](./rfc-oracle-retirement.md) | [FTLC Brief](./rfc-ftlc-lessons.md) | [Review Report](./c23-backend-review.md)
+* **References:** [ADR-0011](../adr/0011-c23-cpp23-polyglot-backend.md) | [ADR-0010 (Superseded)](../adr/0010-c23-backend.md) | [ADR-0001](../adr/0001-stage1-c11.md) | [ADR-0004](../adr/0004-wasm-backend.md) | [AGENTS.md](../AGENTS.md) | [Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [GTM Strategy](./gtm.md) | [C11 Dossier](../dossiers/c11/README.md) | [Feature Freeze](../features/freeze.md) | [Principles](../principles/README.md) | [Specs: Language](../specs/sn.md) | [Specs: ABI](../specs/abi.md) | [DEFERRED.md](../DEFERRED.md) | [Toolchains](../.srx/c11-toolchains.yaml) | [Gates Ledger](../.srx/gates.yaml) | [Tasks Manifest](../bench/llm/tasks.yaml) | [Oracle Retirement](./rfc-oracle-retirement.md) | [FTLC Brief](./rfc-ftlc-lessons.md) | [Review Report](./c23-backend-review.md)
 
 ---
 
 ## Overview
 
-This design defines how **Shulni (`sn` / `.sn`)** adopts ISO C23 (`ISO/IEC 9899:2024`) inside `Backend Tier 1` (`sn-emit-core`). It preserves `SRX_ABI_VERSION 1u`, native Windows MSVC `cl.exe`, and 3-compiler Diverse Double-Compiling (`DDC`) for `G8`. It aligns with [design/rfc-oracle-retirement.md](./rfc-oracle-retirement.md) (`ADR-0009`), which owns crate retirement, `bootstrap/stage0/stage0_min.c`, and `srx-sn worker --stdio`. This document owns `ADR-0010` (`adr/0010-c23-backend.md`, reserving `ADR-0009` for oracle retirement).
+This design defines how **Shulni (`sn` / `.sn`)** adopts ISO C23 (`ISO/IEC 9899:2024`) and ISO C++23 (`ISO/IEC 14882:2024`) inside `Backend Tier 1` (`sn-emit-core`). It preserves `SRX_ABI_VERSION 1u`, native Windows MSVC `cl.exe`, and 3-compiler Diverse Double-Compiling (`DDC`) for `G8`. It aligns with [design/rfc-oracle-retirement.md](./rfc-oracle-retirement.md) (`ADR-0009`). [ADR-0011](../adr/0011-c23-cpp23-polyglot-backend.md) supersedes [ADR-0010](../adr/0010-c23-backend.md) and extends emission from `C11 ∩ C23` to full `C11 ∩ C23 ∩ C++23` polyglot output.
 
-The design uses a **segmented `C11 ∩ C23` boundary**:
+The design uses a **polyglot `C11 ∩ C23 ∩ C++23` boundary**:
 
-* **Public `abi/*.h` headers and `bootstrap/stage0/stage0_min.c`:** Stay permanently inside ISO `C11 ∩ C23` at `SRX_ABI_VERSION 1u`. They keep `_Static_assert`, explicit `uint32_t tag;`, `uint8_t` wire `Bool`, `{0}` zero-init, and `static const`.
-* **Private emitted `.c` translation units (TUs):** Compile under `-std=c11` and `-std=c23` in **Phase 0** (pre-`v0.4.0`). After `v0.4.0` `G8` and `SN-DEF-007` close, **Phase 1** enables probed private-TU C23 extensions (`#embed` and `<stdckdint.h>`) only when benchmarks show `>= 2%` gain.
-* **Out-of-band FTLC:** The Faster Than Light Compiler (FTLC, a C23/C++23 compiler by Rysana, Inc.) stays out of `.srx/c11-toolchains.yaml`. Optional benchmarking runs only after `SN-DEF-007` closes ([rfc-ftlc-lessons.md](./rfc-ftlc-lessons.md)).
+* **Public `abi/*.h` headers (`19` tracked files) and Stage 1 `.c` units:** Compile cleanly under `-std=c11`, `-std=c23`, `-std=c++23`, and MSVC `/TP /std:c++23preview` at `SRX_ABI_VERSION 1u`. They emit `SRX_STATIC_ASSERT`, `SRX_ZERO_INIT`, `SRX_SLICE_LIT`, `SRX_SLICE_T_DEFINED`, and `extern "C"` linkage guards.
+* **Stage 2 freestanding emitter (`wave4/selfhost/src/emit.sn`):** Stays inside `C11 ∩ C23` while `OUT_CAP = 16384`. Stage 1 output (`stage2_core.c`) compiles cleanly under C++23.
+* **Private emitted `.c` translation units (TUs):** Compile under `-std=c11`, `-std=c23`, and `-std=c++23` in **Phase 0**. After `v0.4.0` `G8` and `SN-DEF-007` close, **Phase 1** enables probed private-TU C23 extensions (`#embed` and `<stdckdint.h>`) only when benchmarks show `>= 2%` gain.
+* **Out-of-band FTLC:** The Faster Than Light Compiler (FTLC, a C23/C++23 compiler by Rysana, Inc.) stays out of `.srx/c11-toolchains.yaml`. Out-of-band benchmarking runs via `cargo xtask bench c11-devloop` across C11, C23, and C++23 lanes ([rfc-ftlc-lessons.md](./rfc-ftlc-lessons.md)).
 
 ## Key Terms
 
@@ -59,7 +60,8 @@ Forcing a pre-`v0.4.0` `SRX_ABI_VERSION 2u` cutover and dropping native MSVC `cl
 * Emitting `[[unsequenced]]` or `[[reproducible]]` attributes (merged single-TU `pkg.rs` output already gets intra-TU IPO without UB risk under `--contracts=trap`, which traps failed `requires`/`ensures` at runtime, or `&T` aliasing).
 * Emitting `nullptr`, `typeof`, or `static constexpr` in baseline output.
 * Adding `c_std` to `.map.yaml` `schema_version: 2` (source-map trap resolution for `G7` does not depend on C standard) or adding new frontend/IR/EBNF checked-math intrinsics (`wasm.rs` and `guide.rs` stay unchanged).
-* Adopting C++23 as `Backend Tier 1`, adopting FTLC plugins (`SN-AF-004`), renaming `.srx/c11-toolchains.yaml` or `adr/0001-stage1-c11.md`, editing `dossiers/`, or changing frozen counts (`18 + 7` gates, `6` toolchains, `30` tasks in [tasks.yaml](../bench/llm/tasks.yaml)).
+* Adopting FTLC plugins (`SN-AF-004`), renaming `.srx/c11-toolchains.yaml` or `adr/0001-stage1-c11.md`, editing `dossiers/`, or changing frozen counts (`18 + 7` gates, `6` toolchains, `30` tasks in [tasks.yaml](../bench/llm/tasks.yaml)).
+* Rewriting `wave4/selfhost/src/emit.sn` compound literals before `SN-DEF-008` expands `OUT_CAP`.
 
 ## Critical User Journeys (CUJs)
 

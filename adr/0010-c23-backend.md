@@ -2,11 +2,11 @@
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
-* **Status:** Accepted
+* **Status:** Superseded by [ADR-0011](./0011-c23-cpp23-polyglot-backend.md)
 * **Standard:** ASD-STE100 Issue 9
 * **Date:** `2026-12-28`
 * **Scope:** `Backend Tier 1` (`c11.rs`, `wave4/selfhost/src/emit.sn`), `sn-bridge`, `cc_driver`, `SRX_ABI_VERSION 1u`, `3-CC` `G8` DDC, and post-`v0.4.0` probed C23 extensions.
-* **References:** [Design: C23 Backend](../design/c23-backend.md) | [ADR-0001](./0001-stage1-c11.md) | [ADR-0004](./0004-wasm-backend.md) | [Oracle Retirement RFC](../design/rfc-oracle-retirement.md)
+* **References:** [ADR-0011 (Supersedes this ADR)](./0011-c23-cpp23-polyglot-backend.md) | [Design: C23 Backend](../design/c23-backend.md) | [ADR-0001](./0001-stage1-c11.md) | [ADR-0004](./0004-wasm-backend.md) | [Oracle Retirement RFC](../design/rfc-oracle-retirement.md)
 
 ## Context
 

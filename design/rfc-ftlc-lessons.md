@@ -2,10 +2,10 @@
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
-* **Status:** Draft
-* **Date:** `2026-12-27`
+* **Status:** Active
+* **Date:** `2026-12-28`
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [Landscape](./landscape.md) | [Dossier Catalog](../dossiers/README.md) | [C11 Dossier](../dossiers/c11/README.md) | [Feature Freeze](../features/freeze.md) | [Principles](../principles/README.md) | [DEFERRED.md](../DEFERRED.md) | [Gates Ledger](../.srx/gates.yaml) | [Oracle Retirement](./rfc-oracle-retirement.md) | [C23 Backend Brief](./c23-backend.md)
+* **References:** [Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [Landscape](./landscape.md) | [Dossier Catalog](../dossiers/README.md) | [C11 Dossier](../dossiers/c11/README.md) | [Feature Freeze](../features/freeze.md) | [Principles](../principles/README.md) | [DEFERRED.md](../DEFERRED.md) | [Gates Ledger](../.srx/gates.yaml) | [Oracle Retirement](./rfc-oracle-retirement.md) | [C23/C++23 Backend Design](./c23-backend.md) | [ADR-0011](../adr/0011-c23-cpp23-polyglot-backend.md)
 
 ---
 
@@ -13,7 +13,7 @@
 
 **FTLC** (*Faster Than Light Compiler*, [rysana-os/ftlc](https://github.com/rysana-os/ftlc)) is a single-process C23 and C++23 compiler built by Rysana, Inc. for rapid coding-agent build loops. This brief evaluates four FTLC-derived tracks for **Shulni (`sn` / `.sn`)** under a strict split horizon while keeping every Rank 1–3 Shulni invariant intact: external `-fno-lto` PQC `.a` linking (`SN-P02`, `SN-INV-01`), `FoundationBridge` FFI (`SN-P10`), strict ISO C11 with sanitizers (`G9`), zero syntax plugins (`SN-AF-004`, `SN-P03`, `SN-P04`, `SN-P12`), and frozen manifest counts (`18 + 7` gates, `6` C11 toolchains, `30` `G2` tasks).
 
-Most of FTLC's headline speedup eliminates repeated C/C++ `#include` preprocessing across hundreds of translation units. Shulni already merges packages into one module (`crates/srx-sn/src/pkg.rs`) and runs in-process `Tier 0` checks (`G1`, `p99 <= 100 ms`). `Backend Tier 1` uses the minimal `C11 ∩ C23` segmented core (`ADR-0010`, `SRX_ABI_VERSION 1u`, 3-CC DDC) documented in [c23-backend.md](./c23-backend.md), keeping FTLC strictly out-of-band post-`SN-DEF-007`. Therefore, Shulni extracts narrow, bounded lessons rather than adopting FTLC's closed-world linker or native compiler plugins.
+Most of FTLC's headline speedup eliminates repeated C/C++ `#include` preprocessing across hundreds of translation units. Shulni already merges packages into one module (`crates/srx-sn/src/pkg.rs`) and runs in-process `Tier 0` checks (`G1`, `p99 <= 100 ms`). `Backend Tier 1` uses the full ISO `C11 ∩ C23 ∩ C++23` polyglot core ([ADR-0011](../adr/0011-c23-cpp23-polyglot-backend.md), superseding [ADR-0010](../adr/0010-c23-backend.md), `SRX_ABI_VERSION 1u`, 3-CC DDC) documented in [c23-backend.md](./c23-backend.md). Therefore, Shulni keeps FTLC strictly out-of-band and extracts narrow lessons rather than adopting a closed-world linker or native plugins.
 
 ```mermaid
 flowchart LR
@@ -114,5 +114,52 @@ Shulni preserves fast agentic edit-compile-run iteration without sacrificing ext
 
 1. **Frozen Invariant Boundary:** Never add FTLC to `.srx/c11-toolchains.yaml` or run it on `@crypto_leaf` or `FoundationBridge` code.
 2. **Dossier Routing (`Track 2`, Confirmed):** Leave `dossiers/` unchanged (`24` peer languages, no edit to [dossiers/c11/README.md](../dossiers/c11/README.md)) until FTLC matures.
-3. **C23 Alignment & Track 1 Timing (Confirmed):** Gate `cargo xtask bench c11-devloop` strictly after `SN-DEF-007` physical hardware probes finish, benchmarking `ftlc -std=c23` (and `-std=c11` if run pre-Phase 0) in alignment with [c23-backend.md](./c23-backend.md).
+3. **Track 1 Runner Implemented (`15691d3`, `ad372eb`, `ADR-0011`):** Pure-Rust `cargo xtask bench c11-devloop` lives in `crates/sn-xtask/src/bench_devloop.rs`. Commit `ad372eb` renamed internal wrapping helpers to `srx_sn_wrap_{add,sub,mul}_u64` to avoid collisions in standalone `emit-c11`. Under [ADR-0011](../adr/0011-c23-cpp23-polyglot-backend.md), `c11-devloop` measures C11, C23, and C++23 lanes with optional `ftlc_c11`, `ftlc_c23`, and `ftlc_cpp23` gates.
 4. **Post-`v0.4.0` Staging (`Tracks 3 & 4`):** Carry `C1` (Dual-Mode Single-Object Emission), `C4` (Profile-Split Backend Ladder), and `C2` (`sn-asset-gen` Manifest-Pinned Pre-Lowering) into `/egm-draft` for the post-`v0.4.0` `OQ-5` ADR and asset-codegen RFC.
+
+---
+
+## Track 1 Baseline Receipt (`10,000` LOC, `C11 / C23 / C++23`)
+
+Measured on `macos-aarch64` (`Apple clang version 21.0.0`, `gcc` wrapper maps to Apple clang) with `iters = 5`, `warmup = 1`, `loc = 10000`, `seed = 42`.
+Oracle sanitizer: `-fsanitize=address,undefined -fno-sanitize-recover=all`.
+All `ftlc_c11`, `ftlc_c23`, and `ftlc_cpp23` lanes report `unmeasured` (`ftlc_bin_not_supplied`).
+
+| Unit | Lane | Compile p50 (ms) | Run p50 (ms) | Total p50 (ms) | Oracle Checksum |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| `sn_base_pkg` | `clang_c11_o0` | `125.160` | `404.572` | `522.521` | `cd3227de...` (ok) |
+| `sn_base_pkg` | `clang_c11_o2` | `181.961` | `53.026` | `255.955` | `cd3227de...` (ok) |
+| `sn_base_pkg` | `clang_c23_o0` | `109.084` | `298.269` | `402.670` | `cd3227de...` (ok) |
+| `sn_base_pkg` | `clang_c23_o2` | `180.243` | `51.209` | `219.053` | `cd3227de...` (ok) |
+| `sn_base_pkg` | `clangxx_cpp23_o0` | `128.345` | `394.568` | `523.182` | `cd3227de...` (ok) |
+| `sn_base_pkg` | `clangxx_cpp23_o2` | `179.401` | `22.992` | `200.269` | `cd3227de...` (ok) |
+| `sn_base_pkg` | `gcc_c11_o2` | `180.268` | `21.974` | `209.891` | `cd3227de...` (ok) |
+| `sn_base_slice` | `clang_c11_o0` | `83.763` | `301.371` | `385.154` | `2e4443e3...` (ok) |
+| `sn_base_slice` | `clang_c11_o2` | `98.591` | `21.628` | `122.696` | `2e4443e3...` (ok) |
+| `sn_base_slice` | `clang_c23_o0` | `83.233` | `308.772` | `386.011` | `2e4443e3...` (ok) |
+| `sn_base_slice` | `clang_c23_o2` | `96.979` | `20.131` | `116.975` | `2e4443e3...` (ok) |
+| `sn_base_slice` | `clangxx_cpp23_o0` | `88.198` | `359.627` | `454.487` | `2e4443e3...` (ok) |
+| `sn_base_slice` | `clangxx_cpp23_o2` | `93.803` | `25.185` | `118.988` | `2e4443e3...` (ok) |
+| `sn_base_slice` | `gcc_c11_o2` | `99.690` | `26.057` | `127.093` | `2e4443e3...` (ok) |
+| `sn_base_lease` | `clang_c11_o0` | `74.085` | `298.310` | `373.267` | `3ef4c73d...` (ok) |
+| `sn_base_lease` | `clang_c11_o2` | `90.673` | `19.811` | `111.350` | `3ef4c73d...` (ok) |
+| `sn_base_lease` | `clang_c23_o0` | `84.245` | `298.700` | `382.945` | `3ef4c73d...` (ok) |
+| `sn_base_lease` | `clang_c23_o2` | `93.433` | `18.957` | `112.390` | `3ef4c73d...` (ok) |
+| `sn_base_lease` | `clangxx_cpp23_o0` | `90.006` | `308.231` | `398.236` | `3ef4c73d...` (ok) |
+| `sn_base_lease` | `clangxx_cpp23_o2` | `99.058` | `19.963` | `118.771` | `3ef4c73d...` (ok) |
+| `sn_base_lease` | `gcc_c11_o2` | `101.822` | `19.044` | `123.681` | `3ef4c73d...` (ok) |
+| `fixture_10k` | `clang_c11_o0` | `228.525` | `313.502` | `517.951` | `82eaf32c...` (ok) |
+| `fixture_10k` | `clang_c11_o2` | `387.977` | `135.188` | `523.431` | `82eaf32c...` (ok) |
+| `fixture_10k` | `clang_c23_o0` | `158.637` | `362.412` | `524.800` | `82eaf32c...` (ok) |
+| `fixture_10k` | `clang_c23_o2` | `270.046` | `24.082` | `293.071` | `82eaf32c...` (ok) |
+| `fixture_10k` | `clangxx_cpp23_o0` | `157.688` | `341.542` | `523.757` | `82eaf32c...` (ok) |
+| `fixture_10k` | `clangxx_cpp23_o2` | `275.674` | `19.320` | `294.960` | `82eaf32c...` (ok) |
+| `fixture_10k` | `gcc_c11_o2` | `330.218` | `23.503` | `355.725` | `82eaf32c...` (ok) |
+
+*Full oracle SHA-256 values:*
+`sn_base_pkg` `cd3227de0adfc4c18ddeb6e2c4b178f780fa5832fafcb7f562a938cbff892f8b`,
+`sn_base_slice` `2e4443e31fce9987b1b751b44b61a1646bb84daaa5fc281adc7a7bea46a27ea9`,
+`sn_base_lease` `3ef4c73dc09a4b453bbca80ce7a86123316fbaecaa1e18d124aea8a0f6a31dea`,
+`fixture_10k` `82eaf32c8b9382a1af530805d46aff2c6f33f384068e704263eeabd14f76be77`.
+
+*Kill-gate status:* `ftlc_c11`, `ftlc_c23`, and `ftlc_cpp23` are `unmeasured` (`kill_floor = 2.0`, `reason = "ftlc_bin_not_supplied"`).
