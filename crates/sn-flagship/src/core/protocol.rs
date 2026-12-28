@@ -19,6 +19,7 @@ pub const GAME_ID_STACK: u32 = 12;
 pub const GAME_ID_MAZE: u32 = 13;
 pub const GAME_ID_CYCLE: u32 = 14;
 pub const GAME_ID_ROLL: u32 = 15;
+pub const GAME_ID_CROSS: u32 = 16;
 
 pub const CMD_INIT_CAP: usize = 1_048_576; // 1 MiB init buffer
 pub const CMD_FRAME_CAP: usize = 262_144; // 256 KiB per-frame buffer

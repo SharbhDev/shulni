@@ -168,6 +168,17 @@ pub enum RollMutator {
     PrismHop,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Lane-Hopper crossing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrossMutator {
+    /// Sharbh `cross`: `Space`/`B` freezes highway and rail traffic for `1.8s`.
+    CedarFreeze,
+    /// Shulni `slagcross`: `Space`/`B` deploys a molten bridge across the plasma river.
+    SlagBridge,
+    /// Prangri `prismcross`: `Space`/`B` phase-blinks forward 2 lanes with brief shield.
+    PrismBlink,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -185,6 +196,7 @@ pub trait WorldPack: Copy {
     fn maze_title(self) -> &'static str;
     fn cycle_title(self) -> &'static str;
     fn roll_title(self) -> &'static str;
+    fn cross_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -200,6 +212,7 @@ pub trait WorldPack: Copy {
     fn maze_mutator(self) -> MazeMutator;
     fn cycle_mutator(self) -> CycleMutator;
     fn roll_mutator(self) -> RollMutator;
+    fn cross_mutator(self) -> CrossMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -228,6 +241,7 @@ pub trait WorldPack: Copy {
     fn maze_caption_start(self) -> &'static str;
     fn cycle_caption_start(self) -> &'static str;
     fn roll_caption_start(self) -> &'static str;
+    fn cross_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

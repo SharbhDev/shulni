@@ -1,9 +1,9 @@
 //! Shulni-specific `WorldPack` (`forge` foundry runner + `crucible` 8x8 Match-3).
 
 use crate::core::sim::{
-    BowlMutator, BreakerMutator, CycleMutator, DriftMutator, GolfMutator, HockeyMutator,
-    Match3Mutator, MazeMutator, PinballMutator, PoolMutator, RollMutator, RunnerMutator,
-    StackMutator, StarMutator, TowerMutator, WorldPack,
+    BowlMutator, BreakerMutator, CrossMutator, CycleMutator, DriftMutator, GolfMutator,
+    HockeyMutator, Match3Mutator, MazeMutator, PinballMutator, PoolMutator, RollMutator,
+    RunnerMutator, StackMutator, StarMutator, TowerMutator, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -71,6 +71,10 @@ impl WorldPack for ShulniWorld {
         "FORGE ROLL"
     }
 
+    fn cross_title(self) -> &'static str {
+        "FORGE CROSS"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -129,6 +133,10 @@ impl WorldPack for ShulniWorld {
 
     fn roll_mutator(self) -> RollMutator {
         RollMutator::SlagAnchor
+    }
+
+    fn cross_mutator(self) -> CrossMutator {
+        CrossMutator::SlagBridge
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -259,6 +267,10 @@ impl WorldPack for ShulniWorld {
 
     fn roll_caption_start(self) -> &'static str {
         "WASD/Arrows tilt marble, Space/B activates Slag Anchor molten grip. Reach the vortex."
+    }
+
+    fn cross_caption_start(self) -> &'static str {
+        "WASD/Arrows hop lanes, Space/B deploys Slag Bridge over plasma river. Reach sanctuary."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {
