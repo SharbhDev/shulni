@@ -283,3 +283,48 @@ fn xtask_verify_cli_check_and_pkg_check() -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&smt_dir);
     Ok(())
 }
+
+#[test]
+fn xtask_binary_sanitizes_stderr_enforces_arg_bounds_and_rejects_non_utf8() -> Result<(), String> {
+    let bin = env!("CARGO_BIN_EXE_sn-xtask");
+
+    let bad = std::process::Command::new(bin)
+        .arg("bad\x1b[31m\r\u{202E}SRX-PQC-SK1:xtask_canary_444")
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!bad.status.success());
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        stderr.contains("[REDACTED:K-INV-12]"),
+        "expected redacted tag in stderr: {stderr:?}"
+    );
+    assert!(!stderr.contains("xtask_canary_444"));
+    assert!(!stderr.contains('\x1b'));
+    assert!(!stderr.contains('\r'));
+    assert!(!stderr.contains('\u{202E}'));
+
+    let many: Vec<String> = (0..257).map(|i| format!("arg{i}")).collect();
+    let too_many = std::process::Command::new(bin)
+        .args(&many)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!too_many.status.success());
+    assert!(String::from_utf8_lossy(&too_many.stderr).contains("Too many CLI arguments"));
+
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let non_utf8 = OsString::from_vec(vec![0xFF, 0xFE]);
+        let res = std::process::Command::new(bin)
+            .arg(non_utf8)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert_eq!(res.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&res.stderr).contains("CLI arguments must be valid UTF-8.")
+        );
+    }
+    Ok(())
+}

@@ -30,20 +30,190 @@ enum CliAction<'a> {
     HookPreTool,
 }
 
+const MAX_CLI_ARGS: usize = 256;
+const MAX_STDERR_SANITIZE_BYTES: usize = 8 * 1024;
+const MAX_STDERR_SCAN_BYTES: usize = MAX_STDERR_SANITIZE_BYTES * 8;
+const TELEMETRY_REDACTED_TAG: &str = "[REDACTED:K-INV-12]";
+const SECRET_CANARY_PREFIXES: &[&str] = &[
+    "SRX-PQC-SK1:",
+    "SRX-PQC-WRAP1:",
+    "SRX-SECRET:",
+    "AKIA",
+    "ASIA",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghu_",
+    "ghr_",
+    "github_pat_",
+    "sk-ant-",
+    "sk-proj-",
+    "xoxb-",
+    "xoxp-",
+    "xoxa-",
+    "xoxs-",
+    "sk_live_",
+    "rk_live_",
+    "Bearer ",
+    "-----BEGIN ",
+];
+
 const fn is_invisible_or_bidi(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
             | '\u{034F}'
             | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
             | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
             | '\u{3164}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
             | '\u{E0000}'..='\u{E007F}'
     )
+}
+
+fn starts_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    haystack
+        .get(..needle.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle))
+}
+
+fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    for (idx, _) in haystack.char_indices() {
+        if starts_with_ignore_ascii_case(&haystack[idx..], needle) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn strip_terminal_escapes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek().copied() == Some('\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek().copied() == Some('\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            '\r' => {}
+            _ if (c.is_control() && !matches!(c, '\n' | '\t')) || is_invisible_or_bidi(c) => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn sanitize_terminal_text(raw: &str) -> String {
+    let mut scan_end = raw.len().min(MAX_STDERR_SCAN_BYTES);
+    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
+        scan_end -= 1;
+    }
+    let mut truncated = raw.len() > scan_end;
+    let normalized = strip_terminal_escapes(&raw[..scan_end]);
+    let mut out = String::with_capacity(normalized.len().min(MAX_STDERR_SANITIZE_BYTES));
+    let mut cursor = 0usize;
+    while cursor < normalized.len() {
+        let rest = &normalized[cursor..];
+        let matched = SECRET_CANARY_PREFIXES
+            .iter()
+            .copied()
+            .find(|prefix| starts_with_ignore_ascii_case(rest, prefix));
+        if let Some(prefix) = matched {
+            let after_prefix = &rest[prefix.len()..];
+            let skip = if prefix == "-----BEGIN " {
+                if let Some(end_idx) = find_ignore_ascii_case(after_prefix, "-----END ") {
+                    let tail = &after_prefix[end_idx + "-----END ".len()..];
+                    if let Some(close_dashes) = tail.find("-----") {
+                        prefix.len() + end_idx + "-----END ".len() + close_dashes + 5
+                    } else {
+                        rest.len()
+                    }
+                } else {
+                    rest.len()
+                }
+            } else {
+                let end_rel = after_prefix
+                    .find(|c: char| {
+                        c.is_whitespace()
+                            || matches!(
+                                c,
+                                ',' | ';' | ')' | ']' | '}' | '\'' | '"' | '\n' | '\r' | '\t'
+                            )
+                    })
+                    .unwrap_or(after_prefix.len());
+                prefix.len() + end_rel
+            };
+            if out.len().saturating_add(TELEMETRY_REDACTED_TAG.len()) > MAX_STDERR_SANITIZE_BYTES {
+                truncated = true;
+                break;
+            }
+            out.push_str(TELEMETRY_REDACTED_TAG);
+            cursor += skip;
+        } else if let Some(ch) = rest.chars().next() {
+            if out.len().saturating_add(ch.len_utf8()) > MAX_STDERR_SANITIZE_BYTES {
+                truncated = true;
+                break;
+            }
+            out.push(ch);
+            cursor += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if truncated {
+        out.push_str(" ... [truncated]");
+    }
+    out
 }
 
 fn sanitize_err_token(raw: &str) -> String {
@@ -174,6 +344,9 @@ fn parse_docs_check_args(extra: &[String]) -> Result<bool, String> {
 }
 
 fn parse_cli_args(args: &[String]) -> Result<CliAction<'_>, String> {
+    if args.len() > MAX_CLI_ARGS {
+        return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
+    }
     let Some(cmd) = args.first().map(String::as_str) else {
         return Err("Missing command.".to_owned());
     };
@@ -374,7 +547,16 @@ fn print_usage() {
 }
 
 fn run() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = Vec::new();
+    for raw in std::env::args_os().skip(1) {
+        if args.len() >= MAX_CLI_ARGS {
+            return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
+        }
+        let s = raw
+            .into_string()
+            .map_err(|_| "CLI arguments must be valid UTF-8.".to_owned())?;
+        args.push(s);
+    }
     let action = match parse_cli_args(&args) {
         Ok(action) => action,
         Err(err) => {
@@ -432,7 +614,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
-            eprintln!("ERROR: {msg}");
+            eprintln!("ERROR: {}", sanitize_terminal_text(&msg));
             ExitCode::FAILURE
         }
     }
@@ -618,5 +800,36 @@ mod tests {
         );
         let cb = s(&["compiler", "build", "--cc", "clang"]);
         assert_eq!(parse_cli_args(&cb), Ok(CliAction::Compiler(&cb[1..])));
+    }
+
+    #[test]
+    fn parse_cli_args_enforces_arg_count_cap() {
+        let too_many: Vec<String> = (0..=super::MAX_CLI_ARGS)
+            .map(|i| format!("arg{i}"))
+            .collect();
+        assert!(parse_cli_args(&too_many).is_err());
+    }
+
+    #[test]
+    fn sanitize_terminal_text_strips_escapes_redacts_split_secrets_and_truncates_utf8() {
+        let raw = "x\x1b[31m\x1b]0;t\x07\u{009B}2J\u{009D}0;osc\u{009C}\rline\n\t\u{202E}SRX-PQC-\x1b[31mSK1:secret123 Bearer xtask_token_999 -----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----";
+        let clean = super::sanitize_terminal_text(raw);
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\u{009B}'));
+        assert!(!clean.contains('\u{009D}'));
+        assert!(!clean.contains('\u{009C}'));
+        assert!(!clean.contains('\r'));
+        assert!(!clean.contains('\u{202E}'));
+        assert!(!clean.contains("secret123"));
+        assert!(!clean.contains("xtask_token_999"));
+        assert!(!clean.contains("MIIE"));
+        assert!(clean.contains('\n'));
+        assert!(clean.contains('\t'));
+        assert!(clean.contains("[REDACTED:K-INV-12]"));
+
+        let long_utf8 = "é".repeat(super::MAX_STDERR_SANITIZE_BYTES);
+        let trunc = super::sanitize_terminal_text(&long_utf8);
+        assert!(trunc.ends_with(" ... [truncated]"));
+        assert!(trunc.len() <= super::MAX_STDERR_SANITIZE_BYTES + " ... [truncated]".len());
     }
 }
