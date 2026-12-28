@@ -331,4 +331,29 @@ mod tests {
         assert_eq!(g.row(), 1);
         assert!(g.score() >= 40);
     }
+
+    #[test]
+    fn forge_tank_initializes_fires_and_renders() {
+        use crate::core::protocol::{GAME_ID_TANK, IN_BOARD, IN_SWAP, InputState};
+        use crate::core::sim::FlagshipGame;
+        use crate::core::tank::TankGame;
+        let mut e = match FlagshipEngine::new(ShulniWorld, GAME_ID_TANK, 20_812, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("tank init failed"),
+        };
+        assert_eq!(e.tick(16_667), RC_OK);
+        assert!(e.render().is_ok_and(|n| n > 1_000));
+
+        let mut g = TankGame::new(ShulniWorld, 20_812, 0, 0);
+        let mut aud = Vec::new();
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_SWAP | IN_BOARD,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.shells_active() >= 3);
+    }
 }

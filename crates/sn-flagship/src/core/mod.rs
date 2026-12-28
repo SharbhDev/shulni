@@ -20,5 +20,6 @@ pub mod scene;
 pub mod sim;
 pub mod stack;
 pub mod star;
+pub mod tank;
 pub mod tower;
 pub mod webgl2;

@@ -179,6 +179,17 @@ pub enum CrossMutator {
     PrismBlink,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Tank Arena.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TankMutator {
+    /// Sharbh `tank`: `B` raises a `2.4s` Cedar Shield dome that reflects incoming shells.
+    CedarShield,
+    /// Shulni `slagtank`: `B` fires a 3-shell molten Slag Mortar fan volley.
+    SlagMortar,
+    /// Prangri `prismtank`: `B` activates `3.5s` Prism Ricochet giving shells 3 bounces.
+    PrismRicochet,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -197,6 +208,7 @@ pub trait WorldPack: Copy {
     fn cycle_title(self) -> &'static str;
     fn roll_title(self) -> &'static str;
     fn cross_title(self) -> &'static str;
+    fn tank_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -213,6 +225,7 @@ pub trait WorldPack: Copy {
     fn cycle_mutator(self) -> CycleMutator;
     fn roll_mutator(self) -> RollMutator;
     fn cross_mutator(self) -> CrossMutator;
+    fn tank_mutator(self) -> TankMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -242,6 +255,7 @@ pub trait WorldPack: Copy {
     fn cycle_caption_start(self) -> &'static str;
     fn roll_caption_start(self) -> &'static str;
     fn cross_caption_start(self) -> &'static str;
+    fn tank_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

@@ -3,7 +3,7 @@
 use crate::core::sim::{
     BowlMutator, BreakerMutator, CrossMutator, CycleMutator, DriftMutator, GolfMutator,
     HockeyMutator, Match3Mutator, MazeMutator, PinballMutator, PoolMutator, RollMutator,
-    RunnerMutator, StackMutator, StarMutator, TowerMutator, WorldPack,
+    RunnerMutator, StackMutator, StarMutator, TankMutator, TowerMutator, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -75,6 +75,10 @@ impl WorldPack for ShulniWorld {
         "FORGE CROSS"
     }
 
+    fn tank_title(self) -> &'static str {
+        "FORGE TANK"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -137,6 +141,10 @@ impl WorldPack for ShulniWorld {
 
     fn cross_mutator(self) -> CrossMutator {
         CrossMutator::SlagBridge
+    }
+
+    fn tank_mutator(self) -> TankMutator {
+        TankMutator::SlagMortar
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -271,6 +279,10 @@ impl WorldPack for ShulniWorld {
 
     fn cross_caption_start(self) -> &'static str {
         "WASD/Arrows hop lanes, Space/B deploys Slag Bridge over plasma river. Reach sanctuary."
+    }
+
+    fn tank_caption_start(self) -> &'static str {
+        "Arrows/WASD drive and steer, Space/click fires shell, B fires Slag Mortar volley."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

@@ -32,3 +32,5 @@ kata: 15-fixed-slope-clamp|architect|intermediate|rustc_test|main.rs|clamps_fixe
 hint: 15-fixed-slope-clamp|Return 0 if max_slope <= 0, else return slope.clamp(-max_slope, max_slope).
 kata: 16-bridge-ttl-cap|developer|beginner|rustc_test|main.rs|enforces_molten_bridge_ttl_bounds|Enforce Molten Bridge TTL Bounds|Require positive ttl_ms within max_ttl_ms and elapsed_ms strictly less than ttl_ms.
 hint: 16-bridge-ttl-cap|Return ttl_ms > 0 && ttl_ms <= max_ttl_ms && elapsed_ms < ttl_ms.
+kata: 17-mortar-spread-clamp|developer|beginner|rustc_test|main.rs|clamps_mortar_spread_and_heat|Clamp Slag Mortar Spread and Heat|Require 1..=max_shells and checked heat + cost within max_heat.
+hint: 17-mortar-spread-clamp|Return (1..=max_shells).contains(&shells) && heat.checked_add(cost).is_some_and(|h| h <= max_heat).
