@@ -1,6 +1,6 @@
 //! Complete MVF 3-lane Endless Runner simulation with 12-bone exo-courier rig.
 
-use crate::core::math::{Mat4, SplitMix64, Vec3, format_utc_day};
+use crate::core::math::{Mat4, SplitMix64, Vec3};
 use crate::core::protocol::{
     AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, InputState, MeshId,
     OPT_REDUCED_MOTION, OPT_RESTART,
@@ -50,6 +50,19 @@ pub struct Obstacle {
     pub triggered: bool,
 }
 
+impl Obstacle {
+    const fn phased(kind: ObstacleKind, lane: u8, z: f32, len: f32, phase: f32) -> Self {
+        Self {
+            kind,
+            lane,
+            z,
+            len,
+            phase,
+            triggered: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickupKind {
     Orb,
@@ -63,6 +76,18 @@ pub struct Pickup {
     pub y: f32,
     pub z: f32,
     pub taken: bool,
+}
+
+impl Pickup {
+    const fn new(kind: PickupKind, lane: u8, y: f32, z: f32) -> Self {
+        Self {
+            kind,
+            lane,
+            y,
+            z,
+            taken: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -163,81 +188,33 @@ impl<W: WorldPack> RunnerGame<W> {
         let z0 = self.chunk_z;
         let open_lane = self.rng.next_range(3) as u8;
         let pat = self.rng.next_range(4);
+        let mut add_ob = |kind, lane, z, len, phase| {
+            self.obstacles
+                .push(Obstacle::phased(kind, lane, z, len, phase));
+        };
+        let mut add_orb = |lane, y, z| self.pickups.push(Pickup::new(PickupKind::Orb, lane, y, z));
         match pat {
             0 => {
                 // Two trains with one ramp lane and one open orb lane.
                 let ramp_lane = (open_lane + 1) % 3;
                 let block_lane = (open_lane + 2) % 3;
-                self.obstacles.push(Obstacle {
-                    kind: ObstacleKind::Ramp,
-                    lane: ramp_lane,
-                    z: z0,
-                    len: 7.2,
-                    phase: 0.0,
-                    triggered: false,
-                });
-                self.obstacles.push(Obstacle {
-                    kind: ObstacleKind::Train,
-                    lane: ramp_lane,
-                    z: z0 - 9.0,
-                    len: 8.2,
-                    phase: 0.0,
-                    triggered: false,
-                });
-                self.obstacles.push(Obstacle {
-                    kind: ObstacleKind::Train,
-                    lane: block_lane,
-                    z: z0 - 6.0,
-                    len: 8.2,
-                    phase: 0.0,
-                    triggered: false,
-                });
+                add_ob(ObstacleKind::Ramp, ramp_lane, z0, 7.2, 0.0);
+                add_ob(ObstacleKind::Train, ramp_lane, z0 - 9.0, 8.2, 0.0);
+                add_ob(ObstacleKind::Train, block_lane, z0 - 6.0, 8.2, 0.0);
                 for i in 0..5 {
-                    self.pickups.push(Pickup {
-                        kind: PickupKind::Orb,
-                        lane: ramp_lane,
-                        y: TRAIN_ROOF_Y + 0.9,
-                        z: z0 - 5.5 - (i as f32) * 1.8,
-                        taken: false,
-                    });
+                    add_orb(ramp_lane, TRAIN_ROOF_Y + 0.9, z0 - 5.5 - (i as f32) * 1.8);
                 }
                 match self.world.runner_mutator() {
                     RunnerMutator::FoundryThermal => {
-                        self.obstacles.push(Obstacle {
-                            kind: ObstacleKind::ThermalUpdraft,
-                            lane: open_lane,
-                            z: z0 + 1.5,
-                            len: 3.4,
-                            phase: 0.0,
-                            triggered: false,
-                        });
+                        add_ob(ObstacleKind::ThermalUpdraft, open_lane, z0 + 1.5, 3.4, 0.0);
                         for i in 0..3 {
-                            self.pickups.push(Pickup {
-                                kind: PickupKind::Orb,
-                                lane: open_lane,
-                                y: 4.2,
-                                z: z0 - 2.0 - (i as f32) * 2.2,
-                                taken: false,
-                            });
+                            add_orb(open_lane, 4.2, z0 - 2.0 - (i as f32) * 2.2);
                         }
                     }
                     RunnerMutator::ShatterSkyway => {
-                        self.obstacles.push(Obstacle {
-                            kind: ObstacleKind::GlassPanel,
-                            lane: ramp_lane,
-                            z: z0 - 15.8,
-                            len: 6.4,
-                            phase: 0.38,
-                            triggered: false,
-                        });
+                        add_ob(ObstacleKind::GlassPanel, ramp_lane, z0 - 15.8, 6.4, 0.38);
                         for i in 0..3 {
-                            self.pickups.push(Pickup {
-                                kind: PickupKind::Orb,
-                                lane: ramp_lane,
-                                y: TRAIN_ROOF_Y + 0.9,
-                                z: z0 - 14.0 - (i as f32) * 1.8,
-                                taken: false,
-                            });
+                            add_orb(ramp_lane, TRAIN_ROOF_Y + 0.9, z0 - 14.0 - (i as f32) * 1.8);
                         }
                     }
                     RunnerMutator::SwitchTracks => {}
@@ -255,81 +232,35 @@ impl<W: WorldPack> RunnerGame<W> {
                     } else {
                         ObstacleKind::HighBarrier
                     };
-                    self.obstacles.push(Obstacle {
-                        kind,
-                        lane,
-                        z: z0,
-                        len: 0.9,
-                        phase: 0.0,
-                        triggered: false,
-                    });
+                    add_ob(kind, lane, z0, 0.9, 0.0);
                 }
                 for i in 0..4 {
-                    self.pickups.push(Pickup {
-                        kind: PickupKind::Orb,
-                        lane: open_lane,
-                        y: 0.95,
-                        z: z0 + 2.0 - (i as f32) * 2.2,
-                        taken: false,
-                    });
+                    add_orb(open_lane, 0.95, z0 + 2.0 - (i as f32) * 2.2);
                 }
                 if self.world.runner_mutator() == RunnerMutator::FoundryThermal {
-                    self.obstacles.push(Obstacle {
-                        kind: ObstacleKind::CraneLadle,
-                        lane: 1,
-                        z: z0 - 6.0,
-                        len: 1.4,
-                        phase: self.rng.next_f32() * core::f32::consts::TAU,
-                        triggered: false,
-                    });
+                    let ph = self.rng.next_f32() * core::f32::consts::TAU;
+                    add_ob(ObstacleKind::CraneLadle, 1, z0 - 6.0, 1.4, ph);
                 }
                 self.chunk_z -= 16.0;
             }
             2 => {
                 // Jumpable low hurdle on open lane + train blocker elsewhere.
-                self.obstacles.push(Obstacle {
-                    kind: ObstacleKind::LowBarrier,
-                    lane: open_lane,
-                    z: z0,
-                    len: 0.9,
-                    phase: 0.0,
-                    triggered: false,
-                });
-                self.obstacles.push(Obstacle {
-                    kind: ObstacleKind::Train,
-                    lane: (open_lane + 1) % 3,
-                    z: z0 - 3.0,
-                    len: 8.2,
-                    phase: 0.0,
-                    triggered: false,
-                });
-                self.pickups.push(Pickup {
-                    kind: PickupKind::Magnet,
-                    lane: open_lane,
-                    y: 2.3,
-                    z: z0,
-                    taken: false,
-                });
+                add_ob(ObstacleKind::LowBarrier, open_lane, z0, 0.9, 0.0);
+                add_ob(ObstacleKind::Train, (open_lane + 1) % 3, z0 - 3.0, 8.2, 0.0);
+                self.pickups
+                    .push(Pickup::new(PickupKind::Magnet, open_lane, 2.3, z0));
                 match self.world.runner_mutator() {
                     RunnerMutator::FoundryThermal => {
-                        self.obstacles.push(Obstacle {
-                            kind: ObstacleKind::ThermalUpdraft,
-                            lane: open_lane,
-                            z: z0 + 1.5,
-                            len: 3.4,
-                            phase: 0.0,
-                            triggered: false,
-                        });
+                        add_ob(ObstacleKind::ThermalUpdraft, open_lane, z0 + 1.5, 3.4, 0.0);
                     }
                     RunnerMutator::ShatterSkyway => {
-                        self.obstacles.push(Obstacle {
-                            kind: ObstacleKind::GlassPanel,
-                            lane: (open_lane + 2) % 3,
-                            z: z0 - 4.0,
-                            len: 6.4,
-                            phase: 0.38,
-                            triggered: false,
-                        });
+                        add_ob(
+                            ObstacleKind::GlassPanel,
+                            (open_lane + 2) % 3,
+                            z0 - 4.0,
+                            6.4,
+                            0.38,
+                        );
                     }
                     RunnerMutator::SwitchTracks => {}
                 }
@@ -339,42 +270,22 @@ impl<W: WorldPack> RunnerGame<W> {
                 // Clear orb ribbon through switch-track junction.
                 let orb_lane = (open_lane + (self.rng.next_range(2) as u8)) % 3;
                 for i in 0..6 {
-                    self.pickups.push(Pickup {
-                        kind: PickupKind::Orb,
-                        lane: orb_lane,
-                        y: 0.95,
-                        z: z0 - (i as f32) * 2.0,
-                        taken: false,
-                    });
+                    add_orb(orb_lane, 0.95, z0 - (i as f32) * 2.0);
                 }
-                self.obstacles.push(Obstacle {
-                    kind: ObstacleKind::HighBarrier,
-                    lane: (orb_lane + 2) % 3,
-                    z: z0 - 4.0,
-                    len: 0.9,
-                    phase: 0.0,
-                    triggered: false,
-                });
+                add_ob(
+                    ObstacleKind::HighBarrier,
+                    (orb_lane + 2) % 3,
+                    z0 - 4.0,
+                    0.9,
+                    0.0,
+                );
                 match self.world.runner_mutator() {
                     RunnerMutator::SwitchTracks => {
-                        self.obstacles.push(Obstacle {
-                            kind: ObstacleKind::SwitchBoost,
-                            lane: orb_lane,
-                            z: z0 - 2.0,
-                            len: 4.5,
-                            phase: 0.0,
-                            triggered: false,
-                        });
+                        add_ob(ObstacleKind::SwitchBoost, orb_lane, z0 - 2.0, 4.5, 0.0);
                     }
                     RunnerMutator::FoundryThermal => {
-                        self.obstacles.push(Obstacle {
-                            kind: ObstacleKind::CraneLadle,
-                            lane: 1,
-                            z: z0 - 6.0,
-                            len: 1.4,
-                            phase: self.rng.next_f32() * core::f32::consts::TAU,
-                            triggered: false,
-                        });
+                        let ph = self.rng.next_f32() * core::f32::consts::TAU;
+                        add_ob(ObstacleKind::CraneLadle, 1, z0 - 6.0, 1.4, ph);
                     }
                     RunnerMutator::ShatterSkyway => {}
                 }
@@ -512,180 +423,140 @@ impl<W: WorldPack> RunnerGame<W> {
             sh_d,
         ));
 
-        // 12-bone articulated industrial exo-courier: pelvis, torso, head, visor,
-        // L/R shoulders, L/R forearms, L/R thighs, L/R calves.
-        out.push(InstanceDraw::with_mat(
+        // 12-bone articulated industrial exo-courier.
+        let mut bone = |m, p: [f32; 3], r: [f32; 3], s: [f32; 3], c, e, mat| {
+            out.push(InstanceDraw::with_mat(
+                m,
+                Mat4::trrs(p, r[0], r[1], r[2], s),
+                c,
+                e,
+                mat,
+            ));
+        };
+        let hy = torso_y + if rolling { 0.22 } else { 0.48 };
+        let vy = torso_y + if rolling { 0.24 } else { 0.49 };
+        let lx0 = self.lane_x;
+        bone(
             MeshId::BevelCube,
-            Mat4::trrs(
-                [self.lane_x, torso_y - 0.32, 0.0],
-                0.0,
-                pitch * 0.5,
-                bank,
-                [0.44, 0.24, 0.30],
-            ),
+            [lx0, torso_y - 0.32, 0.0],
+            [0.0, pitch * 0.5, bank],
+            [0.44, 0.24, 0.30],
             armor,
             0.06,
             MAT_CARBON,
-        ));
-        out.push(InstanceDraw::with_mat(
+        );
+        bone(
             MeshId::BevelCube,
-            Mat4::trrs(
-                [self.lane_x, torso_y, 0.0],
-                0.0,
-                pitch,
-                bank,
-                [0.58, 0.62, 0.40],
-            ),
+            [lx0, torso_y, 0.0],
+            [0.0, pitch, bank],
+            [0.58, 0.62, 0.40],
             armor,
             0.08,
             MAT_LACQUER,
-        ));
-        out.push(InstanceDraw::with_mat(
+        );
+        bone(
             MeshId::Orb,
-            Mat4::trrs(
-                [
-                    self.lane_x,
-                    torso_y + if rolling { 0.22 } else { 0.48 },
-                    -0.04,
-                ],
-                0.0,
-                pitch * 0.6,
-                bank,
-                [0.52, 0.48, 0.54],
-            ),
+            [lx0, hy, -0.04],
+            [0.0, pitch * 0.6, bank],
+            [0.52, 0.48, 0.54],
             armor,
             0.10,
             MAT_LACQUER,
-        ));
-        out.push(InstanceDraw::with_mat(
+        );
+        bone(
             MeshId::BevelCube,
-            Mat4::trrs(
-                [
-                    self.lane_x,
-                    torso_y + if rolling { 0.24 } else { 0.49 },
-                    -0.23,
-                ],
-                0.0,
-                pitch * 0.6,
-                bank,
-                [0.36, 0.13, 0.14],
-            ),
+            [lx0, vy, -0.23],
+            [0.0, pitch * 0.6, bank],
+            [0.36, 0.13, 0.14],
             visor,
             1.65,
             MAT_ENERGY,
-        ));
-        // Armored thruster backpack + dual glowing jets.
-        out.push(InstanceDraw::with_mat(
+        );
+        let jet_em = if !self.grounded || self.board_t > 0.0 {
+            2.2
+        } else {
+            1.1
+        };
+        bone(
             MeshId::BevelCube,
-            Mat4::trrs(
-                [self.lane_x, torso_y + 0.02, 0.26],
-                0.0,
-                pitch,
-                bank,
-                [0.42, 0.44, 0.22],
-            ),
+            [lx0, torso_y + 0.02, 0.26],
+            [0.0, pitch, bank],
+            [0.42, 0.44, 0.22],
             armor,
             0.06,
             MAT_BRUSHED_STEEL,
-        ));
+        );
         for side in [-0.12_f32, 0.12_f32] {
-            out.push(InstanceDraw::with_mat(
+            bone(
                 MeshId::Orb,
-                Mat4::trs(
-                    [self.lane_x + side, torso_y - 0.18, 0.34],
-                    [0.10, 0.14, 0.10],
-                ),
+                [lx0 + side, torso_y - 0.18, 0.34],
+                [0.0; 3],
+                [0.10, 0.14, 0.10],
                 visor,
-                if !self.grounded || self.board_t > 0.0 {
-                    2.2
-                } else {
-                    1.1
-                },
+                jet_em,
                 MAT_ENERGY,
-            ));
+            );
         }
-        // Shoulder pauldrons + arms (upper + lower pairs).
         for (side, sgn) in [(-1.0f32, 1.0f32), (1.0, -1.0)] {
             let sw = stride * sgn * 0.72;
-            let sx = self.lane_x + side * 0.36;
-            out.push(InstanceDraw::with_mat(
+            let sx = lx0 + side * 0.36;
+            bone(
                 MeshId::Orb,
-                Mat4::trrs(
-                    [sx, torso_y + 0.24, 0.0],
-                    0.0,
-                    pitch,
-                    bank,
-                    [0.24, 0.14, 0.24],
-                ),
+                [sx, torso_y + 0.24, 0.0],
+                [0.0, pitch, bank],
+                [0.24, 0.14, 0.24],
                 [0.86, 0.90, 0.96],
                 0.06,
                 MAT_CHROME,
-            ));
-            out.push(InstanceDraw::with_mat(
+            );
+            bone(
                 MeshId::CapsuleLimb,
-                Mat4::trrs(
-                    [sx, torso_y + 0.08, sw * 0.15],
-                    0.0,
-                    sw,
-                    bank,
-                    [0.32, 0.46, 0.32],
-                ),
+                [sx, torso_y + 0.08, sw * 0.15],
+                [0.0, sw, bank],
+                [0.32, 0.46, 0.32],
                 armor,
                 0.06,
                 MAT_LACQUER,
-            ));
-            out.push(InstanceDraw::with_mat(
+            );
+            bone(
                 MeshId::CapsuleLimb,
-                Mat4::trrs(
-                    [sx + side * 0.04, torso_y - 0.18, sw * 0.28 - 0.1],
-                    0.0,
-                    sw - 0.45,
-                    bank,
-                    [0.24, 0.40, 0.24],
-                ),
+                [sx + side * 0.04, torso_y - 0.18, sw * 0.28 - 0.1],
+                [0.0, sw - 0.45, bank],
+                [0.24, 0.40, 0.24],
                 armor,
                 0.06,
                 MAT_BRUSHED_STEEL,
-            ));
-        }
-        // Legs (thigh + calf pairs).
-        for (side, sgn) in [(-1.0f32, -1.0f32), (1.0, 1.0)] {
-            let sw = stride * sgn * 0.85;
-            let lx = self.lane_x + side * 0.18;
+            );
+            let lsw = -stride * sgn * 0.85;
+            let lx = lx0 + side * 0.18;
             let ly = base_y + if rolling { 0.30 } else { 0.56 };
-            out.push(InstanceDraw::with_mat(
+            bone(
                 MeshId::CapsuleLimb,
-                Mat4::trrs([lx, ly, sw * 0.18], 0.0, sw, 0.0, [0.36, 0.52, 0.36]),
+                [lx, ly, lsw * 0.18],
+                [0.0, lsw, 0.0],
+                [0.36, 0.52, 0.36],
                 armor,
                 0.05,
                 MAT_CARBON,
-            ));
-            out.push(InstanceDraw::with_mat(
+            );
+            bone(
                 MeshId::CapsuleLimb,
-                Mat4::trrs(
-                    [lx, (ly - 0.30).max(0.14), sw * 0.28],
-                    0.0,
-                    sw + 0.25,
-                    0.0,
-                    [0.28, 0.46, 0.28],
-                ),
+                [lx, (ly - 0.30).max(0.14), lsw * 0.28],
+                [0.0, lsw + 0.25, 0.0],
+                [0.28, 0.46, 0.28],
                 armor,
                 0.05,
                 MAT_BRUSHED_STEEL,
-            ));
-            out.push(InstanceDraw::with_mat(
+            );
+            bone(
                 MeshId::BevelCube,
-                Mat4::trrs(
-                    [lx, (ly - 0.50).max(0.08), sw * 0.28 - 0.06],
-                    0.0,
-                    0.0,
-                    0.0,
-                    [0.20, 0.12, 0.34],
-                ),
+                [lx, (ly - 0.50).max(0.08), lsw * 0.28 - 0.06],
+                [0.0; 3],
+                [0.20, 0.12, 0.34],
                 [0.10, 0.12, 0.16],
                 0.04,
                 MAT_CARBON,
-            ));
+            );
         }
         // 4-segment Verlet trailing scarf.
         let scarf_col = self.world.runner_scarf_color();
@@ -703,7 +574,7 @@ impl<W: WorldPack> RunnerGame<W> {
             out.push(InstanceDraw::new(
                 MeshId::Hoverboard,
                 Mat4::trrs(
-                    [self.lane_x, self.player_y + 0.14, 0.0],
+                    [lx0, self.player_y + 0.14, 0.0],
                     0.0,
                     0.0,
                     bank * 1.4,
@@ -993,30 +864,28 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        frame.clear();
-        frame.time_s = self.time_s;
-        frame.sky_mode = 0.0;
-        frame.fog_color = self.world.runner_bg_fog();
-        frame.fog_density = 0.014;
-        frame.light_color = self.world.runner_light();
-        frame.light_dir = Vec3::new(-0.42, 0.82, 0.36).normalize();
-        frame.puddle_strength = self.world.runner_puddle_strength();
         let shake = if self.reduced_motion || self.shake_t <= 0.0 {
             0.0
         } else {
             (self.time_s * 54.0).sin() * self.shake_t * 0.45
         };
         let visor = self.world.runner_courier_visor();
-        frame.camera.eye = Vec3::new(self.lane_x * 0.42 + shake, 4.9 + self.player_y * 0.45, 7.6);
-        frame.camera.target = Vec3::new(self.lane_x * 0.35, 1.35 + self.player_y * 0.35, -10.5);
-        frame.camera.fov_y_rad = (0.94 + (self.speed - 16.0).max(0.0) * 0.008).min(1.08);
-        frame.post_fx.is_match3 = false;
-        frame.post_fx.reduced_motion = self.reduced_motion;
-        frame.post_fx.flash_intensity = if self.reduced_motion {
-            0.0
-        } else {
-            self.flash_t
-        };
+        let fov = (0.94 + (self.speed - 16.0).max(0.0) * 0.008).min(1.08);
+        frame.setup_top(
+            self.time_s,
+            0.0,
+            [self.lane_x * 0.42 + shake, 4.9 + self.player_y * 0.45, 7.6],
+            [self.lane_x * 0.35, 1.35 + self.player_y * 0.35, -10.5],
+            fov,
+        );
+        frame.set_env(
+            self.world.runner_bg_fog(),
+            0.014,
+            self.world.runner_light(),
+            [-0.42, 0.82, 0.36],
+            self.world.runner_puddle_strength(),
+        );
+        frame.set_fx(self.reduced_motion, self.flash_t, false);
         frame.post_fx.chroma_aberration = if self.board_t > 0.0 {
             0.28
         } else {
@@ -1296,49 +1165,38 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                 ));
             }
         }
-        for sp in &self.sparks {
-            frame.particles.push(ParticleDraw::streak(
-                sp.0,
-                sp.1,
-                (sp.2 * 0.42).max(0.05),
-                sp.3,
-                1.8,
-            ));
-        }
+        frame.emit_v3_mul(&self.sparks, 0.42, 1.8);
     }
 
     fn hud(&self) -> HudSnapshot {
-        let date = format_utc_day(self.utc_day);
-        HudSnapshot {
-            title: self.world.runner_title(),
-            date_utc: date.clone(),
-            score: self.score,
-            metric_a_label: "Dist",
-            metric_a: self.distance as i64,
-            metric_b_label: "Orbs",
-            metric_b: self.orbs,
-            status: self.caption,
-            game_over: self.game_over,
-            victory: false,
-            board_active: self.board_t > 0.0,
-            magnet_active: self.magnet_t > 0.0,
-            share_line: format!(
-                "{} {} | Score {} | {}m | {} orbs",
-                self.world.runner_title(),
-                date,
-                self.score,
-                self.distance as i64,
-                self.orbs
-            ),
-        }
+        let d = self.distance as i64;
+        let (a, b) = (("Dist", d), ("Orbs", self.orbs));
+        let f = [
+            self.game_over,
+            false,
+            self.board_t > 0.0,
+            self.magnet_t > 0.0,
+        ];
+        let ex = format!("{d}m | {} orbs", self.orbs);
+        HudSnapshot::make(
+            self.world.runner_title(),
+            self.utc_day,
+            self.score,
+            a,
+            b,
+            self.caption,
+            f,
+            ex,
+        )
     }
 
     fn header_flags(&self) -> u32 {
+        let (go, rm) = (self.game_over, self.reduced_motion);
         pack_header_flags(
             false,
-            self.game_over,
+            go,
             false,
-            self.reduced_motion,
+            rm,
             self.board_t > 0.0,
             self.magnet_t > 0.0,
         )

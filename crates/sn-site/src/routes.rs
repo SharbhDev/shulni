@@ -3107,7 +3107,7 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
         "slagbowl" => ("10-smt-timeout", "Clamp SMT Timeout Fail-Closed"),
         "slaghockey" => ("11-c11-ident-guard", "Guard Emitted C11 Identifiers"),
         "slagstack" => ("12-pqc-torsion-reject", "Reject Degenerate Ed25519 Keys"),
-        "slagmaze" => ("12-pqc-torsion-reject", "Reject Degenerate Ed25519 Keys"),
+        "slagmaze" => ("13-wasm-table-cap", "Cap WASM Table Growth Fail-Closed"),
         _ => ("01-effect-leak", "Declare Function Effects"),
     };
     let uth_links = format!(

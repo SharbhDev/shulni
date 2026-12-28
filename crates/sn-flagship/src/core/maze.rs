@@ -1,13 +1,12 @@
 //! Pure-Rust 3D Neon Maze (`gid = 13`) across the Sharbh Trinity.
 
-use crate::core::math::{Vec3, format_utc_day};
 use crate::core::protocol::{
     AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, InputState, MeshId,
     OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_ENERGY, MAT_LACQUER, ParticleDraw, SceneFrame,
-    Spark, pack_header_flags, step_sparks,
+    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_ENERGY, MAT_LACQUER, SceneFrame, Spark,
+    pack_header_flags, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, MazeMutator, WorldPack};
 
@@ -514,24 +513,15 @@ impl<W: WorldPack> FlagshipGame for MazeGame<W> {
 
     fn build_scene(&self, frame: &mut SceneFrame) {
         let accent = self.world.runner_courier_visor();
-        frame.clear();
-        frame.time_s = self.time_s;
-        frame.sky_mode = 1.0;
-        frame.camera.eye = Vec3::new(0.0, 12.6, 8.8);
-        frame.camera.target = Vec3::new(0.0, 0.0, 0.4);
-        frame.camera.fov_y_rad = 0.72;
-        frame.fog_color = self.world.runner_bg_fog();
-        frame.fog_density = 0.006;
-        frame.light_dir = Vec3::new(-0.35, 0.85, 0.42).normalize();
-        frame.light_color = self.world.runner_light();
-        frame.puddle_strength = 0.0;
-        frame.post_fx.is_match3 = true;
-        frame.post_fx.reduced_motion = self.reduced_motion;
-        frame.post_fx.flash_intensity = if self.reduced_motion {
-            0.0
-        } else {
-            self.flash_t
-        };
+        frame.setup_top(self.time_s, 1.0, [0.0, 12.6, 8.8], [0.0, 0.0, 0.4], 0.72);
+        frame.set_env(
+            self.world.runner_bg_fog(),
+            0.006,
+            self.world.runner_light(),
+            [-0.35, 0.85, 0.42],
+            0.0,
+        );
+        frame.set_fx(self.reduced_motion, self.flash_t, true);
         let (pwx, pwz) = Self::world_xz(self.px, self.pz);
         frame.push_light([pwx, 1.3, pwz], 7.0, accent, 1.7);
         frame.mat_trs(
@@ -645,50 +635,35 @@ impl<W: WorldPack> FlagshipGame for MazeGame<W> {
                 MAT_LACQUER,
             );
         }
-        for s in &self.sparks {
-            frame.particles.push(ParticleDraw::streak(
-                Vec3::new(s.0[0], s.0[1], s.0[2]),
-                Vec3::new(s.1[0], s.1[1], s.1[2]),
-                0.09,
-                s.3,
-                1.4,
-            ));
-        }
+        frame.emit_streaks(&self.sparks, 0.09, 1.0, 1.4);
     }
 
     fn hud(&self) -> HudSnapshot {
-        HudSnapshot {
-            title: self.world.maze_title(),
-            date_utc: format_utc_day(self.utc_day),
-            score: self.score,
-            metric_a_label: "Pellets",
-            metric_a: i64::from(self.pellets_left),
-            metric_b_label: "Lives",
-            metric_b: i64::from(self.lives),
-            status: self.caption,
-            game_over: self.game_over,
-            victory: self.victory,
-            board_active: self.fright_t > 0.0,
-            magnet_active: self.trail_t > 0.0,
-            share_line: format!(
-                "{} {} | Score {} | Left {} | Lives {}",
-                self.world.maze_title(),
-                format_utc_day(self.utc_day),
-                self.score,
-                self.pellets_left,
-                self.lives
-            ),
-        }
+        let (a, b) = (
+            ("Pellets", i64::from(self.pellets_left)),
+            ("Lives", i64::from(self.lives)),
+        );
+        let f = [
+            self.game_over,
+            self.victory,
+            self.fright_t > 0.0,
+            self.trail_t > 0.0,
+        ];
+        let ex = format!("Left {} | Lives {}", self.pellets_left, self.lives);
+        HudSnapshot::make(
+            self.world.maze_title(),
+            self.utc_day,
+            self.score,
+            a,
+            b,
+            self.caption,
+            f,
+            ex,
+        )
     }
 
     fn header_flags(&self) -> u32 {
-        pack_header_flags(
-            true,
-            self.game_over,
-            self.victory,
-            self.reduced_motion,
-            self.fright_t > 0.0,
-            self.trail_t > 0.0,
-        )
+        let (go, vi, rm) = (self.game_over, self.victory, self.reduced_motion);
+        pack_header_flags(true, go, vi, rm, self.fright_t > 0.0, self.trail_t > 0.0)
     }
 }

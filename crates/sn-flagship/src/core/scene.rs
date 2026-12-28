@@ -270,6 +270,38 @@ impl SceneFrame {
         self.particles.clear();
     }
 
+    pub fn setup_top(&mut self, t: f32, sky: f32, eye: [f32; 3], tgt: [f32; 3], fov: f32) {
+        self.clear();
+        self.time_s = t;
+        self.sky_mode = sky;
+        self.camera.eye = Vec3::new(eye[0], eye[1], eye[2]);
+        self.camera.target = Vec3::new(tgt[0], tgt[1], tgt[2]);
+        self.camera.fov_y_rad = fov;
+    }
+
+    pub fn set_env(&mut self, fog: [f32; 3], fd: f32, lc: [f32; 3], ld: [f32; 3], pud: f32) {
+        self.fog_color = fog;
+        self.fog_density = fd;
+        self.light_color = lc;
+        self.light_dir = Vec3::new(ld[0], ld[1], ld[2]).normalize();
+        self.puddle_strength = pud;
+    }
+
+    pub fn set_fx(&mut self, rm: bool, flash: f32, m3: bool) {
+        self.post_fx.is_match3 = m3;
+        self.post_fx.reduced_motion = rm;
+        self.post_fx.flash_intensity = if rm { 0.0 } else { flash };
+    }
+
+    pub fn ortho_light(&mut self, b: [f32; 6], eye: [f32; 3], tgt: [f32; 3]) {
+        let up = Vec3::new(0.0, 1.0, 0.0);
+        self.light_vp = Mat4::ortho(b[0], b[1], b[2], b[3], b[4], b[5]).mul(Mat4::look_at(
+            Vec3::new(eye[0], eye[1], eye[2]),
+            Vec3::new(tgt[0], tgt[1], tgt[2]),
+            up,
+        ));
+    }
+
     pub fn push_light(&mut self, pos: [f32; 3], radius: f32, rgb: [f32; 3], intensity: f32) {
         for i in 0..4 {
             if self.point_lights[i][3] <= 0.0 {
@@ -384,9 +416,58 @@ impl SceneFrame {
             ));
         }
     }
+
+    pub fn streak_v3(&mut self, p: [f32; 3], v: [f32; 3], scale: f32, rgb: [f32; 3], em: f32) {
+        self.particles.push(ParticleDraw::streak(
+            Vec3::new(p[0], p[1], p[2]),
+            Vec3::new(v[0], v[1], v[2]),
+            scale,
+            rgb,
+            em,
+        ));
+    }
+
+    pub fn emit_streaks(&mut self, sparks: &[Spark], scale: f32, max_life: f32, em: f32) {
+        let inv = if max_life > 1e-4 { 1.0 / max_life } else { 1.0 };
+        for s in sparks {
+            let sc = scale * (s.2 * inv).clamp(0.25, 1.0);
+            self.streak_v3(s.0, s.1, sc, s.3, em);
+        }
+    }
+
+    pub fn emit_v3(&mut self, list: &[SparkV], scale: f32, max_life: f32, em: f32) {
+        let inv = if max_life > 1e-4 { 1.0 / max_life } else { 1.0 };
+        for p in list {
+            let sc = scale * (p.2 * inv).clamp(0.25, 1.0);
+            self.particles
+                .push(ParticleDraw::streak(p.0, p.1, sc, p.3, em));
+        }
+    }
+
+    pub fn emit_v3_mul(&mut self, list: &[SparkV], mul: f32, em: f32) {
+        for p in list {
+            self.particles.push(ParticleDraw::streak(
+                p.0,
+                p.1,
+                (p.2 * mul).max(0.05),
+                p.3,
+                em,
+            ));
+        }
+    }
 }
 
 pub type Spark = ([f32; 3], [f32; 3], f32, [f32; 3]);
+pub type SparkV = (Vec3, Vec3, f32, [f32; 3]);
+
+pub fn step_v3(list: &mut Vec<SparkV>, dt: f32, grav: f32) {
+    list.retain_mut(|p| {
+        p.0 = p.0.add(p.1.scale(dt));
+        p.1.y -= grav * dt;
+        p.2 -= dt;
+        p.2 > 0.0
+    });
+}
 
 pub fn step_sparks(sparks: &mut Vec<Spark>, dt: f32, grav: f32) {
     sparks.retain_mut(|s| {
@@ -452,6 +533,36 @@ pub struct HudSnapshot {
 }
 
 impl HudSnapshot {
+    #[allow(clippy::too_many_arguments)]
+    pub fn make(
+        title: &'static str,
+        day: u32,
+        score: i64,
+        a: (&'static str, i64),
+        b: (&'static str, i64),
+        status: &'static str,
+        f: [bool; 4],
+        extra: String,
+    ) -> Self {
+        let date_utc = crate::core::math::format_utc_day(day);
+        let share_line = format!("{title} {date_utc} | Score {score} | {extra}");
+        Self {
+            title,
+            date_utc,
+            score,
+            metric_a_label: a.0,
+            metric_a: a.1,
+            metric_b_label: b.0,
+            metric_b: b.1,
+            status,
+            game_over: f[0],
+            victory: f[1],
+            board_active: f[2],
+            magnet_active: f[3],
+            share_line,
+        }
+    }
+
     pub fn to_json(&self) -> String {
         let esc = |s: &str| {
             let mut out = String::with_capacity(s.len());

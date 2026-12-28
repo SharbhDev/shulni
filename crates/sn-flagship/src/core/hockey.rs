@@ -1,6 +1,6 @@
 //! Pure-Rust 3D Air Hockey (`gid = 11`) across the Sharbh Trinity.
 
-use crate::core::math::{Mat4, Vec3, format_utc_day};
+use crate::core::math::Mat4;
 use crate::core::protocol::{
     AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState,
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
@@ -444,28 +444,26 @@ impl<W: WorldPack> FlagshipGame for HockeyGame<W> {
         } else {
             [0.64, 0.80, 0.92]
         };
-        frame.clear();
-        frame.time_s = self.time_s;
-        frame.sky_mode = 1.0;
-        frame.camera.eye = Vec3::new(self.mx * 0.14, 8.6, 9.8);
-        frame.camera.target = Vec3::new(0.0, 0.2, -0.4);
-        frame.camera.fov_y_rad = 0.66;
-        frame.fog_color = self.world.runner_bg_fog();
-        frame.fog_density = 0.011;
-        frame.light_dir = Vec3::new(-0.30, 0.90, 0.32).normalize();
-        frame.light_color = self.world.runner_light();
-        frame.puddle_strength = 0.56;
-        frame.light_vp = Mat4::ortho(-5.5, 5.5, -7.5, 7.5, 0.5, 28.0).mul(Mat4::look_at(
-            Vec3::new(-4.0, 12.0, 4.0),
-            Vec3::new(0.0, 0.0, 0.0),
-            Vec3::new(0.0, 1.0, 0.0),
-        ));
-        frame.post_fx.reduced_motion = self.reduced_motion;
-        frame.post_fx.flash_intensity = if self.reduced_motion {
-            0.0
-        } else {
-            self.flash_t * 0.3
-        };
+        frame.setup_top(
+            self.time_s,
+            1.0,
+            [self.mx * 0.14, 8.6, 9.8],
+            [0.0, 0.2, -0.4],
+            0.66,
+        );
+        frame.set_env(
+            self.world.runner_bg_fog(),
+            0.011,
+            self.world.runner_light(),
+            [-0.30, 0.90, 0.32],
+            0.56,
+        );
+        frame.ortho_light(
+            [-5.5, 5.5, -7.5, 7.5, 0.5, 28.0],
+            [-4.0, 12.0, 4.0],
+            [0.0, 0.0, 0.0],
+        );
+        frame.set_fx(self.reduced_motion, self.flash_t * 0.3, false);
         frame.push_light([self.px, 0.65, self.pz], 5.5, accent, 1.3);
         frame.push_light([self.mx, 0.7, self.mz], 4.0, accent, 0.9);
         frame.push_light([self.ax, 0.7, self.az], 4.0, [1.0, 0.32, 0.24], 0.85);
@@ -621,38 +619,31 @@ impl<W: WorldPack> FlagshipGame for HockeyGame<W> {
     }
 
     fn hud(&self) -> HudSnapshot {
-        HudSnapshot {
-            title: self.world.hockey_title(),
-            date_utc: format_utc_day(self.utc_day),
-            score: self.score,
-            metric_a_label: "YOU",
-            metric_a: i64::from(self.player_goals),
-            metric_b_label: "CPU",
-            metric_b: i64::from(self.ai_goals),
-            status: self.caption,
-            game_over: self.game_over,
-            victory: self.victory,
-            board_active: self.guide_on,
-            magnet_active: self.dash_t > 0.0,
-            share_line: format!(
-                "{} {} | Score {} | YOU {} - {} CPU",
-                self.world.hockey_title(),
-                format_utc_day(self.utc_day),
-                self.score,
-                self.player_goals,
-                self.ai_goals
-            ),
-        }
+        let (a, b) = (
+            ("YOU", i64::from(self.player_goals)),
+            ("CPU", i64::from(self.ai_goals)),
+        );
+        let f = [
+            self.game_over,
+            self.victory,
+            self.guide_on,
+            self.dash_t > 0.0,
+        ];
+        let ex = format!("YOU {} - {} CPU", self.player_goals, self.ai_goals);
+        HudSnapshot::make(
+            self.world.hockey_title(),
+            self.utc_day,
+            self.score,
+            a,
+            b,
+            self.caption,
+            f,
+            ex,
+        )
     }
 
     fn header_flags(&self) -> u32 {
-        pack_header_flags(
-            true,
-            self.game_over,
-            self.victory,
-            self.reduced_motion,
-            self.guide_on,
-            self.dash_t > 0.0,
-        )
+        let (go, vi, rm) = (self.game_over, self.victory, self.reduced_motion);
+        pack_header_flags(true, go, vi, rm, self.guide_on, self.dash_t > 0.0)
     }
 }

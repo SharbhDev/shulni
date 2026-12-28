@@ -1,6 +1,6 @@
 //! Pure-Rust 3D Tactical Pinball / Neon Slingshot simulation (`gid = 5`) across the Trinity.
 
-use crate::core::math::{Mat4, SplitMix64, Vec3, format_utc_day};
+use crate::core::math::{SplitMix64, Vec3};
 use crate::core::protocol::{
     AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, InputState, MeshId,
     OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
@@ -112,6 +112,53 @@ struct Slingshot {
     flash: f32,
 }
 
+impl Bumper {
+    const fn new(x: f32, z: f32, hue: usize) -> Self {
+        Self {
+            x,
+            z,
+            r: BUMPER_R,
+            flash: 0.0,
+            hue,
+        }
+    }
+}
+
+impl DropTarget {
+    const fn new(x: f32, z: f32, bank: u8) -> Self {
+        Self {
+            x,
+            z,
+            down: false,
+            flash: 0.0,
+            bank,
+        }
+    }
+}
+
+impl Rollover {
+    const fn new(x: f32, z: f32) -> Self {
+        Self {
+            x,
+            z,
+            lit: false,
+            cd: 0.0,
+        }
+    }
+}
+
+impl Slingshot {
+    const fn new(ax: f32, az: f32, bx: f32, bz: f32) -> Self {
+        Self {
+            ax,
+            az,
+            bx,
+            bz,
+            flash: 0.0,
+        }
+    }
+}
+
 /// Deterministic pure-Rust 3D Tactical Pinball simulation.
 pub struct PinballGame<W: WorldPack> {
     world: W,
@@ -158,84 +205,21 @@ impl<W: WorldPack> PinballGame<W> {
             (u64::from(utc_day) << 16) ^ (u64::from(s) * 0x9E37_79B9_7F4A_7C15) ^ 0x5049_4E42;
         let bumpers = stage_bumpers(s);
         let targets = [
-            DropTarget {
-                x: X_MIN + 0.24,
-                z: -0.95,
-                down: false,
-                flash: 0.0,
-                bank: 0,
-            },
-            DropTarget {
-                x: X_MIN + 0.24,
-                z: -0.05,
-                down: false,
-                flash: 0.0,
-                bank: 0,
-            },
-            DropTarget {
-                x: X_MIN + 0.24,
-                z: 0.85,
-                down: false,
-                flash: 0.0,
-                bank: 0,
-            },
-            DropTarget {
-                x: DIV_X - 0.24,
-                z: -0.95,
-                down: false,
-                flash: 0.0,
-                bank: 1,
-            },
-            DropTarget {
-                x: DIV_X - 0.24,
-                z: -0.05,
-                down: false,
-                flash: 0.0,
-                bank: 1,
-            },
-            DropTarget {
-                x: DIV_X - 0.24,
-                z: 0.85,
-                down: false,
-                flash: 0.0,
-                bank: 1,
-            },
+            DropTarget::new(X_MIN + 0.24, -0.95, 0),
+            DropTarget::new(X_MIN + 0.24, -0.05, 0),
+            DropTarget::new(X_MIN + 0.24, 0.85, 0),
+            DropTarget::new(DIV_X - 0.24, -0.95, 1),
+            DropTarget::new(DIV_X - 0.24, -0.05, 1),
+            DropTarget::new(DIV_X - 0.24, 0.85, 1),
         ];
         let rollovers = [
-            Rollover {
-                x: PLAY_CX - 1.0,
-                z: -3.70,
-                lit: false,
-                cd: 0.0,
-            },
-            Rollover {
-                x: PLAY_CX,
-                z: -3.70,
-                lit: false,
-                cd: 0.0,
-            },
-            Rollover {
-                x: PLAY_CX + 1.0,
-                z: -3.70,
-                lit: false,
-                cd: 0.0,
-            },
+            Rollover::new(PLAY_CX - 1.0, -3.70),
+            Rollover::new(PLAY_CX, -3.70),
+            Rollover::new(PLAY_CX + 1.0, -3.70),
         ];
         let slings = [
-            Slingshot {
-                ax: PLAY_CX - 1.92,
-                az: 1.45,
-                bx: PLAY_CX - 1.18,
-                bz: 2.55,
-                flash: 0.0,
-            },
-            Slingshot {
-                ax: PLAY_CX + 1.92,
-                az: 1.45,
-                bx: PLAY_CX + 1.18,
-                bz: 2.55,
-                flash: 0.0,
-            },
+            Slingshot::new(PLAY_CX - 1.92, 1.45, PLAY_CX - 1.18, 2.55),
+            Slingshot::new(PLAY_CX + 1.92, 1.45, PLAY_CX + 1.18, 2.55),
         ];
         Self {
             world,
@@ -699,73 +683,19 @@ impl<W: WorldPack> PinballGame<W> {
 fn stage_bumpers(stage: u8) -> [Bumper; 3] {
     match stage % 3 {
         1 => [
-            Bumper {
-                x: PLAY_CX - 1.15,
-                z: -1.15,
-                r: BUMPER_R,
-                flash: 0.0,
-                hue: 0,
-            },
-            Bumper {
-                x: PLAY_CX + 1.15,
-                z: -1.15,
-                r: BUMPER_R,
-                flash: 0.0,
-                hue: 1,
-            },
-            Bumper {
-                x: PLAY_CX,
-                z: 0.25,
-                r: BUMPER_R,
-                flash: 0.0,
-                hue: 2,
-            },
+            Bumper::new(PLAY_CX - 1.15, -1.15, 0),
+            Bumper::new(PLAY_CX + 1.15, -1.15, 1),
+            Bumper::new(PLAY_CX, 0.25, 2),
         ],
         2 => [
-            Bumper {
-                x: PLAY_CX,
-                z: -1.75,
-                r: BUMPER_R,
-                flash: 0.0,
-                hue: 3,
-            },
-            Bumper {
-                x: PLAY_CX - 1.05,
-                z: -0.45,
-                r: BUMPER_R,
-                flash: 0.0,
-                hue: 1,
-            },
-            Bumper {
-                x: PLAY_CX + 1.05,
-                z: -0.45,
-                r: BUMPER_R,
-                flash: 0.0,
-                hue: 4,
-            },
+            Bumper::new(PLAY_CX, -1.75, 3),
+            Bumper::new(PLAY_CX - 1.05, -0.45, 1),
+            Bumper::new(PLAY_CX + 1.05, -0.45, 4),
         ],
         _ => [
-            Bumper {
-                x: PLAY_CX - 0.95,
-                z: -1.65,
-                r: BUMPER_R,
-                flash: 0.0,
-                hue: 0,
-            },
-            Bumper {
-                x: PLAY_CX + 0.95,
-                z: -1.65,
-                r: BUMPER_R,
-                flash: 0.0,
-                hue: 1,
-            },
-            Bumper {
-                x: PLAY_CX,
-                z: -0.35,
-                r: BUMPER_R,
-                flash: 0.0,
-                hue: 2,
-            },
+            Bumper::new(PLAY_CX - 0.95, -1.65, 0),
+            Bumper::new(PLAY_CX + 0.95, -1.65, 1),
+            Bumper::new(PLAY_CX, -0.35, 2),
         ],
     }
 }
@@ -981,12 +911,7 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
             }
         }
 
-        self.particles.retain_mut(|p| {
-            p.0 = p.0.add(p.1.scale(dt));
-            p.1.y -= 7.8 * dt;
-            p.2 -= dt;
-            p.2 > 0.0
-        });
+        crate::core::scene::step_v3(&mut self.particles, dt, 7.8);
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
@@ -995,33 +920,24 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
         let rail_rgb = self.world.runner_rail_color();
         let accent = self.world.runner_courier_visor();
 
-        frame.clear();
-        frame.time_s = self.time_s;
-        frame.sky_mode = 2.0;
-        frame.camera.eye = Vec3::new(0.0, 10.2, 8.8);
-        frame.camera.target = Vec3::new(0.0, 0.0, 0.35);
-        frame.camera.fov_y_rad = 0.72;
-        frame.fog_color = self.world.runner_bg_fog();
-        frame.fog_density = 0.008;
-        frame.light_dir = Vec3::new(-0.34, 0.86, 0.38).normalize();
-        frame.light_color = self.world.runner_light();
-        frame.puddle_strength = 0.0;
+        frame.setup_top(self.time_s, 2.0, [0.0, 10.2, 8.8], [0.0, 0.0, 0.35], 0.72);
+        frame.set_env(
+            self.world.runner_bg_fog(),
+            0.008,
+            self.world.runner_light(),
+            [-0.34, 0.86, 0.38],
+            0.0,
+        );
         if let Some(b) = self.balls.first() {
             frame.push_light([b.x, 1.2, b.z], 8.5, accent, 1.9);
         }
         frame.push_light([CORE_POS.0, 1.4, CORE_POS.1], 9.0, pal[2], 1.5);
-        frame.light_vp = Mat4::ortho(-6.5, 6.5, -7.0, 7.0, 0.5, 28.0).mul(Mat4::look_at(
-            Vec3::new(-3.8, 12.0, 5.2),
-            Vec3::new(0.0, 0.0, 0.0),
-            Vec3::new(0.0, 1.0, 0.0),
-        ));
-        frame.post_fx.is_match3 = true;
-        frame.post_fx.reduced_motion = self.reduced_motion;
-        frame.post_fx.flash_intensity = if self.reduced_motion {
-            0.0
-        } else {
-            self.flash_t * 0.28
-        };
+        frame.ortho_light(
+            [-6.5, 6.5, -7.0, 7.0, 0.5, 28.0],
+            [-3.8, 12.0, 5.2],
+            [0.0, 0.0, 0.0],
+        );
+        frame.set_fx(self.reduced_motion, self.flash_t * 0.28, true);
 
         frame.mat_trs(
             MeshId::Slab,
@@ -1247,52 +1163,39 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
                 }
             }
         }
-        for p in &self.particles {
-            frame.particles.push(ParticleDraw::streak(
-                p.0,
-                p.1,
-                0.08 * (p.2 / 0.36).clamp(0.25, 1.0),
-                p.3,
-                1.55,
-            ));
-        }
+        frame.emit_v3(&self.particles, 0.08, 0.36, 1.55);
     }
 
     fn hud(&self) -> HudSnapshot {
-        HudSnapshot {
-            title: self.world.pinball_title(),
-            date_utc: format_utc_day(self.utc_day),
-            score: self.score,
-            metric_a_label: "Balls",
-            metric_a: i64::from(self.balls_left),
-            metric_b_label: "Mult",
-            metric_b: i64::from(self.multiplier) * self.multiball_mult(),
-            status: self.caption,
-            game_over: self.game_over,
-            victory: self.victory,
-            board_active: self.overdrive_t > 0.0 || self.ball_save_t > 0.0,
-            magnet_active: self.balls.len() > 1,
-            share_line: format!(
-                "{} {} | Score {} | Balls {} | {}x | Stage {}",
-                self.world.pinball_title(),
-                format_utc_day(self.utc_day),
-                self.score,
-                self.balls_left,
-                i64::from(self.multiplier) * self.multiball_mult(),
-                self.stage + 1
-            ),
-        }
+        let m = i64::from(self.multiplier) * self.multiball_mult();
+        let (a, b) = (("Balls", i64::from(self.balls_left)), ("Mult", m));
+        let f = [
+            self.game_over,
+            self.victory,
+            self.overdrive_t > 0.0 || self.ball_save_t > 0.0,
+            self.balls.len() > 1,
+        ];
+        let ex = format!(
+            "Balls {} | {m}x | Stage {}",
+            self.balls_left,
+            self.stage + 1
+        );
+        HudSnapshot::make(
+            self.world.pinball_title(),
+            self.utc_day,
+            self.score,
+            a,
+            b,
+            self.caption,
+            f,
+            ex,
+        )
     }
 
     fn header_flags(&self) -> u32 {
-        pack_header_flags(
-            true,
-            self.game_over,
-            self.victory,
-            self.reduced_motion,
-            self.overdrive_t > 0.0 || self.ball_save_t > 0.0,
-            self.balls.len() > 1,
-        )
+        let (go, vi, rm) = (self.game_over, self.victory, self.reduced_motion);
+        let a = self.overdrive_t > 0.0 || self.ball_save_t > 0.0;
+        pack_header_flags(true, go, vi, rm, a, self.balls.len() > 1)
     }
 }
 

@@ -24,3 +24,5 @@ kata: 11-c11-ident-guard|developer|beginner|rustc_test|main.rs|rejects_invalid_o
 hint: 11-c11-ident-guard|Check starts with ASCII alphabetic, rest alphanumeric or '_', and reject "int", "return", "void".
 kata: 12-pqc-torsion-reject|architect|intermediate|rustc_test|main.rs|rejects_all_zero_or_short_ed25519_public_keys|Reject Degenerate Ed25519 Keys|Reject public keys whose length is not 32 bytes or whose bytes are all zero fail-closed.
 hint: 12-pqc-torsion-reject|Check key.len() == 32 && key.iter().any(|&b| b != 0).
+kata: 13-wasm-table-cap|developer|beginner|rustc_test|main.rs|rejects_table_growth_above_hard_cap|Cap WASM Table Growth Fail-Closed|Reject WASM table growth on checked_add overflow or above hard_cap.
+hint: 13-wasm-table-cap|Compute let next = current.checked_add(delta)?; and return Some(next) only when next <= hard_cap.

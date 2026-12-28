@@ -48,77 +48,41 @@ enum ActiveGame<W: WorldPack> {
     Maze(Box<MazeGame<W>>),
 }
 
+macro_rules! dispatch_game {
+    ($self:expr, |$g:ident| $body:expr) => {
+        match $self {
+            Self::Runner($g) => $body,
+            Self::Match3($g) => $body,
+            Self::Breaker($g) => $body,
+            Self::Tower($g) => $body,
+            Self::Pinball($g) => $body,
+            Self::Drift($g) => $body,
+            Self::Star($g) => $body,
+            Self::Golf($g) => $body,
+            Self::Pool($g) => $body,
+            Self::Bowl($g) => $body,
+            Self::Hockey($g) => $body,
+            Self::Stack($g) => $body,
+            Self::Maze($g) => $body,
+        }
+    };
+}
+
 impl<W: WorldPack> FlagshipGame for ActiveGame<W> {
     fn tick(&mut self, dt_s: f32, input: InputState, audio: &mut Vec<u8>) {
-        match self {
-            Self::Runner(g) => g.tick(dt_s, input, audio),
-            Self::Match3(g) => g.tick(dt_s, input, audio),
-            Self::Breaker(g) => g.tick(dt_s, input, audio),
-            Self::Tower(g) => g.tick(dt_s, input, audio),
-            Self::Pinball(g) => g.tick(dt_s, input, audio),
-            Self::Drift(g) => g.tick(dt_s, input, audio),
-            Self::Star(g) => g.tick(dt_s, input, audio),
-            Self::Golf(g) => g.tick(dt_s, input, audio),
-            Self::Pool(g) => g.tick(dt_s, input, audio),
-            Self::Bowl(g) => g.tick(dt_s, input, audio),
-            Self::Hockey(g) => g.tick(dt_s, input, audio),
-            Self::Stack(g) => g.tick(dt_s, input, audio),
-            Self::Maze(g) => g.tick(dt_s, input, audio),
-        }
+        dispatch_game!(self, |g| g.tick(dt_s, input, audio));
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        match self {
-            Self::Runner(g) => g.build_scene(frame),
-            Self::Match3(g) => g.build_scene(frame),
-            Self::Breaker(g) => g.build_scene(frame),
-            Self::Tower(g) => g.build_scene(frame),
-            Self::Pinball(g) => g.build_scene(frame),
-            Self::Drift(g) => g.build_scene(frame),
-            Self::Star(g) => g.build_scene(frame),
-            Self::Golf(g) => g.build_scene(frame),
-            Self::Pool(g) => g.build_scene(frame),
-            Self::Bowl(g) => g.build_scene(frame),
-            Self::Hockey(g) => g.build_scene(frame),
-            Self::Stack(g) => g.build_scene(frame),
-            Self::Maze(g) => g.build_scene(frame),
-        }
+        dispatch_game!(self, |g| g.build_scene(frame));
     }
 
     fn hud(&self) -> crate::core::scene::HudSnapshot {
-        match self {
-            Self::Runner(g) => g.hud(),
-            Self::Match3(g) => g.hud(),
-            Self::Breaker(g) => g.hud(),
-            Self::Tower(g) => g.hud(),
-            Self::Pinball(g) => g.hud(),
-            Self::Drift(g) => g.hud(),
-            Self::Star(g) => g.hud(),
-            Self::Golf(g) => g.hud(),
-            Self::Pool(g) => g.hud(),
-            Self::Bowl(g) => g.hud(),
-            Self::Hockey(g) => g.hud(),
-            Self::Stack(g) => g.hud(),
-            Self::Maze(g) => g.hud(),
-        }
+        dispatch_game!(self, |g| g.hud())
     }
 
     fn header_flags(&self) -> u32 {
-        match self {
-            Self::Runner(g) => g.header_flags(),
-            Self::Match3(g) => g.header_flags(),
-            Self::Breaker(g) => g.header_flags(),
-            Self::Tower(g) => g.header_flags(),
-            Self::Pinball(g) => g.header_flags(),
-            Self::Drift(g) => g.header_flags(),
-            Self::Star(g) => g.header_flags(),
-            Self::Golf(g) => g.header_flags(),
-            Self::Pool(g) => g.header_flags(),
-            Self::Bowl(g) => g.header_flags(),
-            Self::Hockey(g) => g.header_flags(),
-            Self::Stack(g) => g.header_flags(),
-            Self::Maze(g) => g.header_flags(),
-        }
+        dispatch_game!(self, |g| g.header_flags())
     }
 }
 

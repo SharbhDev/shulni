@@ -1,6 +1,6 @@
 //! Pure-Rust 3D Physics Brick-Breaker simulation (`gid = 3`) across the Trinity.
 
-use crate::core::math::{Mat4, SplitMix64, Vec3, format_utc_day};
+use crate::core::math::{SplitMix64, Vec3};
 use crate::core::protocol::{
     AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_STAGE_NEXT, InputState, MeshId,
     OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
@@ -707,46 +707,46 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        frame.clear();
-        frame.time_s = self.time_s;
-        frame.sky_mode = 2.0;
-        frame.fog_color = [0.04, 0.05, 0.09];
-        frame.fog_density = 0.006;
-        frame.light_color = self.world.runner_light();
-        frame.light_dir = Vec3::new(-0.32, 0.76, 0.58).normalize();
-        frame.puddle_strength = 0.0;
-        if let Some(b) = self.balls.first() {
-            frame.push_light(
-                [b.x, b.y, 1.4],
-                10.0,
-                if b.pierce_t > 0.0 {
-                    [1.0, 0.48, 0.14]
-                } else {
-                    self.world.runner_courier_visor()
-                },
-                2.0,
-            );
-        }
         let shake = if self.reduced_motion || self.shake_t <= 0.0 {
             0.0
         } else {
             (self.time_s * 58.0).sin() * self.shake_t * 0.32
         };
-        frame.camera.eye = Vec3::new(shake, -2.5, 13.0);
-        frame.camera.target = Vec3::new(0.0, 0.25, 0.0);
-        frame.post_fx.is_match3 = true;
-        frame.post_fx.reduced_motion = self.reduced_motion;
-        frame.post_fx.flash_intensity = if self.reduced_motion {
-            0.0
-        } else {
-            self.flash_t
-        };
+        frame.setup_top(
+            self.time_s,
+            1.0,
+            [shake, -2.5, 13.0],
+            [0.0, 0.25, 0.0],
+            0.96,
+        );
+        frame.set_env(
+            [0.04, 0.05, 0.09],
+            0.006,
+            self.world.runner_light(),
+            [-0.32, 0.76, 0.58],
+            0.0,
+        );
+        if let Some(b) = self.balls.first() {
+            let lcol = if b.pierce_t > 0.0 {
+                [1.0, 0.48, 0.14]
+            } else {
+                self.world.runner_courier_visor()
+            };
+            frame.push_light([b.x, b.y, 1.4], 10.0, lcol, 2.0);
+        }
+        if let Some(bolt) = self.bolts.first() {
+            frame.push_light([bolt.x, bolt.y, 1.1], 6.5, [1.0, 0.44, 0.22], 1.8);
+        }
+        if let Some(cap) = self.capsules.first() {
+            frame.push_light([cap.x, cap.y, 1.1], 6.0, [0.22, 0.92, 1.0], 1.4);
+        }
+        frame.set_fx(self.reduced_motion, self.flash_t, true);
         let lpos = frame.light_dir.scale(18.0);
-        frame.light_vp = Mat4::ortho(-7.5, 7.5, -6.5, 6.5, 2.0, 36.0).mul(Mat4::look_at(
-            lpos,
-            Vec3::new(0.0, 0.0, 0.0),
-            Vec3::new(0.0, 1.0, 0.0),
-        ));
+        frame.ortho_light(
+            [-7.5, 7.5, -6.5, 6.5, 2.0, 36.0],
+            lpos.to_array(),
+            [0.0, 0.0, 0.0],
+        );
 
         frame.mat_trs(
             MeshId::BoardFrame,
@@ -910,15 +910,7 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
                 1.60,
             );
         }
-        for p in &self.particles {
-            frame.particles.push(ParticleDraw::streak(
-                p.0,
-                p.1,
-                (p.2 * 0.38).max(0.05),
-                p.3,
-                1.65,
-            ));
-        }
+        frame.emit_v3_mul(&self.particles, 0.38, 1.65);
         for r in &self.rings {
             let t = r.1 / 0.36;
             frame.particles.push(ParticleDraw::ring(
@@ -931,41 +923,32 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
     }
 
     fn hud(&self) -> HudSnapshot {
-        let date = format_utc_day(self.utc_day);
         let rem = self.remaining_destructible() as i64;
-        HudSnapshot {
-            title: self.world.breaker_title(),
-            date_utc: date.clone(),
-            score: self.score,
-            metric_a_label: "Lives",
-            metric_a: i64::from(self.lives),
-            metric_b_label: "Bricks",
-            metric_b: rem,
-            status: self.caption,
-            game_over: self.game_over,
-            victory: self.victory,
-            board_active: self.laser_t > 0.0,
-            magnet_active: self.magnet_t > 0.0,
-            share_line: format!(
-                "{} {} S{} | Score {} | {} lives | {} bricks left",
-                self.world.breaker_title(),
-                date,
-                self.stage + 1,
-                self.score,
-                self.lives,
-                rem
-            ),
-        }
+        let ex = format!(
+            "S{} | {} lives | {rem} bricks left",
+            self.stage + 1,
+            self.lives
+        );
+        let f = [
+            self.game_over,
+            self.victory,
+            self.laser_t > 0.0,
+            self.magnet_t > 0.0,
+        ];
+        HudSnapshot::make(
+            self.world.breaker_title(),
+            self.utc_day,
+            self.score,
+            ("Lives", i64::from(self.lives)),
+            ("Bricks", rem),
+            self.caption,
+            f,
+            ex,
+        )
     }
 
     fn header_flags(&self) -> u32 {
-        pack_header_flags(
-            true,
-            self.game_over,
-            self.victory,
-            self.reduced_motion,
-            self.laser_t > 0.0,
-            self.magnet_t > 0.0,
-        )
+        let (go, vi, rm) = (self.game_over, self.victory, self.reduced_motion);
+        pack_header_flags(true, go, vi, rm, self.laser_t > 0.0, self.magnet_t > 0.0)
     }
 }

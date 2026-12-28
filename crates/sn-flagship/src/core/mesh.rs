@@ -71,140 +71,68 @@ impl MeshData {
     fn push_bevel_box(&mut self, cx: f32, cy: f32, cz: f32, hx: f32, hy: f32, hz: f32, bv: f32) {
         let b = bv.min(hx * 0.35).min(hy * 0.35).min(hz * 0.35);
         let (ix, iy, iz) = (hx - b, hy - b, hz - b);
-        self.push_quad(
-            [cx - ix, cy - iy, cz + hz],
-            [cx + ix, cy - iy, cz + hz],
-            [cx + ix, cy + iy, cz + hz],
-            [cx - ix, cy + iy, cz + hz],
-        );
-        self.push_quad(
-            [cx + ix, cy - iy, cz - hz],
-            [cx - ix, cy - iy, cz - hz],
-            [cx - ix, cy + iy, cz - hz],
-            [cx + ix, cy + iy, cz - hz],
-        );
-        self.push_quad(
-            [cx + hx, cy - iy, cz + iz],
-            [cx + hx, cy - iy, cz - iz],
-            [cx + hx, cy + iy, cz - iz],
-            [cx + hx, cy + iy, cz + iz],
-        );
-        self.push_quad(
-            [cx - hx, cy - iy, cz - iz],
-            [cx - hx, cy - iy, cz + iz],
-            [cx - hx, cy + iy, cz + iz],
-            [cx - hx, cy + iy, cz - iz],
-        );
-        self.push_quad(
-            [cx - ix, cy + hy, cz + iz],
-            [cx + ix, cy + hy, cz + iz],
-            [cx + ix, cy + hy, cz - iz],
-            [cx - ix, cy + hy, cz - iz],
-        );
-        self.push_quad(
-            [cx - ix, cy - hy, cz - iz],
-            [cx + ix, cy - hy, cz - iz],
-            [cx + ix, cy - hy, cz + iz],
-            [cx - ix, cy - hy, cz + iz],
-        );
-        self.push_quad(
-            [cx + ix, cy - iy, cz + hz],
-            [cx + hx, cy - iy, cz + iz],
-            [cx + hx, cy + iy, cz + iz],
-            [cx + ix, cy + iy, cz + hz],
-        );
-        self.push_quad(
-            [cx + hx, cy - iy, cz - iz],
-            [cx + ix, cy - iy, cz - hz],
-            [cx + ix, cy + iy, cz - hz],
-            [cx + hx, cy + iy, cz - iz],
-        );
-        self.push_quad(
-            [cx - ix, cy - iy, cz - hz],
-            [cx - hx, cy - iy, cz - iz],
-            [cx - hx, cy + iy, cz - iz],
-            [cx - ix, cy + iy, cz - hz],
-        );
-        self.push_quad(
-            [cx - hx, cy - iy, cz + iz],
-            [cx - ix, cy - iy, cz + hz],
-            [cx - ix, cy + iy, cz + hz],
-            [cx - hx, cy + iy, cz + iz],
-        );
-        self.push_quad(
-            [cx - ix, cy + iy, cz + hz],
-            [cx + ix, cy + iy, cz + hz],
-            [cx + ix, cy + hy, cz + iz],
-            [cx - ix, cy + hy, cz + iz],
-        );
-        self.push_quad(
-            [cx + ix, cy + iy, cz - hz],
-            [cx - ix, cy + iy, cz - hz],
-            [cx - ix, cy + hy, cz - iz],
-            [cx + ix, cy + hy, cz - iz],
-        );
-        self.push_quad(
-            [cx + hx, cy + iy, cz + iz],
-            [cx + hx, cy + iy, cz - iz],
-            [cx + ix, cy + hy, cz - iz],
-            [cx + ix, cy + hy, cz + iz],
-        );
-        self.push_quad(
-            [cx - hx, cy + iy, cz - iz],
-            [cx - hx, cy + iy, cz + iz],
-            [cx - ix, cy + hy, cz + iz],
-            [cx - ix, cy + hy, cz - iz],
-        );
-        self.push_quad(
-            [cx + ix, cy - iy, cz + hz],
-            [cx - ix, cy - iy, cz + hz],
-            [cx - ix, cy - hy, cz + iz],
-            [cx + ix, cy - hy, cz + iz],
-        );
-        self.push_quad(
-            [cx - ix, cy - iy, cz - hz],
-            [cx + ix, cy - iy, cz - hz],
-            [cx + ix, cy - hy, cz - iz],
-            [cx - ix, cy - hy, cz - iz],
-        );
-        self.push_quad(
-            [cx + hx, cy - iy, cz - iz],
-            [cx + hx, cy - iy, cz + iz],
-            [cx + ix, cy - hy, cz + iz],
-            [cx + ix, cy - hy, cz - iz],
-        );
-        self.push_quad(
-            [cx - hx, cy - iy, cz + iz],
-            [cx - hx, cy - iy, cz - iz],
-            [cx - ix, cy - hy, cz - iz],
-            [cx - ix, cy - hy, cz + iz],
-        );
-        for sy in [-1.0_f32, 1.0_f32] {
-            let p = [
-                [cx + ix, cy + sy * hy, cz + iz],
-                [cx + ix, cy + sy * iy, cz + hz],
-                [cx + hx, cy + sy * iy, cz + iz],
-            ];
-            let q = [
-                [cx - ix, cy + sy * hy, cz + iz],
-                [cx - hx, cy + sy * iy, cz + iz],
-                [cx - ix, cy + sy * iy, cz + hz],
-            ];
-            let r = [
-                [cx + ix, cy + sy * hy, cz - iz],
-                [cx + hx, cy + sy * iy, cz - iz],
-                [cx + ix, cy + sy * iy, cz - hz],
-            ];
-            let s = [
-                [cx - ix, cy + sy * hy, cz - iz],
-                [cx - ix, cy + sy * iy, cz - hz],
-                [cx - hx, cy + sy * iy, cz - iz],
-            ];
-            for t in [p, q, r, s] {
-                if sy > 0.0 {
-                    self.push_tri(t[0], t[1], t[2]);
+        let pt = |x: f32, y: f32, z: f32| [cx + x, cy + y, cz + z];
+        for s in [-1.0_f32, 1.0_f32] {
+            let (a, b_, c, d) = (
+                pt(-s * ix, -iy, s * hz),
+                pt(s * ix, -iy, s * hz),
+                pt(s * ix, iy, s * hz),
+                pt(-s * ix, iy, s * hz),
+            );
+            self.push_quad(a, b_, c, d);
+            let (a, b_, c, d) = (
+                pt(s * hx, -iy, s * iz),
+                pt(s * hx, -iy, -s * iz),
+                pt(s * hx, iy, -s * iz),
+                pt(s * hx, iy, s * iz),
+            );
+            self.push_quad(a, b_, c, d);
+            let (a, b_, c, d) = (
+                pt(-ix, s * hy, s * iz),
+                pt(ix, s * hy, s * iz),
+                pt(ix, s * hy, -s * iz),
+                pt(-ix, s * hy, -s * iz),
+            );
+            self.push_quad(a, b_, c, d);
+        }
+        for s1 in [-1.0_f32, 1.0_f32] {
+            for s2 in [-1.0_f32, 1.0_f32] {
+                let (p0, p1) = (pt(s1 * ix, -iy, s2 * hz), pt(s1 * hx, -iy, s2 * iz));
+                let (q0, q1) = (pt(s1 * ix, iy, s2 * hz), pt(s1 * hx, iy, s2 * iz));
+                if s1 * s2 > 0.0 {
+                    self.push_quad(p0, p1, q1, q0);
                 } else {
-                    self.push_tri(t[0], t[2], t[1]);
+                    self.push_quad(p1, p0, q0, q1);
+                }
+                let (p0, p1) = (pt(-ix, s1 * iy, s2 * hz), pt(-ix, s1 * hy, s2 * iz));
+                let (q0, q1) = (pt(ix, s1 * iy, s2 * hz), pt(ix, s1 * hy, s2 * iz));
+                if s1 * s2 > 0.0 {
+                    self.push_quad(p0, q0, q1, p1);
+                } else {
+                    self.push_quad(p1, q1, q0, p0);
+                }
+                let (p0, p1) = (pt(s1 * hx, s2 * iy, iz), pt(s1 * ix, s2 * hy, iz));
+                let (q0, q1) = (pt(s1 * hx, s2 * iy, -iz), pt(s1 * ix, s2 * hy, -iz));
+                if s1 * s2 > 0.0 {
+                    self.push_quad(p0, q0, q1, p1);
+                } else {
+                    self.push_quad(p1, q1, q0, p0);
+                }
+            }
+        }
+        for sx in [-1.0_f32, 1.0_f32] {
+            for sy in [-1.0_f32, 1.0_f32] {
+                for sz in [-1.0_f32, 1.0_f32] {
+                    let (a, b_, c) = (
+                        pt(sx * ix, sy * hy, sz * iz),
+                        pt(sx * ix, sy * iy, sz * hz),
+                        pt(sx * hx, sy * iy, sz * iz),
+                    );
+                    if sx * sy * sz > 0.0 {
+                        self.push_tri(a, b_, c);
+                    } else {
+                        self.push_tri(a, c, b_);
+                    }
                 }
             }
         }

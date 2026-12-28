@@ -1,6 +1,6 @@
 //! Pure-Rust 3D Isometric Billiards / Pool (`gid = 9`) across the Sharbh Trinity.
 
-use crate::core::math::{Mat4, Vec3, format_utc_day};
+use crate::core::math::Vec3;
 use crate::core::protocol::{
     AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState,
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
@@ -638,29 +638,20 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
         };
         let trim = [0.34, 0.14, 0.08];
 
-        frame.clear();
-        frame.time_s = self.time_s;
-        frame.sky_mode = 2.0;
-        frame.camera.eye = Vec3::new(0.0, 16.0, 9.4);
-        frame.camera.target = Vec3::new(0.0, 0.0, 0.0);
-        frame.camera.fov_y_rad = 0.60;
-        frame.fog_color = self.world.runner_bg_fog();
-        frame.fog_density = 0.006;
-        frame.light_dir = Vec3::new(-0.34, 0.86, 0.38).normalize();
-        frame.light_color = [1.0, 0.96, 0.88];
-        frame.puddle_strength = 0.0;
-        frame.light_vp = Mat4::ortho(-10.0, 10.0, -7.0, 7.0, 0.5, 32.0).mul(Mat4::look_at(
-            Vec3::new(-5.0, 14.0, 8.0),
-            Vec3::new(0.0, 0.0, 0.0),
-            Vec3::new(0.0, 1.0, 0.0),
-        ));
-        frame.post_fx.is_match3 = true;
-        frame.post_fx.reduced_motion = self.reduced_motion;
-        frame.post_fx.flash_intensity = if self.reduced_motion {
-            0.0
-        } else {
-            self.flash_t * 0.22
-        };
+        frame.setup_top(self.time_s, 2.0, [0.0, 16.0, 9.4], [0.0, 0.0, 0.0], 0.60);
+        frame.set_env(
+            self.world.runner_bg_fog(),
+            0.006,
+            [1.0, 0.96, 0.88],
+            [-0.34, 0.86, 0.38],
+            0.0,
+        );
+        frame.ortho_light(
+            [-10.0, 10.0, -7.0, 7.0, 0.5, 32.0],
+            [-5.0, 14.0, 8.0],
+            [0.0, 0.0, 0.0],
+        );
+        frame.set_fx(self.reduced_motion, self.flash_t * 0.22, true);
         frame.push_light([-3.2, 6.5, 0.0], 16.0, [1.0, 0.95, 0.84], 1.8);
         frame.push_light([3.2, 6.5, 0.0], 16.0, [1.0, 0.95, 0.84], 1.8);
         if self.flash_t > 0.02 {
@@ -881,51 +872,40 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
             }
         }
 
-        for p in &self.particles {
-            frame.particles.push(ParticleDraw::streak(
-                Vec3::new(p.0[0], p.0[1], p.0[2]),
-                Vec3::new(p.1[0], p.1[1], p.1[2]),
-                0.09 * (p.2 / 0.36).clamp(0.25, 1.0),
-                p.3,
-                1.35,
-            ));
-        }
+        frame.emit_streaks(&self.particles, 0.09, 0.36, 1.35);
     }
 
     fn hud(&self) -> HudSnapshot {
-        HudSnapshot {
-            title: self.world.pool_title(),
-            date_utc: format_utc_day(self.utc_day),
-            score: self.score,
-            metric_a_label: "Left",
-            metric_a: i64::from(self.balls_left()),
-            metric_b_label: "Shots",
-            metric_b: i64::from(self.shots_left),
-            status: self.caption,
-            game_over: self.game_over,
-            victory: self.victory,
-            board_active: self.spin_lock,
-            magnet_active: !self.settled(),
-            share_line: format!(
-                "{} {} | Score {} | Left {} | Shots {} | Stage {}",
-                self.world.pool_title(),
-                format_utc_day(self.utc_day),
-                self.score,
-                self.balls_left(),
-                self.shots_left,
-                self.stage + 1
-            ),
-        }
+        let l = self.balls_left();
+        let (a, b) = (
+            ("Left", i64::from(l)),
+            ("Shots", i64::from(self.shots_left)),
+        );
+        let f = [
+            self.game_over,
+            self.victory,
+            self.spin_lock,
+            !self.settled(),
+        ];
+        let ex = format!(
+            "Left {l} | Shots {} | Stage {}",
+            self.shots_left,
+            self.stage + 1
+        );
+        HudSnapshot::make(
+            self.world.pool_title(),
+            self.utc_day,
+            self.score,
+            a,
+            b,
+            self.caption,
+            f,
+            ex,
+        )
     }
 
     fn header_flags(&self) -> u32 {
-        pack_header_flags(
-            true,
-            self.game_over,
-            self.victory,
-            self.reduced_motion,
-            self.spin_lock,
-            !self.settled(),
-        )
+        let (go, vi, rm) = (self.game_over, self.victory, self.reduced_motion);
+        pack_header_flags(true, go, vi, rm, self.spin_lock, !self.settled())
     }
 }

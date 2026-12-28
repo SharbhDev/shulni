@@ -1,13 +1,13 @@
 //! Pure-Rust 3D Tetromino Stacker (`gid = 12`) across the Sharbh Trinity.
 
-use crate::core::math::{Mat4, Vec3, format_utc_day};
+use crate::core::math::Mat4;
 use crate::core::protocol::{
     AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState,
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_ENERGY, MAT_LACQUER, ParticleDraw, SceneFrame, Spark,
-    pack_header_flags, step_sparks,
+    HudSnapshot, MAT_BRUSHED_STEEL, MAT_ENERGY, MAT_LACQUER, SceneFrame, Spark, pack_header_flags,
+    step_sparks,
 };
 use crate::core::sim::{FlagshipGame, StackMutator, WorldPack};
 
@@ -427,28 +427,26 @@ impl<W: WorldPack> FlagshipGame for StackGame<W> {
             (self.py + 1).clamp(0, BOARD_H as i32 - 1) as usize,
         );
 
-        frame.clear();
-        frame.time_s = self.time_s;
-        frame.sky_mode = 1.0;
-        frame.camera.eye = Vec3::new(0.6, well_h * 0.56, 13.8);
-        frame.camera.target = Vec3::new(0.0, well_h * 0.46, 0.0);
-        frame.camera.fov_y_rad = 0.66;
-        frame.fog_color = self.world.runner_bg_fog();
-        frame.fog_density = 0.010;
-        frame.light_dir = Vec3::new(-0.34, 0.86, 0.38).normalize();
-        frame.light_color = self.world.runner_light();
-        frame.puddle_strength = 0.36;
-        frame.light_vp = Mat4::ortho(-7.5, 7.5, -6.0, 12.0, 0.5, 30.0).mul(Mat4::look_at(
-            Vec3::new(-4.5, 11.0, 8.0),
-            Vec3::new(0.0, 4.5, 0.0),
-            Vec3::new(0.0, 1.0, 0.0),
-        ));
-        frame.post_fx.reduced_motion = self.reduced_motion;
-        frame.post_fx.flash_intensity = if self.reduced_motion {
-            0.0
-        } else {
-            self.flash_t * 0.25
-        };
+        frame.setup_top(
+            self.time_s,
+            1.0,
+            [0.6, well_h * 0.56, 13.8],
+            [0.0, well_h * 0.46, 0.0],
+            0.66,
+        );
+        frame.set_env(
+            self.world.runner_bg_fog(),
+            0.010,
+            self.world.runner_light(),
+            [-0.34, 0.86, 0.38],
+            0.36,
+        );
+        frame.ortho_light(
+            [-7.5, 7.5, -6.0, 12.0, 0.5, 30.0],
+            [-4.5, 11.0, 8.0],
+            [0.0, 4.5, 0.0],
+        );
+        frame.set_fx(self.reduced_motion, self.flash_t * 0.25, false);
         frame.push_light([light_pos[0], light_pos[1], 1.8], 6.0, active_col, 1.25);
         frame.push_light([0.0, well_h + 0.8, 1.2], 7.0, accent, 0.95);
 
@@ -564,51 +562,35 @@ impl<W: WorldPack> FlagshipGame for StackGame<W> {
             0.94,
         );
 
-        for s in &self.sparks {
-            frame.particles.push(ParticleDraw::streak(
-                Vec3::new(s.0[0], s.0[1], s.0[2]),
-                Vec3::new(s.1[0], s.1[1], s.1[2]),
-                0.10 * (s.2 / 0.42).clamp(0.25, 1.0),
-                s.3,
-                0.96,
-            ));
-        }
+        frame.emit_streaks(&self.sparks, 0.10, 0.42, 0.96);
     }
 
     fn hud(&self) -> HudSnapshot {
-        HudSnapshot {
-            title: self.world.stack_title(),
-            date_utc: format_utc_day(self.utc_day),
-            score: self.score,
-            metric_a_label: "Lines",
-            metric_a: i64::from(self.lines),
-            metric_b_label: "Level",
-            metric_b: i64::from(self.level),
-            status: self.caption,
-            game_over: self.game_over,
-            victory: self.victory,
-            board_active: self.purge_ready,
-            magnet_active: self.cascade >= 2,
-            share_line: format!(
-                "{} {} | Score {} | Lines {}/{} | Lv {}",
-                self.world.stack_title(),
-                format_utc_day(self.utc_day),
-                self.score,
-                self.lines,
-                TARGET_LINES,
-                self.level
-            ),
-        }
+        let (a, b) = (
+            ("Lines", i64::from(self.lines)),
+            ("Level", i64::from(self.level)),
+        );
+        let f = [
+            self.game_over,
+            self.victory,
+            self.purge_ready,
+            self.cascade >= 2,
+        ];
+        let ex = format!("Lines {}/{TARGET_LINES} | Lv {}", self.lines, self.level);
+        HudSnapshot::make(
+            self.world.stack_title(),
+            self.utc_day,
+            self.score,
+            a,
+            b,
+            self.caption,
+            f,
+            ex,
+        )
     }
 
     fn header_flags(&self) -> u32 {
-        pack_header_flags(
-            true,
-            self.game_over,
-            self.victory,
-            self.reduced_motion,
-            self.purge_ready,
-            self.cascade >= 2,
-        )
+        let (go, vi, rm) = (self.game_over, self.victory, self.reduced_motion);
+        pack_header_flags(true, go, vi, rm, self.purge_ready, self.cascade >= 2)
     }
 }

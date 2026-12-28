@@ -1,6 +1,6 @@
 //! Pure-Rust 3D Cyber Drift / Isometric Time-Trial Racer (`gid = 6`) across the Trinity.
 
-use crate::core::math::{Mat4, SplitMix64, Vec3, format_utc_day};
+use crate::core::math::{Mat4, SplitMix64, Vec3};
 use crate::core::protocol::{
     AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState,
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
@@ -273,61 +273,33 @@ fn catmull_rom(
 }
 
 fn build_track(stage: u8) -> ([TrackSeg; SEG_COUNT], f32) {
-    let ctrl: [(f32, f32); 12] = match stage % 3 {
+    let ctrl: [f32; 24] = match stage % 3 {
         1 => [
-            (0.0, 12.5),
-            (9.5, 12.0),
-            (16.0, 6.5),
-            (15.0, -2.0),
-            (9.0, -6.5),
-            (7.5, -12.5),
-            (-1.0, -14.0),
-            (-10.5, -11.0),
-            (-16.0, -4.0),
-            (-13.5, 3.0),
-            (-14.5, 9.5),
-            (-8.0, 12.5),
+            0.0, 12.5, 9.5, 12.0, 16.0, 6.5, 15.0, -2.0, 9.0, -6.5, 7.5, -12.5, -1.0, -14.0, -10.5,
+            -11.0, -16.0, -4.0, -13.5, 3.0, -14.5, 9.5, -8.0, 12.5,
         ],
         2 => [
-            (0.0, 12.0),
-            (10.5, 11.5),
-            (16.5, 5.0),
-            (14.0, -3.0),
-            (14.5, -10.5),
-            (5.0, -13.5),
-            (-3.5, -10.5),
-            (-12.5, -11.5),
-            (-16.5, -4.0),
-            (-14.0, 4.0),
-            (-13.5, 10.5),
-            (-7.0, 12.0),
+            0.0, 12.0, 10.5, 11.5, 16.5, 5.0, 14.0, -3.0, 14.5, -10.5, 5.0, -13.5, -3.5, -10.5,
+            -12.5, -11.5, -16.5, -4.0, -14.0, 4.0, -13.5, 10.5, -7.0, 12.0,
         ],
         _ => [
-            (0.0, 12.0),
-            (9.5, 11.8),
-            (16.0, 6.0),
-            (16.0, -3.5),
-            (10.5, -10.8),
-            (2.0, -11.5),
-            (-6.5, -12.5),
-            (-14.5, -8.5),
-            (-16.5, -0.5),
-            (-13.5, 5.5),
-            (-12.0, 10.5),
-            (-6.8, 12.0),
+            0.0, 12.0, 9.5, 11.8, 16.0, 6.0, 16.0, -3.5, 10.5, -10.8, 2.0, -11.5, -6.5, -12.5,
+            -14.5, -8.5, -16.5, -0.5, -13.5, 5.5, -12.0, 10.5, -6.8, 12.0,
         ],
     };
-    let n = ctrl.len();
+    let n = 12usize;
+    let c = |k: usize| (ctrl[k * 2], ctrl[k * 2 + 1]);
     let mut pts = [(0.0f32, 0.0f32); SEG_COUNT];
     for (i, slot) in pts.iter_mut().enumerate() {
         let u = (i as f32) / (SEG_COUNT as f32) * (n as f32);
         let seg = (u.floor() as usize) % n;
-        let t = u.fract();
-        let p0 = ctrl[(seg + n - 1) % n];
-        let p1 = ctrl[seg];
-        let p2 = ctrl[(seg + 1) % n];
-        let p3 = ctrl[(seg + 2) % n];
-        *slot = catmull_rom(p0, p1, p2, p3, t);
+        *slot = catmull_rom(
+            c((seg + n - 1) % n),
+            c(seg),
+            c((seg + 1) % n),
+            c((seg + 2) % n),
+            u.fract(),
+        );
     }
 
     // Compute miter-bisector vertex normals for watertight outer/inner curbs.
@@ -557,12 +529,7 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
             }
         }
 
-        self.particles.retain_mut(|p| {
-            p.0 = p.0.add(p.1.scale(dt));
-            p.1.y -= 5.2 * dt;
-            p.2 -= dt;
-            p.2 > 0.0
-        });
+        crate::core::scene::step_v3(&mut self.particles, dt, 5.2);
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
@@ -570,38 +537,36 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
         let rail_rgb = self.world.runner_rail_color();
         let pal = self.world.match3_gem_palette(self.cvd_safe);
 
-        frame.clear();
-        frame.time_s = self.time_s;
-        frame.sky_mode = 0.0;
-        frame.camera.eye = Vec3::new(
-            self.x - self.yaw.sin() * 2.4,
-            13.2,
-            self.z + 12.8 - self.yaw.cos() * 1.8,
-        );
-        frame.camera.target = Vec3::new(
-            self.x + self.yaw.sin() * 2.6,
+        let fov = (0.72_f32 + if self.boost_t > 0.0 { 0.08 } else { 0.0 }).min(0.84);
+        frame.setup_top(
+            self.time_s,
             0.0,
-            self.z + self.yaw.cos() * 2.6,
+            [
+                self.x - self.yaw.sin() * 2.4,
+                13.2,
+                self.z + 12.8 - self.yaw.cos() * 1.8,
+            ],
+            [
+                self.x + self.yaw.sin() * 2.6,
+                0.0,
+                self.z + self.yaw.cos() * 2.6,
+            ],
+            fov,
         );
-        frame.camera.fov_y_rad = (0.72_f32 + if self.boost_t > 0.0 { 0.08 } else { 0.0 }).min(0.84);
-        frame.fog_color = self.world.runner_bg_fog();
-        frame.fog_density = 0.011;
-        frame.light_dir = Vec3::new(-0.36, 0.86, 0.36).normalize();
-        frame.light_color = self.world.runner_light();
-        frame.puddle_strength = 0.65;
-        frame.light_vp = Mat4::ortho(-20.0, 20.0, -20.0, 20.0, 0.5, 42.0).mul(Mat4::look_at(
-            Vec3::new(self.x - 8.0, 18.0, self.z + 8.0),
-            Vec3::new(self.x, 0.0, self.z),
-            Vec3::new(0.0, 1.0, 0.0),
-        ));
-        frame.post_fx.is_match3 = true;
-        frame.post_fx.reduced_motion = self.reduced_motion;
+        frame.set_env(
+            self.world.runner_bg_fog(),
+            0.011,
+            self.world.runner_light(),
+            [-0.36, 0.86, 0.36],
+            0.65,
+        );
+        frame.ortho_light(
+            [-20.0, 20.0, -20.0, 20.0, 0.5, 42.0],
+            [self.x - 8.0, 18.0, self.z + 8.0],
+            [self.x, 0.0, self.z],
+        );
+        frame.set_fx(self.reduced_motion, self.flash_t * 0.26, true);
         frame.post_fx.chroma_aberration = if self.boost_t > 0.0 { 0.32 } else { 0.0 };
-        frame.post_fx.flash_intensity = if self.reduced_motion {
-            0.0
-        } else {
-            self.flash_t * 0.26
-        };
         frame.push_light(
             [
                 self.x + self.yaw.sin() * 2.2,
@@ -916,52 +881,41 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
             pal[4],
             0.88,
         );
-        for p in &self.particles {
-            frame.particles.push(ParticleDraw::streak(
-                p.0,
-                p.1,
-                0.08 * (p.2 / 0.30).clamp(0.25, 1.0),
-                p.3,
-                1.45,
-            ));
-        }
+        frame.emit_v3(&self.particles, 0.08, 0.30, 1.45);
     }
 
     fn hud(&self) -> HudSnapshot {
-        HudSnapshot {
-            title: self.world.drift_title(),
-            date_utc: format_utc_day(self.utc_day),
-            score: self.score,
-            metric_a_label: "Lap",
-            metric_a: i64::from(self.lap),
-            metric_b_label: "Nitro",
-            metric_b: self.nitro.round() as i64,
-            status: self.caption,
-            game_over: self.game_over,
-            victory: self.victory,
-            board_active: self.boost_t > 0.0 || self.drifting,
-            magnet_active: self.drift_chain > 0,
-            share_line: format!(
-                "{} {} | Score {} | Lap {}/{} | {:.1}s | Stage {}",
-                self.world.drift_title(),
-                format_utc_day(self.utc_day),
-                self.score,
-                self.lap,
-                MAX_LAPS,
-                self.race_time_s,
-                self.stage + 1
-            ),
-        }
+        let (a, b) = (
+            ("Lap", i64::from(self.lap)),
+            ("Nitro", self.nitro.round() as i64),
+        );
+        let f = [
+            self.game_over,
+            self.victory,
+            self.boost_t > 0.0 || self.drifting,
+            self.drift_chain > 0,
+        ];
+        let ex = format!(
+            "Lap {}/{MAX_LAPS} | {:.1}s | Stage {}",
+            self.lap,
+            self.race_time_s,
+            self.stage + 1
+        );
+        HudSnapshot::make(
+            self.world.drift_title(),
+            self.utc_day,
+            self.score,
+            a,
+            b,
+            self.caption,
+            f,
+            ex,
+        )
     }
 
     fn header_flags(&self) -> u32 {
-        pack_header_flags(
-            true,
-            self.game_over,
-            self.victory,
-            self.reduced_motion,
-            self.boost_t > 0.0 || self.drifting,
-            self.drift_chain > 0,
-        )
+        let (go, vi, rm) = (self.game_over, self.victory, self.reduced_motion);
+        let a = self.boost_t > 0.0 || self.drifting;
+        pack_header_flags(true, go, vi, rm, a, self.drift_chain > 0)
     }
 }

@@ -1,6 +1,6 @@
 //! Pure-Rust 3D Isometric Mini-Golf (`gid = 8`) across the Sharbh Trinity.
 
-use crate::core::math::{Mat4, SplitMix64, Vec3, format_utc_day};
+use crate::core::math::{SplitMix64, Vec3};
 use crate::core::protocol::{
     AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState,
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
@@ -49,12 +49,11 @@ struct HoleDef {
     p2: (f32, f32),
 }
 
-const ZERO_BLK: Block = Block {
-    cx: 0.0,
-    cz: 0.0,
-    hx: 0.0,
-    hz: 0.0,
-};
+const fn blk(cx: f32, cz: f32, hx: f32, hz: f32) -> Block {
+    Block { cx, cz, hx, hz }
+}
+
+const ZERO_BLK: Block = blk(0.0, 0.0, 0.0, 0.0);
 
 fn build_hole(stage: u8, hole: i32) -> HoleDef {
     let idx = (usize::from(stage % 3) + (hole - 1).max(0) as usize) % 3;
@@ -65,16 +64,7 @@ fn build_hole(stage: u8, hole: i32) -> HoleDef {
             hx: 5.4,
             hz: 0.0,
             par: 2,
-            blocks: [
-                Block {
-                    cx: 0.0,
-                    cz: 0.0,
-                    hx: 0.55,
-                    hz: 1.55,
-                },
-                ZERO_BLK,
-                ZERO_BLK,
-            ],
+            blocks: [blk(0.0, 0.0, 0.55, 1.55), ZERO_BLK, ZERO_BLK],
             block_n: 1,
             gate_cx: 2.6,
             gate_cz: 0.0,
@@ -95,18 +85,8 @@ fn build_hole(stage: u8, hole: i32) -> HoleDef {
             hz: -2.4,
             par: 3,
             blocks: [
-                Block {
-                    cx: -1.8,
-                    cz: 0.2,
-                    hx: 0.55,
-                    hz: 2.0,
-                },
-                Block {
-                    cx: 2.0,
-                    cz: -0.4,
-                    hx: 0.55,
-                    hz: 2.0,
-                },
+                blk(-1.8, 0.2, 0.55, 2.0),
+                blk(2.0, -0.4, 0.55, 2.0),
                 ZERO_BLK,
             ],
             block_n: 2,
@@ -129,24 +109,9 @@ fn build_hole(stage: u8, hole: i32) -> HoleDef {
             hz: 2.2,
             par: 4,
             blocks: [
-                Block {
-                    cx: -2.4,
-                    cz: -1.6,
-                    hx: 0.55,
-                    hz: 1.4,
-                },
-                Block {
-                    cx: 0.0,
-                    cz: 1.6,
-                    hx: 0.55,
-                    hz: 1.4,
-                },
-                Block {
-                    cx: 2.6,
-                    cz: -1.2,
-                    hx: 0.55,
-                    hz: 1.6,
-                },
+                blk(-2.4, -1.6, 0.55, 1.4),
+                blk(0.0, 1.6, 0.55, 1.4),
+                blk(2.6, -1.2, 0.55, 1.6),
             ],
             block_n: 3,
             gate_cx: 1.3,
@@ -552,12 +517,7 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
             self.step_physics(dt, audio);
         }
 
-        self.particles.retain_mut(|p| {
-            p.0 = p.0.add(p.1.scale(dt));
-            p.1.y -= 5.8 * dt;
-            p.2 -= dt;
-            p.2 > 0.0
-        });
+        crate::core::scene::step_v3(&mut self.particles, dt, 5.8);
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
@@ -570,29 +530,20 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
             GolfMutator::PortalPair => [0.10, 0.17, 0.26],
         };
 
-        frame.clear();
-        frame.time_s = self.time_s;
-        frame.sky_mode = 2.0;
-        frame.camera.eye = Vec3::new(0.0, 14.2, 12.8);
-        frame.camera.target = Vec3::new(0.0, 0.0, 0.2);
-        frame.camera.fov_y_rad = 0.64;
-        frame.fog_color = self.world.runner_bg_fog();
-        frame.fog_density = 0.006;
-        frame.light_dir = Vec3::new(-0.34, 0.86, 0.38).normalize();
-        frame.light_color = self.world.runner_light();
-        frame.puddle_strength = 0.0;
-        frame.light_vp = Mat4::ortho(-10.0, 10.0, -8.0, 8.0, 0.5, 32.0).mul(Mat4::look_at(
-            Vec3::new(-5.0, 14.0, 8.0),
-            Vec3::new(0.0, 0.0, 0.0),
-            Vec3::new(0.0, 1.0, 0.0),
-        ));
-        frame.post_fx.is_match3 = true;
-        frame.post_fx.reduced_motion = self.reduced_motion;
-        frame.post_fx.flash_intensity = if self.reduced_motion {
-            0.0
-        } else {
-            self.flash_t * 0.25
-        };
+        frame.setup_top(self.time_s, 2.0, [0.0, 14.2, 12.8], [0.0, 0.0, 0.2], 0.64);
+        frame.set_env(
+            self.world.runner_bg_fog(),
+            0.006,
+            self.world.runner_light(),
+            [-0.34, 0.86, 0.38],
+            0.0,
+        );
+        frame.ortho_light(
+            [-10.0, 10.0, -8.0, 8.0, 0.5, 32.0],
+            [-5.0, 14.0, 8.0],
+            [0.0, 0.0, 0.0],
+        );
+        frame.set_fx(self.reduced_motion, self.flash_t * 0.25, true);
         frame.push_light(
             [self.def.hx, 2.2, self.def.hz],
             11.0,
@@ -829,53 +780,41 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
             ));
         }
 
-        for p in &self.particles {
-            frame.particles.push(ParticleDraw::streak(
-                p.0,
-                p.1,
-                0.09 * (p.2 / 0.36).clamp(0.25, 1.0),
-                p.3,
-                1.45,
-            ));
-        }
+        frame.emit_v3(&self.particles, 0.09, 0.36, 1.45);
     }
 
     fn hud(&self) -> HudSnapshot {
-        HudSnapshot {
-            title: self.world.golf_title(),
-            date_utc: format_utc_day(self.utc_day),
-            score: self.score,
-            metric_a_label: "Hole",
-            metric_a: i64::from(self.hole),
-            metric_b_label: "Strokes",
-            metric_b: i64::from(self.strokes),
-            status: self.caption,
-            game_over: self.game_over,
-            victory: self.victory,
-            board_active: self.spin_lock,
-            magnet_active: self.hole_wait > 0.0,
-            share_line: format!(
-                "{} {} | Score {} | Hole {}/{} | Par {} | Strokes {} | Stage {}",
-                self.world.golf_title(),
-                format_utc_day(self.utc_day),
-                self.score,
-                self.hole,
-                MAX_HOLES,
-                self.def.par,
-                self.strokes,
-                self.stage + 1
-            ),
-        }
+        let (a, b) = (
+            ("Hole", i64::from(self.hole)),
+            ("Strokes", i64::from(self.strokes)),
+        );
+        let f = [
+            self.game_over,
+            self.victory,
+            self.spin_lock,
+            self.hole_wait > 0.0,
+        ];
+        let ex = format!(
+            "Hole {}/{MAX_HOLES} | Par {} | Strokes {} | Stage {}",
+            self.hole,
+            self.def.par,
+            self.strokes,
+            self.stage + 1
+        );
+        HudSnapshot::make(
+            self.world.golf_title(),
+            self.utc_day,
+            self.score,
+            a,
+            b,
+            self.caption,
+            f,
+            ex,
+        )
     }
 
     fn header_flags(&self) -> u32 {
-        pack_header_flags(
-            true,
-            self.game_over,
-            self.victory,
-            self.reduced_motion,
-            self.spin_lock,
-            self.hole_wait > 0.0,
-        )
+        let (go, vi, rm) = (self.game_over, self.victory, self.reduced_motion);
+        pack_header_flags(true, go, vi, rm, self.spin_lock, self.hole_wait > 0.0)
     }
 }

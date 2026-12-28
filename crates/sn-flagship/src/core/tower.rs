@@ -1,6 +1,6 @@
 //! Pure-Rust 3D Tactical Tower Defense simulation (`gid = 4`) across the Trinity.
 
-use crate::core::math::{Mat4, SplitMix64, Vec3, format_utc_day};
+use crate::core::math::{SplitMix64, Vec3};
 use crate::core::protocol::{
     AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState,
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
@@ -953,27 +953,19 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
             b.ttl -= dt;
             b.ttl > 0.0
         });
-        self.particles.retain_mut(|p| {
-            p.0 = p.0.add(p.1.scale(dt));
-            p.1.y -= 7.5 * dt;
-            p.2 -= dt;
-            p.2 > 0.0
-        });
+        crate::core::scene::step_v3(&mut self.particles, dt, 7.5);
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
         let diag = core::f32::consts::FRAC_PI_4;
-        frame.clear();
-        frame.time_s = self.time_s;
-        frame.sky_mode = 0.0;
-        frame.camera.eye = Vec3::new(0.0, 10.4, 7.6);
-        frame.camera.target = Vec3::new(0.0, 0.0, 0.10);
-        frame.camera.fov_y_rad = 0.74;
-        frame.fog_color = self.world.runner_bg_fog();
-        frame.fog_density = 0.011;
-        frame.light_dir = Vec3::new(-0.38, 0.85, 0.35).normalize();
-        frame.light_color = self.world.runner_light();
-        frame.puddle_strength = 0.38;
+        frame.setup_top(self.time_s, 1.0, [0.0, 10.4, 7.6], [0.0, 0.0, 0.10], 0.74);
+        frame.set_env(
+            self.world.runner_bg_fog(),
+            0.011,
+            self.world.runner_light(),
+            [-0.38, 0.85, 0.35],
+            0.38,
+        );
         if let Some(&(er, ec)) = self.path.last() {
             let ep = tile_world(er, ec);
             frame.push_light(
@@ -986,18 +978,15 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
         if let Some(b) = self.beams.first() {
             frame.push_light([b.b.x, 1.2, b.b.z], 7.0, b.rgb, 2.2);
         }
-        frame.light_vp = Mat4::ortho(-7.5, 7.5, -6.5, 6.5, 0.5, 28.0).mul(Mat4::look_at(
-            Vec3::new(-4.5, 11.0, 5.0),
-            Vec3::new(0.0, 0.0, 0.0),
-            Vec3::new(0.0, 1.0, 0.0),
-        ));
-        frame.post_fx.is_match3 = true;
-        frame.post_fx.reduced_motion = self.reduced_motion;
-        frame.post_fx.flash_intensity = if self.reduced_motion {
-            0.0
-        } else {
-            self.flash_t * 0.28
-        };
+        if let Some(p) = self.projs.first() {
+            frame.push_light([p.pos.x, 1.1, p.pos.z], 5.5, [1.0, 0.90, 0.42], 1.6);
+        }
+        frame.ortho_light(
+            [-7.5, 7.5, -6.5, 6.5, 0.5, 28.0],
+            [-4.5, 11.0, 5.0],
+            [0.0, 0.0, 0.0],
+        );
+        frame.set_fx(self.reduced_motion, self.flash_t * 0.28, true);
 
         frame.mat_trs(
             MeshId::Slab,
@@ -1251,59 +1240,41 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
                 1.2,
             );
         }
-        for p in &self.particles {
-            frame.particles.push(ParticleDraw::streak(
-                p.0,
-                p.1,
-                0.08 * (p.2 / 0.38).clamp(0.25, 1.0),
-                p.3,
-                1.5,
-            ));
-        }
+        frame.emit_v3(&self.particles, 0.08, 0.38, 1.5);
     }
 
     fn hud(&self) -> HudSnapshot {
-        let bp_name = match self.selected {
+        let bp = match self.selected {
             TowerKind::Pulse => "Pulse",
             TowerKind::Prism => "Prism",
             TowerKind::Mortar => "Mortar",
             TowerKind::Relay => "Relay",
         };
-        HudSnapshot {
-            title: self.world.tower_title(),
-            date_utc: format_utc_day(self.utc_day),
-            score: self.score,
-            metric_a_label: "Wave",
-            metric_a: i64::from(self.wave),
-            metric_b_label: "Credits",
-            metric_b: i64::from(self.credits),
-            status: self.caption,
-            game_over: self.game_over,
-            victory: self.victory,
-            board_active: self.emp_flash > 0.05,
-            magnet_active: self.towers.iter().any(|t| t.kind == TowerKind::Relay),
-            share_line: format!(
-                "{} {} | Score {} | Wave {}/{} | Core {}/{} | {}",
-                self.world.tower_title(),
-                format_utc_day(self.utc_day),
-                self.score,
-                self.wave,
-                MAX_WAVES,
-                self.core_hp,
-                MAX_CORE_HP,
-                bp_name
-            ),
-        }
+        let (a, b) = (
+            ("Wave", i64::from(self.wave)),
+            ("Credits", i64::from(self.credits)),
+        );
+        let relay = self.towers.iter().any(|t| t.kind == TowerKind::Relay);
+        let f = [self.game_over, self.victory, self.emp_flash > 0.05, relay];
+        let ex = format!(
+            "Wave {}/{MAX_WAVES} | Core {}/{MAX_CORE_HP} | {bp}",
+            self.wave, self.core_hp
+        );
+        HudSnapshot::make(
+            self.world.tower_title(),
+            self.utc_day,
+            self.score,
+            a,
+            b,
+            self.caption,
+            f,
+            ex,
+        )
     }
 
     fn header_flags(&self) -> u32 {
-        pack_header_flags(
-            true,
-            self.game_over,
-            self.victory,
-            self.reduced_motion,
-            self.emp_flash > 0.05,
-            self.towers.iter().any(|t| t.kind == TowerKind::Relay),
-        )
+        let (go, vi, rm) = (self.game_over, self.victory, self.reduced_motion);
+        let relay = self.towers.iter().any(|t| t.kind == TowerKind::Relay);
+        pack_header_flags(true, go, vi, rm, self.emp_flash > 0.05, relay)
     }
 }

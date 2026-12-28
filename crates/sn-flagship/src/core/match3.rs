@@ -1,6 +1,6 @@
 //! Complete MVF 8x8/9x9 tactile glass-physics Match-3 board simulation.
 
-use crate::core::math::{Mat4, SplitMix64, Vec3, format_utc_day};
+use crate::core::math::{SplitMix64, Vec3};
 use crate::core::protocol::{
     AudioCue, IN_STAGE_NEXT, IN_SWAP, InputState, MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION,
     OPT_RESTART,
@@ -154,44 +154,48 @@ impl<W: WorldPack> Match3Game<W> {
     }
 
     fn place_stage_features(&mut self) {
-        match self.world.match3_mutator() {
-            Match3Mutator::ContainmentTaint => {
-                let seals = (2 + usize::from(self.stage / 2)).min(8);
-                for s in 0..seals {
-                    let r = 2 + (s % (self.size - 4));
-                    let c = 1 + ((s * 3 + usize::from(self.stage)) % (self.size - 2));
-                    let id = self.idx(r, c);
-                    if let Some(cell) = self.grid[id].as_mut() {
-                        cell.sealed = true;
-                    }
+        let st = usize::from(self.stage);
+        let mutator = self.world.match3_mutator();
+        let cap = match mutator {
+            Match3Mutator::ContainmentTaint => 8,
+            Match3Mutator::MirrorBeams => 4,
+            Match3Mutator::ConveyorIngot => 0,
+        };
+        if cap > 0 {
+            for s in 0..(2 + st / 2).min(cap) {
+                let id = self.idx(
+                    2 + (s % (self.size - 4)),
+                    1 + ((s * 3 + st) % (self.size - 2)),
+                );
+                if let Some(cell) = self.grid[id].as_mut() {
+                    cell.sealed = true;
                 }
-                let taint_id = self.idx(self.size - 2, self.size / 2);
-                if let Some(cell) = self.grid[taint_id].as_mut() {
+            }
+        }
+        match mutator {
+            Match3Mutator::ContainmentTaint => {
+                let id = self.idx(self.size - 2, self.size / 2);
+                if let Some(cell) = self.grid[id].as_mut() {
                     cell.tainted = true;
                 }
             }
             Match3Mutator::ConveyorIngot => {
                 let conv = self.size / 2;
                 self.conveyor_row = Some(conv);
-                let ingots = 2 + usize::from(self.stage / 3).min(2);
-                for i in 0..ingots {
-                    let r = i % 2;
-                    let c = (1 + i * 2 + usize::from(self.stage)) % self.size;
-                    let id = self.idx(r, c);
+                for i in 0..(2 + (st / 3).min(2)) {
+                    let id = self.idx(i % 2, (1 + i * 2 + st) % self.size);
                     if let Some(cell) = self.grid[id].as_mut() {
                         cell.ingot = true;
                         cell.sealed = false;
                         cell.special = SpecialKind::None;
                     }
                 }
-                let seals = 1 + usize::from(self.stage / 3).min(3);
-                for s in 0..seals {
+                for s in 0..(1 + (st / 3).min(3)) {
                     let mut r = 2 + (s % (self.size - 3));
                     if r == conv {
                         r = (r + 1).min(self.size - 2);
                     }
-                    let c = (1 + s * 3) % self.size;
-                    let id = self.idx(r, c);
+                    let id = self.idx(r, (1 + s * 3) % self.size);
                     if let Some(cell) = self.grid[id].as_mut()
                         && !cell.ingot
                     {
@@ -200,20 +204,11 @@ impl<W: WorldPack> Match3Game<W> {
                 }
             }
             Match3Mutator::MirrorBeams => {
-                let seals = 2 + usize::from(self.stage / 2).min(4);
-                for s in 0..seals {
-                    let r = 2 + (s % (self.size - 4));
-                    let c = 1 + ((s * 3 + usize::from(self.stage)) % (self.size - 2));
-                    let id = self.idx(r, c);
-                    if let Some(cell) = self.grid[id].as_mut() {
-                        cell.sealed = true;
-                    }
-                }
-                let mirrors = 3 + usize::from(self.stage % 3);
-                for m in 0..mirrors {
-                    let r = 1 + ((m * 2 + 1) % (self.size - 2));
-                    let c = 1 + ((m * 3 + 2) % (self.size - 2));
-                    let id = self.idx(r, c);
+                for m in 0..(3 + st % 3) {
+                    let id = self.idx(
+                        1 + ((m * 2 + 1) % (self.size - 2)),
+                        1 + ((m * 3 + 2) % (self.size - 2)),
+                    );
                     if let Some(cell) = self.grid[id].as_mut() {
                         cell.mirror = true;
                         cell.sealed = false;
@@ -847,14 +842,19 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        frame.clear();
-        frame.time_s = self.time_s;
-        frame.sky_mode = 2.0;
-        frame.fog_color = [0.04, 0.05, 0.09];
-        frame.fog_density = 0.006;
-        frame.light_color = [1.0, 0.96, 0.92];
-        frame.light_dir = Vec3::new(-0.35, 0.72, 0.60).normalize();
-        frame.puddle_strength = 0.0;
+        let shake = if self.reduced_motion || self.invalid_shake_t <= 0.0 {
+            0.0
+        } else {
+            (self.time_s * 60.0).sin() * self.invalid_shake_t * 0.35
+        };
+        frame.setup_top(self.time_s, 2.0, [shake, 0.35, 11.4], [0.0, 0.0, 0.0], 0.96);
+        frame.set_env(
+            [0.04, 0.05, 0.09],
+            0.006,
+            [1.0, 0.96, 0.92],
+            [-0.35, 0.72, 0.60],
+            0.0,
+        );
         frame.push_light([0.0, 2.5, 4.5], 14.0, [0.85, 0.92, 1.0], 1.5);
         if let Some(&(br, bc, _)) = self.beam_flash.first() {
             let half = (self.size as f32 - 1.0) * 0.5;
@@ -865,26 +865,13 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                 2.8,
             );
         }
-        let shake = if self.reduced_motion || self.invalid_shake_t <= 0.0 {
-            0.0
-        } else {
-            (self.time_s * 60.0).sin() * self.invalid_shake_t * 0.35
-        };
-        frame.camera.eye = Vec3::new(shake, 0.35, 11.4);
-        frame.camera.target = Vec3::new(0.0, 0.0, 0.0);
-        frame.post_fx.is_match3 = true;
-        frame.post_fx.reduced_motion = self.reduced_motion;
-        frame.post_fx.flash_intensity = if self.reduced_motion {
-            0.0
-        } else {
-            self.flash_t
-        };
+        frame.set_fx(self.reduced_motion, self.flash_t, true);
         let lpos = frame.light_dir.scale(18.0);
-        frame.light_vp = Mat4::ortho(-7.0, 7.0, -7.0, 7.0, 2.0, 40.0).mul(Mat4::look_at(
-            lpos,
-            Vec3::new(0.0, 0.0, 0.0),
-            Vec3::new(0.0, 1.0, 0.0),
-        ));
+        frame.ortho_light(
+            [-7.0, 7.0, -7.0, 7.0, 2.0, 40.0],
+            lpos.to_array(),
+            [0.0, 0.0, 0.0],
+        );
 
         frame.mat_trs(
             MeshId::BoardFrame,
@@ -1039,57 +1026,36 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                 1.7,
             ));
         }
-        for p in &self.particles {
-            frame.particles.push(ParticleDraw::streak(
-                p.0,
-                p.1,
-                (p.2 * 0.42).max(0.05),
-                p.3,
-                1.65,
-            ));
-        }
+        frame.emit_v3_mul(&self.particles, 0.42, 1.65);
     }
 
     fn hud(&self) -> HudSnapshot {
-        let date = format_utc_day(self.utc_day);
-        let (mb_label, mb_val) = if self.world.match3_mutator() == Match3Mutator::ConveyorIngot {
+        let b = if self.world.match3_mutator() == Match3Mutator::ConveyorIngot {
             ("Goals", i64::from(self.seals_left + self.ingots_left))
         } else {
             ("Seals", i64::from(self.seals_left))
         };
-        HudSnapshot {
-            title: self.world.match3_title(),
-            date_utc: date.clone(),
-            score: self.score,
-            metric_a_label: "Moves",
-            metric_a: i64::from(self.moves_left),
-            metric_b_label: mb_label,
-            metric_b: mb_val,
-            status: self.caption,
-            game_over: self.game_over,
-            victory: self.victory,
-            board_active: false,
-            magnet_active: false,
-            share_line: format!(
-                "{} {} S{} | Score {} | {} moves left | {} seals",
-                self.world.match3_title(),
-                date,
-                self.stage + 1,
-                self.score,
-                self.moves_left,
-                self.seals_left
-            ),
-        }
+        let a = ("Moves", i64::from(self.moves_left));
+        let ex = format!(
+            "S{} | {} moves left | {} seals",
+            self.stage + 1,
+            self.moves_left,
+            self.seals_left
+        );
+        HudSnapshot::make(
+            self.world.match3_title(),
+            self.utc_day,
+            self.score,
+            a,
+            b,
+            self.caption,
+            [self.game_over, self.victory, false, false],
+            ex,
+        )
     }
 
     fn header_flags(&self) -> u32 {
-        pack_header_flags(
-            true,
-            self.game_over,
-            self.victory,
-            self.reduced_motion,
-            false,
-            false,
-        )
+        let (go, vi, rm) = (self.game_over, self.victory, self.reduced_motion);
+        pack_header_flags(true, go, vi, rm, false, false)
     }
 }
