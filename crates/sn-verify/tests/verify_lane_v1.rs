@@ -4539,3 +4539,34 @@ pub fn safe_while_match_no_break(flag: Bool, x: U64) -> U64 ! {} {
     }
     Ok(())
 }
+
+#[test]
+fn tools_sn_cli_package_passes_strict_no_trap_verification() -> Result<(), String> {
+    let manifest_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tools/sn-cli/sn.toml");
+    let report = verify_package(&manifest_path, &VerifyConfig::default())
+        .map_err(|diags| format!("verify_package failed: {diags:?}"))?;
+    let summary = sn_verify::VerifySummary::from_report(&report);
+    assert_eq!(
+        summary.refuted_fns, 0,
+        "unexpected refuted fns in tools/sn-cli: {summary:?}"
+    );
+    assert_eq!(
+        summary.unknown_fns, 0,
+        "unexpected unknown fns in tools/sn-cli: {summary:?}"
+    );
+    assert_eq!(
+        summary.vacuous_fns, 0,
+        "unexpected vacuous fns in tools/sn-cli: {summary:?}"
+    );
+    assert!(
+        summary.no_trap_fns >= 6,
+        "expected >= 6 @no_trap fns in tools/sn-cli, got {}",
+        summary.no_trap_fns
+    );
+    assert_eq!(
+        summary.no_trap_proved_fns, summary.no_trap_fns,
+        "expected 100% @no_trap proved in tools/sn-cli: {summary:?}"
+    );
+    Ok(())
+}

@@ -510,6 +510,143 @@ fn g17_6_secret_opacity_enforced_sn_inv_01() -> Result<(), String> {
 }
 
 #[test]
+fn tools_sn_cli_checks_emits_and_runs_on_host() -> Result<(), String> {
+    let root = repo_root()?;
+    let bin = srx_sn_bin(&root)?;
+    let pkg_dir = root.join("tools/sn-cli");
+    let manifest_path = pkg_dir.join("sn.toml");
+    let manifest_str = manifest_path.to_string_lossy().into_owned();
+    let main_sn = pkg_dir.join("src/main.sn");
+    let main_sn_str = main_sn.to_string_lossy().into_owned();
+
+    run_srx_sn(&bin, &["fmt", "--check", &main_sn_str])?;
+    run_srx_sn(&bin, &["pkg-lock", "--check", &manifest_str])?;
+    run_srx_sn(
+        &bin,
+        &["pkg-check", "--profile", "host", "--locked", &manifest_str],
+    )?;
+
+    let dir = temp_dir("tools-sn-cli")?;
+    let c11_dir = dir.join("c11");
+    let abi_dir = c11_dir.join("abi");
+    let c11_str = c11_dir.to_string_lossy().into_owned();
+    let abi_str = abi_dir.to_string_lossy().into_owned();
+    run_srx_sn(
+        &bin,
+        &[
+            "pkg-emit-c11",
+            "--profile",
+            "host",
+            "--trap-sink",
+            "inline",
+            "--locked",
+            "--out-dir",
+            &c11_str,
+            "--abi-dir",
+            &abi_str,
+            &manifest_str,
+        ],
+    )?;
+
+    let emitted_h = fs::read_to_string(abi_dir.join("sn_cli.h"))
+        .map_err(|e| format!("read emitted header: {e}"))?;
+    let tracked_h = fs::read_to_string(pkg_dir.join("abi/sn_cli.h"))
+        .map_err(|e| format!("read tracked header: {e}"))?;
+    assert_eq!(
+        emitted_h, tracked_h,
+        "tracked tools/sn-cli/abi/sn_cli.h drifted from pkg-emit-c11"
+    );
+
+    if let Some((cc, is_msvc)) = detect_c11_cc() {
+        let host_c = pkg_dir.join("host/main.c");
+        let c11_src = c11_dir.join("sn_cli.c");
+        let out_bin = c11_dir.join(if cfg!(windows) {
+            "sn-cli.exe"
+        } else {
+            "sn-cli"
+        });
+        compile_and_link_c11(
+            &cc,
+            is_msvc,
+            &c11_dir,
+            &abi_dir,
+            &[c11_src.as_path(), host_c.as_path()],
+            &out_bin,
+            true,
+        )?;
+
+        let run_case = |args: &[&str], want_code: i32, want_out: &str, want_err: &str| {
+            let out = Command::new(&out_bin)
+                .args(args)
+                .output()
+                .map_err(|e| format!("run sn-cli {args:?}: {e}"))?;
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(
+                out.status.code(),
+                Some(want_code),
+                "sn-cli {args:?} exit mismatch: stdout='{stdout}' stderr='{stderr}'"
+            );
+            if !want_out.is_empty() {
+                assert!(
+                    stdout.contains(want_out),
+                    "sn-cli {args:?} stdout missing '{want_out}': '{stdout}'"
+                );
+            }
+            if !want_err.is_empty() {
+                assert!(
+                    stderr.contains(want_err),
+                    "sn-cli {args:?} stderr missing '{want_err}': '{stderr}'"
+                );
+            }
+            Ok::<(), String>(())
+        };
+
+        run_case(&["--version"], 0, "abi=1", "")?;
+        run_case(&["--help"], 0, "self-check", "")?;
+        run_case(&["self-check"], 0, "abi_version=1", "")?;
+        run_case(&["self-check"], 0, "status=ok", "")?;
+        run_case(&["arena-probe", "64", "42"], 0, "arena_remaining=192", "")?;
+        run_case(&["arena-probe", "64", "42"], 0, "status=ok", "")?;
+        run_case(&["arena-probe", "300", "42"], 2, "", "rc=2")?;
+        run_case(&["pqc-check", "1", "host"], 0, "status=ok", "")?;
+        run_case(&["pqc-check", "6", "rp2350"], 3, "", "rc=3")?;
+        run_case(&["ring-bench", "128", "7"], 0, "ring_rounds=128", "")?;
+        run_case(&["ring-bench", "128", "7"], 0, "status=ok", "")?;
+        run_case(&["unknown-subcmd"], 64, "", "Usage: sn-cli")?;
+    }
+
+    let wasm_dir = dir.join("wasm");
+    let wasm_str = wasm_dir.to_string_lossy().into_owned();
+    run_srx_sn(
+        &bin,
+        &[
+            "pkg-emit-wasm",
+            "--profile",
+            "host",
+            "--locked",
+            "--out-dir",
+            &wasm_str,
+            &manifest_str,
+        ],
+    )?;
+    let wasm_path = wasm_dir.join("sn_cli.wasm");
+    let wasm_bytes = fs::read(&wasm_path).map_err(|e| format!("read wasm: {e}"))?;
+    assert!(wasm_bytes.starts_with(b"\0asm\x01\0\0\0"));
+    assert!(
+        wasm_bytes.len() > 64 && wasm_bytes.len() <= 204_800,
+        "wasm size out of budget: {}",
+        wasm_bytes.len()
+    );
+    if check_node_available() {
+        validate_wasm_with_node(&wasm_path)?;
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
 fn compiler_srx_sn_package_cli_c11_and_wasm_budget() -> Result<(), String> {
     let root = repo_root()?;
     let bin = srx_sn_bin(&root)?;

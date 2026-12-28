@@ -1,0 +1,9 @@
+[package]
+name = "sn_cli"
+version = "0.2.0"
+entry = "src/main.sn"
+license = "Apache-2.0"
+
+[dependencies]
+sn_base = { path = "../../stdlib/sn-base" }
+sn_sys = { path = "../../stdlib/sn-sys" }

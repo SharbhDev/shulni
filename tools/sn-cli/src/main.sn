@@ -1,0 +1,485 @@
+use sn_base::crypto::CryptoSuite
+use sn_base::crypto::PqcEnvelopeHeader
+use sn_base::crypto::PqcVersionFloor
+use sn_base::crypto::TargetProfile
+use sn_base::crypto::envelope_header_new_v2
+use sn_base::crypto::envelope_header_validate_with_floor
+use sn_base::crypto::suite_from_wire_id
+use sn_base::crypto::validate_suite_for_profile
+use sn_base::crypto::version_floor_latch_v2
+use sn_base::crypto::version_floor_new_v1
+use sn_base::lease::LeaseState
+use sn_base::lease::SlabPool16
+use sn_base::lease::slab_acquire
+use sn_base::lease::slab_begin_drain
+use sn_base::lease::slab_complete_drain
+use sn_base::lease::slab_new
+use sn_base::lease::slab_state_of
+use sn_base::math::SRX_ABI_VERSION
+use sn_base::math::trap_add_u64
+use sn_base::math::trap_mul_u64
+use sn_base::math::wrap_add_u64
+use sn_base::math::wrap_mul_u64
+use sn_base::slice::ArenaSlice
+use sn_base::slice::FRAME_ARENA_256_CAP
+use sn_base::slice::FrameArena256
+use sn_base::slice::arena_alloc_zeroed
+use sn_base::slice::arena_new
+use sn_base::slice::arena_read_byte
+use sn_base::slice::arena_remaining
+use sn_base::slice::arena_reset
+use sn_base::slice::arena_write_byte
+use sn_sys::entropy::EntropyHealth
+use sn_sys::entropy::SiliconStepping
+use sn_sys::entropy::entropy_is_ready
+use sn_sys::entropy::entropy_new
+use sn_sys::reactor::CoreReactor16
+use sn_sys::reactor::IdleWaitMode
+use sn_sys::reactor::reactor_complete_io
+use sn_sys::reactor::reactor_new
+use sn_sys::reactor::reactor_submit_io
+use sn_sys::spsc::SpscRing16
+use sn_sys::spsc::spsc_is_empty
+use sn_sys::spsc::spsc_len
+use sn_sys::spsc::spsc_new
+use sn_sys::spsc::spsc_pop
+use sn_sys::spsc::spsc_push
+use sn_sys::vault::McuVault8
+use sn_sys::vault::vault_is_ready
+use sn_sys::vault::vault_new
+
+@no_trap
+@trusted_extern
+extern fn host_emit_kv(key_id: U32, value: U64) -> Unit ! {Io}
+
+@no_trap
+@trusted_extern
+extern fn host_emit_status(cmd_id: U32, rc: U32) -> Unit ! {Io}
+
+@no_trap
+fn mix_step(acc: U64, val: U64) -> U64 ! {} {
+    let mixed = wrap_mul_u64(acc, 1099511628211)
+    wrap_add_u64(mixed, val)
+}
+
+@no_trap
+fn wire_id_to_u16(wire_id: U32) -> U16 ! {} {
+    match wire_id {
+        1 => 1,
+        2 => 2,
+        3 => 3,
+        4 => 4,
+        5 => 5,
+        6 => 6,
+        _ => 0,
+    }
+}
+
+@no_trap
+fn sample_byte(idx: U32, tag: U32) -> U8 ! {} {
+    let slot = wrap_add_u32(idx, tag) % 16
+    match slot {
+        0 => 17,
+        1 => 35,
+        2 => 53,
+        3 => 71,
+        4 => 89,
+        5 => 107,
+        6 => 125,
+        7 => 143,
+        8 => 161,
+        9 => 179,
+        10 => 197,
+        11 => 215,
+        12 => 233,
+        13 => 241,
+        14 => 29,
+        _ => 61,
+    }
+}
+
+@no_trap
+fn wrap_add_u32(a: U32, b: U32) -> U32 ! {} {
+    let am = a % 16
+    let bm = b % 16
+    am + bm
+}
+
+@no_trap
+fn byte_to_u64(b: U8) -> U64 ! {} {
+    b
+}
+
+@no_trap
+pub fn sn_cli_abi_version() -> U32 ! {} {
+    SRX_ABI_VERSION
+}
+
+@no_trap
+pub fn sn_cli_arena_checksum(len: U32, seed: U64) -> Result<U64, U32> ! {} {
+    if len == 0 || len > FRAME_ARENA_256_CAP {
+        return Err(2)
+    }
+    let arena: FrameArena256 = arena_new(1)
+    let opt_slice = arena_alloc_zeroed(&mut arena, len)
+    let slice_ok: Bool = match opt_slice {
+        Ok(_s) => true,
+        Err(_e) => false,
+    }
+    if !slice_ok {
+        return Err(2)
+    }
+    let slice: ArenaSlice = match opt_slice {
+        Ok(s) => s,
+        Err(_e) => ArenaSlice { arena_id: 0, offset: 0, len: 0, reserved: 0 },
+    }
+    let seed_tag: U32 = match seed % 16 {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        3 => 3,
+        4 => 4,
+        5 => 5,
+        6 => 6,
+        7 => 7,
+        8 => 8,
+        9 => 9,
+        10 => 10,
+        11 => 11,
+        12 => 12,
+        13 => 13,
+        14 => 14,
+        _ => 15,
+    }
+    let i: U32 = 0
+    while i < len {
+        let val: U8 = sample_byte(i, seed_tag)
+        let wrote_ok: Bool = match arena_write_byte(&mut arena, slice, i, val) {
+            Ok(_v) => true,
+            Err(_e) => false,
+        }
+        if !wrote_ok {
+            return Err(2)
+        }
+        i += 1
+    }
+    let acc: U64 = mix_step(14695981039346656037, seed)
+    let j: U32 = 0
+    while j < len {
+        let rb = arena_read_byte(&arena, slice, j)
+        let read_ok: Bool = match rb {
+            Ok(_v) => true,
+            Err(_e) => false,
+        }
+        if !read_ok {
+            return Err(2)
+        }
+        let b: U8 = match rb {
+            Ok(v) => v,
+            Err(_e) => 0,
+        }
+        acc = mix_step(acc, byte_to_u64(b))
+        j += 1
+    }
+    Ok(acc)
+}
+
+@no_trap
+pub fn sn_cli_arena_remaining_after(len: U32) -> U32 ! {} {
+    if len == 0 || len > FRAME_ARENA_256_CAP {
+        return 0
+    }
+    let arena: FrameArena256 = arena_new(1)
+    let allocated: Bool = match arena_alloc_zeroed(&mut arena, len) {
+        Ok(_s) => true,
+        Err(_e) => false,
+    }
+    if !allocated {
+        return 0
+    }
+    let rem = arena_remaining(&arena)
+    arena_reset(&mut arena)
+    rem
+}
+
+@no_trap
+pub fn sn_cli_pqc_check(wire_id: U32, is_mcu: Bool) -> U32 ! {} {
+    if wire_id > 65535 {
+        return 2
+    }
+    let r_suite = suite_from_wire_id(wire_id_to_u16(wire_id))
+    let suite_ok: Bool = match r_suite {
+        Ok(_s) => true,
+        Err(_e) => false,
+    }
+    if !suite_ok {
+        return 2
+    }
+    let suite: CryptoSuite = match r_suite {
+        Ok(s) => s,
+        Err(_e) => CryptoSuite::X25519MlKem768,
+    }
+    let profile: TargetProfile = if is_mcu {
+        TargetProfile::McuRp2350
+    } else {
+        TargetProfile::Host
+    }
+    let profile_ok: Bool = match validate_suite_for_profile(suite, profile) {
+        Ok(_v) => true,
+        Err(_e) => false,
+    }
+    if !profile_ok {
+        return 3
+    }
+    let hdr: PqcEnvelopeHeader = envelope_header_new_v2(suite, 1, 16, 32)
+    let floor: PqcVersionFloor = version_floor_new_v1()
+    let _v2 = version_floor_latch_v2(&mut floor)
+    let valid: Bool = match envelope_header_validate_with_floor(&hdr, profile, &floor) {
+        Ok(_s) => true,
+        Err(_e) => false,
+    }
+    if !valid {
+        return 4
+    }
+    0
+}
+
+@no_trap
+pub fn sn_cli_ring_bench(rounds: U32, seed: U64) -> Result<U64, U32> ! {} {
+    if rounds == 0 || rounds > 65536 {
+        return Err(2)
+    }
+    let ring: SpscRing16 = spsc_new()
+    let acc: U64 = mix_step(14695981039346656037, seed)
+    let i: U32 = 0
+    while i < rounds {
+        let item = wrap_add_u64(acc, i)
+        let pushed: Bool = match spsc_push(&mut ring, item) {
+            Ok(_v) => true,
+            Err(_e) => false,
+        }
+        if !pushed {
+            return Err(2)
+        }
+        if spsc_len(&ring) != 1 {
+            return Err(2)
+        }
+        let r_pop = spsc_pop(&mut ring)
+        let popped_ok: Bool = match r_pop {
+            Some(_v) => true,
+            None => false,
+        }
+        if !popped_ok {
+            return Err(2)
+        }
+        let popped: U64 = match r_pop {
+            Some(v) => v,
+            None => 0,
+        }
+        acc = mix_step(acc, popped)
+        i += 1
+    }
+    if !spsc_is_empty(&ring) {
+        return Err(2)
+    }
+    Ok(acc)
+}
+
+@no_trap
+pub fn sn_cli_self_check() -> U32 ! {} {
+    if SRX_ABI_VERSION != 1 {
+        return 1
+    }
+    let add_ok: Bool = match trap_add_u64(20, 22) {
+        Ok(v) => v == 42,
+        Err(_e) => false,
+    }
+    if !add_ok {
+        return 2
+    }
+    let mul_ok: Bool = match trap_mul_u64(6, 7) {
+        Ok(v) => v == 42,
+        Err(_e) => false,
+    }
+    if !mul_ok {
+        return 3
+    }
+    let arena_ok: Bool = match sn_cli_arena_checksum(64, 42) {
+        Ok(v) => v != 0,
+        Err(_e) => false,
+    }
+    if !arena_ok {
+        return 4
+    }
+    let arena_oob_err: Bool = match sn_cli_arena_checksum(300, 42) {
+        Ok(_v) => false,
+        Err(rc) => rc == 2,
+    }
+    if !arena_oob_err {
+        return 5
+    }
+    if sn_cli_arena_remaining_after(64) != 192 {
+        return 6
+    }
+    let pool: SlabPool16 = slab_new(4)
+    let r_lease = slab_acquire(&mut pool)
+    let lease_ok: Bool = match r_lease {
+        Ok(_h) => true,
+        Err(_e) => false,
+    }
+    if !lease_ok {
+        return 7
+    }
+    let lease: Handle<U64> = match r_lease {
+        Ok(h) => h,
+        Err(_e) => Handle::new(0, 0),
+    }
+    let drained: Bool = match slab_begin_drain(&mut pool, lease) {
+        Ok(_v) => true,
+        Err(_e) => false,
+    }
+    if !drained {
+        return 7
+    }
+    let is_draining: Bool = match slab_state_of(&pool, lease) {
+        Ok(st) => match st {
+            LeaseState::Draining => true,
+            _ => false,
+        },
+        _ => false,
+    }
+    if !is_draining {
+        return 7
+    }
+    let completed: Bool = match slab_complete_drain(&mut pool, lease) {
+        Ok(_v) => true,
+        Err(_e) => false,
+    }
+    if !completed {
+        return 7
+    }
+    if sn_cli_pqc_check(1, false) != 0 {
+        return 8
+    }
+    if sn_cli_pqc_check(6, true) != 3 {
+        return 9
+    }
+    let ring_ok: Bool = match sn_cli_ring_bench(64, 7) {
+        Ok(v) => v != 0,
+        Err(_e) => false,
+    }
+    if !ring_ok {
+        return 10
+    }
+    let entropy: EntropyHealth = entropy_new(SiliconStepping::HostOs)
+    if entropy_is_ready(&entropy) {
+        return 11
+    }
+    let reactor: CoreReactor16 = reactor_new(4, IdleWaitMode::EpollKqueueIocpWait)
+    let r_io = reactor_submit_io(&mut reactor, 3)
+    let io_ok: Bool = match r_io {
+        Ok(_h) => true,
+        Err(_e) => false,
+    }
+    if !io_ok {
+        return 12
+    }
+    let io_h: Handle<U64> = match r_io {
+        Ok(h) => h,
+        Err(_e) => Handle::new(0, 0),
+    }
+    let io_done: Bool = match reactor_complete_io(&mut reactor, io_h) {
+        Ok(_v) => true,
+        Err(_e) => false,
+    }
+    if !io_done {
+        return 12
+    }
+    let vault: McuVault8 = vault_new(TargetProfile::Host, SiliconStepping::HostOs)
+    if vault_is_ready(&vault) {
+        return 12
+    }
+    0
+}
+
+@no_trap
+pub fn sn_cli_run(cmd: U32, arg0: U64, arg1: U64) -> U32 ! {Io} {
+    if cmd == 0 {
+        let rc = sn_cli_self_check()
+        host_emit_kv(1, SRX_ABI_VERSION)
+        host_emit_status(0, rc)
+        return rc
+    }
+    if cmd == 1 {
+        if arg0 == 0 || arg0 > 256 {
+            host_emit_status(1, 2)
+            return 2
+        }
+        let len: U32 = arg0
+        let res = sn_cli_arena_checksum(len, arg1)
+        let ok: Bool = match res {
+            Ok(_v) => true,
+            Err(_e) => false,
+        }
+        if ok {
+            let checksum: U64 = match res {
+                Ok(v) => v,
+                Err(_e) => 0,
+            }
+            let rem = sn_cli_arena_remaining_after(len)
+            host_emit_kv(2, rem)
+            host_emit_kv(3, checksum)
+            host_emit_status(1, 0)
+            return 0
+        }
+        let rc: U32 = match res {
+            Ok(_v) => 0,
+            Err(e) => e,
+        }
+        host_emit_status(1, rc)
+        return rc
+    }
+    if cmd == 2 {
+        if arg0 > 65535 {
+            host_emit_status(2, 2)
+            return 2
+        }
+        let wire_id: U32 = arg0
+        let is_mcu: Bool = arg1 != 0
+        let rc = sn_cli_pqc_check(wire_id, is_mcu)
+        host_emit_kv(4, arg0)
+        host_emit_kv(5, arg1)
+        host_emit_status(2, rc)
+        return rc
+    }
+    if cmd == 3 {
+        if arg0 == 0 || arg0 > 65536 {
+            host_emit_status(3, 2)
+            return 2
+        }
+        let rounds: U32 = arg0
+        let res = sn_cli_ring_bench(rounds, arg1)
+        let ok: Bool = match res {
+            Ok(_v) => true,
+            Err(_e) => false,
+        }
+        if ok {
+            let checksum: U64 = match res {
+                Ok(v) => v,
+                Err(_e) => 0,
+            }
+            host_emit_kv(6, arg0)
+            host_emit_kv(7, checksum)
+            host_emit_status(3, 0)
+            return 0
+        }
+        let rc: U32 = match res {
+            Ok(_v) => 0,
+            Err(e) => e,
+        }
+        host_emit_status(3, rc)
+        return rc
+    }
+    host_emit_status(cmd, 64)
+    64
+}

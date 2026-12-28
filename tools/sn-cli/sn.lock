@@ -1,0 +1,58 @@
+schema_version = 1
+package_name = "sn_cli"
+package_version = "0.2.0"
+manifest_sha256 = "fc6f51275dc90ec10d787bf8910a16bb4f0272a93b5f461f6813eb90a6fad00a"
+
+[[module]]
+name = "sn_base::crypto"
+path = "sn_base/src/crypto.sn"
+sha256 = "85df88d2f27beb85237b5fc3aa6a465f9cca050b960dd6fed595d6e12951cc47"
+imports = []
+
+[[module]]
+name = "sn_base::lease"
+path = "sn_base/src/lease.sn"
+sha256 = "7a4e1064efa308a465573c78b634f4219364aa092faa1f7efe0a189d53063e7f"
+imports = []
+
+[[module]]
+name = "sn_base::math"
+path = "sn_base/src/math.sn"
+sha256 = "3dd9276f50283b73b81fe4c5fae97a932ab4750634df979d38878aa63b6d8b80"
+imports = []
+
+[[module]]
+name = "sn_base::slice"
+path = "sn_base/src/slice.sn"
+sha256 = "141747e50a2c328d420c831cb0ba22e55e55c9d8705fa8edb10064e0653ea228"
+imports = []
+
+[[module]]
+name = "sn_cli"
+path = "src/main.sn"
+sha256 = "c9d9af40d7fb66f5d0937d3127a16efd8e989a176bd8c82d846884c500012df2"
+imports = ["sn_base::crypto", "sn_base::lease", "sn_base::math", "sn_base::slice", "sn_sys::entropy", "sn_sys::reactor", "sn_sys::spsc", "sn_sys::vault"]
+
+[[module]]
+name = "sn_sys::entropy"
+path = "sn_sys/src/entropy.sn"
+sha256 = "d8e06e8a81f7f04599b88dfe512d6857a55f297a34a83457f8c4b67315c04527"
+imports = ["sn_base::crypto"]
+
+[[module]]
+name = "sn_sys::reactor"
+path = "sn_sys/src/reactor.sn"
+sha256 = "d1dbf54ef0d93ff48c46b023bb3edbdf056dbe7b9c03103e6b75d6332dbda4c5"
+imports = ["sn_base::lease"]
+
+[[module]]
+name = "sn_sys::spsc"
+path = "sn_sys/src/spsc.sn"
+sha256 = "69d61eb7e6a0e852de6b3ec3152e9b5266538c2f682baffca8280349c90d320c"
+imports = []
+
+[[module]]
+name = "sn_sys::vault"
+path = "sn_sys/src/vault.sn"
+sha256 = "6153f25d276ea1e70273a24cbc1be975c056ffbff8426c0dc782e90e0ce5559a"
+imports = ["sn_base::crypto", "sn_base::lease", "sn_sys::entropy"]
