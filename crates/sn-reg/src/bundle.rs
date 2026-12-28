@@ -466,14 +466,10 @@ pub fn parse_and_verify_bundle(
             let parsed = parse_strict_bundle_bool("mcu_ready", v)?;
             set_unique_header(&mut mcu_ready, "mcu_ready", parsed)?;
         } else if let Some(v) = line.strip_prefix("module_count=") {
-            let parsed = v
-                .parse::<u32>()
-                .map_err(|e| format!("Bad module_count '{v}': {e}"))?;
+            let parsed = crate::parse_strict_unsigned_u32("module_count", v)?;
             set_unique_header(&mut module_count, "module_count", parsed)?;
         } else if let Some(v) = line.strip_prefix("file_count=") {
-            let parsed = v
-                .parse::<u32>()
-                .map_err(|e| format!("Bad file_count '{v}': {e}"))?;
+            let parsed = crate::parse_strict_unsigned_u32("file_count", v)?;
             set_unique_header(&mut file_count, "file_count", parsed)?;
         } else {
             return Err(format!("Unknown bundle header field '{line}'."));
@@ -518,9 +514,7 @@ pub fn parse_and_verify_bundle(
         let len_str = len_line
             .strip_prefix("len=")
             .ok_or_else(|| format!("Expected 'len=' in bundle, got '{len_line}'."))?;
-        let data_len = len_str
-            .parse::<usize>()
-            .map_err(|e| format!("Bad file len '{len_str}': {e}"))?;
+        let data_len = crate::parse_strict_unsigned_usize("len", len_str)?;
         if data_len > MAX_PACKAGE_FILE_BYTES {
             return Err(format!(
                 "Bundle file '{rel_path}' exceeds {MAX_PACKAGE_FILE_BYTES} byte cap ({data_len} bytes)."
@@ -867,5 +861,27 @@ mod tests {
         assert!(pack_package(&pkg.join("sn.toml"), TargetProfile::HostOsSlab).is_err());
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn rejects_signed_numeric_fields_in_bundle() {
+        let mod_plus = format!(
+            "{BUNDLE_MAGIC}\nname=a\nversion=0.1.0\nmanifest_sha256=0\nlock_sha256=0\nmcu_ready=true\nmodule_count=+1\nfile_count=0\n---\n"
+        );
+        let h_mod = sha256_hex(mod_plus.as_bytes());
+        assert!(parse_and_verify_bundle(mod_plus.as_bytes(), &h_mod).is_err());
+
+        let file_plus = format!(
+            "{BUNDLE_MAGIC}\nname=a\nversion=0.1.0\nmanifest_sha256=0\nlock_sha256=0\nmcu_ready=true\nmodule_count=1\nfile_count=+1\n---\n"
+        );
+        let h_file = sha256_hex(file_plus.as_bytes());
+        assert!(parse_and_verify_bundle(file_plus.as_bytes(), &h_file).is_err());
+
+        let p_hash = sha256_hex(b"x");
+        let len_plus = format!(
+            "{BUNDLE_MAGIC}\nname=a\nversion=0.1.0\nmanifest_sha256=0\nlock_sha256=0\nmcu_ready=true\nmodule_count=1\nfile_count=1\n---\npath=src/a.sn\nlen=+1\nsha256={p_hash}\nx\n"
+        );
+        let h_len = sha256_hex(len_plus.as_bytes());
+        assert!(parse_and_verify_bundle(len_plus.as_bytes(), &h_len).is_err());
     }
 }

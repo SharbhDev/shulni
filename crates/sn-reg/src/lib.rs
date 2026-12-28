@@ -58,6 +58,36 @@ pub(crate) fn has_control_or_invisible(s: &str) -> bool {
         .any(|ch| ch.is_control() || is_disallowed_invisible(ch))
 }
 
+pub(crate) fn has_disallowed_doc_char(s: &str) -> bool {
+    s.chars().any(|ch| {
+        (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')) || is_disallowed_invisible(ch)
+    })
+}
+
+pub(crate) fn parse_strict_unsigned_u32(field: &str, raw: &str) -> Result<u32, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "Invalid unsigned integer '{trimmed}' for '{field}'."
+        ));
+    }
+    trimmed
+        .parse::<u32>()
+        .map_err(|e| format!("Invalid unsigned integer '{trimmed}' for '{field}': {e}"))
+}
+
+pub(crate) fn parse_strict_unsigned_usize(field: &str, raw: &str) -> Result<usize, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "Invalid unsigned integer '{trimmed}' for '{field}'."
+        ));
+    }
+    trimmed
+        .parse::<usize>()
+        .map_err(|e| format!("Invalid unsigned integer '{trimmed}' for '{field}': {e}"))
+}
+
 fn is_system_root_symlink(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {

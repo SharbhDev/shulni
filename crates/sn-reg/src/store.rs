@@ -465,17 +465,28 @@ impl PartialRegistryEntry {
 }
 
 fn parse_index_yaml(yaml: &str) -> Result<Vec<RegistryEntry>, String> {
+    if crate::has_disallowed_doc_char(yaml) {
+        return Err("index.yaml contains disallowed control or invisible characters.".to_owned());
+    }
     let mut entries = Vec::new();
     let mut seen_releases = BTreeSet::new();
     let mut cur: Option<PartialRegistryEntry> = None;
     let mut schema_version: Option<u32> = None;
+    let mut seen_entries_header = false;
     for raw_line in yaml.lines() {
         let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "entries:" {
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed == "entries:" {
+            if seen_entries_header || cur.is_some() {
+                return Err("Duplicate or misplaced 'entries:' header in index.yaml.".to_owned());
+            }
+            seen_entries_header = true;
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("schema_version:") {
-            if cur.is_some() {
+            if cur.is_some() || seen_entries_header {
                 return Err(
                     "index.yaml schema_version must appear at top level before entries.".to_owned(),
                 );
@@ -483,12 +494,7 @@ fn parse_index_yaml(yaml: &str) -> Result<Vec<RegistryEntry>, String> {
             if schema_version.is_some() {
                 return Err("Duplicate schema_version in index.yaml.".to_owned());
             }
-            let ver = rest.trim().parse::<u32>().map_err(|e| {
-                format!(
-                    "Malformed schema_version '{}' in index.yaml: {e}",
-                    rest.trim()
-                )
-            })?;
+            let ver = crate::parse_strict_unsigned_u32("schema_version", rest)?;
             if ver != 1 {
                 return Err(format!(
                     "Unsupported index.yaml schema_version: expected 1, got {ver}."
@@ -498,6 +504,9 @@ fn parse_index_yaml(yaml: &str) -> Result<Vec<RegistryEntry>, String> {
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("- name:") {
+            if !seen_entries_header {
+                return Err("index.yaml entry appears before 'entries:' header.".to_owned());
+            }
             if let Some(prev) = cur.take() {
                 let finalized = prev.finalize()?;
                 if !seen_releases.insert((finalized.name.clone(), finalized.version.clone())) {
@@ -536,10 +545,7 @@ fn parse_index_yaml(yaml: &str) -> Result<Vec<RegistryEntry>, String> {
             validate_yaml_scalar("lock_sha256", &val, true)?;
             PartialRegistryEntry::set_unique(&mut entry.lock_sha256, "lock_sha256", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("module_count:") {
-            let val = rest
-                .trim()
-                .parse::<u32>()
-                .map_err(|e| format!("Bad module_count '{rest}': {e}"))?;
+            let val = crate::parse_strict_unsigned_u32("module_count", rest)?;
             PartialRegistryEntry::set_unique(&mut entry.module_count, "module_count", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("mcu_ready:") {
             let val = parse_strict_yaml_bool("mcu_ready", rest)?;
@@ -761,5 +767,30 @@ entries:
             "schema_version: 1\nentries:\n  - name: \"{huge_name}\"\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
         );
         assert!(parse_index_yaml(&over_scalar).is_err());
+    }
+
+    #[test]
+    fn parse_index_yaml_rejects_signed_ints_header_abuse_and_comment_controls() {
+        let digest = "a".repeat(64);
+        for bad in [
+            "schema_version: +1\nentries:\n".to_owned(),
+            format!(
+                "schema_version: 1\nentries:\n  - name: \"a\"\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: +1\n    mcu_ready: true\n    yanked: false\n"
+            ),
+            "schema_version: 1\nentries:\nentries:\n".to_owned(),
+            format!(
+                "schema_version: 1\nentries:\n  - name: \"a\"\n    entries:\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+            ),
+            format!(
+                "schema_version: 1\n  - name: \"a\"\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+            ),
+            "schema_version: 1\nentries:\n# \u{202E}bidi\n".to_owned(),
+            "schema_version: 1\nentries:\n# \0nul\n".to_owned(),
+        ] {
+            assert!(
+                parse_index_yaml(&bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
     }
 }

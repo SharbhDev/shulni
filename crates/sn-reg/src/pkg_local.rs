@@ -164,9 +164,10 @@ fn is_valid_sha256_hex(s: &str) -> bool {
 
 fn is_valid_version(v: &str) -> bool {
     !v.is_empty()
-        && !v
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || crate::is_disallowed_invisible(c))
+        && v.len() <= 128
+        && v.as_bytes()[0].is_ascii_digit()
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
 }
 
 fn is_safe_dep_path(raw: &str) -> bool {
@@ -175,6 +176,7 @@ fn is_safe_dep_path(raw: &str) -> bool {
         || raw.starts_with('/')
         || raw.contains('\\')
         || raw.contains(':')
+        || raw.contains('"')
         || crate::has_control_or_invisible(raw))
 }
 
@@ -292,6 +294,9 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
         return Err(format!(
             "sn.toml exceeds maximum size ({MAX_MANIFEST_BYTES} bytes)."
         ));
+    }
+    if crate::has_disallowed_doc_char(src) {
+        return Err("sn.toml contains disallowed control or invisible characters.".to_owned());
     }
     let mut section = String::new();
     let mut seen_sections: BTreeSet<String> = BTreeSet::new();
@@ -447,9 +452,9 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
         return Err(format!("Invalid package version '{pkg_version}'."));
     }
     if let Some(ref lic) = license
-        && crate::has_control_or_invisible(lic)
+        && (crate::has_control_or_invisible(lic) || lic.contains('"') || lic.contains('\\'))
     {
-        return Err("Disallowed control or invisible character in [package].license.".to_owned());
+        return Err("Disallowed character in [package].license.".to_owned());
     }
     let pkg_entry = entry.ok_or_else(|| "sn.toml missing [package].entry.".to_owned())?;
     crate::bundle::validate_safe_rel_path(&pkg_entry)?;
@@ -520,6 +525,9 @@ pub fn parse_lockfile(src: &str) -> Result<PackageLock, String> {
         return Err(format!(
             "sn.lock exceeds maximum size ({MAX_LOCKFILE_BYTES} bytes)."
         ));
+    }
+    if crate::has_disallowed_doc_char(src) {
+        return Err("sn.lock contains disallowed control or invisible characters.".to_owned());
     }
     let mut schema_version: Option<u32> = None;
     let mut package_name: Option<String> = None;
@@ -594,10 +602,10 @@ pub fn parse_lockfile(src: &str) -> Result<PackageLock, String> {
             }
             match key {
                 "schema_version" => {
-                    schema_version = Some(
-                        val.parse::<u32>()
-                            .map_err(|e| format!("Invalid sn.lock schema_version: {e}"))?,
-                    );
+                    schema_version = Some(crate::parse_strict_unsigned_u32(
+                        "sn.lock schema_version",
+                        val,
+                    )?);
                 }
                 "package_name" => package_name = Some(unquote_toml_str(val)?),
                 "package_version" => package_version = Some(unquote_toml_str(val)?),
@@ -754,5 +762,47 @@ mod tests {
             "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{h}\"\n[[module]]\nname = \"m1\"\npath = \"src/Lib.sn\"\nsha256 = \"{h}\"\n[[module]]\nname = \"m2\"\npath = \"src/lib.sn\"\nsha256 = \"{h}\"\n"
         );
         assert!(parse_lockfile(&case_mod_path).is_err());
+    }
+
+    #[test]
+    fn rejects_signed_schema_comment_controls_bad_versions_and_bad_license() {
+        let h = zero_hash();
+        let signed_schema = format!(
+            "schema_version = +1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{h}\"\n"
+        );
+        assert!(parse_lockfile(&signed_schema).is_err());
+
+        for ctrl in ["\0", "\x1b[31m", "\u{202E}"] {
+            let bad_manifest = format!(
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n# {ctrl}\n"
+            );
+            assert!(parse_manifest(&bad_manifest).is_err());
+            let bad_lock = format!(
+                "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{h}\"\n# {ctrl}\n"
+            );
+            assert!(parse_lockfile(&bad_lock).is_err());
+        }
+
+        let long_ver = format!("1.{}", "0".repeat(127));
+        for bad_ver in ["v0.1.0", "0.1.0\\\"evil", long_ver.as_str()] {
+            let m = format!(
+                "[package]\nname = \"a\"\nversion = \"{bad_ver}\"\nentry = \"src/lib.sn\"\n"
+            );
+            assert!(
+                parse_manifest(&m).is_err(),
+                "expected rejection for {bad_ver}"
+            );
+        }
+        for bad_lic in ["MIT\\\"bad", "MIT\\\\bad"] {
+            let m = format!(
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\nlicense = \"{bad_lic}\"\n"
+            );
+            assert!(
+                parse_manifest(&m).is_err(),
+                "expected rejection for {bad_lic}"
+            );
+        }
+        let quote_dep = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n[dependencies]\nd = \"../a\\\"b\"\n";
+        assert!(parse_manifest(quote_dep).is_err());
     }
 }

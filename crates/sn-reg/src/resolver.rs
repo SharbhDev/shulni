@@ -537,6 +537,11 @@ fn push_unique_depot_entry(
 }
 
 fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
+    if crate::has_disallowed_doc_char(yaml) {
+        return Err(
+            "sn.depot.yaml contains disallowed control or invisible characters.".to_owned(),
+        );
+    }
     let mut schema_version: Option<u32> = None;
     let mut root_name: Option<String> = None;
     let mut root_version: Option<String> = None;
@@ -545,22 +550,30 @@ fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
     let mut seen_releases = BTreeSet::new();
     let mut seen_dirs = BTreeSet::new();
     let mut cur: Option<PartialDepotEntry> = None;
+    let mut seen_packages_header = false;
 
     for raw_line in yaml.lines() {
         let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "packages:" {
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed == "packages:" {
+            if seen_packages_header || cur.is_some() {
+                return Err(
+                    "Duplicate or misplaced 'packages:' header in sn.depot.yaml.".to_owned(),
+                );
+            }
+            seen_packages_header = true;
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("schema_version:")
             && cur.is_none()
+            && !seen_packages_header
         {
             if schema_version.is_some() {
                 return Err("Duplicate schema_version in sn.depot.yaml.".to_owned());
             }
-            let ver = rest
-                .trim()
-                .parse::<u32>()
-                .map_err(|e| format!("Bad schema_version '{rest}': {e}"))?;
+            let ver = crate::parse_strict_unsigned_u32("schema_version", rest)?;
             if ver != 1 {
                 return Err(format!("Unsupported sn.depot.yaml schema_version {ver}."));
             }
@@ -569,6 +582,7 @@ fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
         }
         if let Some(rest) = trimmed.strip_prefix("root_name:")
             && cur.is_none()
+            && !seen_packages_header
         {
             if root_name.is_some() {
                 return Err("Duplicate root_name in sn.depot.yaml.".to_owned());
@@ -580,6 +594,7 @@ fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
         }
         if let Some(rest) = trimmed.strip_prefix("root_version:")
             && cur.is_none()
+            && !seen_packages_header
         {
             if root_version.is_some() {
                 return Err("Duplicate root_version in sn.depot.yaml.".to_owned());
@@ -590,6 +605,9 @@ fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("- name:") {
+            if !seen_packages_header {
+                return Err("sn.depot.yaml entry appears before 'packages:' header.".to_owned());
+            }
             if let Some(prev) = cur.take() {
                 push_unique_depot_entry(
                     &mut packages,
@@ -829,5 +847,31 @@ mod tests {
             );
         }
         assert!(parse_depot_yaml(&many).is_err());
+    }
+
+    #[test]
+    fn parse_depot_yaml_rejects_signed_schema_header_abuse_and_comment_controls() {
+        let sha = "a".repeat(64);
+        for bad in [
+            "schema_version: +1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n".to_owned(),
+            "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\npackages:\n"
+                .to_owned(),
+            format!(
+                "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    packages:\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+            "schema_version: 1\nroot_name: \"a\"\npackages:\nroot_version: \"0.1.0\"\n".to_owned(),
+            "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n# \u{202E}bidi\n"
+                .to_owned(),
+            "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n# \0nul\n"
+                .to_owned(),
+        ] {
+            assert!(
+                parse_depot_yaml(&bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
     }
 }

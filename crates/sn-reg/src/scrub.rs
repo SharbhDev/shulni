@@ -115,11 +115,11 @@ pub fn redact_secret_spans(raw: &str) -> String {
 /// Scrubs direct and invisible-char-split `K-INV-12` secret spans from diagnostic text.
 pub fn scrub_secret_text(raw: &str) -> String {
     let direct = redact_secret_spans(raw);
-    if direct.chars().any(crate::is_disallowed_invisible) {
-        let stripped: String = direct
-            .chars()
-            .filter(|&c| !crate::is_disallowed_invisible(c))
-            .collect();
+    if direct
+        .chars()
+        .any(|c| (c.is_control() && !matches!(c, '\n' | '\t')) || crate::is_disallowed_invisible(c))
+    {
+        let stripped = strip_terminal_escapes(&direct);
         let redacted_stripped = redact_secret_spans(&stripped);
         if redacted_stripped != stripped {
             return redacted_stripped;
@@ -278,5 +278,21 @@ mod tests {
         assert!(!out.contains("reg_secret_val"));
         assert!(!out.contains("reg_bearer_val"));
         assert_eq!(out, "err [REDACTED:K-INV-12] hdr=[REDACTED:K-INV-12]");
+    }
+
+    #[test]
+    fn scrub_secret_text_redacts_ansi_c1_cr_and_nul_split_secrets() {
+        for sample in [
+            "SRX-PQC-\x1b[31mSK1:ansi_tok",
+            "SRX-PQC-\u{009B}31mSK1:c1_tok",
+            "gh\rp_cr_tok",
+            "sk_live\0_nul_tok",
+        ] {
+            let scrubbed = scrub_secret_text(sample);
+            assert_eq!(
+                scrubbed, "[REDACTED:K-INV-12]",
+                "expected redaction for {sample:?}"
+            );
+        }
     }
 }
