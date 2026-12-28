@@ -356,9 +356,19 @@ impl<'a> Interp<'a> {
         {
             return Ok(());
         }
-        let prev_val = self.env.remove("result");
-        let prev_ty = self.var_tys.remove("result");
-        if let Some(rv) = ret_val {
+        let prev_val = if self.func.ret_ty == IrTy::Unit {
+            None
+        } else {
+            self.env.remove("result")
+        };
+        let prev_ty = if self.func.ret_ty == IrTy::Unit {
+            None
+        } else {
+            self.var_tys.remove("result")
+        };
+        if self.func.ret_ty != IrTy::Unit
+            && let Some(rv) = ret_val
+        {
             self.var_tys
                 .insert("result".to_owned(), self.func.ret_ty.clone());
             self.env.insert("result".to_owned(), rv.clone());
@@ -391,27 +401,29 @@ impl<'a> Interp<'a> {
                 }
             }
         }
-        match prev_val {
-            Some(v) => {
-                self.env.insert("result".to_owned(), v);
+        if self.func.ret_ty != IrTy::Unit {
+            match prev_val {
+                Some(v) => {
+                    self.env.insert("result".to_owned(), v);
+                }
+                None => {
+                    self.env.remove("result");
+                }
             }
-            None => {
-                self.env.remove("result");
-            }
-        }
-        match prev_ty {
-            Some(t) => {
-                self.var_tys.insert("result".to_owned(), t);
-            }
-            None => {
-                self.var_tys.remove("result");
+            match prev_ty {
+                Some(t) => {
+                    self.var_tys.insert("result".to_owned(), t);
+                }
+                None => {
+                    self.var_tys.remove("result");
+                }
             }
         }
         outcome
     }
 
     fn resolve_lhs_shift_width(&self, expr: &Expr) -> i128 {
-        resolve_expr_ty(&self.var_tys, self.module, expr)
+        resolve_expr_ty(&self.var_tys, &self.env, self.module, expr)
             .as_ref()
             .map_or(64, crate::analyzer::shift_bit_width)
     }
@@ -421,6 +433,8 @@ impl<'a> Interp<'a> {
             Expr::Ident(n, _) => {
                 if let Some(ty) = self.var_tys.get(n) {
                     is_signed_ir_ty(ty)
+                } else if self.env.contains_key(n) {
+                    false
                 } else if let Some(c) = self.module.consts.iter().find(|c| c.name == *n) {
                     is_signed_ir_ty(&c.ty)
                 } else {
@@ -428,7 +442,7 @@ impl<'a> Interp<'a> {
                 }
             }
             Expr::Field { .. } | Expr::Index { .. } | Expr::If { .. } => {
-                resolve_expr_ty(&self.var_tys, self.module, expr)
+                resolve_expr_ty(&self.var_tys, &self.env, self.module, expr)
                     .is_some_and(|t| is_signed_ir_ty(&t))
             }
             Expr::Unary { op: UnOp::Neg, .. } => true,
@@ -461,6 +475,10 @@ impl<'a> Interp<'a> {
     }
 
     fn eval_expr(&mut self, expr: &Expr) -> Result<Val, Flow> {
+        self.eval_expr_expected(expr, None)
+    }
+
+    fn eval_expr_expected(&mut self, expr: &Expr, expected_ty: Option<&IrTy>) -> Result<Val, Flow> {
         if !self.tick() {
             return Err(Flow::Abort);
         }
@@ -718,7 +736,18 @@ impl<'a> Interp<'a> {
                     Ok(Val::Int(0))
                 } else {
                     let body = if c { then_body } else { else_body };
-                    self.eval_block_val(body)
+                    let mut val = self.eval_block_val(body)?;
+                    let res_ty = expected_ty
+                        .filter(|e| !matches!(e, IrTy::Unit))
+                        .cloned()
+                        .or_else(|| resolve_expr_ty(&self.var_tys, &self.env, self.module, expr));
+                    if let Some(ref ir_ty) = res_ty
+                        && let Val::Int(raw) = val
+                        && let Some(casted) = interpret_model_int(raw, ir_ty)
+                    {
+                        val = casted;
+                    }
+                    Ok(val)
                 }
             }
             _ => Err(Flow::Abort),
@@ -748,7 +777,8 @@ impl<'a> Interp<'a> {
                         failed = true;
                         break;
                     }
-                    let mut v = match self.eval_expr(value) {
+                    let decl_ty = ty.as_ref().map(IrTy::from_surface);
+                    let mut v = match self.eval_expr_expected(value, decl_ty.as_ref()) {
                         Ok(val) => val,
                         Err(f) => {
                             result = Err(f);
@@ -763,12 +793,11 @@ impl<'a> Interp<'a> {
                         );
                     }
                     let inferred_ty = if ty.is_none() {
-                        resolve_expr_ty(&self.var_tys, self.module, value)
+                        resolve_expr_ty(&self.var_tys, &self.env, self.module, value)
                     } else {
                         None
                     };
-                    if let Some(st) = ty {
-                        let ir_ty = IrTy::from_surface(st);
+                    if let Some(ir_ty) = decl_ty {
                         if let Val::Int(raw) = v
                             && let Some(casted) = interpret_model_int(raw, &ir_ty)
                         {
@@ -847,14 +876,14 @@ impl<'a> Interp<'a> {
             Stmt::Let {
                 name, ty, value, ..
             } => {
-                let mut v = self.eval_expr(value)?;
+                let decl_ty = ty.as_ref().map(IrTy::from_surface);
+                let mut v = self.eval_expr_expected(value, decl_ty.as_ref())?;
                 let inferred_ty = if ty.is_none() {
-                    resolve_expr_ty(&self.var_tys, self.module, value)
+                    resolve_expr_ty(&self.var_tys, &self.env, self.module, value)
                 } else {
                     None
                 };
-                if let Some(st) = ty {
-                    let ir_ty = IrTy::from_surface(st);
+                if let Some(ir_ty) = decl_ty {
                     if let Val::Int(raw) = v
                         && let Some(casted) = interpret_model_int(raw, &ir_ty)
                     {
@@ -876,8 +905,13 @@ impl<'a> Interp<'a> {
                 value,
                 span,
             } => {
-                let rhs = self.eval_expr(value)?;
                 let dst_ty = resolve_path_ty(&self.var_tys, self.module, name, fields);
+                let exp_ty = op
+                    .to_bin_op()
+                    .is_none()
+                    .then_some(dst_ty.as_ref())
+                    .flatten();
+                let rhs = self.eval_expr_expected(value, exp_ty)?;
                 let mut next = match op.to_bin_op() {
                     None => rhs,
                     Some(bop) => {
@@ -919,7 +953,6 @@ impl<'a> Interp<'a> {
                     ));
                 }
                 let ui = usize::try_from(idx).map_err(|_| Flow::Abort)?;
-                let rhs = self.eval_expr(value)?;
                 let elem_ty =
                     resolve_path_ty(&self.var_tys, self.module, name, fields).and_then(|t| {
                         match crate::analyzer::unwrap_ref_ty(&t) {
@@ -927,6 +960,12 @@ impl<'a> Interp<'a> {
                             _ => None,
                         }
                     });
+                let exp_ty = op
+                    .to_bin_op()
+                    .is_none()
+                    .then_some(elem_ty.as_ref())
+                    .flatten();
+                let rhs = self.eval_expr_expected(value, exp_ty)?;
                 let width = elem_ty
                     .as_ref()
                     .map_or(64, crate::analyzer::shift_bit_width);
@@ -962,7 +1001,8 @@ impl<'a> Interp<'a> {
             Stmt::Return { value, .. } => {
                 let rv = match value {
                     Some(e) => {
-                        let v = self.eval_expr(e)?;
+                        let exp = self.func.ret_ty.clone();
+                        let v = self.eval_expr_expected(e, Some(&exp))?;
                         Some(self.coerce_ret_val(v))
                     }
                     None if self.func.ret_ty != IrTy::Unit => {
@@ -1038,7 +1078,12 @@ impl<'a> Interp<'a> {
                     if !self.tick() {
                         return Err(Flow::Abort);
                     }
-                    let c = self.eval_expr(cond)?.as_bool().ok_or(Flow::Abort)?;
+                    let c = match self.eval_expr(cond) {
+                        Ok(v) => v.as_bool().ok_or(Flow::Abort)?,
+                        Err(Flow::Break) => break,
+                        Err(Flow::Continue) => continue,
+                        Err(other) => return Err(other),
+                    };
                     if !c {
                         break;
                     }
@@ -1076,6 +1121,7 @@ fn resolve_path_ty(
 
 fn resolve_expr_ty(
     var_tys: &BTreeMap<String, IrTy>,
+    env: &BTreeMap<String, Val>,
     module: &ModuleIr,
     expr: &Expr,
 ) -> Option<IrTy> {
@@ -1083,11 +1129,15 @@ fn resolve_expr_ty(
         Expr::Int(_, _) => Some(IrTy::U64),
         Expr::Bool(_, _) => Some(IrTy::Bool),
         Expr::Ident(n, _) => var_tys.get(n).cloned().or_else(|| {
-            module
-                .consts
-                .iter()
-                .find(|c| c.name == *n)
-                .map(|c| c.ty.clone())
+            (!env.contains_key(n))
+                .then(|| {
+                    module
+                        .consts
+                        .iter()
+                        .find(|c| c.name == *n)
+                        .map(|c| c.ty.clone())
+                })
+                .flatten()
         }),
         Expr::Field { .. } => {
             let path = crate::domain::expr_to_path(expr)?;
@@ -1097,7 +1147,7 @@ fn resolve_expr_ty(
             resolve_path_ty(var_tys, module, root, &fields)
         }
         Expr::Index { target, .. } => {
-            let tgt = resolve_expr_ty(var_tys, module, target)?;
+            let tgt = resolve_expr_ty(var_tys, env, module, target)?;
             match crate::analyzer::unwrap_ref_ty(&tgt) {
                 IrTy::Array(elem, _) => Some((**elem).clone()),
                 _ => None,
@@ -1105,10 +1155,10 @@ fn resolve_expr_ty(
         }
         Expr::ArrayLit(items, _) => items
             .first()
-            .and_then(|e| resolve_expr_ty(var_tys, module, e))
+            .and_then(|e| resolve_expr_ty(var_tys, env, module, e))
             .map(|el| IrTy::Array(Box::new(el), items.len())),
         Expr::ArrayRepeat { value, len, .. } => {
-            resolve_expr_ty(var_tys, module, value).map(|el| IrTy::Array(Box::new(el), *len))
+            resolve_expr_ty(var_tys, env, module, value).map(|el| IrTy::Array(Box::new(el), *len))
         }
         Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
         Expr::Unary { op: UnOp::Neg, .. } => Some(IrTy::I64),
@@ -1126,8 +1176,8 @@ fn resolve_expr_ty(
             rhs,
             ..
         } => {
-            let lt = resolve_expr_ty(var_tys, module, lhs);
-            let rt = resolve_expr_ty(var_tys, module, rhs);
+            let lt = resolve_expr_ty(var_tys, env, module, lhs);
+            let rt = resolve_expr_ty(var_tys, env, module, rhs);
             if lt.as_ref().is_some_and(is_signed_ir_ty) || rt.as_ref().is_some_and(is_signed_ir_ty)
             {
                 Some(IrTy::I64)
@@ -1176,7 +1226,7 @@ fn resolve_expr_ty(
                     return None;
                 }
                 match body.last() {
-                    Some(Stmt::Expr(e)) => resolve_expr_ty(var_tys, module, e),
+                    Some(Stmt::Expr(e)) => resolve_expr_ty(var_tys, env, module, e),
                     _ => None,
                 }
             };
@@ -1215,7 +1265,7 @@ fn resolve_expr_ty(
                     .find(|e| e.name == *callee)
                     .map(|e| e.ret_ty.clone())
             }),
-        Expr::Try(inner, _) => match resolve_expr_ty(var_tys, module, inner)? {
+        Expr::Try(inner, _) => match resolve_expr_ty(var_tys, env, module, inner)? {
             IrTy::Result(ok, _) | IrTy::Option(ok) => Some(*ok),
             _ => None,
         },
@@ -1527,25 +1577,6 @@ fn inputs_fit_budget(module: &ModuleIr, func: &FnIr) -> bool {
     }) <= INPUT_VALUE_BUDGET
 }
 
-fn check_requires(
-    module: &ModuleIr,
-    func: &FnIr,
-    consts: &BTreeMap<String, i128>,
-    env: &BTreeMap<String, Val>,
-) -> bool {
-    let mut interp = Interp::new(module, func, consts, env.clone());
-    for ct in &func.contracts {
-        // Only plain `requires` (without `else <err>`) filter inputs.
-        if ct.kind == ContractKind::Requires && ct.fallback.is_none() {
-            match interp.eval_expr(&ct.expr) {
-                Ok(v) if v.as_bool() == Some(true) => {}
-                _ => return false,
-            }
-        }
-    }
-    true
-}
-
 fn format_inputs(func: &FnIr, env: &BTreeMap<String, Val>) -> String {
     let parts: Vec<String> = func
         .params
@@ -1561,23 +1592,31 @@ fn run_one_input(
     consts: &BTreeMap<String, i128>,
     input_env: &BTreeMap<String, Val>,
 ) -> Option<FalsificationHit> {
-    if !check_requires(module, func, consts, input_env) {
-        return None;
-    }
     let mut interp = Interp::new(module, func, consts, input_env.clone());
     let inputs_str = format_inputs(func, input_env);
-    // Execute executable `requires ... else <err>` guards before the body.
+    // Evaluate all `requires` contracts in declaration order (matching `c11.rs`).
     for ct in &func.contracts {
         if ct.kind != ContractKind::Requires {
             continue;
         }
-        let Some(fb) = &ct.fallback else {
-            continue;
-        };
-        match interp.eval_expr(&ct.expr) {
-            Ok(v) if v.as_bool() == Some(true) => {}
-            Ok(_) => match interp.eval_expr(fb) {
-                Ok(_) => return None,
+        if let Some(fb) = &ct.fallback {
+            match interp.eval_expr(&ct.expr) {
+                Ok(v) if v.as_bool() == Some(true) => {}
+                Ok(_) => match interp.eval_expr(fb) {
+                    Ok(_) => return None,
+                    Err(Flow::Fault(kind, line, col, detail)) => {
+                        let mut cex = format!("{kind} ({detail}) at {inputs_str}");
+                        cex = scrub_secret_text(&cex);
+                        truncate_utf8(&mut cex, MAX_CEX_LEN);
+                        return Some(FalsificationHit {
+                            kind,
+                            line,
+                            col,
+                            cex,
+                        });
+                    }
+                    Err(_) => return None,
+                },
                 Err(Flow::Fault(kind, line, col, detail)) => {
                     let mut cex = format!("{kind} ({detail}) at {inputs_str}");
                     cex = scrub_secret_text(&cex);
@@ -1590,19 +1629,12 @@ fn run_one_input(
                     });
                 }
                 Err(_) => return None,
-            },
-            Err(Flow::Fault(kind, line, col, detail)) => {
-                let mut cex = format!("{kind} ({detail}) at {inputs_str}");
-                cex = scrub_secret_text(&cex);
-                truncate_utf8(&mut cex, MAX_CEX_LEN);
-                return Some(FalsificationHit {
-                    kind,
-                    line,
-                    col,
-                    cex,
-                });
             }
-            Err(_) => return None,
+        } else {
+            match interp.eval_expr(&ct.expr) {
+                Ok(v) if v.as_bool() == Some(true) => {}
+                _ => return None,
+            }
         }
     }
     match interp.eval_block_val_inner(&func.body, true) {

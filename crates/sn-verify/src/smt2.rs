@@ -6,8 +6,8 @@
 use crate::analyzer::{
     ObligationKind, ObligationStatus, analyze_function_with_summaries, build_module_summaries,
     build_path_expr, call_arg_mut_root, collect_expr_mutated, collect_mutated, eval_module_consts,
-    is_opaque_secret_fn, is_vacuous_requires_v1, match_arm_binding_ty, mut_ref_params,
-    path_is_mutated, stmts_contain_break, unwrap_ref_ty,
+    expr_contains_break, is_opaque_secret_fn, is_vacuous_requires_v1, match_arm_binding_ty,
+    mut_ref_params, path_is_mutated, stmts_contain_break, unwrap_ref_ty,
 };
 use crate::domain::expr_to_path;
 use crate::json_escape;
@@ -1035,20 +1035,23 @@ impl<'a> SmtEmitter<'a> {
             return;
         }
         let mut r_ctx = ctx.clone();
-        let coerced_ret = if let Some(re) = ret_expr
-            && let Some(ret_sort) = SmtSort::from_ir_ty(&self.func.ret_ty)
-            && let Some(rt) = self.encode_expr(&mut r_ctx, re)
-            && let Some(coerced) = coerce_term_to_sort(&rt, ret_sort)
-        {
-            Some((coerced, ret_sort))
-        } else {
-            None
-        };
-        r_ctx.remove_prefix("result");
-        if let Some((coerced, ret_sort)) = coerced_ret {
-            let sym = r_ctx.fresh_sym("result", ret_sort);
-            r_ctx.asserts.push(format!("(= {sym} {coerced})"));
-            r_ctx.ssa.insert("result".to_owned(), (sym, ret_sort));
+        if self.func.ret_ty != IrTy::Unit {
+            let coerced_ret = if let Some(re) = ret_expr
+                && let Some(ret_sort) = SmtSort::from_ir_ty(&self.func.ret_ty)
+                && let Some(rt) = self.encode_expr(&mut r_ctx, re)
+                && let Some(coerced) = coerce_term_to_sort(&rt, ret_sort)
+            {
+                Some((coerced, ret_sort))
+            } else {
+                None
+            };
+            r_ctx.remove_prefix("result");
+            r_ctx.shadowed_names.insert("result".to_owned());
+            if let Some((coerced, ret_sort)) = coerced_ret {
+                let sym = r_ctx.fresh_sym("result", ret_sort);
+                r_ctx.asserts.push(format!("(= {sym} {coerced})"));
+                r_ctx.ssa.insert("result".to_owned(), (sym, ret_sort));
+            }
         }
         for ct in &self.func.contracts {
             if ct.kind != ContractKind::Ensures {
@@ -1507,6 +1510,7 @@ impl<'a> SmtEmitter<'a> {
                     }
                     let _ = self.walk_stmts(body, &mut b_ctx, false);
                     if !stmts_contain_break(body)
+                        && !expr_contains_break(cond)
                         && let Some(c) = c_smt
                     {
                         ctx.asserts.push(format!("(not {c})"));

@@ -2543,3 +2543,90 @@ pub fn v2_vacuous_zero_obl(x: U64) -> U64 ! {} requires (x ^ 1) == x {
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_const_result_opaque_ret_and_while_cond_break_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+
+    let const_res_src = "\
+fn zero_fn(x: U64) -> U64 ! {} {
+    0
+}
+
+fn fail_gt3(n: U64) -> Result<U64, U32> ! {} {
+    if n < 4 {
+        return Ok(n)
+    }
+    Err(1)
+}
+
+pub fn v2_opaque_ret_const_result(x: U64) -> U64 ! {} ensures result == 1 {
+    zero_fn(x)
+}
+
+pub fn v2_try_err_const_result(n: U64) -> Result<U64, U32> ! {} ensures result == 1 {
+    let v = fail_gt3(n)?
+    Ok(v)
+}
+";
+    let mut const_res_mod = srx_sn::check_source_with_profile(
+        "v2_const_result.sn",
+        const_res_src,
+        srx_sn::ir::TargetProfile::default(),
+    )
+    .map_err(|d| format!("const_result check failed: {d:?}"))?;
+    const_res_mod.consts.push(srx_sn::ir::ConstIr {
+        is_pub: false,
+        name: "result".to_owned(),
+        ty: srx_sn::ir::IrTy::U64,
+        value: srx_sn::frontend::Expr::Int(1, srx_sn::frontend::Span::single(1, 1)),
+    });
+    let res_rep = sn_verify::verify_module_ir(&const_res_mod, &cfg);
+    for name in ["v2_opaque_ret_const_result", "v2_try_err_const_result"] {
+        let f = res_rep
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Unknown,
+            "expected {name} Unknown in V2 (const result must not hijack), got {f:#?}"
+        );
+    }
+
+    let misc_src = "\
+pub fn while_cond_break_v2_bad(x: U64, flag: Bool) -> U64 ! {} {
+    let v: U64 = x
+    for _k in 0..1 {
+        while (if flag { break } else { false }) || ((v & 1) == 0) {
+            v = 1
+        }
+        return 10 / (v & 1)
+    }
+    0
+}
+
+pub fn req_else_before_plain_v2_bad(x: U64, y: U64) -> U64 ! {} requires x > 0 else (10 / y) requires y > 0 {
+    x
+}
+";
+    let misc_rep = verify_source("v2_while_req_order.sn", misc_src, &cfg)
+        .map_err(|d| format!("misc check failed: {d:?}"))?;
+    for name in ["while_cond_break_v2_bad", "req_else_before_plain_v2_bad"] {
+        let f = misc_rep
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted in V2, got {f:#?}"
+        );
+    }
+    Ok(())
+}

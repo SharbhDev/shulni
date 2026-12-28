@@ -14,7 +14,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 101;
+const CASE_KIND_COUNT: usize = 107;
 
 const PRELUDE_FN_COUNT: usize = 23;
 const PRELUDE: &str = "\
@@ -407,6 +407,12 @@ enum CaseKind {
     BuggyBareRetEnsuresViolation,
     BuggyNarrowArgOkDiffOob,
     BuggyGuardMutByValEnsuresDiv,
+    BuggyRequiresElseBeforePlainDiv,
+    BuggyShadowConstUntypedIfDiv,
+    BuggyShadowConstSignednessDiv,
+    BuggyWhileCondBreakOrDiv,
+    BuggyIfMixedU8U64TruncDiv,
+    BuggyWhileCondBreakV2Div,
 }
 
 impl CaseKind {
@@ -478,6 +484,12 @@ impl CaseKind {
                 | Self::BuggyOneArmIfTailEnsures
                 | Self::BuggyOneArmIfSummaryDiv
                 | Self::BuggyAfterExprLetFallthroughEnsures
+                | Self::BuggyRequiresElseBeforePlainDiv
+                | Self::BuggyShadowConstUntypedIfDiv
+                | Self::BuggyShadowConstSignednessDiv
+                | Self::BuggyWhileCondBreakOrDiv
+                | Self::BuggyIfMixedU8U64TruncDiv
+                | Self::BuggyWhileCondBreakV2Div
                 | Self::BuggySmtReservedAndCollidingParamDiv
                 | Self::BuggyCallArgMutEnsuresDiv
                 | Self::BuggyCallArgMutOkDiffDiv
@@ -627,7 +639,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::EnsuresAddGuarded,
             )
         }
-        12 => match (idx / 16) % 18 {
+        12 => match (idx / 16) % 20 {
             0 => (
                 format!("pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} {{\n    a / b\n}}\n"),
                 CaseKind::BuggyDiv,
@@ -728,6 +740,18 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyBareRetSummaryDiv,
             ),
+            17 => (
+                format!(
+                    "pub fn {fn_name}(x: U64, y: U64) -> U64 ! {{}} requires x > 0 else (10 / y) requires y > 0 {{\n    x\n}}\n"
+                ),
+                CaseKind::BuggyRequiresElseBeforePlainDiv,
+            ),
+            18 => (
+                format!(
+                    "pub fn {fn_name}(x: I64, flag: Bool) -> I64 ! {{}} requires x < 0 {{\n    let CONST_U8_ONE = if flag {{ let t: I64 = x\n t }} else {{ let t: I64 = x\n t }}\n    let y = CONST_U8_ONE\n    100 / (y + 1)\n}}\n"
+                ),
+                CaseKind::BuggyShadowConstUntypedIfDiv,
+            ),
             _ => (
                 format!(
                     "pub fn {fn_name}(b: &mut BoxVal) -> U32 ! {{}} requires b.val > 0 {{\n    let _z = reset_box(b)\n    100 / b.val\n}}\n"
@@ -735,7 +759,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyForwardedMutParamDiv,
             ),
         },
-        13 => match (idx / 16) % 18 {
+        13 => match (idx / 16) % 20 {
             0 => (
                 format!(
                     "pub fn {fn_name}(x: U32, s: U32) -> U64 ! {{}} requires s < 40 {{\n    x << s\n}}\n"
@@ -836,6 +860,18 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyBareRetEnsuresViolation,
             ),
+            17 => (
+                format!(
+                    "pub fn {fn_name}(x: I64, flag: Bool) -> I64 ! {{}} requires x < 0 {{\n    let CONST_U8_ONE = if flag {{ let t: I64 = x\n t }} else {{ let t: I64 = x\n t }}\n    100 / (CONST_U8_ONE + 1)\n}}\n"
+                ),
+                CaseKind::BuggyShadowConstSignednessDiv,
+            ),
+            18 => (
+                format!(
+                    "pub fn {fn_name}(x: U64, flag: Bool) -> U64 ! {{}} {{\n    let v: U64 = x\n    for _k in 0..1 {{\n        while (if flag {{ break }} else {{ false }}) || (v == 0) {{\n            v = 1\n        }}\n        return 10 / v\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyWhileCondBreakOrDiv,
+            ),
             _ => (
                 format!(
                     "pub fn {fn_name}(n: U64) -> Result<U64, U32> ! {{}} ensures n < 4 {{\n    let v = fail_gt3(n)?\n    Ok(v)\n}}\n"
@@ -843,7 +879,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyTryErrEnsuresViolation,
             ),
         },
-        14 => match (idx / 16) % 18 {
+        14 => match (idx / 16) % 20 {
             0 => (
                 format!(
                     "pub fn {fn_name}(x: U16, s: U32) -> U64 ! {{}} requires s < 20 {{\n    x << s\n}}\n"
@@ -945,6 +981,18 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                     "pub fn {fn_name}(b: BoxVal) -> Result<U32, U32> ! {{}} requires b.val == 1 {{\n    let _r: U32 = guard_mut_by_val_err(b)?\n    Ok(10 / 0)\n}}\n"
                 ),
                 CaseKind::BuggyGuardMutByValEnsuresDiv,
+            ),
+            17 => (
+                format!(
+                    "pub fn {fn_name}(flag: Bool, a: U8, b: U64) -> U64 ! {{}} requires a > 0 requires b == 256 {{\n    let v = if flag {{ a }} else {{ b }}\n    100 / v\n}}\n"
+                ),
+                CaseKind::BuggyIfMixedU8U64TruncDiv,
+            ),
+            18 => (
+                format!(
+                    "pub fn {fn_name}(x: U64, flag: Bool) -> U64 ! {{}} {{\n    let v: U64 = x\n    for _k in 0..1 {{\n        while (if flag {{ break }} else {{ false }}) || ((v & 1) == 0) {{\n            v = 1\n        }}\n        return 10 / (v & 1)\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyWhileCondBreakV2Div,
             ),
             _ => (
                 format!(
@@ -1374,6 +1422,30 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                         solver_queries = solver_queries.saturating_add(1);
                         continue;
                     }
+                    if matches!(
+                        *kind,
+                        CaseKind::BuggyShadowConstUntypedIfDiv
+                            | CaseKind::BuggyShadowConstSignednessDiv
+                            | CaseKind::BuggyIfMixedU8U64TruncDiv
+                    ) {
+                        if let Some(answers) = queries_by_fn.get(fn_name)
+                            && !answers.is_empty()
+                            && answers.iter().all(|a| *a == SolverAnswer::Unsat)
+                        {
+                            return Err(format!(
+                                "SOUNDNESS BUG: live solver returned Unsat on all queries for buggy {fn_name}: {answers:?}"
+                            ));
+                        }
+                        if !queries_by_fn.contains_key(fn_name)
+                            && smt_report.skipped_unsupported_obligations == 0
+                        {
+                            return Err(format!(
+                                "batch {batch_idx}: expected skipped unsupported obligation for {fn_name}"
+                            ));
+                        }
+                        solver_checked_fns = solver_checked_fns.saturating_add(1);
+                        continue;
+                    }
                     let answers = queries_by_fn.get(fn_name).ok_or_else(|| {
                         format!("batch {batch_idx}: missing SMT queries for sampled {fn_name}")
                     })?;
@@ -1500,7 +1572,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 101);
+    debug_assert_eq!(CASE_KIND_COUNT, 107);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,

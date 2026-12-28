@@ -107,6 +107,7 @@ struct Analyzer<'a> {
     func: &'a FnIr,
     consts: BTreeMap<String, i128>,
     var_tys: BTreeMap<String, IrTy>,
+    active_locals: BTreeSet<String>,
     mutated_params: BTreeSet<String>,
     /// Names bound by `let`, `for`, or `match` arms anywhere in the function body.
     shadowed_params: BTreeSet<String>,
@@ -151,6 +152,7 @@ impl<'a> Analyzer<'a> {
             func,
             consts,
             var_tys: BTreeMap::new(),
+            active_locals: BTreeSet::new(),
             mutated_params,
             shadowed_params,
             mut_ref_params,
@@ -180,7 +182,7 @@ impl<'a> Analyzer<'a> {
         self.is_param_mutated(pname) || self.shadowed_params.contains(pname)
     }
 
-    fn init_env(&mut self) -> RelEnv {
+    fn init_base_env(&mut self) -> RelEnv {
         let mut env = RelEnv::default();
         for c in &self.module.consts {
             if let Some(iv) = Interval::from_ir_ty(&c.ty) {
@@ -188,48 +190,55 @@ impl<'a> Analyzer<'a> {
             }
         }
         for (pname, pty, _) in &self.func.params {
+            self.active_locals.insert(pname.clone());
             self.bind_ty_in_env(&mut env, pname, pty);
-        }
-        for ct in &self.func.contracts {
-            // Only plain `requires` (without `else <err>`) are assumed entry preconditions.
-            if ct.kind == ContractKind::Requires && ct.fallback.is_none() {
-                env.refine_cond(&ct.expr, true, &self.consts);
-            }
         }
         env
     }
 
-    fn eval_requires_else_guards(&mut self, mut env: RelEnv) -> RelEnv {
+    fn plain_requires_unreachable(&self, base_env: &RelEnv) -> bool {
+        let mut plain_env = base_env.clone();
+        for ct in &self.func.contracts {
+            // Only plain `requires` (without `else <err>`) determine entry vacuity.
+            if ct.kind == ContractKind::Requires && ct.fallback.is_none() {
+                plain_env.refine_cond(&ct.expr, true, &self.consts);
+            }
+        }
+        plain_env.unreachable
+    }
+
+    fn eval_requires_contracts(&mut self, mut env: RelEnv) -> RelEnv {
         for ct in &self.func.contracts {
             if ct.kind != ContractKind::Requires {
                 continue;
             }
-            let Some(fb) = &ct.fallback else {
-                continue;
-            };
             if env.unreachable {
                 break;
             }
-            let _ = self.eval_expr(&mut env, &ct.expr);
-            let mut cond_muts = BTreeSet::new();
-            collect_expr_mutated(&ct.expr, &self.mut_ref_params, &mut cond_muts);
-            let mut fail_env = env.clone();
-            if cond_muts.is_empty() {
-                fail_env.refine_cond(&ct.expr, false, &self.consts);
-            }
-            for m in &cond_muts {
-                self.rebind_mutated_prefix(&mut fail_env, m);
-            }
-            if !fail_env.unreachable {
-                let _ = self.eval_expr(&mut fail_env, fb);
-                // Per rfc-seam-contracts.md: `ensures` skips on guard failure.
-                self.record_return_val(&fail_env, fb);
-            }
-            if cond_muts.is_empty() {
+            if let Some(fb) = &ct.fallback {
+                let _ = self.eval_expr(&mut env, &ct.expr);
+                let mut cond_muts = BTreeSet::new();
+                collect_expr_mutated(&ct.expr, &self.mut_ref_params, &mut cond_muts);
+                let mut fail_env = env.clone();
+                if cond_muts.is_empty() {
+                    fail_env.refine_cond(&ct.expr, false, &self.consts);
+                }
+                for m in &cond_muts {
+                    self.rebind_mutated_prefix(&mut fail_env, m);
+                }
+                if !fail_env.unreachable {
+                    let _ = self.eval_expr(&mut fail_env, fb);
+                    // Per rfc-seam-contracts.md: `ensures` skips on guard failure.
+                    self.record_return_val(&fail_env, fb);
+                }
+                if cond_muts.is_empty() {
+                    env.refine_cond(&ct.expr, true, &self.consts);
+                }
+                for m in &cond_muts {
+                    self.rebind_mutated_prefix(&mut env, m);
+                }
+            } else {
                 env.refine_cond(&ct.expr, true, &self.consts);
-            }
-            for m in &cond_muts {
-                self.rebind_mutated_prefix(&mut env, m);
             }
         }
         env
@@ -863,16 +872,21 @@ impl<'a> Analyzer<'a> {
         }
         let ret_eval = ret_expr.map(|re| env.eval_interval(re, &self.consts));
         let mut r_env = env.clone();
-        r_env.clear_ty_bounds("result");
-        r_env.invalidate_var("result");
-        if let Some(ret_ty_iv) = Interval::from_ir_ty(&self.func.ret_ty) {
-            r_env.set_ty_bound("result", ret_ty_iv);
-        }
-        if let Some((iv, form)) = ret_eval {
-            match convert_to_ty(iv, &self.func.ret_ty) {
-                Some((conv_iv, true)) => r_env.set_var("result", conv_iv, form),
-                Some((conv_iv, false)) => r_env.set_var("result", conv_iv, None),
-                None => r_env.set_var("result", iv, form),
+        if self.func.ret_ty != IrTy::Unit {
+            r_env.clear_ty_bounds("result");
+            r_env.invalidate_var("result");
+            let ret_ty_iv = Interval::from_ir_ty(&self.func.ret_ty);
+            if let Some(iv) = ret_ty_iv {
+                r_env.set_ty_bound("result", iv);
+            }
+            if let Some((iv, form)) = ret_eval {
+                match convert_to_ty(iv, &self.func.ret_ty) {
+                    Some((conv_iv, true)) => r_env.set_var("result", conv_iv, form),
+                    Some((conv_iv, false)) => r_env.set_var("result", conv_iv, None),
+                    None => r_env.set_var("result", iv, form),
+                }
+            } else {
+                r_env.set_var("result", ret_ty_iv.unwrap_or_else(Interval::top), None);
             }
         }
         for ct in &self.func.contracts {
@@ -950,6 +964,7 @@ impl<'a> Analyzer<'a> {
         check_tail_return: bool,
     ) -> (RelEnv, bool) {
         let saved_var_tys = self.var_tys.clone();
+        let saved_active_locals = self.active_locals.clone();
         let mut block_lets: BTreeSet<String> = BTreeSet::new();
         let mut always_exits = false;
         for (idx, stmt) in stmts.iter().enumerate() {
@@ -1015,6 +1030,7 @@ impl<'a> Analyzer<'a> {
                             .as_ref()
                             .zip(resolved_ty.as_ref())
                             .is_some_and(|(src, dst)| ty_preserves_scalar(src, dst));
+                    self.active_locals.insert(name.clone());
                     env.set_var(name, iv, form);
                     if let Some(ref ir_ty) = resolved_ty
                         && Interval::from_ir_ty(ir_ty).is_none()
@@ -1258,7 +1274,11 @@ impl<'a> Analyzer<'a> {
                             {
                                 body_env.add_diff(var, &hs, -1);
                             }
+                            let was_active = self.active_locals.insert(var.clone());
                             let _ = self.eval_stmts(body, body_env, false);
+                            if !was_active {
+                                self.active_locals.remove(var);
+                            }
                             self.var_tys
                                 .retain(|k, _| k != var && !k.starts_with(&dot_prefix));
                             for (k, ty) in saved_tys {
@@ -1277,7 +1297,11 @@ impl<'a> Analyzer<'a> {
                             .retain(|k, _| k != var && !k.starts_with(&dot_prefix));
                         body_env.clear_ty_bounds(var);
                         body_env.set_var(var, Interval::top(), None);
+                        let was_active = self.active_locals.insert(var.clone());
                         let _ = self.eval_stmts(body, body_env, false);
+                        if !was_active {
+                            self.active_locals.remove(var);
+                        }
                         self.var_tys
                             .retain(|k, _| k != var && !k.starts_with(&dot_prefix));
                         for (k, ty) in saved_tys {
@@ -1348,7 +1372,10 @@ impl<'a> Analyzer<'a> {
                         self.rebind_mutated_prefix(&mut body_env, m);
                     }
                     let _ = self.eval_stmts(body, body_env, false);
-                    if !stmts_contain_break(body) && cond_muts.is_empty() {
+                    if !stmts_contain_break(body)
+                        && !expr_contains_break(cond)
+                        && cond_muts.is_empty()
+                    {
                         env.refine_cond(cond, false, &self.consts);
                     }
                     for m in &cond_muts {
@@ -1413,6 +1440,7 @@ impl<'a> Analyzer<'a> {
             }
         }
         self.var_tys = saved_var_tys;
+        self.active_locals = saved_active_locals;
         if !always_exits && !env.unreachable {
             for name in &block_lets {
                 env.clear_ty_bounds(name);
@@ -1627,7 +1655,11 @@ impl<'a> Analyzer<'a> {
                         } else {
                             arm_env.set_var(b, Interval::top(), None);
                         }
+                        let was_active = self.active_locals.insert(b.clone());
                         let _ = self.eval_expr(&mut arm_env, &arm.expr);
+                        if !was_active {
+                            self.active_locals.remove(b);
+                        }
                         self.var_tys
                             .retain(|k, _| k != b && !k.starts_with(&dot_prefix));
                         for (k, ty) in saved_tys {
@@ -1700,11 +1732,15 @@ impl<'a> Analyzer<'a> {
             Expr::Int(_, _) => Some(IrTy::U64),
             Expr::Bool(_, _) => Some(IrTy::Bool),
             Expr::Ident(n, _) => self.resolve_ty(expr).or_else(|| {
-                self.module
-                    .consts
-                    .iter()
-                    .find(|c| c.name == *n)
-                    .map(|c| c.ty.clone())
+                (!self.active_locals.contains(n))
+                    .then(|| {
+                        self.module
+                            .consts
+                            .iter()
+                            .find(|c| c.name == *n)
+                            .map(|c| c.ty.clone())
+                    })
+                    .flatten()
             }),
             Expr::Field { .. } => self.resolve_ty(expr),
             Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
@@ -2375,7 +2411,7 @@ pub(crate) fn stmts_contain_break(stmts: &[Stmt]) -> bool {
     })
 }
 
-fn expr_contains_break(expr: &Expr) -> bool {
+pub(crate) fn expr_contains_break(expr: &Expr) -> bool {
     match expr {
         Expr::Loop { .. } => false,
         Expr::If {
@@ -3066,7 +3102,8 @@ pub(crate) fn is_opaque_secret_fn(module: &ModuleIr, func: &FnIr) -> bool {
 pub(crate) fn is_vacuous_requires_v1(module: &ModuleIr, func: &FnIr) -> bool {
     let empty = BTreeMap::new();
     let mut analyzer = Analyzer::new(module, func, &empty);
-    analyzer.init_env().unreachable
+    let base_env = analyzer.init_base_env();
+    analyzer.plain_requires_unreachable(&base_env)
 }
 
 fn build_summaries_pass(
@@ -3082,11 +3119,11 @@ fn build_summaries_pass(
             continue;
         }
         let mut analyzer = Analyzer::new(module, func, prev);
-        let init_env = analyzer.init_env();
-        if init_env.unreachable {
+        let base_env = analyzer.init_base_env();
+        if analyzer.plain_requires_unreachable(&base_env) {
             continue;
         }
-        let body_env = analyzer.eval_requires_else_guards(init_env);
+        let body_env = analyzer.eval_requires_contracts(base_env);
         let (end_env, always_exits) = analyzer.eval_stmts(&func.body, body_env, true);
         analyzer.finish_body(&end_env, always_exits);
 
@@ -3215,8 +3252,8 @@ pub(crate) fn analyze_function_with_summaries(
     }
 
     let mut analyzer = Analyzer::new(module, func, &summaries.0);
-    let init_env = analyzer.init_env();
-    if init_env.unreachable {
+    let base_env = analyzer.init_base_env();
+    if analyzer.plain_requires_unreachable(&base_env) {
         let (line, col) = func
             .contracts
             .iter()
@@ -3239,7 +3276,7 @@ pub(crate) fn analyze_function_with_summaries(
             }],
         };
     }
-    let body_env = analyzer.eval_requires_else_guards(init_env);
+    let body_env = analyzer.eval_requires_contracts(base_env);
     let (end_env, always_exits) = analyzer.eval_stmts(&func.body, body_env, true);
     analyzer.finish_body(&end_env, always_exits);
 

@@ -2245,8 +2245,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.25");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.22");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.26");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.23");
 
     let src = "\
 @trusted_extern
@@ -3550,5 +3550,154 @@ pub fn bare_ret_ensures_zero_ok(flag: Bool) -> U64 ! {} ensures result == 0 {
             "expected {name} Proved, got {f:#?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn v1_contract_order_const_shadow_result_const_while_cond_break_and_if_trunc_soundness()
+-> Result<(), String> {
+    let src = "\
+const C: U8 = 5
+
+pub fn req_else_before_plain_bad(x: U64, y: U64) -> U64 ! {} requires x > 0 else (10 / y) requires y > 0 {
+    x
+}
+
+pub fn req_else_err_before_plain_not_proved(x: U64, y: U64) -> Result<U64, U64> ! {} requires x > 0 else Err(10 / y) requires y > 0 {
+    Ok(x)
+}
+
+pub fn plain_before_req_else_ok(x: U64, y: U64) -> Result<U64, U64> ! {} requires y > 0 requires x > 0 else Err(10 / y) {
+    Ok(x)
+}
+
+pub fn shadow_const_untyped_if_bad(x: I64, flag: Bool) -> I64 ! {} requires x < 0 {
+    let C = if flag {
+        let t: I64 = x
+        t
+    } else {
+        let t: I64 = x
+        t
+    }
+    let y = C
+    100 / (y + 1)
+}
+
+pub fn shadow_const_signedness_bad(x: I64, flag: Bool) -> I64 ! {} requires x < 0 {
+    let C = if flag {
+        let t: I64 = x
+        t
+    } else {
+        let t: I64 = x
+        t
+    }
+    100 / (C + 1)
+}
+
+pub fn while_cond_break_or_bad(x: U64, flag: Bool) -> U64 ! {} {
+    let v: U64 = x
+    for _k in 0..1 {
+        while (if flag { break } else { false }) || (v == 0) {
+            v = 1
+        }
+        return 10 / v
+    }
+    0
+}
+
+pub fn if_mixed_u8_u64_trunc_bad(flag: Bool, a: U8, b: U64) -> U64 ! {} requires a > 0 requires b == 256 {
+    let v = if flag { a } else { b }
+    100 / v
+}
+
+pub fn if_mixed_u8_u64_no_phantom_256(flag: Bool, a: U8, b: U64) -> U64 ! {} requires a == 1 requires b == 256 {
+    let v = if flag { a } else { b }
+    100 / (v - 256)
+}
+";
+    let rep = verify_source(
+        "contract_order_shadow_v126.sn",
+        src,
+        &VerifyConfig::default(),
+    )
+    .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "req_else_before_plain_bad",
+        "shadow_const_untyped_if_bad",
+        "shadow_const_signedness_bad",
+        "while_cond_break_or_bad",
+        "if_mixed_u8_u64_trunc_bad",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted, got {f:#?}"
+        );
+    }
+
+    let err_order = rep
+        .find_fn("req_else_err_before_plain_not_proved")
+        .ok_or("missing req_else_err_before_plain_not_proved")?;
+    assert_ne!(
+        err_order.verdict,
+        VerifyVerdict::Proved,
+        "expected req_else_err_before_plain_not_proved not Proved, got {err_order:#?}"
+    );
+
+    let ok_order = rep
+        .find_fn("plain_before_req_else_ok")
+        .ok_or("missing plain_before_req_else_ok")?;
+    assert_eq!(
+        ok_order.verdict,
+        VerifyVerdict::Proved,
+        "expected plain_before_req_else_ok Proved, got {ok_order:#?}"
+    );
+
+    let no_phantom = rep
+        .find_fn("if_mixed_u8_u64_no_phantom_256")
+        .ok_or("missing if_mixed_u8_u64_no_phantom_256")?;
+    assert_ne!(
+        no_phantom.verdict,
+        VerifyVerdict::Refuted,
+        "expected if_mixed_u8_u64_no_phantom_256 not Refuted after U8 coercion, got {no_phantom:#?}"
+    );
+
+    let res_src = "\
+fn fail_gt3(n: U64) -> Result<U64, U32> ! {} {
+    if n < 4 {
+        return Ok(n)
+    }
+    Err(1)
+}
+
+pub fn opaque_try_ensures(n: U64) -> Result<U64, U32> ! {} ensures result == 1 {
+    let v = fail_gt3(n)?
+    Ok(v)
+}
+";
+    let mut res_mod = srx_sn::check_source_with_profile(
+        "const_result_v126.sn",
+        res_src,
+        srx_sn::ir::TargetProfile::default(),
+    )
+    .map_err(|d| format!("const_result check failed: {d:?}"))?;
+    res_mod.consts.push(srx_sn::ir::ConstIr {
+        is_pub: false,
+        name: "result".to_owned(),
+        ty: srx_sn::ir::IrTy::U64,
+        value: srx_sn::frontend::Expr::Int(1, srx_sn::frontend::Span::single(1, 1)),
+    });
+    let res_rep = sn_verify::verify_module_ir(&res_mod, &VerifyConfig::default());
+
+    let opq = res_rep
+        .find_fn("opaque_try_ensures")
+        .ok_or("missing opaque_try_ensures")?;
+    assert_eq!(
+        opq.verdict,
+        VerifyVerdict::Unknown,
+        "expected opaque_try_ensures Unknown (const result must not hijack), got {opq:#?}"
+    );
     Ok(())
 }

@@ -865,6 +865,8 @@ impl RelEnv {
             Expr::Ident(n, _) => {
                 if let Some(b) = self.ty_bounds.get(n) {
                     Some(b.lo < 0)
+                } else if self.vars.contains_key(n) {
+                    None
                 } else if let Some(b) = self.const_ty_bounds.get(n) {
                     Some(b.lo < 0)
                 } else {
