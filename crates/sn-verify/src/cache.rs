@@ -1,7 +1,7 @@
 //! Opt-in SHA-256 content-addressed provenance cache for `sn-verify`.
 
-use srx_sn::inspect::scrub_secret_text;
-use srx_sn::sha256::sha256_hex;
+use crate::scrub::scrub_secret_text;
+use crate::sha256::sha256_hex;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};

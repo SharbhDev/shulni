@@ -8,6 +8,8 @@ pub mod cvc5;
 pub mod domain;
 pub mod falsify;
 pub mod report;
+pub mod scrub;
+pub mod sha256;
 pub mod smt2;
 pub mod soundness;
 
@@ -130,7 +132,7 @@ pub(crate) const fn unix_o_nonblock() -> i32 {
 }
 
 use srx_sn::frontend::Diagnostic;
-use srx_sn::inspect::scrub_secret_text;
+use crate::scrub::scrub_secret_text;
 use srx_sn::ir::{ModuleIr, TargetProfile};
 use std::fs::{self, OpenOptions};
 use std::io::Read;

@@ -1,7 +1,7 @@
 //! Deterministic bounded concrete falsifier for `Verify Lane V1`.
 
 use srx_sn::frontend::{AssignOp, BinOp, Expr, Stmt, UnOp};
-use srx_sn::inspect::scrub_secret_text;
+use crate::scrub::scrub_secret_text;
 use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr};
 use std::collections::BTreeMap;
 

@@ -1,0 +1,148 @@
+//! Local `K-INV-12` secret detector and redactor decoupled from `srx-sn` (`ADR-0009`).
+
+const SECRET_DIAGNOSTIC_PREFIXES: &[&str] = &[
+    "SRX-PQC-SK1:",
+    "SRX-PQC-WRAP1:",
+    "SRX-SECRET:",
+    "AKIA",
+    "ASIA",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghu_",
+    "ghr_",
+    "github_pat_",
+    "sk-ant-",
+    "sk-proj-",
+    "xoxb-",
+    "xoxp-",
+    "xoxa-",
+    "xoxs-",
+    "sk_live_",
+    "rk_live_",
+    "-----BEGIN ",
+    "Bearer ",
+];
+
+const fn is_disallowed_invisible(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn redact_secret_spans(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut next_match: Vec<Option<usize>> = SECRET_DIAGNOSTIC_PREFIXES
+        .iter()
+        .map(|prefix| raw.find(prefix))
+        .collect();
+    let mut cursor = 0usize;
+    while cursor < raw.len() {
+        let rest = &raw[cursor..];
+        let mut earliest: Option<(usize, &str)> = None;
+        for (slot, prefix) in next_match.iter_mut().zip(SECRET_DIAGNOSTIC_PREFIXES) {
+            if let Some(pos) = *slot
+                && pos < cursor
+            {
+                *slot = rest.find(prefix).map(|rel| cursor + rel);
+            }
+            if let Some(pos) = *slot {
+                match earliest {
+                    None => earliest = Some((pos, prefix)),
+                    Some((best, _)) if pos < best => earliest = Some((pos, prefix)),
+                    _ => {}
+                }
+            }
+        }
+        let Some((abs_start, prefix)) = earliest else {
+            out.push_str(rest);
+            break;
+        };
+        let rel_start = abs_start - cursor;
+        out.push_str(&rest[..rel_start]);
+        let after_prefix = &rest[rel_start + prefix.len()..];
+        let span_end_rel = if prefix == "-----BEGIN " {
+            if let Some(end_marker) = after_prefix.find("-----END ") {
+                let tail = &after_prefix[end_marker + "-----END ".len()..];
+                if let Some(close_dashes) = tail.find("-----") {
+                    rel_start
+                        + prefix.len()
+                        + end_marker
+                        + "-----END ".len()
+                        + close_dashes
+                        + "-----".len()
+                } else {
+                    rest.len()
+                }
+            } else {
+                rest.len()
+            }
+        } else {
+            let stop = after_prefix
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '\'' | '"' | ',' | ';' | ')' | ']' | '}')
+                })
+                .unwrap_or(after_prefix.len());
+            rel_start + prefix.len() + stop
+        };
+        out.push_str("[REDACTED:K-INV-12]");
+        cursor += span_end_rel;
+    }
+    out
+}
+
+/// Scrubs direct and invisible-char-split `K-INV-12` secret spans from diagnostic text.
+pub fn scrub_secret_text(raw: &str) -> String {
+    let direct = redact_secret_spans(raw);
+    if direct.chars().any(is_disallowed_invisible) {
+        let stripped: String = direct
+            .chars()
+            .filter(|&c| !is_disallowed_invisible(c))
+            .collect();
+        let redacted_stripped = redact_secret_spans(&stripped);
+        if redacted_stripped != stripped {
+            return redacted_stripped;
+        }
+    }
+    direct
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scrub_secret_text;
+
+    #[test]
+    fn scrubs_direct_and_invisible_split_canaries() {
+        assert_eq!(
+            scrub_secret_text("err SRX-PQC-SK1:canary99 done"),
+            "err [REDACTED:K-INV-12] done"
+        );
+        assert_eq!(
+            scrub_secret_text("tok=ghp_\u{3164}1234567890abcdef"),
+            "tok=[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_secret_text("tok=sk_\u{180E}live_secret"),
+            "tok=[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_secret_text("hdr=Bearer abc.def.ghi"),
+            "hdr=[REDACTED:K-INV-12]"
+        );
+        assert_eq!(scrub_secret_text("plain safe text"), "plain safe text");
+    }
+}

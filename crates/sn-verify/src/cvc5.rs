@@ -10,7 +10,7 @@ use crate::analyzer::{
 };
 use crate::falsify;
 use crate::smt2::{emit_function_smt2, emit_requires_sat_smt2};
-use srx_sn::inspect::scrub_secret_text;
+use crate::scrub::scrub_secret_text;
 use srx_sn::ir::{ContractKind, FnIr, ModuleIr};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};

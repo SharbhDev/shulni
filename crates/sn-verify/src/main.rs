@@ -5,7 +5,7 @@ use sn_verify::{
     emit_package_smt2, emit_source_smt2, read_regular_sn_file, run_differential_soundness,
     soundness, to_sarif_multi, verify_package, verify_source, write_smt2_report,
 };
-use srx_sn::inspect::scrub_secret_text;
+use sn_verify::scrub::scrub_secret_text;
 use std::env;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ fn parse_lane(raw: &str) -> Option<VerifyLane> {
     }
 }
 
-/// Worker thread stack matching `srx_sn::frontend::MAX_TREE_DEPTH` (512) and
+/// Worker thread stack matching `srx-sn`'s `MAX_TREE_DEPTH` (512) and
 /// `crates/srx-sn/src/main.rs` so deep valid `.sn` ASTs do not overflow the default main stack.
 const MAIN_STACK_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CLI_ARGS: usize = 256;
