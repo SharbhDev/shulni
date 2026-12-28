@@ -1,6 +1,7 @@
 //! Harness-side `edit-CAS` YAML sidecars, locked `K <= 4` byte-span patching, and scrubbed JSONL.
 
 use crate::CompileConfig;
+use crate::backend_common;
 use crate::frontend::{self, Diagnostic, FixKind, Span};
 use crate::inspect;
 use crate::ir::ModuleIr;
@@ -19,44 +20,26 @@ const MAX_SOURCE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CACHE_SCAN_DEPTH: usize = 16;
 const MAX_CACHE_SCAN_ENTRIES: usize = 16_384;
 
-fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err(format!(
-                    "Directory '{}' must be a regular non-symlink directory",
-                    dir.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Failed inspecting '{}': {e}", dir.display())),
+fn check_parent_dir_nofollow(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        backend_common::reject_symlink_dir(parent)?;
     }
-}
-
-fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                return Err(format!(
-                    "Path '{}' must be a regular non-symlink file",
-                    path.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Failed inspecting '{}': {e}", path.display())),
-    }
+    Ok(())
 }
 
 fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    check_parent_dir_nofollow(path)?;
     let meta = fs::symlink_metadata(path)
         .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(format!(
             "Path '{}' must be a regular non-symlink file",
+            path.display()
+        ));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "File '{}' exceeds {max_bytes} byte limit",
             path.display()
         ));
     }
@@ -75,6 +58,16 @@ fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("Failed stating '{}': {e}", path.display()))?;
     if !fmeta.file_type().is_file() {
         return Err(format!("Path '{}' is not a regular file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != fmeta.dev() || meta.ino() != fmeta.ino() {
+            return Err(format!(
+                "Path '{}' changed identity while opening",
+                path.display()
+            ));
+        }
     }
     if fmeta.len() > max_bytes {
         return Err(format!(
@@ -257,41 +250,160 @@ pub fn build_sidecar(module: &ModuleIr, epoch: u64) -> Sidecar {
 pub fn render_sidecar_yaml(sidecar: &Sidecar) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "schema_version: {}", sidecar.schema_version);
-    let _ = writeln!(out, "hash_alg: \"{}\"", sidecar.hash_alg);
+    let _ = writeln!(
+        out,
+        "hash_alg: \"{}\"",
+        inspect::json_escape(&sidecar.hash_alg)
+    );
     let _ = writeln!(out, "prompt_epoch: {}", sidecar.prompt_epoch);
-    let _ = writeln!(out, "file_path: \"{}\"", sidecar.file_path);
-    let _ = writeln!(out, "file_hash: \"{}\"", sidecar.file_hash);
-    let _ = writeln!(out, "extern_attrs_hash: \"{}\"", sidecar.extern_attrs_hash);
+    let _ = writeln!(
+        out,
+        "file_path: \"{}\"",
+        inspect::json_escape(&sidecar.file_path)
+    );
+    let _ = writeln!(
+        out,
+        "file_hash: \"{}\"",
+        inspect::json_escape(&sidecar.file_hash)
+    );
+    let _ = writeln!(
+        out,
+        "extern_attrs_hash: \"{}\"",
+        inspect::json_escape(&sidecar.extern_attrs_hash)
+    );
     let _ = writeln!(out, "functions:");
     for f in &sidecar.functions {
-        let _ = writeln!(out, "  - handle: \"{}\"", f.handle);
-        let _ = writeln!(out, "    name: \"{}\"", f.name);
+        let _ = writeln!(out, "  - handle: \"{}\"", inspect::json_escape(&f.handle));
+        let _ = writeln!(out, "    name: \"{}\"", inspect::json_escape(&f.name));
         let _ = writeln!(
             out,
             "    span: {{ start_line: {}, end_line: {}, start_byte: {}, end_byte: {} }}",
             f.start_line, f.end_line, f.start_byte, f.end_byte
         );
-        let _ = writeln!(out, "    body_hash: \"{}\"", f.body_hash);
-        let _ = writeln!(out, "    sig_hash: \"{}\"", f.sig_hash);
-        let _ = writeln!(out, "    contract_hash: \"{}\"", f.contract_hash);
-        let _ = writeln!(out, "    dep_env_hash: \"{}\"", f.dep_env_hash);
+        let _ = writeln!(
+            out,
+            "    body_hash: \"{}\"",
+            inspect::json_escape(&f.body_hash)
+        );
+        let _ = writeln!(
+            out,
+            "    sig_hash: \"{}\"",
+            inspect::json_escape(&f.sig_hash)
+        );
+        let _ = writeln!(
+            out,
+            "    contract_hash: \"{}\"",
+            inspect::json_escape(&f.contract_hash)
+        );
+        let _ = writeln!(
+            out,
+            "    dep_env_hash: \"{}\"",
+            inspect::json_escape(&f.dep_env_hash)
+        );
         let _ = writeln!(
             out,
             "    inferred_effect_hash: \"{}\"",
-            f.inferred_effect_hash
+            inspect::json_escape(&f.inferred_effect_hash)
         );
         let _ = writeln!(out, "    inferred_frame_bytes: {}", f.inferred_frame_bytes);
     }
     out
 }
 
-fn unquote_yaml(raw: &str) -> String {
-    let t = raw.trim();
-    if let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        inner.to_owned()
-    } else {
-        t.to_owned()
+fn decode_hex_u16(bytes: &[u8], pos: &mut usize) -> Result<u16, String> {
+    let end = pos
+        .checked_add(4)
+        .ok_or_else(|| "Truncated \\uXXXX escape in sidecar YAML.".to_owned())?;
+    let slice = bytes
+        .get(*pos..end)
+        .ok_or_else(|| "Truncated \\uXXXX escape in sidecar YAML.".to_owned())?;
+    let mut val = 0u16;
+    for &b in slice {
+        let digit = match b {
+            b'0'..=b'9' => u16::from(b - b'0'),
+            b'a'..=b'f' => u16::from(b - b'a' + 10),
+            b'A'..=b'F' => u16::from(b - b'A' + 10),
+            _ => return Err("Invalid hex digit in \\uXXXX escape in sidecar YAML.".to_owned()),
+        };
+        val = (val << 4) | digit;
     }
+    *pos = end;
+    Ok(val)
+}
+
+fn decode_unicode_escape(bytes: &[u8], pos: &mut usize) -> Result<char, String> {
+    let first = decode_hex_u16(bytes, pos)?;
+    if (0xD800..=0xDBFF).contains(&first) {
+        let next_end = pos
+            .checked_add(2)
+            .ok_or_else(|| "Missing low UTF-16 surrogate in sidecar YAML.".to_owned())?;
+        if bytes.get(*pos..next_end) != Some(b"\\u") {
+            return Err("Missing low UTF-16 surrogate in sidecar YAML.".to_owned());
+        }
+        *pos = next_end;
+        let second = decode_hex_u16(bytes, pos)?;
+        if !(0xDC00..=0xDFFF).contains(&second) {
+            return Err("Invalid low UTF-16 surrogate in sidecar YAML.".to_owned());
+        }
+        char::decode_utf16([first, second])
+            .next()
+            .ok_or_else(|| "Invalid UTF-16 surrogate pair in sidecar YAML.".to_owned())?
+            .map_err(|_| "Invalid UTF-16 surrogate pair in sidecar YAML.".to_owned())
+    } else if (0xDC00..=0xDFFF).contains(&first) {
+        Err("Unpaired low UTF-16 surrogate in sidecar YAML.".to_owned())
+    } else {
+        char::from_u32(u32::from(first))
+            .ok_or_else(|| "Invalid Unicode scalar in sidecar YAML.".to_owned())
+    }
+}
+
+fn unquote_yaml(raw: &str) -> Result<String, String> {
+    let t = raw.trim();
+    if !t.starts_with('"') {
+        return Ok(t.to_owned());
+    }
+    let bytes = t.as_bytes();
+    if bytes.len() < 2 || bytes[bytes.len() - 1] != b'"' {
+        return Err(format!("Unterminated quoted YAML string '{t}'."));
+    }
+    let mut out = Vec::new();
+    let mut pos = 1usize;
+    let end = bytes.len() - 1;
+    while pos < end {
+        let b = bytes[pos];
+        pos += 1;
+        match b {
+            b'"' => return Err(format!("Unescaped quote in YAML string '{t}'.")),
+            b'\\' => {
+                if pos >= end {
+                    return Err(format!("Truncated escape in YAML string '{t}'."));
+                }
+                let esc = bytes[pos];
+                pos += 1;
+                match esc {
+                    b'"' => out.push(b'"'),
+                    b'\\' => out.push(b'\\'),
+                    b'/' => out.push(b'/'),
+                    b'b' => out.push(0x08),
+                    b'f' => out.push(0x0C),
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    b'u' => {
+                        let ch = decode_unicode_escape(&bytes[..end], &mut pos)?;
+                        let mut buf = [0u8; 4];
+                        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                    }
+                    _ => return Err(format!("Unknown escape in YAML string '{t}'.")),
+                }
+            }
+            0x00..=0x1F => {
+                return Err(format!("Unescaped control byte in YAML string '{t}'."));
+            }
+            _ => out.push(b),
+        }
+    }
+    String::from_utf8(out).map_err(|_| format!("Invalid UTF-8 in YAML string '{t}'."))
 }
 
 fn parse_span_inline(raw: &str) -> Result<(usize, usize, usize, usize), String> {
@@ -305,18 +417,42 @@ fn parse_span_inline(raw: &str) -> Result<(usize, usize, usize, usize), String> 
     let mut start_byte = None;
     let mut end_byte = None;
     for part in inner.split(',') {
-        let Some((k, v)) = part.split_once(':') else {
+        let part = part.trim();
+        if part.is_empty() {
             continue;
+        }
+        let Some((k, v)) = part.split_once(':') else {
+            return Err(format!("Malformed span entry '{part}'."));
         };
         let parsed = v
             .trim()
             .parse::<usize>()
             .map_err(|e| format!("Invalid span integer '{}': {e}", v.trim()))?;
         match k.trim() {
-            "start_line" => start_line = Some(parsed),
-            "end_line" => end_line = Some(parsed),
-            "start_byte" => start_byte = Some(parsed),
-            "end_byte" => end_byte = Some(parsed),
+            "start_line" => {
+                if start_line.is_some() {
+                    return Err("Duplicate span.start_line.".to_owned());
+                }
+                start_line = Some(parsed);
+            }
+            "end_line" => {
+                if end_line.is_some() {
+                    return Err("Duplicate span.end_line.".to_owned());
+                }
+                end_line = Some(parsed);
+            }
+            "start_byte" => {
+                if start_byte.is_some() {
+                    return Err("Duplicate span.start_byte.".to_owned());
+                }
+                start_byte = Some(parsed);
+            }
+            "end_byte" => {
+                if end_byte.is_some() {
+                    return Err("Duplicate span.end_byte.".to_owned());
+                }
+                end_byte = Some(parsed);
+            }
             other => return Err(format!("Unknown span field '{other}'.")),
         }
     }
@@ -328,6 +464,59 @@ fn parse_span_inline(raw: &str) -> Result<(usize, usize, usize, usize), String> 
     ))
 }
 
+#[derive(Default)]
+struct FnLeaseBuilder {
+    handle: String,
+    name: Option<String>,
+    span: Option<(usize, usize, usize, usize)>,
+    body_hash: Option<String>,
+    sig_hash: Option<String>,
+    contract_hash: Option<String>,
+    dep_env_hash: Option<String>,
+    inferred_effect_hash: Option<String>,
+    inferred_frame_bytes: Option<usize>,
+}
+
+impl FnLeaseBuilder {
+    fn build(self) -> Result<FunctionLease, String> {
+        let h = self.handle;
+        if h.is_empty() {
+            return Err("Function lease missing handle.".to_owned());
+        }
+        let (start_line, end_line, start_byte, end_byte) = self
+            .span
+            .ok_or_else(|| format!("Function lease '{h}' missing span."))?;
+        Ok(FunctionLease {
+            name: self
+                .name
+                .ok_or_else(|| format!("Function lease '{h}' missing name."))?,
+            start_line,
+            end_line,
+            start_byte,
+            end_byte,
+            body_hash: self
+                .body_hash
+                .ok_or_else(|| format!("Function lease '{h}' missing body_hash."))?,
+            sig_hash: self
+                .sig_hash
+                .ok_or_else(|| format!("Function lease '{h}' missing sig_hash."))?,
+            contract_hash: self
+                .contract_hash
+                .ok_or_else(|| format!("Function lease '{h}' missing contract_hash."))?,
+            dep_env_hash: self
+                .dep_env_hash
+                .ok_or_else(|| format!("Function lease '{h}' missing dep_env_hash."))?,
+            inferred_effect_hash: self
+                .inferred_effect_hash
+                .ok_or_else(|| format!("Function lease '{h}' missing inferred_effect_hash."))?,
+            inferred_frame_bytes: self
+                .inferred_frame_bytes
+                .ok_or_else(|| format!("Function lease '{h}' missing inferred_frame_bytes."))?,
+            handle: h,
+        })
+    }
+}
+
 /// Parses canonical v3 sidecar YAML and fails closed on old or unknown schema versions.
 pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
     let mut schema_version: Option<u32> = None;
@@ -336,8 +525,9 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
     let mut file_path: Option<String> = None;
     let mut file_hash: Option<String> = None;
     let mut extern_attrs_hash: Option<String> = None;
+    let mut seen_handles: BTreeSet<String> = BTreeSet::new();
     let mut functions: Vec<FunctionLease> = Vec::new();
-    let mut current: Option<FunctionLease> = None;
+    let mut current: Option<FnLeaseBuilder> = None;
 
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -346,21 +536,18 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
         }
         if let Some(after_dash) = trimmed.strip_prefix("- handle:") {
             if let Some(prev) = current.take() {
-                functions.push(prev);
+                functions.push(prev.build()?);
             }
-            current = Some(FunctionLease {
-                handle: unquote_yaml(after_dash),
-                name: String::new(),
-                start_line: 0,
-                end_line: 0,
-                start_byte: 0,
-                end_byte: 0,
-                body_hash: String::new(),
-                sig_hash: String::new(),
-                contract_hash: String::new(),
-                dep_env_hash: String::new(),
-                inferred_effect_hash: String::new(),
-                inferred_frame_bytes: 0,
+            let handle = unquote_yaml(after_dash)?;
+            if handle.is_empty() {
+                return Err("Empty function lease handle.".to_owned());
+            }
+            if !seen_handles.insert(handle.clone()) {
+                return Err(format!("Duplicate function lease handle '{handle}'."));
+            }
+            current = Some(FnLeaseBuilder {
+                handle,
+                ..FnLeaseBuilder::default()
             });
             continue;
         }
@@ -371,50 +558,115 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
         let val = val.trim();
         if let Some(func) = current.as_mut() {
             match key {
-                "name" => func.name = unquote_yaml(val),
-                "span" => {
-                    let (sl, el, sb, eb) = parse_span_inline(val)?;
-                    func.start_line = sl;
-                    func.end_line = el;
-                    func.start_byte = sb;
-                    func.end_byte = eb;
+                "name" => {
+                    if func.name.is_some() {
+                        return Err(format!("Duplicate name for '{}'.", func.handle));
+                    }
+                    func.name = Some(unquote_yaml(val)?);
                 }
-                "body_hash" => func.body_hash = unquote_yaml(val),
-                "sig_hash" => func.sig_hash = unquote_yaml(val),
-                "contract_hash" => func.contract_hash = unquote_yaml(val),
-                "dep_env_hash" => func.dep_env_hash = unquote_yaml(val),
-                "inferred_effect_hash" => func.inferred_effect_hash = unquote_yaml(val),
+                "span" => {
+                    if func.span.is_some() {
+                        return Err(format!("Duplicate span for '{}'.", func.handle));
+                    }
+                    func.span = Some(parse_span_inline(val)?);
+                }
+                "body_hash" => {
+                    if func.body_hash.is_some() {
+                        return Err(format!("Duplicate body_hash for '{}'.", func.handle));
+                    }
+                    func.body_hash = Some(unquote_yaml(val)?);
+                }
+                "sig_hash" => {
+                    if func.sig_hash.is_some() {
+                        return Err(format!("Duplicate sig_hash for '{}'.", func.handle));
+                    }
+                    func.sig_hash = Some(unquote_yaml(val)?);
+                }
+                "contract_hash" => {
+                    if func.contract_hash.is_some() {
+                        return Err(format!("Duplicate contract_hash for '{}'.", func.handle));
+                    }
+                    func.contract_hash = Some(unquote_yaml(val)?);
+                }
+                "dep_env_hash" => {
+                    if func.dep_env_hash.is_some() {
+                        return Err(format!("Duplicate dep_env_hash for '{}'.", func.handle));
+                    }
+                    func.dep_env_hash = Some(unquote_yaml(val)?);
+                }
+                "inferred_effect_hash" => {
+                    if func.inferred_effect_hash.is_some() {
+                        return Err(format!(
+                            "Duplicate inferred_effect_hash for '{}'.",
+                            func.handle
+                        ));
+                    }
+                    func.inferred_effect_hash = Some(unquote_yaml(val)?);
+                }
                 "inferred_frame_bytes" => {
-                    func.inferred_frame_bytes = val
-                        .parse::<usize>()
-                        .map_err(|e| format!("Invalid inferred_frame_bytes '{val}': {e}"))?;
+                    if func.inferred_frame_bytes.is_some() {
+                        return Err(format!(
+                            "Duplicate inferred_frame_bytes for '{}'.",
+                            func.handle
+                        ));
+                    }
+                    func.inferred_frame_bytes = Some(
+                        val.parse::<usize>()
+                            .map_err(|e| format!("Invalid inferred_frame_bytes '{val}': {e}"))?,
+                    );
                 }
                 other => return Err(format!("Unknown function lease field '{other}'.")),
             }
         } else {
             match key {
                 "schema_version" => {
+                    if schema_version.is_some() {
+                        return Err("Duplicate sidecar field 'schema_version'.".to_owned());
+                    }
                     schema_version = Some(
                         val.parse::<u32>()
                             .map_err(|e| format!("Invalid schema_version '{val}': {e}"))?,
                     );
                 }
-                "hash_alg" => hash_alg = Some(unquote_yaml(val)),
+                "hash_alg" => {
+                    if hash_alg.is_some() {
+                        return Err("Duplicate sidecar field 'hash_alg'.".to_owned());
+                    }
+                    hash_alg = Some(unquote_yaml(val)?);
+                }
                 "prompt_epoch" => {
+                    if prompt_epoch.is_some() {
+                        return Err("Duplicate sidecar field 'prompt_epoch'.".to_owned());
+                    }
                     prompt_epoch = Some(
                         val.parse::<u64>()
                             .map_err(|e| format!("Invalid prompt_epoch '{val}': {e}"))?,
                     );
                 }
-                "file_path" => file_path = Some(unquote_yaml(val)),
-                "file_hash" => file_hash = Some(unquote_yaml(val)),
-                "extern_attrs_hash" => extern_attrs_hash = Some(unquote_yaml(val)),
+                "file_path" => {
+                    if file_path.is_some() {
+                        return Err("Duplicate sidecar field 'file_path'.".to_owned());
+                    }
+                    file_path = Some(unquote_yaml(val)?);
+                }
+                "file_hash" => {
+                    if file_hash.is_some() {
+                        return Err("Duplicate sidecar field 'file_hash'.".to_owned());
+                    }
+                    file_hash = Some(unquote_yaml(val)?);
+                }
+                "extern_attrs_hash" => {
+                    if extern_attrs_hash.is_some() {
+                        return Err("Duplicate sidecar field 'extern_attrs_hash'.".to_owned());
+                    }
+                    extern_attrs_hash = Some(unquote_yaml(val)?);
+                }
                 other => return Err(format!("Unknown sidecar field '{other}'.")),
             }
         }
     }
     if let Some(last) = current.take() {
-        functions.push(last);
+        functions.push(last.build()?);
     }
 
     let ver = schema_version.ok_or_else(|| "Sidecar missing schema_version.".to_owned())?;
@@ -473,21 +725,21 @@ pub fn write_sidecar(
     max_bytes: u64,
 ) -> Result<PathBuf, String> {
     static SIDECAR_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    reject_symlink_dir(cache_dir)?;
+    backend_common::reject_symlink_dir(cache_dir)?;
     let leases_dir = cache_dir.join("leases");
-    reject_symlink_dir(&leases_dir)?;
+    backend_common::reject_symlink_dir(&leases_dir)?;
     fs::create_dir_all(&leases_dir)
         .map_err(|e| format!("Failed creating leases dir '{}': {e}", leases_dir.display()))?;
-    reject_symlink_dir(&leases_dir)?;
+    backend_common::reject_symlink_dir(&leases_dir)?;
     let key = path_hash16(Path::new(&sidecar.file_path));
     let final_name = format!("{}_{key}.yaml", sidecar.prompt_epoch);
     let final_path = leases_dir.join(&final_name);
-    reject_symlink_or_nonfile(&final_path)?;
+    backend_common::reject_symlink_or_nonfile(&final_path)?;
     let seq = SIDECAR_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = leases_dir.join(format!(".{final_name}.tmp.{}.{seq}", process::id()));
     let body = render_sidecar_yaml(sidecar);
     write_new_temp_file(&tmp_path, body.as_bytes())?;
-    if let Err(e) = reject_symlink_or_nonfile(&final_path) {
+    if let Err(e) = backend_common::reject_symlink_or_nonfile(&final_path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(e);
     }
@@ -610,6 +862,7 @@ fn collect_cache_files(
 
 /// Recursively evicts stale `.tmp.*`, then `ir/`, then `leases/` until size is `<= max_bytes`.
 pub fn enforce_cache_cap(cache_dir: &Path, max_bytes: u64) -> Result<usize, String> {
+    backend_common::reject_symlink_dir(cache_dir)?;
     let now = SystemTime::now();
     let mut files: Vec<(u8, SystemTime, u64, PathBuf)> = Vec::new();
     let mut total = 0u64;
@@ -974,16 +1227,16 @@ pub fn apply_batch_patch_with_config(
         return Ok(());
     }
 
-    reject_symlink_dir(cache_dir).map_err(CasError::LockFailed)?;
+    backend_common::reject_symlink_dir(cache_dir).map_err(CasError::LockFailed)?;
     fs::create_dir_all(cache_dir).map_err(|e| {
         CasError::LockFailed(format!(
             "Failed creating cache dir '{}': {e}",
             cache_dir.display()
         ))
     })?;
-    reject_symlink_dir(cache_dir).map_err(CasError::LockFailed)?;
+    backend_common::reject_symlink_dir(cache_dir).map_err(CasError::LockFailed)?;
     let lock_path = cache_dir.join(".lock");
-    reject_symlink_or_nonfile(&lock_path).map_err(CasError::LockFailed)?;
+    backend_common::reject_symlink_or_nonfile(&lock_path).map_err(CasError::LockFailed)?;
     let mut lock_opts = OpenOptions::new();
     lock_opts
         .create(true)
@@ -1001,6 +1254,18 @@ pub fn apply_batch_patch_with_config(
             lock_path.display()
         ))
     })?;
+    let lock_meta = lock_file.metadata().map_err(|e| {
+        CasError::LockFailed(format!(
+            "Failed stating lockfile '{}': {e}",
+            lock_path.display()
+        ))
+    })?;
+    if !lock_meta.file_type().is_file() {
+        return Err(CasError::LockFailed(format!(
+            "Lockfile '{}' is not a regular file",
+            lock_path.display()
+        )));
+    }
     lock_file.lock().map_err(|e| {
         CasError::LockFailed(format!(
             "Failed acquiring exclusive lock on '{}': {e}",
@@ -1138,7 +1403,9 @@ pub fn apply_batch_patch_with_config(
     // Phase A: stage every merged output into a sibling temp file.
     let mut staged: Vec<(PathBuf, PathBuf, Vec<u8>)> = Vec::with_capacity(prepared.len());
     for (idx, item) in prepared.into_iter().enumerate() {
-        if let Err(err) = reject_symlink_or_nonfile(&item.target) {
+        if let Err(err) = check_parent_dir_nofollow(&item.target)
+            .and_then(|()| backend_common::reject_symlink_or_nonfile(&item.target))
+        {
             for (other_tmp, _, _) in staged {
                 let _ = fs::remove_file(other_tmp);
             }
@@ -1162,7 +1429,8 @@ pub fn apply_batch_patch_with_config(
     let mut committed: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     for idx in 0..staged.len() {
         let (ref tmp, ref target, ref prev_bytes) = staged[idx];
-        let commit_res = reject_symlink_or_nonfile(target)
+        let commit_res = check_parent_dir_nofollow(target)
+            .and_then(|()| backend_common::reject_symlink_or_nonfile(target))
             .and_then(|()| fs::rename(tmp, target).map_err(|e| e.to_string()));
         if let Err(err) = commit_res {
             for (rem_tmp, _, _) in staged.iter().skip(idx) {
@@ -1170,8 +1438,11 @@ pub fn apply_batch_patch_with_config(
             }
             for (ridx, (bpath, bdata)) in committed.into_iter().enumerate() {
                 let rtmp = sibling_temp_path(&bpath, "rollback", ridx);
-                if write_new_temp_file(&rtmp, &bdata).is_ok() {
-                    if reject_symlink_or_nonfile(&bpath).is_err()
+                if check_parent_dir_nofollow(&bpath).is_ok()
+                    && write_new_temp_file(&rtmp, &bdata).is_ok()
+                {
+                    if check_parent_dir_nofollow(&bpath).is_err()
+                        || backend_common::reject_symlink_or_nonfile(&bpath).is_err()
                         || fs::rename(&rtmp, &bpath).is_err()
                     {
                         let _ = fs::remove_file(&rtmp);
@@ -1313,19 +1584,23 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn write_sidecar_and_load_reject_symlinks() {
+    fn write_sidecar_and_load_reject_symlinks() -> Result<(), String> {
         use std::os::unix::fs::symlink;
 
         let dir = unique_temp_dir("sym");
-        let cache = dir.join("cache");
+        let real_root = dir.join("real");
+        let cache = real_root.join("cache");
         let leases = cache.join("leases");
-        let _ = fs::create_dir_all(&leases);
+        let nested = real_root.join("nested");
+        fs::create_dir_all(&leases).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&nested).map_err(|e| e.to_string())?;
         let outside = dir.join("outside.txt");
-        let _ = fs::write(&outside, b"keep");
+        fs::write(&outside, b"keep").map_err(|e| e.to_string())?;
 
-        let target = dir.join("demo.sn");
+        let target = nested.join("demo.sn");
+        fs::write(&target, b"pub fn ok() -> U32 ! {} { 1 }\n").map_err(|e| e.to_string())?;
         let sidecar_path = lease_path_for(&cache, 1, &target);
-        let _ = symlink(&outside, &sidecar_path);
+        symlink(&outside, &sidecar_path).map_err(|e| e.to_string())?;
         assert!(load_lease_sidecar(&cache, 1, &target).is_err());
 
         let sidecar = Sidecar {
@@ -1333,13 +1608,107 @@ mod tests {
             hash_alg: "sha256".to_owned(),
             prompt_epoch: 1,
             file_path: target.display().to_string(),
-            file_hash: sha256_hex(b""),
+            file_hash: sha256_hex(b"pub fn ok() -> U32 ! {} { 1 }\n"),
             extern_attrs_hash: sha256_hex(b""),
             functions: Vec::new(),
         };
         assert!(write_sidecar(&cache, &sidecar, MAX_CACHE_BYTES).is_err());
-        assert_eq!(fs::read(&outside).ok().as_deref(), Some(&b"keep"[..]));
+        assert_eq!(fs::read(&outside).map_err(|e| e.to_string())?, b"keep");
+
+        // Reject symlinked ancestor directories on load, write, cap, and batch patch.
+        let link_root = dir.join("link_root");
+        symlink(&real_root, &link_root).map_err(|e| e.to_string())?;
+        let link_cache = link_root.join("cache");
+        let link_target = link_root.join("nested/demo.sn");
+        assert!(load_lease_sidecar(&link_cache, 1, &target).is_err());
+        assert!(write_sidecar(&link_cache, &sidecar, MAX_CACHE_BYTES).is_err());
+        assert!(enforce_cache_cap(&link_cache, MAX_CACHE_BYTES).is_err());
+        let mut sc_map = BTreeMap::new();
+        sc_map.insert(link_target.clone(), sidecar);
+        let dummy_op = PatchOp {
+            target_file: link_target,
+            handle: "@fn:0".to_owned(),
+            expect_body_hash: String::new(),
+            expect_sig_hash: String::new(),
+            expect_file_hash: sha256_hex(b"pub fn ok() -> U32 ! {} { 1 }\n"),
+            start_byte: None,
+            end_byte: None,
+            new_content: String::new(),
+        };
+        assert!(apply_batch_patch(&cache, &sc_map, &[dummy_op]).is_err());
+        assert_eq!(
+            fs::read(&target).map_err(|e| e.to_string())?,
+            b"pub fn ok() -> U32 ! {} { 1 }\n"
+        );
+
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn sidecar_yaml_roundtrips_escaped_paths_and_rejects_malformed_or_duplicate_fields()
+    -> Result<(), String> {
+        let sidecar = Sidecar {
+            schema_version: SIDECAR_SCHEMA_VERSION,
+            hash_alg: "sha256".to_owned(),
+            prompt_epoch: 3,
+            file_path: "C:\\dir\\\"sub\n\u{202E}\u{E0001}mod.sn".to_owned(),
+            file_hash: sha256_hex(b"file"),
+            extern_attrs_hash: sha256_hex(b"ext"),
+            functions: vec![FunctionLease {
+                handle: "@fn:0".to_owned(),
+                name: "ok".to_owned(),
+                start_line: 1,
+                end_line: 1,
+                start_byte: 0,
+                end_byte: 10,
+                body_hash: sha256_hex(b"body"),
+                sig_hash: sha256_hex(b"sig"),
+                contract_hash: sha256_hex(b"con"),
+                dep_env_hash: sha256_hex(b"dep"),
+                inferred_effect_hash: sha256_hex(b"eff"),
+                inferred_frame_bytes: 16,
+            }],
+        };
+        let yaml = render_sidecar_yaml(&sidecar);
+        assert!(!yaml.contains('\u{202E}'));
+        assert!(!yaml.contains('\u{E0001}'));
+        assert!(yaml.contains("\\u202e"));
+        assert!(yaml.contains("\\udb40\\udc01"));
+        assert_eq!(parse_sidecar_yaml(&yaml)?, sidecar);
+
+        let dup_header = format!("{yaml}file_hash: \"{}\"\n", sha256_hex(b"other"));
+        assert!(parse_sidecar_yaml(&dup_header).is_err());
+
+        let dup_handle = format!(
+            "{yaml}  - handle: \"@fn:0\"\n    name: \"ok\"\n    span: {{ start_line: 1, end_line: 1, start_byte: 0, end_byte: 10 }}\n    body_hash: \"{}\"\n    sig_hash: \"{}\"\n    contract_hash: \"{}\"\n    dep_env_hash: \"{}\"\n    inferred_effect_hash: \"{}\"\n    inferred_frame_bytes: 16\n",
+            sha256_hex(b"body"),
+            sha256_hex(b"sig"),
+            sha256_hex(b"con"),
+            sha256_hex(b"dep"),
+            sha256_hex(b"eff"),
+        );
+        assert!(parse_sidecar_yaml(&dup_handle).is_err());
+
+        let dup_fn_field = format!("{yaml}    body_hash: \"{}\"\n", sha256_hex(b"other"));
+        assert!(parse_sidecar_yaml(&dup_fn_field).is_err());
+
+        let missing_sig = yaml
+            .lines()
+            .filter(|l| !l.contains("sig_hash:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(parse_sidecar_yaml(&missing_sig).is_err());
+
+        let dup_span_key = yaml.replace(
+            "start_line: 1, end_line: 1",
+            "start_line: 1, start_line: 2, end_line: 1",
+        );
+        assert!(parse_sidecar_yaml(&dup_span_key).is_err());
+
+        let bad_span = yaml.replace("start_line: 1, end_line: 1", "start_line: 1, garbage");
+        assert!(parse_sidecar_yaml(&bad_span).is_err());
+        Ok(())
     }
 
     fn sample_diag(code: &str, msg: &str) -> Diagnostic {
