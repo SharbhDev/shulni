@@ -28,6 +28,7 @@ cmd: srx-sn|pkg-emit-wasm|srx-sn-pkg-emit-wasm|shipped|--contracts,--debug-info,
 cmd: srx-sn|pkg-lock|srx-sn-pkg-lock|shipped|--check,--depot|Generate or verify the deterministic sn.lock lockfile.
 cmd: srx-sn|repo-map|srx-sn-repo-map|shipped|--json,--max-tokens,--seed|Emit a token-bounded dependency map of a Shulni directory.
 cmd: srx-sn|stdlib-index|srx-sn-stdlib-index|shipped|--max-tokens|Export the compact G15 standard library index YAML.
+cmd: srx-sn|worker|srx-sn-worker|shipped|--depot,--max-cache-bytes,--profile,--stdio,--timeout-ms|Run the bounded 3-op framed stdio compiler worker for sn-lsp.
 crate: sn-base|true|shipped|Arena, lease, slab, and cryptographic primitive base library.
 crate: sn-bridge|true|shipped|Typed host-to-Shulni ABI bridge helpers.
 crate: sn-lsp|true|shipped|Stdio Language Server Protocol frontend backed by srx-sn.

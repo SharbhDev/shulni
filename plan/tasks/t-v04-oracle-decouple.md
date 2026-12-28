@@ -20,3 +20,4 @@ Implement the 3-op `srx-sn worker --stdio` reusing `mcp.rs`/`transport.rs` bound
 
 * **Slice 1 (done):** Added `srx-sn guide --json` and `srx-sn inspect-wave --json`, updated `.srx/reference-facts.yaml`, and removed the `srx-sn` Cargo dependency from `crates/sn-site`.
 * **Slice 2 (done):** Decoupled `crates/sn-reg` from `crates/srx-sn` using local manifest/lockfile/profile/K-INV-12/SHA-256 modules and `srx-sn pkg-check`/`pkg-lock` CLI calls (zero Cargo dependencies).
+* **Slice 3 (done):** Added 3-op framed `srx-sn worker --stdio` (`overlay_update`, `check`, `lsp_query`, `50 MiB` LRU cache, `5 s` timeout, version cancellation, `K-INV-12` scrubbing) and `sn-lsp` `WorkerSupervisor` (max-`3` restarts, overlay replay, read-only degraded mode).

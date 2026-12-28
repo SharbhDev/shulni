@@ -72,7 +72,7 @@ fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn read_regular_utf8_capped(path: &Path, max_bytes: usize) -> Result<String, String> {
+pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: usize) -> Result<String, String> {
     check_safe_ancestors_nofollow(path)?;
     let pre = fs::symlink_metadata(path)
         .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
@@ -229,13 +229,13 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Framing {
+pub(crate) enum Framing {
     Newline,
     ContentLength,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Json {
+pub(crate) enum Json {
     Null,
     Bool(bool),
     Number(i64),
@@ -245,9 +245,23 @@ enum Json {
 }
 
 impl Json {
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Self::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_i64(&self) -> Option<i64> {
+        match self {
+            Self::Number(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(b) => Some(*b),
             _ => None,
         }
     }
@@ -260,14 +274,14 @@ impl Json {
         }
     }
 
-    fn get(&self, key: &str) -> Option<&Json> {
+    pub(crate) fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Self::Object(map) => map.get(key),
             _ => None,
         }
     }
 
-    fn obj(entries: impl IntoIterator<Item = (&'static str, Json)>) -> Self {
+    pub(crate) fn obj(entries: impl IntoIterator<Item = (&'static str, Json)>) -> Self {
         let mut map = BTreeMap::new();
         for (k, v) in entries {
             map.insert(k.to_owned(), v);
@@ -275,12 +289,12 @@ impl Json {
         Self::Object(map)
     }
 
-    fn s(val: impl Into<String>) -> Self {
+    pub(crate) fn s(val: impl Into<String>) -> Self {
         Self::Str(val.into())
     }
 }
 
-fn write_json(val: &Json, out: &mut String) {
+pub(crate) fn write_json(val: &Json, out: &mut String) {
     match val {
         Json::Null => out.push_str("null"),
         Json::Bool(true) => out.push_str("true"),
@@ -583,7 +597,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn parse_json(input: &str) -> Result<Json, String> {
+pub(crate) fn parse_json(input: &str) -> Result<Json, String> {
     if input.len() > MAX_MCP_MESSAGE_BYTES {
         return Err("Incoming MCP JSON exceeds 8 MiB limit.".to_owned());
     }
@@ -636,7 +650,9 @@ fn read_line_capped<R: BufRead>(
         .map_err(|_| "Incoming MCP line is not valid UTF-8.".to_owned())
 }
 
-fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<(Framing, String)>, String> {
+pub(crate) fn read_message<R: BufRead>(
+    reader: &mut R,
+) -> Result<Option<(Framing, String)>, String> {
     loop {
         let Some(line) = read_line_capped(reader, MAX_MCP_MESSAGE_BYTES)? else {
             return Ok(None);
@@ -711,7 +727,11 @@ fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<(Framing, String)>,
     }
 }
 
-fn write_message<W: Write>(writer: &mut W, framing: Framing, payload: &str) -> Result<(), String> {
+pub(crate) fn write_message<W: Write>(
+    writer: &mut W,
+    framing: Framing,
+    payload: &str,
+) -> Result<(), String> {
     if payload.len() > MAX_MCP_MESSAGE_BYTES {
         return Err("Outgoing MCP message exceeds 8 MiB limit.".to_owned());
     }

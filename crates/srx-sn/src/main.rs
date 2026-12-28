@@ -2,7 +2,7 @@
 
 use srx_sn::{
     CompileConfig, c11, cas, check_source_with_config, depot, dwarf, fn_handles_from_source,
-    frontend, guide, inspect, ir, mcp, pkg, repomap, wasm,
+    frontend, guide, inspect, ir, mcp, pkg, repomap, wasm, worker,
 };
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -375,6 +375,7 @@ fn run() -> Result<(), (u8, String)> {
         "fix-plan" => cmd_fix_plan(rest),
         "repo-map" => cmd_repo_map(rest),
         "mcp" => cmd_mcp(rest),
+        "worker" => cmd_worker(rest),
         other => Err((3, format!("Unknown subcommand '{other}'."))),
     }
 }
@@ -2768,6 +2769,182 @@ fn cmd_mcp(args: &[String]) -> Result<(), (u8, String)> {
     let mut reader = stdin.lock();
     let mut writer = stdout.lock();
     mcp::serve_stdio(&mut reader, &mut writer, &cache_dir).map_err(|e| (3, e))
+}
+
+fn has_worker_arg_control(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{00AD}'
+                    | '\u{034F}'
+                    | '\u{061C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2069}'
+                    | '\u{FEFF}'
+                    | '\u{E0000}'..='\u{E007F}'
+            )
+    })
+}
+
+fn parse_worker_usize(flag: &str, val: &str) -> Result<usize, (u8, String)> {
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        return Err((3, format!("Invalid {flag} value '{val}'.")));
+    }
+    let parsed = val
+        .parse::<usize>()
+        .map_err(|e| (3, format!("Invalid {flag} value '{val}': {e}")))?;
+    if parsed == 0 {
+        return Err((3, format!("{flag} must be greater than zero.")));
+    }
+    Ok(parsed)
+}
+
+fn parse_worker_u64(flag: &str, val: &str) -> Result<u64, (u8, String)> {
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        return Err((3, format!("Invalid {flag} value '{val}'.")));
+    }
+    let parsed = val
+        .parse::<u64>()
+        .map_err(|e| (3, format!("Invalid {flag} value '{val}': {e}")))?;
+    if parsed == 0 {
+        return Err((3, format!("{flag} must be greater than zero.")));
+    }
+    Ok(parsed)
+}
+
+fn cmd_worker(args: &[String]) -> Result<(), (u8, String)> {
+    let mut stdio = false;
+    let mut seen_profile = false;
+    let mut seen_depot = false;
+    let mut seen_cache = false;
+    let mut seen_timeout = false;
+    let mut config = worker::WorkerConfig::default();
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if has_worker_arg_control(arg) {
+            return Err((
+                3,
+                "worker argument contains disallowed control or BiDi characters.".to_owned(),
+            ));
+        }
+        match arg.as_str() {
+            "--stdio" => {
+                if stdio {
+                    return Err((3, "Duplicate --stdio flag.".to_owned()));
+                }
+                stdio = true;
+            }
+            "--profile" => {
+                if seen_profile {
+                    return Err((3, "Duplicate --profile flag.".to_owned()));
+                }
+                seen_profile = true;
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "worker --profile requires 'host' or 'rp2350'.".to_owned(),
+                    ));
+                };
+                config.profile = parse_profile(val)?;
+            }
+            other if other.starts_with("--profile=") => {
+                if seen_profile {
+                    return Err((3, "Duplicate --profile flag.".to_owned()));
+                }
+                seen_profile = true;
+                let val = other.trim_start_matches("--profile=");
+                config.profile = parse_profile(val)?;
+            }
+            "--depot" => {
+                if seen_depot {
+                    return Err((3, "Duplicate --depot flag.".to_owned()));
+                }
+                seen_depot = true;
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "worker --depot requires a directory path.".to_owned()));
+                };
+                if val.is_empty() || has_worker_arg_control(val) {
+                    return Err((3, "Invalid worker --depot value.".to_owned()));
+                }
+                config.depot_dir = Some(PathBuf::from(val));
+            }
+            other if other.starts_with("--depot=") => {
+                if seen_depot {
+                    return Err((3, "Duplicate --depot flag.".to_owned()));
+                }
+                seen_depot = true;
+                let val = other.trim_start_matches("--depot=");
+                if val.is_empty() || has_worker_arg_control(val) {
+                    return Err((3, "Invalid worker --depot value.".to_owned()));
+                }
+                config.depot_dir = Some(PathBuf::from(val));
+            }
+            "--max-cache-bytes" => {
+                if seen_cache {
+                    return Err((3, "Duplicate --max-cache-bytes flag.".to_owned()));
+                }
+                seen_cache = true;
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "worker --max-cache-bytes requires an integer.".to_owned(),
+                    ));
+                };
+                config.max_cache_bytes = parse_worker_usize("--max-cache-bytes", val)?;
+            }
+            other if other.starts_with("--max-cache-bytes=") => {
+                if seen_cache {
+                    return Err((3, "Duplicate --max-cache-bytes flag.".to_owned()));
+                }
+                seen_cache = true;
+                let val = other.trim_start_matches("--max-cache-bytes=");
+                config.max_cache_bytes = parse_worker_usize("--max-cache-bytes", val)?;
+            }
+            "--timeout-ms" => {
+                if seen_timeout {
+                    return Err((3, "Duplicate --timeout-ms flag.".to_owned()));
+                }
+                seen_timeout = true;
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "worker --timeout-ms requires an integer.".to_owned()));
+                };
+                config.timeout_ms = parse_worker_u64("--timeout-ms", val)?;
+            }
+            other if other.starts_with("--timeout-ms=") => {
+                if seen_timeout {
+                    return Err((3, "Duplicate --timeout-ms flag.".to_owned()));
+                }
+                seen_timeout = true;
+                let val = other.trim_start_matches("--timeout-ms=");
+                config.timeout_ms = parse_worker_u64("--timeout-ms", val)?;
+            }
+            other => {
+                return Err((3, format!("Unknown worker argument '{other}'.")));
+            }
+        }
+        i += 1;
+    }
+    if !stdio {
+        return Err((3, "worker requires --stdio.".to_owned()));
+    }
+    if env::var("SRX_SN_BACKEND").ok().as_deref() == Some("rust") {
+        let _ = writeln!(
+            io::stderr(),
+            "warning: SRX_SN_BACKEND=rust is deprecated during ADR-0009 soak."
+        );
+    }
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut reader = stdin.lock();
+    let mut writer = stdout.lock();
+    worker::serve_stdio(&mut reader, &mut writer, config).map_err(|e| (3, e))
 }
 
 /// Worker thread stack. `frontend::MAX_TREE_DEPTH` (512) times the measured

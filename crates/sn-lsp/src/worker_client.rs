@@ -1,0 +1,448 @@
+//! Crash-resilient supervisor client for the 3-op `srx-sn worker --stdio` subprocess.
+//!
+//! Reuses [`crate::transport`] (`Content-Length` framing, `8 MiB` frame cap, `8 KiB`
+//! header cap, `64` headers) and [`crate::json`] with a `5 s` per-request timeout,
+//! exponential backoff, max-`3` restarts with overlay replay, and read-only degraded
+//! diagnostics when the worker exhausts its restart budget (`ADR-0009`).
+
+use crate::json::{self, Json};
+use crate::transport::{read_message, write_message};
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::io::{BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
+
+/// Default maximum restarts before entering read-only degraded mode.
+pub const MAX_WORKER_RESTARTS: u32 = 3;
+
+/// Default per-request timeout (`5 s`).
+pub const DEFAULT_WORKER_TIMEOUT_MS: u64 = 5_000;
+
+/// Default `G15` worker LRU cache limit (`50 MiB`).
+pub const DEFAULT_WORKER_CACHE_BYTES: usize = 50 * 1024 * 1024;
+
+/// Configuration for [`WorkerSupervisor`].
+#[derive(Clone, Debug)]
+pub struct WorkerClientConfig {
+    pub bin: Option<PathBuf>,
+    pub extra_args: Vec<String>,
+    pub profile: String,
+    pub depot_dir: Option<PathBuf>,
+    pub max_cache_bytes: usize,
+    pub timeout_ms: u64,
+    pub max_restarts: u32,
+    pub base_backoff_ms: u64,
+}
+
+impl Default for WorkerClientConfig {
+    fn default() -> Self {
+        Self {
+            bin: None,
+            extra_args: Vec::new(),
+            profile: "host".to_owned(),
+            depot_dir: None,
+            max_cache_bytes: DEFAULT_WORKER_CACHE_BYTES,
+            timeout_ms: DEFAULT_WORKER_TIMEOUT_MS,
+            max_restarts: MAX_WORKER_RESTARTS,
+            base_backoff_ms: 25,
+        }
+    }
+}
+
+struct ActiveWorker {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    rx: Receiver<Result<Option<String>, String>>,
+}
+
+impl ActiveWorker {
+    fn terminate(&mut self) {
+        self.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Supervises one `srx-sn worker --stdio` subprocess with overlay replay and circuit breaker.
+pub struct WorkerSupervisor {
+    config: WorkerClientConfig,
+    child: Option<ActiveWorker>,
+    overlays: BTreeMap<String, (u64, String)>,
+    next_id: u64,
+    restart_count: u32,
+    has_spawned: bool,
+    degraded: bool,
+    warned_rust_backend: bool,
+}
+
+impl Drop for WorkerSupervisor {
+    fn drop(&mut self) {
+        self.terminate_child();
+    }
+}
+
+fn is_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+}
+
+fn find_workspace_root() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(cwd) = env::current_dir() {
+        candidates.push(cwd);
+    }
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.to_path_buf());
+    }
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    for start in candidates {
+        for anc in start.ancestors() {
+            if is_regular_file(&anc.join("Cargo.toml"))
+                && is_regular_file(&anc.join("crates/srx-sn/Cargo.toml"))
+            {
+                return Some(anc.to_path_buf());
+            }
+        }
+    }
+    None
+}
+
+fn resolve_worker_bin(config: &WorkerClientConfig) -> PathBuf {
+    if let Some(ref b) = config.bin {
+        return b.clone();
+    }
+    if let Some(val) = env::var_os("SRX_SN_BIN").filter(|v| !v.is_empty()) {
+        return PathBuf::from(val);
+    }
+    let exe_name = format!("srx-sn{}", env::consts::EXE_SUFFIX);
+    if let Ok(cur) = env::current_exe() {
+        if let Some(sibling) = cur.parent().map(|p| p.join(&exe_name))
+            && is_regular_file(&sibling)
+        {
+            return sibling;
+        }
+        if let Some(parent_sib) = cur
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.join(&exe_name))
+            && is_regular_file(&parent_sib)
+        {
+            return parent_sib;
+        }
+    }
+    if let Some(root) = find_workspace_root() {
+        let rel = root.join("target/release").join(&exe_name);
+        if is_regular_file(&rel) {
+            return rel;
+        }
+        let dbg = root.join("target/debug").join(&exe_name);
+        if is_regular_file(&dbg) {
+            return dbg;
+        }
+    }
+    PathBuf::from("srx-sn")
+}
+
+fn degraded_envelope(id: u64) -> Json {
+    Json::obj([
+        ("id", Json::Number(id.min(i64::MAX as u64) as i64)),
+        ("ok", Json::Bool(false)),
+        (
+            "payload",
+            Json::obj([
+                ("degraded", Json::Bool(true)),
+                ("read_only", Json::Bool(true)),
+            ]),
+        ),
+        (
+            "diagnostics",
+            Json::Array(vec![Json::obj([
+                ("code", Json::s("LSP_WORKER_DEGRADED")),
+                ("severity", Json::s("warning")),
+                ("line", Json::Number(1)),
+                ("col", Json::Number(1)),
+                (
+                    "message",
+                    Json::s(
+                        "srx-sn worker degraded after 3 restarts; read-only diagnostics mode active.",
+                    ),
+                ),
+            ])]),
+        ),
+        ("body_hash", Json::s("")),
+        ("fn_handles", Json::Array(Vec::new())),
+    ])
+}
+
+impl WorkerSupervisor {
+    /// Creates a new supervisor without eagerly spawning the child process.
+    #[must_use]
+    pub fn new(config: WorkerClientConfig) -> Self {
+        Self {
+            config,
+            child: None,
+            overlays: BTreeMap::new(),
+            next_id: 1,
+            restart_count: 0,
+            has_spawned: false,
+            degraded: false,
+            warned_rust_backend: false,
+        }
+    }
+
+    /// Returns `true` once the supervisor has exhausted its restart budget.
+    #[must_use]
+    pub fn is_degraded(&self) -> bool {
+        self.degraded
+    }
+
+    /// Returns the number of worker restarts performed so far.
+    #[must_use]
+    pub fn restart_count(&self) -> u32 {
+        self.restart_count
+    }
+
+    /// Forcefully kills and reaps the currently running worker subprocess, if any.
+    pub fn terminate_child(&mut self) {
+        if let Some(mut active) = self.child.take() {
+            active.terminate();
+        }
+    }
+
+    fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        id
+    }
+
+    fn warn_rust_backend_once(&mut self) {
+        if !self.warned_rust_backend && env::var("SRX_SN_BACKEND").ok().as_deref() == Some("rust") {
+            self.warned_rust_backend = true;
+            let _ = writeln!(
+                std::io::stderr(),
+                "warning: SRX_SN_BACKEND=rust is deprecated during ADR-0009 soak."
+            );
+        }
+    }
+
+    fn spawn_child(&mut self) -> Result<(), String> {
+        self.warn_rust_backend_once();
+        let bin = resolve_worker_bin(&self.config);
+        let mut cmd = Command::new(&bin);
+        if self.config.extra_args.is_empty() {
+            cmd.args([
+                "worker",
+                "--stdio",
+                "--profile",
+                &self.config.profile,
+                "--max-cache-bytes",
+                &self.config.max_cache_bytes.to_string(),
+                "--timeout-ms",
+                &self.config.timeout_ms.to_string(),
+            ]);
+            if let Some(ref depot) = self.config.depot_dir {
+                cmd.arg("--depot").arg(depot);
+            }
+        } else {
+            cmd.args(&self.config.extra_args);
+        }
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed spawning worker '{}': {e}", bin.display()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "Failed capturing worker stdin.".to_owned())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Failed capturing worker stdout.".to_owned())?;
+        let (tx, rx) = mpsc::channel();
+        let _ = thread::Builder::new()
+            .name("sn-lsp-worker-reader".to_owned())
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                loop {
+                    let msg = read_message(&mut reader);
+                    let done = matches!(msg, Ok(None) | Err(_));
+                    if tx.send(msg).is_err() || done {
+                        break;
+                    }
+                }
+            });
+        self.child = Some(ActiveWorker {
+            child,
+            stdin: Some(stdin),
+            rx,
+        });
+        self.has_spawned = true;
+        Ok(())
+    }
+
+    fn send_once(&mut self, id: u64, op: &str, params: &Json) -> Result<Json, String> {
+        let req = Json::obj([
+            ("id", Json::Number(id.min(i64::MAX as u64) as i64)),
+            ("op", Json::s(op)),
+            ("params", params.clone()),
+        ]);
+        let encoded = json::to_json_string(&req);
+        let timeout = Duration::from_millis(self.config.timeout_ms);
+        let active = self
+            .child
+            .as_mut()
+            .ok_or_else(|| "Worker process is not running.".to_owned())?;
+        let stdin = active
+            .stdin
+            .as_mut()
+            .ok_or_else(|| "Worker stdin closed.".to_owned())?;
+        write_message(stdin, &encoded)?;
+        match active.rx.recv_timeout(timeout) {
+            Ok(Ok(Some(raw))) => json::parse_json(&raw),
+            Ok(Ok(None)) => Err("Worker closed stdout (EOF).".to_owned()),
+            Ok(Err(e)) => Err(format!("Worker read failed: {e}")),
+            Err(RecvTimeoutError::Timeout) => Err(format!(
+                "Worker request timed out after {} ms.",
+                self.config.timeout_ms
+            )),
+            Err(RecvTimeoutError::Disconnected) => Err("Worker reader thread exited.".to_owned()),
+        }
+    }
+
+    fn replay_overlays(&mut self, skip_path: Option<&str>) -> Result<(), String> {
+        let snapshot: Vec<(String, u64, String)> = self
+            .overlays
+            .iter()
+            .filter(|(k, _)| Some(k.as_str()) != skip_path)
+            .map(|(k, (v, t))| (k.clone(), *v, t.clone()))
+            .collect();
+        for (path, version, text) in snapshot {
+            let id = self.alloc_id();
+            let params = Json::obj([
+                ("path", Json::s(path)),
+                ("version", Json::Number(version.min(i64::MAX as u64) as i64)),
+                ("text", Json::s(text)),
+            ]);
+            let _ = self.send_once(id, "overlay_update", &params)?;
+        }
+        Ok(())
+    }
+
+    fn send_with_recovery(
+        &mut self,
+        op: &str,
+        params: Json,
+        skip_replay_path: Option<&str>,
+    ) -> Result<Json, String> {
+        let id = self.alloc_id();
+        if self.degraded {
+            return Ok(degraded_envelope(id));
+        }
+
+        loop {
+            if self.child.is_none() {
+                if self.has_spawned && !self.try_restart_budget() {
+                    return Ok(degraded_envelope(id));
+                }
+                if let Err(_spawn_err) = self.spawn_child() {
+                    if !self.try_restart_budget() {
+                        return Ok(degraded_envelope(id));
+                    }
+                    continue;
+                }
+                if self.restart_count > 0
+                    && let Err(_replay_err) = self.replay_overlays(skip_replay_path)
+                {
+                    self.terminate_child();
+                    continue;
+                }
+            }
+
+            match self.send_once(id, op, &params) {
+                Ok(resp) => return Ok(resp),
+                Err(_io_err) => {
+                    self.terminate_child();
+                }
+            }
+        }
+    }
+
+    fn try_restart_budget(&mut self) -> bool {
+        if self.restart_count >= self.config.max_restarts {
+            self.degraded = true;
+            return false;
+        }
+        self.restart_count = self.restart_count.saturating_add(1);
+        if self.config.base_backoff_ms > 0 {
+            let shift = (self.restart_count.saturating_sub(1)).min(6);
+            let delay_ms = self.config.base_backoff_ms.saturating_mul(1u64 << shift);
+            thread::sleep(Duration::from_millis(delay_ms));
+        }
+        true
+    }
+
+    /// Sends an `overlay_update` operation and records it for crash replay.
+    pub fn overlay_update(&mut self, path: &str, version: u64, text: &str) -> Result<Json, String> {
+        let should_store = self
+            .overlays
+            .get(path)
+            .is_none_or(|(existing_ver, _)| version >= *existing_ver);
+        if should_store {
+            self.overlays
+                .insert(path.to_owned(), (version, text.to_owned()));
+        }
+        let params = Json::obj([
+            ("path", Json::s(path)),
+            ("version", Json::Number(version.min(i64::MAX as u64) as i64)),
+            ("text", Json::s(text)),
+        ]);
+        self.send_with_recovery("overlay_update", params, Some(path))
+    }
+
+    /// Removes a tracked overlay from both the supervisor and the worker.
+    pub fn remove_overlay(&mut self, path: &str, version: u64) -> Result<Json, String> {
+        let _ = self.overlays.remove(path);
+        let params = Json::obj([
+            ("path", Json::s(path)),
+            ("version", Json::Number(version.min(i64::MAX as u64) as i64)),
+            ("remove", Json::Bool(true)),
+        ]);
+        self.send_with_recovery("overlay_update", params, Some(path))
+    }
+
+    /// Sends a `check` operation for a package manifest, root directory, or `.sn` file.
+    pub fn check(&mut self, manifest_or_root: &str) -> Result<Json, String> {
+        let params = Json::obj([("manifest_or_root", Json::s(manifest_or_root))]);
+        self.send_with_recovery("check", params, None)
+    }
+
+    /// Sends an `lsp_query` operation (`hover`, `type_def`, `impl`, `call_hierarchy`,
+    /// `selection_range`, or `diagnostics`).
+    pub fn lsp_query(
+        &mut self,
+        kind: &str,
+        path: &str,
+        line: u32,
+        col: u32,
+        version: Option<u64>,
+    ) -> Result<Json, String> {
+        let mut entries = vec![
+            ("kind", Json::s(kind)),
+            ("path", Json::s(path)),
+            ("line", Json::Number(i64::from(line))),
+            ("col", Json::Number(i64::from(col))),
+        ];
+        if let Some(v) = version {
+            entries.push(("version", Json::Number(v.min(i64::MAX as u64) as i64)));
+        }
+        self.send_with_recovery("lsp_query", Json::obj(entries), None)
+    }
+}

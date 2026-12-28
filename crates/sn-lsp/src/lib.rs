@@ -6,6 +6,7 @@ pub mod json;
 pub mod server;
 pub mod text_pos;
 pub mod transport;
+pub mod worker_client;
 pub mod workspace;
 
 pub use server::LspServer;

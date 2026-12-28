@@ -303,6 +303,20 @@ pub const SUBCOMMANDS: &[SubcommandSpec] = &[
         flags: &["--cache-dir"],
         summary: "Run the stdio MCP tool server backed by srx-sn.",
     },
+    SubcommandSpec {
+        binary: "srx-sn",
+        name: "worker",
+        anchor: "srx-sn-worker",
+        maturity: "shipped",
+        flags: &[
+            "--depot",
+            "--max-cache-bytes",
+            "--profile",
+            "--stdio",
+            "--timeout-ms",
+        ],
+        summary: "Run the bounded 3-op framed stdio compiler worker for sn-lsp.",
+    },
 ];
 
 /// Shipped `cargo xtask` commands referenced by `learn/` docs.
@@ -1363,7 +1377,7 @@ mod tests {
             assert!(env_keys.insert(e.name), "duplicate env {}", e.name);
             assert!(!has_bad_char(e.summary), "bad summary on {}", e.name);
         }
-        assert_eq!(SUBCOMMANDS.len(), 21);
+        assert_eq!(SUBCOMMANDS.len(), 22);
         let yaml = render_reference_facts_yaml();
         assert!(yaml.starts_with("schema: 1\nrepo: shulni\n"));
     }
