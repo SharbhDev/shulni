@@ -46,7 +46,8 @@ void main(){
     float key=pow(max(dot(rd,normalize(vec3(-0.45,0.68,0.52))),0.0),28.0);
     float rim=pow(max(dot(rd,normalize(vec3(0.65,0.32,-0.65))),0.0),16.0);
     float strip=smoothstep(0.68,0.92,abs(rd.x))*exp(-pow((rd.y-0.48)*5.0,2.0));
-    vec3 hdr=sky+vec3(0.32,0.48,0.72)*hBand+vec3(2.8,2.3,1.8)*key+vec3(0.45,1.15,1.65)*rim+vec3(1.1)*strip;
+    float topBox=exp(-pow((rd.y-0.86)*6.0,2.0))*smoothstep(0.25,0.85,1.0-abs(rd.x));
+    vec3 hdr=sky+vec3(0.32,0.48,0.72)*hBand+vec3(2.8,2.3,1.8)*key+vec3(0.45,1.15,1.65)*rim+vec3(1.15,1.05,0.95)*strip+vec3(0.95,1.05,1.25)*topBox*1.35;
     float mx=max(max(hdr.r,hdr.g),max(hdr.b,1e-4));
     float m=clamp(ceil(mx*255.0/6.0)/255.0,0.0,1.0);
     o=vec4(hdr/(m*6.0+1e-4),m);
@@ -97,6 +98,8 @@ void main(){
     float neb=fbm(suv*1.5+vec2(uTime*0.012,-uTime*0.007));
     float neb2=fbm(suv*2.6-vec2(2.4,uTime*0.009));
     col=vec3(0.008,0.012,0.028)+vec3(0.09,0.03,0.22)*smoothstep(0.36,0.82,neb)+vec3(0.02,0.14,0.26)*smoothstep(0.44,0.86,neb2);
+    float band=exp(-pow((rd.y-0.12-0.16*sin(rd.x*2.2))*5.0,2.0));
+    col+=vec3(0.05,0.09,0.19)*band*smoothstep(0.28,0.84,neb2);
     vec2 sg=suv*34.0;
     vec2 si=floor(sg);
     vec2 sf=fract(sg)-0.5;
@@ -106,6 +109,11 @@ void main(){
       float pt=smoothstep(0.18,0.02,d);
       float tw=0.65+0.35*sin(uTime*3.2+st*240.0);
       col+=mix(vec3(0.75,0.88,1.0),vec3(1.0,0.90,0.72),fract(st*91.3))*pt*tw*1.65;
+    }
+    vec2 sg2=suv*58.0;
+    float st2=h(floor(sg2)+vec2(17.3));
+    if(st2>0.986){
+      col+=vec3(0.72,0.84,1.0)*smoothstep(0.16,0.02,length(fract(sg2)-0.5))*0.75;
     }
     float sun=pow(max(dot(rd,L),0.0),96.0);
     col+=uLc*sun*1.8;
@@ -223,6 +231,7 @@ float shPcf(vec4 sc,float ndl){
   }
   return s*0.111111;
 }
+float h21(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 void main(){
   int pid=int(vMat.w+0.5);
   float metal=clamp(vMat.x,0.0,1.0);
@@ -236,16 +245,25 @@ void main(){
     vec2 tuv=vW.xz*0.18;
     vec4 alb=texture(uTexA,tuv);
     vec3 tn=texture(uTexN,tuv).xyz*2.0-1.0;
-    float rip=sin(length(fract(vW.xz*0.6)-0.5)*36.0-uTime*8.0)*exp(-length(fract(vW.xz*0.6)-0.5)*6.0);
+    vec2 r1g=vW.xz*0.6;
+    vec2 r1f=fract(r1g)-0.5;
+    float rip1=sin(length(r1f)*36.0-uTime*7.5-h21(floor(r1g))*6.28318)*exp(-length(r1f)*6.0);
+    vec2 r2g=vW.xz*0.95+vec2(3.7,1.9);
+    vec2 r2f=fract(r2g)-0.5;
+    float rip2=sin(length(r2f)*40.0-uTime*9.0-h21(floor(r2g)+9.1)*6.28318)*exp(-length(r2f)*7.0);
     float pud=smoothstep(0.32,0.06,alb.a)*uPud;
-    N=normalize(N+vec3(tn.x*0.24+rip*0.04*pud,0.0,tn.y*0.24+rip*0.04*pud));
-    base=mix(base,base*alb.rgb*2.35,0.48);
+    float ro=(rip1*0.036+rip2*0.026)*pud;
+    N=normalize(N+vec3(tn.x*0.24+ro,0.0,tn.y*0.24+ro));
+    base=mix(base,base*alb.rgb*2.35,0.48)*mix(1.0,0.74,pud);
     rough=mix(rough,0.04,pud);
     cc=max(cc,pud*0.9);
   }else if(pid==2){
     float br=0.92+0.08*sin(vW.x*32.0+vW.z*26.0);
+    float bn=sin(vW.x*64.0+vW.z*48.0);
     float sm=smoothstep(0.95,0.99,abs(sin(vW.y*6.28)))+smoothstep(0.96,0.99,abs(sin(vW.z*1.8)));
+    N=normalize(N+vec3(bn*0.035,0.0,-bn*0.035));
     base*=br*mix(1.0,0.68,min(sm,1.0));
+    rough=clamp(rough+(br-0.96)*0.6,0.14,0.45);
   }else if(pid==3){
     float wv=0.94+0.06*sin(vW.x*55.0)*cos(vW.z*55.0);
     float str=0.94+0.06*step(0.5,fract(vW.z*0.35));
@@ -256,11 +274,16 @@ void main(){
     float fb=0.95+0.05*sin(vW.x*24.0+vW.z*24.0);
     base=mix(base*0.82,base*1.12,gr)*fb;
   }else if(pid==5){
-    float cf=0.82+0.18*sin((vW.x+vW.z)*44.0)*sin((vW.x-vW.z)*44.0);
+    vec2 cw=vec2(sin((vW.x+vW.z)*44.0),sin((vW.x-vW.z)*44.0));
+    float cf=0.82+0.18*cw.x*cw.y;
+    N=normalize(N+vec3(cw.x*0.055,0.0,cw.y*0.055));
     base*=cf;
+    rough=clamp(rough+cw.x*cw.y*0.09,0.16,0.46);
   }else if(pid==6){
-    float pl=0.65+0.35*sin(vW.z*4.5-uTime*7.5+vW.x*2.0);
-    em*=pl*1.45;
+    float pl=0.68+0.20*sin(vW.z*4.5-uTime*7.5+vW.x*2.0)+0.14*cos((vW.x-vW.z)*6.5+uTime*5.2);
+    float ef=pow(1.0-max(dot(N,V),0.0),2.2);
+    base=mix(base,vec3(1.0),0.16*(1.0-ef));
+    em*=pl*(1.28+ef*0.52);
   }else if(pid==7){
     vec2 md=vec2(fract(vUv.x*2.0)-0.5,(vUv.y-0.5)*1.55);
     float r=length(md);
@@ -314,8 +337,10 @@ void main(){
   vec3 ibl=decEnv(euv)*mix(0.28,1.10,1.0-rough);
   float ao=0.52+0.48*clamp(vW.y*0.85+0.25,0.0,1.0);
   vec3 hemi=mix(uFogC*0.55+vec3(0.04),vec3(0.26,0.34,0.48)+uLc*0.18,N.y*0.5+0.5);
-  float rim=pow(1.0-ndv,3.4)*0.22*(1.0-rough*0.5);
-  vec3 finalL=lit+base*(1.0-metal)*hemi*0.58*ao+ibl*(Fr+vec3(cc*0.18))*0.65+uLc*rim+vCol.rgb*em;
+  float rimUp=smoothstep(-0.2,0.75,N.y);
+  vec3 rimCol=mix(uFogC*1.35+vec3(0.06,0.16,0.30),uLc*1.25,rimUp);
+  float rim=pow(1.0-ndv,3.2)*0.26*(1.0-rough*0.45)+cc*pow(1.0-ndv,4.2)*0.16;
+  vec3 finalL=lit+base*(1.0-metal)*hemi*0.58*ao+ibl*(Fr+vec3(cc*0.18))*0.65+rimCol*rim+vCol.rgb*em;
   float dist=length(uEye-vW);
   float fog=1.0-exp(-uFogD*uFogD*dist*dist);
   o=vec4(mix(finalL,uFogC,clamp(fog,0.0,0.86)),1.0);
@@ -350,10 +375,13 @@ uniform vec3 uEye;
 out vec4 o;
 void main(){
   vec3 V=normalize(uEye-vW);
-  float core=pow(max(abs(dot(normalize(vN),V)),0.05),0.85);
-  float lum=0.45+core*1.55;
+  float ndv=max(abs(dot(normalize(vN),V)),0.05);
+  float core=pow(ndv,0.85);
+  float hot=pow(ndv,4.2);
+  float halo=pow(1.0-ndv,2.0)*0.42;
+  float lum=0.45+core*1.55+halo;
   vec3 c=vCol.rgb*vCol.a*lum;
-  o=vec4(c+vec3(pow(core,4.0)*vCol.a*0.35),1.0);
+  o=vec4(c+mix(vCol.rgb,vec3(1.0,0.97,0.92),0.78)*(hot*vCol.a*0.58),1.0);
 }"#;
 
 /// Pass 3: Half-res `SceneCopy` + 3-tap RGB chromatic dispersion refraction (gems/canopies).
@@ -410,9 +438,12 @@ void main(){
   float fres=pow(1.0-max(dot(N,V),0.0),3.0);
   vec3 R=reflect(-V,N);
   vec2 euv=vec2(atan(R.z,R.x)*0.15915+0.5,R.y*0.5+0.5);
-  vec3 spec=decEnv(euv)*fres*0.68+uLc*pow(max(dot(N,normalize(L+V)),0.0),96.0)*1.45;
+  vec3 H=normalize(L+V);
+  float specL=pow(max(dot(N,H),0.0),96.0)*1.45+pow(max(dot(N,H),0.0),220.0)*1.65;
+  vec3 spec=decEnv(euv)*fres*0.68+uLc*specL;
   float caus=0.22+0.16*sin(dot(N,vec3(4.0,7.0,5.0))+uTime*2.8);
-  vec3 col=refr*0.74+vCol.rgb*(0.30+caus)+spec;
+  vec3 prism=0.5+0.5*cos(6.28318*(fres*0.85+dot(N,vec3(0.4,0.7,0.5))+uTime*0.18+vec3(0.0,0.33,0.67)));
+  vec3 col=refr*0.74+vCol.rgb*(0.30+caus)+spec+prism*fres*0.26;
   o=vec4(col,1.0);
 }"#;
 
@@ -483,4 +514,19 @@ pub const fn total_glsl_bytes() -> usize {
         + FS_GEM.len()
         + FS_BLOOM.len()
         + FS_COMPOSITE.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pbr_v6_shaders_stay_within_cap_and_keep_fx_features() {
+        assert!(total_glsl_bytes() <= 24_576);
+        assert!(FS_PBR.contains("rip2"));
+        assert!(FS_PBR.contains("cw"));
+        assert!(FS_PBR.contains("rimCol"));
+        assert!(FS_GEM.contains("prism"));
+        assert!(FS_VFX.contains("halo"));
+    }
 }
