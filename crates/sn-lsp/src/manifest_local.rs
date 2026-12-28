@@ -471,9 +471,7 @@ pub fn load_depot_index(depot_dir: &Path) -> Result<DepotIndex, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{load_depot_index, parse_depot_index, parse_manifest};
-    use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use super::{parse_depot_index, parse_manifest};
 
     #[test]
     fn parses_manifest_and_rejects_malformed_or_missing_name() {
@@ -510,7 +508,10 @@ mod tests {
 
         #[cfg(unix)]
         {
+            use super::load_depot_index;
+            use std::fs;
             use std::os::unix::fs::symlink;
+            use std::time::{SystemTime, UNIX_EPOCH};
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_nanos())
