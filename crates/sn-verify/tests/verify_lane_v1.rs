@@ -2246,8 +2246,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.29");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.26");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.30");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.27");
 
     let src = "\
 @trusted_extern
@@ -4736,6 +4736,117 @@ pub fn qualified_enum_match_shift_ok(m: Msg) -> U64 ! {} {
         sec_fn.verdict,
         VerifyVerdict::Unsupported,
         "expected build_sec_wrap Unsupported under SN-INV-01, got {sec_fn:#?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn v1_callee_shadow_const_let_narrow_arg_and_top_let_fallthrough_soundness() -> Result<(), String> {
+    let src = "\
+const CONST_K1: U64 = 1
+
+fn shadow_const_in_callee_ensures(x: U64) -> U64 ! {} ensures result == CONST_K1 {
+    let CONST_K1: U64 = x
+    CONST_K1
+}
+
+fn ret_zero_if_u8_zero(x: U8) -> U8 ! {} requires x > 0 else 0 ensures result == 1 {
+    1
+}
+
+pub fn caller_shadow_const_ensures_div(x: U64) -> U64 ! {} {
+    let v: U64 = shadow_const_in_callee_ensures(x)
+    100 / v
+}
+
+pub fn shadow_let_arg_ty_confusion_div(x: U64) -> U64 ! {} requires x > 0 {
+    let x: U8 = ret_zero_if_u8_zero(x)
+    100 / x
+}
+
+pub fn top_let_shadow_const_fallthrough_ensures() -> Unit ! {} ensures CONST_K1 == 1 {
+    let CONST_K1: U64 = 0
+    let _y: U64 = CONST_K1
+}
+
+pub fn top_let_shadow_param_fallthrough_ensures(x: U64) -> Unit ! {} requires (x & 1) == 1 ensures (x & 1) == 1 {
+    let x: U64 = 0
+    let _y: U64 = x
+}
+
+pub fn if_inner_let_shadow_const_fallthrough_ok(flag: Bool) -> Unit ! {} ensures CONST_K1 == 1 {
+    if flag {
+        let CONST_K1: U64 = 0
+        let _y: U64 = CONST_K1
+    }
+}
+
+pub fn safe_u8_arg_shadow_call(x: U8) -> U64 ! {} requires x > 0 {
+    let x: U8 = ret_zero_if_u8_zero(x)
+    100 / x
+}
+";
+    let rep = verify_source("shadow_ensures_v130.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "caller_shadow_const_ensures_div",
+        "shadow_let_arg_ty_confusion_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Unknown,
+            "expected {name} Unknown, got {f:#?}"
+        );
+    }
+
+    for name in [
+        "top_let_shadow_const_fallthrough_ensures",
+        "top_let_shadow_param_fallthrough_ensures",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted, got {f:#?}"
+        );
+    }
+
+    for name in [
+        "if_inner_let_shadow_const_fallthrough_ok",
+        "safe_u8_arg_shadow_call",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved, got {f:#?}"
+        );
+    }
+
+    // SN-INV-01 defense-in-depth: clearing body_callees must still detect transitive @crypto_leaf.
+    let mut mod_ir = srx_sn::check_source_with_profile(
+        "ast_callees_secret.sn",
+        "@crypto_leaf\nfn leaf_op(x: U64) -> U64 ! {} { x }\npub fn caller_of_leaf(x: U64) -> U64 ! {} { leaf_op(x) }\n",
+        srx_sn::ir::TargetProfile::default(),
+    )
+    .map_err(|d| format!("ast_callees check failed: {d:?}"))?;
+    if let Some(f) = mod_ir
+        .functions
+        .iter_mut()
+        .find(|f| f.name == "caller_of_leaf")
+    {
+        f.body_callees.clear();
+    }
+    let sec_rep = sn_verify::verify_module_ir(&mod_ir, &VerifyConfig::default());
+    let sec_fn = sec_rep
+        .find_fn("caller_of_leaf")
+        .ok_or("missing caller_of_leaf")?;
+    assert_eq!(
+        sec_fn.verdict,
+        VerifyVerdict::Unsupported,
+        "expected caller_of_leaf Unsupported under SN-INV-01 with empty body_callees, got {sec_fn:#?}"
     );
     Ok(())
 }

@@ -102,6 +102,13 @@ struct FnSummary {
     param_tys: Vec<IrTy>,
 }
 
+struct PreLetCallInfo<'a> {
+    summary: &'a FnSummary,
+    pmap: BTreeMap<String, Option<Expr>>,
+    ensures_fb_ok: bool,
+    preserved_diff_params: BTreeSet<usize>,
+}
+
 struct Analyzer<'a> {
     module: &'a ModuleIr,
     func: &'a FnIr,
@@ -211,9 +218,23 @@ impl<'a> Analyzer<'a> {
 
     fn plain_requires_unreachable(&self, base_env: &RelEnv) -> bool {
         let mut plain_env = base_env.clone();
+        let mut prior_mut_roots: BTreeSet<String> = BTreeSet::new();
         for ct in &self.func.contracts {
-            // Only plain `requires` (without `else <err>`) determine entry vacuity.
-            if ct.kind == ContractKind::Requires && ct.fallback.is_none() {
+            if ct.kind != ContractKind::Requires {
+                continue;
+            }
+            if ct.fallback.is_some() {
+                let mut cond_muts = BTreeSet::new();
+                collect_expr_mutated(&ct.expr, &self.mut_ref_params, &mut cond_muts);
+                for m in &cond_muts {
+                    if let Some(root) = m.split('.').next() {
+                        prior_mut_roots.insert(root.to_owned());
+                    }
+                }
+            } else if !self.expr_has_mutation(&ct.expr)
+                && (prior_mut_roots.is_empty()
+                    || !expr_mentions_any_ident(&ct.expr, &prior_mut_roots))
+            {
                 plain_env.refine_cond(&ct.expr, true, &self.consts);
             }
         }
@@ -358,51 +379,77 @@ impl<'a> Analyzer<'a> {
         Some(pmap)
     }
 
-    fn apply_callee_ensures(
+    fn compute_pre_let_call_info(
         &self,
-        env: &mut RelEnv,
         req_env: &RelEnv,
-        bound_name: &str,
         value: &Expr,
-        bind_result: bool,
-    ) {
+    ) -> Option<PreLetCallInfo<'a>> {
         let call = match value {
             Expr::Try(inner, _) => inner.as_ref(),
             other => other,
         };
-        let Expr::Call {
-            callee, args, span, ..
-        } = call
-        else {
-            return;
+        let Expr::Call { callee, args, .. } = call else {
+            return None;
         };
-        let Some(summary) = self.lookup_summary(callee) else {
-            return;
+        let summary = self.lookup_summary(callee)?;
+        let pmap = self.callee_requires_proved(req_env, summary, args)?;
+        let ensures_fb_ok = if !summary.has_requires_else
+            || (matches!(value, Expr::Try(..)) && summary.all_fallbacks_are_err)
+        {
+            true
+        } else {
+            summary.fallback_requires.iter().all(|req| {
+                subst_expr(req, &pmap, None, &self.consts, req_env, &self.var_tys)
+                    .is_some_and(|sub| req_env.proves_cond(&sub, &self.consts))
+            })
         };
-        if summary.proved_ensures.is_empty() {
+        let preserved_diff_params = if matches!(value, Expr::Try(..)) {
+            summary
+                .ok_ret_param_diffs
+                .iter()
+                .filter_map(|(pidx, _, _)| {
+                    let arg = args.get(*pidx)?;
+                    let pty = summary.param_tys.get(*pidx)?;
+                    self.arg_preserves_param_ty(req_env, arg, pty)
+                        .then_some(*pidx)
+                })
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        Some(PreLetCallInfo {
+            summary,
+            pmap,
+            ensures_fb_ok,
+            preserved_diff_params,
+        })
+    }
+
+    fn apply_callee_ensures(
+        &self,
+        env: &mut RelEnv,
+        bound_name: &str,
+        value: &Expr,
+        call_info: &PreLetCallInfo<'_>,
+        bind_result: bool,
+    ) {
+        if call_info.summary.proved_ensures.is_empty() || !call_info.ensures_fb_ok {
             return;
         }
-        let Some(pmap) = self.callee_requires_proved(req_env, summary, args) else {
+        let call = match value {
+            Expr::Try(inner, _) => inner.as_ref(),
+            other => other,
+        };
+        let Expr::Call { args, span, .. } = call else {
             return;
         };
-        if summary.has_requires_else {
-            let try_all_err = matches!(value, Expr::Try(..)) && summary.all_fallbacks_are_err;
-            if !try_all_err {
-                let all_fb_proved = summary.fallback_requires.iter().all(|req| {
-                    subst_expr(req, &pmap, None, &self.consts, req_env, &self.var_tys)
-                        .is_some_and(|sub| req_env.proves_cond(&sub, &self.consts))
-                });
-                if !all_fb_proved {
-                    return;
-                }
-            }
-        }
         let call_muts = collect_call_arg_muts(args, &self.mut_ref_params);
         let mutated_roots: BTreeSet<String> = call_muts
             .iter()
             .filter_map(|m| m.split('.').next().map(str::to_owned))
             .collect();
-        let aliased_params: BTreeSet<String> = summary
+        let aliased_params: BTreeSet<String> = call_info
+            .summary
             .param_names
             .iter()
             .zip(args.iter())
@@ -414,11 +461,18 @@ impl<'a> Analyzer<'a> {
             .collect();
         let res_ident = Expr::Ident(bound_name.to_owned(), *span);
         let res_expr = bind_result.then_some(&res_ident);
-        for ens in &summary.proved_ensures {
+        for ens in &call_info.summary.proved_ensures {
             if !aliased_params.is_empty() && expr_mentions_any_ident(ens, &aliased_params) {
                 continue;
             }
-            if let Some(sub) = subst_expr(ens, &pmap, res_expr, &self.consts, env, &self.var_tys) {
+            if let Some(sub) = subst_expr(
+                ens,
+                &call_info.pmap,
+                res_expr,
+                &self.consts,
+                env,
+                &self.var_tys,
+            ) {
                 env.refine_cond(&sub, true, &self.consts);
             }
         }
@@ -1035,18 +1089,21 @@ impl<'a> Analyzer<'a> {
         self.check_ensures_at_return(env, zero_expr.as_ref());
     }
 
-    fn finish_body(&mut self, end_env: &RelEnv, always_exits: bool) {
-        if always_exits || end_env.unreachable {
-            return;
-        }
-        self.finish_zero_return(end_env);
+    fn eval_stmts(
+        &mut self,
+        stmts: &[Stmt],
+        env: RelEnv,
+        check_tail_return: bool,
+    ) -> (RelEnv, bool) {
+        self.eval_stmts_inner(stmts, env, check_tail_return, false)
     }
 
-    fn eval_stmts(
+    fn eval_stmts_inner(
         &mut self,
         stmts: &[Stmt],
         mut env: RelEnv,
         check_tail_return: bool,
+        finish_on_fallthrough: bool,
     ) -> (RelEnv, bool) {
         let saved_var_tys = self.var_tys.clone();
         let saved_active_locals = self.active_locals.clone();
@@ -1063,12 +1120,12 @@ impl<'a> Analyzer<'a> {
                     name, ty, value, ..
                 } => {
                     block_lets.insert(name.clone());
-                    let (mut iv, mut form) = self.eval_expr(&mut env, value);
-                    let pre_let_env = if matches!(value, Expr::Call { .. } | Expr::Try(..)) {
-                        Some(env.clone())
+                    let pre_call_info = if matches!(value, Expr::Call { .. } | Expr::Try(..)) {
+                        self.compute_pre_let_call_info(&env, value)
                     } else {
                         None
                     };
+                    let (mut iv, mut form) = self.eval_expr(&mut env, value);
                     let resolved_ty = if let Some(st) = ty {
                         Some(IrTy::from_surface(st))
                     } else {
@@ -1127,21 +1184,16 @@ impl<'a> Analyzer<'a> {
                         env.set_ty_bound(&hk, Interval::new(0, i128::from(u32::MAX)));
                         env.set_var(&hk, h_iv, None);
                     }
-                    if let Some(ref req_env) = pre_let_env {
-                        if let Expr::Call { callee, args, .. } = value
-                            && let Some(summary) = self.lookup_summary(callee)
-                            && self
-                                .callee_requires_proved(req_env, summary, args)
-                                .is_some()
-                        {
-                            if let Some(ok_h_iv) = summary.ok_handle_idx {
+                    if let Some(ref call_info) = pre_call_info {
+                        if let Expr::Call { args, .. } = value {
+                            if let Some(ok_h_iv) = call_info.summary.ok_handle_idx {
                                 let ok_hk = ok_handle_idx_key(name);
                                 env.set_ty_bound(&ok_hk, Interval::new(0, i128::from(u32::MAX)));
                                 env.set_var(&ok_hk, ok_h_iv, None);
                             }
                             let call_muts = collect_call_arg_muts(args, &self.mut_ref_params);
                             let mut facts = Vec::new();
-                            for (&pidx, &piv) in &summary.ok_param_handle_idx {
+                            for (&pidx, &piv) in &call_info.summary.ok_param_handle_idx {
                                 if let Some(arg) = args.get(pidx)
                                     && let Some(ap) = arg_to_path(arg)
                                     && !path_conflicts_with(name, &ap)
@@ -1155,14 +1207,10 @@ impl<'a> Analyzer<'a> {
                             }
                         }
                         if let Expr::Try(inner, _) = value
-                            && let Expr::Call { callee, args, .. } = inner.as_ref()
-                            && let Some(summary) = self.lookup_summary(callee)
-                            && self
-                                .callee_requires_proved(req_env, summary, args)
-                                .is_some()
+                            && let Expr::Call { args, .. } = inner.as_ref()
                         {
                             let call_muts = collect_call_arg_muts(args, &self.mut_ref_params);
-                            for (&pidx, &piv) in &summary.ok_param_handle_idx {
+                            for (&pidx, &piv) in &call_info.summary.ok_param_handle_idx {
                                 if let Some(arg) = args.get(pidx)
                                     && let Some(ap) = arg_to_path(arg)
                                     && !path_conflicts_with(name, &ap)
@@ -1172,11 +1220,9 @@ impl<'a> Analyzer<'a> {
                                 }
                             }
                             if let_preserves_val {
-                                for (pidx, field_opt, c) in &summary.ok_ret_param_diffs {
-                                    if let Some(arg) = args.get(*pidx)
-                                        && summary.param_tys.get(*pidx).is_some_and(|pty| {
-                                            self.arg_preserves_param_ty(req_env, arg, pty)
-                                        })
+                                for (pidx, field_opt, c) in &call_info.summary.ok_ret_param_diffs {
+                                    if call_info.preserved_diff_params.contains(pidx)
+                                        && let Some(arg) = args.get(*pidx)
                                         && let Some(ap) = arg_to_path(arg)
                                     {
                                         let target_path = match field_opt {
@@ -1192,8 +1238,10 @@ impl<'a> Analyzer<'a> {
                                 }
                             }
                         }
-                        let bind_result = let_preserves_val && !matches!(value, Expr::Try(..));
-                        self.apply_callee_ensures(&mut env, req_env, name, value, bind_result);
+                        let bind_result = let_preserves_val
+                            && !matches!(value, Expr::Try(..))
+                            && !matches!(callee_out_ty, Some(IrTy::Unit));
+                        self.apply_callee_ensures(&mut env, name, value, call_info, bind_result);
                     }
                 }
                 Stmt::Assign {
@@ -1529,6 +1577,9 @@ impl<'a> Analyzer<'a> {
                     }
                 }
             }
+        }
+        if finish_on_fallthrough && !always_exits && !env.unreachable {
+            self.finish_zero_return(&env);
         }
         self.var_tys = saved_var_tys;
         self.active_locals = saved_active_locals;
@@ -3274,6 +3325,8 @@ pub(crate) fn is_opaque_secret_fn(module: &ModuleIr, func: &FnIr) -> bool {
         if fn_has_direct_secret(module, cur) {
             return true;
         }
+        let mut ast_callees = BTreeSet::new();
+        collect_stmts_callees(&cur.body, &mut ast_callees);
         let mut contract_callees = BTreeSet::new();
         for c in &cur.contracts {
             collect_expr_callees(&c.expr, &mut contract_callees);
@@ -3281,7 +3334,12 @@ pub(crate) fn is_opaque_secret_fn(module: &ModuleIr, func: &FnIr) -> bool {
                 collect_expr_callees(fb, &mut contract_callees);
             }
         }
-        for callee in cur.body_callees.iter().chain(contract_callees.iter()) {
+        for callee in cur
+            .body_callees
+            .iter()
+            .chain(ast_callees.iter())
+            .chain(contract_callees.iter())
+        {
             if let Some(ext) = module.externs.iter().find(|e| &e.name == callee)
                 && extern_has_secret(module, ext)
             {
@@ -3328,27 +3386,31 @@ fn build_summaries_pass(
             continue;
         }
         let body_env = analyzer.eval_requires_contracts(base_env);
-        let (end_env, always_exits) = analyzer.eval_stmts(&func.body, body_env, true);
-        analyzer.finish_body(&end_env, always_exits);
+        let _ = analyzer.eval_stmts_inner(&func.body, body_env, true, true);
 
         let all_ensures_proved = analyzer
             .obligations
             .iter()
             .filter(|o| o.kind == ObligationKind::Ensures)
             .all(|o| o.status == ObligationStatus::Proved);
-        let mutated_param_names: BTreeSet<String> = func
+        let mut excluded_ensures_names: BTreeSet<String> = func
             .params
             .iter()
             .filter(|(pname, _, _)| analyzer.is_param_rebound_or_mutated(pname))
             .map(|(pname, _, _)| pname.clone())
             .collect();
+        for shadowed in &analyzer.shadowed_params {
+            if func.ret_ty == IrTy::Unit || shadowed != "result" {
+                excluded_ensures_names.insert(shadowed.clone());
+            }
+        }
         let proved_ensures = if all_ensures_proved {
             func.contracts
                 .iter()
                 .filter(|c| {
                     c.kind == ContractKind::Ensures
-                        && (mutated_param_names.is_empty()
-                            || !expr_mentions_any_ident(&c.expr, &mutated_param_names))
+                        && (excluded_ensures_names.is_empty()
+                            || !expr_mentions_any_ident(&c.expr, &excluded_ensures_names))
                 })
                 .map(|c| c.expr.clone())
                 .collect()
@@ -3481,8 +3543,7 @@ pub(crate) fn analyze_function_with_summaries(
         };
     }
     let body_env = analyzer.eval_requires_contracts(base_env);
-    let (end_env, always_exits) = analyzer.eval_stmts(&func.body, body_env, true);
-    analyzer.finish_body(&end_env, always_exits);
+    let _ = analyzer.eval_stmts_inner(&func.body, body_env, true, true);
 
     let mut cex = String::new();
     let has_unknown = analyzer

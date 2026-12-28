@@ -859,7 +859,9 @@ impl<'a> SmtEmitter<'a> {
                     UnOp::Neg => {
                         let _bits = t.sort.bits()?;
                         if let Some(v) = t.is_lit {
-                            let neg_v = v.wrapping_neg();
+                            let neg_v = i128::from(
+                                (u128::from_le_bytes(v.to_le_bytes()) as u64).wrapping_neg() as i64,
+                            );
                             return Some(EncTerm {
                                 expr: bv_lit_i128(neg_v, 64),
                                 sort: SmtSort::Bv {
@@ -1353,6 +1355,16 @@ impl<'a> SmtEmitter<'a> {
     }
 
     fn walk_stmts(&mut self, stmts: &[Stmt], ctx: &mut FnCtx, check_tail_return: bool) -> bool {
+        self.walk_stmts_inner(stmts, ctx, check_tail_return, false)
+    }
+
+    fn walk_stmts_inner(
+        &mut self,
+        stmts: &[Stmt],
+        ctx: &mut FnCtx,
+        check_tail_return: bool,
+        finish_on_fallthrough: bool,
+    ) -> bool {
         type SavedScope = (Vec<(String, (String, SmtSort))>, Vec<(String, IrTy)>, bool);
         let mut always_exits = false;
         let mut shadowed_outer: BTreeMap<String, SavedScope> = BTreeMap::new();
@@ -1663,6 +1675,9 @@ impl<'a> SmtEmitter<'a> {
                 }
             }
         }
+        if finish_on_fallthrough && !always_exits {
+            self.emit_zero_return_ensures(ctx);
+        }
         if !always_exits {
             for (name, (ssa_saved, ty_saved, was_shadowed)) in shadowed_outer {
                 ctx.remove_prefix(&name);
@@ -1727,10 +1742,7 @@ impl<'a> SmtEmitter<'a> {
                 ctx.asserts.push(req_t.expr);
             }
         }
-        let always_exits = self.walk_stmts(&self.func.body, &mut ctx, true);
-        if !always_exits {
-            self.emit_zero_return_ensures(&ctx);
-        }
+        let _ = self.walk_stmts_inner(&self.func.body, &mut ctx, true, true);
     }
 
     fn emit_zero_return_ensures(&mut self, ctx: &FnCtx) {
@@ -2060,9 +2072,21 @@ pub(crate) fn emit_requires_sat_smt2(module: &ModuleIr, func: &FnIr) -> Option<S
     for (pname, pty, _) in &func.params {
         emitter.declare_ty(&mut ctx, pname, pty, 0);
     }
+    let mut prior_mut_roots: BTreeSet<String> = BTreeSet::new();
     for ct in &func.contracts {
-        if ct.kind == ContractKind::Requires
-            && ct.fallback.is_none()
+        if ct.kind != ContractKind::Requires {
+            continue;
+        }
+        if ct.fallback.is_some() {
+            let mut cond_muts = BTreeSet::new();
+            collect_expr_mutated(&ct.expr, &emitter.mut_ref_params, &mut cond_muts);
+            for m in &cond_muts {
+                if let Some(root) = m.split('.').next() {
+                    prior_mut_roots.insert(root.to_owned());
+                }
+            }
+        } else if !emitter.expr_has_mutation(&ct.expr)
+            && (prior_mut_roots.is_empty() || !expr_mentions_any_ident(&ct.expr, &prior_mut_roots))
             && let Some(req_t) = emitter.encode_expr(&mut ctx, &ct.expr)
             && req_t.sort == SmtSort::Bool
         {

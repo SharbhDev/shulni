@@ -449,9 +449,9 @@ impl<'a> Interp<'a> {
             }
             Expr::Unary { op: UnOp::Neg, .. } => true,
             Expr::Unary {
-                op: UnOp::BitNot, ..
+                op: UnOp::BitNot | UnOp::Not,
+                ..
             } => false,
-            Expr::Unary { expr: inner, .. } => self.expr_is_signed(inner),
             Expr::Bin {
                 op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
                 lhs,

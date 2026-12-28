@@ -2964,3 +2964,65 @@ pub fn safe_plain_req_bitwise_div(b: &mut BoxVal) -> U32 ! {} requires b.val > 0
     );
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_top_let_fallthrough_and_callee_shadow_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+const CONST_K1: U64 = 1
+
+pub fn top_let_shadow_param_fallthrough_ensures(x: U64) -> Unit ! {} requires (x & 1) == 1 ensures (x & 1) == 1 {
+    let x: U64 = 0
+    let _y: U64 = x
+}
+
+pub fn top_let_shadow_const_fallthrough_ensures() -> Unit ! {} ensures CONST_K1 == 1 {
+    let CONST_K1: U64 = 0
+    let _y: U64 = CONST_K1
+}
+
+pub fn top_let_shadow_param_zero_fallthrough_ensures(x: U64) -> U64 ! {} requires (x & 1) == 1 ensures (x & 1) == 1 {
+    let x: U64 = 0
+    let _y: U64 = x
+}
+
+pub fn if_inner_let_shadow_param_fallthrough_v2_ok(flag: Bool, x: U64) -> Unit ! {} requires (x & 1) == 1 ensures (x & 1) == 1 {
+    if flag {
+        let x: U64 = 0
+        let _y: U64 = x
+    }
+}
+";
+    let rep =
+        verify_source("v2_top_let_fallthrough.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in [
+        "top_let_shadow_param_fallthrough_ensures",
+        "top_let_shadow_const_fallthrough_ensures",
+        "top_let_shadow_param_zero_fallthrough_ensures",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} not Proved in V2, got {f:#?}"
+        );
+    }
+
+    let ok_f = rep
+        .find_fn("if_inner_let_shadow_param_fallthrough_v2_ok")
+        .ok_or("missing if_inner_let_shadow_param_fallthrough_v2_ok")?;
+    assert_eq!(
+        ok_f.verdict,
+        VerifyVerdict::Proved,
+        "expected if_inner_let_shadow_param_fallthrough_v2_ok Proved in V2, got {ok_f:#?}"
+    );
+    Ok(())
+}
