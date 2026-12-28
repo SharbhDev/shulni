@@ -724,3 +724,189 @@ fn lsp_server_with_worker_delegates_references_signature_completion_and_code_act
     );
     Ok(())
 }
+
+#[test]
+fn lsp_server_delegates_highlight_folding_linked_rename_and_will_save_to_worker()
+-> Result<(), String> {
+    use sn_lsp::json::{self, Json};
+    use sn_lsp::{LspProfile, LspServer};
+
+    let mut server = LspServer::with_worker(
+        LspProfile::HostOsSlab,
+        None,
+        WorkerClientConfig {
+            base_backoff_ms: 0,
+            max_restarts: 3,
+            ..WorkerClientConfig::default()
+        },
+    );
+    let _ = server.handle_message(r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"#);
+    let uri = "file:///virtual/slice14.sn";
+    let src = "// comment line 1\n// comment line 2\npub fn helper(x: U32) -> U32 ! {} {\n    let y: U32 = x\n    y = x\n    y\n}\npub fn caller(v: U32) -> U32 ! {} {\n    helper(v)\n}\n";
+    let open = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","version":1,"text":{}}}}}}}"#,
+        json::to_json_string(&Json::s(src))
+    );
+    let _ = server.handle_message(&open);
+
+    // 1. textDocument/documentHighlight on `y` (line 3, col 8): 2 Write + 1 Read.
+    let hl_req = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"textDocument/documentHighlight","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":3,"character":8}}}}}}"#
+    );
+    let hl_resp = json::parse_json(&server.handle_message(&hl_req)[0])?;
+    let hl_arr = hl_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing documentHighlight array")?;
+    assert_eq!(hl_arr.len(), 3, "expected 3 highlights: {hl_resp:?}");
+    assert!(
+        hl_arr
+            .iter()
+            .any(|h| h.get("kind").and_then(Json::as_i64) == Some(3))
+    );
+    assert!(
+        hl_arr
+            .iter()
+            .any(|h| h.get("kind").and_then(Json::as_i64) == Some(2))
+    );
+
+    // 2. textDocument/foldingRange finds comment block and function region.
+    let fold_req = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"textDocument/foldingRange","params":{{"textDocument":{{"uri":"{uri}"}}}}}}"#
+    );
+    let fold_resp = json::parse_json(&server.handle_message(&fold_req)[0])?;
+    let folds = fold_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing foldingRange array")?;
+    assert!(
+        folds
+            .iter()
+            .any(|f| f.get("kind").and_then(Json::as_str) == Some("comment"))
+    );
+    assert!(
+        folds
+            .iter()
+            .any(|f| f.get("kind").and_then(Json::as_str) == Some("region"))
+    );
+
+    // 3. textDocument/linkedEditingRange on `helper` (line 2, col 8).
+    let linked_req = format!(
+        r#"{{"jsonrpc":"2.0","id":3,"method":"textDocument/linkedEditingRange","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":2,"character":8}}}}}}"#
+    );
+    let linked_resp = json::parse_json(&server.handle_message(&linked_req)[0])?;
+    let linked_ranges = linked_resp
+        .get("result")
+        .and_then(|r| r.get("ranges"))
+        .and_then(Json::as_array)
+        .ok_or("missing linkedEditingRange ranges")?;
+    assert_eq!(linked_ranges.len(), 2, "expected 2 linked ranges");
+
+    // 4. textDocument/prepareRename allows `helper`, rejects keyword `pub`.
+    let prep_ok_req = format!(
+        r#"{{"jsonrpc":"2.0","id":4,"method":"textDocument/prepareRename","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":2,"character":8}}}}}}"#
+    );
+    let prep_ok = json::parse_json(&server.handle_message(&prep_ok_req)[0])?;
+    assert_eq!(
+        prep_ok
+            .get("result")
+            .and_then(|r| r.get("placeholder"))
+            .and_then(Json::as_str),
+        Some("helper")
+    );
+    let prep_bad_req = format!(
+        r#"{{"jsonrpc":"2.0","id":5,"method":"textDocument/prepareRename","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":2,"character":1}}}}}}"#
+    );
+    let prep_bad = json::parse_json(&server.handle_message(&prep_bad_req)[0])?;
+    assert_eq!(prep_bad.get("result"), Some(&Json::Null));
+
+    // 5. textDocument/rename returns edits on valid newName, -32602 on keyword/invalid newName.
+    let ren_ok_req = format!(
+        r#"{{"jsonrpc":"2.0","id":6,"method":"textDocument/rename","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":2,"character":8}},"newName":"renamed_fn"}}}}"#
+    );
+    let ren_ok = json::parse_json(&server.handle_message(&ren_ok_req)[0])?;
+    let ren_edits = ren_ok
+        .get("result")
+        .and_then(|r| r.get("changes"))
+        .and_then(|c| c.get(uri))
+        .and_then(Json::as_array)
+        .ok_or("missing rename edits")?;
+    assert_eq!(ren_edits.len(), 2, "expected 2 rename edits: {ren_ok:?}");
+
+    for bad_name in ["fn", "123bad"] {
+        let ren_bad_req = format!(
+            r#"{{"jsonrpc":"2.0","id":7,"method":"textDocument/rename","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":2,"character":8}},"newName":"{bad_name}"}}}}"#
+        );
+        let ren_bad = json::parse_json(&server.handle_message(&ren_bad_req)[0])?;
+        assert_eq!(
+            ren_bad
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(Json::as_i64),
+            Some(-32602),
+            "expected -32602 for bad newName '{bad_name}': {ren_bad:?}"
+        );
+    }
+
+    // 6. textDocument/willSaveWaitUntil returns formatting TextEdit on unformatted doc.
+    let ws_uri = "file:///virtual/unfmt.sn";
+    let ws_src = "pub fn unfmt(x:U32)->U32!{}  { x }\n";
+    let open_ws = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{ws_uri}","version":1,"text":{}}}}}}}"#,
+        json::to_json_string(&Json::s(ws_src))
+    );
+    let _ = server.handle_message(&open_ws);
+    let ws_req = format!(
+        r#"{{"jsonrpc":"2.0","id":8,"method":"textDocument/willSaveWaitUntil","params":{{"textDocument":{{"uri":"{ws_uri}"}},"reason":1}}}}"#
+    );
+    let ws_resp = json::parse_json(&server.handle_message(&ws_req)[0])?;
+    let ws_edits = ws_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing willSaveWaitUntil edits")?;
+    assert!(
+        !ws_edits.is_empty(),
+        "expected formatting edit: {ws_resp:?}"
+    );
+
+    // 7. Degraded mode returns safe empty arrays / null.
+    for _ in 0..4 {
+        server.terminate_worker();
+        let _ = server.handle_message(&hl_req);
+    }
+    assert!(server.worker_is_degraded());
+    assert_eq!(
+        json::parse_json(&server.handle_message(&hl_req)[0])?
+            .get("result")
+            .and_then(Json::as_array)
+            .map(|a| a.len()),
+        Some(0)
+    );
+    assert_eq!(
+        json::parse_json(&server.handle_message(&fold_req)[0])?
+            .get("result")
+            .and_then(Json::as_array)
+            .map(|a| a.len()),
+        Some(0)
+    );
+    assert_eq!(
+        json::parse_json(&server.handle_message(&ws_req)[0])?
+            .get("result")
+            .and_then(Json::as_array)
+            .map(|a| a.len()),
+        Some(0)
+    );
+    assert_eq!(
+        json::parse_json(&server.handle_message(&linked_req)[0])?.get("result"),
+        Some(&Json::Null)
+    );
+    assert_eq!(
+        json::parse_json(&server.handle_message(&prep_ok_req)[0])?.get("result"),
+        Some(&Json::Null)
+    );
+    assert_eq!(
+        json::parse_json(&server.handle_message(&ren_ok_req)[0])?.get("result"),
+        Some(&Json::Null)
+    );
+    Ok(())
+}

@@ -1357,12 +1357,42 @@ fn handle_lsp_query(
                 Json::Array(crate::worker_queries::query_code_actions(&text)),
             ),
         ]),
+        "document_highlight" => Json::obj([
+            ("kind", Json::s("document_highlight")),
+            ("symbol", sym.map_or(Json::Null, |s| Json::s(scrub(s)))),
+            (
+                "highlights",
+                Json::Array(crate::worker_queries::query_document_highlights(
+                    path, &text, sym,
+                )),
+            ),
+        ]),
+        "folding_range" => Json::obj([
+            ("kind", Json::s("folding_range")),
+            (
+                "ranges",
+                Json::Array(crate::worker_queries::query_folding_ranges(&text)),
+            ),
+        ]),
+        "linked_editing" => Json::obj([
+            ("kind", Json::s("linked_editing")),
+            (
+                "linked",
+                crate::worker_queries::query_linked_editing(path, &text, sym),
+            ),
+        ]),
+        "prepare_rename" => crate::worker_queries::query_prepare_rename(
+            line0,
+            sym,
+            word.as_ref().map(|(_, s, e)| (*s, *e)),
+        ),
+        "rename" => crate::worker_queries::query_rename(path, &text, sym),
         other => {
             let safe = mcp::sanitize_error_token(other);
             return err_envelope(
                 id,
                 &format!(
-                    "Unknown lsp_query kind '{safe}' (expected hover, type_def, impl, call_hierarchy, selection_range, diagnostics, definition, declaration, document_symbols, formatting, references, signature_help, completion, or code_actions)."
+                    "Unknown lsp_query kind '{safe}' (expected hover, type_def, impl, call_hierarchy, selection_range, diagnostics, definition, declaration, document_symbols, formatting, references, signature_help, completion, code_actions, document_highlight, folding_range, linked_editing, prepare_rename, or rename)."
                 ),
             );
         }

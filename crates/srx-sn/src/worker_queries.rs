@@ -9,7 +9,288 @@ use std::collections::BTreeSet;
 const MAX_REFERENCES: usize = 512;
 const MAX_COMPLETIONS: usize = 128;
 const MAX_CODE_ACTIONS: usize = 64;
+const MAX_FOLDING_RANGES: usize = 512;
+const MAX_LINKED_RANGES: usize = 64;
 const MAX_SIG_LOOKBACK_BYTES: usize = 512;
+
+const RESERVED_IDENTIFIERS: &[&str] = &[
+    "pub",
+    "fn",
+    "let",
+    "mut",
+    "struct",
+    "enum",
+    "interface",
+    "impl",
+    "use",
+    "const",
+    "extern",
+    "match",
+    "if",
+    "else",
+    "while",
+    "for",
+    "in",
+    "return",
+    "break",
+    "continue",
+    "true",
+    "false",
+    "requires",
+    "ensures",
+    "async",
+    "await",
+    "unsafe",
+    "macro",
+    "dyn",
+    "yield",
+    "goto",
+    "setjmp",
+    "Unit",
+    "Bool",
+    "U8",
+    "U16",
+    "U32",
+    "U64",
+    "I8",
+    "I16",
+    "I32",
+    "I64",
+    "F32",
+    "F64",
+    "Str",
+    "Bytes",
+    "Option",
+    "Result",
+    "Handle",
+    "Secret",
+    "LockGuard",
+    "Some",
+    "None",
+    "Ok",
+    "Err",
+];
+
+fn is_renameable_ident(sym: &str) -> bool {
+    let mut chars = sym.bytes();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return false;
+    }
+    if !chars.all(is_ident_byte) {
+        return false;
+    }
+    !RESERVED_IDENTIFIERS.contains(&sym)
+}
+
+fn line_declares_or_writes_sym(line: &str, sym: &str) -> bool {
+    let code = line.split("//").next().unwrap_or("").trim();
+    for kw in ["fn ", "struct ", "enum ", "let mut ", "let ", "const "] {
+        if let Some(rest) = code.strip_prefix(kw) {
+            let ident: String = rest
+                .bytes()
+                .take_while(|b| is_ident_byte(*b))
+                .map(char::from)
+                .collect();
+            if ident == sym {
+                return true;
+            }
+        }
+        if let Some(pos) = code.find(kw) {
+            let rest = &code[pos + kw.len()..];
+            let ident: String = rest
+                .bytes()
+                .take_while(|b| is_ident_byte(*b))
+                .map(char::from)
+                .collect();
+            if ident == sym {
+                return true;
+            }
+        }
+    }
+    let Some(after) = code.strip_prefix(sym) else {
+        return false;
+    };
+    let trimmed = after.trim_start();
+    trimmed.starts_with('=') && !trimmed.starts_with("==")
+}
+
+/// Returns read/write document highlights for `sym` (kind 2 = Read, 3 = Write).
+pub(crate) fn query_document_highlights(path: &str, text: &str, sym: Option<&str>) -> Vec<Json> {
+    let Some(target) = sym.filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    query_references(path, text, Some(target))
+        .into_iter()
+        .take(MAX_REFERENCES)
+        .filter_map(|loc| {
+            let line1 = loc.get("line").and_then(Json::as_i64)?;
+            let col1 = loc.get("col").and_then(Json::as_i64)?;
+            let end_col1 = loc.get("end_col").and_then(Json::as_i64)?;
+            let line_text = usize::try_from(line1.saturating_sub(1))
+                .ok()
+                .and_then(|idx| lines.get(idx).copied())
+                .unwrap_or("");
+            let kind = if line_declares_or_writes_sym(line_text, target) {
+                3
+            } else {
+                2
+            };
+            Some(Json::obj([
+                ("line", Json::Number(line1)),
+                ("col", Json::Number(col1)),
+                ("end_col", Json::Number(end_col1)),
+                ("kind", Json::Number(kind)),
+            ]))
+        })
+        .collect()
+}
+
+/// Returns 0-based brace-block and contiguous `//` comment folding ranges.
+pub(crate) fn query_folding_ranges(text: &str) -> Vec<Json> {
+    let mut out = Vec::new();
+    let mut brace_stack: Vec<usize> = Vec::new();
+    let mut comment_start: Option<usize> = None;
+    let mut comment_end: usize = 0;
+
+    for (line_idx, raw_line) in text.lines().enumerate() {
+        let trimmed = raw_line.trim_start();
+        if trimmed.starts_with("//") {
+            if comment_start.is_none() {
+                comment_start = Some(line_idx);
+            }
+            comment_end = line_idx;
+        } else if let Some(cs) = comment_start.take()
+            && comment_end > cs
+            && out.len() < MAX_FOLDING_RANGES
+        {
+            out.push(Json::obj([
+                ("start_line", Json::Number(cs as i64)),
+                ("end_line", Json::Number(comment_end as i64)),
+                ("kind", Json::s("comment")),
+            ]));
+        }
+
+        let bytes = raw_line.as_bytes();
+        let mut i = 0usize;
+        let mut in_str = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_str {
+                if b == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if b == b'"' {
+                    in_str = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'"' {
+                in_str = true;
+                i += 1;
+                continue;
+            }
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                break;
+            }
+            if b == b'{' {
+                brace_stack.push(line_idx);
+            } else if b == b'}'
+                && let Some(start_line) = brace_stack.pop()
+                && line_idx > start_line
+                && out.len() < MAX_FOLDING_RANGES
+            {
+                out.push(Json::obj([
+                    ("start_line", Json::Number(start_line as i64)),
+                    ("end_line", Json::Number(line_idx as i64)),
+                    ("kind", Json::s("region")),
+                ]));
+            }
+            i += 1;
+        }
+    }
+    if let Some(cs) = comment_start
+        && comment_end > cs
+        && out.len() < MAX_FOLDING_RANGES
+    {
+        out.push(Json::obj([
+            ("start_line", Json::Number(cs as i64)),
+            ("end_line", Json::Number(comment_end as i64)),
+            ("kind", Json::s("comment")),
+        ]));
+    }
+    out
+}
+
+/// Returns linked editing ranges for a renameable identifier, or `null`.
+pub(crate) fn query_linked_editing(path: &str, text: &str, sym: Option<&str>) -> Json {
+    let Some(target) = sym.filter(|s| is_renameable_ident(s)) else {
+        return Json::Null;
+    };
+    let ranges: Vec<Json> = query_references(path, text, Some(target))
+        .into_iter()
+        .take(MAX_LINKED_RANGES)
+        .filter_map(|loc| {
+            let line = loc.get("line").and_then(Json::as_i64)?;
+            let col = loc.get("col").and_then(Json::as_i64)?;
+            let end_col = loc.get("end_col").and_then(Json::as_i64)?;
+            Some(Json::obj([
+                ("line", Json::Number(line)),
+                ("col", Json::Number(col)),
+                ("end_col", Json::Number(end_col)),
+            ]))
+        })
+        .collect();
+    if ranges.is_empty() {
+        return Json::Null;
+    }
+    Json::obj([
+        ("ranges", Json::Array(ranges)),
+        ("word_pattern", Json::s("[A-Za-z_][A-Za-z0-9_]*")),
+    ])
+}
+
+/// Validates whether the identifier at `(line0, col0)` can be renamed.
+pub(crate) fn query_prepare_rename(
+    line0: usize,
+    sym: Option<&str>,
+    word_span: Option<(usize, usize)>,
+) -> Json {
+    let (Some(target), Some((start, end))) = (sym, word_span) else {
+        return Json::obj([("valid", Json::Bool(false))]);
+    };
+    if !is_renameable_ident(target) {
+        return Json::obj([("valid", Json::Bool(false))]);
+    }
+    Json::obj([
+        ("valid", Json::Bool(true)),
+        ("placeholder", Json::s(scrub(target))),
+        ("line", Json::Number(line0.saturating_add(1) as i64)),
+        ("col", Json::Number(start.saturating_add(1) as i64)),
+        ("end_col", Json::Number(end.saturating_add(1) as i64)),
+    ])
+}
+
+/// Returns validated rename target metadata and identifier-boundary occurrences.
+pub(crate) fn query_rename(path: &str, text: &str, sym: Option<&str>) -> Json {
+    let Some(target) = sym.filter(|s| is_renameable_ident(s)) else {
+        return Json::obj([
+            ("valid", Json::Bool(false)),
+            ("locations", Json::Array(Vec::new())),
+        ]);
+    };
+    let locations = query_references(path, text, Some(target));
+    Json::obj([
+        ("valid", Json::Bool(true)),
+        ("symbol", Json::s(scrub(target))),
+        ("locations", Json::Array(locations)),
+    ])
+}
 
 const EFFECTS: &[&str] = &[
     "Alloc", "BlockFfi", "Entropy", "Io", "PqcKem", "PqcSign", "Task", "Timer",
@@ -452,5 +733,66 @@ pub fn caller(x: U32) -> U32 ! {} { add_pair(x, add_pair(1, 2)) }
             actions[0].get("replacement").and_then(Json::as_str),
             Some("let ")
         );
+    }
+
+    #[test]
+    fn highlights_classify_write_and_read_and_folding_finds_blocks_and_comments() {
+        let src = "// line 1\n// line 2\npub fn helper(x: U32) -> U32 ! {} {\n    let y: U32 = x\n    y = x\n    y\n}\n";
+        let hl = query_document_highlights("a.sn", src, Some("y"));
+        assert_eq!(hl.len(), 3);
+        assert_eq!(hl[0].get("kind").and_then(Json::as_i64), Some(3));
+        assert_eq!(hl[1].get("kind").and_then(Json::as_i64), Some(3));
+        assert_eq!(hl[2].get("kind").and_then(Json::as_i64), Some(2));
+
+        let folds = query_folding_ranges(src);
+        assert!(folds.iter().any(|f| {
+            f.get("kind").and_then(Json::as_str) == Some("comment")
+                && f.get("start_line").and_then(Json::as_i64) == Some(0)
+                && f.get("end_line").and_then(Json::as_i64) == Some(1)
+        }));
+        assert!(folds.iter().any(|f| {
+            f.get("kind").and_then(Json::as_str) == Some("region")
+                && f.get("start_line").and_then(Json::as_i64) == Some(2)
+                && f.get("end_line").and_then(Json::as_i64) == Some(6)
+        }));
+    }
+
+    #[test]
+    fn linked_editing_prepare_rename_and_rename_reject_keywords_and_types() {
+        let src = "pub fn target(x: U32) -> U32 ! {} {\n    target(x)\n}\n";
+        assert!(!is_renameable_ident("pub"));
+        assert!(!is_renameable_ident("fn"));
+        assert!(!is_renameable_ident("U32"));
+        assert!(!is_renameable_ident("123bad"));
+        assert!(is_renameable_ident("target"));
+
+        assert_eq!(query_linked_editing("a.sn", src, Some("fn")), Json::Null);
+        let linked = query_linked_editing("a.sn", src, Some("target"));
+        let linked_len = match linked.get("ranges") {
+            Some(Json::Array(arr)) => Some(arr.len()),
+            _ => None,
+        };
+        assert_eq!(linked_len, Some(2));
+
+        let bad_prep = query_prepare_rename(0, Some("pub"), Some((0, 3)));
+        assert_eq!(bad_prep.get("valid").and_then(Json::as_bool), Some(false));
+        let ok_prep = query_prepare_rename(0, Some("target"), Some((7, 13)));
+        assert_eq!(ok_prep.get("valid").and_then(Json::as_bool), Some(true));
+        assert_eq!(
+            ok_prep.get("placeholder").and_then(Json::as_str),
+            Some("target")
+        );
+        assert_eq!(ok_prep.get("col").and_then(Json::as_i64), Some(8));
+        assert_eq!(ok_prep.get("end_col").and_then(Json::as_i64), Some(14));
+
+        let bad_ren = query_rename("a.sn", src, Some("U32"));
+        assert_eq!(bad_ren.get("valid").and_then(Json::as_bool), Some(false));
+        let ok_ren = query_rename("a.sn", src, Some("target"));
+        assert_eq!(ok_ren.get("valid").and_then(Json::as_bool), Some(true));
+        let ren_len = match ok_ren.get("locations") {
+            Some(Json::Array(arr)) => Some(arr.len()),
+            _ => None,
+        };
+        assert_eq!(ren_len, Some(2));
     }
 }
