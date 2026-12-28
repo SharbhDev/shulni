@@ -31,6 +31,13 @@ fn is_valid_verdict(v: &str) -> bool {
     )
 }
 
+fn parse_strict_unsigned_usize(val: &str) -> Option<usize> {
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    val.parse::<usize>().ok()
+}
+
 /// Multi-input provenance record stored per cached function verdict.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CachedVerdict {
@@ -135,9 +142,9 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
     let text = String::from_utf8(buf).ok()?;
     let mut is_no_trap: Option<bool> = None;
     let mut verdict: Option<String> = None;
-    let mut proved = 0usize;
-    let mut refuted = 0usize;
-    let mut unknown = 0usize;
+    let mut proved: Option<usize> = None;
+    let mut refuted: Option<usize> = None;
+    let mut unknown: Option<usize> = None;
     let mut vacuous = false;
     let mut cex = String::new();
     let mut seen_keys = BTreeSet::new();
@@ -163,9 +170,9 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
                 }
                 verdict = Some(val.to_owned());
             }
-            "proved" => proved = val.parse::<usize>().ok()?,
-            "refuted" => refuted = val.parse::<usize>().ok()?,
-            "unknown" => unknown = val.parse::<usize>().ok()?,
+            "proved" => proved = Some(parse_strict_unsigned_usize(val)?),
+            "refuted" => refuted = Some(parse_strict_unsigned_usize(val)?),
+            "unknown" => unknown = Some(parse_strict_unsigned_usize(val)?),
             "vacuous" => {
                 vacuous = match val {
                     "true" => true,
@@ -180,9 +187,9 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
     Some(CachedVerdict {
         is_no_trap: is_no_trap?,
         verdict: verdict?,
-        proved,
-        refuted,
-        unknown,
+        proved: proved?,
+        refuted: refuted?,
+        unknown: unknown?,
         vacuous,
         cex,
     })
@@ -195,6 +202,14 @@ fn store_ext(cache_dir: &Path, key: &str, ext: &str, entry: &CachedVerdict) -> R
     if !is_valid_verdict(&entry.verdict) {
         return Err("invalid cached verdict".to_owned());
     }
+    let safe_cex = sanitize_cex(&entry.cex);
+    let body = format!(
+        "no_trap={}\nverdict={}\nproved={}\nrefuted={}\nunknown={}\nvacuous={}\ncex={safe_cex}\n",
+        entry.is_no_trap, entry.verdict, entry.proved, entry.refuted, entry.unknown, entry.vacuous
+    );
+    if (body.len() as u64) > MAX_CACHE_BYTES {
+        return Err("cache entry exceeds 16 KiB size cap".to_owned());
+    }
     crate::ensure_safe_dir_nofollow(cache_dir, "cache directory")?;
     let dst = cache_dir.join(format!("{key}.{ext}"));
     if let Ok(meta) = fs::symlink_metadata(&dst)
@@ -202,11 +217,6 @@ fn store_ext(cache_dir: &Path, key: &str, ext: &str, entry: &CachedVerdict) -> R
     {
         return Err("cache target must be a regular file, not a symlink".to_owned());
     }
-    let safe_cex = sanitize_cex(&entry.cex);
-    let body = format!(
-        "no_trap={}\nverdict={}\nproved={}\nrefuted={}\nunknown={}\nvacuous={}\ncex={safe_cex}\n",
-        entry.is_no_trap, entry.verdict, entry.proved, entry.refuted, entry.unknown, entry.vacuous
-    );
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -404,6 +414,29 @@ mod tests {
         assert!(!tampered.cex.contains("tamper_cex_2"));
         assert!(!tampered.cex.contains('\x1b'));
         assert!(!tampered.cex.contains('\u{3164}'));
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn cache_rejects_signed_missing_counts_and_oversized_store() -> Result<(), String> {
+        let dir = unique_temp_dir("counts");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let key = "e".repeat(64);
+        let p = dir.join(format!("{key}.v1"));
+
+        for bad in [
+            "no_trap=false\nverdict=proved\nproved=+1\nrefuted=0\nunknown=0\ncex=\n",
+            "no_trap=false\nverdict=proved\nrefuted=0\nunknown=0\ncex=\n",
+        ] {
+            fs::write(&p, bad).map_err(|e| e.to_string())?;
+            assert!(load(&dir, &key).is_none(), "expected None for {bad:?}");
+        }
+
+        let mut oversized = sample_verdict();
+        oversized.cex = "x".repeat(MAX_CACHE_BYTES as usize);
+        assert!(store(&dir, &key, &oversized).is_err());
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

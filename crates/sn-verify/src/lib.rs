@@ -667,32 +667,14 @@ fn elapsed_ms(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-pub(crate) fn is_invisible_or_bidi(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{115F}'..='\u{1160}'
-            | '\u{17B4}'..='\u{17B5}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{3164}'
-            | '\u{FEFF}'
-            | '\u{FFA0}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
-}
-
 pub(crate) fn sanitize_diagnostic_text(raw: &str) -> String {
-    let scrubbed = scrub_secret_text(raw);
+    let cleaned = crate::scrub::strip_terminal_escapes(raw);
+    let scrubbed = scrub_secret_text(&cleaned);
     let mut out = String::with_capacity(scrubbed.len());
     for ch in scrubbed.chars() {
         if matches!(ch, '\n' | '\r' | '\t') {
             out.push(' ');
-        } else if ch == '\0' || ch.is_control() || is_invisible_or_bidi(ch) {
+        } else if ch == '\0' || ch.is_control() || crate::scrub::is_disallowed_invisible(ch) {
             continue;
         } else {
             out.push(ch);
@@ -765,5 +747,16 @@ mod lib_hardening_tests {
         let escaped = json_escape("a\0b\x08c\x1b[31md");
         assert_eq!(escaped, "a\\u0000b\\u0008c\\u001b[31md");
         assert!(escaped.chars().all(|c| (c as u32) >= 0x20));
+    }
+
+    #[test]
+    fn sanitize_diagnostic_text_blocks_escape_and_nul_reassembly_and_strips_interlinear() {
+        let raw = "a\u{FFF9}b\u{FFFB}c SRX-PQC-\x1b[31mSK1:tok1 gh\0p_tok2 \u{009B}31mok";
+        let clean = sanitize_diagnostic_text(raw);
+        assert_eq!(clean, "abc [REDACTED:K-INV-12] [REDACTED:K-INV-12] ok");
+        assert!(!clean.contains("tok1"));
+        assert!(!clean.contains("tok2"));
+        assert!(!clean.contains('\u{FFF9}'));
+        assert!(!clean.contains('\u{FFFB}'));
     }
 }

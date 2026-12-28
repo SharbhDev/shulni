@@ -119,7 +119,8 @@ impl VerifySummary {
 
 /// Sanitizes an artifact path so zero host paths or secrets appear in SARIF (`K-INV-12`).
 pub fn sanitize_sarif_uri(raw: &str) -> String {
-    let norm = raw.replace('\\', "/");
+    let cleaned = sanitize_diagnostic_text(raw);
+    let norm = cleaned.replace('\\', "/");
     let has_drive_prefix =
         norm.len() >= 2 && norm.as_bytes()[0].is_ascii_alphabetic() && norm.as_bytes()[1] == b':';
     let has_traversal = norm.split('/').any(|seg| seg == "..");
@@ -146,13 +147,17 @@ pub fn sanitize_sarif_uri(raw: &str) -> String {
             }
         }
     } else {
-        norm.trim_start_matches("./").to_owned()
+        let mut rest = norm.as_str();
+        while let Some(stripped) = rest.strip_prefix("./") {
+            rest = stripped;
+        }
+        rest.to_owned()
     };
-    let scrubbed = sanitize_diagnostic_text(&candidate).trim().to_owned();
-    if scrubbed.is_empty() {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
         "module.sn".to_owned()
     } else {
-        scrubbed
+        trimmed.to_owned()
     }
 }
 
@@ -416,5 +421,17 @@ mod tests {
         assert!(!sarif.contains('\u{202E}'));
         assert!(!sarif.contains('\u{E0041}'));
         assert!(sarif.contains("\"uri\":\"demo.sn\""));
+    }
+
+    #[test]
+    fn sanitize_sarif_uri_blocks_invisible_and_escape_reassembled_traversal() {
+        assert_eq!(sanitize_sarif_uri("src/.\u{202E}./secret.sn"), "secret.sn");
+        assert_eq!(sanitize_sarif_uri("C\u{200B}:secret.sn"), "secret.sn");
+        assert_eq!(sanitize_sarif_uri("\u{200B}/etc/passwd"), "passwd");
+        assert_eq!(sanitize_sarif_uri("src/a\x1b[31mb.sn"), "src/ab.sn");
+        assert_eq!(
+            sanitize_sarif_uri("SRX-PQC-\x1b[31mSK1:canary"),
+            "[REDACTED:K-INV-12]"
+        );
     }
 }

@@ -236,12 +236,11 @@ fn parse_solver_output(script: &str, exit_code: Option<i32>, stdout: &str) -> So
             _ => SolverAnswer::Unknown,
         };
     }
-    if exit_code == Some(1)
-        && first == "unsat"
-        && script.contains("(get-model)")
-        && lines.all(is_expected_get_model_error)
-    {
-        return SolverAnswer::Unsat;
+    if exit_code == Some(1) && first == "unsat" && script.contains("(get-model)") {
+        let remaining: Vec<&str> = lines.collect();
+        if !remaining.is_empty() && remaining.into_iter().all(is_expected_get_model_error) {
+            return SolverAnswer::Unsat;
+        }
     }
     SolverAnswer::Unknown
 }
@@ -704,6 +703,8 @@ mod tests {
 
         let ans = run_smt2_query(&script, "(check-sat)\n", 1000, u64::MAX);
         assert_eq!(ans, SolverAnswer::Unknown);
+        let bare_get_model = run_smt2_query(&script, "(check-sat)\n(get-model)\n", 1000, u64::MAX);
+        assert_eq!(bare_get_model, SolverAnswer::Unknown);
 
         let z3_script = dir.join("fake-z3-unsat.sh");
         fs::write(
@@ -754,6 +755,10 @@ mod tests {
         );
         assert_eq!(
             parse_solver_output(with_model, Some(1), "sat\n"),
+            SolverAnswer::Unknown
+        );
+        assert_eq!(
+            parse_solver_output(with_model, Some(1), "unsat\n"),
             SolverAnswer::Unknown
         );
     }

@@ -169,7 +169,7 @@ pub fn scrub_secret_text(raw: &str) -> String {
     let direct = redact_secret_spans(raw);
     if direct
         .chars()
-        .any(|c| matches!(c, '\x1b' | '\r' | '\u{0080}'..='\u{009F}') || is_disallowed_invisible(c))
+        .any(|c| (c.is_control() && !matches!(c, '\n' | '\t')) || is_disallowed_invisible(c))
     {
         let stripped = strip_terminal_escapes(&direct);
         let redacted_stripped = redact_secret_spans(&stripped);
@@ -223,5 +223,10 @@ mod tests {
             );
         }
         assert_eq!(scrub_secret_text("line1\r\nline2"), "line1\r\nline2");
+        assert_eq!(
+            scrub_secret_text("sk_live\0_nul_tok"),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(scrub_secret_text("gh\x08p_bs_tok"), "[REDACTED:K-INV-12]");
     }
 }
