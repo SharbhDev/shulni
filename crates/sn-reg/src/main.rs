@@ -165,6 +165,16 @@ fn parse_two_positionals(
         .ok_or_else(|| format!("{cmd} requires <name>."))?;
     validate_cli_arg(&format!("{cmd} <name>"), &name)?;
     validate_cli_arg(&format!("{cmd} <version>"), &version)?;
+    if name != name.trim() {
+        return Err(format!(
+            "{cmd} <name> must not have leading or trailing whitespace."
+        ));
+    }
+    if version != version.trim() {
+        return Err(format!(
+            "{cmd} <version> must not have leading or trailing whitespace."
+        ));
+    }
     Ok((name, version))
 }
 
@@ -774,6 +784,17 @@ mod tests {
         );
         let too_many: Vec<String> = (0..=MAX_CLI_ARGS).map(|i| format!("arg{i}")).collect();
         assert!(parse_cli_args(&too_many).is_err());
+        assert!(
+            parse_cli_args(&args(&[
+                "fetch",
+                "--registry=r",
+                " demo ",
+                "1.0.0",
+                "--out=o",
+            ]))
+            .is_err()
+        );
+        assert!(parse_cli_args(&args(&["yank", "--registry=r", "demo", " 1.0.0 "])).is_err());
     }
 
     #[test]
