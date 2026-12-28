@@ -278,24 +278,220 @@ fn is_invisible_or_format(c: char) -> bool {
             | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
             | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
             | '\u{E0000}'..='\u{E007F}'
             | '\u{E0100}'..='\u{E01EF}'
     )
 }
 
+const MAX_CLI_ARGS: usize = 64;
+const MAX_CLI_ARG_BYTES: usize = 4_096;
+const MAX_STDERR_SANITIZE_BYTES: usize = 8 * 1024;
+const MAX_STDERR_SCAN_BYTES: usize = MAX_STDERR_SANITIZE_BYTES * 8;
+const REDACTED_TAG: &str = "[REDACTED:K-INV-12]";
+const SECRET_PREFIXES: &[&str] = &[
+    "SRX-PQC-SK1:",
+    "SRX-PQC-WRAP1:",
+    "SRX-SECRET:",
+    "AKIA",
+    "ASIA",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghu_",
+    "ghr_",
+    "github_pat_",
+    "sk-ant-",
+    "sk-proj-",
+    "xoxb-",
+    "xoxp-",
+    "xoxa-",
+    "xoxs-",
+    "sk_live_",
+    "rk_live_",
+    "Bearer ",
+    "-----BEGIN ",
+];
+
+fn starts_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    haystack
+        .get(..needle.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle))
+}
+
+fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    for (idx, _) in haystack.char_indices() {
+        if starts_with_ignore_ascii_case(&haystack[idx..], needle) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn strip_terminal_escapes(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek().copied() == Some('\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek().copied() == Some('\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            '\r' => {}
+            _ if (c.is_control() && !matches!(c, '\n' | '\t')) || is_invisible_or_format(c) => {}
+            _ => cleaned.push(c),
+        }
+    }
+    cleaned
+}
+
+fn sanitize_terminal_text(raw: &str) -> String {
+    let mut scan_end = raw.len().min(MAX_STDERR_SCAN_BYTES);
+    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
+        scan_end -= 1;
+    }
+    let mut truncated = raw.len() > scan_end;
+    let normalized = strip_terminal_escapes(&raw[..scan_end]);
+    let mut redacted = String::with_capacity(normalized.len());
+    let mut cursor = 0usize;
+    while cursor < normalized.len() {
+        let rest = &normalized[cursor..];
+        let matched = SECRET_PREFIXES
+            .iter()
+            .copied()
+            .find(|prefix| starts_with_ignore_ascii_case(rest, prefix));
+        if let Some(prefix) = matched {
+            let after_prefix = &rest[prefix.len()..];
+            let skip = if prefix == "-----BEGIN " {
+                if let Some(end_idx) = find_ignore_ascii_case(after_prefix, "-----END ") {
+                    let tail = &after_prefix[end_idx + "-----END ".len()..];
+                    if let Some(close_dashes) = tail.find("-----") {
+                        prefix.len() + end_idx + "-----END ".len() + close_dashes + 5
+                    } else {
+                        rest.len()
+                    }
+                } else {
+                    rest.len()
+                }
+            } else {
+                let end_rel = after_prefix
+                    .find(|c: char| {
+                        c.is_whitespace()
+                            || matches!(
+                                c,
+                                ',' | ';' | ')' | ']' | '}' | '\'' | '"' | '\n' | '\r' | '\t'
+                            )
+                    })
+                    .unwrap_or(after_prefix.len());
+                prefix.len() + end_rel
+            };
+            redacted.push_str(REDACTED_TAG);
+            cursor += skip;
+        } else if let Some(ch) = rest.chars().next() {
+            redacted.push(ch);
+            cursor += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let mut out = if redacted.len() > MAX_STDERR_SANITIZE_BYTES {
+        truncated = true;
+        let mut end = MAX_STDERR_SANITIZE_BYTES;
+        while end > 0 && !redacted.is_char_boundary(end) {
+            end -= 1;
+        }
+        redacted[..end].to_owned()
+    } else {
+        redacted
+    };
+    if truncated {
+        out.push_str(" ... [truncated]");
+    }
+    out
+}
+
+fn collect_cli_args<I: IntoIterator<Item = std::ffi::OsString>>(
+    raw: I,
+) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    for item in raw {
+        if args.len() >= MAX_CLI_ARGS {
+            return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
+        }
+        let s = item
+            .into_string()
+            .map_err(|_| "CLI arguments must be valid UTF-8.".to_owned())?;
+        args.push(s);
+    }
+    Ok(args)
+}
+
 fn validate_out_path(val: &str) -> Result<PathBuf, String> {
     if val.trim().is_empty()
+        || val.len() > MAX_CLI_ARG_BYTES
         || val.starts_with('-')
+        || val.ends_with('/')
+        || val.ends_with('\\')
         || val
             .chars()
             .any(|c| c.is_control() || is_invisible_or_format(c))
     {
         return Err("--out requires a valid non-empty file path.".to_owned());
     }
-    Ok(PathBuf::from(val))
+    let path = PathBuf::from(val);
+    if path.file_name().is_none() {
+        return Err("--out path must name a file.".to_owned());
+    }
+    Ok(path)
 }
 
 fn parse_cli_args(args: &[String]) -> Result<BootCommand, String> {
+    if args.len() > MAX_CLI_ARGS {
+        return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
+    }
     if args.is_empty() {
         return Ok(BootCommand::Stdout);
     }
@@ -342,11 +538,17 @@ fn parse_cli_args(args: &[String]) -> Result<BootCommand, String> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let args = match collect_cli_args(env::args_os().skip(1)) {
+        Ok(a) => a,
+        Err(msg) => {
+            eprintln!("ERROR: {}", sanitize_terminal_text(&msg));
+            return ExitCode::from(2);
+        }
+    };
     let cmd = match parse_cli_args(&args) {
         Ok(c) => c,
         Err(msg) => {
-            eprintln!("ERROR: {msg}");
+            eprintln!("ERROR: {}", sanitize_terminal_text(&msg));
             return ExitCode::FAILURE;
         }
     };
@@ -366,7 +568,10 @@ fn main() -> ExitCode {
         BootCommand::Out(path) => {
             let js = sn_arcade::boot::render_boot_js();
             if let Err(err) = write_atomic_nofollow(&path, js.as_bytes()) {
-                eprintln!("ERROR: failed to write {}: {err}", path.display());
+                eprintln!(
+                    "ERROR: {}",
+                    sanitize_terminal_text(&format!("failed to write {}: {err}", path.display()))
+                );
                 return ExitCode::FAILURE;
             }
             ExitCode::SUCCESS
@@ -471,5 +676,48 @@ mod tests {
         ] {
             assert!(parse_cli_args(&bad).is_err(), "expected error for {bad:?}");
         }
+    }
+
+    #[test]
+    fn cli_enforces_bounds_non_utf8_and_sanitizes_escape_split_stderr() {
+        let too_many: Vec<std::ffi::OsString> = (0..=MAX_CLI_ARGS)
+            .map(|i| std::ffi::OsString::from(format!("arg{i}")))
+            .collect();
+        assert!(collect_cli_args(too_many).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt as _;
+
+            let non_utf8 = vec![OsString::from_vec(vec![0xFF, 0xFE])];
+            assert!(collect_cli_args(non_utf8).is_err());
+        }
+
+        let oversized = "a".repeat(MAX_CLI_ARG_BYTES + 1);
+        assert!(validate_out_path(&oversized).is_err());
+        assert!(validate_out_path("dir/").is_err());
+        assert!(validate_out_path("..").is_err());
+        assert!(validate_out_path("a\u{FFF9}.js").is_err());
+
+        let raw = "a\x1b[31m\x1b]0;t\x07\u{009B}2J\u{009D}0;c1\u{009C}\r\n\t\u{202E}SRX-PQC-\x1b[31mSK1:s1 SRX-PQC-\u{009B}31mSK1:s2 SRX-PQC-\rSK1:s3 Bea\rrer tok_jwt -----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----";
+        let clean = sanitize_terminal_text(raw);
+        assert!(clean.contains('\n'));
+        assert!(clean.contains('\t'));
+        assert!(clean.contains(REDACTED_TAG));
+        for forbidden in [
+            "\x1b", "\u{009B}", "\u{009D}", "\u{009C}", "\r", "\u{202E}", "s1", "s2", "s3",
+            "tok_jwt", "MIIE",
+        ] {
+            assert!(
+                !clean.contains(forbidden),
+                "leaked {forbidden:?} in {clean:?}"
+            );
+        }
+
+        let long_utf8 = "é".repeat(MAX_STDERR_SANITIZE_BYTES);
+        let trunc = sanitize_terminal_text(&long_utf8);
+        assert!(trunc.ends_with(" ... [truncated]"));
+        assert!(trunc.len() <= MAX_STDERR_SANITIZE_BYTES + " ... [truncated]".len());
     }
 }
