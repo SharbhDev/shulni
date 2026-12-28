@@ -16,6 +16,15 @@ use std::path::Path;
 pub const MAX_WEBFONT_TOTAL_BYTES: u64 = 1_572_864;
 const MAX_MANIFEST_BYTES: u64 = 524_288;
 const MAX_SUBSET_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_MANIFEST_SUBSETS: usize = 64;
+
+fn format_sfnt_tag(tag: &[u8; 4]) -> String {
+    if tag.iter().all(|b| (0x20..=0x7E).contains(b)) {
+        String::from_utf8_lossy(tag).into_owned()
+    } else {
+        format!("0x{:08X}", u32::from_be_bytes(*tag))
+    }
+}
 
 const WOFF_SIGNATURE: u32 = 0x774F_4646; // "wOFF"
 const WOFF_HEADER_LEN: usize = 44;
@@ -125,13 +134,18 @@ pub fn encode_ttf_to_woff1(ttf: &[u8]) -> Result<Vec<u8>, SiteError> {
         let checksum = read_u32_be(ttf, base + 4)?;
         let offset = read_u32_be(ttf, base + 8)? as usize;
         let length = read_u32_be(ttf, base + 12)? as usize;
+        if offset < dir_end {
+            return Err(SiteError::InvalidManifest(
+                "SFNT table offset overlaps table directory.".to_owned(),
+            ));
+        }
         let end = offset
             .checked_add(length)
             .ok_or_else(|| SiteError::InvalidManifest("SFNT table range overflow.".to_owned()))?;
         if end > ttf.len() {
             return Err(SiteError::InvalidManifest(format!(
                 "SFNT table `{}` extends beyond EOF.",
-                String::from_utf8_lossy(&tag)
+                format_sfnt_tag(&tag)
             )));
         }
         tables.push(SfntTableEntry {
@@ -145,7 +159,7 @@ pub fn encode_ttf_to_woff1(ttf: &[u8]) -> Result<Vec<u8>, SiteError> {
         if !seen_tags.insert(t.tag) {
             return Err(SiteError::InvalidManifest(format!(
                 "Duplicate SFNT table tag `{}`.",
-                String::from_utf8_lossy(&t.tag)
+                format_sfnt_tag(&t.tag)
             )));
         }
     }
@@ -271,22 +285,51 @@ fn validate_css_font_family(family: &str) -> Result<(), SiteError> {
 }
 
 fn validate_css_unicode_range(range: &str) -> Result<(), SiteError> {
-    if range.is_empty()
-        || range.len() > 512
-        || !range.split(',').all(|seg| {
-            let trimmed = seg.trim();
-            let Some(rest) = trimmed
-                .strip_prefix("U+")
-                .or_else(|| trimmed.strip_prefix("u+"))
+    let max_scalar = u32::from(char::MAX);
+    let valid_segment = |seg: &str| -> bool {
+        let trimmed = seg.trim();
+        let Some(rest) = trimmed
+            .strip_prefix("U+")
+            .or_else(|| trimmed.strip_prefix("u+"))
+        else {
+            return false;
+        };
+        if let Some((lhs, rhs)) = rest.split_once('-') {
+            if rhs.contains('-')
+                || !(1..=6).contains(&lhs.len())
+                || !(1..=6).contains(&rhs.len())
+                || !lhs.bytes().all(|b| b.is_ascii_hexdigit())
+                || !rhs.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return false;
+            }
+            let (Ok(start), Ok(end)) = (u32::from_str_radix(lhs, 16), u32::from_str_radix(rhs, 16))
             else {
                 return false;
             };
-            !rest.is_empty()
-                && rest
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() || matches!(b, b'-' | b'?'))
-        })
-    {
+            start <= end && end <= max_scalar
+        } else {
+            if !(1..=6).contains(&rest.len()) {
+                return false;
+            }
+            let mut seen_wild = false;
+            for b in rest.bytes() {
+                if b == b'?' {
+                    seen_wild = true;
+                } else if b.is_ascii_hexdigit() && !seen_wild {
+                    continue;
+                } else {
+                    return false;
+                }
+            }
+            if seen_wild {
+                true
+            } else {
+                u32::from_str_radix(rest, 16).is_ok_and(|v| v <= max_scalar)
+            }
+        }
+    };
+    if range.is_empty() || range.len() > 512 || !range.split(',').all(valid_segment) {
         return Err(SiteError::SecurityViolation(format!(
             "Unsafe CSS unicode-range '{range}'."
         )));
@@ -294,7 +337,31 @@ fn validate_css_unicode_range(range: &str) -> Result<(), SiteError> {
     Ok(())
 }
 
+fn parse_quoted_toml_str(raw: &str) -> Result<&str, SiteError> {
+    let inner = raw
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .ok_or_else(|| {
+            SiteError::InvalidManifest(
+                "web-manifest.toml string value must be double-quoted.".to_owned(),
+            )
+        })?;
+    if inner.contains('"') || inner.contains('\\') {
+        return Err(SiteError::InvalidManifest(
+            "web-manifest.toml string value must not contain quotes or backslashes.".to_owned(),
+        ));
+    }
+    Ok(inner)
+}
+
 fn parse_web_manifest(text: &str) -> Result<Vec<ManifestSubsetEntry>, SiteError> {
+    if text.chars().any(|c| {
+        (c.is_control() && !matches!(c, '\n' | '\r' | '\t')) || crate::is_bidi_or_invisible(c)
+    }) {
+        return Err(SiteError::SecurityViolation(
+            "web-manifest.toml contains disallowed control or invisible characters.".to_owned(),
+        ));
+    }
     let upper = text.to_ascii_uppercase();
     if upper.contains("OFL") || upper.contains("OPEN FONT LICENSE") {
         return Err(SiteError::SecurityViolation(
@@ -302,6 +369,8 @@ fn parse_web_manifest(text: &str) -> Result<Vec<ManifestSubsetEntry>, SiteError>
         ));
     }
     let mut entries = Vec::new();
+    let mut seen_filenames = HashSet::new();
+    let mut in_subset = false;
     let mut cur_filename: Option<String> = None;
     let mut cur_family: Option<String> = None;
     let mut cur_weight: Option<u16> = None;
@@ -309,18 +378,33 @@ fn parse_web_manifest(text: &str) -> Result<Vec<ManifestSubsetEntry>, SiteError>
     let mut cur_range: Option<String> = None;
     let mut cur_sha: Option<String> = None;
 
-    let flush = |filename: &mut Option<String>,
+    let flush = |in_subset: &mut bool,
+                 filename: &mut Option<String>,
                  family: &mut Option<String>,
                  weight: &mut Option<u16>,
                  style: &mut Option<String>,
                  range: &mut Option<String>,
                  sha: &mut Option<String>,
+                 seen_filenames: &mut HashSet<String>,
                  out: &mut Vec<ManifestSubsetEntry>|
      -> Result<(), SiteError> {
-        let Some(fname) = filename.take() else {
+        if !*in_subset {
             return Ok(());
-        };
+        }
+        let fname = filename.take().ok_or_else(|| {
+            SiteError::InvalidManifest("[[subset]] entry missing filename.".to_owned())
+        })?;
         validate_single_subset_filename(&fname)?;
+        if out.len() >= MAX_MANIFEST_SUBSETS {
+            return Err(SiteError::BudgetExceeded(format!(
+                "web-manifest.toml exceeded {MAX_MANIFEST_SUBSETS} [[subset]] entries."
+            )));
+        }
+        if !seen_filenames.insert(fname.clone()) {
+            return Err(SiteError::InvalidManifest(format!(
+                "Duplicate [[subset]] filename '{fname}'."
+            )));
+        }
         let fam = family
             .take()
             .ok_or_else(|| SiteError::InvalidManifest(format!("'{fname}' missing family.")))?;
@@ -356,6 +440,7 @@ fn parse_web_manifest(text: &str) -> Result<Vec<ManifestSubsetEntry>, SiteError>
             unicode_range: ur,
             sha256: sh.to_ascii_lowercase(),
         });
+        *in_subset = false;
         Ok(())
     };
 
@@ -363,42 +448,100 @@ fn parse_web_manifest(text: &str) -> Result<Vec<ManifestSubsetEntry>, SiteError>
         let line = raw.split('#').next().unwrap_or("").trim();
         if line == "[[subset]]" {
             flush(
+                &mut in_subset,
                 &mut cur_filename,
                 &mut cur_family,
                 &mut cur_weight,
                 &mut cur_style,
                 &mut cur_range,
                 &mut cur_sha,
+                &mut seen_filenames,
                 &mut entries,
             )?;
+            in_subset = true;
+            continue;
+        }
+        if !in_subset {
             continue;
         }
         if let Some((k, v)) = line.split_once('=') {
             let key = k.trim();
-            let val = v.trim().trim_matches('"');
+            let val = v.trim();
             match key {
-                "filename" => cur_filename = Some(val.to_owned()),
-                "family" => cur_family = Some(val.to_owned()),
+                "filename" => {
+                    if cur_filename.is_some() {
+                        return Err(SiteError::InvalidManifest(
+                            "Duplicate 'filename' key in [[subset]].".to_owned(),
+                        ));
+                    }
+                    cur_filename = Some(parse_quoted_toml_str(val)?.to_owned());
+                }
+                "family" => {
+                    if cur_family.is_some() {
+                        return Err(SiteError::InvalidManifest(
+                            "Duplicate 'family' key in [[subset]].".to_owned(),
+                        ));
+                    }
+                    cur_family = Some(parse_quoted_toml_str(val)?.to_owned());
+                }
                 "weight" => {
+                    if cur_weight.is_some() {
+                        return Err(SiteError::InvalidManifest(
+                            "Duplicate 'weight' key in [[subset]].".to_owned(),
+                        ));
+                    }
+                    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(SiteError::InvalidManifest(format!(
+                            "Invalid font weight '{val}'."
+                        )));
+                    }
                     let parsed = val.parse::<u16>().map_err(|_| {
                         SiteError::InvalidManifest(format!("Invalid font weight '{val}'."))
                     })?;
+                    if !(1..=1000).contains(&parsed) {
+                        return Err(SiteError::InvalidManifest(format!(
+                            "Font weight {parsed} out of range 1..=1000."
+                        )));
+                    }
                     cur_weight = Some(parsed);
                 }
-                "style" => cur_style = Some(val.to_owned()),
-                "unicode_range" => cur_range = Some(val.to_owned()),
-                "sha256" => cur_sha = Some(val.to_owned()),
+                "style" => {
+                    if cur_style.is_some() {
+                        return Err(SiteError::InvalidManifest(
+                            "Duplicate 'style' key in [[subset]].".to_owned(),
+                        ));
+                    }
+                    cur_style = Some(parse_quoted_toml_str(val)?.to_owned());
+                }
+                "unicode_range" => {
+                    if cur_range.is_some() {
+                        return Err(SiteError::InvalidManifest(
+                            "Duplicate 'unicode_range' key in [[subset]].".to_owned(),
+                        ));
+                    }
+                    cur_range = Some(parse_quoted_toml_str(val)?.to_owned());
+                }
+                "sha256" => {
+                    if cur_sha.is_some() {
+                        return Err(SiteError::InvalidManifest(
+                            "Duplicate 'sha256' key in [[subset]].".to_owned(),
+                        ));
+                    }
+                    cur_sha = Some(parse_quoted_toml_str(val)?.to_owned());
+                }
                 _ => {}
             }
         }
     }
     flush(
+        &mut in_subset,
         &mut cur_filename,
         &mut cur_family,
         &mut cur_weight,
         &mut cur_style,
         &mut cur_range,
         &mut cur_sha,
+        &mut seen_filenames,
         &mut entries,
     )?;
     if entries.is_empty() {
@@ -415,6 +558,8 @@ pub fn stage_webfonts(
     fonts_dir: &Path,
     out_assets_dir: &Path,
 ) -> Result<(Vec<EmittedWebfont>, String), SiteError> {
+    crate::reject_symlink_ancestors(fonts_dir)?;
+    crate::reject_symlink_dir(fonts_dir)?;
     let manifest_path = fonts_dir.join("web-manifest.toml");
     let manifest_text = read_regular_utf8_capped(&manifest_path, MAX_MANIFEST_BYTES)?;
     let entries = parse_web_manifest(&manifest_text)?;
@@ -437,18 +582,26 @@ pub fn stage_webfonts(
             )));
         }
         let woff = encode_ttf_to_woff1(&ttf)?;
-        let hash8 = &hex_lower(&sha256_bytes(&woff))[..8];
-        let stem = e.filename.trim_end_matches(".ttf");
-        let out_name = format!("{stem}-{hash8}.woff");
-        let out_path = out_fonts_dir.join(&out_name);
-        write_regular_atomic(&out_path, &woff)?;
-
-        total_woff_bytes = total_woff_bytes.saturating_add(woff.len() as u64);
+        total_woff_bytes = total_woff_bytes
+            .checked_add(woff.len() as u64)
+            .ok_or_else(|| {
+                SiteError::BudgetExceeded("Emitted assets/fonts/ size overflow.".to_owned())
+            })?;
         if total_woff_bytes > MAX_WEBFONT_TOTAL_BYTES {
             return Err(SiteError::BudgetExceeded(format!(
                 "Emitted assets/fonts/ size {total_woff_bytes} B exceeds {MAX_WEBFONT_TOTAL_BYTES} B cap."
             )));
         }
+        let hash8 = &hex_lower(&sha256_bytes(&woff))[..8];
+        let stem = e.filename.strip_suffix(".ttf").ok_or_else(|| {
+            SiteError::SecurityViolation(format!(
+                "Unsafe webfont subset filename '{}'.",
+                e.filename
+            ))
+        })?;
+        let out_name = format!("{stem}-{hash8}.woff");
+        let out_path = out_fonts_dir.join(&out_name);
+        write_regular_atomic(&out_path, &woff)?;
 
         let _ = writeln!(
             css,
@@ -582,5 +735,70 @@ mod tests {
         assert!(write_regular_atomic(&link, b"overwrite").is_err());
         assert_eq!(fs::read(&target).ok().as_deref(), Some(&b"keep"[..]));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn woff1_rejects_table_offset_overlapping_directory() {
+        let mut overlap = minimal_sfnt();
+        overlap[20..24].copy_from_slice(&12u32.to_be_bytes());
+        assert!(encode_ttf_to_woff1(&overlap).is_err());
+    }
+
+    #[test]
+    fn manifest_rejects_split_ofl_duplicates_bad_quotes_weights_and_ranges() {
+        let sha = "0000000000000000000000000000000000000000000000000000000000000000";
+        let valid = format!(
+            "subset_count = 1\nspdx = \"Apache-2.0\"\n[[subset]]\nfilename = \"a.ttf\"\nfamily = \"Sharbh Mono\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+0020-007E, U+00??\"\nsha256 = \"{sha}\"\n"
+        );
+        assert_eq!(parse_web_manifest(&valid).ok().map(|v| v.len()), Some(1));
+
+        assert!(parse_web_manifest("license = \"O\u{200B}FL-1.1\"\n[[subset]]\n").is_err());
+        assert!(parse_web_manifest("[[subset]]\nweight = 400\n").is_err());
+
+        let dup_key = format!(
+            "[[subset]]\nfilename = \"a.ttf\"\nfilename = \"b.ttf\"\nfamily = \"F\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+0020\"\nsha256 = \"{sha}\"\n"
+        );
+        assert!(parse_web_manifest(&dup_key).is_err());
+
+        let dup_file = format!(
+            "[[subset]]\nfilename = \"a.ttf\"\nfamily = \"F\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+0020\"\nsha256 = \"{sha}\"\n[[subset]]\nfilename = \"a.ttf\"\nfamily = \"F\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+0021\"\nsha256 = \"{sha}\"\n"
+        );
+        assert!(parse_web_manifest(&dup_file).is_err());
+
+        let bad_quote = format!(
+            "[[subset]]\nfilename = a.ttf\nfamily = \"F\"\nweight = 400\nstyle = \"normal\"\nunicode_range = \"U+0020\"\nsha256 = \"{sha}\"\n"
+        );
+        assert!(parse_web_manifest(&bad_quote).is_err());
+
+        for bad_wt in ["0", "1001"] {
+            let m = format!(
+                "[[subset]]\nfilename = \"a.ttf\"\nfamily = \"F\"\nweight = {bad_wt}\nstyle = \"normal\"\nunicode_range = \"U+0020\"\nsha256 = \"{sha}\"\n"
+            );
+            assert!(parse_web_manifest(&m).is_err());
+        }
+
+        for bad_range in ["U+0020-007F-00FF", "U+007F-0020", "U+?A", "U+110000"] {
+            assert!(
+                validate_css_unicode_range(bad_range).is_err(),
+                "expected error for {bad_range}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage_webfonts_rejects_symlink_fonts_dir() {
+        use std::os::unix::fs::symlink;
+        let base =
+            std::env::temp_dir().join(format!("sn-site-webfont-dirsym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let real_dir = base.join("real");
+        let link_dir = base.join("link");
+        let out_dir = base.join("out");
+        assert!(fs::create_dir_all(&real_dir).is_ok());
+        assert!(fs::create_dir_all(&out_dir).is_ok());
+        assert!(symlink(&real_dir, &link_dir).is_ok());
+        assert!(stage_webfonts(&link_dir, &out_dir).is_err());
+        let _ = fs::remove_dir_all(&base);
     }
 }

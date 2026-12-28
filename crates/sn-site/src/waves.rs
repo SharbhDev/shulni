@@ -1,50 +1,14 @@
 use crate::compiler;
 use crate::error::SiteError;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read};
 use std::path::Path;
 
 const MAX_WAVE_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
 
-fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, io::Error> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "path must be a regular non-symlink file",
-        ));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let file = opts.open(path)?;
-    let fmeta = file.metadata()?;
-    if !fmeta.file_type().is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "path is not a regular file",
-        ));
-    }
-    if fmeta.len() > max_bytes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("file exceeds {max_bytes} byte limit"),
-        ));
-    }
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)?;
-    if (buf.len() as u64) > max_bytes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("file exceeds {max_bytes} byte limit"),
-        ));
-    }
-    String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, SiteError> {
+    let bytes = crate::read_regular_capped(path, max_bytes)?;
+    String::from_utf8(bytes).map_err(|e| {
+        SiteError::CompilerError(format!("File '{}' is not valid UTF-8: {e}", path.display()))
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -210,15 +174,14 @@ fn compile_one_module(
     spec: &WaveModuleSpec,
 ) -> Result<CompiledWaveModule, SiteError> {
     let full_src = repo_root.join(spec.source_path);
-    let sn_source = read_regular_utf8_capped(&full_src, MAX_WAVE_SOURCE_BYTES).map_err(|e| {
-        SiteError::CompilerError(format!("Failed reading '{}': {e}", spec.source_path))
-    })?;
+    let sn_source = read_regular_utf8_capped(&full_src, MAX_WAVE_SOURCE_BYTES)?;
     let res = compiler::inspect_wave_file(repo_root, spec.crate_stem, spec.source_path)?;
     if !res.ok {
         return match res.phase.as_str() {
             "scrub" => Err(SiteError::SecurityViolation(format!(
                 "Source map scrub failed for '{}': {}",
-                spec.source_path, res.error
+                spec.source_path,
+                compiler::sanitize_error_text(&res.error, 4096)
             ))),
             "emit_c11" => Err(SiteError::CompilerError(format!(
                 "srx-sn emit-c11 failed on '{}': {:?}",
@@ -232,8 +195,7 @@ fn compile_one_module(
     }
 
     let abi_parity = if let Some(abi_rel) = spec.abi_path {
-        let tracked = read_regular_utf8_capped(&repo_root.join(abi_rel), MAX_WAVE_SOURCE_BYTES)
-            .map_err(|e| SiteError::CompilerError(format!("Failed reading '{abi_rel}': {e}")))?;
+        let tracked = read_regular_utf8_capped(&repo_root.join(abi_rel), MAX_WAVE_SOURCE_BYTES)?;
         if normalize_lf(&res.header_source) != normalize_lf(&tracked) {
             return Err(SiteError::CompilerError(format!(
                 "ABI header drift detected for '{}': emitted header does not match '{abi_rel}'.",
@@ -468,4 +430,38 @@ fn expect_phase_code(
                 "Negative proof '{file}' did not emit expected code '{expected_code}'."
             ))
         })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn read_regular_utf8_capped_rejects_symlinks_and_symlink_ancestors() -> Result<(), SiteError> {
+        let base = std::env::temp_dir().join(format!("sn-site-waves-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let real_dir = base.join("real");
+        let link_dir = base.join("link");
+        fs::create_dir_all(&real_dir)?;
+        let real_file = real_dir.join("mod.sn");
+        fs::write(&real_file, b"pub fn ok() -> U32 ! {} { 1 }\n")?;
+        let link_file = base.join("mod_link.sn");
+        symlink(&real_file, &link_file)?;
+        symlink(&real_dir, &link_dir)?;
+
+        let content = read_regular_utf8_capped(&real_file, MAX_WAVE_SOURCE_BYTES)?;
+        assert!(content.contains("pub fn ok()"));
+        assert!(matches!(
+            read_regular_utf8_capped(&link_file, MAX_WAVE_SOURCE_BYTES),
+            Err(SiteError::SecurityViolation(_))
+        ));
+        assert!(matches!(
+            read_regular_utf8_capped(&link_dir.join("mod.sn"), MAX_WAVE_SOURCE_BYTES),
+            Err(SiteError::SecurityViolation(_))
+        ));
+        let _ = fs::remove_dir_all(&base);
+        Ok(())
+    }
 }

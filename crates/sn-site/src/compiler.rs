@@ -76,6 +76,9 @@ fn validate_env_bin(raw: &OsStr) -> Result<PathBuf, SiteError> {
         ));
     }
     let candidate = PathBuf::from(s);
+    if let Some(parent) = candidate.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::reject_symlink_ancestors(parent)?;
+    }
     if !fs::symlink_metadata(&candidate)
         .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
     {
@@ -94,6 +97,16 @@ fn validate_cli_arg(val: &str, label: &str) -> Result<(), SiteError> {
     {
         return Err(SiteError::CompilerError(format!(
             "CLI argument '{label}' is empty, oversized, or contains disallowed characters."
+        )));
+    }
+    Ok(())
+}
+
+fn validate_cli_flag_value(val: &str, label: &str) -> Result<(), SiteError> {
+    validate_cli_arg(val, label)?;
+    if val.starts_with('-') {
+        return Err(SiteError::CompilerError(format!(
+            "CLI argument '{label}' must not start with '-'."
         )));
     }
     Ok(())
@@ -147,12 +160,25 @@ fn validate_srx_sn_backend_from(
     }
 }
 
+fn validate_srx_sn_backend_var(
+    val: Result<String, env::VarError>,
+    has_explicit_bin: bool,
+) -> Result<bool, SiteError> {
+    match val {
+        Ok(v) => validate_srx_sn_backend_from(Some(&v), has_explicit_bin),
+        Err(env::VarError::NotPresent) => Ok(false),
+        Err(env::VarError::NotUnicode(_)) => Err(SiteError::CompilerError(
+            "Invalid SRX_SN_BACKEND value: must be valid UTF-8 (expected 'rust' or 'sn')."
+                .to_owned(),
+        )),
+    }
+}
+
 /// Resolves or builds the `srx-sn` CLI binary once per process.
 pub fn srx_sn_bin(repo_root: &Path) -> Result<PathBuf, SiteError> {
     static WARNED_RUST_BACKEND: AtomicBool = AtomicBool::new(false);
     let env_bin = env::var_os("SRX_SN_BIN");
-    let backend_env = env::var("SRX_SN_BACKEND").ok();
-    if validate_srx_sn_backend_from(backend_env.as_deref(), env_bin.is_some())?
+    if validate_srx_sn_backend_var(env::var("SRX_SN_BACKEND"), env_bin.is_some())?
         && !WARNED_RUST_BACKEND.swap(true, Ordering::Relaxed)
     {
         eprintln!("warning: SRX_SN_BACKEND=rust is deprecated during ADR-0009 soak.");
@@ -276,7 +302,7 @@ pub fn inspect_wave_file(
     stem: &str,
     rel_path: &str,
 ) -> Result<WaveInspectResult, SiteError> {
-    validate_cli_arg(stem, "stem")?;
+    validate_cli_flag_value(stem, "stem")?;
     let safe_path = safe_rel_arg(rel_path)?;
     let bin = srx_sn_bin(repo_root)?;
     let out = Command::new(&bin)
@@ -296,8 +322,8 @@ pub fn inspect_wave_stdin(
     virtual_name: &str,
     src: &str,
 ) -> Result<WaveInspectResult, SiteError> {
-    validate_cli_arg(stem, "stem")?;
-    validate_cli_arg(virtual_name, "virtual_name")?;
+    validate_cli_flag_value(stem, "stem")?;
+    validate_cli_flag_value(virtual_name, "virtual_name")?;
     let bin = srx_sn_bin(repo_root)?;
     let mut child = Command::new(&bin)
         .args([
@@ -933,6 +959,48 @@ mod tests {
         assert!(!validate_srx_sn_backend_from(Some("sn"), true)?);
         assert!(validate_srx_sn_backend_from(Some("sn"), false).is_err());
         assert!(validate_srx_sn_backend_from(Some("bogus"), false).is_err());
+        assert!(!validate_srx_sn_backend_var(
+            Err(env::VarError::NotPresent),
+            false
+        )?);
+        assert!(validate_srx_sn_backend_var(Ok("rust".to_owned()), false)?);
+        assert!(
+            validate_srx_sn_backend_var(
+                Err(env::VarError::NotUnicode(std::ffi::OsString::from("bad"))),
+                false
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn validate_cli_flag_value_rejects_leading_dash() -> Result<(), SiteError> {
+        assert!(validate_cli_flag_value("blood", "stem").is_ok());
+        assert!(validate_cli_flag_value("eff_leak.sn", "virtual_name").is_ok());
+        assert!(validate_cli_flag_value("-bad", "stem").is_err());
+        assert!(validate_cli_flag_value("--json", "virtual_name").is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_env_bin_rejects_symlink_ancestor_dir() -> Result<(), SiteError> {
+        use std::os::unix::fs::symlink;
+
+        let base =
+            std::env::temp_dir().join(format!("sn-site-compiler-anc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let real_dir = base.join("real");
+        let link_dir = base.join("link");
+        fs::create_dir_all(&real_dir)?;
+        let bin = real_dir.join("srx-sn");
+        fs::write(&bin, b"stub")?;
+        symlink(&real_dir, &link_dir)?;
+
+        let res = validate_env_bin(link_dir.join("srx-sn").as_os_str());
+        let _ = fs::remove_dir_all(&base);
+        assert!(res.is_err());
         Ok(())
     }
 }
