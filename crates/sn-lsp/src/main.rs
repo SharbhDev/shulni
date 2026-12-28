@@ -29,24 +29,7 @@ const MAX_STDERR_SANITIZE_BYTES: usize = 8 * 1024;
 const MAX_STDERR_SCAN_BYTES: usize = MAX_STDERR_SANITIZE_BYTES * 8;
 
 fn is_invisible_or_control(ch: char) -> bool {
-    ch.is_control()
-        || matches!(
-            ch,
-            '\u{00AD}'
-                | '\u{034F}'
-                | '\u{061C}'
-                | '\u{115F}'..='\u{1160}'
-                | '\u{17B4}'..='\u{17B5}'
-                | '\u{180E}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{3164}'
-                | '\u{FEFF}'
-                | '\u{FFA0}'
-                | '\u{FFF9}'..='\u{FFFB}'
-                | '\u{E0000}'..='\u{E007F}'
-        )
+    ch.is_control() || sn_lsp::scrub::is_disallowed_invisible(ch)
 }
 
 fn validate_depot_arg(val: &str, flag: &str) -> Result<PathBuf, String> {
@@ -72,65 +55,18 @@ fn sanitize_terminal_text(raw: &str) -> String {
         scan_end -= 1;
     }
     let mut truncated = raw.len() > scan_end;
-    let scrubbed = sn_lsp::scrub::scrub_secret_text(&raw[..scan_end]);
-    let mut out = String::with_capacity(scrubbed.len().min(MAX_STDERR_SANITIZE_BYTES));
-    let mut chars = scrubbed.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    for next in chars.by_ref() {
-                        if ('@'..='~').contains(&next) {
-                            break;
-                        }
-                    }
-                }
-                Some(']' | 'P' | 'X' | '^' | '_') => {
-                    let _ = chars.next();
-                    while let Some(next) = chars.next() {
-                        if next == '\x07' || next == '\u{009C}' {
-                            break;
-                        }
-                        if next == '\x1b' && chars.peek() == Some(&'\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-                Some(_) => {
-                    let _ = chars.next();
-                }
-                None => {}
-            },
-            '\u{009B}' => {
-                for next in chars.by_ref() {
-                    if ('@'..='~').contains(&next) {
-                        break;
-                    }
-                }
-            }
-            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
-                while let Some(next) = chars.next() {
-                    if next == '\x07' || next == '\u{009C}' {
-                        break;
-                    }
-                    if next == '\x1b' && chars.peek() == Some(&'\\') {
-                        let _ = chars.next();
-                        break;
-                    }
-                }
-            }
-            _ if is_invisible_or_control(c) && !matches!(c, '\n' | '\t') => {}
-            _ => {
-                if out.len().saturating_add(c.len_utf8()) > MAX_STDERR_SANITIZE_BYTES {
-                    truncated = true;
-                    break;
-                }
-                out.push(c);
-            }
+    let cleaned = sn_lsp::scrub::strip_terminal_escapes(&raw[..scan_end]);
+    let scrubbed = sn_lsp::scrub::scrub_secret_text(&cleaned);
+    let mut out = if scrubbed.len() > MAX_STDERR_SANITIZE_BYTES {
+        truncated = true;
+        let mut end = MAX_STDERR_SANITIZE_BYTES;
+        while end > 0 && !scrubbed.is_char_boundary(end) {
+            end -= 1;
         }
-    }
+        scrubbed[..end].to_owned()
+    } else {
+        scrubbed
+    };
     if truncated {
         out.push_str(" ... [truncated]");
     }
@@ -372,5 +308,23 @@ mod tests {
         let trunc = sanitize_terminal_text(&long_utf8);
         assert!(trunc.ends_with(" ... [truncated]"));
         assert!(trunc.len() <= MAX_STDERR_SANITIZE_BYTES + " ... [truncated]".len());
+    }
+
+    #[test]
+    fn sanitize_terminal_text_blocks_escape_split_secret_reassembly() {
+        let raw = "SRX-PQC-\x1b[31mSK1:split_ansi SRX-PQC-\u{009B}31mSK1:split_c1 SRX-PQC-\x1b]0;title\x07SK1:split_osc SRX-PQC-\rSK1:split_cr";
+        let clean = sanitize_terminal_text(raw);
+        assert!(!clean.contains("split_ansi"));
+        assert!(!clean.contains("split_c1"));
+        assert!(!clean.contains("split_osc"));
+        assert!(!clean.contains("split_cr"));
+        assert!(!clean.contains("title"));
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\u{009B}'));
+        assert!(!clean.contains('\r'));
+        assert_eq!(
+            clean,
+            "[REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12]"
+        );
     }
 }

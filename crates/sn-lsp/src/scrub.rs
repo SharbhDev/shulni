@@ -24,7 +24,7 @@ const SECRET_DIAGNOSTIC_PREFIXES: &[&str] = &[
     "Bearer ",
 ];
 
-const fn is_disallowed_invisible(ch: char) -> bool {
+pub const fn is_disallowed_invisible(ch: char) -> bool {
     matches!(
         ch,
         '\u{00AD}'
@@ -105,6 +105,66 @@ fn redact_secret_spans(raw: &str) -> String {
     out
 }
 
+/// Strips 7-bit ANSI and 8-bit C1 terminal escape sequences, `\r`, disallowed controls,
+/// and invisible/BiDi/format characters while preserving `\n` and `\t`.
+pub fn strip_terminal_escapes(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek().copied() == Some('\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek().copied() == Some('\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            '\r' => {}
+            _ if (ch.is_control() && !matches!(ch, '\n' | '\t')) || is_disallowed_invisible(ch) => {
+            }
+            _ => cleaned.push(ch),
+        }
+    }
+    cleaned
+}
+
 /// Scrubs direct and invisible-char-split `K-INV-12` secret spans from diagnostic text.
 pub fn scrub_secret_text(raw: &str) -> String {
     let direct = redact_secret_spans(raw);
@@ -123,7 +183,7 @@ pub fn scrub_secret_text(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::scrub_secret_text;
+    use super::{scrub_secret_text, strip_terminal_escapes};
 
     #[test]
     fn scrubs_direct_and_invisible_split_canaries() {
@@ -144,5 +204,23 @@ mod tests {
             "hdr=[REDACTED:K-INV-12]"
         );
         assert_eq!(scrub_secret_text("plain safe text"), "plain safe text");
+    }
+
+    #[test]
+    fn strip_terminal_escapes_removes_ansi_c1_cr_and_invisible_chars() {
+        let stripped = strip_terminal_escapes(
+            "\x1b[31m\x1b]0;title\x07\x1bPdcs\x1b\\\u{009B}2J\u{009D}0;c1\u{009C}\r\u{202E}\u{3164}a\nb\tc",
+        );
+        assert_eq!(stripped, "a\nb\tc");
+
+        let split = "SRX-PQC-\x1b[31mSK1:ansi_canary SRX-PQC-\u{009B}31mSK1:c1_canary SRX-PQC-\rSK1:cr_canary";
+        let scrubbed = scrub_secret_text(&strip_terminal_escapes(split));
+        assert!(!scrubbed.contains("ansi_canary"));
+        assert!(!scrubbed.contains("c1_canary"));
+        assert!(!scrubbed.contains("cr_canary"));
+        assert_eq!(
+            scrubbed,
+            "[REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12]"
+        );
     }
 }
