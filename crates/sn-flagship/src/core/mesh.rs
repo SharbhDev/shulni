@@ -294,7 +294,16 @@ impl MeshData {
 
     pub fn encode_upload(&self, out: &mut Vec<u8>) {
         let vc = (self.verts.len() / 8).min(usize::from(u16::MAX));
-        let ic = self.indices.len().min(u32::MAX as usize);
+        let mut valid_indices: Vec<u16> = Vec::with_capacity(self.indices.len());
+        if vc > 0 {
+            for tri in self.indices.as_chunks::<3>().0 {
+                if usize::from(tri[0]) < vc && usize::from(tri[1]) < vc && usize::from(tri[2]) < vc
+                {
+                    valid_indices.extend_from_slice(tri);
+                }
+            }
+        }
+        let ic = valid_indices.len().min(u32::MAX as usize);
         out.push(CmdOp::UploadMesh as u8);
         out.push(self.id as u8);
         push_u32(out, vc as u32);
@@ -302,7 +311,7 @@ impl MeshData {
         for &v in &self.verts[..vc * 8] {
             push_f32(out, v);
         }
-        for &i in &self.indices[..ic] {
+        for &i in &valid_indices[..ic] {
             push_u16(out, i);
         }
     }
@@ -618,5 +627,29 @@ mod tests {
             "mesh upload too large: {} B",
             buf.len()
         );
+    }
+
+    #[test]
+    fn encode_upload_drops_unaligned_trailing_and_oob_triangles() {
+        let mut m = MeshData::new(MeshId::Orb);
+        m.verts.extend_from_slice(&[0.0; 16]); // 2 vertices (indices 0, 1 valid)
+        // Triangle 0 valid; triangle 1 has OOB index 2; trailing 2 indices incomplete.
+        m.indices.extend_from_slice(&[0, 1, 0, 0, 1, 2, 0, 1]);
+        let mut out = Vec::new();
+        m.encode_upload(&mut out);
+        let vc = u32::from_le_bytes([out[2], out[3], out[4], out[5]]);
+        let ic = u32::from_le_bytes([out[6], out[7], out[8], out[9]]);
+        assert_eq!(vc, 2);
+        assert_eq!(ic, 3);
+        assert_eq!(out.len(), 10 + 2 * 32 + 3 * 2);
+
+        let mut empty = MeshData::new(MeshId::Slab);
+        empty.indices.extend_from_slice(&[0, 0, 0]);
+        let mut empty_out = Vec::new();
+        empty.encode_upload(&mut empty_out);
+        let evc = u32::from_le_bytes([empty_out[2], empty_out[3], empty_out[4], empty_out[5]]);
+        let eic = u32::from_le_bytes([empty_out[6], empty_out[7], empty_out[8], empty_out[9]]);
+        assert_eq!(evc, 0);
+        assert_eq!(eic, 0);
     }
 }
