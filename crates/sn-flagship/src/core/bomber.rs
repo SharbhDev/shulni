@@ -11,7 +11,7 @@ use crate::core::scene::{
     pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{BomberMutator, FlagshipGame, WorldPack};
-use core::f32::consts::TAU;
+use core::f32::consts::{FRAC_PI_2, TAU};
 
 pub const COLS: usize = 11;
 pub const ROWS: usize = 9;
@@ -693,7 +693,7 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
         let pal = neon_palette(self.cvd_safe);
         let deck_w = (COLS as f32) * CELL_SIZE + 0.6;
         let deck_d = (ROWS as f32) * CELL_SIZE + 0.6;
-        frame.setup_top(self.time_s, 1.0, [0.0, 12.8, 11.4], [0.0, 0.2, 0.5], 0.58);
+        frame.setup_top(self.time_s, 1.0, [0.0, 13.6, 12.2], [0.0, 0.1, 0.35], 0.58);
         frame.set_env(
             [0.024, 0.032, 0.064],
             0.02,
@@ -711,6 +711,9 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
         if let Some(f) = self.flames.first() {
             let fw = cell_world(f.r, f.c);
             frame.push_light([fw[0], 1.4, fw[1]], 9.5, pal[1], 2.1);
+        } else if let Some(b) = self.bombs.first() {
+            let bw = cell_world(b.r, b.c);
+            frame.push_light([bw[0], 1.1, bw[1]], 7.5, pal[1], 1.7);
         } else {
             frame.push_light([0.0, 4.0, 0.0], 11.0, pal[2], 1.1);
         }
@@ -725,12 +728,43 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
         for sx in [-deck_w * 0.5, deck_w * 0.5] {
             frame.mat_trs(
                 MeshId::Rail,
-                [sx, 0.16, 0.0],
-                [0.9, 2.0, deck_d / 8.4],
+                [sx, -0.10, 0.0],
+                [0.95, 1.8, deck_d / 8.4],
                 pal[0],
                 0.68,
                 MAT_BRUSHED_STEEL,
             );
+        }
+        for sz in [-deck_d * 0.5, deck_d * 0.5] {
+            frame.mat_trrs(
+                MeshId::Rail,
+                [0.0, -0.10, sz],
+                [FRAC_PI_2, 0.0, 0.0],
+                [0.95, 1.8, deck_w / 8.4],
+                pal[0],
+                0.68,
+                MAT_BRUSHED_STEEL,
+            );
+        }
+        for sx in [-deck_w * 0.5, deck_w * 0.5] {
+            for sz in [-deck_d * 0.5, deck_d * 0.5] {
+                frame.mat_trs(
+                    MeshId::BevelCube,
+                    [sx, 0.24, sz],
+                    [0.42, 0.70, 0.42],
+                    [0.22, 0.28, 0.38],
+                    0.12,
+                    MAT_CHROME,
+                );
+                frame.mat_trs(
+                    MeshId::BevelCube,
+                    [sx, 0.60, sz],
+                    [0.36, 0.08, 0.36],
+                    pal[0],
+                    1.15,
+                    MAT_ENERGY,
+                );
+            }
         }
         for r in 0..ROWS {
             for c in 0..COLS {
@@ -738,7 +772,7 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
                 match self.grid[cell_idx(r, c)] {
                     Cell::Pillar => {
                         frame.instances.push(InstanceDraw::contact_shadow(
-                            [w[0], -0.082, w[1]],
+                            [w[0], -0.086, w[1]],
                             0.62,
                             0.62,
                             [0.03, 0.04, 0.08],
@@ -746,7 +780,7 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
                         ));
                         frame.mat_trs(
                             MeshId::BevelCube,
-                            [w[0], 0.56, w[1]],
+                            [w[0], 0.44, w[1]],
                             [1.04, 1.12, 1.04],
                             [0.26, 0.31, 0.42],
                             0.08,
@@ -754,16 +788,24 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
                         );
                         frame.mat_trs(
                             MeshId::BevelCube,
-                            [w[0], 1.15, w[1]],
-                            [0.72, 0.08, 0.72],
+                            [w[0], 0.94, w[1]],
+                            [0.88, 0.06, 0.88],
                             pal[0],
-                            0.55,
+                            0.85,
+                            MAT_ENERGY,
+                        );
+                        frame.mat_trs(
+                            MeshId::BevelCube,
+                            [w[0], 1.01, w[1]],
+                            [0.76, 0.09, 0.76],
+                            [0.78, 0.84, 0.94],
+                            0.18,
                             MAT_CHROME,
                         );
                     }
                     Cell::Crate => {
                         frame.instances.push(InstanceDraw::contact_shadow(
-                            [w[0], -0.082, w[1]],
+                            [w[0], -0.086, w[1]],
                             0.56,
                             0.56,
                             [0.04, 0.04, 0.08],
@@ -771,7 +813,7 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
                         ));
                         frame.mat_trs(
                             MeshId::BevelCube,
-                            [w[0], 0.44, w[1]],
+                            [w[0], 0.32, w[1]],
                             [0.88, 0.88, 0.88],
                             [0.42, 0.24, 0.16],
                             0.18,
@@ -779,11 +821,19 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
                         );
                         frame.mat_trs(
                             MeshId::BevelCube,
-                            [w[0], 0.44, w[1]],
-                            [0.92, 0.12, 0.92],
+                            [w[0], 0.32, w[1]],
+                            [0.93, 0.12, 0.93],
                             pal[1],
-                            0.78,
+                            0.82,
                             MAT_ENERGY,
+                        );
+                        frame.mat_trs(
+                            MeshId::BevelCube,
+                            [w[0], 0.75, w[1]],
+                            [0.66, 0.06, 0.66],
+                            [0.32, 0.38, 0.48],
+                            0.10,
+                            MAT_BRUSHED_STEEL,
                         );
                     }
                     Cell::Empty => {}
@@ -792,10 +842,17 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
         }
         if self.portal_open {
             let pw = cell_world(ROWS - 1, COLS - 1);
+            frame.instances.push(InstanceDraw::contact_shadow(
+                [pw[0], -0.086, pw[1]],
+                0.66,
+                0.66,
+                [0.03, 0.04, 0.08],
+                0.68,
+            ));
             frame.mat_trrs(
                 MeshId::Ring,
-                [pw[0], 0.35, pw[1]],
-                [0.0, self.time_s * 2.4, 0.0],
+                [pw[0], 0.02, pw[1]],
+                [self.time_s * 2.4, 0.0, 0.0],
                 [0.92, 0.20, 0.92],
                 pal[3],
                 1.45,
@@ -803,9 +860,9 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
             );
             frame.gem_trrs(
                 MeshId::OctaGem,
-                [pw[0], 0.72 + (self.time_s * 3.0).sin() * 0.12, pw[1]],
-                [0.0, self.time_s * 2.0, 0.0],
-                [0.34; 3],
+                [pw[0], 0.68 + (self.time_s * 3.0).sin() * 0.12, pw[1]],
+                [self.time_s * 2.0, 0.0, 0.0],
+                [0.38; 3],
                 pal[3],
                 0.95,
             );
@@ -817,11 +874,26 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
                 PowerKind::Bomb => pal[0],
                 PowerKind::Speed => pal[3],
             };
+            frame.instances.push(InstanceDraw::contact_shadow(
+                [pw[0], -0.086, pw[1]],
+                0.38,
+                0.38,
+                [0.03, 0.04, 0.08],
+                0.60,
+            ));
+            frame.mat_trs(
+                MeshId::Ring,
+                [pw[0], -0.04, pw[1]],
+                [0.44, 0.08, 0.44],
+                pcol,
+                1.05,
+                MAT_ENERGY,
+            );
             frame.gem_trrs(
                 MeshId::CutDiamond,
-                [pw[0], 0.56 + (self.time_s * 4.0).sin() * 0.10, pw[1]],
-                [0.0, self.time_s * 2.8, 0.0],
-                [0.32; 3],
+                [pw[0], 0.54 + (self.time_s * 4.0).sin() * 0.10, pw[1]],
+                [self.time_s * 2.8, 0.0, 0.0],
+                [0.38; 3],
                 pcol,
                 0.94,
             );
@@ -830,34 +902,42 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
             let bw = cell_world(b.r, b.c);
             let pulse = 1.0 + (self.time_s * (14.0 - b.fuse * 4.0)).sin() * 0.12;
             frame.instances.push(InstanceDraw::contact_shadow(
-                [bw[0], -0.082, bw[1]],
-                0.46,
-                0.46,
+                [bw[0], -0.086, bw[1]],
+                0.50,
+                0.50,
                 [0.03, 0.04, 0.08],
                 0.72,
             ));
             frame.mat_trs(
                 MeshId::Orb,
-                [bw[0], 0.40, bw[1]],
-                [0.40 * pulse, 0.40 * pulse, 0.40 * pulse],
-                [0.10, 0.12, 0.18],
+                [bw[0], -0.10 + 0.27 * pulse, bw[1]],
+                [0.64 * pulse; 3],
+                [0.12, 0.15, 0.22],
                 0.15,
                 MAT_CARBON,
             );
             frame.mat_trs(
+                MeshId::Ring,
+                [bw[0], -0.10 + 0.52 * pulse, bw[1]],
+                [0.24, 0.10, 0.24],
+                [0.84, 0.88, 0.95],
+                0.20,
+                MAT_CHROME,
+            );
+            frame.mat_trs(
                 MeshId::Orb,
-                [bw[0], 0.80, bw[1]],
-                [0.14; 3],
+                [bw[0], -0.10 + 0.60 * pulse, bw[1]],
+                [0.18; 3],
                 pal[1],
-                1.65,
+                1.85,
                 MAT_ENERGY,
             );
             frame.mat_trs(
                 MeshId::Ring,
-                [bw[0], 0.04, bw[1]],
-                [0.54 * pulse, 0.08, 0.54 * pulse],
+                [bw[0], -0.06, bw[1]],
+                [0.58 * pulse, 0.08, 0.58 * pulse],
                 if b.prism_diag { pal[3] } else { pal[1] },
-                1.1,
+                1.20,
                 MAT_ENERGY,
             );
         }
@@ -866,17 +946,26 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
             let k = (f.ttl / FLAME_LIFE_S).clamp(0.15, 1.0);
             frame.mat_trs(
                 MeshId::BevelCube,
-                [fw[0], 0.36, fw[1]],
-                [0.92 * k, 0.62 * k, 0.92 * k],
+                [fw[0], 0.24, fw[1]],
+                [0.96 * k, 0.70 * k, 0.96 * k],
                 if f.prism { pal[3] } else { pal[1] },
-                1.75 * k,
+                1.85 * k,
+                MAT_ENERGY,
+            );
+            frame.mat_trs(
+                MeshId::Orb,
+                [fw[0], 0.28, fw[1]],
+                [0.78 * k, 0.82 * k, 0.78 * k],
+                [1.0, 0.92, 0.72],
+                2.20 * k,
                 MAT_ENERGY,
             );
         }
         for d in &self.drones {
             let bob = (d.phase).sin() * 0.09;
+            let (dx, dz) = dir_vec(d.dir);
             frame.instances.push(InstanceDraw::contact_shadow(
-                [d.x, -0.082, d.z],
+                [d.x, -0.086, d.z],
                 0.46,
                 0.46,
                 [0.03, 0.04, 0.08],
@@ -885,7 +974,7 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
             frame.gem_trrs(
                 MeshId::OctaGem,
                 [d.x, 0.60 + bob, d.z],
-                [0.0, d.phase * 0.6, 0.0],
+                [d.phase * 0.6, 0.0, 0.0],
                 [0.44, 0.40, 0.44],
                 pal[2],
                 0.92,
@@ -893,59 +982,90 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
             frame.mat_trrs(
                 MeshId::Ring,
                 [d.x, 0.52 + bob, d.z],
-                [0.0, -d.phase, 0.0],
+                [-d.phase, 0.0, 0.0],
                 [0.58, 0.10, 0.58],
                 pal[2],
                 1.2,
                 MAT_ENERGY,
             );
+            frame.mat_trs(
+                MeshId::Orb,
+                [d.x + dx * 0.22, 0.62 + bob, d.z + dz * 0.22],
+                [0.16; 3],
+                [1.0, 0.34, 0.26],
+                1.65,
+                MAT_ENERGY,
+            );
         }
-        // Articulated PBR v5 hero rig.
+        // Properly yawed and grounded articulated hero rig.
         let bob = self.move_phase.sin().abs() * 0.06;
         let stride = self.move_phase.sin() * 0.14;
+        let (fx, fz) = self.facing.sin_cos();
+        let (rx, rz) = (fz, -fx);
         frame.instances.push(InstanceDraw::contact_shadow(
-            [self.px, -0.082, self.pz],
-            0.48,
-            0.48,
+            [self.px, -0.086, self.pz],
+            0.50,
+            0.50,
             [0.03, 0.04, 0.08],
             0.76,
         ));
-        for sx in [-0.15_f32, 0.15_f32] {
-            let z_off = if sx < 0.0 { stride } else { -stride };
-            frame.mat_trs(
+        for side in [-0.14_f32, 0.14_f32] {
+            let leg_s = if side < 0.0 { stride } else { -stride };
+            frame.mat_trrs(
                 MeshId::CapsuleLimb,
-                [self.px + sx, 0.24, self.pz + z_off],
-                [0.11, 0.24, 0.11],
+                [
+                    self.px + rx * side + fx * leg_s * 0.65,
+                    0.10,
+                    self.pz + rz * side + fz * leg_s * 0.65,
+                ],
+                [self.facing, leg_s * 1.6, 0.0],
+                [0.22, 0.36, 0.22],
                 [0.14, 0.18, 0.26],
                 0.08,
                 MAT_CARBON,
             );
         }
+        for side in [-0.27_f32, 0.27_f32] {
+            let arm_s = if side < 0.0 { -stride } else { stride };
+            frame.mat_trrs(
+                MeshId::CapsuleLimb,
+                [
+                    self.px + rx * side + fx * arm_s * 0.45,
+                    0.52 + bob,
+                    self.pz + rz * side + fz * arm_s * 0.45,
+                ],
+                [self.facing, arm_s * 1.4, 0.0],
+                [0.17, 0.28, 0.17],
+                [0.24, 0.30, 0.40],
+                0.12,
+                MAT_BRUSHED_STEEL,
+            );
+        }
         let body_col = if self.shield_t > 0.0 { pal[1] } else { pal[0] };
         frame.mat_trrs(
             MeshId::BevelCube,
-            [self.px, 0.62 + bob, self.pz],
-            [0.0, self.facing, 0.0],
-            [0.44, 0.48, 0.32],
+            [self.px, 0.50 + bob, self.pz],
+            [self.facing, 0.0, 0.0],
+            [0.46, 0.48, 0.34],
             body_col,
             0.45,
             MAT_LACQUER,
         );
         frame.mat_trs(
             MeshId::Orb,
-            [self.px, 1.04 + bob, self.pz],
-            [0.24; 3],
+            [self.px, 0.90 + bob, self.pz],
+            [0.42; 3],
             [0.88, 0.92, 0.98],
             0.18,
             MAT_CHROME,
         );
         frame.mat_trrs(
             MeshId::BevelCube,
-            [self.px, 1.04 + bob, self.pz + 0.16],
-            [0.0, self.facing, 0.0],
-            [0.28, 0.10, 0.10],
-            pal[0],
-            1.25,
+            [self.px + fx * 0.15, 0.91 + bob, self.pz + fz * 0.15],
+            [self.facing, 0.0, 0.0],
+            [0.26, 0.10, 0.10],
+            [0.92, 0.98, 1.0],
+            1.45,
             MAT_ENERGY,
         );
         if self.mut_t > 0.0 && self.world.bomber_mutator() == BomberMutator::CedarBlast {

@@ -433,7 +433,7 @@ impl<W: WorldPack> FlagshipGame for HopGame<W> {
     fn build_scene(&self, frame: &mut SceneFrame) {
         let pal = neon_palette(self.cvd_safe);
         let tgt = self.target();
-        frame.setup_top(self.time_s, 1.0, [0.0, 9.6, 12.2], [0.0, 2.2, 0.0], 0.55);
+        frame.setup_top(self.time_s, 1.0, [0.0, 10.6, 14.0], [0.0, 2.35, 0.1], 0.56);
         frame.set_env(
             self.world.runner_bg_fog(),
             0.008,

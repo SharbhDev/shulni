@@ -673,9 +673,9 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
                 let (sx, cz) = ay.sin_cos();
                 f.mat_trrs(
                     MeshId::Rail,
-                    [x + sx * 0.58, 0.44, z + cz * 0.58],
+                    [x + sx * 0.50, 0.38, z + cz * 0.50],
                     [ay, 0.0, 0.0],
-                    [0.14, 0.14, 0.85],
+                    [0.48, 0.58, 0.115],
                     [0.82, 0.88, 0.96],
                     0.35,
                     MAT_BRUSHED_STEEL,
@@ -683,9 +683,9 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
                 f.mat_trs(
                     MeshId::Orb,
                     [x + sx * 0.98, 0.44, z + cz * 0.98],
-                    [0.16, 0.16, 0.16],
+                    [0.22, 0.22, 0.22],
                     rgb,
-                    1.05,
+                    1.35,
                     MAT_ENERGY,
                 );
             };
