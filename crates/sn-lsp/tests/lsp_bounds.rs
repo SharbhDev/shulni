@@ -615,3 +615,51 @@ fn semantic_tokens_delta_and_completion_resolve_enforce_caps() {
     prev.splice(st..st + del, ins);
     assert_eq!(prev, next);
 }
+
+#[test]
+fn on_type_formatting_and_code_action_only_enforce_caps() -> Result<(), String> {
+    use sn_lsp::analysis::{MAX_CODE_ACTION_KINDS, MAX_ON_TYPE_INDENT_LEVEL};
+
+    let mut deep = String::new();
+    for _ in 0..(MAX_ON_TYPE_INDENT_LEVEL + 20) {
+        deep.push_str("{\n");
+    }
+    deep.push_str("x\n");
+    let doc = analysis::analyze_document(
+        "file:///tmp/sn-lsp-ot-cap.sn",
+        1,
+        deep,
+        TargetProfile::HostOsSlab,
+    );
+    let edits = analysis::on_type_formatting_json(&doc, MAX_ON_TYPE_INDENT_LEVEL + 20, 0, "\n");
+    let new_text = edits
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|e| e.get("newText"))
+        .and_then(Json::as_str)
+        .ok_or("missing capped indent edit")?;
+    assert_eq!(new_text.len(), MAX_ON_TYPE_INDENT_LEVEL * 4);
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let only: Vec<Json> = (0..(MAX_CODE_ACTION_KINDS + 20))
+        .map(|i| Json::s(format!("custom.kind_{i}")))
+        .collect();
+    let resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&request(
+            1,
+            "textDocument/codeAction",
+            Json::obj([
+                (
+                    "textDocument",
+                    Json::obj([("uri", Json::s("file:///tmp/none.sn"))]),
+                ),
+                ("context", Json::obj([("only", Json::Array(only))])),
+            ]),
+        )))[0],
+    )?;
+    assert_eq!(
+        resp.get("result").and_then(Json::as_array).map(<[_]>::len),
+        Some(0)
+    );
+    Ok(())
+}

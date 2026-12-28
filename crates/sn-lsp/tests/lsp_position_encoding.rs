@@ -854,3 +854,59 @@ fn semantic_tokens_delta_follows_negotiated_position_encoding() -> Result<(), St
     }
     Ok(())
 }
+
+#[test]
+fn on_type_formatting_brace_follows_negotiated_position_encoding() -> Result<(), String> {
+    let src = "const _S: Str = \"é😀\"; pub fn go() -> U32 ! {}{1}";
+    let uri = "file:///tmp/sn-lsp-ot-pos.sn";
+    // `const _S: Str = "` (17) + `é` (1/2) + `😀` (2/4) + `"; pub fn go() -> U32 ! {}{1}` (29) = 49/52.
+    for (offered, expected_enc, expected_end) in
+        [(&[][..], "utf-16", 49), (&["utf-8"][..], "utf-8", 52)]
+    {
+        let mut server = LspServer::new(TargetProfile::HostOsSlab);
+        assert_eq!(start(&mut server, offered)?.as_deref(), Some(expected_enc));
+        send(
+            &mut server,
+            &Json::obj([
+                ("jsonrpc", Json::s("2.0")),
+                ("method", Json::s("textDocument/didOpen")),
+                (
+                    "params",
+                    Json::obj([(
+                        "textDocument",
+                        Json::obj([
+                            ("uri", Json::s(uri)),
+                            ("version", Json::Number(1)),
+                            ("text", Json::s(src)),
+                        ]),
+                    )]),
+                ),
+            ]),
+        )?;
+        let resp = send(
+            &mut server,
+            &request(
+                2,
+                "textDocument/onTypeFormatting",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    ("position", position(0, expected_end)),
+                    ("ch", Json::s("}")),
+                ]),
+            ),
+        )?;
+        let edit = resp[0]
+            .get("result")
+            .and_then(Json::as_array)
+            .and_then(|a| a.first())
+            .ok_or("missing onTypeFormatting edit")?;
+        assert_eq!(
+            edit.get("range")
+                .and_then(|r| r.get("end"))
+                .and_then(|e| e.get("character"))
+                .and_then(Json::as_i64),
+            Some(expected_end)
+        );
+    }
+    Ok(())
+}

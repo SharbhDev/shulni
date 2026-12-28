@@ -108,9 +108,36 @@ fn lsp_lifecycle_initialize_diagnostics_hover_symbols_definition_formatting_and_
             .and_then(Json::as_bool),
         Some(true)
     );
+    let ca_kinds: Vec<&str> = caps
+        .get("codeActionProvider")
+        .and_then(|c| c.get("codeActionKinds"))
+        .and_then(Json::as_array)
+        .ok_or("missing codeActionKinds")?
+        .iter()
+        .filter_map(Json::as_str)
+        .collect();
+    assert!(
+        ca_kinds.contains(&"quickfix") && ca_kinds.contains(&"source.organizeImports"),
+        "unexpected codeActionKinds: {ca_kinds:?}"
+    );
     assert_eq!(
-        caps.get("codeActionProvider").and_then(Json::as_bool),
-        Some(true)
+        caps.get("documentOnTypeFormattingProvider")
+            .and_then(|d| d.get("firstTriggerCharacter"))
+            .and_then(Json::as_str),
+        Some("}")
+    );
+    let exec_cmds: Vec<&str> = caps
+        .get("executeCommandProvider")
+        .and_then(|e| e.get("commands"))
+        .and_then(Json::as_array)
+        .ok_or("missing executeCommandProvider commands")?
+        .iter()
+        .filter_map(Json::as_str)
+        .collect();
+    assert!(
+        exec_cmds.contains(&"sn-lsp.organizeImports")
+            && exec_cmds.contains(&"sn-lsp.formatDocument"),
+        "unexpected executeCommandProvider commands: {exec_cmds:?}"
     );
     assert_eq!(
         caps.get("documentLinkProvider")
@@ -5354,5 +5381,341 @@ fn multi_root_workspace_folders_discovers_all_roots() -> Result<(), String> {
     );
 
     let _ = fs::remove_dir_all(&base);
+    Ok(())
+}
+
+#[test]
+fn code_action_organize_imports_respects_only_filter_and_skips_comments() -> Result<(), String> {
+    let uri = "file:///workspace/org_imp.sn";
+    // Unsorted + duplicate `use` statements AND missing effect row (SN_IR_01).
+    let messy_src = "\
+use z::B
+use a::A
+use a::A
+
+extern fn read_byte() -> U8 ! {Io}
+pub fn missing_eff() -> U8 {
+    read_byte()
+}
+";
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([])),
+    ])));
+    let open = |srv: &mut LspServer, ver: i64, text: &str| {
+        let _ = srv.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("method", Json::s("textDocument/didOpen")),
+            (
+                "params",
+                Json::obj([(
+                    "textDocument",
+                    Json::obj([
+                        ("uri", Json::s(uri)),
+                        ("version", Json::Number(ver)),
+                        ("text", Json::s(text)),
+                    ]),
+                )]),
+            ),
+        ])));
+    };
+    let actions_with_only =
+        |srv: &mut LspServer, id: i64, only: &[&str]| -> Result<Vec<Json>, String> {
+            let resp = json::parse_json(
+                &srv.handle_message(&json::to_json_string(&Json::obj([
+                    ("jsonrpc", Json::s("2.0")),
+                    ("id", Json::Number(id)),
+                    ("method", Json::s("textDocument/codeAction")),
+                    (
+                        "params",
+                        Json::obj([
+                            ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                            (
+                                "range",
+                                Json::obj([
+                                    (
+                                        "start",
+                                        Json::obj([
+                                            ("line", Json::Number(0)),
+                                            ("character", Json::Number(0)),
+                                        ]),
+                                    ),
+                                    (
+                                        "end",
+                                        Json::obj([
+                                            ("line", Json::Number(10)),
+                                            ("character", Json::Number(0)),
+                                        ]),
+                                    ),
+                                ]),
+                            ),
+                            (
+                                "context",
+                                Json::obj([
+                                    ("diagnostics", Json::Array(Vec::new())),
+                                    (
+                                        "only",
+                                        Json::Array(only.iter().map(|s| Json::s(*s)).collect()),
+                                    ),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ])))[0],
+            )?;
+            Ok(resp
+                .get("result")
+                .and_then(Json::as_array)
+                .ok_or("missing codeAction array")?
+                .to_vec())
+        };
+
+    open(&mut server, 1, messy_src);
+    let only_org = actions_with_only(&mut server, 2, &["source.organizeImports"])?;
+    assert_eq!(only_org.len(), 1);
+    assert_eq!(
+        only_org[0].get("kind").and_then(Json::as_str),
+        Some("source.organizeImports")
+    );
+    let new_text = only_org[0]
+        .get("edit")
+        .and_then(|e| e.get("changes"))
+        .and_then(|c| c.get(uri))
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .and_then(|e| e.get("newText"))
+        .and_then(Json::as_str);
+    assert_eq!(new_text, Some("use a::A\nuse z::B"));
+
+    // Hierarchical prefix `source` matches `source.organizeImports`.
+    let by_source = actions_with_only(&mut server, 3, &["source"])?;
+    assert_eq!(by_source.len(), 1);
+
+    // `quickfix` excludes `source.organizeImports`.
+    let qf_only = actions_with_only(&mut server, 4, &["quickfix"])?;
+    assert!(!qf_only.is_empty());
+    assert!(
+        qf_only
+            .iter()
+            .all(|a| a.get("kind").and_then(Json::as_str) == Some("quickfix"))
+    );
+
+    // Already canonical `use` block emits no `source.organizeImports`.
+    open(
+        &mut server,
+        2,
+        "use a::A\nuse z::B\n\npub fn ok() -> U32 ! {} { 1 }\n",
+    );
+    assert!(actions_with_only(&mut server, 5, &["source.organizeImports"])?.is_empty());
+
+    // Comment interleaved inside `use` block is skipped safely.
+    open(
+        &mut server,
+        3,
+        "use z::B\n// keep comment\nuse a::A\n\npub fn ok() -> U32 ! {} { 1 }\n",
+    );
+    assert!(actions_with_only(&mut server, 6, &["source.organizeImports"])?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn on_type_formatting_indents_newline_and_formats_on_closing_brace() -> Result<(), String> {
+    let uri = "file:///workspace/ontype.sn";
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([])),
+    ])));
+    let open = |srv: &mut LspServer, ver: i64, text: &str| {
+        let _ = srv.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("method", Json::s("textDocument/didOpen")),
+            (
+                "params",
+                Json::obj([(
+                    "textDocument",
+                    Json::obj([
+                        ("uri", Json::s(uri)),
+                        ("version", Json::Number(ver)),
+                        ("text", Json::s(text)),
+                    ]),
+                )]),
+            ),
+        ])));
+    };
+    let on_type =
+        |srv: &mut LspServer, id: i64, line: i64, ch: &str| -> Result<Vec<Json>, String> {
+            let resp = json::parse_json(
+                &srv.handle_message(&json::to_json_string(&Json::obj([
+                    ("jsonrpc", Json::s("2.0")),
+                    ("id", Json::Number(id)),
+                    ("method", Json::s("textDocument/onTypeFormatting")),
+                    (
+                        "params",
+                        Json::obj([
+                            ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                            (
+                                "position",
+                                Json::obj([
+                                    ("line", Json::Number(line)),
+                                    ("character", Json::Number(0)),
+                                ]),
+                            ),
+                            ("ch", Json::s(ch)),
+                            (
+                                "options",
+                                Json::obj([
+                                    ("tabSize", Json::Number(4)),
+                                    ("insertSpaces", Json::Bool(true)),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ])))[0],
+            )?;
+            Ok(resp
+                .get("result")
+                .and_then(Json::as_array)
+                .ok_or("missing onTypeFormatting array")?
+                .to_vec())
+        };
+
+    // Comment `{` and string `"{"` before `pub fn` must not skew indent depth.
+    let src_nl = "\
+// ignore { brace
+const _S: Str = \"{\";
+pub fn demo() -> U32 ! {} {
+1
+    }
+";
+    open(&mut server, 1, src_nl);
+    let body_edits = on_type(&mut server, 2, 3, "\n")?;
+    assert_eq!(body_edits.len(), 1);
+    assert_eq!(
+        body_edits[0].get("newText").and_then(Json::as_str),
+        Some("    ")
+    );
+    let close_edits = on_type(&mut server, 3, 4, "\n")?;
+    assert_eq!(close_edits.len(), 1);
+    assert_eq!(
+        close_edits[0].get("newText").and_then(Json::as_str),
+        Some("")
+    );
+
+    // `}` formats unformatted valid module.
+    open(&mut server, 2, "pub fn demo() -> U32 ! {}{1}\n");
+    let brace_edits = on_type(&mut server, 4, 0, "}")?;
+    assert_eq!(brace_edits.len(), 1);
+    assert!(
+        brace_edits[0]
+            .get("newText")
+            .and_then(Json::as_str)
+            .is_some_and(|t| t.contains("    1\n"))
+    );
+
+    // Already-formatted valid module returns [].
+    let formatted = brace_edits[0]
+        .get("newText")
+        .and_then(Json::as_str)
+        .ok_or("missing formatted text")?;
+    open(&mut server, 3, formatted);
+    assert!(on_type(&mut server, 5, 0, "}")?.is_empty());
+
+    // Syntax-broken buffer returns [] safely.
+    open(&mut server, 4, "pub fn broken( -> {");
+    assert!(on_type(&mut server, 6, 0, "}")?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn execute_command_runs_organize_imports_format_and_rejects_unknown() -> Result<(), String> {
+    let uri = "file:///workspace/cmd_demo.sn";
+    let src = "use z::B\nuse a::A\n\npub fn demo() -> U32 ! {}{1}\n";
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([])),
+    ])));
+    let _ = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(uri)),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(src)),
+                ]),
+            )]),
+        ),
+    ])));
+
+    let exec = |srv: &mut LspServer, id: i64, cmd: &str, args: Vec<Json>| -> Result<Json, String> {
+        json::parse_json(
+            &srv.handle_message(&json::to_json_string(&Json::obj([
+                ("jsonrpc", Json::s("2.0")),
+                ("id", Json::Number(id)),
+                ("method", Json::s("workspace/executeCommand")),
+                (
+                    "params",
+                    Json::obj([("command", Json::s(cmd)), ("arguments", Json::Array(args))]),
+                ),
+            ])))[0],
+        )
+    };
+
+    // String URI argument form.
+    let org1 = exec(&mut server, 2, "sn-lsp.organizeImports", vec![Json::s(uri)])?;
+    let org1_text = org1
+        .get("result")
+        .and_then(|r| r.get("changes"))
+        .and_then(|c| c.get(uri))
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .and_then(|e| e.get("newText"))
+        .and_then(Json::as_str);
+    assert_eq!(org1_text, Some("use a::A\nuse z::B"));
+
+    // Object `{ uri }` argument form.
+    let fmt = exec(
+        &mut server,
+        3,
+        "sn-lsp.formatDocument",
+        vec![Json::obj([("uri", Json::s(uri))])],
+    )?;
+    assert!(
+        fmt.get("result")
+            .and_then(|r| r.get("changes"))
+            .and_then(|c| c.get(uri))
+            .is_some()
+    );
+
+    // BiDi URI returns null safely.
+    let bidi = exec(
+        &mut server,
+        4,
+        "sn-lsp.organizeImports",
+        vec![Json::s("file:///tmp/\u{202E}evil.sn")],
+    )?;
+    assert_eq!(bidi.get("result"), Some(&Json::Null));
+
+    // Unknown command returns JSON-RPC -32602 error.
+    let unknown = exec(&mut server, 5, "sn-lsp.nope", vec![])?;
+    assert_eq!(
+        unknown
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(Json::as_i64),
+        Some(-32602)
+    );
     Ok(())
 }

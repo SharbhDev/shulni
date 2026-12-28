@@ -985,68 +985,242 @@ pub fn formatting_json(doc: &DocumentState) -> Json {
     ])])
 }
 
-/// Renders LSP `CodeAction[]` derived from `srx-sn` `fix-plan` repair items.
+/// Maximum `context.only` code action kind filters processed per request.
+pub const MAX_CODE_ACTION_KINDS: usize = 32;
+
+/// Maximum brace indentation depth emitted by `textDocument/onTypeFormatting`.
+pub const MAX_ON_TYPE_INDENT_LEVEL: usize = 64;
+
+fn code_action_kind_allowed(only: &[&str], kind: &str) -> bool {
+    if only.is_empty() {
+        return true;
+    }
+    only.iter().any(|&k| {
+        k == kind
+            || (kind.len() > k.len() && kind.starts_with(k) && kind.as_bytes()[k.len()] == b'.')
+    })
+}
+
+/// Builds a `TextEdit` that canonically sorts and deduplicates the contiguous `use` block.
+///
+/// Returns `None` when the module has no `use` statements, is already canonical, or has
+/// comments/other lines interleaved inside the `use` block.
+pub fn organize_imports_edit_json(doc: &DocumentState) -> Option<Json> {
+    let ast = doc.ast.as_ref()?;
+    if ast.uses.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = doc.text.lines().collect();
+    let min_line0 = ast
+        .uses
+        .iter()
+        .map(|u| u.span.line.saturating_sub(1))
+        .min()?;
+    let max_line0 = ast
+        .uses
+        .iter()
+        .map(|u| u.span.line.saturating_sub(1))
+        .max()?;
+    if max_line0 >= lines.len() {
+        return None;
+    }
+    for &line in &lines[min_line0..=max_line0] {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with("use ") && !trimmed.starts_with("pub use ") {
+            return None;
+        }
+    }
+    let mut uses = ast.uses.clone();
+    uses.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then_with(|| a.alias.cmp(&b.alias))
+            .then_with(|| a.is_pub.cmp(&b.is_pub))
+    });
+    let mut rendered: Vec<String> = uses
+        .into_iter()
+        .map(|u| {
+            let mut s = String::new();
+            if u.is_pub {
+                s.push_str("pub ");
+            }
+            s.push_str("use ");
+            s.push_str(&u.path.join("::"));
+            if let Some(alias) = u.alias {
+                s.push_str(" as ");
+                s.push_str(&alias);
+            }
+            s
+        })
+        .collect();
+    rendered.dedup();
+    let canonical = rendered.join("\n");
+    let existing = lines[min_line0..=max_line0].join("\n");
+    if canonical == existing {
+        return None;
+    }
+    let start_line = u32::try_from(min_line0).unwrap_or(u32::MAX);
+    let end_line = u32::try_from(max_line0).unwrap_or(u32::MAX);
+    let end_col = u32::try_from(doc.position_encoding.units(lines[max_line0])).unwrap_or(u32::MAX);
+    Some(Json::obj([
+        ("range", lsp_range_json(start_line, 0, end_line, end_col)),
+        ("newText", Json::s(canonical)),
+    ]))
+}
+
+/// Renders LSP `CodeAction[]` derived from `srx-sn` `fix-plan` repair items and `source.organizeImports`.
 pub fn code_actions_json(doc: &DocumentState, req_start_line: u32, req_end_line: u32) -> Json {
+    code_actions_with_only_json(doc, req_start_line, req_end_line, &[])
+}
+
+/// Renders LSP `CodeAction[]` filtered by `only` hierarchical kind prefixes (`quickfix`, `source.organizeImports`).
+pub fn code_actions_with_only_json(
+    doc: &DocumentState,
+    req_start_line: u32,
+    req_end_line: u32,
+    only: &[&str],
+) -> Json {
     let mut actions = Vec::new();
-    for item in &doc.repair_items {
-        let item_line = u32::try_from(item.line.saturating_sub(1)).unwrap_or(0);
-        if item_line < req_start_line || item_line > req_end_line.saturating_add(1) {
-            continue;
-        }
-        let kind_label = match item.fix_kind {
-            FixKind::Mechanical => "mechanical",
-            FixKind::SignatureWidening => "signature-widening",
-            FixKind::CapabilityChange => "capability-change",
-            FixKind::SplitRequired => "split-required",
-            FixKind::PqcUnsafe => "pqc-unsafe",
-            FixKind::ContractChange => "contract-change",
-            FixKind::StaleHandle => "stale-handle",
-        };
-        let scrubbed_action = inspect::scrub_secret_text(&item.action);
-        let scrubbed_msg = inspect::scrub_secret_text(&item.message);
-        let title = format!("[{}] {} ({})", item.code, scrubbed_action, kind_label);
-        let mut entries = vec![
-            ("title", Json::s(title)),
-            ("kind", Json::s("quickfix")),
-            ("isPreferred", Json::Bool(item.fix_kind.auto_fixable())),
-            (
-                "data",
-                Json::obj([
-                    ("fixKind", Json::s(kind_label)),
-                    ("autoFixable", Json::Bool(item.fix_kind.auto_fixable())),
-                    (
-                        "requiresHumanApproval",
-                        Json::Bool(item.fix_kind.requires_human_approval()),
-                    ),
-                    ("code", Json::s(inspect::scrub_secret_text(&item.code))),
-                    ("handle", Json::s(inspect::scrub_secret_text(&item.handle))),
-                ]),
-            ),
-            (
-                "diagnostics",
-                Json::Array(vec![Json::obj([
-                    (
-                        "range",
-                        lsp_range_json(
-                            item_line,
-                            u32::try_from(item.col.saturating_sub(1)).unwrap_or(0),
-                            item_line,
-                            u32::try_from(item.col).unwrap_or(1),
+    if code_action_kind_allowed(only, "quickfix") {
+        for item in &doc.repair_items {
+            let item_line = u32::try_from(item.line.saturating_sub(1)).unwrap_or(0);
+            if item_line < req_start_line || item_line > req_end_line.saturating_add(1) {
+                continue;
+            }
+            let kind_label = match item.fix_kind {
+                FixKind::Mechanical => "mechanical",
+                FixKind::SignatureWidening => "signature-widening",
+                FixKind::CapabilityChange => "capability-change",
+                FixKind::SplitRequired => "split-required",
+                FixKind::PqcUnsafe => "pqc-unsafe",
+                FixKind::ContractChange => "contract-change",
+                FixKind::StaleHandle => "stale-handle",
+            };
+            let scrubbed_action = inspect::scrub_secret_text(&item.action);
+            let scrubbed_msg = inspect::scrub_secret_text(&item.message);
+            let title = format!("[{}] {} ({})", item.code, scrubbed_action, kind_label);
+            let mut entries = vec![
+                ("title", Json::s(title)),
+                ("kind", Json::s("quickfix")),
+                ("isPreferred", Json::Bool(item.fix_kind.auto_fixable())),
+                (
+                    "data",
+                    Json::obj([
+                        ("fixKind", Json::s(kind_label)),
+                        ("autoFixable", Json::Bool(item.fix_kind.auto_fixable())),
+                        (
+                            "requiresHumanApproval",
+                            Json::Bool(item.fix_kind.requires_human_approval()),
                         ),
-                    ),
-                    ("severity", Json::Number(1)),
-                    ("code", Json::s(item.code.clone())),
-                    ("source", Json::s("srx-sn")),
-                    ("message", Json::s(scrubbed_msg)),
-                ])]),
-            ),
-        ];
-        if let Some(edit) = build_fix_workspace_edit(doc, item, item_line as usize) {
-            entries.push(("edit", edit));
+                        ("code", Json::s(inspect::scrub_secret_text(&item.code))),
+                        ("handle", Json::s(inspect::scrub_secret_text(&item.handle))),
+                    ]),
+                ),
+                (
+                    "diagnostics",
+                    Json::Array(vec![Json::obj([
+                        (
+                            "range",
+                            lsp_range_json(
+                                item_line,
+                                u32::try_from(item.col.saturating_sub(1)).unwrap_or(0),
+                                item_line,
+                                u32::try_from(item.col).unwrap_or(1),
+                            ),
+                        ),
+                        ("severity", Json::Number(1)),
+                        ("code", Json::s(item.code.clone())),
+                        ("source", Json::s("srx-sn")),
+                        ("message", Json::s(scrubbed_msg)),
+                    ])]),
+                ),
+            ];
+            if let Some(edit) = build_fix_workspace_edit(doc, item, item_line as usize) {
+                entries.push(("edit", edit));
+            }
+            actions.push(Json::obj(entries));
         }
-        actions.push(Json::obj(entries));
+    }
+    if code_action_kind_allowed(only, "source.organizeImports")
+        && let Some(text_edit) = organize_imports_edit_json(doc)
+    {
+        let mut changes = std::collections::BTreeMap::new();
+        changes.insert(doc.uri.clone(), Json::Array(vec![text_edit]));
+        actions.push(Json::obj([
+            ("title", Json::s("Organize imports")),
+            ("kind", Json::s("source.organizeImports")),
+            ("isPreferred", Json::Bool(true)),
+            ("edit", Json::obj([("changes", Json::Object(changes))])),
+        ]));
     }
     Json::Array(actions)
+}
+
+/// Renders LSP `TextEdit[]` for `textDocument/onTypeFormatting` on `}` and `\n`.
+pub fn on_type_formatting_json(doc: &DocumentState, line0: usize, _col0: usize, ch: &str) -> Json {
+    match ch {
+        "}" => {
+            if doc.ast.is_some() && doc.diagnostics.is_empty() {
+                formatting_json(doc)
+            } else {
+                Json::Array(Vec::new())
+            }
+        }
+        "\n" => {
+            let lines: Vec<&str> = doc.text.lines().collect();
+            let Some(&cur_line) = lines.get(line0) else {
+                return Json::Array(Vec::new());
+            };
+            let mut depth = 0usize;
+            for &line in &lines[..line0] {
+                let bytes = line.as_bytes();
+                let mut i = 0usize;
+                while i < bytes.len() {
+                    let b = bytes[i];
+                    if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                        break;
+                    }
+                    if b == b'"' {
+                        i += 1;
+                        while i < bytes.len() {
+                            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                                i += 2;
+                                continue;
+                            }
+                            let done = bytes[i] == b'"';
+                            i += 1;
+                            if done {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                    if b == b'{' {
+                        depth = depth.saturating_add(1).min(MAX_ON_TYPE_INDENT_LEVEL);
+                    } else if b == b'}' {
+                        depth = depth.saturating_sub(1);
+                    }
+                    i += 1;
+                }
+            }
+            if cur_line.trim_start().starts_with('}') {
+                depth = depth.saturating_sub(1);
+            }
+            let desired = "    ".repeat(depth);
+            let ws_bytes = cur_line.len() - cur_line.trim_start_matches([' ', '\t']).len();
+            if cur_line[..ws_bytes] == desired {
+                return Json::Array(Vec::new());
+            }
+            let ws_col = u32::try_from(doc.position_encoding.units(&cur_line[..ws_bytes]))
+                .unwrap_or(u32::MAX);
+            let line_u32 = u32::try_from(line0).unwrap_or(u32::MAX);
+            Json::Array(vec![Json::obj([
+                ("range", lsp_range_json(line_u32, 0, line_u32, ws_col)),
+                ("newText", Json::s(desired)),
+            ])])
+        }
+        _ => Json::Array(Vec::new()),
+    }
 }
 
 fn build_fix_workspace_edit(

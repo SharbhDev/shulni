@@ -25,6 +25,9 @@ pub const MAX_WORKSPACE_DIAGNOSTIC_PREVIOUS_IDS: usize = 512;
 /// Maximum workspace folders tracked via `initialize` and `workspace/didChangeWorkspaceFolders`.
 pub const MAX_WORKSPACE_FOLDERS: usize = 64;
 
+/// Maximum arguments inspected in a single `workspace/executeCommand` request.
+pub const MAX_EXECUTE_COMMAND_ARGS: usize = 16;
+
 /// Maximum UTF-8 byte length permitted for a document URI or configured path.
 pub const MAX_URI_BYTES: usize = 4_096;
 
@@ -441,7 +444,33 @@ impl LspServer {
                             ),
                             ("referencesProvider", Json::Bool(true)),
                             ("documentFormattingProvider", Json::Bool(true)),
-                            ("codeActionProvider", Json::Bool(true)),
+                            (
+                                "documentOnTypeFormattingProvider",
+                                Json::obj([
+                                    ("firstTriggerCharacter", Json::s("}")),
+                                    ("moreTriggerCharacter", Json::Array(vec![Json::s("\n")])),
+                                ]),
+                            ),
+                            (
+                                "codeActionProvider",
+                                Json::obj([(
+                                    "codeActionKinds",
+                                    Json::Array(vec![
+                                        Json::s("quickfix"),
+                                        Json::s("source.organizeImports"),
+                                    ]),
+                                )]),
+                            ),
+                            (
+                                "executeCommandProvider",
+                                Json::obj([(
+                                    "commands",
+                                    Json::Array(vec![
+                                        Json::s("sn-lsp.organizeImports"),
+                                        Json::s("sn-lsp.formatDocument"),
+                                    ]),
+                                )]),
+                            ),
                             (
                                 "documentLinkProvider",
                                 Json::obj([("resolveProvider", Json::Bool(false))]),
@@ -812,6 +841,18 @@ impl LspServer {
                     .unwrap_or_else(|| Json::Array(Vec::new()));
                 reply_ok(id, res)
             }
+            "textDocument/onTypeFormatting" => {
+                let ch = params.and_then(|p| p.get("ch")).and_then(Json::as_str);
+                let res = match (extract_uri(params), extract_pos(params), ch) {
+                    (Some(u), Some((line, col)), Some(ch)) => self
+                        .docs
+                        .get(u)
+                        .map(|d| analysis::on_type_formatting_json(d, line, col, ch))
+                        .unwrap_or_else(|| Json::Array(Vec::new())),
+                    _ => Json::Array(Vec::new()),
+                };
+                reply_ok(id, res)
+            }
             "textDocument/codeAction" => {
                 let range = params
                     .and_then(|p| p.get("range"))
@@ -823,11 +864,74 @@ impl LspServer {
                     ),
                     None => (0, u32::MAX),
                 };
+                let only: Vec<&str> = params
+                    .and_then(|p| p.get("context"))
+                    .and_then(|c| c.get("only"))
+                    .and_then(Json::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .take(analysis::MAX_CODE_ACTION_KINDS)
+                            .filter_map(Json::as_str)
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let res = extract_uri(params)
                     .and_then(|u| self.docs.get(u))
-                    .map(|d| analysis::code_actions_json(d, sl, el))
+                    .map(|d| analysis::code_actions_with_only_json(d, sl, el, &only))
                     .unwrap_or_else(|| Json::Array(Vec::new()));
                 reply_ok(id, res)
+            }
+            "workspace/executeCommand" => {
+                let cmd = params.and_then(|p| p.get("command")).and_then(Json::as_str);
+                let arg_uri = params
+                    .and_then(|p| p.get("arguments"))
+                    .and_then(Json::as_array)
+                    .and_then(|arr| arr.iter().take(MAX_EXECUTE_COMMAND_ARGS).next())
+                    .and_then(|arg| {
+                        arg.as_str()
+                            .or_else(|| arg.get("uri").and_then(Json::as_str))
+                    })
+                    .filter(|s| is_valid_lsp_uri(s));
+                match cmd {
+                    Some("sn-lsp.organizeImports") => {
+                        let res = arg_uri
+                            .and_then(|u| self.docs.get(u).map(|d| (u, d)))
+                            .and_then(|(u, doc)| {
+                                let edit = analysis::organize_imports_edit_json(doc)?;
+                                let mut changes = BTreeMap::new();
+                                changes.insert(u.to_owned(), Json::Array(vec![edit]));
+                                Some(Json::obj([("changes", Json::Object(changes))]))
+                            })
+                            .unwrap_or(Json::Null);
+                        reply_ok(id, res)
+                    }
+                    Some("sn-lsp.formatDocument") => {
+                        let res = arg_uri
+                            .and_then(|u| self.docs.get(u).map(|d| (u, d)))
+                            .and_then(|(u, doc)| match analysis::formatting_json(doc) {
+                                Json::Array(edits) if !edits.is_empty() => {
+                                    let mut changes = BTreeMap::new();
+                                    changes.insert(u.to_owned(), Json::Array(edits));
+                                    Some(Json::obj([("changes", Json::Object(changes))]))
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or(Json::Null);
+                        reply_ok(id, res)
+                    }
+                    Some(other) => match id {
+                        Some(req_id) => vec![error_response(
+                            req_id,
+                            -32602,
+                            &format!("Unknown command: {other}"),
+                        )],
+                        None => Vec::new(),
+                    },
+                    None => match id {
+                        Some(req_id) => vec![error_response(req_id, -32602, "Missing command")],
+                        None => Vec::new(),
+                    },
+                }
             }
             "textDocument/completion" => {
                 let scope = self.workspace_scope();
