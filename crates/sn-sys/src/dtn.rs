@@ -1112,6 +1112,13 @@ pub const SN_FRONTIER_QR_PREFIX: &[u8] = b"SRX-FRONTIER-V1:";
 pub const SN_FRONTIER_QR_MAX_FRAMES: u8 = 8;
 /// Maximum RFC 9285 Base45 ASCII characters permitted per optical QR frame.
 pub const SN_FRONTIER_QR_MAX_BASE45_CHARS: usize = 4_296;
+/// Maximum byte length of the `SRX-FRONTIER-V1:<idx>/<total>:` optical frame header.
+pub const SN_FRONTIER_QR_HEADER_BYTES: usize = 20;
+/// Maximum Base45 payload characters per QR frame after subtracting the optical header.
+pub const SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS: usize =
+    SN_FRONTIER_QR_MAX_BASE45_CHARS - SN_FRONTIER_QR_HEADER_BYTES;
+/// Maximum raw binary chunk bytes encoded into one QR V40-L Base45 optical frame (`2_850`).
+pub const SN_FRONTIER_QR_MAX_CHUNK_BYTES: usize = (SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS / 3) * 2;
 /// Maximum binary payload bytes per QR version-40 frame.
 pub const SN_FRONTIER_QR_MAX_BINARY_BYTES: usize = 2_953;
 /// Maximum total wire bytes for one optical QR frame (`prefix + "8/8:" + base45`).
@@ -1130,12 +1137,12 @@ pub fn sn_optical_qr_encode_frame_into(
         || idx > total
         || total > SN_FRONTIER_QR_MAX_FRAMES
         || payload.is_empty()
-        || payload.len() > SN_FRONTIER_QR_MAX_BINARY_BYTES
+        || payload.len() > SN_FRONTIER_QR_MAX_CHUNK_BYTES
     {
         return Err(CryptoError::VerificationFailed);
     }
     let b45_len = sn_base45_encoded_len(payload.len());
-    if b45_len > SN_FRONTIER_QR_MAX_BASE45_CHARS {
+    if b45_len > SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS {
         return Err(CryptoError::VerificationFailed);
     }
     let header_len = SN_FRONTIER_QR_PREFIX.len() + 4;
@@ -1181,7 +1188,7 @@ pub fn sn_optical_qr_decode_frame_into(
         return Err(CryptoError::VerificationFailed);
     }
     let b45 = &frame[header_len..];
-    if b45.is_empty() || b45.len() > SN_FRONTIER_QR_MAX_BASE45_CHARS {
+    if b45.is_empty() || b45.len() > SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS {
         return Err(CryptoError::VerificationFailed);
     }
     let decoded_len = sn_base45_decode_into(b45, out)?;

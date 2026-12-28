@@ -982,3 +982,67 @@ fn sn_dtn_envelope_padding_buckets_and_fail_closed() {
         Err(CryptoError::VerificationFailed)
     );
 }
+
+#[test]
+fn sn_optical_qr_v40l_multiframe_g17_5_chunk_parity_and_cap() {
+    use sn_sys::{
+        SN_FRONTIER_QR_MAX_BASE45_CHARS, SN_FRONTIER_QR_MAX_CHUNK_BYTES,
+        SN_FRONTIER_QR_MAX_FRAME_BYTES, SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS,
+        SN_FRONTIER_QR_PREFIX, SnOpticalQrAssembler, sn_optical_qr_decode_frame_into,
+        sn_optical_qr_encode_frame_into,
+    };
+
+    assert_eq!(SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS, 4_276);
+    assert_eq!(SN_FRONTIER_QR_MAX_CHUNK_BYTES, 2_850);
+
+    let mut payload = [0u8; 7_000];
+    for (i, b) in payload.iter_mut().enumerate() {
+        *b = (i % 251) as u8;
+    }
+    let mut frames = [[0u8; SN_FRONTIER_QR_MAX_FRAME_BYTES]; 3];
+    let mut lens = [0usize; 3];
+    for idx in 0..3usize {
+        let start = idx * SN_FRONTIER_QR_MAX_CHUNK_BYTES;
+        let end = (start + SN_FRONTIER_QR_MAX_CHUNK_BYTES).min(payload.len());
+        let n = sn_optical_qr_encode_frame_into(
+            (idx + 1) as u8,
+            3,
+            &payload[start..end],
+            &mut frames[idx],
+        )
+        .unwrap_or_else(|e| panic!("encode frame {} failed: {e:?}", idx + 1));
+        assert!(n <= SN_FRONTIER_QR_MAX_BASE45_CHARS);
+        lens[idx] = n;
+    }
+
+    let mut asm: SnOpticalQrAssembler<8_192> = SnOpticalQrAssembler::new();
+    assert_eq!(asm.ingest_frame(&frames[2][..lens[2]]), Ok((1, 3, false)));
+    assert_eq!(asm.ingest_frame(&frames[1][..lens[1]]), Ok((2, 3, false)));
+    assert_eq!(asm.ingest_frame(&frames[0][..lens[0]]), Ok((3, 3, true)));
+    let mut reassembled = [0u8; 8_192];
+    let got = asm
+        .reassemble_into(&mut reassembled)
+        .unwrap_or_else(|e| panic!("reassemble failed: {e:?}"));
+    assert_eq!(got, payload.len());
+    assert_eq!(&reassembled[..got], &payload[..]);
+
+    let too_big_chunk = [0x55u8; SN_FRONTIER_QR_MAX_CHUNK_BYTES + 1];
+    let mut big_frame = [0u8; SN_FRONTIER_QR_MAX_FRAME_BYTES + 64];
+    assert_eq!(
+        sn_optical_qr_encode_frame_into(1, 1, &too_big_chunk, &mut big_frame),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    let prefix_len = SN_FRONTIER_QR_PREFIX.len();
+    let header_len = prefix_len + 4;
+    let over_payload_len = SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS + 2; // 4_278 (divisible by 3)
+    assert_eq!(over_payload_len % 3, 0);
+    let mut over_frame = [b'0'; SN_FRONTIER_QR_MAX_FRAME_BYTES];
+    over_frame[..prefix_len].copy_from_slice(SN_FRONTIER_QR_PREFIX);
+    over_frame[prefix_len..header_len].copy_from_slice(b"1/1:");
+    let mut scratch = [0u8; 4_096];
+    assert_eq!(
+        sn_optical_qr_decode_frame_into(&over_frame[..header_len + over_payload_len], &mut scratch),
+        Err(CryptoError::VerificationFailed)
+    );
+}
