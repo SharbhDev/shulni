@@ -104,8 +104,14 @@ pub fn print_usage() {
     println!("  --strict-no-trap        Exit 1 if any @no_trap function is unknown or refuted");
 }
 
+const MAX_VERIFY_PATH_BYTES: usize = 4_096;
+
 fn validate_path_flag(flag: &str, val: &str) -> Result<PathBuf, String> {
-    if val.is_empty() || val.starts_with('-') || val.chars().any(crate::is_control_or_invisible) {
+    if val.trim().is_empty()
+        || val.len() > MAX_VERIFY_PATH_BYTES
+        || val.starts_with('-')
+        || val.chars().any(crate::is_control_or_invisible)
+    {
         return Err(format!("Invalid {flag} path value."));
     }
     Ok(PathBuf::from(val))
@@ -329,7 +335,10 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 return Err(format!("Unknown verify flag: '{other}'."));
             }
             path => {
-                if path.is_empty() || path.chars().any(crate::is_control_or_invisible) {
+                if path.trim().is_empty()
+                    || path.len() > MAX_VERIFY_PATH_BYTES
+                    || path.chars().any(crate::is_control_or_invisible)
+                {
                     return Err("Invalid target path argument.".to_owned());
                 }
                 if target.is_some() {
@@ -520,9 +529,12 @@ fn validate_env_bin_path(raw: &OsStr, label: &str) -> Result<PathBuf, String> {
     let Some(s) = raw.to_str() else {
         return Err(format!("{label} must be valid UTF-8."));
     };
-    if s.trim().is_empty() || s.chars().any(crate::is_control_or_invisible) {
+    if s.trim().is_empty()
+        || s.len() > MAX_VERIFY_PATH_BYTES
+        || s.chars().any(crate::is_control_or_invisible)
+    {
         return Err(format!(
-            "{label} must not be whitespace-only or contain control/invisible characters."
+            "{label} must not be whitespace-only, oversized, or contain control/invisible characters."
         ));
     }
     let p = PathBuf::from(s);
@@ -1102,6 +1114,11 @@ mod tests {
         assert!(parse_args(&strs(&["check", "a.sn", "--timeout-ms", "0"])).is_err());
         assert!(parse_args(&strs(&["check", "a.sn", "--cvc5", "--json"])).is_err());
         assert!(parse_args(&strs(&["check", "a.sn", "--cache-dir", ""])).is_err());
+        assert!(parse_args(&strs(&["check", "a.sn", "--cache-dir", "   "])).is_err());
+        let too_long = "a".repeat(super::MAX_VERIFY_PATH_BYTES + 1);
+        assert!(parse_args(&strs(&["check", "a.sn", "--cache-dir", &too_long])).is_err());
+        assert!(parse_args(&strs(&["check", "   "])).is_err());
+        assert!(parse_args(&strs(&["check", &too_long])).is_err());
         assert!(parse_args(&strs(&["emit-smt2", "a.sn", "--out-dir", "-bad"])).is_err());
         assert!(parse_args(&strs(&["check", "a\0b.sn"])).is_err());
     }
@@ -1148,6 +1165,9 @@ mod tests {
         use std::ffi::OsStr;
 
         assert!(validate_env_bin_path(OsStr::new(""), "SRX_SN_BIN").is_err());
+        assert!(validate_env_bin_path(OsStr::new("   "), "SRX_SN_BIN").is_err());
+        let too_long = "b".repeat(super::MAX_VERIFY_PATH_BYTES + 1);
+        assert!(validate_env_bin_path(OsStr::new(&too_long), "SRX_SN_BIN").is_err());
         assert!(validate_env_bin_path(OsStr::new("bad\u{202E}bin"), "SRX_SN_BIN").is_err());
         let dir =
             std::env::temp_dir().join(format!("sn-xtask-verify-probe-miss-{}", std::process::id()));

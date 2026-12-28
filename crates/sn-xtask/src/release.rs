@@ -463,9 +463,15 @@ fn copy_exec(src: &Path, dst: &Path, is_win: bool) -> Result<(), String> {
     #[cfg(unix)]
     if !is_win {
         use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(dst)
-            .map_err(|e| format!("Cannot stat {}: {e}", dst.display()))?
-            .permissions();
+        let meta =
+            fs::symlink_metadata(dst).map_err(|e| format!("Cannot stat {}: {e}", dst.display()))?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(format!(
+                "Refusing to chmod symlink or non-regular file '{}'",
+                dst.display()
+            ));
+        }
+        let mut perms = meta.permissions();
         perms.set_mode(0o755);
         fs::set_permissions(dst, perms)
             .map_err(|e| format!("Cannot chmod {}: {e}", dst.display()))?;

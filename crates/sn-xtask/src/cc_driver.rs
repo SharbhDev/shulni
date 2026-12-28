@@ -154,10 +154,24 @@ pub fn validate_driver_std(driver: CcDriver, c_std: CStd) -> Result<(), String> 
     Ok(())
 }
 
+fn validate_cc_path(path: &Path, label: &str) -> Result<(), String> {
+    if path.as_os_str().is_empty() || path.as_os_str().len() > MAX_CC_ARG_BYTES {
+        return Err(format!("Invalid {label}: empty or exceeds max length."));
+    }
+    if let Some(s) = path.to_str()
+        && (s.trim().is_empty() || s.chars().any(crate::is_control_or_invisible))
+    {
+        return Err(format!(
+            "Invalid {label}: whitespace-only or contains control or invisible chars."
+        ));
+    }
+    Ok(())
+}
+
 impl CcToolchain {
     pub fn from_parts(bin: impl Into<String>, c_std: CStd) -> Result<Self, String> {
         let bin = bin.into();
-        if bin.is_empty()
+        if bin.trim().is_empty()
             || bin.len() > MAX_CC_ARG_BYTES
             || bin.starts_with('-')
             || bin.chars().any(crate::is_control_or_invisible)
@@ -238,20 +252,24 @@ impl CcToolchain {
         opts: &CompileOpts<'_>,
     ) -> Result<Command, String> {
         validate_driver_std(self.driver, self.c_std)?;
-        if opts.opt.chars().any(crate::is_control_or_invisible) {
+        if opts.opt.len() > MAX_CC_ARG_BYTES || opts.opt.chars().any(crate::is_control_or_invisible)
+        {
             return Err(
-                "Invalid optimization flag: contains control or invisible chars.".to_owned(),
+                "Invalid optimization flag: oversized or contains control or invisible chars."
+                    .to_owned(),
             );
         }
         for flag in opts.extra_flags {
-            if flag.chars().any(crate::is_control_or_invisible) {
+            if flag.len() > MAX_CC_ARG_BYTES || flag.chars().any(crate::is_control_or_invisible) {
                 return Err(
-                    "Invalid extra compiler flag: contains control or invisible chars.".to_owned(),
+                    "Invalid extra compiler flag: oversized or contains control or invisible chars."
+                        .to_owned(),
                 );
             }
         }
         for def in opts.defines {
             if def.is_empty()
+                || def.len() > MAX_CC_ARG_BYTES
                 || def.starts_with('-')
                 || def.starts_with('/')
                 || def.chars().any(char::is_whitespace)
@@ -260,6 +278,13 @@ impl CcToolchain {
                 return Err("Invalid preprocessor define.".to_owned());
             }
         }
+        for inc in include_dirs {
+            validate_cc_path(inc, "include directory")?;
+        }
+        for src in sources {
+            validate_cc_path(src, "source path")?;
+        }
+        validate_cc_path(output, "output path")?;
         let mut cmd = Command::new(&self.bin);
         match self.driver {
             CcDriver::GnuClang => {
@@ -545,7 +570,7 @@ mod tests {
         }
 
         let too_long = "c".repeat(MAX_CC_ARG_BYTES + 1);
-        for bad_bin in ["", "-clang", &too_long, "clang\x1b", "clang\u{202E}"] {
+        for bad_bin in ["", "   ", "-clang", &too_long, "clang\x1b", "clang\u{202E}"] {
             assert!(
                 CcToolchain::from_parts(bad_bin, CStd::C11).is_err(),
                 "bin={bad_bin:?}"
@@ -554,6 +579,59 @@ mod tests {
 
         let gnu = CcToolchain::from_parts("clang", CStd::C11)?;
         let out = Path::new("out");
+        assert!(
+            gnu.build_command(
+                &[],
+                &[],
+                out,
+                &CompileOpts {
+                    opt: &too_long,
+                    ..CompileOpts::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            gnu.build_command(
+                &[],
+                &[],
+                out,
+                &CompileOpts {
+                    extra_flags: &[&too_long],
+                    ..CompileOpts::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            gnu.build_command(
+                &[],
+                &[],
+                out,
+                &CompileOpts {
+                    defines: &[&too_long],
+                    ..CompileOpts::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            gnu.build_command(
+                &[Path::new("inc\u{202E}")],
+                &[],
+                out,
+                &CompileOpts::default()
+            )
+            .is_err()
+        );
+        assert!(
+            gnu.build_command(&[], &[Path::new(&too_long)], out, &CompileOpts::default())
+                .is_err()
+        );
+        assert!(
+            gnu.build_command(&[], &[], Path::new("out\x1b"), &CompileOpts::default())
+                .is_err()
+        );
         assert!(
             gnu.build_command(
                 &[],
