@@ -191,6 +191,16 @@ impl<W: WorldPack> FlagshipEngine<W> {
         if !stepped && (step_input.actions != 0 || step_input.options != 0) {
             self.game.tick(0.0, step_input, &mut self.audio_events);
         }
+        // Clear one-shot actions and restart bit in the mailbox so consecutive
+        // tick() calls without a fresh host write cannot replay stale inputs.
+        self.input_buf[0..4].fill(0);
+        let remaining_opts = u32::from_le_bytes([
+            self.input_buf[4],
+            self.input_buf[5],
+            self.input_buf[6],
+            self.input_buf[7],
+        ]) & !OPT_RESTART;
+        self.input_buf[4..8].copy_from_slice(&remaining_opts.to_le_bytes());
         if self.audio_events.len() > MAX_AUDIO_EVENTS {
             self.audio_events.truncate(MAX_AUDIO_EVENTS);
         }
@@ -391,10 +401,11 @@ impl<W: WorldPack> FlagshipEngine<W> {
             let mut vfx_buckets: [Vec<[f32; 20]>; MESH_COUNT] =
                 core::array::from_fn(|_| Vec::new());
             for pt in &self.frame.particles {
+                let vlen = pt.vel.len();
                 let model = if pt.mesh == MeshId::Ring {
                     Mat4::trs(pt.pos.to_array(), [pt.scale, pt.scale * 0.28, pt.scale])
-                } else if pt.vel.len() > 0.05 {
-                    let stretch = (pt.scale * (1.5 + pt.vel.len() * 0.22)).min(pt.scale * 6.5);
+                } else if vlen.is_finite() && vlen > 0.05 {
+                    let stretch = (pt.scale * (1.5 + vlen * 0.22)).min(pt.scale * 6.5);
                     Mat4::look_dir(pt.pos, pt.vel, [pt.scale * 0.55, stretch, pt.scale * 0.55])
                 } else {
                     Mat4::trs(pt.pos.to_array(), [pt.scale; 3])
@@ -692,5 +703,27 @@ mod tests {
             .filter(|&&c| c == AudioCue::LaneShift as u8)
             .count();
         assert_eq!(lane_shifts, 1);
+    }
+
+    #[test]
+    fn tick_clears_one_shot_actions_and_restart_from_input_buf() {
+        let mut eng = match FlagshipEngine::new(TestWorld, GAME_ID_METRO, 20_812, 960, 540, 0) {
+            Ok(e) => e,
+            Err(rc) => panic!("init failed: {rc}"),
+        };
+        eng.input_buf[0..4].copy_from_slice(&IN_LEFT.to_le_bytes());
+        eng.input_buf[4..8].copy_from_slice(&(OPT_CVD_SAFE | OPT_RESTART).to_le_bytes());
+        assert_eq!(eng.tick(16_667), RC_OK);
+        assert_eq!(&eng.input_buf[0..4], &[0u8; 4]);
+        assert_eq!(&eng.input_buf[4..8], &OPT_CVD_SAFE.to_le_bytes());
+
+        eng.audio_events.clear();
+        assert_eq!(eng.tick(16_667), RC_OK);
+        let replayed_shifts = eng
+            .audio_events
+            .iter()
+            .filter(|&&c| c == AudioCue::LaneShift as u8)
+            .count();
+        assert_eq!(replayed_shifts, 0);
     }
 }
