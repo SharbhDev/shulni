@@ -206,7 +206,7 @@ pub fn dtn_xwing_seal_into(
     let sealed_len = match seal_res {
         Ok(n) => n,
         Err(err) => {
-            zeroize(&mut out[..DTN_XWING_HEADER_BYTES]);
+            zeroize(&mut out[..need]);
             return Err(err);
         }
     };
@@ -508,6 +508,9 @@ impl<const CAP: usize> SnDtnSpoolRing<CAP> {
     /// preempting `Bulk` bundles whenever any `Control` bundle is ready.
     #[must_use]
     pub fn next_prioritized_for_forward(&self, now_ns: i64) -> Option<SnDtnSpoolSlot> {
+        if now_ns < 0 {
+            return None;
+        }
         let mut best_ctrl: Option<SnDtnSpoolSlot> = None;
         let mut best_bulk: Option<SnDtnSpoolSlot> = None;
         for entry_opt in &self.slots {
@@ -599,6 +602,9 @@ impl<const CAP: usize> SnDtnSpoolRing<CAP> {
         peer_have: &SnDtnHaveSummary<MAX>,
         now_ns: i64,
     ) -> Option<SnDtnSpoolSlot> {
+        if now_ns < 0 {
+            return None;
+        }
         let mut best_ctrl: Option<SnDtnSpoolSlot> = None;
         let mut best_bulk: Option<SnDtnSpoolSlot> = None;
         for entry_opt in &self.slots {
@@ -1069,7 +1075,9 @@ pub const SN_BASE45_ALPHABET: &[u8; 45] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ
 /// Returns the exact Base45 encoded length for `input_len` raw bytes.
 #[must_use]
 pub const fn sn_base45_encoded_len(input_len: usize) -> usize {
-    (input_len / 2) * 3 + (input_len % 2) * 2
+    (input_len / 2)
+        .saturating_mul(3)
+        .saturating_add((input_len % 2) * 2)
 }
 
 fn sn_base45_digit(byte: u8) -> Option<u32> {
@@ -1085,7 +1093,10 @@ fn sn_base45_digit(byte: u8) -> Option<u32> {
 
 /// Encodes `input` into canonical RFC 9285 Base45 ASCII bytes inside `out`.
 pub fn sn_base45_encode_into(input: &[u8], out: &mut [u8]) -> Result<usize, CryptoError> {
-    let needed = sn_base45_encoded_len(input.len());
+    let needed = (input.len() / 2)
+        .checked_mul(3)
+        .and_then(|n| n.checked_add((input.len() % 2) * 2))
+        .ok_or(CryptoError::BufferTooSmall)?;
     if out.len() < needed {
         return Err(CryptoError::BufferTooSmall);
     }
@@ -1252,13 +1263,7 @@ pub fn sn_optical_qr_encode_frame_into(
     Ok(header_len + written)
 }
 
-/// Validates and decodes one `SRX-FRONTIER-V1:<idx>/<total>:<base45>` frame into `out`.
-///
-/// Returns `(frame_index, frame_total, decoded_len)`.
-pub fn sn_optical_qr_decode_frame_into(
-    frame: &[u8],
-    out: &mut [u8],
-) -> Result<(u8, u8, usize), CryptoError> {
+fn parse_optical_qr_header(frame: &[u8]) -> Result<(u8, u8, &[u8]), CryptoError> {
     let prefix_len = SN_FRONTIER_QR_PREFIX.len();
     let header_len = prefix_len + 4;
     if frame.len() > SN_FRONTIER_QR_MAX_FRAME_BYTES || frame.len() <= header_len {
@@ -1283,8 +1288,19 @@ pub fn sn_optical_qr_decode_frame_into(
     if b45.is_empty() || b45.len() > SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS {
         return Err(CryptoError::VerificationFailed);
     }
+    Ok((idx, total, b45))
+}
+
+/// Validates and decodes one `SRX-FRONTIER-V1:<idx>/<total>:<base45>` frame into `out`.
+///
+/// Returns `(frame_index, frame_total, decoded_len)`.
+pub fn sn_optical_qr_decode_frame_into(
+    frame: &[u8],
+    out: &mut [u8],
+) -> Result<(u8, u8, usize), CryptoError> {
+    let (idx, total, b45) = parse_optical_qr_header(frame)?;
     let decoded_len = sn_base45_decode_into(b45, out)?;
-    if decoded_len == 0 || decoded_len > SN_FRONTIER_QR_MAX_BINARY_BYTES {
+    if decoded_len == 0 || decoded_len > SN_FRONTIER_QR_MAX_CHUNK_BYTES {
         let wipe_len = decoded_len.min(out.len());
         zeroize(&mut out[..wipe_len]);
         return Err(CryptoError::VerificationFailed);
@@ -1379,16 +1395,19 @@ impl<const MAX_BYTES: usize> SnOpticalQrAssembler<MAX_BYTES> {
     ///
     /// Returns `(received_count, total_frames, is_complete)`.
     pub fn ingest_frame(&mut self, frame: &[u8]) -> Result<(u8, u8, bool), CryptoError> {
-        let (idx, total, decoded_len) =
-            sn_optical_qr_decode_frame_into(frame, &mut self.storage[self.used..])?;
+        let (idx, total, b45) = parse_optical_qr_header(frame)?;
         if self.expected_total != 0 && self.expected_total != total {
-            zeroize(&mut self.storage[self.used..self.used + decoded_len]);
             return Err(CryptoError::VerificationFailed);
         }
         let slot = usize::from(idx - 1);
         let bit = 1u8 << slot;
         if self.received_mask & bit != 0 {
-            zeroize(&mut self.storage[self.used..self.used + decoded_len]);
+            return Err(CryptoError::VerificationFailed);
+        }
+        let decoded_len = sn_base45_decode_into(b45, &mut self.storage[self.used..])?;
+        if decoded_len == 0 || decoded_len > SN_FRONTIER_QR_MAX_CHUNK_BYTES {
+            let wipe_len = decoded_len.min(self.storage.len() - self.used);
+            zeroize(&mut self.storage[self.used..self.used + wipe_len]);
             return Err(CryptoError::VerificationFailed);
         }
         self.expected_total = total;
@@ -1801,5 +1820,51 @@ mod dtn_hardening_tests {
         assert_eq!(epoch.epoch(), 1);
         assert_eq!(epoch.revoked_len, 0);
         Ok(())
+    }
+
+    #[test]
+    fn qr_assembler_prechecks_headers_when_full_and_base45_len_saturates() -> Result<(), CryptoError>
+    {
+        assert_eq!(sn_base45_encoded_len(usize::MAX), usize::MAX);
+
+        let mut f1 = [0u8; 64];
+        let mut f2 = [0u8; 64];
+        let mut f_wrong_total = [0u8; 64];
+        let n1 = sn_optical_qr_encode_frame_into(1, 2, b"ABCD", &mut f1)?;
+        let n2 = sn_optical_qr_encode_frame_into(2, 2, b"EFGH", &mut f2)?;
+        let nw = sn_optical_qr_encode_frame_into(1, 3, b"IJKL", &mut f_wrong_total)?;
+
+        let mut full_asm: SnOpticalQrAssembler<8> = SnOpticalQrAssembler::new();
+        assert_eq!(full_asm.ingest_frame(&f1[..n1]), Ok((1, 2, false)));
+        assert_eq!(full_asm.ingest_frame(&f2[..n2]), Ok((2, 2, true)));
+        assert_eq!(full_asm.buffered_bytes(), 8);
+        assert_eq!(
+            full_asm.ingest_frame(&f1[..n1]),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert_eq!(
+            full_asm.ingest_frame(&f_wrong_total[..nw]),
+            Err(CryptoError::VerificationFailed)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn spool_forward_rejects_negative_clock() {
+        let mut ring: SnDtnSpoolRing<4> = SnDtnSpoolRing::new();
+        let slot = SnDtnSpoolSlot {
+            bundle_id: [0x11u8; 32],
+            payload_len: 16,
+            hop_count: 0,
+            max_hops: 2,
+            expires_ns: 100,
+            local_origin: true,
+        };
+        assert_eq!(ring.insert(slot, 5), Ok(true));
+        let empty_have: SnDtnHaveSummary<4> = SnDtnHaveSummary::new();
+        assert_eq!(ring.next_prioritized_for_forward(-1), None);
+        assert_eq!(ring.next_missing_for_peer(&empty_have, -1), None);
+        assert!(ring.next_prioritized_for_forward(10).is_some());
+        assert!(ring.next_missing_for_peer(&empty_have, 10).is_some());
     }
 }
