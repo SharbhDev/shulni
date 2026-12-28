@@ -1745,12 +1745,35 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                 Err(e) => return tool_text_result(&e.to_string(), true),
             };
             let frame_count = frames.len();
+            let frame_count_u8 = match u8::try_from(frame_count) {
+                Ok(n) => n,
+                Err(_) => {
+                    return tool_text_result("Frontier QR frame count exceeds u8 range.", true);
+                }
+            };
+            let summary_line = match waterline.summary_line(frame_count_u8, false, true) {
+                Ok(s) => s,
+                Err(e) => return tool_text_result(&e.to_string(), true),
+            };
+            let created_i64 = match i64::try_from(waterline.created_unix_secs) {
+                Ok(n) => n,
+                Err(_) => {
+                    return tool_text_result("created_unix_secs exceeds JSON integer range.", true);
+                }
+            };
+            let signed = waterline.signature_hex.is_some();
             tool_text_result(
                 &to_json_string(&Json::obj([
+                    ("workspace_id", Json::s(waterline.workspace_id)),
+                    ("repo_head_oid_hex", Json::s(waterline.repo_head_oid_hex)),
                     (
-                        "frame_count",
-                        Json::Number(i64::try_from(frame_count).unwrap_or(i64::MAX)),
+                        "crdt_frontier_blake3_hex",
+                        Json::s(waterline.crdt_frontier_blake3_hex),
                     ),
+                    ("created_unix_secs", Json::Number(created_i64)),
+                    ("frame_count", Json::Number(i64::from(frame_count_u8))),
+                    ("signed", Json::Bool(signed)),
+                    ("summary_line", Json::s(summary_line)),
                     (
                         "frames",
                         Json::Array(frames.into_iter().map(Json::s).collect()),
@@ -2602,6 +2625,15 @@ mod tests {
             "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_frontier_encode\",\"arguments\":{{\"waterline_toml\":{toml_json}}}}}}}\n"
         );
         let enc_json = extract_tool_json(&run_stdio(&enc_req, &dir)?)?;
+        assert_eq!(
+            enc_json.get("workspace_id").and_then(Json::as_str),
+            Some("ws-mcp-26")
+        );
+        assert_eq!(enc_json.get("signed"), Some(&Json::Bool(true)));
+        assert_eq!(
+            enc_json.get("summary_line").and_then(Json::as_str),
+            Some("[QR:3/3 SIG:UNVERIFIED AIRGAP] ws-mcp-26 @ aaaaaaaaaaaa")
+        );
         assert_eq!(enc_json.get("frame_count").and_then(Json::as_i64), Some(3));
         let mut frames = match enc_json.get("frames") {
             Some(Json::Array(arr)) => arr
