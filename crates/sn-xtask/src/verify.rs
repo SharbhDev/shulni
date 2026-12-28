@@ -6,9 +6,42 @@ use std::process::Command;
 const STDLIB_MANIFESTS: &[&str] = &[
     "stdlib/sn-base/sn.toml",
     "stdlib/sn-sys/sn.toml",
+    "stdlib/sn-bridge/sn.toml",
     "stdlib/prangri-core/sn.toml",
     "stdlib/sharbh-core/sn.toml",
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerifyBackend {
+    RustDefault,
+    RustExplicit,
+    Shulni,
+}
+
+/// Resolves `SRX_BACKEND_SN_VERIFY` per `ADR-0009` rollback semantics.
+pub fn resolve_verify_backend_from(val: Option<&str>) -> Result<VerifyBackend, String> {
+    match val {
+        None | Some("") => Ok(VerifyBackend::RustDefault),
+        Some("rust") => Ok(VerifyBackend::RustExplicit),
+        Some("sn") => Ok(VerifyBackend::Shulni),
+        Some(other) => {
+            let safe: String = other
+                .chars()
+                .take(64)
+                .map(|c| {
+                    if crate::is_control_or_invisible(c) {
+                        '?'
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            Err(format!(
+                "Invalid SRX_BACKEND_SN_VERIFY value '{safe}' (expected 'rust' or 'sn')."
+            ))
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VerifyAction {
@@ -50,7 +83,7 @@ pub fn print_usage() {
     println!("Usage: cargo xtask verify <subcommand> [flags]");
     println!("  check <file.sn>         Run Verify Lane V1/V2 on a single .sn file");
     println!("  pkg-check <sn.toml>     Run Verify Lane V1/V2 on a sn.toml package");
-    println!("  stdlib                  Run Verify Lane V1/V2 on all 4 stdlib/ packages");
+    println!("  stdlib                  Run Verify Lane V1/V2 on all 5 stdlib/ packages");
     println!("  emit-smt2 <file|sn.toml> --out-dir <dir> [--all]");
     println!("                          Export QF_BV SMT-LIB 2.6 queries (Verify Lane V2 Phase 1)");
     println!("  soundness [--count <n>] [--solver-samples <n>] [--no-solver]");
@@ -484,6 +517,32 @@ fn invoke_sn_verify(
 
 pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
     let parsed = parse_args(raw_args)?;
+    if matches!(parsed.action, VerifyAction::Help) {
+        print_usage();
+        return Ok(());
+    }
+    let env_val = std::env::var("SRX_BACKEND_SN_VERIFY").ok();
+    match resolve_verify_backend_from(env_val.as_deref())? {
+        VerifyBackend::RustDefault => {}
+        VerifyBackend::RustExplicit => {
+            eprintln!(
+                "warning: SRX_BACKEND_SN_VERIFY=rust is deprecated per ADR-0009 (soak rollback override); stdout remains clean."
+            );
+        }
+        VerifyBackend::Shulni => {
+            let tool_manifest = repo_root.join("tools/sn-verify/sn.toml");
+            if !tool_manifest.is_file() {
+                return Err(format!(
+                    "SRX_BACKEND_SN_VERIFY=sn requested, but '{}' is not yet available (ADR-0009 Phase 1).",
+                    tool_manifest.display()
+                ));
+            }
+            return Err(
+                "SRX_BACKEND_SN_VERIFY=sn execution runner is not yet wired (ADR-0009 Phase 1)."
+                    .to_owned(),
+            );
+        }
+    }
     match &parsed.action {
         VerifyAction::Help => {
             print_usage();
@@ -783,5 +842,27 @@ mod tests {
         assert!(parse_args(&strs(&["soundness", "--sarif"])).is_err());
         assert!(parse_args(&strs(&["check", "bad\u{202E}.sn"])).is_err());
         assert!(parse_args(&strs(&["check", "a.sn", "--cache-dir", "dir\x1b"])).is_err());
+    }
+
+    #[test]
+    fn resolves_verify_backend_override_branches() {
+        use super::{VerifyBackend, resolve_verify_backend_from};
+        assert_eq!(
+            resolve_verify_backend_from(None),
+            Ok(VerifyBackend::RustDefault)
+        );
+        assert_eq!(
+            resolve_verify_backend_from(Some("")),
+            Ok(VerifyBackend::RustDefault)
+        );
+        assert_eq!(
+            resolve_verify_backend_from(Some("rust")),
+            Ok(VerifyBackend::RustExplicit)
+        );
+        assert_eq!(
+            resolve_verify_backend_from(Some("sn")),
+            Ok(VerifyBackend::Shulni)
+        );
+        assert!(resolve_verify_backend_from(Some("bogus\u{202E}")).is_err());
     }
 }

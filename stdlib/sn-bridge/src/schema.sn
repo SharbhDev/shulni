@@ -1,0 +1,254 @@
+use sn_base::math::SRX_ABI_VERSION
+
+pub struct StructLayout {
+    size: U32,
+    align: U32,
+    field_count: U32,
+}
+
+pub struct LayoutBuilder {
+    offset: U32,
+    max_align: U32,
+    field_count: U32,
+}
+
+pub struct SeamOpMetrics {
+    abi_version: U32,
+    is_batched: Bool,
+    effect_count: U32,
+    has_unknown_effect: Bool,
+    has_prohibited_name: Bool,
+    copies_secret: Bool,
+    uses_raw_ptr: Bool,
+}
+
+pub enum BridgeCrate {
+    Ropey,
+    TreeSitter,
+    CedarPolicy,
+    StorageDoc,
+    TransportStream,
+}
+
+pub enum AdeTrack {
+    TrackA,
+    TrackB,
+}
+
+pub enum AdeCrate {
+    Srxd,
+    SrxPty,
+    SrxEditor,
+    SrxKit,
+    SrxAgent,
+    SrxVcs,
+    SrxLint,
+}
+
+pub enum BackendRoute {
+    Rust,
+    Shulni,
+}
+
+pub enum RouteError {
+    TrackAFrozen,
+    InvalidRoute,
+}
+
+pub enum PodTy {
+    U8,
+    U16,
+    U32,
+    U64,
+    I32,
+    I64,
+    Bool,
+    HandleU64,
+    ArenaSlice,
+}
+
+pub enum SchemaError {
+    InvalidAlign,
+    Overflow,
+    TooManyFields,
+}
+
+pub enum BridgeStatus {
+    StatusOk,
+    AbiMismatch,
+    InvalidHandle,
+    StaleGeneration,
+    BatchTooLarge,
+    PoolExhausted,
+    SecretDenied,
+    SchemaUnsupported,
+    InvalidRoute,
+    PanicCaught,
+}
+
+pub enum SeamLintViolation {
+    LintOk,
+    AbiVersionMismatch,
+    UnbatchedOp,
+    UnknownEffect,
+    ProhibitedOpPattern,
+    ForbiddenSecretCopy,
+    RawPointerAcrossSeam,
+}
+
+pub const BRIDGE_CRATE_COUNT: U32 = 5
+
+pub const ADE_CRATE_COUNT: U32 = 7
+
+pub const MAX_BATCH_OPS: U32 = 64
+
+pub const FLAG_SECRET_IN_ARENA: U32 = 1
+
+pub const MAX_LAYOUT_BYTES: U32 = 65536
+
+pub const MAX_LAYOUT_FIELDS: U32 = 64
+
+@no_trap
+pub fn bridge_crate_id(c: BridgeCrate) -> U32 ! {} {
+    match c {
+        BridgeCrate::Ropey => 0,
+        BridgeCrate::TreeSitter => 1,
+        BridgeCrate::CedarPolicy => 2,
+        BridgeCrate::StorageDoc => 3,
+        BridgeCrate::TransportStream => 4,
+    }
+}
+
+@no_trap
+pub fn ade_crate_track(c: AdeCrate) -> AdeTrack ! {} {
+    match c {
+        AdeCrate::Srxd => AdeTrack::TrackA,
+        AdeCrate::SrxPty => AdeTrack::TrackA,
+        _ => AdeTrack::TrackB,
+    }
+}
+
+@no_trap
+pub fn resolve_ade_route(c: AdeCrate, requested: BackendRoute) -> Result<BackendRoute, RouteError> ! {} {
+    let is_track_a = match ade_crate_track(c) {
+        AdeTrack::TrackA => true,
+        AdeTrack::TrackB => false,
+    }
+    let wants_shulni = match requested {
+        BackendRoute::Shulni => true,
+        BackendRoute::Rust => false,
+    }
+    if is_track_a && wants_shulni {
+        return Err(RouteError::TrackAFrozen)
+    }
+    Ok(requested)
+}
+
+@no_trap
+pub fn pod_ty_size(ty: PodTy) -> U32 ! {} {
+    match ty {
+        PodTy::U8 => 1,
+        PodTy::Bool => 1,
+        PodTy::U16 => 2,
+        PodTy::U32 => 4,
+        PodTy::I32 => 4,
+        PodTy::U64 => 8,
+        PodTy::I64 => 8,
+        PodTy::HandleU64 => 8,
+        PodTy::ArenaSlice => 16,
+    }
+}
+
+@no_trap
+pub fn pod_ty_align(ty: PodTy) -> U32 ! {} {
+    match ty {
+        PodTy::U8 => 1,
+        PodTy::Bool => 1,
+        PodTy::U16 => 2,
+        PodTy::U32 => 4,
+        PodTy::I32 => 4,
+        PodTy::ArenaSlice => 4,
+        PodTy::U64 => 8,
+        PodTy::I64 => 8,
+        PodTy::HandleU64 => 8,
+    }
+}
+
+@no_trap
+pub fn align_up_u32(val: U32, align: U32) -> Result<U32, SchemaError> ! {} requires val <= MAX_LAYOUT_BYTES else Err(SchemaError::Overflow) {
+    if align == 1 {
+        return Ok(val)
+    }
+    if align != 2 && align != 4 && align != 8 {
+        return Err(SchemaError::InvalidAlign)
+    }
+    let rem = val & align - 1
+    if rem == 0 {
+        return Ok(val)
+    }
+    let pad = align - rem
+    Ok(val + pad)
+}
+
+@no_trap
+pub fn layout_new() -> LayoutBuilder ! {} {
+    LayoutBuilder { offset: 0, max_align: 1, field_count: 0 }
+}
+
+@no_trap
+pub fn layout_push_field(b: &mut LayoutBuilder, ty: PodTy) -> Result<U32, SchemaError> ! {} requires b.field_count < MAX_LAYOUT_FIELDS else Err(SchemaError::TooManyFields) {
+    let al = pod_ty_align(ty)
+    let sz = pod_ty_size(ty)
+    let field_off = align_up_u32(b.offset, al)?
+    if field_off > MAX_LAYOUT_BYTES - sz {
+        return Err(SchemaError::Overflow)
+    }
+    b.offset = field_off + sz
+    if al > b.max_align {
+        b.max_align = al
+    }
+    b.field_count = b.field_count + 1
+    Ok(field_off)
+}
+
+@no_trap
+pub fn layout_finish(b: &LayoutBuilder) -> Result<StructLayout, SchemaError> ! {} {
+    let total = align_up_u32(b.offset, b.max_align)?
+    Ok(StructLayout { size: total, align: b.max_align, field_count: b.field_count })
+}
+
+@no_trap
+pub fn bridge_status_code(s: BridgeStatus) -> U32 ! {} {
+    match s {
+        BridgeStatus::StatusOk => 0,
+        BridgeStatus::AbiMismatch => 1,
+        BridgeStatus::InvalidHandle => 2,
+        BridgeStatus::StaleGeneration => 3,
+        BridgeStatus::BatchTooLarge => 4,
+        BridgeStatus::PoolExhausted => 5,
+        BridgeStatus::SecretDenied => 6,
+        BridgeStatus::SchemaUnsupported => 7,
+        BridgeStatus::InvalidRoute => 8,
+        BridgeStatus::PanicCaught => 4294901761,
+    }
+}
+
+@no_trap
+pub fn verify_abi_version(caller_abi: U32) -> Result<U32, BridgeStatus> ! {} requires caller_abi == SRX_ABI_VERSION else Err(BridgeStatus::AbiMismatch) {
+    Ok(SRX_ABI_VERSION)
+}
+
+@no_trap
+pub fn validate_batch_op_count(count: U32) -> Result<U32, BridgeStatus> ! {} requires count <= MAX_BATCH_OPS else Err(BridgeStatus::BatchTooLarge) {
+    Ok(count)
+}
+
+@no_trap
+pub fn validate_stream_flags(flags: U32) -> Result<U32, BridgeStatus> ! {} requires flags & FLAG_SECRET_IN_ARENA == 0 else Err(BridgeStatus::SecretDenied) {
+    Ok(flags)
+}
+
+@no_trap
+pub fn lint_seam_op(m: &SeamOpMetrics) -> SeamLintViolation ! {} requires m.abi_version == SRX_ABI_VERSION else SeamLintViolation::AbiVersionMismatch requires !m.uses_raw_ptr else SeamLintViolation::RawPointerAcrossSeam requires !m.copies_secret else SeamLintViolation::ForbiddenSecretCopy requires !m.has_prohibited_name else SeamLintViolation::ProhibitedOpPattern requires !m.has_unknown_effect else SeamLintViolation::UnknownEffect requires m.is_batched else SeamLintViolation::UnbatchedOp {
+    SeamLintViolation::LintOk
+}

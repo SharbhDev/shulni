@@ -159,6 +159,7 @@ fn all_four_stdlib_packages_verify_with_zero_false_refutations() -> Result<(), S
     for rel in [
         "../../stdlib/sn-base/sn.toml",
         "../../stdlib/sn-sys/sn.toml",
+        "../../stdlib/sn-bridge/sn.toml",
         "../../stdlib/prangri-core/sn.toml",
         "../../stdlib/sharbh-core/sn.toml",
     ] {

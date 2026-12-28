@@ -745,6 +745,151 @@ pub fn check_bootstrap_receipts(dir: &Path, min_os: usize) -> Result<String, Str
     Ok(msg)
 }
 
+/// Rejects any change set editing both `bootstrap/stage0/stage0_min.c` and `compiler/srx-sn/` (`ADR-0009`).
+pub fn check_seed_guard_paths(paths: &[String]) -> Result<(), String> {
+    let mut touches_seed = false;
+    let mut touches_compiler = false;
+    for raw in paths {
+        let mut norm = raw.trim().replace('\\', "/");
+        while let Some(stripped) = norm.strip_prefix("./") {
+            norm = stripped.to_owned();
+        }
+        if norm == "bootstrap/stage0/stage0_min.c" {
+            touches_seed = true;
+        } else if norm.starts_with("compiler/srx-sn/") {
+            touches_compiler = true;
+        }
+    }
+    if touches_seed && touches_compiler {
+        return Err(
+            "ADR-0009 seed-poisoning guard: a single PR must not modify both 'bootstrap/stage0/stage0_min.c' and 'compiler/srx-sn/'."
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+fn validate_git_ref(flag: &str, raw: &str) -> Result<String, String> {
+    if raw.is_empty()
+        || raw.starts_with('-')
+        || raw.chars().any(crate::is_control_or_invisible)
+    {
+        return Err(format!("Invalid {flag} git ref."));
+    }
+    Ok(raw.to_owned())
+}
+
+/// CLI entrypoint for `cargo xtask gates check-seed-guard`.
+pub fn run_seed_guard(repo_root: &Path, args: &[String]) -> Result<String, String> {
+    let mut paths_arg: Option<String> = None;
+    let mut base_ref: Option<String> = None;
+    let mut head_ref: Option<String> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if let Some(val) = arg.strip_prefix("--paths=") {
+            if paths_arg.is_some() {
+                return Err("Duplicate --paths flag for `gates check-seed-guard`.".to_owned());
+            }
+            paths_arg = Some(val.to_owned());
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--base=") {
+            if base_ref.is_some() {
+                return Err("Duplicate --base flag for `gates check-seed-guard`.".to_owned());
+            }
+            base_ref = Some(validate_git_ref("--base", val)?);
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--head=") {
+            if head_ref.is_some() {
+                return Err("Duplicate --head flag for `gates check-seed-guard`.".to_owned());
+            }
+            head_ref = Some(validate_git_ref("--head", val)?);
+            i += 1;
+            continue;
+        }
+        match arg {
+            "--paths" => {
+                if paths_arg.is_some() {
+                    return Err("Duplicate --paths flag for `gates check-seed-guard`.".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --paths.".to_owned());
+                };
+                paths_arg = Some(val.clone());
+                i += 2;
+            }
+            "--base" => {
+                if base_ref.is_some() {
+                    return Err("Duplicate --base flag for `gates check-seed-guard`.".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --base.".to_owned());
+                };
+                base_ref = Some(validate_git_ref("--base", val)?);
+                i += 2;
+            }
+            "--head" => {
+                if head_ref.is_some() {
+                    return Err("Duplicate --head flag for `gates check-seed-guard`.".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --head.".to_owned());
+                };
+                head_ref = Some(validate_git_ref("--head", val)?);
+                i += 2;
+            }
+            other => {
+                return Err(format!(
+                    "Unknown argument '{other}' for `gates check-seed-guard`."
+                ));
+            }
+        }
+    }
+
+    let paths: Vec<String> = if let Some(csv) = paths_arg {
+        if base_ref.is_some() || head_ref.is_some() {
+            return Err("Cannot combine --paths with --base/--head.".to_owned());
+        }
+        csv.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect()
+    } else {
+        let base = base_ref.unwrap_or_else(|| "HEAD~1".to_owned());
+        let head = head_ref.unwrap_or_else(|| "HEAD".to_owned());
+        let range = format!("{base}..{head}");
+        let output = std::process::Command::new("git")
+            .args(["diff", "--name-only", &range])
+            .current_dir(repo_root)
+            .output()
+            .map_err(|e| format!("Failed running git diff for seed guard: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "git diff --name-only {range} failed: {}",
+                stderr.trim()
+            ));
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+
+    check_seed_guard_paths(&paths)?;
+    Ok(format!(
+        "Seed-poisoning guard OK ({} changed path(s)).",
+        paths.len()
+    ))
+}
+
 #[cfg(test)]
 mod zero_entitlement_tests {
     use super::check_zero_entitlement_boundary;
@@ -1158,5 +1303,28 @@ mod zero_entitlement_tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn seed_guard_rejects_only_dual_edit_of_seed_and_compiler_sources() {
+        use super::check_seed_guard_paths;
+        assert!(check_seed_guard_paths(&[]).is_ok());
+        assert!(check_seed_guard_paths(&["bootstrap/stage0/stage0_min.c".to_owned()]).is_ok());
+        assert!(check_seed_guard_paths(&["compiler/srx-sn/src/main.sn".to_owned()]).is_ok());
+        assert!(check_seed_guard_paths(&["README.md".to_owned()]).is_ok());
+        assert!(
+            check_seed_guard_paths(&[
+                "bootstrap/stage0/stage0_min.c".to_owned(),
+                "compiler/srx-sn/src/main.sn".to_owned(),
+            ])
+            .is_err()
+        );
+        assert!(
+            check_seed_guard_paths(&[
+                "./bootstrap\\stage0\\stage0_min.c".to_owned(),
+                "./compiler/srx-sn/src/lex.sn".to_owned(),
+            ])
+            .is_err()
+        );
     }
 }

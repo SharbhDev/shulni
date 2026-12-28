@@ -663,6 +663,217 @@ fn sharbh_core_seven_ade_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> R
 }
 
 #[test]
+fn sn_bridge_stdlib_package_passes_tier1_c11_wasm_and_rust_parity() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or("failed locating repo root")?;
+    let pkg_dir = repo_root.join("stdlib/sn-bridge");
+    let src_dir = pkg_dir.join("src");
+    let srx_sn = common::srx_sn_bin(repo_root)?;
+
+    // 1. Canonical formatting idempotence across all 4 .sn files.
+    let entries = fs::read_dir(&src_dir).map_err(|e| format!("read {src_dir:?}: {e}"))?;
+    let mut sn_count = 0usize;
+    for entry in entries {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("sn") {
+            continue;
+        }
+        let path_str = path.to_string_lossy();
+        common::run_srx_sn(&srx_sn, &["fmt", "--check", &path_str])?;
+        sn_count += 1;
+    }
+    assert_eq!(sn_count, 4, "expected 3 sn-bridge modules + lib.sn");
+
+    // 2. Host profile check + budget + SHA-256 sn.lock verification.
+    let manifest_path = pkg_dir.join("sn.toml");
+    let manifest_str = manifest_path.to_string_lossy();
+    common::run_srx_sn(
+        &srx_sn,
+        &["pkg-check", "--profile", "host", "--locked", &manifest_str],
+    )?;
+    let budget_json = common::run_srx_sn(
+        &srx_sn,
+        &[
+            "budget",
+            "--profile",
+            "host",
+            "--max-sram-bytes",
+            "262144",
+            &manifest_str,
+        ],
+    )?;
+    let total_struct_bytes = common::extract_json_usize(&budget_json, "total_struct_bytes")?;
+    let max_frame_bytes = common::extract_json_usize(&budget_json, "max_fn_frame_bytes")?;
+    assert!(
+        total_struct_bytes.saturating_add(max_frame_bytes) < 256 * 1024,
+        "sn_bridge exceeds 256 KiB budget: structs={total_struct_bytes} frame={max_frame_bytes}"
+    );
+    let no_trap_fns = common::extract_json_usize(&budget_json, "no_trap_fns")?;
+    assert!(
+        no_trap_fns >= 16,
+        "expected >= 16 @no_trap fns in sn-bridge, got {no_trap_fns}"
+    );
+
+    let dir = temp_dir("sn-bridge-tier12");
+
+    // 3. Backend Tier 1: tracked abi header + strict ISO C11 (+ UBSan on Unix/macOS) execution.
+    let out_dir = dir.join("c11");
+    let abi_dir = out_dir.join("abi");
+    let out_str = out_dir.to_string_lossy();
+    let abi_str = abi_dir.to_string_lossy();
+    common::run_srx_sn(
+        &srx_sn,
+        &[
+            "pkg-emit-c11",
+            "--profile",
+            "host",
+            "--trap-sink",
+            "inline",
+            "--locked",
+            "--out-dir",
+            &out_str,
+            "--abi-dir",
+            &abi_str,
+            &manifest_str,
+        ],
+    )?;
+    let emitted_h = fs::read_to_string(abi_dir.join("sn_bridge.h"))
+        .map_err(|e| format!("read emitted sn_bridge.h: {e}"))?;
+    let tracked_h_path = pkg_dir.join("abi/sn_bridge.h");
+    let tracked_h = fs::read_to_string(&tracked_h_path)
+        .map_err(|e| format!("read {}: {e}", tracked_h_path.display()))?;
+    assert_eq!(
+        emitted_h, tracked_h,
+        "tracked stdlib/sn-bridge/abi/sn_bridge.h drifted from emit_c11"
+    );
+
+    if let Some((cc, cc_driver, c_std)) = detect_c11_cc() {
+        let driver = out_dir.join("driver.c");
+        fs::write(
+            &driver,
+            "#include \"sn_bridge.h\"\nint main(void) { return sn_sn_bridge_parity_suite() == 0u ? 0 : 1; }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        let bin = out_dir.join(if cfg!(windows) { "run.exe" } else { "run" });
+        let mut cmd = build_local_cc_cmd(
+            &cc,
+            cc_driver,
+            c_std,
+            &abi_dir,
+            &[
+                std::path::Path::new("sn_bridge.c"),
+                std::path::Path::new("driver.c"),
+            ],
+            &bin,
+            false,
+            true,
+        );
+        cmd.current_dir(&out_dir);
+        let build = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
+        assert!(
+            build.status.success(),
+            "C11 compile failed:\n{}\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&bin)
+            .output()
+            .map_err(|e| format!("run sn_bridge c11: {e}"))?;
+        assert!(
+            run.status.success(),
+            "C11 sn_sn_bridge_parity_suite failed ({:?}): {}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    // 4. Backend Tier 2: wasm32 / WASI 0.3 emission + V8 parity when node is available.
+    let wasm_dir = dir.join("wasm");
+    let wasm_dir_str = wasm_dir.to_string_lossy();
+    common::run_srx_sn(
+        &srx_sn,
+        &[
+            "pkg-emit-wasm",
+            "--profile",
+            "host",
+            "--locked",
+            "--out-dir",
+            &wasm_dir_str,
+            &manifest_str,
+        ],
+    )?;
+    let wasm_path = wasm_dir.join("sn_bridge.wasm");
+    let wasm_bytes = fs::read(&wasm_path).map_err(|e| format!("read sn_bridge.wasm: {e}"))?;
+    let wit_source = fs::read_to_string(wasm_dir.join("sn_bridge.wit"))
+        .map_err(|e| format!("read sn_bridge.wit: {e}"))?;
+    assert!(wasm_bytes.starts_with(b"\0asm\x01\0\0\0"));
+    assert!(
+        wasm_bytes.len() <= 64 * 1024,
+        "sn_bridge.wasm exceeded 64 KiB budget: {} B",
+        wasm_bytes.len()
+    );
+    assert!(!wit_source.is_empty());
+
+    if Command::new("node").arg("--version").output().is_ok() {
+        let wasm_json_path = wasm_path
+            .display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let js = format!(
+            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});process.exit(i.exports.sn_bridge_parity_suite()===0?0:1);"
+        );
+        let out = Command::new("node")
+            .args(["-e", &js])
+            .output()
+            .map_err(|e| format!("spawn node: {e}"))?;
+        assert!(
+            out.status.success(),
+            "WASM sn_bridge_parity_suite failed ({:?}): {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 5. Cross-check Rust canonical_seams() descriptors against stdlib/sn-bridge/src/codegen.sn.
+    let seams = schema::canonical_seams();
+    let expected: &[(usize, usize, usize, usize)] = &[
+        (2, 4, 16, 4),
+        (2, 3, 16, 4),
+        (2, 1, 16, 4),
+        (2, 3, 16, 8),
+        (1, 4, 24, 8),
+    ];
+    assert_eq!(seams.len(), expected.len());
+    for (spec, &(sc, oc, sz, al)) in seams.iter().zip(expected.iter()) {
+        assert_eq!(
+            spec.structs.len(),
+            sc,
+            "struct count for {}",
+            spec.seam_name
+        );
+        assert_eq!(spec.ops.len(), oc, "op count for {}", spec.seam_name);
+        let layout = spec.structs[0].layout();
+        assert_eq!(
+            layout.size, sz,
+            "primary struct size for {}",
+            spec.seam_name
+        );
+        assert_eq!(
+            layout.align, al,
+            "primary struct align for {}",
+            spec.seam_name
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
 fn g3_ade_rollback_switches_and_srx_lint_shadow_parity() -> Result<(), String> {
     assert_eq!(AdeCrate::ALL.len(), 7);
     assert_eq!(AdeCrate::Srxd.track(), AdeTrack::TrackA);

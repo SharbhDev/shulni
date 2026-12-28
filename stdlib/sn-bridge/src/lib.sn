@@ -1,0 +1,333 @@
+pub use codegen::CodegenError
+pub use codegen::SeamDescriptor
+pub use codegen::SeamId
+pub use codegen::canonical_seam_descriptor
+pub use codegen::emit_abi_guard_line
+pub use codegen::is_ascii_digit
+pub use codegen::is_ascii_lower
+pub use codegen::is_ascii_upper
+pub use codegen::is_ident_continue
+pub use codegen::is_ident_start
+pub use codegen::validate_ascii_ident_16
+pub use codegen::validate_seam_name_16
+pub use pqc_mtu::ETH_STD_MTU
+pub use pqc_mtu::IPV6_MIN_MTU
+pub use pqc_mtu::MAX_CLIENT_HELLO_BYTES
+pub use pqc_mtu::MAX_MTU_SEGMENTS
+pub use pqc_mtu::MtuError
+pub use pqc_mtu::MtuReassembler
+pub use pqc_mtu::TLS_GROUP_X25519_MLKEM768
+pub use pqc_mtu::TRANSPORT_HEADER_OVERHEAD
+pub use pqc_mtu::has_secret_canary_prefix_16
+pub use pqc_mtu::max_segment_payload
+pub use pqc_mtu::reassembler_is_complete
+pub use pqc_mtu::reassembler_new
+pub use pqc_mtu::reassembler_push_segment
+pub use pqc_mtu::segment_count_for_record
+pub use pqc_mtu::validate_client_hello_shares
+pub use schema::ADE_CRATE_COUNT
+pub use schema::AdeCrate
+pub use schema::AdeTrack
+pub use schema::BRIDGE_CRATE_COUNT
+pub use schema::BackendRoute
+pub use schema::BridgeCrate
+pub use schema::BridgeStatus
+pub use schema::FLAG_SECRET_IN_ARENA
+pub use schema::LayoutBuilder
+pub use schema::MAX_BATCH_OPS
+pub use schema::MAX_LAYOUT_BYTES
+pub use schema::MAX_LAYOUT_FIELDS
+pub use schema::PodTy
+pub use schema::RouteError
+pub use schema::SchemaError
+pub use schema::SeamLintViolation
+pub use schema::SeamOpMetrics
+pub use schema::StructLayout
+pub use schema::ade_crate_track
+pub use schema::align_up_u32
+pub use schema::bridge_crate_id
+pub use schema::bridge_status_code
+pub use schema::layout_finish
+pub use schema::layout_new
+pub use schema::layout_push_field
+pub use schema::lint_seam_op
+pub use schema::pod_ty_align
+pub use schema::pod_ty_size
+pub use schema::resolve_ade_route
+pub use schema::validate_batch_op_count
+pub use schema::validate_stream_flags
+pub use schema::verify_abi_version
+use sn_base::crypto::X25519MLKEM768_CLIENT_SHARE_BYTES
+use sn_base::crypto::X25519MLKEM768_SERVER_SHARE_BYTES
+use sn_base::inline_buf::inline_buf_len
+use sn_base::inline_buf::inline_buf_new
+use sn_base::math::SRX_ABI_VERSION
+
+fn is_ok_u32(r: Result<U32, BridgeStatus>, want: U32) -> Bool {
+    match r {
+        Ok(v) => v == want,
+        Err(_e) => false,
+    }
+}
+
+fn is_err_status(r: Result<U32, BridgeStatus>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_ok_schema_u32(r: Result<U32, SchemaError>, want: U32) -> Bool {
+    match r {
+        Ok(v) => v == want,
+        Err(_e) => false,
+    }
+}
+
+fn is_err_route(r: Result<BackendRoute, RouteError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_ok_mtu_u32(r: Result<U32, MtuError>, want: U32) -> Bool {
+    match r {
+        Ok(v) => v == want,
+        Err(_e) => false,
+    }
+}
+
+fn is_err_mtu(r: Result<U32, MtuError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_ok_cg_u32(r: Result<U32, CodegenError>, want: U32) -> Bool {
+    match r {
+        Ok(v) => v == want,
+        Err(_e) => false,
+    }
+}
+
+fn is_err_cg(r: Result<U32, CodegenError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+pub fn sn_bridge_parity_suite() -> U32 ! {} {
+    if !is_ok_u32(verify_abi_version(SRX_ABI_VERSION), 1) {
+        return 1
+    }
+    if !is_err_status(verify_abi_version(2)) {
+        return 2
+    }
+    if !is_err_route(resolve_ade_route(AdeCrate::Srxd, BackendRoute::Shulni)) {
+        return 3
+    }
+    if !is_err_route(resolve_ade_route(AdeCrate::SrxPty, BackendRoute::Shulni)) {
+        return 4
+    }
+    let editor_ok = match resolve_ade_route(AdeCrate::SrxEditor, BackendRoute::Shulni) {
+        Ok(_v) => true,
+        Err(_e) => false,
+    }
+    if !editor_ok {
+        return 5
+    }
+    let b_edit = layout_new()
+    if !is_ok_schema_u32(layout_push_field(&mut b_edit, PodTy::U32), 0) {
+        return 10
+    }
+    if !is_ok_schema_u32(layout_push_field(&mut b_edit, PodTy::U32), 4) {
+        return 11
+    }
+    if !is_ok_schema_u32(layout_push_field(&mut b_edit, PodTy::U32), 8) {
+        return 12
+    }
+    if !is_ok_schema_u32(layout_push_field(&mut b_edit, PodTy::U32), 12) {
+        return 13
+    }
+    let edit_ok = match layout_finish(&b_edit) {
+        Ok(l) => l.size == 16 && l.align == 4 && l.field_count == 4,
+        Err(_e) => false,
+    }
+    if !edit_ok {
+        return 14
+    }
+    let b_tx = layout_new()
+    if !is_ok_schema_u32(layout_push_field(&mut b_tx, PodTy::U64), 0) {
+        return 15
+    }
+    if !is_ok_schema_u32(layout_push_field(&mut b_tx, PodTy::U32), 8) {
+        return 16
+    }
+    if !is_ok_schema_u32(layout_push_field(&mut b_tx, PodTy::U32), 12) {
+        return 17
+    }
+    let tx_ok = match layout_finish(&b_tx) {
+        Ok(l) => l.size == 16 && l.align == 8 && l.field_count == 3,
+        Err(_e) => false,
+    }
+    if !tx_ok {
+        return 18
+    }
+    let b_sf = layout_new()
+    if !is_ok_schema_u32(layout_push_field(&mut b_sf, PodTy::HandleU64), 0) {
+        return 19
+    }
+    if !is_ok_schema_u32(layout_push_field(&mut b_sf, PodTy::U32), 8) {
+        return 20
+    }
+    if !is_ok_schema_u32(layout_push_field(&mut b_sf, PodTy::U32), 12) {
+        return 21
+    }
+    if !is_ok_schema_u32(layout_push_field(&mut b_sf, PodTy::U32), 16) {
+        return 22
+    }
+    if !is_ok_schema_u32(layout_push_field(&mut b_sf, PodTy::U32), 20) {
+        return 23
+    }
+    let sf_ok = match layout_finish(&b_sf) {
+        Ok(l) => l.size == 24 && l.align == 8 && l.field_count == 5,
+        Err(_e) => false,
+    }
+    if !sf_ok {
+        return 24
+    }
+    if !is_ok_u32(validate_batch_op_count(MAX_BATCH_OPS), MAX_BATCH_OPS) {
+        return 30
+    }
+    if !is_err_status(validate_batch_op_count(65)) {
+        return 31
+    }
+    if !is_ok_u32(validate_stream_flags(0), 0) {
+        return 32
+    }
+    if !is_err_status(validate_stream_flags(FLAG_SECRET_IN_ARENA)) {
+        return 33
+    }
+    if bridge_status_code(BridgeStatus::PanicCaught) != 4294901761 {
+        return 34
+    }
+    let good_op = SeamOpMetrics { abi_version: SRX_ABI_VERSION, is_batched: true, effect_count: 1, has_unknown_effect: false, has_prohibited_name: false, copies_secret: false, uses_raw_ptr: false }
+    let good_ok = match lint_seam_op(&good_op) {
+        SeamLintViolation::LintOk => true,
+        _ => false,
+    }
+    if !good_ok {
+        return 35
+    }
+    let bad_op = SeamOpMetrics { abi_version: SRX_ABI_VERSION, is_batched: true, effect_count: 1, has_unknown_effect: false, has_prohibited_name: false, copies_secret: true, uses_raw_ptr: false }
+    let bad_ok = match lint_seam_op(&bad_op) {
+        SeamLintViolation::ForbiddenSecretCopy => true,
+        _ => false,
+    }
+    if !bad_ok {
+        return 36
+    }
+    let d_rope = canonical_seam_descriptor(SeamId::RopeyBuf)
+    if d_rope.struct_count != 2 || d_rope.op_count != 4 || d_rope.primary_struct_size != 16 || d_rope.primary_struct_align != 4 {
+        return 40
+    }
+    let d_ts = canonical_seam_descriptor(SeamId::TreeSitterParse)
+    if d_ts.struct_count != 2 || d_ts.op_count != 3 || d_ts.primary_struct_size != 16 || d_ts.primary_struct_align != 4 {
+        return 41
+    }
+    let d_cedar = canonical_seam_descriptor(SeamId::CedarAuthz)
+    if d_cedar.struct_count != 2 || d_cedar.op_count != 1 || d_cedar.primary_struct_size != 16 || d_cedar.primary_struct_align != 4 {
+        return 42
+    }
+    let d_stor = canonical_seam_descriptor(SeamId::StorageTx)
+    if d_stor.struct_count != 2 || d_stor.op_count != 3 || d_stor.primary_struct_size != 16 || d_stor.primary_struct_align != 8 {
+        return 43
+    }
+    let d_tr = canonical_seam_descriptor(SeamId::TransportStream)
+    if d_tr.struct_count != 1 || d_tr.op_count != 4 || d_tr.primary_struct_size != 24 || d_tr.primary_struct_align != 8 {
+        return 44
+    }
+    let name_buf: [U8; 16] = [0; 16]
+    name_buf[0] = 97
+    name_buf[1] = 95
+    name_buf[2] = 49
+    if !is_ok_cg_u32(validate_seam_name_16(&name_buf, 3), 3) {
+        return 45
+    }
+    if !is_err_cg(validate_seam_name_16(&name_buf, 0)) {
+        return 46
+    }
+    name_buf[0] = 65
+    if !is_err_cg(validate_seam_name_16(&name_buf, 3)) {
+        return 47
+    }
+    if !is_ok_cg_u32(validate_ascii_ident_16(&name_buf, 3), 3) {
+        return 48
+    }
+    let abi_buf = inline_buf_new::<U8, 64>(0)
+    if !is_ok_cg_u32(emit_abi_guard_line(SRX_ABI_VERSION, &mut abi_buf), 26) {
+        return 49
+    }
+    if inline_buf_len(&abi_buf) != 26 {
+        return 50
+    }
+    if !is_ok_mtu_u32(max_segment_payload(IPV6_MIN_MTU), 1220) {
+        return 60
+    }
+    if !is_ok_mtu_u32(max_segment_payload(ETH_STD_MTU), 1440) {
+        return 61
+    }
+    if !is_ok_mtu_u32(segment_count_for_record(1400, IPV6_MIN_MTU), 2) {
+        return 62
+    }
+    if !is_ok_mtu_u32(segment_count_for_record(1400, ETH_STD_MTU), 1) {
+        return 63
+    }
+    let r_reasm = reassembler_new(1400, IPV6_MIN_MTU)
+    let reasm_err = match r_reasm {
+        Ok(_r) => false,
+        Err(_e) => true,
+    }
+    if reasm_err {
+        return 64
+    }
+    let reasm = match r_reasm {
+        Ok(r) => r,
+        Err(_e) => MtuReassembler { expected_total: 0, received_bytes: 0, segment_count: 0, max_payload: 0 },
+    }
+    if !is_ok_mtu_u32(reassembler_push_segment(&mut reasm, 1220), 1220) {
+        return 65
+    }
+    if reassembler_is_complete(&reasm) {
+        return 66
+    }
+    if !is_ok_mtu_u32(reassembler_push_segment(&mut reasm, 180), 1400) {
+        return 67
+    }
+    if !reassembler_is_complete(&reasm) {
+        return 68
+    }
+    if !is_ok_mtu_u32(validate_client_hello_shares(X25519MLKEM768_CLIENT_SHARE_BYTES, X25519MLKEM768_SERVER_SHARE_BYTES, 1), 0) {
+        return 69
+    }
+    if !is_err_mtu(validate_client_hello_shares(X25519MLKEM768_CLIENT_SHARE_BYTES, X25519MLKEM768_SERVER_SHARE_BYTES, 0)) {
+        return 70
+    }
+    let canary_buf: [U8; 16] = [0; 16]
+    canary_buf[0] = 103
+    canary_buf[1] = 104
+    canary_buf[2] = 112
+    canary_buf[3] = 95
+    if !has_secret_canary_prefix_16(&canary_buf, 4) {
+        return 71
+    }
+    canary_buf[0] = 111
+    canary_buf[1] = 107
+    if has_secret_canary_prefix_16(&canary_buf, 4) {
+        return 72
+    }
+    0
+}

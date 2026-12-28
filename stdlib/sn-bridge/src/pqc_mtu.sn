@@ -1,0 +1,136 @@
+use sn_base::crypto::X25519MLKEM768_CLIENT_SHARE_BYTES
+use sn_base::crypto::X25519MLKEM768_SERVER_SHARE_BYTES
+use sn_base::crypto::validate_x25519_mlkem768_shares
+
+pub struct MtuReassembler {
+    expected_total: U32,
+    received_bytes: U32,
+    segment_count: U32,
+    max_payload: U32,
+}
+
+pub enum MtuError {
+    MtuTooSmall,
+    EmptyRecord,
+    RecordTooLarge,
+    TooManySegments,
+    SegmentOverflow,
+    InvalidShareLength,
+    AllZeroShare,
+}
+
+pub const IPV6_MIN_MTU: U32 = 1280
+
+pub const ETH_STD_MTU: U32 = 1500
+
+pub const TRANSPORT_HEADER_OVERHEAD: U32 = 60
+
+pub const TLS_GROUP_X25519_MLKEM768: U32 = 4588
+
+pub const MAX_MTU_SEGMENTS: U32 = 16
+
+pub const MAX_CLIENT_HELLO_BYTES: U32 = 16384
+
+@no_trap
+pub fn max_segment_payload(link_mtu: U32) -> Result<U32, MtuError> ! {} requires link_mtu > TRANSPORT_HEADER_OVERHEAD else Err(MtuError::MtuTooSmall) {
+    Ok(link_mtu - TRANSPORT_HEADER_OVERHEAD)
+}
+
+@no_trap
+fn div_pos_u32(num: U32, denom: U32) -> U32 ! {} requires denom != 0 else 0 {
+    num / denom
+}
+
+@no_trap
+pub fn segment_count_for_record(record_len: U32, link_mtu: U32) -> Result<U32, MtuError> ! {} requires record_len >= 1 else Err(MtuError::EmptyRecord) requires record_len <= MAX_CLIENT_HELLO_BYTES else Err(MtuError::RecordTooLarge) requires link_mtu > TRANSPORT_HEADER_OVERHEAD else Err(MtuError::MtuTooSmall) {
+    let payload = link_mtu - TRANSPORT_HEADER_OVERHEAD
+    let count = div_pos_u32(record_len - 1, payload) + 1
+    if count > MAX_MTU_SEGMENTS {
+        return Err(MtuError::TooManySegments)
+    }
+    Ok(count)
+}
+
+@no_trap
+pub fn reassembler_new(expected_total: U32, link_mtu: U32) -> Result<MtuReassembler, MtuError> ! {} requires expected_total >= 1 else Err(MtuError::EmptyRecord) requires expected_total <= MAX_CLIENT_HELLO_BYTES else Err(MtuError::RecordTooLarge) {
+    let payload = max_segment_payload(link_mtu)?
+    Ok(MtuReassembler { expected_total: expected_total, received_bytes: 0, segment_count: 0, max_payload: payload })
+}
+
+@no_trap
+pub fn reassembler_push_segment(r: &mut MtuReassembler, seg_len: U32) -> Result<U32, MtuError> ! {} requires seg_len >= 1 else Err(MtuError::EmptyRecord) requires seg_len <= r.max_payload else Err(MtuError::SegmentOverflow) requires r.segment_count < MAX_MTU_SEGMENTS else Err(MtuError::TooManySegments) requires r.received_bytes <= r.expected_total else Err(MtuError::SegmentOverflow) {
+    let remaining = r.expected_total - r.received_bytes
+    if seg_len > remaining {
+        return Err(MtuError::SegmentOverflow)
+    }
+    r.received_bytes = r.received_bytes + seg_len
+    r.segment_count = r.segment_count + 1
+    Ok(r.received_bytes)
+}
+
+@no_trap
+pub fn reassembler_is_complete(r: &MtuReassembler) -> Bool ! {} {
+    r.received_bytes == r.expected_total
+}
+
+@no_trap
+pub fn validate_client_hello_shares(client_share_len: U32, server_share_len: U32, non_zero_acc: U8) -> Result<U32, MtuError> ! {} requires non_zero_acc != 0 else Err(MtuError::AllZeroShare) {
+    match validate_x25519_mlkem768_shares(client_share_len, server_share_len) {
+        Ok(v) => Ok(v),
+        Err(_e) => Err(MtuError::InvalidShareLength),
+    }
+}
+
+@no_trap
+pub fn has_secret_canary_prefix_16(buf: &[U8; 16], len: U32) -> Bool ! {} {
+    if len >= 4 {
+        if buf[0] == 65 && buf[1] == 75 && buf[2] == 73 && buf[3] == 65 {
+            return true
+        }
+        if buf[0] == 65 && buf[1] == 83 && buf[2] == 73 && buf[3] == 65 {
+            return true
+        }
+        if buf[0] == 103 && buf[1] == 104 && buf[3] == 95 {
+            if buf[2] == 112 || buf[2] == 111 || buf[2] == 115 || buf[2] == 117 || buf[2] == 114 {
+                return true
+            }
+        }
+    }
+    if len >= 5 {
+        if buf[0] == 120 && buf[1] == 111 && buf[2] == 120 && buf[3] == 98 && buf[4] == 45 {
+            return true
+        }
+    }
+    if len >= 7 {
+        if buf[0] == 115 && buf[1] == 107 && buf[2] == 45 && buf[3] == 97 && buf[4] == 110 && buf[5] == 116 && buf[6] == 45 {
+            return true
+        }
+    }
+    if len >= 8 {
+        if buf[0] == 115 && buf[1] == 107 && buf[2] == 45 && buf[3] == 112 && buf[4] == 114 && buf[5] == 111 && buf[6] == 106 && buf[7] == 45 {
+            return true
+        }
+        if buf[0] == 115 && buf[1] == 107 && buf[2] == 95 && buf[3] == 108 && buf[4] == 105 && buf[5] == 118 && buf[6] == 101 && buf[7] == 95 {
+            return true
+        }
+    }
+    if len >= 11 {
+        if buf[0] == 45 && buf[1] == 45 && buf[2] == 45 && buf[3] == 45 && buf[4] == 45 && buf[5] == 66 && buf[6] == 69 && buf[7] == 71 && buf[8] == 73 && buf[9] == 78 && buf[10] == 32 {
+            return true
+        }
+        if buf[0] == 83 && buf[1] == 82 && buf[2] == 88 && buf[3] == 45 && buf[4] == 83 && buf[5] == 69 && buf[6] == 67 && buf[7] == 82 && buf[8] == 69 && buf[9] == 84 && buf[10] == 58 {
+            return true
+        }
+    }
+    if len >= 12 {
+        if buf[0] == 83 && buf[1] == 82 && buf[2] == 88 && buf[3] == 45 && buf[4] == 80 && buf[5] == 81 && buf[6] == 67 && buf[7] == 45 && buf[8] == 83 && buf[9] == 75 && buf[10] == 49 && buf[11] == 58 {
+            return true
+        }
+    }
+    if len >= 14 {
+        if buf[0] == 83 && buf[1] == 82 && buf[2] == 88 && buf[3] == 45 && buf[4] == 80 && buf[5] == 81 && buf[6] == 67 && buf[7] == 45 && buf[8] == 87 && buf[9] == 82 && buf[10] == 65 && buf[11] == 80 && buf[12] == 49 && buf[13] == 58 {
+            return true
+        }
+    }
+    false
+}

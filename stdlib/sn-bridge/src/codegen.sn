@@ -1,0 +1,140 @@
+use schema::BridgeCrate
+use sn_base::inline_buf::CapacityError
+use sn_base::inline_buf::InlineBuf
+use sn_base::inline_buf::inline_buf_push
+use sn_base::math::SRX_ABI_VERSION
+
+pub struct SeamDescriptor {
+    crate_kind: BridgeCrate,
+    struct_count: U32,
+    op_count: U32,
+    primary_struct_size: U32,
+    primary_struct_align: U32,
+    abi_version: U32,
+}
+
+pub enum SeamId {
+    RopeyBuf,
+    TreeSitterParse,
+    CedarAuthz,
+    StorageTx,
+    TransportStream,
+}
+
+pub enum CodegenError {
+    EmptyIdent,
+    InvalidChar,
+    AbiMismatch,
+    BufferFull,
+}
+
+@no_trap
+pub fn canonical_seam_descriptor(seam: SeamId) -> SeamDescriptor ! {} {
+    match seam {
+        SeamId::RopeyBuf => SeamDescriptor { crate_kind: BridgeCrate::Ropey, struct_count: 2, op_count: 4, primary_struct_size: 16, primary_struct_align: 4, abi_version: SRX_ABI_VERSION },
+        SeamId::TreeSitterParse => SeamDescriptor { crate_kind: BridgeCrate::TreeSitter, struct_count: 2, op_count: 3, primary_struct_size: 16, primary_struct_align: 4, abi_version: SRX_ABI_VERSION },
+        SeamId::CedarAuthz => SeamDescriptor { crate_kind: BridgeCrate::CedarPolicy, struct_count: 2, op_count: 1, primary_struct_size: 16, primary_struct_align: 4, abi_version: SRX_ABI_VERSION },
+        SeamId::StorageTx => SeamDescriptor { crate_kind: BridgeCrate::StorageDoc, struct_count: 2, op_count: 3, primary_struct_size: 16, primary_struct_align: 8, abi_version: SRX_ABI_VERSION },
+        SeamId::TransportStream => SeamDescriptor { crate_kind: BridgeCrate::TransportStream, struct_count: 1, op_count: 4, primary_struct_size: 24, primary_struct_align: 8, abi_version: SRX_ABI_VERSION },
+    }
+}
+
+@no_trap
+pub fn is_ascii_lower(b: U8) -> Bool ! {} {
+    b >= 97 && b <= 122
+}
+
+@no_trap
+pub fn is_ascii_upper(b: U8) -> Bool ! {} {
+    b >= 65 && b <= 90
+}
+
+@no_trap
+pub fn is_ascii_digit(b: U8) -> Bool ! {} {
+    b >= 48 && b <= 57
+}
+
+@no_trap
+pub fn is_ident_start(b: U8) -> Bool ! {} {
+    is_ascii_lower(b) || is_ascii_upper(b) || b == 95
+}
+
+@no_trap
+pub fn is_ident_continue(b: U8) -> Bool ! {} {
+    is_ident_start(b) || is_ascii_digit(b)
+}
+
+@no_trap
+fn byte_at_16(buf: &[U8; 16], idx: U32) -> U8 ! {} requires idx < 16 else 0 {
+    buf[idx]
+}
+
+@no_trap
+pub fn validate_seam_name_16(buf: &[U8; 16], len: U32) -> Result<U32, CodegenError> ! {} requires len >= 1 && len <= 16 else Err(CodegenError::EmptyIdent) {
+    if !is_ascii_lower(buf[0]) {
+        return Err(CodegenError::InvalidChar)
+    }
+    let i: U32 = 1
+    while i < len {
+        let b = byte_at_16(buf, i)
+        if !is_ascii_lower(b) && !is_ascii_digit(b) && b != 95 {
+            return Err(CodegenError::InvalidChar)
+        }
+        i = i + 1
+    }
+    Ok(len)
+}
+
+@no_trap
+pub fn validate_ascii_ident_16(buf: &[U8; 16], len: U32) -> Result<U32, CodegenError> ! {} requires len >= 1 && len <= 16 else Err(CodegenError::EmptyIdent) {
+    if !is_ident_start(buf[0]) {
+        return Err(CodegenError::InvalidChar)
+    }
+    let i: U32 = 1
+    while i < len {
+        if !is_ident_continue(byte_at_16(buf, i)) {
+            return Err(CodegenError::InvalidChar)
+        }
+        i = i + 1
+    }
+    Ok(len)
+}
+
+@no_trap
+fn push_byte_cg(out: &mut InlineBuf<U8, 64>, b: U8) -> Result<U32, CodegenError> ! {} {
+    match inline_buf_push(out, b) {
+        Ok(idx) => Ok(idx),
+        Err(_e) => Err(CodegenError::BufferFull),
+    }
+}
+
+@no_trap
+pub fn emit_abi_guard_line(abi: U32, out: &mut InlineBuf<U8, 64>) -> Result<U32, CodegenError> ! {} requires abi == SRX_ABI_VERSION else Err(CodegenError::AbiMismatch) {
+    let _0 = push_byte_cg(out, 35)?
+    let _1 = push_byte_cg(out, 100)?
+    let _2 = push_byte_cg(out, 101)?
+    let _3 = push_byte_cg(out, 102)?
+    let _4 = push_byte_cg(out, 105)?
+    let _5 = push_byte_cg(out, 110)?
+    let _6 = push_byte_cg(out, 101)?
+    let _7 = push_byte_cg(out, 32)?
+    let _8 = push_byte_cg(out, 83)?
+    let _9 = push_byte_cg(out, 82)?
+    let _10 = push_byte_cg(out, 88)?
+    let _11 = push_byte_cg(out, 95)?
+    let _12 = push_byte_cg(out, 65)?
+    let _13 = push_byte_cg(out, 66)?
+    let _14 = push_byte_cg(out, 73)?
+    let _15 = push_byte_cg(out, 95)?
+    let _16 = push_byte_cg(out, 86)?
+    let _17 = push_byte_cg(out, 69)?
+    let _18 = push_byte_cg(out, 82)?
+    let _19 = push_byte_cg(out, 83)?
+    let _20 = push_byte_cg(out, 73)?
+    let _21 = push_byte_cg(out, 79)?
+    let _22 = push_byte_cg(out, 78)?
+    let _23 = push_byte_cg(out, 32)?
+    let _24 = push_byte_cg(out, 49)?
+    let _25 = push_byte_cg(out, 10)?
+    Ok(26)
+}

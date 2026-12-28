@@ -1,0 +1,52 @@
+schema_version = 1
+package_name = "sn_bridge"
+package_version = "0.4.0"
+manifest_sha256 = "64cf4550460635f3ee2f9309b87d8d2dda4c17593941bf0ed0564367d8fdab3b"
+
+[[module]]
+name = "codegen"
+path = "src/codegen.sn"
+sha256 = "db17b3400ba02d6e09e88df22323dbca4bd8839143c5d49b97d9540448fbde1b"
+imports = ["schema", "sn_base::inline_buf", "sn_base::math"]
+
+[[module]]
+name = "pqc_mtu"
+path = "src/pqc_mtu.sn"
+sha256 = "88b526cf0bdf7e6725af5ca30f3214d8cd8d5ac22215c5fc7ad611869631077a"
+imports = ["sn_base::crypto"]
+
+[[module]]
+name = "schema"
+path = "src/schema.sn"
+sha256 = "bd16a4439a29c7be3cbd476e7a367db23df01df1e94d76868c12c20635c1e665"
+imports = ["sn_base::math"]
+
+[[module]]
+name = "sn_base::crypto"
+path = "sn_base/src/crypto.sn"
+sha256 = "85df88d2f27beb85237b5fc3aa6a465f9cca050b960dd6fed595d6e12951cc47"
+imports = []
+
+[[module]]
+name = "sn_base::inline_buf"
+path = "sn_base/src/inline_buf.sn"
+sha256 = "90ef81ada8033ff622fbca39c45ecab86a2611fdecd85d0672cb6e7a6099b53f"
+imports = ["sn_base::slice"]
+
+[[module]]
+name = "sn_base::math"
+path = "sn_base/src/math.sn"
+sha256 = "3dd9276f50283b73b81fe4c5fae97a932ab4750634df979d38878aa63b6d8b80"
+imports = []
+
+[[module]]
+name = "sn_base::slice"
+path = "sn_base/src/slice.sn"
+sha256 = "141747e50a2c328d420c831cb0ba22e55e55c9d8705fa8edb10064e0653ea228"
+imports = []
+
+[[module]]
+name = "sn_bridge"
+path = "src/lib.sn"
+sha256 = "d1a68917df64ad135f4188626b17699423790a5bac99c0a04244ceca13c98907"
+imports = ["codegen", "pqc_mtu", "schema", "sn_base::crypto", "sn_base::inline_buf", "sn_base::math"]

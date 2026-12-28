@@ -807,6 +807,8 @@ fn check_sovereignty_guards(repo_root: &Path, errors: &mut Vec<String>) {
     if fs::symlink_metadata(&fuzz_manifest).is_ok() {
         check_manifest_license(&fuzz_manifest, "fuzz/Cargo.toml", false, errors);
     }
+    let stdlib_sn_base = repo_root.join("stdlib/sn-base/sn.toml");
+    check_manifest_license(&stdlib_sn_base, "stdlib/sn-base/sn.toml", true, errors);
 }
 
 fn check_manifest_license(
@@ -1146,6 +1148,37 @@ pub fn load_workspace_crates(
             no_std,
             license,
             description,
+        });
+    }
+    let has_sn_base = crates.iter().any(|c| c.name == "sn-base");
+    let stdlib_sn_base = repo_root.join("stdlib/sn-base/sn.toml");
+    if !has_sn_base && is_real_file(&stdlib_sn_base) {
+        let text = read_regular_utf8_capped(&stdlib_sn_base, MAX_DOC_BYTES)
+            .map_err(|e| format!("Failed reading 'stdlib/sn-base/sn.toml': {e}"))?;
+        let mut pkg_sec = String::new();
+        let mut license = ws_license.clone();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some(sec) = trimmed.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+                pkg_sec = sec.trim().to_owned();
+                continue;
+            }
+            if pkg_sec == "package"
+                && let Some((k, v)) = trimmed.split_once('=')
+                && k.trim() == "license"
+            {
+                license = unquote_yaml_value(v);
+            }
+        }
+        crates.push(WorkspaceCrateInfo {
+            name: "sn-base".to_owned(),
+            rel_path: "stdlib/sn-base".to_owned(),
+            no_std: true,
+            license,
+            description: "Zero-allocation Shulni standard library base package.".to_owned(),
         });
     }
     Ok((ws_license, crates))
@@ -1550,6 +1583,7 @@ trinity:
         assert!(fs::create_dir_all(dir.join(".github")).is_ok());
         assert!(fs::create_dir_all(dir.join("crates/sn-base")).is_ok());
         assert!(fs::create_dir_all(dir.join("crates/sn-demo")).is_ok());
+        assert!(fs::create_dir_all(dir.join("stdlib/sn-base")).is_ok());
         assert!(fs::create_dir_all(dir.join("fuzz")).is_ok());
         assert!(fs::write(dir.join("rust-toolchain.toml"), "x").is_ok());
         assert!(fs::write(dir.join("rustfmt.toml"), "x").is_ok());
@@ -1596,6 +1630,29 @@ trinity:
         assert!(errs.iter().any(|e| e.contains("crates/sn-base/Cargo.toml")));
         assert!(errs.iter().any(|e| e.contains("crates/sn-demo/Cargo.toml")));
         assert!(errs.iter().any(|e| e.contains("fuzz/Cargo.toml")));
+        assert!(errs.iter().any(|e| e.contains("stdlib/sn-base/sn.toml")));
+
+        assert!(
+            fs::write(
+                dir.join("stdlib/sn-base/sn.toml"),
+                "[package]\nname = \"sn_base\"\nversion = \"0.2.0\"\nlicense = \"Apache-2.0\"\n"
+            )
+            .is_ok()
+        );
+        let mut errs_wrong = Vec::new();
+        check_sovereignty_guards(&dir, &mut errs_wrong);
+        assert!(
+            errs_wrong
+                .iter()
+                .any(|e| e.contains("stdlib/sn-base/sn.toml"))
+        );
+        assert!(
+            fs::write(
+                dir.join("stdlib/sn-base/sn.toml"),
+                "[package]\nname = \"sn_base\"\nversion = \"0.2.0\"\nlicense = \"Apache-2.0 WITH LLVM-exception\"\n"
+            )
+            .is_ok()
+        );
 
         assert!(
             fs::write(
@@ -1636,6 +1693,53 @@ trinity:
         check_sovereignty_guards(&dir, &mut errs);
         assert!(errs.is_empty(), "expected clean guards, got {errs:?}");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_workspace_crates_falls_back_to_stdlib_sn_base_license() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-xtask-sn-base-fb-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(dir.join("crates/sn-demo/src")).is_ok());
+        assert!(fs::create_dir_all(dir.join("stdlib/sn-base")).is_ok());
+        assert!(
+            fs::write(
+                dir.join("Cargo.toml"),
+                "[workspace]\nmembers = [\"crates/sn-demo\"]\n[workspace.package]\nlicense = \"Apache-2.0\"\n"
+            )
+            .is_ok()
+        );
+        assert!(
+            fs::write(
+                dir.join("crates/sn-demo/Cargo.toml"),
+                "[package]\nname = \"sn-demo\"\nlicense.workspace = true\n"
+            )
+            .is_ok()
+        );
+        assert!(
+            fs::write(
+                dir.join("stdlib/sn-base/sn.toml"),
+                "[package]\nname = \"sn_base\"\nversion = \"0.2.0\"\nentry = \"src/lib.sn\"\nlicense = \"Apache-2.0 WITH LLVM-exception\"\n"
+            )
+            .is_ok()
+        );
+        let loaded = load_workspace_crates(&dir);
+        assert!(loaded.is_ok());
+        if let Ok((ws_lic, crates)) = loaded {
+            assert_eq!(ws_lic, "Apache-2.0");
+            let sn_base = crates.iter().find(|c| c.name == "sn-base");
+            assert!(sn_base.is_some());
+            if let Some(c) = sn_base {
+                assert_eq!(c.license, "Apache-2.0 WITH LLVM-exception");
+                assert_eq!(c.rel_path, "stdlib/sn-base");
+                assert!(c.no_std);
+            }
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

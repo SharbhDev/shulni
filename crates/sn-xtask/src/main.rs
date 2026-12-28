@@ -15,6 +15,8 @@ enum CliAction<'a> {
     Learn(&'a [String]),
     GatesCheck,
     GatesCheckBootstrapReceipts { dir: String, min_os: usize },
+    GatesCheckSeedGuard(&'a [String]),
+    Compiler(&'a [String]),
     SiteCheck,
     SiteSync(&'a [String]),
     Release(&'a [String]),
@@ -249,12 +251,14 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction<'_>, String> {
                 Ok(CliAction::GatesCheck)
             }
             Some("check-bootstrap-receipts") => parse_gates_bootstrap_receipts(&rest[1..]),
+            Some("check-seed-guard") => Ok(CliAction::GatesCheckSeedGuard(&rest[1..])),
             Some(other) => Err(format!(
                 "Unknown gates subcommand: '{}'.",
                 sanitize_err_token(other)
             )),
             None => Err("Missing gates subcommand (expected `check`).".to_owned()),
         },
+        "compiler" => Ok(CliAction::Compiler(rest)),
         "site" => match rest.first().map(String::as_str) {
             Some("check") => {
                 reject_extra_args("site check", &rest[1..])?;
@@ -339,6 +343,18 @@ fn print_usage() {
         "                          Verify cross-OS Stage 2a==2b==2c SHA-256 bootstrap receipts"
     );
     println!(
+        "  gates check-seed-guard [--paths <csv> | --base <ref> --head <ref>]"
+    );
+    println!(
+        "                          Reject PRs modifying both stage0_min.c and compiler/srx-sn/"
+    );
+    println!(
+        "  compiler build [--cc <cc>] [--out <dir>]"
+    );
+    println!(
+        "                          Build stage0_min.c with ISO C23 and emit stage2a.c"
+    );
+    println!(
         "  site check              Verify sn-site dual-target static builds (website and gh-pages)"
     );
     println!(
@@ -398,6 +414,12 @@ fn run() -> Result<(), String> {
             println!("{msg}");
             Ok(())
         }
+        CliAction::GatesCheckSeedGuard(sub) => {
+            let msg = sn_xtask::gates::run_seed_guard(&root, sub)?;
+            println!("{msg}");
+            Ok(())
+        }
+        CliAction::Compiler(sub) => sn_xtask::compiler::run(&root, sub),
         CliAction::SiteCheck => sn_xtask::site::check(&root),
         CliAction::SiteSync(sub) => sn_xtask::site::sync(&root, sub),
         CliAction::Release(sub) => sn_xtask::release::run(&root, sub),
@@ -591,5 +613,16 @@ mod tests {
             parse_cli_args(&s(&["gates", "check-bootstrap-receipts", "bad\u{202E}dir"])).is_err()
         );
         assert!(parse_cli_args(&s(&["gates", "check-bootstrap-receipts", "bad\ndir"])).is_err());
+    }
+
+    #[test]
+    fn parses_seed_guard_and_compiler_build_commands() {
+        let sg = s(&["gates", "check-seed-guard", "--paths", "a.rs,b.md"]);
+        assert_eq!(
+            parse_cli_args(&sg),
+            Ok(CliAction::GatesCheckSeedGuard(&sg[2..]))
+        );
+        let cb = s(&["compiler", "build", "--cc", "clang"]);
+        assert_eq!(parse_cli_args(&cb), Ok(CliAction::Compiler(&cb[1..])));
     }
 }
