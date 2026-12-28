@@ -938,6 +938,7 @@ impl LspServer {
                                                 .and_then(Json::as_array)
                                                 .map(|arr| {
                                                     arr.iter()
+                                                        .take(MAX_WORKER_ITEMS)
                                                         .filter_map(|e| {
                                                             let name = sanitize_worker_text(
                                                                 e.get("name")
@@ -964,8 +965,9 @@ impl LspServer {
                                                                 .unwrap_or(1)
                                                                 .saturating_sub(1)
                                                                 .max(0);
-                                                            let ec = sc
-                                                                .saturating_add(name.len() as i64);
+                                                            let ec = sc.saturating_add(
+                                                                name.chars().count() as i64,
+                                                            );
                                                             let range = Json::obj([
                                                                 (
                                                                     "start",
@@ -1270,6 +1272,9 @@ impl LspServer {
                                                 payload
                                                     .and_then(|p| p.get("formatted"))
                                                     .and_then(Json::as_str)
+                                                    .filter(|formatted| {
+                                                        formatted.len() <= MAX_DOCUMENT_BYTES
+                                                    })
                                                     .map(|formatted| {
                                                         Json::Array(vec![Json::obj([
                                                             (
@@ -1598,6 +1603,7 @@ impl LspServer {
                                                 .and_then(Json::as_array)
                                                 .map(|arr| {
                                                     arr.iter()
+                                                        .take(MAX_WORKER_ITEMS)
                                                         .filter_map(|e| {
                                                             worker_location_to_lsp(u, e)
                                                         })
@@ -2571,6 +2577,8 @@ fn degraded_lsp_diagnostics() -> Json {
 }
 
 const MAX_WORKER_DIAGNOSTICS: usize = 512;
+const MAX_WORKER_ITEMS: usize = 512;
+const MAX_WORKER_SELECTION_DEPTH: usize = 64;
 
 fn sanitize_worker_text(raw: &str) -> String {
     let cleaned = crate::scrub::strip_terminal_escapes(raw);
@@ -2627,7 +2635,7 @@ fn worker_selection_chain(envelope: &Json) -> Option<Json> {
         return None;
     }
     let mut parent: Option<Json> = None;
-    for r in ranges.iter().rev() {
+    for r in ranges.iter().take(MAX_WORKER_SELECTION_DEPTH).rev() {
         let sl = r.get("start_line").and_then(Json::as_i64)?;
         let sc = r.get("start_col").and_then(Json::as_i64)?;
         let el = r.get("end_line").and_then(Json::as_i64)?;
@@ -2671,7 +2679,7 @@ fn worker_location_to_lsp(uri: &str, entry: &Json) -> Option<Json> {
 }
 
 fn worker_call_hierarchy_item_to_lsp(uri: &str, entry: &Json) -> Option<Json> {
-    let name = entry.get("name").and_then(Json::as_str)?;
+    let name = sanitize_worker_text(entry.get("name").and_then(Json::as_str)?);
     let range = worker_entry_range(entry)?;
     Some(Json::obj([
         ("name", Json::s(name)),
@@ -2700,6 +2708,7 @@ fn worker_incoming_calls_to_lsp(uri: &str, envelope: &Json) -> Option<Json> {
         .and_then(Json::as_array)?;
     let calls: Vec<Json> = arr
         .iter()
+        .take(MAX_WORKER_ITEMS)
         .filter_map(|entry| {
             let from = worker_call_hierarchy_item_to_lsp(uri, entry)?;
             let range = worker_entry_range(entry)?;
@@ -2719,6 +2728,7 @@ fn worker_outgoing_calls_to_lsp(uri: &str, envelope: &Json) -> Option<Json> {
         .and_then(Json::as_array)?;
     let calls: Vec<Json> = arr
         .iter()
+        .take(MAX_WORKER_ITEMS)
         .filter_map(|entry| {
             let to = worker_call_hierarchy_item_to_lsp(uri, entry)?;
             let range = worker_entry_range(entry)?;
@@ -3018,5 +3028,72 @@ mod tests {
         assert!(!msg.contains("worker_jwt_2"));
         assert!(!msg.contains('\x1b'));
         assert!(!msg.contains('\u{202E}'));
+    }
+
+    #[test]
+    fn worker_mappers_cap_selection_depth_calls_and_scrub_call_hierarchy_names() {
+        let ranges: Vec<Json> = (0..128)
+            .map(|i| {
+                Json::obj([
+                    ("start_line", Json::Number(0)),
+                    ("start_col", Json::Number(0)),
+                    ("end_line", Json::Number(i)),
+                    ("end_col", Json::Number(i + 1)),
+                ])
+            })
+            .collect();
+        let sel_env = Json::obj([("payload", Json::obj([("ranges", Json::Array(ranges))]))]);
+        let mut depth = 0usize;
+        let mut cur = super::worker_selection_chain(&sel_env);
+        while let Some(node) = cur {
+            depth += 1;
+            cur = node.get("parent").cloned();
+        }
+        assert_eq!(depth, super::MAX_WORKER_SELECTION_DEPTH);
+
+        let dirty_name = "fn_\x1b[31mSRX-PQC-SK1:ch_canary_1\u{202E}";
+        let mut entries = Vec::with_capacity(600);
+        entries.push(Json::obj([
+            ("name", Json::s(dirty_name)),
+            ("line", Json::Number(1)),
+            ("col", Json::Number(1)),
+        ]));
+        for i in 1..600 {
+            entries.push(Json::obj([
+                ("name", Json::s(format!("sym_{i}"))),
+                ("line", Json::Number(i as i64 + 1)),
+                ("col", Json::Number(1)),
+            ]));
+        }
+        let in_env = Json::obj([(
+            "payload",
+            Json::obj([("incoming", Json::Array(entries.clone()))]),
+        )]);
+        let in_mapped = super::worker_incoming_calls_to_lsp("file:///a.sn", &in_env);
+        let in_arr = in_mapped.as_ref().and_then(Json::as_array).unwrap_or(&[]);
+        assert_eq!(in_arr.len(), super::MAX_WORKER_ITEMS);
+        let from_name = in_arr[0]
+            .get("from")
+            .and_then(|f| f.get("name"))
+            .and_then(Json::as_str)
+            .unwrap_or("");
+        assert!(from_name.contains("[REDACTED:K-INV-12]"));
+        assert!(!from_name.contains("ch_canary_1"));
+        assert!(!from_name.contains('\x1b'));
+        assert!(!from_name.contains('\u{202E}'));
+
+        let out_env = Json::obj([("payload", Json::obj([("outgoing", Json::Array(entries))]))]);
+        let out_mapped = super::worker_outgoing_calls_to_lsp("file:///a.sn", &out_env);
+        let out_arr = out_mapped.as_ref().and_then(Json::as_array).unwrap_or(&[]);
+        assert_eq!(out_arr.len(), super::MAX_WORKER_ITEMS);
+        let to_name = out_arr[0]
+            .get("to")
+            .and_then(|t| t.get("name"))
+            .and_then(Json::as_str)
+            .unwrap_or("");
+        assert!(to_name.contains("[REDACTED:K-INV-12]"));
+        assert!(!to_name.contains("ch_canary_1"));
+        assert!(!to_name.contains('\x1b'));
+        assert!(!to_name.contains('\u{202E}'));
     }
 }
