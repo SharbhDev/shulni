@@ -17,5 +17,5 @@ This directory stores sequential Architecture Decision Records named `NNNN-<slug
 | [ADR-0006](./0006-airgap-proximity.md) | Air-Gap Offline Artifacts and Proximity Mesh Boundaries | **Accepted** | `.srx-depot/` mapping, `OQ-1`/`G8`/`G17`, `RP2350`, `sn-sys` BLE |
 | [ADR-0007](./0007-seam-contracts.md) | Seam Contracts (`requires ... else`), `@no_trap`, and Fault Telemetry | **Accepted** | `requires ... else`, `@no_trap`, `Sidecar` v3, `SnFaultKind`, `RP2350` `.noinit` |
 | [ADR-0008](./0008-testing.md) | Trika TDD Adoption and Differential Verification | **Proposed** | `sn_diff.rs` SSA IR vs. C11, OS-gated `ASAN`, `10 s` timeout, `[T1:SHULNI]` |
-| [ADR-0009](./0009-oracle-retirement.md) | Rust-Oracle-to-Canonical-`.sn` Migration and Retirement Contract | **Proposed** | Shrink-in-place leaves (`sn-sys`/`sn-bridge`/`sn-verify`), `stage0_min.c` multi-CC DDC, 3-op worker, `exit 4` |
+| [ADR-0009](./0009-oracle-retirement.md) | Rust-Oracle-to-Canonical-`.sn` Migration and Retirement Contract | **Proposed** | Shrink-in-place leaves (`sn-sys`/`sn-bridge`/`sn-verify`), `stage0_min.c` 3-CC DDC, 3-op worker, `exit 4` |
 | [ADR-0010](./0010-c23-backend.md) | Backend Tier 1 Minimal `C11 ∩ C23` Segmented Core | **Accepted** | `c11.rs`, `emit.sn`, `cc_driver`, `SRX_ABI_VERSION 1u`, `3-CC` DDC |

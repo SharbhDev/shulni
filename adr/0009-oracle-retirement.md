@@ -5,8 +5,8 @@
 * **Status:** Proposed
 * **Standard:** ASD-STE100 Issue 9
 * **Date:** `2026-12-28`
-* **Scope:** Shrink-in-place permanent leaves (`sn-sys`, `sn-bridge`, `sn-verify`), `sn-base`/`srx-sn`/`sn-island*` retirement, pruned `stage0_min.c` multi-CC DDC, 3-op LSP worker, and `exit 4` (`SRX_ERR_ORACLE_RETIRED`).
-* **References:** [Oracle Retirement Design](../design/rfc-oracle-retirement.md) | [Roadmap](../design/roadmap.md) | [ADR-0001](./0001-stage1-c11.md) | [Toolchains](../.srx/c11-toolchains.yaml)
+* **Scope:** Shrink-in-place permanent leaves (`sn-sys`, `sn-bridge`, `sn-verify`), `sn-base`/`srx-sn`/`sn-island*` retirement, pruned `stage0_min.c` 3-CC DDC, 3-op LSP worker, and `exit 4` (`SRX_ERR_ORACLE_RETIRED`).
+* **References:** [Oracle Retirement Design](../design/rfc-oracle-retirement.md) | [Roadmap](../design/roadmap.md) | [ADR-0001](./0001-stage1-c11.md) | [ADR-0010](./0010-c23-backend.md) | [Toolchains](../.srx/c11-toolchains.yaml)
 
 ## Context
 
@@ -15,8 +15,8 @@ Shulni (`sn` / `.sn`) maintains pure-Rust bootstrap crates alongside native `.sn
 ## Decision
 
 1. **Separate oracle retirement (`ADR-0009`) from backend dialect (`ADR-0010`):**
-   * Delegate `Backend Tier 1` dialect selection and multi-CC DDC compiler choices to `.srx/c11-toolchains.yaml` and planned `ADR-0010` (`design/c23-backend.md`).
-   * Keep FTLC out-of-band per planned `design/rfc-ftlc-lessons.md` (`FTLC Track 1`).
+   * Delegate `Backend Tier 1` dialect selection and 3-CC DDC compiler choices to `.srx/c11-toolchains.yaml` and accepted [ADR-0010](./0010-c23-backend.md) ([design/c23-backend.md](../design/c23-backend.md)).
+   * Keep FTLC out-of-band per [design/rfc-ftlc-lessons.md](../design/rfc-ftlc-lessons.md) (`FTLC Track 1`).
 
 2. **Shrink-in-place permanent Rust leaves:**
    * Move full `crates/sn-base/src/crypto.rs` (`PqcEngine`, `Secret<T>`, `ct_eq_bytes`, constants, validators) into `-fno-lto` `crates/sn-sys`. Keep `entropy.rs` and `wipe.rs` inside `crates/sn-sys`.
@@ -29,10 +29,10 @@ Shulni (`sn` / `.sn`) maintains pure-Rust bootstrap crates alongside native `.sn
    * Flip defaults to `.sn`. Complete `sn-verify` decoupling and soak before deleting `crates/srx-sn`.
    * Retire `crates/srx-sn`, `crates/sn-base`, `crates/sn-island-sys`, and `crates/sn-island/src/lib.rs` (keeping `sn-island-boot` without `srx-sn`). Compile `studio_wasm.sn` directly via `Backend Tier 2` (`sn-emit-wasm`) within `<= 204,800 B` gzip.
 
-4. **Pruned Stage 0 seed and multi-CC DDC:**
+4. **Pruned Stage 0 seed and 3-CC DDC:**
    * Commit pruned `bootstrap/stage0/stage0_min.c` (`~8–12k` LOC ISO C emitted from `compiler/srx-sn/src/stage0_entry.sn`) in separate seed-only PRs.
    * Block PRs editing both `stage0_min.c` and `compiler/srx-sn/`.
-   * Verify multi-CC DDC (per `.srx/c11-toolchains.yaml` and planned `ADR-0010`) over deterministic emitted source (`Stage 2b_src == Stage 2c_src`), standalone zero-`cargo` `cc` offline bootstrap, `G1 <= 100 ms`, `fuzz/` C harnesses, and signed tag `v0.4.0-rust-oracle-eol`.
+   * Verify 3-CC DDC (per `.srx/c11-toolchains.yaml` and [ADR-0010](./0010-c23-backend.md)) over deterministic emitted source (`Stage 2b_src == Stage 2c_src`), standalone zero-`cargo` `cc` offline bootstrap, `G1 <= 100 ms`, `fuzz/` C harnesses, and signed tag `v0.4.0-rust-oracle-eol`.
 
 5. **Bounded IPC and executable-only rollback (`exit 4`):**
    * Reuse `mcp.rs`/`transport.rs` framing (`8 MiB`, `64` headers, depth `64`, `K-INV-12`) for a 3-op `srx-sn worker --stdio` (`50 MiB` LRU, `5 s` timeout, max-`3` restarts).
