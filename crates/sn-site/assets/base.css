@@ -162,7 +162,8 @@ body {
 }
 @media (min-width: 720px) {
   @media (prefers-color-scheme: dark) {
-    :root:not(:has(#sn-mode-light:checked)) .page-backdrop {
+    :root:has(#sn-mode-auto:checked) .page-backdrop,
+    :root:not(:has(#sn-mode-dark:checked)):not(:has(#sn-mode-light:checked)) .page-backdrop {
       background-image:
         radial-gradient(ellipse 76% 68% at 50% 34%, color-mix(in srgb, var(--sn-bg) 52%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 72%, transparent) 68%, color-mix(in srgb, var(--sn-bg) 88%, transparent) 100%),
         linear-gradient(180deg, color-mix(in srgb, var(--sn-bg) 18%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 68%, transparent) 100%),
@@ -170,7 +171,8 @@ body {
     }
   }
   @media (prefers-color-scheme: light) {
-    :root:not(:has(#sn-mode-dark:checked)) .page-backdrop {
+    :root:has(#sn-mode-auto:checked) .page-backdrop,
+    :root:not(:has(#sn-mode-dark:checked)):not(:has(#sn-mode-light:checked)) .page-backdrop {
       background-image:
         radial-gradient(ellipse 76% 68% at 50% 34%, color-mix(in srgb, var(--sn-bg) 58%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 72%, transparent) 68%, color-mix(in srgb, var(--sn-bg) 88%, transparent) 100%),
         linear-gradient(180deg, color-mix(in srgb, var(--sn-bg) 42%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 78%, transparent) 100%),
@@ -1086,7 +1088,7 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 :root:has(#morph-f3:checked) .morph-trigger-val::after { content: "F3"; }
 :root:has(#morph-f4:checked) .morph-trigger-val::after { content: "F4"; }
 :root:has(#morph-f5:checked) .morph-trigger-val::after { content: "F5"; }
-.morph-popover, .density-popover { width: min(320px, calc(100vw - 24px)); margin: 72px 12px auto auto; }
+.morph-popover, .density-popover { width: min(320px, calc(100vw - 24px)); margin: auto; }
 :root:has(#density-compact:checked) .density-trigger,
 :root:has(#density-comfortable:checked) .density-trigger {
   border-color: var(--sn-accent); color: var(--sn-accent-hi);
