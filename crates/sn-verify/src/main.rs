@@ -22,6 +22,124 @@ fn parse_lane(raw: &str) -> Option<VerifyLane> {
 /// Worker thread stack matching `srx_sn::frontend::MAX_TREE_DEPTH` (512) and
 /// `crates/srx-sn/src/main.rs` so deep valid `.sn` ASTs do not overflow the default main stack.
 const MAIN_STACK_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CLI_ARGS: usize = 256;
+const MAX_CLI_ARG_BYTES: usize = 4_096;
+const MAX_STDERR_SANITIZE_BYTES: usize = 8 * 1024;
+const MAX_STDERR_SCAN_BYTES: usize = MAX_STDERR_SANITIZE_BYTES * 8;
+
+fn is_invisible_or_control(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn sanitize_terminal_text(raw: &str) -> String {
+    let mut scan_end = raw.len().min(MAX_STDERR_SCAN_BYTES);
+    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
+        scan_end -= 1;
+    }
+    let mut truncated = raw.len() > scan_end;
+    let scrubbed = scrub_secret_text(&raw[..scan_end]);
+    let mut out = String::with_capacity(scrubbed.len().min(MAX_STDERR_SANITIZE_BYTES));
+    let mut chars = scrubbed.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            '\r' => {}
+            _ if is_invisible_or_control(c) && !matches!(c, '\n' | '\t') => {}
+            _ => {
+                if out.len().saturating_add(c.len_utf8()) > MAX_STDERR_SANITIZE_BYTES {
+                    truncated = true;
+                    break;
+                }
+                out.push(c);
+            }
+        }
+    }
+    if truncated {
+        out.push_str(" ... [truncated]");
+    }
+    out
+}
+
+fn eprint_error(msg: &str) {
+    eprintln!("error: {}", sanitize_terminal_text(msg));
+}
+
+fn validate_cli_path(raw: &str, label: &str) -> Result<PathBuf, String> {
+    if raw.trim().is_empty() {
+        return Err(format!("empty path for {label}"));
+    }
+    if raw.len() > MAX_CLI_ARG_BYTES {
+        return Err(format!(
+            "{label} exceeds maximum length of {MAX_CLI_ARG_BYTES} bytes"
+        ));
+    }
+    if raw.chars().any(is_invisible_or_control) {
+        return Err(format!(
+            "{label} must not contain control or invisible characters"
+        ));
+    }
+    Ok(PathBuf::from(raw))
+}
 
 fn main() -> ExitCode {
     match std::thread::Builder::new()
@@ -57,18 +175,31 @@ fn set_once_val<T>(slot: &mut Option<T>, val: T, flag: &str) -> Result<(), Strin
 }
 
 fn set_once_path(slot: &mut Option<PathBuf>, raw: &str, flag: &str) -> Result<(), String> {
-    if raw.is_empty() {
-        return Err(format!("empty path for {flag}"));
-    }
-    set_once_val(slot, PathBuf::from(raw), flag)
+    let path = validate_cli_path(raw, flag)?;
+    set_once_val(slot, path, flag)
 }
 
 fn run() -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let mut args: Vec<String> = Vec::new();
+    for raw in env::args_os().skip(1) {
+        if args.len() >= MAX_CLI_ARGS {
+            eprint_error(&format!("too many CLI arguments (max {MAX_CLI_ARGS})"));
+            return ExitCode::from(2);
+        }
+        let Ok(s) = raw.into_string() else {
+            eprint_error("CLI arguments must be valid UTF-8.");
+            return ExitCode::from(2);
+        };
+        args.push(s);
+    }
     ExitCode::from(run_args(&args))
 }
 
 fn run_args(args: &[String]) -> u8 {
+    if args.len() > MAX_CLI_ARGS {
+        eprint_error(&format!("too many CLI arguments (max {MAX_CLI_ARGS})"));
+        return 2;
+    }
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         eprintln!(
             "usage: sn-verify <check <file.sn> | pkg-check <sn.toml> | emit-smt2 <file.sn|sn.toml> --out-dir <dir> | soundness [--count <n>]> [--lane=v1|v2] [--cvc5 <path>] [--rlimit <n>] [--timeout-ms <ms>] [--solver-samples <n>] [--no-solver] [--json] [--sarif] [--summary] [--cache-dir <dir>] [--strict-no-trap] [--all]"
@@ -78,7 +209,7 @@ fn run_args(args: &[String]) -> u8 {
 
     let cmd = args[0].as_str();
     if !matches!(cmd, "check" | "pkg-check" | "emit-smt2" | "soundness") {
-        eprintln!("error: unknown subcommand '{cmd}'");
+        eprint_error(&format!("unknown subcommand '{cmd}'"));
         return 2;
     }
 
@@ -102,174 +233,180 @@ fn run_args(args: &[String]) -> u8 {
         match args[i].as_str() {
             "--json" => {
                 if let Err(err) = set_once_flag(&mut json, "--json") {
-                    eprintln!("error: {err}");
+                    eprint_error(&err);
                     return 2;
                 }
             }
             "--sarif" => {
                 if let Err(err) = set_once_flag(&mut sarif, "--sarif") {
-                    eprintln!("error: {err}");
+                    eprint_error(&err);
                     return 2;
                 }
             }
             "--summary" => {
                 if let Err(err) = set_once_flag(&mut summary, "--summary") {
-                    eprintln!("error: {err}");
+                    eprint_error(&err);
                     return 2;
                 }
             }
             "--all" => {
                 if let Err(err) = set_once_flag(&mut all, "--all") {
-                    eprintln!("error: {err}");
+                    eprint_error(&err);
                     return 2;
                 }
             }
             "--strict-no-trap" => {
                 if let Err(err) = set_once_flag(&mut strict_no_trap, "--strict-no-trap") {
-                    eprintln!("error: {err}");
+                    eprint_error(&err);
                     return 2;
                 }
             }
             "--no-solver" => {
                 if let Err(err) = set_once_flag(&mut no_solver, "--no-solver") {
-                    eprintln!("error: {err}");
+                    eprint_error(&err);
                     return 2;
                 }
             }
             "--count" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
-                    eprintln!("error: missing value for --count");
+                    eprint_error("missing value for --count");
                     return 2;
                 };
                 let Ok(n) = val.parse::<usize>() else {
-                    eprintln!("error: invalid --count '{val}'");
+                    eprint_error(&format!("invalid --count '{val}'"));
                     return 2;
                 };
                 if let Err(err) = set_once_val(&mut soundness_count_opt, n, "--count") {
-                    eprintln!("error: {err}");
+                    eprint_error(&err);
                     return 2;
                 }
             }
             "--solver-samples" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
-                    eprintln!("error: missing value for --solver-samples");
+                    eprint_error("missing value for --solver-samples");
                     return 2;
                 };
                 let Ok(n) = val.parse::<usize>() else {
-                    eprintln!("error: invalid --solver-samples '{val}'");
+                    eprint_error(&format!("invalid --solver-samples '{val}'"));
                     return 2;
                 };
                 if let Err(err) = set_once_val(&mut solver_samples_opt, n, "--solver-samples") {
-                    eprintln!("error: {err}");
+                    eprint_error(&err);
                     return 2;
                 }
             }
             "--lane" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
-                    eprintln!("error: missing value for --lane");
+                    eprint_error("missing value for --lane");
                     return 2;
                 };
                 let Some(parsed) = parse_lane(val) else {
-                    eprintln!("error: invalid --lane '{val}' (expected v1 or v2)");
+                    eprint_error(&format!("invalid --lane '{val}' (expected v1 or v2)"));
                     return 2;
                 };
                 if let Err(err) = set_once_val(&mut lane_opt, parsed, "--lane") {
-                    eprintln!("error: {err}");
+                    eprint_error(&err);
                     return 2;
                 }
             }
             arg if arg.starts_with("--lane=") => {
                 let val = &arg["--lane=".len()..];
                 let Some(parsed) = parse_lane(val) else {
-                    eprintln!("error: invalid --lane '{val}' (expected v1 or v2)");
+                    eprint_error(&format!("invalid --lane '{val}' (expected v1 or v2)"));
                     return 2;
                 };
                 if let Err(err) = set_once_val(&mut lane_opt, parsed, "--lane") {
-                    eprintln!("error: {err}");
+                    eprint_error(&err);
                     return 2;
                 }
             }
             "--cvc5" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
-                    eprintln!("error: missing value for --cvc5");
+                    eprint_error("missing value for --cvc5");
                     return 2;
                 };
                 if let Err(err) = set_once_path(&mut cvc5_path, val, "--cvc5") {
-                    eprintln!("error: {err}");
+                    eprint_error(&err);
                     return 2;
                 }
             }
             "--rlimit" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
-                    eprintln!("error: missing value for --rlimit");
+                    eprint_error("missing value for --rlimit");
                     return 2;
                 };
                 let Ok(n) = val.parse::<u64>() else {
-                    eprintln!("error: invalid --rlimit '{val}'");
+                    eprint_error(&format!("invalid --rlimit '{val}'"));
                     return 2;
                 };
                 if let Err(err) = set_once_val(&mut rlimit_opt, n, "--rlimit") {
-                    eprintln!("error: {err}");
+                    eprint_error(&err);
                     return 2;
                 }
             }
             "--timeout-ms" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
-                    eprintln!("error: missing value for --timeout-ms");
+                    eprint_error("missing value for --timeout-ms");
                     return 2;
                 };
                 let Ok(n) = val.parse::<u64>() else {
-                    eprintln!("error: invalid --timeout-ms '{val}'");
+                    eprint_error(&format!("invalid --timeout-ms '{val}'"));
                     return 2;
                 };
                 if let Err(err) = set_once_val(&mut timeout_ms_opt, n, "--timeout-ms") {
-                    eprintln!("error: {err}");
+                    eprint_error(&err);
                     return 2;
                 }
             }
             "--cache-dir" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
-                    eprintln!("error: missing value for --cache-dir");
+                    eprint_error("missing value for --cache-dir");
                     return 2;
                 };
                 if let Err(err) = set_once_path(&mut cache_dir, val, "--cache-dir") {
-                    eprintln!("error: {err}");
+                    eprint_error(&err);
                     return 2;
                 }
             }
             "--out-dir" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
-                    eprintln!("error: missing value for --out-dir");
+                    eprint_error("missing value for --out-dir");
                     return 2;
                 };
                 if let Err(err) = set_once_path(&mut out_dir, val, "--out-dir") {
-                    eprintln!("error: {err}");
+                    eprint_error(&err);
                     return 2;
                 }
             }
             other if other.starts_with('-') => {
-                eprintln!("error: unknown flag '{other}'");
+                eprint_error(&format!("unknown flag '{other}'"));
                 return 2;
             }
             "" => {
-                eprintln!("error: empty input path");
+                eprint_error("empty input path");
                 return 2;
             }
-            path => targets.push(PathBuf::from(path)),
+            path => match validate_cli_path(path, "input path") {
+                Ok(p) => targets.push(p),
+                Err(err) => {
+                    eprint_error(&err);
+                    return 2;
+                }
+            },
         }
         i += 1;
     }
 
     if sarif && (json || summary) {
-        eprintln!("error: --sarif cannot be combined with --json or --summary");
+        eprint_error("--sarif cannot be combined with --json or --summary");
         return 2;
     }
 
@@ -281,7 +418,7 @@ fn run_args(args: &[String]) -> u8 {
 
     if cmd == "soundness" {
         if !targets.is_empty() {
-            eprintln!("error: soundness does not accept positional input paths");
+            eprint_error("soundness does not accept positional input paths");
             return 2;
         }
         let solver_path = if no_solver {
@@ -306,14 +443,14 @@ fn run_args(args: &[String]) -> u8 {
                 if rep.disagreements == 0 { 0 } else { 1 }
             }
             Err(msg) => {
-                eprintln!("error: {}", scrub_secret_text(&msg));
+                eprint_error(&msg);
                 1
             }
         };
     }
 
     if targets.is_empty() {
-        eprintln!("error: missing input path");
+        eprint_error("missing input path");
         return 2;
     }
     let config = VerifyConfig {
@@ -328,12 +465,12 @@ fn run_args(args: &[String]) -> u8 {
 
     if cmd == "emit-smt2" {
         if targets.len() > 1 {
-            eprintln!("error: emit-smt2 accepts exactly one input path");
+            eprint_error("emit-smt2 accepts exactly one input path");
             return 2;
         }
         let target_path = &targets[0];
         let Some(dir) = out_dir else {
-            eprintln!("error: missing --out-dir <dir> for emit-smt2");
+            eprint_error("missing --out-dir <dir> for emit-smt2");
             return 2;
         };
         let only_unknown = !all;
@@ -348,7 +485,7 @@ fn run_args(args: &[String]) -> u8 {
                     only_unknown,
                 ),
                 Err(msg) => {
-                    eprintln!("error: {msg}");
+                    eprint_error(&msg);
                     return 2;
                 }
             }
@@ -356,19 +493,17 @@ fn run_args(args: &[String]) -> u8 {
         let report = match smt_res {
             Ok(r) => r,
             Err(diags) => {
-                let msg = scrub_secret_text(
-                    &diags
-                        .into_iter()
-                        .map(|d| d.message)
-                        .collect::<Vec<_>>()
-                        .join("; "),
-                );
-                eprintln!("error: {msg}");
+                let msg = diags
+                    .into_iter()
+                    .map(|d| d.message)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                eprint_error(&msg);
                 return 2;
             }
         };
         if let Err(msg) = write_smt2_report(&report, &dir) {
-            eprintln!("error: {msg}");
+            eprint_error(&msg);
             return 2;
         }
         if json {
@@ -379,7 +514,7 @@ fn run_args(args: &[String]) -> u8 {
             println!(
                 "emitted {} .smt2 obligation(s) to {} (skipped_secret_fns={}, skipped_unsupported={})",
                 report.obligations.len(),
-                dir.display(),
+                sanitize_terminal_text(&dir.display().to_string()),
                 report.skipped_secret_fns,
                 report.skipped_unsupported_obligations
             );
@@ -403,14 +538,14 @@ fn run_args(args: &[String]) -> u8 {
                 )
             }),
             other => {
-                eprintln!("error: unknown subcommand '{other}'");
+                eprint_error(&format!("unknown subcommand '{other}'"));
                 return 2;
             }
         };
         let report = match report {
             Ok(r) => r,
             Err(msg) => {
-                eprintln!("error: {msg}");
+                eprint_error(&msg);
                 return 2;
             }
         };
@@ -547,5 +682,41 @@ mod tests {
         assert_eq!(run_args(&mk(&["check", ""])), 2);
         assert_eq!(run_args(&mk(&["check", "a.sn", "--sarif", "--json"])), 2);
         assert_eq!(run_args(&mk(&["check", "a.sn", "--sarif", "--summary"])), 2);
+    }
+
+    #[test]
+    fn cli_enforces_arg_count_path_length_whitespace_and_control_chars() {
+        let mk = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let too_many: Vec<String> = (0..=MAX_CLI_ARGS).map(|i| format!("a{i}.sn")).collect();
+        assert_eq!(run_args(&too_many), 2);
+
+        let huge = "p".repeat(MAX_CLI_ARG_BYTES + 1);
+        assert_eq!(run_args(&mk(&["check", &huge])), 2);
+        assert_eq!(run_args(&mk(&["check", "a.sn", "--cvc5", &huge])), 2);
+        assert_eq!(run_args(&mk(&["check", "a.sn", "--cache-dir", &huge])), 2);
+        assert_eq!(run_args(&mk(&["emit-smt2", "a.sn", "--out-dir", &huge])), 2);
+        assert_eq!(run_args(&mk(&["check", "   "])), 2);
+        assert_eq!(run_args(&mk(&["check", "a.sn", "--cvc5", "\t "])), 2);
+        assert_eq!(run_args(&mk(&["check", "a\0b.sn"])), 2);
+        assert_eq!(run_args(&mk(&["check", "a\u{202E}b.sn"])), 2);
+    }
+
+    #[test]
+    fn sanitize_terminal_text_strips_escapes_cr_bidi_redacts_secrets_and_truncates_utf8() {
+        let raw = "bad\x1b[31m\x1b]0;t\x07\u{009B}2J\rline\n\t\u{202E}SRX-PQC-SK1:secret123";
+        let clean = sanitize_terminal_text(raw);
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\r'));
+        assert!(!clean.contains('\u{202E}'));
+        assert!(!clean.contains('\u{009B}'));
+        assert!(!clean.contains("secret123"));
+        assert!(clean.contains('\n'));
+        assert!(clean.contains('\t'));
+        assert!(clean.contains("[REDACTED:K-INV-12]"));
+
+        let long_utf8 = "é".repeat(MAX_STDERR_SANITIZE_BYTES);
+        let trunc = sanitize_terminal_text(&long_utf8);
+        assert!(trunc.ends_with(" ... [truncated]"));
+        assert!(trunc.len() <= MAX_STDERR_SANITIZE_BYTES + " ... [truncated]".len());
     }
 }

@@ -351,3 +351,53 @@ fn sn_verify_binary_handles_max_tree_depth_without_stack_overflow() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn sn_verify_binary_sanitizes_stderr_enforces_bounds_and_rejects_non_utf8() -> Result<(), String> {
+    let bin = env!("CARGO_BIN_EXE_sn-verify");
+
+    let evil_cmd = "\x1b[31m\x1b]0;t\x07\rspoof\u{202E}SRX-PQC-SK1:verify_canary_888";
+    let bad = Command::new(bin)
+        .arg(evil_cmd)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(bad.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(!stderr.contains('\x1b'));
+    assert!(!stderr.contains('\r'));
+    assert!(!stderr.contains('\u{202E}'));
+    assert!(!stderr.contains("verify_canary_888"));
+
+    let huge = "x".repeat(4_097);
+    let long_path = Command::new(bin)
+        .args(["check", &huge])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(long_path.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&long_path.stderr).contains("exceeds maximum length"));
+
+    let many_args: Vec<String> = (0..257).map(|i| format!("arg{i}")).collect();
+    let too_many = Command::new(bin)
+        .args(&many_args)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(too_many.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&too_many.stderr).contains("too many CLI arguments"));
+
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let non_utf8 = OsString::from_vec(vec![0xFF, 0xFE]);
+        let res = Command::new(bin)
+            .arg(non_utf8)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert_eq!(res.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&res.stderr).contains("CLI arguments must be valid UTF-8.")
+        );
+    }
+    Ok(())
+}
