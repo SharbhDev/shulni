@@ -2246,8 +2246,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.30");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.27");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.31");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.28");
 
     let src = "\
 @trusted_extern
@@ -4848,5 +4848,141 @@ pub fn safe_u8_arg_shadow_call(x: U8) -> U64 ! {} requires x > 0 {
         VerifyVerdict::Unsupported,
         "expected caller_of_leaf Unsupported under SN-INV-01 with empty body_callees, got {sec_fn:#?}"
     );
+    Ok(())
+}
+
+#[test]
+fn v1_if_match_mut_forward_alias_and_const_eval_soundness() -> Result<(), String> {
+    let src = "\
+const FWD_Z: U64 = BIN_Z
+const BIN_Z: U64 = 1 - 1
+const U8_MAX: U8 = 255
+const U8_WRAP: U8 = U8_MAX + 1
+const FWD_TWO: U64 = BIN_ONE + 1
+const BIN_ONE: U64 = 3 - 2
+const IF_NZ: U64 = if 2 > 1 { 4 } else { 0 }
+const CALL_Z: U64 = zero_val()
+
+pub struct BoxVal {
+    val: U32,
+}
+
+fn reset_box(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 0
+    0
+}
+
+fn zero_val() -> U64 ! {} {
+    0
+}
+
+pub fn if_call_mut_forward_div(b: &mut BoxVal, flag: Bool) -> U32 ! {} requires b.val > 0 {
+    let _z = reset_box(if flag { b } else { b })
+    100 / b.val
+}
+
+pub fn match_call_mut_forward_div(b: &mut BoxVal, flag: Bool) -> U32 ! {} requires b.val > 0 {
+    let _z = reset_box(match flag {
+        true => b,
+        false => b,
+    })
+    100 / b.val
+}
+
+pub fn let_if_mut_alias_write_div(b: &mut BoxVal, flag: Bool) -> U32 ! {} {
+    let r = if flag { b } else { b }
+    if b.val > 0 {
+        r.val = 0
+        return 100 / b.val
+    }
+    1
+}
+
+pub fn let_if_mut_alias_call_div(b: &mut BoxVal, flag: Bool) -> U32 ! {} requires b.val > 0 {
+    let r = if flag { b } else { b }
+    let _z = reset_box(r)
+    100 / b.val
+}
+
+pub fn let_if_local_mut_alias_div(flag: Bool) -> U32 ! {} {
+    let local: BoxVal = BoxVal { val: 5 }
+    let r = if flag { &mut local } else { &mut local }
+    r.val = 0
+    100 / local.val
+}
+
+pub fn bin_fwd_const_vacuous_requires_div() -> U64 ! {} requires FWD_Z > 0 {
+    100 / FWD_Z
+}
+
+pub fn u8_wrap_const_div(x: U64) -> U64 ! {} {
+    x / U8_WRAP
+}
+
+pub fn call_const_not_tightened_div() -> U64 ! {} requires CALL_Z > 0 {
+    100 / CALL_Z
+}
+
+pub fn safe_bin_fwd_const_div(x: U64) -> U64 ! {} {
+    x / FWD_TWO
+}
+
+pub fn safe_if_const_div(x: U64) -> U64 ! {} {
+    x / IF_NZ
+}
+
+pub fn safe_if_mut_unrelated_box(flag: Bool, a: &mut BoxVal, b: &mut BoxVal) -> U32 ! {} requires b.val > 0 {
+    let _z = reset_box(if flag { a } else { a })
+    100 / b.val
+}
+";
+    let rep = verify_source("v1_mut_const.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "if_call_mut_forward_div",
+        "match_call_mut_forward_div",
+        "let_if_mut_alias_write_div",
+        "let_if_mut_alias_call_div",
+        "let_if_local_mut_alias_div",
+        "call_const_not_tightened_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Unknown,
+            "expected {name} Unknown, got {f:#?}"
+        );
+    }
+
+    let vac = rep
+        .find_fn("bin_fwd_const_vacuous_requires_div")
+        .ok_or("missing bin_fwd_const_vacuous_requires_div")?;
+    assert!(
+        vac.vacuous && vac.verdict == VerifyVerdict::Unknown,
+        "expected bin_fwd_const_vacuous_requires_div vacuous Unknown, got {vac:#?}"
+    );
+
+    let wrap = rep
+        .find_fn("u8_wrap_const_div")
+        .ok_or("missing u8_wrap_const_div")?;
+    assert_eq!(
+        wrap.verdict,
+        VerifyVerdict::Refuted,
+        "expected u8_wrap_const_div Refuted, got {wrap:#?}"
+    );
+
+    for name in [
+        "safe_bin_fwd_const_div",
+        "safe_if_const_div",
+        "safe_if_mut_unrelated_box",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved, got {f:#?}"
+        );
+    }
     Ok(())
 }

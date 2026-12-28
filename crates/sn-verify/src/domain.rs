@@ -602,7 +602,7 @@ impl RelEnv {
     fn is_module_const(&self, name: &str, consts: &BTreeMap<String, i128>) -> bool {
         !self.vars.contains_key(name)
             && !self.ty_bounds.contains_key(name)
-            && consts.contains_key(name)
+            && (consts.contains_key(name) || self.const_ty_bounds.contains_key(name))
     }
 
     /// Evaluates a pure expression to an interval and optional linear form.
@@ -615,10 +615,14 @@ impl RelEnv {
             Expr::Int(v, _) => (Interval::singleton(i128::from(*v)), None),
             Expr::Bool(b, _) => (Interval::singleton(i128::from(*b)), None),
             Expr::Ident(name, _) => {
-                if self.is_module_const(name, consts)
-                    && let Some(c) = consts.get(name)
-                {
-                    (Interval::singleton(*c), None)
+                if self.is_module_const(name, consts) {
+                    if let Some(&c) = consts.get(name) {
+                        (Interval::singleton(c), None)
+                    } else if let Some(&b) = self.const_ty_bounds.get(name) {
+                        (b, None)
+                    } else {
+                        (Interval::top(), None)
+                    }
                 } else {
                     (
                         self.interval_of(name),

@@ -4,10 +4,11 @@
 //! No solver binary is required and `@crypto_leaf` / `Secret<T>` functions are skipped (`SN-INV-01`).
 
 use crate::analyzer::{
-    ObligationKind, ObligationStatus, analyze_function_with_summaries, build_module_summaries,
-    build_path_expr, call_arg_mut_root, collect_expr_mutated, collect_mutated, eval_module_consts,
-    expr_contains_break, expr_mentions_any_ident, is_opaque_secret_fn, is_vacuous_requires_v1,
-    match_arm_binding_ty, mut_ref_params, path_is_mutated, stmts_contain_break, unwrap_ref_ty,
+    MutRefEnv, ObligationKind, ObligationStatus, analyze_function_with_summaries,
+    build_module_summaries, build_path_expr, collect_call_arg_mut_roots, collect_expr_mutated,
+    collect_mutated, eval_module_consts, expr_contains_break, expr_mentions_any_ident,
+    is_opaque_secret_fn, is_vacuous_requires_v1, match_arm_binding_ty, path_is_mutated,
+    stmts_contain_break, unwrap_ref_ty,
 };
 use crate::domain::expr_to_path;
 use crate::json_escape;
@@ -221,8 +222,8 @@ impl FnCtx {
 struct SmtEmitter<'a> {
     module: &'a ModuleIr,
     func: &'a FnIr,
-    /// Names of the `&mut T` parameters; a call that gets one of them bare can write through it.
-    mut_ref_params: BTreeSet<String>,
+    /// `&mut T` parameters and local `&mut` aliases that calls or writes can mutate through.
+    mut_ref_env: MutRefEnv,
     consts: BTreeMap<String, i128>,
     const_sorts: BTreeMap<String, SmtSort>,
     target_unknown: Option<BTreeSet<(&'static str, usize, usize)>>,
@@ -249,7 +250,7 @@ impl<'a> SmtEmitter<'a> {
         Self {
             module,
             func,
-            mut_ref_params: mut_ref_params(func),
+            mut_ref_env: MutRefEnv::from_fn(func),
             consts,
             const_sorts,
             target_unknown,
@@ -268,7 +269,7 @@ impl<'a> SmtEmitter<'a> {
 
     fn expr_has_mutation(&self, expr: &Expr) -> bool {
         let mut muts = BTreeSet::new();
-        collect_expr_mutated(expr, &self.mut_ref_params, &mut muts);
+        collect_expr_mutated(expr, &self.mut_ref_env, &mut muts);
         !muts.is_empty()
     }
 
@@ -1186,7 +1187,7 @@ impl<'a> SmtEmitter<'a> {
                 match op {
                     BinOp::And => {
                         let mut lhs_muts = BTreeSet::new();
-                        collect_expr_mutated(lhs, &self.mut_ref_params, &mut lhs_muts);
+                        collect_expr_mutated(lhs, &self.mut_ref_env, &mut lhs_muts);
                         let mut refined = ctx.clone();
                         if lhs_muts.is_empty()
                             && let Some(lt) = self.encode_expr(&mut refined, lhs)
@@ -1196,14 +1197,14 @@ impl<'a> SmtEmitter<'a> {
                         }
                         self.walk_expr(&mut refined, rhs);
                         let mut rhs_muts = BTreeSet::new();
-                        collect_expr_mutated(rhs, &self.mut_ref_params, &mut rhs_muts);
+                        collect_expr_mutated(rhs, &self.mut_ref_env, &mut rhs_muts);
                         for m in &rhs_muts {
                             ctx.havoc_prefix(m);
                         }
                     }
                     BinOp::Or => {
                         let mut lhs_muts = BTreeSet::new();
-                        collect_expr_mutated(lhs, &self.mut_ref_params, &mut lhs_muts);
+                        collect_expr_mutated(lhs, &self.mut_ref_env, &mut lhs_muts);
                         let mut refined = ctx.clone();
                         if lhs_muts.is_empty()
                             && let Some(lt) = self.encode_expr(&mut refined, lhs)
@@ -1213,7 +1214,7 @@ impl<'a> SmtEmitter<'a> {
                         }
                         self.walk_expr(&mut refined, rhs);
                         let mut rhs_muts = BTreeSet::new();
-                        collect_expr_mutated(rhs, &self.mut_ref_params, &mut rhs_muts);
+                        collect_expr_mutated(rhs, &self.mut_ref_env, &mut rhs_muts);
                         for m in &rhs_muts {
                             ctx.havoc_prefix(m);
                         }
@@ -1238,10 +1239,12 @@ impl<'a> SmtEmitter<'a> {
             Expr::Try(inner, _) => {
                 self.walk_expr(ctx, inner);
                 if let Expr::Call { args, .. } = inner.as_ref() {
+                    let mut call_muts = BTreeSet::new();
                     for a in args {
-                        if let Some(path) = call_arg_mut_root(a, &self.mut_ref_params) {
-                            ctx.havoc_prefix(&path);
-                        }
+                        collect_call_arg_mut_roots(a, &self.mut_ref_env, &mut call_muts);
+                    }
+                    for path in call_muts {
+                        ctx.havoc_prefix(&path);
                     }
                 }
                 // The `Err` exit of `expr?` is a return site with an opaque value.
@@ -1253,10 +1256,12 @@ impl<'a> SmtEmitter<'a> {
                 for a in args {
                     self.walk_expr(ctx, a);
                 }
+                let mut call_muts = BTreeSet::new();
                 for a in args {
-                    if let Some(path) = call_arg_mut_root(a, &self.mut_ref_params) {
-                        ctx.havoc_prefix(&path);
-                    }
+                    collect_call_arg_mut_roots(a, &self.mut_ref_env, &mut call_muts);
+                }
+                for path in call_muts {
+                    ctx.havoc_prefix(&path);
                 }
             }
             Expr::MethodCall { receiver, args, .. } => {
@@ -1264,13 +1269,13 @@ impl<'a> SmtEmitter<'a> {
                 for a in args {
                     self.walk_expr(ctx, a);
                 }
-                if let Some(path) = call_arg_mut_root(receiver, &self.mut_ref_params) {
-                    ctx.havoc_prefix(&path);
-                }
+                let mut call_muts = BTreeSet::new();
+                collect_call_arg_mut_roots(receiver, &self.mut_ref_env, &mut call_muts);
                 for a in args {
-                    if let Some(path) = call_arg_mut_root(a, &self.mut_ref_params) {
-                        ctx.havoc_prefix(&path);
-                    }
+                    collect_call_arg_mut_roots(a, &self.mut_ref_env, &mut call_muts);
+                }
+                for path in call_muts {
+                    ctx.havoc_prefix(&path);
                 }
             }
             Expr::ArrayLit(items, _) => {
@@ -1302,7 +1307,7 @@ impl<'a> SmtEmitter<'a> {
                         }
                     }
                     self.walk_expr(&mut arm_ctx, &arm.expr);
-                    collect_expr_mutated(&arm.expr, &self.mut_ref_params, &mut mutated);
+                    collect_expr_mutated(&arm.expr, &self.mut_ref_env, &mut mutated);
                 }
                 for m in &mutated {
                     ctx.havoc_prefix(m);
@@ -1316,7 +1321,7 @@ impl<'a> SmtEmitter<'a> {
             } => {
                 self.walk_expr(ctx, cond);
                 let mut cond_muts = BTreeSet::new();
-                collect_expr_mutated(cond, &self.mut_ref_params, &mut cond_muts);
+                collect_expr_mutated(cond, &self.mut_ref_env, &mut cond_muts);
                 let c_smt = if cond_muts.is_empty() {
                     self.encode_expr(ctx, cond)
                         .filter(|t| t.sort == SmtSort::Bool)
@@ -1335,15 +1340,15 @@ impl<'a> SmtEmitter<'a> {
                 let _ = self.walk_stmts(then_body, &mut t_ctx, false);
                 let _ = self.walk_stmts(else_body, &mut e_ctx, false);
                 let mut mutated = BTreeSet::new();
-                collect_mutated(then_body, &self.mut_ref_params, &mut mutated);
-                collect_mutated(else_body, &self.mut_ref_params, &mut mutated);
+                collect_mutated(then_body, &self.mut_ref_env, &mut mutated);
+                collect_mutated(else_body, &self.mut_ref_env, &mut mutated);
                 for m in &mutated {
                     ctx.havoc_prefix(m);
                 }
             }
             Expr::Loop { body, .. } => {
                 let mut mutated = BTreeSet::new();
-                collect_mutated(body, &self.mut_ref_params, &mut mutated);
+                collect_mutated(body, &self.mut_ref_env, &mut mutated);
                 for m in &mutated {
                     ctx.havoc_prefix(m);
                 }
@@ -1476,6 +1481,11 @@ impl<'a> SmtEmitter<'a> {
                             ctx.havoc_prefix(&path);
                         }
                     }
+                    if let Some(targets) = self.mut_ref_env.aliases.get(name).cloned() {
+                        for t in targets {
+                            ctx.havoc_prefix(&t);
+                        }
+                    }
                 }
                 Stmt::IndexAssign {
                     name,
@@ -1504,6 +1514,11 @@ impl<'a> SmtEmitter<'a> {
                                 self.emit_shift(ctx, &lhs_elem, value, span.line, span.col);
                             }
                             _ => {}
+                        }
+                    }
+                    if let Some(targets) = self.mut_ref_env.aliases.get(name).cloned() {
+                        for t in targets {
+                            ctx.havoc_prefix(&t);
                         }
                     }
                 }
@@ -1541,7 +1556,7 @@ impl<'a> SmtEmitter<'a> {
                         .map(|t| t.sort)
                         .or_else(|| self.infer_expr_sort(ctx, end));
                     let mut mutated = BTreeSet::new();
-                    collect_mutated(body, &self.mut_ref_params, &mut mutated);
+                    collect_mutated(body, &self.mut_ref_env, &mut mutated);
                     for m in &mutated {
                         ctx.havoc_prefix(m);
                     }
@@ -1585,14 +1600,14 @@ impl<'a> SmtEmitter<'a> {
                 Stmt::While { cond, body, .. } => {
                     // Sound over-approximation: havoc mutated vars, never unroll unbounded loops.
                     let mut mutated = BTreeSet::new();
-                    collect_mutated(body, &self.mut_ref_params, &mut mutated);
-                    collect_expr_mutated(cond, &self.mut_ref_params, &mut mutated);
+                    collect_mutated(body, &self.mut_ref_env, &mut mutated);
+                    collect_expr_mutated(cond, &self.mut_ref_env, &mut mutated);
                     for m in &mutated {
                         ctx.havoc_prefix(m);
                     }
                     self.walk_expr(ctx, cond);
                     let mut cond_muts = BTreeSet::new();
-                    collect_expr_mutated(cond, &self.mut_ref_params, &mut cond_muts);
+                    collect_expr_mutated(cond, &self.mut_ref_env, &mut cond_muts);
                     let c_smt = if cond_muts.is_empty() {
                         self.encode_expr(ctx, cond)
                             .filter(|t| t.sort == SmtSort::Bool)
@@ -1622,7 +1637,7 @@ impl<'a> SmtEmitter<'a> {
                     {
                         self.walk_expr(ctx, cond);
                         let mut cond_muts = BTreeSet::new();
-                        collect_expr_mutated(cond, &self.mut_ref_params, &mut cond_muts);
+                        collect_expr_mutated(cond, &self.mut_ref_env, &mut cond_muts);
                         let c_smt = if cond_muts.is_empty() {
                             self.encode_expr(ctx, cond)
                                 .filter(|t| t.sort == SmtSort::Bool)
@@ -1650,8 +1665,8 @@ impl<'a> SmtEmitter<'a> {
                             (false, true) => *ctx = t_ctx,
                             (false, false) => {
                                 let mut mutated = BTreeSet::new();
-                                collect_mutated(then_body, &self.mut_ref_params, &mut mutated);
-                                collect_mutated(else_body, &self.mut_ref_params, &mut mutated);
+                                collect_mutated(then_body, &self.mut_ref_env, &mut mutated);
+                                collect_mutated(else_body, &self.mut_ref_env, &mut mutated);
                                 for m in &mutated {
                                     ctx.havoc_prefix(m);
                                 }
@@ -1659,7 +1674,7 @@ impl<'a> SmtEmitter<'a> {
                         }
                     } else if let Expr::Loop { body, .. } = expr {
                         let mut mutated = BTreeSet::new();
-                        collect_mutated(body, &self.mut_ref_params, &mut mutated);
+                        collect_mutated(body, &self.mut_ref_env, &mut mutated);
                         for m in &mutated {
                             ctx.havoc_prefix(m);
                         }
@@ -1711,7 +1726,7 @@ impl<'a> SmtEmitter<'a> {
             if let Some(ref fb) = ct.fallback {
                 self.walk_expr(&mut ctx, &ct.expr);
                 let mut cond_muts = BTreeSet::new();
-                collect_expr_mutated(&ct.expr, &self.mut_ref_params, &mut cond_muts);
+                collect_expr_mutated(&ct.expr, &self.mut_ref_env, &mut cond_muts);
                 for m in &cond_muts {
                     if let Some(root) = m.split('.').next() {
                         prior_mut_roots.insert(root.to_owned());
@@ -2079,7 +2094,7 @@ pub(crate) fn emit_requires_sat_smt2(module: &ModuleIr, func: &FnIr) -> Option<S
         }
         if ct.fallback.is_some() {
             let mut cond_muts = BTreeSet::new();
-            collect_expr_mutated(&ct.expr, &emitter.mut_ref_params, &mut cond_muts);
+            collect_expr_mutated(&ct.expr, &emitter.mut_ref_env, &mut cond_muts);
             for m in &cond_muts {
                 if let Some(root) = m.split('.').next() {
                     prior_mut_roots.insert(root.to_owned());

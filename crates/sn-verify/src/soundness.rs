@@ -14,7 +14,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 127;
+const CASE_KIND_COUNT: usize = 132;
 
 const PRELUDE_FN_COUNT: usize = 29;
 const PRELUDE: &str = "\
@@ -22,6 +22,10 @@ const CONST_M8: U8 = ~0
 const CONST_S5: I64 = 5
 const CONST_U8_ONE: U8 = 1
 const CONST_K1: U64 = 1
+const CONST_FWD_ZERO: U64 = CONST_BIN_ZERO
+const CONST_BIN_ZERO: U64 = 1 - 1
+const CONST_U8_MAX: U8 = 255
+const CONST_U8_WRAP_ZERO: U8 = CONST_U8_MAX + 1
 
 pub struct BoxVal {
     val: U32,
@@ -478,6 +482,11 @@ enum CaseKind {
     BuggyCalleeShadowConstEnsuresDiv,
     BuggyLetShadowNarrowArgCallDiv,
     BuggyTopLetShadowConstFallthroughEnsures,
+    BuggyIfCallMutForwardDiv,
+    BuggyMatchCallMutForwardDiv,
+    BuggyLetIfMutAliasDiv,
+    BuggyBinConstVacuousRequiresDiv,
+    BuggyWrapConstU8Div,
     BuggyTopLetShadowParamFallthroughEnsures,
 }
 
@@ -575,6 +584,11 @@ impl CaseKind {
                 | Self::BuggyCalleeShadowConstEnsuresDiv
                 | Self::BuggyLetShadowNarrowArgCallDiv
                 | Self::BuggyTopLetShadowConstFallthroughEnsures
+                | Self::BuggyIfCallMutForwardDiv
+                | Self::BuggyMatchCallMutForwardDiv
+                | Self::BuggyLetIfMutAliasDiv
+                | Self::BuggyBinConstVacuousRequiresDiv
+                | Self::BuggyWrapConstU8Div
                 | Self::BuggyTopLetShadowParamFallthroughEnsures
                 | Self::BuggySmtReservedAndCollidingParamDiv
                 | Self::BuggyCallArgMutEnsuresDiv
@@ -725,7 +739,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::EnsuresAddGuarded,
             )
         }
-        12 => match (idx / 16) % 27 {
+        12 => match (idx / 16) % 32 {
             0 => (
                 format!("pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} {{\n    a / b\n}}\n"),
                 CaseKind::BuggyDiv,
@@ -879,6 +893,36 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                     "pub fn {fn_name}(x: U64) -> U64 ! {{}} {{\n    let v: U64 = shadow_const_in_callee_ensures(x)\n    100 / v\n}}\n"
                 ),
                 CaseKind::BuggyCalleeShadowConstEnsuresDiv,
+            ),
+            26 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal, flag: Bool) -> U32 ! {{}} requires b.val > 0 {{\n    let _z = reset_box(if flag {{ b }} else {{ b }})\n    100 / b.val\n}}\n"
+                ),
+                CaseKind::BuggyIfCallMutForwardDiv,
+            ),
+            27 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal, flag: Bool) -> U32 ! {{}} requires b.val > 0 {{\n    let _z = reset_box(match flag {{\n        true => b,\n        false => b,\n    }})\n    100 / b.val\n}}\n"
+                ),
+                CaseKind::BuggyMatchCallMutForwardDiv,
+            ),
+            28 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal, flag: Bool) -> U32 ! {{}} {{\n    let r = if flag {{ b }} else {{ b }}\n    if b.val > 0 {{\n        r.val = 0\n        return 100 / b.val\n    }}\n    1\n}}\n"
+                ),
+                CaseKind::BuggyLetIfMutAliasDiv,
+            ),
+            29 => (
+                format!(
+                    "pub fn {fn_name}() -> U64 ! {{}} requires CONST_FWD_ZERO > 0 {{\n    100 / CONST_FWD_ZERO\n}}\n"
+                ),
+                CaseKind::BuggyBinConstVacuousRequiresDiv,
+            ),
+            30 => (
+                format!(
+                    "pub fn {fn_name}(x: U64) -> U64 ! {{}} {{\n    x / CONST_U8_WRAP_ZERO\n}}\n"
+                ),
+                CaseKind::BuggyWrapConstU8Div,
             ),
             _ => (
                 format!(
@@ -1551,8 +1595,10 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                         "SOUNDNESS BUG: V1 proved buggy function {name} (idx={idx}): {rep:#?}"
                     ));
                 }
-                if *kind == CaseKind::BuggyV1VacuousRequiresDiv
-                    && (!rep.vacuous || rep.verdict != VerifyVerdict::Unknown)
+                if matches!(
+                    *kind,
+                    CaseKind::BuggyV1VacuousRequiresDiv | CaseKind::BuggyBinConstVacuousRequiresDiv
+                ) && (!rep.vacuous || rep.verdict != VerifyVerdict::Unknown)
                 {
                     return Err(format!(
                         "expected V1 vacuous requires on {name} (idx={idx}), got {rep:#?}"
@@ -1597,7 +1643,11 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                     }
                 }
                 for (fn_name, (kind, fn_src)) in &kind_by_fn {
-                    if *kind == CaseKind::BuggyV1VacuousRequiresDiv {
+                    if matches!(
+                        *kind,
+                        CaseKind::BuggyV1VacuousRequiresDiv
+                            | CaseKind::BuggyBinConstVacuousRequiresDiv
+                    ) {
                         if queries_by_fn.contains_key(fn_name) {
                             return Err(format!(
                                 "batch {batch_idx}: emit_source_smt2 must skip V1 vacuous {fn_name}"
@@ -1783,7 +1833,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 127);
+    debug_assert_eq!(CASE_KIND_COUNT, 132);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,
