@@ -1,12 +1,79 @@
 //! Local `sn.toml` manifest and `sn.depot.yaml` index parsers decoupled from `srx-sn` (`ADR-0009`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Component, Path};
 
 const DEPOT_INDEX_FILE: &str = "sn.depot.yaml";
 const MAX_DEPOT_FILE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_DEPOT_PACKAGES: usize = 2_048;
+const MAX_MANIFEST_STR_BYTES: usize = 4_096;
+
+fn has_control_or_invisible(raw: &str) -> bool {
+    raw.chars()
+        .any(|ch| ch.is_control() || crate::scrub::is_disallowed_invisible(ch))
+}
+
+fn validate_safe_entry_rel_path(raw: &str) -> Result<(), String> {
+    if raw.is_empty() || raw.trim().is_empty() {
+        return Err("sn.toml [package].entry must not be empty.".to_owned());
+    }
+    if raw.len() > MAX_MANIFEST_STR_BYTES {
+        return Err(format!(
+            "sn.toml [package].entry exceeds {MAX_MANIFEST_STR_BYTES} byte cap."
+        ));
+    }
+    if has_control_or_invisible(raw) {
+        return Err("sn.toml [package].entry contains control or invisible characters.".to_owned());
+    }
+    if raw.contains('\\') || raw.contains(':') {
+        return Err(format!(
+            "sn.toml [package].entry '{raw}' contains disallowed path separator or prefix."
+        ));
+    }
+    let mut saw_component = false;
+    for comp in Path::new(raw).components() {
+        match comp {
+            Component::Normal(_) => saw_component = true,
+            _ => {
+                return Err(format!(
+                    "sn.toml [package].entry '{raw}' must be a safe relative path."
+                ));
+            }
+        }
+    }
+    if !saw_component {
+        return Err("sn.toml [package].entry must not be empty.".to_owned());
+    }
+    Ok(())
+}
+
+fn validate_safe_depot_dir_name(raw: &str) -> Result<(), String> {
+    if raw.is_empty() || raw.trim().is_empty() {
+        return Err("sn.depot.yaml dir_name must not be empty.".to_owned());
+    }
+    if raw.len() > MAX_MANIFEST_STR_BYTES {
+        return Err(format!(
+            "sn.depot.yaml dir_name exceeds {MAX_MANIFEST_STR_BYTES} byte cap."
+        ));
+    }
+    if has_control_or_invisible(raw) {
+        return Err("sn.depot.yaml dir_name contains control or invisible characters.".to_owned());
+    }
+    if raw.contains('/') || raw.contains('\\') || raw.contains(':') || raw == "." || raw == ".." {
+        return Err(format!(
+            "sn.depot.yaml dir_name '{raw}' must be a single safe path segment."
+        ));
+    }
+    let mut comps = Path::new(raw).components();
+    if !matches!(comps.next(), Some(Component::Normal(_))) || comps.next().is_some() {
+        return Err(format!(
+            "sn.depot.yaml dir_name '{raw}' must be a single safe path segment."
+        ));
+    }
+    Ok(())
+}
 
 /// Local path dependency entry declared in `sn.toml` `[dependencies]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,7 +163,9 @@ fn strip_toml_comment(line: &str) -> &str {
 pub fn parse_manifest(raw: &str) -> Result<LocalManifest, String> {
     let mut section = String::new();
     let mut name = String::new();
+    let mut seen_name = false;
     let mut entry = "src/lib.sn".to_owned();
+    let mut seen_entry = false;
     let mut dependencies = BTreeMap::new();
 
     for (idx, line) in raw.lines().enumerate() {
@@ -116,11 +185,49 @@ pub fn parse_manifest(raw: &str) -> Result<LocalManifest, String> {
         let val = v.trim();
         match section.as_str() {
             "package" => match key {
-                "name" => name = unquote_toml_value(val)?,
-                "entry" => entry = unquote_toml_value(val)?,
+                "name" => {
+                    if seen_name {
+                        return Err(format!(
+                            "Duplicate [package].name in sn.toml at line {line_no}."
+                        ));
+                    }
+                    seen_name = true;
+                    let parsed = unquote_toml_value(val)?;
+                    if parsed.len() > MAX_MANIFEST_STR_BYTES {
+                        return Err(format!(
+                            "sn.toml [package].name exceeds {MAX_MANIFEST_STR_BYTES} byte cap."
+                        ));
+                    }
+                    if has_control_or_invisible(&parsed) {
+                        return Err(
+                            "sn.toml [package].name contains control or invisible characters."
+                                .to_owned(),
+                        );
+                    }
+                    name = parsed;
+                }
+                "entry" => {
+                    if seen_entry {
+                        return Err(format!(
+                            "Duplicate [package].entry in sn.toml at line {line_no}."
+                        ));
+                    }
+                    seen_entry = true;
+                    let parsed = unquote_toml_value(val)?;
+                    validate_safe_entry_rel_path(&parsed)?;
+                    entry = parsed;
+                }
                 _ => {}
             },
             "dependencies" => {
+                if key.is_empty() || key.len() > MAX_MANIFEST_STR_BYTES {
+                    return Err(format!("Invalid dependency name length at line {line_no}."));
+                }
+                if has_control_or_invisible(key) {
+                    return Err(format!(
+                        "Dependency name contains control or invisible characters at line {line_no}."
+                    ));
+                }
                 let dep_path =
                     if let Some(inner) = val.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
                         let mut found_path: Option<String> = None;
@@ -142,6 +249,16 @@ pub fn parse_manifest(raw: &str) -> Result<LocalManifest, String> {
                     } else {
                         unquote_toml_value(val)?
                     };
+                if dep_path.len() > MAX_MANIFEST_STR_BYTES {
+                    return Err(format!(
+                        "Dependency path for '{key}' exceeds {MAX_MANIFEST_STR_BYTES} byte cap."
+                    ));
+                }
+                if has_control_or_invisible(&dep_path) {
+                    return Err(format!(
+                        "Dependency path for '{key}' contains control or invisible characters."
+                    ));
+                }
                 if dependencies.contains_key(key) {
                     return Err(format!("Duplicate dependency '{key}' at line {line_no}."));
                 }
@@ -160,18 +277,47 @@ pub fn parse_manifest(raw: &str) -> Result<LocalManifest, String> {
     })
 }
 
-fn unquote_depot_yaml(raw: &str) -> String {
+fn unquote_depot_yaml(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        return inner.to_owned();
+    let val = if trimmed.starts_with('"') || trimmed.ends_with('"') {
+        let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+            return Err(format!(
+                "Unbalanced double quotes in sn.depot.yaml value '{trimmed}'."
+            ));
+        };
+        if inner.contains('"') {
+            return Err(format!(
+                "Malformed double-quoted sn.depot.yaml value '{trimmed}'."
+            ));
+        }
+        inner.to_owned()
+    } else if trimmed.starts_with('\'') || trimmed.ends_with('\'') {
+        let Some(inner) = trimmed
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+        else {
+            return Err(format!(
+                "Unbalanced single quotes in sn.depot.yaml value '{trimmed}'."
+            ));
+        };
+        if inner.contains('\'') {
+            return Err(format!(
+                "Malformed single-quoted sn.depot.yaml value '{trimmed}'."
+            ));
+        }
+        inner.to_owned()
+    } else {
+        trimmed.to_owned()
+    };
+    if val.len() > MAX_MANIFEST_STR_BYTES {
+        return Err(format!(
+            "sn.depot.yaml value exceeds {MAX_MANIFEST_STR_BYTES} byte cap."
+        ));
     }
-    if let Some(inner) = trimmed
-        .strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-    {
-        return inner.to_owned();
+    if has_control_or_invisible(&val) {
+        return Err("sn.depot.yaml value contains control or invisible characters.".to_owned());
     }
-    trimmed.to_owned()
+    Ok(val)
 }
 
 fn is_valid_pinned_sha256(hex: &str) -> bool {
@@ -180,17 +326,30 @@ fn is_valid_pinned_sha256(hex: &str) -> bool {
 
 fn finalize_depot_entry(
     packages: &mut BTreeMap<String, DepotPkgEntry>,
+    seen_dirs: &mut BTreeSet<String>,
     entry: DepotPkgEntry,
 ) -> Result<(), String> {
-    if entry.name.is_empty() {
+    if packages.len() >= MAX_DEPOT_PACKAGES {
+        return Err(format!(
+            "sn.depot.yaml exceeds maximum of {MAX_DEPOT_PACKAGES} packages."
+        ));
+    }
+    if entry.name.is_empty() || entry.name.trim().is_empty() {
         return Err("sn.depot.yaml package entry missing name.".to_owned());
     }
-    if entry.dir_name.is_empty() {
+    if entry.name.len() > MAX_MANIFEST_STR_BYTES || has_control_or_invisible(&entry.name) {
         return Err(format!(
-            "sn.depot.yaml package '{}' missing dir_name.",
+            "sn.depot.yaml package name '{}' is invalid.",
             entry.name
         ));
     }
+    if entry.version.len() > MAX_MANIFEST_STR_BYTES || has_control_or_invisible(&entry.version) {
+        return Err(format!(
+            "sn.depot.yaml package '{}' has invalid version.",
+            entry.name
+        ));
+    }
+    validate_safe_depot_dir_name(&entry.dir_name)?;
     if !is_valid_pinned_sha256(&entry.sha256) {
         return Err(format!(
             "sn.depot.yaml package '{}' has invalid sha256 '{}'.",
@@ -201,6 +360,13 @@ fn finalize_depot_entry(
         return Err(format!(
             "Duplicate package '{}' in sn.depot.yaml.",
             entry.name
+        ));
+    }
+    let dir_key = entry.dir_name.to_ascii_lowercase();
+    if !seen_dirs.insert(dir_key) {
+        return Err(format!(
+            "Case-colliding or duplicate dir_name '{}' in sn.depot.yaml.",
+            entry.dir_name
         ));
     }
     packages.insert(entry.name.clone(), entry);
@@ -216,6 +382,7 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
     let mut root_version = String::new();
     let mut seen_root_version = false;
     let mut packages = BTreeMap::new();
+    let mut seen_dirs = BTreeSet::new();
     let mut cur: Option<DepotPkgEntry> = None;
     let mut seen_version = false;
     let mut seen_dir_name = false;
@@ -247,7 +414,7 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
                 return Err("Duplicate root_name in sn.depot.yaml.".to_owned());
             }
             seen_root_name = true;
-            root_name = unquote_depot_yaml(rest);
+            root_name = unquote_depot_yaml(rest)?;
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("root_version:")
@@ -257,19 +424,19 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
                 return Err("Duplicate root_version in sn.depot.yaml.".to_owned());
             }
             seen_root_version = true;
-            root_version = unquote_depot_yaml(rest);
+            root_version = unquote_depot_yaml(rest)?;
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("- name:") {
             if let Some(prev) = cur.take() {
-                finalize_depot_entry(&mut packages, prev)?;
+                finalize_depot_entry(&mut packages, &mut seen_dirs, prev)?;
             }
             seen_version = false;
             seen_dir_name = false;
             seen_sha256 = false;
             seen_mcu_ready = false;
             cur = Some(DepotPkgEntry {
-                name: unquote_depot_yaml(rest),
+                name: unquote_depot_yaml(rest)?,
                 version: String::new(),
                 dir_name: String::new(),
                 sha256: String::new(),
@@ -286,7 +453,7 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
                     ));
                 }
                 seen_version = true;
-                entry.version = unquote_depot_yaml(rest);
+                entry.version = unquote_depot_yaml(rest)?;
             } else if let Some(rest) = trimmed.strip_prefix("dir_name:") {
                 if seen_dir_name {
                     return Err(format!(
@@ -295,7 +462,7 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
                     ));
                 }
                 seen_dir_name = true;
-                entry.dir_name = unquote_depot_yaml(rest);
+                entry.dir_name = unquote_depot_yaml(rest)?;
             } else if let Some(rest) = trimmed.strip_prefix("sha256:") {
                 if seen_sha256 {
                     return Err(format!(
@@ -304,7 +471,7 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
                     ));
                 }
                 seen_sha256 = true;
-                entry.sha256 = unquote_depot_yaml(rest);
+                entry.sha256 = unquote_depot_yaml(rest)?;
             } else if let Some(rest) = trimmed.strip_prefix("mcu_ready:") {
                 if seen_mcu_ready {
                     return Err(format!(
@@ -326,7 +493,7 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
         }
     }
     if let Some(prev) = cur.take() {
-        finalize_depot_entry(&mut packages, prev)?;
+        finalize_depot_entry(&mut packages, &mut seen_dirs, prev)?;
     }
     if schema_version != 1 {
         return Err(format!(
@@ -525,5 +692,82 @@ mod tests {
             assert!(load_depot_index(&dir).is_err());
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn manifest_and_depot_reject_traversal_case_collisions_bidi_and_unbalanced_quotes() {
+        // Workspace sibling dependency path with `..` remains allowed.
+        let sibling_ok = "[package]\nname = \"app\"\nentry = \"src/main.sn\"\n[dependencies]\nsn_base = { path = \"../sn-base\" }\n";
+        assert!(parse_manifest(sibling_ok).is_ok());
+
+        // Manifest entry traversal, backslash, drive prefix, duplicate name/entry, BiDi, Hangul Filler.
+        for bad_entry in [
+            "../escape.sn",
+            "src\\main.sn",
+            "C:/main.sn",
+            "/abs/main.sn",
+            "src/\u{202E}main.sn",
+            "src/\u{3164}main.sn",
+        ] {
+            let raw = format!("[package]\nname = \"app\"\nentry = \"{bad_entry}\"\n");
+            assert!(
+                parse_manifest(&raw).is_err(),
+                "expected err for {bad_entry}"
+            );
+        }
+        assert!(
+            parse_manifest("[package]\nname = \"a\"\nname = \"b\"\n").is_err(),
+            "duplicate name must fail"
+        );
+        assert!(
+            parse_manifest("[package]\nname = \"a\"\nentry = \"src/a.sn\"\nentry = \"src/b.sn\"\n")
+                .is_err(),
+            "duplicate entry must fail"
+        );
+        assert!(
+            parse_manifest("[package]\nname = \"a\u{202E}\"\n").is_err(),
+            "bidi in package name must fail"
+        );
+        assert!(
+            parse_manifest(
+                "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"../b\u{3164}\" }\n"
+            )
+            .is_err(),
+            "invisible char in dependency path must fail"
+        );
+
+        // Depot dir_name traversal, separator, case collision, unbalanced quote, BiDi/invisible.
+        let sha = "b".repeat(64);
+        for bad_dir in [
+            "..",
+            ".",
+            "../dep",
+            "sub/dep",
+            "sub\\dep",
+            "C:dep",
+            "dep\u{202E}",
+            "dep\u{3164}",
+        ] {
+            let raw = format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"{bad_dir}\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            );
+            assert!(
+                parse_depot_index(&raw).is_err(),
+                "expected err for dir_name {bad_dir}"
+            );
+        }
+        let unbalanced_double = format!(
+            "schema_version: 1\nroot_name: \"app\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_index(&unbalanced_double).is_err());
+        let unbalanced_single = format!(
+            "schema_version: 1\nroot_name: 'app\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_index(&unbalanced_single).is_err());
+
+        let case_collision = format!(
+            "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep_a\"\n    version: \"0.1.0\"\n    dir_name: \"CorePkg\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n  - name: \"dep_b\"\n    version: \"0.1.0\"\n    dir_name: \"corepkg\"\n    sha256: \"{sha}\"\n    mcu_ready: false\n"
+        );
+        assert!(parse_depot_index(&case_collision).is_err());
     }
 }
