@@ -1411,8 +1411,10 @@ impl<'a> SmtEmitter<'a> {
                 Stmt::Return { value, .. } => {
                     if let Some(rv) = value {
                         self.walk_expr(ctx, rv);
+                        self.emit_ensures(ctx, Some(rv));
+                    } else {
+                        self.emit_zero_return_ensures(ctx);
                     }
-                    self.emit_ensures(ctx, value.as_ref());
                     always_exits = true;
                     break;
                 }
@@ -1630,18 +1632,22 @@ impl<'a> SmtEmitter<'a> {
         }
         let always_exits = self.walk_stmts(&self.func.body, &mut ctx, true);
         if !always_exits {
-            if self.func.ret_ty == IrTy::Unit {
-                self.emit_ensures(&ctx, None);
+            self.emit_zero_return_ensures(&ctx);
+        }
+    }
+
+    fn emit_zero_return_ensures(&mut self, ctx: &FnCtx) {
+        if self.func.ret_ty == IrTy::Unit {
+            self.emit_ensures(ctx, None);
+        } else {
+            let zero_expr = if matches!(self.func.ret_ty, IrTy::Bool) {
+                Some(Expr::Bool(false, self.func.span))
+            } else if SmtSort::from_ir_ty(&self.func.ret_ty).is_some() {
+                Some(Expr::Int(0, self.func.span))
             } else {
-                let zero_expr = if matches!(self.func.ret_ty, IrTy::Bool) {
-                    Some(Expr::Bool(false, self.func.span))
-                } else if SmtSort::from_ir_ty(&self.func.ret_ty).is_some() {
-                    Some(Expr::Int(0, self.func.span))
-                } else {
-                    None
-                };
-                self.emit_ensures(&ctx, zero_expr.as_ref());
-            }
+                None
+            };
+            self.emit_ensures(ctx, zero_expr.as_ref());
         }
     }
 }

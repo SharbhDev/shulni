@@ -99,6 +99,7 @@ struct FnSummary {
     all_fallbacks_are_err: bool,
     fallback_requires: Vec<Expr>,
     param_names: Vec<String>,
+    param_tys: Vec<IrTy>,
 }
 
 struct Analyzer<'a> {
@@ -137,6 +138,14 @@ impl<'a> Analyzer<'a> {
         collect_mutated(&func.body, &mut_ref_params, &mut mutated_params);
         let mut shadowed_params = BTreeSet::new();
         collect_bound_names(&func.body, &mut shadowed_params);
+        for ct in &func.contracts {
+            collect_expr_mutated(&ct.expr, &mut_ref_params, &mut mutated_params);
+            collect_expr_bound_names(&ct.expr, &mut shadowed_params);
+            if let Some(fb) = &ct.fallback {
+                collect_expr_mutated(fb, &mut_ref_params, &mut mutated_params);
+                collect_expr_bound_names(fb, &mut shadowed_params);
+            }
+        }
         Self {
             module,
             func,
@@ -269,18 +278,42 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    fn arg_preserves_param_ty(&self, env: &RelEnv, arg: &Expr, param_ty: &IrTy) -> bool {
+        if matches!(param_ty, IrTy::Ref { .. }) {
+            return true;
+        }
+        if Interval::from_ir_ty(param_ty).is_none() {
+            return true;
+        }
+        if let Some(arg_ty) = self.resolve_ty(arg).or_else(|| self.infer_expr_ty(arg))
+            && ty_preserves_scalar(&arg_ty, param_ty)
+        {
+            return true;
+        }
+        let (arg_iv, _) = env.eval_interval(arg, &self.consts);
+        convert_to_ty(arg_iv, param_ty).is_some_and(|(_, kept)| kept)
+    }
+
     fn callee_requires_proved(
         &self,
         env: &RelEnv,
         summary: &FnSummary,
         args: &[Expr],
-    ) -> Option<BTreeMap<String, Expr>> {
-        if summary.param_names.len() != args.len() {
+    ) -> Option<BTreeMap<String, Option<Expr>>> {
+        if summary.param_names.len() != args.len() || summary.param_tys.len() != args.len() {
             return None;
         }
         let mut pmap = BTreeMap::new();
-        for (pname, arg) in summary.param_names.iter().zip(args.iter()) {
-            pmap.insert(pname.clone(), arg.clone());
+        for ((pname, pty), arg) in summary
+            .param_names
+            .iter()
+            .zip(summary.param_tys.iter())
+            .zip(args.iter())
+        {
+            let rep = self
+                .arg_preserves_param_ty(env, arg, pty)
+                .then(|| arg.clone());
+            pmap.insert(pname.clone(), rep);
         }
         for req in &summary.plain_requires {
             let sub = subst_expr(req, &pmap, None, &self.consts, env, &self.var_tys)?;
@@ -874,12 +907,9 @@ impl<'a> Analyzer<'a> {
     ///
     /// Matches `Backend Tier 1` ISO C11 (`c11.rs`), which checks `ensures` on `Unit`
     /// fallthrough and zero-initializes the return value on non-`Unit` fallthrough.
-    fn finish_body(&mut self, end_env: &RelEnv, always_exits: bool) {
-        if always_exits || end_env.unreachable {
-            return;
-        }
+    fn finish_zero_return(&mut self, env: &RelEnv) {
         if self.func.ret_ty == IrTy::Unit {
-            self.check_ensures_at_return(end_env, None);
+            self.check_ensures_at_return(env, None);
             return;
         }
         let zero_expr = if matches!(self.func.ret_ty, IrTy::Bool) {
@@ -890,7 +920,7 @@ impl<'a> Analyzer<'a> {
             None
         };
         if let Some(ref ze) = zero_expr {
-            self.record_return_val(end_env, ze);
+            self.record_return_val(env, ze);
         } else {
             self.direct_ret = Some(Interval::top());
             self.direct_ret_seen = true;
@@ -903,7 +933,14 @@ impl<'a> Analyzer<'a> {
             self.ok_param_handle_idx = Some(BTreeMap::new());
             self.ok_ret_param_diffs = Some(BTreeMap::new());
         }
-        self.check_ensures_at_return(end_env, zero_expr.as_ref());
+        self.check_ensures_at_return(env, zero_expr.as_ref());
+    }
+
+    fn finish_body(&mut self, end_env: &RelEnv, always_exits: bool) {
+        if always_exits || end_env.unreachable {
+            return;
+        }
+        self.finish_zero_return(end_env);
     }
 
     fn eval_stmts(
@@ -1034,6 +1071,9 @@ impl<'a> Analyzer<'a> {
                             if let_preserves_val {
                                 for (pidx, field_opt, c) in &summary.ok_ret_param_diffs {
                                     if let Some(arg) = args.get(*pidx)
+                                        && summary.param_tys.get(*pidx).is_some_and(|pty| {
+                                            self.arg_preserves_param_ty(req_env, arg, pty)
+                                        })
                                         && let Some(ap) = arg_to_path(arg)
                                     {
                                         let target_path = match field_opt {
@@ -1136,8 +1176,10 @@ impl<'a> Analyzer<'a> {
                     if let Some(rv) = value {
                         let _ = self.eval_expr(&mut env, rv);
                         self.record_return_val(&env, rv);
+                        self.check_ensures_at_return(&env, Some(rv));
+                    } else {
+                        self.finish_zero_return(&env);
                     }
-                    self.check_ensures_at_return(&env, value.as_ref());
                     always_exits = true;
                     break;
                 }
@@ -2619,7 +2661,7 @@ fn ty_preserves_scalar(src_ty: &IrTy, dst_ty: &IrTy) -> bool {
 
 fn subst_expr(
     expr: &Expr,
-    pmap: &BTreeMap<String, Expr>,
+    pmap: &BTreeMap<String, Option<Expr>>,
     result_expr: Option<&Expr>,
     consts: &BTreeMap<String, i128>,
     shadow_env: &RelEnv,
@@ -2631,8 +2673,8 @@ fn subst_expr(
             if name == "result" {
                 return result_expr.cloned();
             }
-            if let Some(rep) = pmap.get(name) {
-                Some(rep.clone())
+            if let Some(opt_rep) = pmap.get(name) {
+                opt_rep.clone()
             } else if consts.contains_key(name)
                 && !shadow_env.vars.contains_key(name)
                 && !shadow_env.ty_bounds.contains_key(name)
@@ -3097,6 +3139,7 @@ fn build_summaries_pass(
                 )
             });
         let param_names = func.params.iter().map(|(n, _, _)| n.clone()).collect();
+        let param_tys = func.params.iter().map(|(_, ty, _)| ty.clone()).collect();
         let ok_ret_param_diffs = analyzer
             .ok_ret_param_diffs
             .map(|m| {
@@ -3137,6 +3180,7 @@ fn build_summaries_pass(
                 all_fallbacks_are_err,
                 fallback_requires,
                 param_names,
+                param_tys,
             },
         );
     }

@@ -2449,3 +2449,97 @@ pub fn smt_match_arm_const_shadow_div() -> U64 ! {} {
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_bare_return_and_vacuous_requires_on_v1_proved_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+pub fn bare_ret_ensures_bad(flag: Bool) -> U64 ! {} requires flag == true ensures result > 0 {
+    if flag {
+        return
+    }
+    1
+}
+
+pub fn bare_ret_ensures_zero_ok(flag: Bool) -> U64 ! {} ensures result == 0 {
+    if flag {
+        return
+    }
+    0
+}
+
+pub fn v2_vacuous_v1_proved(x: U64, y: U64) -> U64 ! {} requires (x ^ 1) == x requires y > 0 {
+    10 / y
+}
+
+pub fn v2_vacuous_zero_obl(x: U64) -> U64 ! {} requires (x ^ 1) == x {
+    x
+}
+";
+    let smt = sn_verify::emit_source_smt2(
+        "v2_bare_ret_vacuous.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+
+    let bad_obls: Vec<_> = smt
+        .obligations
+        .iter()
+        .filter(|o| o.fn_name == "bare_ret_ensures_bad")
+        .collect();
+    assert!(
+        !bad_obls.is_empty(),
+        "expected SMT queries for bare_ret_ensures_bad"
+    );
+    let bad_answers: Vec<_> = bad_obls
+        .iter()
+        .map(|o| {
+            sn_verify::cvc5::run_smt2_query(
+                &solver,
+                &o.script,
+                sn_verify::DEFAULT_RLIMIT,
+                sn_verify::DEFAULT_TIMEOUT_MS,
+            )
+        })
+        .collect();
+    assert!(
+        bad_answers
+            .iter()
+            .any(|a| matches!(a, sn_verify::SolverAnswer::Sat(_))),
+        "expected Sat for bare_ret_ensures_bad, got {bad_answers:?}"
+    );
+
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("v2_bare_ret_vacuous.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    let bad_f = rep
+        .find_fn("bare_ret_ensures_bad")
+        .ok_or("missing bare_ret_ensures_bad")?;
+    assert_eq!(bad_f.verdict, VerifyVerdict::Refuted, "got {bad_f:#?}");
+
+    let ok_f = rep
+        .find_fn("bare_ret_ensures_zero_ok")
+        .ok_or("missing bare_ret_ensures_zero_ok")?;
+    assert_eq!(ok_f.verdict, VerifyVerdict::Proved, "got {ok_f:#?}");
+
+    for name in ["v2_vacuous_v1_proved", "v2_vacuous_zero_obl"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert!(f.vacuous, "expected {name} vacuous in V2, got {f:#?}");
+        assert_eq!(f.verdict, VerifyVerdict::Unknown, "got {f:#?}");
+        assert!(
+            f.obligations
+                .iter()
+                .any(|o| o.kind == sn_verify::ObligationKind::VacuousRequires),
+            "expected VacuousRequires obligation on {name}, got {f:#?}"
+        );
+    }
+    Ok(())
+}

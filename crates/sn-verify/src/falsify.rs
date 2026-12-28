@@ -965,6 +965,11 @@ impl<'a> Interp<'a> {
                         let v = self.eval_expr(e)?;
                         Some(self.coerce_ret_val(v))
                     }
+                    None if self.func.ret_ty != IrTy::Unit => {
+                        let raw =
+                            default_val(self.module, &self.func.ret_ty, 0).unwrap_or(Val::Int(0));
+                        Some(self.coerce_ret_val(raw))
+                    }
                     None => None,
                 };
                 self.check_ensures_here(rv.as_ref())?;

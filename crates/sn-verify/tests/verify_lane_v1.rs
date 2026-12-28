@@ -2245,8 +2245,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.24");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.21");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.25");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.22");
 
     let src = "\
 @trusted_extern
@@ -3385,6 +3385,163 @@ pub fn option_try_u8_shift_ok(x: U8) -> Option<U64> ! {} {
         "widen_let_ensures_ok",
         "const_sum_sub_safe",
         "option_try_u8_shift_ok",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved, got {f:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_arg_coercion_bare_return_and_contract_mut_by_val_soundness() -> Result<(), String> {
+    let src = "\
+pub struct BoxVal {
+    val: U32,
+}
+
+fn reset_box(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 0
+    0
+}
+
+fn need_u8_nz(x: U8) -> U64 ! {} requires x > 0 ensures result == 1 {
+    if x > 0 {
+        return 1
+    }
+    0
+}
+
+fn echo_u8(x: U8) -> U64 ! {} ensures result == x {
+    x
+}
+
+fn need_i64_pos(x: I64) -> U64 ! {} requires x > 0 ensures result == 1 {
+    if x > 0 {
+        return 1
+    }
+    0
+}
+
+fn ok_lt_u8_100(limit: U8) -> Result<U8, U32> ! {} {
+    let x: U8 = 100
+    if x < limit {
+        return Ok(x)
+    }
+    Err(1)
+}
+
+fn bare_ret_nz(flag: Bool) -> U64 ! {} {
+    if flag {
+        return
+    }
+    1
+}
+
+fn guard_mut_by_val_err(b: BoxVal) -> Result<U32, U32> ! {} requires b.val == 0 else Err(reset_box(&mut b)) ensures b.val == 0 {
+    Ok(0)
+}
+
+pub fn narrow_arg_callee_req_bad() -> U64 ! {} {
+    let big: U64 = 256
+    let v: U64 = need_u8_nz(big)
+    10 / v
+}
+
+pub fn narrow_arg_callee_ens_bad() -> U64 ! {} {
+    let big: U64 = 256
+    let v: U64 = echo_u8(big)
+    10 / v
+}
+
+pub fn sign_flip_arg_callee_req_bad() -> U64 ! {} {
+    let big: U64 = 18446744073709551615
+    let v: U64 = need_i64_pos(big)
+    10 / v
+}
+
+pub fn narrow_arg_ok_diff_bad(a: [U64; 4]) -> Result<U64, U32> ! {} {
+    let lim: I64 = -1
+    let idx: U8 = ok_lt_u8_100(lim)?
+    Ok(a[idx])
+}
+
+pub fn bare_ret_summary_bad(flag: Bool) -> U64 ! {} {
+    let d: U64 = bare_ret_nz(flag)
+    100 / d
+}
+
+pub fn bare_ret_ensures_bad(flag: Bool) -> U64 ! {} requires flag == true ensures result > 0 {
+    if flag {
+        return
+    }
+    1
+}
+
+pub fn guard_mut_by_val_ensures_bad(b: BoxVal) -> Result<U32, U32> ! {} requires b.val == 1 {
+    let _r: U32 = guard_mut_by_val_err(b)?
+    Ok(10 / 0)
+}
+
+pub fn in_range_lit_req_ok() -> U64 ! {} {
+    let v: U64 = need_u8_nz(5)
+    10 / v
+}
+
+pub fn in_range_lit_ens_ok() -> U64 ! {} {
+    let v: U64 = echo_u8(5)
+    10 / v
+}
+
+pub fn exact_u8_arg_ens_ok(x: U8) -> U64 ! {} requires x > 0 {
+    let v: U64 = echo_u8(x)
+    10 / v
+}
+
+pub fn bare_ret_ensures_zero_ok(flag: Bool) -> U64 ! {} ensures result == 0 {
+    if flag {
+        return
+    }
+    0
+}
+";
+    let rep = verify_source("arg_coerce_ret_v125.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "narrow_arg_callee_req_bad",
+        "narrow_arg_callee_ens_bad",
+        "sign_flip_arg_callee_req_bad",
+        "narrow_arg_ok_diff_bad",
+        "bare_ret_summary_bad",
+        "bare_ret_ensures_bad",
+        "guard_mut_by_val_ensures_bad",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "{name} must not be Proved, got {f:#?}"
+        );
+    }
+
+    let bare_ens = rep
+        .find_fn("bare_ret_ensures_bad")
+        .ok_or("missing bare_ret_ensures_bad")?;
+    assert_eq!(
+        bare_ens.verdict,
+        VerifyVerdict::Refuted,
+        "expected bare_ret_ensures_bad Refuted, got {bare_ens:#?}"
+    );
+
+    for name in [
+        "in_range_lit_req_ok",
+        "in_range_lit_ens_ok",
+        "exact_u8_arg_ens_ok",
+        "bare_ret_ensures_zero_ok",
     ] {
         let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
         assert_eq!(

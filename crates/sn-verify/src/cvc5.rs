@@ -392,32 +392,11 @@ pub fn refine_function_with_v2_outcome(
     rlimit: u64,
     timeout_ms: u64,
 ) -> V2RefineOutcome {
-    if v1.vacuous || v1.verdict != VerifyVerdict::Unknown {
+    if v1.vacuous || !matches!(v1.verdict, VerifyVerdict::Proved | VerifyVerdict::Unknown) {
         let cacheable = v1.verdict != VerifyVerdict::Unavailable;
         return V2RefineOutcome {
             analysis: v1,
             cacheable,
-        };
-    }
-    let unknown_coords: BTreeSet<(&'static str, usize, usize)> = v1
-        .obligations
-        .iter()
-        .filter(|o| o.status == ObligationStatus::Unknown)
-        .map(|o| (o.kind.as_str(), o.line, o.col))
-        .collect();
-    if unknown_coords.is_empty() {
-        return V2RefineOutcome {
-            analysis: v1,
-            cacheable: true,
-        };
-    }
-
-    let smt_res = emit_function_smt2(module, func, Some(unknown_coords));
-    let queries = smt_res.obligations;
-    if queries.is_empty() {
-        return V2RefineOutcome {
-            analysis: v1,
-            cacheable: true,
         };
     }
 
@@ -463,13 +442,43 @@ pub fn refine_function_with_v2_outcome(
                 };
             }
             SolverAnswer::Unavailable(_) => {
-                v1.verdict = VerifyVerdict::Unavailable;
+                if v1.verdict == VerifyVerdict::Unknown {
+                    v1.verdict = VerifyVerdict::Unavailable;
+                }
                 return V2RefineOutcome {
                     analysis: v1,
                     cacheable: false,
                 };
             }
         }
+    }
+
+    if v1.verdict != VerifyVerdict::Unknown {
+        return V2RefineOutcome {
+            analysis: v1,
+            cacheable: true,
+        };
+    }
+    let unknown_coords: BTreeSet<(&'static str, usize, usize)> = v1
+        .obligations
+        .iter()
+        .filter(|o| o.status == ObligationStatus::Unknown)
+        .map(|o| (o.kind.as_str(), o.line, o.col))
+        .collect();
+    if unknown_coords.is_empty() {
+        return V2RefineOutcome {
+            analysis: v1,
+            cacheable: true,
+        };
+    }
+
+    let smt_res = emit_function_smt2(module, func, Some(unknown_coords));
+    let queries = smt_res.obligations;
+    if queries.is_empty() {
+        return V2RefineOutcome {
+            analysis: v1,
+            cacheable: true,
+        };
     }
 
     let consts = eval_module_consts(module);

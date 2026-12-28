@@ -1111,6 +1111,12 @@ impl RelEnv {
                     && ri.lo == ri.hi
                     && li.lo == ri.lo)
                     || (lpath.is_some() && lpath == rpath)
+                    || matches!(
+                        (&lpath, &rpath),
+                        (Some(lp), Some(rp))
+                            if self.diffs.get(&(lp.clone(), rp.clone())).is_some_and(|&c| c <= 0)
+                                && self.diffs.get(&(rp.clone(), lp.clone())).is_some_and(|&c| c <= 0)
+                    )
                 {
                     self.unreachable = true;
                     return;
