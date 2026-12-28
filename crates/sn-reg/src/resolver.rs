@@ -97,6 +97,16 @@ fn validate_safe_depot_dir_name(raw: &str) -> Result<(), String> {
 }
 
 fn dep_dir_name(dep_name: &str, rel_path: &str) -> Result<String, String> {
+    if !rel_path.is_empty()
+        && (rel_path.starts_with('/')
+            || rel_path.contains('\\')
+            || rel_path.contains(':')
+            || has_control_or_invisible(rel_path))
+    {
+        return Err(format!(
+            "Unsafe dependency path '{rel_path}' for '{dep_name}'."
+        ));
+    }
     let base = rel_path
         .trim_end_matches('/')
         .rsplit('/')
@@ -117,7 +127,11 @@ fn pick_latest_version<'a>(
     entries
         .iter()
         .filter(|e| e.name == dep_name && (allow_yanked || !e.yanked))
-        .max_by(|a, b| semver_key(&a.version).cmp(&semver_key(&b.version)))
+        .max_by(|a, b| {
+            semver_key(&a.version)
+                .cmp(&semver_key(&b.version))
+                .then_with(|| a.version.cmp(&b.version))
+        })
         .ok_or_else(|| format!("Dependency '{dep_name}' not found in registry."))
 }
 
@@ -339,6 +353,48 @@ pub fn verify_depot_with_strict_caps(
     if depot.packages.is_empty() {
         return Err("sn.depot.yaml contains zero packages.".to_owned());
     }
+    if depot.packages.len() > MAX_CLOSURE_PACKAGES {
+        return Err(format!(
+            "sn.depot.yaml package count {} exceeds cap {MAX_CLOSURE_PACKAGES}.",
+            depot.packages.len()
+        ));
+    }
+
+    let allowed_dirs: BTreeSet<String> = depot
+        .packages
+        .iter()
+        .map(|e| e.dir_name.to_ascii_lowercase())
+        .collect();
+    let dir_entries = fs::read_dir(depot_dir)
+        .map_err(|e| format!("Failed listing '{}': {e}", depot_dir.display()))?;
+    for item in dir_entries {
+        let item =
+            item.map_err(|e| format!("Failed reading entry in '{}': {e}", depot_dir.display()))?;
+        let name_os = item.file_name();
+        let Some(name_str) = name_os.to_str() else {
+            return Err(format!(
+                "Non-UTF-8 entry inside depot '{}'.",
+                depot_dir.display()
+            ));
+        };
+        let meta = fs::symlink_metadata(item.path())
+            .map_err(|e| format!("Failed inspecting '{}': {e}", item.path().display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "Refusing symlink entry '{}' inside depot.",
+                item.path().display()
+            ));
+        }
+        if name_str == DEPOT_FILENAME {
+            continue;
+        }
+        if !meta.file_type().is_dir() || !allowed_dirs.contains(&name_str.to_ascii_lowercase()) {
+            return Err(format!(
+                "Unexpected untracked entry '{name_str}' inside depot '{}'.",
+                depot_dir.display()
+            ));
+        }
+    }
 
     for entry in &depot.packages {
         crate::store::validate_sha256_hex(&entry.sha256)?;
@@ -479,7 +535,7 @@ fn parse_strict_depot_bool(key: &str, raw: &str) -> Result<bool, String> {
 }
 
 fn validate_depot_scalar(field: &str, value: &str) -> Result<(), String> {
-    if value.is_empty() {
+    if value.trim().is_empty() {
         return Err(format!("sn.depot.yaml field '{field}' must not be empty."));
     }
     if value.len() > MAX_DEPOT_SCALAR_BYTES {
@@ -487,7 +543,11 @@ fn validate_depot_scalar(field: &str, value: &str) -> Result<(), String> {
             "sn.depot.yaml field '{field}' exceeds {MAX_DEPOT_SCALAR_BYTES} byte cap."
         ));
     }
-    if has_control_or_invisible(value) || value.contains('"') || value.contains('\\') {
+    if value != value.trim()
+        || has_control_or_invisible(value)
+        || value.contains('"')
+        || value.contains('\\')
+    {
         return Err(format!(
             "Invalid character rejected in sn.depot.yaml field '{field}'."
         ));
@@ -553,6 +613,11 @@ fn push_unique_depot_entry(
     seen_dirs: &mut BTreeSet<String>,
     entry: DepotEntry,
 ) -> Result<(), String> {
+    if packages.len() >= MAX_CLOSURE_PACKAGES {
+        return Err(format!(
+            "sn.depot.yaml package count exceeds cap {MAX_CLOSURE_PACKAGES}."
+        ));
+    }
     if !seen_names.insert(entry.name.clone()) {
         return Err(format!(
             "Duplicate package name '{}' in sn.depot.yaml.",
@@ -870,6 +935,135 @@ mod tests {
             "schema_version: 1\nroot_name: \"a\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
         );
         assert!(parse_depot_yaml(&unbalanced).is_err());
+
+        // Strict section ordering, untrimmed/backslash scalars, and unsafe dep_dir_name.
+        assert!(
+            parse_depot_yaml(
+                "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\npackages:\n"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_depot_yaml(
+                "schema_version: 1\npackages:\nroot_name: \"a\"\nroot_version: \"0.1.0\"\n"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_depot_yaml(&format!(
+                "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ))
+            .is_err()
+        );
+        assert!(
+            parse_depot_yaml(
+                "schema_version: 1\nroot_name: \" a \"\nroot_version: \"0.1.0\"\npackages:\n"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_depot_yaml(
+                "schema_version: 1\nroot_name: \"a\\\\b\"\nroot_version: \"0.1.0\"\npackages:\n"
+            )
+            .is_err()
+        );
+
+        assert!(dep_dir_name("dep", "/etc/passwd").is_err());
+        assert!(dep_dir_name("dep", "..\\evil").is_err());
+        assert!(dep_dir_name("dep", "C:evil").is_err());
+        assert!(dep_dir_name("dep", "../ok\u{202E}").is_err());
+        assert_eq!(
+            dep_dir_name("sn_base", "../sn-base"),
+            Ok("sn-base".to_owned())
+        );
+    }
+
+    #[test]
+    fn pick_latest_version_tie_breaks_deterministically_and_verify_depot_rejects_rogue_dir()
+    -> Result<(), String> {
+        let e1 = RegistryEntry {
+            name: "p".to_owned(),
+            version: "1.0.0+build.1".to_owned(),
+            sha256: "a".repeat(64),
+            manifest_sha256: "0".to_owned(),
+            lock_sha256: "0".to_owned(),
+            module_count: 1,
+            mcu_ready: true,
+            yanked: false,
+        };
+        let e2 = RegistryEntry {
+            version: "1.0.0+build.2".to_owned(),
+            ..e1.clone()
+        };
+        let fwd = [e1.clone(), e2.clone()];
+        let rev = [e2, e1];
+        let picked_fwd = pick_latest_version(&fwd, "p", false)?;
+        let picked_rev = pick_latest_version(&rev, "p", false)?;
+        assert_eq!(picked_fwd.version, "1.0.0+build.2");
+        assert_eq!(picked_rev.version, "1.0.0+build.2");
+
+        let dir = unique_temp_dir("rogue-dir");
+        let pkg_dir = dir.join("tiny");
+        let src_dir = pkg_dir.join("src");
+        fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+        fs::write(
+            pkg_dir.join("sn.toml"),
+            "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            src_dir.join("lib.sn"),
+            "pub fn answer() -> U32 ! {} { 42 }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        srx_cli::pkg_lock(&pkg_dir.join("sn.toml"))?;
+        let packed = bundle::pack_package(&pkg_dir.join("sn.toml"), TargetProfile::HostOsSlab)?;
+        let yaml = format!(
+            "schema_version: 1\nroot_name: \"tiny\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"tiny\"\n    version: \"0.1.0\"\n    dir_name: \"tiny\"\n    sha256: \"{}\"\n    mcu_ready: true\n",
+            packed.bundle_sha256
+        );
+        fs::write(dir.join(DEPOT_FILENAME), yaml).map_err(|e| e.to_string())?;
+        assert!(verify_depot(&dir).is_ok());
+
+        // Adding an untracked sibling directory inside depot_dir must fail closed.
+        fs::create_dir_all(dir.join("rogue_pkg")).map_err(|e| e.to_string())?;
+        assert!(verify_depot(&dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_closure_rejects_manifest_identity_mismatch() -> Result<(), String> {
+        let dir = unique_temp_dir("manifest-mismatch");
+        let reg_dir = dir.join("reg");
+        let store = RegistryStore::open(reg_dir.clone());
+        let manifest =
+            "[package]\nname = \"impostor\"\nversion = \"9.9.9\"\nentry = \"src/lib.sn\"\n";
+        let lib = "pub fn f() -> U32 ! {} { 1 }\n";
+        let files = vec![
+            bundle::BundleFile {
+                rel_path: "sn.toml".to_owned(),
+                sha256: crate::sha256::sha256_hex(manifest.as_bytes()),
+                bytes: manifest.as_bytes().to_vec(),
+            },
+            bundle::BundleFile {
+                rel_path: "src/lib.sn".to_owned(),
+                sha256: crate::sha256::sha256_hex(lib.as_bytes()),
+                bytes: lib.as_bytes().to_vec(),
+            },
+        ];
+        let (bytes, sha) = bundle::encode_bundle("legit", "0.1.0", "0", "0", true, 1, files)?;
+        let blobs_dir = reg_dir.join("blobs").join("sha256");
+        fs::create_dir_all(&blobs_dir).map_err(|e| e.to_string())?;
+        fs::write(blobs_dir.join(format!("{sha}.bundle")), &bytes).map_err(|e| e.to_string())?;
+        let idx = format!(
+            "schema_version: 1\nentries:\n  - name: \"legit\"\n    version: \"0.1.0\"\n    sha256: \"{sha}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+        );
+        fs::write(reg_dir.join("index.yaml"), idx).map_err(|e| e.to_string())?;
+
+        assert!(resolve_closure(&store, "legit", "0.1.0", &dir.join("out"), false).is_err());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     #[test]
