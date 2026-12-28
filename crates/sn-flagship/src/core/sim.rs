@@ -234,6 +234,17 @@ pub enum MeteorMutator {
     PrismSpread,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Sky Shield / Missile Defense.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissileMutator {
+    /// Sharbh `missile`: `B` activates `3.2s` Cedar Dome shielding surviving cities.
+    CedarDome,
+    /// Shulni `slagmissile`: `B` arms `4.5s` twin flanking flak sub-blooms.
+    SlagFlak,
+    /// Prangri `prismmissile`: `B` boosts shockwave blast radius `1.35x` for `3.8s`.
+    PrismLens,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -257,6 +268,7 @@ pub trait WorldPack: Copy {
     fn invade_title(self) -> &'static str;
     fn bomber_title(self) -> &'static str;
     fn meteor_title(self) -> &'static str;
+    fn missile_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -278,6 +290,7 @@ pub trait WorldPack: Copy {
     fn invade_mutator(self) -> InvadeMutator;
     fn bomber_mutator(self) -> BomberMutator;
     fn meteor_mutator(self) -> MeteorMutator;
+    fn missile_mutator(self) -> MissileMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -312,6 +325,7 @@ pub trait WorldPack: Copy {
     fn invade_caption_start(self) -> &'static str;
     fn bomber_caption_start(self) -> &'static str;
     fn meteor_caption_start(self) -> &'static str;
+    fn missile_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

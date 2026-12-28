@@ -22,6 +22,7 @@ pub fn emit_boot_js() -> String {
 const D=document,$=id=>D.getElementById(id),sc=D.currentScript||D.querySelector('script[data-game-id][data-wasm]');
 if(!sc)return;
 const gid=+(sc.dataset.gameId||1),wasmUrl=sc.dataset.wasm||"",wasmSri=sc.dataset.wasmSri||"";
+const gUp=(gid>=6&&gid<=11)||(gid>=13&&gid<=15)||gid===17||gid>=20,gDn=(gid>=5&&gid<=13)||gid===15||gid===17||gid>=20,gSw=gid===4||(gid>=6&&gid!==13),gSpH=gid===5||gid===6||gid===7||gid===19||gid===21,gPtrM=(gid>=7&&gid<=11)||gid===17||gid===22,gPtrD=gid>=8;
 const cv=$("fs-canvas"),root=$("fs-root");
 if(!cv||!root)return;
 cv.tabIndex=0;
@@ -275,7 +276,7 @@ function stepFrame(ts){{
   const ip=ex.flagship_input_ptr()>>>0;
   if(!ip||ip+64>mem.buffer.byteLength)return;
   const dv=new DataView(mem.buffer,ip,64);
-  const aOut=act|stageReq|(gid===3||gid===5||gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===13||gid===15||gid===17||gid===19||gid===20||gid===21?keysHeld:gid===12?(keysHeld&{IN_ROLL}):0);
+  const aOut=act|stageReq|(gid===3||gid===5||gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===13||gid===15||gid===17||gid===19||gid===20||gid===21||gid===22?keysHeld:gid===12?(keysHeld&{IN_ROLL}):0);
   dv.setUint32(0,aOut,true);dv.setUint32(4,opt,true);
   dv.setFloat32(8,lastPtr[0],true);dv.setFloat32(12,lastPtr[1],true);
   dv.setUint8(16,cellSwap[0]);dv.setUint8(17,cellSwap[1]);dv.setUint8(18,cellSwap[2]);dv.setUint8(19,cellSwap[3]);
@@ -307,9 +308,9 @@ function bindInput(){{
     const k=e.key.toLowerCase(),sp=k===" "||e.code==="Space";
     if(k==="arrowleft"||k==="a"||(gid===5&&k==="z")){{act|={IN_LEFT};keysHeld|={IN_LEFT};}}
     else if(k==="arrowright"||k==="d"||(gid===5&&k==="/")){{act|={IN_RIGHT};keysHeld|={IN_RIGHT};}}
-    else if(k==="arrowup"||k==="w"){{act|={IN_JUMP};if(gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===13||gid===14||gid===15||gid===17||gid===20||gid===21)keysHeld|={IN_JUMP};}}
-    else if(sp||k==="enter"){{const f=gid===4||gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===12||gid===14||gid===15||gid===16||gid===17||gid===18||gid===19||gid===20||gid===21?{IN_SWAP}:{IN_JUMP};act|=f;if(gid===5||gid===6||gid===7||gid===19||gid===21)keysHeld|=f;}}
-    else if(k==="arrowdown"||k==="s"){{act|={IN_ROLL};if(gid===5||gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===12||gid===13||gid===15||gid===17||gid===20||gid===21)keysHeld|={IN_ROLL};}}
+    else if(k==="arrowup"||k==="w"){{act|={IN_JUMP};if(gUp)keysHeld|={IN_JUMP};}}
+    else if(sp||k==="enter"){{const f=gSw?{IN_SWAP}:{IN_JUMP};act|=f;if(gSpH)keysHeld|=f;}}
+    else if(k==="arrowdown"||k==="s"){{act|={IN_ROLL};if(gDn)keysHeld|={IN_ROLL};}}
     else if(k==="b")act|={IN_BOARD};
     else if(gid===4&&(k==="1"||k==="2"||k==="3"||k==="4"))cellSwap[1]=+k;
     else if(k==="r")opt|={OPT_RESTART};
@@ -324,9 +325,9 @@ function bindInput(){{
     else if(k==="arrowright"||k==="d"||(gid===5&&k==="/"))keysHeld&=~{IN_RIGHT};
     else if(gid===5&&(sp||k==="enter"))keysHeld&=~{IN_JUMP};
     else if(gid===5&&(k==="arrowdown"||k==="s"))keysHeld&=~{IN_ROLL};
-    else if((gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===13||gid===14||gid===15||gid===17||gid===20||gid===21)&&(k==="arrowup"||k==="w"))keysHeld&=~{IN_JUMP};
-    else if((gid===6||gid===7||gid===19||gid===21)&&(sp||k==="enter"))keysHeld&=~{IN_SWAP};
-    else if((gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===12||gid===13||gid===15||gid===17||gid===20||gid===21)&&(k==="arrowdown"||k==="s"))keysHeld&=~{IN_ROLL};
+    else if(gUp&&(k==="arrowup"||k==="w"))keysHeld&=~{IN_JUMP};
+    else if(gSpH&&(sp||k==="enter"))keysHeld&=~{IN_SWAP};
+    else if(gDn&&(k==="arrowdown"||k==="s"))keysHeld&=~{IN_ROLL};
   }};
   addEventListener("keydown",kb,{{capture:true,passive:false}});
   addEventListener("keyup",ku,{{capture:true,passive:false}});
@@ -334,14 +335,14 @@ function bindInput(){{
   const pN=e=>{{const r=cv.getBoundingClientRect();lastPtr=[((e.clientX-r.left)/Math.max(1,r.width))*2-1,((e.clientY-r.top)/Math.max(1,r.height))*2-1];}};
   cv.addEventListener("pointermove",e=>{{
     if(gid===3){{const r=cv.getBoundingClientRect();lastPtr=[((e.clientX-r.left)/Math.max(1,r.width))*2-1,1];}}
-    else if(gid===7||gid===8||gid===9||gid===10||gid===11||gid===17)pN(e);
+    else if(gPtrM)pN(e);
     else if(gid===4){{const tc=towerCell(e);if(tc)selCell=tc;}}
   }});
   cv.addEventListener("pointerdown",e=>{{
     cv.focus({{preventScroll:true}});
     if(gid===3){{const r=cv.getBoundingClientRect();lastPtr=[((e.clientX-r.left)/Math.max(1,r.width))*2-1,1];act|={IN_JUMP};return;}}
     if(gid===7){{pN(e);act|={IN_SWAP};keysHeld|={IN_SWAP};return;}}
-    if(gid===8||gid===9||gid===10||gid===11||gid===12||gid===13||gid===14||gid===15||gid===16||gid===17||gid===18||gid===19||gid===20||gid===21){{pN(e);act|={IN_SWAP};return;}}
+    if(gid===14||gid===16||gid===18||gPtrD){{pN(e);act|={IN_SWAP};return;}}
     if(gid===4){{const tc=towerCell(e);if(tc)selCell=tc;act|={IN_SWAP};return;}}
     if(gid===5){{const r=cv.getBoundingClientRect();const x=(e.clientX-r.left)/Math.max(1,r.width);const f=x<0.42?{IN_LEFT}:x>0.58?{IN_RIGHT}:{IN_JUMP};act|=f;keysHeld|=f;return;}}
     if(gid===6){{const r=cv.getBoundingClientRect();const x=(e.clientX-r.left)/Math.max(1,r.width);const f=x<0.38?({IN_LEFT}|{IN_JUMP}):x>0.62?({IN_RIGHT}|{IN_JUMP}):({IN_JUMP}|{IN_SWAP});act|=f|(x>=0.38&&x<=0.62?{IN_BOARD}:0);keysHeld|=f;return;}}
@@ -410,7 +411,7 @@ mod tests {
         assert!(js.contains("if(!need(384))return;"));
         assert!(js.contains("if(ex.flagship_init(gid,day,fullW,fullH,opt)!==0)"));
         assert!(js.contains(
-            "gid===13||gid===15||gid===17||gid===19||gid===20||gid===21?keysHeld:gid===12?"
+            "gid===13||gid===15||gid===17||gid===19||gid===20||gid===21||gid===22?keysHeld:gid===12?"
         ));
     }
 }

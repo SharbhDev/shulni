@@ -15,6 +15,7 @@ pub mod math;
 pub mod maze;
 pub mod mesh;
 pub mod meteor;
+pub mod missile;
 pub mod pinball;
 pub mod pool;
 pub mod protocol;

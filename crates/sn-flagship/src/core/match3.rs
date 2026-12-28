@@ -6,11 +6,10 @@ use crate::core::protocol::{
     OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, ParticleDraw, SceneFrame,
-    ShockRing, pack_header_flags, push_ring, step_rings,
+    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_ENERGY, ParticleDraw, SceneFrame,
+    pack_header_flags,
 };
 use crate::core::sim::{FlagshipGame, Match3Mutator, WorldPack};
-use core::f32::consts::FRAC_PI_2;
 
 pub const MAX_GRID: usize = 9;
 pub const GEM_MESHES: [MeshId; 6] = [
@@ -72,7 +71,6 @@ pub struct Match3Game<W: WorldPack> {
     pub flash_t: f32,
     pub caption: &'static str,
     pub particles: Vec<(Vec3, Vec3, f32, [f32; 3])>,
-    pub rings: Vec<ShockRing>,
 }
 
 impl<W: WorldPack> Match3Game<W> {
@@ -110,7 +108,6 @@ impl<W: WorldPack> Match3Game<W> {
             flash_t: 0.0,
             caption: world.match3_caption_start(),
             particles: Vec::with_capacity(96),
-            rings: Vec::with_capacity(16),
         };
         g.populate_initial();
         g.place_stage_features();
@@ -237,13 +234,6 @@ impl<W: WorldPack> Match3Game<W> {
             self.particles
                 .push((Vec3::new(x, y, 0.35), Vec3::new(vx, vy, vz), 0.45, color));
         }
-        push_ring(
-            &mut self.rings,
-            [x, y, 0.36],
-            color,
-            16,
-            self.reduced_motion,
-        );
     }
 
     /// Execute a player swap request; returns `true` if the move was valid and resolved.
@@ -849,7 +839,6 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
             bf.2 -= dt_s;
         }
         self.beam_flash.retain(|bf| bf.2 > 0.0);
-        step_rings(&mut self.rings, dt_s, 0.38);
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
@@ -875,14 +864,6 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                 [0.28, 0.96, 1.0],
                 2.8,
             );
-        } else if let Some((sr, sc)) = self.sel_cell {
-            let half = (self.size as f32 - 1.0) * 0.5;
-            frame.push_light(
-                [(sc as f32 - half) * 1.08, (half - sr as f32) * 1.08, 1.5],
-                6.5,
-                [0.98, 0.88, 0.48],
-                1.35,
-            );
         }
         frame.set_fx(self.reduced_motion, self.flash_t, true);
         let lpos = frame.light_dir.scale(18.0);
@@ -905,27 +886,6 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
         let seal_col = self.world.match3_seal_color();
         let taint_col = self.world.match3_taint_color();
         let half = (self.size as f32 - 1.0) * 0.5;
-        let edge = half * 1.08 + 0.68;
-        for sx in [-1.0_f32, 1.0_f32] {
-            for sy in [-1.0_f32, 1.0_f32] {
-                frame.mat_trs(
-                    MeshId::BevelCube,
-                    [sx * edge, sy * edge, -0.10],
-                    [0.42, 0.42, 0.32],
-                    [0.76, 0.82, 0.92],
-                    0.18,
-                    MAT_CHROME,
-                );
-                frame.mat_trs(
-                    MeshId::BevelCube,
-                    [sx * edge, sy * edge, 0.08],
-                    [0.18; 3],
-                    [0.28, 0.94, 1.0],
-                    1.35,
-                    MAT_ENERGY,
-                );
-            }
-        }
         if let Some(conv) = self.conveyor_row {
             let cy = (half - conv as f32) * 1.08;
             frame.trs(
@@ -954,20 +914,13 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                     } else {
                         1.0 + (self.time_s * 8.0).sin() * 0.04
                     };
-                    frame.mat_trs(
+                    frame.trs(
                         MeshId::BevelCube,
                         [x, y, -0.06],
                         [1.06 * pulse, 1.06 * pulse, 0.12],
                         [0.98, 0.88, 0.36],
-                        1.65,
-                        MAT_ENERGY,
+                        1.45,
                     );
-                    frame.particles.push(ParticleDraw::ring(
-                        Vec3::new(x, y, 0.14),
-                        0.72 * pulse,
-                        [1.0, 0.92, 0.42],
-                        1.75,
-                    ));
                 }
                 let id = self.idx(r, c);
                 let dy = self.drop_y[id];
@@ -975,52 +928,40 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                     continue;
                 };
                 if cell.sealed {
-                    frame.mat_trs(
+                    frame.trs(
                         MeshId::BevelCube,
                         [x, y, 0.02],
                         [1.02, 1.02, 0.30],
                         seal_col,
-                        0.35,
-                        MAT_CHROME,
+                        0.45,
                     );
                 }
                 if cell.tainted {
-                    frame.mat_trs(
+                    frame.trs(
                         MeshId::BevelCube,
                         [x, y, -0.14],
                         [1.0, 1.0, 0.24],
                         taint_col,
-                        0.68 + (self.time_s * 5.0).sin() * 0.16,
-                        MAT_ENERGY,
+                        0.55,
                     );
                 }
                 if cell.mirror {
-                    frame.mat_trrs(
+                    frame.trrs(
                         MeshId::BevelCube,
                         [x, y, -0.02],
                         [0.0, 0.0, core::f32::consts::FRAC_PI_4],
                         [0.84, 0.84, 0.16],
                         [0.40, 0.94, 1.0],
-                        0.95,
-                        MAT_CHROME,
+                        0.85,
                     );
                 }
                 if cell.ingot {
-                    frame.mat_trs(
+                    frame.trs(
                         MeshId::BevelCube,
                         [x, y + dy, 0.16],
                         [0.84, 0.62, 0.42],
-                        [1.0, 0.80, 0.24],
-                        0.55,
-                        MAT_CHROME,
-                    );
-                    frame.mat_trs(
-                        MeshId::BevelCube,
-                        [x, y + dy, 0.22],
-                        [0.88, 0.14, 0.42],
-                        [1.0, 0.92, 0.56],
-                        1.45,
-                        MAT_ENERGY,
+                        [0.98, 0.76, 0.20],
+                        0.65,
                     );
                     continue;
                 }
@@ -1055,47 +996,6 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                         1.35
                     },
                 );
-                match cell.special {
-                    SpecialKind::StripeH | SpecialKind::StripeV => {
-                        let s = if cell.special == SpecialKind::StripeH {
-                            [0.92, 0.12, 0.18]
-                        } else {
-                            [0.12, 0.92, 0.18]
-                        };
-                        frame.mat_trs(
-                            MeshId::BevelCube,
-                            [x, y + dy, 0.30],
-                            s,
-                            [1.0, 0.96, 0.84],
-                            1.75,
-                            MAT_ENERGY,
-                        );
-                    }
-                    SpecialKind::Wrapped | SpecialKind::PrismBomb => {
-                        let prism = cell.special == SpecialKind::PrismBomb;
-                        let (r0, r2, sz, col, em) = if prism {
-                            (
-                                self.time_s * 2.8,
-                                self.time_s * 1.9,
-                                0.62,
-                                [0.96, 0.98, 1.0],
-                                1.85,
-                            )
-                        } else {
-                            (0.0, self.time_s * 2.4, 0.56, rgb, 1.55)
-                        };
-                        frame.mat_trrs(
-                            MeshId::Ring,
-                            [x, y + dy, 0.22],
-                            [r0, FRAC_PI_2, r2],
-                            [sz, 0.10, sz],
-                            col,
-                            em,
-                            MAT_ENERGY,
-                        );
-                    }
-                    SpecialKind::None => {}
-                }
             }
         }
         for &(br, bc, bt) in &self.beam_flash {
@@ -1126,7 +1026,6 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                 1.7,
             ));
         }
-        frame.emit_rings(&self.rings, 0.38, 0.32, 1.85);
         frame.emit_v3_mul(&self.particles, 0.42, 1.65);
     }
 

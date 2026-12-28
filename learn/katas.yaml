@@ -42,3 +42,5 @@ kata: 20-chain-detonation-bfs|developer|beginner|rustc_test|main.rs|bfs_chain_de
 hint: 20-chain-detonation-bfs|Maintain a visited Vec<bool> and BFS queue; enqueue unvisited bombs sharing a row or column within range.
 kata: 21-meteor-split-budget|developer|beginner|rustc_test|main.rs|caps_meteor_splits_by_tier_and_budget|Cap Meteor Splits by Tier and Budget|Return 2 child meteors only when tier > 1 and active + 2 stays within max_meteors.
 hint: 21-meteor-split-budget|Check tier > 1 && active.checked_add(2).is_some_and(|n| n <= max_meteors).
+kata: 22-silo-ammo-dispatch|developer|beginner|rustc_test|main.rs|picks_nearest_loaded_silo_with_low_index_tiebreak|Dispatch Nearest Loaded Silo|Return the index of the nearest loaded silo at x = [-6, 0, 6], breaking ties to lowest index.
+hint: 22-silo-ammo-dispatch|Skip count == 0 silos, compute i64 abs distance, and replace best only when dist < bd.

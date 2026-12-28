@@ -7,8 +7,7 @@ use crate::core::protocol::{
 };
 use crate::core::scene::{
     HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
-    MAT_ENERGY, MAT_LACQUER, ParticleDraw, SceneFrame, ShockRing, pack_header_flags, push_ring,
-    step_rings,
+    MAT_ENERGY, MAT_LACQUER, ParticleDraw, SceneFrame, pack_header_flags,
 };
 use crate::core::sim::{FlagshipGame, RunnerMutator, WorldPack};
 
@@ -132,7 +131,6 @@ pub struct RunnerGame<W: WorldPack> {
     pub obstacles: Vec<Obstacle>,
     pub pickups: Vec<Pickup>,
     pub sparks: Vec<(Vec3, Vec3, f32, [f32; 3])>,
-    pub rings: Vec<ShockRing>,
     scarf: [ScarfNode; 4],
 }
 
@@ -177,7 +175,6 @@ impl<W: WorldPack> RunnerGame<W> {
             obstacles: Vec::with_capacity(64),
             pickups: Vec::with_capacity(96),
             sparks: Vec::with_capacity(64),
-            rings: Vec::with_capacity(12),
             scarf,
         };
         while g.chunk_z > -110.0 {
@@ -330,10 +327,6 @@ impl<W: WorldPack> RunnerGame<W> {
         h
     }
 
-    fn ring(&mut self, pos: [f32; 3], rgb: [f32; 3]) {
-        push_ring(&mut self.rings, pos, rgb, 12, self.reduced_motion);
-    }
-
     fn emit_sparks(&mut self, origin: Vec3, rgb: [f32; 3], count: usize) {
         for _ in 0..count {
             let vx = (self.rng.next_f32() - 0.5) * 6.5;
@@ -380,7 +373,6 @@ impl<W: WorldPack> RunnerGame<W> {
                 [0.25, 0.88, 1.0],
                 12,
             );
-            self.ring([self.lane_x, self.player_y + 0.4, 0.0], [0.25, 0.88, 1.0]);
             audio.push(AudioCue::BoardOn as u8);
             self.obstacles.retain(|ob| ob.z < -8.0 || ob.z > 2.0);
             return;
@@ -389,7 +381,6 @@ impl<W: WorldPack> RunnerGame<W> {
             self.stumble_t = STUMBLE_PURSUE_S;
             self.drone_gap = 1.65;
             self.shake_t = 0.20;
-            self.ring([self.lane_x, self.player_y + 0.25, 0.0], [1.0, 0.62, 0.18]);
             self.caption = "Stumble detected. Pursuer drone closed distance.";
             audio.push(AudioCue::Stumble as u8);
             return;
@@ -397,7 +388,6 @@ impl<W: WorldPack> RunnerGame<W> {
         self.game_over = true;
         self.flash_t = 0.34;
         self.shake_t = 0.28;
-        self.ring([self.lane_x, self.player_y + 0.4, 0.0], [1.0, 0.22, 0.26]);
         self.caption = "Run stopped. Press R or Ignite to restart.";
         audio.push(AudioCue::Crash as u8);
     }
@@ -652,8 +642,6 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
         if rising & IN_BOARD != 0 && self.boards_left > 0 && self.board_t <= 0.0 {
             self.boards_left -= 1;
             self.board_t = BOARD_DURATION_S;
-            let v = self.world.runner_courier_visor();
-            self.ring([self.lane_x, self.player_y + 0.16, 0.0], v);
             audio.push(AudioCue::BoardOn as u8);
         }
 
@@ -808,10 +796,6 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                 [0.98, 0.76, 0.22],
                 6,
             );
-            self.ring(
-                [LANE_X[usize::from(self.lane)], 0.20, 0.0],
-                [0.98, 0.78, 0.22],
-            );
             audio.push(AudioCue::Pickup as u8);
             self.caption = "Switch junction locked. Rail boost engaged.";
         }
@@ -863,10 +847,6 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
             self.score += (collected as i64) * 25;
             if got_magnet {
                 self.magnet_t = MAGNET_DURATION_S;
-                self.ring(
-                    [LANE_X[usize::from(self.lane)], 0.20, 0.0],
-                    [0.22, 0.88, 1.0],
-                );
                 self.caption = "Mag-Field active. Attracting adjacent rail orbs.";
             }
             self.emit_sparks(
@@ -884,7 +864,6 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
             sp.2 -= dt_s;
         }
         self.sparks.retain(|sp| sp.2 > 0.0);
-        step_rings(&mut self.rings, dt_s, 0.42);
         self.step_scarf(dt_s);
     }
 
@@ -987,30 +966,20 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                     RunnerMutator::ShatterSkyway => ([0.18, 0.24, 0.32], [0.32, 0.88, 1.0]),
                 };
                 for sx in [-4.55f32, 4.55] {
-                    frame.mat_trs(
+                    frame.trs(
                         MeshId::BevelCube,
                         [sx, 2.6, z],
                         [0.34, 5.2, 0.38],
                         arch_col,
                         0.08,
-                        MAT_BRUSHED_STEEL,
                     );
                 }
-                frame.mat_trs(
+                frame.trs(
                     MeshId::BevelCube,
                     [0.0, 5.1, z],
                     [9.44, 0.32, 0.42],
-                    [0.10, 0.13, 0.20],
-                    0.06,
-                    MAT_CARBON,
-                );
-                frame.mat_trs(
-                    MeshId::BevelCube,
-                    [0.0, 4.88, z],
-                    [8.8, 0.10, 0.22],
                     trim_col,
-                    1.15,
-                    MAT_ENERGY,
+                    0.55,
                 );
             }
         }
@@ -1084,25 +1053,18 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                 }
                 ObstacleKind::GlassPanel => {
                     if !ob.triggered || ob.phase > 0.0 {
-                        if ob.triggered {
-                            frame.mat_trs(
-                                MeshId::BevelCube,
-                                [x, TRAIN_ROOF_Y - 0.14, ob.z],
-                                [2.1, 0.18, ob.len],
-                                [0.98, 0.42, 0.48],
-                                1.1,
-                                MAT_ENERGY,
-                            );
+                        let (col, em) = if ob.triggered {
+                            ([0.98, 0.42, 0.48], 1.1)
                         } else {
-                            frame.gem_trrs(
-                                MeshId::BevelCube,
-                                [x, TRAIN_ROOF_Y - 0.14, ob.z],
-                                [0.0; 3],
-                                [2.1, 0.18, ob.len],
-                                [0.28, 0.88, 1.0],
-                                0.92,
-                            );
-                        }
+                            ([0.28, 0.88, 1.0], 0.55)
+                        };
+                        frame.trs(
+                            MeshId::BevelCube,
+                            [x, TRAIN_ROOF_Y - 0.14, ob.z],
+                            [2.1, 0.18, ob.len],
+                            col,
+                            em,
+                        );
                     }
                 }
                 _ => {
@@ -1165,81 +1127,28 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                 continue;
             }
             let x = LANE_X[usize::from(pk.lane)];
-            let py = pk.y + (self.time_s * 3.8 + pk.z).sin() * 0.10;
-            if pk.y < 1.8 {
-                frame.instances.push(InstanceDraw::contact_shadow(
-                    [x, 0.018, pk.z],
-                    0.42,
-                    0.42,
-                    [0.14, 0.17, 0.22],
-                    0.56,
-                ));
-            }
-            match pk.kind {
-                PickupKind::Orb => {
-                    frame.gem_trrs(
-                        MeshId::CutDiamond,
-                        [x, py, pk.z],
-                        [self.time_s * 2.6, 0.2, 0.0],
-                        [0.58; 3],
-                        [1.0, 0.86, 0.24],
-                        0.96,
-                    );
-                }
-                PickupKind::Magnet => {
-                    frame.gem_trrs(
-                        MeshId::OctaGem,
-                        [x, py, pk.z],
-                        [self.time_s * 2.8, 0.0, 0.0],
-                        [0.76; 3],
-                        [0.22, 0.88, 1.0],
-                        1.10,
-                    );
-                    frame.mat_trrs(
-                        MeshId::Ring,
-                        [x, py, pk.z],
-                        [0.0, self.time_s * 3.0, 0.35],
-                        [0.68, 0.10, 0.68],
-                        [0.22, 0.88, 1.0],
-                        1.35,
-                        MAT_ENERGY,
-                    );
-                }
-            }
+            let (col, sc) = match pk.kind {
+                PickupKind::Orb => ([1.0, 0.86, 0.24], [0.72; 3]),
+                PickupKind::Magnet => ([0.22, 0.82, 1.0], [1.15; 3]),
+            };
+            frame.trrs(
+                MeshId::Orb,
+                [x, pk.y + (self.time_s * 3.8 + pk.z).sin() * 0.10, pk.z],
+                [self.time_s * 2.5, 0.0, 0.0],
+                sc,
+                col,
+                1.25,
+            );
         }
         self.push_courier(&mut frame.instances);
         let drone_y = 1.9 + (self.time_s * 4.5).sin() * 0.18;
-        frame.instances.push(InstanceDraw::contact_shadow(
-            [self.lane_x, 0.018, self.drone_gap],
-            0.56,
-            0.56,
-            [0.14, 0.17, 0.22],
-            0.62,
-        ));
-        frame.gem_trrs(
+        frame.trrs(
             MeshId::OctaGem,
             [self.lane_x, drone_y, self.drone_gap],
             [self.time_s * 3.2, 0.0, 0.0],
-            [0.72, 0.48, 0.72],
-            [1.0, 0.22, 0.26],
-            1.15,
-        );
-        frame.mat_trrs(
-            MeshId::Ring,
-            [self.lane_x, drone_y, self.drone_gap],
-            [-self.time_s * 5.0, 0.0, 0.0],
-            [0.88, 0.12, 0.88],
+            [0.72, 0.45, 0.72],
             [1.0, 0.24, 0.24],
-            1.45,
-            MAT_ENERGY,
-        );
-        frame.mat_trs(
-            MeshId::Orb,
-            [self.lane_x, drone_y, self.drone_gap - 0.36],
-            [0.22; 3],
-            [1.0, 0.86, 0.62],
-            2.0,
-            MAT_ENERGY,
+            1.6,
         );
         if self.board_t > 0.0 {
             frame.particles.push(ParticleDraw::ring(
@@ -1248,17 +1157,6 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                 visor,
                 1.35,
             ));
-            if !self.reduced_motion {
-                for side in [-0.24_f32, 0.24_f32] {
-                    frame.particles.push(ParticleDraw::streak(
-                        Vec3::new(self.lane_x + side, self.player_y + 0.10, 0.65),
-                        Vec3::new(0.0, 0.0, self.speed * 0.45),
-                        0.14,
-                        visor,
-                        1.85,
-                    ));
-                }
-            }
         }
         if !self.reduced_motion {
             let rain_col = match self.world.runner_mutator() {
@@ -1280,7 +1178,6 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                 ));
             }
         }
-        frame.emit_rings(&self.rings, 0.42, 0.35, 2.4);
         frame.emit_v3_mul(&self.sparks, 0.42, 1.8);
     }
 
