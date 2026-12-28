@@ -79,7 +79,8 @@ fn parse_cli_args(args: &[String]) -> Result<LspCommand, String> {
     }
     let mut profile_val = LspProfile::HostOsSlab;
     let mut depot_dir: Option<PathBuf> = None;
-    let mut use_worker = std::env::var("SRX_LSP_WORKER").ok().as_deref() == Some("1");
+    let mut use_worker = cfg!(not(feature = "in-process-oracle"))
+        || std::env::var("SRX_LSP_WORKER").ok().as_deref() == Some("1");
     let mut seen_profile = false;
     let mut seen_depot = false;
     let mut seen_worker = false;
@@ -235,12 +236,13 @@ mod tests {
     fn rejects_empty_depot_and_preserves_single_prefix_strip() {
         assert!(parse_cli_args(&args(&["--depot", ""])).is_err());
         assert!(parse_cli_args(&args(&["--depot="])).is_err());
+        let default_worker = cfg!(not(feature = "in-process-oracle"));
         assert_eq!(
             parse_cli_args(&args(&["--depot=--depot=dir"])),
             Ok(LspCommand::Serve {
                 profile: LspProfile::HostOsSlab,
                 depot_dir: Some(PathBuf::from("--depot=dir")),
-                use_worker: false,
+                use_worker: default_worker,
             })
         );
         assert_eq!(
@@ -248,7 +250,7 @@ mod tests {
             Ok(LspCommand::Serve {
                 profile: LspProfile::McuStaticVault,
                 depot_dir: Some(PathBuf::from("/tmp/depot")),
-                use_worker: false,
+                use_worker: default_worker,
             })
         );
         assert_eq!(

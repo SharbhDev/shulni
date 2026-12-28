@@ -81,10 +81,18 @@ jobs:
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Run clippy (sn-lsp without in-process-oracle)
+        run: cargo clippy -p sn-lsp --no-default-features --lib --bin sn-lsp --test worker_supervisor -- -D warnings
+
       - name: Run tests (debug)
         env:
           SRX_SN_STAGE2_RECEIPT_PATH: ${{ github.workspace }}/target/bootstrap-${{ runner.os }}.txt
         run: cargo test --workspace
+
+      - name: Run tests (sn-lsp without in-process-oracle)
+        run: |
+          cargo build -p srx-sn --bin srx-sn
+          cargo test -p sn-lsp --no-default-features --lib --bin sn-lsp --test worker_supervisor
 
       - name: Upload Stage 2 bootstrap receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

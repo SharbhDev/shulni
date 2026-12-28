@@ -1,7 +1,12 @@
 //! `sn-lsp` — zero-dependency pure-Rust Language Server Protocol (`LSP 3.17`) server
 //! for Shulni (`.sn`) backed directly by `srx-sn`.
 
+#[cfg(feature = "in-process-oracle")]
 pub mod analysis;
+#[cfg(not(feature = "in-process-oracle"))]
+#[path = "analysis_worker.rs"]
+pub mod analysis;
+pub mod doc_text;
 pub mod guide_local;
 pub mod json;
 pub mod manifest_local;

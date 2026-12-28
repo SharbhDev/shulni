@@ -8,8 +8,12 @@ repository.workspace = true
 authors.workspace = true
 description = "Zero-dependency pure-Rust Language Server Protocol (LSP) server for Shulni (.sn)."
 
+[features]
+default = ["in-process-oracle"]
+in-process-oracle = ["dep:srx-sn"]
+
 [dependencies]
-srx-sn = { path = "../srx-sn", version = "0.0.1" }
+srx-sn = { path = "../srx-sn", version = "0.0.1", optional = true }
 
 [lints]
 workspace = true
