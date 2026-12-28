@@ -286,7 +286,7 @@ pub fn emit_theme_css(theme: &ShulniTheme) -> String {
     out.push_str("@media (prefers-color-scheme: light) {\n");
     emit_mode_vars(
         &mut out,
-        "  :root:has(#sn-mode-auto:checked), :root:not(:has(.theme-radio))",
+        "  :root:has(#sn-mode-auto:checked), :root:not(:has(#sn-mode-dark:checked)):not(:has(#sn-mode-light:checked))",
         &theme.light,
         true,
     );

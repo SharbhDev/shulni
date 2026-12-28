@@ -1362,12 +1362,13 @@ fn minimal_opencode_default_f2_and_density_modes_on_shulni_site() -> Result<(), 
         );
         assert!(index.contains("type=\"application/ld+json\""));
         let css = fs::read_to_string(out.join("assets/site.css")).map_err(|e| e.to_string())?;
+        assert!(!css.contains(":root:not(:has(.theme-radio))"));
         assert!(css.contains(":root:has(#density-compact:checked)"));
         assert!(css.contains(":root:has(#density-comfortable:checked)"));
         assert!(css.contains("--sn-pad-card"));
         assert!(css.contains("--sn-pad-card-sm"));
-        assert!(css.contains("--sn-sp-1: 0.25rem"));
-        assert!(css.contains("--sn-sp-5: 1.5rem"));
+        assert!(css.contains("--sn-sp-1: 0.15rem"));
+        assert!(css.contains("--sn-sp-5: 0.8rem"));
         assert!(css.contains("--nx-pad-card: var(--sn-pad-card)"));
         assert!(css.contains(".section-head + *"));
         assert!(css.contains("--sn-r-ctrl: 10px"));
