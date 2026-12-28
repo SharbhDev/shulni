@@ -1,14 +1,20 @@
 //! `sn-verify` CLI — Verify Lane V1 static checker and Verify Lane V2 `cvc5` / `emit-smt2`.
 
+#[cfg(any(test, feature = "in-process-oracle"))]
+use sn_verify::read_regular_sn_file;
 use sn_verify::scrub::scrub_secret_text;
+use sn_verify::{DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, VerifyLane};
+#[cfg(feature = "in-process-oracle")]
 use sn_verify::{
-    DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, SoundnessConfig, VerifyConfig, VerifyLane,
-    emit_package_smt2, emit_source_smt2, read_regular_sn_file, run_differential_soundness,
+    SoundnessConfig, VerifyConfig, emit_package_smt2, emit_source_smt2, run_differential_soundness,
     soundness, to_sarif_multi, verify_package, verify_source, write_smt2_report,
 };
 use std::env;
+#[cfg(feature = "in-process-oracle")]
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+#[cfg(feature = "in-process-oracle")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn parse_lane(raw: &str) -> Option<VerifyLane> {
@@ -419,11 +425,80 @@ fn run_args(args: &[String]) -> u8 {
         return 2;
     }
 
-    let soundness_count = soundness_count_opt.unwrap_or(500);
-    let solver_samples = solver_samples_opt.unwrap_or(2);
-    let lane = lane_opt.unwrap_or(VerifyLane::V1);
-    let rlimit = rlimit_opt.unwrap_or(DEFAULT_RLIMIT);
-    let timeout_ms = timeout_ms_opt.unwrap_or(DEFAULT_TIMEOUT_MS);
+    let opts = CliOptions {
+        targets,
+        out_dir,
+        json,
+        sarif,
+        summary,
+        all,
+        strict_no_trap,
+        no_solver,
+        soundness_count: soundness_count_opt.unwrap_or(500),
+        solver_samples: solver_samples_opt.unwrap_or(2),
+        cache_dir,
+        lane: lane_opt.unwrap_or(VerifyLane::V1),
+        cvc5_path,
+        rlimit: rlimit_opt.unwrap_or(DEFAULT_RLIMIT),
+        timeout_ms: timeout_ms_opt.unwrap_or(DEFAULT_TIMEOUT_MS),
+    };
+    dispatch_cli(cmd, opts)
+}
+
+#[cfg_attr(not(feature = "in-process-oracle"), allow(dead_code))]
+struct CliOptions {
+    targets: Vec<PathBuf>,
+    out_dir: Option<PathBuf>,
+    json: bool,
+    sarif: bool,
+    summary: bool,
+    all: bool,
+    strict_no_trap: bool,
+    no_solver: bool,
+    soundness_count: usize,
+    solver_samples: usize,
+    cache_dir: Option<PathBuf>,
+    lane: VerifyLane,
+    cvc5_path: Option<PathBuf>,
+    rlimit: u64,
+    timeout_ms: u64,
+}
+
+#[cfg(not(feature = "in-process-oracle"))]
+fn dispatch_cli(cmd: &str, opts: CliOptions) -> u8 {
+    if cmd == "soundness" && !opts.targets.is_empty() {
+        eprint_error("soundness does not accept positional input paths");
+        return 2;
+    }
+    if cmd != "soundness" && opts.targets.is_empty() {
+        eprint_error("missing input path");
+        return 2;
+    }
+    eprint_error(
+        "in-process Rust oracle disabled; build with --features in-process-oracle or run with SRX_BACKEND_SN_VERIFY=sn",
+    );
+    2
+}
+
+#[cfg(feature = "in-process-oracle")]
+fn dispatch_cli(cmd: &str, opts: CliOptions) -> u8 {
+    let CliOptions {
+        targets,
+        out_dir,
+        json,
+        sarif,
+        summary,
+        all,
+        strict_no_trap,
+        no_solver,
+        soundness_count,
+        solver_samples,
+        cache_dir,
+        lane,
+        cvc5_path,
+        rlimit,
+        timeout_ms,
+    } = opts;
 
     if cmd == "soundness" {
         if !targets.is_empty() {
@@ -610,6 +685,7 @@ fn run_args(args: &[String]) -> u8 {
     if any_failed { 1 } else { 0 }
 }
 
+#[cfg(feature = "in-process-oracle")]
 fn run_check(path: &Path, config: &VerifyConfig) -> Result<sn_verify::ModuleVerifyReport, String> {
     let src = read_regular_sn_file(path)?;
     let label = path.display().to_string();
@@ -745,5 +821,13 @@ mod tests {
             clean,
             "[REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12]"
         );
+    }
+
+    #[cfg(not(feature = "in-process-oracle"))]
+    #[test]
+    fn thin_runner_fails_closed_without_in_process_oracle() {
+        let mk = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(run_args(&mk(&["check", "a.sn"])), 2);
+        assert_eq!(run_args(&mk(&["soundness"])), 2);
     }
 }

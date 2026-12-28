@@ -12,8 +12,12 @@ authors = ["Sarvex ☠ Jatasra <sarvex.jatasra@gmail.com>"]
 description = "Isolated Verify Lane V1 pure-Rust interval and difference-bound static prover for Shulni."
 publish = false
 
+[features]
+default = ["in-process-oracle"]
+in-process-oracle = ["dep:srx-sn"]
+
 [dependencies]
-srx-sn = { path = "../srx-sn", version = "0.0.1" }
+srx-sn = { path = "../srx-sn", version = "0.0.1", optional = true }
 
 [lints.rust]
 unsafe_code = "forbid"

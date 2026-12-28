@@ -2,27 +2,35 @@
 //!
 //! Zero external crates, `#![forbid(unsafe_code)]`, zero proof-guided C11 trap elision.
 
+#[cfg(feature = "in-process-oracle")]
 pub mod analyzer;
 pub mod cache;
 pub mod cvc5;
+#[cfg(feature = "in-process-oracle")]
 pub mod domain;
+#[cfg(feature = "in-process-oracle")]
 pub mod falsify;
 pub mod report;
 pub mod scrub;
 pub mod sha256;
+#[cfg(feature = "in-process-oracle")]
 pub mod smt2;
+#[cfg(feature = "in-process-oracle")]
 pub mod soundness;
+pub mod types;
 
-pub use analyzer::{FnAnalysis, ObligationKind, ObligationReport, ObligationStatus, VerifyVerdict};
 pub use cvc5::{
     DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, MAX_RLIMIT, MAX_TIMEOUT_MS, SolverAnswer, clamp_timeout_ms,
 };
 pub use report::{VerifySummary, to_sarif, to_sarif_multi};
+#[cfg(feature = "in-process-oracle")]
 pub use smt2::{
     Smt2EmitReport, Smt2Obligation, emit_module_smt2, emit_package_smt2, emit_source_smt2,
     write_smt2_report,
 };
+#[cfg(feature = "in-process-oracle")]
 pub use soundness::{SoundnessConfig, SoundnessReport, run_differential_soundness};
+pub use types::{FnAnalysis, ObligationKind, ObligationReport, ObligationStatus, VerifyVerdict};
 
 /// Maximum `.sn` source file byte size accepted by [`read_regular_sn_file`] (`4 MiB`).
 pub const MAX_SN_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -132,11 +140,16 @@ pub(crate) const fn unix_o_nonblock() -> i32 {
 }
 
 use crate::scrub::scrub_secret_text;
+#[cfg(feature = "in-process-oracle")]
 use srx_sn::frontend::Diagnostic;
+#[cfg(feature = "in-process-oracle")]
 use srx_sn::ir::{ModuleIr, TargetProfile};
 use std::fs::{self, OpenOptions};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(feature = "in-process-oracle")]
+use std::path::PathBuf;
+#[cfg(feature = "in-process-oracle")]
 use std::time::Instant;
 
 fn is_system_root_symlink(path: &Path) -> bool {
@@ -268,6 +281,7 @@ impl VerifyLane {
 }
 
 /// Configuration for `Verify Lane V1` and `Verify Lane V2` runs.
+#[cfg(feature = "in-process-oracle")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifyConfig {
     pub cache_dir: Option<PathBuf>,
@@ -279,6 +293,7 @@ pub struct VerifyConfig {
     pub timeout_ms: u64,
 }
 
+#[cfg(feature = "in-process-oracle")]
 impl Default for VerifyConfig {
     fn default() -> Self {
         Self {
@@ -393,6 +408,7 @@ impl ModuleVerifyReport {
 }
 
 /// Verifies a single `.sn` source buffer.
+#[cfg(feature = "in-process-oracle")]
 pub fn verify_source(
     file: &str,
     src: &str,
@@ -403,6 +419,7 @@ pub fn verify_source(
 }
 
 /// Verifies a `sn.toml` package.
+#[cfg(feature = "in-process-oracle")]
 pub fn verify_package(
     manifest_path: &Path,
     config: &VerifyConfig,
@@ -411,6 +428,7 @@ pub fn verify_package(
     Ok(verify_module_ir(&module, config))
 }
 
+#[cfg(feature = "in-process-oracle")]
 fn parse_cached_verdict(s: &str) -> VerifyVerdict {
     match s {
         "proved" => VerifyVerdict::Proved,
@@ -422,6 +440,7 @@ fn parse_cached_verdict(s: &str) -> VerifyVerdict {
 }
 
 /// Verifies every function in an already lowered [`ModuleIr`].
+#[cfg(feature = "in-process-oracle")]
 pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerifyReport {
     let eff_rlimit = cvc5::clamp_rlimit(config.rlimit);
     let cvc5_bin = config
@@ -643,6 +662,7 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
     }
 }
 
+#[cfg(feature = "in-process-oracle")]
 fn elapsed_ms(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }

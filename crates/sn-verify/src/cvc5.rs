@@ -4,15 +4,20 @@
 //! bounded `--rlimit` and wall-clock timeouts, a `64 KiB` stdout cap, `K-INV-12`
 //! hygiene scrubbing, and concrete `falsify.rs` model replay.
 
-use crate::analyzer::{
-    FnAnalysis, ObligationKind, ObligationReport, ObligationStatus, VerifyVerdict,
-    eval_module_consts,
-};
+#[cfg(feature = "in-process-oracle")]
+use crate::analyzer::eval_module_consts;
+#[cfg(feature = "in-process-oracle")]
 use crate::falsify;
 use crate::scrub::scrub_secret_text;
+#[cfg(feature = "in-process-oracle")]
 use crate::smt2::{emit_function_smt2, emit_requires_sat_smt2};
+#[cfg(feature = "in-process-oracle")]
+use crate::types::{FnAnalysis, ObligationKind, ObligationReport, ObligationStatus, VerifyVerdict};
+#[cfg(feature = "in-process-oracle")]
 use srx_sn::ir::{ContractKind, FnIr, ModuleIr};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(feature = "in-process-oracle")]
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -359,6 +364,7 @@ fn parse_model_value_depth(tokens: &[String], start: usize, depth: usize) -> Opt
 }
 
 /// Result of refining `Verify Lane V1` obligations with `Verify Lane V2`.
+#[cfg(feature = "in-process-oracle")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct V2RefineOutcome {
     pub analysis: FnAnalysis,
@@ -369,6 +375,7 @@ pub struct V2RefineOutcome {
 ///
 /// An obligation upgrades to `Proved` only when every emitted path query returns `Unsat`.
 /// An obligation upgrades to `Refuted` only when concrete `falsify::replay_smt_model` reproduces it.
+#[cfg(feature = "in-process-oracle")]
 pub fn refine_function_with_v2(
     module: &ModuleIr,
     func: &FnIr,
@@ -384,6 +391,7 @@ pub fn refine_function_with_v2(
 ///
 /// Returns `cacheable: false` if any solver query timed out or failed to launch,
 /// or if the resulting verdict is [`VerifyVerdict::Unavailable`].
+#[cfg(feature = "in-process-oracle")]
 pub fn refine_function_with_v2_outcome(
     module: &ModuleIr,
     func: &FnIr,
