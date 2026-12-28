@@ -5708,8 +5708,18 @@ pub fn check_tag(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool ! {} {
         "srx_sn_ct_eq",
     ];
     for line in syms.lines() {
-        let Some(raw_sym) = line.split_whitespace().last() else {
-            continue;
+        let raw_sym = if let Some((_, rhs)) = line.split_once('|') {
+            let tok = rhs.split_whitespace().next().unwrap_or("");
+            if let Some(mangled) = tok.strip_prefix('?') {
+                mangled.split('@').next().unwrap_or(mangled)
+            } else {
+                tok
+            }
+        } else {
+            let Some(tok) = line.split_whitespace().last() else {
+                continue;
+            };
+            tok
         };
         let norm = raw_sym.strip_prefix('_').unwrap_or(raw_sym);
         if norm.starts_with("sn_") || norm.starts_with("srx_sn_") {
@@ -8282,11 +8292,18 @@ pub fn rem_i(a: I64, b: I64) -> I64 ! {} { a % b }
          static jmp_buf g_jmp;\n\
          static volatile uint32_t g_fw = 0u;\n\
          static volatile uint32_t g_sid = 0u;\n\
+         #ifdef __cplusplus\n\
+         extern \"C\"\n\
+         #endif\n\
          void sn_platform_trap(uint32_t fault_kind_word, uint32_t site_id) {\n\
              g_fw = fault_kind_word;\n\
              g_sid = site_id;\n\
              longjmp(g_jmp, 1);\n\
          }\n\
+         #ifdef _MSC_VER\n\
+         #pragma warning(push)\n\
+         #pragma warning(disable: 4611)\n\
+         #endif\n\
          int main(void) {\n\
              int64_t imin = (-9223372036854775807LL - 1LL);\n\
              if (setjmp(g_jmp) == 0) { (void)sn_div_i(10, 0); return 1; }\n\
@@ -8301,7 +8318,10 @@ pub fn rem_i(a: I64, b: I64) -> I64 ! {} { a % b }
              if ((g_fw & 0xFFu) != 5u) return 8;\n\
              printf(\"%08X %08X %08X %08X\\n\", fw_dz, sid_dz, fw_do, sid_do);\n\
              return 0;\n\
-         }\n",
+         }\n\
+         #ifdef _MSC_VER\n\
+         #pragma warning(pop)\n\
+         #endif\n",
     )
     .map_err(|e| e.to_string())?;
     let hook_bin = out_dir.join(format!("hook_driver{}", std::env::consts::EXE_SUFFIX));
@@ -8315,7 +8335,8 @@ pub fn rem_i(a: I64, b: I64) -> I64 ! {} { a % b }
     let hc = hcmd.output().map_err(|e| e.to_string())?;
     assert!(
         hc.status.success(),
-        "hook driver compile failed: {}",
+        "hook driver compile failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&hc.stdout),
         String::from_utf8_lossy(&hc.stderr)
     );
     let hr = Command::new(&hook_bin)
@@ -10128,6 +10149,34 @@ fn rfc_p1_manifest_dups_containment_and_cap_ceilings() -> Result<(), String> {
     Ok(())
 }
 
+fn c_compiler_for_base(base_tc: &srx_sn::cc_driver::CcToolchain) -> String {
+    let lower = base_tc.bin.to_ascii_lowercase();
+    if base_tc.driver == srx_sn::cc_driver::CcDriver::GnuClang && lower.contains("++") {
+        let paired = if lower.contains("clang++") {
+            Some(base_tc.bin.replacen("clang++", "clang", 1))
+        } else if lower.contains("g++") {
+            Some(base_tc.bin.replacen("g++", "gcc", 1))
+        } else {
+            None
+        };
+        if let Some(cand) = paired
+            && srx_sn::cc_driver::find_in_path(&cand).is_some()
+        {
+            return cand;
+        }
+        if lower.contains("clang") && srx_sn::cc_driver::find_in_path("clang").is_some() {
+            return "clang".to_owned();
+        }
+        if lower.contains("g++") && srx_sn::cc_driver::find_in_path("gcc").is_some() {
+            return "gcc".to_owned();
+        }
+        if srx_sn::cc_driver::find_in_path("cc").is_some() {
+            return "cc".to_owned();
+        }
+    }
+    base_tc.bin.clone()
+}
+
 #[test]
 fn cuj1_c11_and_c23_keyword_collision_emits_and_compiles() -> Result<(), String> {
     let src = "\
@@ -10193,21 +10242,7 @@ pub fn run_kw(x: U32) -> U32 ! {} {
     )
     .map_err(|e| e.to_string())?;
     let base_tc = C11Toolchain::detect().inner;
-    let c_cc_bin = if base_tc.driver == srx_sn::cc_driver::CcDriver::GnuClang
-        && base_tc.bin.to_ascii_lowercase().ends_with("++")
-    {
-        if base_tc.bin.contains("clang") && srx_sn::cc_driver::find_in_path("clang").is_some() {
-            "clang".to_owned()
-        } else if base_tc.bin.contains("g++") && srx_sn::cc_driver::find_in_path("gcc").is_some() {
-            "gcc".to_owned()
-        } else if srx_sn::cc_driver::find_in_path("cc").is_some() {
-            "cc".to_owned()
-        } else {
-            base_tc.bin.clone()
-        }
-    } else {
-        base_tc.bin.clone()
-    };
+    let c_cc_bin = c_compiler_for_base(&base_tc);
     let c_file = out_dir.join("kw_cuj1.c");
 
     // Always verify under C11.
@@ -10385,12 +10420,13 @@ int main(void) { return sn_run_cpp_kw(0u) == 36u ? 0 : 1; }
     .map_err(|e| e.to_string())?;
 
     let base_tc = C11Toolchain::detect().inner;
+    let c_cc_bin = c_compiler_for_base(&base_tc);
     for (std_sel, cc_override) in [
         (srx_sn::cc_driver::CStd::C11, None),
         (srx_sn::cc_driver::CStd::C23, None),
         (
             srx_sn::cc_driver::CStd::Cpp23,
-            if cfg!(windows) {
+            if cfg!(windows) || base_tc.c_std == srx_sn::cc_driver::CStd::Cpp23 {
                 Some(base_tc.bin.as_str())
             } else {
                 srx_sn::cc_driver::find_in_path("clang++")
@@ -10404,19 +10440,8 @@ int main(void) { return sn_run_cpp_kw(0u) == 36u ? 0 : 1; }
         {
             continue;
         }
-        let cc_bin = if std_sel != srx_sn::cc_driver::CStd::Cpp23
-            && base_tc.driver == srx_sn::cc_driver::CcDriver::GnuClang
-            && base_tc.bin.to_ascii_lowercase().ends_with("++")
-        {
-            if base_tc.bin.contains("clang") && srx_sn::cc_driver::find_in_path("clang").is_some() {
-                "clang"
-            } else if base_tc.bin.contains("g++")
-                && srx_sn::cc_driver::find_in_path("gcc").is_some()
-            {
-                "gcc"
-            } else {
-                "cc"
-            }
+        let cc_bin = if std_sel != srx_sn::cc_driver::CStd::Cpp23 {
+            c_cc_bin.as_str()
         } else {
             cc_override.unwrap_or(base_tc.bin.as_str())
         };
