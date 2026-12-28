@@ -322,7 +322,7 @@ pub const SUBCOMMANDS: &[SubcommandSpec] = &[
         name: "frontier-encode",
         anchor: "srx-sn-frontier-encode",
         maturity: "shipped",
-        flags: &["--out"],
+        flags: &["--json", "--out"],
         summary: "Encode a SyncFrontierWaterline TOML file into Base45 QR frames.",
     },
     SubcommandSpec {

@@ -17,7 +17,7 @@ cmd: srx-sn|fix|srx-sn-fix|shipped|--dry-run,--json|Apply mechanical fixes to on
 cmd: srx-sn|fix-plan|srx-sn-fix-plan|shipped|--json|Print an ordered mechanical fix plan for one .sn module.
 cmd: srx-sn|fmt|srx-sn-fmt|shipped|--check|Format one or more .sn source files or verify canonical formatting.
 cmd: srx-sn|frontier-decode|srx-sn-frontier-decode|shipped|--json,--out|Decode Base45 QR frames into a validated SyncFrontierWaterline TOML file.
-cmd: srx-sn|frontier-encode|srx-sn-frontier-encode|shipped|--out|Encode a SyncFrontierWaterline TOML file into Base45 QR frames.
+cmd: srx-sn|frontier-encode|srx-sn-frontier-encode|shipped|--json,--out|Encode a SyncFrontierWaterline TOML file into Base45 QR frames.
 cmd: srx-sn|grammar-ebnf|srx-sn-grammar-ebnf|shipped|--gbnf|Export the live llguidance Lark EBNF or GBNF grammar.
 cmd: srx-sn|graph|srx-sn-graph|shipped|--json|Print the function call graph and SCC summary for one module.
 cmd: srx-sn|guide|srx-sn-guide|shipped|--json|Print the token-budgeted Shulni language guide for agents.

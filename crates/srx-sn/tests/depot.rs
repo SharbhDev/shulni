@@ -1108,6 +1108,56 @@ fn cli_frontier_encode_and_decode_roundtrip_and_reject_tampered() -> Result<(), 
     let decoded = fs::read_to_string(&decoded_toml).map_err(|e| e.to_string())?;
     assert_eq!(decoded, waterline_toml);
 
+    // frontier-encode --json outputs deterministic summary metadata and frames while keeping SIG:UNVERIFIED fail-closed.
+    let enc_json = Command::new(bin)
+        .args(["frontier-encode", &in_toml.display().to_string(), "--json"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        enc_json.status.success(),
+        "frontier-encode --json failed: {}",
+        String::from_utf8_lossy(&enc_json.stderr)
+    );
+    let enc_json_stdout = String::from_utf8_lossy(&enc_json.stdout);
+    assert!(enc_json_stdout.contains("\"workspace_id\":\"ws-airgap-24\""));
+    assert!(enc_json_stdout.contains("\"frame_count\":3"));
+    assert!(enc_json_stdout.contains("\"signed\":true"));
+    assert!(enc_json_stdout.contains(
+        "\"summary_line\":\"[QR:3/3 SIG:UNVERIFIED AIRGAP] ws-airgap-24 @ aaaaaaaaaaaa\""
+    ));
+    assert!(enc_json_stdout.contains("\"frames\":[\"SRX-FRONTIER-V1:1/3:"));
+    assert!(enc_json_stdout.contains("\"SRX-FRONTIER-V1:3/3:"));
+
+    let enc_json_file = dir.join("frames.json");
+    let enc_json_out = Command::new(bin)
+        .args([
+            "frontier-encode",
+            &in_toml.display().to_string(),
+            "--json",
+            "--out",
+            &enc_json_file.display().to_string(),
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        enc_json_out.status.success(),
+        "frontier-encode --json --out failed: {}",
+        String::from_utf8_lossy(&enc_json_out.stderr)
+    );
+    let enc_json_disk = fs::read_to_string(&enc_json_file).map_err(|e| e.to_string())?;
+    assert_eq!(enc_json_disk, enc_json_stdout);
+
+    let enc_dup_json = Command::new(bin)
+        .args([
+            "frontier-encode",
+            &in_toml.display().to_string(),
+            "--json",
+            "--json",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(enc_dup_json.status.code(), Some(3));
+
     // --json outputs deterministic summary metadata while keeping SIG:UNVERIFIED fail-closed.
     let dec_json = Command::new(bin)
         .args([
