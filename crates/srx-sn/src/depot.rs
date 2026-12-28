@@ -610,6 +610,43 @@ pub fn select_padding_bucket(payload_len: usize) -> Result<usize, DepotPolicyErr
     Err(DepotPolicyError::InvalidPayloadSize(payload_len))
 }
 
+/// Prefixes `plain` with its `u32` LE length and zero-pads to the smallest canonical bucket.
+pub fn pad_proximity_envelope(plain: &[u8]) -> Result<Vec<u8>, DepotPolicyError> {
+    let bucket = select_padding_bucket(plain.len())?;
+    let len_u32 = u32::try_from(plain.len())
+        .map_err(|_| DepotPolicyError::InvalidPayloadSize(plain.len()))?;
+    let mut out = vec![0u8; bucket];
+    out[0..SN_PROXIMITY_LEN_PREFIX_BYTES].copy_from_slice(&len_u32.to_le_bytes());
+    out[SN_PROXIMITY_LEN_PREFIX_BYTES..SN_PROXIMITY_LEN_PREFIX_BYTES + plain.len()]
+        .copy_from_slice(plain);
+    Ok(out)
+}
+
+/// Validates canonical minimal bucket sizing and zero tail padding, returning the inner bytes.
+pub fn unpad_proximity_envelope(padded: &[u8]) -> Result<Vec<u8>, DepotPolicyError> {
+    if !SN_PROXIMITY_PAD_BUCKETS.contains(&padded.len()) {
+        return Err(DepotPolicyError::InvalidPayloadSize(padded.len()));
+    }
+    let inner_len = u32::from_le_bytes([padded[0], padded[1], padded[2], padded[3]]) as usize;
+    let end = inner_len
+        .checked_add(SN_PROXIMITY_LEN_PREFIX_BYTES)
+        .ok_or(DepotPolicyError::InvalidPayloadSize(inner_len))?;
+    if inner_len == 0 || end > padded.len() {
+        return Err(DepotPolicyError::InvalidPayloadSize(inner_len));
+    }
+    if select_padding_bucket(inner_len)? != padded.len() {
+        return Err(DepotPolicyError::InvalidGattContract(
+            "non-minimal proximity padding bucket".to_owned(),
+        ));
+    }
+    if padded[end..].iter().fold(0u8, |acc, &b| acc | b) != 0 {
+        return Err(DepotPolicyError::InvalidGattContract(
+            "non-zero trailing proximity padding byte".to_owned(),
+        ));
+    }
+    Ok(padded[SN_PROXIMITY_LEN_PREFIX_BYTES..end].to_vec())
+}
+
 fn parse_manifest_sha256_line(line: &str) -> Option<Result<String, DepotPolicyError>> {
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') {

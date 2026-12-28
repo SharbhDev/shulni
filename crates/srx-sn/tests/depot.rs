@@ -9,8 +9,8 @@ use srx_sn::depot::{
     SN_PROXIMITY_LEN_PREFIX_BYTES, SN_PROXIMITY_PAD_BUCKETS, SnBleGattContract,
     SnDeliveryTombstoneContract, SnDtnPriorityPool, SnL2capCocContract, UNPINNED_DIGEST_SENTINEL,
     classify_dtn_priority_pool, classify_offline_artifact, is_valid_pinned_sha256,
-    parse_c11_toolchain_pins, sanitize_lane_b_diff, select_padding_bucket,
-    validate_change_bundle_id, validate_delivery_tombstone_contract,
+    pad_proximity_envelope, parse_c11_toolchain_pins, sanitize_lane_b_diff, select_padding_bucket,
+    unpad_proximity_envelope, validate_change_bundle_id, validate_delivery_tombstone_contract,
     validate_optical_frontier_qr_frame, validate_rp2350_offline_image,
     validate_xwing_rp2350_vault_budget, verify_g8_reproducible_pair,
     verify_shulni_depot_manifest_pins, verify_tier1_c11_crypto_exclusion,
@@ -681,4 +681,60 @@ fn validates_l2cap_coc_contract_and_change_bundle_id() {
             Err(DepotPolicyError::InvalidGattContract(_))
         ));
     }
+}
+
+#[test]
+fn pads_and_unpads_proximity_envelopes_matching_sn_sys_buckets() {
+    for (plain_len, expected_bucket) in [
+        (1usize, 512usize),
+        (508, 512),
+        (509, 1_024),
+        (4_092, 4_096),
+        (4_093, 16_384),
+    ] {
+        let plain: Vec<u8> = (0..plain_len).map(|i| (i % 251) as u8).collect();
+        let padded = pad_proximity_envelope(&plain);
+        let Ok(padded) = padded else {
+            panic!("expected pad success for len={plain_len}");
+        };
+        assert_eq!(padded.len(), expected_bucket);
+        assert_eq!(&padded[..4], &(plain_len as u32).to_le_bytes());
+        assert_eq!(unpad_proximity_envelope(&padded), Ok(plain));
+    }
+
+    assert!(matches!(
+        pad_proximity_envelope(b""),
+        Err(DepotPolicyError::InvalidPayloadSize(0))
+    ));
+    let oversize = vec![1u8; SN_PROXIMITY_HARD_BYTES - 3];
+    assert!(matches!(
+        pad_proximity_envelope(&oversize),
+        Err(DepotPolicyError::InvalidPayloadSize(_))
+    ));
+    assert!(matches!(
+        unpad_proximity_envelope(&vec![0u8; 513]),
+        Err(DepotPolicyError::InvalidPayloadSize(513))
+    ));
+    assert!(matches!(
+        unpad_proximity_envelope(&vec![0u8; 512]),
+        Err(DepotPolicyError::InvalidPayloadSize(0))
+    ));
+
+    let mut non_minimal = vec![0u8; 1_024];
+    non_minimal[0..4].copy_from_slice(&5u32.to_le_bytes());
+    non_minimal[4..9].copy_from_slice(b"hello");
+    assert!(matches!(
+        unpad_proximity_envelope(&non_minimal),
+        Err(DepotPolicyError::InvalidGattContract(_))
+    ));
+
+    let mut dirty_pad = match pad_proximity_envelope(b"hello") {
+        Ok(buf) => buf,
+        Err(err) => panic!("pad failed: {err:?}"),
+    };
+    dirty_pad[511] = 0xAA;
+    assert!(matches!(
+        unpad_proximity_envelope(&dirty_pad),
+        Err(DepotPolicyError::InvalidGattContract(_))
+    ));
 }
