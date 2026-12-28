@@ -1,0 +1,5 @@
+### Fixed
+
+* Harden `crates/sn-xtask/src/release.rs` with symlink-ancestor checks, TOCTOU identity checks, bounded atomic temp-file writes with `0o600` mode, tar/zip non-regular and symlink entry rejection, filename/version/triple bounds and reserved-name checks, full CycloneDX `1.6` version escaping, strict `SHARBH_PUBLISHED_AT` and `SHARBH_SIGNING_KEY` env handling, and DSSE SLSA v1.0 `predicateType` and SBOM subject digest binding.
+* Harden `crates/sn-xtask/src/flow.rs` and `crates/sn-xtask/src/changelog.rs` by reusing shared `crate::is_control_or_invisible` / `crate::is_invisible_or_bidi` checks, verifying non-symlink ancestor directories for `SRX_FLOW_BIN` and `CHANGELOG.d`, rejecting leading-zero SemVer tokens, and checking `repo_root` before forwarding `--repo`.
+* Harden `crates/sn-xtask/src/bench_devloop.rs` with ANSI/C1 escape stripping and `K-INV-12` secret scrubbing in `truncate_and_sanitize`, non-finite timing guards to prevent `NaN`/`inf` JSON, `MAX_DEVLOOP_ARG_BYTES` and leading-dash path validation, non-UTF-8 `SRX_BENCH_FTLC_BIN` rejection, and symlink-ancestor checks in `validate_ftlc_bin`.

@@ -56,15 +56,19 @@ const VALUE_FLAGS: &[&str] = &[
 ];
 
 fn is_unsafe_control_or_bidi(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{2069}'
-                | '\u{FEFF}'
-                | '\u{E0000}'..='\u{E007F}'
-        )
+    crate::is_control_or_invisible(c)
+}
+
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 fn has_unsafe_path_chars(path: &Path) -> bool {
@@ -98,6 +102,22 @@ fn sanitize_terminal_snippet(raw: &str, max_chars: usize) -> String {
 }
 
 fn is_executable_file(path: &Path) -> bool {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        for ancestor in parent.ancestors() {
+            if ancestor.as_os_str().is_empty()
+                || ancestor.parent().is_none()
+                || is_system_root_symlink(ancestor)
+            {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(ancestor) else {
+                return false;
+            };
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return false;
+            }
+        }
+    }
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
@@ -240,6 +260,12 @@ fn parse_strict_semver_token(token: &str) -> Option<(u64, u64, u64)> {
     if !major_s.bytes().all(|b| b.is_ascii_digit())
         || !minor_s.bytes().all(|b| b.is_ascii_digit())
         || !patch_s.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    if (major_s.len() > 1 && major_s.starts_with('0'))
+        || (minor_s.len() > 1 && minor_s.starts_with('0'))
+        || (patch_s.len() > 1 && patch_s.starts_with('0'))
     {
         return None;
     }
@@ -410,6 +436,9 @@ pub fn should_append_repo(args: &[String]) -> bool {
 
 /// Execute canonical `srx-flow` with safe `--repo <repo_root>` forwarding.
 pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    if has_unsafe_path_chars(repo_root) {
+        return Err("Repository root contains unsafe control or invisible characters.".to_owned());
+    }
     let bin = resolve_srx_flow_bin()?;
     check_version(&bin)?;
     let mut final_args = args.to_vec();
@@ -454,7 +483,7 @@ mod tests {
         assert_eq!(parse_srx_flow_semver("prefix2 0.2.3"), Some((0, 2, 3)));
         for bad in [
             "0.1", "0.1.2.3", "0.1.2foo", "0.1.2-", "0.1.2+", "0.1.2-+x", "0.1.2-a+", "vv0.1.0",
-            "invalid",
+            "01.0.0", "0.01.0", "0.0.01", "invalid",
         ] {
             assert_eq!(parse_srx_flow_semver(bad), None, "expected None for {bad}");
         }
@@ -486,12 +515,16 @@ mod tests {
 
     #[test]
     fn sanitizes_control_bidi_and_truncates_snippets() {
-        let dirty = "ok\u{202E}\x1b[31m";
+        let dirty = "ok\u{202E}\x1b[31m\u{3164}\u{00AD}";
         let clean = sanitize_terminal_snippet(dirty, 96);
         assert!(!clean.contains('\u{202E}'));
         assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\u{3164}'));
+        assert!(!clean.contains('\u{00AD}'));
         assert!(clean.contains("\\u{202E}"));
         assert!(clean.contains("\\u{001B}"));
+        assert!(clean.contains("\\u{3164}"));
+        assert!(clean.contains("\\u{00AD}"));
 
         let long = "x".repeat(120);
         let trunc = sanitize_terminal_snippet(&long, 96);
@@ -529,6 +562,20 @@ mod tests {
 
         assert!(resolve_srx_flow_bin_with(Some(real.clone()), None).is_ok());
         assert!(resolve_srx_flow_bin_with(Some(link), None).is_err());
+
+        // Reject binary under a symlinked parent directory.
+        let link_dir = dir.join("link_parent");
+        let real_parent = dir.join("real_parent");
+        fs::create_dir_all(&real_parent)?;
+        let nested_bin = real_parent.join("srx-flow");
+        fs::write(&nested_bin, "#!/bin/sh\necho srx-flow 0.0.1\n")?;
+        fs::set_permissions(&nested_bin, fs::Permissions::from_mode(0o755))?;
+        symlink(&real_parent, &link_dir)?;
+        assert!(resolve_srx_flow_bin_with(Some(link_dir.join("srx-flow")), None).is_err());
+        assert!(
+            resolve_srx_flow_bin_with(Some(PathBuf::from("/tmp/x\u{3164}")), None)
+                .is_err_and(|e| e.contains("unsafe control characters"))
+        );
 
         // Reject an existing executable whose path contains an invisible BiDi control.
         let short_dir = std::env::temp_dir().join(format!("sf{}", std::process::id()));

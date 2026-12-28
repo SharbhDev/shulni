@@ -30,6 +30,31 @@ const DEFAULT_DEVLOOP_LOC: usize = 10_000;
 const DEFAULT_DEVLOOP_SEED: u64 = 42;
 const FTLC_SPEEDUP_KILL_FLOOR: f64 = 2.0;
 const MAX_STDERR_CHARS: usize = 400;
+const MAX_DEVLOOP_ARG_BYTES: usize = 4_096;
+const TELEMETRY_REDACTED_TAG: &str = "[REDACTED:K-INV-12]";
+const SECRET_CANARY_PREFIXES: &[&str] = &[
+    "SRX-PQC-SK1:",
+    "SRX-PQC-WRAP1:",
+    "SRX-SECRET:",
+    "AKIA",
+    "ASIA",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghu_",
+    "ghr_",
+    "github_pat_",
+    "sk-ant-",
+    "sk-proj-",
+    "sk_live_",
+    "rk_live_",
+    "xoxb-",
+    "xoxp-",
+    "xoxa-",
+    "xoxs-",
+    "Bearer ",
+    "-----BEGIN ",
+];
 
 const SN_BASE_PKG_DRIVER_C: &str = r#"
 #include <inttypes.h>
@@ -227,9 +252,130 @@ struct LaneOutcome {
     detail: Option<String>,
 }
 
+fn starts_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    haystack
+        .get(..needle.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle))
+}
+
+fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    for (idx, _) in haystack.char_indices() {
+        if starts_with_ignore_ascii_case(&haystack[idx..], needle) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn strip_ansi_and_c1(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' || c == '\u{009C}' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(c) = chars.next() {
+                    if c == '\x07' || c == '\u{009C}' {
+                        break;
+                    }
+                    if c == '\x1b' && chars.peek().copied() == Some('\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn scrub_secret_spans(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    while cursor < input.len() {
+        let rest = &input[cursor..];
+        let matched = SECRET_CANARY_PREFIXES
+            .iter()
+            .copied()
+            .find(|prefix| starts_with_ignore_ascii_case(rest, prefix));
+        if let Some(prefix) = matched {
+            let after = &rest[prefix.len()..];
+            let skip = if prefix == "-----BEGIN " {
+                if let Some(end_idx) = find_ignore_ascii_case(after, "-----END ") {
+                    let tail = &after[end_idx + "-----END ".len()..];
+                    if let Some(close_dashes) = tail.find("-----") {
+                        prefix.len() + end_idx + "-----END ".len() + close_dashes + 5
+                    } else {
+                        rest.len()
+                    }
+                } else {
+                    rest.len()
+                }
+            } else {
+                let end_rel = after
+                    .find(|c: char| {
+                        c.is_whitespace()
+                            || matches!(
+                                c,
+                                ',' | ';' | ')' | ']' | '}' | '\'' | '"' | '\n' | '\r' | '\t'
+                            )
+                    })
+                    .unwrap_or(after.len());
+                prefix.len() + end_rel
+            };
+            out.push_str(TELEMETRY_REDACTED_TAG);
+            cursor += skip;
+        } else if let Some(ch) = rest.chars().next() {
+            out.push(ch);
+            cursor += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
 fn truncate_and_sanitize(raw: &str) -> String {
+    let stripped = strip_ansi_and_c1(raw);
+    let scrubbed = scrub_secret_spans(&stripped);
     let mut out = String::new();
-    for (idx, ch) in raw.trim().chars().enumerate() {
+    for (idx, ch) in scrubbed.trim().chars().enumerate() {
         if idx >= MAX_STDERR_CHARS {
             out.push_str("...");
             break;
@@ -243,7 +389,37 @@ fn truncate_and_sanitize(raw: &str) -> String {
     out
 }
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 fn validate_ftlc_bin(path: &Path) -> Result<PathBuf, String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        for ancestor in parent.ancestors() {
+            if ancestor.as_os_str().is_empty()
+                || ancestor.parent().is_none()
+                || is_system_root_symlink(ancestor)
+            {
+                continue;
+            }
+            if let Ok(meta) = fs::symlink_metadata(ancestor)
+                && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+            {
+                return Err(format!(
+                    "ftlc binary ancestor '{}' must be a regular non-symlink directory",
+                    ancestor.display()
+                ));
+            }
+        }
+    }
     reject_symlink_or_nonfile(path)?;
     if !path.is_file() {
         return Err(format!(
@@ -332,6 +508,9 @@ pub(crate) fn parse_devloop_args(
                     return Err("Duplicate c11-devloop flag: '--ftlc-bin'".to_owned());
                 }
                 let raw = next_flag_value(args, &mut i, "--ftlc-bin")?;
+                if raw.len() > MAX_DEVLOOP_ARG_BYTES || raw.starts_with('-') {
+                    return Err("invalid --ftlc-bin path value".to_owned());
+                }
                 parsed.ftlc_bin = Some(PathBuf::from(raw));
             }
             "--srx-sn" => {
@@ -339,6 +518,9 @@ pub(crate) fn parse_devloop_args(
                     return Err("Duplicate c11-devloop flag: '--srx-sn'".to_owned());
                 }
                 let raw = next_flag_value(args, &mut i, "--srx-sn")?;
+                if raw.len() > MAX_DEVLOOP_ARG_BYTES || raw.starts_with('-') {
+                    return Err("invalid --srx-sn path value".to_owned());
+                }
                 parsed.srx_sn = Some(resolve_input_path(repo_root, &raw));
             }
             "--json-out" => {
@@ -346,6 +528,9 @@ pub(crate) fn parse_devloop_args(
                     return Err("Duplicate c11-devloop flag: '--json-out'".to_owned());
                 }
                 let raw = next_flag_value(args, &mut i, "--json-out")?;
+                if raw.len() > MAX_DEVLOOP_ARG_BYTES || raw.starts_with('-') {
+                    return Err("invalid --json-out path value".to_owned());
+                }
                 parsed.json_out = Some(PathBuf::from(raw));
             }
             other => return Err(format!("Unknown c11-devloop flag: '{other}'")),
@@ -356,13 +541,18 @@ pub(crate) fn parse_devloop_args(
     if parsed.ftlc_bin.is_none()
         && let Some(raw_env) = env_ftlc
     {
-        if raw_env.chars().any(crate::is_control_or_invisible) {
+        if raw_env.len() > MAX_DEVLOOP_ARG_BYTES
+            || raw_env.chars().any(crate::is_control_or_invisible)
+        {
             return Err(
-                "invalid SRX_BENCH_FTLC_BIN: contains forbidden control/invisible characters"
+                "invalid SRX_BENCH_FTLC_BIN: oversized or contains forbidden control/invisible characters"
                     .to_owned(),
             );
         }
         let trimmed = raw_env.trim();
+        if trimmed.starts_with('-') {
+            return Err("invalid SRX_BENCH_FTLC_BIN: must not start with '-'".to_owned());
+        }
         if !trimmed.is_empty() {
             parsed.ftlc_bin = Some(PathBuf::from(trimmed));
         }
@@ -389,6 +579,17 @@ pub(crate) fn evaluate_ftlc_kill_gate(
             verdict: "kill",
             speedup_vs_clang_o0: None,
             reason: "compile_error_or_oracle_checksum_mismatch",
+        };
+    }
+    if !clang_o0_fixture_p50_ms.is_finite()
+        || clang_o0_fixture_p50_ms <= 0.0
+        || !ftlc_p50.is_finite()
+        || ftlc_p50 < 0.0
+    {
+        return KillGateVerdict {
+            verdict: "kill",
+            speedup_vs_clang_o0: None,
+            reason: "invalid_non_finite_timing",
         };
     }
     let speedup = clang_o0_fixture_p50_ms / ftlc_p50.max(0.001);
@@ -660,8 +861,8 @@ fn format_lane_json(outcome: &LaneOutcome) -> String {
 
 fn format_verdict_json(v: &KillGateVerdict) -> String {
     let speedup_json = match v.speedup_vs_clang_o0 {
-        Some(s) => format!("{s:.3}"),
-        None => "null".to_owned(),
+        Some(s) if s.is_finite() => format!("{s:.3}"),
+        _ => "null".to_owned(),
     };
     format!(
         "{{\"verdict\": {}, \"speedup_vs_clang_o0\": {}, \"kill_floor\": {:.1}, \"reason\": {}}}",
@@ -700,7 +901,13 @@ fn run_devloop_self_test() -> Result<(), String> {
 
 /// Entry point for `cargo xtask bench c11-devloop`.
 pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> {
-    let env_ftlc = std::env::var("SRX_BENCH_FTLC_BIN").ok();
+    let env_ftlc = match std::env::var("SRX_BENCH_FTLC_BIN") {
+        Ok(v) => Some(v),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err("invalid non-UTF-8 SRX_BENCH_FTLC_BIN".to_owned());
+        }
+    };
     let cfg = parse_devloop_args(repo_root, args, env_ftlc.as_deref())?;
     if cfg.help {
         println!(
@@ -1097,5 +1304,55 @@ mod tests {
     #[test]
     fn devloop_self_test_passes() -> Result<(), String> {
         run_devloop_self_test()
+    }
+
+    #[test]
+    fn devloop_sanitizes_ansi_secrets_non_finite_json_and_path_bounds() -> Result<(), String> {
+        let clean = truncate_and_sanitize(
+            "err \x1b[31mred\x1b[0m \u{009B}2J SRX-PQC-SK1:secret99 Bearer tok123 ghp_deadbeef",
+        );
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\u{009B}'));
+        assert!(!clean.contains("secret99"));
+        assert!(!clean.contains("tok123"));
+        assert!(!clean.contains("deadbeef"));
+        assert!(clean.contains("[REDACTED:K-INV-12]"));
+
+        for (base, ftlc) in [
+            (f64::NAN, Some(10.0)),
+            (f64::INFINITY, Some(10.0)),
+            (0.0, Some(10.0)),
+            (100.0, Some(f64::NAN)),
+            (100.0, Some(f64::INFINITY)),
+        ] {
+            let v = evaluate_ftlc_kill_gate(base, ftlc, true);
+            assert_eq!(v.verdict, "kill");
+            assert_eq!(v.reason, "invalid_non_finite_timing");
+            let j = format_verdict_json(&v);
+            assert!(j.contains("\"speedup_vs_clang_o0\": null"));
+        }
+
+        let root = Path::new(".");
+        let huge = "a".repeat(MAX_DEVLOOP_ARG_BYTES + 1);
+        assert!(
+            parse_devloop_args(root, &["--ftlc-bin".to_owned(), "-bad".to_owned()], None).is_err()
+        );
+        assert!(parse_devloop_args(root, &["--ftlc-bin".to_owned(), huge.clone()], None).is_err());
+        assert!(parse_devloop_args(root, &["--json-out".to_owned(), huge.clone()], None).is_err());
+        assert!(parse_devloop_args(root, &[], Some(&huge)).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let dir = TempDirGuard::create("sn-devloop-symparent")?;
+            let real_dir = dir.path().join("real");
+            let link_dir = dir.path().join("link");
+            fs::create_dir_all(&real_dir).map_err(|e| e.to_string())?;
+            let real_bin = real_dir.join("ftlc");
+            write_atomic_nofollow(&real_bin, b"stub")?;
+            symlink(&real_dir, &link_dir).map_err(|e| e.to_string())?;
+            assert!(validate_ftlc_bin(&link_dir.join("ftlc")).is_err());
+        }
+        Ok(())
     }
 }

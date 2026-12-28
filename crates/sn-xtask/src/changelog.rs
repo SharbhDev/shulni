@@ -20,18 +20,7 @@ fn is_real_dir(path: &Path) -> bool {
 }
 
 fn is_forbidden_fragment_char(ch: char) -> bool {
-    (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
-        || matches!(
-            ch,
-            '\u{00AD}'
-                | '\u{034F}'
-                | '\u{061C}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{FEFF}'
-                | '\u{E0000}'..='\u{E007F}'
-        )
+    (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')) || crate::is_invisible_or_bidi(ch)
 }
 
 fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
@@ -183,6 +172,9 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
 pub fn check(repo_root: &Path) -> Result<(), String> {
     let version = read_version(repo_root)?;
     let dir = repo_root.join("CHANGELOG.d");
+    if !is_real_dir(&dir) {
+        return Err("CHANGELOG.d must be a regular non-symlink directory.".to_owned());
+    }
     let mut errors = Vec::new();
 
     if !is_real_file(&dir.join("README.md")) {
@@ -521,6 +513,23 @@ mod tests {
         assert!(parse_fragment_sections("### Fixed\n\n-   \n").is_err());
         assert!(parse_fragment_sections("### Fixed\n\n=======\n- ok.\n").is_err());
         assert!(parse_fragment_sections("### Fixed\n\n- hidden\u{202E}bidi.\n").is_err());
+        assert!(parse_fragment_sections("### Fixed\n\n- sep\u{2028}char.\n").is_err());
+        assert!(parse_fragment_sections("### Fixed\n\n- fill\u{3164}char.\n").is_err());
         assert!(parse_fragment_sections("### Fixed\n\n- nul\0char.\n").is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let dir = temp_dir("symdir");
+            let real = dir.join("real_d");
+            let _ = fs::remove_dir_all(dir.join("CHANGELOG.d"));
+            let _ = fs::create_dir_all(&real);
+            let _ = fs::write(dir.join("VERSION"), "0.1.0\n");
+            let _ = fs::write(dir.join("CHANGELOG.md"), "## [Unreleased]\n");
+            let _ = fs::write(real.join("README.md"), "# Fragments\n");
+            assert!(symlink(&real, dir.join("CHANGELOG.d")).is_ok());
+            assert!(check(&dir).is_err());
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }

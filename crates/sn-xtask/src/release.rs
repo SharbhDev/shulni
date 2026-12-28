@@ -42,7 +42,46 @@ fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
     }
 }
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn reject_symlink_ancestors(dir: &Path) -> Result<(), String> {
+    for ancestor in dir.ancestors() {
+        if ancestor.as_os_str().is_empty()
+            || ancestor.parent().is_none()
+            || is_system_root_symlink(ancestor)
+        {
+            continue;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(format!(
+                        "directory ancestor '{}' must be a regular non-symlink directory",
+                        ancestor.display()
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("failed inspecting '{}': {e}", ancestor.display())),
+        }
+    }
+    Ok(())
+}
+
 fn open_regular_nofollow(path: &Path) -> Result<fs::File, String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        reject_symlink_ancestors(parent)?;
+    }
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(format!(
@@ -61,6 +100,16 @@ fn open_regular_nofollow(path: &Path) -> Result<fs::File, String> {
     let fmeta = file.metadata().map_err(|e| e.to_string())?;
     if !fmeta.file_type().is_file() {
         return Err(format!("path '{}' is not a regular file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != fmeta.dev() || meta.ino() != fmeta.ino() {
+            return Err(format!(
+                "path '{}' changed during open (TOCTOU rejected)",
+                path.display()
+            ));
+        }
     }
     Ok(file)
 }
@@ -94,30 +143,70 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    reject_symlink_ancestors(parent)?;
+    if !is_real_dir(parent) {
+        return Err(format!(
+            "parent directory '{}' must be a regular non-symlink directory",
+            parent.display()
+        ));
+    }
     let fname = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("release");
     let pid = std::process::id();
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
+    let mut opened = None;
+    for _ in 0..64u32 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
 
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600)
+                .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+        }
+        match opts.open(&tmp) {
+            Ok(file) => {
+                opened = Some((tmp, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!(
+                    "failed creating temp file '{}': {e}",
+                    tmp.display()
+                ));
+            }
+        }
     }
-    let mut file = opts
-        .open(&tmp)
-        .map_err(|e| format!("failed creating temp file '{}': {e}", tmp.display()))?;
-    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("failed writing temp file '{}': {e}", tmp.display()));
-    }
+    let Some((tmp, mut file)) = opened else {
+        return Err(format!(
+            "failed allocating unique temp file for '{}'",
+            path.display()
+        ));
+    };
+    let write_res = (|| -> Result<(), String> {
+        let fmeta = file
+            .metadata()
+            .map_err(|e| format!("failed stating temp file '{}': {e}", tmp.display()))?;
+        if !fmeta.file_type().is_file() {
+            return Err(format!(
+                "temp file '{}' is not a regular file",
+                tmp.display()
+            ));
+        }
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| format!("failed writing temp file '{}': {e}", tmp.display()))
+    })();
     drop(file);
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
 
     if let Err(e) = reject_symlink_or_nonfile(path) {
         let _ = fs::remove_file(&tmp);
@@ -152,8 +241,45 @@ fn read_dir_bounded(dir: &Path, max_entries: usize) -> Result<Vec<DirEntry>, Str
     Ok(out)
 }
 
+fn is_windows_reserved_stem(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let lower = stem.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
 fn is_safe_artifact_filename(name: &str) -> bool {
-    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains('\0') {
+    if name.is_empty()
+        || name.starts_with('-')
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+        || name.chars().any(crate::is_control_or_invisible)
+        || is_windows_reserved_stem(name)
+    {
         return false;
     }
     let mut comps = Path::new(name).components();
@@ -225,6 +351,9 @@ fn validate_path_arg(raw: &str, flag: &str) -> Result<PathBuf, String> {
 
 fn validate_version(version: &str) -> Result<(), String> {
     if version.is_empty()
+        || version.len() > 64
+        || !version.as_bytes()[0].is_ascii_digit()
+        || version.contains("..")
         || version
             .chars()
             .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')))
@@ -236,7 +365,9 @@ fn validate_version(version: &str) -> Result<(), String> {
 
 fn validate_triple(triple: &str) -> Result<(), String> {
     if triple.is_empty()
+        || triple.len() > 128
         || triple.starts_with('-')
+        || triple.contains("..")
         || triple
             .chars()
             .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
@@ -285,6 +416,7 @@ fn copy_dir_recursive_bounded(
             src.display()
         ));
     }
+    reject_symlink_ancestors(dst)?;
     fs::create_dir_all(dst).map_err(|e| format!("Cannot create {}: {e}", dst.display()))?;
     let entries = read_dir_bounded(src, MAX_DIR_ENTRIES)?;
     for entry in entries {
@@ -305,6 +437,7 @@ fn copy_dir_recursive_bounded(
         if meta.is_dir() {
             copy_dir_recursive_bounded(&from, &to, depth + 1, copied)?;
         } else if meta.is_file() {
+            reject_symlink_or_nonfile(&to)?;
             fs::copy(&from, &to)
                 .map_err(|e| format!("Cannot copy {} -> {}: {e}", from.display(), to.display()))?;
         }
@@ -313,10 +446,18 @@ fn copy_dir_recursive_bounded(
 }
 
 fn copy_exec(src: &Path, dst: &Path, is_win: bool) -> Result<(), String> {
+    if !is_real_file(src) {
+        return Err(format!(
+            "source executable '{}' must be a regular non-symlink file",
+            src.display()
+        ));
+    }
     if let Some(parent) = dst.parent() {
+        reject_symlink_ancestors(parent)?;
         fs::create_dir_all(parent)
             .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
     }
+    reject_symlink_or_nonfile(dst)?;
     fs::copy(src, dst)
         .map_err(|e| format!("Cannot copy {} -> {}: {e}", src.display(), dst.display()))?;
     #[cfg(unix)]
@@ -550,8 +691,83 @@ fn validate_tar_entries(archive: &Path) -> Result<(), String> {
         return Err(format!("tar -tzf failed for {}", archive.display()));
     }
     let listing = String::from_utf8_lossy(&out.stdout);
-    for raw in listing.lines() {
+    for (seen, raw) in listing.lines().enumerate() {
+        if seen >= MAX_COPY_ENTRIES {
+            return Err(format!(
+                "tar archive exceeds {MAX_COPY_ENTRIES} entry cap: {}",
+                archive.display()
+            ));
+        }
         validate_archive_entry_path(raw)?;
+    }
+    let verbose = Command::new("tar")
+        .arg("-tvzf")
+        .arg(archive)
+        .output()
+        .map_err(|e| format!("Failed to inspect tar entry modes: {e}"))?;
+    if !verbose.status.success() {
+        return Err(format!("tar -tvzf failed for {}", archive.display()));
+    }
+    let vlisting = String::from_utf8_lossy(&verbose.stdout);
+    for (seen, raw) in vlisting.lines().enumerate() {
+        if seen >= MAX_COPY_ENTRIES {
+            return Err(format!(
+                "tar archive exceeds {MAX_COPY_ENTRIES} entry cap: {}",
+                archive.display()
+            ));
+        }
+        let trimmed = raw.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let first = trimmed.as_bytes()[0];
+        if !matches!(first, b'-' | b'd') {
+            return Err(format!(
+                "Unsafe non-regular entry in tar archive '{}': '{trimmed}'",
+                archive.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn validate_zip_entries(archive: &Path) -> Result<(), String> {
+    let list_out = Command::new("unzip")
+        .args(["-Z1"])
+        .arg(archive)
+        .output()
+        .map_err(|e| format!("Failed to list zip archive: {e}"))?;
+    if !list_out.status.success() {
+        return Err(format!("unzip -Z1 failed for {}", archive.display()));
+    }
+    let listing = String::from_utf8_lossy(&list_out.stdout);
+    for (seen, raw) in listing.lines().enumerate() {
+        if seen >= MAX_COPY_ENTRIES {
+            return Err(format!(
+                "zip archive exceeds {MAX_COPY_ENTRIES} entry cap: {}",
+                archive.display()
+            ));
+        }
+        validate_archive_entry_path(raw)?;
+    }
+    let meta_out = Command::new("unzip")
+        .args(["-Z"])
+        .arg(archive)
+        .output()
+        .map_err(|e| format!("Failed to inspect zip entry modes: {e}"))?;
+    if !meta_out.status.success() {
+        return Err(format!("unzip -Z failed for {}", archive.display()));
+    }
+    let mlisting = String::from_utf8_lossy(&meta_out.stdout);
+    for raw in mlisting.lines() {
+        let trimmed = raw.trim_start();
+        if trimmed.starts_with('l') {
+            return Err(format!(
+                "Unsafe symlink entry in zip archive '{}': '{trimmed}'",
+                archive.display()
+            ));
+        }
     }
     Ok(())
 }
@@ -576,6 +792,9 @@ fn cmd_smoke(args: &[String]) -> Result<(), String> {
     }
     let archive_path =
         archive.ok_or_else(|| "Usage: cargo xtask release smoke --archive <path>".to_owned())?;
+    if let Some(parent) = archive_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        reject_symlink_ancestors(parent)?;
+    }
     let meta = fs::symlink_metadata(&archive_path)
         .map_err(|e| format!("Cannot stat {}: {e}", archive_path.display()))?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -609,6 +828,7 @@ fn cmd_smoke(args: &[String]) -> Result<(), String> {
                     ]);
                 run_cmd(cmd, "pwsh Expand-Archive")?;
             } else {
+                validate_zip_entries(&archive_path)?;
                 let mut cmd = Command::new("unzip");
                 cmd.args(["-q"]).arg(&archive_path).arg("-d").arg(&extract);
                 run_cmd(cmd, "unzip")?;
@@ -978,25 +1198,24 @@ pub fn render_cyclonedx_1_6_sbom(version: &str, artifacts: &BTreeMap<String, Art
         ("sn-bridge", "Apache-2.0"),
         ("sn-reg", "Apache-2.0"),
     ];
+    let esc_version = crate::json_escape(version);
     let mut comps = String::new();
     for (idx, (name, lic)) in crates.iter().enumerate() {
         if idx > 0 {
             comps.push_str(",\n");
         }
         comps.push_str(&format!(
-            "    {{\"type\": \"library\", \"name\": \"{name}\", \"version\": \"{version}\", \"purl\": \"pkg:cargo/{name}@{version}\", \"licenses\": [{{\"license\": {{\"id\": \"{lic}\"}}}}]}}"
+            "    {{\"type\": \"library\", \"name\": \"{name}\", \"version\": \"{esc_version}\", \"purl\": \"pkg:cargo/{name}@{esc_version}\", \"licenses\": [{{\"license\": {{\"id\": \"{lic}\"}}}}]}}"
         ));
     }
     for a in artifacts.values() {
         comps.push_str(",\n");
         comps.push_str(&format!(
-            "    {{\"type\": \"file\", \"name\": \"{}\", \"version\": \"{}\", \"hashes\": [{{\"alg\": \"SHA-256\", \"content\": \"{}\"}}]}}",
+            "    {{\"type\": \"file\", \"name\": \"{}\", \"version\": \"{esc_version}\", \"hashes\": [{{\"alg\": \"SHA-256\", \"content\": \"{}\"}}]}}",
             crate::json_escape(&a.name),
-            crate::json_escape(version),
             crate::json_escape(&a.sha256)
         ));
     }
-    let esc_version = crate::json_escape(version);
     format!(
         "{{\n  \"bomFormat\": \"CycloneDX\",\n  \"specVersion\": \"1.6\",\n  \"version\": 1,\n  \"metadata\": {{\n    \"component\": {{\n      \"type\": \"application\",\n      \"name\": \"shulni\",\n      \"version\": \"{esc_version}\",\n      \"licenses\": [{{\"license\": {{\"id\": \"Apache-2.0\"}}}}]\n    }}\n  }},\n  \"components\": [\n{comps}\n  ]\n}}\n"
     )
@@ -1027,7 +1246,12 @@ pub fn render_dsse_intoto_provenance(version: &str, subjects: &[(&str, &str)]) -
 
 fn verify_dsse_envelope(raw: &str, expected_digests: &[String]) -> Result<(), String> {
     let line = raw.trim();
-    if line.contains('\n') || !line.contains("\"payloadType\":\"application/vnd.in-toto+json\"") {
+    if line.contains('\n')
+        || !line.starts_with('{')
+        || !line.ends_with('}')
+        || line.matches("\"payloadType\"").count() != 1
+        || !line.contains("\"payloadType\":\"application/vnd.in-toto+json\"")
+    {
         return Err("DSSE envelope missing in-toto payloadType.".to_owned());
     }
     let marker = "\"payload\":\"";
@@ -1045,6 +1269,9 @@ fn verify_dsse_envelope(raw: &str, expected_digests: &[String]) -> Result<(), St
         std::str::from_utf8(&decoded).map_err(|e| format!("Invalid UTF-8 DSSE statement: {e}"))?;
     if !stmt.contains("\"https://in-toto.io/Statement/v1\"") {
         return Err("DSSE statement missing in-toto v1 _type.".to_owned());
+    }
+    if !stmt.contains("\"predicateType\":\"https://slsa.dev/provenance/v1\"") {
+        return Err("DSSE statement missing SLSA v1.0 predicateType.".to_owned());
     }
     for digest in expected_digests {
         let needle = format!("\"sha256\":\"{digest}\"");
@@ -1137,13 +1364,33 @@ fn cmd_assemble(repo_root: &Path, args: &[String]) -> Result<(), String> {
 
 pub fn assemble_dir(version: &str, out_dir: &Path) -> Result<(), String> {
     validate_version(version)?;
+    reject_symlink_ancestors(out_dir)?;
     fs::create_dir_all(out_dir).map_err(|e| format!("Cannot create {}: {e}", out_dir.display()))?;
+    if !is_real_dir(out_dir) {
+        return Err(format!(
+            "output directory '{}' must be a regular non-symlink directory",
+            out_dir.display()
+        ));
+    }
     let artifacts = scan_archives(version, out_dir)?;
     let channel = channel_for_version(version);
-    let published_at = env::var("SHARBH_PUBLISHED_AT")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "unreleased".to_owned());
+    let published_at = match env::var("SHARBH_PUBLISHED_AT") {
+        Ok(val) => {
+            if val.len() > 128 || val.chars().any(crate::is_control_or_invisible) {
+                return Err("Invalid SHARBH_PUBLISHED_AT value.".to_owned());
+            }
+            let trimmed = val.trim();
+            if trimmed.is_empty() {
+                "unreleased".to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        }
+        Err(env::VarError::NotPresent) => "unreleased".to_owned(),
+        Err(env::VarError::NotUnicode(_)) => {
+            return Err("Invalid non-UTF-8 SHARBH_PUBLISHED_AT value.".to_owned());
+        }
+    };
 
     let brew = render_homebrew_formula("Shulni", version, &artifacts);
     let scoop = render_scoop_manifest(version, &artifacts);
@@ -1182,19 +1429,23 @@ pub fn assemble_dir(version: &str, out_dir: &Path) -> Result<(), String> {
 
     write_sha256sums(out_dir)?;
 
-    if let Ok(key) = env::var("SHARBH_SIGNING_KEY")
-        && !key.is_empty()
-    {
-        let key_path = Path::new(&key);
-        ensure_regular_safe(key_path, "SHARBH_SIGNING_KEY")?;
-        let sums = out_dir.join("SHA256SUMS");
-        ensure_regular_safe(&sums, "SHA256SUMS")?;
-        let mut cmd = Command::new("ssh-keygen");
-        cmd.args(["-Y", "sign", "-f"])
-            .arg(key_path)
-            .args(["-n", "file"])
-            .arg(&sums);
-        run_cmd(cmd, "ssh-keygen sign")?;
+    match env::var("SHARBH_SIGNING_KEY") {
+        Ok(key) if !key.is_empty() => {
+            let key_path = Path::new(&key);
+            ensure_regular_safe(key_path, "SHARBH_SIGNING_KEY")?;
+            let sums = out_dir.join("SHA256SUMS");
+            ensure_regular_safe(&sums, "SHA256SUMS")?;
+            let mut cmd = Command::new("ssh-keygen");
+            cmd.args(["-Y", "sign", "-f"])
+                .arg(key_path)
+                .args(["-n", "file"])
+                .arg(&sums);
+            run_cmd(cmd, "ssh-keygen sign")?;
+        }
+        Ok(_) | Err(env::VarError::NotPresent) => {}
+        Err(env::VarError::NotUnicode(_)) => {
+            return Err("Invalid non-UTF-8 SHARBH_SIGNING_KEY value.".to_owned());
+        }
     }
     Ok(())
 }
@@ -1249,12 +1500,19 @@ fn cmd_verify(args: &[String]) -> Result<(), String> {
 }
 
 pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usize, String> {
+    reject_symlink_ancestors(out_dir)?;
+    if !is_real_dir(out_dir) {
+        return Err(format!(
+            "output directory '{}' must be a regular non-symlink directory",
+            out_dir.display()
+        ));
+    }
     let sums_path = out_dir.join("SHA256SUMS");
     let text = read_regular_utf8_capped(&sums_path, MAX_RELEASE_META_BYTES)
         .map_err(|e| format!("Cannot read {}: {e}", sums_path.display()))?;
     let mut count = 0usize;
     let mut seen_names = BTreeSet::new();
-    let mut archive_digests = Vec::new();
+    let mut expected_digests = Vec::new();
     let mut cdx_names = Vec::new();
     let mut dsse_names = Vec::new();
     for (idx, raw) in text.lines().enumerate() {
@@ -1291,8 +1549,9 @@ pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usiz
             return Err(format!("SHA-256 mismatch for '{name}'"));
         }
         if name.ends_with(".tar.gz") || name.ends_with(".zip") {
-            archive_digests.push(actual.clone());
+            expected_digests.push(actual.clone());
         } else if name.ends_with(".cdx.json") {
+            expected_digests.push(actual.clone());
             cdx_names.push(name.to_owned());
         } else if name.ends_with(".intoto.jsonl") {
             dsse_names.push(name.to_owned());
@@ -1314,7 +1573,7 @@ pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usiz
     for dsse_name in dsse_names {
         let raw = read_regular_utf8_capped(&out_dir.join(&dsse_name), MAX_RELEASE_META_BYTES)
             .map_err(|e| format!("Cannot read {dsse_name}: {e}"))?;
-        verify_dsse_envelope(&raw, &archive_digests)?;
+        verify_dsse_envelope(&raw, &expected_digests)?;
     }
     if let Some((allowed, principal)) = signers {
         if principal.is_empty()
@@ -1546,5 +1805,62 @@ mod tests {
         assert!(cmd_smoke(&args(&["--archive", ""])).is_err());
         assert!(cmd_verify(&args(&["--out", "a", "--out", "b"])).is_err());
         assert!(cmd_verify(&args(&["--principal", "a", "--principal", "b"])).is_err());
+    }
+
+    #[test]
+    fn validates_version_triple_filenames_sbom_escaping_and_dsse_binding() -> Result<(), String> {
+        assert!(validate_version("0.1.0-alpha.1").is_ok());
+        let long_ver = format!("0.1.0+{}", "a".repeat(64));
+        for bad in ["-1.0.0", "0..1", long_ver.as_str(), ""] {
+            assert!(validate_version(bad).is_err(), "ver={bad}");
+        }
+        let long_triple = "a".repeat(129);
+        for bad in ["a..b", "-x86_64", long_triple.as_str(), ""] {
+            assert!(validate_triple(bad).is_err(), "triple={bad}");
+        }
+        for bad in ["-flag.tar.gz", "a\u{202E}b.zip", "nul.tar.gz", "CON"] {
+            assert!(!is_safe_artifact_filename(bad), "name={bad:?}");
+        }
+
+        let sbom = render_cyclonedx_1_6_sbom("0.1.0\"bad\n", &BTreeMap::new());
+        assert!(!sbom.contains("0.1.0\"bad"));
+        assert!(sbom.contains("0.1.0\\\"bad\\n"));
+
+        let no_pred = base64_encode(br#"{"_type":"https://in-toto.io/Statement/v1","subject":[]}"#);
+        let env_no_pred = format!(
+            "{{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"{no_pred}\",\"signatures\":[]}}"
+        );
+        assert!(verify_dsse_envelope(&env_no_pred, &[]).is_err());
+        assert!(verify_dsse_envelope(&format!("prefix{env_no_pred}"), &[]).is_err());
+        let dup_pt = format!(
+            "{{\"payloadType\":\"application/vnd.in-toto+json\",\"payloadType\":\"x\",\"payload\":\"{no_pred}\"}}"
+        );
+        assert!(verify_dsse_envelope(&dup_pt, &[]).is_err());
+
+        let valid_stmt = base64_encode(
+            br#"{"_type":"https://in-toto.io/Statement/v1","predicateType":"https://slsa.dev/provenance/v1","subject":[{"digest":{"sha256":"abc"}}]}"#,
+        );
+        let env_ok = format!(
+            "{{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"{valid_stmt}\",\"signatures\":[]}}"
+        );
+        assert!(verify_dsse_envelope(&env_ok, &["missing_sbom_sha".to_owned()]).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let root = env::temp_dir().join(format!(
+                "sn-xtask-rel-symdir-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let real = root.join("real");
+            let link = root.join("link");
+            fs::create_dir_all(&real).map_err(|e| e.to_string())?;
+            symlink(&real, &link).map_err(|e| e.to_string())?;
+            assert!(verify_dir(&link, None).is_err());
+            let _ = fs::remove_dir_all(&root);
+        }
+        Ok(())
     }
 }
