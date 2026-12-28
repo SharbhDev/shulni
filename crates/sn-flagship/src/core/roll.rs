@@ -7,7 +7,8 @@ use crate::core::protocol::{
 };
 use crate::core::scene::{
     HudSnapshot, InstanceDraw, MAT_BALL_STRIPE, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
-    MAT_ENERGY, MAT_LACQUER, SceneFrame, Spark, pack_header_flags, step_sparks,
+    MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark, pack_header_flags, push_ring,
+    step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, RollMutator, WorldPack};
 
@@ -184,6 +185,7 @@ pub struct RollGame<W: WorldPack> {
     flash_t: f32,
     last_actions: u32,
     sparks: Vec<Spark>,
+    rings: Vec<ShockRing>,
     game_over: bool,
     victory: bool,
     cvd_safe: bool,
@@ -220,6 +222,7 @@ impl<W: WorldPack> RollGame<W> {
             flash_t: 0.0,
             last_actions: 0,
             sparks: Vec::with_capacity(MAX_SPARKS),
+            rings: Vec::with_capacity(12),
             game_over: false,
             victory: false,
             cvd_safe: (flags & OPT_CVD_SAFE) != 0,
@@ -301,6 +304,13 @@ impl<W: WorldPack> RollGame<W> {
         }
         audio.push(AudioCue::Jump as u8);
         self.spawn_sparks([self.x, self.y + MARBLE_R, self.z], pal[0], 10);
+        push_ring(
+            &mut self.rings,
+            [self.x, self.y + 0.04, self.z],
+            pal[0],
+            12,
+            self.reduced_motion,
+        );
     }
 
     fn respawn_stage(&mut self) {
@@ -368,6 +378,7 @@ impl<W: WorldPack> FlagshipGame for RollGame<W> {
         self.mut_cd = (self.mut_cd - dt_s).max(0.0);
         self.boost_cd = (self.boost_cd - dt_s).max(0.0);
         step_sparks(&mut self.sparks, dt_s, 11.0);
+        step_rings(&mut self.rings, dt_s, 0.44);
 
         if (rising & (IN_SWAP | IN_BOARD)) != 0 {
             self.trigger_mutator(audio);
@@ -458,6 +469,13 @@ impl<W: WorldPack> FlagshipGame for RollGame<W> {
                 self.score += 25;
                 audio.push(AudioCue::Stumble as u8);
                 self.spawn_sparks([bx, 0.5, bz], pal[2], 8);
+                push_ring(
+                    &mut self.rings,
+                    [bx, 0.14, bz],
+                    pal[2],
+                    12,
+                    self.reduced_motion,
+                );
             }
         }
 
@@ -470,6 +488,13 @@ impl<W: WorldPack> FlagshipGame for RollGame<W> {
                     self.score += 50;
                     audio.push(AudioCue::LaneShift as u8);
                     self.spawn_sparks([self.x, 0.25, self.z], pal[3], 8);
+                    push_ring(
+                        &mut self.rings,
+                        [self.x, -0.06, self.z],
+                        pal[3],
+                        12,
+                        self.reduced_motion,
+                    );
                     break;
                 }
             }
@@ -488,6 +513,13 @@ impl<W: WorldPack> FlagshipGame for RollGame<W> {
                 self.score += 100 + i64::from(self.stage) * 25;
                 audio.push(AudioCue::Pickup as u8);
                 self.spawn_sparks([gx, 0.65, gz], pal[1], 10);
+                push_ring(
+                    &mut self.rings,
+                    [gx, -0.06, gz],
+                    pal[1],
+                    12,
+                    self.reduced_motion,
+                );
             }
         }
 
@@ -497,6 +529,13 @@ impl<W: WorldPack> FlagshipGame for RollGame<W> {
             self.score += 350 + i64::from(self.lives) * 100;
             audio.push(AudioCue::StageClear as u8);
             self.spawn_sparks([def.goal.0, 0.8, def.goal.1], pal[3], 18);
+            push_ring(
+                &mut self.rings,
+                [def.goal.0, 0.04, def.goal.1],
+                pal[3],
+                12,
+                self.reduced_motion,
+            );
             if self.stage + 1 >= MAX_STAGE {
                 self.victory = true;
                 self.caption = "Sky-Run mastered! All 3 courses cleared.";
@@ -567,42 +606,75 @@ impl<W: WorldPack> FlagshipGame for RollGame<W> {
             }
         }
 
-        // Bumpers & boost pads.
+        // Grounded bumpers (chrome dome + neon collar) & flush boost pads.
         for &(bx, bz, br) in def.bumpers {
             frame.mat_trs(
                 MeshId::BevelCube,
-                [bx, 0.42, bz],
+                [bx, 0.27, bz],
                 [br * 1.4, 0.85, br * 1.4],
                 pal[2],
                 0.78,
                 MAT_LACQUER,
             );
+            frame.mat_trs(
+                MeshId::Ring,
+                [bx, 0.32, bz],
+                [br * 1.9, 0.16, br * 1.9],
+                pal[2],
+                1.15,
+                MAT_ENERGY,
+            );
+            frame.mat_trs(
+                MeshId::Orb,
+                [bx, 0.72, bz],
+                [br * 1.4, 0.36, br * 1.4],
+                [0.84, 0.88, 0.94],
+                0.15,
+                MAT_CHROME,
+            );
         }
         for &(px, pz) in def.boosts {
             frame.mat_trs(
                 MeshId::BevelCube,
-                [px, 0.04, pz],
-                [1.8, 0.08, 1.4],
+                [px, -0.11, pz],
+                [1.8, 0.06, 1.4],
                 pal[3],
                 0.95,
                 MAT_ENERGY,
             );
+            for side in [-0.82_f32, 0.82_f32] {
+                frame.mat_trs(
+                    MeshId::BevelCube,
+                    [px + side, -0.07, pz],
+                    [0.14, 0.08, 1.45],
+                    pal[0],
+                    1.15,
+                    MAT_ENERGY,
+                );
+            }
         }
 
-        // Collectible data-gems.
+        // Refractive collectible data-gems + deck halos.
         for (idx, &(gx, gz)) in def.gems.iter().enumerate() {
             if (self.gem_mask & (1 << idx)) != 0 {
                 continue;
             }
-            let bob = 0.68 + (self.time_s * 3.2 + idx as f32).sin() * 0.14;
-            frame.mat_trrs(
+            let bob = 0.56 + (self.time_s * 3.2 + idx as f32).sin() * 0.14;
+            frame.mat_trs(
+                MeshId::Ring,
+                [gx, -0.115, gz],
+                [0.48, 0.10, 0.48],
+                pal[1],
+                0.85,
+                MAT_ENERGY,
+            );
+            frame.gem_trrs(
                 MeshId::OctaGem,
                 [gx, bob, gz],
                 [self.time_s * 2.1 + idx as f32, 0.0, 0.0],
                 [0.44, 0.56, 0.44],
                 pal[1],
-                0.9,
-                MAT_CHROME,
+                0.94,
             );
         }
 
@@ -617,12 +689,12 @@ impl<W: WorldPack> FlagshipGame for RollGame<W> {
             MAT_ENERGY,
         );
 
-        // Marble contact shadow + patterned 3D rolling sphere.
+        // Grounded marble contact shadow + patterned 3D rolling sphere + speed trail.
         if self.support_slab().is_some() && self.y >= -0.2 {
             let fade = (0.72 - self.y * 0.18).clamp(0.18, 0.72);
-            let r = (MARBLE_R * (1.15 - self.y * 0.08)).max(0.24);
+            let r = (MARBLE_R * (2.05 - self.y * 0.12)).max(0.45);
             frame.instances.push(InstanceDraw::contact_shadow(
-                [self.x, 0.015, self.z],
+                [self.x, -0.126, self.z],
                 r,
                 r,
                 [0.06, 0.08, 0.13],
@@ -632,7 +704,7 @@ impl<W: WorldPack> FlagshipGame for RollGame<W> {
         frame.instances.push(InstanceDraw::with_mat(
             MeshId::Orb,
             Mat4::trrs(
-                [self.x, self.y + MARBLE_R, self.z],
+                [self.x, self.y + 0.22, self.z],
                 0.0,
                 self.roll_x,
                 self.roll_z,
@@ -642,7 +714,17 @@ impl<W: WorldPack> FlagshipGame for RollGame<W> {
             if self.mut_t > 0.0 { 0.85 } else { 0.35 },
             MAT_BALL_STRIPE,
         ));
+        if self.vx * self.vx + self.vz * self.vz > 25.0 && !self.reduced_motion {
+            frame.streak_v3(
+                [self.x, self.y + 0.22, self.z],
+                [-self.vx * 0.15, 0.0, -self.vz * 0.15],
+                0.12,
+                pal[0],
+                1.15,
+            );
+        }
         frame.emit_streaks(&self.sparks, 0.09, 0.42, 1.5);
+        frame.emit_rings(&self.rings, 0.44, 0.45, 2.0);
     }
 
     fn hud(&self) -> HudSnapshot {

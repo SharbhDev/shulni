@@ -6,8 +6,8 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_ENERGY, MAT_LACQUER, SceneFrame, Spark, pack_header_flags,
-    step_sparks,
+    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing,
+    Spark, pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, StackMutator, WorldPack};
 
@@ -106,6 +106,7 @@ pub struct StackGame<W: WorldPack> {
     victory: bool,
     caption: &'static str,
     sparks: Vec<Spark>,
+    rings: Vec<ShockRing>,
 }
 
 impl<W: WorldPack> StackGame<W> {
@@ -137,6 +138,7 @@ impl<W: WorldPack> StackGame<W> {
             victory: false,
             caption: world.stack_caption_start(),
             sparks: Vec::with_capacity(MAX_SPARKS),
+            rings: Vec::with_capacity(12),
         };
         g.kind = g.draw_bag();
         g.next_kind = g.draw_bag();
@@ -230,7 +232,16 @@ impl<W: WorldPack> StackGame<W> {
             let full = (0..BOARD_W).all(|c| self.board[src * BOARD_W + c] != 0);
             if full {
                 cleared += 1;
-                self.burst_row(src, PIECE_RGB[(src + self.kind as usize) % 7]);
+                let rcol = PIECE_RGB[(src + self.kind as usize) % 7];
+                self.burst_row(src, rcol);
+                let ry = Self::cell_world(BOARD_W / 2, src)[1];
+                push_ring(
+                    &mut self.rings,
+                    [0.0, ry, 0.22],
+                    rcol,
+                    12,
+                    self.reduced_motion,
+                );
             } else {
                 dst -= 1;
                 new_board[dst * BOARD_W..(dst + 1) * BOARD_W]
@@ -310,7 +321,16 @@ impl<W: WorldPack> StackGame<W> {
         }
         self.purge_ready = false;
         let row = BOARD_H - 1;
-        self.burst_row(row, self.world.runner_courier_visor());
+        let accent = self.world.runner_courier_visor();
+        self.burst_row(row, accent);
+        let ry = Self::cell_world(BOARD_W / 2, row)[1];
+        push_ring(
+            &mut self.rings,
+            [0.0, ry, 0.22],
+            accent,
+            12,
+            self.reduced_motion,
+        );
         self.board.copy_within(0..row * BOARD_W, BOARD_W);
         self.board[0..BOARD_W].fill(0);
         self.lines += 1;
@@ -343,6 +363,7 @@ impl<W: WorldPack> FlagshipGame for StackGame<W> {
         self.time_s += dt;
         self.flash_t = (self.flash_t - dt).max(0.0);
         step_sparks(&mut self.sparks, dt, 6.2);
+        step_rings(&mut self.rings, dt, 0.42);
 
         if (input.options & OPT_RESTART) != 0 {
             *self = Self::new(
@@ -389,6 +410,18 @@ impl<W: WorldPack> FlagshipGame for StackGame<W> {
             let gy = self.ghost_y();
             self.score += i64::from((gy - self.py).max(0)) * 2;
             self.py = gy;
+            let p = Self::cell_world(
+                (self.px + 1).clamp(0, BOARD_W as i32 - 1) as usize,
+                (gy + 1).clamp(0, BOARD_H as i32 - 1) as usize,
+            );
+            let acol = self.palette_rgb(self.kind as usize);
+            push_ring(
+                &mut self.rings,
+                [p[0], p[1], 0.18],
+                acol,
+                12,
+                self.reduced_motion,
+            );
             self.lock_and_spawn(audio);
             return;
         }
@@ -450,16 +483,27 @@ impl<W: WorldPack> FlagshipGame for StackGame<W> {
         frame.push_light([light_pos[0], light_pos[1], 1.8], 6.0, active_col, 1.25);
         frame.push_light([0.0, well_h + 0.8, 1.2], 7.0, accent, 0.95);
 
-        // Brushed-steel well frame + energy floor strip.
+        // Brushed-steel well frame, chrome corner caps & energy floor strip.
         for s in [-1.0_f32, 1.0_f32] {
+            let fx = s * (well_w * 0.5 + 0.20);
             frame.mat_trs(
                 MeshId::BevelCube,
-                [s * (well_w * 0.5 + 0.20), well_h * 0.5, 0.0],
+                [fx, well_h * 0.5, 0.0],
                 [0.24, well_h + 0.3, 0.72],
                 [0.22, 0.28, 0.36],
                 0.18,
                 MAT_BRUSHED_STEEL,
             );
+            for cy in [-0.04_f32, well_h + 0.16] {
+                frame.mat_trs(
+                    MeshId::Orb,
+                    [fx, cy, 0.0],
+                    [0.36, 0.36, 0.36],
+                    [0.82, 0.88, 0.94],
+                    0.18,
+                    MAT_CHROME,
+                );
+            }
         }
         frame.mat_trs(
             MeshId::BevelCube,
@@ -515,7 +559,7 @@ impl<W: WorldPack> FlagshipGame for StackGame<W> {
                     );
                 }
             }
-            // Active falling piece.
+            // Active falling piece with backlit refractive crystal core.
             for (ox, oy) in SHAPES[self.kind as usize][self.rot as usize] {
                 let x = self.px + ox;
                 let y = self.py + oy;
@@ -529,12 +573,28 @@ impl<W: WorldPack> FlagshipGame for StackGame<W> {
                         0.54,
                         MAT_LACQUER,
                     );
+                    frame.gem_trrs(
+                        MeshId::CutDiamond,
+                        [p[0], p[1], p[2] + 0.18],
+                        [self.time_s * 2.2, 0.0, 0.0],
+                        [CELL * 0.36; 3],
+                        active_col,
+                        0.92,
+                    );
                 }
             }
         }
 
-        // Next piece preview column (right side).
+        // Next piece preview column (right side) with brushed-steel pedestal bar.
         let ncol = self.palette_rgb(self.next_kind as usize);
+        frame.mat_trs(
+            MeshId::BevelCube,
+            [well_w * 0.5 + 1.65, well_h - 3.35, 0.0],
+            [1.65, 0.16, 0.54],
+            [0.22, 0.28, 0.36],
+            0.16,
+            MAT_BRUSHED_STEEL,
+        );
         for (ox, oy) in SHAPES[self.next_kind as usize][0] {
             frame.mat_trs(
                 MeshId::BevelCube,
@@ -563,6 +623,7 @@ impl<W: WorldPack> FlagshipGame for StackGame<W> {
         );
 
         frame.emit_streaks(&self.sparks, 0.10, 0.42, 0.96);
+        frame.emit_rings(&self.rings, 0.42, 0.55, 2.4);
     }
 
     fn hud(&self) -> HudSnapshot {

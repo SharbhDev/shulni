@@ -6,12 +6,10 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame,
-    pack_header_flags, step_sparks,
+    HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame,
+    ShockRing, Spark, pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, HockeyMutator, WorldPack};
-
-type Spark = ([f32; 3], [f32; 3], f32, [f32; 3]);
 
 const RINK_HW: f32 = 3.2;
 const RINK_HL: f32 = 5.4;
@@ -57,6 +55,7 @@ pub struct HockeyGame<W: WorldPack> {
     victory: bool,
     caption: &'static str,
     sparks: Vec<Spark>,
+    rings: Vec<ShockRing>,
 }
 
 impl<W: WorldPack> HockeyGame<W> {
@@ -95,6 +94,7 @@ impl<W: WorldPack> HockeyGame<W> {
             victory: false,
             caption: world.hockey_caption_start(),
             sparks: Vec::with_capacity(MAX_SPARKS),
+            rings: Vec::with_capacity(12),
         }
     }
 
@@ -207,9 +207,24 @@ impl<W: WorldPack> HockeyGame<W> {
         if is_player {
             self.rally += 1;
             self.score += 15 + if boost > 1.1 { 25 } else { 0 };
-            self.burst(self.px, self.pz, self.world.runner_courier_visor(), 6);
+            let col = self.world.runner_courier_visor();
+            self.burst(self.px, self.pz, col, 6);
+            push_ring(
+                &mut self.rings,
+                [self.px, 0.04, self.pz],
+                col,
+                12,
+                self.reduced_motion,
+            );
         } else {
             self.burst(self.px, self.pz, [1.0, 0.36, 0.28], 5);
+            push_ring(
+                &mut self.rings,
+                [self.px, 0.04, self.pz],
+                [1.0, 0.36, 0.28],
+                12,
+                self.reduced_motion,
+            );
         }
         audio.push(AudioCue::Pickup as u8);
     }
@@ -282,6 +297,13 @@ impl<W: WorldPack> HockeyGame<W> {
             self.score += 250 + bonus;
             self.flash_t = 0.45;
             self.burst(self.px, -RINK_HL + 0.3, [0.16, 0.96, 0.72], 14);
+            push_ring(
+                &mut self.rings,
+                [self.px, 0.06, -RINK_HL + 0.25],
+                [0.16, 0.96, 0.72],
+                12,
+                self.reduced_motion,
+            );
             audio.push(AudioCue::StageClear as u8);
             if self.player_goals >= MAX_GOALS {
                 self.victory = true;
@@ -294,6 +316,13 @@ impl<W: WorldPack> HockeyGame<W> {
             self.ai_goals = self.ai_goals.saturating_add(1);
             self.flash_t = 0.45;
             self.burst(self.px, RINK_HL - 0.3, [1.0, 0.28, 0.24], 14);
+            push_ring(
+                &mut self.rings,
+                [self.px, 0.06, RINK_HL - 0.25],
+                [1.0, 0.28, 0.24],
+                12,
+                self.reduced_motion,
+            );
             audio.push(AudioCue::Crash as u8);
             if self.ai_goals >= MAX_GOALS {
                 self.game_over = true;
@@ -322,6 +351,7 @@ impl<W: WorldPack> FlagshipGame for HockeyGame<W> {
         self.dash_t = (self.dash_t - dt).max(0.0);
         self.dash_cd = (self.dash_cd - dt).max(0.0);
         step_sparks(&mut self.sparks, dt, 6.2);
+        step_rings(&mut self.rings, dt, 0.42);
 
         if (input.options & OPT_RESTART) != 0 {
             let mut fresh = Self::new(
@@ -480,15 +510,15 @@ impl<W: WorldPack> FlagshipGame for HockeyGame<W> {
         // Center line and face-off circle.
         frame.mat_trs(
             MeshId::BevelCube,
-            [0.0, 0.01, 0.0],
-            [RINK_HW * 2.0, 0.02, 0.09],
+            [0.0, -0.052, 0.0],
+            [RINK_HW * 2.0, 0.015, 0.09],
             accent,
             0.55,
             MAT_ENERGY,
         );
         frame.mat_trs(
             MeshId::Ring,
-            [0.0, 0.02, 0.0],
+            [0.0, -0.048, 0.0],
             [1.05, 0.08, 1.05],
             accent,
             0.52,
@@ -532,7 +562,7 @@ impl<W: WorldPack> FlagshipGame for HockeyGame<W> {
         for gz in [-RINK_HL + 0.05, RINK_HL - 0.05] {
             frame.mat_trs(
                 MeshId::Ring,
-                [0.0, 0.02, gz],
+                [0.0, -0.048, gz],
                 [GOAL_HW, 0.06, GOAL_HW * 0.72],
                 if gz < 0.0 { accent } else { [1.0, 0.32, 0.24] },
                 0.62,
@@ -548,7 +578,7 @@ impl<W: WorldPack> FlagshipGame for HockeyGame<W> {
                 let gz = (self.pz + self.pvz * t).clamp(-RINK_HL, RINK_HL);
                 frame.trs(
                     MeshId::Orb,
-                    [gx, 0.08, gz],
+                    [gx, 0.04, gz],
                     [0.09, 0.04, 0.09],
                     accent,
                     0.92,
@@ -556,47 +586,85 @@ impl<W: WorldPack> FlagshipGame for HockeyGame<W> {
             }
         }
 
-        // Puck + glowing rim.
+        // Puck contact shadow + round 3D puck + glowing rim + chrome top cap.
+        frame.instances.push(InstanceDraw::contact_shadow(
+            [self.px, -0.046, self.pz],
+            PUCK_R * 2.55,
+            PUCK_R * 2.55,
+            ice,
+            0.58,
+        ));
         let pcol = if self.dash_t > 0.0 {
             [1.0, 0.86, 0.24]
         } else {
-            [0.08, 0.10, 0.14]
+            [0.07, 0.09, 0.13]
         };
         frame.mat_trs(
-            MeshId::BevelCube,
-            [self.px, 0.10, self.pz],
-            [PUCK_R * 1.9, 0.16, PUCK_R * 1.9],
+            MeshId::Orb,
+            [self.px, 0.04, self.pz],
+            [PUCK_R * 2.38, 0.24, PUCK_R * 2.38],
             pcol,
-            0.35,
-            MAT_CHROME,
+            0.18,
+            MAT_LACQUER,
         );
         frame.mat_trs(
             MeshId::Ring,
-            [self.px, 0.11, self.pz],
-            [PUCK_R * 1.25, 0.10, PUCK_R * 1.25],
+            [self.px, 0.06, self.pz],
+            [PUCK_R * 1.92, 0.14, PUCK_R * 1.92],
             accent,
             0.95,
             MAT_ENERGY,
         );
+        frame.mat_trs(
+            MeshId::Orb,
+            [self.px, 0.11, self.pz],
+            [PUCK_R * 0.92, 0.08, PUCK_R * 0.92],
+            [0.82, 0.88, 0.95],
+            0.10,
+            MAT_CHROME,
+        );
 
-        // Player & AI mallets.
+        // Player & AI mallets with contact shadows, solid discs, steel stems, and chrome caps.
         let m_em = if self.dash_t > 0.0 { 1.1 } else { 0.45 };
         for (x, z, col, em) in [
             (self.mx, self.mz, accent, m_em),
             (self.ax, self.az, [1.0, 0.30, 0.24], 0.45),
         ] {
+            frame.instances.push(InstanceDraw::contact_shadow(
+                [x, -0.046, z],
+                MALLET_R * 2.50,
+                MALLET_R * 2.50,
+                ice,
+                0.62,
+            ));
+            frame.mat_trs(
+                MeshId::Orb,
+                [x, 0.025, z],
+                [MALLET_R * 2.30, 0.20, MALLET_R * 2.30],
+                col,
+                em * 0.45,
+                MAT_LACQUER,
+            );
             frame.mat_trs(
                 MeshId::Ring,
-                [x, 0.16, z],
-                [MALLET_R * 1.25, 0.22, MALLET_R * 1.25],
+                [x, 0.08, z],
+                [MALLET_R * 1.88, 0.20, MALLET_R * 1.88],
                 col,
                 em,
                 MAT_LACQUER,
             );
             frame.mat_trs(
+                MeshId::CapsuleLimb,
+                [x, 0.22, z],
+                [0.22, 0.22, 0.22],
+                [0.22, 0.26, 0.34],
+                0.12,
+                MAT_BRUSHED_STEEL,
+            );
+            frame.mat_trs(
                 MeshId::Orb,
-                [x, 0.32, z],
-                [MALLET_R * 0.56, 0.28, MALLET_R * 0.56],
+                [x, 0.34, z],
+                [MALLET_R * 0.56, 0.26, MALLET_R * 0.56],
                 col,
                 em * 0.8,
                 MAT_CHROME,
@@ -615,7 +683,17 @@ impl<W: WorldPack> FlagshipGame for HockeyGame<W> {
             accent,
             0.92,
         );
-        frame.emit_sparks(&self.sparks, 0.09, 0.36);
+        if self.pvx * self.pvx + self.pvz * self.pvz > 30.0 && !self.reduced_motion {
+            frame.streak_v3(
+                [self.px, 0.08, self.pz],
+                [-self.pvx * 0.18, 0.0, -self.pvz * 0.18],
+                0.14,
+                accent,
+                1.15,
+            );
+        }
+        frame.emit_streaks(&self.sparks, 0.09, 0.36, 1.35);
+        frame.emit_rings(&self.rings, 0.42, 0.35, 1.55);
     }
 
     fn hud(&self) -> HudSnapshot {

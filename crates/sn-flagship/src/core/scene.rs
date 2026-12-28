@@ -455,10 +455,43 @@ impl SceneFrame {
             ));
         }
     }
+
+    pub fn emit_rings(&mut self, rings: &[ShockRing], max_life: f32, base_r: f32, grow_r: f32) {
+        let inv = if max_life > 1e-4 { 1.0 / max_life } else { 1.0 };
+        for r in rings {
+            let t = (r.1 * inv).clamp(0.0, 1.0);
+            self.particles.push(ParticleDraw::ring(
+                Vec3::new(r.0[0], r.0[1], r.0[2]),
+                base_r + t * grow_r,
+                r.2,
+                (1.0 - t) * 1.45,
+            ));
+        }
+    }
 }
 
 pub type Spark = ([f32; 3], [f32; 3], f32, [f32; 3]);
 pub type SparkV = (Vec3, Vec3, f32, [f32; 3]);
+pub type ShockRing = ([f32; 3], f32, [f32; 3]);
+
+pub fn push_ring(
+    rings: &mut Vec<ShockRing>,
+    pos: [f32; 3],
+    rgb: [f32; 3],
+    cap: usize,
+    reduced_motion: bool,
+) {
+    if !reduced_motion && rings.len() < cap {
+        rings.push((pos, 0.0, rgb));
+    }
+}
+
+pub fn step_rings(rings: &mut Vec<ShockRing>, dt: f32, max_life: f32) {
+    rings.retain_mut(|r| {
+        r.1 += dt;
+        r.1 < max_life
+    });
+}
 
 pub fn step_v3(list: &mut Vec<SparkV>, dt: f32, grav: f32) {
     list.retain_mut(|p| {
@@ -627,5 +660,26 @@ mod tests {
         let json = snap.to_json();
         assert!(json.contains(r#"a\u0000b\bc\fd\te\u001bf\"\\"#));
         assert!(!json.bytes().any(|b| b < 0x20));
+    }
+
+    #[test]
+    fn shock_ring_steps_emits_and_respects_reduced_motion() {
+        let mut rings = Vec::new();
+        push_ring(&mut rings, [1.0, 0.2, 3.0], [0.2, 0.9, 1.0], 2, true);
+        assert!(rings.is_empty());
+        push_ring(&mut rings, [1.0, 0.2, 3.0], [0.2, 0.9, 1.0], 2, false);
+        push_ring(&mut rings, [2.0, 0.2, 4.0], [1.0, 0.3, 0.2], 2, false);
+        push_ring(&mut rings, [3.0, 0.2, 5.0], [0.5, 0.5, 0.5], 2, false);
+        assert_eq!(rings.len(), 2);
+
+        step_rings(&mut rings, 0.2, 0.4);
+        let mut frame = SceneFrame::default();
+        frame.emit_rings(&rings, 0.4, 0.3, 1.6);
+        assert_eq!(frame.particles.len(), 2);
+        assert!((frame.particles[0].scale - 1.1).abs() < 1e-4);
+        assert!((frame.particles[0].emissive - 0.725).abs() < 1e-4);
+
+        step_rings(&mut rings, 0.25, 0.4);
+        assert!(rings.is_empty());
     }
 }

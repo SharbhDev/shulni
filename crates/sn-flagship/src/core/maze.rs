@@ -5,8 +5,8 @@ use crate::core::protocol::{
     OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_ENERGY, MAT_LACQUER, SceneFrame, Spark,
-    pack_header_flags, step_sparks,
+    HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER,
+    SceneFrame, ShockRing, Spark, pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, MazeMutator, WorldPack};
 
@@ -71,6 +71,7 @@ pub struct MazeGame<W: WorldPack> {
     caption: &'static str,
     ghosts: [Ghost; 4],
     sparks: Vec<Spark>,
+    rings: Vec<ShockRing>,
 }
 
 impl<W: WorldPack> MazeGame<W> {
@@ -139,6 +140,7 @@ impl<W: WorldPack> MazeGame<W> {
                 },
             ],
             sparks: Vec::with_capacity(MAX_SPARKS),
+            rings: Vec::with_capacity(12),
         };
         g.load_map();
         g
@@ -280,7 +282,16 @@ impl<W: WorldPack> MazeGame<W> {
                 self.caption = "Prism Warp! Phase-blink complete with shield.";
             }
         }
-        self.burst(self.px, self.pz, self.world.runner_courier_visor(), 10);
+        let accent = self.world.runner_courier_visor();
+        let (pwx, pwz) = Self::world_xz(self.px, self.pz);
+        self.burst(self.px, self.pz, accent, 10);
+        push_ring(
+            &mut self.rings,
+            [pwx, 0.04, pwz],
+            accent,
+            12,
+            self.reduced_motion,
+        );
     }
 
     fn collect_cell(&mut self, i: usize, audio: &mut Vec<u8>) {
@@ -297,7 +308,15 @@ impl<W: WorldPack> MazeGame<W> {
             self.fright_chain = 0;
             self.flash_t = 0.22;
             self.caption = "Power Core! Sentinels vulnerable.";
+            let (pwx, pwz) = Self::world_xz(self.px, self.pz);
             self.burst(self.px, self.pz, [0.22, 0.96, 1.0], 10);
+            push_ring(
+                &mut self.rings,
+                [pwx, 0.04, pwz],
+                [0.22, 0.96, 1.0],
+                12,
+                self.reduced_motion,
+            );
             audio.push(AudioCue::BoardOn as u8);
         } else {
             self.score += 10 * mult;
@@ -443,14 +462,30 @@ impl<W: WorldPack> MazeGame<W> {
             self.score += bonus;
             self.flash_t = 0.16;
             self.caption = "Sentinel purged! Bonus awarded.";
+            let (wx, wz) = Self::world_xz(gx, gz);
             self.burst(gx, gz, [0.28, 0.96, 1.0], 8);
+            push_ring(
+                &mut self.rings,
+                [wx, 0.04, wz],
+                [0.28, 0.96, 1.0],
+                12,
+                self.reduced_motion,
+            );
             audio.push(AudioCue::StageClear as u8);
         }
         if hit {
             self.lives = self.lives.saturating_sub(1);
             self.shield_t = 2.0;
             self.flash_t = 0.28;
+            let (wx, wz) = Self::world_xz(self.px, self.pz);
             self.burst(self.px, self.pz, [1.0, 0.28, 0.24], 10);
+            push_ring(
+                &mut self.rings,
+                [wx, 0.04, wz],
+                [1.0, 0.28, 0.24],
+                12,
+                self.reduced_motion,
+            );
             audio.push(AudioCue::Crash as u8);
             if self.lives == 0 {
                 self.game_over = true;
@@ -509,6 +544,7 @@ impl<W: WorldPack> FlagshipGame for MazeGame<W> {
         self.step_player(dt, audio);
         self.step_ghosts(dt, audio);
         step_sparks(&mut self.sparks, dt, 6.2);
+        step_rings(&mut self.rings, dt, 0.44);
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
@@ -524,6 +560,17 @@ impl<W: WorldPack> FlagshipGame for MazeGame<W> {
         frame.set_fx(self.reduced_motion, self.flash_t, true);
         let (pwx, pwz) = Self::world_xz(self.px, self.pz);
         frame.push_light([pwx, 1.3, pwz], 7.0, accent, 1.7);
+        let (g0x, g0z) = Self::world_xz(self.ghosts[0].x, self.ghosts[0].z);
+        frame.push_light(
+            [g0x, 1.2, g0z],
+            5.5,
+            if self.fright_t > 0.0 {
+                [0.24, 0.48, 1.0]
+            } else {
+                [1.0, 0.26, 0.32]
+            },
+            1.2,
+        );
         frame.mat_trs(
             MeshId::Slab,
             [0.0, -0.08, 0.0],
@@ -589,14 +636,62 @@ impl<W: WorldPack> FlagshipGame for MazeGame<W> {
         } else {
             [1.0, 0.86, 0.18]
         };
+        let (pdx, pdz) = (
+            DIRS[self.pdir as usize].0 as f32,
+            DIRS[self.pdir as usize].1 as f32,
+        );
+        let pyaw = pdx.atan2(pdz);
+        frame.instances.push(InstanceDraw::contact_shadow(
+            [pwx, -0.066, pwz],
+            0.62,
+            0.62,
+            [0.06, 0.08, 0.13],
+            0.72,
+        ));
         frame.mat_trs(
             MeshId::Orb,
-            [pwx, 0.36, pwz],
+            [pwx, 0.34, pwz],
             [0.56; 3],
             pcol,
             0.65,
             MAT_LACQUER,
         );
+        frame.mat_trrs(
+            MeshId::BevelCube,
+            [pwx + pdx * 0.21, 0.38, pwz + pdz * 0.21],
+            [pyaw, 0.0, 0.0],
+            [0.24, 0.11, 0.10],
+            [0.92, 0.98, 1.0],
+            1.20,
+            MAT_ENERGY,
+        );
+        frame.mat_trs(
+            MeshId::Ring,
+            [pwx, 0.14, pwz],
+            [0.48, 0.10, 0.48],
+            [0.78, 0.84, 0.92],
+            0.15,
+            MAT_CHROME,
+        );
+        if self.shield_t > 0.0 {
+            frame.mat_trs(
+                MeshId::Ring,
+                [pwx, 0.34, pwz],
+                [0.82, 0.12, 0.82],
+                [0.28, 0.98, 0.72],
+                1.25,
+                MAT_ENERGY,
+            );
+        }
+        if self.trail_t > 0.0 && !self.reduced_motion {
+            frame.streak_v3(
+                [pwx - pdx * 0.24, 0.18, pwz - pdz * 0.24],
+                [-pdx * 1.4, 0.0, -pdz * 1.4],
+                0.14,
+                [1.0, 0.56, 0.16],
+                1.30,
+            );
+        }
         let gcols = if self.cvd_safe {
             [
                 [0.90, 0.62, 0.00],
@@ -614,6 +709,13 @@ impl<W: WorldPack> FlagshipGame for MazeGame<W> {
         };
         for (gi, g) in self.ghosts.iter().enumerate() {
             let (gx, gz) = Self::world_xz(g.x, g.z);
+            let bob = if self.reduced_motion {
+                0.0
+            } else {
+                (self.time_s * 4.6 + gi as f32 * 1.45).sin() * 0.06
+            };
+            let (gdx, gdz) = (DIRS[g.dir as usize].0 as f32, DIRS[g.dir as usize].1 as f32);
+            let (px_o, pz_o) = (-gdz, gdx);
             let col = if g.eaten {
                 [0.85, 0.92, 1.0]
             } else if self.fright_t > 0.0 {
@@ -626,16 +728,63 @@ impl<W: WorldPack> FlagshipGame for MazeGame<W> {
             } else {
                 0.42
             };
-            frame.mat_trs(
-                MeshId::CutDiamond,
-                [gx, 0.42, gz],
-                [0.54, 0.64, 0.54],
-                col,
-                em,
-                MAT_LACQUER,
-            );
+            frame.instances.push(InstanceDraw::contact_shadow(
+                [gx, -0.066, gz],
+                0.56 - bob * 0.4,
+                0.56 - bob * 0.4,
+                [0.06, 0.08, 0.13],
+                0.64,
+            ));
+            if !g.eaten {
+                let sway = if self.reduced_motion {
+                    0.0
+                } else {
+                    (self.time_s * 3.0 + gi as f32).sin() * 0.18
+                };
+                frame.mat_trrs(
+                    MeshId::CutDiamond,
+                    [gx, 0.42 + bob, gz],
+                    [gdx.atan2(gdz) + sway, 0.0, 0.0],
+                    [0.54, 0.64, 0.54],
+                    col,
+                    em,
+                    MAT_LACQUER,
+                );
+                frame.mat_trs(
+                    MeshId::Ring,
+                    [gx, 0.10 + bob, gz],
+                    [0.54, 0.10, 0.54],
+                    col,
+                    0.95,
+                    MAT_ENERGY,
+                );
+            } else {
+                frame.mat_trs(
+                    MeshId::Ring,
+                    [gx, 0.36 + bob, gz],
+                    [0.34, 0.08, 0.34],
+                    [0.42, 0.92, 1.0],
+                    0.85,
+                    MAT_ENERGY,
+                );
+            }
+            for side in [-0.11_f32, 0.11_f32] {
+                frame.mat_trs(
+                    MeshId::Orb,
+                    [
+                        gx + gdx * 0.20 + px_o * side,
+                        0.48 + bob,
+                        gz + gdz * 0.20 + pz_o * side,
+                    ],
+                    [0.13; 3],
+                    [0.94, 0.98, 1.0],
+                    1.15,
+                    MAT_ENERGY,
+                );
+            }
         }
         frame.emit_streaks(&self.sparks, 0.09, 1.0, 1.4);
+        frame.emit_rings(&self.rings, 0.44, 0.35, 1.85);
     }
 
     fn hud(&self) -> HudSnapshot {

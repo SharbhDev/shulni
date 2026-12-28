@@ -7,7 +7,7 @@ use crate::core::protocol::{
 };
 use crate::core::scene::{
     HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER,
-    SceneFrame, Spark, pack_header_flags, step_sparks,
+    SceneFrame, ShockRing, Spark, pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{CycleMutator, FlagshipGame, WorldPack};
 use core::f32::consts::FRAC_PI_2;
@@ -64,6 +64,7 @@ pub struct CycleGame<W: WorldPack> {
     flash_t: f32,
     last_actions: u32,
     sparks: Vec<Spark>,
+    rings: Vec<ShockRing>,
     game_over: bool,
     victory: bool,
     cvd_safe: bool,
@@ -93,6 +94,7 @@ impl<W: WorldPack> CycleGame<W> {
             flash_t: 0.0,
             last_actions: 0,
             sparks: Vec::with_capacity(MAX_SPARKS),
+            rings: Vec::with_capacity(12),
             game_over: false,
             victory: false,
             cvd_safe: (flags & OPT_CVD_SAFE) != 0,
@@ -192,6 +194,14 @@ impl<W: WorldPack> CycleGame<W> {
                     self.score += 35;
                     self.caption = "Cedar Jump cleared a light-ribbon!";
                     self.spawn_sparks(nx, nz, accent, 10);
+                    let (wx, wz) = Self::world_xz(nx as f32, nz as f32);
+                    push_ring(
+                        &mut self.rings,
+                        [wx, 0.06, wz],
+                        accent,
+                        12,
+                        self.reduced_motion,
+                    );
                     audio.push(AudioCue::Jump as u8);
                 }
             }
@@ -207,6 +217,14 @@ impl<W: WorldPack> CycleGame<W> {
                         self.grid[id] = 0;
                         melted += 1;
                         self.spawn_sparks(bx, bz, [1.0, 0.48, 0.14], 6);
+                        let (wx, wz) = Self::world_xz(bx as f32, bz as f32);
+                        push_ring(
+                            &mut self.rings,
+                            [wx, 0.06, wz],
+                            [1.0, 0.48, 0.14],
+                            12,
+                            self.reduced_motion,
+                        );
                     }
                 }
                 if melted > 0 {
@@ -224,6 +242,14 @@ impl<W: WorldPack> CycleGame<W> {
                 self.score += 20;
                 self.caption = "Prism Phase active: pass through ribbons!";
                 self.spawn_sparks(u.x, u.z, [0.78, 0.42, 1.0], 8);
+                let (wx, wz) = Self::world_xz(u.x as f32, u.z as f32);
+                push_ring(
+                    &mut self.rings,
+                    [wx, 0.06, wz],
+                    [0.78, 0.42, 1.0],
+                    12,
+                    self.reduced_motion,
+                );
                 audio.push(AudioCue::BoardOn as u8);
             }
         }
@@ -316,6 +342,14 @@ impl<W: WorldPack> CycleGame<W> {
                 self.units[i].alive = false;
                 let (cx, cz) = (self.units[i].x, self.units[i].z);
                 self.spawn_sparks(cx, cz, pal[i], 14);
+                let (wx, wz) = Self::world_xz(cx as f32, cz as f32);
+                push_ring(
+                    &mut self.rings,
+                    [wx, 0.08, wz],
+                    pal[i],
+                    12,
+                    self.reduced_motion,
+                );
                 if i == 0 {
                     self.lives -= 1;
                     self.flash_t = 0.34;
@@ -345,6 +379,14 @@ impl<W: WorldPack> CycleGame<W> {
         }
         if self.alive_rivals() == 0 {
             self.score += 300;
+            let (wx, wz) = Self::world_xz(self.units[0].x as f32, self.units[0].z as f32);
+            push_ring(
+                &mut self.rings,
+                [wx, 0.08, wz],
+                pal[0],
+                12,
+                self.reduced_motion,
+            );
             audio.push(AudioCue::StageClear as u8);
             if self.stage + 1 >= MAX_STAGE {
                 self.victory = true;
@@ -405,6 +447,7 @@ impl<W: WorldPack> FlagshipGame for CycleGame<W> {
         let base_hz = 8.0 + f32::from(self.stage) * 1.4;
         let step_s = 1.0 / (if self.turbo { base_hz * 1.55 } else { base_hz });
         self.step_acc += dt_s;
+        step_rings(&mut self.rings, dt_s, 0.46);
         while self.step_acc >= step_s && !self.game_over && !self.victory {
             self.step_acc -= step_s;
             self.step_sim(audio);
@@ -441,9 +484,9 @@ impl<W: WorldPack> FlagshipGame for CycleGame<W> {
             pal[0],
             if self.turbo { 2.4 } else { 1.8 },
         );
-        if let Some(rv) = self.units[1..].iter().find(|u| u.alive) {
+        for rv in self.units[1..].iter().filter(|u| u.alive).take(2) {
             let (rx, rz) = Self::world_xz(rv.x as f32, rv.z as f32);
-            frame.push_light([rx, 1.1, rz], 7.0, pal[1], 1.5);
+            frame.push_light([rx, 1.1, rz], 7.0, pal[1], 1.45);
         }
 
         let span = (GRID as f32) * CELL;
@@ -473,6 +516,26 @@ impl<W: WorldPack> FlagshipGame for CycleGame<W> {
                 0.35,
                 MAT_BRUSHED_STEEL,
             );
+            for sz in [-1.0_f32, 1.0_f32] {
+                let cx = s * (span * 0.5 + 0.22);
+                let cz = sz * (span * 0.5 + 0.22);
+                frame.mat_trs(
+                    MeshId::CapsuleLimb,
+                    [cx, 0.55, cz],
+                    [0.34, 0.90, 0.34],
+                    [0.20, 0.26, 0.36],
+                    0.15,
+                    MAT_BRUSHED_STEEL,
+                );
+                frame.mat_trs(
+                    MeshId::Orb,
+                    [cx, 1.05, cz],
+                    [0.34, 0.34, 0.34],
+                    pal[0],
+                    1.15,
+                    MAT_ENERGY,
+                );
+            }
         }
         // Glowing 3D solid light-ribbons.
         for z in 0..GRID {
@@ -492,12 +555,14 @@ impl<W: WorldPack> FlagshipGame for CycleGame<W> {
                 );
             }
         }
-        // Cycle chassis + contact shadows.
+        // Grounded cycle chassis, canopies, wheel rims, thruster streaks & contact shadows.
         for (i, u) in self.units.iter().enumerate() {
             if !u.alive {
                 continue;
             }
             let (wx, wz) = Self::world_xz(u.x as f32, u.z as f32);
+            let (fdx, fdz) = DIR_VEC[usize::from(u.dir)];
+            let (fx, fz) = (fdx as f32, fdz as f32);
             let yaw = match u.dir {
                 0 => 0.0,
                 1 => FRAC_PI_2,
@@ -510,15 +575,15 @@ impl<W: WorldPack> FlagshipGame for CycleGame<W> {
                 MAT_LACQUER
             };
             frame.instances.push(InstanceDraw::contact_shadow(
-                [wx, 0.015, wz],
-                0.36,
-                0.52,
-                [0.08, 0.10, 0.15],
-                0.68,
+                [wx, -0.046, wz],
+                0.38,
+                0.56,
+                [0.06, 0.08, 0.13],
+                0.72,
             ));
             frame.mat_trrs(
                 MeshId::DriftCar,
-                [wx, 0.32, wz],
+                [wx, -0.03, wz],
                 [yaw, 0.0, 0.0],
                 [0.42, 0.46, 0.62],
                 pal[i],
@@ -529,8 +594,39 @@ impl<W: WorldPack> FlagshipGame for CycleGame<W> {
                 },
                 mat,
             );
+            frame.mat_trrs(
+                MeshId::BevelCube,
+                [wx, 0.29, wz],
+                [yaw, 0.0, 0.0],
+                [0.32, 0.14, 0.50],
+                [0.04, 0.06, 0.11],
+                0.04,
+                MAT_LACQUER,
+            );
+            for woff in [-0.40_f32, 0.40_f32] {
+                frame.mat_trrs(
+                    MeshId::Ring,
+                    [wx + fx * woff, 0.14, wz + fz * woff],
+                    [yaw, 0.0, FRAC_PI_2],
+                    [0.28, 0.14, 0.28],
+                    pal[i],
+                    1.15,
+                    MAT_ENERGY,
+                );
+            }
+            if !self.reduced_motion {
+                let mult = if i == 0 && self.turbo { 2.4 } else { 1.35 };
+                frame.streak_v3(
+                    [wx - fx * 0.56, 0.14, wz - fz * 0.56],
+                    [-fx * mult, 0.0, -fz * mult],
+                    if i == 0 && self.turbo { 0.16 } else { 0.11 },
+                    pal[i],
+                    1.25,
+                );
+            }
         }
         frame.emit_streaks(&self.sparks, 0.09, 0.42, 1.5);
+        frame.emit_rings(&self.rings, 0.46, 0.42, 2.2);
     }
 
     fn hud(&self) -> HudSnapshot {
