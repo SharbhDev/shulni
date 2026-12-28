@@ -14,6 +14,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 const MAX_INDEX_YAML_BYTES: usize = 16 * 1024 * 1024;
+const MAX_INDEX_ENTRIES: usize = 16_384;
+const MAX_INDEX_SCALAR_BYTES: usize = 4_096;
 const MAX_BUNDLE_BLOB_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) fn validate_sha256_hex(sha256: &str) -> Result<(), String> {
@@ -315,6 +317,11 @@ fn validate_yaml_scalar(field: &str, value: &str, allow_empty: bool) -> Result<(
     if !allow_empty && value.is_empty() {
         return Err(format!("index.yaml field '{field}' must not be empty."));
     }
+    if value.len() > MAX_INDEX_SCALAR_BYTES {
+        return Err(format!(
+            "index.yaml field '{field}' exceeds {MAX_INDEX_SCALAR_BYTES} byte cap."
+        ));
+    }
     if has_control_or_invisible(value) || value.contains('"') {
         return Err(format!(
             "Invalid character rejected in index.yaml field '{field}'."
@@ -328,11 +335,25 @@ fn unquote_yaml(raw: &str) -> Result<String, String> {
     if trimmed.starts_with('"') || trimmed.ends_with('"') {
         if trimmed.len() >= 2
             && let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+            && !inner.contains('"')
         {
             return Ok(inner.to_owned());
         }
         return Err(format!(
-            "Unbalanced quotes in index.yaml value '{trimmed}'."
+            "Unbalanced or malformed quotes in index.yaml value '{trimmed}'."
+        ));
+    }
+    if trimmed.starts_with('\'') || trimmed.ends_with('\'') {
+        if trimmed.len() >= 2
+            && let Some(inner) = trimmed
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+            && !inner.contains('\'')
+        {
+            return Ok(inner.to_owned());
+        }
+        return Err(format!(
+            "Unbalanced or malformed single quotes in index.yaml value '{trimmed}'."
         ));
     }
     Ok(trimmed.to_owned())
@@ -485,6 +506,11 @@ fn parse_index_yaml(yaml: &str) -> Result<Vec<RegistryEntry>, String> {
                         finalized.name, finalized.version
                     ));
                 }
+                if entries.len() >= MAX_INDEX_ENTRIES {
+                    return Err(format!(
+                        "index.yaml exceeds maximum entry count ({MAX_INDEX_ENTRIES})."
+                    ));
+                }
                 entries.push(finalized);
             }
             cur = Some(PartialRegistryEntry::new(unquote_yaml(rest)?)?);
@@ -531,6 +557,11 @@ fn parse_index_yaml(yaml: &str) -> Result<Vec<RegistryEntry>, String> {
             return Err(format!(
                 "Duplicate release entry '{}@{}' in index.yaml.",
                 finalized.name, finalized.version
+            ));
+        }
+        if entries.len() >= MAX_INDEX_ENTRIES {
+            return Err(format!(
+                "index.yaml exceeds maximum entry count ({MAX_INDEX_ENTRIES})."
             ));
         }
         entries.push(finalized);
@@ -715,5 +746,20 @@ entries:
             "schema_version: 1\nentries:\n  - name: \"a\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
         );
         assert!(parse_index_yaml(&unbalanced_quote).is_err());
+    }
+
+    #[test]
+    fn parse_index_yaml_rejects_unbalanced_single_quotes_and_oversized_scalars() {
+        let digest = "a".repeat(64);
+        let bad_single = format!(
+            "schema_version: 1\nentries:\n  - name: 'app\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+        );
+        assert!(parse_index_yaml(&bad_single).is_err());
+
+        let huge_name = "n".repeat(MAX_INDEX_SCALAR_BYTES + 1);
+        let over_scalar = format!(
+            "schema_version: 1\nentries:\n  - name: \"{huge_name}\"\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+        );
+        assert!(parse_index_yaml(&over_scalar).is_err());
     }
 }

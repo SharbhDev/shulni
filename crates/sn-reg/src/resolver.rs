@@ -16,6 +16,7 @@ use std::path::Path;
 
 const DEPOT_FILENAME: &str = "sn.depot.yaml";
 const MAX_DEPOT_YAML_BYTES: usize = 16 * 1024 * 1024;
+const MAX_DEPOT_SCALAR_BYTES: usize = 4_096;
 const MAX_CLOSURE_DEPTH: usize = 128;
 const MAX_CLOSURE_PACKAGES: usize = 1_024;
 
@@ -383,11 +384,25 @@ fn unquote_yaml(raw: &str) -> Result<String, String> {
     if trimmed.starts_with('"') || trimmed.ends_with('"') {
         if trimmed.len() >= 2
             && let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+            && !inner.contains('"')
         {
             return Ok(inner.to_owned());
         }
         return Err(format!(
-            "Unbalanced quotes in sn.depot.yaml value '{trimmed}'."
+            "Unbalanced or malformed quotes in sn.depot.yaml value '{trimmed}'."
+        ));
+    }
+    if trimmed.starts_with('\'') || trimmed.ends_with('\'') {
+        if trimmed.len() >= 2
+            && let Some(inner) = trimmed
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+            && !inner.contains('\'')
+        {
+            return Ok(inner.to_owned());
+        }
+        return Err(format!(
+            "Unbalanced or malformed single quotes in sn.depot.yaml value '{trimmed}'."
         ));
     }
     Ok(trimmed.to_owned())
@@ -422,6 +437,11 @@ fn parse_strict_depot_bool(key: &str, raw: &str) -> Result<bool, String> {
 fn validate_depot_scalar(field: &str, value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err(format!("sn.depot.yaml field '{field}' must not be empty."));
+    }
+    if value.len() > MAX_DEPOT_SCALAR_BYTES {
+        return Err(format!(
+            "sn.depot.yaml field '{field}' exceeds {MAX_DEPOT_SCALAR_BYTES} byte cap."
+        ));
     }
     if has_control_or_invisible(value) || value.contains('"') {
         return Err(format!(
@@ -505,6 +525,11 @@ fn push_unique_depot_entry(
         return Err(format!(
             "Duplicate or case-colliding depot dir_name '{}' in sn.depot.yaml.",
             entry.dir_name
+        ));
+    }
+    if packages.len() >= MAX_CLOSURE_PACKAGES {
+        return Err(format!(
+            "sn.depot.yaml exceeds maximum package count ({MAX_CLOSURE_PACKAGES})."
         ));
     }
     packages.push(entry);
@@ -778,5 +803,31 @@ mod tests {
             "schema_version: 1\nroot_name: \"a\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
         );
         assert!(parse_depot_yaml(&unbalanced).is_err());
+    }
+
+    #[test]
+    fn parse_depot_yaml_enforces_package_cap_scalar_bounds_and_single_quotes() {
+        let sha = "a".repeat(64);
+        let bad_single = format!(
+            "schema_version: 1\nroot_name: 'app\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_yaml(&bad_single).is_err());
+
+        let huge_root = "r".repeat(MAX_DEPOT_SCALAR_BYTES + 1);
+        let over_scalar = format!(
+            "schema_version: 1\nroot_name: \"{huge_root}\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_yaml(&over_scalar).is_err());
+
+        let mut many = String::from(
+            "schema_version: 1\nroot_name: \"root\"\nroot_version: \"0.1.0\"\npackages:\n",
+        );
+        for i in 0..=MAX_CLOSURE_PACKAGES {
+            let _ = write!(
+                many,
+                "  - name: \"p{i}\"\n    version: \"0.1.0\"\n    dir_name: \"p{i}\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            );
+        }
+        assert!(parse_depot_yaml(&many).is_err());
     }
 }

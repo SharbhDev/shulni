@@ -9,7 +9,9 @@ const KNOWN_EFFECTS: &[&str] = &[
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 const MAX_LOCKFILE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_LOCK_MODULES: usize = 4096;
+const MAX_LOCK_MODULE_IMPORTS: usize = 1_024;
 const MAX_MANIFEST_DEPS: usize = 512;
+const MAX_TOML_STR_BYTES: usize = 4_096;
 
 /// Parsed `[dependencies]` entry from `sn.toml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,7 +115,15 @@ fn unquote_toml_str(raw: &str) -> Result<String, String> {
                 Some('t') => out.push('\t'),
                 Some('b') => out.push('\u{0008}'),
                 Some('f') => out.push('\u{000C}'),
-                Some('u') => out.push(parse_toml_unicode4(&mut chars)?),
+                Some('u') => {
+                    let ch = parse_toml_unicode4(&mut chars)?;
+                    if ch.is_control() || crate::is_disallowed_invisible(ch) {
+                        return Err(
+                            "Disallowed control or invisible \\u escape in TOML string.".to_owned()
+                        );
+                    }
+                    out.push(ch);
+                }
                 Some(other) => return Err(format!("Unsupported escape '\\{other}' in TOML.")),
                 None => return Err("Trailing backslash in TOML string.".to_owned()),
             },
@@ -131,6 +141,11 @@ fn unquote_toml_str(raw: &str) -> Result<String, String> {
     if !chars.as_str().trim().is_empty() {
         return Err(format!(
             "Unexpected trailing characters after TOML string '{trimmed}'."
+        ));
+    }
+    if out.len() > MAX_TOML_STR_BYTES {
+        return Err(format!(
+            "TOML string exceeds {MAX_TOML_STR_BYTES} byte cap."
         ));
     }
     Ok(out)
@@ -155,15 +170,12 @@ fn is_valid_version(v: &str) -> bool {
 }
 
 fn is_safe_dep_path(raw: &str) -> bool {
-    if raw.is_empty()
+    !(raw.is_empty()
+        || raw.len() > 1_024
         || raw.starts_with('/')
-        || raw.starts_with('\\')
-        || crate::has_control_or_invisible(raw)
-    {
-        return false;
-    }
-    let bytes = raw.as_bytes();
-    !(bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        || raw.contains('\\')
+        || raw.contains(':')
+        || crate::has_control_or_invisible(raw))
 }
 
 fn parse_toml_bool(key: &str, val: &str, line_no: usize) -> Result<bool, String> {
@@ -481,6 +493,11 @@ impl PartialLockEntry {
             ));
         }
         let imports = self.imports.unwrap_or_default();
+        if imports.len() > MAX_LOCK_MODULE_IMPORTS {
+            return Err(format!(
+                "sn.lock module '{name}' exceeds maximum import count ({MAX_LOCK_MODULE_IMPORTS})."
+            ));
+        }
         for imp in &imports {
             if imp.is_empty() || crate::has_control_or_invisible(imp) {
                 return Err(format!(
@@ -524,9 +541,9 @@ pub fn parse_lockfile(src: &str) -> Result<PackageLock, String> {
         if line == "[[module]]" {
             if let Some(prev) = current.take() {
                 let finished = prev.finish()?;
-                if !seen_mod_paths.insert(finished.path.clone()) {
+                if !seen_mod_paths.insert(finished.path.to_ascii_lowercase()) {
                     return Err(format!(
-                        "Duplicate module path '{}' in sn.lock.",
+                        "Duplicate or case-colliding module path '{}' in sn.lock.",
                         finished.path
                     ));
                 }
@@ -595,9 +612,9 @@ pub fn parse_lockfile(src: &str) -> Result<PackageLock, String> {
     }
     if let Some(last) = current.take() {
         let finished = last.finish()?;
-        if !seen_mod_paths.insert(finished.path.clone()) {
+        if !seen_mod_paths.insert(finished.path.to_ascii_lowercase()) {
             return Err(format!(
-                "Duplicate module path '{}' in sn.lock.",
+                "Duplicate or case-colliding module path '{}' in sn.lock.",
                 finished.path
             ));
         }
@@ -712,5 +729,30 @@ mod tests {
             "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{h}\"\n[[module]]\nname = \"m1\"\nname = \"m1\"\npath = \"src/a.sn\"\nsha256 = \"{h}\"\n"
         );
         assert!(parse_lockfile(&dup_mod_key).is_err());
+    }
+
+    #[test]
+    fn rejects_unicode_escape_controls_dep_backslashes_and_case_colliding_lock_paths() {
+        assert_eq!(unquote_toml_str("\"\\u00E9\""), Ok("é".to_owned()));
+        for bad in ["\"\\u0000\"", "\"\\u001B\"", "\"\\u202E\"", "\"\\u3164\""] {
+            assert!(unquote_toml_str(bad).is_err(), "expected err for {bad}");
+        }
+        let over = format!("\"{}\"", "a".repeat(MAX_TOML_STR_BYTES + 1));
+        assert!(unquote_toml_str(&over).is_err());
+
+        let dep_ok = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n[dependencies]\nd = \"../dep_a\"\n";
+        assert!(parse_manifest(dep_ok).is_ok());
+        for bad_dep in ["foo\\\\bar", "foo:ads"] {
+            let raw = format!(
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n[dependencies]\nd = \"{bad_dep}\"\n"
+            );
+            assert!(parse_manifest(&raw).is_err(), "expected err for {bad_dep}");
+        }
+
+        let h = zero_hash();
+        let case_mod_path = format!(
+            "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{h}\"\n[[module]]\nname = \"m1\"\npath = \"src/Lib.sn\"\nsha256 = \"{h}\"\n[[module]]\nname = \"m2\"\npath = \"src/lib.sn\"\nsha256 = \"{h}\"\n"
+        );
+        assert!(parse_lockfile(&case_mod_path).is_err());
     }
 }
