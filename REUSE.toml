@@ -15,7 +15,8 @@ path = [
   "crates/srx-sn/**", "crates/sn-lsp/**", "crates/sn-bridge/**", "crates/sn-reg/**", "crates/sn-sys/**", "crates/sn-xtask/**", "crates/sn-verify/**",
   "crates/sn-arcade/**", "crates/sn-arcade-sys/**", "crates/sn-flagship/**", "crates/sn-flagship-sys/**", "crates/sn-site/**", "crates/sn-island/**", "crates/sn-island-sys/**", "fuzz/**", "stdlib/**",
   "adr/**", "brand/**", "design/**", "dossiers/**", "features/**", "learn/**",
-  "plan/**", "principles/**", "research/**", "scripts/**", "specs/**", "CHANGELOG.d/**"
+  "plan/**", "principles/**", "research/**", "scripts/**", "specs/**", "CHANGELOG.d/**",
+  "probes/**", "wave1/**", "wave3/**", "wave4/**", "bench/**", "tests/**"
 ]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Sarvex Jatasra <sarvex.jatasra@gmail.com>"

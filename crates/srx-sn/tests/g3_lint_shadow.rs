@@ -220,8 +220,8 @@ fn compile_c11(
 
 fn load_and_verify_rules() -> Result<(String, srx_sn::ir::ModuleIr), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let rules_path = manifest_dir.join("wave1/lint/rules.sn");
-    let tracked_h_path = manifest_dir.join("wave1/lint/abi/rules.h");
+    let rules_path = manifest_dir.join("../../wave1/lint/rules.sn");
+    let tracked_h_path = manifest_dir.join("../../wave1/lint/abi/rules.h");
 
     let src = fs::read_to_string(&rules_path).map_err(|e| format!("read rules.sn: {e}"))?;
     let ast1 = parse_module("rules.sn", &src).map_err(|e| format!("parse rules.sn: {e:?}"))?;
@@ -1076,7 +1076,7 @@ fn build_lint_canary(tmp: &TempDir) -> Result<(PathBuf, srx_sn::ir::ModuleIr), S
     let abi_dir = tmp.path.join("abi");
     c11::write_artifacts(&c_art, &out_dir, &abi_dir, "rules")?;
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let runtime_c = manifest_dir.join("wave1/lint/runtime.c");
+    let runtime_c = manifest_dir.join("../../wave1/lint/runtime.c");
     let rules_c = out_dir.join("rules.c");
     let bin = compile_c11(
         &out_dir,

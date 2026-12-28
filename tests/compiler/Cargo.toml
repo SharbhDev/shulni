@@ -1,0 +1,18 @@
+[package]
+name = "sn-compiler-tests"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.92.0"
+license = "Apache-2.0"
+publish = false
+description = "CLI-driven conformance harness for Shulni gates G1, G3, G7, G10, G17.3, and G17.6."
+
+[dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+rust_2018_idioms = { level = "deny", priority = -1 }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

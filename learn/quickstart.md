@@ -13,7 +13,7 @@ Use this guide to build, check, and test **Shulni (`sn` / `.sn`)** locally with 
 Run the compiler probe check first. You do not need `srx-flow` or `cvc5` for this step.
 
 ```bash
-cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn
+cargo run -p srx-sn -- check probes/blood/main.sn
 cargo xtask verify stdlib --strict-no-trap --summary
 cargo test --workspace
 ```
@@ -31,7 +31,7 @@ cargo xtask docs check
 Emit strict ISO C11 and ABI headers from the same probe:
 
 ```bash
-cargo run -p srx-sn -- emit-c11 --out-dir target/sn/blood --abi-dir target/sn/blood/abi crates/srx-sn/probes/blood/main.sn
+cargo run -p srx-sn -- emit-c11 --out-dir target/sn/blood --abi-dir target/sn/blood/abi probes/blood/main.sn
 ```
 
 ## 3. AI-Assisted Contributors

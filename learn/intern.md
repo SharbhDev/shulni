@@ -25,7 +25,7 @@ Work on a feature branch in your fork, or create a portable worktree (`${SRX_WOR
 
 ```sh
 cargo xtask install-hooks
-cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn
+cargo run -p srx-sn -- check probes/blood/main.sn
 cargo test --workspace
 cargo xtask docs check
 cargo xtask plan check

@@ -4,9 +4,9 @@
 * **Version:** `0.0.1`
 * **Status:** Active
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [RFC Blood Matrix](../../../../design/rfc-blood-matrix.md) | [Blood Dossier](../../../../dossiers/blood/README.md) | [Protected `G2` Manifest](../llm/tasks.yaml)
+* **References:** [RFC Blood Matrix](../../design/rfc-blood-matrix.md) | [Blood Dossier](../../dossiers/blood/README.md) | [Protected `G2` Manifest](../llm/tasks.yaml)
 
-This directory holds the supplemental `G0` hardware and `G2` local-LLM evaluation harness against [anomalyco/blood](https://github.com/anomalyco/blood). It does not modify protected files `.srx/gates.yaml`, `.srx/c11-toolchains.yaml`, `crates/srx-sn/bench/llm/tasks.yaml`, or `brand/themes/shulni.toml`.
+This directory holds the supplemental `G0` hardware and `G2` local-LLM evaluation harness against [anomalyco/blood](https://github.com/anomalyco/blood). It does not modify protected files `.srx/gates.yaml`, `.srx/c11-toolchains.yaml`, `bench/llm/tasks.yaml`, or `brand/themes/shulni.toml`.
 
 ## 1. Pinned Upstream Reference (`Q4`)
 
@@ -37,7 +37,7 @@ This directory holds the supplemental `G0` hardware and `G2` local-LLM evaluatio
 ```bash
 cargo xtask g2 --self-test
 cargo xtask g2 --count-bpe-only --model qwen2.5-coder:7b --srx-sn target/release/srx-sn
-cargo xtask bench verify --self-test --check-tasks crates/srx-sn/bench/llm/tasks.yaml
+cargo xtask bench verify --self-test --check-tasks bench/llm/tasks.yaml
 cargo xtask bench bpe --self-test
 cargo xtask bench fixtures --self-test
 cargo xtask bench g0 --self-test

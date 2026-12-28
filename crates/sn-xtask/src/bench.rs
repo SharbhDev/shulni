@@ -173,7 +173,7 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// Pinned upstream `anomalyco/blood` reference commit (`MIT`, not vendored).
 pub const BLOOD_PINNED_SHA: &str = "5b22354522fbf5e11ea254f064f26bdf06eeab5a";
 
-/// All 20 sorted verifier labels from `crates/srx-sn/bench/llm/tasks.yaml`.
+/// All 20 sorted verifier labels from `bench/llm/tasks.yaml`.
 pub const VERIFIER_LABELS: [&str; 20] = [
     "abi_size_offset",
     "abi_version_check",
@@ -211,7 +211,7 @@ pub const FORBIDDEN_HEAP_SYMBOLS: [&str; 6] =
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Parsed output from `crates/srx-sn/probes/blood/bench_driver.c`.
+/// Parsed output from `probes/blood/bench_driver.c`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BloodParityResult {
     pub checksum: String,
@@ -1380,8 +1380,8 @@ fn run_g0(repo_root: &Path, args: &[String]) -> Result<(), String> {
     }
 
     let srx_sn_bin = locate_or_build_srx_sn(repo_root, srx_sn_explicit.as_deref())?;
-    let probes_blood = repo_root.join("crates/srx-sn/probes/blood");
-    let tasks_yaml = repo_root.join("crates/srx-sn/bench/llm/tasks.yaml");
+    let probes_blood = repo_root.join("probes/blood");
+    let tasks_yaml = repo_root.join("bench/llm/tasks.yaml");
 
     let cpu = if cfg!(target_os = "macos") {
         run_cmd_first_line("sysctl", &["-n", "machdep.cpu.brand_string"])
@@ -1614,7 +1614,7 @@ mod tests {
     #[test]
     fn verify_tasks_yaml_coverage() -> Result<(), String> {
         let root = crate::detect_repo_root()?;
-        let tasks_path = root.join("crates/srx-sn/bench/llm/tasks.yaml");
+        let tasks_path = root.join("bench/llm/tasks.yaml");
         let (total, covered) = check_tasks_verifier_coverage(&tasks_path)?;
         assert_eq!(total, 20);
         assert_eq!(covered, 20);

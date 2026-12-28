@@ -36,7 +36,7 @@ flowchart LR
 ## Release Evolution & Empirical Metrics
 
 * **Rust `1.100.1`** (Nov 27, 2026) stabilizes `!` and core `std::alloc::Allocator`.
-* **Head-to-head benchmark vs. Shulni:** `Unmeasured` (`G2` 3-arm benchmark harness ready in `crates/srx-sn/bench/llm/tasks.yaml`).
+* **Head-to-head benchmark vs. Shulni:** `Unmeasured` (`G2` 3-arm benchmark harness ready in `bench/llm/tasks.yaml`).
 
 ## Toolchain and Agent Workflow Contract
 

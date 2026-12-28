@@ -160,7 +160,7 @@ pattern       := "_" | BOOL | INT | path_ident ("(" IDENT ")")?
   * Emit deterministic source maps `(file, line, col, fn_path, body_hash)` for trap demangling in `srx doctor` and `.srxcap`.
 * **Executable `requires ... else <err>` Guards:** Emit `requires ... else <err>` checks at function entry in source order. Run them even under `--contracts=erase`. Skip `ensures` on fallback return. Run them before yielding `Frame_<fn>` dispatch.
 * **Zero-Trap-Site Helper Omission:** Emit `sn_trap`, `sn_platform_trap`, `<stdlib.h>`, and `<string.h>` only when a translation unit needs them.
-* **Opt-In Multi-TU Platform Trap Sink (`G7`):** Default to `--trap-sink=inline` on host and `--trap-sink=platform` on `--profile rp2350`. Pack `(mod_tag_24 << 8) | fault_kind` and `(fn_tag_24 << 8) | local_idx` (`48`-bit namespace, max `255` sites per function in platform mode). Reject overflow with `C11_TRAP_SITE_LIMIT`. Emit `sn_trap_runtime.c` with `--emit-trap-shim`. Write `.map.yaml` `schema_version: 2` with per-site entries. Ship the freestanding `RP2350` `.noinit` shim in `crates/srx-sn/probes/rp2350/sn_trap_rp2350.c`.
+* **Opt-In Multi-TU Platform Trap Sink (`G7`):** Default to `--trap-sink=inline` on host and `--trap-sink=platform` on `--profile rp2350`. Pack `(mod_tag_24 << 8) | fault_kind` and `(fn_tag_24 << 8) | local_idx` (`48`-bit namespace, max `255` sites per function in platform mode). Reject overflow with `C11_TRAP_SITE_LIMIT`. Emit `sn_trap_runtime.c` with `--emit-trap-shim`. Write `.map.yaml` `schema_version: 2` with per-site entries. Ship the freestanding `RP2350` `.noinit` shim in `probes/rp2350/sn_trap_rp2350.c`.
 
 ---
 
@@ -333,16 +333,16 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 
 ## 11. Wave 4 Stage 2 Pipeline and `G15` Index Sync
 
-* `crates/srx-sn/wave4/stage2/parser.sn`, `abi/parser.h`, and `parser_driver.c` verify delimiter balance, sorted effect rows, and `SN-INV-01` secret-op guards under strict ISO C11 UBSan.
-* `crates/srx-sn/wave4/stage2/checker.sn`, `abi/checker.h`, and `checker_driver.c` verify `SN-IR-01` public seams, `SN-IR-02` direct and mutual effect recursion (`G11`), `EFF_LEAK` effect subsets, `SN-IR-04` secret opacity (`SN-INV-01`, `G17.6`), forbidden keywords, and `Backend Tier 1` C11 crypto bans under strict ISO C11 UBSan.
-* `crates/srx-sn/wave4/stage2/emitter.sn`, `abi/emitter.h`, and `emitter_driver.c` verify struct layouts, disjoint sub-frame union overlapping, ISO C11 §5.2.4.1 limits (`<= 1023` cases, `<= 127` nesting), `@crypto_leaf` and `Secret<T>` field bans, and byte-identical `ModuleSeam` header prefixes for all five Stage 2 modules under strict ISO C11 UBSan.
-* `crates/srx-sn/wave4/stage2/cas.sn`, `abi/cas.h`, and `srx_sn_stage2.c` verify `G15` `edit-CAS` lease checks, `K <= 4` batch guards, the `50 MiB` cache cap, and `FixKind` safety policies, and link all five Stage 2 object files (`lexer.o`, `parser.o`, `checker.o`, `emitter.o`, `cas.o`) into one UBSan-clean executable.
+* `wave4/stage2/parser.sn`, `abi/parser.h`, and `parser_driver.c` verify delimiter balance, sorted effect rows, and `SN-INV-01` secret-op guards under strict ISO C11 UBSan.
+* `wave4/stage2/checker.sn`, `abi/checker.h`, and `checker_driver.c` verify `SN-IR-01` public seams, `SN-IR-02` direct and mutual effect recursion (`G11`), `EFF_LEAK` effect subsets, `SN-IR-04` secret opacity (`SN-INV-01`, `G17.6`), forbidden keywords, and `Backend Tier 1` C11 crypto bans under strict ISO C11 UBSan.
+* `wave4/stage2/emitter.sn`, `abi/emitter.h`, and `emitter_driver.c` verify struct layouts, disjoint sub-frame union overlapping, ISO C11 §5.2.4.1 limits (`<= 1023` cases, `<= 127` nesting), `@crypto_leaf` and `Secret<T>` field bans, and byte-identical `ModuleSeam` header prefixes for all five Stage 2 modules under strict ISO C11 UBSan.
+* `wave4/stage2/cas.sn`, `abi/cas.h`, and `srx_sn_stage2.c` verify `G15` `edit-CAS` lease checks, `K <= 4` batch guards, the `50 MiB` cache cap, and `FixKind` safety policies, and link all five Stage 2 object files (`lexer.o`, `parser.o`, `checker.o`, `emitter.o`, `cas.o`) into one UBSan-clean executable.
 * `crates/srx-sn/tests/conformance.rs` routes all C11 compile, link, and symbol checks through `C11Toolchain` (`SRX_SN_CC` override) across `ubuntu-latest` (Clang and GCC), `macos-latest` (Clang), and `windows-latest` (MSVC `/std:c11 /W4 /WX /permissive- /fp:strict /Brepro`) for `G8` and `G9` parity.
 * `crates/srx-sn/src/guide.rs` syncs the `G15` stdlib index with live `sn-base` and `sn-sys` APIs while keeping `sn-base-crypto` within `260` tokens and the full index within `2,000` tokens.
 * `srx-sn` supports bitwise operators (`&`, `|`, `^`, `<<`, `>>`, `~`) with shift traps (`>= 64`), `else if` chains, and binary-operator `SN-INV-01` checks.
 * `srx-sn` exposes `graph`, `budget`, and `fix-plan` JSON commands with `K-INV-12` secret scrubbing and `256 KiB` `RP2350` SRAM checks.
 * `srx-sn` supports `while`, `return`, `continue`, and local assignment statements, and rejects `Secret<T>` reassignment under `SN-INV-01`.
-* `crates/srx-sn/wave4/stage2/srx_sn_stage2.c` provides one unified CLI with `--self-test`, `--lex`, `--parse`, `--check`, `--verify-header`, `--cas-check`, and `--all` flags over all five linked Stage 2 objects.
+* `wave4/stage2/srx_sn_stage2.c` provides one unified CLI with `--self-test`, `--lex`, `--parse`, `--check`, `--verify-header`, `--cas-check`, and `--all` flags over all five linked Stage 2 objects.
 * `srx-sn` splits `>>` in nested generic types, supports compound assignments (`+=` through `>>=`), and supports mutable struct field paths with `SN-INV-01` checks.
 * Stage 2 `lexer.sn` adds `lex_punct_step3` for full bitwise and compound operator parity (`45` tokens), and `checker.sn` uses native bitwise operations with zero ABI drift.
 * `srx-sn` supports radix (`0x`, `0b`, `0o`) and underscore integer literals, `for` range loops, and Stage 2 `TokDotDot` lexer parity (`46` tokens).

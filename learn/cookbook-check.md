@@ -2,7 +2,7 @@
 diataxis: howto
 scope: shipped_001
 paths:
-  - "crates/srx-sn/probes/blood/main.sn"
+  - "probes/blood/main.sn"
 symbols:
   - "srx-sn"
   - "cargo xtask docs check"
@@ -36,10 +36,10 @@ rustup 1.28.0
 
 ## Step 1: Verify Canonical Formatting
 
-Check `crates/srx-sn/probes/blood/main.sn` for `FMT_DRIFT` before type-checking:
+Check `probes/blood/main.sn` for `FMT_DRIFT` before type-checking:
 
 ```sh verify=cmd
-cargo run -p srx-sn -- fmt --check crates/srx-sn/probes/blood/main.sn
+cargo run -p srx-sn -- fmt --check probes/blood/main.sn
 ```
 
 ```sh verify=output
@@ -52,7 +52,7 @@ Run the compiler check and emit machine-readable JSON diagnostics.
 Any undeclared effect call stops compilation with `EFF_LEAK`.
 
 ```sh verify=cmd
-cargo run -p srx-sn -- check --json crates/srx-sn/probes/blood/main.sn
+cargo run -p srx-sn -- check --json probes/blood/main.sn
 ```
 
 ```sh verify=output
@@ -64,7 +64,7 @@ cargo run -p srx-sn -- check --json crates/srx-sn/probes/blood/main.sn
 Emit C11 source files and ABI headers into `target/sn/blood`:
 
 ```sh verify=cmd
-cargo run -p srx-sn -- emit-c11 --out-dir target/sn/blood --abi-dir target/sn/blood/abi crates/srx-sn/probes/blood/main.sn
+cargo run -p srx-sn -- emit-c11 --out-dir target/sn/blood --abi-dir target/sn/blood/abi probes/blood/main.sn
 ```
 
 ```sh verify=output

@@ -354,10 +354,8 @@ pub fn ingest_repo(repo_root: &Path) -> Result<SiteData, SiteError> {
         )));
     }
 
-    let tasks_raw = read_regular_utf8_capped(
-        &repo_root.join("crates/srx-sn/bench/llm/tasks.yaml"),
-        MAX_INGEST_BYTES,
-    )?;
+    let tasks_raw =
+        read_regular_utf8_capped(&repo_root.join("bench/llm/tasks.yaml"), MAX_INGEST_BYTES)?;
     let g2 = parse_g2_tasks_yaml(&tasks_raw)?;
     if g2.tasks.len() != 30 {
         return Err(SiteError::InvalidManifest(format!(

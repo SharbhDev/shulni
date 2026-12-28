@@ -218,7 +218,7 @@ fn extract_lex_core_verbatim(lex_src: &str) -> Result<String, String> {
 #[test]
 fn selfhost_stage2_pure_sn_compiler_tier1_c11_exec_and_tier2_wasm_parity() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let pkg_dir = manifest_dir.join("wave4/selfhost");
+    let pkg_dir = manifest_dir.join("../../wave4/selfhost");
     let src_dir = pkg_dir.join("src");
 
     // 1. Canonical formatting idempotence across all 5 .sn files.
@@ -1524,7 +1524,7 @@ int main(void) {
         );
 
         // 3d. 100% verbatim self-compilation of crates/srx-sn/wave4/stage2/cas.sn.
-        let cas_path = manifest_dir.join("wave4/stage2/cas.sn");
+        let cas_path = manifest_dir.join("../../wave4/stage2/cas.sn");
         let cas_c1 = check_dir.join("stage2_cas_1.c");
         let cas_c2 = check_dir.join("stage2_cas_2.c");
         for out_c in [&cas_c1, &cas_c2] {
@@ -1734,7 +1734,7 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
         return Ok(());
     };
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let live_pkg_dir = manifest_dir.join("wave4/selfhost");
+    let live_pkg_dir = manifest_dir.join("../../wave4/selfhost");
     let live_src_dir = live_pkg_dir.join("src");
     let live_lex_src =
         fs::read_to_string(live_src_dir.join("lex.sn")).map_err(|e| format!("read lex.sn: {e}"))?;
@@ -2379,7 +2379,7 @@ int main(int argc, char **argv) {
 
     // 100% verbatim Stage 2 self-compilation & strict C11+UBSan execution of
     // wave4/stage2/parser.sn, wave4/stage2/emitter.sn, and wave4/stage2/checker.sn.
-    let stage2_dir = manifest_dir.join("wave4/stage2");
+    let stage2_dir = manifest_dir.join("../../wave4/stage2");
     let compile_twice = |name: &str| -> Result<std::path::PathBuf, String> {
         let in_path = stage2_dir.join(format!("{name}.sn"));
         let c1 = out_dir.join(format!("stage2_{name}_1.c"));
@@ -4029,7 +4029,7 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
         return Ok(());
     };
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let live_pkg_dir = manifest_dir.join("wave4/selfhost");
+    let live_pkg_dir = manifest_dir.join("../../wave4/selfhost");
     let live_src_dir = live_pkg_dir.join("src");
     let live_lex_src =
         fs::read_to_string(live_src_dir.join("lex.sn")).map_err(|e| format!("read lex.sn: {e}"))?;
@@ -4924,7 +4924,7 @@ fn selfhost_stage2_compiles_full_stdlib_crates_and_runs_parity_suites() -> Resul
     };
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir.join("../..");
-    let live_src_dir = manifest_dir.join("wave4/selfhost/src");
+    let live_src_dir = manifest_dir.join("../../wave4/selfhost/src");
 
     let dir = temp_dir("full_crates");
     let host_pkg_dir = dir.join("stage2_host_crates");
@@ -5643,7 +5643,7 @@ int main(int argc, char **argv) {
 
     run_single_file(
         "probe_blood",
-        &repo_root.join("crates/srx-sn/probes/blood/main.sn"),
+        &repo_root.join("probes/blood/main.sn"),
         r#"
 #include <stdint.h>
 static uint32_t g_emits = 0u;
@@ -5660,7 +5660,7 @@ int main(void) {
 
     run_single_file(
         "probe_rp2350",
-        &repo_root.join("crates/srx-sn/probes/rp2350/main.sn"),
+        &repo_root.join("probes/rp2350/main.sn"),
         r#"
 #include <stdint.h>
 static uint64_t g_slot = 0ULL;
@@ -5680,7 +5680,7 @@ int main(void) {
 
     run_single_file(
         "wave1_lint_rules",
-        &repo_root.join("crates/srx-sn/wave1/lint/rules.sn"),
+        &repo_root.join("wave1/lint/rules.sn"),
         r#"
 #include <stdint.h>
 uint64_t sn_ste_rule_severity(uint64_t rule_code);
@@ -5697,7 +5697,7 @@ int main(void) {
 
     run_single_file(
         "wave1_proto",
-        &repo_root.join("crates/srx-sn/wave1/proto/proto.sn"),
+        &repo_root.join("wave1/proto/proto.sn"),
         r#"
 #include <stdint.h>
 typedef struct srx_NegotiateResult { uint8_t ok; uint8_t pad; uint16_t major; uint16_t minor; uint16_t err_code; } srx_NegotiateResult_t;
@@ -5718,7 +5718,7 @@ int main(void) {
 
     run_single_file(
         "wave3_runtime",
-        &repo_root.join("crates/srx-sn/wave3/runtime/runtime.sn"),
+        &repo_root.join("wave3/runtime/runtime.sn"),
         r#"
 #include <stdint.h>
 typedef struct srx_PoolPartitionPod { uint32_t net_active; uint32_t net_cap; uint32_t fs_active; uint32_t fs_cap; uint32_t db_active; uint32_t db_cap; } srx_PoolPartitionPod_t;

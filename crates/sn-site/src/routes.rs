@@ -509,10 +509,7 @@ fn build_route_map(docs: &[DocPage]) -> BTreeMap<String, String> {
         ".srx/c11-toolchains.yaml".to_owned(),
         "/reference/".to_owned(),
     );
-    map.insert(
-        "crates/srx-sn/bench/llm/tasks.yaml".to_owned(),
-        "/gates/".to_owned(),
-    );
+    map.insert("bench/llm/tasks.yaml".to_owned(), "/gates/".to_owned());
     map
 }
 
@@ -727,7 +724,7 @@ pub fn emit_site(
         insert(
             "/learn/quickstart/",
             "Five-Minute Quickstart",
-            "Check crates/srx-sn/probes/blood/main.sn locally with stable Rust and zero external tools.",
+            "Check probes/blood/main.sn locally with stable Rust and zero external tools.",
             &body,
         );
     }
@@ -1615,10 +1612,7 @@ fn render_home(
         Some(m) => {
             let c_excerpt: String = m.c11_source.lines().take(28).collect::<Vec<_>>().join("\n");
             (
-                highlight_code(
-                    "sn title=\"crates/srx-sn/probes/blood/main.sn\"",
-                    &m.sn_source,
-                ),
+                highlight_code("sn title=\"probes/blood/main.sn\"", &m.sn_source),
                 highlight_code("yaml title=\"edit-CAS sidecar (epoch 1)\"", &m.sidecar_yaml),
                 highlight_code(
                     "c11 title=\"emitted strict ISO C11 (first 28 lines)\"",
@@ -1671,7 +1665,7 @@ fn render_home(
 </div>\n\
 <div class=\"cli-strip\">\
 <div class=\"cli-strip-head\"><span class=\"cli-strip-label\">Select command</span><span class=\"cli-strip-note\">Source build &middot; Rust stable required</span></div>\
-<pre class=\"cli-strip-pre\"><code>cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn</code></pre>\
+<pre class=\"cli-strip-pre\"><code>cargo run -p srx-sn -- check probes/blood/main.sn</code></pre>\
 </div>\n\
 <div class=\"forge-beam\"><div class=\"stage-card\">\
 <input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-1\" checked>\
@@ -1724,7 +1718,7 @@ fn render_home(
 <details class=\"proof-receipt\">\
 <summary>Build-Verified Hero Receipt &mdash; Blood Probe to ISO C11</summary>\
 <div class=\"proof-receipt-body\">\
-<p>The stage above renders real output from <code>crates/srx-sn/probes/blood/main.sn</code> at build time with zero hand-written excerpts.</p>\
+<p>The stage above renders real output from <code>probes/blood/main.sn</code> at build time with zero hand-written excerpts.</p>\
 <p class=\"proof-receipt-links\"><a href=\"{waves_blood_href}\">Inspect /waves/blood/ &rarr;</a><a href=\"{waves_href}\">All Wave Modules &rarr;</a><a href=\"{gates_href}\">Gate Ledger &rarr;</a></p>\
 </div>\
 </details>\n\
@@ -1826,7 +1820,7 @@ fn render_home(
 <p class=\"muted\">Build the compiler workspace, check all four stdlib packages, and verify this static site with Rust stable (no Node or npm).</p>\
 <div class=\"code-frame cli-card\"><div class=\"code-head\"><span class=\"code-lang\">shell</span><span class=\"cli-hint\">Click command to select</span></div>\
 <pre><code><span class=\"cli-line\"><span class=\"cli-cmd\">git clone https://github.com/Tantrh/shulni.git &amp;&amp; cd shulni</span></span>\n\
-<span class=\"cli-line\"><span class=\"cli-cmd\">cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn &amp;&amp; cargo run -p srx-sn -- fix --json crates/srx-sn/probes/blood/main.sn</span></span>\n\
+<span class=\"cli-line\"><span class=\"cli-cmd\">cargo run -p srx-sn -- check probes/blood/main.sn &amp;&amp; cargo run -p srx-sn -- fix --json probes/blood/main.sn</span></span>\n\
 <span class=\"cli-line\"><span class=\"cli-cmd\">cargo xtask verify stdlib --summary &amp;&amp; cargo xtask site check</span></span></code></pre></div>\
 </div></section>\n",
         html_escape(&resolver.asset("brand/mark.svg")),

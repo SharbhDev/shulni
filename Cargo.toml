@@ -19,6 +19,7 @@ exclude = [
     "crates/sn-island",
     "crates/sn-island-sys",
     "fuzz",
+    "tests/compiler",
 ]
 
 [workspace.package]

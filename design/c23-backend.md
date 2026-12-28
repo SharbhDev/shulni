@@ -5,7 +5,7 @@
 * **Status:** Proposed
 * **Date:** `2026-12-27`
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [ADR-0001](../adr/0001-stage1-c11.md) | [ADR-0004](../adr/0004-wasm-backend.md) | [AGENTS.md](../AGENTS.md) | [Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [GTM Strategy](./gtm.md) | [C11 Dossier](../dossiers/c11/README.md) | [Feature Freeze](../features/freeze.md) | [Principles](../principles/README.md) | [Specs: Language](../specs/sn.md) | [Specs: ABI](../specs/abi.md) | [DEFERRED.md](../DEFERRED.md) | [Toolchains](../.srx/c11-toolchains.yaml) | [Gates Ledger](../.srx/gates.yaml) | [Tasks Manifest](../crates/srx-sn/bench/llm/tasks.yaml) | [Oracle Retirement](./rfc-oracle-retirement.md) | [FTLC Brief](./rfc-ftlc-lessons.md) | [Review Report](./c23-backend-review.md)
+* **References:** [ADR-0001](../adr/0001-stage1-c11.md) | [ADR-0004](../adr/0004-wasm-backend.md) | [AGENTS.md](../AGENTS.md) | [Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [GTM Strategy](./gtm.md) | [C11 Dossier](../dossiers/c11/README.md) | [Feature Freeze](../features/freeze.md) | [Principles](../principles/README.md) | [Specs: Language](../specs/sn.md) | [Specs: ABI](../specs/abi.md) | [DEFERRED.md](../DEFERRED.md) | [Toolchains](../.srx/c11-toolchains.yaml) | [Gates Ledger](../.srx/gates.yaml) | [Tasks Manifest](../bench/llm/tasks.yaml) | [Oracle Retirement](./rfc-oracle-retirement.md) | [FTLC Brief](./rfc-ftlc-lessons.md) | [Review Report](./c23-backend-review.md)
 
 ---
 
@@ -59,7 +59,7 @@ Forcing a pre-`v0.4.0` `SRX_ABI_VERSION 2u` cutover and dropping native MSVC `cl
 * Emitting `[[unsequenced]]` or `[[reproducible]]` attributes (merged single-TU `pkg.rs` output already gets intra-TU IPO without UB risk under `--contracts=trap`, which traps failed `requires`/`ensures` at runtime, or `&T` aliasing).
 * Emitting `nullptr`, `typeof`, or `static constexpr` in baseline output.
 * Adding `c_std` to `.map.yaml` `schema_version: 2` (source-map trap resolution for `G7` does not depend on C standard) or adding new frontend/IR/EBNF checked-math intrinsics (`wasm.rs` and `guide.rs` stay unchanged).
-* Adopting C++23 as `Backend Tier 1`, adopting FTLC plugins (`SN-AF-004`), renaming `.srx/c11-toolchains.yaml` or `adr/0001-stage1-c11.md`, editing `dossiers/`, or changing frozen counts (`18 + 7` gates, `6` toolchains, `30` tasks in [tasks.yaml](../crates/srx-sn/bench/llm/tasks.yaml)).
+* Adopting C++23 as `Backend Tier 1`, adopting FTLC plugins (`SN-AF-004`), renaming `.srx/c11-toolchains.yaml` or `adr/0001-stage1-c11.md`, editing `dossiers/`, or changing frozen counts (`18 + 7` gates, `6` toolchains, `30` tasks in [tasks.yaml](../bench/llm/tasks.yaml)).
 
 ## Critical User Journeys (CUJs)
 

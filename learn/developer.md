@@ -21,7 +21,7 @@ flowchart LR
 
 * Keep `srx-sn` and `sn-xtask` at zero external dependencies (`std` only).
 * Preserve `#![forbid(unsafe_code)]`, `unwrap_used = "deny"`, and `expect_used = "deny"`.
-* Do not move or rename existing `.sn` files under `crates/srx-sn/{probes,wave1,wave3,wave4}/`.
+* Do not move or rename existing `.sn` files under `{probes,wave1,wave3,wave4}/`.
 
 ## 2. Daily Verification Commands
 

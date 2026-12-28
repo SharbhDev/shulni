@@ -2,7 +2,7 @@
 diataxis: troubleshooting
 scope: shipped_001
 paths:
-  - "crates/srx-sn/probes/blood/main.sn"
+  - "probes/blood/main.sn"
   - "crates/sn-xtask/src/hook.rs"
 symbols:
   - "srx-sn"
@@ -51,7 +51,7 @@ A function calls an effectful callee, but its `! { ... }` row omits that effect.
 ### 4. Verify
 
 ```sh verify=cmd
-cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn
+cargo run -p srx-sn -- check probes/blood/main.sn
 ```
 
 ```sh verify=output
@@ -83,7 +83,7 @@ MCU and strict profiles forbid recursive call cycles.
 ### 4. Verify
 
 ```sh verify=cmd
-cargo run -p srx-sn -- graph --json crates/srx-sn/probes/blood/main.sn
+cargo run -p srx-sn -- graph --json probes/blood/main.sn
 ```
 
 ```sh verify=output
@@ -115,7 +115,7 @@ This invariant blocks secret leakage before Stage 1 ISO C11 emit.
 ### 4. Verify
 
 ```sh verify=cmd
-cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn
+cargo run -p srx-sn -- check probes/blood/main.sn
 ```
 
 ```sh verify=output
@@ -147,7 +147,7 @@ A module emits a cryptographic operation to Stage 1 ISO C11 output.
 ### 4. Verify
 
 ```sh verify=cmd
-cargo run -p srx-sn -- emit-c11 --out-dir target/sn/blood --abi-dir target/sn/blood/abi crates/srx-sn/probes/blood/main.sn
+cargo run -p srx-sn -- emit-c11 --out-dir target/sn/blood --abi-dir target/sn/blood/abi probes/blood/main.sn
 ```
 
 ```sh verify=output
@@ -179,7 +179,7 @@ A function marked no-trap contains an operation that can trap at runtime.
 ### 4. Verify
 
 ```sh verify=cmd
-cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn
+cargo run -p srx-sn -- check probes/blood/main.sn
 ```
 
 ```sh verify=output
@@ -211,7 +211,7 @@ The compiler returns exit code `2` and blocks the patch.
 ### 4. Verify
 
 ```sh verify=cmd
-cargo run -p srx-sn -- cas-index crates/srx-sn/probes/blood/main.sn
+cargo run -p srx-sn -- cas-index probes/blood/main.sn
 ```
 
 ```sh verify=output

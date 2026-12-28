@@ -82,13 +82,13 @@ Shulni faces four concrete decisions before freezing `v0.1.0`–`v0.2.0` syntax 
 * **Q1 (`requires` / `ensures` Phase 0 behavior):** Type-check predicates, reject effects and `Secret<T>` reads, include clauses in `body_hash`, `sig_text`, and `dep_env_hash`, and lower pure clauses to deterministic `sn_trap()` checks on `sn_ret`. Defer `O(AST)` interval checks to `v0.2.0+`.
 * **Q2 (`InlineStr` / `InlineBuf` capacity rule):** Use generic-only `InlineStr<N>` and `InlineBuf<T, N>` in `v0.2.0` `.sn`-native `sn-base` with no default SSO alias. Leave `16 B` `srx_slice_t` unchanged for `ModuleSeam` (`G16`).
 * **Q3 (`wasmtime` DoS cap strategy for `v0.3.0`):** Add host-tier presets (`sbc-tight` for `512 MiB` single-board computers (`SBCs`), `desktop-cli` for desktop/CLI guests) and required knobs (`fuel`, `epoch_interruption`, `StoreLimits`, per-call and cumulative `cabi_realloc`, per-instance PQC handle tables) to [specs/wasm.md](../specs/wasm.md). Finalize numeric defaults during `v0.3.0` profiling on real `pn-web` and Blood guests.
-* **Q4 (Pinned Blood commit and `llguidance` grammar):** Pinned `anomalyco/blood` commit `5b22354522fbf5e11ea254f064f26bdf06eeab5a` (`dev`, `2026-12-23T10:59:35Z`, `MIT` license receipt, zero vendored source) in `crates/srx-sn/bench/blood/README.md` and `eval.yaml`. Synced `llguidance` EBNF lives in `crates/srx-sn/src/guide.rs`.
+* **Q4 (Pinned Blood commit and `llguidance` grammar):** Pinned `anomalyco/blood` commit `5b22354522fbf5e11ea254f064f26bdf06eeab5a` (`dev`, `2026-12-23T10:59:35Z`, `MIT` license receipt, zero vendored source) in `bench/blood/README.md` and `eval.yaml`. Synced `llguidance` EBNF lives in `crates/srx-sn/src/guide.rs`.
 
 ### Open Questions
 
 * None. All Phases 0–3, pure-Rust `cargo xtask bench` and `cargo xtask g2` tools (zero `.py` scripts), and `t-v01-blood-eval` are complete.
-* **Hardware receipts ([RESULTS.md](../crates/srx-sn/bench/blood/RESULTS.md)):** `G0` ARM64 matches C11 `switch` at `189,000 ns` (`+0.00%`, `0x22940573bdb2c518`); `G1` `10k LOC` `p99 = 55.478 ms`; `RP2350` `G5` SRAM uses `36,904 / 262,144 B` with zero heap symbols; pinned Blood `-O3` runs at `152,607 ns` median (`0` allocs).
-* **Symmetric `G2` receipts ([G2_RESULTS.md](../crates/srx-sn/bench/blood/G2_RESULTS.md)):** `srx-sn check` beats pinned `blood check` on both `7B` and `14B` (`revision_trigger: null`). Under GBNF v5, `7B` Shulni leads overall at `53.33%` `pass@repair` (Run 9). On `14B`, Shulni reaches `58.89%` standalone (Run 6), `55.56%` linked with `70.51%` compiler parity (Run 8), and `52.22%` vs `51.11%` `constrained_rust` under stateful repair with `80.00%` `pqc_opacity` (Run 10).
+* **Hardware receipts ([RESULTS.md](../bench/blood/RESULTS.md)):** `G0` ARM64 matches C11 `switch` at `189,000 ns` (`+0.00%`, `0x22940573bdb2c518`); `G1` `10k LOC` `p99 = 55.478 ms`; `RP2350` `G5` SRAM uses `36,904 / 262,144 B` with zero heap symbols; pinned Blood `-O3` runs at `152,607 ns` median (`0` allocs).
+* **Symmetric `G2` receipts ([G2_RESULTS.md](../bench/blood/G2_RESULTS.md)):** `srx-sn check` beats pinned `blood check` on both `7B` and `14B` (`revision_trigger: null`). Under GBNF v5, `7B` Shulni leads overall at `53.33%` `pass@repair` (Run 9). On `14B`, Shulni reaches `58.89%` standalone (Run 6), `55.56%` linked with `70.51%` compiler parity (Run 8), and `52.22%` vs `51.11%` `constrained_rust` under stateful repair with `80.00%` `pqc_opacity` (Run 10).
 
 ---
 
@@ -271,7 +271,7 @@ flowchart LR
 
 | Risk | Impact | Mitigation |
 | :--- | :--- | :--- |
-| **Upstream `anomalyco/blood` pre-`1.0` churn** | Breaks reproducibility of `G0`/`G2` results | Pin one commit SHA and `MIT` receipt under `crates/srx-sn/bench/blood/README.md` (Q4); never vendor Blood source. |
+| **Upstream `anomalyco/blood` pre-`1.0` churn** | Breaks reproducibility of `G0`/`G2` results | Pin one commit SHA and `MIT` receipt under `bench/blood/README.md` (Q4); never vendor Blood source. |
 | **Phase 0 scope stalls `Prangri` (`v0.2.0`)** | Delays `t-v02-sn-stdlib` and `10` `pn-*` crates | Split P0 compiler bugfixes into standalone `plan/tasks/` items; decouple `G0` (`<= 2` weeks) from `G2` GPU runs and `v0.3.0` `wasm32`. |
 | **Zero-dependency `srx-sn` breach by BPE tokenizer** | Violates `specs/sn.md` §1 pure-`std` rule | Keep a conservative heuristic inside `srx-sn`; run exact `qwen2.5-coder` BPE counting out-of-process inside `crates/srx-sn/bench/blood/`. |
 | **`InlineStr<N>` / `InlineBuf<T, N>` monomorphization bloat** | Exceeds `256 KiB` `RP2350` SRAM or Flash | Add an `RP2350` max-`N` lint and verify post-link ELF/`.su`/`.stack_sizes` totals across both cores. |

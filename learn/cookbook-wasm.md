@@ -2,7 +2,7 @@
 diataxis: howto
 scope: shipped_001
 paths:
-  - "crates/srx-sn/probes/blood/main.sn"
+  - "probes/blood/main.sn"
   - "crates/sn-site/Cargo.toml"
 symbols:
   - "srx-sn"
@@ -37,10 +37,10 @@ rustup 1.28.0
 
 ## Step 1: Check the Blood Probe
 
-Parse, type-check, and effect-check `crates/srx-sn/probes/blood/main.sn`:
+Parse, type-check, and effect-check `probes/blood/main.sn`:
 
 ```sh verify=cmd
-cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn
+cargo run -p srx-sn -- check probes/blood/main.sn
 ```
 
 ## Step 2: Check Static SRAM Budgets
@@ -48,7 +48,7 @@ cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn
 Evaluate stack-frame and SRAM budgets on the RP2350 probe:
 
 ```sh verify=cmd
-cargo run -p srx-sn -- budget crates/srx-sn/probes/rp2350/main.sn
+cargo run -p srx-sn -- budget probes/rp2350/main.sn
 ```
 
 ## Step 3: List Onboarding Katas

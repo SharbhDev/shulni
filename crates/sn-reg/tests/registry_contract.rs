@@ -39,7 +39,7 @@ fn publish_all_five_repo_packages_audit_and_verify_reproducibility() -> Result<(
         ("stdlib/sn-sys/sn.toml", false),
         ("stdlib/prangri-core/sn.toml", true),
         ("stdlib/sharbh-core/sn.toml", true),
-        ("crates/srx-sn/wave4/selfhost/sn.toml", true),
+        ("wave4/selfhost/sn.toml", true),
     ];
 
     let mut published = Vec::new();

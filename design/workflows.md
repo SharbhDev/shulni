@@ -60,6 +60,6 @@ Shulni delegates `cargo xtask flow` and `cargo xtask agents render|check` to can
 
 ## 4. Protected Paths and Cross-Repo Lockstep
 
-* Do not rename or move the `.sn` files under `crates/srx-sn/probes/`, `wave1/`, `wave3/`, or `wave4/` referenced by `Tantrh/sharbh` (`crates/srx-xtask/src/sn.rs`).
+* Do not rename or move the `.sn` files under `probes/`, `wave1/`, `wave3/`, or `wave4/` referenced by `Tantrh/sharbh` (`crates/srx-xtask/src/sn.rs`).
 * Keep `brand/themes/shulni.toml` byte-identical to `Tantrh/sharbh` (`brand/themes/shulni.toml`).
 * Keep `.srx/gates.yaml` at `18 + 7` entries, `.srx/c11-toolchains.yaml` at `6` entries, and `tasks.yaml` at `30` entries.

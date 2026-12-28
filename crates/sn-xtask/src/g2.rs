@@ -1,7 +1,7 @@
 //! Pure-Rust zero-dependency `G2` local-LLM evaluation and BPE budget harness (`cargo xtask g2`).
 //!
 //! Communicates with local Ollama over `std::net::TcpStream` HTTP/1.1, reads protected
-//! `crates/srx-sn/bench/llm/tasks.yaml` without modifying it, grades all 20 verifier labels
+//! `bench/llm/tasks.yaml` without modifying it, grades all 20 verifier labels
 //! plus live `srx-sn check` on `.sn` arms, and reports task-clustered 95% bootstrap CIs.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -344,8 +344,8 @@ impl Suite {
 
     const fn tasks_rel_path(self) -> &'static str {
         match self {
-            Self::Default => "crates/srx-sn/bench/llm/tasks.yaml",
-            Self::EditXyz => "crates/srx-sn/bench/llm/edit_tasks.yaml",
+            Self::Default => "bench/llm/tasks.yaml",
+            Self::EditXyz => "bench/llm/edit_tasks.yaml",
         }
     }
 
@@ -1744,7 +1744,7 @@ fn compute_revision_delta(summaries: &[ArmSummary]) -> Option<(f64, bool, bool)>
 }
 
 // ---------------------------------------------------------------------------
-// Read-only YAML parser for crates/srx-sn/bench/llm/tasks.yaml
+// Read-only YAML parser for bench/llm/tasks.yaml
 // ---------------------------------------------------------------------------
 
 fn strip_yaml_scalar(raw: &str) -> String {
@@ -1813,7 +1813,7 @@ fn parse_tasks_yaml(raw: &str) -> Result<Vec<TaskSpec>, String> {
 }
 
 // ---------------------------------------------------------------------------
-// Pure-Rust 20-label verifier engine for crates/srx-sn/bench/llm/tasks.yaml
+// Pure-Rust 20-label verifier engine for bench/llm/tasks.yaml
 // ---------------------------------------------------------------------------
 
 fn contains_word(src: &str, kw: &str) -> bool {
@@ -2641,11 +2641,11 @@ mod tests {
     #[test]
     fn g2_offline_self_test_and_helpers() -> Result<(), String> {
         let root = crate::detect_repo_root()?;
-        let raw = fs::read_to_string(root.join("crates/srx-sn/bench/llm/tasks.yaml"))
-            .map_err(|e| e.to_string())?;
+        let raw =
+            fs::read_to_string(root.join("bench/llm/tasks.yaml")).map_err(|e| e.to_string())?;
         let tasks = parse_tasks_yaml(&raw)?;
         run_self_test(&tasks)?;
-        let edit_raw = fs::read_to_string(root.join("crates/srx-sn/bench/llm/edit_tasks.yaml"))
+        let edit_raw = fs::read_to_string(root.join("bench/llm/edit_tasks.yaml"))
             .map_err(|e| e.to_string())?;
         let edit_tasks = parse_tasks_yaml(&edit_raw)?;
         run_self_test_for_suite(Suite::EditXyz, &edit_tasks)?;

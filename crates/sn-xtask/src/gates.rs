@@ -167,11 +167,9 @@ pub fn check(repo_root: &Path) -> Result<(), String> {
         ));
     }
 
-    let tasks_raw = read_regular_utf8_capped(
-        &repo_root.join("crates/srx-sn/bench/llm/tasks.yaml"),
-        MAX_GATE_FILE_BYTES,
-    )
-    .map_err(|e| format!("Failed reading crates/srx-sn/bench/llm/tasks.yaml: {e}"))?;
+    let tasks_raw =
+        read_regular_utf8_capped(&repo_root.join("bench/llm/tasks.yaml"), MAX_GATE_FILE_BYTES)
+            .map_err(|e| format!("Failed reading bench/llm/tasks.yaml: {e}"))?;
     let task_count = tasks_raw
         .lines()
         .filter(|l| {
@@ -180,7 +178,7 @@ pub fn check(repo_root: &Path) -> Result<(), String> {
         .count();
     if task_count != EXPECTED_G2_TASKS {
         return Err(format!(
-            "crates/srx-sn/bench/llm/tasks.yaml expected {EXPECTED_G2_TASKS} G2 tasks, got {task_count}."
+            "bench/llm/tasks.yaml expected {EXPECTED_G2_TASKS} G2 tasks, got {task_count}."
         ));
     }
 
@@ -369,12 +367,21 @@ const REQUIRED_BOOTSTRAP_OSES: &[&str] = &["linux", "macos", "windows"];
 
 #[derive(Debug, PartialEq, Eq)]
 struct BootstrapReceipt {
+    schema_version: u32,
     os: String,
     arch: String,
+    compiler: Option<String>,
+    stage1_sha256: Option<String>,
     stage2b_sha256: String,
     stage2c_sha256: String,
     unscaled_2a_sha256: String,
     unscaled_2b_sha256: String,
+}
+
+fn is_safe_compiler_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 fn is_lower_sha256_hex(s: &str) -> bool {
@@ -399,6 +406,8 @@ fn parse_bootstrap_receipt(path: &Path, raw: &str) -> Result<BootstrapReceipt, S
     let mut schema_version: Option<String> = None;
     let mut os: Option<String> = None;
     let mut arch: Option<String> = None;
+    let mut compiler: Option<String> = None;
+    let mut stage1_sha256: Option<String> = None;
     let mut stage2b_sha256: Option<String> = None;
     let mut stage2c_sha256: Option<String> = None;
     let mut unscaled_2a_sha256: Option<String> = None;
@@ -425,6 +434,8 @@ fn parse_bootstrap_receipt(path: &Path, raw: &str) -> Result<BootstrapReceipt, S
             "schema_version" => &mut schema_version,
             "os" => &mut os,
             "arch" => &mut arch,
+            "compiler" => &mut compiler,
+            "stage1_sha256" => &mut stage1_sha256,
             "stage2b_sha256" => &mut stage2b_sha256,
             "stage2c_sha256" => &mut stage2c_sha256,
             "unscaled_2a_sha256" => &mut unscaled_2a_sha256,
@@ -447,11 +458,50 @@ fn parse_bootstrap_receipt(path: &Path, raw: &str) -> Result<BootstrapReceipt, S
 
     let sv =
         schema_version.ok_or_else(|| format!("Missing 'schema_version' in {}.", path.display()))?;
-    if sv != "1" {
-        return Err(format!(
-            "Unsupported bootstrap receipt schema_version '{sv}' in {}.",
-            path.display()
-        ));
+    let schema_ver: u32 = match sv.as_str() {
+        "1" => 1,
+        "2" => 2,
+        other => {
+            return Err(format!(
+                "Unsupported bootstrap receipt schema_version '{other}' in {}.",
+                path.display()
+            ));
+        }
+    };
+    if schema_ver == 1 {
+        if compiler.is_some() {
+            return Err(format!(
+                "Key 'compiler' is not allowed in schema_version=1 receipt {}.",
+                path.display()
+            ));
+        }
+        if stage1_sha256.is_some() {
+            return Err(format!(
+                "Key 'stage1_sha256' is not allowed in schema_version=1 receipt {}.",
+                path.display()
+            ));
+        }
+    } else {
+        let comp = compiler.as_deref().ok_or_else(|| {
+            format!(
+                "Missing 'compiler' in schema_version=2 receipt {}.",
+                path.display()
+            )
+        })?;
+        if !is_safe_compiler_token(comp) {
+            return Err(format!(
+                "Invalid 'compiler' token '{comp}' in {}.",
+                path.display()
+            ));
+        }
+        if let Some(ref s1) = stage1_sha256
+            && !is_lower_sha256_hex(s1)
+        {
+            return Err(format!(
+                "Invalid SHA-256 hex for 'stage1_sha256' in {}.",
+                path.display()
+            ));
+        }
     }
     let os = os.ok_or_else(|| format!("Missing 'os' in {}.", path.display()))?;
     let arch = arch.ok_or_else(|| format!("Missing 'arch' in {}.", path.display()))?;
@@ -488,8 +538,11 @@ fn parse_bootstrap_receipt(path: &Path, raw: &str) -> Result<BootstrapReceipt, S
     }
 
     Ok(BootstrapReceipt {
+        schema_version: schema_ver,
         os,
         arch,
+        compiler,
+        stage1_sha256,
         stage2b_sha256,
         stage2c_sha256,
         unscaled_2a_sha256,
@@ -596,9 +649,22 @@ pub fn check_bootstrap_receipts(dir: &Path, min_os: usize) -> Result<String, Str
 
     let mut receipts = Vec::new();
     let mut seen_os = std::collections::BTreeSet::new();
+    let mut seen_keys = std::collections::BTreeSet::new();
+    let mut expected_schema: Option<u32> = None;
     for path in &paths {
         let raw = read_regular_utf8_capped(path, MAX_BOOTSTRAP_RECEIPT_BYTES)?;
         let r = parse_bootstrap_receipt(path, &raw)?;
+        if let Some(exp_sv) = expected_schema {
+            if r.schema_version != exp_sv {
+                return Err(format!(
+                    "Mixed bootstrap receipt schema_version values in {}: expected {exp_sv}, found {}.",
+                    dir.display(),
+                    r.schema_version
+                ));
+            }
+        } else {
+            expected_schema = Some(r.schema_version);
+        }
         if r.stage2b_sha256 != r.stage2c_sha256 {
             return Err(format!(
                 "Within-OS fixed-point mismatch for {} ({}): stage2b={} != stage2c={}.",
@@ -611,16 +677,34 @@ pub fn check_bootstrap_receipts(dir: &Path, min_os: usize) -> Result<String, Str
                 r.os, r.arch, r.unscaled_2a_sha256, r.unscaled_2b_sha256
             ));
         }
-        if !seen_os.insert(r.os.clone()) {
-            return Err(format!("Duplicate bootstrap receipt for OS '{}'.", r.os));
+        if let Some(ref s1) = r.stage1_sha256
+            && *s1 != r.stage2b_sha256
+        {
+            return Err(format!(
+                "Stage 1 mismatch for {} ({}, compiler={}): stage1={} != stage2b={}.",
+                r.os,
+                r.arch,
+                r.compiler.as_deref().unwrap_or("none"),
+                s1,
+                r.stage2b_sha256
+            ));
         }
+        let key = (r.os.clone(), r.compiler.clone().unwrap_or_default());
+        if !seen_keys.insert(key) {
+            return Err(format!(
+                "Duplicate bootstrap receipt for OS '{}' and compiler '{}'.",
+                r.os,
+                r.compiler.as_deref().unwrap_or("none")
+            ));
+        }
+        seen_os.insert(r.os.clone());
         receipts.push(r);
     }
 
-    if receipts.len() < min_os {
+    if seen_os.len() < min_os {
         return Err(format!(
             "Expected at least {min_os} distinct OS bootstrap receipts, found {}.",
-            receipts.len()
+            seen_os.len()
         ));
     }
     if min_os == 3 {
@@ -953,6 +1037,124 @@ mod zero_entitlement_tests {
             symlink(&outside, sym_root.join("bootstrap-Linux"))?;
             assert!(check_bootstrap_receipts(&sym_root, 1).is_err());
         }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn check_bootstrap_receipts_v2_enforces_multi_compiler_ddc_parity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::check_bootstrap_receipts;
+
+        let dir = std::env::temp_dir().join(format!(
+            "sn-bootstrap-v2-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        fs::create_dir_all(&dir)?;
+
+        let sha_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let sha_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let sha_c = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+        let mk_v2 = |os: &str, arch: &str, cc: &str, s1: &str, s2b: &str, s2c: &str| {
+            format!(
+                "schema_version=2\nos={os}\narch={arch}\ncompiler={cc}\nstage1_sha256={s1}\nstage2b_sha256={s2b}\nstage2c_sha256={s2c}\nunscaled_2a_sha256={sha_b}\nunscaled_2b_sha256={sha_b}\n"
+            )
+        };
+
+        // 1. 2 compilers x 3 OSes (6 receipts) passes.
+        let ok_dir = dir.join("ok6");
+        fs::create_dir_all(&ok_dir)?;
+        for (os, arch, c1, c2) in [
+            ("linux", "x86_64", "gcc-15", "clang-20"),
+            ("macos", "aarch64", "clang-21", "gcc-15"),
+            ("windows", "x86_64", "clang-cl-19", "gcc-15"),
+        ] {
+            fs::write(
+                ok_dir.join(format!("bootstrap-{os}-{c1}.txt")),
+                mk_v2(os, arch, c1, sha_a, sha_a, sha_a),
+            )?;
+            fs::write(
+                ok_dir.join(format!("bootstrap-{os}-{c2}.txt")),
+                mk_v2(os, arch, c2, sha_a, sha_a, sha_a),
+            )?;
+        }
+        assert!(check_bootstrap_receipts(&ok_dir, 3).is_ok());
+
+        // 2. Duplicate (os, compiler) fails.
+        let dup_dir = dir.join("dup");
+        fs::create_dir_all(&dup_dir)?;
+        fs::write(
+            dup_dir.join("bootstrap-linux-a.txt"),
+            mk_v2("linux", "x86_64", "gcc-15", sha_a, sha_a, sha_a),
+        )?;
+        fs::write(
+            dup_dir.join("bootstrap-linux-b.txt"),
+            mk_v2("linux", "x86_64", "gcc-15", sha_a, sha_a, sha_a),
+        )?;
+        assert!(check_bootstrap_receipts(&dup_dir, 1).is_err());
+
+        // 3. Missing compiler in v2 fails.
+        let miss_cc_dir = dir.join("miss_cc");
+        fs::create_dir_all(&miss_cc_dir)?;
+        fs::write(
+            miss_cc_dir.join("bootstrap-linux.txt"),
+            format!(
+                "schema_version=2\nos=linux\narch=x86_64\nstage2b_sha256={sha_a}\nstage2c_sha256={sha_a}\nunscaled_2a_sha256={sha_b}\nunscaled_2b_sha256={sha_b}\n"
+            ),
+        )?;
+        assert!(check_bootstrap_receipts(&miss_cc_dir, 1).is_err());
+
+        // 4. Cross-compiler stage2b_sha256 mismatch on same OS fails.
+        let xcc_dir = dir.join("xcc");
+        fs::create_dir_all(&xcc_dir)?;
+        fs::write(
+            xcc_dir.join("bootstrap-linux-gcc.txt"),
+            mk_v2("linux", "x86_64", "gcc-15", sha_a, sha_a, sha_a),
+        )?;
+        fs::write(
+            xcc_dir.join("bootstrap-linux-clang.txt"),
+            mk_v2("linux", "x86_64", "clang-20", sha_c, sha_c, sha_c),
+        )?;
+        assert!(check_bootstrap_receipts(&xcc_dir, 1).is_err());
+
+        // 5. stage1_sha256 != stage2b_sha256 fails.
+        let s1_dir = dir.join("bad_s1");
+        fs::create_dir_all(&s1_dir)?;
+        fs::write(
+            s1_dir.join("bootstrap-linux-gcc.txt"),
+            mk_v2("linux", "x86_64", "gcc-15", sha_c, sha_a, sha_a),
+        )?;
+        assert!(check_bootstrap_receipts(&s1_dir, 1).is_err());
+
+        // 6. Mixed v1 and v2 fails.
+        let mix_dir = dir.join("mix");
+        fs::create_dir_all(&mix_dir)?;
+        fs::write(
+            mix_dir.join("bootstrap-linux.txt"),
+            format!(
+                "schema_version=1\nos=linux\narch=x86_64\nstage2b_sha256={sha_a}\nstage2c_sha256={sha_a}\nunscaled_2a_sha256={sha_b}\nunscaled_2b_sha256={sha_b}\n"
+            ),
+        )?;
+        fs::write(
+            mix_dir.join("bootstrap-macos-clang.txt"),
+            mk_v2("macos", "aarch64", "clang-21", sha_a, sha_a, sha_a),
+        )?;
+        assert!(check_bootstrap_receipts(&mix_dir, 1).is_err());
+
+        // 7. 2 compilers on 1 OS fails min_os=3.
+        let one_os_dir = dir.join("one_os");
+        fs::create_dir_all(&one_os_dir)?;
+        fs::write(
+            one_os_dir.join("bootstrap-linux-gcc.txt"),
+            mk_v2("linux", "x86_64", "gcc-15", sha_a, sha_a, sha_a),
+        )?;
+        fs::write(
+            one_os_dir.join("bootstrap-linux-clang.txt"),
+            mk_v2("linux", "x86_64", "clang-20", sha_a, sha_a, sha_a),
+        )?;
+        assert!(check_bootstrap_receipts(&one_os_dir, 3).is_err());
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

@@ -24,7 +24,7 @@ Local `7B`–`14B` models patch `.sn` functions through harness-side `@fn:k` `ed
 | :--- | :--- | :--- |
 | Stdlib index `<= 2,000` tokens (`G15`) | Live | `srx-sn stdlib-index` & `sn-site` verify |
 | Concurrent `@fn:k` stale lease rejection (`G15`) | Live | `crates/srx-sn/tests/conformance.rs` |
-| 3-arm local `7B`/`14B` benchmark (`G2`) | Harness ready | `crates/srx-sn/bench/llm/tasks.yaml` |
+| 3-arm local `7B`/`14B` benchmark (`G2`) | Harness ready | `bench/llm/tasks.yaml` |
 
 ## 4. Refused Anti-Patterns
 

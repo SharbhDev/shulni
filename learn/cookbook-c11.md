@@ -2,8 +2,8 @@
 diataxis: howto
 scope: shipped_001
 paths:
-  - "crates/srx-sn/probes/blood/main.sn"
-  - "crates/srx-sn/probes/rp2350/main.sn"
+  - "probes/blood/main.sn"
+  - "probes/rp2350/main.sn"
 symbols:
   - "srx-sn"
   - "cargo xtask docs check"
@@ -37,10 +37,10 @@ rustup 1.28.0
 
 ## Step 1: Check the RP2350 Probe
 
-Run `srx-sn check` on `crates/srx-sn/probes/rp2350/main.sn`:
+Run `srx-sn check` on `probes/rp2350/main.sn`:
 
 ```sh verify=cmd
-cargo run -p srx-sn -- check crates/srx-sn/probes/rp2350/main.sn
+cargo run -p srx-sn -- check probes/rp2350/main.sn
 ```
 
 ## Step 2: Emit Strict ISO C11
@@ -48,7 +48,7 @@ cargo run -p srx-sn -- check crates/srx-sn/probes/rp2350/main.sn
 Generate C11 source and ABI headers into `target/sn/rp2350`:
 
 ```sh verify=cmd
-cargo run -p srx-sn -- emit-c11 --out-dir target/sn/rp2350 --abi-dir target/sn/rp2350/abi crates/srx-sn/probes/rp2350/main.sn
+cargo run -p srx-sn -- emit-c11 --out-dir target/sn/rp2350 --abi-dir target/sn/rp2350/abi probes/rp2350/main.sn
 ```
 
 ## Step 3: Verify All Onboarding Katas

@@ -852,8 +852,8 @@ fn g10_stdlib_sn_sys_c11_vs_wasm_parity_and_size_budget() -> Result<(), String> 
 #[test]
 fn g10_wave1_proto_c11_vs_wasm_exhaustive_parity() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let proto_path = manifest_dir.join("wave1/proto/proto.sn");
-    let tracked_h_path = manifest_dir.join("wave1/proto/abi/proto.h");
+    let proto_path = manifest_dir.join("../../wave1/proto/proto.sn");
+    let tracked_h_path = manifest_dir.join("../../wave1/proto/abi/proto.h");
     let proto_src = fs::read_to_string(&proto_path).map_err(|e| format!("read proto.sn: {e}"))?;
     let base_ir = check_source("proto.sn", &proto_src).map_err(|e| format!("{e:?}"))?;
     assert_eq!(base_ir.no_trap_fns, base_ir.functions.len());
@@ -1124,8 +1124,8 @@ pub fn g10_wrap_span(s: U64, e: U64, rev: U64) -> U64 ! {{}} {{\n\
 #[test]
 fn g10_wave3_runtime_c11_vs_wasm_parity() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let rt_path = manifest_dir.join("wave3/runtime/runtime.sn");
-    let tracked_h_path = manifest_dir.join("wave3/runtime/abi/runtime.h");
+    let rt_path = manifest_dir.join("../../wave3/runtime/runtime.sn");
+    let tracked_h_path = manifest_dir.join("../../wave3/runtime/abi/runtime.h");
     let rt_src = fs::read_to_string(&rt_path).map_err(|e| format!("read runtime.sn: {e}"))?;
     let base_ir = check_source("runtime.sn", &rt_src).map_err(|e| format!("{e:?}"))?;
     assert_eq!(base_ir.no_trap_fns, base_ir.functions.len());

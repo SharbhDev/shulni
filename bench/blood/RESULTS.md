@@ -4,7 +4,7 @@
 * **Version:** `0.0.1`
 * **Status:** Active
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Harness README](./README.md) | [Eval Manifest](./eval.yaml) | [RFC Blood Matrix](../../../../design/rfc-blood-matrix.md)
+* **References:** [Harness README](./README.md) | [Eval Manifest](./eval.yaml) | [RFC Blood Matrix](../../design/rfc-blood-matrix.md)
 
 This receipt records the live ARM64 `G0` and `G1` run from `cargo xtask bench g0` after direct constant-safe `div`/`rem`/`shl`/`shr` lowering in `c11.rs`.
 
@@ -28,7 +28,7 @@ This receipt records the live ARM64 `G0` and `G1` run from `cargo xtask bench g0
 | `G0` C11 `switch` | `srx_blood_switch_run` (`-O2`) | `p50 = 189,000 ns`, `p95 = 1,269,000 ns`, `p99 = 6,916,000 ns` | Baseline (`switch`) |
 | `G0` Shulni lowered | `sn_dispatch_batch` (`-O2`) | `p50 = 189,000 ns`, `p95 = 570,000 ns`, `p99 = 1,730,000 ns` | **`+0.00%` vs `switch` (`PASS <= 10%`)**, `+70.27%` vs `fnptr` |
 | `G1` `10k LOC` cold CLI | `10` warmup, `100` measured `srx-sn check` processes | `p50 = 33.264 ms`, `p95 = 46.314 ms`, `p99 = 55.478 ms` | **PASS** (`<= 100 ms`) |
-| `G2` verifier coverage | `cargo xtask bench verify --self-test --check-tasks crates/srx-sn/bench/llm/tasks.yaml` | `20 / 20` labels covered | **PASS** |
+| `G2` verifier coverage | `cargo xtask bench verify --self-test --check-tasks bench/llm/tasks.yaml` | `20 / 20` labels covered | **PASS** |
 | `G2` `7B` live eval and BPE | `cargo xtask g2 --model qwen2.5-coder:7b` | `stdlib-index = 829 / 2000`; `360` trials in [G2_RESULTS.md](./G2_RESULTS.md) | **PASS** (BPE) / **MEASURED** |
 | `anomalyco/blood` `-O3` | `blood 0.0.19` (`pin 5b223545`), `blood bench --samples 100` | `checksum = 0x22940573bdb2c518`; `median = 152,607 ns`, `p95 = 180,214 ns`, `0` allocs | `Reference (-O3)` |
 | `RP2350` SRAM (`G5`) | `arm-none-eabi-gcc 16.2.0`, `cargo xtask bench sram` | `36,904 / 262,144 B` (`14.1%`); `core0=16`, `core1=16`, `spsc=8,200`, `data+bss=0`, `isr=4,096`, `crypto=24,576`; zero heap symbols | **PASS** |

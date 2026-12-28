@@ -537,7 +537,7 @@ fn phase3_probes_check_and_emit_c11() -> Result<(), String> {
     let tc = C11Toolchain::detect();
 
     for probe in ["blood", "rp2350"] {
-        let sn_path = manifest_dir.join(format!("probes/{probe}/main.sn"));
+        let sn_path = manifest_dir.join(format!("../../probes/{probe}/main.sn"));
         let src = fs::read_to_string(&sn_path)
             .map_err(|e| format!("failed reading {}: {e}", sn_path.display()))?;
         let ast1 = parse_module(&sn_path.display().to_string(), &src)
@@ -584,7 +584,7 @@ fn phase3_probes_check_and_emit_c11() -> Result<(), String> {
 #[test]
 fn phase3_bench_manifest_defines_30_three_arm_tasks() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let yaml = fs::read_to_string(manifest_dir.join("bench/llm/tasks.yaml"))
+    let yaml = fs::read_to_string(manifest_dir.join("../../bench/llm/tasks.yaml"))
         .map_err(|e| format!("failed reading tasks.yaml: {e}"))?;
     assert!(yaml.contains("min_runs: 3"));
     assert!(yaml.contains("stdlib_index_max_tokens: 2000"));
@@ -1069,7 +1069,7 @@ fn phase3_probes_link_and_execute_with_mock_externs_under_ubsan() -> Result<(), 
     let tc = C11Toolchain::detect();
 
     // Blood probe: emit blood.c/blood.h and verify bit-for-bit parity with baseline.c via bench_driver.c.
-    let blood_sn = fs::read_to_string(manifest_dir.join("probes/blood/main.sn"))
+    let blood_sn = fs::read_to_string(manifest_dir.join("../../probes/blood/main.sn"))
         .map_err(|e| format!("failed reading blood probe: {e}"))?;
     let blood_mod =
         check_source("blood.sn", &blood_sn).map_err(|e| format!("blood check failed: {e:?}"))?;
@@ -1079,9 +1079,9 @@ fn phase3_probes_link_and_execute_with_mock_externs_under_ubsan() -> Result<(), 
     let blood_out = blood_dir.join("out");
     let blood_abi = blood_dir.join("abi");
     write_artifacts(&blood_art, &blood_out, &blood_abi, "blood")?;
-    let baseline_src = fs::read_to_string(manifest_dir.join("probes/blood/baseline.c"))
+    let baseline_src = fs::read_to_string(manifest_dir.join("../../probes/blood/baseline.c"))
         .map_err(|e| format!("failed reading baseline.c: {e}"))?;
-    let driver_src = fs::read_to_string(manifest_dir.join("probes/blood/bench_driver.c"))
+    let driver_src = fs::read_to_string(manifest_dir.join("../../probes/blood/bench_driver.c"))
         .map_err(|e| format!("failed reading bench_driver.c: {e}"))?;
     let baseline_path = blood_out.join("baseline.c");
     let driver_path = blood_out.join("bench_driver.c");
@@ -1124,7 +1124,7 @@ fn phase3_probes_link_and_execute_with_mock_externs_under_ubsan() -> Result<(), 
     );
 
     // RP2350 probe: check under MCU_RP2350 and test looping core1_drain (early-stop + limit-stop).
-    let rp_sn = fs::read_to_string(manifest_dir.join("probes/rp2350/main.sn"))
+    let rp_sn = fs::read_to_string(manifest_dir.join("../../probes/rp2350/main.sn"))
         .map_err(|e| format!("failed reading rp2350 probe: {e}"))?;
     let rp_mcu_mod = srx_sn::check_source_with_profile(
         "rp2350.sn",
@@ -1221,7 +1221,7 @@ int main(void) {
     let plat_abi = plat_dir.join("abi");
     write_artifacts(&plat_art, &plat_out, &plat_abi, "rp2350_plat")?;
     let plat_c = plat_out.join("rp2350_plat.c");
-    let shim_c = manifest_dir.join("probes/rp2350/sn_trap_rp2350.c");
+    let shim_c = manifest_dir.join("../../probes/rp2350/sn_trap_rp2350.c");
     let plat_driver_path = plat_out.join("plat_driver.c");
     let plat_driver_src = r#"
 #include "rp2350_plat.h"
@@ -1332,9 +1332,9 @@ int main(void) {
 #[test]
 fn wave1_lint_rules_sn_checks_emits_and_matches_tracked_abi_header() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let rules_path = manifest_dir.join("wave1/lint/rules.sn");
-    let tracked_h_path = manifest_dir.join("wave1/lint/abi/rules.h");
-    let runtime_c_path = manifest_dir.join("wave1/lint/runtime.c");
+    let rules_path = manifest_dir.join("../../wave1/lint/rules.sn");
+    let tracked_h_path = manifest_dir.join("../../wave1/lint/abi/rules.h");
+    let runtime_c_path = manifest_dir.join("../../wave1/lint/runtime.c");
 
     let src = fs::read_to_string(&rules_path)
         .map_err(|e| format!("failed reading wave1/lint/rules.sn: {e}"))?;
@@ -1423,9 +1423,9 @@ fn wave1_lint_rules_sn_checks_emits_and_matches_tracked_abi_header() -> Result<(
 #[test]
 fn wave1_proto_sn_checks_emits_matches_abi_and_executes_under_ubsan() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let proto_path = manifest_dir.join("wave1/proto/proto.sn");
-    let tracked_h_path = manifest_dir.join("wave1/proto/abi/proto.h");
-    let runner_c_path = manifest_dir.join("wave1/proto/parity_runner.c");
+    let proto_path = manifest_dir.join("../../wave1/proto/proto.sn");
+    let tracked_h_path = manifest_dir.join("../../wave1/proto/abi/proto.h");
+    let runner_c_path = manifest_dir.join("../../wave1/proto/parity_runner.c");
 
     let src = fs::read_to_string(&proto_path)
         .map_err(|e| format!("failed reading wave1/proto/proto.sn: {e}"))?;
@@ -1500,9 +1500,9 @@ fn wave1_proto_sn_checks_emits_matches_abi_and_executes_under_ubsan() -> Result<
 #[test]
 fn wave3_runtime_sn_checks_emits_matches_abi_and_executes_under_asan_ubsan() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let rt_path = manifest_dir.join("wave3/runtime/runtime.sn");
-    let tracked_h_path = manifest_dir.join("wave3/runtime/abi/runtime.h");
-    let harness_c_path = manifest_dir.join("wave3/runtime/runtime_harness.c");
+    let rt_path = manifest_dir.join("../../wave3/runtime/runtime.sn");
+    let tracked_h_path = manifest_dir.join("../../wave3/runtime/abi/runtime.h");
+    let harness_c_path = manifest_dir.join("../../wave3/runtime/runtime_harness.c");
 
     let src = fs::read_to_string(&rt_path)
         .map_err(|e| format!("failed reading wave3/runtime/runtime.sn: {e}"))?;
@@ -1808,7 +1808,7 @@ pub fn ok_add(a: U64, b: U64) -> U64 ! {} {
         ("wave1/proto/proto.sn", "proto"),
         ("wave3/runtime/runtime.sn", "runtime"),
     ] {
-        let wsrc = fs::read_to_string(manifest_dir.join(rel))
+        let wsrc = fs::read_to_string(manifest_dir.join("../..").join(rel))
             .map_err(|e| format!("failed reading {rel}: {e}"))?;
         let wmod = check_source(rel, &wsrc).map_err(|e| format!("check {rel} failed: {e:?}"))?;
         let wart = emit_c11(&wmod, crate_name).map_err(|e| format!("emit {rel} failed: {e:?}"))?;
@@ -1831,9 +1831,9 @@ pub fn ok_add(a: U64, b: U64) -> U64 ! {} {
 #[test]
 fn wave4_stage2_bootstrap_fixed_point_and_lex_parity() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let lexer_sn = manifest_dir.join("wave4/stage2/lexer.sn");
-    let tracked_h_path = manifest_dir.join("wave4/stage2/abi/lexer.h");
-    let driver_c = manifest_dir.join("wave4/stage2/stage2_driver.c");
+    let lexer_sn = manifest_dir.join("../../wave4/stage2/lexer.sn");
+    let tracked_h_path = manifest_dir.join("../../wave4/stage2/abi/lexer.h");
+    let driver_c = manifest_dir.join("../../wave4/stage2/stage2_driver.c");
 
     let src = fs::read_to_string(&lexer_sn)
         .map_err(|e| format!("failed reading wave4/stage2/lexer.sn: {e}"))?;
@@ -1912,7 +1912,7 @@ fn wave4_stage2_bootstrap_fixed_point_and_lex_parity() -> Result<(), String> {
         "wave4/stage2/cas.sn",
     ];
     for rel in corpus {
-        let full = manifest_dir.join(rel);
+        let full = manifest_dir.join("../..").join(rel);
         let text = fs::read_to_string(&full).map_err(|e| format!("read {rel}: {e}"))?;
         let rust_count = srx_sn::frontend::lex_token_count(rel, &text)
             .map_err(|e| format!("rust lex {rel}: {e:?}"))?;
@@ -2578,10 +2578,10 @@ int main(int argc, char **argv) {
 #[test]
 fn wave4_stage2_parser_sn_checks_emits_matches_abi_and_runs_under_ubsan() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let parser_sn = manifest_dir.join("wave4/stage2/parser.sn");
-    let lexer_sn = manifest_dir.join("wave4/stage2/lexer.sn");
-    let tracked_h = manifest_dir.join("wave4/stage2/abi/parser.h");
-    let driver_c = manifest_dir.join("wave4/stage2/parser_driver.c");
+    let parser_sn = manifest_dir.join("../../wave4/stage2/parser.sn");
+    let lexer_sn = manifest_dir.join("../../wave4/stage2/lexer.sn");
+    let tracked_h = manifest_dir.join("../../wave4/stage2/abi/parser.h");
+    let driver_c = manifest_dir.join("../../wave4/stage2/parser_driver.c");
 
     let bin = env!("CARGO_BIN_EXE_srx-sn");
     let fmt_ok = Command::new(bin)
@@ -2640,9 +2640,9 @@ fn wave4_stage2_parser_sn_checks_emits_matches_abi_and_runs_under_ubsan() -> Res
 #[test]
 fn wave4_stage2_checker_sn_checks_emits_matches_abi_and_runs_under_ubsan() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let checker_sn = manifest_dir.join("wave4/stage2/checker.sn");
-    let tracked_h = manifest_dir.join("wave4/stage2/abi/checker.h");
-    let driver_c = manifest_dir.join("wave4/stage2/checker_driver.c");
+    let checker_sn = manifest_dir.join("../../wave4/stage2/checker.sn");
+    let tracked_h = manifest_dir.join("../../wave4/stage2/abi/checker.h");
+    let driver_c = manifest_dir.join("../../wave4/stage2/checker_driver.c");
 
     let bin = env!("CARGO_BIN_EXE_srx-sn");
     let fmt_ok = Command::new(bin)
@@ -2696,7 +2696,7 @@ fn wave4_stage2_checker_sn_checks_emits_matches_abi_and_runs_under_ubsan() -> Re
     ];
     let mut run_cmd = Command::new(&checker_bin);
     for rel in corpus {
-        run_cmd.arg(manifest_dir.join(rel));
+        run_cmd.arg(manifest_dir.join("../..").join(rel));
     }
     let run = run_cmd
         .output()
@@ -2755,9 +2755,9 @@ fn wave4_stage2_checker_sn_checks_emits_matches_abi_and_runs_under_ubsan() -> Re
 fn wave4_stage2_emitter_sn_checks_emits_matches_abi_and_verifies_headers_under_ubsan()
 -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let emitter_sn = manifest_dir.join("wave4/stage2/emitter.sn");
-    let tracked_h = manifest_dir.join("wave4/stage2/abi/emitter.h");
-    let driver_c = manifest_dir.join("wave4/stage2/emitter_driver.c");
+    let emitter_sn = manifest_dir.join("../../wave4/stage2/emitter.sn");
+    let tracked_h = manifest_dir.join("../../wave4/stage2/abi/emitter.h");
+    let driver_c = manifest_dir.join("../../wave4/stage2/emitter_driver.c");
 
     let bin = env!("CARGO_BIN_EXE_srx-sn");
     let fmt_ok = Command::new(bin)
@@ -2825,9 +2825,9 @@ fn wave4_stage2_emitter_sn_checks_emits_matches_abi_and_verifies_headers_under_u
     ] {
         run_cmd
             .arg("--verify-header")
-            .arg(manifest_dir.join(sn_rel))
+            .arg(manifest_dir.join("../..").join(sn_rel))
             .arg(crate_name)
-            .arg(manifest_dir.join(h_rel));
+            .arg(manifest_dir.join("../..").join(h_rel));
     }
     for rel in [
         "probes/blood/main.sn",
@@ -2841,7 +2841,7 @@ fn wave4_stage2_emitter_sn_checks_emits_matches_abi_and_verifies_headers_under_u
         "wave4/stage2/emitter.sn",
         "wave4/stage2/cas.sn",
     ] {
-        run_cmd.arg(manifest_dir.join(rel));
+        run_cmd.arg(manifest_dir.join("../..").join(rel));
     }
     let run = run_cmd
         .output()
@@ -2886,9 +2886,9 @@ fn wave4_stage2_emitter_sn_checks_emits_matches_abi_and_verifies_headers_under_u
 #[test]
 fn wave4_stage2_cas_sn_and_unified_five_module_link_under_ubsan() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let cas_sn = manifest_dir.join("wave4/stage2/cas.sn");
-    let tracked_cas_h = manifest_dir.join("wave4/stage2/abi/cas.h");
-    let driver_c = manifest_dir.join("wave4/stage2/srx_sn_stage2.c");
+    let cas_sn = manifest_dir.join("../../wave4/stage2/cas.sn");
+    let tracked_cas_h = manifest_dir.join("../../wave4/stage2/abi/cas.h");
+    let driver_c = manifest_dir.join("../../wave4/stage2/srx_sn_stage2.c");
 
     let bin = env!("CARGO_BIN_EXE_srx-sn");
     let fmt_ok = Command::new(bin)
@@ -2904,8 +2904,8 @@ fn wave4_stage2_cas_sn_and_unified_five_module_link_under_ubsan() -> Result<(), 
     let mut cas_abi_dir = PathBuf::new();
 
     for name in ["lexer", "parser", "checker", "emitter", "cas"] {
-        let sn_path = manifest_dir.join(format!("wave4/stage2/{name}.sn"));
-        let tracked_h = manifest_dir.join(format!("wave4/stage2/abi/{name}.h"));
+        let sn_path = manifest_dir.join(format!("../../wave4/stage2/{name}.sn"));
+        let tracked_h = manifest_dir.join(format!("../../wave4/stage2/abi/{name}.h"));
         let src = fs::read_to_string(&sn_path).map_err(|e| format!("read {name}.sn: {e}"))?;
         let module = check_source(&format!("{name}.sn"), &src).map_err(|e| format!("{e:?}"))?;
         assert_eq!(
@@ -2973,7 +2973,7 @@ fn wave4_stage2_cas_sn_and_unified_five_module_link_under_ubsan() -> Result<(), 
         "wave4/stage2/cas.sn",
     ]
     .iter()
-    .map(|rel| manifest_dir.join(rel))
+    .map(|rel| manifest_dir.join("../..").join(rel))
     .collect();
     for p in &corpus_paths {
         run_cmd.arg(p);
@@ -3030,7 +3030,7 @@ fn wave4_stage2_cas_sn_and_unified_five_module_link_under_ubsan() -> Result<(), 
 
     let lex_out = Command::new(&linked_bin)
         .arg("--lex")
-        .arg(manifest_dir.join("wave4/stage2/lexer.sn"))
+        .arg(manifest_dir.join("../../wave4/stage2/lexer.sn"))
         .output()
         .map_err(|e| format!("run srx_sn_stage2 --lex: {e}"))?;
     let lex_stdout = String::from_utf8_lossy(&lex_out.stdout);
@@ -3076,9 +3076,9 @@ fn wave4_stage2_cas_sn_and_unified_five_module_link_under_ubsan() -> Result<(), 
     vh_cmd.arg("--verify-header");
     for name in ["lexer", "parser", "checker", "emitter", "cas"] {
         vh_cmd
-            .arg(manifest_dir.join(format!("wave4/stage2/{name}.sn")))
+            .arg(manifest_dir.join(format!("../../wave4/stage2/{name}.sn")))
             .arg(name)
-            .arg(manifest_dir.join(format!("wave4/stage2/abi/{name}.h")));
+            .arg(manifest_dir.join(format!("../../wave4/stage2/abi/{name}.h")));
     }
     let vh_out = vh_cmd
         .output()
@@ -3288,7 +3288,7 @@ fn agent_introspection_graph_budget_and_fix_plan_cli_contracts() -> Result<(), S
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let sn_bin = env!("CARGO_BIN_EXE_srx-sn");
 
-    let checker_sn = manifest_dir.join("wave4/stage2/checker.sn");
+    let checker_sn = manifest_dir.join("../../wave4/stage2/checker.sn");
     let checker_src =
         fs::read_to_string(&checker_sn).map_err(|e| format!("read checker.sn: {e}"))?;
     let checker_mod = check_source(&checker_sn.display().to_string(), &checker_src)
@@ -3316,10 +3316,10 @@ fn agent_introspection_graph_budget_and_fix_plan_cli_contracts() -> Result<(), S
     );
 
     let budget_files = [
-        manifest_dir.join("probes/blood/main.sn"),
-        manifest_dir.join("probes/rp2350/main.sn"),
-        manifest_dir.join("wave4/stage2/lexer.sn"),
-        manifest_dir.join("wave4/stage2/cas.sn"),
+        manifest_dir.join("../../probes/blood/main.sn"),
+        manifest_dir.join("../../probes/rp2350/main.sn"),
+        manifest_dir.join("../../wave4/stage2/lexer.sn"),
+        manifest_dir.join("../../wave4/stage2/cas.sn"),
     ];
     let mut budget_cmd = Command::new(sn_bin);
     budget_cmd.args(["budget", "--json", "--max-sram-bytes", "262144"]);
@@ -3341,7 +3341,7 @@ fn agent_introspection_graph_budget_and_fix_plan_cli_contracts() -> Result<(), S
 
     let tight_out = Command::new(sn_bin)
         .args(["budget", "--json", "--max-sram-bytes", "1"])
-        .arg(manifest_dir.join("wave4/stage2/lexer.sn"))
+        .arg(manifest_dir.join("../../wave4/stage2/lexer.sn"))
         .output()
         .map_err(|e| format!("run tight srx-sn budget: {e}"))?;
     assert_eq!(tight_out.status.code(), Some(1));
@@ -6493,8 +6493,8 @@ int main(void) {
 #[test]
 fn cp4_bench_blood_harness_verifiers_and_fixtures() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let bench_dir = manifest_dir.join("bench/blood");
-    let tasks_yaml = manifest_dir.join("bench/llm/tasks.yaml");
+    let bench_dir = manifest_dir.join("../../bench/blood");
+    let tasks_yaml = manifest_dir.join("../../bench/llm/tasks.yaml");
 
     // Protected tasks.yaml retains exact 30 tasks and all 20 verifier labels are covered.
     let tasks_text = fs::read_to_string(&tasks_yaml).map_err(|e| e.to_string())?;
@@ -6554,7 +6554,7 @@ fn cp4_bench_blood_harness_verifiers_and_fixtures() -> Result<(), String> {
 #[test]
 fn cp4_run_g0_script_self_test() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let bench_dir = manifest_dir.join("bench/blood");
+    let bench_dir = manifest_dir.join("../../bench/blood");
     let self_out = run_xtask_bench(&["g0", "--self-test"])?;
     assert!(
         self_out.status.success(),
@@ -8490,7 +8490,7 @@ pub fn rem_i(a: I64, b: I64) -> I64 ! {} { a % b }
 #[test]
 fn phase_d_rp2350_trap_shim_host_mock_compile_and_exec() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let shim_c = manifest_dir.join("probes/rp2350/sn_trap_rp2350.c");
+    let shim_c = manifest_dir.join("../../probes/rp2350/sn_trap_rp2350.c");
     assert!(shim_c.exists(), "missing {}", shim_c.display());
     let dir = temp_dir("phase-d-rp2350-shim");
     let tc = C11Toolchain::detect();

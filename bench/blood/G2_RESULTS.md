@@ -4,7 +4,7 @@
 * **Version:** `0.0.1`
 * **Status:** Active
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Harness README](./README.md) | [G0/G1 Receipt](./RESULTS.md) | [Eval Manifest](./eval.yaml) | [RFC Blood Matrix](../../../../design/rfc-blood-matrix.md)
+* **References:** [Harness README](./README.md) | [G0/G1 Receipt](./RESULTS.md) | [Eval Manifest](./eval.yaml) | [RFC Blood Matrix](../../design/rfc-blood-matrix.md)
 
 This receipt records the live `G2` evaluation run by the pure-Rust `cargo xtask g2` harness (`crates/sn-xtask/src/g2.rs`).
 

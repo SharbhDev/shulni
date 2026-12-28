@@ -893,7 +893,7 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     assert!(index.contains("Prototype &middot; v0.0.1 Pre-GA"));
     assert!(index.contains("class=\"cli-strip\""));
     assert!(index.contains("Select command"));
-    assert!(index.contains("cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn"));
+    assert!(index.contains("cargo run -p srx-sn -- check probes/blood/main.sn"));
     assert!(index.contains("class=\"proof-receipt\""));
     assert!(!index.contains("Copy command"));
     assert!(css.contains("animation: orbit-beam 280ms ease-out 1"));
