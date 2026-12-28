@@ -3,15 +3,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fmt::Write as _;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_DIFF_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_DIFF_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_DIFF_SAMPLES: usize = 1_000_000;
+const MAX_DIFF_TIMEOUT_MS: u64 = 600_000;
 
 fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
@@ -32,6 +35,13 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, Strin
     let fmeta = file.metadata().map_err(|e| e.to_string())?;
     if !fmeta.file_type().is_file() {
         return Err(format!("path '{}' is not a regular file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != fmeta.dev() || meta.ino() != fmeta.ino() {
+            return Err(format!("path '{}' changed during open", path.display()));
+        }
     }
     if fmeta.len() > max_bytes {
         return Err(format!(
@@ -65,15 +75,35 @@ struct TempDirGuard {
 
 impl TempDirGuard {
     fn create() -> Result<Self, String> {
+        static DIFF_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+        let base = env::temp_dir();
         let pid = std::process::id();
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or(Duration::ZERO)
-            .as_nanos();
-        let path = env::temp_dir().join(format!("shulni-sn-diff-{pid}-{nanos}"));
-        fs::create_dir_all(&path)
-            .map_err(|e| format!("Failed creating temp dir '{}': {e}", path.display()))?;
-        Ok(Self { path })
+        for _ in 0..64 {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or(Duration::ZERO)
+                .as_nanos();
+            let seq = DIFF_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = base.join(format!("shulni-sn-diff-{pid}-{nanos}-{seq}"));
+            let mut builder = DirBuilder::new();
+            builder.recursive(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(format!(
+                        "Failed creating temp dir '{}': {e}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        Err("Failed creating unique temp dir for sn-diff.".to_owned())
     }
 }
 
@@ -285,6 +315,51 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
     }
 }
 
+fn next_arg_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
+    *i += 1;
+    let raw = args
+        .get(*i)
+        .ok_or_else(|| format!("Missing value for {flag}."))?;
+    if raw.is_empty() || raw.chars().any(crate::is_control_or_invisible) {
+        return Err(format!(
+            "Invalid value for {flag}: empty or contains forbidden control/invisible characters."
+        ));
+    }
+    Ok(raw.clone())
+}
+
+fn parse_strict_u64(raw: &str, flag: &str) -> Result<u64, String> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "Invalid {flag} '{raw}': expected unsigned ASCII digits."
+        ));
+    }
+    raw.parse::<u64>()
+        .map_err(|e| format!("Invalid {flag} '{raw}': {e}"))
+}
+
+fn parse_strict_usize(raw: &str, flag: &str) -> Result<usize, String> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "Invalid {flag} '{raw}': expected unsigned ASCII digits."
+        ));
+    }
+    raw.parse::<usize>()
+        .map_err(|e| format!("Invalid {flag} '{raw}': {e}"))
+}
+
+fn is_valid_target_fn(raw: &str) -> bool {
+    if let Some(id) = raw.strip_prefix("@fn:") {
+        return (1..=16).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit());
+    }
+    let bytes = raw.as_bytes();
+    (1..=128).contains(&bytes.len())
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+}
+
 fn parse_args(args: &[String]) -> Result<DiffArgs, String> {
     let mut baseline: Option<PathBuf> = None;
     let mut candidate: Option<PathBuf> = None;
@@ -293,53 +368,73 @@ fn parse_args(args: &[String]) -> Result<DiffArgs, String> {
     let mut samples = DEFAULT_SAMPLES;
     let mut timeout_ms = DEFAULT_TIMEOUT_MS;
     let mut srx_sn_bin: Option<PathBuf> = None;
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut i = 0usize;
     while i < args.len() {
-        match args[i].as_str() {
+        let flag = args[i].as_str();
+        match flag {
             "--baseline" => {
-                i += 1;
-                baseline = args.get(i).map(PathBuf::from);
+                if !seen.insert(flag) {
+                    return Err("Duplicate sn-diff argument '--baseline'.".to_owned());
+                }
+                baseline = Some(PathBuf::from(next_arg_value(args, &mut i, "--baseline")?));
             }
             "--candidate" => {
-                i += 1;
-                candidate = args.get(i).map(PathBuf::from);
+                if !seen.insert(flag) {
+                    return Err("Duplicate sn-diff argument '--candidate'.".to_owned());
+                }
+                candidate = Some(PathBuf::from(next_arg_value(args, &mut i, "--candidate")?));
             }
             "--fn" => {
-                i += 1;
-                target_fn = args.get(i).cloned();
+                if !seen.insert(flag) {
+                    return Err("Duplicate sn-diff argument '--fn'.".to_owned());
+                }
+                let val = next_arg_value(args, &mut i, "--fn")?;
+                if !is_valid_target_fn(&val) {
+                    return Err(format!("Invalid --fn target '{val}'."));
+                }
+                target_fn = Some(val);
             }
             "--seed" => {
-                i += 1;
-                let raw = args
-                    .get(i)
-                    .ok_or_else(|| "Missing value for --seed.".to_owned())?;
-                seed = raw
-                    .parse::<u64>()
-                    .map_err(|e| format!("Invalid --seed '{raw}': {e}"))?;
+                if !seen.insert(flag) {
+                    return Err("Duplicate sn-diff argument '--seed'.".to_owned());
+                }
+                let raw = next_arg_value(args, &mut i, "--seed")?;
+                seed = parse_strict_u64(&raw, "--seed")?;
             }
             "--samples" => {
-                i += 1;
-                let raw = args
-                    .get(i)
-                    .ok_or_else(|| "Missing value for --samples.".to_owned())?;
-                samples = raw
-                    .parse::<usize>()
-                    .map_err(|e| format!("Invalid --samples '{raw}': {e}"))?;
+                if !seen.insert(flag) {
+                    return Err("Duplicate sn-diff argument '--samples'.".to_owned());
+                }
+                let raw = next_arg_value(args, &mut i, "--samples")?;
+                samples = parse_strict_usize(&raw, "--samples")?;
+                if !(1..=MAX_DIFF_SAMPLES).contains(&samples) {
+                    return Err(format!("--samples must be in 1..={MAX_DIFF_SAMPLES}."));
+                }
             }
             "--timeout-ms" => {
-                i += 1;
-                let raw = args
-                    .get(i)
-                    .ok_or_else(|| "Missing value for --timeout-ms.".to_owned())?;
-                timeout_ms = raw
-                    .parse::<u64>()
-                    .map_err(|e| format!("Invalid --timeout-ms '{raw}': {e}"))?;
+                if !seen.insert(flag) {
+                    return Err("Duplicate sn-diff argument '--timeout-ms'.".to_owned());
+                }
+                let raw = next_arg_value(args, &mut i, "--timeout-ms")?;
+                timeout_ms = parse_strict_u64(&raw, "--timeout-ms")?;
+                if !(1..=MAX_DIFF_TIMEOUT_MS).contains(&timeout_ms) {
+                    return Err(format!(
+                        "--timeout-ms must be in 1..={MAX_DIFF_TIMEOUT_MS}."
+                    ));
+                }
             }
             "--srx-sn" => {
-                i += 1;
-                srx_sn_bin = args.get(i).map(PathBuf::from);
+                if !seen.insert(flag) {
+                    return Err("Duplicate sn-diff argument '--srx-sn'.".to_owned());
+                }
+                srx_sn_bin = Some(PathBuf::from(next_arg_value(args, &mut i, "--srx-sn")?));
             }
-            "--json" => {}
+            "--json" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate sn-diff argument '--json'.".to_owned());
+                }
+            }
             other => return Err(format!("Unknown sn-diff argument '{other}'.")),
         }
         i += 1;
@@ -1080,6 +1175,18 @@ enum RunOutcome {
     TimedOut,
 }
 
+fn create_private_output_file(path: &Path) -> std::io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+    }
+    opts.open(path)
+}
+
 fn run_with_timeout(
     bin: &Path,
     args: &[&str],
@@ -1088,20 +1195,24 @@ fn run_with_timeout(
     use_san: bool,
     is_msvc: bool,
 ) -> RunOutcome {
-    let out_path = work_dir.join("run.out");
-    let err_path = work_dir.join("run.err");
-    let Ok(out_file) = File::create(&out_path) else {
+    static RUN_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let out_path = work_dir.join(format!("run.{seq}.out"));
+    let err_path = work_dir.join(format!("run.{seq}.err"));
+    let Ok(out_file) = create_private_output_file(&out_path) else {
         return RunOutcome::Finished {
             code: None,
             stdout: String::new(),
-            stderr: "failed creating run.out".to_owned(),
+            stderr: format!("failed creating run.{seq}.out"),
         };
     };
-    let Ok(err_file) = File::create(&err_path) else {
+    let Ok(err_file) = create_private_output_file(&err_path) else {
+        drop(out_file);
+        let _ = fs::remove_file(&out_path);
         return RunOutcome::Finished {
             code: None,
             stdout: String::new(),
-            stderr: "failed creating run.err".to_owned(),
+            stderr: format!("failed creating run.{seq}.err"),
         };
     };
     let mut cmd = Command::new(bin);
@@ -1115,6 +1226,8 @@ fn run_with_timeout(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
+            let _ = fs::remove_file(&out_path);
+            let _ = fs::remove_file(&err_path);
             return RunOutcome::Finished {
                 code: None,
                 stdout: String::new(),
@@ -1122,7 +1235,9 @@ fn run_with_timeout(
             };
         }
     };
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_millis(timeout_ms.min(MAX_DIFF_TIMEOUT_MS)))
+        .unwrap_or_else(Instant::now);
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break st,
@@ -1130,6 +1245,8 @@ fn run_with_timeout(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    let _ = fs::remove_file(&out_path);
+                    let _ = fs::remove_file(&err_path);
                     return RunOutcome::TimedOut;
                 }
                 thread::sleep(Duration::from_millis(5));
@@ -1137,12 +1254,16 @@ fn run_with_timeout(
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = fs::remove_file(&out_path);
+                let _ = fs::remove_file(&err_path);
                 return RunOutcome::TimedOut;
             }
         }
     };
     let stdout = read_regular_utf8_capped(&out_path, MAX_DIFF_OUTPUT_BYTES).unwrap_or_default();
     let stderr = read_regular_utf8_capped(&err_path, MAX_DIFF_OUTPUT_BYTES).unwrap_or_default();
+    let _ = fs::remove_file(&out_path);
+    let _ = fs::remove_file(&err_path);
     RunOutcome::Finished {
         code: status.code(),
         stdout,
@@ -2946,14 +3067,50 @@ fn emit_type_helpers(
 // K-INV-12 scrubbing and JSON escaping
 // ---------------------------------------------------------------------------
 
+fn strip_ansi_escapes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('\u{0040}'..='\u{007E}').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    let mut prev_esc = false;
+                    for c in chars.by_ref() {
+                        if c == '\x07' || (prev_esc && c == '\\') {
+                            break;
+                        }
+                        prev_esc = c == '\x1b';
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn scrub_k_inv_12(raw: &str, max_len: usize) -> String {
-    let single_line: String = raw
+    let stripped = strip_ansi_escapes(raw);
+    let single_line: String = stripped
         .chars()
-        .map(|c| {
+        .filter_map(|c| {
             if matches!(c, '\n' | '\r' | '\t') {
-                ' '
+                Some(' ')
+            } else if crate::is_control_or_invisible(c) {
+                None
             } else {
-                c
+                Some(c)
             }
         })
         .collect();
@@ -2962,9 +3119,14 @@ fn scrub_k_inv_12(raw: &str, max_len: usize) -> String {
         let lower = tok.to_ascii_lowercase();
         let is_hex64 = tok.len() == 64 && tok.bytes().all(|b| b.is_ascii_hexdigit());
         let is_secret = lower.starts_with("ghp_")
+            || lower.starts_with("github_pat_")
+            || lower.starts_with("ghs_")
+            || lower.starts_with("ghu_")
+            || lower.starts_with("glpat-")
             || lower.starts_with("sk-")
             || lower.starts_with("akia")
             || lower.starts_with("xoxb-")
+            || lower.starts_with("xoxp-")
             || lower.starts_with("gho_");
         let is_abs_path = tok.starts_with("/Users/")
             || tok.starts_with("/home/")
@@ -3123,5 +3285,174 @@ pub fn guarded_pair(x: U32) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 0 
         assert!(repro.starts_with("[T1:SHULNI]"));
         assert!(repro.contains("--seed 7"));
         assert!(repro.lines().count() < 20);
+    }
+
+    #[test]
+    fn parse_args_validates_target_fn_duplicates_signed_ints_bounds_and_controls() {
+        use super::parse_args;
+
+        let ok_args = [
+            "--baseline",
+            "base.sn",
+            "--candidate",
+            "cand.sn",
+            "--fn",
+            "@fn:0",
+            "--seed",
+            "42",
+            "--samples",
+            "100",
+            "--timeout-ms",
+            "500",
+            "--json",
+        ]
+        .map(str::to_owned);
+        assert!(parse_args(&ok_args).is_ok());
+
+        let ok_ident = [
+            "--baseline",
+            "base.sn",
+            "--candidate",
+            "cand.sn",
+            "--fn",
+            "add_u64",
+        ]
+        .map(str::to_owned);
+        assert!(parse_args(&ok_ident).is_ok());
+
+        for bad in [
+            vec![
+                "--baseline",
+                "a",
+                "--candidate",
+                "b",
+                "--fn",
+                "f",
+                "--baseline",
+                "c",
+            ],
+            vec![
+                "--baseline",
+                "a",
+                "--candidate",
+                "b",
+                "--fn",
+                "f",
+                "--srx-sn",
+            ],
+            vec![
+                "--baseline",
+                "a",
+                "--candidate",
+                "b",
+                "--fn",
+                "f",
+                "--seed",
+                "+10",
+            ],
+            vec![
+                "--baseline",
+                "a",
+                "--candidate",
+                "b",
+                "--fn",
+                "f",
+                "--samples",
+                "+10",
+            ],
+            vec![
+                "--baseline",
+                "a",
+                "--candidate",
+                "b",
+                "--fn",
+                "f",
+                "--timeout-ms",
+                "+10",
+            ],
+            vec![
+                "--baseline",
+                "a",
+                "--candidate",
+                "b",
+                "--fn",
+                "f",
+                "--samples",
+                "0",
+            ],
+            vec![
+                "--baseline",
+                "a",
+                "--candidate",
+                "b",
+                "--fn",
+                "f",
+                "--samples",
+                "1000001",
+            ],
+            vec![
+                "--baseline",
+                "a",
+                "--candidate",
+                "b",
+                "--fn",
+                "f",
+                "--timeout-ms",
+                "0",
+            ],
+            vec![
+                "--baseline",
+                "a",
+                "--candidate",
+                "b",
+                "--fn",
+                "f",
+                "--timeout-ms",
+                "600001",
+            ],
+            vec!["--baseline", "a", "--candidate", "b", "--fn", "foo;rm"],
+            vec!["--baseline", "a", "--candidate", "b", "--fn", "@fn:"],
+            vec!["--baseline", "a", "--candidate", "b", "--fn", "foo bar"],
+            vec![
+                "--baseline",
+                "a\u{202E}.sn",
+                "--candidate",
+                "b",
+                "--fn",
+                "f",
+            ],
+            vec!["--baseline", "a", "--candidate", "b\nc", "--fn", "f"],
+        ] {
+            let owned: Vec<String> = bad.into_iter().map(str::to_owned).collect();
+            assert!(parse_args(&owned).is_err(), "expected error for {owned:?}");
+        }
+    }
+
+    #[test]
+    fn scrub_k_inv_12_strips_ansi_bidi_and_redacts_secrets_and_paths() {
+        use super::scrub_k_inv_12;
+
+        let dirty = "\x1b[31merr\x1b[0m \x1b]0;title\x07ok\u{202E}x github_pat_abc glpat-xyz ghp_123 /Users/alice/x.sn";
+        let scrubbed = scrub_k_inv_12(dirty, 200);
+        assert_eq!(scrubbed, "err okx <redacted> <redacted> <redacted> <path>");
+    }
+
+    #[test]
+    fn temp_dir_guard_creates_private_dir_and_cleans_up() -> Result<(), String> {
+        use super::TempDirGuard;
+
+        let path = {
+            let guard = TempDirGuard::create()?;
+            let meta = fs::symlink_metadata(&guard.path).map_err(|e| e.to_string())?;
+            assert!(meta.file_type().is_dir() && !meta.file_type().is_symlink());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+            }
+            guard.path.clone()
+        };
+        assert!(!path.exists());
+        Ok(())
     }
 }

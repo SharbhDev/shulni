@@ -173,11 +173,22 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
         opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
     }
     let mut file = opts.open(path)?;
-    if !file.metadata()?.file_type().is_file() {
+    let fmeta = file.metadata()?;
+    if !fmeta.file_type().is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "sha256_file requires a regular file",
         ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != fmeta.dev() || meta.ino() != fmeta.ino() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "sha256_file target changed during open",
+            ));
+        }
     }
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];

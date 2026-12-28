@@ -39,7 +39,12 @@ pub fn parse_sync_args(args: &[String]) -> Result<SyncMode, String> {
     let mut check = false;
     for arg in args {
         match arg.as_str() {
-            "--check" => check = true,
+            "--check" => {
+                if check {
+                    return Err("Duplicate site sync argument: '--check'.".to_owned());
+                }
+                check = true;
+            }
             "-h" | "--help" | "help" => return Ok(SyncMode::Help),
             other => return Err(format!("Unknown site sync argument: '{other}'.")),
         }
@@ -130,6 +135,7 @@ mod tests {
             Ok(SyncMode::Check)
         );
         assert_eq!(parse_sync_args(&["--help".to_owned()]), Ok(SyncMode::Help));
+        assert!(parse_sync_args(&["--check".to_owned(), "--check".to_owned()]).is_err());
         assert!(parse_sync_args(&["--bogus".to_owned()]).is_err());
     }
 }
