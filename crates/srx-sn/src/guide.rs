@@ -860,17 +860,12 @@ crate: sn-base
 summary: \"Zero-Alloc core package (stdlib/sn-base, sn.lock, SRX_ABI_VERSION=1).\"
 apis: [math, slice, lease, crypto, inline_buf, inline_str]
 types: [InlineBuf<T, N>, InlineStr<N>, CapacityError]
-invariants: \"No heap allocation, no exceptions, no hidden GC; Secret<T> banned inline (SN-MEM-04). Place requires/ensures after ! {} before { body }; index [U8; N] directly or import arena_read_byte; return Err(LeaseError::StaleGeneration) from pure ! {} helpers.\"
+invariants: \"No heap allocation, no exceptions, no hidden GC; Secret<T> banned inline (SN-MEM-04). Place requires/ensures on the fn header after ! {} before { body }; index [U8; N] directly (never slice_get/arr_get); return Err(LeaseError::StaleGeneration) from pure ! {} helpers.\"
 example: |
   use sn_base::math::TrapKind
   use sn_base::math::trap_add_u64
   pub fn demo() -> Result<U64, TrapKind> ! {} { trap_add_u64(40, 2) }
-  pub fn get_byte(buf: [U8; 4], idx: U32) -> U8 ! {}
-    requires idx < 4 else 0
-    ensures result <= 255
-  {
-    buf[idx]
-  }
+  pub fn get_byte(buf: [U8; 4], idx: U32) -> U8 ! {} requires idx < 4 else 0 ensures result <= 255 { buf[idx] }
 "
             .to_owned()
         }
@@ -882,7 +877,7 @@ crate: sn-base
 summary: \"Bounded bump-arena slices (FrameArena256, ArenaSlice 16 B, SliceError).\"
 apis: [\"arena_new(U32)->FrameArena256\", \"arena_alloc_zeroed(&mut FrameArena256, U32)->Result<ArenaSlice,SliceError>\", \"arena_validate_slice(&FrameArena256, ArenaSlice)->Result<U32,SliceError>\", \"arena_write_byte(&mut FrameArena256, ArenaSlice, U32, U8)->Result<U32,SliceError>\", \"arena_read_byte(&FrameArena256, ArenaSlice, U32)->Result<U8,SliceError>\", \"arena_remaining(&FrameArena256)->U32\", \"arena_reset(&mut FrameArena256)->Unit\"]
 variants: \"SliceError(OutOfMemory|WrongArena|OutOfBounds|SizeOverflow)\"
-invariants: \"Bounds-checked; create ArenaSlice via arena_alloc_zeroed (never ArenaSlice::new); import FrameArena256/SliceError when named; use sn_base::math::trap_add_u64 for overflow checks and sn_base::math::SRX_ABI_VERSION for ABI checks.\"
+invariants: \"Bounds-checked; allocate ArenaSlice via arena_alloc_zeroed (never ArenaSlice::new); import FrameArena256/SliceError when named; use trap_add_u64 for overflow and SRX_ABI_VERSION for ABI checks.\"
 example: |
   use sn_base::slice::FrameArena256
   use sn_base::slice::arena_new
@@ -929,7 +924,7 @@ schema_version: 1
 topic: crypto
 crate: sn-base
 summary: \"PQC suite metadata and SN-INV-01 affine Secret<T> guard rails (Secret<T> and ct_eq are builtins; never import them).\"
-invariants: \"@allow_secret applies ONLY to bodyless extern fn declarations; wrap PqcKem, PqcSign, and Entropy via bodyless extern fn (not PqcSign::* or Entropy::*).\"
+invariants: \"@allow_secret applies ONLY to bodyless extern fn; declare extern fn at top level for PqcKem, PqcSign, and Entropy (not PqcSign::*, Entropy::*, Secret::new).\"
 ",
             );
             for line in CRYPTO_INDEX_LINES {
@@ -941,9 +936,10 @@ invariants: \"@allow_secret applies ONLY to bodyless extern fn declarations; wra
 example: |
   @allow_secret
   extern fn kem_op(h: Secret<Bytes>) -> U64 ! {PqcKem}
-  extern fn sig_verify(msg: U64, sig: U64) -> Bool ! {PqcSign}
+  @allow_secret
+  extern fn sig_verify(m: Secret<Bytes>, s: Secret<Bytes>) -> Bool ! {PqcSign}
+  @trusted_extern @no_trap
   extern fn rand_u64() -> U64 ! {Entropy}
-
   pub fn eq(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool ! {} { ct_eq(a, b) }
 ",
             );
@@ -1915,6 +1911,18 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
             "Hint: 'use' imports must appear at top level before any 'fn', not inside a function body."
                 .to_owned(),
         ),
+        "Secret::new" => Some(
+            "Hint: Shulni has no 'Secret::new'; accept 'Secret<Bytes>' as a parameter or return it from an '@allow_secret extern fn'."
+                .to_owned(),
+        ),
+        "sig_verify" => Some(
+            "Hint: 'sig_verify' is not a builtin; declare '@allow_secret extern fn sig_verify(m: Secret<Bytes>, s: Secret<Bytes>) -> Bool ! {PqcSign}' at top level."
+                .to_owned(),
+        ),
+        "rand_u64" => Some(
+            "Hint: 'rand_u64' is not a builtin; declare '@trusted_extern @no_trap extern fn rand_u64() -> U64 ! {Entropy}' at top level."
+                .to_owned(),
+        ),
         _ => {
             if callee.starts_with("return")
                 && callee.len() > 6
@@ -2046,6 +2054,26 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
             }
             suggest_stdlib_import(root).map(|path| format!("Hint: add 'use {path}'."))
         }
+    }
+}
+
+/// Returns an actionable hint when a `use` statement targets a mistyped stdlib item.
+pub fn suggest_stdlib_item_typo_hint(target_mod: &str, item: &str) -> Option<String> {
+    match (target_mod, item) {
+        (
+            "sn_base::math",
+            "trap_add_u32" | "trap_sub_u32" | "trap_mul_u32" | "trap_div_u32" | "trap_rem_u32",
+        ) => Some(
+            "Hint: 'sn_base::math' provides 64-bit trapping ops ('trap_add_u64', 'trap_sub_u64', ...) and 32-bit saturating ops ('saturating_add_u32', 'saturating_sub_u32')."
+                .to_owned(),
+        ),
+        ("sn_base::math", "trap_eq_u32" | "trap_eq_u64") => Some(format!(
+            "Hint: use '==' / '!=' for integer equality instead of '{item}'."
+        )),
+        ("sn_base::slice", "arena_slice" | "arena_len") => Some(format!(
+            "Hint: use 'ArenaSlice' (type), 'arena_alloc_zeroed', or 'arena_remaining' instead of '{item}'."
+        )),
+        _ => None,
     }
 }
 

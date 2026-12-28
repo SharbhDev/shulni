@@ -1905,6 +1905,10 @@ fn lookup_export<'a>(
             )
         } else if let Some(hint) = crate::guide::suggest_stdlib_variant_hint(item_name) {
             format!("Module '{target_mod}' has no item '{item_name}'. {hint}")
+        } else if let Some(hint) =
+            crate::guide::suggest_stdlib_item_typo_hint(target_mod, item_name)
+        {
+            format!("Module '{target_mod}' has no item '{item_name}'. {hint}")
         } else {
             let mut avail: Vec<&str> = target_exports
                 .items

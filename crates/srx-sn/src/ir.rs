@@ -2005,7 +2005,7 @@ pub fn lower_and_check_with_config(
                             *span,
                             &f.name,
                             format!(
-                                "Cannot mutate through immutable borrow '&T' parameter '{name}' (SN-MEM-01)."
+                                "Cannot mutate through immutable borrow '&T' parameter '{name}' (SN-MEM-01). Hint: change parameter '{name}' from '&T' to '&mut T' in the function signature."
                             ),
                             FixKind::Mechanical,
                         ));
@@ -2059,7 +2059,7 @@ pub fn lower_and_check_with_config(
                             *span,
                             &f.name,
                             format!(
-                                "Cannot mutate through immutable borrow '&T' parameter '{name}' (SN-MEM-01)."
+                                "Cannot mutate through immutable borrow '&T' parameter '{name}' (SN-MEM-01). Hint: change parameter '{name}' from '&T' to '&mut T' in the function signature."
                             ),
                             FixKind::Mechanical,
                         ));
@@ -3314,7 +3314,7 @@ fn check_nested_stmts(
                         *span,
                         fn_name,
                         format!(
-                            "Cannot mutate through immutable borrow '&T' parameter '{name}' (SN-MEM-01)."
+                            "Cannot mutate through immutable borrow '&T' parameter '{name}' (SN-MEM-01). Hint: change parameter '{name}' from '&T' to '&mut T' in the function signature."
                         ),
                         FixKind::Mechanical,
                     ));
@@ -3368,7 +3368,7 @@ fn check_nested_stmts(
                         *span,
                         fn_name,
                         format!(
-                            "Cannot mutate through immutable borrow '&T' parameter '{name}' (SN-MEM-01)."
+                            "Cannot mutate through immutable borrow '&T' parameter '{name}' (SN-MEM-01). Hint: change parameter '{name}' from '&T' to '&mut T' in the function signature."
                         ),
                         FixKind::Mechanical,
                     ));
@@ -3778,7 +3778,7 @@ fn check_expr(
                                 *span,
                                 fn_name,
                                 format!(
-                                    "Cannot pass Secret<T> to non-secret parameter of '{callee}' (SN-INV-01)."
+                                    "Cannot pass Secret<T> to non-secret parameter of '{callee}' (SN-INV-01). Hint: mark '{callee}' with '@allow_secret' and type the parameter as 'Secret<Bytes>', or compare secrets with 'ct_eq(a, b)'."
                                 ),
                                 FixKind::PqcUnsafe,
                             ));
@@ -4235,7 +4235,7 @@ fn check_expr(
                     *span,
                     fn_name,
                     format!(
-                        "Cannot take mutable borrow of immutable '&T' parameter '{root}' (SN-MEM-01)."
+                        "Cannot take mutable borrow of immutable '&T' parameter '{root}' (SN-MEM-01). Hint: change parameter '{root}' from '&T' to '&mut T' in the function signature."
                     ),
                     FixKind::Mechanical,
                 ));

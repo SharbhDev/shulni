@@ -9556,12 +9556,49 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
     let crypto_card = srx_sn::guide::render_guide_card("crypto")?;
     assert!(crypto_card.contains("! {PqcSign}"));
     assert!(crypto_card.contains("! {Entropy}"));
+    assert!(crypto_card.contains("@trusted_extern @no_trap"));
+    assert!(crypto_card.contains("sig_verify(m: Secret<Bytes>"));
     let base_card = srx_sn::guide::render_guide_card("base")?;
     assert!(base_card.contains("requires idx < 4 else 0"));
     assert!(base_card.contains("LeaseError::StaleGeneration"));
     let slice_card = srx_sn::guide::render_guide_card("slice")?;
     assert!(slice_card.contains("trap_add_u64"));
     assert!(slice_card.contains("SRX_ABI_VERSION"));
+    check_hint(
+        "secret_new_hint",
+        "pub fn f() -> U32 ! {} { let _s = Secret::new()\n 0 }\n",
+        "no 'Secret::new'",
+    );
+    check_hint(
+        "sig_verify_hint",
+        "pub fn f() -> Bool ! {PqcSign} { sig_verify(0, 0) }\n",
+        "@allow_secret extern fn sig_verify",
+    );
+    check_hint(
+        "rand_u64_hint",
+        "pub fn f() -> U64 ! {Entropy} { rand_u64() }\n",
+        "@trusted_extern @no_trap extern fn rand_u64",
+    );
+    check_hint(
+        "sn_inv_01_non_secret_param_hint",
+        "fn consume(x: U64) -> U64 ! {} { x }\npub fn f(s: Secret<Bytes>) -> U64 ! {} { consume(s) }\n",
+        "mark 'consume' with '@allow_secret'",
+    );
+    check_hint(
+        "sn_mem_01_mut_borrow_hint",
+        "fn bump(p: &mut U32) -> Unit ! {} {}\npub fn f(x: &U32) -> Unit ! {} { bump(&mut x) }\n",
+        "change parameter 'x' from '&T' to '&mut T'",
+    );
+    assert!(
+        srx_sn::guide::suggest_stdlib_item_typo_hint("sn_base::math", "trap_add_u32")
+            .is_some_and(|h| h.contains("trap_add_u64")),
+        "expected trap_add_u64 hint for trap_add_u32"
+    );
+    assert!(
+        srx_sn::guide::suggest_stdlib_item_typo_hint("sn_base::slice", "arena_slice")
+            .is_some_and(|h| h.contains("arena_alloc_zeroed")),
+        "expected arena_alloc_zeroed hint for arena_slice"
+    );
     Ok(())
 }
 
