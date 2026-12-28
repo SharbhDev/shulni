@@ -405,6 +405,6 @@ mod tests {
         assert!(js.contains("if(!ip||ip+64>mem.buffer.byteLength)return;"));
         assert!(js.contains("if(!need(384))return;"));
         assert!(js.contains("if(ex.flagship_init(gid,day,fullW,fullH,opt)!==0)"));
-        assert!(js.contains("gid===13?keysHeld:gid===12?"));
+        assert!(js.contains("gid===13||gid===15?keysHeld:gid===12?"));
     }
 }
