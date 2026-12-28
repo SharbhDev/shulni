@@ -368,6 +368,7 @@ fn run() -> Result<(), (u8, String)> {
         "map-trap" => cmd_map_trap(rest),
         "stdlib-index" => cmd_stdlib_index(rest),
         "guide" => cmd_guide(rest),
+        "inspect-wave" => cmd_inspect_wave(rest),
         "grammar-ebnf" => cmd_grammar_ebnf(rest),
         "graph" => cmd_graph(rest),
         "budget" => cmd_budget(rest),
@@ -2281,11 +2282,58 @@ fn cmd_stdlib_index(args: &[String]) -> Result<(), (u8, String)> {
 }
 
 fn cmd_guide(args: &[String]) -> Result<(), (u8, String)> {
+    if args.len() == 1 && args[0] == "--json" {
+        let stdlib_index_yaml = guide::render_stdlib_index();
+        let stdlib_index_tokens =
+            guide::validate_stdlib_index(&stdlib_index_yaml, guide::MAX_STDLIB_INDEX_TOKENS)
+                .map_err(|e| (1, e))?;
+        let ebnf_grammar = guide::render_llguidance_ebnf();
+        let ebnf_rule_count = guide::validate_ebnf_grammar(ebnf_grammar).map_err(|e| (1, e))?;
+        let topics_json: Vec<String> = guide::GUIDE_TOPICS
+            .iter()
+            .map(|t| format!("\"{}\"", inspect::json_escape(t)))
+            .collect();
+        println!(
+            "{{\"schema_version\":1,\"stdlib_index_yaml\":\"{}\",\"stdlib_index_tokens\":{},\"ebnf_grammar\":\"{}\",\"ebnf_rule_count\":{},\"topics\":[{}]}}",
+            inspect::json_escape(&stdlib_index_yaml),
+            stdlib_index_tokens,
+            inspect::json_escape(ebnf_grammar),
+            ebnf_rule_count,
+            topics_json.join(",")
+        );
+        return Ok(());
+    }
+    if args.len() == 2 && (args[0] == "--json" || args[1] == "--json") {
+        let topic = if args[0] == "--json" {
+            &args[1]
+        } else {
+            &args[0]
+        };
+        if topic.starts_with('-') {
+            return Err((
+                3,
+                format!(
+                    "guide accepts exactly one topic argument. Valid topics: {}.",
+                    guide::GUIDE_TOPICS.join(", ")
+                ),
+            ));
+        }
+        let card = guide::render_guide_card(topic).map_err(|e| (3, e))?;
+        let tokens =
+            guide::validate_guide_card(&card, guide::MAX_GUIDE_CARD_TOKENS).map_err(|e| (1, e))?;
+        println!(
+            "{{\"schema_version\":1,\"topic\":\"{}\",\"tokens\":{},\"card\":\"{}\"}}",
+            inspect::json_escape(topic),
+            tokens,
+            inspect::json_escape(&card)
+        );
+        return Ok(());
+    }
     let Some(topic) = args.first() else {
         return Err((
             3,
             format!(
-                "guide requires one topic. Valid topics: {}.",
+                "guide requires one topic or --json. Valid topics: {}.",
                 guide::GUIDE_TOPICS.join(", ")
             ),
         ));
@@ -2294,7 +2342,7 @@ fn cmd_guide(args: &[String]) -> Result<(), (u8, String)> {
         return Err((
             3,
             format!(
-                "guide accepts exactly one topic argument. Valid topics: {}.",
+                "guide accepts exactly one topic argument or --json. Valid topics: {}.",
                 guide::GUIDE_TOPICS.join(", ")
             ),
         ));
@@ -2303,6 +2351,183 @@ fn cmd_guide(args: &[String]) -> Result<(), (u8, String)> {
     let _tokens =
         guide::validate_guide_card(&card, guide::MAX_GUIDE_CARD_TOKENS).map_err(|e| (1, e))?;
     print!("{card}");
+    Ok(())
+}
+
+fn format_inspect_wave_diags_json(diags: &[frontend::Diagnostic]) -> String {
+    let items: Vec<String> = diags
+        .iter()
+        .map(|d| {
+            let safe_msg = inspect::scrub_secret_text(&d.message);
+            let jsonl = cas::format_diagnostic_jsonl(d, 7, "@fn:0", 1);
+            format!(
+                "{{\"code\":\"{}\",\"message\":\"{}\",\"jsonl\":\"{}\"}}",
+                inspect::json_escape(&d.code),
+                inspect::json_escape(&safe_msg),
+                inspect::json_escape(&jsonl)
+            )
+        })
+        .collect();
+    items.join(",")
+}
+
+fn cmd_inspect_wave(args: &[String]) -> Result<(), (u8, String)> {
+    let mut json_mode = false;
+    let mut stem: Option<String> = None;
+    let mut stdin_name: Option<String> = None;
+    let mut file_arg: Option<String> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json_mode = true,
+            "--stem" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "inspect-wave --stem requires a value.".to_owned()));
+                };
+                if val.is_empty() {
+                    return Err((3, "inspect-wave --stem must not be empty.".to_owned()));
+                }
+                stem = Some(val.clone());
+            }
+            "--stdin-name" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "inspect-wave --stdin-name requires a value.".to_owned()));
+                };
+                if val.is_empty() {
+                    return Err((3, "inspect-wave --stdin-name must not be empty.".to_owned()));
+                }
+                stdin_name = Some(val.clone());
+            }
+            other if other.starts_with('-') => {
+                return Err((3, format!("Unknown inspect-wave flag '{other}'.")));
+            }
+            other => {
+                if file_arg.is_some() {
+                    return Err((
+                        3,
+                        "inspect-wave accepts at most one .sn source path.".to_owned(),
+                    ));
+                }
+                file_arg = Some(other.to_owned());
+            }
+        }
+        i += 1;
+    }
+    if !json_mode {
+        return Err((3, "inspect-wave requires --json.".to_owned()));
+    }
+    let Some(stem) = stem else {
+        return Err((3, "inspect-wave requires --stem <name>.".to_owned()));
+    };
+    let (display_name, source) = match (file_arg, stdin_name) {
+        (Some(_), Some(_)) => {
+            return Err((
+                3,
+                "inspect-wave accepts either a file path or --stdin-name, not both.".to_owned(),
+            ));
+        }
+        (None, None) => {
+            return Err((
+                3,
+                "inspect-wave requires either a file path or --stdin-name <name>.".to_owned(),
+            ));
+        }
+        (Some(path_str), None) => {
+            let src = read_regular_utf8_capped(Path::new(&path_str), MAX_SN_FILE_BYTES)
+                .map_err(|e| (3, format!("Failed reading '{path_str}': {e}")))?;
+            (path_str, src)
+        }
+        (None, Some(name)) => {
+            let mut buf = Vec::new();
+            io::stdin()
+                .lock()
+                .take(MAX_SN_FILE_BYTES.saturating_add(1))
+                .read_to_end(&mut buf)
+                .map_err(|e| (3, format!("Failed reading stdin: {e}")))?;
+            if (buf.len() as u64) > MAX_SN_FILE_BYTES {
+                return Err((3, format!("stdin exceeds {MAX_SN_FILE_BYTES} byte limit.")));
+            }
+            let src = String::from_utf8(buf)
+                .map_err(|e| (3, format!("stdin is not valid UTF-8: {e}")))?;
+            (name, src)
+        }
+    };
+
+    let module_ir = match srx_sn::check_source(&display_name, &source) {
+        Ok(ir_mod) => ir_mod,
+        Err(errs) => {
+            println!(
+                "{{\"schema_version\":1,\"ok\":false,\"phase\":\"check\",\"diagnostics\":[{}]}}",
+                format_inspect_wave_diags_json(&errs)
+            );
+            return Err((1, "inspect-wave check failed.".to_owned()));
+        }
+    };
+    let artifacts = match c11::emit_c11(&module_ir, &stem) {
+        Ok(art) => art,
+        Err(errs) => {
+            println!(
+                "{{\"schema_version\":1,\"ok\":false,\"phase\":\"emit_c11\",\"diagnostics\":[{}]}}",
+                format_inspect_wave_diags_json(&errs)
+            );
+            return Err((1, "inspect-wave emit-c11 failed.".to_owned()));
+        }
+    };
+    if let Err(msg) = c11::scrub_source_map_for_diagnostics(&artifacts.source_map_yaml) {
+        let safe_err = inspect::scrub_secret_text(&msg);
+        println!(
+            "{{\"schema_version\":1,\"ok\":false,\"phase\":\"scrub\",\"error\":\"{}\"}}",
+            inspect::json_escape(&safe_err)
+        );
+        return Err((1, "inspect-wave source map scrub failed.".to_owned()));
+    }
+
+    let sidecar = cas::build_sidecar(&module_ir, 1);
+    let sidecar_yaml = cas::render_sidecar_yaml(&sidecar);
+    let source_sha256 = srx_sn::sha256::sha256_hex(source.as_bytes());
+    let c11_sha256 = srx_sn::sha256::sha256_hex(artifacts.c_source.as_bytes());
+    let mut effects_set = std::collections::BTreeSet::new();
+    let mut max_frame_bytes = 0usize;
+    for f in &module_ir.functions {
+        for eff in f.inferred_effects.to_vec() {
+            let name = match eff {
+                frontend::Effect::Alloc => "Alloc",
+                frontend::Effect::BlockFfi => "BlockFfi",
+                frontend::Effect::Entropy => "Entropy",
+                frontend::Effect::Io => "Io",
+                frontend::Effect::PqcKem => "PqcKem",
+                frontend::Effect::PqcSign => "PqcSign",
+                frontend::Effect::Task => "Task",
+                frontend::Effect::Timer => "Timer",
+            };
+            effects_set.insert(name);
+        }
+        if f.frame_layout.frame_bytes > max_frame_bytes {
+            max_frame_bytes = f.frame_layout.frame_bytes;
+        }
+    }
+    let effects_json: Vec<String> = effects_set
+        .into_iter()
+        .map(|e| format!("\"{e}\""))
+        .collect();
+    println!(
+        "{{\"schema_version\":1,\"ok\":true,\"source_sha256\":\"{}\",\"c11_sha256\":\"{}\",\"c11_source\":\"{}\",\"header_source\":\"{}\",\"source_map_yaml\":\"{}\",\"sidecar_yaml\":\"{}\",\"fn_count\":{},\"struct_count\":{},\"enum_count\":{},\"extern_count\":{},\"scc_count\":{},\"max_frame_bytes\":{},\"effects_used\":[{}]}}",
+        source_sha256,
+        c11_sha256,
+        inspect::json_escape(&artifacts.c_source),
+        inspect::json_escape(&artifacts.header_source),
+        inspect::json_escape(&artifacts.source_map_yaml),
+        inspect::json_escape(&sidecar_yaml),
+        module_ir.functions.len(),
+        module_ir.structs.len(),
+        module_ir.enums.len(),
+        module_ir.externs.len(),
+        module_ir.scc_summaries.len(),
+        max_frame_bytes,
+        effects_json.join(",")
+    );
     Ok(())
 }
 

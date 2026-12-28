@@ -805,7 +805,7 @@ fn search_directory_covers_docs_crates_gates_and_g2_with_zero_js() -> Result<(),
     assert!(katas.contains("not an OS security sandbox"));
     let manifest_json =
         fs::read_to_string(out.join("build-manifest.json")).map_err(|e| e.to_string())?;
-    assert!(manifest_json.contains("\"cli_commands\": 26"));
+    assert!(manifest_json.contains("\"cli_commands\": 27"));
     assert!(manifest_json.contains("\"diagnostics\": 114"));
     assert!(
         sn_site::verify::verify_tier1_no_executable_scripts(
@@ -1183,7 +1183,7 @@ fn webfonts_woff1_csp_and_mono_promotion_verify_cleanly() -> Result<(), String> 
     ttf.extend_from_slice(&(head.len() as u32).to_be_bytes());
     ttf.extend_from_slice(&head);
     ttf.extend_from_slice(&[0u8; 2]);
-    let sha = srx_sn::sha256::sha256_hex(&ttf);
+    let sha = sn_site::sha256::sha256_hex(&ttf);
     fs::write(fonts_dir.join("SharbhMonoNerdFont-Regular-latin.ttf"), &ttf)
         .map_err(|e| e.to_string())?;
     fs::write(

@@ -1,12 +1,12 @@
 //! Zero-new-dependency deterministic WOFF 1.0 encoder and webfont staging for `sn-site`.
 //!
-//! Reuses `flate2` (RFC 1950 zlib) and `srx_sn::sha256::sha256_bytes`.
+//! Reuses `flate2` (RFC 1950 zlib) and `crate::sha256::sha256_bytes`.
 
 use crate::ensure_real_dir;
 use crate::error::SiteError;
+use crate::sha256::sha256_bytes;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
-use srx_sn::sha256::sha256_bytes;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::Write;

@@ -1,5 +1,5 @@
+use crate::compiler;
 use crate::error::SiteError;
-use srx_sn::{c11, cas, check_source, sha256};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;
@@ -201,7 +201,7 @@ pub fn compile_wave_bundle(repo_root: &Path) -> Result<WaveBundle, SiteError> {
     for spec in WAVE_MODULES {
         modules.push(compile_one_module(repo_root, spec)?);
     }
-    let proofs = compile_negative_proofs()?;
+    let proofs = compile_negative_proofs_with_repo(repo_root)?;
     Ok(WaveBundle { modules, proofs })
 }
 
@@ -213,29 +213,28 @@ fn compile_one_module(
     let sn_source = read_regular_utf8_capped(&full_src, MAX_WAVE_SOURCE_BYTES).map_err(|e| {
         SiteError::CompilerError(format!("Failed reading '{}': {e}", spec.source_path))
     })?;
-    let module_ir = check_source(spec.source_path, &sn_source).map_err(|errs| {
-        SiteError::CompilerError(format!(
-            "srx-sn check failed on '{}': {errs:?}",
-            spec.source_path
-        ))
-    })?;
-    let artifacts = c11::emit_c11(&module_ir, spec.crate_stem).map_err(|errs| {
-        SiteError::CompilerError(format!(
-            "srx-sn emit-c11 failed on '{}': {errs:?}",
-            spec.source_path
-        ))
-    })?;
-    c11::scrub_source_map_for_diagnostics(&artifacts.source_map_yaml).map_err(|msg| {
-        SiteError::SecurityViolation(format!(
-            "Source map scrub failed for '{}': {msg}",
-            spec.source_path
-        ))
-    })?;
+    let res = compiler::inspect_wave_file(repo_root, spec.crate_stem, spec.source_path)?;
+    if !res.ok {
+        return match res.phase.as_str() {
+            "scrub" => Err(SiteError::SecurityViolation(format!(
+                "Source map scrub failed for '{}': {}",
+                spec.source_path, res.error
+            ))),
+            "emit_c11" => Err(SiteError::CompilerError(format!(
+                "srx-sn emit-c11 failed on '{}': {:?}",
+                spec.source_path, res.diagnostics
+            ))),
+            _ => Err(SiteError::CompilerError(format!(
+                "srx-sn check failed on '{}': {:?}",
+                spec.source_path, res.diagnostics
+            ))),
+        };
+    }
 
     let abi_parity = if let Some(abi_rel) = spec.abi_path {
         let tracked = read_regular_utf8_capped(&repo_root.join(abi_rel), MAX_WAVE_SOURCE_BYTES)
             .map_err(|e| SiteError::CompilerError(format!("Failed reading '{abi_rel}': {e}")))?;
-        if normalize_lf(&artifacts.header_source) != normalize_lf(&tracked) {
+        if normalize_lf(&res.header_source) != normalize_lf(&tracked) {
             return Err(SiteError::CompilerError(format!(
                 "ABI header drift detected for '{}': emitted header does not match '{abi_rel}'.",
                 spec.source_path
@@ -246,31 +245,6 @@ fn compile_one_module(
         None
     };
 
-    let sidecar = cas::build_sidecar(&module_ir, 1);
-    let sidecar_yaml = cas::render_sidecar_yaml(&sidecar);
-    let source_sha256 = sha256::sha256_hex(sn_source.as_bytes());
-    let c11_sha256 = sha256::sha256_hex(artifacts.c_source.as_bytes());
-
-    let mut effects_set = std::collections::BTreeSet::new();
-    let mut max_frame_bytes = 0usize;
-    for f in &module_ir.functions {
-        for eff in f.inferred_effects.to_vec() {
-            let name = match eff {
-                srx_sn::frontend::Effect::Alloc => "Alloc",
-                srx_sn::frontend::Effect::BlockFfi => "BlockFfi",
-                srx_sn::frontend::Effect::Entropy => "Entropy",
-                srx_sn::frontend::Effect::Io => "Io",
-                srx_sn::frontend::Effect::PqcKem => "PqcKem",
-                srx_sn::frontend::Effect::PqcSign => "PqcSign",
-                srx_sn::frontend::Effect::Task => "Task",
-                srx_sn::frontend::Effect::Timer => "Timer",
-            };
-            effects_set.insert(name.to_owned());
-        }
-        if f.frame_layout.frame_bytes > max_frame_bytes {
-            max_frame_bytes = f.frame_layout.frame_bytes;
-        }
-    }
     let loc = sn_source.lines().count();
 
     Ok(CompiledWaveModule {
@@ -281,20 +255,20 @@ fn compile_one_module(
         source_path: spec.source_path.to_owned(),
         abi_path: spec.abi_path.map(str::to_owned),
         sn_source,
-        c11_source: artifacts.c_source,
-        header_source: artifacts.header_source,
-        source_map_yaml: artifacts.source_map_yaml,
-        sidecar_yaml,
-        source_sha256,
-        c11_sha256,
+        c11_source: res.c11_source,
+        header_source: res.header_source,
+        source_map_yaml: res.source_map_yaml,
+        sidecar_yaml: res.sidecar_yaml,
+        source_sha256: res.source_sha256,
+        c11_sha256: res.c11_sha256,
         abi_parity,
-        fn_count: module_ir.functions.len(),
-        struct_count: module_ir.structs.len(),
-        enum_count: module_ir.enums.len(),
-        extern_count: module_ir.externs.len(),
-        scc_count: module_ir.scc_summaries.len(),
-        max_frame_bytes,
-        effects_used: effects_set.into_iter().collect(),
+        fn_count: res.fn_count,
+        struct_count: res.struct_count,
+        enum_count: res.enum_count,
+        extern_count: res.extern_count,
+        scc_count: res.scc_count,
+        max_frame_bytes: res.max_frame_bytes,
+        effects_used: res.effects_used,
         loc,
     })
 }
@@ -303,8 +277,16 @@ fn normalize_lf(s: &str) -> String {
     s.replace("\r\n", "\n")
 }
 
-/// Runs 5 real negative-invariant fixtures through `srx_sn` at build time.
+/// Runs 5 real negative-invariant fixtures through `srx-sn inspect-wave --json`.
 pub fn compile_negative_proofs() -> Result<Vec<NegativeProof>, SiteError> {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    compile_negative_proofs_with_repo(&repo_root)
+}
+
+/// Runs 5 real negative-invariant fixtures through `srx-sn inspect-wave --json` using `repo_root`.
+pub fn compile_negative_proofs_with_repo(
+    repo_root: &Path,
+) -> Result<Vec<NegativeProof>, SiteError> {
     let mut proofs = Vec::new();
 
     // 1. Undeclared effect leak (EFF_LEAK / SN-IR-01)
@@ -315,7 +297,14 @@ pub fn render_status(code: U32) -> Unit ! {} {
     io_write(code)
 }
 ";
-    let eff_diag = expect_check_code("eff_leak.sn", eff_src, "EFF_LEAK")?;
+    let eff_diag = expect_phase_code(
+        repo_root,
+        "eff_leak",
+        "eff_leak.sn",
+        eff_src,
+        "check",
+        "EFF_LEAK",
+    )?;
     proofs.push(NegativeProof {
         slug: "eff-leak".to_owned(),
         title: "Undeclared Effect Leak".to_owned(),
@@ -323,7 +312,7 @@ pub fn render_status(code: U32) -> Unit ! {} {
         gate_ref: "SN-IR-01".to_owned(),
         source_file: "eff_leak.sn".to_owned(),
         sn_source: eff_src.to_owned(),
-        diagnostic_jsonl: cas::format_diagnostic_jsonl(&eff_diag, 7, "@fn:0", 1),
+        diagnostic_jsonl: eff_diag.jsonl,
         message: eff_diag.message,
         remediation: "Declare ! {Io} on the public function signature after human review."
             .to_owned(),
@@ -342,7 +331,14 @@ pub fn step_b() -> Unit ! {Timer} {
     step_a()
 }
 ";
-    let rec_diag = expect_check_code("recursion.sn", rec_src, "SN_IR_02")?;
+    let rec_diag = expect_phase_code(
+        repo_root,
+        "recursion",
+        "recursion.sn",
+        rec_src,
+        "check",
+        "SN_IR_02",
+    )?;
     proofs.push(NegativeProof {
         slug: "effect-recursion".to_owned(),
         title: "Mutual Effect Recursion".to_owned(),
@@ -350,7 +346,7 @@ pub fn step_b() -> Unit ! {Timer} {
         gate_ref: "G11".to_owned(),
         source_file: "recursion.sn".to_owned(),
         sn_source: rec_src.to_owned(),
-        diagnostic_jsonl: cas::format_diagnostic_jsonl(&rec_diag, 7, "@fn:0", 1),
+        diagnostic_jsonl: rec_diag.jsonl,
         message: rec_diag.message,
         remediation:
             "Replace recursive effect calls with a bounded loop so frame SRAM stays static."
@@ -364,7 +360,14 @@ pub fn leak_key(k: Secret<Bytes>) -> Bool ! {} {
     k == k
 }
 ";
-    let sec_diag = expect_check_code("secret_leak.sn", sec_src, "SN_INV_01")?;
+    let sec_diag = expect_phase_code(
+        repo_root,
+        "secret_leak",
+        "secret_leak.sn",
+        sec_src,
+        "check",
+        "SN_INV_01",
+    )?;
     proofs.push(NegativeProof {
         slug: "secret-opacity".to_owned(),
         title: "Secret<T> Opacity Violation".to_owned(),
@@ -372,7 +375,7 @@ pub fn leak_key(k: Secret<Bytes>) -> Bool ! {} {
         gate_ref: "G17.6".to_owned(),
         source_file: "secret_leak.sn".to_owned(),
         sn_source: sec_src.to_owned(),
-        diagnostic_jsonl: cas::format_diagnostic_jsonl(&sec_diag, 7, "@fn:0", 1),
+        diagnostic_jsonl: sec_diag.jsonl,
         message: sec_diag.message,
         remediation:
             "Call ct_eq(a, b) for constant-time compare and keep Secret<T> handles affine."
@@ -386,22 +389,14 @@ pub fn kem_step() -> U64 ! {} {
     0
 }
 ";
-    let cry_mod = check_source("crypto_leaf.sn", cry_src).map_err(|e| {
-        SiteError::CompilerError(format!(
-            "Expected crypto_leaf.sn to pass check_source: {e:?}"
-        ))
-    })?;
-    let Err(cry_errs) = c11::emit_c11(&cry_mod, "crypto_leaf") else {
-        return Err(SiteError::CompilerError(
-            "Expected C11_NO_CRYPTO rejection from emit_c11 on @crypto_leaf.".to_owned(),
-        ));
-    };
-    let cry_diag = cry_errs
-        .into_iter()
-        .find(|d| d.code == "C11_NO_CRYPTO")
-        .ok_or_else(|| {
-            SiteError::CompilerError("Missing expected C11_NO_CRYPTO diagnostic.".to_owned())
-        })?;
+    let cry_diag = expect_phase_code(
+        repo_root,
+        "crypto_leaf",
+        "crypto_leaf.sn",
+        cry_src,
+        "emit_c11",
+        "C11_NO_CRYPTO",
+    )?;
     proofs.push(NegativeProof {
         slug: "c11-no-crypto".to_owned(),
         title: "Stage 1 C11 Crypto Exclusion".to_owned(),
@@ -409,7 +404,7 @@ pub fn kem_step() -> U64 ! {} {
         gate_ref: "G9 / G17.3".to_owned(),
         source_file: "crypto_leaf.sn".to_owned(),
         sn_source: cry_src.to_owned(),
-        diagnostic_jsonl: cas::format_diagnostic_jsonl(&cry_diag, 7, "@fn:0", 1),
+        diagnostic_jsonl: cry_diag.jsonl,
         message: cry_diag.message,
         remediation: "Compile cryptographic kernels in external -fno-lto archives and pass opaque uint64_t handles.".to_owned(),
     });
@@ -421,7 +416,14 @@ pub fn raw_div(n: U64, d: U64) -> U64 ! {} {
     n / d
 }
 ";
-    let nt_diag = expect_check_code("no_trap_div.sn", nt_src, "SN_NO_TRAP_VIOLATION")?;
+    let nt_diag = expect_phase_code(
+        repo_root,
+        "no_trap_div",
+        "no_trap_div.sn",
+        nt_src,
+        "check",
+        "SN_NO_TRAP_VIOLATION",
+    )?;
     proofs.push(NegativeProof {
         slug: "no-trap-violation".to_owned(),
         title: "Seam Contract @no_trap Violation".to_owned(),
@@ -429,7 +431,7 @@ pub fn raw_div(n: U64, d: U64) -> U64 ! {} {
         gate_ref: "G9 / G16".to_owned(),
         source_file: "no_trap_div.sn".to_owned(),
         sn_source: nt_src.to_owned(),
-        diagnostic_jsonl: cas::format_diagnostic_jsonl(&nt_diag, 7, "@fn:0", 1),
+        diagnostic_jsonl: nt_diag.jsonl,
         message: nt_diag.message,
         remediation: "Add requires d > 0 else 0 so the divisor is proved non-zero before division."
             .to_owned(),
@@ -438,21 +440,32 @@ pub fn raw_div(n: U64, d: U64) -> U64 ! {} {
     Ok(proofs)
 }
 
-fn expect_check_code(
+fn expect_phase_code(
+    repo_root: &Path,
+    stem: &str,
     file: &str,
     src: &str,
-    expected: &str,
-) -> Result<srx_sn::frontend::Diagnostic, SiteError> {
-    let Err(errs) = check_source(file, src) else {
+    expected_phase: &str,
+    expected_code: &str,
+) -> Result<compiler::WaveDiag, SiteError> {
+    let res = compiler::inspect_wave_stdin(repo_root, stem, file, src)?;
+    if res.ok {
         return Err(SiteError::CompilerError(format!(
-            "Negative proof '{file}' unexpectedly passed check_source (expected {expected})."
+            "Negative proof '{file}' unexpectedly passed inspect-wave (expected {expected_code})."
         )));
-    };
-    errs.into_iter()
-        .find(|d| d.code == expected)
+    }
+    if res.phase != expected_phase {
+        return Err(SiteError::CompilerError(format!(
+            "Negative proof '{file}' failed in phase '{}' instead of '{expected_phase}'.",
+            res.phase
+        )));
+    }
+    res.diagnostics
+        .into_iter()
+        .find(|d| d.code == expected_code)
         .ok_or_else(|| {
             SiteError::CompilerError(format!(
-                "Negative proof '{file}' did not emit expected code '{expected}'."
+                "Negative proof '{file}' did not emit expected code '{expected_code}'."
             ))
         })
 }

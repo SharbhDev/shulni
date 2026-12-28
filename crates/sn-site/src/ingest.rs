@@ -1,6 +1,6 @@
+use crate::compiler;
 use crate::error::SiteError;
 use crate::theme::{ShulniTheme, load_brand_asset_dims, parse_shulni_toml};
-use srx_sn::guide;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
@@ -364,13 +364,11 @@ pub fn ingest_repo(repo_root: &Path) -> Result<SiteData, SiteError> {
         )));
     }
 
-    let stdlib_index_yaml = guide::render_stdlib_index();
-    let stdlib_index_tokens =
-        guide::validate_stdlib_index(&stdlib_index_yaml, guide::MAX_STDLIB_INDEX_TOKENS)
-            .map_err(SiteError::CompilerError)?;
-    let ebnf_grammar = guide::render_llguidance_ebnf().to_owned();
-    let ebnf_rule_count =
-        guide::validate_ebnf_grammar(&ebnf_grammar).map_err(SiteError::CompilerError)?;
+    let guide_snapshot = compiler::fetch_guide_json(repo_root)?;
+    let stdlib_index_yaml = guide_snapshot.stdlib_index_yaml;
+    let stdlib_index_tokens = guide_snapshot.stdlib_index_tokens;
+    let ebnf_grammar = guide_snapshot.ebnf_grammar;
+    let ebnf_rule_count = guide_snapshot.ebnf_rule_count;
 
     let (license, crates) = collect_workspace_crates(repo_root)?;
     let license_exceptions: Vec<String> = crates

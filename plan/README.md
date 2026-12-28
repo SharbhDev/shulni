@@ -11,8 +11,8 @@ This dashboard tracks Shulni SemVer milestones (`v0.0.1` to `v1.0.0`) with `sati
 ## Summary
 
 <!-- srx:plan:start:summary -->
-* **Epics:** 6 | **Tasks:** 26 (`19` done, `4` in progress, `0` in review, `0` blocked, `3` todo, `0` backlog, `0` cancelled)
-* **Next Ready Task:** `t-v04-oracle-decouple` (Decouple Rust consumers, shrink sn-verify, and emit studio WASM)
+* **Epics:** 6 | **Tasks:** 26 (`19` done, `5` in progress, `0` in review, `0` blocked, `2` todo, `0` backlog, `0` cancelled)
+* **Next Ready Task:** none
 <!-- srx:plan:end:summary -->
 
 ## Epics
@@ -54,7 +54,7 @@ flowchart TD
     n_t_v03_sharbh_core["[WIP] Add FoundationBridge seams and host Sharbh ADE core"]
     n_t_v03_wasm_backend["[DONE] Build Backend Tier 2 sn-emit-wasm (WASI 0.3) and G10"]
     n_t_v04_oracle_assets["[DONE] Relocate canonical assets out of crates/srx-sn and upd"]
-    n_t_v04_oracle_decouple["[TODO] Decouple Rust consumers, shrink sn-verify, and emit st"]
+    n_t_v04_oracle_decouple["[WIP] Decouple Rust consumers, shrink sn-verify, and emit st"]
     n_t_v04_oracle_leaves["[DONE] Shrink sn-sys and sn-bridge leaves and freeze non-cryp"]
     n_t_v04_oracle_retire["[TODO] Commit stage0_min.c, pass multi-CC DDC soak, and retir"]
     n_t_v04_selfhost["[WIP] Complete full Stage 2a==2b self-host, sn-lsp, and OQ-5"]
@@ -121,7 +121,7 @@ flowchart TD
 | [`t-v03-sharbh-core`](./tasks/t-v03-sharbh-core.md) | `in_progress` | `p1` | `e-v03-sharbh-wasi` | `v0.3.0` | G3, G7, G12, G16, G17 | t-v03-wasm-backend, t-v02-prangri-10 | Add FoundationBridge seams and host Sharbh ADE core |
 | [`t-v03-wasm-backend`](./tasks/t-v03-wasm-backend.md) | `done` | `p1` | `e-v03-sharbh-wasi` | `v0.3.0` | G10 | t-v02-sn-stdlib | Build Backend Tier 2 sn-emit-wasm (WASI 0.3) and G10 |
 | [`t-v04-oracle-assets`](./tasks/t-v04-oracle-assets.md) | `done` | `p2` | `e-v04-selfhost-lsp` | `v0.4.0` | G1, G2, G8, G15 | t-v03-seam-contracts | Relocate canonical assets out of crates/srx-sn and update gates |
-| [`t-v04-oracle-decouple`](./tasks/t-v04-oracle-decouple.md) | `todo` | `p2` | `e-v04-selfhost-lsp` | `v0.4.0` | G1, G10, G15, G16 | t-v04-oracle-leaves, t-v04-oracle-assets, t-v03-wasm-backend | Decouple Rust consumers, shrink sn-verify, and emit studio WASM |
+| [`t-v04-oracle-decouple`](./tasks/t-v04-oracle-decouple.md) | `in_progress` | `p2` | `e-v04-selfhost-lsp` | `v0.4.0` | G1, G10, G15, G16 | t-v04-oracle-leaves, t-v04-oracle-assets, t-v03-wasm-backend | Decouple Rust consumers, shrink sn-verify, and emit studio WASM |
 | [`t-v04-oracle-leaves`](./tasks/t-v04-oracle-leaves.md) | `done` | `p2` | `e-v04-selfhost-lsp` | `v0.4.0` | G16, G17 | t-v02-sn-stdlib, t-v03-seam-contracts | Shrink sn-sys and sn-bridge leaves and freeze non-crypto drift |
 | [`t-v04-oracle-retire`](./tasks/t-v04-oracle-retire.md) | `todo` | `p2` | `e-v04-selfhost-lsp` | `v0.4.0` | G8, G9, G16, G17 | t-v04-selfhost, t-v04-oracle-decouple | Commit stage0_min.c, pass multi-CC DDC soak, and retire Rust oracles |
 | [`t-v04-selfhost`](./tasks/t-v04-selfhost.md) | `in_progress` | `p2` | `e-v04-selfhost-lsp` | `v0.4.0` | G8, G11 | t-v03-sharbh-core | Complete full Stage 2a==2b self-host, sn-lsp, and OQ-5 |

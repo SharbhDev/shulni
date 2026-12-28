@@ -1,0 +1,679 @@
+//! CLI-backed bridge invoking `srx-sn` JSON subcommands without a Cargo dependency.
+
+use crate::error::SiteError;
+use std::collections::BTreeMap;
+use std::env;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+
+const MAX_JSON_DEPTH: usize = 64;
+const MAX_JSON_NODES: usize = 250_000;
+
+/// Snapshot returned by `srx-sn guide --json`.
+#[derive(Debug, Clone)]
+pub struct GuideSnapshot {
+    pub stdlib_index_yaml: String,
+    pub stdlib_index_tokens: usize,
+    pub ebnf_grammar: String,
+    pub ebnf_rule_count: usize,
+}
+
+/// One diagnostic record emitted by `srx-sn inspect-wave --json`.
+#[derive(Debug, Clone)]
+pub struct WaveDiag {
+    pub code: String,
+    pub message: String,
+    pub jsonl: String,
+}
+
+/// Outcome returned by `srx-sn inspect-wave --json`.
+#[derive(Debug, Clone)]
+pub struct WaveInspectResult {
+    pub ok: bool,
+    pub phase: String,
+    pub error: String,
+    pub diagnostics: Vec<WaveDiag>,
+    pub source_sha256: String,
+    pub c11_sha256: String,
+    pub c11_source: String,
+    pub header_source: String,
+    pub source_map_yaml: String,
+    pub sidecar_yaml: String,
+    pub fn_count: usize,
+    pub struct_count: usize,
+    pub enum_count: usize,
+    pub extern_count: usize,
+    pub scc_count: usize,
+    pub max_frame_bytes: usize,
+    pub effects_used: Vec<String>,
+}
+
+/// Resolves or builds the `srx-sn` CLI binary once per process.
+pub fn srx_sn_bin(repo_root: &Path) -> Result<PathBuf, SiteError> {
+    static BIN: Mutex<Option<PathBuf>> = Mutex::new(None);
+    let mut guard = BIN
+        .lock()
+        .map_err(|_| SiteError::CompilerError("srx-sn binary cache lock poisoned.".to_owned()))?;
+    if let Some(cached) = guard.as_ref() {
+        return Ok(cached.clone());
+    }
+
+    let exe_name = format!("srx-sn{}", env::consts::EXE_SUFFIX);
+    if let Some(env_bin) = env::var_os("SRX_SN_BIN") {
+        let candidate = PathBuf::from(env_bin);
+        if candidate.is_file() {
+            *guard = Some(candidate.clone());
+            return Ok(candidate);
+        }
+    }
+
+    if repo_root.join("crates/srx-sn/Cargo.toml").is_file() {
+        let target_dir = env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| repo_root.join("target"));
+        let status = Command::new("cargo")
+            .args(["build", "-q", "--manifest-path"])
+            .arg(repo_root.join("Cargo.toml"))
+            .args(["-p", "srx-sn", "--bin", "srx-sn"])
+            .status();
+        match status {
+            Ok(st) if st.success() => {
+                let built = target_dir.join("debug").join(&exe_name);
+                if built.is_file() {
+                    *guard = Some(built.clone());
+                    return Ok(built);
+                }
+                return Err(SiteError::CompilerError(format!(
+                    "cargo built srx-sn, but binary is missing at '{}'.",
+                    built.display()
+                )));
+            }
+            Ok(st) => {
+                return Err(SiteError::CompilerError(format!(
+                    "cargo build -p srx-sn exited with {st}."
+                )));
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                // Fall through to prebuilt target directories and PATH lookup.
+            }
+            Err(err) => {
+                return Err(SiteError::CompilerError(format!(
+                    "Failed invoking cargo build -p srx-sn: {err}"
+                )));
+            }
+        }
+    }
+
+    for candidate in [
+        repo_root.join("target/release").join(&exe_name),
+        repo_root.join("target/debug").join(&exe_name),
+    ] {
+        if candidate.is_file() {
+            *guard = Some(candidate.clone());
+            return Ok(candidate);
+        }
+    }
+
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            let candidate = dir.join(&exe_name);
+            if candidate.is_file() {
+                *guard = Some(candidate.clone());
+                return Ok(candidate);
+            }
+        }
+    }
+
+    Err(SiteError::CompilerError(
+        "Unable to locate srx-sn binary via SRX_SN_BIN, cargo build, target/, or PATH.".to_owned(),
+    ))
+}
+
+/// Calls `srx-sn guide --json` and parses the live stdlib index and EBNF grammar.
+pub fn fetch_guide_json(repo_root: &Path) -> Result<GuideSnapshot, SiteError> {
+    let bin = srx_sn_bin(repo_root)?;
+    let out = Command::new(&bin)
+        .args(["guide", "--json"])
+        .output()
+        .map_err(|e| SiteError::CompilerError(format!("Failed spawning srx-sn guide: {e}")))?;
+    if !out.status.success() {
+        return Err(SiteError::CompilerError(format!(
+            "srx-sn guide --json failed ({:?}): {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    let stdout = String::from_utf8(out.stdout)
+        .map_err(|e| SiteError::CompilerError(format!("srx-sn guide output not UTF-8: {e}")))?;
+    let val = parse_json(&stdout).map_err(SiteError::CompilerError)?;
+    let obj = val.as_obj().map_err(SiteError::CompilerError)?;
+    let schema = get_usize(obj, "schema_version").map_err(SiteError::CompilerError)?;
+    if schema != 1 {
+        return Err(SiteError::CompilerError(format!(
+            "Unexpected guide --json schema_version {schema}."
+        )));
+    }
+    Ok(GuideSnapshot {
+        stdlib_index_yaml: get_str(obj, "stdlib_index_yaml")
+            .map_err(SiteError::CompilerError)?
+            .to_owned(),
+        stdlib_index_tokens: get_usize(obj, "stdlib_index_tokens")
+            .map_err(SiteError::CompilerError)?,
+        ebnf_grammar: get_str(obj, "ebnf_grammar")
+            .map_err(SiteError::CompilerError)?
+            .to_owned(),
+        ebnf_rule_count: get_usize(obj, "ebnf_rule_count").map_err(SiteError::CompilerError)?,
+    })
+}
+
+/// Calls `srx-sn inspect-wave --json --stem <stem> <rel_path>` with cwd set to `repo_root`.
+pub fn inspect_wave_file(
+    repo_root: &Path,
+    stem: &str,
+    rel_path: &str,
+) -> Result<WaveInspectResult, SiteError> {
+    let bin = srx_sn_bin(repo_root)?;
+    let out = Command::new(&bin)
+        .current_dir(repo_root)
+        .args(["inspect-wave", "--json", "--stem", stem, rel_path])
+        .output()
+        .map_err(|e| {
+            SiteError::CompilerError(format!("Failed spawning srx-sn inspect-wave: {e}"))
+        })?;
+    parse_wave_output(out.status.code(), &out.stdout, &out.stderr)
+}
+
+/// Calls `srx-sn inspect-wave --json --stem <stem> --stdin-name <virtual_name>` piping `src`.
+pub fn inspect_wave_stdin(
+    repo_root: &Path,
+    stem: &str,
+    virtual_name: &str,
+    src: &str,
+) -> Result<WaveInspectResult, SiteError> {
+    let bin = srx_sn_bin(repo_root)?;
+    let mut child = Command::new(&bin)
+        .args([
+            "inspect-wave",
+            "--json",
+            "--stem",
+            stem,
+            "--stdin-name",
+            virtual_name,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            SiteError::CompilerError(format!("Failed spawning srx-sn inspect-wave: {e}"))
+        })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(src.as_bytes()).map_err(|e| {
+            SiteError::CompilerError(format!("Failed writing stdin to srx-sn inspect-wave: {e}"))
+        })?;
+    }
+    let out = child.wait_with_output().map_err(|e| {
+        SiteError::CompilerError(format!("Failed waiting on srx-sn inspect-wave: {e}"))
+    })?;
+    parse_wave_output(out.status.code(), &out.stdout, &out.stderr)
+}
+
+fn parse_wave_output(
+    exit_code: Option<i32>,
+    stdout_bytes: &[u8],
+    stderr_bytes: &[u8],
+) -> Result<WaveInspectResult, SiteError> {
+    if !matches!(exit_code, Some(0 | 1)) {
+        return Err(SiteError::CompilerError(format!(
+            "srx-sn inspect-wave failed ({exit_code:?}): {}",
+            String::from_utf8_lossy(stderr_bytes).trim()
+        )));
+    }
+    let stdout = std::str::from_utf8(stdout_bytes).map_err(|e| {
+        SiteError::CompilerError(format!("srx-sn inspect-wave stdout not UTF-8: {e}"))
+    })?;
+    let val = parse_json(stdout).map_err(SiteError::CompilerError)?;
+    let obj = val.as_obj().map_err(SiteError::CompilerError)?;
+    let schema = get_usize(obj, "schema_version").map_err(SiteError::CompilerError)?;
+    if schema != 1 {
+        return Err(SiteError::CompilerError(format!(
+            "Unexpected inspect-wave schema_version {schema}."
+        )));
+    }
+    let ok = get_bool(obj, "ok").map_err(SiteError::CompilerError)?;
+    if !ok {
+        let phase = get_str(obj, "phase")
+            .map_err(SiteError::CompilerError)?
+            .to_owned();
+        let error = obj
+            .get("error")
+            .and_then(|v| match v {
+                JsonVal::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let mut diagnostics = Vec::new();
+        if let Some(arr) = obj.get("diagnostics") {
+            for item in arr.as_array().map_err(SiteError::CompilerError)? {
+                let dobj = item.as_obj().map_err(SiteError::CompilerError)?;
+                diagnostics.push(WaveDiag {
+                    code: get_str(dobj, "code")
+                        .map_err(SiteError::CompilerError)?
+                        .to_owned(),
+                    message: get_str(dobj, "message")
+                        .map_err(SiteError::CompilerError)?
+                        .to_owned(),
+                    jsonl: get_str(dobj, "jsonl")
+                        .map_err(SiteError::CompilerError)?
+                        .to_owned(),
+                });
+            }
+        }
+        return Ok(WaveInspectResult {
+            ok: false,
+            phase,
+            error,
+            diagnostics,
+            source_sha256: String::new(),
+            c11_sha256: String::new(),
+            c11_source: String::new(),
+            header_source: String::new(),
+            source_map_yaml: String::new(),
+            sidecar_yaml: String::new(),
+            fn_count: 0,
+            struct_count: 0,
+            enum_count: 0,
+            extern_count: 0,
+            scc_count: 0,
+            max_frame_bytes: 0,
+            effects_used: Vec::new(),
+        });
+    }
+
+    let effects_arr = get_array(obj, "effects_used").map_err(SiteError::CompilerError)?;
+    let mut effects_used = Vec::with_capacity(effects_arr.len());
+    for item in effects_arr {
+        match item {
+            JsonVal::Str(s) => effects_used.push(s.clone()),
+            _ => {
+                return Err(SiteError::CompilerError(
+                    "inspect-wave effects_used entry must be a string.".to_owned(),
+                ));
+            }
+        }
+    }
+
+    Ok(WaveInspectResult {
+        ok: true,
+        phase: "ok".to_owned(),
+        error: String::new(),
+        diagnostics: Vec::new(),
+        source_sha256: get_str(obj, "source_sha256")
+            .map_err(SiteError::CompilerError)?
+            .to_owned(),
+        c11_sha256: get_str(obj, "c11_sha256")
+            .map_err(SiteError::CompilerError)?
+            .to_owned(),
+        c11_source: get_str(obj, "c11_source")
+            .map_err(SiteError::CompilerError)?
+            .to_owned(),
+        header_source: get_str(obj, "header_source")
+            .map_err(SiteError::CompilerError)?
+            .to_owned(),
+        source_map_yaml: get_str(obj, "source_map_yaml")
+            .map_err(SiteError::CompilerError)?
+            .to_owned(),
+        sidecar_yaml: get_str(obj, "sidecar_yaml")
+            .map_err(SiteError::CompilerError)?
+            .to_owned(),
+        fn_count: get_usize(obj, "fn_count").map_err(SiteError::CompilerError)?,
+        struct_count: get_usize(obj, "struct_count").map_err(SiteError::CompilerError)?,
+        enum_count: get_usize(obj, "enum_count").map_err(SiteError::CompilerError)?,
+        extern_count: get_usize(obj, "extern_count").map_err(SiteError::CompilerError)?,
+        scc_count: get_usize(obj, "scc_count").map_err(SiteError::CompilerError)?,
+        max_frame_bytes: get_usize(obj, "max_frame_bytes").map_err(SiteError::CompilerError)?,
+        effects_used,
+    })
+}
+
+/// Minimal RFC 8259 JSON value used for CLI IPC decoding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JsonVal {
+    Null,
+    Bool(bool),
+    Uint(u64),
+    Str(String),
+    Array(Vec<JsonVal>),
+    Object(BTreeMap<String, JsonVal>),
+}
+
+impl JsonVal {
+    pub fn as_obj(&self) -> Result<&BTreeMap<String, JsonVal>, String> {
+        match self {
+            Self::Object(map) => Ok(map),
+            _ => Err("Expected JSON object.".to_owned()),
+        }
+    }
+
+    pub fn as_array(&self) -> Result<&[JsonVal], String> {
+        match self {
+            Self::Array(items) => Ok(items),
+            _ => Err("Expected JSON array.".to_owned()),
+        }
+    }
+}
+
+fn get_str<'a>(obj: &'a BTreeMap<String, JsonVal>, key: &str) -> Result<&'a str, String> {
+    match obj.get(key) {
+        Some(JsonVal::Str(s)) => Ok(s.as_str()),
+        Some(_) => Err(format!("JSON field '{key}' must be a string.")),
+        None => Err(format!("JSON missing required field '{key}'.")),
+    }
+}
+
+fn get_bool(obj: &BTreeMap<String, JsonVal>, key: &str) -> Result<bool, String> {
+    match obj.get(key) {
+        Some(JsonVal::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("JSON field '{key}' must be a boolean.")),
+        None => Err(format!("JSON missing required field '{key}'.")),
+    }
+}
+
+fn get_usize(obj: &BTreeMap<String, JsonVal>, key: &str) -> Result<usize, String> {
+    match obj.get(key) {
+        Some(JsonVal::Uint(n)) => {
+            usize::try_from(*n).map_err(|_| format!("JSON field '{key}' overflows usize."))
+        }
+        Some(_) => Err(format!("JSON field '{key}' must be an unsigned integer.")),
+        None => Err(format!("JSON missing required field '{key}'.")),
+    }
+}
+
+fn get_array<'a>(obj: &'a BTreeMap<String, JsonVal>, key: &str) -> Result<&'a [JsonVal], String> {
+    match obj.get(key) {
+        Some(JsonVal::Array(items)) => Ok(items),
+        Some(_) => Err(format!("JSON field '{key}' must be an array.")),
+        None => Err(format!("JSON missing required field '{key}'.")),
+    }
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    nodes: usize,
+}
+
+/// Parses a bounded RFC 8259 JSON payload (non-negative integers, strings, arrays, objects).
+pub fn parse_json(input: &str) -> Result<JsonVal, String> {
+    let mut parser = JsonParser {
+        bytes: input.as_bytes(),
+        pos: 0,
+        nodes: 0,
+    };
+    let val = parser.parse_value(0)?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err(format!("Trailing JSON bytes at offset {}.", parser.pos));
+    }
+    Ok(val)
+}
+
+impl<'a> JsonParser<'a> {
+    fn bump_node(&mut self) -> Result<(), String> {
+        self.nodes = self.nodes.saturating_add(1);
+        if self.nodes > MAX_JSON_NODES {
+            return Err("JSON exceeds maximum node limit.".to_owned());
+        }
+        Ok(())
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Result<JsonVal, String> {
+        if depth > MAX_JSON_DEPTH {
+            return Err("JSON exceeds maximum nesting depth.".to_owned());
+        }
+        self.bump_node()?;
+        self.skip_ws();
+        let Some(&b) = self.bytes.get(self.pos) else {
+            return Err("Unexpected end of JSON input.".to_owned());
+        };
+        match b {
+            b'"' => self.parse_string().map(JsonVal::Str),
+            b'{' => self.parse_object(depth + 1).map(JsonVal::Object),
+            b'[' => self.parse_array(depth + 1).map(JsonVal::Array),
+            b't' => self.expect_literal(b"true", JsonVal::Bool(true)),
+            b'f' => self.expect_literal(b"false", JsonVal::Bool(false)),
+            b'n' => self.expect_literal(b"null", JsonVal::Null),
+            b'0'..=b'9' => self.parse_uint().map(JsonVal::Uint),
+            _ => Err(format!("Unexpected JSON byte 0x{b:02x} at {}.", self.pos)),
+        }
+    }
+
+    fn expect_literal(&mut self, lit: &[u8], out: JsonVal) -> Result<JsonVal, String> {
+        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
+            self.pos += lit.len();
+            Ok(out)
+        } else {
+            Err(format!("Invalid JSON literal at offset {}.", self.pos))
+        }
+    }
+
+    fn parse_uint(&mut self) -> Result<u64, String> {
+        let start = self.pos;
+        let first = *self
+            .bytes
+            .get(self.pos)
+            .ok_or_else(|| "Unexpected end of JSON number.".to_owned())?;
+        self.pos += 1;
+        if first == b'0' {
+            if matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                return Err("Leading zero in JSON number is invalid.".to_owned());
+            }
+        } else {
+            while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        let s = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| "Invalid UTF-8 in JSON number.".to_owned())?;
+        s.parse::<u64>()
+            .map_err(|_| format!("Invalid unsigned integer '{s}' in JSON."))
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, String> {
+        let slice = self
+            .bytes
+            .get(self.pos..self.pos + 4)
+            .ok_or_else(|| "Truncated \\uXXXX escape in JSON string.".to_owned())?;
+        self.pos += 4;
+        let hex = std::str::from_utf8(slice)
+            .map_err(|_| "Invalid UTF-8 in \\uXXXX escape.".to_owned())?;
+        u16::from_str_radix(hex, 16)
+            .map_err(|_| format!("Invalid hex escape '\\u{hex}' in JSON string."))
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        if self.bytes.get(self.pos) != Some(&b'"') {
+            return Err("Expected '\"' at start of JSON string.".to_owned());
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'"' {
+                self.pos += 1;
+                return Ok(out);
+            }
+            if b == b'\\' {
+                self.pos += 1;
+                let esc = *self
+                    .bytes
+                    .get(self.pos)
+                    .ok_or_else(|| "Unterminated escape in JSON string.".to_owned())?;
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\u{0008}'),
+                    b'f' => out.push('\u{000C}'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let unit = self.parse_hex4()?;
+                        if (0xD800..=0xDBFF).contains(&unit) {
+                            if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                return Err("Missing low surrogate in JSON string.".to_owned());
+                            }
+                            self.pos += 2;
+                            let low = self.parse_hex4()?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err("Invalid low surrogate in JSON string.".to_owned());
+                            }
+                            let code = 0x10000
+                                + (((u32::from(unit) - 0xD800) << 10) | (u32::from(low) - 0xDC00));
+                            let ch = char::from_u32(code)
+                                .ok_or_else(|| "Invalid surrogate scalar value.".to_owned())?;
+                            out.push(ch);
+                        } else if (0xDC00..=0xDFFF).contains(&unit) {
+                            return Err("Unpaired low surrogate in JSON string.".to_owned());
+                        } else {
+                            let ch = char::from_u32(u32::from(unit))
+                                .ok_or_else(|| "Invalid Unicode scalar value.".to_owned())?;
+                            out.push(ch);
+                        }
+                    }
+                    _ => return Err(format!("Invalid JSON escape '\\{}'.", esc as char)),
+                }
+                continue;
+            }
+            if b < 0x20 {
+                return Err("Unescaped control character in JSON string.".to_owned());
+            }
+            let start = self.pos;
+            while self.pos < self.bytes.len() {
+                let c = self.bytes[self.pos];
+                if c == b'"' || c == b'\\' || c < 0x20 {
+                    break;
+                }
+                self.pos += 1;
+            }
+            let chunk = std::str::from_utf8(&self.bytes[start..self.pos])
+                .map_err(|_| "Invalid UTF-8 in JSON string.".to_owned())?;
+            out.push_str(chunk);
+        }
+        Err("Unterminated JSON string.".to_owned())
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Result<Vec<JsonVal>, String> {
+        self.pos += 1; // '['
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.bytes.get(self.pos) == Some(&b']') {
+            self.pos += 1;
+            return Ok(items);
+        }
+        loop {
+            items.push(self.parse_value(depth)?);
+            self.skip_ws();
+            match self.bytes.get(self.pos) {
+                Some(b',') => {
+                    self.pos += 1;
+                }
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(items);
+                }
+                _ => return Err("Expected ',' or ']' in JSON array.".to_owned()),
+            }
+        }
+    }
+
+    fn parse_object(&mut self, depth: usize) -> Result<BTreeMap<String, JsonVal>, String> {
+        self.pos += 1; // '{'
+        let mut map = BTreeMap::new();
+        self.skip_ws();
+        if self.bytes.get(self.pos) == Some(&b'}') {
+            self.pos += 1;
+            return Ok(map);
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.bytes.get(self.pos) != Some(&b':') {
+                return Err("Expected ':' after JSON object key.".to_owned());
+            }
+            self.pos += 1;
+            let val = self.parse_value(depth)?;
+            if map.insert(key, val).is_some() {
+                return Err("Duplicate key in JSON object.".to_owned());
+            }
+            self.skip_ws();
+            match self.bytes.get(self.pos) {
+                Some(b',') => {
+                    self.pos += 1;
+                }
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(map);
+                }
+                _ => return Err("Expected ',' or '}' in JSON object.".to_owned()),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_json_handles_escapes_surrogates_and_nested_values() -> Result<(), String> {
+        let raw = r#"{"ok":true,"n":42,"arr":["a\nb","☠ \u2620 \ud83d\ude80",null,false],"nested":{"x":0}}"#;
+        let val = parse_json(raw)?;
+        let obj = val.as_obj()?;
+        assert!(get_bool(obj, "ok")?);
+        assert_eq!(get_usize(obj, "n")?, 42);
+        let arr = get_array(obj, "arr")?;
+        assert_eq!(arr.len(), 4);
+        assert_eq!(arr[0], JsonVal::Str("a\nb".to_owned()));
+        assert_eq!(arr[1], JsonVal::Str("☠ ☠ 🚀".to_owned()));
+        assert_eq!(arr[2], JsonVal::Null);
+        assert_eq!(arr[3], JsonVal::Bool(false));
+        let nested = obj
+            .get("nested")
+            .ok_or_else(|| "missing nested".to_owned())?
+            .as_obj()?;
+        assert_eq!(get_usize(nested, "x")?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_json_rejects_depth_overflow_and_malformed_inputs() {
+        let mut deep = String::new();
+        for _ in 0..=MAX_JSON_DEPTH + 1 {
+            deep.push('[');
+        }
+        for _ in 0..=MAX_JSON_DEPTH + 1 {
+            deep.push(']');
+        }
+        assert!(parse_json(&deep).is_err());
+        assert!(parse_json(r#"{"a":1,"a":2}"#).is_err());
+        assert!(parse_json(r#"{"a":01}"#).is_err());
+        assert!(parse_json(r#"{"a":"\ud83d"}"#).is_err());
+        assert!(parse_json(r#"[] trailing"#).is_err());
+    }
+}

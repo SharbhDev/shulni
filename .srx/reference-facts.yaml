@@ -18,7 +18,8 @@ cmd: srx-sn|fix-plan|srx-sn-fix-plan|shipped|--json|Print an ordered mechanical 
 cmd: srx-sn|fmt|srx-sn-fmt|shipped|--check|Format one or more .sn source files or verify canonical formatting.
 cmd: srx-sn|grammar-ebnf|srx-sn-grammar-ebnf|shipped|--gbnf|Export the live llguidance Lark EBNF or GBNF grammar.
 cmd: srx-sn|graph|srx-sn-graph|shipped|--json|Print the function call graph and SCC summary for one module.
-cmd: srx-sn|guide|srx-sn-guide|shipped||Print the token-budgeted Shulni language guide for agents.
+cmd: srx-sn|guide|srx-sn-guide|shipped|--json|Print the token-budgeted Shulni language guide for agents.
+cmd: srx-sn|inspect-wave|srx-sn-inspect-wave|shipped|--json,--stdin-name,--stem|Inspect a wave module or snippet and emit C11, sidecar, and diagnostics JSON.
 cmd: srx-sn|map-trap|srx-sn-map-trap|shipped|--fault,--func-index,--line,--map,--map-dir,--site,--symbol,--wasm-offset|Resolve a C11 or wasm32 trap site back to a .sn source span.
 cmd: srx-sn|mcp|srx-sn-mcp|shipped|--cache-dir|Run the stdio MCP tool server backed by srx-sn.
 cmd: srx-sn|pkg-check|srx-sn-pkg-check|shipped|--cache-dir,--depot,--json,--locked,--max-diagnostics,--no-diag-cap,--profile,--strict-caps|Validate a package manifest, dependencies, and module graph.

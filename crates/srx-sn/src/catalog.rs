@@ -239,8 +239,16 @@ pub const SUBCOMMANDS: &[SubcommandSpec] = &[
         name: "guide",
         anchor: "srx-sn-guide",
         maturity: "shipped",
-        flags: &[],
+        flags: &["--json"],
         summary: "Print the token-budgeted Shulni language guide for agents.",
+    },
+    SubcommandSpec {
+        binary: "srx-sn",
+        name: "inspect-wave",
+        anchor: "srx-sn-inspect-wave",
+        maturity: "shipped",
+        flags: &["--json", "--stem", "--stdin-name"],
+        summary: "Inspect a wave module or snippet and emit C11, sidecar, and diagnostics JSON.",
     },
     SubcommandSpec {
         binary: "srx-sn",
@@ -1355,7 +1363,7 @@ mod tests {
             assert!(env_keys.insert(e.name), "duplicate env {}", e.name);
             assert!(!has_bad_char(e.summary), "bad summary on {}", e.name);
         }
-        assert_eq!(SUBCOMMANDS.len(), 20);
+        assert_eq!(SUBCOMMANDS.len(), 21);
         let yaml = render_reference_facts_yaml();
         assert!(yaml.starts_with("schema: 1\nrepo: shulni\n"));
     }

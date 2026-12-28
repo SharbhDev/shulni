@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod compiler;
 pub mod diagrams;
 pub mod drills;
 pub mod error;
@@ -18,6 +19,7 @@ pub mod og;
 pub mod og_card;
 pub mod pages_deploy;
 pub mod routes;
+pub mod sha256;
 pub mod showcase;
 pub mod theme;
 #[allow(dead_code)]
@@ -360,9 +362,9 @@ pub fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// Compute `sha256-<base64>` SRI digest using pure-Rust `srx_sn::sha256`.
+/// Compute `sha256-<base64>` SRI digest using pure-Rust `crate::sha256`.
 pub fn sha256_sri(bytes: &[u8]) -> String {
-    let digest = srx_sn::sha256::sha256_bytes(bytes);
+    let digest = crate::sha256::sha256_bytes(bytes);
     format!("sha256-{}", base64_encode(&digest))
 }
 
@@ -402,7 +404,7 @@ fn stage_arcade_assets(arcade_dir: &Path, out_dir: &Path) -> Result<ArcadeAssets
 
 /// Compute lowercase 12-hex-char SHA-256 content-address prefix.
 pub fn sha256_hex12(bytes: &[u8]) -> String {
-    srx_sn::sha256::sha256_hex(bytes).chars().take(12).collect()
+    crate::sha256::sha256_hex(bytes).chars().take(12).collect()
 }
 
 fn stage_island_assets(island_dir: &Path, out_dir: &Path) -> Result<IslandAssets, SiteError> {
@@ -732,7 +734,7 @@ fn collect_asset_hashes(
         {
             let key = rel.to_string_lossy().replace('\\', "/");
             let bytes = read_regular_capped(&path, MAX_HASH_ASSET_BYTES)?;
-            let hex = srx_sn::sha256::sha256_hex(&bytes);
+            let hex = crate::sha256::sha256_hex(&bytes);
             out.insert(key, hex.chars().take(12).collect());
         }
     }

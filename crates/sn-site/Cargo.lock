@@ -236,12 +236,7 @@ dependencies = [
  "pulldown-cmark",
  "rustls",
  "rustls-native-certs",
- "srx-sn",
 ]
-
-[[package]]
-name = "srx-sn"
-version = "0.0.1"
 
 [[package]]
 name = "subtle"

@@ -4,7 +4,7 @@ schema_version = 1
 key = "t-v04-oracle-decouple"
 kind = "task"
 title = "Decouple Rust consumers, shrink sn-verify, and emit studio WASM"
-status = "todo"
+status = "in_progress"
 priority = "p2"
 epic = "e-v04-selfhost-lsp"
 depends_on = ["t-v04-oracle-leaves", "t-v04-oracle-assets", "t-v03-wasm-backend"]
@@ -17,3 +17,5 @@ satisfies_gates = ["G1", "G10", "G15", "G16"]
 # Decouple Rust consumers, shrink sn-verify, and emit studio WASM
 
 Implement the 3-op `srx-sn worker --stdio` reusing `mcp.rs`/`transport.rs` bounds (`50 MiB` LRU, `5 s` timeout, max-`3` restarts), plus `inspect-wave --json` and `guide --json`. Decouple `sn-lsp`, `sn-reg` (local parser), and `sn-site` from Rust `srx-sn`. Shrink `crates/sn-verify` in place around pure `.sn` `tools/sn-verify` (zero `srx-sn` dep). Compile `compiler/srx-sn/src/studio_wasm.sn` via `Backend Tier 2` (`sn-emit-wasm` with DCE) to freestanding `target/island/sn_island.wasm` (`<= 204,800 B` gzip, 8 flat exports) and keep `sn-island-boot` without `srx-sn`.
+
+* **Slice 1 (done):** Added `srx-sn guide --json` and `srx-sn inspect-wave --json`, updated `.srx/reference-facts.yaml`, and removed the `srx-sn` Cargo dependency from `crates/sn-site`.
