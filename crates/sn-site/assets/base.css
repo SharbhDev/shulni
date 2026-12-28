@@ -139,43 +139,56 @@ body {
 }
 
 .page-backdrop {
-  position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden;
-  background: var(--sn-bg); border-radius: 0;
-}
-.page-backdrop::before {
-  content: ""; position: absolute; inset: 0; border-radius: inherit;
-  background-position: center center; background-size: cover; background-repeat: no-repeat;
-  background-image: url("brand/hero-mobile.svg"); opacity: 0.85;
-}
-.page-backdrop::after {
-  content: ""; position: absolute; inset: 0; border-radius: inherit;
-  background:
-    radial-gradient(ellipse 76% 68% at 50% 34%, color-mix(in srgb, var(--sn-bg) 52%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 72%, transparent) 68%, color-mix(in srgb, var(--sn-bg) 88%, transparent) 100%),
-    linear-gradient(180deg, color-mix(in srgb, var(--sn-bg) 18%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 68%, transparent) 100%);
+  position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background-color: var(--sn-bg);
+  background-repeat: no-repeat; background-position: center center; background-size: cover;
+  background-image:
+    linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--sn-bg) 36%, transparent) 68%, color-mix(in srgb, var(--sn-bg) 68%, transparent) 100%),
+    linear-gradient(90deg, color-mix(in srgb, var(--sn-bg) 52%, transparent) 0%, transparent 14%, transparent 86%, color-mix(in srgb, var(--sn-bg) 52%, transparent) 100%),
+    url("brand/hero-mobile.svg");
 }
 @media (prefers-color-scheme: light) {
-  :root:has(#sn-mode-auto:checked) .page-backdrop::before,
-  :root:not(:has(#sn-mode-dark:checked)):not(:has(#sn-mode-light:checked)) .page-backdrop::before { background-image: url("brand/hero-light.svg"); opacity: 0.94; }
-  :root:has(#sn-mode-auto:checked) .page-backdrop::after,
-  :root:not(:has(#sn-mode-dark:checked)):not(:has(#sn-mode-light:checked)) .page-backdrop::after {
-    background:
-      radial-gradient(ellipse 72% 54% at 50% 18%, rgba(16, 185, 129, 0.09) 0%, transparent 68%),
-      radial-gradient(ellipse 56% 48% at 82% 12%, rgba(217, 119, 6, 0.06) 0%, transparent 64%),
-      linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--sn-bg) 28%, transparent) 100%);
+  :root:has(#sn-mode-auto:checked) .page-backdrop,
+  :root:not(:has(#sn-mode-dark:checked)):not(:has(#sn-mode-light:checked)) .page-backdrop {
+    background-image:
+      linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--sn-bg) 28%, transparent) 100%),
+      url("brand/hero-light.svg");
   }
 }
-:root:has(#sn-mode-light:checked) .page-backdrop::before { background-image: url("brand/hero-light.svg"); opacity: 0.94; }
-:root:has(#sn-mode-light:checked) .page-backdrop::after {
-  background:
-    radial-gradient(ellipse 72% 54% at 50% 18%, rgba(16, 185, 129, 0.09) 0%, transparent 68%),
-    radial-gradient(ellipse 56% 48% at 82% 12%, rgba(217, 119, 6, 0.06) 0%, transparent 64%),
-    linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--sn-bg) 28%, transparent) 100%);
-}
-@media (min-width: 720px) and (prefers-color-scheme: dark) {
-  :root:not(:has(#sn-mode-light:checked)) .page-backdrop::before { background-image: url("brand/foundry-hero.jpg"); opacity: 1; }
+:root:has(#sn-mode-light:checked) .page-backdrop {
+  background-image:
+    linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--sn-bg) 28%, transparent) 100%),
+    url("brand/hero-light.svg");
 }
 @media (min-width: 720px) {
-  :root:has(#sn-mode-dark:checked) .page-backdrop::before { background-image: url("brand/foundry-hero.jpg"); opacity: 1; }
+  @media (prefers-color-scheme: dark) {
+    :root:not(:has(#sn-mode-light:checked)) .page-backdrop {
+      background-image:
+        radial-gradient(ellipse 76% 68% at 50% 34%, color-mix(in srgb, var(--sn-bg) 52%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 72%, transparent) 68%, color-mix(in srgb, var(--sn-bg) 88%, transparent) 100%),
+        linear-gradient(180deg, color-mix(in srgb, var(--sn-bg) 18%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 68%, transparent) 100%),
+        url("brand/foundry-hero.jpg");
+    }
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not(:has(#sn-mode-dark:checked)) .page-backdrop {
+      background-image:
+        radial-gradient(ellipse 76% 68% at 50% 34%, color-mix(in srgb, var(--sn-bg) 58%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 72%, transparent) 68%, color-mix(in srgb, var(--sn-bg) 88%, transparent) 100%),
+        linear-gradient(180deg, color-mix(in srgb, var(--sn-bg) 42%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 78%, transparent) 100%),
+        url("brand/foundry-hero.jpg");
+    }
+  }
+  :root:has(#sn-mode-dark:checked) .page-backdrop {
+    background-image:
+      radial-gradient(ellipse 76% 68% at 50% 34%, color-mix(in srgb, var(--sn-bg) 52%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 72%, transparent) 68%, color-mix(in srgb, var(--sn-bg) 88%, transparent) 100%),
+      linear-gradient(180deg, color-mix(in srgb, var(--sn-bg) 18%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 68%, transparent) 100%),
+      url("brand/foundry-hero.jpg");
+  }
+  :root:has(#sn-mode-light:checked) .page-backdrop {
+    background-image:
+      radial-gradient(ellipse 76% 68% at 50% 34%, color-mix(in srgb, var(--sn-bg) 58%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 72%, transparent) 68%, color-mix(in srgb, var(--sn-bg) 88%, transparent) 100%),
+      linear-gradient(180deg, color-mix(in srgb, var(--sn-bg) 42%, transparent) 0%, color-mix(in srgb, var(--sn-bg) 78%, transparent) 100%),
+      url("brand/foundry-hero.jpg");
+  }
 }
 :root:has(:is(#morph-f0, #morph-f1, #morph-f2):checked) :is(.page-backdrop, .hero-bg) { display: none; background-image: none; }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
@@ -277,7 +290,7 @@ a:hover { color: var(--sn-link-hover); }
 
 .nav-primary { display: none; align-items: center; justify-content: center; gap: 0.25rem; }
 .nav-primary a {
-  color: var(--sn-prose); text-decoration: none; font-size: 0.86rem; font-weight: 500;
+  color: var(--sn-prose); text-decoration: none; font-size: 0.86rem; font-weight: 560;
   padding: 0.38rem 0.78rem; border-radius: var(--sn-r-pill); white-space: nowrap;
   transition: background-color 140ms ease, color 140ms ease;
 }
@@ -310,7 +323,7 @@ a:hover { color: var(--sn-link-hover); }
 .cvd-toggle:hover { border-color: var(--sn-border-strong); color: var(--sn-ink); }
 .nav-actions .cvd-toggle { width: 34px; padding: 0; justify-content: center; }
 :root:has(#sn-cvd:checked) .cvd-toggle {
-  background: var(--sn-info-soft); border-color: var(--sn-info); color: var(--sn-info);
+  background: var(--sn-accent-soft); border-color: var(--sn-border-strong); color: var(--sn-ink);
 }
 :root:has(#sn-mode-light:focus-visible) .mode-opt[for="sn-mode-light"],
 :root:has(#sn-mode-auto:focus-visible) .mode-opt[for="sn-mode-auto"],
@@ -1063,10 +1076,10 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 .morph-trigger { position: relative; }
 .morph-trigger-dot {
   position: absolute; top: 5px; right: 5px;
-  width: 6px; height: 6px; border-radius: 999px; background: var(--sn-accent);
+  width: 5px; height: 5px; border-radius: 999px; background: var(--sn-accent);
   pointer-events: none;
 }
-.morph-trigger-val::after { content: "AUTO"; }
+.morph-trigger-val::after { content: "Auto"; }
 :root:has(#morph-f0:checked) .morph-trigger-val::after { content: "F0"; }
 :root:has(#morph-f1:checked) .morph-trigger-val::after { content: "F1"; }
 :root:has(#morph-f2:checked) .morph-trigger-val::after { content: "F2"; }
@@ -1157,8 +1170,8 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
   @media (prefers-reduced-motion: no-preference) and (prefers-contrast: no-preference) {
     :root:has(#morph-auto:checked) .site-header::before,
     :root:has(#morph-f3:checked) .site-header::before {
-      -webkit-backdrop-filter: blur(12px) saturate(135%); backdrop-filter: blur(12px) saturate(135%);
-      background: color-mix(in srgb, var(--sn-header-bg) 88%, transparent);
+      -webkit-backdrop-filter: blur(16px) saturate(160%); backdrop-filter: blur(16px) saturate(160%);
+      background: color-mix(in srgb, var(--sn-header-bg) 95%, transparent);
     }
   }
 }
@@ -1185,8 +1198,8 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
   :root:has(#morph-f3:checked) .stage-card { box-shadow: none; border-color: var(--sn-border-strong); }
 }
 @media (update: slow) {
-  :root:has(#morph-auto:checked) .page-backdrop::before,
-  :root:has(#morph-f3:checked) .page-backdrop::before { display: none; }
+  :root:has(#morph-auto:checked) .page-backdrop,
+  :root:has(#morph-f3:checked) .page-backdrop { display: none; background-image: none; }
 }
 @media (prefers-contrast: more) {
   .bar-fill, .pipe-pkt, .read-progress { animation: none !important; }
@@ -1270,7 +1283,6 @@ main :is(.nx-bento-card, .nx-step-pane, .nx-island-stage) {
   --sn-shadow-md: none; --sn-shadow-lg: none; --sn-shadow-glow: none; --sn-specular: transparent;
 }
 :root:has(#morph-f2:checked) .page-backdrop,
-:root:has(#morph-f2:checked) .page-backdrop::before,
 :root:has(#morph-f2:checked) .forge-beam::before { display: none; animation: none; }
 :root:has(#morph-f2:checked) :is(.bar-fill, .pipe-pkt, .read-progress) { animation: none !important; }
 :root:has(#morph-f2:checked) .site-header,
@@ -1299,13 +1311,14 @@ main :is(.nx-bento-card, .nx-step-pane, .nx-island-stage) {
 /* F4 Layered Frosted Glass & F5 Optical Specular Showcase */
 :root:has(#morph-f4:checked) .page-backdrop,
 :root:has(#morph-f5:checked) .page-backdrop { opacity: 1; }
-:root:has(#morph-f4:checked) .page-backdrop::before { filter: saturate(165%) brightness(1.18); }
-:root:has(#morph-f5:checked) .page-backdrop::before { filter: saturate(195%) brightness(1.26); }
 @supports (backdrop-filter: blur(1px)) {
-  :root:has(#morph-f4:checked) .site-header::before,
+  :root:has(#morph-f4:checked) .site-header::before {
+    -webkit-backdrop-filter: blur(16px) saturate(155%); backdrop-filter: blur(16px) saturate(155%);
+    background: color-mix(in srgb, var(--sn-header-bg) 95%, transparent);
+  }
   :root:has(#morph-f5:checked) .site-header::before {
     -webkit-backdrop-filter: blur(24px) saturate(190%); backdrop-filter: blur(24px) saturate(190%);
-    background: color-mix(in srgb, var(--sn-header-bg) 88%, transparent);
+    background: color-mix(in srgb, var(--sn-header-bg) 94%, transparent);
   }
   :root:has(#morph-f4:checked) .stage-card {
     -webkit-backdrop-filter: blur(14px) saturate(150%); backdrop-filter: blur(14px) saturate(150%);

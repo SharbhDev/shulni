@@ -299,7 +299,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     assert!(home_html.contains("aria-label=\"Color vision palette\""));
     assert!(!home_html.contains("<span>CVD</span>"));
     assert!(home_html.contains("class=\"hero-bg\""));
-    assert!(home_html.contains("media=\"(min-width: 720px) and (prefers-color-scheme: dark)\""));
+    assert!(home_html.contains("media=\"(min-width: 720px)\""));
     assert!(home_html.contains("og:locale\" content=\"en_US\""));
     assert!(home_html.contains("name=\"twitter:title\""));
     assert!(home_html.contains("name=\"twitter:description\""));

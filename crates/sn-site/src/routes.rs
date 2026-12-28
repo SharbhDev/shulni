@@ -312,8 +312,8 @@ fn page_shell_with_meta(
 <a class=\"brand-link\" href=\"{}\"><img src=\"{}\" alt=\"\" width=\"30\" height=\"30\"><span>SHULNI</span><span class=\"status-pill status-pill--info nav-pill-hide\">v{} &middot; {}</span></a>\n\
 <nav class=\"nav-primary\" aria-label=\"Primary\">{nav_links}</nav>\n\
 <div class=\"nav-actions\">\n\
-<button type=\"button\" class=\"morph-trigger\" popovertarget=\"morph-popover\" title=\"Effects (FX)\" aria-label=\"Effects (FX)\">{}<span class=\"morph-trigger-dot\" aria-hidden=\"true\"></span><span class=\"sr-only\">FX</span></button>\n\
-<button type=\"button\" class=\"density-trigger\" popovertarget=\"density-popover\" title=\"Spacing (Density)\" aria-label=\"Spacing (Density)\">{}<span class=\"sr-only\">Spacing</span></button>\n\
+<button type=\"button\" class=\"morph-trigger\" popovertarget=\"morph-popover\" title=\"Effects\" aria-label=\"Effects\">{}<span class=\"morph-trigger-dot\" aria-hidden=\"true\"></span><span class=\"sr-only\">FX</span></button>\n\
+<button type=\"button\" class=\"density-trigger\" popovertarget=\"density-popover\" title=\"Spacing\" aria-label=\"Spacing\">{}<span class=\"sr-only\">Spacing</span></button>\n\
 <div class=\"mode-switch\" role=\"group\" aria-label=\"Page preview color mode\">\
 <label class=\"mode-opt\" for=\"sn-mode-light\" title=\"Light mode (page preview)\">{}<span class=\"sr-only\">Light</span></label>\
 <label class=\"mode-opt\" for=\"sn-mode-auto\" title=\"Follow system theme\">{}<span class=\"sr-only\">System</span></label>\
@@ -333,7 +333,7 @@ fn page_shell_with_meta(
 </div>\
 <label class=\"cvd-toggle mobile-cvd-btn\" for=\"sn-cvd\" aria-label=\"Color vision palette\">{} Color vision palette (Vision)</label>\
 <div class=\"mobile-fx-block\">\
-<div class=\"density-head\"><strong>Effects (FX)</strong></div>\
+<div class=\"density-head\"><strong>Effects</strong></div>\
 <div class=\"morph-auto-row\"><label class=\"morph-auto-pill\" for=\"morph-auto\" title=\"Auto adaptive fidelity\">Auto</label><span class=\"morph-auto-meta\">Active: <strong class=\"morph-trigger-val\"></strong></span></div>\
 <div class=\"morph-slider\" role=\"group\" aria-label=\"Morph fidelity level\">\
 <span class=\"morph-thumb\" aria-hidden=\"true\"></span>\
@@ -346,7 +346,7 @@ fn page_shell_with_meta(
 </div>\
 </div>\
 <div class=\"mobile-density-block\">\
-<div class=\"density-head\"><strong>Spacing (Density)</strong></div>\
+<div class=\"density-head\"><strong>Spacing</strong></div>\
 <div class=\"density-slider\" role=\"group\" aria-label=\"Spacing density\">\
 <label class=\"density-opt\" for=\"density-compact\" title=\"Compact spacing\">Compact</label>\
 <label class=\"density-opt\" for=\"density-normal\" title=\"Normal spacing\">Normal</label>\
@@ -355,7 +355,7 @@ fn page_shell_with_meta(
 </div>\
 </nav>\n\
 <div id=\"morph-popover\" class=\"morph-popover\" popover=\"auto\" aria-label=\"Morph fidelity level\">\n\
-<div class=\"pop-head\"><strong>Effects (FX)</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"morph-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
+<div class=\"pop-head\"><strong>Effects</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"morph-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
 <div class=\"morph-auto-row\">\n\
 <label class=\"morph-auto-pill\" for=\"morph-auto\" title=\"Auto adaptive fidelity\">Auto</label>\n\
 <span class=\"morph-auto-meta\">Active: <strong class=\"morph-trigger-val\"></strong></span>\n\
@@ -381,7 +381,7 @@ fn page_shell_with_meta(
 <a class=\"morph-pop-link\" href=\"{}\">Morph Fidelity Showcase &rarr;</a>\n\
 </div>\n\
 <div id=\"density-popover\" class=\"density-popover\" popover=\"auto\" aria-label=\"Spacing density\">\n\
-<div class=\"pop-head\"><strong>Spacing (Density)</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"density-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
+<div class=\"pop-head\"><strong>Spacing</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"density-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
 <div class=\"density-slider\" role=\"group\" aria-label=\"Spacing density\">\
 <label class=\"density-opt\" for=\"density-compact\" title=\"Compact spacing\">Compact</label>\
 <label class=\"density-opt\" for=\"density-normal\" title=\"Normal spacing\">Normal</label>\
@@ -611,7 +611,7 @@ pub fn emit_site(
     );
     let home_json_ld = render_home_json_ld(&data.version, &resolver.canonical("/"));
     let hero_preload = format!(
-        "<link rel=\"preload\" as=\"image\" href=\"{}\" media=\"(min-width: 720px) and (prefers-color-scheme: dark)\">\n",
+        "<link rel=\"preload\" as=\"image\" href=\"{}\" media=\"(min-width: 720px)\">\n",
         html_escape(&resolver.asset("brand/foundry-hero.jpg")),
     );
     let home_extra_head = format!("{hero_preload}{home_json_ld}");
