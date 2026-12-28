@@ -46,10 +46,26 @@ impl Vec3 {
         self.dot(self).sqrt()
     }
 
+    fn finite_or(self, fallback: Self) -> Self {
+        if self.x.is_finite() && self.y.is_finite() && self.z.is_finite() {
+            self
+        } else {
+            fallback
+        }
+    }
+
     pub fn normalize(self) -> Self {
-        let l = self.len();
+        if !self.x.is_finite() || !self.y.is_finite() || !self.z.is_finite() {
+            return Self::new(0.0, 1.0, 0.0);
+        }
+        let max_abs = self.x.abs().max(self.y.abs()).max(self.z.abs());
+        if !max_abs.is_finite() || max_abs <= 1e-30 {
+            return Self::new(0.0, 1.0, 0.0);
+        }
+        let scaled = self.scale(1.0 / max_abs);
+        let l = scaled.len();
         if l.is_finite() && l > 1e-6 {
-            self.scale(1.0 / l)
+            scaled.scale(1.0 / l)
         } else {
             Self::new(0.0, 1.0, 0.0)
         }
@@ -108,6 +124,9 @@ impl Mat4 {
     }
 
     pub fn rotate_x(a: f32) -> Self {
+        if !a.is_finite() {
+            return Self::identity();
+        }
         let (s, c) = a.sin_cos();
         let mut m = Self::identity();
         m.0[5] = c;
@@ -118,6 +137,9 @@ impl Mat4 {
     }
 
     pub fn rotate_y(a: f32) -> Self {
+        if !a.is_finite() {
+            return Self::identity();
+        }
         let (s, c) = a.sin_cos();
         let mut m = Self::identity();
         m.0[0] = c;
@@ -128,6 +150,9 @@ impl Mat4 {
     }
 
     pub fn rotate_z(a: f32) -> Self {
+        if !a.is_finite() {
+            return Self::identity();
+        }
         let (s, c) = a.sin_cos();
         let mut m = Self::identity();
         m.0[0] = c;
@@ -217,6 +242,9 @@ impl Mat4 {
     }
 
     pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Self {
+        let eye = eye.finite_or(Vec3::new(0.0, 0.0, 1.0));
+        let target = target.finite_or(Vec3::new(0.0, 0.0, 0.0));
+        let up = up.finite_or(Vec3::new(0.0, 1.0, 0.0));
         let f = target.sub(eye).normalize();
         let raw_s = f.cross(up);
         let s = if raw_s.len().is_finite() && raw_s.len() > 1e-6 {
@@ -230,7 +258,7 @@ impl Mat4 {
             f.cross(alt).normalize()
         };
         let u = s.cross(f);
-        Self([
+        let out = [
             s.x,
             u.x,
             -f.x,
@@ -247,16 +275,23 @@ impl Mat4 {
             -u.dot(eye),
             f.dot(eye),
             1.0,
-        ])
+        ];
+        if out.iter().all(|v| v.is_finite()) {
+            Self(out)
+        } else {
+            Self::identity()
+        }
     }
 
     /// Build a world transform orienting local `+Y` along normalized `dir`.
     pub fn look_dir(pos: Vec3, dir: Vec3, scale: [f32; 3]) -> Self {
-        let y = if dir.len() > 1e-5 {
-            dir.normalize()
-        } else {
-            Vec3::new(0.0, 1.0, 0.0)
-        };
+        let pos = pos.finite_or(Vec3::new(0.0, 0.0, 0.0));
+        let scale = [
+            if scale[0].is_finite() { scale[0] } else { 1.0 },
+            if scale[1].is_finite() { scale[1] } else { 1.0 },
+            if scale[2].is_finite() { scale[2] } else { 1.0 },
+        ];
+        let y = dir.normalize();
         let ref_up = if y.y.abs() < 0.92 {
             Vec3::new(0.0, 1.0, 0.0)
         } else {
@@ -264,7 +299,7 @@ impl Mat4 {
         };
         let x = ref_up.cross(y).normalize();
         let z = x.cross(y).normalize();
-        Self([
+        let out = [
             x.x * scale[0],
             x.y * scale[0],
             x.z * scale[0],
@@ -281,7 +316,12 @@ impl Mat4 {
             pos.y,
             pos.z,
             1.0,
-        ])
+        ];
+        if out.iter().all(|v| v.is_finite()) {
+            Self(out)
+        } else {
+            Self::identity()
+        }
     }
 
     /// Exact 4x4 matrix inverse via cofactors; returns identity if singular or non-finite.
@@ -468,5 +508,31 @@ mod tests {
         let col = simulate_machado_deutan([f32::NAN, f32::INFINITY, -1.0]);
         assert!(col.iter().all(|v| v.is_finite()));
         assert!(delta_e_ok([f32::NAN, 0.5, 0.5], [0.2, 0.3, 0.4]).is_finite());
+    }
+
+    #[test]
+    fn normalize_and_rotations_and_look_helpers_handle_extreme_and_non_finite_inputs() {
+        let huge = Vec3::new(1e30, 0.0, 0.0).normalize();
+        assert!((huge.x - 1.0).abs() < 1e-5 && huge.y.abs() < 1e-5 && huge.z.abs() < 1e-5);
+        let tiny = Vec3::new(0.0, 0.0, 1e-25).normalize();
+        assert!(tiny.x.abs() < 1e-5 && tiny.y.abs() < 1e-5 && (tiny.z - 1.0).abs() < 1e-5);
+
+        assert_eq!(Mat4::rotate_x(f32::NAN), Mat4::identity());
+        assert_eq!(Mat4::rotate_y(f32::INFINITY), Mat4::identity());
+        assert_eq!(Mat4::rotate_z(f32::NEG_INFINITY), Mat4::identity());
+
+        let m_at = Mat4::look_at(
+            Vec3::new(f32::NAN, 1.0, 2.0),
+            Vec3::new(0.0, f32::INFINITY, 0.0),
+            Vec3::new(0.0, 1.0, f32::NAN),
+        );
+        assert!(m_at.0.iter().all(|v| v.is_finite()));
+
+        let m_dir = Mat4::look_dir(
+            Vec3::new(f32::INFINITY, 0.0, 0.0),
+            Vec3::new(f32::NAN, f32::INFINITY, 0.0),
+            [f32::NAN, 2.0, f32::INFINITY],
+        );
+        assert!(m_dir.0.iter().all(|v| v.is_finite()));
     }
 }
