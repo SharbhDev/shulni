@@ -17,8 +17,8 @@ assets:
   - path: brand/assets/social-preview.png
     width: 1280
     height: 640
-    bytes: 467943
-    sha256: 9d2d28734f7357d11e1eb7520b945b16ad08f6085f0c669b525abca561722fa2
+    bytes: 662720
+    sha256: 6fec7e40de871b4293e5eeb5c6e9cc82c42a833bc812d6894162006a11c216ca
   - path: brand/social/avatar-mark-512.png
     width: 512
     height: 512
@@ -27,23 +27,23 @@ assets:
   - path: brand/social/x-header-foundry.jpg
     width: 1500
     height: 500
-    bytes: 76122
-    sha256: 8d604bdc901c4300c5caaa1766fc3651425901fb98d039082aa2c251bacac107
+    bytes: 89659
+    sha256: 6e988605ba7cc84ba37c93d170bb5082d2e6e899257aeacb8cd308ae43303021
   - path: brand/social/linkedin-banner-foundry.jpg
     width: 1584
     height: 396
-    bytes: 58364
-    sha256: 8db9b03565d9164abf02716fb38386e676d1e5460fa29e253d3da039f8ab9dbe
+    bytes: 79913
+    sha256: f7b5c8c57964e31e7cebcd4faee4430a3b29859875834cea22c7ef27857306ee
   - path: brand/social/youtube-banner-foundry.jpg
     width: 2560
     height: 1440
-    bytes: 255454
-    sha256: 9721ffdf022eb704d58fe604b2b31851d233a11b3dac5f3a7ab813d91be063b9
+    bytes: 274212
+    sha256: 357cfecfe7f562678ebae86ff1db6b323b658438a2d3257f4c3e777d39a55185
   - path: brand/social/og-foundry-1200x630.jpg
     width: 1200
     height: 630
-    bytes: 78352
-    sha256: ebfdf9502689932b0697869a7670b78cbc98c9e9ca596ab36c1e40d7d2681a3c
+    bytes: 85045
+    sha256: ac05b7218c08c7b0ff12650f6694f4355773c1dec4480f9b50faf7310cdc1b59
   - path: brand/wallpapers/desktop-shulni-foundry-2560x1440.jpg
     width: 2560
     height: 1440
