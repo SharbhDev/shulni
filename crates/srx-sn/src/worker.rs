@@ -1212,7 +1212,6 @@ pub fn serve_stdio<R: BufRead, W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn lazy_reanalysis_updates_resident_bytes_and_evicts_lru() -> Result<(), String> {
@@ -1313,6 +1312,7 @@ mod tests {
     #[test]
     fn handle_check_rejects_symlink_dir_and_symlink_manifest() -> Result<(), String> {
         use std::os::unix::fs::symlink;
+        use std::time::{SystemTime, UNIX_EPOCH};
 
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)

@@ -606,7 +606,6 @@ pub fn verify_and_unpack_bundle(
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     fn unique_temp_dir(tag: &str) -> std::path::PathBuf {
         use std::time::{SystemTime, UNIX_EPOCH};
         let nanos = SystemTime::now()

@@ -504,11 +504,10 @@ pub(crate) const fn unix_o_nonblock() -> i32 {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod symlink_tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn reject_symlink_helpers_block_symlinked_ancestors_and_parents() -> Result<(), String> {
         use std::os::unix::fs::symlink;
