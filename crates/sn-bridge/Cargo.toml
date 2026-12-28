@@ -9,10 +9,6 @@ authors.workspace = true
 description = "Coarse-grained FoundationBridge codegen, ModuleSeam ABI checks, and host dispatch seams for Shulni."
 
 [dependencies]
-sn-base = { path = "../sn-base", version = "0.0.1" }
-
-[dev-dependencies]
-srx-sn = { path = "../srx-sn", version = "0.0.1" }
 
 [lints]
 workspace = true

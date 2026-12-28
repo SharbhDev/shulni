@@ -1,8 +1,8 @@
 //! Pure `#![no_std]`, zero-alloc RFC 8439 `ChaCha20-Poly1305`, `HChaCha20`,
 //! and `XChaCha20-Poly1305` AEAD (`ADR-0010`).
 
+use crate::crypto::{CryptoError, XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES, ct_eq_bytes};
 use core::hint::black_box;
-use sn_base::{CryptoError, XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES, ct_eq_bytes};
 
 pub const CHACHA20_KEY_BYTES: usize = 32;
 pub const CHACHA20_NONCE_BYTES: usize = 12;

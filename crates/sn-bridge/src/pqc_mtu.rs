@@ -3,11 +3,26 @@
 
 use crate::runtime::{BridgeStatus, FoundationHost, MAX_BATCH_OPS, StreamFrameMeta};
 use crate::schema::is_invisible_or_format;
-use sn_base::crypto::{
-    X25519MLKEM768_CLIENT_SHARE_BYTES, X25519MLKEM768_SERVER_SHARE_BYTES,
-    validate_x25519_mlkem768_shares,
-};
 use std::collections::BTreeSet;
+
+/// `RFC 10024` `X25519MLKEM768` client key share length in bytes.
+pub const X25519MLKEM768_CLIENT_SHARE_BYTES: usize = 1216;
+
+/// `RFC 10024` `X25519MLKEM768` server key share length in bytes.
+pub const X25519MLKEM768_SERVER_SHARE_BYTES: usize = 1120;
+
+const fn validate_x25519_mlkem768_shares(
+    client_len: usize,
+    server_len: usize,
+) -> Result<(), BridgeStatus> {
+    if client_len == X25519MLKEM768_CLIENT_SHARE_BYTES
+        && server_len == X25519MLKEM768_SERVER_SHARE_BYTES
+    {
+        Ok(())
+    } else {
+        Err(BridgeStatus::SchemaUnsupported)
+    }
+}
 
 /// Minimum IPv6 link MTU (`RFC 8200`).
 pub const IPV6_MIN_MTU: usize = 1280;

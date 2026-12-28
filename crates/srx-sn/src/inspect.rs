@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 /// `G5` `RP2350` static SRAM ceiling (`256 KiB`).
 pub const RP2350_STATIC_SRAM_BYTES: usize = 256 * 1024;
 
-/// `G17.4` reserved `RP2350` post-quantum cryptography arena (`24 KiB`, `crates/sn-base/src/crypto.rs:27`).
+/// `G17.4` reserved `RP2350` post-quantum cryptography arena (`24 KiB`, `crates/sn-sys/src/crypto.rs`).
 pub const MCU_CRYPTO_ARENA_MAX_BYTES: usize = 24 * 1024;
 
 /// Default dual-core ISR stack reserve (`4096 B`).

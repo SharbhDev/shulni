@@ -7,16 +7,14 @@ use core::hint::black_box;
 use core::sync::atomic::{Ordering, compiler_fence};
 use std::time::Instant;
 
-use sn_base::{
-    COMPSIG_RAND_BYTES, CryptoError, Secret, SharedSecret, TargetProfile, XCHACHA20_NONCE_BYTES,
-    XCHACHA20_TAG_BYTES, ct_eq_bytes,
-};
 use sn_sys::{
-    CHACHA20_KEY_BYTES, COMPSIG_KEYGEN_SEED_BYTES, COMPSIG_SIGN_RAND_BYTES, ED25519_SEED_BYTES,
-    MLDSA65_SIG_BYTES, MLKEM768_ENCAP_SEED_BYTES, MLKEM768_SEED_BYTES, McuStaticVault,
-    SiliconStepping, X25519_BASEPOINT, X25519_KEY_BYTES, XWING_ENCAP_SEED_BYTES, XWING_SEED_BYTES,
-    compsig_keypair_from_seed64, compsig_sign_deterministic, compsig_verify, ed25519_public_key,
-    ed25519_sign, ed25519_verify, mlkem768_decapsulate, mlkem768_encapsulate_deterministic,
+    CHACHA20_KEY_BYTES, COMPSIG_KEYGEN_SEED_BYTES, COMPSIG_RAND_BYTES, COMPSIG_SIGN_RAND_BYTES,
+    CryptoError, ED25519_SEED_BYTES, MLDSA65_SIG_BYTES, MLKEM768_ENCAP_SEED_BYTES,
+    MLKEM768_SEED_BYTES, McuStaticVault, Secret, SharedSecret, SiliconStepping, TargetProfile,
+    X25519_BASEPOINT, X25519_KEY_BYTES, XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES,
+    XWING_ENCAP_SEED_BYTES, XWING_SEED_BYTES, compsig_keypair_from_seed64,
+    compsig_sign_deterministic, compsig_verify, ct_eq_bytes, ed25519_public_key, ed25519_sign,
+    ed25519_verify, mlkem768_decapsulate, mlkem768_encapsulate_deterministic,
     mlkem768_keygen_deterministic, x25519, x25519_mlkem768_client_decap,
     x25519_mlkem768_client_keygen_deterministic, x25519_mlkem768_server_encap_deterministic,
     xchacha20_poly1305_open, xchacha20_poly1305_seal, xwing_combine, xwing_decapsulate,

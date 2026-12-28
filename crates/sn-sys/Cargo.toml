@@ -9,7 +9,6 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-sn-base = { path = "../sn-base", version = "0.0.1" }
 
 [lints]
 workspace = true

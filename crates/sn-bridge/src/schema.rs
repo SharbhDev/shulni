@@ -1,7 +1,8 @@
 //! Normative `FoundationBridge` seam registry, C11 layout calculator, and granularity linter
 //! (`specs/abi.md` §1–3, `features/interop.md` §3).
 
-pub use sn_base::SRX_ABI_VERSION;
+/// Pinned `FoundationBridge` C-ABI version (`specs/abi.md`).
+pub const SRX_ABI_VERSION: u32 = 1;
 use std::collections::BTreeSet;
 
 /// Allowed single-shot effect names in `FoundationBridge` seam specs.

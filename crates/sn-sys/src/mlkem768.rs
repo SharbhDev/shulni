@@ -1,7 +1,7 @@
 //! Pure `#![no_std]`, zero-alloc FIPS 203 `ML-KEM-768` and full hybrid `X-Wing` KEM
 //! (`ML-KEM-768` + `X25519` + `SHA3-256` combiner per `ADR-0010`).
 
-use sn_base::{CryptoError, ct_eq_bytes};
+use crate::crypto::{CryptoError, ct_eq_bytes};
 
 use crate::sha3::{
     SHA3_256_DIGEST_BYTES, SHA3_512_DIGEST_BYTES, Sha3_512, Shake128, Shake256, sha3_256_digest,
@@ -10,27 +10,29 @@ use crate::sha3::{
 use crate::wipe::zeroize_bytes as zeroize;
 use crate::x25519::{X25519_KEY_BYTES, x25519, x25519_basepoint, x25519_checked};
 
-pub const MLKEM768_EK_BYTES: usize = sn_base::MLKEM768_EK_BYTES;
+pub const MLKEM768_EK_BYTES: usize = crate::crypto::MLKEM768_EK_BYTES;
 pub const MLKEM768_DK_BYTES: usize = 2400;
-pub const MLKEM768_CT_BYTES: usize = sn_base::MLKEM768_CT_BYTES;
-pub const MLKEM768_SS_BYTES: usize = sn_base::MLKEM768_SS_BYTES;
+pub const MLKEM768_CT_BYTES: usize = crate::crypto::MLKEM768_CT_BYTES;
+pub const MLKEM768_SS_BYTES: usize = crate::crypto::MLKEM768_SS_BYTES;
 pub const MLKEM768_SEED_BYTES: usize = 64;
 pub const MLKEM768_ENCAP_SEED_BYTES: usize = 32;
 
 pub const XWING_SEED_BYTES: usize = 32;
 pub const XWING_ENCAP_SEED_BYTES: usize = 64;
-pub const XWING_PK_BYTES: usize = sn_base::XWING_PK_BYTES;
-pub const XWING_CT_BYTES: usize = sn_base::XWING_CT_BYTES;
+pub const XWING_PK_BYTES: usize = crate::crypto::XWING_PK_BYTES;
+pub const XWING_CT_BYTES: usize = crate::crypto::XWING_CT_BYTES;
 pub const XWING_SS_BYTES: usize = 32;
 
 /// `RFC 10024` `X25519MLKEM768` client key share length (`ML-KEM-768` `ek` || `X25519` `pk`).
-pub const X25519MLKEM768_CLIENT_SHARE_BYTES: usize = sn_base::X25519MLKEM768_CLIENT_SHARE_BYTES;
+pub const X25519MLKEM768_CLIENT_SHARE_BYTES: usize =
+    crate::crypto::X25519MLKEM768_CLIENT_SHARE_BYTES;
 
 /// `RFC 10024` `X25519MLKEM768` server key share length (`ML-KEM-768` `ct` || `X25519` `pk`).
-pub const X25519MLKEM768_SERVER_SHARE_BYTES: usize = sn_base::X25519MLKEM768_SERVER_SHARE_BYTES;
+pub const X25519MLKEM768_SERVER_SHARE_BYTES: usize =
+    crate::crypto::X25519MLKEM768_SERVER_SHARE_BYTES;
 
 /// `RFC 10024` `X25519MLKEM768` concatenated shared secret length (`pq_ss` || `x_ss`).
-pub const X25519MLKEM768_SS_BYTES: usize = sn_base::X25519MLKEM768_SS_BYTES;
+pub const X25519MLKEM768_SS_BYTES: usize = crate::crypto::X25519MLKEM768_SS_BYTES;
 
 const K: usize = 3;
 const N: usize = 256;

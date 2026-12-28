@@ -5,7 +5,7 @@
 
 use crate::wipe::zeroize_bytes;
 
-use sn_base::{
+use crate::crypto::{
     Aad, AeadKey, COMPSIG_M_PRIME_FIXED_BYTES, COMPSIG_RAND_BYTES, CryptoError, CryptoSuite,
     DomainTag, KemDecapKey, KeyHandle, KeyMeta, PQC_ENVELOPE_HEADER_BYTES, PQC_ENVELOPE_VERSION_V2,
     PqcEngine, PqcEnvelopeHeader, PqcVersionFloor, Secret, Seed32, SharedSecret, SignKey,

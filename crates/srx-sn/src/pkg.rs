@@ -73,6 +73,7 @@ pub struct PackageManifest {
     pub name: String,
     pub version: String,
     pub entry: String,
+    pub license: Option<String>,
     pub allowed_effects: Option<EffectSet>,
     pub allow_extern: Option<bool>,
     pub dependencies: BTreeMap<String, DepSpec>,
@@ -359,6 +360,7 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
     let mut name: Option<String> = None;
     let mut version: Option<String> = None;
     let mut entry: Option<String> = None;
+    let mut license: Option<String> = None;
     let mut allowed_effects: Option<EffectSet> = None;
     let mut allow_extern: Option<bool> = None;
     let mut dependencies = BTreeMap::new();
@@ -393,6 +395,7 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
                     "name" => name = Some(unquote_toml_str(val)?),
                     "version" => version = Some(unquote_toml_str(val)?),
                     "entry" => entry = Some(unquote_toml_str(val)?),
+                    "license" => license = Some(unquote_toml_str(val)?),
                     "allowed_effects" => {
                         allowed_effects = Some(parse_allowed_effects(val, line_no)?)
                     }
@@ -496,11 +499,17 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
     if !is_safe_rel_path(&pkg_entry) {
         return Err(format!("Unsafe manifest entry path '{pkg_entry}'."));
     }
+    if let Some(ref lic) = license
+        && lic.trim().is_empty()
+    {
+        return Err("Manifest [package].license cannot be empty.".to_owned());
+    }
 
     Ok(PackageManifest {
         name: pkg_name,
         version: pkg_version,
         entry: pkg_entry,
+        license,
         allowed_effects,
         allow_extern,
         dependencies,
@@ -2696,5 +2705,29 @@ mod tests {
         assert_eq!(lockfile_digest_or_none(&pkg_dir), "none");
         assert!(load_package(&pkg_dir.join("sn.toml")).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_manifest_handles_optional_license() {
+        let base = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+        let m_none = parse_manifest(base);
+        assert!(m_none.is_ok());
+        assert_eq!(m_none.ok().and_then(|m| m.license), None);
+
+        let with_lic = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlicense = \"Apache-2.0 WITH LLVM-exception\"\n";
+        let m_lic = parse_manifest(with_lic);
+        assert_eq!(
+            m_lic.ok().and_then(|m| m.license),
+            Some("Apache-2.0 WITH LLVM-exception".to_owned())
+        );
+
+        let empty_lic = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlicense = \"\"\n";
+        assert!(parse_manifest(empty_lic).is_err());
+
+        let ws_lic = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlicense = \"   \"\n";
+        assert!(parse_manifest(ws_lic).is_err());
+
+        let dup_lic = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlicense = \"MIT\"\nlicense = \"Apache-2.0\"\n";
+        assert!(parse_manifest(dup_lic).is_err());
     }
 }

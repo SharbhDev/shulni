@@ -91,7 +91,7 @@ gates:
     wave: "3 / 4"
     status: "harness_ready"
     threshold: "First-class PQC suite passes all 7 sub-gates (G17.1-G17.7) across NIST KATs, constant-time checks, non-LTO archives, and RP2350 limits."
-    evidence: "crates/sn-base/src/crypto.rs"
+    evidence: "crates/sn-sys/src/crypto.rs"
 
 pqc_subgates:
   - id: "G17.1"

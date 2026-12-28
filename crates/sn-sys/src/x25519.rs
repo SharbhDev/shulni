@@ -1,6 +1,6 @@
 //! Pure `#![no_std]`, zero-alloc, constant-time RFC 7748 `X25519` over `GF(2^255 - 19)`.
 
-use sn_base::{CryptoError, ct_eq_bytes};
+use crate::crypto::{CryptoError, ct_eq_bytes};
 
 pub const X25519_KEY_BYTES: usize = 32;
 pub const X25519_BASEPOINT: [u8; X25519_KEY_BYTES] = [

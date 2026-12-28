@@ -1,7 +1,7 @@
-//! Pure `#![no_std]`, zero-alloc `SN-INV-01` PQC trait surface (`sn-base::crypto`).
+//! Pure `#![no_std]`, zero-alloc `SN-INV-01` PQC trait surface (`sn-sys::crypto`).
 //!
-//! Secret bytes never live in `sn-base`; opaque `Secret<T>` handles forward into
-//! external `-fno-lto` archives (`HostOsSlab` or `McuStaticVault`).
+//! Secret bytes live exclusively inside `-fno-lto` vault slots in `sn-sys`
+//! (`HostOsSlab` or `McuStaticVault`) behind opaque `Secret<T>` handles.
 
 use core::fmt;
 use core::marker::PhantomData;
@@ -559,7 +559,7 @@ impl<'a> Aad<'a> {
     }
 }
 
-/// Errors returned by `sn-base::crypto` validators and [`PqcEngine`] implementations.
+/// Errors returned by `sn-sys::crypto` validators and [`PqcEngine`] implementations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CryptoError {
     InvalidDomainTag,

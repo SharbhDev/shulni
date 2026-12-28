@@ -5710,11 +5710,11 @@ fn cp3_guide_single_source_and_crate_export_parity() -> Result<(), String> {
 #[test]
 fn cp3_sn_base_target_profile_source_parity() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let crypto_rs = fs::read_to_string(manifest_dir.join("../sn-base/src/crypto.rs"))
-        .map_err(|e| format!("failed reading sn-base/src/crypto.rs: {e}"))?;
+    let crypto_rs = fs::read_to_string(manifest_dir.join("../sn-sys/src/crypto.rs"))
+        .map_err(|e| format!("failed reading sn-sys/src/crypto.rs: {e}"))?;
     let start = crypto_rs
         .find("pub enum TargetProfile")
-        .ok_or("missing pub enum TargetProfile in sn-base/src/crypto.rs")?;
+        .ok_or("missing pub enum TargetProfile in sn-sys/src/crypto.rs")?;
     let tail = &crypto_rs[start..];
     let body_start = tail.find('{').ok_or("missing '{' in TargetProfile")?;
     let body_end = tail.find('}').ok_or("missing '}' in TargetProfile")?;

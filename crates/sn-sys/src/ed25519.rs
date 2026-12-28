@@ -1,7 +1,7 @@
 //! Pure `#![no_std]`, zero-alloc, constant-time RFC 8032 `Ed25519` signatures
 //! and `ADR-0010` `COMPSIG` (`id-MLDSA65-Ed25519-SHA512`) classical leg verification.
 
-use sn_base::{
+use crate::crypto::{
     COMPSIG_M_PRIME_FIXED_BYTES, COMPSIG_RAND_BYTES, CryptoError, DomainTag, ct_eq_bytes,
 };
 

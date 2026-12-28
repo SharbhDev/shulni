@@ -1,7 +1,7 @@
 //! SP 800-90B-aligned (non-validated) entropy health monitor and SHA-256 conditioner.
 
+use crate::crypto::CryptoError;
 use crate::wipe::{zeroize_bytes, zeroize_u32s};
-use sn_base::CryptoError;
 
 /// Explicit compliance label required by `design/shulni.md` §4 (`RP2350` TRNG).
 pub const ENTROPY_COMPLIANCE_LABEL: &str = "SP 800-90B-aligned, non-validated";

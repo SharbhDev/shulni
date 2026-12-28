@@ -1,7 +1,7 @@
 //! Pure `#![no_std]`, zero-alloc hybrid `X-Wing` (`ML-KEM-768` + `X25519`) +
 //! RFC 8439 `ChaCha20-Poly1305` proximity DTN envelope sealing and telemetry contract.
 
-use sn_base::{CryptoError, ct_eq_bytes};
+use crate::crypto::{CryptoError, ct_eq_bytes};
 
 use crate::aead::{
     CHACHA20_KEY_BYTES, CHACHA20_NONCE_BYTES, POLY1305_TAG_BYTES, chacha20_poly1305_open_parts,

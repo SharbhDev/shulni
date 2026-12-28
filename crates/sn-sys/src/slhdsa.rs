@@ -3,7 +3,7 @@
 
 use core::hint::black_box;
 
-use sn_base::{CryptoError, ct_eq_bytes};
+use crate::crypto::{CryptoError, ct_eq_bytes};
 
 use crate::sha3::Shake256;
 

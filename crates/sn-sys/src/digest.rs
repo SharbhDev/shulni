@@ -1,8 +1,8 @@
 //! Pure `#![no_std]`, zero-alloc FIPS 180-4 SHA-512, RFC 2104 HMAC-SHA256,
 //! RFC 5869 HKDF-SHA256, and `ADR-0010` composite `M'` pre-hash framing.
 
+use crate::crypto::{COMPSIG_RAND_BYTES, CryptoError, encode_compsig_m_prime};
 use crate::entropy::{Sha256, sha256_digest};
-use sn_base::{COMPSIG_RAND_BYTES, CryptoError, encode_compsig_m_prime};
 
 /// SHA-256 block size in bytes.
 const SHA256_BLOCK_BYTES: usize = 64;

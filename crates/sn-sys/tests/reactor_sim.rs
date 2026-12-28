@@ -1,7 +1,6 @@
 //! Deterministic shadow-buffer simulation harness for [`CoreReactor`].
 
-use sn_base::{BufLease, LeaseError};
-use sn_sys::{CoreReactor, IdleWaitMode, ReactorError};
+use sn_sys::{BufLease, CoreReactor, IdleWaitMode, LeaseError, ReactorError};
 
 const SLOTS: usize = 16;
 const DRAINING_CAP: usize = 6;

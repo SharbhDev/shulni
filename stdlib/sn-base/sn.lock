@@ -1,7 +1,7 @@
 schema_version = 1
 package_name = "sn_base"
 package_version = "0.2.0"
-manifest_sha256 = "42f3dd15b94ba95071d995f7095443a6427f72ae88e031e38b39fcbab883c74a"
+manifest_sha256 = "a1ca2e4aeebb13c285e46518db765a26c317b1353be35828bfec2006cb6bd4ec"
 
 [[module]]
 name = "crypto"

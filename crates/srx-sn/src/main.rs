@@ -2145,11 +2145,28 @@ fn cmd_budget(args: &[String]) -> Result<(), (u8, String)> {
     }
     let mut loaded = Vec::with_capacity(paths.len());
     for path in paths {
-        let src = read_regular_utf8_capped(&path, MAX_SN_FILE_BYTES)
-            .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
-        let module = check_source_with_config(&path.display().to_string(), &src, &config)
-            .map_err(|_| (1, "Check failed before budget computation.".to_owned()))?;
-        loaded.push((module, src));
+        if path.file_name().and_then(|n| n.to_str()) == Some("sn.toml") {
+            let (pkg_loaded, module) =
+                pkg::check_package_with_config(&path, &config).map_err(|errs| {
+                    for d in &errs {
+                        eprintln!(
+                            "{}:{}:{}: [{}] {}",
+                            d.file, d.span.line, d.span.col, d.code, d.message
+                        );
+                    }
+                    (
+                        1,
+                        "Package check failed before budget computation.".to_owned(),
+                    )
+                })?;
+            loaded.push((module, pkg_loaded.merged_source));
+        } else {
+            let src = read_regular_utf8_capped(&path, MAX_SN_FILE_BYTES)
+                .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
+            let module = check_source_with_config(&path.display().to_string(), &src, &config)
+                .map_err(|_| (1, "Check failed before budget computation.".to_owned()))?;
+            loaded.push((module, src));
+        }
     }
     let refs: Vec<(&srx_sn::ir::ModuleIr, &str)> =
         loaded.iter().map(|(m, s)| (m, s.as_str())).collect();

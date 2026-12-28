@@ -1,5 +1,7 @@
 //! End-to-end verification tests for `stdlib/prangri-core` (all 10 `Prangri` `pn-*` kernels).
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -46,6 +48,7 @@ fn prangri_core_ten_pn_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> Res
         .ok_or("failed locating repo root")?;
     let pkg_dir = repo_root.join("stdlib/prangri-core");
     let src_dir = pkg_dir.join("src");
+    let srx_sn = common::srx_sn_bin(repo_root)?;
 
     // 1. Canonical formatting idempotence across all 11 .sn files.
     let entries = fs::read_dir(&src_dir).map_err(|e| format!("read {src_dir:?}: {e}"))?;
@@ -55,103 +58,113 @@ fn prangri_core_ten_pn_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> Res
         if path.extension().and_then(|s| s.to_str()) != Some("sn") {
             continue;
         }
-        let raw = fs::read_to_string(&path).map_err(|e| format!("read {path:?}: {e}"))?;
-        let ast = srx_sn::frontend::parse_module(&path.display().to_string(), &raw)
-            .map_err(|e| format!("parse {path:?}: {e:?}"))?;
-        let formatted = srx_sn::frontend::format_module(&ast);
-        assert_eq!(raw, formatted, "non-canonical formatting in {path:?}");
+        let path_str = path.to_string_lossy();
+        common::run_srx_sn(&srx_sn, &["fmt", "--check", &path_str])?;
         sn_count += 1;
     }
     assert_eq!(sn_count, 11, "expected 10 Prangri pn-* modules + lib.sn");
 
     // 2. McuStaticVault (G5) zero-Alloc check + 256 KiB SRAM bound + SHA-256 sn.lock verification.
     let manifest_path = pkg_dir.join("sn.toml");
-    let (loaded, ir_mod) = srx_sn::pkg::check_package_with_profile(
-        &manifest_path,
-        srx_sn::ir::TargetProfile::McuStaticVault,
-    )
-    .map_err(|e| format!("check prangri_core mcu: {e:?}"))?;
-    for f in &ir_mod.functions {
-        assert!(
-            !f.inferred_effects.contains(srx_sn::frontend::Effect::Alloc),
-            "prangri_core::{} unexpectedly requires Alloc",
-            f.name
-        );
-    }
-    let total_struct_bytes = ir_mod.structs.iter().map(|s| s.size).sum::<usize>();
-    let max_frame_bytes = ir_mod
-        .functions
-        .iter()
-        .map(|f| f.frame_layout.frame_bytes)
-        .max()
-        .unwrap_or(0);
+    let manifest_str = manifest_path.to_string_lossy();
+    common::run_srx_sn(
+        &srx_sn,
+        &[
+            "pkg-check",
+            "--profile",
+            "rp2350",
+            "--locked",
+            &manifest_str,
+        ],
+    )?;
+    let budget_json = common::run_srx_sn(
+        &srx_sn,
+        &[
+            "budget",
+            "--profile",
+            "rp2350",
+            "--max-sram-bytes",
+            "262144",
+            &manifest_str,
+        ],
+    )?;
+    let total_struct_bytes = common::extract_json_usize(&budget_json, "total_struct_bytes")?;
+    let max_frame_bytes = common::extract_json_usize(&budget_json, "max_fn_frame_bytes")?;
     assert!(
         total_struct_bytes.saturating_add(max_frame_bytes) < 256 * 1024,
         "prangri_core exceeds 256 KiB static SRAM budget: structs={total_struct_bytes} frame={max_frame_bytes}"
     );
-    let lock_text =
-        fs::read_to_string(pkg_dir.join("sn.lock")).map_err(|e| format!("read sn.lock: {e}"))?;
-    srx_sn::pkg::verify_lockfile(&lock_text, &loaded.lock)?;
+    let no_trap_fns = common::extract_json_usize(&budget_json, "no_trap_fns")?;
+    let requires_guard_fns = common::extract_json_usize(&budget_json, "requires_guard_fns")?;
     assert!(
-        ir_mod.no_trap_fns >= 30,
-        "expected >= 30 @no_trap fns in prangri-core, got {}",
-        ir_mod.no_trap_fns
+        no_trap_fns >= 30,
+        "expected >= 30 @no_trap fns in prangri-core, got {no_trap_fns}"
     );
     assert!(
-        ir_mod.requires_guard_fns >= 20,
-        "expected >= 20 requires-else guards in prangri-core, got {}",
-        ir_mod.requires_guard_fns
+        requires_guard_fns >= 20,
+        "expected >= 20 requires-else guards in prangri-core, got {requires_guard_fns}"
     );
 
     let dir = temp_dir("tier12");
 
     // 3. Backend Tier 1: tracked G16 abi header + G7 platform trap-sink metadata + strict ISO C11 (+ UBSan).
-    let c11_art = srx_sn::c11::emit_c11(&ir_mod, "prangri_core")
-        .map_err(|e| format!("emit_c11 prangri_core: {e:?}"))?;
+    let out_dir = dir.join("c11");
+    let abi_dir = out_dir.join("abi");
+    let out_str = out_dir.to_string_lossy();
+    let abi_str = abi_dir.to_string_lossy();
+    common::run_srx_sn(
+        &srx_sn,
+        &[
+            "pkg-emit-c11",
+            "--profile",
+            "rp2350",
+            "--trap-sink",
+            "inline",
+            "--locked",
+            "--out-dir",
+            &out_str,
+            "--abi-dir",
+            &abi_str,
+            &manifest_str,
+        ],
+    )?;
+    let emitted_h = fs::read_to_string(abi_dir.join("prangri_core.h"))
+        .map_err(|e| format!("read emitted prangri_core.h: {e}"))?;
     let tracked_h_path = pkg_dir.join("abi/prangri_core.h");
     let tracked_h = fs::read_to_string(&tracked_h_path)
         .map_err(|e| format!("read {}: {e}", tracked_h_path.display()))?;
     assert_eq!(
-        c11_art.header_source, tracked_h,
+        emitted_h, tracked_h,
         "tracked stdlib/prangri-core/abi/prangri_core.h drifted from emit_c11"
     );
 
-    let platform_art = srx_sn::c11::emit_c11_with_options(
-        &ir_mod,
-        "prangri_core",
-        srx_sn::c11::C11Options {
-            contract_mode: srx_sn::c11::ContractMode::Erase,
-            target_profile: srx_sn::ir::TargetProfile::McuStaticVault,
-            emit_line_directives: false,
-            emit_dwarf: false,
-            trap_sink: srx_sn::c11::TrapSink::Platform,
-            emit_trap_shim: false,
-        },
-    )
-    .map_err(|e| format!("emit_c11 platform prangri_core: {e:?}"))?;
-    let parsed_map = srx_sn::c11::parse_source_map_v2_yaml(&platform_art.source_map_yaml)?;
-    assert_eq!(parsed_map.schema_version, 2);
-    assert_eq!(parsed_map.profile, "rp2350");
-    assert_eq!(parsed_map.trap_sink, "platform");
-    let mut seen_site_ids = std::collections::BTreeSet::<u32>::new();
-    for site in &parsed_map.trap_sites {
-        assert_ne!(site.mod_tag_24, 0, "mod_tag_24 must be non-zero");
-        assert_ne!(site.fn_tag_24, 0, "fn_tag_24 must be non-zero");
-        assert!(site.local_idx >= 1, "local_idx must be >= 1");
-        assert!(site.fault_kind <= 11, "fault_kind out of range");
-        assert!(!site.fn_name.is_empty(), "trap site fn_name missing");
-        assert!(!site.body_hash.is_empty(), "trap site body_hash missing");
-        assert!(
-            seen_site_ids.insert(site.site_id),
-            "duplicate site_id 0x{:08x} in prangri-core .map.yaml",
-            site.site_id
-        );
-    }
+    let plat_out = dir.join("c11_platform");
+    let plat_abi = plat_out.join("abi");
+    let plat_out_str = plat_out.to_string_lossy();
+    let plat_abi_str = plat_abi.to_string_lossy();
+    common::run_srx_sn(
+        &srx_sn,
+        &[
+            "pkg-emit-c11",
+            "--profile",
+            "rp2350",
+            "--contracts",
+            "erase",
+            "--trap-sink",
+            "platform",
+            "--locked",
+            "--out-dir",
+            &plat_out_str,
+            "--abi-dir",
+            &plat_abi_str,
+            &manifest_str,
+        ],
+    )?;
+    let map_yaml = fs::read_to_string(plat_out.join("prangri_core.map.yaml"))
+        .map_err(|e| format!("read prangri_core.map.yaml: {e}"))?;
+    common::validate_source_map_v2_yaml(&map_yaml, "rp2350", "platform", false)?;
 
     if let Some((cc, is_msvc)) = detect_c11_cc() {
-        let out_dir = dir.join("c11");
-        let abi_dir = out_dir.join("abi");
-        srx_sn::c11::write_artifacts(&c11_art, &out_dir, &abi_dir, "prangri_core")?;
         let driver = out_dir.join("driver.c");
         fs::write(
             &driver,
@@ -204,19 +217,33 @@ fn prangri_core_ten_pn_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> Res
     }
 
     // 4. Backend Tier 2: wasm32 / WASI 0.3 binary emission, size budget, and Node.js V8 parity.
-    let wasm_art = srx_sn::wasm::emit_wasm(&ir_mod, "prangri_core")
-        .map_err(|e| format!("emit_wasm prangri_core: {e:?}"))?;
-    assert!(wasm_art.wasm_bytes.starts_with(b"\0asm\x01\0\0\0"));
+    let wasm_dir = dir.join("wasm");
+    let wasm_dir_str = wasm_dir.to_string_lossy();
+    common::run_srx_sn(
+        &srx_sn,
+        &[
+            "pkg-emit-wasm",
+            "--profile",
+            "rp2350",
+            "--locked",
+            "--out-dir",
+            &wasm_dir_str,
+            &manifest_str,
+        ],
+    )?;
+    let wasm_path = wasm_dir.join("prangri_core.wasm");
+    let wasm_bytes = fs::read(&wasm_path).map_err(|e| format!("read prangri_core.wasm: {e}"))?;
+    let wit_source = fs::read_to_string(wasm_dir.join("prangri_core.wit"))
+        .map_err(|e| format!("read prangri_core.wit: {e}"))?;
+    assert!(wasm_bytes.starts_with(b"\0asm\x01\0\0\0"));
     assert!(
-        wasm_art.wasm_bytes.len() <= 64 * 1024,
+        wasm_bytes.len() <= 64 * 1024,
         "prangri_core.wasm exceeded 64 KiB budget: {} B",
-        wasm_art.wasm_bytes.len()
+        wasm_bytes.len()
     );
-    assert!(!wasm_art.wit_source.is_empty());
+    assert!(!wit_source.is_empty());
 
     if Command::new("node").arg("--version").output().is_ok() {
-        let wasm_path = dir.join("prangri_core.wasm");
-        fs::write(&wasm_path, &wasm_art.wasm_bytes).map_err(|e| e.to_string())?;
         let wasm_json_path = wasm_path
             .display()
             .to_string()

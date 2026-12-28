@@ -8,9 +8,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sn_base::{CryptoError, CryptoSuite, DomainTag, PqcEngine, TargetProfile};
 use sn_sys::{
-    DEFAULT_APT_CUTOFF, DEFAULT_RCT_CUTOFF, McuStaticVault, STARTUP_HEALTH_SAMPLES, SiliconStepping,
+    CryptoError, CryptoSuite, DEFAULT_APT_CUTOFF, DEFAULT_RCT_CUTOFF, DomainTag, McuStaticVault,
+    PqcEngine, STARTUP_HEALTH_SAMPLES, SiliconStepping, TargetProfile,
 };
 
 struct TempDir {

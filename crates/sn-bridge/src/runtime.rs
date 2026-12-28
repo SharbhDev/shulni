@@ -2,11 +2,11 @@
 //! `catch_unwind` boundary containment, `SRX_BACKEND_<CRATE>` rollback routing, and `N-1`
 //! additive schema envelope decoding (`specs/abi.md` §1–3).
 
+pub use crate::lease::{BufLease, LeaseError, LeaseState, SlabPool};
 use crate::schema::{
     AdeCrate, BridgeCrate, SRX_ABI_VERSION, has_control_or_invisible, is_invisible_or_format,
 };
 use core::mem::{offset_of, size_of};
-use sn_base::{BufLease, LeaseError, SlabPool};
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{UnwindSafe, catch_unwind};
 
@@ -208,7 +208,7 @@ impl<const SLOTS: usize> FoundationHost<SLOTS> {
         if ops.len() > MAX_BATCH_OPS {
             return Err(BridgeStatus::BatchTooLarge);
         }
-        if self.buffers.state_of(handle)? != sn_base::LeaseState::Live {
+        if self.buffers.state_of(handle)? != LeaseState::Live {
             return Err(BridgeStatus::InvalidHandle);
         }
         for op in ops {
@@ -251,7 +251,7 @@ impl<const SLOTS: usize> FoundationHost<SLOTS> {
         if deltas.len() > MAX_BATCH_OPS {
             return Err(BridgeStatus::BatchTooLarge);
         }
-        if self.parsers.state_of(handle)? != sn_base::LeaseState::Live {
+        if self.parsers.state_of(handle)? != LeaseState::Live {
             return Err(BridgeStatus::InvalidHandle);
         }
         for d in deltas {
@@ -320,7 +320,7 @@ impl<const SLOTS: usize> FoundationHost<SLOTS> {
         if hdr.schema_version == 0 {
             return Err(BridgeStatus::SchemaUnsupported);
         }
-        if self.docs.state_of(handle)? != sn_base::LeaseState::Live {
+        if self.docs.state_of(handle)? != LeaseState::Live {
             return Err(BridgeStatus::InvalidHandle);
         }
         let rev = self
@@ -353,7 +353,7 @@ impl<const SLOTS: usize> FoundationHost<SLOTS> {
         }
         let lease = BufLease::from_raw(meta.lease_raw).ok_or(BridgeStatus::InvalidHandle)?;
         let state = self.streams.state_of(lease)?;
-        if state != sn_base::LeaseState::Live {
+        if state != LeaseState::Live {
             return Err(BridgeStatus::InvalidHandle);
         }
         let total = self

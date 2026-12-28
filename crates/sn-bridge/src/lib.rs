@@ -2,6 +2,7 @@
 //! and handle-batched host dispatch seams (`specs/abi.md`, `features/interop.md`).
 
 pub mod codegen;
+pub mod lease;
 pub mod pqc_mtu;
 pub mod runtime;
 pub mod schema;

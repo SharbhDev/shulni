@@ -14,7 +14,7 @@ Cryptographic secrets remain opaque affine handles (`Secret<T>`, `SN-INV-01`) in
 
 ## 2. Mechanism and Current Bindings
 
-* `crates/sn-base/src/crypto.rs` defines affine `Secret<T>` handles (`(index, generation)`) and the 9-verb `PqcEngine` trait without caller-supplied nonces.
+* `crates/sn-sys/src/crypto.rs` defines affine `Secret<T>` handles (`(index, generation)`) and the 9-verb `PqcEngine` trait without caller-supplied nonces.
 * `srx-sn` rejects `Clone`, `Debug`, `Display`, `Serialize`, indexing, slicing, equality (`Eq -> Bool`), and plaintext `FrameLayout` storage on `Secret<T>`.
 * Cryptographic implementations link externally as `-fno-lto` static `.a` archives (`HostOsSlab` on hosts, `McuStaticVault` on `RP2350`).
 

@@ -2,12 +2,11 @@
 
 //! Integration tests for `#![no_std]` zero-alloc `X-Wing` DTN sealing and telemetry validation.
 
-use sn_base::CryptoError;
 use sn_sys::{
-    CHACHA20_NONCE_BYTES, DTN_TRANSPORT_DISABLED, DTN_TRANSPORT_GATT, DTN_TRANSPORT_L2CAP_COC,
-    DTN_XWING_ENVELOPE_VERSION, DTN_XWING_HEADER_BYTES, DTN_XWING_OVERHEAD_BYTES,
-    SnDtnSpoolTelemetry, XWING_ENCAP_SEED_BYTES, XWING_SEED_BYTES, dtn_xwing_open_into,
-    dtn_xwing_seal_into, xwing_keygen_deterministic,
+    CHACHA20_NONCE_BYTES, CryptoError, DTN_TRANSPORT_DISABLED, DTN_TRANSPORT_GATT,
+    DTN_TRANSPORT_L2CAP_COC, DTN_XWING_ENVELOPE_VERSION, DTN_XWING_HEADER_BYTES,
+    DTN_XWING_OVERHEAD_BYTES, SnDtnSpoolTelemetry, XWING_ENCAP_SEED_BYTES, XWING_SEED_BYTES,
+    dtn_xwing_open_into, dtn_xwing_seal_into, xwing_keygen_deterministic,
 };
 
 #[test]

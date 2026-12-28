@@ -1,8 +1,10 @@
 //! Per-core tickless `G12` reactor, `Draining` escalation, and partitioned `BlockFfi` pools.
+//!
+//! Frozen under `ADR-0009`: non-crypto control-plane features stay in `stdlib/sn-sys`.
 
 use core::fmt;
 
-use sn_base::{BufLease, LeaseError, LeaseState, SlabPool};
+use crate::lease::{BufLease, LeaseError, LeaseState, SlabPool};
 
 /// Dormant periodic idle timer ceiling (`G12`).
 pub const PERIODIC_IDLE_TIMERS: u32 = 0;

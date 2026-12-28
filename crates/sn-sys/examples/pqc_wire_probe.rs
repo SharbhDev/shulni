@@ -5,16 +5,15 @@
 #[path = "../tests/slhdsa_vec.rs"]
 mod slhdsa_vec;
 
-use sn_base::OID_MLDSA65_ED25519_SHA512;
 use sn_sys::{
     COMPSIG_KEYGEN_SEED_BYTES, COMPSIG_SIG_BYTES, COMPSIG_SIGN_RAND_BYTES, COMPSIG_VK_BYTES,
     MLDSA65_RND_BYTES, MLDSA65_SEED_BYTES, MLKEM768_ENCAP_SEED_BYTES, MLKEM768_SEED_BYTES,
-    SLHDSA_SHAKE_192S_PK_BYTES, SLHDSA_SHAKE_192S_SIG_BYTES, X25519_KEY_BYTES,
-    X25519MLKEM768_SERVER_SHARE_BYTES, compsig_keypair_from_seed64, compsig_sign_deterministic,
-    compsig_verify_with_oid, mldsa65_keygen_deterministic, mldsa65_sign_deterministic,
-    mlkem768_decapsulate, mlkem768_encapsulate_deterministic, mlkem768_keygen_deterministic,
-    sha3_256_digest, slhdsa_shake_192s_verify, x25519_mlkem768_client_decap,
-    x25519_mlkem768_client_keygen_deterministic, xwing_combine,
+    OID_MLDSA65_ED25519_SHA512, SLHDSA_SHAKE_192S_PK_BYTES, SLHDSA_SHAKE_192S_SIG_BYTES,
+    X25519_KEY_BYTES, X25519MLKEM768_SERVER_SHARE_BYTES, compsig_keypair_from_seed64,
+    compsig_sign_deterministic, compsig_verify_with_oid, mldsa65_keygen_deterministic,
+    mldsa65_sign_deterministic, mlkem768_decapsulate, mlkem768_encapsulate_deterministic,
+    mlkem768_keygen_deterministic, sha3_256_digest, slhdsa_shake_192s_verify,
+    x25519_mlkem768_client_decap, x25519_mlkem768_client_keygen_deterministic, xwing_combine,
 };
 use std::env;
 

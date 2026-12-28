@@ -2,3 +2,4 @@
 name = "sn_base"
 version = "0.2.0"
 entry = "src/lib.sn"
+license = "Apache-2.0 WITH LLVM-exception"

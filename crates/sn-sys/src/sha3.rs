@@ -1,7 +1,7 @@
 //! Pure `#![no_std]`, zero-alloc FIPS 202 Keccak (`SHA3-256`, `SHA3-512`, `SHAKE256`)
 //! and `X-Wing` combiner (`ADR-0010`).
 
-use sn_base::{
+use crate::crypto::{
     XWING_COMBINER_INPUT_BYTES, XWING_CT_X_BYTES, XWING_LABEL, XWING_PK_X_BYTES, XWING_SS_M_BYTES,
     XWING_SS_X_BYTES, encode_xwing_combiner_input,
 };

@@ -3,7 +3,7 @@
 
 use core::hint::black_box;
 
-use sn_base::{
+use crate::crypto::{
     COMPSIG_M_PRIME_FIXED_BYTES, COMPSIG_MLDSA65_ED25519_LABEL, COMPSIG_RAND_BYTES, CryptoError,
     ct_eq_bytes, validate_compsig_oid,
 };
@@ -22,16 +22,16 @@ pub const MLDSA65_SEED_BYTES: usize = 32;
 pub const MLDSA65_RND_BYTES: usize = 32;
 
 /// FIPS 204 `ML-DSA-65` verification (public) key length in bytes.
-pub const MLDSA65_VK_BYTES: usize = sn_base::MLDSA65_VK_BYTES;
+pub const MLDSA65_VK_BYTES: usize = crate::crypto::MLDSA65_VK_BYTES;
 
 /// FIPS 204 `ML-DSA-65` signing (private) key length in bytes.
 pub const MLDSA65_SK_BYTES: usize = 4032;
 
 /// FIPS 204 `ML-DSA-65` signature length in bytes.
-pub const MLDSA65_SIG_BYTES: usize = sn_base::MLDSA65_SIG_BYTES;
+pub const MLDSA65_SIG_BYTES: usize = crate::crypto::MLDSA65_SIG_BYTES;
 
 /// FIPS 204 `ML-DSA-65` maximum context string length in bytes.
-pub const MLDSA65_MAX_CTX_BYTES: usize = sn_base::MLDSA65_MAX_CTX_BYTES;
+pub const MLDSA65_MAX_CTX_BYTES: usize = crate::crypto::MLDSA65_MAX_CTX_BYTES;
 
 /// Compact `McuStaticVault` seed length expanded into a 64-byte `COMPSIG` keypair seed.
 pub const COMPSIG_SEED32_BYTES: usize = 32;
@@ -43,13 +43,13 @@ pub const COMPSIG_KEYGEN_SEED_BYTES: usize = MLDSA65_SEED_BYTES + ED25519_SEED_B
 pub const COMPSIG_SIGN_RAND_BYTES: usize = COMPSIG_RAND_BYTES + MLDSA65_RND_BYTES;
 
 /// Full hybrid `COMPSIG` verification (public) key length (`1952 + 32 = 1984 B`).
-pub const COMPSIG_VK_BYTES: usize = sn_base::COMPSIG_VK_BYTES;
+pub const COMPSIG_VK_BYTES: usize = crate::crypto::COMPSIG_VK_BYTES;
 
 /// Full hybrid `COMPSIG` signing (private) key length (`4032 + 32 = 4064 B`).
 pub const COMPSIG_SK_BYTES: usize = MLDSA65_SK_BYTES + ED25519_SEED_BYTES;
 
 /// Full hybrid `COMPSIG` signature length (`r` 32 B + `ML-DSA-65` 3309 B + `Ed25519` 64 B).
-pub const COMPSIG_SIG_BYTES: usize = sn_base::COMPSIG_SIG_BYTES;
+pub const COMPSIG_SIG_BYTES: usize = crate::crypto::COMPSIG_SIG_BYTES;
 
 // FIPS 204 Table 1 / Table 2 parameters for ML-DSA-65.
 const N: usize = 256;

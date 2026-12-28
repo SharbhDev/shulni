@@ -9,10 +9,6 @@ version = "0.0.1"
 [[package]]
 name = "sn-bridge"
 version = "0.0.1"
-dependencies = [
- "sn-base",
- "srx-sn",
-]
 
 [[package]]
 name = "sn-lsp"
@@ -31,9 +27,6 @@ dependencies = [
 [[package]]
 name = "sn-sys"
 version = "0.0.1"
-dependencies = [
- "sn-base",
-]
 
 [[package]]
 name = "srx-sn"

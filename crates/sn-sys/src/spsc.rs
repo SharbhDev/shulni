@@ -1,4 +1,6 @@
 //! Bounded `#![no_std]` FIFO SPSC ring buffer for `RP2350` dual-core messaging (`G11`).
+//!
+//! Frozen under `ADR-0009`: non-crypto control-plane features stay in `stdlib/sn-sys`.
 
 use core::fmt;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
