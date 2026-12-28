@@ -213,7 +213,7 @@ mod tests {
     {
         assert_eq!(
             safe_cli_path_arg(Path::new("-flag.toml"))?,
-            OsString::from("./-flag.toml")
+            Path::new(".").join("-flag.toml").into_os_string()
         );
         assert_eq!(
             safe_cli_path_arg(Path::new("dir/sn.toml"))?,
