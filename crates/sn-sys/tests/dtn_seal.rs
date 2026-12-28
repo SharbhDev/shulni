@@ -1240,3 +1240,44 @@ fn sn_dtn_evict_expired_negative_clock_and_signed_tombstone_wire_fail_closed()
     assert_eq!(ring.insert(slot, now), Ok(false));
     Ok(())
 }
+
+#[test]
+fn sn_dtn_beacon_wire_emit_verify_and_epoch_rotation() -> Result<(), CryptoError> {
+    use sn_sys::{SN_DTN_BEACON_WIRE_BYTES, SnDtnDiscoveryEpoch};
+
+    let mut state: SnDtnDiscoveryEpoch<4> = SnDtnDiscoveryEpoch::try_new([0x61u8; 32])?;
+    let mut wire = [0u8; SN_DTN_BEACON_WIRE_BYTES];
+    assert_eq!(
+        state.emit_beacon_wire_into(77, &mut wire[..SN_DTN_BEACON_WIRE_BYTES - 1]),
+        Err(CryptoError::BufferTooSmall)
+    );
+    assert_eq!(
+        state.emit_beacon_wire_into(77, &mut wire),
+        Ok(SN_DTN_BEACON_WIRE_BYTES)
+    );
+    assert!(state.verify_beacon_wire(&wire));
+
+    assert!(!state.verify_beacon_wire(&wire[..SN_DTN_BEACON_WIRE_BYTES - 1]));
+    let mut trailing = [0u8; SN_DTN_BEACON_WIRE_BYTES + 1];
+    trailing[..SN_DTN_BEACON_WIRE_BYTES].copy_from_slice(&wire);
+    assert!(!state.verify_beacon_wire(&trailing));
+    let mut bad_ver = wire;
+    bad_ver[0] = bad_ver[0].wrapping_add(1);
+    assert!(!state.verify_beacon_wire(&bad_ver));
+    let mut bad_tag = wire;
+    bad_tag[SN_DTN_BEACON_WIRE_BYTES - 1] ^= 0x01;
+    assert!(!state.verify_beacon_wire(&bad_tag));
+
+    assert_eq!(
+        state.rotate_on_revocation([0xBBu8; 32], [0x88u8; 32]),
+        Ok(2)
+    );
+    assert!(!state.verify_beacon_wire(&wire));
+    let mut wire_e2 = [0u8; SN_DTN_BEACON_WIRE_BYTES];
+    assert_eq!(
+        state.emit_beacon_wire_into(77, &mut wire_e2),
+        Ok(SN_DTN_BEACON_WIRE_BYTES)
+    );
+    assert!(state.verify_beacon_wire(&wire_e2));
+    Ok(())
+}

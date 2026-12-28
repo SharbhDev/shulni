@@ -1034,6 +1034,24 @@ impl<const MAX_REVOKED: usize> SnDtnDiscoveryEpoch<MAX_REVOKED> {
         ct_eq_bytes(&expected, &frame.tag)
     }
 
+    /// Emits and encodes a 33-byte `v1` rotating discovery beacon directly into `out`.
+    pub fn emit_beacon_wire_into(
+        &self,
+        time_slot: u64,
+        out: &mut [u8],
+    ) -> Result<usize, CryptoError> {
+        self.emit_beacon(time_slot).encode_into(out)
+    }
+
+    /// Decodes a 33-byte `v1` beacon wire frame and verifies it in constant time against the active epoch.
+    #[must_use]
+    pub fn verify_beacon_wire(&self, raw: &[u8]) -> bool {
+        match SnDtnBeaconFrame::decode_from(raw) {
+            Ok(frame) => self.verify_beacon(&frame),
+            Err(_) => false,
+        }
+    }
+
     /// Rotates `K_disc` forward on revocation so prior-epoch beacons fail immediately.
     pub fn rotate_on_revocation(
         &mut self,
