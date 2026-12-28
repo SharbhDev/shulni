@@ -1621,7 +1621,7 @@ impl LspServer {
                         Some(req_id) => vec![error_response(
                             req_id,
                             -32602,
-                            &format!("Unknown command: {other}"),
+                            &format!("Unknown command: {}", sanitize_error_token(other)),
                         )],
                         None => Vec::new(),
                     },
@@ -1976,31 +1976,10 @@ impl LspServer {
                                             if resp.get("ok").and_then(Json::as_bool)
                                                 == Some(true) =>
                                         {
-                                            let linked =
-                                                resp.get("payload").and_then(|p| p.get("linked"));
-                                            let Some(ranges_arr) = linked
-                                                .and_then(|l| l.get("ranges"))
-                                                .and_then(Json::as_array)
-                                            else {
-                                                return reply_ok(id, Json::Null);
-                                            };
-                                            let ranges: Vec<Json> = ranges_arr
-                                                .iter()
-                                                .take(MAX_WORKER_LINKED_RANGES)
-                                                .filter_map(worker_span_to_lsp_range)
-                                                .collect();
-                                            if ranges.is_empty() {
-                                                Some(Json::Null)
-                                            } else {
-                                                let pat = linked
-                                                    .and_then(|l| l.get("word_pattern"))
-                                                    .and_then(Json::as_str)
-                                                    .unwrap_or("[A-Za-z_][A-Za-z0-9_]*");
-                                                Some(Json::obj([
-                                                    ("ranges", Json::Array(ranges)),
-                                                    ("wordPattern", Json::s(pat)),
-                                                ]))
-                                            }
+                                            Some(
+                                                worker_linked_editing_to_lsp(&resp)
+                                                    .unwrap_or(Json::Null),
+                                            )
                                         }
                                         _ => None,
                                     }
@@ -2908,7 +2887,10 @@ impl LspServer {
                                     vec![error_response(
                                         req_id,
                                         -32602,
-                                        &format!("invalid Shulni identifier: {name}"),
+                                        &format!(
+                                            "invalid Shulni identifier: {}",
+                                            sanitize_error_token(name)
+                                        ),
                                     )]
                                 })
                                 .unwrap_or_default();
@@ -3135,6 +3117,9 @@ const MAX_WORKER_DIAGNOSTICS: usize = 512;
 const MAX_WORKER_ITEMS: usize = 512;
 const MAX_WORKER_LINKED_RANGES: usize = 64;
 const MAX_WORKER_SELECTION_DEPTH: usize = 64;
+const MAX_WORKER_RENAME_IDENT_BYTES: usize = 256;
+const MAX_WORKER_WORD_PATTERN_BYTES: usize = 256;
+const MAX_LSP_ERROR_TOKEN_BYTES: usize = 128;
 
 const WORKER_RESERVED_IDENTIFIERS: &[&str] = &[
     "pub",
@@ -3195,6 +3180,9 @@ const WORKER_RESERVED_IDENTIFIERS: &[&str] = &[
 ];
 
 fn is_valid_worker_rename_ident(name: &str) -> bool {
+    if name.len() > MAX_WORKER_RENAME_IDENT_BYTES {
+        return false;
+    }
     let mut bytes = name.bytes();
     let Some(first) = bytes.next() else {
         return false;
@@ -3211,6 +3199,50 @@ fn is_valid_worker_rename_ident(name: &str) -> bool {
 fn sanitize_worker_text(raw: &str) -> String {
     let cleaned = crate::scrub::strip_terminal_escapes(raw);
     crate::scrub::scrub_secret_text(&cleaned)
+}
+
+fn sanitize_error_token(raw: &str) -> String {
+    const MAX_SCAN_BYTES: usize = 4_096;
+    let mut scan_end = raw.len().min(MAX_SCAN_BYTES);
+    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
+        scan_end -= 1;
+    }
+    let scrubbed = sanitize_worker_text(&raw[..scan_end]);
+    let cleaned: String = scrubbed
+        .chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect();
+    let mut end = cleaned.len().min(MAX_LSP_ERROR_TOKEN_BYTES);
+    while end > 0 && !cleaned.is_char_boundary(end) {
+        end -= 1;
+    }
+    cleaned[..end].to_owned()
+}
+
+fn worker_linked_editing_to_lsp(envelope: &Json) -> Option<Json> {
+    const DEFAULT_WORD_PATTERN: &str = "[A-Za-z_][A-Za-z0-9_]*";
+    let linked = envelope.get("payload").and_then(|p| p.get("linked"))?;
+    let ranges_arr = linked.get("ranges").and_then(Json::as_array)?;
+    let ranges: Vec<Json> = ranges_arr
+        .iter()
+        .take(MAX_WORKER_LINKED_RANGES)
+        .filter_map(worker_span_to_lsp_range)
+        .collect();
+    if ranges.is_empty() {
+        return None;
+    }
+    let pat = linked
+        .get("word_pattern")
+        .and_then(Json::as_str)
+        .map(sanitize_worker_text)
+        .filter(|s| {
+            !s.is_empty() && s.len() <= MAX_WORKER_WORD_PATTERN_BYTES && !s.contains(['\n', '\t'])
+        })
+        .unwrap_or_else(|| DEFAULT_WORD_PATTERN.to_owned());
+    Some(Json::obj([
+        ("ranges", Json::Array(ranges)),
+        ("wordPattern", Json::s(pat)),
+    ]))
 }
 
 fn worker_span_to_lsp_range(entry: &Json) -> Option<Json> {
@@ -4119,5 +4151,123 @@ mod tests {
         assert!(!t0.contains("wq_canary_1"));
         assert!(!t0.contains('\x1b'));
         assert!(!t0.contains('\u{202E}'));
+    }
+
+    #[test]
+    fn rename_command_errors_and_linked_editing_pattern_are_bounded_and_scrubbed() {
+        assert!(super::is_valid_worker_rename_ident(
+            &"a".repeat(super::MAX_WORKER_RENAME_IDENT_BYTES)
+        ));
+        assert!(!super::is_valid_worker_rename_ident(
+            &"a".repeat(super::MAX_WORKER_RENAME_IDENT_BYTES + 1)
+        ));
+
+        let mut srv = LspServer::default();
+        let dirty_ident_json = crate::json::to_json_string(&Json::s(format!(
+            "bad_\u{202E}SRX-PQC-\x1b[31mSK1:rename_canary_1_{}",
+            "z".repeat(300)
+        )));
+        let rename_req = format!(
+            r#"{{"jsonrpc":"2.0","id":10,"method":"textDocument/rename","params":{{"textDocument":{{"uri":"file:///a.sn"}},"position":{{"line":0,"character":0}},"newName":{dirty_ident_json}}}}}"#
+        );
+        let rename_out = srv.handle_message(&rename_req);
+        let rename_err = rename_out
+            .first()
+            .and_then(|s| crate::json::parse_json(s).ok())
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(Json::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        assert!(rename_err.contains("[REDACTED:K-INV-12]"), "{rename_err}");
+        assert!(!rename_err.contains("rename_canary_1"), "{rename_err}");
+        assert!(!rename_err.contains('\x1b'));
+        assert!(!rename_err.contains('\u{202E}'));
+        assert!(rename_err.len() <= 200, "{rename_err}");
+
+        let cmd_json =
+            crate::json::to_json_string(&Json::s("bad.\x1b[31mSRX-PQC-SK1:cmd_canary_2"));
+        let cmd_req = format!(
+            r#"{{"jsonrpc":"2.0","id":11,"method":"workspace/executeCommand","params":{{"command":{cmd_json}}}}}"#
+        );
+        let cmd_out = srv.handle_message(&cmd_req);
+        let cmd_err = cmd_out
+            .first()
+            .and_then(|s| crate::json::parse_json(s).ok())
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(Json::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        assert!(cmd_err.contains("[REDACTED:K-INV-12]"), "{cmd_err}");
+        assert!(!cmd_err.contains("cmd_canary_2"), "{cmd_err}");
+        assert!(!cmd_err.contains('\x1b'));
+
+        let ranges: Vec<Json> = (0..100)
+            .map(|i| {
+                Json::obj([
+                    ("line", Json::Number(i + 1)),
+                    ("col", Json::Number(1)),
+                    ("end_col", Json::Number(3)),
+                ])
+            })
+            .collect();
+        let dirty_env = Json::obj([(
+            "payload",
+            Json::obj([(
+                "linked",
+                Json::obj([
+                    ("ranges", Json::Array(ranges.clone())),
+                    (
+                        "word_pattern",
+                        Json::s("SRX-PQC-\x1b[31mSK1:pat_canary_3\u{202E}"),
+                    ),
+                ]),
+            )]),
+        )]);
+        let mapped = super::worker_linked_editing_to_lsp(&dirty_env);
+        assert_eq!(
+            mapped
+                .as_ref()
+                .and_then(|v| v.get("ranges"))
+                .and_then(Json::as_array)
+                .map(<[_]>::len),
+            Some(super::MAX_WORKER_LINKED_RANGES)
+        );
+        let pat = mapped
+            .as_ref()
+            .and_then(|v| v.get("wordPattern"))
+            .and_then(Json::as_str)
+            .unwrap_or("");
+        assert!(pat.contains("[REDACTED:K-INV-12]"), "{pat}");
+        assert!(!pat.contains("pat_canary_3"));
+        assert!(!pat.contains('\x1b'));
+        assert!(!pat.contains('\u{202E}'));
+
+        let huge_env = Json::obj([(
+            "payload",
+            Json::obj([(
+                "linked",
+                Json::obj([
+                    ("ranges", Json::Array(ranges)),
+                    (
+                        "word_pattern",
+                        Json::s("x".repeat(super::MAX_WORKER_WORD_PATTERN_BYTES + 1)),
+                    ),
+                ]),
+            )]),
+        )]);
+        let mapped_huge = super::worker_linked_editing_to_lsp(&huge_env);
+        assert_eq!(
+            mapped_huge
+                .as_ref()
+                .and_then(|v| v.get("wordPattern"))
+                .and_then(Json::as_str),
+            Some("[A-Za-z_][A-Za-z0-9_]*")
+        );
     }
 }
