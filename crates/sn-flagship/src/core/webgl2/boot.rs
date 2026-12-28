@@ -32,7 +32,10 @@ const hasL=!!gl.getExtension("OES_texture_float_linear");
 const useRgbm=(hasF&&hasL)?0:1;
 let ex=null,mem=null,act=0,opt=matchMedia("(prefers-reduced-motion:reduce)").matches?{OPT_REDUCED_MOTION}:0;
 let muted=false,ac=null,nBuf=null,raf=0,last=0,lost=false,running=false,starting=false,bakeMs=0,dprCap=Math.min(devicePixelRatio||1,1.75),shSz=1024;
-addEventListener("keydown",e=>{{if((starting||running)&&!(D.activeElement&&/INPUT|TEXTAREA|SELECT/.test(D.activeElement.tagName))&&(e.code==="Space"||e.key===" "||e.key==="ArrowUp"||e.key==="ArrowDown"||e.key==="ArrowLeft"||e.key==="ArrowRight"))e.preventDefault();}},{{capture:true}});
+const noScr=e=>{{if((starting||running)&&!(D.activeElement&&/INPUT|TEXTAREA|SELECT/.test(D.activeElement.tagName))&&(e.code==="Space"||e.key===" "||e.key==="Spacebar"||e.key==="ArrowUp"||e.key==="ArrowDown"||e.key==="ArrowLeft"||e.key==="ArrowRight")){{e.preventDefault();if(e.type==="keypress")e.stopPropagation();}}}};
+addEventListener("keydown",noScr,{{capture:true,passive:false}});
+addEventListener("keypress",noScr,{{capture:true,passive:false}});
+addEventListener("keyup",noScr,{{capture:true,passive:false}});
 let fSamples=[],selCell=null,dragStart=null,shareLine="",lastPtr=[0,0],cellSwap=[0,0,0,0],stageReq=0,padPrev=0,keysHeld=0;
 let progs=[],meshes=[],instBuf=null,fboSh=null,texSh=null,fboSc=null,texSc=null,depSc=null,fboCp=null,texCp=null,fboB0=null,texB0=null,fboB1=null,texB1=null;
 let texA=null,texN=null,texE=null,fullW=960,fullH=540,vA=0;
@@ -325,8 +328,8 @@ function bindInput(){{
     else if((gid===6||gid===7)&&(sp||k==="enter"))keysHeld&=~{IN_SWAP};
     else if((gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===12||gid===13||gid===15)&&(k==="arrowdown"||k==="s"))keysHeld&=~{IN_ROLL};
   }};
-  addEventListener("keydown",kb,{{capture:true}});
-  addEventListener("keyup",ku);
+  addEventListener("keydown",kb,{{capture:true,passive:false}});
+  addEventListener("keyup",ku,{{capture:true,passive:false}});
   addEventListener("blur",()=>{{keysHeld=0;}});
   cv.addEventListener("pointermove",e=>{{
     if(gid===3){{const r=cv.getBoundingClientRect();lastPtr=[((e.clientX-r.left)/Math.max(1,r.width))*2-1,1];}}
@@ -379,7 +382,7 @@ async function start(){{
   ex=mod.instance.exports;mem=ex.memory;fit();
   const day=Math.floor(Date.now()/86400000);
   if(ex.flagship_init(gid,day,fullW,fullH,opt)!==0)throw new Error("init failed");
-  bindInput();running=true;starting=false;last=0;raf=requestAnimationFrame(stepFrame);
+  bindInput();running=true;starting=false;cv.focus({{preventScroll:true}});last=0;raf=requestAnimationFrame(stepFrame);
 }}
 const btn=$("fs-start");if(btn)btn.addEventListener("click",()=>{{btn.classList.add("fs-hidden");btn.blur();cv.focus({{preventScroll:true}});starting=true;start().catch(()=>{{starting=false;const s=$("fs-status");if(s)s.textContent="Failed to initialize engine.";}});}});
 }})();
@@ -400,7 +403,7 @@ mod tests {
         assert!(js.contains("if(!res.ok)throw new Error(\"wasm fetch failed\");"));
         assert!(js.contains("cv.tabIndex=0;"));
         assert!(js.contains("e.code===\"Space\""));
-        assert!(js.contains("{capture:true}"));
+        assert!(js.contains("addEventListener(\"keypress\",noScr"));
         assert!(js.contains("if(!ptr||ptr+len>bl)return;"));
         assert!(js.contains("if(!ip||ip+64>mem.buffer.byteLength)return;"));
         assert!(js.contains("if(!need(384))return;"));

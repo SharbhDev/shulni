@@ -252,8 +252,9 @@ void main(){
     float vel=pow(1.0-max(dot(N,V),0.0),3.0)*0.12;
     base=base*wv*str+vec3(vel*0.55);
   }else if(pid==4){
-    float gr=sin(vW.x*18.0+sin(vW.z*3.2)*2.6+vW.y*12.0)*0.5+0.5;
-    base=mix(base*0.64,base*1.20,gr);
+    float gr=sin((vW.x*3.2+vW.z*3.2)+sin(vW.z*1.6-vW.x*1.6)*1.8)*0.5+0.5;
+    float fb=0.95+0.05*sin(vW.x*24.0+vW.z*24.0);
+    base=mix(base*0.82,base*1.12,gr)*fb;
   }else if(pid==5){
     float cf=0.82+0.18*sin((vW.x+vW.z)*44.0)*sin((vW.x-vW.z)*44.0);
     base*=cf;

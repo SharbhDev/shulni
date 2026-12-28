@@ -14,7 +14,7 @@ use core::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 const SEG_COUNT: usize = 72;
 const TRACK_HALF_W: f32 = 2.65;
-const CRAFT_HALF_W: f32 = 0.94;
+const CRAFT_HALF_W: f32 = 1.12;
 const MAX_LAPS: i32 = 3;
 const MAX_PARTICLES: usize = 64;
 const GATE_SEGS: [usize; 4] = [9, 27, 45, 63];
@@ -727,7 +727,7 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
 
         let visual_yaw = self.yaw + self.drift_yaw;
         let boost = self.boost_t > 0.0;
-        let car_s = 0.86_f32;
+        let car_s = 0.80_f32;
         let body_col = if boost {
             [1.0, 0.42, 0.14]
         } else {
@@ -768,17 +768,18 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
             if boost { 0.35 } else { 0.04 },
             MAT_LACQUER,
         );
-        frame.gem_trrs(
-            MeshId::CutDiamond,
+        frame.mat_trrs(
+            MeshId::BevelCube,
             [
-                self.x - sy * 0.08 * car_s,
-                0.56 * car_s + 0.12,
-                self.z - cy * 0.08 * car_s,
+                self.x - sy * 0.10 * car_s,
+                0.52 * car_s + 0.14,
+                self.z - cy * 0.10 * car_s,
             ],
             [visual_yaw, pitch_ang, roll_ang],
-            [0.48 * car_s, 0.16 * car_s, 0.72 * car_s],
-            accent,
-            0.94,
+            [0.92 * car_s, 0.24 * car_s, 1.18 * car_s],
+            [0.04, 0.08, 0.14],
+            0.04,
+            MAT_LACQUER,
         );
         let spin_w = self.time_s * self.speed * 1.4;
         for (wx, wz) in [

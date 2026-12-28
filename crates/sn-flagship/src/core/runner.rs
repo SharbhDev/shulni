@@ -550,7 +550,11 @@ impl<W: WorldPack> RunnerGame<W> {
             );
             bone(
                 MeshId::BevelCube,
-                [lx, (ly - 0.50).max(0.08), lsw * 0.28 - 0.06],
+                [
+                    lx,
+                    (ly - 0.46).max(0.08),
+                    lsw * 0.28 - (lsw + 0.25).sin() * 0.18 - 0.04,
+                ],
                 [0.0; 3],
                 [0.20, 0.12, 0.34],
                 [0.10, 0.12, 0.16],
@@ -1085,13 +1089,22 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                             [0.18, 0.21, 0.25],
                             0.78,
                         ));
+                        frame.mat_trrs(
+                            MeshId::BevelCube,
+                            [x, 1.68, ob.z + 3.74],
+                            [0.0, -0.42, 0.0],
+                            [1.52, 0.42, 0.34],
+                            [0.04, 0.08, 0.14],
+                            0.04,
+                            MAT_LACQUER,
+                        );
                         for wx in [-1.03_f32, 1.03_f32] {
                             frame.mat_trs(
-                                MeshId::Rail,
-                                [x + wx, 1.65, ob.z],
-                                [0.22, 0.38, 0.84],
-                                [1.0, 0.88, 0.62],
-                                0.65,
+                                MeshId::BevelCube,
+                                [x + wx, 1.62, ob.z - 0.35],
+                                [0.08, 0.36, 5.8],
+                                [1.0, 0.88, 0.58],
+                                0.95,
                                 MAT_ENERGY,
                             );
                         }
