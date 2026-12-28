@@ -2275,7 +2275,7 @@ pub fn lower_and_check_with_config(
                                 &module.file,
                                 *span,
                                 &f.name,
-                                "Returning Secret<T> from a non-secret function is forbidden (SN-INV-01)."
+                                "Returning Secret<T> from a non-secret function is forbidden (SN-INV-01). Hint: return a non-secret value (e.g. 'Bool' from 'ct_eq(a, b)' or 'U64'/'Result') instead of returning 'Secret<T>'."
                                     .to_owned(),
                                 FixKind::PqcUnsafe,
                             ));
@@ -2322,7 +2322,7 @@ pub fn lower_and_check_with_config(
                             &module.file,
                             span_of_expr(e),
                             &f.name,
-                            "Returning Secret<T> from a non-secret function is forbidden (SN-INV-01)."
+                            "Returning Secret<T> from a non-secret function is forbidden (SN-INV-01). Hint: return a non-secret value (e.g. 'Bool' from 'ct_eq(a, b)' or 'U64'/'Result') instead of returning 'Secret<T>'."
                                 .to_owned(),
                             FixKind::PqcUnsafe,
                         ));
@@ -2460,11 +2460,24 @@ pub fn lower_and_check_with_config(
                 .map(Effect::as_str)
                 .collect::<Vec<_>>()
                 .join(", ");
-            let msg = if !body_has_yielding_call && !yield_effs.is_empty() {
-                format!(
-                    "Yielding function '{}' cannot accept borrow parameter(s) ({ref_list}) across Yield (SN-MEM-02, G12). Hint: body makes no yielding calls; remove '{yield_effs}' from '! {{ ... }}' (use '! {{}}'), or replace '&T'/'&mut T' on ({ref_list}) with owned values / Handle<T>.",
-                    f.name
+            let only_yielding = declared.to_vec().iter().all(|e| {
+                matches!(
+                    e,
+                    Effect::Io | Effect::Timer | Effect::Task | Effect::BlockFfi
                 )
+            });
+            let msg = if !body_has_yielding_call && !yield_effs.is_empty() {
+                if only_yielding {
+                    format!(
+                        "Yielding function '{}' cannot accept borrow parameter(s) ({ref_list}) across Yield (SN-MEM-02, G12). Hint: body makes no yielding calls; change '! {{{yield_effs}}}' to '! {{}}' (keep borrow helpers pure), or replace '&T'/'&mut T' on ({ref_list}) with owned values / Handle<T>.",
+                        f.name
+                    )
+                } else {
+                    format!(
+                        "Yielding function '{}' cannot accept borrow parameter(s) ({ref_list}) across Yield (SN-MEM-02, G12). Hint: body makes no yielding calls; remove '{yield_effs}' from '! {{ ... }}', or replace '&T'/'&mut T' on ({ref_list}) with owned values / Handle<T>.",
+                        f.name
+                    )
+                }
             } else {
                 format!(
                     "Yielding function '{}' cannot accept borrow parameter(s) ({ref_list}) across Yield (SN-MEM-02, G12). Hint: replace '&T'/'&mut T' on ({ref_list}) with owned values or Handle<T>, or move borrow work into a pure '! {{}}' helper.",
@@ -2812,7 +2825,7 @@ pub fn lower_and_check_with_config(
                 span,
                 &lead,
                 format!(
-                    "Effectful recursion is forbidden in SCC: {}.",
+                    "Effectful recursion is forbidden in SCC: {}. Hint: replace recursive calls in an effectful fn with a bounded 'for'/'while' loop or delegate the effect to a bodyless 'extern fn'.",
                     scc.join(", ")
                 ),
                 FixKind::SplitRequired,
@@ -2858,6 +2871,7 @@ pub fn lower_and_check_with_config(
         &consts,
         &externs,
         &ty_ctx,
+        &imports,
         &module.file,
         &mut errs,
     );
@@ -3568,7 +3582,7 @@ fn check_nested_stmts(
                             file,
                             *span,
                             fn_name,
-                            "Returning Secret<T> from a non-secret function is forbidden (SN-INV-01)."
+                            "Returning Secret<T> from a non-secret function is forbidden (SN-INV-01). Hint: return a non-secret value (e.g. 'Bool' from 'ct_eq(a, b)' or 'U64'/'Result') instead of returning 'Secret<T>'."
                                 .to_owned(),
                             FixKind::PqcUnsafe,
                         ));
@@ -6521,6 +6535,7 @@ struct NoTrapCtx<'a> {
     fn_name: &'a str,
     fn_ret_ty: &'a IrTy,
     ty_ctx: &'a IrTypeCtx,
+    imports: &'a BTreeSet<String>,
     no_trap_callees: &'a BTreeSet<String>,
     const_ints: &'a BTreeMap<String, (bool, i128)>,
     mutated_roots: BTreeSet<String>,
@@ -6960,15 +6975,20 @@ impl<'a> NoTrapCtx<'a> {
                         .values()
                         .any(|vs| vs.iter().any(|v| v == callee));
                 if !is_builtin {
-                    self.sites_checked += 1;
-                    if !self.no_trap_callees.contains(callee) {
-                        self.emit_violation(
-                            *span,
-                            format!(
-                                "Call to non-'@no_trap' function '{callee}' is forbidden inside '@no_trap' function '{}'. Hint: remove '@no_trap' from '{}' or mark '{callee}' with '@no_trap' (use '@trusted_extern @no_trap' if extern).",
-                                self.fn_name, self.fn_name
-                            ),
-                        );
+                    let root = callee.split("::").next().unwrap_or(callee);
+                    let is_declared_or_imported =
+                        self.ty_ctx.fn_sigs.contains_key(callee) || self.imports.contains(root);
+                    if is_declared_or_imported {
+                        self.sites_checked += 1;
+                        if !self.no_trap_callees.contains(callee) {
+                            self.emit_violation(
+                                *span,
+                                format!(
+                                    "Call to non-'@no_trap' function '{callee}' is forbidden inside '@no_trap' function '{}'. Hint: remove '@no_trap' from '{}' or mark '{callee}' with '@no_trap' (use '@trusted_extern @no_trap' if extern).",
+                                    self.fn_name, self.fn_name
+                                ),
+                            );
+                        }
                     }
                 }
             }
@@ -7232,6 +7252,7 @@ fn check_no_trap_module(
     consts: &[ConstIr],
     externs: &[ExternIr],
     ty_ctx: &IrTypeCtx,
+    imports: &BTreeSet<String>,
     file: &str,
     errs: &mut Vec<Diagnostic>,
 ) -> usize {
@@ -7281,6 +7302,7 @@ fn check_no_trap_module(
             fn_name: &f.name,
             fn_ret_ty: &f.ret_ty,
             ty_ctx,
+            imports,
             no_trap_callees: &no_trap_callees,
             const_ints: &const_ints,
             mutated_roots,

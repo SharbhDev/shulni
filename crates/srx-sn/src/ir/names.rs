@@ -208,7 +208,22 @@ impl NameCheck<'_> {
                     } else {
                         match crate::guide::suggest_unknown_ident_hint(name) {
                             Some(hint) => format!("Unknown identifier '{name}'. {hint}"),
-                            None => format!("Unknown identifier '{name}'."),
+                            None if name.contains("::") => format!(
+                                "Unknown identifier '{name}'. Hint: declare the enum/type locally or import it with 'use ...' at top level."
+                            ),
+                            None if name.len() >= 2
+                                && name.bytes().all(|b| {
+                                    b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'
+                                })
+                                && name.bytes().any(|b| b.is_ascii_uppercase()) =>
+                            {
+                                format!(
+                                    "Unknown identifier '{name}'. Hint: declare 'const {name}: U32 = ...' at top level or define a local enum."
+                                )
+                            }
+                            None => format!(
+                                "Unknown identifier '{name}'. Hint: declare '{name}' with 'let {name} = ...' or pass it as a function parameter."
+                            ),
                         }
                     };
                     self.unknown(crate::catalog::DIAG_IR_UNKNOWN_IDENT, *span, msg);

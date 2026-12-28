@@ -9100,7 +9100,7 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
     check_hint(
         "sn_mem_02",
         "pub fn f(x: &U32) -> U32 ! {Io} { x }\n",
-        "body makes no yielding calls; remove 'Io' from '! { ... }' (use '! {}')",
+        "body makes no yielding calls; change '! {Io}' to '! {}' (keep borrow helpers pure)",
     );
     check_hint(
         "sn_mem_02_with_yielding_call",
@@ -9456,6 +9456,92 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "no_trap_extern_reminder_hint",
         "extern fn ext_io() -> U32 ! {Io}\n@no_trap pub fn f() -> U32 ! {Io} { ext_io() }\n",
         "use '@trusted_extern @no_trap' if extern",
+    );
+    check_hint(
+        "inline_qualified_stdlib_fn_hint",
+        "pub fn f() -> U32 ! {} { let _e = sn_sys::entropy::entropy_new(0)\n 0 }\n",
+        "add 'use sn_sys::entropy::entropy_new' at top level and call 'entropy_new' (signature: entropy_new(SiliconStepping) -> EntropyHealth)",
+    );
+    check_hint(
+        "inline_qualified_stdlib_ident_hint",
+        "pub fn f() -> U32 ! {} { let _e = sn_base::slice::SliceError\n 0 }\n",
+        "move 'use sn_base::slice::SliceError' to top level",
+    );
+    check_hint(
+        "inline_use_call_hint",
+        "pub fn f() -> U32 ! {} { use(0)\n 0 }\n",
+        "'use' imports must appear at top level",
+    );
+    for (callee, expected) in [
+        ("FrameArena256::new", "arena_new"),
+        ("SlabPool16::new", "slab_new"),
+        ("SpscRing16::new", "spsc_new"),
+        ("CoreReactor16::new", "reactor_new"),
+        ("BlockFfiPools::new", "block_pools_new"),
+        ("EntropyHealth::new", "entropy_new"),
+    ] {
+        assert!(
+            srx_sn::guide::suggest_unknown_fn_hint(callee).is_some_and(|h| h.contains(expected)),
+            "expected '{expected}' hint for '{callee}'"
+        );
+    }
+    check_hint(
+        "sn_mem_02_mixed_effects",
+        "pub fn f(x: &U32) -> U32 ! {Io, Alloc} { x }\n",
+        "remove 'Io' from '! { ... }'",
+    );
+    let undeclared_errs = check_source(
+        "no_trap_undeclared.sn",
+        "@no_trap pub fn f() -> U32 ! {} { missing_fn() }\n",
+    )
+    .err()
+    .unwrap_or_default();
+    assert!(
+        undeclared_errs.iter().any(|d| d.code == "IR_UNKNOWN_FN"),
+        "expected IR_UNKNOWN_FN for missing_fn: {undeclared_errs:?}"
+    );
+    assert!(
+        !undeclared_errs
+            .iter()
+            .any(|d| d.code == "SN_NO_TRAP_VIOLATION"),
+        "did not expect SN_NO_TRAP_VIOLATION for undeclared missing_fn: {undeclared_errs:?}"
+    );
+    let imported_errs = check_source(
+        "no_trap_imported.sn",
+        "use ext::foo\n@no_trap pub fn f() -> U32 ! {} { foo() }\n",
+    )
+    .err()
+    .unwrap_or_default();
+    assert!(
+        imported_errs
+            .iter()
+            .any(|d| d.code == "SN_NO_TRAP_VIOLATION"),
+        "expected SN_NO_TRAP_VIOLATION for use-imported foo: {imported_errs:?}"
+    );
+    check_hint(
+        "sn_inv_01_return_hint",
+        "pub fn f(s: Secret<Bytes>) -> U64 ! {} { s }\n",
+        "return a non-secret value",
+    );
+    check_hint(
+        "sn_ir_02_effectful_rec_hint",
+        "pub fn f(n: U32) -> U32 ! {Io} { if n == 0 { 0 } else { f(n - 1) } }\n",
+        "bounded 'for'/'while' loop",
+    );
+    check_hint(
+        "unknown_all_caps_ident_hint",
+        "pub fn f() -> U32 ! {} { DRM_FORMAT_C8 }\n",
+        "declare 'const DRM_FORMAT_C8: U32 = ...' at top level",
+    );
+    check_hint(
+        "unknown_qualified_ident_hint",
+        "pub fn f() -> U32 ! {} { ExitCode::StaleHandle }\n",
+        "declare the enum/type locally",
+    );
+    check_hint(
+        "unknown_lower_ident_hint",
+        "pub fn f() -> U32 ! {} { nonce }\n",
+        "declare 'nonce' with 'let nonce = ...'",
     );
     Ok(())
 }

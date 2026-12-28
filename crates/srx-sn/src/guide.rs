@@ -1331,6 +1331,18 @@ pub fn suggest_unknown_ident_hint(name: &str) -> Option<String> {
                         .to_owned(),
                 );
             }
+            if name.starts_with("sn_base::") || name.starts_with("sn_sys::") {
+                let tail = name.rsplit("::").next().unwrap_or(name);
+                if let Some(path) = suggest_stdlib_import(tail) {
+                    return Some(format!(
+                        "Hint: move 'use {path}' to top level and reference '{tail}' unqualified."
+                    ));
+                }
+                return Some(
+                    "Hint: move 'use sn_base::...' / 'use sn_sys::...' declarations to top level before any 'fn'."
+                        .to_owned(),
+                );
+            }
             let root = name.split("::").next().unwrap_or(name);
             if is_effect_symbol(root) {
                 return Some(format!(
@@ -1832,6 +1844,23 @@ pub fn suggest_stdlib_fn_sig(item: &str) -> Option<&'static str> {
 
 /// Returns an actionable hint for a call to an unknown function or path.
 pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
+    if callee.starts_with("sn_base::") || callee.starts_with("sn_sys::") {
+        let tail = callee.rsplit("::").next().unwrap_or(callee);
+        if let Some(path) = suggest_stdlib_import(tail) {
+            if let Some(sig) = suggest_stdlib_fn_sig(tail) {
+                return Some(format!(
+                    "Hint: Shulni does not support inline qualified stdlib calls; add 'use {path}' at top level and call '{tail}' (signature: {sig})."
+                ));
+            }
+            return Some(format!(
+                "Hint: Shulni does not support inline qualified stdlib calls; add 'use {path}' at top level and use '{tail}'."
+            ));
+        }
+        return Some(
+            "Hint: Shulni does not support inline qualified stdlib calls; import a valid item at top level with 'use sn_base::...' or 'use sn_sys::...' and call it unqualified."
+                .to_owned(),
+        );
+    }
     if let Some(path) = suggest_stdlib_import(callee) {
         if let Some(sig) = suggest_stdlib_fn_sig(callee) {
             return Some(format!("Hint: add 'use {path}' (signature: {sig})."));
@@ -1867,6 +1896,10 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
         ),
         "requires" | "ensures" => Some(
             "Hint: 'requires'/'ensures' are contract clauses placed after '! { ... }' and before '{ body }', not function calls."
+                .to_owned(),
+        ),
+        "use" => Some(
+            "Hint: 'use' imports must appear at top level before any 'fn', not inside a function body."
                 .to_owned(),
         ),
         _ => {
@@ -1953,6 +1986,42 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
             if callee.starts_with("PqcEnvelopeHeader::") {
                 return Some(
                     "Hint: 'PqcEnvelopeHeader' is a struct with no associated methods; use free functions like 'sn_base::crypto::envelope_header_validate' or 'envelope_header_new'."
+                        .to_owned(),
+                );
+            }
+            if callee.starts_with("FrameArena256::") {
+                return Some(
+                    "Hint: 'FrameArena256' has no associated methods; add 'use sn_base::slice::arena_new' and call 'arena_new(1)' (signature: arena_new(U32) -> FrameArena256)."
+                        .to_owned(),
+                );
+            }
+            if callee.starts_with("SlabPool16::") {
+                return Some(
+                    "Hint: 'SlabPool16' has no associated methods; add 'use sn_base::lease::slab_new' and call 'slab_new(1)' (signature: slab_new(U32) -> SlabPool16)."
+                        .to_owned(),
+                );
+            }
+            if callee.starts_with("SpscRing16::") {
+                return Some(
+                    "Hint: 'SpscRing16' has no associated methods; add 'use sn_sys::spsc::spsc_new' and call 'spsc_new()' (signature: spsc_new() -> SpscRing16)."
+                        .to_owned(),
+                );
+            }
+            if callee.starts_with("CoreReactor16::") {
+                return Some(
+                    "Hint: 'CoreReactor16' has no associated methods; add 'use sn_sys::reactor::reactor_new' and call 'reactor_new(cap, mode)' (signature: reactor_new(U32, IdleWaitMode) -> CoreReactor16)."
+                        .to_owned(),
+                );
+            }
+            if callee.starts_with("BlockFfiPools::") {
+                return Some(
+                    "Hint: 'BlockFfiPools' has no associated methods; add 'use sn_sys::reactor::block_pools_new' and call 'block_pools_new(n, f, d)' (signature: block_pools_new(U32, U32, U32) -> BlockFfiPools)."
+                        .to_owned(),
+                );
+            }
+            if callee.starts_with("EntropyHealth::") {
+                return Some(
+                    "Hint: 'EntropyHealth' has no associated methods; add 'use sn_sys::entropy::entropy_new' and call 'entropy_new(SiliconStepping::HostOs)' (signature: entropy_new(SiliconStepping) -> EntropyHealth)."
                         .to_owned(),
                 );
             }
