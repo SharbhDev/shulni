@@ -1,0 +1,5 @@
+### Fixed
+
+* Add shared `is_bidi_or_invisible` and `has_control_or_invisible` helpers in `crates/sn-site/src/lib.rs`, and call `reject_symlink_ancestors` before opening files in `read_regular_capped`.
+* Harden `crates/sn-site/src/compiler.rs` with `MAX_JSON_BYTES`, full RFC 8259 number parsing (`JsonVal::Number`), `char::decode_utf16` surrogate decoding, strict non-cached `SRX_SN_BIN` validation, leading-dash `./` path prefixing, safe `BrokenPipe` and kill/wait cleanup in `inspect_wave_stdin`, strict `"error"` field type checks, and ANSI/BiDi-safe error sanitization.
+* Harden `crates/sn-site/src/pages_deploy.rs` by reusing `crate::read_regular_capped`, checking symlinked ancestors, enforcing strict UTF-8 and control/invisible path checks, validating `branch` and `commit_hash`, replacing substring JSON scraping with structural `compiler::parse_json` helpers (`parse_cf_envelope`, `cf_result_str`, `cf_result_str_array`), and escaping DEL, C1, BiDi, and Unicode Tag characters in `json_escape_string`.

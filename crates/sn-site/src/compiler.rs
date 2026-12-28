@@ -3,13 +3,17 @@
 use crate::error::SiteError;
 use std::collections::BTreeMap;
 use std::env;
+use std::ffi::OsStr;
+use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
+const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
 const MAX_JSON_DEPTH: usize = 64;
 const MAX_JSON_NODES: usize = 250_000;
+const MAX_CLI_ERROR_BYTES: usize = 4096;
 
 /// Snapshot returned by `srx-sn guide --json`.
 #[derive(Debug, Clone)]
@@ -50,8 +54,116 @@ pub struct WaveInspectResult {
     pub effects_used: Vec<String>,
 }
 
+fn validate_env_bin(raw: &OsStr) -> Result<PathBuf, SiteError> {
+    if raw.is_empty() {
+        return Err(SiteError::CompilerError(
+            "SRX_SN_BIN must not be empty.".to_owned(),
+        ));
+    }
+    if let Some(s) = raw.to_str()
+        && (s.trim().is_empty() || crate::has_control_or_invisible(s))
+    {
+        return Err(SiteError::CompilerError(
+            "SRX_SN_BIN contains whitespace-only, control, or invisible characters.".to_owned(),
+        ));
+    }
+    let candidate = PathBuf::from(raw);
+    if !fs::metadata(&candidate).is_ok_and(|m| m.is_file()) {
+        return Err(SiteError::CompilerError(format!(
+            "SRX_SN_BIN path '{}' is not an existing file.",
+            candidate.display()
+        )));
+    }
+    Ok(candidate)
+}
+
+fn validate_cli_arg(val: &str, label: &str) -> Result<(), SiteError> {
+    if val.is_empty() || crate::has_control_or_invisible(val) {
+        return Err(SiteError::CompilerError(format!(
+            "CLI argument '{label}' is empty or contains disallowed characters."
+        )));
+    }
+    Ok(())
+}
+
+fn safe_rel_arg(rel_path: &str) -> Result<String, SiteError> {
+    validate_cli_arg(rel_path, "rel_path")?;
+    if Path::new(rel_path).is_relative() && rel_path.starts_with('-') {
+        Ok(format!("./{rel_path}"))
+    } else {
+        Ok(rel_path.to_owned())
+    }
+}
+
+/// Strips ANSI escapes, disallowed controls/invisible chars, and caps UTF-8 length.
+pub(crate) fn sanitize_error_text(raw: &str, max_bytes: usize) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    while let Some(&c) = chars.peek() {
+                        if ('\x20'..='\x3f').contains(&c) {
+                            let _ = chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    if let Some(&c) = chars.peek()
+                        && ('\x40'..='\x7e').contains(&c)
+                    {
+                        let _ = chars.next();
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if (ch.is_control() && ch != '\n' && ch != '\t') || crate::is_bidi_or_invisible(ch) {
+            continue;
+        }
+        cleaned.push(ch);
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.len() <= max_bytes {
+        return trimmed.to_owned();
+    }
+    let mut end = 0usize;
+    for (idx, ch) in trimmed.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    let mut out = trimmed[..end].to_owned();
+    out.push_str("...");
+    out
+}
+
 /// Resolves or builds the `srx-sn` CLI binary once per process.
 pub fn srx_sn_bin(repo_root: &Path) -> Result<PathBuf, SiteError> {
+    if let Some(env_bin) = env::var_os("SRX_SN_BIN") {
+        return validate_env_bin(&env_bin);
+    }
+
     static BIN: Mutex<Option<PathBuf>> = Mutex::new(None);
     let mut guard = BIN
         .lock()
@@ -61,13 +173,6 @@ pub fn srx_sn_bin(repo_root: &Path) -> Result<PathBuf, SiteError> {
     }
 
     let exe_name = format!("srx-sn{}", env::consts::EXE_SUFFIX);
-    if let Some(env_bin) = env::var_os("SRX_SN_BIN") {
-        let candidate = PathBuf::from(env_bin);
-        if candidate.is_file() {
-            *guard = Some(candidate.clone());
-            return Ok(candidate);
-        }
-    }
 
     if repo_root.join("crates/srx-sn/Cargo.toml").is_file() {
         let target_dir = env::var_os("CARGO_TARGET_DIR")
@@ -142,7 +247,7 @@ pub fn fetch_guide_json(repo_root: &Path) -> Result<GuideSnapshot, SiteError> {
         return Err(SiteError::CompilerError(format!(
             "srx-sn guide --json failed ({:?}): {}",
             out.status.code(),
-            String::from_utf8_lossy(&out.stderr).trim()
+            sanitize_error_text(&String::from_utf8_lossy(&out.stderr), MAX_CLI_ERROR_BYTES)
         )));
     }
     let stdout = String::from_utf8(out.stdout)
@@ -174,10 +279,12 @@ pub fn inspect_wave_file(
     stem: &str,
     rel_path: &str,
 ) -> Result<WaveInspectResult, SiteError> {
+    validate_cli_arg(stem, "stem")?;
+    let safe_path = safe_rel_arg(rel_path)?;
     let bin = srx_sn_bin(repo_root)?;
     let out = Command::new(&bin)
         .current_dir(repo_root)
-        .args(["inspect-wave", "--json", "--stem", stem, rel_path])
+        .args(["inspect-wave", "--json", "--stem", stem, &safe_path])
         .output()
         .map_err(|e| {
             SiteError::CompilerError(format!("Failed spawning srx-sn inspect-wave: {e}"))
@@ -192,6 +299,8 @@ pub fn inspect_wave_stdin(
     virtual_name: &str,
     src: &str,
 ) -> Result<WaveInspectResult, SiteError> {
+    validate_cli_arg(stem, "stem")?;
+    validate_cli_arg(virtual_name, "virtual_name")?;
     let bin = srx_sn_bin(repo_root)?;
     let mut child = Command::new(&bin)
         .args([
@@ -209,10 +318,16 @@ pub fn inspect_wave_stdin(
         .map_err(|e| {
             SiteError::CompilerError(format!("Failed spawning srx-sn inspect-wave: {e}"))
         })?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(src.as_bytes()).map_err(|e| {
-            SiteError::CompilerError(format!("Failed writing stdin to srx-sn inspect-wave: {e}"))
-        })?;
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(e) = stdin.write_all(src.as_bytes())
+        && e.kind() != ErrorKind::BrokenPipe
+    {
+        drop(stdin);
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(SiteError::CompilerError(format!(
+            "Failed writing stdin to srx-sn inspect-wave: {e}"
+        )));
     }
     let out = child.wait_with_output().map_err(|e| {
         SiteError::CompilerError(format!("Failed waiting on srx-sn inspect-wave: {e}"))
@@ -228,7 +343,7 @@ fn parse_wave_output(
     if !matches!(exit_code, Some(0 | 1)) {
         return Err(SiteError::CompilerError(format!(
             "srx-sn inspect-wave failed ({exit_code:?}): {}",
-            String::from_utf8_lossy(stderr_bytes).trim()
+            sanitize_error_text(&String::from_utf8_lossy(stderr_bytes), MAX_CLI_ERROR_BYTES)
         )));
     }
     let stdout = std::str::from_utf8(stdout_bytes).map_err(|e| {
@@ -247,13 +362,15 @@ fn parse_wave_output(
         let phase = get_str(obj, "phase")
             .map_err(SiteError::CompilerError)?
             .to_owned();
-        let error = obj
-            .get("error")
-            .and_then(|v| match v {
-                JsonVal::Str(s) => Some(s.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
+        let error = match obj.get("error") {
+            None | Some(JsonVal::Null) => String::new(),
+            Some(JsonVal::Str(s)) => s.clone(),
+            Some(_) => {
+                return Err(SiteError::CompilerError(
+                    "JSON field 'error' must be a string.".to_owned(),
+                ));
+            }
+        };
         let mut diagnostics = Vec::new();
         if let Some(arr) = obj.get("diagnostics") {
             for item in arr.as_array().map_err(SiteError::CompilerError)? {
@@ -344,6 +461,7 @@ pub enum JsonVal {
     Null,
     Bool(bool),
     Uint(u64),
+    Number(String),
     Str(String),
     Array(Vec<JsonVal>),
     Object(BTreeMap<String, JsonVal>),
@@ -405,8 +523,13 @@ struct JsonParser<'a> {
     nodes: usize,
 }
 
-/// Parses a bounded RFC 8259 JSON payload (non-negative integers, strings, arrays, objects).
+/// Parses a bounded RFC 8259 JSON payload.
 pub fn parse_json(input: &str) -> Result<JsonVal, String> {
+    if input.len() > MAX_JSON_BYTES {
+        return Err(format!(
+            "JSON exceeds maximum size ({MAX_JSON_BYTES} bytes)."
+        ));
+    }
     let mut parser = JsonParser {
         bytes: input.as_bytes(),
         pos: 0,
@@ -455,7 +578,7 @@ impl<'a> JsonParser<'a> {
             b't' => self.expect_literal(b"true", JsonVal::Bool(true)),
             b'f' => self.expect_literal(b"false", JsonVal::Bool(false)),
             b'n' => self.expect_literal(b"null", JsonVal::Null),
-            b'0'..=b'9' => self.parse_uint().map(JsonVal::Uint),
+            b'-' | b'0'..=b'9' => self.parse_number(),
             _ => Err(format!("Unexpected JSON byte 0x{b:02x} at {}.", self.pos)),
         }
     }
@@ -469,12 +592,20 @@ impl<'a> JsonParser<'a> {
         }
     }
 
-    fn parse_uint(&mut self) -> Result<u64, String> {
+    fn parse_number(&mut self) -> Result<JsonVal, String> {
         let start = self.pos;
+        let mut is_plain_uint = true;
+        if self.bytes.get(self.pos) == Some(&b'-') {
+            is_plain_uint = false;
+            self.pos += 1;
+        }
         let first = *self
             .bytes
             .get(self.pos)
             .ok_or_else(|| "Unexpected end of JSON number.".to_owned())?;
+        if !first.is_ascii_digit() {
+            return Err(format!("Invalid JSON number at offset {start}."));
+        }
         self.pos += 1;
         if first == b'0' {
             if matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
@@ -485,10 +616,36 @@ impl<'a> JsonParser<'a> {
                 self.pos += 1;
             }
         }
+        if self.bytes.get(self.pos) == Some(&b'.') {
+            is_plain_uint = false;
+            self.pos += 1;
+            if !matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                return Err("Expected digit after '.' in JSON number.".to_owned());
+            }
+            while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
+            is_plain_uint = false;
+            self.pos += 1;
+            if matches!(self.bytes.get(self.pos), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                return Err("Expected digit in JSON number exponent.".to_owned());
+            }
+            while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
         let s = std::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|_| "Invalid UTF-8 in JSON number.".to_owned())?;
-        s.parse::<u64>()
-            .map_err(|_| format!("Invalid unsigned integer '{s}' in JSON."))
+        if is_plain_uint && let Ok(n) = s.parse::<u64>() {
+            Ok(JsonVal::Uint(n))
+        } else {
+            Ok(JsonVal::Number(s.to_owned()))
+        }
     }
 
     fn parse_hex4(&mut self) -> Result<u16, String> {
@@ -542,10 +699,10 @@ impl<'a> JsonParser<'a> {
                             if !(0xDC00..=0xDFFF).contains(&low) {
                                 return Err("Invalid low surrogate in JSON string.".to_owned());
                             }
-                            let code = 0x10000
-                                + (((u32::from(unit) - 0xD800) << 10) | (u32::from(low) - 0xDC00));
-                            let ch = char::from_u32(code)
-                                .ok_or_else(|| "Invalid surrogate scalar value.".to_owned())?;
+                            let ch = char::decode_utf16([unit, low])
+                                .next()
+                                .ok_or_else(|| "Missing decoded UTF-16 scalar.".to_owned())?
+                                .map_err(|_| "Invalid surrogate scalar value.".to_owned())?;
                             out.push(ch);
                         } else if (0xDC00..=0xDFFF).contains(&unit) {
                             return Err("Unpaired low surrogate in JSON string.".to_owned());
@@ -675,5 +832,51 @@ mod tests {
         assert!(parse_json(r#"{"a":01}"#).is_err());
         assert!(parse_json(r#"{"a":"\ud83d"}"#).is_err());
         assert!(parse_json(r#"[] trailing"#).is_err());
+        assert!(parse_json(r#"1."#).is_err());
+        assert!(parse_json(r#"1e"#).is_err());
+        assert!(parse_json(r#"-01"#).is_err());
+    }
+
+    #[test]
+    fn parse_json_supports_rfc8259_negative_and_float_numbers() -> Result<(), String> {
+        let val = parse_json(r#"{"neg":-42,"f":3.25,"e":1.5e-2,"u":7}"#)?;
+        let obj = val.as_obj()?;
+        assert_eq!(obj.get("neg"), Some(&JsonVal::Number("-42".to_owned())));
+        assert_eq!(obj.get("f"), Some(&JsonVal::Number("3.25".to_owned())));
+        assert_eq!(obj.get("e"), Some(&JsonVal::Number("1.5e-2".to_owned())));
+        assert_eq!(obj.get("u"), Some(&JsonVal::Uint(7)));
+        Ok(())
+    }
+
+    #[test]
+    fn validate_env_bin_safe_rel_arg_and_sanitize_error_text() -> Result<(), SiteError> {
+        let dir =
+            std::env::temp_dir().join(format!("sn-site-compiler-test-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let fake_bin = dir.join("srx-sn-fake");
+        fs::write(&fake_bin, b"stub")?;
+        assert_eq!(validate_env_bin(fake_bin.as_os_str())?, fake_bin);
+        assert!(validate_env_bin(OsStr::new("")).is_err());
+        assert!(validate_env_bin(OsStr::new("   ")).is_err());
+        assert!(validate_env_bin(OsStr::new("bad\u{202E}bin")).is_err());
+        assert!(validate_env_bin(OsStr::new("/no/such/srx-sn-site")).is_err());
+        assert!(validate_env_bin(dir.as_os_str()).is_err());
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(safe_rel_arg("-flag.sn")?, "./-flag.sn");
+        assert_eq!(safe_rel_arg("dir/a.sn")?, "dir/a.sn");
+        assert!(safe_rel_arg("bad\x1b.sn").is_err());
+        assert!(safe_rel_arg("bad\u{200B}.sn").is_err());
+
+        let dirty = "\x1b[31merr\x1b]0;osc\x07\x1bPignored\x1b\\ \u{202E}\u{E0001}ok";
+        assert_eq!(sanitize_error_text(dirty, 4096), "err ok");
+        assert_eq!(
+            sanitize_error_text("a\u{00E9}\u{00E9}\u{00E9}", 4),
+            "a\u{00E9}..."
+        );
+
+        let bad_err = r#"{"schema_version":1,"ok":false,"phase":"parse","error":123}"#;
+        assert!(parse_wave_output(Some(1), bad_err.as_bytes(), b"").is_err());
+        Ok(())
     }
 }

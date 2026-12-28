@@ -1,3 +1,4 @@
+use crate::compiler::{JsonVal, parse_json, sanitize_error_text};
 use crate::error::SiteError;
 use crate::http::{
     HttpRequest, HttpsClient, MAX_ERROR_BODY_CHARS, Method, MultipartPart, encode_multipart_form,
@@ -5,8 +6,7 @@ use crate::http::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
-use std::fs::{self, OpenOptions};
-use std::io::Read;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 const CF_API_BASE: &str = "https://api.cloudflare.com/client/v4";
@@ -370,47 +370,6 @@ pub fn content_type_for_path(rel_path: &str) -> &'static str {
     }
 }
 
-fn read_regular_asset_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SiteError> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(SiteError::SecurityViolation(format!(
-            "Deploy asset '{}' must be a regular non-symlink file.",
-            path.display()
-        )));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let file = opts.open(path)?;
-    let fmeta = file.metadata()?;
-    if !fmeta.file_type().is_file() {
-        return Err(SiteError::SecurityViolation(format!(
-            "Deploy asset '{}' is not a regular file.",
-            path.display()
-        )));
-    }
-    if fmeta.len() > max_bytes {
-        return Err(SiteError::BudgetExceeded(format!(
-            "Deploy asset '{}' exceeds {max_bytes} byte limit.",
-            path.display()
-        )));
-    }
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)?;
-    if buf.len() as u64 > max_bytes {
-        return Err(SiteError::BudgetExceeded(format!(
-            "Deploy asset '{}' exceeds {max_bytes} byte limit.",
-            path.display()
-        )));
-    }
-    Ok(buf)
-}
-
 fn walk_bundle_files(
     root: &Path,
     dir: &Path,
@@ -448,11 +407,21 @@ fn walk_bundle_files(
         if meta.file_type().is_dir() {
             walk_bundle_files(root, &path, depth + 1, visited, files)?;
         } else if meta.file_type().is_file() {
-            let rel = path
+            let rel_path = path
                 .strip_prefix(root)
-                .map_err(|_| SiteError::DeployFailure("Failed to strip bundle root.".to_owned()))?
-                .to_string_lossy()
-                .replace('\\', "/");
+                .map_err(|_| SiteError::DeployFailure("Failed to strip bundle root.".to_owned()))?;
+            let rel_str = rel_path.to_str().ok_or_else(|| {
+                SiteError::DeployFailure(format!(
+                    "Deploy bundle path '{}' is not valid UTF-8.",
+                    path.display()
+                ))
+            })?;
+            let rel = rel_str.replace('\\', "/");
+            if crate::has_control_or_invisible(&rel) {
+                return Err(SiteError::SecurityViolation(format!(
+                    "Deploy bundle path '{rel}' contains disallowed control or invisible characters."
+                )));
+            }
             files.push((rel, path));
         }
     }
@@ -460,6 +429,7 @@ fn walk_bundle_files(
 }
 
 pub fn collect_deploy_bundle(dir: &Path) -> Result<DeployBundle, SiteError> {
+    crate::reject_symlink_ancestors(dir)?;
     let dir_meta = fs::symlink_metadata(dir).map_err(|_| {
         SiteError::InvalidManifest(format!(
             "Deploy directory '{}' does not exist.",
@@ -490,7 +460,7 @@ pub fn collect_deploy_bundle(dir: &Path) -> Result<DeployBundle, SiteError> {
             redirects_path = Some(path);
             continue;
         }
-        let bytes = read_regular_asset_capped(&path, MAX_ASSET_BYTES)?;
+        let bytes = crate::read_regular_capped(&path, MAX_ASSET_BYTES)?;
         let (key, value_base64) = hash_pages_asset(&bytes, &rel);
         let content_type = content_type_for_path(&rel);
         let manifest_key = format!("/{rel}");
@@ -564,7 +534,15 @@ fn json_escape_string(raw: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 || c == '\u{007F}' || ('\u{0080}'..='\u{009F}').contains(&c) => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c if crate::is_bidi_or_invisible(c) => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
             c => out.push(c),
         }
     }
@@ -619,127 +597,65 @@ fn encode_upload_batch_json(batch: &[&AssetPayload]) -> String {
     out
 }
 
-fn parse_json_string_at(bytes: &[u8], start_quote: usize) -> Option<(String, usize)> {
-    if bytes.get(start_quote) != Some(&b'"') {
-        return None;
-    }
-    let mut i = start_quote + 1;
-    let mut out = String::new();
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'"' {
-            return Some((out, i + 1));
-        }
-        if b == b'\\' {
-            i += 1;
-            let esc = *bytes.get(i)?;
-            match esc {
-                b'"' => out.push('"'),
-                b'\\' => out.push('\\'),
-                b'/' => out.push('/'),
-                b'n' => out.push('\n'),
-                b'r' => out.push('\r'),
-                b't' => out.push('\t'),
-                b'b' => out.push('\u{0008}'),
-                b'f' => out.push('\u{000c}'),
-                b'u' => {
-                    if i + 4 >= bytes.len() {
-                        return None;
-                    }
-                    let hex = std::str::from_utf8(&bytes[i + 1..i + 5]).ok()?;
-                    let code = u32::from_str_radix(hex, 16).ok()?;
-                    out.push(char::from_u32(code)?);
-                    i += 4;
-                }
-                _ => out.push(esc as char),
-            }
-            i += 1;
-        } else {
-            let s = std::str::from_utf8(&bytes[i..]).ok()?;
-            let ch = s.chars().next()?;
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    None
-}
-
-fn find_json_field_value_start(body: &str, key: &str) -> Option<usize> {
-    let needle = format!("\"{key}\"");
-    let mut search_from = 0usize;
-    let bytes = body.as_bytes();
-    while let Some(rel) = body[search_from..].find(&needle) {
-        let pos = search_from + rel;
-        let mut idx = pos + needle.len();
-        while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
-            idx += 1;
-        }
-        if bytes.get(idx) == Some(&b':') {
-            idx += 1;
-            while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
-                idx += 1;
-            }
-            return Some(idx);
-        }
-        search_from = pos + needle.len();
-    }
-    None
-}
-
-fn json_check_success(body: &str, context: &str) -> Result<(), SiteError> {
-    if let Some(start) = find_json_field_value_start(body, "success")
-        && body[start..].starts_with("true")
-    {
-        return Ok(());
-    }
-    let snippet: String = body.chars().take(MAX_ERROR_BODY_CHARS).collect();
-    Err(SiteError::DeployFailure(format!(
-        "{context} returned error response: {snippet}"
-    )))
-}
-
-fn json_extract_string_field(body: &str, key: &str) -> Option<String> {
-    let start = find_json_field_value_start(body, key)?;
-    let (val, _) = parse_json_string_at(body.as_bytes(), start)?;
-    Some(val)
-}
-
-fn json_extract_string_array(body: &str, key: &str) -> Result<Vec<String>, SiteError> {
-    let Some(start) = find_json_field_value_start(body, key) else {
+fn parse_cf_envelope(
+    body: &str,
+    context: &str,
+    secret: &str,
+) -> Result<BTreeMap<String, JsonVal>, SiteError> {
+    let format_err = |raw: &str| {
+        let redacted = crate::http::redact_secret(raw, secret);
+        sanitize_error_text(&redacted, MAX_ERROR_BODY_CHARS)
+    };
+    let parsed = parse_json(body).map_err(|e| {
+        SiteError::DeployFailure(format!(
+            "{context} returned invalid JSON ({e}): {}",
+            format_err(body)
+        ))
+    })?;
+    let JsonVal::Object(obj) = parsed else {
         return Err(SiteError::DeployFailure(format!(
-            "Cloudflare response missing '{key}' array."
+            "{context} returned non-object JSON response: {}",
+            format_err(body)
         )));
     };
-    let bytes = body.as_bytes();
-    if bytes.get(start) != Some(&b'[') {
-        return Err(SiteError::DeployFailure(format!(
-            "Cloudflare response field '{key}' is not an array."
-        )));
+    if obj.get("success") == Some(&JsonVal::Bool(true)) {
+        Ok(obj)
+    } else {
+        Err(SiteError::DeployFailure(format!(
+            "{context} returned error response: {}",
+            format_err(body)
+        )))
     }
-    let mut out = Vec::new();
-    let mut i = start + 1;
-    loop {
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
-            i += 1;
-        }
-        match bytes.get(i) {
-            Some(b']') => return Ok(out),
-            Some(b'"') => {
-                let Some((val, next_i)) = parse_json_string_at(bytes, i) else {
-                    return Err(SiteError::DeployFailure(format!(
-                        "Unterminated string in '{key}' array."
-                    )));
-                };
-                out.push(val);
-                i = next_i;
-            }
+}
+
+fn cf_result_str(obj: &BTreeMap<String, JsonVal>, field: &str) -> Option<String> {
+    let Some(JsonVal::Object(res)) = obj.get("result") else {
+        return None;
+    };
+    match res.get(field) {
+        Some(JsonVal::Str(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+fn cf_result_str_array(obj: &BTreeMap<String, JsonVal>) -> Result<Vec<String>, SiteError> {
+    let Some(JsonVal::Array(items)) = obj.get("result") else {
+        return Err(SiteError::DeployFailure(
+            "Cloudflare response missing 'result' array.".to_owned(),
+        ));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            JsonVal::Str(s) => out.push(s.clone()),
             _ => {
-                return Err(SiteError::DeployFailure(format!(
-                    "Unexpected token in '{key}' array."
-                )));
+                return Err(SiteError::DeployFailure(
+                    "Unexpected non-string entry in 'result' array.".to_owned(),
+                ));
             }
         }
     }
+    Ok(out)
 }
 
 fn validate_secret_token(token: &str, label: &str) -> Result<(), SiteError> {
@@ -769,6 +685,20 @@ fn deploy_pages_with_transport(
     validate_url_path_segment(account_id, "CLOUDFLARE_ACCOUNT_ID")
         .map_err(SiteError::DeployFailure)?;
     validate_url_path_segment(&opts.project, "--project").map_err(SiteError::CliUsage)?;
+    if opts.branch.trim().is_empty() || crate::has_control_or_invisible(&opts.branch) {
+        return Err(SiteError::CliUsage(
+            "deploy requires non-empty '--branch <name>' without control or invisible characters."
+                .to_owned(),
+        ));
+    }
+    if let Some(sha) = &opts.commit_hash
+        && !sha.trim().is_empty()
+        && crate::has_control_or_invisible(sha)
+    {
+        return Err(SiteError::CliUsage(
+            "deploy '--commit-hash' contains control or invisible characters.".to_owned(),
+        ));
+    }
 
     let total_files = bundle.manifest.len();
     let unique_assets = bundle.assets.len();
@@ -790,8 +720,8 @@ fn deploy_pages_with_transport(
         },
         "GET upload-token",
     )?;
-    json_check_success(&token_body, "GET upload-token")?;
-    let upload_jwt = json_extract_string_field(&token_body, "jwt").ok_or_else(|| {
+    let token_obj = parse_cf_envelope(&token_body, "GET upload-token", api_token)?;
+    let upload_jwt = cf_result_str(&token_obj, "jwt").ok_or_else(|| {
         SiteError::DeployFailure("GET upload-token response missing 'jwt' field.".to_owned())
     })?;
     validate_secret_token(&upload_jwt, "upload JWT")?;
@@ -810,8 +740,8 @@ fn deploy_pages_with_transport(
         },
         "POST check-missing",
     )?;
-    json_check_success(&check_body, "POST check-missing")?;
-    let missing_vec = json_extract_string_array(&check_body, "result")?;
+    let check_obj = parse_cf_envelope(&check_body, "POST check-missing", &upload_jwt)?;
+    let missing_vec = cf_result_str_array(&check_obj)?;
     let missing: BTreeSet<String> = missing_vec.into_iter().collect();
 
     // Step 3: Upload missing assets in bounded JSON batches.
@@ -831,7 +761,7 @@ fn deploy_pages_with_transport(
             },
             "POST assets/upload",
         )?;
-        json_check_success(&upload_body, "POST assets/upload")?;
+        let _ = parse_cf_envelope(&upload_body, "POST assets/upload", &upload_jwt)?;
         uploaded_assets += batch.len();
     }
 
@@ -848,16 +778,16 @@ fn deploy_pages_with_transport(
         },
         "POST upsert-hashes",
     )?;
-    json_check_success(&upsert_body, "POST upsert-hashes")?;
+    let _ = parse_cf_envelope(&upsert_body, "POST upsert-hashes", &upload_jwt)?;
 
     // Step 5: Create the Pages deployment with manifest and edge config files.
     let manifest_json = encode_manifest_json(&bundle.manifest);
     let headers_bytes = match &bundle.headers_path {
-        Some(path) => Some(read_regular_asset_capped(path, MAX_ASSET_BYTES)?),
+        Some(path) => Some(crate::read_regular_capped(path, MAX_ASSET_BYTES)?),
         None => None,
     };
     let redirects_bytes = match &bundle.redirects_path {
-        Some(path) => Some(read_regular_asset_capped(path, MAX_ASSET_BYTES)?),
+        Some(path) => Some(crate::read_regular_capped(path, MAX_ASSET_BYTES)?),
         None => None,
     };
 
@@ -925,7 +855,7 @@ fn deploy_pages_with_transport(
         },
         "POST deployments",
     )?;
-    json_check_success(&deploy_body, "POST deployments")?;
+    let deploy_obj = parse_cf_envelope(&deploy_body, "POST deployments", api_token)?;
 
     Ok(DeployReport {
         project: opts.project.clone(),
@@ -937,8 +867,8 @@ fn deploy_pages_with_transport(
         batch_count: batches.len(),
         has_headers: bundle.headers_path.is_some(),
         has_redirects: bundle.redirects_path.is_some(),
-        deployment_id: json_extract_string_field(&deploy_body, "id"),
-        deployment_url: json_extract_string_field(&deploy_body, "url"),
+        deployment_id: cf_result_str(&deploy_obj, "id"),
+        deployment_url: cf_result_str(&deploy_obj, "url"),
     })
 }
 
@@ -949,9 +879,18 @@ pub fn deploy_pages(opts: &DeployOptions) -> Result<DeployReport, SiteError> {
         ));
     }
     validate_url_path_segment(&opts.project, "--project").map_err(SiteError::CliUsage)?;
-    if opts.branch.trim().is_empty() {
+    if opts.branch.trim().is_empty() || crate::has_control_or_invisible(&opts.branch) {
         return Err(SiteError::CliUsage(
-            "deploy requires non-empty '--branch <name>'.".to_owned(),
+            "deploy requires non-empty '--branch <name>' without control or invisible characters."
+                .to_owned(),
+        ));
+    }
+    if let Some(sha) = &opts.commit_hash
+        && !sha.trim().is_empty()
+        && crate::has_control_or_invisible(sha)
+    {
+        return Err(SiteError::CliUsage(
+            "deploy '--commit-hash' contains control or invisible characters.".to_owned(),
         ));
     }
 
@@ -1011,7 +950,7 @@ pub fn deploy_pages(opts: &DeployOptions) -> Result<DeployReport, SiteError> {
 mod tests {
     use super::*;
     use crate::http::{parse_https_url, send_http1_over_stream};
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::thread;
@@ -1141,22 +1080,40 @@ mod tests {
     #[test]
     fn json_helpers_parse_cloudflare_envelopes() -> Result<(), SiteError> {
         let token_body = r#"{"result":{"jwt":"header.payload.sig"},"success":true,"errors":[]}"#;
-        json_check_success(token_body, "test")?;
+        let token_obj = parse_cf_envelope(token_body, "test", "secret-tok")?;
         assert_eq!(
-            json_extract_string_field(token_body, "jwt").as_deref(),
+            cf_result_str(&token_obj, "jwt").as_deref(),
             Some("header.payload.sig")
         );
 
+        let decoy_body =
+            r#"{"jwt":"decoy","result":{"id":"real"},"success":true,"errors":[{"jwt":"evil"}]}"#;
+        let decoy_obj = parse_cf_envelope(decoy_body, "test", "secret-tok")?;
+        assert_eq!(cf_result_str(&decoy_obj, "jwt"), None);
+        assert_eq!(cf_result_str(&decoy_obj, "id").as_deref(), Some("real"));
+
         let missing_body = r#"{"result":["abc123","def456"],"success": true,"errors":[]}"#;
-        json_check_success(missing_body, "test")?;
+        let missing_obj = parse_cf_envelope(missing_body, "test", "secret-tok")?;
         assert_eq!(
-            json_extract_string_array(missing_body, "result")?,
+            cf_result_str_array(&missing_obj)?,
             vec!["abc123".to_owned(), "def456".to_owned()]
         );
 
-        let err_body = r#"{"result":null,"success":false,"errors":[{"message":"bad token"}]}"#;
-        assert!(json_check_success(err_body, "test").is_err());
+        let spoofed =
+            r#"{"success":false,"errors":[{"message":"\x1b[31m\"success\":true secret-tok"}]}"#;
+        let err = parse_cf_envelope(spoofed, "test", "secret-tok")
+            .err()
+            .ok_or_else(|| SiteError::DeployFailure("expected spoof rejection".to_owned()))?;
+        let msg = err.to_string();
+        assert!(!msg.contains("secret-tok"), "secret leaked: {msg}");
+        assert!(msg.contains("[REDACTED]"), "missing redaction: {msg}");
         Ok(())
+    }
+
+    #[test]
+    fn json_escape_string_escapes_del_c1_bidi_and_tags() {
+        let escaped = json_escape_string("a\u{007F}\u{0085}\u{202E}\u{E0001}b");
+        assert_eq!(escaped, "a\\u007f\\u0085\\u202e\\udb40\\udc01b");
     }
 
     #[test]
@@ -1183,7 +1140,7 @@ mod tests {
         let idx = dir.join("index.html");
         let _ = fs::write(&idx, b"<html>ok</html>");
         assert!(collect_deploy_bundle(&dir).is_ok());
-        assert!(read_regular_asset_capped(&idx, 4).is_err());
+        assert!(crate::read_regular_capped(&idx, 4).is_err());
 
         #[cfg(unix)]
         {
@@ -1194,6 +1151,13 @@ mod tests {
             let _ = fs::create_dir_all(&bundle);
             let _ = symlink(&outside, bundle.join("leak.html"));
             assert!(collect_deploy_bundle(&bundle).is_err());
+
+            let real_dir = dir.join("real_dir");
+            let _ = fs::create_dir_all(real_dir.join("sub"));
+            let _ = fs::write(real_dir.join("sub/index.html"), b"<html>ok</html>");
+            let sym_ancestor = dir.join("sym_ancestor");
+            let _ = symlink(&real_dir, &sym_ancestor);
+            assert!(collect_deploy_bundle(&sym_ancestor.join("sub")).is_err());
         }
 
         let _ = fs::remove_dir_all(&dir);
@@ -1290,11 +1254,41 @@ mod tests {
 
         let bad_opts = DeployOptions {
             project: "../evil".to_owned(),
-            ..opts
+            ..opts.clone()
         };
         assert!(
             deploy_pages_with_transport(
                 &bad_opts,
+                &bundle,
+                &api_base,
+                "api-tok-111",
+                "acct123",
+                &LocalTcpTransport,
+            )
+            .is_err()
+        );
+        let bad_branch = DeployOptions {
+            branch: "main\u{202E}".to_owned(),
+            ..opts.clone()
+        };
+        assert!(
+            deploy_pages_with_transport(
+                &bad_branch,
+                &bundle,
+                &api_base,
+                "api-tok-111",
+                "acct123",
+                &LocalTcpTransport,
+            )
+            .is_err()
+        );
+        let bad_commit = DeployOptions {
+            commit_hash: Some("dead\nbeef".to_owned()),
+            ..opts
+        };
+        assert!(
+            deploy_pages_with_transport(
+                &bad_commit,
                 &bundle,
                 &api_base,
                 "api-tok-111",

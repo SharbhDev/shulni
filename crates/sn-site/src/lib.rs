@@ -188,6 +188,24 @@ pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), SiteError> {
     }
 }
 
+pub(crate) const fn is_bidi_or_invisible(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+pub(crate) fn has_control_or_invisible(s: &str) -> bool {
+    s.chars().any(|c| c.is_control() || is_bidi_or_invisible(c))
+}
+
 pub(crate) fn reject_symlink_ancestors(dir: &Path) -> Result<(), SiteError> {
     for ancestor in dir.ancestors() {
         if ancestor.as_os_str().is_empty()
@@ -218,6 +236,9 @@ pub(crate) fn reject_symlink_or_nonfile(path: &Path) -> Result<(), SiteError> {
 }
 
 pub(crate) fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SiteError> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        reject_symlink_ancestors(parent)?;
+    }
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(SiteError::SecurityViolation(format!(
