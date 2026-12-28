@@ -1108,6 +1108,40 @@ fn cli_frontier_encode_and_decode_roundtrip_and_reject_tampered() -> Result<(), 
     let decoded = fs::read_to_string(&decoded_toml).map_err(|e| e.to_string())?;
     assert_eq!(decoded, waterline_toml);
 
+    // --json outputs deterministic summary metadata while keeping SIG:UNVERIFIED fail-closed.
+    let dec_json = Command::new(bin)
+        .args([
+            "frontier-decode",
+            &frames_rev_file.display().to_string(),
+            "--json",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        dec_json.status.success(),
+        "frontier-decode --json failed: {}",
+        String::from_utf8_lossy(&dec_json.stderr)
+    );
+    let dec_json_stdout = String::from_utf8_lossy(&dec_json.stdout);
+    assert!(dec_json_stdout.contains("\"workspace_id\":\"ws-airgap-24\""));
+    assert!(dec_json_stdout.contains("\"frame_count\":3"));
+    assert!(dec_json_stdout.contains("\"signed\":true"));
+    assert!(dec_json_stdout.contains(
+        "\"summary_line\":\"[QR:3/3 SIG:UNVERIFIED AIRGAP] ws-airgap-24 @ aaaaaaaaaaaa\""
+    ));
+    assert!(dec_json_stdout.contains("\"waterline_toml\":"));
+
+    let dup_json = Command::new(bin)
+        .args([
+            "frontier-decode",
+            &frames_rev_file.display().to_string(),
+            "--json",
+            "--json",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!dup_json.status.success());
+
     // Tampered frame must fail closed.
     let bad_frames = dir.join("bad-frames.txt");
     fs::write(&bad_frames, "SRX-FRONTIER-V1:1/1:ZZZ\n").map_err(|e| e.to_string())?;

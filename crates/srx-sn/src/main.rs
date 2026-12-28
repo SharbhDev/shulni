@@ -1087,9 +1087,16 @@ fn cmd_frontier_decode(args: &[String]) -> Result<(), (u8, String)> {
     const MAX_FRAMES_FILE_BYTES: u64 = 40 * 1024;
     let mut out_path: Option<PathBuf> = None;
     let mut in_path: Option<PathBuf> = None;
+    let mut json = false;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
+            "--json" => {
+                if json {
+                    return Err((3, "Duplicate frontier-decode --json flag.".to_owned()));
+                }
+                json = true;
+            }
             "--out" => {
                 if out_path.is_some() {
                     return Err((3, "Duplicate frontier-decode --out flag.".to_owned()));
@@ -1157,9 +1164,29 @@ fn cmd_frontier_decode(args: &[String]) -> Result<(), (u8, String)> {
     }
     let waterline = depot::SnSyncFrontierWaterline::decode_qr_frames(&frames)
         .map_err(|e| (1, e.to_string()))?;
-    let rendered = waterline
+    let waterline_toml = waterline
         .to_waterline_toml()
         .map_err(|e| (1, e.to_string()))?;
+    let rendered = if json {
+        let frame_count_u8 = u8::try_from(frames.len())
+            .map_err(|_| (1, "Frontier QR frame count exceeds u8 range.".to_owned()))?;
+        let summary = waterline
+            .summary_line(frame_count_u8, false, true)
+            .map_err(|e| (1, e.to_string()))?;
+        let ws = inspect::json_escape(&waterline.workspace_id);
+        let head = inspect::json_escape(&waterline.repo_head_oid_hex);
+        let crdt = inspect::json_escape(&waterline.crdt_frontier_blake3_hex);
+        let summary_esc = inspect::json_escape(&summary);
+        let toml_esc = inspect::json_escape(&waterline_toml);
+        let signed = waterline.signature_hex.is_some();
+        format!(
+            "{{\"workspace_id\":\"{ws}\",\"repo_head_oid_hex\":\"{head}\",\"crdt_frontier_blake3_hex\":\"{crdt}\",\"created_unix_secs\":{},\"frame_count\":{},\"signed\":{signed},\"summary_line\":\"{summary_esc}\",\"waterline_toml\":\"{toml_esc}\"}}\n",
+            waterline.created_unix_secs,
+            frames.len(),
+        )
+    } else {
+        waterline_toml
+    };
     if let Some(dest) = out_path {
         write_atomic_nofollow(&dest, rendered.as_bytes())
             .map_err(|e| (3, format!("Failed writing '{}': {e}", dest.display())))?;
