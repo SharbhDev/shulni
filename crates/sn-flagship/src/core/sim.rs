@@ -245,6 +245,17 @@ pub enum MissileMutator {
     PrismLens,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Lunar Lander.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanderMutator {
+    /// Sharbh `lander`: `B` engages `2.2s` auto-leveling zero-fuel hover damper.
+    CedarHover,
+    /// Shulni `slaglander`: `B` fires `2.0s` high-impulse retro-burn.
+    SlagBurn,
+    /// Prangri `prismlander`: `B` activates `3.0s` crosswind nullifier and low-gravity glide.
+    PrismGlide,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -269,6 +280,7 @@ pub trait WorldPack: Copy {
     fn bomber_title(self) -> &'static str;
     fn meteor_title(self) -> &'static str;
     fn missile_title(self) -> &'static str;
+    fn lander_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -291,6 +303,7 @@ pub trait WorldPack: Copy {
     fn bomber_mutator(self) -> BomberMutator;
     fn meteor_mutator(self) -> MeteorMutator;
     fn missile_mutator(self) -> MissileMutator;
+    fn lander_mutator(self) -> LanderMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -326,6 +339,7 @@ pub trait WorldPack: Copy {
     fn bomber_caption_start(self) -> &'static str;
     fn meteor_caption_start(self) -> &'static str;
     fn missile_caption_start(self) -> &'static str;
+    fn lander_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

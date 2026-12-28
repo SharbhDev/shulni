@@ -7,7 +7,8 @@ use crate::core::protocol::{
 };
 use crate::core::scene::{
     HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
-    MAT_ENERGY, MAT_LACQUER, ParticleDraw, SceneFrame, pack_header_flags,
+    MAT_ENERGY, MAT_LACQUER, ParticleDraw, SceneFrame, ShockRing, pack_header_flags, push_ring,
+    step_rings,
 };
 use crate::core::sim::{DriftMutator, FlagshipGame, WorldPack};
 use core::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
@@ -69,6 +70,7 @@ pub struct DriftGame<W: WorldPack> {
     ghost_u: f32,
     flash_t: f32,
     particles: Vec<(Vec3, Vec3, f32, [f32; 3])>,
+    rings: Vec<ShockRing>,
     game_over: bool,
     victory: bool,
     cvd_safe: bool,
@@ -113,12 +115,17 @@ impl<W: WorldPack> DriftGame<W> {
             ghost_u: 0.04,
             flash_t: 0.0,
             particles: Vec::with_capacity(MAX_PARTICLES),
+            rings: Vec::with_capacity(12),
             game_over: false,
             victory: false,
             cvd_safe: (flags & OPT_CVD_SAFE) != 0,
             reduced_motion: (flags & OPT_REDUCED_MOTION) != 0,
             caption: world.drift_caption_start(),
         }
+    }
+
+    fn ring(&mut self, pos: [f32; 3], rgb: [f32; 3]) {
+        push_ring(&mut self.rings, pos, rgb, 12, self.reduced_motion);
     }
 
     pub fn score(&self) -> i64 {
@@ -210,6 +217,7 @@ impl<W: WorldPack> DriftGame<W> {
                 audio.push(AudioCue::StageClear as u8);
             } else {
                 self.lap += 1;
+                self.ring([self.x, 0.24, self.z], self.world.runner_courier_visor());
                 self.caption = "Lap complete (+1000)! Nitro recharged.";
                 audio.push(AudioCue::Cascade as u8);
             }
@@ -229,6 +237,7 @@ impl<W: WorldPack> DriftGame<W> {
                 self.flash_t = 0.14;
                 let g = self.segs[gs];
                 self.spawn_spark(g.cx, g.cz, self.world.runner_courier_visor());
+                self.ring([g.cx, 0.22, g.cz], self.world.runner_courier_visor());
                 self.caption = if self.world.drift_mutator() == DriftMutator::SlipstreamGate {
                     "Slipstream gate! +35% Nitro charged."
                 } else {
@@ -448,6 +457,7 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
             self.nitro -= 30.0;
             self.boost_t = 2.2;
             self.flash_t = 0.16;
+            self.ring([self.x, 0.22, self.z], [1.0, 0.56, 0.14]);
             self.caption = "Nitro engaged!";
             audio.push(AudioCue::SpecialBlast as u8);
         }
@@ -493,6 +503,7 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
                 self.drift_chain = (self.drift_chain + 1).min(3);
                 if self.world.drift_mutator() == DriftMutator::ThermalNitro && self.drift_t > 0.65 {
                     self.boost_t = self.boost_t.max(1.8);
+                    self.ring([self.x, 0.22, self.z], [1.0, 0.42, 0.12]);
                     self.caption = "Thermal Afterburner ignited (+28% speed)!";
                     audio.push(AudioCue::BoardOn as u8);
                 }
@@ -530,6 +541,7 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
         }
 
         crate::core::scene::step_v3(&mut self.particles, dt, 5.2);
+        step_rings(&mut self.rings, dt, 0.45);
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
@@ -652,22 +664,24 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
         for side in [-1.0_f32, 1.0_f32] {
             let px = s0.cx + s0.nx * side * (TRACK_HALF_W + 0.2);
             let pz = s0.cz + s0.nz * side * (TRACK_HALF_W + 0.2);
-            frame.trrs(
+            frame.mat_trrs(
                 MeshId::BevelCube,
                 [px, 0.95, pz],
                 [s0.yaw + FRAC_PI_4, 0.0, 0.0],
                 [0.55, 2.5, 0.55],
                 rail_rgb,
                 0.20,
+                MAT_BRUSHED_STEEL,
             );
         }
-        frame.trrs(
+        frame.mat_trrs(
             MeshId::Rail,
             [s0.cx, 1.95, s0.cz],
             [s0.yaw + FRAC_PI_2, 0.0, 0.0],
             [1.4, 1.2, (road_w + 0.6) / 8.4],
             accent,
-            0.55,
+            0.95,
+            MAT_ENERGY,
         );
 
         for (gi, &gs) in GATE_SEGS.iter().enumerate() {
@@ -678,13 +692,14 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
             } else {
                 [0.22, 0.26, 0.34]
             };
-            frame.trrs(
+            frame.mat_trrs(
                 MeshId::Rail,
                 [g.cx, -0.01, g.cz],
                 [g.yaw + FRAC_PI_2, 0.0, 0.0],
                 [1.8, 0.25, (TRACK_HALF_W * 2.0 - 0.5) / 8.4],
                 col,
-                if active { 0.58 } else { 0.08 },
+                if active { 0.85 } else { 0.10 },
+                MAT_ENERGY,
             );
             for side in [-1.0_f32, 1.0_f32] {
                 let px = g.cx + g.nx * side * (TRACK_HALF_W - 0.1);
@@ -708,20 +723,41 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
                 ang.sin() * rad,
                 3.6 + ((k * 7) % 5) as f32 * 0.9,
             );
-            frame.trrs(
+            let bcol = if k % 2 == 0 { accent } else { pal[k % 6] };
+            frame.mat_trrs(
                 MeshId::BevelCube,
                 [mx, h * 0.5 - 0.4, mz],
                 [FRAC_PI_4, 0.0, 0.0],
                 [2.6, h, 2.6],
                 [0.09, 0.12, 0.18],
-                0.08,
+                0.06,
+                MAT_CARBON,
             );
-            frame.trs(
+            frame.mat_trrs(
+                MeshId::BevelCube,
+                [mx, h * 0.5 - 0.3, mz],
+                [FRAC_PI_4, 0.0, 0.0],
+                [2.72, h * 0.10, 2.72],
+                bcol,
+                1.05,
+                MAT_ENERGY,
+            );
+            frame.mat_trrs(
+                MeshId::BevelCube,
+                [mx, h - 0.4, mz],
+                [FRAC_PI_4, 0.0, 0.0],
+                [1.5, 0.18, 1.5],
+                [0.78, 0.84, 0.94],
+                0.18,
+                MAT_CHROME,
+            );
+            frame.mat_trs(
                 MeshId::Orb,
                 [mx, h + 0.1, mz],
                 [0.42; 3],
-                if k % 2 == 0 { accent } else { pal[k % 6] },
-                0.85,
+                bcol,
+                1.25,
+                MAT_ENERGY,
             );
         }
 
@@ -850,6 +886,15 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
                 if boost { 2.4 } else { 1.4 },
                 MAT_ENERGY,
             );
+            if self.drifting && self.speed > 5.0 && !self.reduced_motion {
+                frame.particles.push(ParticleDraw::streak(
+                    Vec3::new(bx, 0.12, bz),
+                    Vec3::new(-sy * 5.0, 0.9, -cy * 5.0),
+                    0.11,
+                    [1.0, 0.56, 0.14],
+                    1.75,
+                ));
+            }
             if self.speed > 6.0 && !self.reduced_motion {
                 frame.particles.push(ParticleDraw::streak(
                     Vec3::new(bx - sy * 0.12, 0.28, bz - cy * 0.12),
@@ -874,6 +919,14 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
         }
 
         let (gx, gz, gyaw) = self.sample_spline(self.ghost_u);
+        frame.mat_trs(
+            MeshId::Ring,
+            [gx, 0.04, gz],
+            [1.15, 0.08, 1.15],
+            pal[4],
+            1.05,
+            MAT_ENERGY,
+        );
         frame.gem_trrs(
             MeshId::DriftCar,
             [gx, 0.16, gz],
@@ -882,6 +935,7 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
             pal[4],
             0.88,
         );
+        frame.emit_rings(&self.rings, 0.45, 0.45, 2.8);
         frame.emit_v3(&self.particles, 0.08, 0.30, 1.45);
     }
 

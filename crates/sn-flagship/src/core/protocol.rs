@@ -26,6 +26,7 @@ pub const GAME_ID_INVADE: u32 = 19;
 pub const GAME_ID_BOMBER: u32 = 20;
 pub const GAME_ID_METEOR: u32 = 21;
 pub const GAME_ID_MISSILE: u32 = 22;
+pub const GAME_ID_LANDER: u32 = 23;
 
 pub const CMD_INIT_CAP: usize = 1_048_576; // 1 MiB init buffer
 pub const CMD_FRAME_CAP: usize = 262_144; // 256 KiB per-frame buffer

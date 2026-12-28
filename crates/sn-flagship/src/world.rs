@@ -2,9 +2,9 @@
 
 use crate::core::sim::{
     BomberMutator, BowlMutator, BreakerMutator, CrossMutator, CycleMutator, DriftMutator,
-    GolfMutator, HockeyMutator, HopMutator, InvadeMutator, Match3Mutator, MazeMutator,
-    MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RollMutator, RunnerMutator,
-    StackMutator, StarMutator, TankMutator, TowerMutator, WorldPack,
+    GolfMutator, HockeyMutator, HopMutator, InvadeMutator, LanderMutator, Match3Mutator,
+    MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RollMutator,
+    RunnerMutator, StackMutator, StarMutator, TankMutator, TowerMutator, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -100,6 +100,10 @@ impl WorldPack for ShulniWorld {
         "FORGE MISSILE"
     }
 
+    fn lander_title(self) -> &'static str {
+        "FORGE LANDER"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -186,6 +190,10 @@ impl WorldPack for ShulniWorld {
 
     fn missile_mutator(self) -> MissileMutator {
         MissileMutator::SlagFlak
+    }
+
+    fn lander_mutator(self) -> LanderMutator {
+        LanderMutator::SlagBurn
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -344,6 +352,10 @@ impl WorldPack for ShulniWorld {
 
     fn missile_caption_start(self) -> &'static str {
         "Mouse or WASD/Arrows aim reticle, Space/click launches interceptor, B arms Slag Flak."
+    }
+
+    fn lander_caption_start(self) -> &'static str {
+        "A/D tilt, Space/W thrusts, S levels, B fires Slag Burn."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

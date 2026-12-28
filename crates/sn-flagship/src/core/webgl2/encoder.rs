@@ -11,11 +11,12 @@ use crate::core::mesh::{MeshData, build_all_meshes};
 use crate::core::protocol::{
     CMD_FRAME_CAP, CMD_INIT_CAP, CmdOp, FLAGSHIP_ABI_VERSION, FLAGSHIP_MAGIC, FlagshipHeader,
     GAME_ID_BOMBER, GAME_ID_BOWL, GAME_ID_BREAKER, GAME_ID_CROSS, GAME_ID_CYCLE, GAME_ID_DRIFT,
-    GAME_ID_GOLF, GAME_ID_HOCKEY, GAME_ID_HOP, GAME_ID_INVADE, GAME_ID_MAZE, GAME_ID_METEOR,
-    GAME_ID_METRO, GAME_ID_MISSILE, GAME_ID_PINBALL, GAME_ID_POOL, GAME_ID_ROLL, GAME_ID_STACK,
-    GAME_ID_STAR, GAME_ID_TANK, GAME_ID_TOWER, GAME_ID_VAULT, HEADER_SIZE, InputState,
-    MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST, OPT_REDUCED_MOTION,
-    OPT_RESTART, RC_INVALID_GAME, RC_OK, RC_OVERFLOW, push_f32, push_mat4, push_u32,
+    GAME_ID_GOLF, GAME_ID_HOCKEY, GAME_ID_HOP, GAME_ID_INVADE, GAME_ID_LANDER, GAME_ID_MAZE,
+    GAME_ID_METEOR, GAME_ID_METRO, GAME_ID_MISSILE, GAME_ID_PINBALL, GAME_ID_POOL, GAME_ID_ROLL,
+    GAME_ID_STACK, GAME_ID_STAR, GAME_ID_TANK, GAME_ID_TOWER, GAME_ID_VAULT, HEADER_SIZE,
+    InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST,
+    OPT_REDUCED_MOTION, OPT_RESTART, RC_INVALID_GAME, RC_OK, RC_OVERFLOW, push_f32, push_mat4,
+    push_u32,
 };
 
 const ALL_INIT_OPT_FLAGS: u32 = OPT_CVD_SAFE | OPT_HIGH_CONTRAST | OPT_REDUCED_MOTION;
@@ -24,6 +25,7 @@ use crate::core::golf::GolfGame;
 use crate::core::hockey::HockeyGame;
 use crate::core::hop::HopGame;
 use crate::core::invade::InvadeGame;
+use crate::core::lander::LanderGame;
 use crate::core::maze::MazeGame;
 use crate::core::meteor::MeteorGame;
 use crate::core::missile::MissileGame;
@@ -65,6 +67,7 @@ enum ActiveGame<W: WorldPack> {
     Bomber(Box<BomberGame<W>>),
     Meteor(Box<MeteorGame<W>>),
     Missile(Box<MissileGame<W>>),
+    Lander(Box<LanderGame<W>>),
 }
 
 macro_rules! dispatch_game {
@@ -92,6 +95,7 @@ macro_rules! dispatch_game {
             Self::Bomber($g) => $body,
             Self::Meteor($g) => $body,
             Self::Missile($g) => $body,
+            Self::Lander($g) => $body,
         }
     };
 }
@@ -192,6 +196,9 @@ impl<W: WorldPack> FlagshipEngine<W> {
             }
             GAME_ID_MISSILE => {
                 ActiveGame::Missile(Box::new(MissileGame::new(world, utc_day, 0, safe_flags)))
+            }
+            GAME_ID_LANDER => {
+                ActiveGame::Lander(Box::new(LanderGame::new(world, utc_day, 0, safe_flags)))
             }
             _ => return Err(RC_INVALID_GAME),
         };
@@ -542,9 +549,9 @@ mod tests {
     use crate::core::protocol::{AudioCue, IN_LEFT};
     use crate::core::sim::{
         BomberMutator, BowlMutator, BreakerMutator, CrossMutator, CycleMutator, DriftMutator,
-        GolfMutator, HockeyMutator, HopMutator, InvadeMutator, Match3Mutator, MazeMutator,
-        MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RollMutator, RunnerMutator,
-        StackMutator, StarMutator, TankMutator, TowerMutator, WorldPack,
+        GolfMutator, HockeyMutator, HopMutator, InvadeMutator, LanderMutator, Match3Mutator,
+        MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RollMutator,
+        RunnerMutator, StackMutator, StarMutator, TankMutator, TowerMutator, WorldPack,
     };
 
     #[derive(Clone, Copy)]
@@ -617,6 +624,9 @@ mod tests {
         fn missile_title(self) -> &'static str {
             "TEST"
         }
+        fn lander_title(self) -> &'static str {
+            "TEST"
+        }
         fn runner_mutator(self) -> RunnerMutator {
             RunnerMutator::SwitchTracks
         }
@@ -682,6 +692,9 @@ mod tests {
         }
         fn missile_mutator(self) -> MissileMutator {
             MissileMutator::CedarDome
+        }
+        fn lander_mutator(self) -> LanderMutator {
+            LanderMutator::CedarHover
         }
         fn runner_bg_fog(self) -> [f32; 3] {
             [0.1; 3]
@@ -786,6 +799,9 @@ mod tests {
             "start"
         }
         fn missile_caption_start(self) -> &'static str {
+            "start"
+        }
+        fn lander_caption_start(self) -> &'static str {
             "start"
         }
         fn runner_easter_egg_label(self) -> &'static str {

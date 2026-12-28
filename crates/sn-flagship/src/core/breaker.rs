@@ -10,6 +10,7 @@ use crate::core::scene::{
     SceneFrame, pack_header_flags,
 };
 use crate::core::sim::{BreakerMutator, FlagshipGame, WorldPack};
+use core::f32::consts::FRAC_PI_2;
 
 pub const ARENA_W: f32 = 5.2;
 pub const ARENA_TOP: f32 = 4.6;
@@ -775,6 +776,24 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
             0.38,
             MAT_CHROME,
         );
+        for side in [-1.0_f32, 1.0] {
+            frame.mat_trs(
+                MeshId::BevelCube,
+                [side * (ARENA_W + 0.16), ARENA_TOP + 0.16, 0.20],
+                [0.46, 0.46, 0.56],
+                [0.82, 0.88, 0.96],
+                0.22,
+                MAT_CHROME,
+            );
+            frame.mat_trs(
+                MeshId::Orb,
+                [side * (ARENA_W + 0.16), ARENA_TOP + 0.16, 0.50],
+                [0.24; 3],
+                rail_col,
+                1.45,
+                MAT_ENERGY,
+            );
+        }
 
         let pal = self.world.match3_gem_palette(self.cvd_safe);
         for br in &self.bricks {
@@ -798,19 +817,18 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
                 );
                 continue;
             }
-            let (col, em) = match br.kind {
+            let (col, em, mat) = match br.kind {
                 BrickKind::Armored => {
                     let tint = if br.hp < br.max_hp { 0.88 } else { 0.58 };
-                    ([tint, tint + 0.04, tint + 0.08], 0.18 + br.hit_flash * 2.0)
+                    (
+                        [tint, tint + 0.04, tint + 0.08],
+                        0.18 + br.hit_flash * 2.0,
+                        MAT_BRUSHED_STEEL,
+                    )
                 }
-                BrickKind::Explosive => ([1.0, 0.42, 0.14], 0.95),
-                BrickKind::Bumper => ([0.82, 0.88, 0.96], 0.35 + br.hit_flash * 3.0),
-                _ => (base, 0.22 + br.hit_flash * 2.0),
-            };
-            let mat = if br.kind == BrickKind::Armored {
-                MAT_BRUSHED_STEEL
-            } else {
-                MAT_LACQUER
+                BrickKind::Explosive => ([0.24, 0.16, 0.14], 0.25, MAT_CARBON),
+                BrickKind::Bumper => ([0.82, 0.88, 0.96], 0.35 + br.hit_flash * 3.0, MAT_CHROME),
+                _ => (base, 0.22 + br.hit_flash * 2.0, MAT_LACQUER),
             };
             frame.mat_trs(
                 MeshId::BevelCube,
@@ -820,6 +838,26 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
                 em,
                 mat,
             );
+            if br.kind == BrickKind::Explosive {
+                frame.mat_trs(
+                    MeshId::BevelCube,
+                    [br.x, br.y, 0.22],
+                    [br.w * 0.94, br.h * 0.36, 0.46],
+                    [1.0, 0.46, 0.14],
+                    1.25 + (self.time_s * 8.0).sin().abs() * 0.55,
+                    MAT_ENERGY,
+                );
+            } else if br.kind == BrickKind::Bumper {
+                frame.mat_trrs(
+                    MeshId::Ring,
+                    [br.x, br.y, 0.28],
+                    [0.0, FRAC_PI_2, 0.0],
+                    [br.w * 0.58, 0.12, br.w * 0.58],
+                    rail_col,
+                    1.15 + br.hit_flash * 2.5,
+                    MAT_ENERGY,
+                );
+            }
         }
 
         let pad_col = if self.magnet_t > 0.0 {
@@ -843,15 +881,34 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
             0.95 + (self.time_s * 5.0).sin().abs() * 0.55,
             MAT_ENERGY,
         );
+        for side in [-1.0_f32, 1.0] {
+            frame.mat_trs(
+                MeshId::Orb,
+                [self.paddle_x + side * self.paddle_half_w, PADDLE_Y, 0.22],
+                [PADDLE_HALF_H * 2.25; 3],
+                [0.84, 0.90, 0.98],
+                0.20,
+                MAT_CHROME,
+            );
+        }
         if self.laser_t > 0.0 {
             let off = (self.paddle_half_w - 0.18).max(0.25);
             for side in [-1.0f32, 1.0] {
-                frame.trs(
+                frame.mat_trs(
                     MeshId::BevelCube,
                     [self.paddle_x + side * off, PADDLE_Y + 0.24, 0.24],
                     [0.16, 0.28, 0.24],
-                    [1.0, 0.34, 0.22],
-                    1.35,
+                    [0.82, 0.88, 0.96],
+                    0.22,
+                    MAT_CHROME,
+                );
+                frame.mat_trs(
+                    MeshId::Orb,
+                    [self.paddle_x + side * off, PADDLE_Y + 0.40, 0.24],
+                    [0.16; 3],
+                    [1.0, 0.42, 0.24],
+                    1.85,
+                    MAT_ENERGY,
                 );
             }
         }
@@ -871,7 +928,25 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
                 if pierce { 1.55 } else { 0.55 },
                 if pierce { MAT_ENERGY } else { MAT_CHROME },
             );
+            if pierce {
+                frame.mat_trrs(
+                    MeshId::Ring,
+                    [b.x, b.y, 0.28],
+                    [0.0, FRAC_PI_2, self.time_s * 6.0],
+                    [b.radius * 2.4, 0.08, b.radius * 2.4],
+                    [1.0, 0.54, 0.16],
+                    1.65,
+                    MAT_ENERGY,
+                );
+            }
             if !self.reduced_motion {
+                frame.particles.push(ParticleDraw::streak(
+                    Vec3::new(b.x, b.y, 0.24),
+                    Vec3::new(-b.vx * 0.16, -b.vy * 0.16, 0.0),
+                    b.radius * 0.65,
+                    col,
+                    if pierce { 1.85 } else { 1.15 },
+                ));
                 for (ti, &(tx, ty)) in b.trail.iter().enumerate() {
                     let s = b.radius * (1.2 - ti as f32 * 0.24);
                     frame.particles.push(ParticleDraw::dot(
@@ -902,13 +977,23 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
             );
         }
         for bolt in &self.bolts {
-            frame.trs(
+            frame.mat_trs(
                 MeshId::BevelCube,
                 [bolt.x, bolt.y, 0.26],
                 [0.12, 0.56, 0.14],
                 [1.0, 0.44, 0.22],
                 1.60,
+                MAT_ENERGY,
             );
+            if !self.reduced_motion {
+                frame.particles.push(ParticleDraw::streak(
+                    Vec3::new(bolt.x, bolt.y - 0.18, 0.24),
+                    Vec3::new(0.0, -3.6, 0.0),
+                    0.10,
+                    [1.0, 0.48, 0.22],
+                    1.65,
+                ));
+            }
         }
         frame.emit_v3_mul(&self.particles, 0.38, 1.65);
         for r in &self.rings {
