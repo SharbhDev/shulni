@@ -27,6 +27,7 @@ pub mod repomap;
 pub mod sha256;
 pub mod wasm;
 pub mod worker;
+pub(crate) mod worker_queries;
 
 #[cfg(unix)]
 pub(crate) const fn unix_o_nofollow() -> i32 {

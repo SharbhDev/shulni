@@ -1213,27 +1213,223 @@ impl LspServer {
                     .and_then(|c| c.get("includeDeclaration"))
                     .and_then(Json::as_bool)
                     .unwrap_or(true);
-                let scope = self.workspace_scope();
                 let res = match (extract_uri(params), extract_pos(params)) {
-                    (Some(u), Some((line, col))) => self
-                        .docs
-                        .get(u)
-                        .map(|d| {
-                            analysis::references_in_scope_json(d, scope, line, col, include_decl)
-                        })
-                        .unwrap_or_else(|| Json::Array(Vec::new())),
+                    (Some(u), Some((line, col))) => {
+                        let doc_info = self
+                            .docs
+                            .get(u)
+                            .map(|d| (d.path.clone(), d.version.max(0) as u64));
+                        let worker_res = match (doc_info, self.worker.as_mut()) {
+                            (Some((path, ver)), Some(worker)) => {
+                                if worker.is_degraded() {
+                                    Some(Json::Array(Vec::new()))
+                                } else {
+                                    match worker.lsp_query(
+                                        "references",
+                                        &path,
+                                        line as u32,
+                                        col as u32,
+                                        Some(ver),
+                                    ) {
+                                        Ok(_) if worker.is_degraded() => {
+                                            Some(Json::Array(Vec::new()))
+                                        }
+                                        Ok(resp)
+                                            if resp.get("ok").and_then(Json::as_bool)
+                                                == Some(true) =>
+                                        {
+                                            let locs: Vec<Json> = resp
+                                                .get("payload")
+                                                .and_then(|p| p.get("locations"))
+                                                .and_then(Json::as_array)
+                                                .map(|arr| {
+                                                    arr.iter()
+                                                        .filter_map(|e| {
+                                                            let sl = e
+                                                                .get("line")
+                                                                .and_then(Json::as_i64)?
+                                                                .saturating_sub(1)
+                                                                .max(0);
+                                                            let sc = e
+                                                                .get("col")
+                                                                .and_then(Json::as_i64)?
+                                                                .saturating_sub(1)
+                                                                .max(0);
+                                                            let ec = e
+                                                                .get("end_col")
+                                                                .and_then(Json::as_i64)
+                                                                .map(|c| {
+                                                                    c.saturating_sub(1).max(sc)
+                                                                })
+                                                                .unwrap_or(sc);
+                                                            Some(Json::obj([
+                                                                ("uri", Json::s(u)),
+                                                                (
+                                                                    "range",
+                                                                    Json::obj([
+                                                                        (
+                                                                            "start",
+                                                                            Json::obj([
+                                                                                (
+                                                                                    "line",
+                                                                                    Json::Number(
+                                                                                        sl,
+                                                                                    ),
+                                                                                ),
+                                                                                (
+                                                                                    "character",
+                                                                                    Json::Number(
+                                                                                        sc,
+                                                                                    ),
+                                                                                ),
+                                                                            ]),
+                                                                        ),
+                                                                        (
+                                                                            "end",
+                                                                            Json::obj([
+                                                                                (
+                                                                                    "line",
+                                                                                    Json::Number(
+                                                                                        sl,
+                                                                                    ),
+                                                                                ),
+                                                                                (
+                                                                                    "character",
+                                                                                    Json::Number(
+                                                                                        ec,
+                                                                                    ),
+                                                                                ),
+                                                                            ]),
+                                                                        ),
+                                                                    ]),
+                                                                ),
+                                                            ]))
+                                                        })
+                                                        .collect()
+                                                })
+                                                .unwrap_or_default();
+                                            if locs.is_empty() {
+                                                None
+                                            } else {
+                                                Some(Json::Array(locs))
+                                            }
+                                        }
+                                        _ => None,
+                                    }
+                                }
+                            }
+                            _ => None,
+                        };
+                        match worker_res {
+                            Some(val) => val,
+                            None => {
+                                let scope = self.workspace_scope();
+                                self.docs
+                                    .get(u)
+                                    .map(|d| {
+                                        analysis::references_in_scope_json(
+                                            d,
+                                            scope,
+                                            line,
+                                            col,
+                                            include_decl,
+                                        )
+                                    })
+                                    .unwrap_or_else(|| Json::Array(Vec::new()))
+                            }
+                        }
+                    }
                     _ => Json::Array(Vec::new()),
                 };
                 reply_ok(id, res)
             }
             "textDocument/signatureHelp" => {
-                let scope = self.workspace_scope();
                 let res = match (extract_uri(params), extract_pos(params)) {
-                    (Some(u), Some((line, col))) => self
-                        .docs
-                        .get(u)
-                        .map(|d| analysis::signature_help_in_scope_json(d, scope, line, col))
-                        .unwrap_or(Json::Null),
+                    (Some(u), Some((line, col))) => {
+                        let doc_info = self
+                            .docs
+                            .get(u)
+                            .map(|d| (d.path.clone(), d.version.max(0) as u64));
+                        let worker_res = match (doc_info, self.worker.as_mut()) {
+                            (Some((path, ver)), Some(worker)) => {
+                                if worker.is_degraded() {
+                                    Some(Json::Null)
+                                } else {
+                                    match worker.lsp_query(
+                                        "signature_help",
+                                        &path,
+                                        line as u32,
+                                        col as u32,
+                                        Some(ver),
+                                    ) {
+                                        Ok(_) if worker.is_degraded() => Some(Json::Null),
+                                        Ok(resp)
+                                            if resp.get("ok").and_then(Json::as_bool)
+                                                == Some(true) =>
+                                        {
+                                            resp.get("payload")
+                                                .and_then(|p| p.get("signature"))
+                                                .and_then(|sig| {
+                                                    let label = sanitize_worker_text(
+                                                        sig.get("label").and_then(Json::as_str)?,
+                                                    );
+                                                    let params_json: Vec<Json> = sig
+                                                        .get("parameters")
+                                                        .and_then(Json::as_array)
+                                                        .map(|arr| {
+                                                            arr.iter()
+                                                                .filter_map(Json::as_str)
+                                                                .map(|s| {
+                                                                    Json::obj([(
+                                                                        "label",
+                                                                        Json::s(
+                                                                            sanitize_worker_text(s),
+                                                                        ),
+                                                                    )])
+                                                                })
+                                                                .collect()
+                                                        })
+                                                        .unwrap_or_default();
+                                                    let active = sig
+                                                        .get("active_parameter")
+                                                        .and_then(Json::as_i64)
+                                                        .unwrap_or(0)
+                                                        .max(0);
+                                                    Some(Json::obj([
+                                                        (
+                                                            "signatures",
+                                                            Json::Array(vec![Json::obj([
+                                                                ("label", Json::s(label)),
+                                                                (
+                                                                    "parameters",
+                                                                    Json::Array(params_json),
+                                                                ),
+                                                            ])]),
+                                                        ),
+                                                        ("activeSignature", Json::Number(0)),
+                                                        ("activeParameter", Json::Number(active)),
+                                                    ]))
+                                                })
+                                        }
+                                        _ => None,
+                                    }
+                                }
+                            }
+                            _ => None,
+                        };
+                        match worker_res {
+                            Some(val) => val,
+                            None => {
+                                let scope = self.workspace_scope();
+                                self.docs
+                                    .get(u)
+                                    .map(|d| {
+                                        analysis::signature_help_in_scope_json(d, scope, line, col)
+                                    })
+                                    .unwrap_or(Json::Null)
+                            }
+                        }
+                    }
                     _ => Json::Null,
                 };
                 reply_ok(id, res)
@@ -1373,10 +1569,168 @@ impl LspServer {
                             .collect()
                     })
                     .unwrap_or_default();
-                let res = extract_uri(params)
-                    .and_then(|u| self.docs.get(u))
-                    .map(|d| analysis::code_actions_with_only_json(d, sl, el, &only))
-                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                let allow_quickfix = only.is_empty() || only.contains(&"quickfix");
+                let res = match extract_uri(params) {
+                    Some(u) => {
+                        let doc_info = self
+                            .docs
+                            .get(u)
+                            .map(|d| (d.path.clone(), d.version.max(0) as u64));
+                        let worker_res = if allow_quickfix {
+                            match (doc_info, self.worker.as_mut()) {
+                                (Some((path, ver)), Some(worker)) => {
+                                    if worker.is_degraded() {
+                                        Some(Json::Array(Vec::new()))
+                                    } else {
+                                        match worker.lsp_query(
+                                            "code_actions",
+                                            &path,
+                                            sl,
+                                            0,
+                                            Some(ver),
+                                        ) {
+                                            Ok(_) if worker.is_degraded() => {
+                                                Some(Json::Array(Vec::new()))
+                                            }
+                                            Ok(resp)
+                                                if resp.get("ok").and_then(Json::as_bool)
+                                                    == Some(true) =>
+                                            {
+                                                let actions: Vec<Json> = resp
+                                                    .get("payload")
+                                                    .and_then(|p| p.get("actions"))
+                                                    .and_then(Json::as_array)
+                                                    .map(|arr| {
+                                                        arr.iter()
+                                                            .filter_map(|a| {
+                                                                let item_line = a
+                                                                    .get("line")
+                                                                    .and_then(Json::as_i64)?
+                                                                    .saturating_sub(1)
+                                                                    .max(0)
+                                                                    as u32;
+                                                                if item_line < sl
+                                                                    || item_line
+                                                                        > el.saturating_add(1)
+                                                                {
+                                                                    return None;
+                                                                }
+                                                                let title = sanitize_worker_text(
+                                                                    a.get("title")
+                                                                        .and_then(Json::as_str)?,
+                                                                );
+                                                                let is_pref = a
+                                                                    .get("is_preferred")
+                                                                    .and_then(Json::as_bool)
+                                                                    .unwrap_or(false);
+                                                                let sl0 = a
+                                                                    .get("start_line")
+                                                                    .and_then(Json::as_i64)?
+                                                                    .saturating_sub(1)
+                                                                    .max(0);
+                                                                let sc0 = a
+                                                                    .get("start_col")
+                                                                    .and_then(Json::as_i64)?
+                                                                    .saturating_sub(1)
+                                                                    .max(0);
+                                                                let el0 = a
+                                                                    .get("end_line")
+                                                                    .and_then(Json::as_i64)?
+                                                                    .saturating_sub(1)
+                                                                    .max(0);
+                                                                let ec0 = a
+                                                                    .get("end_col")
+                                                                    .and_then(Json::as_i64)?
+                                                                    .saturating_sub(1)
+                                                                    .max(0);
+                                                                let rep = a
+                                                                    .get("replacement")
+                                                                    .and_then(Json::as_str)
+                                                                    .unwrap_or("");
+                                                                let edit = Json::obj([
+                                                                    (
+                                                                        "range",
+                                                                        Json::obj([
+                                                                            (
+                                                                                "start",
+                                                                                Json::obj([
+                                                                                    (
+                                                                                        "line",
+                                                                                        Json::Number(sl0),
+                                                                                    ),
+                                                                                    (
+                                                                                        "character",
+                                                                                        Json::Number(sc0),
+                                                                                    ),
+                                                                                ]),
+                                                                            ),
+                                                                            (
+                                                                                "end",
+                                                                                Json::obj([
+                                                                                    (
+                                                                                        "line",
+                                                                                        Json::Number(el0),
+                                                                                    ),
+                                                                                    (
+                                                                                        "character",
+                                                                                        Json::Number(ec0),
+                                                                                    ),
+                                                                                ]),
+                                                                            ),
+                                                                        ]),
+                                                                    ),
+                                                                    ("newText", Json::s(rep)),
+                                                                ]);
+                                                                let mut changes = BTreeMap::new();
+                                                                changes.insert(
+                                                                    u.to_owned(),
+                                                                    Json::Array(vec![edit]),
+                                                                );
+                                                                Some(Json::obj([
+                                                                    ("title", Json::s(title)),
+                                                                    ("kind", Json::s("quickfix")),
+                                                                    (
+                                                                        "isPreferred",
+                                                                        Json::Bool(is_pref),
+                                                                    ),
+                                                                    (
+                                                                        "edit",
+                                                                        Json::obj([(
+                                                                            "changes",
+                                                                            Json::Object(changes),
+                                                                        )]),
+                                                                    ),
+                                                                ]))
+                                                            })
+                                                            .collect()
+                                                    })
+                                                    .unwrap_or_default();
+                                                if actions.is_empty() {
+                                                    None
+                                                } else {
+                                                    Some(Json::Array(actions))
+                                                }
+                                            }
+                                            _ => None,
+                                        }
+                                    }
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
+                        match worker_res {
+                            Some(val) => val,
+                            None => self
+                                .docs
+                                .get(u)
+                                .map(|d| analysis::code_actions_with_only_json(d, sl, el, &only))
+                                .unwrap_or_else(|| Json::Array(Vec::new())),
+                        }
+                    }
+                    None => Json::Array(Vec::new()),
+                };
                 reply_ok(id, res)
             }
             "codeAction/resolve" => {
@@ -1439,16 +1793,88 @@ impl LspServer {
                 }
             }
             "textDocument/completion" => {
-                let scope = self.workspace_scope();
-                let res = extract_uri(params)
-                    .and_then(|u| self.docs.get(u))
-                    .map(|d| match extract_pos(params) {
-                        Some((line, col)) => {
-                            analysis::completion_in_scope_json(d, scope, line, col)
+                let pos = extract_pos(params);
+                let res = match extract_uri(params) {
+                    Some(u) => {
+                        let doc_info = self
+                            .docs
+                            .get(u)
+                            .map(|d| (d.path.clone(), d.version.max(0) as u64));
+                        let (line, col) = pos.unwrap_or((0, 0));
+                        let worker_res = match (doc_info, self.worker.as_mut()) {
+                            (Some((path, ver)), Some(worker)) => {
+                                if worker.is_degraded() {
+                                    Some(Json::Array(Vec::new()))
+                                } else {
+                                    match worker.lsp_query(
+                                        "completion",
+                                        &path,
+                                        line as u32,
+                                        col as u32,
+                                        Some(ver),
+                                    ) {
+                                        Ok(_) if worker.is_degraded() => {
+                                            Some(Json::Array(Vec::new()))
+                                        }
+                                        Ok(resp)
+                                            if resp.get("ok").and_then(Json::as_bool)
+                                                == Some(true) =>
+                                        {
+                                            let items: Vec<Json> = resp
+                                                .get("payload")
+                                                .and_then(|p| p.get("items"))
+                                                .and_then(Json::as_array)
+                                                .map(|arr| {
+                                                    arr.iter()
+                                                        .filter_map(|it| {
+                                                            let label = sanitize_worker_text(
+                                                                it.get("label")
+                                                                    .and_then(Json::as_str)?,
+                                                            );
+                                                            let kind = it
+                                                                .get("kind")
+                                                                .and_then(Json::as_i64)
+                                                                .unwrap_or(14);
+                                                            let detail = sanitize_worker_text(
+                                                                it.get("detail")
+                                                                    .and_then(Json::as_str)
+                                                                    .unwrap_or(""),
+                                                            );
+                                                            Some(Json::obj([
+                                                                ("label", Json::s(label)),
+                                                                ("kind", Json::Number(kind)),
+                                                                ("detail", Json::s(detail)),
+                                                            ]))
+                                                        })
+                                                        .collect()
+                                                })
+                                                .unwrap_or_default();
+                                            Some(Json::Array(items))
+                                        }
+                                        _ => None,
+                                    }
+                                }
+                            }
+                            _ => None,
+                        };
+                        match worker_res {
+                            Some(val) => val,
+                            None => {
+                                let scope = self.workspace_scope();
+                                self.docs
+                                    .get(u)
+                                    .map(|d| match pos {
+                                        Some((l, c)) => {
+                                            analysis::completion_in_scope_json(d, scope, l, c)
+                                        }
+                                        None => analysis::completion_json(d),
+                                    })
+                                    .unwrap_or_else(|| Json::Array(Vec::new()))
+                            }
                         }
-                        None => analysis::completion_json(d),
-                    })
-                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                    }
+                    None => Json::Array(Vec::new()),
+                };
                 reply_ok(id, res)
             }
             "completionItem/resolve" => {

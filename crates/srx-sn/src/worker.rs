@@ -1323,11 +1323,45 @@ fn handle_lsp_query(
             ),
         ]),
         "formatting" => query_formatting(&text, ast.as_ref()),
+        "references" => Json::obj([
+            ("kind", Json::s("references")),
+            ("symbol", sym.map_or(Json::Null, |s| Json::s(scrub(s)))),
+            (
+                "locations",
+                Json::Array(crate::worker_queries::query_references(path, &text, sym)),
+            ),
+        ]),
+        "signature_help" => Json::obj([
+            ("kind", Json::s("signature_help")),
+            (
+                "signature",
+                crate::worker_queries::query_signature_help(&text, line0, col0, ast.as_ref()),
+            ),
+        ]),
+        "completion" => Json::obj([
+            ("kind", Json::s("completion")),
+            (
+                "items",
+                Json::Array(crate::worker_queries::query_completion(
+                    &text,
+                    line0,
+                    col0,
+                    ast.as_ref(),
+                )),
+            ),
+        ]),
+        "code_actions" => Json::obj([
+            ("kind", Json::s("code_actions")),
+            (
+                "actions",
+                Json::Array(crate::worker_queries::query_code_actions(&text)),
+            ),
+        ]),
         other => {
             return err_envelope(
                 id,
                 &format!(
-                    "Unknown lsp_query kind '{other}' (expected hover, type_def, impl, call_hierarchy, selection_range, diagnostics, definition, declaration, document_symbols, or formatting)."
+                    "Unknown lsp_query kind '{other}' (expected hover, type_def, impl, call_hierarchy, selection_range, diagnostics, definition, declaration, document_symbols, formatting, references, signature_help, completion, or code_actions)."
                 ),
             );
         }

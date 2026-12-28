@@ -589,3 +589,138 @@ fn lsp_server_with_worker_delegates_definition_declaration_symbols_and_formattin
     );
     Ok(())
 }
+
+#[test]
+fn lsp_server_with_worker_delegates_references_signature_completion_and_code_actions()
+-> Result<(), String> {
+    use sn_lsp::json::{self, Json};
+    use sn_lsp::{LspProfile, LspServer};
+
+    let mut server = LspServer::with_worker(
+        LspProfile::HostOsSlab,
+        None,
+        WorkerClientConfig {
+            base_backoff_ms: 0,
+            max_restarts: 3,
+            ..WorkerClientConfig::default()
+        },
+    );
+    let _ = server.handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
+
+    let uri = "file:///virtual/queries13.sn";
+    let src = "pub fn add_pair(a: U32, b: U32) -> U32 ! {} { a + b }\npub fn caller(x: U32) -> U32 ! {} { add_pair(x, add_pair(1, 2)) }\n";
+    let open = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","version":1,"text":{}}}}}}}"#,
+        json::to_json_string(&Json::s(src))
+    );
+    let _ = server.handle_message(&open);
+
+    // 1. textDocument/references on `add_pair` -> >= 3 locations.
+    let ref_req = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"textDocument/references","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":0,"character":8}},"context":{{"includeDeclaration":true}}}}}}"#
+    );
+    let ref_resp = json::parse_json(&server.handle_message(&ref_req)[0])?;
+    let ref_len = ref_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .map(|a| a.len())
+        .unwrap_or(0);
+    assert!(ref_len >= 3, "expected >= 3 refs: {ref_resp:?}");
+
+    // 2. textDocument/signatureHelp inside `add_pair(x, ` (second arg).
+    let sig_req = format!(
+        r#"{{"jsonrpc":"2.0","id":3,"method":"textDocument/signatureHelp","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":1,"character":49}}}}}}"#
+    );
+    let sig_resp = json::parse_json(&server.handle_message(&sig_req)[0])?;
+    let sig_res = sig_resp
+        .get("result")
+        .ok_or("missing signatureHelp result")?;
+    assert_eq!(
+        sig_res.get("activeParameter").and_then(Json::as_i64),
+        Some(1),
+        "expected activeParameter=1: {sig_resp:?}"
+    );
+    let sig_label = sig_res
+        .get("signatures")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .and_then(|s| s.get("label"))
+        .and_then(Json::as_str)
+        .unwrap_or("");
+    assert!(
+        sig_label.contains("add_pair"),
+        "expected add_pair signature: {sig_label}"
+    );
+
+    // 3. textDocument/completion on prefix `add_`.
+    let comp_req = format!(
+        r#"{{"jsonrpc":"2.0","id":4,"method":"textDocument/completion","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":1,"character":40}}}}}}"#
+    );
+    let comp_resp = json::parse_json(&server.handle_message(&comp_req)[0])?;
+    let comp_items = comp_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing completion array")?;
+    assert!(
+        comp_items
+            .iter()
+            .any(|i| i.get("label").and_then(Json::as_str) == Some("add_pair")),
+        "missing add_pair in completion: {comp_resp:?}"
+    );
+
+    // 4. textDocument/codeAction on `let mut y: U64 = x`.
+    let mut_uri = "file:///virtual/mut_fix.sn";
+    let mut_src = "pub fn bad_mut(x: U64) -> U64 ! {} {\n    let mut y: U64 = x\n    y\n}\n";
+    let open_mut = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{mut_uri}","version":1,"text":{}}}}}}}"#,
+        json::to_json_string(&Json::s(mut_src))
+    );
+    let _ = server.handle_message(&open_mut);
+    let ca_req = format!(
+        r#"{{"jsonrpc":"2.0","id":5,"method":"textDocument/codeAction","params":{{"textDocument":{{"uri":"{mut_uri}"}},"range":{{"start":{{"line":1,"character":0}},"end":{{"line":1,"character":20}}}},"context":{{"diagnostics":[],"only":["quickfix"]}}}}}}"#
+    );
+    let ca_resp = json::parse_json(&server.handle_message(&ca_req)[0])?;
+    let actions = ca_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing codeAction array")?;
+    assert!(!actions.is_empty(), "expected quickfix action: {ca_resp:?}");
+    assert_eq!(
+        actions[0].get("kind").and_then(Json::as_str),
+        Some("quickfix")
+    );
+    assert!(actions[0].get("edit").is_some());
+
+    // 5. Degraded mode returns empty arrays / null safely.
+    for _ in 0..4 {
+        server.terminate_worker();
+        let _ = server.handle_message(&ref_req);
+    }
+    assert!(server.worker_is_degraded());
+    assert_eq!(
+        json::parse_json(&server.handle_message(&ref_req)[0])?
+            .get("result")
+            .and_then(Json::as_array)
+            .map(|a| a.len()),
+        Some(0)
+    );
+    assert_eq!(
+        json::parse_json(&server.handle_message(&sig_req)[0])?.get("result"),
+        Some(&Json::Null)
+    );
+    assert_eq!(
+        json::parse_json(&server.handle_message(&comp_req)[0])?
+            .get("result")
+            .and_then(Json::as_array)
+            .map(|a| a.len()),
+        Some(0)
+    );
+    assert_eq!(
+        json::parse_json(&server.handle_message(&ca_req)[0])?
+            .get("result")
+            .and_then(Json::as_array)
+            .map(|a| a.len()),
+        Some(0)
+    );
+    Ok(())
+}
