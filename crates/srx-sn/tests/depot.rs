@@ -1142,3 +1142,32 @@ fn cli_frontier_encode_and_decode_roundtrip_and_reject_tampered() -> Result<(), 
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn frontier_waterline_summary_line_matches_cross_trinity_format_and_fails_closed() {
+    use srx_sn::depot::{SN_DEPOT_COMPSIG_BYTES, SnSyncFrontierWaterline};
+    let head = "a".repeat(40);
+    let crdt = "b".repeat(64);
+    let base_ok = format!(
+        "version = 1\nworkspace_id = \"ws-airgap-27\"\nrepo_head_oid_hex = \"{head}\"\ncrdt_frontier_blake3_hex = \"{crdt}\"\ncreated_unix_secs = 1735689600\n"
+    );
+    let unsigned = SnSyncFrontierWaterline::from_waterline_toml(&base_ok)
+        .unwrap_or_else(|e| panic!("parse unsigned waterline failed: {e}"));
+    assert_eq!(
+        unsigned.summary_line(1, false, false),
+        Ok("[QR:1/1 SIG:UNVERIFIED] ws-airgap-27 @ aaaaaaaaaaaa".to_owned())
+    );
+    assert!(unsigned.summary_line(0, false, true).is_err());
+    assert!(unsigned.summary_line(9, false, true).is_err());
+    assert!(unsigned.summary_line(1, true, true).is_err());
+
+    let sig = "c".repeat(SN_DEPOT_COMPSIG_BYTES * 2);
+    let signed = SnSyncFrontierWaterline {
+        signature_hex: Some(sig),
+        ..unsigned
+    };
+    assert_eq!(
+        signed.summary_line(3, true, true),
+        Ok("[QR:3/3 SIG:VERIFIED AIRGAP] ws-airgap-27 @ aaaaaaaaaaaa".to_owned())
+    );
+}

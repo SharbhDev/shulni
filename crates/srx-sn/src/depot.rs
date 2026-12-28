@@ -1755,6 +1755,37 @@ impl SnSyncFrontierWaterline {
         })?;
         Self::from_waterline_toml(text)
     }
+
+    /// Formats a sanitized optical `SyncFrontier` summary line matching `srx-kit` and `pn-shell`.
+    pub fn summary_line(
+        &self,
+        frame_count: u8,
+        signature_verified: bool,
+        airgap_enforced: bool,
+    ) -> Result<String, DepotPolicyError> {
+        self.validate()?;
+        if frame_count == 0 || frame_count > SN_FRONTIER_QR_MAX_FRAMES {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "optical QR frame_count must be within 1..=8".to_owned(),
+            ));
+        }
+        if signature_verified && self.signature_hex.is_none() {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "unsigned SyncFrontier waterline cannot be marked SIG:VERIFIED".to_owned(),
+            ));
+        }
+        let head_short = &self.repo_head_oid_hex[..self.repo_head_oid_hex.len().min(12)];
+        let sig = if signature_verified {
+            "SIG:VERIFIED"
+        } else {
+            "SIG:UNVERIFIED"
+        };
+        let airgap = if airgap_enforced { " AIRGAP" } else { "" };
+        Ok(format!(
+            "[QR:{frame_count}/{frame_count} {sig}{airgap}] {} @ {head_short}",
+            self.workspace_id
+        ))
+    }
 }
 
 /// Decodes `1..=8` numbered optical QR frames (in any order) into binary bytes fail-closed.

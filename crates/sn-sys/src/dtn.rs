@@ -572,6 +572,26 @@ impl<const CAP: usize> SnDtnSpoolRing<CAP> {
         summary
     }
 
+    /// Encodes this ring's 17-byte binary DTN spool telemetry snapshot into `out`.
+    pub fn encode_telemetry_into(
+        &self,
+        transport_mode: u8,
+        out: &mut [u8],
+    ) -> Result<usize, CryptoError> {
+        if transport_mode > DTN_TRANSPORT_L2CAP_COC {
+            return Err(CryptoError::InvalidDomainTag);
+        }
+        self.telemetry(transport_mode).encode_into(out)
+    }
+
+    /// Encodes this ring's bounded anti-entropy prefix summary directly into `out`.
+    pub fn encode_have_summary_into<const MAX: usize>(
+        &self,
+        out: &mut [u8],
+    ) -> Result<usize, CryptoError> {
+        self.have_summary::<MAX>().encode_into(out)
+    }
+
     /// Returns the next forwarding copy absent from `peer_have`, preempting `Control` ahead of `Bulk`.
     #[must_use]
     pub fn next_missing_for_peer<const MAX: usize>(

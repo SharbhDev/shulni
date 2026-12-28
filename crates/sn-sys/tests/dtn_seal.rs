@@ -1110,3 +1110,76 @@ fn sn_optical_qr_zero_alloc_multiframe_slicer_roundtrips_with_assembler() {
         Err(CryptoError::BufferTooSmall)
     );
 }
+
+#[test]
+fn sn_dtn_spool_ring_direct_wire_emitters_roundtrip_and_fail_closed() -> Result<(), CryptoError> {
+    use sn_sys::{
+        DTN_TRANSPORT_L2CAP_COC, SN_DTN_HAVE_HEADER_BYTES, SN_DTN_HAVE_PREFIX_BYTES,
+        SN_DTN_TELEMETRY_WIRE_BYTES, SnDtnHaveSummary, SnDtnSpoolRing, SnDtnSpoolSlot,
+        SnDtnSpoolTelemetry,
+    };
+
+    let mut ring: SnDtnSpoolRing<4> = SnDtnSpoolRing::new();
+    let ctrl_id = [0x11u8; 32];
+    let bulk_id = [0x22u8; 32];
+    let tomb_id = [0x33u8; 32];
+    let _ = ring.insert(
+        SnDtnSpoolSlot {
+            bundle_id: ctrl_id,
+            payload_len: 512,
+            hop_count: 0,
+            max_hops: 4,
+            expires_ns: 500,
+            local_origin: true,
+        },
+        100,
+    )?;
+    let _ = ring.insert(
+        SnDtnSpoolSlot {
+            bundle_id: bulk_id,
+            payload_len: 8_192,
+            hop_count: 0,
+            max_hops: 4,
+            expires_ns: 900,
+            local_origin: true,
+        },
+        100,
+    )?;
+    assert!(ring.mark_tombstoned(tomb_id));
+
+    let mut tel_wire = [0u8; SN_DTN_TELEMETRY_WIRE_BYTES];
+    assert_eq!(
+        ring.encode_telemetry_into(DTN_TRANSPORT_L2CAP_COC, &mut tel_wire)?,
+        SN_DTN_TELEMETRY_WIRE_BYTES
+    );
+    let tel = SnDtnSpoolTelemetry::decode_from(&tel_wire)?;
+    assert_eq!(tel, ring.telemetry(DTN_TRANSPORT_L2CAP_COC));
+    assert_eq!(tel.queued_bundles, 2);
+    assert_eq!(tel.control_bundles, 1);
+    assert_eq!(tel.bulk_bundles, 1);
+    assert_eq!(tel.tombstones, 1);
+
+    assert_eq!(
+        ring.encode_telemetry_into(DTN_TRANSPORT_L2CAP_COC, &mut tel_wire[..16]),
+        Err(CryptoError::BufferTooSmall)
+    );
+    assert_eq!(
+        ring.encode_telemetry_into(9, &mut tel_wire),
+        Err(CryptoError::InvalidDomainTag)
+    );
+
+    let mut have_wire = [0u8; SN_DTN_HAVE_HEADER_BYTES + 4 * SN_DTN_HAVE_PREFIX_BYTES];
+    let n = ring.encode_have_summary_into::<4>(&mut have_wire)?;
+    assert_eq!(n, SN_DTN_HAVE_HEADER_BYTES + 3 * SN_DTN_HAVE_PREFIX_BYTES);
+    let decoded_have = SnDtnHaveSummary::<4>::decode_from(&have_wire[..n])?;
+    assert_eq!(decoded_have, ring.have_summary::<4>());
+    assert!(decoded_have.contains_bundle(&ctrl_id));
+    assert!(decoded_have.contains_bundle(&bulk_id));
+    assert!(decoded_have.contains_bundle(&tomb_id));
+
+    assert_eq!(
+        ring.encode_have_summary_into::<4>(&mut have_wire[..n - 1]),
+        Err(CryptoError::BufferTooSmall)
+    );
+    Ok(())
+}
