@@ -1,10 +1,12 @@
 //! Zero-dependency wrapper invoking the excluded `crates/sn-verify` static checker.
 
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+
+const MAX_PROBE_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_STDERR_SNIPPET_BYTES: usize = 512;
 
 const STDLIB_MANIFESTS: &[&str] = &[
     "stdlib/sn-base/sn.toml",
@@ -518,7 +520,76 @@ fn invoke_sn_verify_multi(
     }
 }
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn check_safe_ancestors_nofollow(dir: &Path) -> Result<(), String> {
+    for ancestor in dir.ancestors() {
+        if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+            continue;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(format!(
+                        "Refusing to traverse symlink or non-directory ancestor '{}'.",
+                        ancestor.display()
+                    ));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(format!(
+                    "Failed inspecting ancestor '{}': {err}",
+                    ancestor.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sanitize_stderr_snippet(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let trimmed = text.trim();
+    let mut end = trimmed.len().min(MAX_STDERR_SNIPPET_BYTES);
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    trimmed[..end]
+        .chars()
+        .map(|c| {
+            if crate::is_control_or_invisible(c) {
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+fn read_probe_utf8_capped(path: &Path) -> Result<String, String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        check_safe_ancestors_nofollow(parent)?;
+    }
+    crate::read_regular_utf8_capped(path, MAX_PROBE_FILE_BYTES)
+}
+
 fn is_regular_non_symlink(path: &Path) -> bool {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+        && check_safe_ancestors_nofollow(parent).is_err()
+    {
+        return false;
+    }
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
 }
 
@@ -531,10 +602,11 @@ fn validate_env_bin_path(raw: &OsStr, label: &str) -> Result<PathBuf, String> {
     };
     if s.trim().is_empty()
         || s.len() > MAX_VERIFY_PATH_BYTES
+        || s.starts_with('-')
         || s.chars().any(crate::is_control_or_invisible)
     {
         return Err(format!(
-            "{label} must not be whitespace-only, oversized, or contain control/invisible characters."
+            "{label} must not be whitespace-only, oversized, start with '-', or contain control/invisible characters."
         ));
     }
     let p = PathBuf::from(s);
@@ -548,9 +620,25 @@ fn validate_env_bin_path(raw: &OsStr, label: &str) -> Result<PathBuf, String> {
 }
 
 fn ensure_safe_subdir(base: &Path, rel: &Path) -> Result<PathBuf, String> {
+    if base.as_os_str().is_empty() {
+        return Err("Base directory must not be empty.".to_owned());
+    }
+    check_safe_ancestors_nofollow(base)?;
+    if !crate::is_real_dir(base) {
+        return Err(format!(
+            "Refusing to use symlink or non-directory base '{}'.",
+            base.display()
+        ));
+    }
     let mut cur = base.to_path_buf();
     for comp in rel.components() {
-        cur.push(comp);
+        match comp {
+            Component::CurDir => continue,
+            Component::Normal(seg) => cur.push(seg),
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err("Refusing unsafe relative probe subdirectory path.".to_owned());
+            }
+        }
         match fs::symlink_metadata(&cur) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
@@ -560,10 +648,20 @@ fn ensure_safe_subdir(base: &Path, rel: &Path) -> Result<PathBuf, String> {
                     ));
                 }
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&cur)
-                    .map_err(|e| format!("Failed creating '{}': {e}", cur.display()))?;
-            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => match fs::create_dir(&cur) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if !crate::is_real_dir(&cur) {
+                        return Err(format!(
+                            "Path '{}' is not a real non-symlink directory.",
+                            cur.display()
+                        ));
+                    }
+                }
+                Err(e) => {
+                    return Err(format!("Failed creating '{}': {e}", cur.display()));
+                }
+            },
             Err(err) => {
                 return Err(format!("Failed inspecting '{}': {err}", cur.display()));
             }
@@ -573,47 +671,10 @@ fn ensure_safe_subdir(base: &Path, rel: &Path) -> Result<PathBuf, String> {
 }
 
 fn write_regular_bytes_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
-    {
-        return Err(format!(
-            "Refusing to overwrite symlink or non-regular '{}'.",
-            path.display()
-        ));
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        check_safe_ancestors_nofollow(parent)?;
     }
-    let parent = path
-        .parent()
-        .ok_or_else(|| format!("Missing parent directory for '{}'.", path.display()))?;
-    let name = path
-        .file_name()
-        .and_then(OsStr::to_str)
-        .ok_or_else(|| format!("Invalid file name for '{}'.", path.display()))?;
-    let tmp = parent.join(format!(".{name}.tmp.{}", std::process::id()));
-    let _ = fs::remove_file(&tmp);
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let mut f = opts
-        .open(&tmp)
-        .map_err(|e| format!("Failed creating temp file '{}': {e}", tmp.display()))?;
-    if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("Failed writing '{}': {e}", tmp.display()));
-    }
-    drop(f);
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!(
-            "Failed renaming '{}' to '{}': {e}",
-            tmp.display(),
-            path.display()
-        ));
-    }
-    Ok(())
+    crate::bench::write_atomic_nofollow(path, bytes)
 }
 
 fn resolve_srx_sn_for_probe(repo_root: &Path) -> Result<PathBuf, String> {
@@ -635,7 +696,7 @@ fn resolve_srx_sn_for_probe(repo_root: &Path) -> Result<PathBuf, String> {
         return Err(format!(
             "Failed building srx-sn (exit {:?}): {}",
             out.status.code(),
-            String::from_utf8_lossy(&out.stderr).trim()
+            sanitize_stderr_snippet(&out.stderr)
         ));
     }
     if !is_regular_non_symlink(&debug_bin) {
@@ -647,27 +708,32 @@ fn resolve_srx_sn_for_probe(repo_root: &Path) -> Result<PathBuf, String> {
     Ok(debug_bin)
 }
 
-fn detect_c11_cc_for_probe() -> Result<(String, bool), String> {
+fn resolve_c11_cc_from_token(raw: &OsStr) -> Result<crate::cc_driver::CcToolchain, String> {
+    let Some(s) = raw.to_str() else {
+        return Err("SRX_SN_CC must be valid UTF-8.".to_owned());
+    };
+    if s.chars()
+        .any(|c| (c.is_control() && c != '\t') || crate::is_invisible_or_bidi(c))
+    {
+        return Err("Invalid SRX_SN_CC compiler token.".to_owned());
+    }
+    let trimmed = s.trim_matches([' ', '\t']);
+    if trimmed.is_empty() || trimmed.len() > MAX_VERIFY_PATH_BYTES || trimmed.starts_with('-') {
+        return Err("Invalid SRX_SN_CC compiler token.".to_owned());
+    }
+    crate::cc_driver::CcToolchain::from_parts(trimmed.to_owned(), crate::cc_driver::CStd::C11)
+}
+
+fn detect_c11_cc_for_probe() -> Result<crate::cc_driver::CcToolchain, String> {
     if let Some(raw) = std::env::var_os("SRX_SN_CC") {
-        let Some(s) = raw.to_str() else {
-            return Err("SRX_SN_CC must be valid UTF-8.".to_owned());
-        };
-        if s.trim().is_empty()
-            || s.starts_with('-')
-            || s.chars().any(crate::is_control_or_invisible)
-        {
-            return Err("Invalid SRX_SN_CC compiler token.".to_owned());
-        }
-        let lower = s.to_ascii_lowercase();
-        let is_msvc = lower == "cl" || lower.ends_with("cl.exe");
-        return Ok((s.to_owned(), is_msvc));
+        return resolve_c11_cc_from_token(&raw);
     }
     if cfg!(target_env = "msvc") && Command::new("cl").output().is_ok() {
-        return Ok(("cl".to_owned(), true));
+        return crate::cc_driver::CcToolchain::from_parts("cl", crate::cc_driver::CStd::C11);
     }
     for cand in ["clang", "gcc", "cc"] {
         if Command::new(cand).arg("--version").output().is_ok() {
-            return Ok((cand.to_owned(), false));
+            return crate::cc_driver::CcToolchain::from_parts(cand, crate::cc_driver::CStd::C11);
         }
     }
     Err("No ISO C11 compiler found for SRX_BACKEND_SN_VERIFY=sn probe.".to_owned())
@@ -697,14 +763,14 @@ fn run_sn_verify_tool_probe(repo_root: &Path) -> Result<(), String> {
         return Err(format!(
             "tools/sn-verify pkg-check failed ({:?}): {}",
             check_out.status.code(),
-            String::from_utf8_lossy(&check_out.stderr).trim()
+            sanitize_stderr_snippet(&check_out.stderr)
         ));
     }
 
     let cache_dir = ensure_safe_subdir(repo_root, Path::new("target/sn-verify-sn"))?;
     let abi_dir = ensure_safe_subdir(&cache_dir, Path::new("abi"))?;
-    let lock_bytes =
-        fs::read(&tool_lock).map_err(|e| format!("Failed reading tools/sn-verify/sn.lock: {e}"))?;
+    let lock_text = read_probe_utf8_capped(&tool_lock)
+        .map_err(|e| format!("Failed reading tools/sn-verify/sn.lock: {e}"))?;
     let stamp_path = cache_dir.join("sn_lock.stamp");
     let probe_bin = cache_dir.join(if cfg!(windows) {
         "sn_verify_sn_probe.exe"
@@ -713,7 +779,7 @@ fn run_sn_verify_tool_probe(repo_root: &Path) -> Result<(), String> {
     });
     let cache_hit = is_regular_non_symlink(&probe_bin)
         && is_regular_non_symlink(&stamp_path)
-        && fs::read(&stamp_path).is_ok_and(|b| b == lock_bytes);
+        && read_probe_utf8_capped(&stamp_path).is_ok_and(|s| s == lock_text);
 
     if !cache_hit {
         let emit_out = Command::new(&srx_sn)
@@ -736,14 +802,14 @@ fn run_sn_verify_tool_probe(repo_root: &Path) -> Result<(), String> {
             return Err(format!(
                 "tools/sn-verify pkg-emit-c11 failed ({:?}): {}",
                 emit_out.status.code(),
-                String::from_utf8_lossy(&emit_out.stderr).trim()
+                sanitize_stderr_snippet(&emit_out.stderr)
             ));
         }
-        let emitted_h = fs::read(abi_dir.join("sn_verify.h"))
+        let emitted_h = read_probe_utf8_capped(&abi_dir.join("sn_verify.h"))
             .map_err(|e| format!("Failed reading emitted sn_verify.h: {e}"))?;
-        let tracked_h_bytes =
-            fs::read(&tracked_h).map_err(|e| format!("Failed reading tracked sn_verify.h: {e}"))?;
-        if emitted_h != tracked_h_bytes {
+        let tracked_h_text = read_probe_utf8_capped(&tracked_h)
+            .map_err(|e| format!("Failed reading tracked sn_verify.h: {e}"))?;
+        if emitted_h != tracked_h_text {
             return Err(
                 "Tracked tools/sn-verify/abi/sn_verify.h drifted from pkg-emit-c11.".to_owned(),
             );
@@ -755,43 +821,37 @@ fn run_sn_verify_tool_probe(repo_root: &Path) -> Result<(), String> {
             b"#include \"sn_verify.h\"\nint main(void) {\n    return sn_verify_tools_sn_verify_self_check() == 0u ? 0 : 1;\n}\n",
         )?;
 
-        let (cc, is_msvc) = detect_c11_cc_for_probe()?;
+        crate::bench::reject_symlink_or_nonfile(&probe_bin)?;
+        let toolchain = detect_c11_cc_for_probe()?;
         let c11_src = cache_dir.join("sn_verify.c");
-        let mut cmd = Command::new(&cc);
-        if is_msvc {
-            cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-"])
-                .arg(format!("/I{}", abi_dir.display()))
-                .arg(&c11_src)
-                .arg(&driver_path)
-                .arg(format!("/Fe:{}", probe_bin.display()));
-        } else {
-            cmd.args([
-                "-std=c11",
-                "-pedantic-errors",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-            ])
-            .arg("-I")
-            .arg(&abi_dir)
-            .arg(&c11_src)
-            .arg(&driver_path)
-            .arg("-o")
-            .arg(&probe_bin);
-        }
-        let cc_out = cmd
-            .output()
-            .map_err(|e| format!("Failed compiling tools/sn-verify probe with '{cc}': {e}"))?;
+        let mut cmd = toolchain.build_command(
+            &[abi_dir.as_path()],
+            &[c11_src.as_path(), driver_path.as_path()],
+            &probe_bin,
+            &crate::cc_driver::CompileOpts::default(),
+        )?;
+        let cc_out = cmd.output().map_err(|e| {
+            format!(
+                "Failed compiling tools/sn-verify probe with '{}': {e}",
+                toolchain.bin
+            )
+        })?;
         if !cc_out.status.success() {
             return Err(format!(
                 "tools/sn-verify C11 probe compile failed ({:?}): {}",
                 cc_out.status.code(),
-                String::from_utf8_lossy(&cc_out.stderr).trim()
+                sanitize_stderr_snippet(&cc_out.stderr)
             ));
         }
-        write_regular_bytes_nofollow(&stamp_path, &lock_bytes)?;
+        write_regular_bytes_nofollow(&stamp_path, lock_text.as_bytes())?;
     }
 
+    if !is_regular_non_symlink(&probe_bin) {
+        return Err(format!(
+            "Probe binary '{}' is missing or not a regular non-symlink file.",
+            probe_bin.display()
+        ));
+    }
     let run_out = Command::new(&probe_bin)
         .output()
         .map_err(|e| format!("Failed running tools/sn-verify probe: {e}"))?;
@@ -819,7 +879,16 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
         print_usage();
         return Ok(());
     }
-    let env_val = std::env::var("SRX_BACKEND_SN_VERIFY").ok();
+    let env_val = match std::env::var("SRX_BACKEND_SN_VERIFY") {
+        Ok(v) => Some(v),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(
+                "Invalid non-UTF-8 SRX_BACKEND_SN_VERIFY value (expected 'rust' or 'sn')."
+                    .to_owned(),
+            );
+        }
+    };
     match resolve_verify_backend_from(env_val.as_deref())? {
         VerifyBackend::RustDefault => {}
         VerifyBackend::RustExplicit => {
@@ -1190,5 +1259,91 @@ mod tests {
             assert!(validate_env_bin_path(link.as_os_str(), "SRX_SN_BIN").is_err());
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn probe_helpers_harden_subdirs_cc_routing_stderr_and_atomic_io() -> Result<(), String> {
+        use super::{
+            MAX_STDERR_SNIPPET_BYTES, MAX_VERIFY_PATH_BYTES, ensure_safe_subdir,
+            read_probe_utf8_capped, resolve_c11_cc_from_token, sanitize_stderr_snippet,
+            validate_env_bin_path, write_regular_bytes_nofollow,
+        };
+        use crate::cc_driver::CcDriver;
+        use std::ffi::OsStr;
+        use std::path::Path;
+
+        // C11 toolchain token routing classifies clang-cl before cl.
+        let clang_cl = resolve_c11_cc_from_token(OsStr::new("C:\\LLVM\\bin\\clang-cl.exe"))?;
+        assert_eq!(clang_cl.driver, CcDriver::ClangCl);
+        let msvc_cl = resolve_c11_cc_from_token(OsStr::new("cl.exe"))?;
+        assert_eq!(msvc_cl.driver, CcDriver::MsvcCl);
+        let clang = resolve_c11_cc_from_token(OsStr::new("clang"))?;
+        assert_eq!(clang.driver, CcDriver::GnuClang);
+
+        let too_long = "c".repeat(MAX_VERIFY_PATH_BYTES + 1);
+        for bad in ["", "   ", "-clang", "clang\x1b", "clang\u{202E}", &too_long] {
+            assert!(
+                resolve_c11_cc_from_token(OsStr::new(bad)).is_err(),
+                "{bad:?}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert!(resolve_c11_cc_from_token(OsStr::from_bytes(&[0xFF, 0xFE])).is_err());
+        }
+
+        // Stderr sanitization strips/replaces control/BiDi and enforces cap.
+        let dirty = format!(
+            "err\x1b[31m\u{202E}{}",
+            "x".repeat(MAX_STDERR_SNIPPET_BYTES + 100)
+        );
+        let clean = sanitize_stderr_snippet(dirty.as_bytes());
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\u{202E}'));
+        assert!(clean.len() <= MAX_STDERR_SNIPPET_BYTES);
+
+        // Subdir traversal, atomic write/read, and symlink-ancestor checks.
+        let base =
+            std::env::temp_dir().join(format!("sn-xtask-verify-hard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+        assert!(ensure_safe_subdir(&base, Path::new("../escape")).is_err());
+        assert!(ensure_safe_subdir(&base, Path::new("/abs")).is_err());
+        let nested = ensure_safe_subdir(&base, Path::new("a/b"))?;
+        let target = nested.join("stamp.txt");
+        write_regular_bytes_nofollow(&target, b"ok")?;
+        assert_eq!(read_probe_utf8_capped(&target)?, "ok");
+
+        let long_bin = format!("/{}", "b".repeat(MAX_VERIFY_PATH_BYTES));
+        assert!(validate_env_bin_path(OsStr::new(&long_bin), "SRX_SN_BIN").is_err());
+        assert!(validate_env_bin_path(OsStr::new("-bad"), "SRX_SN_BIN").is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = base.join("outside");
+            std::fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+            let link_dir = base.join("link_dir");
+            symlink(&outside, &link_dir).map_err(|e| e.to_string())?;
+            assert!(ensure_safe_subdir(&link_dir, Path::new("sub")).is_err());
+            assert!(ensure_safe_subdir(&base, Path::new("link_dir/sub")).is_err());
+            assert!(write_regular_bytes_nofollow(&link_dir.join("x"), b"no").is_err());
+            assert!(read_probe_utf8_capped(&link_dir.join("x")).is_err());
+
+            let outside_bin = outside.join("srx-sn");
+            std::fs::write(&outside_bin, b"stub").map_err(|e| e.to_string())?;
+            assert!(
+                validate_env_bin_path(link_dir.join("srx-sn").as_os_str(), "SRX_SN_BIN").is_err()
+            );
+
+            let link_file = nested.join("link.txt");
+            symlink(&target, &link_file).map_err(|e| e.to_string())?;
+            assert!(write_regular_bytes_nofollow(&link_file, b"no").is_err());
+            assert!(read_probe_utf8_capped(&link_file).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
     }
 }
