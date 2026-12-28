@@ -131,8 +131,8 @@ pub(crate) const fn unix_o_nonblock() -> i32 {
     }
 }
 
-use srx_sn::frontend::Diagnostic;
 use crate::scrub::scrub_secret_text;
+use srx_sn::frontend::Diagnostic;
 use srx_sn::ir::{ModuleIr, TargetProfile};
 use std::fs::{self, OpenOptions};
 use std::io::Read;

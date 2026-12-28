@@ -11,8 +11,8 @@ use crate::analyzer::{
 };
 use crate::domain::expr_to_path;
 use crate::json_escape;
-use srx_sn::frontend::{BinOp, Diagnostic, Expr, Stmt, UnOp};
 use crate::scrub::scrub_secret_text;
+use srx_sn::frontend::{BinOp, Diagnostic, Expr, Stmt, UnOp};
 use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr, TargetProfile};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};

@@ -1,11 +1,11 @@
 //! `sn-verify` CLI — Verify Lane V1 static checker and Verify Lane V2 `cvc5` / `emit-smt2`.
 
+use sn_verify::scrub::scrub_secret_text;
 use sn_verify::{
     DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, SoundnessConfig, VerifyConfig, VerifyLane,
     emit_package_smt2, emit_source_smt2, read_regular_sn_file, run_differential_soundness,
     soundness, to_sarif_multi, verify_package, verify_source, write_smt2_report,
 };
-use sn_verify::scrub::scrub_secret_text;
 use std::env;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
