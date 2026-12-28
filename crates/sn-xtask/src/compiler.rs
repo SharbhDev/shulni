@@ -10,8 +10,14 @@ pub enum CompilerAction {
     Build { cc: String, out_dir: PathBuf },
 }
 
+const MAX_TOKEN_BYTES: usize = 4_096;
+
 fn validate_token(flag: &str, raw: &str) -> Result<String, String> {
-    if raw.is_empty() || raw.starts_with('-') || raw.chars().any(crate::is_control_or_invisible) {
+    if raw.trim().is_empty()
+        || raw.len() > MAX_TOKEN_BYTES
+        || raw.starts_with('-')
+        || raw.chars().any(crate::is_control_or_invisible)
+    {
         return Err(format!("Invalid {flag} value."));
     }
     Ok(raw.to_owned())
@@ -102,6 +108,58 @@ fn is_regular_non_symlink(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
 }
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn reject_symlink_ancestors(dir: &Path) -> Result<(), String> {
+    for ancestor in dir.ancestors() {
+        if ancestor.as_os_str().is_empty()
+            || ancestor.parent().is_none()
+            || is_system_root_symlink(ancestor)
+        {
+            continue;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(format!(
+                        "Refusing to write to symlink or non-directory '{}'.",
+                        ancestor.display()
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("Failed inspecting '{}': {e}", ancestor.display())),
+        }
+    }
+    Ok(())
+}
+
+fn reject_symlink_output_target(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "Refusing to overwrite symlink or non-regular file '{}'.",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Failed inspecting '{}': {e}", path.display())),
+    }
+}
+
 pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
     match parse_args(raw_args)? {
         CompilerAction::Help => {
@@ -128,14 +186,7 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
             } else {
                 repo_root.join(out_dir)
             };
-            if let Ok(meta) = fs::symlink_metadata(&out_abs)
-                && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
-            {
-                return Err(format!(
-                    "Refusing to write to symlink or non-directory '{}'.",
-                    out_abs.display()
-                ));
-            }
+            reject_symlink_ancestors(&out_abs)?;
             fs::create_dir_all(&out_abs)
                 .map_err(|e| format!("Failed creating '{}': {e}", out_abs.display()))?;
 
@@ -145,6 +196,8 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
                 "stage1_min"
             });
             let stage2a_c = out_abs.join("stage2a.c");
+            reject_symlink_output_target(&stage1_bin)?;
+            reject_symlink_output_target(&stage2a_c)?;
 
             let cc_status = Command::new(&cc)
                 .args(["-std=c23", "-O2", "-o"])
@@ -220,8 +273,60 @@ mod tests {
         assert!(parse_args(&strs(&["unknown"])).is_err());
         assert!(parse_args(&strs(&["build", "--cc"])).is_err());
         assert!(parse_args(&strs(&["build", "--cc", "bad\u{202E}"])).is_err());
+        assert!(parse_args(&strs(&["build", "--cc", "   "])).is_err());
+        assert!(parse_args(&strs(&["build", "--out", "   "])).is_err());
+        assert!(parse_args(&strs(&["build", "--cc", "bad\u{3164}"])).is_err());
+        assert!(parse_args(&strs(&["build", "--out", "bad\u{3164}"])).is_err());
+        let oversized = "a".repeat(super::MAX_TOKEN_BYTES + 1);
+        assert!(parse_args(&strs(&["build", "--cc", &oversized])).is_err());
+        assert!(parse_args(&strs(&["build", "--out", &oversized])).is_err());
         assert!(parse_args(&strs(&["build", "--cc=gcc", "--cc", "clang"])).is_err());
         assert!(parse_args(&strs(&["build", "--out", "-bad"])).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compiler_build_rejects_symlink_out_ancestor_and_output_target() -> Result<(), String> {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let dir =
+            std::env::temp_dir().join(format!("sn-xtask-compiler-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let seed_dir = dir.join("bootstrap/stage0");
+        let entry_dir = dir.join("compiler/srx-sn/src");
+        let real_out = dir.join("real_out");
+        let link_out = dir.join("link_out");
+        fs::create_dir_all(&seed_dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&entry_dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&real_out).map_err(|e| e.to_string())?;
+        fs::write(
+            seed_dir.join("stage0_min.c"),
+            b"int main(void){return 0;}\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(entry_dir.join("main.sn"), b"fn main() -> U64 { 0 }\n")
+            .map_err(|e| e.to_string())?;
+        symlink(&real_out, &link_out).map_err(|e| e.to_string())?;
+
+        let nested = link_out.join("nested").display().to_string();
+        assert!(run(&dir, &strs(&["build", "--out", &nested])).is_err());
+
+        let target_out = dir.join("target_out");
+        fs::create_dir_all(&target_out).map_err(|e| e.to_string())?;
+        let dummy = dir.join("dummy");
+        fs::write(&dummy, b"x").map_err(|e| e.to_string())?;
+
+        symlink(&dummy, target_out.join("stage1_min")).map_err(|e| e.to_string())?;
+        let out_str = target_out.display().to_string();
+        assert!(run(&dir, &strs(&["build", "--out", &out_str])).is_err());
+
+        let _ = fs::remove_file(target_out.join("stage1_min"));
+        symlink(&dummy, target_out.join("stage2a.c")).map_err(|e| e.to_string())?;
+        assert!(run(&dir, &strs(&["build", "--out", &out_str])).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     #[test]
