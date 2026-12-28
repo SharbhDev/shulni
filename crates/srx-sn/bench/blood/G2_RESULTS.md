@@ -353,9 +353,32 @@ Run 17 measured commits `c762258`, `663894b`, `be9b5ec`, `1e791e0`, and `50ae9d9
 * **Run 17 exact diagnostic counts (`14B` `default`):** `21` `[IR_UNKNOWN_IDENT]` (top: `6` `unimplemented`, `3` `requires`, `2` `j`, `2` `e`), `8` `[IR_UNKNOWN_FN]`, `7` `[MOD_NOT_FOUND]`, `5` `[SN_MEM_02]`, `5` `[IR_CALL_ARITY]`, `4` `[MOD_UNRESOLVED]`, `3` `[SYN_EXPECTED]`, `3` `[IR_UNKNOWN_TYPE]`, `2` `[IR_BAD_TRY]`, `2` `[IR_BAD_METHOD]`, `1` `[GEN_CONST_ARG]`.
 * **Observed GBNF edge case:** Blocking exact `Handle` inside `use-item` caused `1` degenerate `HandleU64Array16...` identifier loop on `14B` `default` and `1` on `14B` `edit-xyz`.
 
-## 22. Follow-Up Actions
+## 22. Run 18: GBNF `mod-path` Fix, `stmt-sep` Item Separation, and Sharpened Hints
 
-* Cap identifier length in `LLAMA_GBNF` `use-item` or handle `Handle` prefix drift to stop `HandleU64Array16...` runaway loops.
-* Reduce the remaining `14B` `default` cluster (`6` `unimplemented`, `5` `[SN_MEM_02]`, `5` `[IR_CALL_ARITY]`, `3` `requires`) while keeping `stdlib-index <= 1,350` BPE tokens.
+Run 18 measured commits `5450be0` and `cc3639c` on `llama-server` with `--grammar-sn` and `max_repair_turns = 1`.
+
+* Commit `5450be0` used `use-item` across all `mod-path` segments, bounded identifier lengths, and sharpened `SN_MEM_02`, `SN_INV_01`, `IR_BAD_TRY`, and `IR_UNKNOWN_FN` hints.
+* In an intermediate probe of `5450be0`, `14B` `default` dropped to `48.89%` (`7` trials hit `1024` tokens). Five `Expected LBrace, found At` errors appeared from token glue (`Handl` + `extern`).
+* Commit `cc3639c` added `stmt-sep` to `use-def`, `const-def`, and `extern-fn-def`. It also restored `extern-attrs` and limited `val-ident` to `Unit` and `letmut`.
+* **Exact `7B` BPE budgets (`12/12` pass):** `stdlib-index = 1,314 / 2,000`, `crypto-index-slice = 174 / 260`, `guide:reactor = 384 / 400`, `blood-guide-card = 208 / 400`. All runs had `over_budget_turns = 0`.
+
+| Model / Suite / Arm (`srx-sn`, `--grammar-sn`) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `default` `shulni_with_guide_pull` | `90` | `83.33%` / `83.33%` | **`35.90%`** / `56.41%` | **`37.78%`** `[23.33%, 53.33%]` | `52.22%` `[36.67%, 65.56%]` | **`60.00%` / `60.00%`** | `2,467` | `1,196.5 s` |
+| `14B` `edit-xyz` `shulni_with_guide_pull` | `30` | `100.00%` / `100.00%` | `66.67%` / `76.67%` | `66.67%` `[36.67%, 93.33%]` | **`76.67%`** `[53.33%, 96.67%]` | **`100.00%` / `100.00%`** | `2,469` | `250.1 s` |
+| `14B` `edit-xyz` `shulni_minimal` | `30` | `100.00%` / `96.67%` | `30.00%` / `40.00%` | `30.00%` `[6.67%, 56.67%]` | `36.67%` `[13.33%, 63.33%]` | `33.33%` / `33.33%` | `2,105` | `226.8 s` |
+| `7B` `default` `shulni_with_guide_pull` | `90` | `83.33%` / `83.33%` | `29.49%` / `46.15%` | `32.22%` `[16.67%, 47.78%]` | **`46.67%`** `[28.89%, 64.44%]` | `20.00%` / `20.00%` | `2,518` | `403.9 s` |
+
+* **Measured gains over Run 17:** `14B` `default` `pass@1` rose `35.56%` to **`37.78%`** (`+2.22 pp`, highest recorded). `compiler_pass_1` rose `33.33%` to **`35.90%`**.
+* `7B` `default` `pass@repair` rose `43.33%` to **`46.67%`** (`+3.34 pp`). `T-30` moved from `0/3` to `3/3`.
+* `14B` `default` wall time fell `1,469.7 s` to `1,196.5 s` (`-18.6%`). `14B` `edit-xyz` fell `368.2 s` to `250.1 s` (`-32.1%`). `7B` `default` fell `706.1 s` to `403.9 s` (`-42.8%`).
+* Both `HandleU64` runaway loops and `Expected LBrace, found At` errors dropped to **`0`** on `14B` `default` and `14B` `edit-xyz`.
+* `eval_tok = 1024` trials on `14B` `default` fell `4` to `3`. `[MOD_UNRESOLVED]` fell `4` to `1`, `[MOD_NOT_FOUND]` fell `7` to `5`, and `[GEN_CONST_ARG]` hit `0`.
+* **Run 18 exact diagnostic counts (`14B` `default`):** `22` `[IR_UNKNOWN_IDENT]` (top: `6` `unimplemented`, `3` `requires`, `2` `j`, `2` `e`), `10` `[IR_UNKNOWN_FN]` (top: `2` `slice_get`, `2` `returnErr`), `7` `[SN_MEM_02]`, `7` `[IR_CALL_ARITY]`, `5` `[MOD_NOT_FOUND]`, `4` `[IR_BAD_TRY]`, `3` `[SYN_EXPECTED]`, `3` `[IR_UNKNOWN_TYPE]`, `3` `[IR_BAD_METHOD]`, `1` `[MOD_UNRESOLVED]`.
+
+## 23. Follow-Up Actions
+
+* Reduce the remaining `14B` `default` cluster (`6` `unimplemented`, `7` `[SN_MEM_02]`, `7` `[IR_CALL_ARITY]`, `3` `requires`) while keeping `stdlib-index <= 1,350` BPE tokens.
+* Check why `T-05` passes `srx-sn check` (`3/3`) yet fails the `unit_overflow` verifier check.
 * Reduce repeated `ArenaSlice::new` calls on `7B` `default` (`pqc_opacity = 20.00%`).
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
