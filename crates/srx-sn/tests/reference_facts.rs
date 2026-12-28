@@ -90,9 +90,9 @@ fn reference_facts_manifest_matches_catalog() -> Result<(), String> {
     if cmds.is_empty() || crates.is_empty() || diags.is_empty() || envs.is_empty() {
         return Err("manifest must contain non-empty cmd, crate, diag, and env records".to_owned());
     }
-    if srx_sn::catalog::SUBCOMMANDS.len() != 22 {
+    if srx_sn::catalog::SUBCOMMANDS.len() != 24 {
         return Err(format!(
-            "expected 22 srx-sn subcommands, found {}",
+            "expected 24 srx-sn subcommands, found {}",
             srx_sn::catalog::SUBCOMMANDS.len()
         ));
     }

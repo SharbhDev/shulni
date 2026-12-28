@@ -50,7 +50,7 @@ pub const EXIT_CODES: &[(u8, &str)] = &[
     (3, "I/O or CLI error"),
 ];
 
-/// All 20 shipped `srx-sn` CLI subcommands.
+/// All 24 shipped `srx-sn` CLI subcommands.
 pub const SUBCOMMANDS: &[SubcommandSpec] = &[
     SubcommandSpec {
         binary: "srx-sn",
@@ -316,6 +316,22 @@ pub const SUBCOMMANDS: &[SubcommandSpec] = &[
             "--timeout-ms",
         ],
         summary: "Run the bounded 3-op framed stdio compiler worker for sn-lsp.",
+    },
+    SubcommandSpec {
+        binary: "srx-sn",
+        name: "frontier-encode",
+        anchor: "srx-sn-frontier-encode",
+        maturity: "shipped",
+        flags: &["--out"],
+        summary: "Encode a SyncFrontierWaterline TOML file into Base45 QR frames.",
+    },
+    SubcommandSpec {
+        binary: "srx-sn",
+        name: "frontier-decode",
+        anchor: "srx-sn-frontier-decode",
+        maturity: "shipped",
+        flags: &["--out"],
+        summary: "Decode Base45 QR frames into a validated SyncFrontierWaterline TOML file.",
     },
 ];
 
@@ -1377,7 +1393,7 @@ mod tests {
             assert!(env_keys.insert(e.name), "duplicate env {}", e.name);
             assert!(!has_bad_char(e.summary), "bad summary on {}", e.name);
         }
-        assert_eq!(SUBCOMMANDS.len(), 22);
+        assert_eq!(SUBCOMMANDS.len(), 24);
         let yaml = render_reference_facts_yaml();
         assert!(yaml.starts_with("schema: 1\nrepo: shulni\n"));
     }

@@ -805,7 +805,7 @@ fn search_directory_covers_docs_crates_gates_and_g2_with_zero_js() -> Result<(),
     assert!(katas.contains("not an OS security sandbox"));
     let manifest_json =
         fs::read_to_string(out.join("build-manifest.json")).map_err(|e| e.to_string())?;
-    assert!(manifest_json.contains("\"cli_commands\": 28"));
+    assert!(manifest_json.contains("\"cli_commands\": 30"));
     assert!(manifest_json.contains("\"diagnostics\": 114"));
     assert!(
         sn_site::verify::verify_tier1_no_executable_scripts(

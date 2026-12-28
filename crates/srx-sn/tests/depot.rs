@@ -1054,6 +1054,19 @@ fn cli_frontier_encode_and_decode_roundtrip_and_reject_tampered() -> Result<(), 
     fs::write(&in_toml, &waterline_toml).map_err(|e| e.to_string())?;
 
     let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let help = Command::new(bin)
+        .arg("--help")
+        .output()
+        .map_err(|e| e.to_string())?;
+    let help_text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&help.stdout),
+        String::from_utf8_lossy(&help.stderr)
+    );
+    assert!(
+        help_text.contains("frontier-encode") && help_text.contains("frontier-decode"),
+        "srx-sn --help missing frontier subcommands: {help_text}"
+    );
     let enc = Command::new(bin)
         .args([
             "frontier-encode",
