@@ -768,8 +768,8 @@ fn find_type_decl(path: &str, name: &str, ast: &Module) -> Option<Json> {
             ("path", Json::s(scrub(path))),
             ("name", Json::s(scrub(&s.name))),
             ("item_kind", Json::s("struct")),
-            ("line", Json::Number(s.span.line.max(1) as i64)),
-            ("col", Json::Number(s.span.col.max(1) as i64)),
+            ("line", Json::Number(clamp_i64_usize(s.span.line.max(1)))),
+            ("col", Json::Number(clamp_i64_usize(s.span.col.max(1)))),
         ]));
     }
     if let Some(e) = ast.enums.iter().find(|e| e.name == name) {
@@ -777,8 +777,8 @@ fn find_type_decl(path: &str, name: &str, ast: &Module) -> Option<Json> {
             ("path", Json::s(scrub(path))),
             ("name", Json::s(scrub(&e.name))),
             ("item_kind", Json::s("enum")),
-            ("line", Json::Number(e.span.line.max(1) as i64)),
-            ("col", Json::Number(e.span.col.max(1) as i64)),
+            ("line", Json::Number(clamp_i64_usize(e.span.line.max(1)))),
+            ("col", Json::Number(clamp_i64_usize(e.span.col.max(1)))),
         ]));
     }
     if let Some(i) = ast.interfaces.iter().find(|i| i.name == name) {
@@ -786,8 +786,8 @@ fn find_type_decl(path: &str, name: &str, ast: &Module) -> Option<Json> {
             ("path", Json::s(scrub(path))),
             ("name", Json::s(scrub(&i.name))),
             ("item_kind", Json::s("interface")),
-            ("line", Json::Number(i.span.line.max(1) as i64)),
-            ("col", Json::Number(i.span.col.max(1) as i64)),
+            ("line", Json::Number(clamp_i64_usize(i.span.line.max(1)))),
+            ("col", Json::Number(clamp_i64_usize(i.span.col.max(1)))),
         ]));
     }
     None
@@ -1002,8 +1002,8 @@ fn query_impls(path: &str, sym: Option<&str>, ast: Option<&Module>) -> Vec<Json>
                 ("path", Json::s(scrub(path))),
                 ("interface", Json::s(scrub(&imp.interface_name))),
                 ("target", Json::s(scrub(&target_name))),
-                ("line", Json::Number(imp.span.line.max(1) as i64)),
-                ("col", Json::Number(imp.span.col.max(1) as i64)),
+                ("line", Json::Number(clamp_i64_usize(imp.span.line.max(1)))),
+                ("col", Json::Number(clamp_i64_usize(imp.span.col.max(1)))),
             ]));
         }
     }
@@ -1018,8 +1018,8 @@ fn query_impls(path: &str, sym: Option<&str>, ast: Option<&Module>) -> Vec<Json>
                     ("path", Json::s(scrub(path))),
                     ("name", Json::s(scrub(&f.name))),
                     ("item_kind", Json::s("fn")),
-                    ("line", Json::Number(f.span.line.max(1) as i64)),
-                    ("col", Json::Number(f.span.col.max(1) as i64)),
+                    ("line", Json::Number(clamp_i64_usize(f.span.line.max(1)))),
+                    ("col", Json::Number(clamp_i64_usize(f.span.col.max(1)))),
                 ]));
             }
         }
@@ -1050,8 +1050,8 @@ fn query_call_hierarchy(
     let item = Json::obj([
         ("name", Json::s(scrub(&func.name))),
         ("path", Json::s(scrub(path))),
-        ("line", Json::Number(func.span.line.max(1) as i64)),
-        ("col", Json::Number(func.span.col.max(1) as i64)),
+        ("line", Json::Number(clamp_i64_usize(func.span.line.max(1)))),
+        ("col", Json::Number(clamp_i64_usize(func.span.col.max(1)))),
     ]);
     let mut incoming = Vec::new();
     for caller in &m.functions {
@@ -1059,8 +1059,11 @@ fn query_call_hierarchy(
             incoming.push(Json::obj([
                 ("name", Json::s(scrub(&caller.name))),
                 ("path", Json::s(scrub(path))),
-                ("line", Json::Number(caller.span.line.max(1) as i64)),
-                ("col", Json::Number(caller.span.col.max(1) as i64)),
+                (
+                    "line",
+                    Json::Number(clamp_i64_usize(caller.span.line.max(1))),
+                ),
+                ("col", Json::Number(clamp_i64_usize(caller.span.col.max(1)))),
             ]));
         }
     }
@@ -1079,8 +1082,8 @@ fn query_call_hierarchy(
         outgoing.push(Json::obj([
             ("name", Json::s(scrub(callee))),
             ("path", Json::s(scrub(path))),
-            ("line", Json::Number(ln as i64)),
-            ("col", Json::Number(col as i64)),
+            ("line", Json::Number(clamp_i64_usize(ln))),
+            ("col", Json::Number(clamp_i64_usize(col))),
         ]));
     }
     (item, incoming, outgoing)
@@ -1095,18 +1098,18 @@ fn query_selection_ranges(
     let mut ranges = Vec::new();
     if let Some((start_col, end_col)) = word_span {
         ranges.push(Json::obj([
-            ("start_line", Json::Number(line0 as i64)),
-            ("start_col", Json::Number(start_col as i64)),
-            ("end_line", Json::Number(line0 as i64)),
-            ("end_col", Json::Number(end_col as i64)),
+            ("start_line", Json::Number(clamp_i64_usize(line0))),
+            ("start_col", Json::Number(clamp_i64_usize(start_col))),
+            ("end_line", Json::Number(clamp_i64_usize(line0))),
+            ("end_col", Json::Number(clamp_i64_usize(end_col))),
         ]));
     }
     if let Some(line_str) = text.lines().nth(line0) {
         ranges.push(Json::obj([
-            ("start_line", Json::Number(line0 as i64)),
+            ("start_line", Json::Number(clamp_i64_usize(line0))),
             ("start_col", Json::Number(0)),
-            ("end_line", Json::Number(line0 as i64)),
-            ("end_col", Json::Number(line_str.len() as i64)),
+            ("end_line", Json::Number(clamp_i64_usize(line0))),
+            ("end_col", Json::Number(clamp_i64_usize(line_str.len()))),
         ]));
     }
     let lines: Vec<&str> = text.lines().collect();
@@ -1129,18 +1132,18 @@ fn query_selection_ranges(
                 .map_or(doc_end_line, |&next| next.saturating_sub(1).max(start_ln));
             let end_col = lines.get(end_ln).map_or(0, |l| l.len());
             ranges.push(Json::obj([
-                ("start_line", Json::Number(start_ln as i64)),
+                ("start_line", Json::Number(clamp_i64_usize(start_ln))),
                 ("start_col", Json::Number(0)),
-                ("end_line", Json::Number(end_ln as i64)),
-                ("end_col", Json::Number(end_col as i64)),
+                ("end_line", Json::Number(clamp_i64_usize(end_ln))),
+                ("end_col", Json::Number(clamp_i64_usize(end_col))),
             ]));
         }
     }
     ranges.push(Json::obj([
         ("start_line", Json::Number(0)),
         ("start_col", Json::Number(0)),
-        ("end_line", Json::Number(doc_end_line as i64)),
-        ("end_col", Json::Number(doc_end_col as i64)),
+        ("end_line", Json::Number(clamp_i64_usize(doc_end_line))),
+        ("end_col", Json::Number(clamp_i64_usize(doc_end_col))),
     ]));
     ranges
 }
@@ -1475,6 +1478,9 @@ fn handle_lsp_query(
 
 fn dispatch_request(req: &Json, state: &mut WorkerState, config: &WorkerConfig) -> Json {
     let start = Instant::now();
+    if !matches!(req, Json::Object(_)) {
+        return err_envelope(0, "Worker request must be a JSON object.");
+    }
     let Some(id_raw) = req.get("id").and_then(Json::as_i64) else {
         return err_envelope(0, "Worker request missing non-negative integer 'id'.");
     };
@@ -1641,6 +1647,23 @@ mod tests {
         ))?;
         assert_eq!(
             handle_overlay_update(4, &too_long, &mut state, &cfg)
+                .get("ok")
+                .and_then(Json::as_bool),
+            Some(false)
+        );
+        let bad_neg_line = mcp::parse_json(
+            "{\"kind\":\"hover\",\"path\":\"virtual/a.sn\",\"line\":-1,\"col\":0}",
+        )?;
+        assert_eq!(
+            handle_lsp_query(5, &bad_neg_line, &mut state, &cfg, Instant::now())
+                .get("ok")
+                .and_then(Json::as_bool),
+            Some(false)
+        );
+
+        let non_obj = mcp::parse_json("[1,2,3]")?;
+        assert_eq!(
+            dispatch_request(&non_obj, &mut state, &cfg)
                 .get("ok")
                 .and_then(Json::as_bool),
             Some(false)
