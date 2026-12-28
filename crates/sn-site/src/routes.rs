@@ -3334,10 +3334,7 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
             "19-bunker-cell-erosion",
             "Saturate Bunker Damage and Repair",
         ),
-        "slagbomber" => (
-            "20-chain-detonation-bfs",
-            "Chain Bomb Detonations with BFS",
-        ),
+        "slagbomber" => ("20-chain-detonation-bfs", "Chain Bomb Detonations with BFS"),
         _ => ("01-effect-leak", "Declare Function Effects"),
     };
     let uth_links = format!(
