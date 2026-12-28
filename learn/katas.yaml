@@ -36,3 +36,5 @@ kata: 17-mortar-spread-clamp|developer|beginner|rustc_test|main.rs|clamps_mortar
 hint: 17-mortar-spread-clamp|Return (1..=max_shells).contains(&shells) && heat.checked_add(cost).is_some_and(|h| h <= max_heat).
 kata: 18-tile-flip-saturation|developer|beginner|rustc_test|main.rs|saturates_tile_flip_to_target|Saturate Pyramid Tile Flip|Return 0 if target is 0, decrement on toggle at target, else saturating increment capped at target.
 hint: 18-tile-flip-saturation|Use target == 0 -> 0, toggle && cur >= target -> target - 1, else cur.saturating_add(1).min(target).
+kata: 19-bunker-cell-erosion|developer|beginner|rustc_test|main.rs|saturates_bunker_damage_and_repair|Saturate Bunker Damage and Repair|Keep destroyed cells at 0, apply saturating damage, then clamp repaired HP to max_hp.
+hint: 19-bunker-cell-erosion|Return 0 when hp == 0, else hp.saturating_sub(damage).saturating_add(repair).min(max_hp).

@@ -2,8 +2,9 @@
 
 use crate::core::sim::{
     BowlMutator, BreakerMutator, CrossMutator, CycleMutator, DriftMutator, GolfMutator,
-    HockeyMutator, HopMutator, Match3Mutator, MazeMutator, PinballMutator, PoolMutator,
-    RollMutator, RunnerMutator, StackMutator, StarMutator, TankMutator, TowerMutator, WorldPack,
+    HockeyMutator, HopMutator, InvadeMutator, Match3Mutator, MazeMutator, PinballMutator,
+    PoolMutator, RollMutator, RunnerMutator, StackMutator, StarMutator, TankMutator, TowerMutator,
+    WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -83,6 +84,10 @@ impl WorldPack for ShulniWorld {
         "FORGE HOP"
     }
 
+    fn invade_title(self) -> &'static str {
+        "FORGE INVADE"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -153,6 +158,10 @@ impl WorldPack for ShulniWorld {
 
     fn hop_mutator(self) -> HopMutator {
         HopMutator::SlagStamp
+    }
+
+    fn invade_mutator(self) -> InvadeMutator {
+        InvadeMutator::SlagBarrage
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -295,6 +304,10 @@ impl WorldPack for ShulniWorld {
 
     fn hop_caption_start(self) -> &'static str {
         "WASD/Arrows hop diagonals across the pyramid, Space/B triggers Slag Stamp."
+    }
+
+    fn invade_caption_start(self) -> &'static str {
+        "Arrows/AD strafe, Space/click fires plasma, B triggers Slag Barrage."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

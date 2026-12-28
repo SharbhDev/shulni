@@ -201,6 +201,17 @@ pub enum HopMutator {
     PrismApex,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Formation Invaders deck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvadeMutator {
+    /// Sharbh `invade`: `B` raises Cedar Aegis, intercepts bolts, and repairs bunkers.
+    CedarAegis,
+    /// Shulni `slaginvade`: `B` fires piercing molten 3-beam volleys.
+    SlagBarrage,
+    /// Prangri `prisminvade`: `B` refracts each shot into a triple-angle prism fan.
+    PrismSplit,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -221,6 +232,7 @@ pub trait WorldPack: Copy {
     fn cross_title(self) -> &'static str;
     fn tank_title(self) -> &'static str;
     fn hop_title(self) -> &'static str;
+    fn invade_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -239,6 +251,7 @@ pub trait WorldPack: Copy {
     fn cross_mutator(self) -> CrossMutator;
     fn tank_mutator(self) -> TankMutator;
     fn hop_mutator(self) -> HopMutator;
+    fn invade_mutator(self) -> InvadeMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -270,6 +283,7 @@ pub trait WorldPack: Copy {
     fn cross_caption_start(self) -> &'static str;
     fn tank_caption_start(self) -> &'static str;
     fn hop_caption_start(self) -> &'static str;
+    fn invade_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 
