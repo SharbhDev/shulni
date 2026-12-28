@@ -423,9 +423,33 @@ Run 20 measured commit `555f373` on `llama-server` with `--grammar-sn` and `max_
 * Wall times dropped across all suites: `14B` `default` fell `1,302.7 s` to `1,266.5 s`, `14B` `edit-xyz` total fell `544.5 s` to `439.1 s`, and `7B` `default` fell `379.8 s` to `339.3 s`.
 * **Run 20 exact diagnostic counts (`14B` `default`):** `22` `[IR_UNKNOWN_IDENT]` (top: `6` `unimplemented`, `3` `requires`, `2` `span`, `2` `e`), `9` `[IR_UNKNOWN_FN]`, `5` `[MOD_NOT_FOUND]`, `4` `[IR_BAD_TRY]`, `3` `[SYN_EXPECTED]`, `3` `[IR_CALL_ARITY]`, `3` `[IR_BAD_METHOD]`, `2` `[SN_MEM_02]`, `2` `[IR_UNKNOWN_TYPE]`, `1` `[MOD_UNRESOLVED]`.
 
-## 25. Follow-Up Actions
+## 25. Run 21: Wave 15 Pull-Only Guide Cards (`base`, `slice`, `crypto`)
 
-* Reduce the remaining `14B` `default` cluster (`6` `unimplemented`, `9` `[IR_UNKNOWN_FN]`, `5` `[MOD_NOT_FOUND]`, `4` `[IR_BAD_TRY]`, `3` `requires`) while keeping `stdlib-index <= 1,350` BPE tokens.
-* Check why `T-05` passes `srx-sn check` (`3/3`) yet fails the `unit_overflow` verifier check.
-* Test targeted `guide:slice`, `guide:crypto`, and `guide:math` pull-card tweaks to close the remaining `14B` `default` single-error misses (`T-12`, `T-13`, `T-17`, `T-24`, `T-25`).
+Run 21 measured commit `ca46252` on `llama-server` with `--grammar-sn` and `max_repair_turns = 1`.
+
+* Commit `ca46252` left `LLAMA_GBNF`, `STDLIB_INDEX_PREFIX`, `CRYPTO_INDEX_LINES`, `guide:reactor`, and `guide:spsc` unchanged.
+* It enriched `guide:base` (contracts, direct indexing, pure lease helper), `guide:slice` (`FrameArena256`, `trap_add_u64`, `SRX_ABI_VERSION`), and `guide:crypto` (`PqcSign` and `Entropy` extern seams).
+* It also added a `Bool::True` / `Bool::False` diagnostic hint in `suggest_unknown_ident_hint`.
+* **Exact `7B` BPE budgets (`12/12` pass):** `stdlib-index = 1,314 / 2,000`, `crypto-index-slice = 174 / 260`, `guide:base = 251 / 400`, `guide:slice = 336 / 400`, `guide:crypto = 369 / 400`, `guide:reactor = 384 / 400`, `guide:spsc = 261 / 400`. All runs had `over_budget_turns = 0`.
+
+| Model / Suite / Arm (`srx-sn`, `--grammar-sn`) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `default` `shulni_with_guide_pull` | `90` | **`86.67%` / `86.67%`** | **`44.87%` / `65.38%`** | **`45.56%`** `[30.00%, 61.11%]` | **`61.11%`** `[45.56%, 75.56%]` | **`60.00%` / `60.00%`** | `2,480` | `1,353.6 s` |
+| `14B` `edit-xyz` `shulni_with_guide_pull` | `30` | `96.67%` / `96.67%` | **`70.00%`** / `73.33%` | `66.67%` `[36.67%, 93.33%]` | `70.00%` `[43.33%, 93.33%]` | **`100.00%` / `100.00%`** | `2,469` | `369.9 s` |
+| `14B` `edit-xyz` `shulni_minimal` | `30` | `100.00%` / `96.67%` | `30.00%` / `36.67%` | `30.00%` `[6.67%, 56.67%]` | `36.67%` `[16.67%, 60.00%]` | `33.33%` / `33.33%` | `2,105` | `315.6 s` |
+| `7B` `default` `shulni_with_guide_pull` | `90` | `82.22%` / `82.22%` | **`37.18%` / `55.13%`** | **`38.89%`** `[23.33%, 54.44%]` | **`53.33%`** `[36.67%, 70.00%]` | **`53.33%` / `53.33%`** | `2,447` | `415.7 s` |
+
+* **Record `14B` `default` results:** Combined `pass@repair` reached **`61.11%`** (`55 / 90`, **`+4.44 pp`** vs Run 20 `56.67%`). This score beats `14B` `raw_rust` (`56.67%`) by **`+4.44 pp`** and `14B` `constrained_rust` (`51.11%`) by **`+10.00 pp`**.
+* `14B` `default` `pass@1` jumped `37.78%` to **`45.56%`** (`+7.78 pp`). `compiler_pass_1` jumped `35.90%` to **`44.87%`** (`+8.97 pp`). `verifier_pass_repair` hit **`86.67%`** (`+3.34 pp`).
+* Task wins on `14B` `default`: `T-05` `0/3` to `2/3` (`pass@1`), `T-17` `1/3` to `3/3` (`pass@1`), `T-18` `2/3` to `3/3`, `T-20` `2/3` to `3/3`, `T-12` `0/3` to `1/3`. `[MOD_NOT_FOUND]` fell `5` to `1` (`-80.0%`), `[SN_MEM_02]` fell `2` to `1`, and `unimplemented` fell `6` to `0`.
+* **Record `7B` `default` results:** Combined `pass@repair` jumped `43.33%` to **`53.33%`** (`48 / 90`, **`+10.00 pp`**), beating `14B` `constrained_rust` (`51.11%`) by **`+2.22 pp`**. `pass@1` rose `32.22%` to **`38.89%`** (`+6.67 pp`). `pqc_opacity` jumped `20.00%` to **`53.33%`** (`+33.33 pp`). `max_prompt_tokens` fell `2,518` to `2,447`.
+* Task wins on `7B` `default`: `T-05` `0/3` to `3/3`, `T-12` `2/3` to `3/3` (`pass@1`), `T-23` `0/3` to `3/3` (`pass@1`), `T-24` `0/3` to `2/3` (`pass@1`).
+* **Two follow-up regressions to fix in Wave 16:** On `14B` `edit-xyz`, `E-01` to `E-09` held identical (`compiler_pass_1` rose `66.67%` to `70.00%`, `pqc_opacity` held `100.00%`), while `E-10` dropped `2/3` to `0/3` (`E-10_42` passed compiler at Turn 1 with `vr = false`; `E-10_43` truncated at `1024`; `E-10_44` hit `SYN_IDENT`). On `7B` `default`, `T-24_43` and `T-25` (`3/3`) called `sig_verify` and `rand_u64` from `guide:crypto` without declaring the `extern fn`.
+* **Run 21 exact diagnostic counts (`14B` `default`):** `25` `[IR_UNKNOWN_IDENT]` (top: `7` `requires`, `4` `ensures`, `2` `span`, `2` `result`, `2` `e`, `2` `PqcEnvelopeHeader::MIN_SIZE`), `22` `[IR_UNKNOWN_FN]`, `20` `[SN_INV_01]` (mostly `sig_verify` taking non-secret params on `T-24`), `7` `[IR_CALL_ARITY]`, `4` `[IR_BAD_METHOD]`, `3` `[MOD_UNRESOLVED]`, `3` `[IR_BAD_TRY]`, `2` `[SYN_EXPECTED]`, `2` `[IR_UNKNOWN_TYPE]`, `1` `[SN_NO_TRAP_VIOLATION]`, `1` `[SN_MEM_02]`, `1` `[SN_MEM_01]`, `1` `[MOD_NOT_FOUND]`.
+
+## 26. Follow-Up Actions
+
+* Update `sig_verify` in `guide:crypto` to `@allow_secret extern fn sig_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>) -> Bool ! {PqcSign}` and add hints reminding models to declare `sig_verify` and `rand_u64` as `extern fn` (targets `14B` `T-24` and `7B` `T-24`/`T-25`).
+* Restore `14B` `edit-xyz` `E-10` (`2/3` to `3/3`) by keeping `guide:slice` free of unrelated math noise and checking `cas_stale_reject` verifier coverage.
+* Close the remaining `14B` `default` cluster (`11` `requires`/`ensures` in `{ body }`, `7` `[IR_CALL_ARITY]`, `3` `trap_add_u32`/`trap_sub_u32` on `T-14`).
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
