@@ -1,7 +1,7 @@
 //! `srx-sn` CLI (`specs/sn.md` §6). Exit codes: 0 pass, 1 compile error, 2 stale CAS, 3 I/O error.
 
 use srx_sn::{
-    CompileConfig, c11, cas, check_source_with_config, depot, dwarf, fn_handles_from_source,
+    CompileConfig, c11, cas, check_source_with_config, dce, depot, dwarf, fn_handles_from_source,
     frontend, guide, inspect, ir, mcp, pkg, repomap, wasm, worker,
 };
 use std::env;
@@ -1143,6 +1143,7 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     let mut trap_sink_override: Option<c11::TrapSink> = None;
     let mut emit_trap_shim = false;
     let mut debug_info = false;
+    let mut export_roots: Vec<String> = Vec::new();
     let mut manifest: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
@@ -1199,6 +1200,20 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
             }
             "--debug-info" => {
                 debug_info = true;
+            }
+            "--export-roots" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "pkg-emit-c11 --export-roots requires comma-separated fn names.".to_owned(),
+                    ));
+                };
+                export_roots.extend(dce::parse_export_roots(val).map_err(|e| (3, e))?);
+            }
+            other if other.starts_with("--export-roots=") => {
+                let val = other.trim_start_matches("--export-roots=");
+                export_roots.extend(dce::parse_export_roots(val).map_err(|e| (3, e))?);
             }
             "--depot" => {
                 i += 1;
@@ -1271,6 +1286,23 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
         emit_dwarf: debug_info,
         trap_sink,
         emit_trap_shim,
+    };
+    let ir = if export_roots.is_empty() {
+        ir
+    } else {
+        dce::prune_unreachable_from_roots(&ir, &export_roots).map_err(|errs| {
+            for d in &errs {
+                eprintln!(
+                    "{}:{}:{}: [{}] {}",
+                    d.file,
+                    d.span.line,
+                    d.span.col,
+                    d.code,
+                    inspect::scrub_secret_text(&d.message)
+                );
+            }
+            (1, "C11 DCE pruning failed.".to_owned())
+        })?
     };
     let artifacts = c11::emit_c11_with_options(&ir, &stem, c11_opts).map_err(|errs| {
         for d in &errs {
@@ -1407,6 +1439,7 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
     let mut contract_mode = c11::ContractMode::Erase;
     let mut host_preset = wasm::HostPreset::default();
     let mut debug_info = false;
+    let mut export_roots: Vec<String> = Vec::new();
     let mut manifest: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
@@ -1457,6 +1490,21 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
             "--debug-info" => {
                 debug_info = true;
             }
+            "--export-roots" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "pkg-emit-wasm --export-roots requires comma-separated fn names."
+                            .to_owned(),
+                    ));
+                };
+                export_roots.extend(dce::parse_export_roots(val).map_err(|e| (3, e))?);
+            }
+            other if other.starts_with("--export-roots=") => {
+                let val = other.trim_start_matches("--export-roots=");
+                export_roots.extend(dce::parse_export_roots(val).map_err(|e| (3, e))?);
+            }
             "--depot" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
@@ -1504,6 +1552,23 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
         contract_mode,
         host_preset,
         emit_debug: debug_info,
+    };
+    let ir = if export_roots.is_empty() {
+        ir
+    } else {
+        dce::prune_unreachable_from_roots(&ir, &export_roots).map_err(|errs| {
+            for d in &errs {
+                eprintln!(
+                    "{}:{}:{}: [{}] {}",
+                    d.file,
+                    d.span.line,
+                    d.span.col,
+                    d.code,
+                    inspect::scrub_secret_text(&d.message)
+                );
+            }
+            (1, "WASM DCE pruning failed.".to_owned())
+        })?
     };
     let artifacts = wasm::emit_wasm_with_options(&ir, &stem, opts).map_err(|errs| {
         for d in &errs {

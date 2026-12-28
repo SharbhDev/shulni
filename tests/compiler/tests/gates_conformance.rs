@@ -622,3 +622,174 @@ int main(void) {\n\
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn compiler_srx_sn_dce_export_roots_prunes_wasm_and_c11() -> Result<(), String> {
+    let root = repo_root()?;
+    let bin = srx_sn_bin(&root)?;
+    let pkg_dir = root.join("compiler/srx-sn");
+    let manifest_path = pkg_dir.join("sn.toml");
+    let manifest_str = manifest_path.to_string_lossy().into_owned();
+    let dir = temp_dir("compiler-srx-sn-dce")?;
+
+    // 1. Compare full WASM vs DCE-pruned WASM exporting only 2 studio_wasm roots.
+    let full_wasm_dir = dir.join("wasm_full");
+    let pruned_wasm_dir = dir.join("wasm_pruned");
+    let full_str = full_wasm_dir.to_string_lossy();
+    let pruned_str = pruned_wasm_dir.to_string_lossy();
+    run_srx_sn(
+        &bin,
+        &[
+            "pkg-emit-wasm",
+            "--profile",
+            "host",
+            "--locked",
+            "--out-dir",
+            &full_str,
+            &manifest_str,
+        ],
+    )?;
+    run_srx_sn(
+        &bin,
+        &[
+            "pkg-emit-wasm",
+            "--profile",
+            "host",
+            "--locked",
+            "--export-roots",
+            "studio_wasm__studio_validate_request,studio_wasm__studio_is_disallowed_scalar",
+            "--out-dir",
+            &pruned_str,
+            &manifest_str,
+        ],
+    )?;
+    let full_bytes =
+        fs::read(full_wasm_dir.join("srx_sn_compiler.wasm")).map_err(|e| e.to_string())?;
+    let pruned_wasm_path = pruned_wasm_dir.join("srx_sn_compiler.wasm");
+    let pruned_bytes = fs::read(&pruned_wasm_path).map_err(|e| e.to_string())?;
+    assert!(pruned_bytes.starts_with(b"\0asm\x01\0\0\0"));
+    assert!(
+        pruned_bytes.len() < full_bytes.len() && pruned_bytes.len() <= 204_800,
+        "expected pruned ({}) < full ({}) and <= 204800",
+        pruned_bytes.len(),
+        full_bytes.len()
+    );
+    if check_node_available() {
+        let escaped = pruned_wasm_path
+            .display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let js = format!(
+            "const fs=require('fs');const b=fs.readFileSync(\"{escaped}\");\
+if(!WebAssembly.validate(b))process.exit(2);\
+WebAssembly.instantiate(b,{{}}).then(({{instance}})=>{{\
+const ex=instance.exports;\
+const keys=Object.keys(ex).sort().join(',');\
+if(keys!=='memory,studio_wasm__studio_is_disallowed_scalar,studio_wasm__studio_validate_request')process.exit(3);\
+if(ex.studio_wasm__studio_validate_request(16384,5)!==1)process.exit(4);\
+if(ex.studio_wasm__studio_validate_request(16385,0)!==0)process.exit(5);\
+if(ex.studio_wasm__studio_is_disallowed_scalar(0x202E)!==1)process.exit(6);\
+if(ex.studio_wasm__studio_is_disallowed_scalar(97)!==0)process.exit(7);\
+}}).catch(()=>process.exit(8));"
+        );
+        let out = Command::new("node")
+            .args(["-e", &js])
+            .output()
+            .map_err(|e| format!("spawn node: {e}"))?;
+        assert!(
+            out.status.success(),
+            "node pruned WASM check failed ({:?}): {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 2. Pruned C11 exports only requested stage0_entry symbols.
+    let c11_dir = dir.join("c11_pruned");
+    let abi_dir = c11_dir.join("abi");
+    let c11_str = c11_dir.to_string_lossy();
+    let abi_str = abi_dir.to_string_lossy();
+    run_srx_sn(
+        &bin,
+        &[
+            "pkg-emit-c11",
+            "--profile",
+            "host",
+            "--trap-sink",
+            "inline",
+            "--locked",
+            "--export-roots",
+            "stage0_entry__stage0_includes_subsystem,stage0_entry__stage0_backend_exit_code,stage0_entry__stage0_resolve_backend",
+            "--out-dir",
+            &c11_str,
+            "--abi-dir",
+            &abi_str,
+            &manifest_str,
+        ],
+    )?;
+    let pruned_h =
+        fs::read_to_string(abi_dir.join("srx_sn_compiler.h")).map_err(|e| e.to_string())?;
+    assert!(pruned_h.contains("sn_stage0_entry__stage0_includes_subsystem"));
+    assert!(!pruned_h.contains("sn_guide__"));
+    assert!(!pruned_h.contains("sn_studio_wasm__"));
+    if let Some((cc, is_msvc)) = detect_c11_cc() {
+        let driver = c11_dir.join("driver.c");
+        fs::write(
+            &driver,
+            "#include \"srx_sn_compiler.h\"\n\
+int main(void) {\n\
+    if (!sn_stage0_entry__stage0_includes_subsystem(SRX_STAGE0_ENTRY__STAGE0SUBSYSTEM_STAGE0_ENTRY__SUBEMITC23)) return 1;\n\
+    if (sn_stage0_entry__stage0_backend_exit_code(sn_stage0_entry__stage0_resolve_backend(1, 1)) != 4u) return 2;\n\
+    return 0;\n\
+}\n",
+        )
+        .map_err(|e| e.to_string())?;
+        let out_bin = c11_dir.join(if cfg!(windows) { "run.exe" } else { "run" });
+        let c11_src = c11_dir.join("srx_sn_compiler.c");
+        compile_and_link_c11(
+            &cc,
+            is_msvc,
+            &c11_dir,
+            &abi_dir,
+            &[c11_src.as_path(), driver.as_path()],
+            &out_bin,
+            true,
+        )?;
+        let run = Command::new(&out_bin)
+            .output()
+            .map_err(|e| format!("run pruned C11 driver: {e}"))?;
+        assert!(
+            run.status.success(),
+            "pruned C11 driver failed ({:?}): {}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    // 3. Unknown root fails closed with SN_DCE_UNKNOWN_ROOT.
+    let bad_dir = dir.join("wasm_bad");
+    let bad_str = bad_dir.to_string_lossy();
+    let (code, _stdout, stderr) = run_srx_sn_raw(
+        &bin,
+        &[
+            "pkg-emit-wasm",
+            "--profile",
+            "host",
+            "--locked",
+            "--export-roots",
+            "nonexistent_root_fn",
+            "--out-dir",
+            &bad_str,
+            &manifest_str,
+        ],
+    )?;
+    assert_eq!(code, Some(1), "expected exit 1 for unknown root");
+    assert!(
+        stderr.contains("SN_DCE_UNKNOWN_ROOT"),
+        "expected SN_DCE_UNKNOWN_ROOT in stderr: {stderr}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

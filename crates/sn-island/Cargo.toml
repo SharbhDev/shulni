@@ -20,8 +20,12 @@ path = "src/lib.rs"
 name = "sn-island-boot"
 path = "src/bin/sn_island_boot.rs"
 
+[features]
+default = ["studio-rust"]
+studio-rust = ["dep:srx-sn"]
+
 [dependencies]
-srx-sn = { path = "../srx-sn", version = "0.0.1", default-features = false }
+srx-sn = { path = "../srx-sn", version = "0.0.1", default-features = false, optional = true }
 
 [lints.rust]
 unsafe_code = "forbid"

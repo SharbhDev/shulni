@@ -12,6 +12,7 @@ pub mod c11;
 pub mod cas;
 pub mod catalog;
 pub mod cc_driver;
+pub mod dce;
 pub mod depot;
 pub mod dwarf;
 pub mod fault;
