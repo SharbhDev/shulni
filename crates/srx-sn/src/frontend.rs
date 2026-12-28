@@ -738,7 +738,7 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
     let mut i = 0usize;
     let mut line = 1usize;
     let mut col = 1usize;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(src.len() / 4);
     let mut errs = Vec::new();
 
     while i < bytes.len() {

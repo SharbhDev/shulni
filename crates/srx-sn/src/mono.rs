@@ -188,7 +188,7 @@ fn stmts_have_generics(stmts: &[Stmt]) -> bool {
     false
 }
 
-fn needs_monomorphization(m: &Module) -> bool {
+pub(crate) fn needs_monomorphization(m: &Module) -> bool {
     if !m.interfaces.is_empty() || !m.impls.is_empty() {
         return true;
     }

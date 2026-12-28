@@ -1000,10 +1000,20 @@ pub fn lower_and_check_with_config(
         .iter()
         .filter_map(|u| u.alias.clone().or_else(|| u.path.last().cloned()))
         .collect();
-    let mut resolved = module.clone();
-    variant_paths::resolve(&mut resolved);
-    let mono_module = crate::mono::monomorphize_module(&resolved)?;
-    let module = &mono_module;
+    let resolved: std::borrow::Cow<'_, Module> = if variant_paths::needs_resolve(module) {
+        let mut m = module.clone();
+        variant_paths::resolve(&mut m);
+        std::borrow::Cow::Owned(m)
+    } else {
+        std::borrow::Cow::Borrowed(module)
+    };
+    let mono_module: std::borrow::Cow<'_, Module> =
+        if crate::mono::needs_monomorphization(resolved.as_ref()) {
+            std::borrow::Cow::Owned(crate::mono::monomorphize_module(resolved.as_ref())?)
+        } else {
+            resolved
+        };
+    let module = mono_module.as_ref();
     let mut errs = Vec::new();
     let mut warnings = Vec::new();
     let known_types = collect_known_types(module);

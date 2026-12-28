@@ -14,6 +14,14 @@
 use crate::frontend::{Expr, FnDecl, Module, Stmt};
 use std::collections::BTreeMap;
 
+/// Returns `true` when `module` declares at least one non-generic enum with variants.
+pub(super) fn needs_resolve(module: &Module) -> bool {
+    module
+        .enums
+        .iter()
+        .any(|en| en.type_params.is_empty() && !en.variants.is_empty())
+}
+
 /// Rewrites every `Enum::Variant` path of a non-generic enum in `module` to `Variant`.
 pub(super) fn resolve(module: &mut Module) {
     let paths: BTreeMap<String, String> = module
