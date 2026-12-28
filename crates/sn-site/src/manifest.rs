@@ -183,16 +183,30 @@ pub fn json_escape(input: &str) -> String {
     out
 }
 
+fn sanitize_git_sha(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if !(7..=64).contains(&trimmed.len()) {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
 pub fn resolve_git_sha(repo_root: &Path) -> String {
     if let Ok(sha) = env::var("SRX_GIT_SHA")
-        && !sha.trim().is_empty()
+        && let Some(clean) = sanitize_git_sha(&sha)
     {
-        return sha.trim().to_owned();
+        return clean;
     }
     if let Ok(sha) = env::var("GITHUB_SHA")
-        && !sha.trim().is_empty()
+        && let Some(clean) = sanitize_git_sha(&sha)
     {
-        return sha.trim().to_owned();
+        return clean;
     }
     if let Ok(output) = Command::new("git")
         .args(["rev-parse", "HEAD"])
@@ -200,23 +214,48 @@ pub fn resolve_git_sha(repo_root: &Path) -> String {
         .output()
         && output.status.success()
         && let Ok(text) = String::from_utf8(output.stdout)
+        && let Some(clean) = sanitize_git_sha(&text)
     {
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_owned();
-        }
+        return clean;
     }
     "unknown".to_owned()
 }
 
+fn is_leap_year(year: u32) -> bool {
+    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
+}
+
 fn is_valid_iso_date(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() == 10
+    if !(b.len() == 10
         && b[4] == b'-'
         && b[7] == b'-'
         && b[0..4].iter().all(u8::is_ascii_digit)
         && b[5..7].iter().all(u8::is_ascii_digit)
-        && b[8..10].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit))
+    {
+        return false;
+    }
+    let (Ok(year), Ok(month), Ok(day)) = (
+        s[0..4].parse::<u32>(),
+        s[5..7].parse::<u32>(),
+        s[8..10].parse::<u32>(),
+    ) else {
+        return false;
+    };
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return false,
+    };
+    (1..=max_day).contains(&day)
 }
 
 /// Converts Unix epoch seconds (non-negative) to `YYYY-MM-DD` (UTC, Howard Hinnant civil-from-days).
@@ -383,5 +422,37 @@ mod tests {
                 .as_deref(),
             Some("2026-12-25")
         );
+    }
+
+    #[test]
+    fn sanitize_git_sha_and_is_valid_iso_date_reject_invalid_inputs() {
+        assert_eq!(
+            sanitize_git_sha("  deadbeef1234\n").as_deref(),
+            Some("deadbeef1234")
+        );
+        for bad in [
+            "",
+            "abc123",
+            "deadbeef\u{202E}",
+            "dead beef",
+            "dead;beef",
+            &"a".repeat(65),
+        ] {
+            assert_eq!(sanitize_git_sha(bad), None, "must reject sha: {bad:?}");
+        }
+
+        assert!(is_valid_iso_date("2024-02-29"));
+        assert!(is_valid_iso_date("2026-12-28"));
+        assert!(is_valid_iso_date("2000-02-29"));
+        for bad in [
+            "2026-02-29",
+            "1900-02-29",
+            "2026-00-10",
+            "2026-13-01",
+            "2026-04-31",
+            "2026-12-00",
+        ] {
+            assert!(!is_valid_iso_date(bad), "must reject date: {bad}");
+        }
     }
 }

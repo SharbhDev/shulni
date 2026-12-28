@@ -255,18 +255,45 @@ pub struct KataEntry {
     pub hint: String,
 }
 
+fn is_extended_invisible(c: char) -> bool {
+    crate::is_bidi_or_invisible(c)
+        || matches!(
+            c,
+            '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{206A}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+        )
+}
+
 fn has_kata_forbidden_char(s: &str) -> bool {
-    s.chars().any(|c| {
-        c.is_control()
-            || matches!(
+    s.chars()
+        .any(|c| c.is_control() || is_extended_invisible(c))
+}
+
+fn is_safe_repo_rel_path(rel: &str) -> bool {
+    !rel.is_empty()
+        && !rel.starts_with('/')
+        && !rel.contains('\\')
+        && !rel
+            .chars()
+            .any(|c| c.is_control() || is_extended_invisible(c))
+        && !Path::new(rel).components().any(|c| {
+            matches!(
                 c,
-                '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
             )
-    })
+        })
 }
 
 fn parse_katas_yaml(raw: &str) -> Result<Vec<KataEntry>, SiteError> {
     let mut katas: Vec<KataEntry> = Vec::new();
+    let mut seen_ids: BTreeSet<String> = BTreeSet::new();
     let mut hints: BTreeMap<String, String> = BTreeMap::new();
     for (idx, line) in raw.lines().enumerate() {
         let lineno = idx + 1;
@@ -286,12 +313,24 @@ fn parse_katas_yaml(raw: &str) -> Result<Vec<KataEntry>, SiteError> {
                     "learn/katas.yaml:{lineno}: expected 8 pipe fields in kata row."
                 )));
             }
+            let id = parts[0].trim();
+            let entry_file = parts[4].trim();
+            if id.is_empty() || !seen_ids.insert(id.to_owned()) {
+                return Err(SiteError::InvalidManifest(format!(
+                    "learn/katas.yaml:{lineno}: empty or duplicate kata id '{id}'."
+                )));
+            }
+            if !is_safe_repo_rel_path(entry_file) {
+                return Err(SiteError::SecurityViolation(format!(
+                    "learn/katas.yaml:{lineno}: unsafe entry_file path '{entry_file}'."
+                )));
+            }
             katas.push(KataEntry {
-                id: parts[0].trim().to_owned(),
+                id: id.to_owned(),
                 track: parts[1].trim().to_owned(),
                 difficulty: parts[2].trim().to_owned(),
                 verifier: parts[3].trim().to_owned(),
-                entry_file: parts[4].trim().to_owned(),
+                entry_file: entry_file.to_owned(),
                 expected_fail_signature: parts[5].trim().to_owned(),
                 title: parts[6].trim().to_owned(),
                 summary: parts[7].trim().to_owned(),
@@ -498,12 +537,7 @@ fn strip_front_matter(md: &str) -> &str {
 
 fn reject_bad_control_or_bidi(raw: &str, field: &str) -> Result<(), SiteError> {
     if raw.chars().any(|c| {
-        let code = c as u32;
-        (c.is_control() && c != '\n' && c != '\t')
-            || matches!(
-                code,
-                0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069 | 0x061C
-            )
+        (c.is_control() && c != '\n' && c != '\t' && c != '\r') || is_extended_invisible(c)
     }) {
         return Err(SiteError::SecurityViolation(format!(
             "Disallowed control or BiDi character in reference-facts.yaml ({field})."
@@ -588,9 +622,25 @@ fn parse_reference_facts(raw: &str) -> Result<ReferenceFacts, SiteError> {
 fn unquote_value(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-        trimmed[1..trimmed.len() - 1]
-            .replace("\\\"", "\"")
-            .replace("\\\\", "\\")
+        let inner = &trimmed[1..trimmed.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next() {
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        out
     } else if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
         trimmed[1..trimmed.len() - 1].to_owned()
     } else {
@@ -781,6 +831,11 @@ fn collect_workspace_crates(repo_root: &Path) -> Result<(String, Vec<CrateSummar
 
     let mut out = Vec::with_capacity(members.len());
     for rel in members {
+        if !is_safe_repo_rel_path(&rel) {
+            return Err(SiteError::SecurityViolation(format!(
+                "Unsafe workspace member path '{rel}' in Cargo.toml."
+            )));
+        }
         let cargo_path = repo_root.join(&rel).join("Cargo.toml");
         if !is_real_file(&cargo_path) {
             continue;
@@ -1718,5 +1773,31 @@ trinity:
         ));
 
         assert!(parse_messaging_yaml("trinity:\n  sharbh: \"S\"\n").is_err());
+    }
+
+    #[test]
+    fn unquote_and_ingest_parsers_block_invisible_duplicate_and_traversal() {
+        assert_eq!(unquote_value(r#""a\\""#), r#"a\"#);
+        assert_eq!(unquote_value(r#""a\"b\\c""#), r#"a"b\c"#);
+
+        assert!(parse_katas_yaml("kata: k1|t|d|v|katas/a.sn|sig|title|sum\u{200B}\n").is_err());
+        assert!(parse_katas_yaml("kata: k1|t|d|v|katas/a.sn|sig|title|sum\u{3164}\n").is_err());
+        assert!(parse_katas_yaml("kata: |t|d|v|katas/a.sn|sig|title|sum\n").is_err());
+        assert!(
+            parse_katas_yaml(
+                "kata: k1|t|d|v|katas/a.sn|sig|title|sum\nkata: k1|t|d|v|katas/b.sn|sig|title|sum\n"
+            )
+            .is_err()
+        );
+        assert!(parse_katas_yaml("kata: k1|t|d|v|../secret.sn|sig|title|sum\n").is_err());
+        assert!(parse_katas_yaml("kata: k1|t|d|v|/etc/passwd|sig|title|sum\n").is_err());
+        assert!(parse_katas_yaml("kata: k1|t|d|v|katas/a.sn|sig|title|sum\n").is_ok());
+
+        assert!(parse_reference_facts("cmd: a|b|c|d|e|f\u{200B}\n").is_err());
+        assert!(parse_reference_facts("cmd: a|b|c|d|e|f\u{3164}\n").is_err());
+        assert!(!is_safe_repo_rel_path("../other"));
+        assert!(!is_safe_repo_rel_path("/abs/crate"));
+        assert!(!is_safe_repo_rel_path("crates\\sn-base"));
+        assert!(is_safe_repo_rel_path("crates/sn-base"));
     }
 }

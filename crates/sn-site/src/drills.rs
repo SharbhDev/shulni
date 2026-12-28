@@ -100,10 +100,52 @@ pub fn load_drills(repo_root: &Path) -> Result<Vec<Drill>, SiteError> {
     Ok(drills)
 }
 
+fn is_forbidden_drill_char(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
+        || crate::is_bidi_or_invisible(c)
+        || matches!(
+            c,
+            '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{206A}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+        )
+}
+
+fn is_valid_drill_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 64
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
 fn unquote(s: &str) -> String {
     let t = s.trim();
     if let Some(inner) = t.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
-        inner.replace("\\\"", "\"").replace("\\n", "\n")
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next() {
+                    Some('"') => out.push('"'),
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some('\\') => out.push('\\'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        out
     } else if let Some(inner) = t.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
         inner.to_owned()
     } else {
@@ -112,6 +154,11 @@ fn unquote(s: &str) -> String {
 }
 
 pub fn parse_drill_yaml(raw: &str) -> Result<Drill, SiteError> {
+    if raw.chars().any(is_forbidden_drill_char) {
+        return Err(SiteError::SecurityViolation(
+            "Drill YAML contains forbidden control or invisible character.".to_owned(),
+        ));
+    }
     let mut slug = String::new();
     let mut title = String::new();
     let mut eyebrow = String::new();
@@ -199,6 +246,11 @@ pub fn parse_drill_yaml(raw: &str) -> Result<Drill, SiteError> {
     if let Some(r) = cur_round.take() {
         rounds.push(r);
     }
+    if !is_valid_drill_slug(&slug) {
+        return Err(SiteError::InvalidManifest(format!(
+            "Drill slug '{slug}' must be 1..=64 chars matching [a-z0-9_-]+."
+        )));
+    }
     Ok(Drill {
         slug,
         title,
@@ -270,7 +322,10 @@ pub fn render_drill_page(
                 bad_fb = ch.feedback.clone();
             }
             choices_html.push_str(&format!(
-                "<label class=\"choice-label\" for=\"{input_id}\"><input class=\"choice-input\" type=\"radio\" name=\"{name}\" id=\"{input_id}\" data-correct=\"{correct_attr}\"><span>{}</span></label>\n",
+                "<label class=\"choice-label\" for=\"{}\"><input class=\"choice-input\" type=\"radio\" name=\"{}\" id=\"{}\" data-correct=\"{correct_attr}\"><span>{}</span></label>\n",
+                html_escape(&input_id),
+                html_escape(&name),
+                html_escape(&input_id),
                 html_escape(&ch.label)
             ));
         }
@@ -339,5 +394,17 @@ mod tests {
             assert!(read_regular_utf8_capped(&link, 64).is_err());
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_drill_yaml_validates_slug_blocks_controls_and_unquotes_single_pass() {
+        assert_eq!(unquote(r#""a\\nb\t\"c""#), "a\\nb\t\"c");
+        assert!(parse_drill_yaml("slug: \"../evil\"\ntitle: \"x\"\n").is_err());
+        assert!(parse_drill_yaml("slug: \"BadSlug\"\ntitle: \"x\"\n").is_err());
+        assert!(parse_drill_yaml("slug: \"ok\"\ntitle: \"x\u{202E}\"\n").is_err());
+        assert!(parse_drill_yaml("slug: \"ok\"\ntitle: \"x\u{3164}\"\n").is_err());
+        assert!(parse_drill_yaml("slug: \"ok\"\ntitle: \"x\x07\"\n").is_err());
+        let ok = parse_drill_yaml("slug: \"demo_1\"\ntitle: \"Demo\\\\nTitle\"\n");
+        assert!(matches!(ok, Ok(ref d) if d.slug == "demo_1" && d.title == "Demo\\nTitle"));
     }
 }

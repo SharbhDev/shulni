@@ -2,26 +2,52 @@
 
 use crate::markdown::html_escape;
 
+fn is_forbidden_url_char(c: char) -> bool {
+    c.is_control()
+        || c.is_whitespace()
+        || crate::is_bidi_or_invisible(c)
+        || matches!(
+            c,
+            '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{206A}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+        )
+}
+
 fn sanitize_href(raw: &str, fallback: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.starts_with("//")
         || trimmed.contains('\\')
-        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+        || trimmed.chars().any(is_forbidden_url_char)
     {
         return html_escape(fallback);
     }
+    let lower = trimmed.to_ascii_lowercase();
     let allowed = if trimmed.starts_with('/')
         || trimmed.starts_with("./")
         || trimmed.starts_with("../")
         || trimmed.starts_with('#')
     {
         true
-    } else if let Some(rest) = trimmed
+    } else if let Some(rest) = lower
         .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
+        .or_else(|| lower.strip_prefix("http://"))
     {
-        !rest.is_empty() && !rest.starts_with('/')
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.is_empty() || authority.contains('@') {
+            false
+        } else if let Some(after_open) = authority.strip_prefix('[') {
+            after_open
+                .split_once(']')
+                .is_some_and(|(ipv6, _)| !ipv6.is_empty())
+        } else {
+            !authority.split(':').next().unwrap_or("").is_empty()
+        }
     } else {
         let first_delim = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
         !trimmed[..first_delim].contains(':')
@@ -138,5 +164,20 @@ mod tests {
         let valid = render_showcase_page("../docs/", "https://shulni.dev/gates/");
         assert!(valid.contains("href=\"../docs/\""));
         assert!(valid.contains("href=\"https://shulni.dev/gates/\""));
+
+        for bad in [
+            "https://@",
+            "https://:80",
+            "https://user@shulni.dev/",
+            "HTTPS://",
+            "/docs/\u{202E}evil",
+            "/docs/\u{3164}evil",
+        ] {
+            let out = render_showcase_page(bad, "/gates/");
+            assert!(
+                out.contains("href=\"/docs/\""),
+                "showcase must reject bad href {bad:?}"
+            );
+        }
     }
 }

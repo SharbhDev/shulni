@@ -424,18 +424,20 @@ fn parse_gfm_alert(text: &str) -> Option<(&'static str, &'static str, &'static s
     None
 }
 
-fn is_bidi_override(c: char) -> bool {
-    matches!(
-        c,
-        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
-    )
-}
-
 fn is_url_ignorable(c: char) -> bool {
     c.is_control()
         || c.is_whitespace()
-        || is_bidi_override(c)
-        || matches!(c, '\u{200B}'..='\u{200D}' | '\u{FEFF}')
+        || crate::is_bidi_or_invisible(c)
+        || matches!(
+            c,
+            '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{206A}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+        )
 }
 
 fn has_non_empty_http_host(url_lower: &str) -> bool {
@@ -446,7 +448,18 @@ fn has_non_empty_http_host(url_lower: &str) -> bool {
         return false;
     };
     let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
-    !authority.is_empty()
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, _)) = after_open.split_once(']') else {
+            return false;
+        };
+        ipv6
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    !host.is_empty()
 }
 
 pub fn sanitize_href(
@@ -533,14 +546,29 @@ fn rewrite_brand_asset(
     base_path: &str,
     asset_versions: &BTreeMap<String, String>,
 ) -> Option<(String, String)> {
-    let clean = raw
-        .trim()
-        .trim_start_matches("./")
-        .trim_start_matches("../");
+    let mut clean = raw.trim();
+    loop {
+        if let Some(rest) = clean.strip_prefix("./") {
+            clean = rest;
+        } else if let Some(rest) = clean.strip_prefix("../") {
+            clean = rest;
+        } else {
+            break;
+        }
+    }
     let file = clean
         .strip_prefix("brand/assets/")
         .or_else(|| clean.strip_prefix("assets/"))?;
-    if file.contains("..") || file.contains('\\') || file.starts_with('/') || file.is_empty() {
+    if file.is_empty()
+        || file.contains("..")
+        || file.contains('/')
+        || file.contains('\\')
+        || file.contains('?')
+        || file.contains('#')
+        || file
+            .chars()
+            .any(|c| c.is_whitespace() || is_url_ignorable(c))
+    {
         return None;
     }
     let ext_ok = [".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif"]
@@ -760,7 +788,9 @@ fn sanitize_inline_hero_line(
     while let Some(lt) = rest.find('<') {
         let before = &rest[..lt];
         if !before.is_empty() {
-            out.push_str(&before.replace("&nbsp;", "\u{00a0}"));
+            out.push_str(&protect_emails(&html_escape(
+                &before.replace("&nbsp;", "\u{00a0}"),
+            )));
         }
         let after_lt = &rest[lt..];
         let gt = after_lt.find('>')?;
@@ -777,7 +807,16 @@ fn sanitize_inline_hero_line(
             _ if tag_lower.starts_with("<a ") => {
                 let href = extract_attr(tag, "href")?;
                 let safe_href = sanitize_href(&href, source_dir, base_path, route_map);
-                out.push_str(&format!("<a href=\"{}\">", html_escape(&safe_href)));
+                let rel_attr =
+                    if safe_href.starts_with("http://") || safe_href.starts_with("https://") {
+                        " rel=\"noopener noreferrer\""
+                    } else {
+                        ""
+                    };
+                out.push_str(&format!(
+                    "<a href=\"{}\"{rel_attr}>",
+                    html_escape(&safe_href)
+                ));
             }
             _ if tag_lower.starts_with("<img ") => {
                 let src = extract_attr(tag, "src")?;
@@ -798,37 +837,82 @@ fn sanitize_inline_hero_line(
         rest = &after_lt[gt + 1..];
     }
     if !rest.is_empty() {
-        out.push_str(&rest.replace("&nbsp;", "\u{00a0}"));
+        out.push_str(&protect_emails(&html_escape(
+            &rest.replace("&nbsp;", "\u{00a0}"),
+        )));
     }
     Some(out)
 }
 
 fn extract_attr(tag: &str, attr: &str) -> Option<String> {
-    let needle = format!("{attr}=\"");
-    let lower = tag.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    let mut search_from = 0usize;
-    while let Some(rel) = lower[search_from..].find(&needle) {
-        let pos = search_from + rel;
-        let preceded_by_ws = pos > 0 && bytes[pos - 1].is_ascii_whitespace();
-        if preceded_by_ws {
-            let start = pos + needle.len();
-            let rest = &tag[start..];
-            let end = rest.find('"')?;
-            return Some(rest[..end].to_owned());
+    let bytes = tag.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+        i += 1;
+    }
+    while i < bytes.len() {
+        let saw_ws = bytes[i].is_ascii_whitespace();
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
         }
-        search_from = pos + needle.len();
+        if i >= bytes.len() || bytes[i] == b'>' || bytes[i] == b'/' {
+            break;
+        }
+        if !saw_ws {
+            return None;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && !matches!(bytes[i], b'=' | b'>' | b'/')
+        {
+            i += 1;
+        }
+        let name = &tag[name_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let val = if i < bytes.len() && matches!(bytes[i], b'"' | b'\'') {
+            let quote = bytes[i];
+            i += 1;
+            let val_start = i;
+            while i < bytes.len() && bytes[i] != quote {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                return None;
+            }
+            let v = &tag[val_start..i];
+            i += 1;
+            v
+        } else {
+            let val_start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+                i += 1;
+            }
+            &tag[val_start..i]
+        };
+        if name.eq_ignore_ascii_case(attr) {
+            return Some(val.to_owned());
+        }
     }
     None
 }
 
 #[cfg(test)]
 mod href_hardening_tests {
-    use super::{extract_attr, sanitize_href};
+    use super::{extract_attr, rewrite_brand_asset, sanitize_href, sanitize_inline_hero_line};
     use std::collections::BTreeMap;
 
     #[test]
-    fn extract_attr_requires_whitespace_boundary() {
+    fn extract_attr_is_quote_aware_and_requires_whitespace_boundary() {
         assert_eq!(
             extract_attr(
                 r#"<a data-href="javascript:alert(1)" href="/docs/">x</a>"#,
@@ -838,13 +922,21 @@ mod href_hardening_tests {
             Some("/docs/")
         );
         assert_eq!(
+            extract_attr(
+                r#"<a title=' href="javascript:alert(1)"' href="/ok/">x</a>"#,
+                "href"
+            )
+            .as_deref(),
+            Some("/ok/")
+        );
+        assert_eq!(
             extract_attr(r#"<img data-src="evil.png" alt="ok">"#, "src"),
             None
         );
     }
 
     #[test]
-    fn sanitize_href_blocks_backslash_bidi_unknown_schemes_and_empty_http_hosts() {
+    fn sanitize_href_blocks_backslash_bidi_unknown_schemes_and_bad_http_hosts() {
         let routes = BTreeMap::new();
         for bad in [
             "//evil.example/phish",
@@ -853,9 +945,13 @@ mod href_hardening_tests {
             "about:blank",
             "custom-scheme:payload",
             "https://",
+            "https://@",
+            "https://:80",
+            "https://user@shulni.dev/",
             "http:///path",
             "java\u{200b}script:alert(1)",
             "\u{202e}javascript:alert(1)",
+            "\u{3164}javascript:alert(1)",
         ] {
             assert_eq!(sanitize_href(bad, Some("docs"), "", &routes), "#", "{bad}");
             assert_eq!(sanitize_href(bad, None, "", &routes), "#", "{bad}");
@@ -865,5 +961,44 @@ mod href_hardening_tests {
             "https://shulni.dev/docs/"
         );
         assert_eq!(sanitize_href("#intro", None, "", &routes), "#intro");
+    }
+
+    #[test]
+    fn sanitize_inline_hero_line_escapes_text_protects_emails_and_adds_rel() {
+        let routes = BTreeMap::new();
+        let versions = BTreeMap::new();
+        let dims = BTreeMap::new();
+        let got = sanitize_inline_hero_line(
+            r#"a > b & <a href="https://example.org/">ext</a> hi@example.org"#,
+            None,
+            "",
+            &routes,
+            &versions,
+            &dims,
+        );
+        assert_eq!(
+            got.as_deref(),
+            Some(
+                r#"a &gt; b &amp; <a href="https://example.org/" rel="noopener noreferrer">ext</a><!--email_off--> hi@example.org<!--/email_off-->"#
+            )
+        );
+    }
+
+    #[test]
+    fn rewrite_brand_asset_rejects_query_fragment_subdir_and_invisible_chars() {
+        let versions = BTreeMap::new();
+        assert_eq!(
+            rewrite_brand_asset("../../brand/assets/mark.svg", "", &versions),
+            Some(("mark.svg".to_owned(), "/assets/brand/mark.svg".to_owned()))
+        );
+        for bad in [
+            "brand/assets/sub/mark.svg",
+            "brand/assets/mark.svg?x=1",
+            "brand/assets/mark.svg#frag",
+            "brand/assets/mark\u{202e}.svg",
+            "brand/assets/mark\u{3164}.svg",
+        ] {
+            assert_eq!(rewrite_brand_asset(bad, "", &versions), None, "{bad}");
+        }
     }
 }
