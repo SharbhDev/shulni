@@ -60,17 +60,26 @@ fn validate_env_bin(raw: &OsStr) -> Result<PathBuf, SiteError> {
             "SRX_SN_BIN must not be empty.".to_owned(),
         ));
     }
-    if let Some(s) = raw.to_str()
-        && (s.trim().is_empty() || crate::has_control_or_invisible(s))
+    let Some(s) = raw.to_str() else {
+        return Err(SiteError::CompilerError(
+            "SRX_SN_BIN must be valid UTF-8.".to_owned(),
+        ));
+    };
+    if s.len() > crate::cli::MAX_CLI_ARG_BYTES
+        || s.trim().is_empty()
+        || crate::has_control_or_invisible(s)
     {
         return Err(SiteError::CompilerError(
-            "SRX_SN_BIN contains whitespace-only, control, or invisible characters.".to_owned(),
+            "SRX_SN_BIN exceeds max length or contains whitespace-only, control, or invisible characters."
+                .to_owned(),
         ));
     }
-    let candidate = PathBuf::from(raw);
-    if !fs::metadata(&candidate).is_ok_and(|m| m.is_file()) {
+    let candidate = PathBuf::from(s);
+    if !fs::symlink_metadata(&candidate)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    {
         return Err(SiteError::CompilerError(format!(
-            "SRX_SN_BIN path '{}' is not an existing file.",
+            "SRX_SN_BIN path '{}' is not an existing regular file.",
             candidate.display()
         )));
     }
@@ -78,9 +87,12 @@ fn validate_env_bin(raw: &OsStr) -> Result<PathBuf, SiteError> {
 }
 
 fn validate_cli_arg(val: &str, label: &str) -> Result<(), SiteError> {
-    if val.is_empty() || crate::has_control_or_invisible(val) {
+    if val.trim().is_empty()
+        || val.len() > crate::cli::MAX_CLI_ARG_BYTES
+        || crate::has_control_or_invisible(val)
+    {
         return Err(SiteError::CompilerError(format!(
-            "CLI argument '{label}' is empty or contains disallowed characters."
+            "CLI argument '{label}' is empty, oversized, or contains disallowed characters."
         )));
     }
     Ok(())
@@ -95,53 +107,10 @@ fn safe_rel_arg(rel_path: &str) -> Result<String, SiteError> {
     }
 }
 
-/// Strips ANSI escapes, disallowed controls/invisible chars, and caps UTF-8 length.
+/// Strips ANSI/C1 escapes, disallowed controls/invisible chars, scrubs secrets, and caps UTF-8 length.
 pub(crate) fn sanitize_error_text(raw: &str, max_bytes: usize) -> String {
-    let mut cleaned = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    while let Some(&c) = chars.peek() {
-                        if ('\x20'..='\x3f').contains(&c) {
-                            let _ = chars.next();
-                        } else {
-                            break;
-                        }
-                    }
-                    if let Some(&c) = chars.peek()
-                        && ('\x40'..='\x7e').contains(&c)
-                    {
-                        let _ = chars.next();
-                    }
-                }
-                Some(']' | 'P' | 'X' | '^' | '_') => {
-                    let _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-                Some(_) => {
-                    let _ = chars.next();
-                }
-                None => {}
-            }
-            continue;
-        }
-        if (ch.is_control() && ch != '\n' && ch != '\t') || crate::is_bidi_or_invisible(ch) {
-            continue;
-        }
-        cleaned.push(ch);
-    }
-    let trimmed = cleaned.trim();
+    let scrubbed = crate::cli::scrub_terminal_text(raw);
+    let trimmed = scrubbed.trim();
     if trimmed.len() <= max_bytes {
         return trimmed.to_owned();
     }
@@ -877,6 +846,54 @@ mod tests {
 
         let bad_err = r#"{"schema_version":1,"ok":false,"phase":"parse","error":123}"#;
         assert!(parse_wave_output(Some(1), bad_err.as_bytes(), b"").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn validate_env_bin_and_sanitize_error_text_block_symlinks_non_utf8_c1_and_secrets()
+    -> Result<(), SiteError> {
+        let dir =
+            std::env::temp_dir().join(format!("sn-site-compiler-hard-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        let fake_bin = dir.join("srx-sn-fake");
+        fs::write(&fake_bin, b"stub")?;
+
+        let oversized = "a".repeat(crate::cli::MAX_CLI_ARG_BYTES + 1);
+        assert!(validate_env_bin(OsStr::new("bad\u{3164}bin")).is_err());
+        assert!(validate_env_bin(OsStr::new(&oversized)).is_err());
+        assert!(safe_rel_arg("   ").is_err());
+        assert!(safe_rel_arg(&oversized).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt as _;
+            use std::os::unix::fs::symlink;
+
+            let link = dir.join("srx-sn-link");
+            symlink(&fake_bin, &link)?;
+            assert!(validate_env_bin(link.as_os_str()).is_err());
+
+            let non_utf8 = OsString::from_vec(vec![0xFF, 0xFE]);
+            assert!(validate_env_bin(non_utf8.as_os_str()).is_err());
+        }
+        let _ = fs::remove_dir_all(&dir);
+
+        let raw = "\u{009B}31m\u{009D}0;t\u{009C}\r\u{3164}SRX-PQC-\x1b[31mSK1:site_comp_ansi SRX-PQC-\u{009B}31mSK1:site_comp_c1 Bea\rrer site_comp_bearer";
+        let scrubbed = sanitize_error_text(raw, 4096);
+        assert!(!scrubbed.contains('\u{009B}'));
+        assert!(!scrubbed.contains('\u{009D}'));
+        assert!(!scrubbed.contains('\u{009C}'));
+        assert!(!scrubbed.contains('\r'));
+        assert!(!scrubbed.contains('\u{3164}'));
+        assert!(!scrubbed.contains("site_comp_ansi"));
+        assert!(!scrubbed.contains("site_comp_c1"));
+        assert!(!scrubbed.contains("site_comp_bearer"));
+        assert_eq!(
+            scrubbed,
+            "[REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12]"
+        );
         Ok(())
     }
 }

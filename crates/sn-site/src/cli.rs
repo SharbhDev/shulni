@@ -120,26 +120,6 @@ const SECRET_CANARY_PREFIXES: &[&str] = &[
     "-----BEGIN ",
 ];
 
-fn is_forbidden_invisible(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{115F}'..='\u{1160}'
-            | '\u{17B4}'..='\u{17B5}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{3164}'
-            | '\u{FEFF}'
-            | '\u{FFA0}'
-            | '\u{FFF9}'..='\u{FFFB}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
-}
-
 fn starts_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
     haystack
         .get(..needle.len())
@@ -208,21 +188,17 @@ fn strip_terminal_escapes(input: &str) -> String {
                 }
             }
             '\r' => {}
-            _ if (c.is_control() && !matches!(c, '\n' | '\t')) || is_forbidden_invisible(c) => {}
+            _ if (c.is_control() && !matches!(c, '\n' | '\t'))
+                || crate::is_bidi_or_invisible(c) => {}
             _ => out.push(c),
         }
     }
     out
 }
 
-pub fn sanitize_terminal_text(raw: &str) -> String {
-    let mut scan_end = raw.len().min(MAX_STDERR_SCAN_BYTES);
-    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
-        scan_end -= 1;
-    }
-    let mut truncated = raw.len() > scan_end;
-    let normalized = strip_terminal_escapes(&raw[..scan_end]);
-    let mut out = String::with_capacity(normalized.len().min(MAX_STDERR_SANITIZE_BYTES));
+pub(crate) fn scrub_terminal_text(raw: &str) -> String {
+    let normalized = strip_terminal_escapes(raw);
+    let mut out = String::with_capacity(normalized.len());
     let mut cursor = 0usize;
     while cursor < normalized.len() {
         let rest = &normalized[cursor..];
@@ -255,23 +231,35 @@ pub fn sanitize_terminal_text(raw: &str) -> String {
                     .unwrap_or(after_prefix.len());
                 prefix.len() + end_rel
             };
-            if out.len().saturating_add(TELEMETRY_REDACTED_TAG.len()) > MAX_STDERR_SANITIZE_BYTES {
-                truncated = true;
-                break;
-            }
             out.push_str(TELEMETRY_REDACTED_TAG);
             cursor += skip;
         } else if let Some(ch) = rest.chars().next() {
-            if out.len().saturating_add(ch.len_utf8()) > MAX_STDERR_SANITIZE_BYTES {
-                truncated = true;
-                break;
-            }
             out.push(ch);
             cursor += ch.len_utf8();
         } else {
             break;
         }
     }
+    out
+}
+
+pub fn sanitize_terminal_text(raw: &str) -> String {
+    let mut scan_end = raw.len().min(MAX_STDERR_SCAN_BYTES);
+    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
+        scan_end -= 1;
+    }
+    let mut truncated = raw.len() > scan_end;
+    let scrubbed = scrub_terminal_text(&raw[..scan_end]);
+    let mut out = if scrubbed.len() > MAX_STDERR_SANITIZE_BYTES {
+        truncated = true;
+        let mut end = MAX_STDERR_SANITIZE_BYTES;
+        while end > 0 && !scrubbed.is_char_boundary(end) {
+            end -= 1;
+        }
+        scrubbed[..end].to_owned()
+    } else {
+        scrubbed
+    };
     if truncated {
         out.push_str(" ... [truncated]");
     }
@@ -287,7 +275,7 @@ pub fn validate_cli_path(label: &str, path: &Path) -> Result<(), SiteError> {
     }
     if s.trim().is_empty()
         || s.chars()
-            .any(|c| c == '\0' || c.is_control() || is_forbidden_invisible(c))
+            .any(|c| c == '\0' || c.is_control() || crate::is_bidi_or_invisible(c))
     {
         return Err(SiteError::CliUsage(format!(
             "Invalid path for '{label}': must be non-empty without control or invisible chars."
@@ -303,9 +291,9 @@ fn validate_cli_token(label: &str, value: &str) -> Result<(), SiteError> {
         )));
     }
     if value.is_empty()
-        || value
-            .chars()
-            .any(|c| c == '\0' || c.is_control() || c.is_whitespace() || is_forbidden_invisible(c))
+        || value.chars().any(|c| {
+            c == '\0' || c.is_control() || c.is_whitespace() || crate::is_bidi_or_invisible(c)
+        })
     {
         return Err(SiteError::CliUsage(format!(
             "Invalid value for '{label}': must be non-empty without whitespace, control, or invisible chars."
@@ -318,9 +306,9 @@ pub fn validate_origin(origin: &str) -> Result<(), SiteError> {
     if origin.is_empty()
         || origin.len() > 256
         || origin.contains('\\')
-        || origin
-            .chars()
-            .any(|c| c == '\0' || c.is_control() || c.is_whitespace() || is_forbidden_invisible(c))
+        || origin.chars().any(|c| {
+            c == '\0' || c.is_control() || c.is_whitespace() || crate::is_bidi_or_invisible(c)
+        })
     {
         return Err(SiteError::CliUsage(format!(
             "Invalid origin URL '{origin}'."
@@ -409,9 +397,9 @@ pub fn validate_base_path(base_path: &str) -> Result<(), SiteError> {
         || base_path.starts_with("//")
         || base_path.contains("..")
         || base_path.contains(['\\', '?', '#'])
-        || base_path
-            .chars()
-            .any(|c| c == '\0' || c.is_control() || c.is_whitespace() || is_forbidden_invisible(c))
+        || base_path.chars().any(|c| {
+            c == '\0' || c.is_control() || c.is_whitespace() || crate::is_bidi_or_invisible(c)
+        })
     {
         return Err(SiteError::CliUsage(format!(
             "Invalid base path '{base_path}'."
