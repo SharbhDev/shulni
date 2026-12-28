@@ -26,6 +26,12 @@ pub const DEFAULT_WORKER_TIMEOUT_MS: u64 = 5_000;
 /// Default `G15` worker LRU cache limit (`50 MiB`).
 pub const DEFAULT_WORKER_CACHE_BYTES: usize = 50 * 1024 * 1024;
 
+/// Maximum number of overlays retained in the supervisor replay map.
+pub const MAX_SUPERVISOR_OVERLAYS: usize = 4096;
+
+/// Maximum UTF-8 source buffer accepted per overlay (`16 MiB`).
+pub const MAX_SUPERVISOR_SOURCE_BYTES: usize = 16 * 1024 * 1024;
+
 /// Configuration for [`WorkerSupervisor`].
 #[derive(Clone, Debug)]
 pub struct WorkerClientConfig {
@@ -113,19 +119,60 @@ fn find_workspace_root() -> Option<PathBuf> {
     None
 }
 
-fn resolve_worker_bin(config: &WorkerClientConfig) -> PathBuf {
-    if let Some(ref b) = config.bin {
-        return b.clone();
+fn has_control_or_invisible(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{00AD}'
+                    | '\u{034F}'
+                    | '\u{061C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2069}'
+                    | '\u{FEFF}'
+                    | '\u{E0000}'..='\u{E007F}'
+            )
+    })
+}
+
+fn validate_env_bin(val: &std::ffi::OsStr) -> Result<PathBuf, String> {
+    if val.is_empty() {
+        return Err("SRX_SN_BIN must not be empty.".to_owned());
     }
-    if let Some(val) = env::var_os("SRX_SN_BIN").filter(|v| !v.is_empty()) {
-        return PathBuf::from(val);
+    if let Some(s) = val.to_str()
+        && (s.trim().is_empty() || has_control_or_invisible(s))
+    {
+        return Err("SRX_SN_BIN contains whitespace-only, control, or invisible chars.".to_owned());
+    }
+    let path = PathBuf::from(val);
+    if !fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+        return Err(format!(
+            "SRX_SN_BIN path '{}' is not an existing file.",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
+fn resolve_worker_bin(config: &WorkerClientConfig) -> Result<PathBuf, String> {
+    if let Some(ref b) = config.bin {
+        if let Some(s) = b.to_str()
+            && (s.trim().is_empty() || has_control_or_invisible(s))
+        {
+            return Err("Worker binary path contains invalid characters.".to_owned());
+        }
+        return Ok(b.clone());
+    }
+    if let Some(val) = env::var_os("SRX_SN_BIN") {
+        return validate_env_bin(&val);
     }
     let exe_name = format!("srx-sn{}", env::consts::EXE_SUFFIX);
     if let Ok(cur) = env::current_exe() {
         if let Some(sibling) = cur.parent().map(|p| p.join(&exe_name))
             && is_regular_file(&sibling)
         {
-            return sibling;
+            return Ok(sibling);
         }
         if let Some(parent_sib) = cur
             .parent()
@@ -133,23 +180,23 @@ fn resolve_worker_bin(config: &WorkerClientConfig) -> PathBuf {
             .map(|p| p.join(&exe_name))
             && is_regular_file(&parent_sib)
         {
-            return parent_sib;
+            return Ok(parent_sib);
         }
     }
     if let Some(root) = find_workspace_root() {
         let rel = root.join("target/release").join(&exe_name);
         if is_regular_file(&rel) {
-            return rel;
+            return Ok(rel);
         }
         let dbg = root.join("target/debug").join(&exe_name);
         if is_regular_file(&dbg) {
-            return dbg;
+            return Ok(dbg);
         }
     }
-    PathBuf::from("srx-sn")
+    Ok(PathBuf::from("srx-sn"))
 }
 
-fn degraded_envelope(id: u64) -> Json {
+fn degraded_envelope(id: u64, max_restarts: u32) -> Json {
     Json::obj([
         ("id", Json::Number(id.min(i64::MAX as u64) as i64)),
         ("ok", Json::Bool(false)),
@@ -169,15 +216,29 @@ fn degraded_envelope(id: u64) -> Json {
                 ("col", Json::Number(1)),
                 (
                     "message",
-                    Json::s(
-                        "srx-sn worker degraded after 3 restarts; read-only diagnostics mode active.",
-                    ),
+                    Json::s(format!(
+                        "srx-sn worker degraded after {max_restarts} restarts; read-only diagnostics mode active."
+                    )),
                 ),
             ])]),
         ),
         ("body_hash", Json::s("")),
         ("fn_handles", Json::Array(Vec::new())),
     ])
+}
+
+fn validate_response_envelope(resp: &Json, expected_id: u64) -> Result<(), String> {
+    if !matches!(resp, Json::Object(_)) {
+        return Err("Worker response must be a JSON object.".to_owned());
+    }
+    let exp = expected_id.min(i64::MAX as u64) as i64;
+    if resp.get("id").and_then(Json::as_i64) != Some(exp) {
+        return Err(format!("Worker response id mismatch (expected {exp})."));
+    }
+    if resp.get("ok").and_then(Json::as_bool).is_none() {
+        return Err("Worker response missing boolean 'ok'.".to_owned());
+    }
+    Ok(())
 }
 
 impl WorkerSupervisor {
@@ -233,9 +294,12 @@ impl WorkerSupervisor {
 
     fn spawn_child(&mut self) -> Result<(), String> {
         self.warn_rust_backend_once();
-        let bin = resolve_worker_bin(&self.config);
+        let bin = resolve_worker_bin(&self.config)?;
         let mut cmd = Command::new(&bin);
         if self.config.extra_args.is_empty() {
+            if self.config.profile.is_empty() || has_control_or_invisible(&self.config.profile) {
+                return Err("Worker profile is empty or contains invalid characters.".to_owned());
+            }
             cmd.args([
                 "worker",
                 "--stdio",
@@ -247,7 +311,19 @@ impl WorkerSupervisor {
                 &self.config.timeout_ms.to_string(),
             ]);
             if let Some(ref depot) = self.config.depot_dir {
-                cmd.arg("--depot").arg(depot);
+                let depot_arg = if let Some(s) = depot.to_str() {
+                    if s.is_empty() || has_control_or_invisible(s) {
+                        return Err("Worker depot path is empty or invalid.".to_owned());
+                    }
+                    if depot.is_relative() && s.starts_with('-') {
+                        Path::new(".").join(depot).into_os_string()
+                    } else {
+                        depot.as_os_str().to_os_string()
+                    }
+                } else {
+                    depot.as_os_str().to_os_string()
+                };
+                cmd.arg("--depot").arg(depot_arg);
             }
         } else {
             cmd.args(&self.config.extra_args);
@@ -267,7 +343,7 @@ impl WorkerSupervisor {
             .take()
             .ok_or_else(|| "Failed capturing worker stdout.".to_owned())?;
         let (tx, rx) = mpsc::channel();
-        let _ = thread::Builder::new()
+        if let Err(e) = thread::Builder::new()
             .name("sn-lsp-worker-reader".to_owned())
             .spawn(move || {
                 let mut reader = BufReader::new(stdout);
@@ -278,7 +354,13 @@ impl WorkerSupervisor {
                         break;
                     }
                 }
-            });
+            })
+        {
+            drop(stdin);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("Failed spawning worker reader thread: {e}"));
+        }
         self.child = Some(ActiveWorker {
             child,
             stdin: Some(stdin),
@@ -306,7 +388,11 @@ impl WorkerSupervisor {
             .ok_or_else(|| "Worker stdin closed.".to_owned())?;
         write_message(stdin, &encoded)?;
         match active.rx.recv_timeout(timeout) {
-            Ok(Ok(Some(raw))) => json::parse_json(&raw),
+            Ok(Ok(Some(raw))) => {
+                let resp = json::parse_json(&raw)?;
+                validate_response_envelope(&resp, id)?;
+                Ok(resp)
+            }
             Ok(Ok(None)) => Err("Worker closed stdout (EOF).".to_owned()),
             Ok(Err(e)) => Err(format!("Worker read failed: {e}")),
             Err(RecvTimeoutError::Timeout) => Err(format!(
@@ -344,17 +430,17 @@ impl WorkerSupervisor {
     ) -> Result<Json, String> {
         let id = self.alloc_id();
         if self.degraded {
-            return Ok(degraded_envelope(id));
+            return Ok(degraded_envelope(id, self.config.max_restarts));
         }
 
         loop {
             if self.child.is_none() {
                 if self.has_spawned && !self.try_restart_budget() {
-                    return Ok(degraded_envelope(id));
+                    return Ok(degraded_envelope(id, self.config.max_restarts));
                 }
                 if let Err(_spawn_err) = self.spawn_child() {
                     if !self.try_restart_budget() {
-                        return Ok(degraded_envelope(id));
+                        return Ok(degraded_envelope(id, self.config.max_restarts));
                     }
                     continue;
                 }
@@ -391,6 +477,12 @@ impl WorkerSupervisor {
 
     /// Sends an `overlay_update` operation and records it for crash replay.
     pub fn overlay_update(&mut self, path: &str, version: u64, text: &str) -> Result<Json, String> {
+        if text.len() > MAX_SUPERVISOR_SOURCE_BYTES {
+            return Err("Overlay source exceeds 16 MiB cap.".to_owned());
+        }
+        if !self.overlays.contains_key(path) && self.overlays.len() >= MAX_SUPERVISOR_OVERLAYS {
+            return Err("Supervisor overlay limit exceeded.".to_owned());
+        }
         let should_store = self
             .overlays
             .get(path)
@@ -407,9 +499,19 @@ impl WorkerSupervisor {
         self.send_with_recovery("overlay_update", params, Some(path))
     }
 
+    fn apply_local_remove(&mut self, path: &str, version: u64) {
+        let should_remove = self
+            .overlays
+            .get(path)
+            .is_none_or(|(existing_ver, _)| version >= *existing_ver);
+        if should_remove {
+            let _ = self.overlays.remove(path);
+        }
+    }
+
     /// Removes a tracked overlay from both the supervisor and the worker.
     pub fn remove_overlay(&mut self, path: &str, version: u64) -> Result<Json, String> {
-        let _ = self.overlays.remove(path);
+        self.apply_local_remove(path, version);
         let params = Json::obj([
             ("path", Json::s(path)),
             ("version", Json::Number(version.min(i64::MAX as u64) as i64)),
@@ -444,5 +546,40 @@ impl WorkerSupervisor {
             entries.push(("version", Json::Number(v.min(i64::MAX as u64) as i64)));
         }
         self.send_with_recovery("lsp_query", Json::obj(entries), None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_remove_overlay_preserves_newer_overlay() {
+        let mut sup = WorkerSupervisor::new(WorkerClientConfig::default());
+        sup.overlays
+            .insert("virtual/a.sn".to_owned(), (3, "pub fn v3() {}".to_owned()));
+        sup.apply_local_remove("virtual/a.sn", 2);
+        assert!(sup.overlays.contains_key("virtual/a.sn"));
+        sup.apply_local_remove("virtual/a.sn", 3);
+        assert!(!sup.overlays.contains_key("virtual/a.sn"));
+    }
+
+    #[test]
+    fn validate_response_envelope_checks_object_id_and_ok() {
+        let ok_resp = Json::obj([("id", Json::Number(7)), ("ok", Json::Bool(true))]);
+        assert!(validate_response_envelope(&ok_resp, 7).is_ok());
+        assert!(validate_response_envelope(&ok_resp, 8).is_err());
+        assert!(validate_response_envelope(&Json::Null, 7).is_err());
+        let missing_ok = Json::obj([("id", Json::Number(7))]);
+        assert!(validate_response_envelope(&missing_ok, 7).is_err());
+    }
+
+    #[test]
+    fn validate_env_bin_rejects_invalid_and_missing_paths() {
+        use std::ffi::OsStr;
+        assert!(validate_env_bin(OsStr::new("")).is_err());
+        assert!(validate_env_bin(OsStr::new("   ")).is_err());
+        assert!(validate_env_bin(OsStr::new("bad\u{202E}bin")).is_err());
+        assert!(validate_env_bin(OsStr::new("/nonexistent-srx-sn-worker-check")).is_err());
     }
 }

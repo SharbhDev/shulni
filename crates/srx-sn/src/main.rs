@@ -2788,6 +2788,9 @@ fn has_worker_arg_control(s: &str) -> bool {
     })
 }
 
+const MAX_WORKER_CACHE_BYTES: usize = 1024 * 1024 * 1024;
+const MAX_WORKER_TIMEOUT_MS: u64 = 600_000;
+
 fn parse_worker_usize(flag: &str, val: &str) -> Result<usize, (u8, String)> {
     if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
         return Err((3, format!("Invalid {flag} value '{val}'.")));
@@ -2933,6 +2936,21 @@ fn cmd_worker(args: &[String]) -> Result<(), (u8, String)> {
     }
     if !stdio {
         return Err((3, "worker requires --stdio.".to_owned()));
+    }
+    if config.max_cache_bytes > MAX_WORKER_CACHE_BYTES {
+        return Err((
+            3,
+            format!("--max-cache-bytes exceeds maximum ({MAX_WORKER_CACHE_BYTES} bytes)."),
+        ));
+    }
+    if config.timeout_ms > MAX_WORKER_TIMEOUT_MS {
+        return Err((
+            3,
+            format!("--timeout-ms exceeds maximum ({MAX_WORKER_TIMEOUT_MS} ms)."),
+        ));
+    }
+    if let Some(ref depot) = config.depot_dir {
+        check_safe_ancestors_nofollow(depot).map_err(|e| (3, e.to_string()))?;
     }
     if env::var("SRX_SN_BACKEND").ok().as_deref() == Some("rust") {
         let _ = writeln!(

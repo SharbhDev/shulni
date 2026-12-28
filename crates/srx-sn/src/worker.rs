@@ -27,6 +27,20 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 5_000;
 /// Maximum UTF-8 source buffer accepted per overlay (`16 MiB`).
 pub const MAX_WORKER_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 
+/// Maximum UTF-8 byte length accepted for a worker path (`4 KiB`).
+pub const MAX_WORKER_PATH_BYTES: usize = 4096;
+
+/// Maximum number of concurrent overlays retained in the worker cache.
+pub const MAX_WORKER_OVERLAYS: usize = 4096;
+
+fn clamp_i64_u64(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+fn clamp_i64_usize(v: usize) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
 /// Configuration for [`serve_stdio`].
 #[derive(Clone, Debug)]
 pub struct WorkerConfig {
@@ -119,12 +133,16 @@ impl WorkerState {
     }
 
     fn estimate_entry_bytes(
+        path: &str,
         text: &str,
         ast: Option<&Module>,
         ir: Option<&ModuleIr>,
         diags: &[WorkerDiag],
     ) -> usize {
-        let mut bytes = text.len().saturating_mul(2).saturating_add(256);
+        let mut bytes = path
+            .len()
+            .saturating_add(text.len().saturating_mul(2))
+            .saturating_add(256);
         if ast.is_some() {
             bytes = bytes.saturating_add(text.len().saturating_mul(2));
         }
@@ -140,6 +158,20 @@ impl WorkerState {
     fn insert_overlay(&mut self, path: String, entry: OverlayEntry, max_cache_bytes: usize) {
         if let Some(prev) = self.overlays.remove(&path) {
             self.resident_bytes = self.resident_bytes.saturating_sub(prev.est_bytes);
+        }
+        while self.overlays.len() >= MAX_WORKER_OVERLAYS {
+            let victim = self
+                .overlays
+                .iter()
+                .min_by_key(|(_, v)| v.last_tick)
+                .map(|(k, _)| k.clone());
+            let Some(key) = victim else {
+                break;
+            };
+            if let Some(removed) = self.overlays.remove(&key) {
+                self.resident_bytes = self.resident_bytes.saturating_sub(removed.est_bytes);
+                self.evictions = self.evictions.saturating_add(1);
+            }
         }
         self.resident_bytes = self.resident_bytes.saturating_add(entry.est_bytes);
         self.overlays.insert(path.clone(), entry);
@@ -178,7 +210,7 @@ impl WorkerState {
                 entry.ast = None;
                 entry.ir = None;
                 entry.est_bytes =
-                    Self::estimate_entry_bytes(&entry.text, None, None, &entry.diagnostics);
+                    Self::estimate_entry_bytes(prot, &entry.text, None, None, &entry.diagnostics);
                 self.resident_bytes = self
                     .resident_bytes
                     .saturating_sub(old)
@@ -196,20 +228,12 @@ fn scrub(raw: &str) -> String {
 }
 
 fn has_disallowed_path_char(s: &str) -> bool {
-    s.chars().any(|c| {
-        c.is_control()
-            || matches!(
-                c,
-                '\u{00AD}'
-                    | '\u{034F}'
-                    | '\u{061C}'
-                    | '\u{200B}'..='\u{200F}'
-                    | '\u{2028}'..='\u{202E}'
-                    | '\u{2060}'..='\u{2069}'
-                    | '\u{FEFF}'
-                    | '\u{E0000}'..='\u{E007F}'
-            )
-    })
+    s.chars()
+        .any(|c| c.is_control() || crate::backend_common::is_bidi_or_invisible(c))
+}
+
+fn is_valid_worker_path(s: &str) -> bool {
+    !s.is_empty() && s.len() <= MAX_WORKER_PATH_BYTES && !has_disallowed_path_char(s)
 }
 
 fn envelope(
@@ -221,7 +245,7 @@ fn envelope(
     fn_handles: &[String],
 ) -> Json {
     Json::obj([
-        ("id", Json::Number(id.min(i64::MAX as u64) as i64)),
+        ("id", Json::Number(clamp_i64_u64(id))),
         ("ok", Json::Bool(ok)),
         ("payload", payload),
         (
@@ -301,7 +325,7 @@ fn handle_overlay_update(
     let Some(path) = params.get("path").and_then(Json::as_str) else {
         return err_envelope(id, "overlay_update requires string 'path'.");
     };
-    if path.is_empty() || has_disallowed_path_char(path) {
+    if !is_valid_worker_path(path) {
         return err_envelope(id, "overlay_update 'path' is empty or invalid.");
     }
     let Some(ver_raw) = params.get("version").and_then(Json::as_i64) else {
@@ -311,10 +335,15 @@ fn handle_overlay_update(
         return err_envelope(id, "overlay_update 'version' must be non-negative.");
     }
     let version = ver_raw as u64;
-    let remove = params
-        .get("remove")
-        .and_then(Json::as_bool)
-        .unwrap_or(false);
+    let remove = match params.get("remove") {
+        None | Some(Json::Null) => false,
+        Some(v) => {
+            let Some(b) = v.as_bool() else {
+                return err_envelope(id, "overlay_update 'remove' must be a boolean.");
+            };
+            b
+        }
+    };
 
     if let Some(existing) = state.overlays.get(path)
         && existing.version > version
@@ -324,11 +353,14 @@ fn handle_overlay_update(
             true,
             Json::obj([
                 ("path", Json::s(scrub(path))),
-                ("version", Json::Number(existing.version as i64)),
+                ("version", Json::Number(clamp_i64_u64(existing.version))),
                 ("superseded", Json::Bool(true)),
                 ("cancelled", Json::Bool(true)),
-                ("resident_bytes", Json::Number(state.resident_bytes as i64)),
-                ("evictions", Json::Number(state.evictions as i64)),
+                (
+                    "resident_bytes",
+                    Json::Number(clamp_i64_usize(state.resident_bytes)),
+                ),
+                ("evictions", Json::Number(clamp_i64_u64(state.evictions))),
             ]),
             &[],
             &existing.body_hash,
@@ -343,11 +375,14 @@ fn handle_overlay_update(
             true,
             Json::obj([
                 ("path", Json::s(scrub(path))),
-                ("version", Json::Number(version as i64)),
+                ("version", Json::Number(clamp_i64_u64(version))),
                 ("removed", Json::Bool(removed)),
                 ("superseded", Json::Bool(false)),
-                ("resident_bytes", Json::Number(state.resident_bytes as i64)),
-                ("evictions", Json::Number(state.evictions as i64)),
+                (
+                    "resident_bytes",
+                    Json::Number(clamp_i64_usize(state.resident_bytes)),
+                ),
+                ("evictions", Json::Number(clamp_i64_u64(state.evictions))),
             ]),
             &[],
             "",
@@ -364,7 +399,7 @@ fn handle_overlay_update(
 
     let (ast, ir, diagnostics, fn_handles, body_hash) = analyze_source(path, text, config);
     let est_bytes =
-        WorkerState::estimate_entry_bytes(text, ast.as_ref(), ir.as_ref(), &diagnostics);
+        WorkerState::estimate_entry_bytes(path, text, ast.as_ref(), ir.as_ref(), &diagnostics);
     let tick = state.next_tick();
     let entry = OverlayEntry {
         version,
@@ -384,10 +419,13 @@ fn handle_overlay_update(
         true,
         Json::obj([
             ("path", Json::s(scrub(path))),
-            ("version", Json::Number(version as i64)),
+            ("version", Json::Number(clamp_i64_u64(version))),
             ("superseded", Json::Bool(false)),
-            ("resident_bytes", Json::Number(state.resident_bytes as i64)),
-            ("evictions", Json::Number(state.evictions as i64)),
+            (
+                "resident_bytes",
+                Json::Number(clamp_i64_usize(state.resident_bytes)),
+            ),
+            ("evictions", Json::Number(clamp_i64_u64(state.evictions))),
         ]),
         &diagnostics,
         &body_hash,
@@ -421,21 +459,70 @@ fn handle_check(
     let Some(target_raw) = params.get("manifest_or_root").and_then(Json::as_str) else {
         return err_envelope(id, "check requires string 'manifest_or_root'.");
     };
-    if target_raw.is_empty() || has_disallowed_path_char(target_raw) {
+    if !is_valid_worker_path(target_raw) {
         return err_envelope(id, "check 'manifest_or_root' is empty or invalid.");
     }
-    let profile =
-        match parse_profile_opt(params.get("profile").and_then(Json::as_str), config.profile) {
-            Ok(p) => p,
-            Err(msg) => return err_envelope(id, &msg),
-        };
+    let profile_raw = match params.get("profile") {
+        None | Some(Json::Null) => None,
+        Some(Json::Str(s)) => Some(s.as_str()),
+        Some(_) => return err_envelope(id, "check 'profile' must be a string."),
+    };
+    let profile = match parse_profile_opt(profile_raw, config.profile) {
+        Ok(p) => p,
+        Err(msg) => return err_envelope(id, &msg),
+    };
     let target_path = Path::new(target_raw);
     let manifest_opt = if target_path.file_name().and_then(|n| n.to_str()) == Some("sn.toml") {
+        if let Some(parent) = target_path.parent().filter(|p| !p.as_os_str().is_empty())
+            && let Err(msg) = crate::backend_common::reject_symlink_dir(parent)
+        {
+            return err_envelope(id, &msg);
+        }
+        if let Err(msg) = crate::backend_common::reject_symlink_or_nonfile(target_path) {
+            return err_envelope(id, &msg);
+        }
         Some(target_path.to_path_buf())
-    } else if target_path.is_dir() && target_path.join("sn.toml").is_file() {
-        Some(target_path.join("sn.toml"))
     } else {
-        None
+        match std::fs::symlink_metadata(target_path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return err_envelope(id, "check target must not be a symlink.");
+                }
+                if meta.file_type().is_dir() {
+                    if let Err(msg) = crate::backend_common::reject_symlink_dir(target_path) {
+                        return err_envelope(id, &msg);
+                    }
+                    let cand = target_path.join("sn.toml");
+                    match std::fs::symlink_metadata(&cand) {
+                        Ok(cm) => {
+                            if cm.file_type().is_symlink() || !cm.file_type().is_file() {
+                                return err_envelope(
+                                    id,
+                                    "check manifest 'sn.toml' must be a regular non-symlink file.",
+                                );
+                            }
+                            Some(cand)
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                        Err(e) => {
+                            return err_envelope(
+                                id,
+                                &format!("Failed inspecting '{}': {e}", cand.display()),
+                            );
+                        }
+                    }
+                } else {
+                    None
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return err_envelope(
+                    id,
+                    &format!("Failed inspecting '{}': {e}", target_path.display()),
+                );
+            }
+        }
     };
 
     let compile_cfg = CompileConfig {
@@ -470,7 +557,7 @@ fn handle_check(
             false,
             Json::obj([
                 ("timed_out", Json::Bool(true)),
-                ("timeout_ms", Json::Number(config.timeout_ms as i64)),
+                ("timeout_ms", Json::Number(clamp_i64_u64(config.timeout_ms))),
             ]),
             &[],
             "",
@@ -496,16 +583,31 @@ fn handle_check(
                 true,
                 Json::obj([
                     ("manifest_or_root", Json::s(scrub(target_raw))),
-                    ("fn_count", Json::Number(module_ir.functions.len() as i64)),
-                    ("struct_count", Json::Number(module_ir.structs.len() as i64)),
-                    ("enum_count", Json::Number(module_ir.enums.len() as i64)),
-                    ("extern_count", Json::Number(module_ir.externs.len() as i64)),
+                    (
+                        "fn_count",
+                        Json::Number(clamp_i64_usize(module_ir.functions.len())),
+                    ),
+                    (
+                        "struct_count",
+                        Json::Number(clamp_i64_usize(module_ir.structs.len())),
+                    ),
+                    (
+                        "enum_count",
+                        Json::Number(clamp_i64_usize(module_ir.enums.len())),
+                    ),
+                    (
+                        "extern_count",
+                        Json::Number(clamp_i64_usize(module_ir.externs.len())),
+                    ),
                     (
                         "scc_count",
-                        Json::Number(module_ir.scc_summaries.len() as i64),
+                        Json::Number(clamp_i64_usize(module_ir.scc_summaries.len())),
                     ),
-                    ("resident_bytes", Json::Number(state.resident_bytes as i64)),
-                    ("evictions", Json::Number(state.evictions as i64)),
+                    (
+                        "resident_bytes",
+                        Json::Number(clamp_i64_usize(state.resident_bytes)),
+                    ),
+                    ("evictions", Json::Number(clamp_i64_u64(state.evictions))),
                 ]),
                 &diags,
                 &body_hash,
@@ -522,9 +624,12 @@ fn handle_check(
                 false,
                 Json::obj([
                     ("manifest_or_root", Json::s(scrub(target_raw))),
-                    ("error_count", Json::Number(diags.len() as i64)),
-                    ("resident_bytes", Json::Number(state.resident_bytes as i64)),
-                    ("evictions", Json::Number(state.evictions as i64)),
+                    ("error_count", Json::Number(clamp_i64_usize(diags.len()))),
+                    (
+                        "resident_bytes",
+                        Json::Number(clamp_i64_usize(state.resident_bytes)),
+                    ),
+                    ("evictions", Json::Number(clamp_i64_u64(state.evictions))),
                 ]),
                 &diags,
                 "",
@@ -890,7 +995,7 @@ fn handle_lsp_query(
     let Some(path) = params.get("path").and_then(Json::as_str) else {
         return err_envelope(id, "lsp_query requires string 'path'.");
     };
-    if path.is_empty() || has_disallowed_path_char(path) {
+    if !is_valid_worker_path(path) {
         return err_envelope(id, "lsp_query 'path' is empty or invalid.");
     }
     let line0 = match params.get("line").and_then(Json::as_i64) {
@@ -901,39 +1006,50 @@ fn handle_lsp_query(
         Some(n) if n >= 0 => n as usize,
         _ => return err_envelope(id, "lsp_query requires non-negative integer 'col'."),
     };
-    if let Some(req_ver) = params.get("version").and_then(Json::as_i64) {
-        if req_ver < 0 {
-            return err_envelope(id, "lsp_query 'version' must be non-negative.");
-        }
-        if let Some(ov) = state.overlays.get(path)
-            && ov.version > req_ver as u64
-        {
-            return envelope(
-                id,
-                false,
-                Json::obj([
-                    ("cancelled", Json::Bool(true)),
-                    ("reason", Json::s("stale_version")),
-                    ("latest_version", Json::Number(ov.version as i64)),
-                ]),
-                &[],
-                &ov.body_hash,
-                &ov.fn_handles,
-            );
-        }
+    let req_ver = match params.get("version") {
+        None | Some(Json::Null) => None,
+        Some(Json::Number(n)) if *n >= 0 => Some(*n as u64),
+        Some(_) => return err_envelope(id, "lsp_query 'version' must be a non-negative integer."),
+    };
+    if let Some(req_ver) = req_ver
+        && let Some(ov) = state.overlays.get(path)
+        && ov.version > req_ver
+    {
+        return envelope(
+            id,
+            false,
+            Json::obj([
+                ("cancelled", Json::Bool(true)),
+                ("reason", Json::s("stale_version")),
+                ("latest_version", Json::Number(clamp_i64_u64(ov.version))),
+            ]),
+            &[],
+            &ov.body_hash,
+            &ov.fn_handles,
+        );
     }
 
     let (text, ast, ir, diags, fn_handles, body_hash) = if state.overlays.contains_key(path) {
         let tick = state.next_tick();
-        if let Some(ov) = state.overlays.get_mut(path) {
+        let mut reanalyzed = false;
+        let snapshot = if let Some(ov) = state.overlays.get_mut(path) {
             ov.last_tick = tick;
             if ov.ast.is_none() && ov.ir.is_none() {
                 let (a, i, d, h, bh) = analyze_source(path, &ov.text, config);
+                let old_est = ov.est_bytes;
+                let new_est =
+                    WorkerState::estimate_entry_bytes(path, &ov.text, a.as_ref(), i.as_ref(), &d);
                 ov.ast = a;
                 ov.ir = i;
                 ov.diagnostics = d;
                 ov.fn_handles = h;
                 ov.body_hash = bh;
+                ov.est_bytes = new_est;
+                state.resident_bytes = state
+                    .resident_bytes
+                    .saturating_sub(old_est)
+                    .saturating_add(new_est);
+                reanalyzed = true;
             }
             (
                 ov.text.clone(),
@@ -945,7 +1061,11 @@ fn handle_lsp_query(
             )
         } else {
             return err_envelope(id, "Internal overlay lookup error.");
+        };
+        if reanalyzed {
+            state.evict_lru_to_budget(config.max_cache_bytes, Some(path));
         }
+        snapshot
     } else {
         let text = match mcp::read_regular_utf8_capped(Path::new(path), MAX_WORKER_SOURCE_BYTES) {
             Ok(s) => s,
@@ -961,7 +1081,7 @@ fn handle_lsp_query(
             false,
             Json::obj([
                 ("timed_out", Json::Bool(true)),
-                ("timeout_ms", Json::Number(config.timeout_ms as i64)),
+                ("timeout_ms", Json::Number(clamp_i64_u64(config.timeout_ms))),
             ]),
             &[],
             &body_hash,
@@ -974,7 +1094,7 @@ fn handle_lsp_query(
     let payload = match kind {
         "diagnostics" => Json::obj([
             ("kind", Json::s("diagnostics")),
-            ("count", Json::Number(diags.len() as i64)),
+            ("count", Json::Number(clamp_i64_usize(diags.len()))),
         ]),
         "hover" => {
             let contents = match query_hover(sym, ast.as_ref(), ir.as_ref()) {
@@ -1087,4 +1207,144 @@ pub fn serve_stdio<R: BufRead, W: Write>(
         let _ = matches!(framing, Framing::ContentLength);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn lazy_reanalysis_updates_resident_bytes_and_evicts_lru() -> Result<(), String> {
+        let cfg = WorkerConfig {
+            max_cache_bytes: 900,
+            ..WorkerConfig::default()
+        };
+        let mut state = WorkerState::new();
+        let src = "pub fn ping(x: U64) -> U64 ! {} { x }\n";
+        let ov_a = mcp::parse_json(&format!(
+            "{{\"path\":\"virtual/a.sn\",\"version\":1,\"text\":\"{}\"}}",
+            src.replace('\n', "\\n")
+        ))?;
+        let ov_b = mcp::parse_json(&format!(
+            "{{\"path\":\"virtual/b.sn\",\"version\":1,\"text\":\"{}\"}}",
+            src.replace('\n', "\\n")
+        ))?;
+        let _ = handle_overlay_update(1, &ov_a, &mut state, &cfg);
+        let _ = handle_overlay_update(2, &ov_b, &mut state, &cfg);
+
+        // Force b.sn to drop AST/IR so lsp_query triggers lazy reanalysis.
+        if let Some(entry) = state.overlays.get_mut("virtual/b.sn") {
+            let old = entry.est_bytes;
+            entry.ast = None;
+            entry.ir = None;
+            entry.est_bytes =
+                WorkerState::estimate_entry_bytes("virtual/b.sn", &entry.text, None, None, &[]);
+            state.resident_bytes = state
+                .resident_bytes
+                .saturating_sub(old)
+                .saturating_add(entry.est_bytes);
+        }
+        let before = state.resident_bytes;
+        let q = mcp::parse_json(
+            "{\"kind\":\"hover\",\"path\":\"virtual/b.sn\",\"line\":0,\"col\":8,\"version\":1}",
+        )?;
+        let resp = handle_lsp_query(3, &q, &mut state, &cfg, Instant::now());
+        assert_eq!(resp.get("ok").and_then(Json::as_bool), Some(true));
+        let expected_b = state
+            .overlays
+            .get("virtual/b.sn")
+            .ok_or_else(|| "missing b.sn overlay".to_owned())?
+            .est_bytes;
+        let sum: usize = state.overlays.values().map(|v| v.est_bytes).sum();
+        assert_eq!(state.resident_bytes, sum);
+        assert!(state.resident_bytes <= cfg.max_cache_bytes || expected_b > cfg.max_cache_bytes);
+        assert!(state.evictions > 0 || state.resident_bytes >= before);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_mistyped_params_and_oversized_paths() -> Result<(), String> {
+        let cfg = WorkerConfig::default();
+        let mut state = WorkerState::new();
+
+        let bad_remove =
+            mcp::parse_json("{\"path\":\"virtual/a.sn\",\"version\":1,\"remove\":\"yes\"}")?;
+        assert_eq!(
+            handle_overlay_update(1, &bad_remove, &mut state, &cfg)
+                .get("ok")
+                .and_then(Json::as_bool),
+            Some(false)
+        );
+
+        let bad_profile =
+            mcp::parse_json("{\"manifest_or_root\":\"virtual/a.sn\",\"profile\":123}")?;
+        assert_eq!(
+            handle_check(2, &bad_profile, &state, &cfg, Instant::now())
+                .get("ok")
+                .and_then(Json::as_bool),
+            Some(false)
+        );
+
+        let bad_ver = mcp::parse_json(
+            "{\"kind\":\"hover\",\"path\":\"virtual/a.sn\",\"line\":0,\"col\":0,\"version\":\"abc\"}",
+        )?;
+        assert_eq!(
+            handle_lsp_query(3, &bad_ver, &mut state, &cfg, Instant::now())
+                .get("ok")
+                .and_then(Json::as_bool),
+            Some(false)
+        );
+
+        let long_path = "a".repeat(MAX_WORKER_PATH_BYTES + 1);
+        let too_long = mcp::parse_json(&format!(
+            "{{\"path\":\"{long_path}\",\"version\":1,\"text\":\"\"}}"
+        ))?;
+        assert_eq!(
+            handle_overlay_update(4, &too_long, &mut state, &cfg)
+                .get("ok")
+                .and_then(Json::as_bool),
+            Some(false)
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn handle_check_rejects_symlink_dir_and_symlink_manifest() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("srx-sn-worker-sym-{}-{nanos}", std::process::id()));
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).map_err(|e| e.to_string())?;
+        let manifest = real.join("sn.toml");
+        std::fs::write(
+            &manifest,
+            "[package]\nname=\"x\"\nversion=\"0.1.0\"\nentry=\"src/lib.sn\"\n",
+        )
+        .map_err(|e| e.to_string())?;
+        let link_dir = dir.join("link_dir");
+        symlink(&real, &link_dir).map_err(|e| e.to_string())?;
+        let link_manifest_dir = dir.join("link_manifest_dir");
+        std::fs::create_dir_all(&link_manifest_dir).map_err(|e| e.to_string())?;
+        symlink(&manifest, link_manifest_dir.join("sn.toml")).map_err(|e| e.to_string())?;
+
+        let cfg = WorkerConfig::default();
+        let state = WorkerState::new();
+        for target in [link_dir, link_manifest_dir] {
+            let p = mcp::parse_json(&format!(
+                "{{\"manifest_or_root\":\"{}\"}}",
+                inspect::json_escape(&target.display().to_string())
+            ))?;
+            let resp = handle_check(1, &p, &state, &cfg, Instant::now());
+            assert_eq!(resp.get("ok").and_then(Json::as_bool), Some(false));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }
