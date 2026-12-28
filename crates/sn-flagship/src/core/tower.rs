@@ -7,7 +7,7 @@ use crate::core::protocol::{
 };
 use crate::core::scene::{
     HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
-    MAT_ENERGY, ParticleDraw, SceneFrame, pack_header_flags,
+    MAT_ENERGY, ParticleDraw, SceneFrame, ShockRing, pack_header_flags, push_ring, step_rings,
 };
 use crate::core::sim::{FlagshipGame, TowerMutator, WorldPack};
 
@@ -173,6 +173,7 @@ pub struct TowerGame<W: WorldPack> {
     pub projs: Vec<Projectile>,
     pub beams: Vec<BeamFx>,
     pub particles: Vec<(Vec3, Vec3, f32, [f32; 3])>,
+    pub rings: Vec<ShockRing>,
     pub cursor_r: usize,
     pub cursor_c: usize,
     pub selected: TowerKind,
@@ -297,6 +298,7 @@ impl<W: WorldPack> TowerGame<W> {
             projs: Vec::with_capacity(MAX_PROJ),
             beams: Vec::with_capacity(MAX_BEAMS),
             particles: Vec::with_capacity(MAX_PARTICLES),
+            rings: Vec::with_capacity(14),
             cursor_r,
             cursor_c,
             selected: TowerKind::Pulse,
@@ -446,7 +448,14 @@ impl<W: WorldPack> TowerGame<W> {
         });
     }
 
+    fn ring(&mut self, pos: [f32; 3], rgb: [f32; 3]) {
+        push_ring(&mut self.rings, pos, rgb, 14, self.reduced_motion);
+    }
+
     fn spawn_burst(&mut self, pos: Vec3, count: usize, rgb: [f32; 3]) {
+        if count >= 6 {
+            self.ring(pos.to_array(), rgb);
+        }
         for _ in 0..count {
             if self.particles.len() >= MAX_PARTICLES {
                 break;
@@ -954,6 +963,7 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
             b.ttl > 0.0
         });
         crate::core::scene::step_v3(&mut self.particles, dt, 7.5);
+        step_rings(&mut self.rings, dt, 0.42);
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
@@ -1059,28 +1069,53 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
         for (i, &(r, c)) in self.path.iter().enumerate() {
             if i > 0 && i + 1 < self.path.len() && i % 2 == 1 {
                 let p = tile_world(r, c);
-                frame.trs(MeshId::Orb, [p.x, -0.01, p.z], [0.09; 3], beacon_rgb, 0.75);
+                frame.mat_trs(
+                    MeshId::Orb,
+                    [p.x, -0.01, p.z],
+                    [0.09; 3],
+                    beacon_rgb,
+                    1.05,
+                    MAT_ENERGY,
+                );
             }
         }
         if let Some(&(sr, sc)) = self.path.first() {
             let sp = tile_world(sr, sc);
-            frame.trs(
-                MeshId::Orb,
-                [sp.x, 0.44, sp.z],
-                [0.36; 3],
+            frame.mat_trs(
+                MeshId::Ring,
+                [sp.x, 0.04, sp.z],
+                [0.86, 0.12, 0.86],
                 [0.98, 0.24, 0.34],
-                0.90,
+                1.35,
+                MAT_ENERGY,
+            );
+            frame.gem_trrs(
+                MeshId::OctaGem,
+                [sp.x, 0.46 + (self.time_s * 3.0).sin() * 0.06, sp.z],
+                [self.time_s * 1.8, 0.0, 0.0],
+                [0.42; 3],
+                [0.98, 0.24, 0.34],
+                0.96,
             );
         }
         if let Some(&(er, ec)) = self.path.last() {
             let ep = tile_world(er, ec);
-            frame.trrs(
+            frame.mat_trrs(
                 MeshId::BevelCube,
                 [ep.x, 0.14, ep.z],
                 [diag, 0.0, 0.0],
                 [0.95, 0.55, 0.95],
                 rail_rgb,
                 0.20,
+                MAT_CHROME,
+            );
+            frame.mat_trs(
+                MeshId::Ring,
+                [ep.x, 0.38, ep.z],
+                [0.88, 0.10, 0.88],
+                self.world.runner_courier_visor(),
+                1.25,
+                MAT_ENERGY,
             );
             frame.gem_trrs(
                 MeshId::CutDiamond,
@@ -1098,13 +1133,22 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
         } else {
             self.tower_color(self.selected)
         };
-        frame.trrs(
+        frame.mat_trrs(
             MeshId::BevelCube,
             [cp.x, 0.09, cp.z],
             [diag, 0.0, 0.0],
             [1.30, 0.06, 1.30],
             cur_rgb,
-            0.65,
+            0.85,
+            MAT_ENERGY,
+        );
+        frame.mat_trs(
+            MeshId::Ring,
+            [cp.x, 0.16, cp.z],
+            [0.84, 0.08, 0.84],
+            cur_rgb,
+            1.30,
+            MAT_ENERGY,
         );
 
         for t in &self.towers {
@@ -1123,13 +1167,23 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
                 [0.13, 0.17, 0.25],
                 0.72,
             ));
-            frame.trrs(
+            frame.mat_trrs(
                 MeshId::BevelCube,
                 [p.x, 0.08 + lv_h * 0.5, p.z],
                 [diag, 0.0, 0.0],
                 [0.82, lv_h * 1.4, 0.82],
-                [0.26, 0.31, 0.40],
+                [0.22, 0.26, 0.34],
                 boost_em,
+                MAT_CARBON,
+            );
+            frame.mat_trrs(
+                MeshId::BevelCube,
+                [p.x, 0.08 + lv_h, p.z],
+                [diag, 0.0, 0.0],
+                [0.86, 0.06, 0.86],
+                rgb,
+                0.72 + boost_em,
+                MAT_ENERGY,
             );
             match t.kind {
                 TowerKind::Pulse => frame.mat_trrs(
@@ -1141,14 +1195,25 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
                     0.28,
                     MAT_BRUSHED_STEEL,
                 ),
-                TowerKind::Prism => frame.gem_trrs(
-                    MeshId::CutDiamond,
-                    [p.x, lv_h + 0.52, p.z],
-                    [self.time_s * 1.4, 0.0, 0.0],
-                    [0.34 + f32::from(t.level) * 0.04; 3],
-                    rgb,
-                    0.95,
-                ),
+                TowerKind::Prism => {
+                    frame.gem_trrs(
+                        MeshId::CutDiamond,
+                        [p.x, lv_h + 0.52, p.z],
+                        [self.time_s * 1.4, 0.0, 0.0],
+                        [0.34 + f32::from(t.level) * 0.04; 3],
+                        rgb,
+                        0.95,
+                    );
+                    frame.mat_trrs(
+                        MeshId::Ring,
+                        [p.x, lv_h + 0.34, p.z],
+                        [self.time_s * 2.2, 0.0, 0.0],
+                        [0.54, 0.08, 0.54],
+                        rgb,
+                        1.25,
+                        MAT_ENERGY,
+                    );
+                }
                 TowerKind::Mortar => frame.mat_trrs(
                     MeshId::Turret,
                     [p.x, lv_h + 0.18, p.z],
@@ -1158,14 +1223,25 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
                     0.24,
                     MAT_CHROME,
                 ),
-                TowerKind::Relay => frame.gem_trrs(
-                    MeshId::OctaGem,
-                    [p.x, lv_h + 0.48, p.z],
-                    [-self.time_s * 1.8, 0.0, 0.0],
-                    [0.32 + f32::from(t.level) * 0.04; 3],
-                    rgb,
-                    0.92,
-                ),
+                TowerKind::Relay => {
+                    frame.gem_trrs(
+                        MeshId::OctaGem,
+                        [p.x, lv_h + 0.48, p.z],
+                        [-self.time_s * 1.8, 0.0, 0.0],
+                        [0.32 + f32::from(t.level) * 0.04; 3],
+                        rgb,
+                        0.92,
+                    );
+                    frame.mat_trrs(
+                        MeshId::Ring,
+                        [p.x, lv_h + 0.34, p.z],
+                        [self.time_s * 2.2, 0.0, 0.0],
+                        [0.54, 0.08, 0.54],
+                        rgb,
+                        1.25,
+                        MAT_ENERGY,
+                    );
+                }
             }
         }
 
@@ -1188,7 +1264,6 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
             } else {
                 rgb
             };
-            let rot = if mesh == MeshId::BevelCube { diag } else { 0.0 };
             frame.instances.push(InstanceDraw::contact_shadow(
                 [e.pos.x, 0.015, e.pos.z],
                 0.40,
@@ -1196,14 +1271,58 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
                 [0.16, 0.38, 0.54],
                 0.68,
             ));
-            frame.trrs(
-                mesh,
-                e.pos.to_array(),
-                [rot, 0.0, 0.0],
-                [sc; 3],
-                draw_rgb,
-                em,
-            );
+            match e.kind {
+                EnemyKind::Boss | EnemyKind::Swarm => {
+                    frame.gem_trrs(
+                        mesh,
+                        e.pos.to_array(),
+                        [self.time_s * 2.2, 0.0, 0.0],
+                        [sc; 3],
+                        draw_rgb,
+                        0.96,
+                    );
+                    if e.kind == EnemyKind::Boss {
+                        frame.mat_trs(
+                            MeshId::Ring,
+                            [e.pos.x, 0.16, e.pos.z],
+                            [0.82, 0.10, 0.82],
+                            draw_rgb,
+                            1.35,
+                            MAT_ENERGY,
+                        );
+                    }
+                }
+                EnemyKind::Scout => {
+                    frame.mat_trs(
+                        mesh,
+                        e.pos.to_array(),
+                        [sc; 3],
+                        draw_rgb,
+                        em + 0.25,
+                        MAT_CHROME,
+                    );
+                }
+                EnemyKind::Armored => {
+                    frame.mat_trrs(
+                        mesh,
+                        e.pos.to_array(),
+                        [diag, 0.0, 0.0],
+                        [sc; 3],
+                        draw_rgb,
+                        em,
+                        MAT_BRUSHED_STEEL,
+                    );
+                    frame.mat_trrs(
+                        MeshId::BevelCube,
+                        [e.pos.x, e.pos.y + 0.22, e.pos.z],
+                        [diag, 0.0, 0.0],
+                        [0.32, 0.06, 0.32],
+                        draw_rgb,
+                        1.15,
+                        MAT_ENERGY,
+                    );
+                }
+            }
         }
         if self.emp_flash > 0.05 && !self.reduced_motion {
             frame.particles.push(ParticleDraw::ring(
@@ -1220,26 +1339,47 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
             } else {
                 0.09
             };
-            frame.trs(
+            frame.mat_trs(
                 MeshId::Orb,
                 p.pos.to_array(),
                 [sc; 3],
                 [1.0, 0.90, 0.42],
-                1.0,
+                1.65,
+                MAT_ENERGY,
             );
+            if !self.reduced_motion {
+                let dir = p.start.sub(p.target).normalize().scale(2.6);
+                frame.particles.push(ParticleDraw::streak(
+                    p.pos,
+                    dir,
+                    sc * 0.95,
+                    [1.0, 0.84, 0.36],
+                    1.65,
+                ));
+            }
         }
         for b in &self.beams {
             let mid = b.a.add(b.b).scale(0.5);
             let d = b.b.sub(b.a);
-            frame.trrs(
+            frame.mat_trrs(
                 MeshId::Rail,
                 mid.to_array(),
                 [d.x.atan2(d.z), 0.0, 0.0],
                 [0.55, 0.55, d.len().max(0.05) / 8.4],
                 b.rgb,
-                1.2,
+                1.85,
+                MAT_ENERGY,
+            );
+            frame.mat_trs(
+                MeshId::Orb,
+                b.b.to_array(),
+                [0.22; 3],
+                b.rgb,
+                2.0,
+                MAT_ENERGY,
             );
         }
+        frame.emit_rings(&self.rings, 0.42, 0.35, 1.9);
         frame.emit_v3(&self.particles, 0.08, 0.38, 1.5);
     }
 

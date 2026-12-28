@@ -6,7 +6,7 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_ENERGY, MAT_LACQUER, ParticleDraw, SceneFrame,
+    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, ParticleDraw, SceneFrame,
     pack_header_flags,
 };
 use crate::core::sim::{FlagshipGame, StarMutator, WorldPack};
@@ -742,13 +742,14 @@ impl<W: WorldPack> FlagshipGame for StarGame<W> {
                 );
             }
             for rx in [-6.8_f32, 6.8_f32] {
-                frame.trrs(
+                frame.mat_trrs(
                     MeshId::Rail,
                     [rx, 0.15, gz],
                     [0.0, FRAC_PI_2, 0.0],
                     [0.9, 1.0, 0.88],
                     rail_rgb,
-                    em * 0.7,
+                    em * 0.85,
+                    MAT_BRUSHED_STEEL,
                 );
             }
         }
@@ -757,12 +758,13 @@ impl<W: WorldPack> FlagshipGame for StarGame<W> {
             let ang = (k as f32) * TAU / 18.0;
             let rad = 9.4 + ((k % 3) as f32) * 2.2;
             let sz = -50.0 + (((k as f32) * 3.3 + self.scroll_z * 2.5) % 56.0);
-            frame.trs(
+            frame.mat_trs(
                 MeshId::Orb,
                 [ang.cos() * rad, ang.sin() * rad * 0.58, sz],
                 [0.22; 3],
                 if k % 2 == 0 { accent } else { pal[k % 6] },
-                0.78,
+                1.15,
+                MAT_ENERGY,
             );
         }
 
@@ -814,6 +816,17 @@ impl<W: WorldPack> FlagshipGame for StarGame<W> {
                 MAT_ENERGY,
             );
         }
+        if od {
+            frame.mat_trrs(
+                MeshId::Ring,
+                [self.ship_x, self.ship_y, SHIP_Z],
+                [0.0, FRAC_PI_2, self.time_s * 3.5],
+                [1.65, 0.10, 1.65],
+                [0.98, 0.42, 1.0],
+                1.55,
+                MAT_ENERGY,
+            );
+        }
         if self.roll_t > 0.0 {
             frame.particles.push(ParticleDraw::ring(
                 Vec3::new(self.ship_x, self.ship_y, SHIP_Z),
@@ -837,12 +850,13 @@ impl<W: WorldPack> FlagshipGame for StarGame<W> {
             (-0.45, 0.35),
             (0.45, 0.35),
         ] {
-            frame.trs(
+            frame.mat_trs(
                 MeshId::Orb,
                 [self.ship_x + ox, self.ship_y + oy, -8.0],
                 [0.10; 3],
                 accent,
-                0.85,
+                1.45,
+                MAT_ENERGY,
             );
         }
 
@@ -879,6 +893,15 @@ impl<W: WorldPack> FlagshipGame for StarGame<W> {
                         1.9,
                         MAT_ENERGY,
                     );
+                    if !self.reduced_motion {
+                        frame.particles.push(ParticleDraw::streak(
+                            Vec3::new(r.x + es, r.y, r.z + 0.62),
+                            Vec3::new(0.0, 0.0, 5.5),
+                            0.12,
+                            [1.0, 0.42, 0.18],
+                            1.65,
+                        ));
+                    }
                 }
             } else {
                 let mesh = match r.kind {
@@ -915,6 +938,15 @@ impl<W: WorldPack> FlagshipGame for StarGame<W> {
                 [0.24, 0.96, 0.68],
                 0.95,
             );
+            frame.mat_trrs(
+                MeshId::Ring,
+                [c.x, c.y, c.z],
+                [0.0, FRAC_PI_2, c.rot * 1.4],
+                [0.62, 0.08, 0.62],
+                [0.24, 0.96, 0.68],
+                1.35,
+                MAT_ENERGY,
+            );
         }
 
         if self.boss_active {
@@ -926,9 +958,18 @@ impl<W: WorldPack> FlagshipGame for StarGame<W> {
                 [1.0, 0.26, 0.44],
                 0.94,
             );
+            frame.mat_trrs(
+                MeshId::Ring,
+                [self.boss_x, self.boss_y, self.boss_z],
+                [self.time_s * 1.6, FRAC_PI_2, self.time_s * 1.1],
+                [2.45, 0.16, 2.45],
+                [1.0, 0.26, 0.48],
+                1.55,
+                MAT_ENERGY,
+            );
             for k in 0..4 {
                 let ang = self.time_s * 1.8 + (k as f32) * FRAC_PI_2;
-                frame.trrs(
+                frame.mat_trrs(
                     MeshId::BevelCube,
                     [
                         self.boss_x + ang.cos() * 2.4,
@@ -938,16 +979,40 @@ impl<W: WorldPack> FlagshipGame for StarGame<W> {
                     [ang + FRAC_PI_4, 0.0, 0.0],
                     [0.72; 3],
                     rail_rgb,
-                    0.35,
+                    0.45,
+                    MAT_CHROME,
                 );
             }
         }
 
         for b in &self.bolts {
             if b.friendly {
-                frame.trs(MeshId::Rail, [b.x, b.y, b.z], [1.2, 1.2, 0.24], b.rgb, 1.05);
+                frame.mat_trs(
+                    MeshId::Rail,
+                    [b.x, b.y, b.z],
+                    [1.2, 1.2, 0.24],
+                    b.rgb,
+                    1.85,
+                    MAT_ENERGY,
+                );
+                if !self.reduced_motion {
+                    frame.particles.push(ParticleDraw::streak(
+                        Vec3::new(b.x, b.y, b.z + 0.55),
+                        Vec3::new(0.0, 0.0, 4.5),
+                        0.13,
+                        b.rgb,
+                        1.75,
+                    ));
+                }
             } else {
-                frame.trs(MeshId::Orb, [b.x, b.y, b.z], [0.34; 3], b.rgb, 1.05);
+                frame.mat_trs(
+                    MeshId::Orb,
+                    [b.x, b.y, b.z],
+                    [0.34; 3],
+                    b.rgb,
+                    1.85,
+                    MAT_ENERGY,
+                );
             }
         }
 

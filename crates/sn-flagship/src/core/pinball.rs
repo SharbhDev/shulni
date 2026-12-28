@@ -6,8 +6,8 @@ use crate::core::protocol::{
     OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_CARBON, MAT_CHROME, MAT_ENERGY, ParticleDraw, SceneFrame,
-    pack_header_flags,
+    HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER,
+    ParticleDraw, SceneFrame, ShockRing, pack_header_flags, push_ring, step_rings,
 };
 use crate::core::sim::{FlagshipGame, PinballMutator, WorldPack};
 
@@ -191,6 +191,7 @@ pub struct PinballGame<W: WorldPack> {
     nudge_decay_t: f32,
     flash_t: f32,
     particles: Vec<(Vec3, Vec3, f32, [f32; 3])>,
+    rings: Vec<ShockRing>,
     game_over: bool,
     victory: bool,
     cvd_safe: bool,
@@ -252,6 +253,7 @@ impl<W: WorldPack> PinballGame<W> {
             nudge_decay_t: 0.0,
             flash_t: 0.0,
             particles: Vec::with_capacity(MAX_PARTICLES),
+            rings: Vec::with_capacity(14),
             game_over: false,
             victory: false,
             cvd_safe: (flags & OPT_CVD_SAFE) != 0,
@@ -293,7 +295,14 @@ impl<W: WorldPack> PinballGame<W> {
         boosted * i64::from(self.multiplier) * self.multiball_mult()
     }
 
+    fn ring(&mut self, pos: [f32; 3], rgb: [f32; 3]) {
+        push_ring(&mut self.rings, pos, rgb, 14, self.reduced_motion);
+    }
+
     fn spawn_burst(&mut self, x: f32, z: f32, count: usize, rgb: [f32; 3]) {
+        if count >= 6 {
+            self.ring([x, 0.20, z], rgb);
+        }
         for _ in 0..count {
             if self.particles.len() >= MAX_PARTICLES {
                 break;
@@ -912,6 +921,7 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
         }
 
         crate::core::scene::step_v3(&mut self.particles, dt, 7.8);
+        step_rings(&mut self.rings, dt, 0.40);
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
@@ -994,33 +1004,35 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
             let z = 1.65 - (i as f32) * 0.90;
             let od = self.overdrive_t > 0.0;
             let glow = if od {
-                0.55
+                1.15
             } else {
-                0.14 + 0.08 * ((self.time_s * 3.0 + i as f32).sin() * 0.5 + 0.5)
+                0.49 + 0.08 * ((self.time_s * 3.0 + i as f32).sin() * 0.5 + 0.5)
             };
             let c = if od { [1.0, 0.48, 0.12] } else { accent };
-            frame.trrs(
+            frame.mat_trrs(
                 MeshId::BevelCube,
                 [PLAY_CX, -0.10, z],
                 [diag, 0.0, 0.0],
                 [0.55, 0.06, 0.42],
                 c,
                 glow,
+                MAT_ENERGY,
             );
         }
         for ro in &self.rollovers {
-            let (col, em) = if ro.lit {
-                ([0.24, 0.96, 0.72], 0.88)
+            let (col, em, mat) = if ro.lit {
+                ([0.24, 0.96, 0.72], 1.25, MAT_ENERGY)
             } else {
-                ([0.18, 0.26, 0.36], 0.12)
+                ([0.18, 0.26, 0.36], 0.12, MAT_CARBON)
             };
-            frame.trrs(
+            frame.mat_trrs(
                 MeshId::BevelCube,
                 [ro.x, -0.06, ro.z],
                 [diag, 0.0, 0.0],
                 [0.46, 0.10, 0.68],
                 col,
                 em,
+                mat,
             );
         }
 
@@ -1046,21 +1058,48 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
             let (y, sy, em) = if t.down {
                 (-0.11, 0.06, 0.04)
             } else {
-                (0.08, 0.38, 0.35 + t.flash * 1.4)
+                (0.08, 0.38, 0.25 + t.flash * 1.4)
             };
-            frame.trrs(
+            frame.mat_trrs(
                 MeshId::BevelCube,
                 [t.x, y, t.z],
                 [diag, 0.0, 0.0],
                 [0.34, sy, 0.56],
                 pal[3],
                 em,
+                MAT_LACQUER,
             );
+            if !t.down {
+                frame.mat_trrs(
+                    MeshId::BevelCube,
+                    [t.x, 0.28, t.z],
+                    [diag, 0.0, 0.0],
+                    [0.36, 0.06, 0.58],
+                    pal[3],
+                    1.25 + t.flash * 1.6,
+                    MAT_ENERGY,
+                );
+            }
         }
         for bm in &self.bumpers {
             let col = pal[bm.hue % 6];
             let em = 0.28 + bm.flash * 2.2 + if self.overdrive_t > 0.0 { 0.40 } else { 0.0 };
             let r = 1.06 + bm.flash * 0.28;
+            frame.instances.push(InstanceDraw::contact_shadow(
+                [bm.x, -0.126, bm.z],
+                0.64,
+                0.64,
+                [0.09, 0.12, 0.19],
+                0.68,
+            ));
+            frame.mat_trs(
+                MeshId::Ring,
+                [bm.x, 0.02, bm.z],
+                [0.82, 0.24, 0.82],
+                [0.84, 0.88, 0.96],
+                0.15,
+                MAT_CHROME,
+            );
             frame.mat_trs(
                 MeshId::Ring,
                 [bm.x, 0.12, bm.z],
@@ -1092,6 +1131,26 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
             PinballMutator::MagmaBoost => [1.0, 0.48, 0.12],
             PinballMutator::ChromaticSplit => [0.84, 0.38, 1.0],
         };
+        frame.instances.push(InstanceDraw::contact_shadow(
+            [CORE_POS.0, -0.126, CORE_POS.1],
+            0.68,
+            0.68,
+            [0.09, 0.12, 0.19],
+            0.68,
+        ));
+        frame.mat_trrs(
+            MeshId::Ring,
+            [CORE_POS.0, 0.08, CORE_POS.1],
+            [-self.time_s * 1.6, 0.0, 0.0],
+            [
+                0.92 + self.core_flash * 0.22,
+                0.14,
+                0.92 + self.core_flash * 0.22,
+            ],
+            core_col,
+            1.25 + self.core_flash * 1.4,
+            MAT_ENERGY,
+        );
         frame.gem_trrs(
             MeshId::StarFacet,
             [CORE_POS.0, 0.38 + self.core_flash * 0.14, CORE_POS.1],
@@ -1101,13 +1160,22 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
             0.94,
         );
 
-        frame.trrs(
+        frame.mat_trrs(
             MeshId::CapsuleLimb,
             [SHOOTER_X, 0.14, SHOOTER_Z + 0.46 + self.plunger * 0.45],
             [0.0, core::f32::consts::FRAC_PI_2, 0.0],
             [0.55, 0.72, 0.55],
+            [0.84, 0.88, 0.96],
+            0.20,
+            MAT_CHROME,
+        );
+        frame.mat_trs(
+            MeshId::Orb,
+            [SHOOTER_X, 0.16, SHOOTER_Z + 0.12 + self.plunger * 0.45],
+            [0.24; 3],
             accent,
-            0.25 + self.plunger * 0.7,
+            1.15 + self.plunger * 1.2,
+            MAT_ENERGY,
         );
         push_flipper_mesh(
             frame,
@@ -1151,6 +1219,15 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
                 0.08,
                 MAT_CHROME,
             );
+            if !self.reduced_motion && b.vx.hypot(b.vz) > 2.0 {
+                frame.particles.push(ParticleDraw::streak(
+                    Vec3::new(b.x, 0.20, b.z),
+                    Vec3::new(-b.vx * 0.24, 0.0, -b.vz * 0.24),
+                    0.14,
+                    ball_col,
+                    1.35,
+                ));
+            }
             for (i, &(tx, tz)) in b.trail.iter().enumerate().skip(1) {
                 let s = 0.22 - (i as f32) * 0.05;
                 if s > 0.04 {
@@ -1163,6 +1240,7 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
                 }
             }
         }
+        frame.emit_rings(&self.rings, 0.40, 0.35, 1.85);
         frame.emit_v3(&self.particles, 0.08, 0.36, 1.55);
     }
 
@@ -1210,13 +1288,19 @@ fn push_rail_segment(
 ) {
     let (dx, dz) = (bx - ax, bz - az);
     let len = (dx * dx + dz * dz).sqrt().max(0.05);
-    frame.trrs(
+    let (mat, em_out) = if em >= 0.25 {
+        (MAT_ENERGY, em + 0.45)
+    } else {
+        (MAT_CHROME, em)
+    };
+    frame.mat_trrs(
         MeshId::Rail,
         [(ax + bx) * 0.5, 0.02, (az + bz) * 0.5],
         [dx.atan2(dz), 0.0, 0.0],
         [0.85, 0.90, len / 8.4],
         rgb,
-        em,
+        em_out,
+        mat,
     );
 }
 
@@ -1233,13 +1317,31 @@ fn push_flipper_mesh(
         px + dir * FLIP_LEN * angle.cos(),
         pz + FLIP_LEN * angle.sin(),
     );
-    frame.trs(MeshId::Orb, [px, 0.14, pz], [0.40; 3], cap_rgb, 0.25);
-    frame.trrs(
+    let _ = cap_rgb;
+    frame.mat_trs(
+        MeshId::Orb,
+        [px, 0.14, pz],
+        [0.40; 3],
+        [0.88, 0.92, 0.98],
+        0.18,
+        MAT_CHROME,
+    );
+    frame.mat_trrs(
         MeshId::Rail,
         [(px + ex) * 0.5, 0.08, (pz + ez) * 0.5],
         [(ex - px).atan2(ez - pz), 0.0, 0.0],
         [1.15, 1.05, FLIP_LEN / 8.4],
         blade_rgb,
-        0.48,
+        0.25,
+        MAT_BRUSHED_STEEL,
+    );
+    frame.mat_trrs(
+        MeshId::Rail,
+        [(px + ex) * 0.5, 0.18, (pz + ez) * 0.5],
+        [(ex - px).atan2(ez - pz), 0.0, 0.0],
+        [0.72, 0.28, FLIP_LEN / 8.4],
+        blade_rgb,
+        1.15,
+        MAT_ENERGY,
     );
 }
