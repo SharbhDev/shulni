@@ -10,6 +10,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 const MAX_CLI_ERROR_BYTES: usize = 4096;
+const MAX_CLI_PATH_BYTES: usize = 4_096;
 
 static SRX_SN_BIN: OnceLock<PathBuf> = OnceLock::new();
 
@@ -17,17 +18,19 @@ fn validate_explicit_bin_path(raw: &OsStr) -> Result<PathBuf, String> {
     if raw.is_empty() {
         return Err("SRX_SN_BIN must not be empty.".to_owned());
     }
-    if let Some(s) = raw.to_str()
-        && (s.trim().is_empty() || crate::has_control_or_invisible(s))
-    {
+    let Some(s) = raw.to_str() else {
+        return Err("SRX_SN_BIN must be valid UTF-8.".to_owned());
+    };
+    if s.len() > MAX_CLI_PATH_BYTES || s.trim().is_empty() || crate::has_control_or_invisible(s) {
         return Err(
-            "SRX_SN_BIN contains whitespace-only, control, or invisible characters.".to_owned(),
+            "SRX_SN_BIN exceeds max length or contains whitespace-only, control, or invisible characters."
+                .to_owned(),
         );
     }
-    let path = PathBuf::from(raw);
-    if !fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+    let path = PathBuf::from(s);
+    if !is_regular_file(&path) {
         return Err(format!(
-            "SRX_SN_BIN path '{}' is not an existing file.",
+            "SRX_SN_BIN path '{}' is not an existing regular file.",
             path.display()
         ));
     }
@@ -36,22 +39,27 @@ fn validate_explicit_bin_path(raw: &OsStr) -> Result<PathBuf, String> {
 
 fn safe_cli_path_arg(path: &Path) -> Result<OsString, String> {
     if let Some(s) = path.to_str() {
-        if s.is_empty() || crate::has_control_or_invisible(s) {
+        if s.trim().is_empty() || s.len() > MAX_CLI_PATH_BYTES || crate::has_control_or_invisible(s)
+        {
             return Err(format!(
-                "CLI path argument '{}' is empty or contains disallowed characters.",
+                "CLI path argument '{}' is empty, oversized, or contains disallowed characters.",
                 path.display()
             ));
         }
         if path.is_relative() && s.starts_with('-') {
             return Ok(Path::new(".").join(path).into_os_string());
         }
-    } else if path.as_os_str().is_empty() {
-        return Err("CLI path argument must not be empty.".to_owned());
+    } else if path.as_os_str().is_empty() || path.as_os_str().len() > MAX_CLI_PATH_BYTES {
+        return Err("CLI path argument is empty or exceeds max length.".to_owned());
     } else {
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt as _;
-            if path.is_relative() && path.as_os_str().as_bytes().starts_with(b"-") {
+            let bytes = path.as_os_str().as_bytes();
+            if bytes.iter().any(|&b| b < 0x20 || b == 0x7f) {
+                return Err("CLI path argument must not contain control bytes.".to_owned());
+            }
+            if path.is_relative() && bytes.starts_with(b"-") {
                 return Ok(Path::new(".").join(path).into_os_string());
             }
         }
@@ -212,6 +220,9 @@ mod tests {
             OsString::from("dir/sn.toml")
         );
         assert!(safe_cli_path_arg(Path::new("")).is_err());
+        assert!(safe_cli_path_arg(Path::new("   ")).is_err());
+        let oversized = "a".repeat(MAX_CLI_PATH_BYTES + 1);
+        assert!(safe_cli_path_arg(Path::new(&oversized)).is_err());
         assert!(safe_cli_path_arg(Path::new("bad\u{202E}sn.toml")).is_err());
         assert!(safe_cli_path_arg(Path::new("bad\x1bsn.toml")).is_err());
         Ok(())
@@ -234,6 +245,38 @@ mod tests {
         assert!(validate_explicit_bin_path(OsStr::new("/no/such/srx-sn-bin")).is_err());
         assert!(validate_explicit_bin_path(dir.as_os_str()).is_err());
         assert!(validate_explicit_bin_path(OsStr::new("bin\u{200B}")).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn validate_explicit_bin_path_rejects_symlinks_oversized_and_non_utf8() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!(
+            "sn-reg-srx-cli-hard-{}-{}",
+            std::process::id(),
+            crate::next_temp_seq()
+        ));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let bin = dir.join("fake_srx_sn");
+        fs::write(&bin, b"stub").map_err(|e| e.to_string())?;
+
+        assert!(validate_explicit_bin_path(OsStr::new("bin\u{3164}")).is_err());
+        let oversized = "a".repeat(MAX_CLI_PATH_BYTES + 1);
+        assert!(validate_explicit_bin_path(OsStr::new(&oversized)).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+            use std::os::unix::fs::symlink;
+
+            let link = dir.join("link_srx_sn");
+            symlink(&bin, &link).map_err(|e| e.to_string())?;
+            assert!(validate_explicit_bin_path(link.as_os_str()).is_err());
+
+            let non_utf8 = OsString::from_vec(vec![0xFF, 0xFE]);
+            assert!(validate_explicit_bin_path(non_utf8.as_os_str()).is_err());
+        }
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
