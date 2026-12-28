@@ -28,6 +28,8 @@ const MAX_MCP_HEADER_COUNT: usize = 64;
 const MAX_JSON_DEPTH: usize = 64;
 const MAX_JSON_NODES: usize = 250_000;
 const MAX_MCP_SOURCE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SEARCH_QUERY_BYTES: usize = 1024;
+const MAX_ERROR_TOKEN_BYTES: usize = 128;
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -984,6 +986,38 @@ fn tools_list_payload() -> Json {
     Json::obj([("tools", Json::Array(tools))])
 }
 
+fn has_control_or_invisible(s: &str) -> bool {
+    s.chars()
+        .any(|c| c.is_control() || crate::backend_common::is_bidi_or_invisible(c))
+}
+
+fn validate_mcp_path(key: &str, val: &str) -> Result<(), String> {
+    if val.is_empty() || has_control_or_invisible(val) {
+        return Err(format!(
+            "Invalid '{key}' argument: empty or contains control/invisible characters."
+        ));
+    }
+    Ok(())
+}
+
+fn sanitize_error_token(raw: &str) -> String {
+    let mut end = raw.len().min(MAX_ERROR_TOKEN_BYTES);
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cleaned: String = raw[..end]
+        .chars()
+        .map(|c| {
+            if c.is_control() || crate::backend_common::is_bidi_or_invisible(c) {
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect();
+    inspect::scrub_secret_text(&cleaned)
+}
+
 fn opt_str_arg<'a>(args: &'a Json, key: &str) -> Result<Option<&'a str>, String> {
     match args.get(key) {
         None => Ok(None),
@@ -1035,6 +1069,7 @@ fn opt_str_list_arg(args: &Json, key: &str) -> Result<Vec<PathBuf>, String> {
                         "Invalid '{key}' argument: expected array of strings."
                     ));
                 };
+                validate_mcp_path(key, s)?;
                 out.push(PathBuf::from(s));
             }
             Ok(out)
@@ -1062,6 +1097,9 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
             let Some(path) = args.get("path").and_then(Json::as_str) else {
                 return tool_text_result("Missing required string argument 'path'.", true);
             };
+            if let Err(e) = validate_mcp_path("path", path) {
+                return tool_text_result(&e, true);
+            }
             let seeds = match opt_str_list_arg(args, "seeds") {
                 Ok(v) => v,
                 Err(e) => return tool_text_result(&e, true),
@@ -1081,8 +1119,17 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
             let Some(file) = args.get("file").and_then(Json::as_str) else {
                 return tool_text_result("Missing required string argument 'file'.", true);
             };
+            if let Err(e) = validate_mcp_path("file", file) {
+                return tool_text_result(&e, true);
+            }
             let cache_dir = match opt_str_arg(args, "cache_dir") {
-                Ok(v) => v.map_or_else(|| default_cache_dir.to_path_buf(), PathBuf::from),
+                Ok(Some(v)) => {
+                    if let Err(e) = validate_mcp_path("cache_dir", v) {
+                        return tool_text_result(&e, true);
+                    }
+                    PathBuf::from(v)
+                }
+                Ok(None) => default_cache_dir.to_path_buf(),
                 Err(e) => return tool_text_result(&e, true),
             };
             let epoch = match opt_nonneg_u64_arg(args, "epoch") {
@@ -1117,14 +1164,29 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
             let Some(file) = args.get("file").and_then(Json::as_str) else {
                 return tool_text_result("Missing required string argument 'file'.", true);
             };
+            if let Err(e) = validate_mcp_path("file", file) {
+                return tool_text_result(&e, true);
+            }
             let Some(handle) = args.get("handle").and_then(Json::as_str) else {
                 return tool_text_result("Missing required string argument 'handle'.", true);
             };
+            if handle.is_empty() || has_control_or_invisible(handle) {
+                return tool_text_result(
+                    "Invalid 'handle' argument: empty or contains control/invisible characters.",
+                    true,
+                );
+            }
             let Some(new_content) = args.get("new_content").and_then(Json::as_str) else {
                 return tool_text_result("Missing required string argument 'new_content'.", true);
             };
             let cache_dir = match opt_str_arg(args, "cache_dir") {
-                Ok(v) => v.map_or_else(|| default_cache_dir.to_path_buf(), PathBuf::from),
+                Ok(Some(v)) => {
+                    if let Err(e) = validate_mcp_path("cache_dir", v) {
+                        return tool_text_result(&e, true);
+                    }
+                    PathBuf::from(v)
+                }
+                Ok(None) => default_cache_dir.to_path_buf(),
                 Err(e) => return tool_text_result(&e, true),
             };
             let epoch = match opt_nonneg_u64_arg(args, "epoch") {
@@ -1154,7 +1216,10 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
             };
             let Some(lease) = sidecar.functions.iter().find(|f| f.handle == handle) else {
                 return tool_text_result(
-                    &format!("Handle '{handle}' not found in epoch {epoch}."),
+                    &format!(
+                        "Handle '{}' not found in epoch {epoch}.",
+                        sanitize_error_token(handle)
+                    ),
                     true,
                 );
             };
@@ -1294,6 +1359,9 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
             let Some(file) = args.get("file").and_then(Json::as_str) else {
                 return tool_text_result("Missing required string argument 'file'.", true);
             };
+            if let Err(e) = validate_mcp_path("file", file) {
+                return tool_text_result(&e, true);
+            }
             let profile = match args.get("profile") {
                 None => ir::TargetProfile::HOST,
                 Some(Json::Str(s)) => match s.as_str() {
@@ -1371,6 +1439,9 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
             let Some(file) = args.get("file").and_then(Json::as_str) else {
                 return tool_text_result("Missing required string argument 'file'.", true);
             };
+            if let Err(e) = validate_mcp_path("file", file) {
+                return tool_text_result(&e, true);
+            }
             let dry_run = match opt_bool_arg(args, "dry_run") {
                 Ok(v) => v,
                 Err(e) => return tool_text_result(&e, true),
@@ -1424,16 +1495,14 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                     false,
                 );
             }
-            if changed {
-                if reviewed_digest != Some(candidate_digest.as_str()) {
-                    return tool_text_result(
-                        "Reviewed digest mismatch: run shulni_fix preview first and pass matching 'reviewed_digest' to commit.",
-                        true,
-                    );
-                }
-                if let Err(e) = write_atomic_nofollow(Path::new(file), updated.as_bytes()) {
-                    return tool_text_result(&e, true);
-                }
+            if reviewed_digest != Some(candidate_digest.as_str()) {
+                return tool_text_result(
+                    "Reviewed digest mismatch: run shulni_fix preview first and pass matching 'reviewed_digest' to commit.",
+                    true,
+                );
+            }
+            if changed && let Err(e) = write_atomic_nofollow(Path::new(file), updated.as_bytes()) {
+                return tool_text_result(&e, true);
             }
             tool_text_result(
                 &to_json_string(&Json::obj([
@@ -1460,6 +1529,12 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                 Ok(v) => v.unwrap_or(""),
                 Err(e) => return tool_text_result(&e, true),
             };
+            if query.len() > MAX_SEARCH_QUERY_BYTES || has_control_or_invisible(query) {
+                return tool_text_result(
+                    "Invalid 'query' argument: exceeds length cap or contains control/invisible characters.",
+                    true,
+                );
+            }
             let category = match opt_str_arg(args, "category") {
                 Ok(v) => v.unwrap_or("all"),
                 Err(e) => return tool_text_result(&e, true),
@@ -1580,7 +1655,8 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
             ) {
                 return tool_text_result(
                     &format!(
-                        "Disallowed or unknown tool '{tool_name}' for execute facade (expected one of the six live shulni_* tools)."
+                        "Disallowed or unknown tool '{}' for execute facade (expected one of the six live shulni_* tools).",
+                        sanitize_error_token(tool_name)
                     ),
                     true,
                 );
@@ -1598,7 +1674,13 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
             };
             call_tool(tool_name, inner_args, default_cache_dir)
         }
-        other => tool_text_result(&format!("Unknown tool '{other}'."), true),
+        other => {
+            let mut end = other.len().min(MAX_ERROR_TOKEN_BYTES);
+            while end > 0 && !other.is_char_boundary(end) {
+                end -= 1;
+            }
+            tool_text_result(&format!("Unknown tool '{}'.", &other[..end]), true)
+        }
     }
 }
 
@@ -2263,6 +2345,102 @@ mod tests {
             );
         }
         assert_eq!(fs::read_to_string(&file).map_err(|e| e.to_string())?, orig);
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_fix_commit_requires_digest_even_when_unchanged_and_validates_paths_and_search()
+    -> Result<(), String> {
+        let dir = unique_dir("fix-digest-paths");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let file = dir.join("clean.sn");
+        fs::write(&file, "pub fn ok() -> U32 ! {} {\n    1\n}\n").map_err(|e| e.to_string())?;
+        let file_json = to_json_string(&Json::s(file.display().to_string()));
+
+        // Preview on an already-clean file (changed == false).
+        let prev_req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":{file_json}}}}}}}\n"
+        );
+        let prev = extract_tool_json(&run_stdio(&prev_req, &dir)?)?;
+        assert_eq!(prev.get("changed").and_then(Json::as_bool), Some(false));
+        let digest = prev
+            .get("reviewed_digest")
+            .and_then(Json::as_str)
+            .ok_or_else(|| "missing reviewed_digest".to_owned())?
+            .to_owned();
+
+        // commit:true without or with wrong reviewed_digest must fail even when changed == false.
+        let missing_req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":{file_json},\"commit\":true}}}}}}\n"
+        );
+        assert!(run_stdio(&missing_req, &dir)?.contains("\"isError\":true"));
+
+        let bad_req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":{file_json},\"commit\":true,\"reviewed_digest\":\"bad\"}}}}}}\n"
+        );
+        assert!(run_stdio(&bad_req, &dir)?.contains("\"isError\":true"));
+
+        // Matching reviewed_digest succeeds.
+        let ok_req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":{file_json},\"commit\":true,\"reviewed_digest\":\"{digest}\"}}}}}}\n"
+        );
+        let ok_resp = extract_tool_json(&run_stdio(&ok_req, &dir)?)?;
+        assert_eq!(ok_resp.get("committed").and_then(Json::as_bool), Some(true));
+
+        // search rejects oversized and control/BiDi queries.
+        let big_q = "a".repeat(MAX_SEARCH_QUERY_BYTES + 1);
+        let search_big = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"search\",\"arguments\":{{\"query\":\"{big_q}\"}}}}}}\n"
+        );
+        assert!(run_stdio(&search_big, &dir)?.contains("\"isError\":true"));
+
+        for bad_q in ["bad\\u001b[31m", "bad\\u202equery"] {
+            let req = format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{{\"name\":\"search\",\"arguments\":{{\"query\":\"{bad_q}\"}}}}}}\n"
+            );
+            assert!(run_stdio(&req, &dir)?.contains("\"isError\":true"));
+        }
+
+        // execute rejects ANSI/BiDi unknown tool without echoing raw escape or BiDi chars.
+        let exec_bad = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"execute\",\"arguments\":{\"tool\":\"x\\u001b[31m\\u202ey\"}}}\n";
+        let exec_out = run_stdio(exec_bad, &dir)?;
+        assert!(exec_out.contains("\"isError\":true"), "got: {exec_out}");
+        assert!(!exec_out.contains("\\u001b"), "raw ESC echoed: {exec_out}");
+        assert!(!exec_out.contains("\\u202e"), "raw BiDi echoed: {exec_out}");
+        assert!(
+            !exec_out.contains('\x1b'),
+            "raw ESC byte echoed: {exec_out}"
+        );
+        assert!(
+            !exec_out.contains('\u{202E}'),
+            "raw BiDi char echoed: {exec_out}"
+        );
+
+        // Tools reject empty and control/BiDi paths, cache_dir, seeds, and handles.
+        let bad_calls = [
+            "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"shulni_check\",\"arguments\":{\"file\":\"\"}}}\n".to_owned(),
+            "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"shulni_check\",\"arguments\":{\"file\":\"a\\u202eb.sn\"}}}\n".to_owned(),
+            "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"shulni_fix\",\"arguments\":{\"file\":\"a\\u001bb.sn\"}}}\n".to_owned(),
+            format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_cas_index\",\"arguments\":{{\"file\":{file_json},\"cache_dir\":\"bad\\u202ecache\"}}}}}}\n"
+            ),
+            format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_cas_patch\",\"arguments\":{{\"file\":{file_json},\"handle\":\"@fn:0\\u202e\",\"new_content\":\"x\"}}}}}}\n"
+            ),
+            "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"shulni_repo_map\",\"arguments\":{\"path\":\"a\\u0000b\"}}}\n".to_owned(),
+            format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_repo_map\",\"arguments\":{{\"path\":{file_json},\"seeds\":[\"ok\",\"bad\\u202eseed\"]}}}}}}\n"
+            ),
+        ];
+        for req in bad_calls {
+            let out = run_stdio(&req, &dir)?;
+            assert!(
+                out.contains("\"isError\":true"),
+                "expected isError=true for {req}: got {out}"
+            );
+        }
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

@@ -263,7 +263,8 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+            opts.mode(0o600)
+                .custom_flags(unix_o_nofollow() | unix_o_nonblock());
         }
         match opts.open(&tmp) {
             Ok(file) => {
@@ -967,6 +968,20 @@ fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+fn validate_frontier_path_arg(
+    label: &str,
+    raw: &str,
+    reject_leading_dash: bool,
+) -> Result<PathBuf, (u8, String)> {
+    if raw.is_empty()
+        || (reject_leading_dash && raw.starts_with('-'))
+        || has_worker_arg_control(raw)
+    {
+        return Err((3, format!("Invalid {label} value.")));
+    }
+    Ok(PathBuf::from(raw))
+}
+
 fn cmd_frontier_encode(args: &[String]) -> Result<(), (u8, String)> {
     let mut out_path: Option<PathBuf> = None;
     let mut in_path: Option<PathBuf> = None;
@@ -974,14 +989,21 @@ fn cmd_frontier_encode(args: &[String]) -> Result<(), (u8, String)> {
     while i < args.len() {
         match args[i].as_str() {
             "--out" => {
+                if out_path.is_some() {
+                    return Err((3, "Duplicate frontier-encode --out flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((3, "frontier-encode --out requires a file path.".to_owned()));
                 };
-                out_path = Some(PathBuf::from(val));
+                out_path = Some(validate_frontier_path_arg("frontier --out", val, true)?);
             }
             other if other.starts_with("--out=") => {
-                out_path = Some(PathBuf::from(other.trim_start_matches("--out=")));
+                if out_path.is_some() {
+                    return Err((3, "Duplicate frontier-encode --out flag.".to_owned()));
+                }
+                let val = other.trim_start_matches("--out=");
+                out_path = Some(validate_frontier_path_arg("frontier --out", val, true)?);
             }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown frontier-encode argument '{other}'.")));
@@ -993,7 +1015,7 @@ fn cmd_frontier_encode(args: &[String]) -> Result<(), (u8, String)> {
                         "frontier-encode accepts exactly one waterline TOML path.".to_owned(),
                     ));
                 }
-                in_path = Some(PathBuf::from(p));
+                in_path = Some(validate_frontier_path_arg("frontier input path", p, false)?);
             }
         }
         i += 1;
@@ -1030,14 +1052,21 @@ fn cmd_frontier_decode(args: &[String]) -> Result<(), (u8, String)> {
     while i < args.len() {
         match args[i].as_str() {
             "--out" => {
+                if out_path.is_some() {
+                    return Err((3, "Duplicate frontier-decode --out flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((3, "frontier-decode --out requires a file path.".to_owned()));
                 };
-                out_path = Some(PathBuf::from(val));
+                out_path = Some(validate_frontier_path_arg("frontier --out", val, true)?);
             }
             other if other.starts_with("--out=") => {
-                out_path = Some(PathBuf::from(other.trim_start_matches("--out=")));
+                if out_path.is_some() {
+                    return Err((3, "Duplicate frontier-decode --out flag.".to_owned()));
+                }
+                let val = other.trim_start_matches("--out=");
+                out_path = Some(validate_frontier_path_arg("frontier --out", val, true)?);
             }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown frontier-decode argument '{other}'.")));
@@ -1049,7 +1078,7 @@ fn cmd_frontier_decode(args: &[String]) -> Result<(), (u8, String)> {
                         "frontier-decode accepts exactly one frames file path.".to_owned(),
                     ));
                 }
-                in_path = Some(PathBuf::from(p));
+                in_path = Some(validate_frontier_path_arg("frontier input path", p, false)?);
             }
         }
         i += 1;
@@ -1062,12 +1091,31 @@ fn cmd_frontier_decode(args: &[String]) -> Result<(), (u8, String)> {
     };
     let raw = read_regular_utf8_capped(&path, MAX_FRAMES_FILE_BYTES)
         .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
-    let frames: Vec<String> = raw
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_owned)
-        .collect();
+    if raw.chars().any(|c| {
+        (c.is_control() && !matches!(c, '\n' | '\r'))
+            || (!c.is_control() && is_forbidden_cli_char(c))
+    }) {
+        return Err((
+            1,
+            "Frontier QR frames file contains forbidden control or invisible characters."
+                .to_owned(),
+        ));
+    }
+    let max_frames = usize::from(depot::SN_FRONTIER_QR_MAX_FRAMES);
+    let mut frames: Vec<String> = Vec::with_capacity(max_frames);
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if frames.len() >= max_frames {
+            return Err((
+                1,
+                format!("Frontier QR frames file exceeds maximum of {max_frames} frames."),
+            ));
+        }
+        frames.push(trimmed.to_owned());
+    }
     let waterline = depot::SnSyncFrontierWaterline::decode_qr_frames(&frames)
         .map_err(|e| (1, e.to_string()))?;
     let rendered = waterline
@@ -2953,21 +3001,23 @@ fn cmd_mcp(args: &[String]) -> Result<(), (u8, String)> {
     mcp::serve_stdio(&mut reader, &mut writer, &cache_dir).map_err(|e| (3, e))
 }
 
+fn is_forbidden_cli_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 fn has_worker_arg_control(s: &str) -> bool {
-    s.chars().any(|c| {
-        c.is_control()
-            || matches!(
-                c,
-                '\u{00AD}'
-                    | '\u{034F}'
-                    | '\u{061C}'
-                    | '\u{200B}'..='\u{200F}'
-                    | '\u{2028}'..='\u{202E}'
-                    | '\u{2060}'..='\u{2069}'
-                    | '\u{FEFF}'
-                    | '\u{E0000}'..='\u{E007F}'
-            )
-    })
+    s.chars().any(is_forbidden_cli_char)
 }
 
 const MAX_WORKER_CACHE_BYTES: usize = 1024 * 1024 * 1024;
@@ -3296,5 +3346,67 @@ mod io_hardening_tests {
         assert!(line.contains("\\n"), "missing escaped newline: {line}");
         assert!(line.contains("\\r"), "missing escaped CR: {line}");
         assert!(line.contains("\\u202e"), "missing escaped BiDi: {line}");
+    }
+
+    #[test]
+    fn frontier_cli_rejects_bad_flags_controls_and_excess_frames() -> Result<(), String> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = env::temp_dir().join(format!(
+            "srx-sn-frontier-hard-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let in_file = dir.join("frames.txt");
+
+        let s = |v: &str| v.to_owned();
+        let bad_arg_sets = [
+            vec![s("in"), s("--out"), s("a"), s("--out"), s("b")],
+            vec![s("in"), s("--out=a"), s("--out=b")],
+            vec![s("in"), s("--out=")],
+            vec![s("in"), s("--out"), s("-bad")],
+            vec![s("in"), s("--out"), s("bad\u{202E}out")],
+            vec![s("bad\x1bin")],
+            vec![s("")],
+        ];
+        for args in &bad_arg_sets {
+            assert!(
+                matches!(cmd_frontier_encode(args), Err((3, _))),
+                "expected encode exit 3 for {args:?}"
+            );
+            assert!(
+                matches!(cmd_frontier_decode(args), Err((3, _))),
+                "expected decode exit 3 for {args:?}"
+            );
+        }
+
+        // Nine non-empty lines must fail closed before decoding.
+        let nine_lines = (0..9)
+            .map(|_| "SRX-FRONTIER-V1:1/1:AA")
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&in_file, nine_lines).map_err(|e| e.to_string())?;
+        assert!(matches!(
+            cmd_frontier_decode(&[in_file.display().to_string()]),
+            Err((1, _))
+        ));
+
+        for bad_body in [
+            "SRX-FRONTIER-V1:1/1:AA\0\n",
+            "SRX-FRONTIER-V1:1/1:AA\x1b[31m\n",
+            "SRX-FRONTIER-V1:1/1:AA\u{202E}\n",
+        ] {
+            fs::write(&in_file, bad_body).map_err(|e| e.to_string())?;
+            assert!(
+                matches!(
+                    cmd_frontier_decode(&[in_file.display().to_string()]),
+                    Err((1, _))
+                ),
+                "expected decode exit 1 for {bad_body:?}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

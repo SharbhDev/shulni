@@ -1515,6 +1515,10 @@ impl SnSyncFrontierWaterline {
         }
         if self.workspace_id.is_empty()
             || self.workspace_id.len() > 128
+            || self.workspace_id == "."
+            || self.workspace_id == ".."
+            || self.workspace_id.starts_with('-')
+            || self.workspace_id.contains("..")
             || !self
                 .workspace_id
                 .bytes()
@@ -1598,6 +1602,15 @@ impl SnSyncFrontierWaterline {
         if text.is_empty() || text.len() > SN_FRONTIER_WATERLINE_MAX_TOML_BYTES {
             return Err(DepotPolicyError::InvalidPayloadSize(text.len()));
         }
+        if text.chars().any(|ch| {
+            (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+                || crate::backend_common::is_bidi_or_invisible(ch)
+        }) {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "SyncFrontier waterline TOML contains forbidden control or invisible characters"
+                    .to_owned(),
+            ));
+        }
         let mut version: Option<u8> = None;
         let mut workspace_id: Option<String> = None;
         let mut repo_head_oid_hex: Option<String> = None;
@@ -1622,6 +1635,11 @@ impl SnSyncFrontierWaterline {
                     if version.is_some() {
                         return Err(DepotPolicyError::InvalidGattContract(
                             "duplicate version field".to_owned(),
+                        ));
+                    }
+                    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(DepotPolicyError::InvalidGattContract(
+                            "invalid SyncFrontier version".to_owned(),
                         ));
                     }
                     let v: u8 = val.parse().map_err(|_| {
@@ -1659,6 +1677,11 @@ impl SnSyncFrontierWaterline {
                     if created_unix_secs.is_some() {
                         return Err(DepotPolicyError::InvalidGattContract(
                             "duplicate created_unix_secs field".to_owned(),
+                        ));
+                    }
+                    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(DepotPolicyError::InvalidGattContract(
+                            "invalid SyncFrontier created_unix_secs".to_owned(),
                         ));
                     }
                     let ts: u64 = val.parse().map_err(|_| {
@@ -2439,5 +2462,52 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&pkg_dir);
         Ok(())
+    }
+
+    #[test]
+    fn frontier_waterline_rejects_signed_ints_controls_and_unsafe_workspace_ids() {
+        let head = "a".repeat(40);
+        let crdt = "b".repeat(64);
+        let base_ok = format!(
+            "version = 1\nworkspace_id = \"ws-airgap-24\"\nrepo_head_oid_hex = \"{head}\"\ncrdt_frontier_blake3_hex = \"{crdt}\"\ncreated_unix_secs = 1735689600\n"
+        );
+        assert!(SnSyncFrontierWaterline::from_waterline_toml(&base_ok).is_ok());
+
+        let dot_ok = format!(
+            "version = 1\nworkspace_id = \"org.proj_1\"\nrepo_head_oid_hex = \"{head}\"\ncrdt_frontier_blake3_hex = \"{crdt}\"\ncreated_unix_secs = 1735689600\n"
+        );
+        assert!(SnSyncFrontierWaterline::from_waterline_toml(&dot_ok).is_ok());
+
+        for bad_toml in [
+            format!(
+                "version = +1\nworkspace_id = \"ws\"\nrepo_head_oid_hex = \"{head}\"\ncrdt_frontier_blake3_hex = \"{crdt}\"\ncreated_unix_secs = 1735689600\n"
+            ),
+            format!(
+                "version = 1\nworkspace_id = \"ws\"\nrepo_head_oid_hex = \"{head}\"\ncrdt_frontier_blake3_hex = \"{crdt}\"\ncreated_unix_secs = +1735689600\n"
+            ),
+            format!("{base_ok}# comment\0nul\n"),
+            format!("{base_ok}# comment\x1b[31m\n"),
+            format!("{base_ok}# comment\u{202E}bidi\n"),
+        ] {
+            assert!(
+                SnSyncFrontierWaterline::from_waterline_toml(&bad_toml).is_err(),
+                "expected rejection for {bad_toml:?}"
+            );
+        }
+
+        for bad_ws in [".", "..", "-ws", "a..b"] {
+            let wl = SnSyncFrontierWaterline {
+                version: 1,
+                workspace_id: bad_ws.to_owned(),
+                repo_head_oid_hex: head.clone(),
+                crdt_frontier_blake3_hex: crdt.clone(),
+                created_unix_secs: 1_735_689_600,
+                signature_hex: None,
+            };
+            assert!(
+                wl.validate().is_err(),
+                "expected workspace_id rejection for {bad_ws:?}"
+            );
+        }
     }
 }
