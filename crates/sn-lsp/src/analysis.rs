@@ -910,7 +910,11 @@ pub fn organize_imports_edit_json(doc: &DocumentState) -> Option<Json> {
     if ast.uses.is_empty() {
         return None;
     }
-    let lines: Vec<&str> = doc.text.lines().collect();
+    let lines: Vec<&str> = doc
+        .text
+        .split('\n')
+        .map(|l| l.trim_end_matches('\r'))
+        .collect();
     let min_line0 = ast
         .uses
         .iter()
@@ -919,16 +923,33 @@ pub fn organize_imports_edit_json(doc: &DocumentState) -> Option<Json> {
     let max_line0 = ast
         .uses
         .iter()
-        .map(|u| u.span.line.saturating_sub(1))
+        .map(|u| u.span.end_line.max(u.span.line).saturating_sub(1))
         .max()?;
     if max_line0 >= lines.len() {
         return None;
     }
+    let mut non_empty_lines = 0usize;
     for &line in &lines[min_line0..=max_line0] {
         let trimmed = line.trim();
-        if !trimmed.is_empty() && !trimmed.starts_with("use ") && !trimmed.starts_with("pub use ") {
+        if trimmed.is_empty() {
+            continue;
+        }
+        non_empty_lines += 1;
+        if (!trimmed.starts_with("use ") && !trimmed.starts_with("pub use "))
+            || trimmed.contains("//")
+            || trimmed.contains("/*")
+            || trimmed.contains("*/")
+        {
             return None;
         }
+        if let Some((_, trailing)) = trimmed.split_once(';')
+            && !trailing.trim().is_empty()
+        {
+            return None;
+        }
+    }
+    if non_empty_lines < ast.uses.len() {
+        return None;
     }
     let mut uses = ast.uses.clone();
     uses.sort_by(|a, b| {
@@ -1159,27 +1180,47 @@ pub fn on_type_formatting_json(doc: &DocumentState, line0: usize, _col0: usize, 
             }
         }
         "\n" => {
-            let lines: Vec<&str> = doc.text.lines().collect();
+            let lines: Vec<&str> = doc
+                .text
+                .split('\n')
+                .map(|l| l.trim_end_matches('\r'))
+                .collect();
             let Some(&cur_line) = lines.get(line0) else {
                 return Json::Array(Vec::new());
             };
             let mut depth = 0usize;
+            let mut in_block_comment = false;
             for &line in &lines[..line0] {
                 let bytes = line.as_bytes();
                 let mut i = 0usize;
                 while i < bytes.len() {
+                    if in_block_comment {
+                        if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                            in_block_comment = false;
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                        continue;
+                    }
                     let b = bytes[i];
                     if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
                         break;
                     }
-                    if b == b'"' {
+                    if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                        in_block_comment = true;
+                        i += 2;
+                        continue;
+                    }
+                    if b == b'"' || b == b'\'' {
+                        let quote = b;
                         i += 1;
                         while i < bytes.len() {
                             if bytes[i] == b'\\' && i + 1 < bytes.len() {
                                 i += 2;
                                 continue;
                             }
-                            let done = bytes[i] == b'"';
+                            let done = bytes[i] == quote;
                             i += 1;
                             if done {
                                 break;
@@ -1195,7 +1236,7 @@ pub fn on_type_formatting_json(doc: &DocumentState, line0: usize, _col0: usize, 
                     i += 1;
                 }
             }
-            if cur_line.trim_start().starts_with('}') {
+            if !in_block_comment && cur_line.trim_start().starts_with('}') {
                 depth = depth.saturating_sub(1);
             }
             let desired = "    ".repeat(depth);
@@ -6380,4 +6421,59 @@ pub fn monikers_in_scope_json(
         )]);
     }
     Json::Array(Vec::new())
+}
+
+#[cfg(test)]
+mod analysis_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn organize_imports_skips_inline_comments_and_same_line_trailing_code() {
+        let with_comment = analyze_document(
+            "file:///tmp/org_comment.sn",
+            1,
+            "use z::B // keep note\nuse a::A\n\npub fn f() -> U32 ! {} { 1 }\n".to_owned(),
+            TargetProfile::HostOsSlab,
+        );
+        assert!(organize_imports_edit_json(&with_comment).is_none());
+
+        let with_trailing_code = analyze_document(
+            "file:///tmp/org_trailing.sn",
+            1,
+            "use z::B; pub fn keep() -> U32 ! {} { 1 }\nuse a::A\n".to_owned(),
+            TargetProfile::HostOsSlab,
+        );
+        assert!(organize_imports_edit_json(&with_trailing_code).is_none());
+    }
+
+    #[test]
+    fn on_type_formatting_handles_eof_newline_block_comments_and_char_literals() {
+        // Pressing Enter at EOF leaves a trailing empty line that `.lines()` would drop.
+        let eof_doc = analyze_document(
+            "file:///tmp/ot_eof.sn",
+            1,
+            "pub fn f() -> U32 ! {} {\n".to_owned(),
+            TargetProfile::HostOsSlab,
+        );
+        let eof_edits = on_type_formatting_json(&eof_doc, 1, 0, "\n");
+        let eof_arr = eof_edits.as_array().unwrap_or(&[]);
+        assert_eq!(eof_arr.len(), 1);
+        assert_eq!(
+            eof_arr[0].get("newText").and_then(Json::as_str),
+            Some("    ")
+        );
+
+        // Braces inside multi-line `/* ... */` block comments or char literals must not skew depth.
+        let comment_char_doc = analyze_document(
+            "file:///tmp/ot_cc.sn",
+            1,
+            "/* open {\nstill comment { */\nconst _C: U8 = '{';\npub fn f() -> U32 ! {} {\n1\n}\n"
+                .to_owned(),
+            TargetProfile::HostOsSlab,
+        );
+        let edits = on_type_formatting_json(&comment_char_doc, 4, 0, "\n");
+        let arr = edits.as_array().unwrap_or(&[]);
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0].get("newText").and_then(Json::as_str), Some("    "));
+    }
 }
