@@ -5684,9 +5684,9 @@ pub fn check_tag(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool ! {} {
     let allowed_sn: &[&str] = &[
         "sn_trap",
         "sn_memcpy",
-        "sn_wrap_add_u64",
-        "sn_wrap_sub_u64",
-        "sn_wrap_mul_u64",
+        "srx_sn_wrap_add_u64",
+        "srx_sn_wrap_sub_u64",
+        "srx_sn_wrap_mul_u64",
         "sn_div_u64",
         "sn_rem_u64",
         "sn_u64_to_i64",
@@ -10246,6 +10246,91 @@ pub fn run_kw(x: U32) -> U32 ! {} {
             );
         }
     }
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn standalone_sn_base_math_emits_and_compiles_without_helper_collision() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or("failed locating repo root")?;
+    let math_path = repo_root.join("stdlib/sn-base/src/math.sn");
+    let src =
+        fs::read_to_string(&math_path).map_err(|e| format!("read {}: {e}", math_path.display()))?;
+    let module = check_source("math.sn", &src).map_err(|e| format!("check math.sn: {e:?}"))?;
+    let artifacts = srx_sn::c11::emit_c11_with_options(
+        &module,
+        "math",
+        srx_sn::c11::C11Options {
+            trap_sink: srx_sn::c11::TrapSink::Inline,
+            ..srx_sn::c11::C11Options::default()
+        },
+    )
+    .map_err(|e| format!("emit_c11_with_options: {e:?}"))?;
+    assert!(artifacts.header_source.contains("sn_wrap_add_u64("));
+    assert!(
+        !artifacts
+            .c_source
+            .contains("static inline uint64_t sn_wrap_add_u64(")
+    );
+    assert!(
+        !artifacts
+            .c_source
+            .contains("static inline uint64_t sn_wrap_sub_u64(")
+    );
+    assert!(
+        !artifacts
+            .c_source
+            .contains("static inline uint64_t sn_wrap_mul_u64(")
+    );
+
+    let dir = temp_dir("standalone-math-collision");
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&artifacts, &out_dir, &abi_dir, "math")?;
+    let drv = out_dir.join("driver.c");
+    fs::write(
+        &drv,
+        r#"#include <stdint.h>
+#include "math.h"
+int main(void) {
+    if (sn_wrap_add_u64(UINT64_MAX, 2ULL) != 1ULL) return 1;
+    if (sn_wrap_sub_u64(0ULL, 1ULL) != UINT64_MAX) return 2;
+    if (sn_wrap_mul_u64(6ULL, 7ULL) != 42ULL) return 3;
+    srx_res_u64_TrapKind_t ov = sn_trap_add_u64(UINT64_MAX, 1ULL);
+    if (ov.is_ok != 0u) return 4;
+    return 0;
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let tc = C11Toolchain::detect().inner;
+    let c_file = out_dir.join("math.c");
+    let bin = out_dir.join(format!("math_run{}", tc.exe_suffix()));
+    let compile = tc
+        .build_command(
+            &[abi_dir.as_path()],
+            &[c_file.as_path(), drv.as_path()],
+            &bin,
+            &srx_sn::cc_driver::CompileOpts::default(),
+        )?
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        compile.status.success(),
+        "standalone math.c compile failed:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(&bin).output().map_err(|e| e.to_string())?;
+    assert!(
+        run.status.success(),
+        "standalone math binary failed ({:?})",
+        run.status.code()
+    );
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

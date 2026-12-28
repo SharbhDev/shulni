@@ -994,7 +994,7 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
     if used.wrap_add_u64 {
         let _ = writeln!(
             c_src,
-            "static inline uint64_t sn_wrap_add_u64(uint64_t a, uint64_t b) {{"
+            "static inline uint64_t srx_sn_wrap_add_u64(uint64_t a, uint64_t b) {{"
         );
         let _ = writeln!(c_src, "    return (uint64_t)(a + b);");
         let _ = writeln!(c_src, "}}");
@@ -1003,7 +1003,7 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
     if used.wrap_sub_u64 {
         let _ = writeln!(
             c_src,
-            "static inline uint64_t sn_wrap_sub_u64(uint64_t a, uint64_t b) {{"
+            "static inline uint64_t srx_sn_wrap_sub_u64(uint64_t a, uint64_t b) {{"
         );
         let _ = writeln!(c_src, "    return (uint64_t)(a - b);");
         let _ = writeln!(c_src, "}}");
@@ -1012,7 +1012,7 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
     if used.wrap_mul_u64 {
         let _ = writeln!(
             c_src,
-            "static inline uint64_t sn_wrap_mul_u64(uint64_t a, uint64_t b) {{"
+            "static inline uint64_t srx_sn_wrap_mul_u64(uint64_t a, uint64_t b) {{"
         );
         let _ = writeln!(c_src, "    return (uint64_t)(a * b);");
         let _ = writeln!(c_src, "}}");
@@ -3004,7 +3004,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         self.writeln(
                             indent + 1,
                             &format!(
-                                "for (int64_t {idx_var} = {start_c}; {idx_var} < {end_tmp}; {idx_var} = sn_u64_to_i64(sn_wrap_add_u64((uint64_t){idx_var}, 1ull))) {{"
+                                "for (int64_t {idx_var} = {start_c}; {idx_var} < {end_tmp}; {idx_var} = sn_u64_to_i64(srx_sn_wrap_add_u64((uint64_t){idx_var}, 1ull))) {{"
                             ),
                         );
                     } else {
@@ -3176,19 +3176,19 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                     let helper = match bin_op {
                                         BinOp::Add => {
                                             self.used_helpers.wrap_add_u64 = true;
-                                            "sn_wrap_add_u64"
+                                            "srx_sn_wrap_add_u64"
                                         }
                                         BinOp::Sub => {
                                             self.used_helpers.wrap_sub_u64 = true;
-                                            "sn_wrap_sub_u64"
+                                            "srx_sn_wrap_sub_u64"
                                         }
                                         BinOp::Mul => {
                                             self.used_helpers.wrap_mul_u64 = true;
-                                            "sn_wrap_mul_u64"
+                                            "srx_sn_wrap_mul_u64"
                                         }
                                         _ => {
                                             self.used_helpers.wrap_add_u64 = true;
-                                            "sn_wrap_add_u64"
+                                            "srx_sn_wrap_add_u64"
                                         }
                                     };
                                     format!(
@@ -3237,19 +3237,19 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                         let helper = match bin_op {
                                             BinOp::Add => {
                                                 self.used_helpers.wrap_add_u64 = true;
-                                                "sn_wrap_add_u64"
+                                                "srx_sn_wrap_add_u64"
                                             }
                                             BinOp::Sub => {
                                                 self.used_helpers.wrap_sub_u64 = true;
-                                                "sn_wrap_sub_u64"
+                                                "srx_sn_wrap_sub_u64"
                                             }
                                             BinOp::Mul => {
                                                 self.used_helpers.wrap_mul_u64 = true;
-                                                "sn_wrap_mul_u64"
+                                                "srx_sn_wrap_mul_u64"
                                             }
                                             _ => {
                                                 self.used_helpers.wrap_add_u64 = true;
-                                                "sn_wrap_add_u64"
+                                                "srx_sn_wrap_add_u64"
                                             }
                                         };
                                         self.writeln(
@@ -3491,19 +3491,19 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                 let helper = match op {
                                     BinOp::Add => {
                                         self.used_helpers.wrap_add_u64 = true;
-                                        "sn_wrap_add_u64"
+                                        "srx_sn_wrap_add_u64"
                                     }
                                     BinOp::Sub => {
                                         self.used_helpers.wrap_sub_u64 = true;
-                                        "sn_wrap_sub_u64"
+                                        "srx_sn_wrap_sub_u64"
                                     }
                                     BinOp::Mul => {
                                         self.used_helpers.wrap_mul_u64 = true;
-                                        "sn_wrap_mul_u64"
+                                        "srx_sn_wrap_mul_u64"
                                     }
                                     _ => {
                                         self.used_helpers.wrap_add_u64 = true;
-                                        "sn_wrap_add_u64"
+                                        "srx_sn_wrap_add_u64"
                                     }
                                 };
                                 format!(
@@ -3564,19 +3564,19 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                 let helper = match op {
                                     BinOp::Add => {
                                         self.used_helpers.wrap_add_u64 = true;
-                                        "sn_wrap_add_u64"
+                                        "srx_sn_wrap_add_u64"
                                     }
                                     BinOp::Sub => {
                                         self.used_helpers.wrap_sub_u64 = true;
-                                        "sn_wrap_sub_u64"
+                                        "srx_sn_wrap_sub_u64"
                                     }
                                     BinOp::Mul => {
                                         self.used_helpers.wrap_mul_u64 = true;
-                                        "sn_wrap_mul_u64"
+                                        "srx_sn_wrap_mul_u64"
                                     }
                                     _ => {
                                         self.used_helpers.wrap_add_u64 = true;
-                                        "sn_wrap_add_u64"
+                                        "srx_sn_wrap_add_u64"
                                     }
                                 };
                                 self.writeln(
@@ -4327,7 +4327,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             self.writeln(
                                 indent,
                                 &format!(
-                                    "int64_t {tmp} = sn_u64_to_i64(sn_wrap_sub_u64(0u, {uval}));"
+                                    "int64_t {tmp} = sn_u64_to_i64(srx_sn_wrap_sub_u64(0u, {uval}));"
                                 ),
                             );
                             (tmp, IrTy::I64)
