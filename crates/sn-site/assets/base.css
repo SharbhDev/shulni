@@ -172,10 +172,10 @@ body {
     linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--sn-bg) 28%, transparent) 100%);
 }
 @media (min-width: 720px) and (prefers-color-scheme: dark) {
-  :root:not(:has(#sn-mode-light:checked)) .page-backdrop::before { background-image: url("brand/foundry-hero.jpg"); opacity: 0.36; }
+  :root:not(:has(#sn-mode-light:checked)) .page-backdrop::before { background-image: url("brand/foundry-hero.jpg"); opacity: 1; }
 }
 @media (min-width: 720px) {
-  :root:has(#sn-mode-dark:checked) .page-backdrop::before { background-image: url("brand/foundry-hero.jpg"); opacity: 0.36; }
+  :root:has(#sn-mode-dark:checked) .page-backdrop::before { background-image: url("brand/foundry-hero.jpg"); opacity: 1; }
 }
 :root:has(:is(#morph-f0, #morph-f1, #morph-f2):checked) :is(.page-backdrop, .hero-bg) { display: none; background-image: none; }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
@@ -441,7 +441,7 @@ strong { color: var(--sn-ink); }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem;
   min-height: 34px; padding: var(--sn-btn-pad);
-  border-radius: var(--sn-r-ctrl); font-weight: 600; font-size: var(--sn-btn-fs); line-height: 1.25; text-decoration: none;
+  border-radius: var(--sn-r-pill); font-weight: 600; font-size: var(--sn-btn-fs); line-height: 1.25; text-decoration: none;
   border: 1px solid var(--sn-border); color: var(--sn-ink); background: var(--sn-panel);
   box-shadow: inset 0 1px 0 var(--sn-specular), 0 1px 2px rgba(0, 0, 0, 0.08);
   cursor: pointer; white-space: nowrap;
@@ -1292,7 +1292,7 @@ main :is(.nx-bento-card, .nx-step-pane, .nx-island-stage) {
 }
 :root:has(#morph-f2:checked) .card:hover,
 :root:has(#morph-f2:checked) .card-link:hover { transform: none; box-shadow: none; border-color: var(--sn-border-strong); }
-:root:has(#morph-f2:checked) .btn { border-radius: var(--sn-r-sm); box-shadow: none; transform: none; }
+:root:has(#morph-f2:checked) .btn { box-shadow: none; transform: none; }
 :root:has(#morph-f2:checked) .btn-primary { background: var(--sn-accent); color: var(--sn-accent-ink); box-shadow: none; }
 :root:has(#morph-f2:checked) .btn-primary:hover { background: var(--sn-accent-hi); }
 
