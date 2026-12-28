@@ -256,6 +256,26 @@ impl LspServer {
             .collect()
     }
 
+    fn remove_open_doc_by_uri_or_norm(&mut self, uri: &str) -> Option<(String, DocumentState)> {
+        if let Some(doc) = self.docs.remove(uri) {
+            self.semantic_token_cache.remove(uri);
+            return Some((uri.to_owned(), doc));
+        }
+        let target_raw = analysis::uri_to_path(uri);
+        if target_raw.is_empty() {
+            return None;
+        }
+        let target_norm = workspace::normalize_path(Path::new(&target_raw));
+        let matched_key = self
+            .docs
+            .iter()
+            .find(|(_, d)| workspace::normalize_path(Path::new(&d.path)) == target_norm)
+            .map(|(k, _)| k.clone())?;
+        let doc = self.docs.remove(&matched_key)?;
+        self.semantic_token_cache.remove(&matched_key);
+        Some((matched_key, doc))
+    }
+
     fn analyze_with_overlays(
         &mut self,
         uri: &str,
@@ -475,6 +495,7 @@ impl LspServer {
                     .and_then(|p| p.get("workspaceFolders"))
                     .and_then(Json::as_array)
                 {
+                    self.workspace_folders.clear();
                     let mut seen_norm: BTreeSet<PathBuf> = BTreeSet::new();
                     for f in folders.iter().take(MAX_WORKSPACE_FOLDERS) {
                         let Some(uri) = f
@@ -2770,10 +2791,13 @@ impl LspServer {
                             continue;
                         }
                         if analysis::uri_to_path(uri).ends_with(".sn")
-                            && self.docs.remove(uri).is_some()
+                            && let Some((closed_uri, _)) = self.remove_open_doc_by_uri_or_norm(uri)
                         {
-                            self.semantic_token_cache.remove(uri);
-                            out.push(publish_diagnostics(uri, None, Json::Array(Vec::new())));
+                            out.push(publish_diagnostics(
+                                &closed_uri,
+                                None,
+                                Json::Array(Vec::new()),
+                            ));
                         }
                     }
                 }
@@ -2807,6 +2831,13 @@ impl LspServer {
                         if !is_valid_lsp_uri(old_uri) || !is_valid_lsp_uri(new_uri) {
                             continue;
                         }
+                        let old_norm =
+                            workspace::normalize_path(Path::new(&analysis::uri_to_path(old_uri)));
+                        let new_norm =
+                            workspace::normalize_path(Path::new(&analysis::uri_to_path(new_uri)));
+                        if old_uri == new_uri || old_norm == new_norm {
+                            continue;
+                        }
                         let old_hit = record_affected_uri(
                             old_uri,
                             &mut changed_paths,
@@ -2822,19 +2853,50 @@ impl LspServer {
                         if !old_hit && !new_hit {
                             continue;
                         }
-                        if let Some(old_doc) = self.docs.remove(old_uri) {
-                            self.semantic_token_cache.remove(old_uri);
-                            out.push(publish_diagnostics(old_uri, None, Json::Array(Vec::new())));
-                            if analysis::uri_to_path(new_uri).ends_with(".sn")
-                                && !self.docs.contains_key(new_uri)
-                                && self.docs.len() + moved_docs.len() < MAX_OPEN_DOCUMENTS
-                                && !moved_docs.iter().any(|(u, _, _)| u == new_uri)
+                        let moved_idx = moved_docs.iter().position(|(u, _, _)| {
+                            u == old_uri
+                                || workspace::normalize_path(Path::new(&analysis::uri_to_path(u)))
+                                    == old_norm
+                        });
+                        let moved_entry = if let Some(idx) = moved_idx {
+                            let (_, ver, text) = moved_docs.remove(idx);
+                            Some((ver, text))
+                        } else if let Some((closed_uri, old_doc)) =
+                            self.remove_open_doc_by_uri_or_norm(old_uri)
+                        {
+                            out.push(publish_diagnostics(
+                                &closed_uri,
+                                None,
+                                Json::Array(Vec::new()),
+                            ));
+                            Some((old_doc.version, old_doc.text))
+                        } else {
+                            None
+                        };
+                        if let Some((ver, text)) = moved_entry
+                            && analysis::uri_to_path(new_uri).ends_with(".sn")
+                        {
+                            // Overwrite any previously open or queued buffer at `new_uri`.
+                            if let Some(prev_idx) = moved_docs.iter().position(|(u, _, _)| {
+                                u == new_uri
+                                    || workspace::normalize_path(Path::new(&analysis::uri_to_path(
+                                        u,
+                                    ))) == new_norm
+                            }) {
+                                moved_docs.remove(prev_idx);
+                            }
+                            if let Some((replaced_uri, _)) =
+                                self.remove_open_doc_by_uri_or_norm(new_uri)
+                                && replaced_uri != new_uri
                             {
-                                moved_docs.push((
-                                    new_uri.to_owned(),
-                                    old_doc.version,
-                                    old_doc.text,
+                                out.push(publish_diagnostics(
+                                    &replaced_uri,
+                                    None,
+                                    Json::Array(Vec::new()),
                                 ));
+                            }
+                            if self.docs.len() + moved_docs.len() < MAX_OPEN_DOCUMENTS {
+                                moved_docs.push((new_uri.to_owned(), ver, text));
                             }
                         }
                     }
@@ -6263,5 +6325,62 @@ mod tests {
         )]);
         let mapped_lenses = super::worker_code_lens_to_lsp("file:///a.sn", &lenses);
         assert_eq!(mapped_lenses.as_array().map(<[_]>::len), Some(3));
+    }
+
+    #[test]
+    fn initialize_resets_workspace_folders_and_file_ops_handle_self_overwrite_and_chained_renames()
+    -> Result<(), String> {
+        let mut srv = LspServer::default();
+        let init_with = |uri: &str| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"workspaceFolders":[{{"uri":"{uri}","name":"ws"}}]}}}}"#
+            )
+        };
+        assert!(!srv.handle_message(&init_with("file:///tmp/ws1")).is_empty());
+        assert_eq!(srv.workspace_folders().len(), 1);
+        assert!(!srv.handle_message(&init_with("file:///tmp/ws2")).is_empty());
+        assert_eq!(srv.workspace_folders().len(), 1);
+
+        let a_src = "pub fn from_a() -> U32 ! {} { 1 }";
+        let b_src = "pub fn from_b() -> U32 ! {} { 2 }";
+        for (uri, src) in [("file:///tmp/a.sn", a_src), ("file:///tmp/b.sn", b_src)] {
+            let open = format!(
+                r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","version":1,"text":"{src}"}}}}}}"#
+            );
+            assert!(!srv.handle_message(&open).is_empty());
+        }
+
+        // Self-rename must not clear or drop open buffer.
+        let self_ren = r#"{"jsonrpc":"2.0","method":"workspace/didRenameFiles","params":{"files":[{"oldUri":"file:///tmp/a.sn","newUri":"file:///tmp/a.sn"}]}}"#;
+        assert!(srv.handle_message(self_ren).is_empty());
+        assert_eq!(
+            srv.docs.get("file:///tmp/a.sn").map(|d| d.text.as_str()),
+            Some(a_src)
+        );
+
+        // Overwrite + chained rename (a.sn -> b.sn, b.sn -> c.sn) moves a's text to c.sn cleanly.
+        let chain_ren = r#"{"jsonrpc":"2.0","method":"workspace/didRenameFiles","params":{"files":[{"oldUri":"file:///tmp/a.sn","newUri":"file:///tmp/b.sn"},{"oldUri":"file:///tmp/b.sn","newUri":"file:///tmp/c.sn"}]}}"#;
+        let ren_out = srv.handle_message(chain_ren);
+        assert!(!ren_out.is_empty());
+        assert!(!srv.docs.contains_key("file:///tmp/a.sn"));
+        assert!(!srv.docs.contains_key("file:///tmp/b.sn"));
+        assert_eq!(
+            srv.docs.get("file:///tmp/c.sn").map(|d| d.text.as_str()),
+            Some(a_src)
+        );
+
+        // Normalized-path URI variant in didDeleteFiles closes `file:///tmp/c.sn`.
+        let del_variant = r#"{"jsonrpc":"2.0","method":"workspace/didDeleteFiles","params":{"files":[{"uri":"file:///tmp/sub/../c.sn"}]}}"#;
+        let del_out = srv.handle_message(del_variant);
+        assert!(del_out.iter().any(|m| {
+            json::parse_json(m).ok().is_some_and(|p| {
+                p.get("params")
+                    .and_then(|q| q.get("uri"))
+                    .and_then(Json::as_str)
+                    == Some("file:///tmp/c.sn")
+            })
+        }));
+        assert!(!srv.docs.contains_key("file:///tmp/c.sn"));
+        Ok(())
     }
 }
