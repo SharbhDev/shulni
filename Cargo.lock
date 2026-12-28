@@ -20,9 +20,6 @@ dependencies = [
 [[package]]
 name = "sn-reg"
 version = "0.0.1"
-dependencies = [
- "srx-sn",
-]
 
 [[package]]
 name = "sn-sys"

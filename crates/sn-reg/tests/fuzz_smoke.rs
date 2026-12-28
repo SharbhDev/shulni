@@ -1,7 +1,7 @@
 //! Deterministic pure-Rust fuzz-smoke harness for `sn-reg` bundle parsing and path validation.
 
 use sn_reg::bundle::{self, BundleFile};
-use srx_sn::sha256::sha256_hex;
+use sn_reg::sha256::sha256_hex;
 
 struct Rng(u64);
 

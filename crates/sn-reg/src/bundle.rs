@@ -1,13 +1,14 @@
 //! Deterministic `SN-BUNDLE-V1` package bundler, `K-INV-12` scrubber, and verifier.
 
+use crate::pkg_local;
+use crate::profile::TargetProfile;
+use crate::scrub;
+use crate::sha256::sha256_hex;
+use crate::srx_cli;
 use crate::{
     ensure_safe_dir_nofollow, ensure_safe_dir_under, has_control_or_invisible,
     read_regular_file_capped, write_atomic_nofollow,
 };
-use srx_sn::c11;
-use srx_sn::ir::TargetProfile;
-use srx_sn::pkg;
-use srx_sn::sha256::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
@@ -238,55 +239,90 @@ pub fn encode_bundle(
 
 /// Loads, lock-verifies, compiles, `K-INV-12`-scrubs, and bundles a `.sn` package.
 pub fn pack_package(manifest_path: &Path, profile: TargetProfile) -> Result<PackedBundle, String> {
-    let loaded = pkg::load_package(manifest_path).map_err(|errs| {
-        errs.iter()
-            .map(|d| format!("[{}] {}", d.code, d.message))
-            .collect::<Vec<_>>()
-            .join("; ")
-    })?;
-    let root_dir = &loaded.root_dir;
+    let root_dir = manifest_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let manifest_bytes = read_regular_file_capped(manifest_path, MAX_PACKAGE_FILE_BYTES)?;
+    let manifest_text = std::str::from_utf8(&manifest_bytes)
+        .map_err(|e| format!("sn.toml is not valid UTF-8: {e}"))?;
+    let manifest = pkg_local::parse_manifest(manifest_text)?;
+
     let lock_path = root_dir.join("sn.lock");
     let lock_bytes = read_regular_file_capped(&lock_path, MAX_PACKAGE_FILE_BYTES)?;
     let lock_text =
         String::from_utf8(lock_bytes).map_err(|e| format!("sn.lock is not valid UTF-8: {e}"))?;
-    pkg::verify_lockfile(&lock_text, &loaded.lock)?;
+    let lock = pkg_local::parse_lockfile(&lock_text)?;
 
-    // Ensure package compiles cleanly under the requested target profile.
-    let _checked = pkg::check_package_with_profile(manifest_path, profile).map_err(|errs| {
-        errs.iter()
-            .map(|d| format!("[{}] {}", d.code, d.message))
-            .collect::<Vec<_>>()
-            .join("; ")
-    })?;
+    // Verify lockfile freshness and compile cleanly under the requested target profile.
+    srx_cli::pkg_check(manifest_path, profile, true, None, false)?;
     let mcu_ready = match profile {
         TargetProfile::McuStaticVault => true,
-        TargetProfile::HostOsSlab => {
-            pkg::check_package_with_profile(manifest_path, TargetProfile::McuStaticVault).is_ok()
-        }
+        TargetProfile::HostOsSlab => srx_cli::pkg_check(
+            manifest_path,
+            TargetProfile::McuStaticVault,
+            false,
+            None,
+            false,
+        )
+        .is_ok(),
     };
 
-    let manifest_bytes = read_regular_file_capped(manifest_path, MAX_PACKAGE_FILE_BYTES)?;
-    let manifest_text = std::str::from_utf8(&manifest_bytes)
-        .map_err(|e| format!("sn.toml is not valid UTF-8: {e}"))?;
-    c11::scrub_source_map_for_diagnostics(manifest_text)?;
-    c11::scrub_source_map_for_diagnostics(&lock_text)?;
+    scrub::check_no_secret_patterns(manifest_text)?;
+    scrub::check_no_secret_patterns(&lock_text)?;
 
     let mut file_map: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     file_map.insert("sn.toml".to_owned(), manifest_bytes);
     file_map.insert("sn.lock".to_owned(), lock_text.into_bytes());
 
-    let canonical_root = fs::canonicalize(root_dir).unwrap_or_else(|_| root_dir.clone());
+    let canonical_root = fs::canonicalize(root_dir).unwrap_or_else(|_| root_dir.to_path_buf());
     let mut module_count = 0u32;
-    for m in &loaded.modules {
-        let canonical_file = fs::canonicalize(&m.file_path).unwrap_or_else(|_| m.file_path.clone());
-        let Ok(rel) = canonical_file.strip_prefix(&canonical_root) else {
-            continue; // External path dependency belongs in its own package bundle.
-        };
-        let rel_str = rel.display().to_string().replace('\\', "/");
-        validate_safe_rel_path(&rel_str)?;
-        c11::scrub_source_map_for_diagnostics(&m.raw_source)?;
-        file_map.insert(rel_str, m.raw_source.clone().into_bytes());
-        module_count = module_count.saturating_add(1);
+    for entry in &lock.modules {
+        validate_safe_rel_path(&entry.path)?;
+        let full = root_dir.join(&entry.path);
+        match fs::symlink_metadata(&full) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(format!(
+                        "Refusing symlink or non-regular module '{}'.",
+                        full.display()
+                    ));
+                }
+                let canonical_file = fs::canonicalize(&full).unwrap_or_else(|_| full.clone());
+                if canonical_file.strip_prefix(&canonical_root).is_err() {
+                    continue; // External path dependency belongs in its own package bundle.
+                }
+                let bytes = read_regular_file_capped(&full, MAX_PACKAGE_FILE_BYTES)?;
+                let actual = sha256_hex(&bytes);
+                if actual != entry.sha256 {
+                    return Err(format!(
+                        "Module SHA-256 mismatch for '{}': expected {}, got {actual}.",
+                        entry.path, entry.sha256
+                    ));
+                }
+                let text = std::str::from_utf8(&bytes)
+                    .map_err(|e| format!("Module '{}' is not valid UTF-8: {e}", entry.path))?;
+                scrub::check_no_secret_patterns(text)?;
+                file_map.insert(entry.path.clone(), bytes);
+                module_count = module_count.saturating_add(1);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let is_external_dep = entry.name.contains("::")
+                    || entry.path.split_once('/').is_some_and(|(first, _)| {
+                        let first_norm = first.replace('-', "_");
+                        first_norm == entry.name.replace('-', "_")
+                            && first_norm != manifest.name.replace('-', "_")
+                    });
+                if is_external_dep {
+                    // External dependency module belongs in its own package bundle.
+                    continue;
+                }
+                return Err(format!("Failed reading module '{}': {e}", full.display()));
+            }
+            Err(e) => {
+                return Err(format!("Failed reading module '{}': {e}", full.display()));
+            }
+        }
     }
 
     let files: Vec<BundleFile> = file_map
@@ -301,15 +337,15 @@ pub fn pack_package(manifest_path: &Path, profile: TargetProfile) -> Result<Pack
         })
         .collect();
 
-    let manifest_sha256 = loaded.lock.manifest_sha256.clone();
+    let manifest_sha256 = lock.manifest_sha256.clone();
     let lock_sha256 = files
         .iter()
         .find(|f| f.rel_path == "sn.lock")
         .map(|f| f.sha256.clone())
         .unwrap_or_default();
     let (bundle_bytes, bundle_sha256) = encode_bundle(
-        &loaded.manifest.name,
-        &loaded.manifest.version,
+        &manifest.name,
+        &manifest.version,
         &manifest_sha256,
         &lock_sha256,
         mcu_ready,
@@ -318,8 +354,8 @@ pub fn pack_package(manifest_path: &Path, profile: TargetProfile) -> Result<Pack
     )?;
 
     Ok(PackedBundle {
-        name: loaded.manifest.name,
-        version: loaded.manifest.version,
+        name: manifest.name,
+        version: manifest.version,
         manifest_sha256,
         lock_sha256,
         mcu_ready,
@@ -477,7 +513,7 @@ pub fn parse_and_verify_bundle(
         }
         let text = std::str::from_utf8(payload)
             .map_err(|e| format!("Non-UTF-8 file '{rel_path}' in bundle: {e}"))?;
-        c11::scrub_source_map_for_diagnostics(text)?;
+        scrub::check_no_secret_patterns(text)?;
 
         pos = end;
         if bytes.get(pos) != Some(&b'\n') {

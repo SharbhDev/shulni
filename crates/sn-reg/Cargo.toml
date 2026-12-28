@@ -9,7 +9,6 @@ authors.workspace = true
 description = "Zero-dependency pure-Rust SHA-256 content-addressed package registry for Shulni (.sn)."
 
 [dependencies]
-srx-sn = { path = "../srx-sn", version = "0.0.1" }
 
 [lints]
 workspace = true

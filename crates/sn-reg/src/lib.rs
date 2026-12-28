@@ -2,8 +2,15 @@
 //! for Shulni (`.sn`) packages (`SN-FF-032`).
 
 pub mod bundle;
+pub mod pkg_local;
+pub mod profile;
 pub mod resolver;
+pub mod scrub;
+pub mod sha256;
+pub mod srx_cli;
 pub mod store;
+
+pub use profile::TargetProfile;
 
 pub use bundle::{
     BundleFile, BundleSummary, PackedBundle, pack_package, validate_safe_rel_path,

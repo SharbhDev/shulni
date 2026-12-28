@@ -1,7 +1,6 @@
 //! `sn-reg` CLI for publishing, auditing, fetching, listing, and yanking `.sn` packages.
 
-use sn_reg::{RegistryStore, resolver};
-use srx_sn::ir::TargetProfile;
+use sn_reg::{RegistryStore, TargetProfile, resolver};
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -100,7 +99,7 @@ fn has_control_or_invisible(s: &str) -> bool {
 }
 
 fn sanitize_terminal_text(raw: &str) -> String {
-    let scrubbed = srx_sn::inspect::scrub_secret_text(raw);
+    let scrubbed = sn_reg::scrub::scrub_secret_text(raw);
     let mut out = String::with_capacity(scrubbed.len().min(MAX_STDERR_SANITIZE_BYTES));
     let mut chars = scrubbed.chars().peekable();
     while let Some(c) = chars.next() {

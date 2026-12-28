@@ -1,13 +1,14 @@
 //! Transitive dependency resolution and air-gapped `sn.depot.yaml` verification (`ADR-0006`).
 
 use crate::bundle;
+use crate::pkg_local;
+use crate::profile::TargetProfile;
+use crate::srx_cli;
 use crate::store::{RegistryEntry, RegistryStore};
 use crate::{
     ensure_safe_dir_nofollow, has_control_or_invisible, read_regular_file_capped,
     reject_symlink_dir, write_atomic_nofollow,
 };
-use srx_sn::ir::TargetProfile;
-use srx_sn::pkg;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
@@ -169,7 +170,7 @@ impl ResolveCtx<'_> {
             .ok_or_else(|| format!("Package {pkg_name}@{pkg_version} missing sn.toml."))?;
         let manifest_text = std::str::from_utf8(&manifest_bytes.bytes)
             .map_err(|e| format!("sn.toml for {pkg_name}@{pkg_version} is invalid UTF-8: {e}"))?;
-        let manifest = pkg::parse_manifest(manifest_text)
+        let manifest = pkg_local::parse_manifest(manifest_text)
             .map_err(|e| format!("Invalid sn.toml for {pkg_name}@{pkg_version}: {e}"))?;
 
         self.active_stack.push(pkg_name.to_owned());
@@ -361,21 +362,17 @@ pub fn verify_depot_with_strict_caps(
             )
         })?;
     let root_manifest = depot_dir.join(&root_entry.dir_name).join("sn.toml");
-    let config = srx_sn::CompileConfig {
-        depot_dir: Some(depot_dir.to_path_buf()),
+    srx_cli::pkg_check(
+        &root_manifest,
+        TargetProfile::HostOsSlab,
+        false,
+        Some(depot_dir),
         strict_caps,
-        ..srx_sn::CompileConfig::default()
-    };
-    srx_sn::pkg::check_package_with_config(&root_manifest, &config).map_err(|errs| {
-        let msgs: Vec<String> = errs
-            .iter()
-            .map(|d| format!("[{}] {}: {}", d.code, d.file, d.message))
-            .collect();
+    )
+    .map_err(|msg| {
         format!(
-            "Depot capability/check failed for {}@{}: {}",
-            depot.root_name,
-            depot.root_version,
-            msgs.join("; ")
+            "Depot capability/check failed for {}@{}: {msg}",
+            depot.root_name, depot.root_version
         )
     })?;
     Ok(depot)
@@ -721,9 +718,7 @@ mod tests {
         let lib = "pub fn answer() -> U32 ! {} { 42 }\n";
         fs::write(pkg_dir.join("sn.toml"), manifest).map_err(|e| e.to_string())?;
         fs::write(src_dir.join("lib.sn"), lib).map_err(|e| e.to_string())?;
-        let loaded = pkg::load_package(&pkg_dir.join("sn.toml")).map_err(|e| format!("{e:?}"))?;
-        fs::write(pkg_dir.join("sn.lock"), pkg::render_lockfile(&loaded.lock))
-            .map_err(|e| e.to_string())?;
+        srx_cli::pkg_lock(&pkg_dir.join("sn.toml"))?;
         let packed = bundle::pack_package(&pkg_dir.join("sn.toml"), TargetProfile::HostOsSlab)?;
         assert!(packed.mcu_ready);
 

@@ -1,12 +1,12 @@
 //! Content-addressed filesystem registry (`index.yaml` + `blobs/sha256/<hex>.bundle`).
 
 use crate::bundle::{self, BundleSummary};
+use crate::profile::TargetProfile;
+use crate::sha256::sha256_hex;
 use crate::{
     ensure_safe_dir_nofollow, ensure_safe_dir_under, has_control_or_invisible,
     read_regular_file_capped, reject_symlink_dir, verify_existing_dir_chain, write_atomic_nofollow,
 };
-use srx_sn::ir::TargetProfile;
-use srx_sn::sha256::sha256_hex;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;

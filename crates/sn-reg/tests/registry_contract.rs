@@ -1,10 +1,10 @@
 //! End-to-end contract tests for `sn-reg` (`SN-FF-032`).
 
+use sn_reg::TargetProfile;
 use sn_reg::bundle::{self, BundleFile};
+use sn_reg::sha256::sha256_hex;
+use sn_reg::srx_cli;
 use sn_reg::store::RegistryStore;
-use srx_sn::ir::TargetProfile;
-use srx_sn::pkg;
-use srx_sn::sha256::sha256_hex;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -73,11 +73,13 @@ fn publish_all_five_repo_packages_audit_and_verify_reproducibility() -> Result<(
     let summary = store.fetch("sn_base", &published[0].version, &fetch_dir, false)?;
     assert_eq!(summary.bundle_sha256, published[0].sha256);
     let unpacked_manifest = fetch_dir.join("sn.toml");
-    let loaded = pkg::load_package(&unpacked_manifest).map_err(|e| format!("{e:?}"))?;
-    let lock_text = fs::read_to_string(fetch_dir.join("sn.lock")).map_err(|e| e.to_string())?;
-    pkg::verify_lockfile(&lock_text, &loaded.lock)?;
-    let _ = pkg::check_package_with_profile(&unpacked_manifest, TargetProfile::HostOsSlab)
-        .map_err(|e| format!("{e:?}"))?;
+    srx_cli::pkg_check(
+        &unpacked_manifest,
+        TargetProfile::HostOsSlab,
+        true,
+        None,
+        false,
+    )?;
 
     let _ = fs::remove_dir_all(&reg_dir);
     let _ = fs::remove_dir_all(&fetch_dir);
@@ -102,9 +104,7 @@ entry = \"src/lib.sn\"
     let lib_v1 = "pub fn answer() -> U32 ! {} {\n    42\n}\n";
     fs::write(pkg_dir.join("sn.toml"), manifest).map_err(|e| e.to_string())?;
     fs::write(src_dir.join("lib.sn"), lib_v1).map_err(|e| e.to_string())?;
-    let loaded = pkg::load_package(&pkg_dir.join("sn.toml")).map_err(|e| format!("{e:?}"))?;
-    fs::write(pkg_dir.join("sn.lock"), pkg::render_lockfile(&loaded.lock))
-        .map_err(|e| e.to_string())?;
+    srx_cli::pkg_lock(&pkg_dir.join("sn.toml"))?;
 
     let reg_dir = dir.join("registry");
     let store = RegistryStore::open(reg_dir.clone());
@@ -117,9 +117,7 @@ entry = \"src/lib.sn\"
         "pub fn answer() -> U32 ! {} {\n    43\n}\n",
     )
     .map_err(|e| e.to_string())?;
-    let loaded2 = pkg::load_package(&pkg_dir.join("sn.toml")).map_err(|e| format!("{e:?}"))?;
-    fs::write(pkg_dir.join("sn.lock"), pkg::render_lockfile(&loaded2.lock))
-        .map_err(|e| e.to_string())?;
+    srx_cli::pkg_lock(&pkg_dir.join("sn.toml"))?;
     let conflict = store.publish(&pkg_dir.join("sn.toml"), TargetProfile::McuStaticVault);
     assert!(conflict.is_err(), "expected immutable release conflict");
 
@@ -282,11 +280,14 @@ fn resolve_closure_airgapped_compile_verify_depot_and_cli() -> Result<(), String
     assert!(depot_dir.join("sharbh-core/sn.toml").is_file());
 
     // 2. Prove true air-gapped compilation directly from materialized depot.
-    let _ = pkg::check_package_with_profile(
+    srx_cli::pkg_check(
         &depot_dir.join("sharbh-core/sn.toml"),
         TargetProfile::McuStaticVault,
+        false,
+        None,
+        false,
     )
-    .map_err(|e| format!("air-gapped sharbh-core check failed: {e:?}"))?;
+    .map_err(|e| format!("air-gapped sharbh-core check failed: {e}"))?;
 
     // 3. verify_depot succeeds, then fails closed on 1-byte tamper.
     let ok = sn_reg::resolver::verify_depot(&depot_dir)?;
@@ -450,26 +451,33 @@ fn sn_reg_resolved_depot_compiles_external_consumer_via_srx_sn_depot_dir() -> Re
     )
     .map_err(|e| e.to_string())?;
 
-    let cfg = srx_sn::CompileConfig {
-        target_profile: TargetProfile::HostOsSlab,
-        depot_dir: Some(depot_dir.clone()),
-        ..srx_sn::CompileConfig::default()
-    };
-    let (loaded, _ir) = srx_sn::pkg::check_package_with_config(&consumer_manifest, &cfg)
-        .map_err(|errs| format!("consumer check failed: {errs:?}"))?;
-    assert!(loaded.modules.len() >= 3);
+    srx_cli::pkg_check(
+        &consumer_manifest,
+        TargetProfile::HostOsSlab,
+        false,
+        Some(&depot_dir),
+        false,
+    )?;
 
     // Tamper 1 byte inside transitive dep sn-base/src/math.sn -> DEPOT_TAMPER.
     let math_path = depot_dir.join("sn-base/src/math.sn");
     let mut math_bytes = fs::read(&math_path).map_err(|e| e.to_string())?;
     math_bytes.push(b' ');
     fs::write(&math_path, math_bytes).map_err(|e| e.to_string())?;
-    let err = srx_sn::pkg::check_package_with_config(&consumer_manifest, &cfg);
+    let err = srx_cli::pkg_check(
+        &consumer_manifest,
+        TargetProfile::HostOsSlab,
+        false,
+        Some(&depot_dir),
+        false,
+    );
     match err {
-        Ok(_) => return Err("expected DEPOT_TAMPER after modifying sn-base/src/math.sn".to_owned()),
-        Err(diags) => assert!(
-            diags.iter().any(|d| d.code == "DEPOT_TAMPER"),
-            "expected DEPOT_TAMPER, got: {diags:?}"
+        Ok(()) => {
+            return Err("expected DEPOT_TAMPER after modifying sn-base/src/math.sn".to_owned());
+        }
+        Err(msg) => assert!(
+            msg.contains("DEPOT_TAMPER"),
+            "expected DEPOT_TAMPER, got: {msg}"
         ),
     }
 
@@ -541,12 +549,7 @@ fn verify_depot_with_strict_caps_rejects_unauthorized_effects() -> Result<(), St
         "extern fn tick(x: U64) -> U64 ! {Io}\npub fn do_io(x: U64) -> U64 ! {Io} { tick(x) }\n",
     )
     .map_err(|e| e.to_string())?;
-    let loaded_dep = pkg::load_package(&dep_dir.join("sn.toml")).map_err(|e| format!("{e:?}"))?;
-    fs::write(
-        dep_dir.join("sn.lock"),
-        pkg::render_lockfile(&loaded_dep.lock),
-    )
-    .map_err(|e| e.to_string())?;
+    srx_cli::pkg_lock(&dep_dir.join("sn.toml"))?;
 
     fs::write(
         app_dir.join("sn.toml"),
@@ -558,12 +561,7 @@ fn verify_depot_with_strict_caps_rejects_unauthorized_effects() -> Result<(), St
         "use io_dep::do_io\npub fn run(x: U64) -> U64 ! {Io} { do_io(x) }\n",
     )
     .map_err(|e| e.to_string())?;
-    let loaded_app = pkg::load_package(&app_dir.join("sn.toml")).map_err(|e| format!("{e:?}"))?;
-    fs::write(
-        app_dir.join("sn.lock"),
-        pkg::render_lockfile(&loaded_app.lock),
-    )
-    .map_err(|e| e.to_string())?;
+    srx_cli::pkg_lock(&app_dir.join("sn.toml"))?;
 
     let store = RegistryStore::open(dir.join("reg"));
     let _ = store.publish(&dep_dir.join("sn.toml"), TargetProfile::HostOsSlab)?;
@@ -589,7 +587,7 @@ fn verify_depot_with_strict_caps_rejects_unauthorized_effects() -> Result<(), St
 
 #[test]
 fn sn_reg_binary_handles_max_tree_depth_without_stack_overflow() -> Result<(), String> {
-    use srx_sn::frontend::MAX_TREE_DEPTH;
+    const MAX_TREE_DEPTH: usize = 512;
 
     let dir = temp_dir("max-tree-depth");
     let ok_dir = dir.join("deep_ok");
@@ -621,16 +619,7 @@ fn sn_reg_binary_handles_max_tree_depth_without_stack_overflow() -> Result<(), S
     fs::write(over_dir.join("src/lib.sn"), over_src).map_err(|e| e.to_string())?;
 
     let ok_manifest = ok_dir.join("sn.toml");
-    let lock_res = std::thread::Builder::new()
-        .stack_size(64 * 1024 * 1024)
-        .spawn(move || {
-            let loaded = pkg::load_package(&ok_manifest).map_err(|e| format!("{e:?}"))?;
-            Ok::<String, String>(pkg::render_lockfile(&loaded.lock))
-        })
-        .map_err(|e| e.to_string())?
-        .join()
-        .map_err(|_| "lock generation thread panicked".to_owned())??;
-    fs::write(ok_dir.join("sn.lock"), lock_res).map_err(|e| e.to_string())?;
+    srx_cli::pkg_lock(&ok_manifest)?;
 
     let bin = env!("CARGO_BIN_EXE_sn-reg");
     let pub_ok = Command::new(bin)
