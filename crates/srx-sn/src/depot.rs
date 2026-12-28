@@ -1557,6 +1557,141 @@ impl SnDtnHaveSummaryWire {
     }
 }
 
+/// Binary wire version for rotating `K_disc` discovery beacon frames.
+pub const SN_DTN_BEACON_WIRE_VERSION: u8 = 1;
+/// Truncated HMAC tag width for rotating `K_disc` discovery beacons.
+pub const SN_DTN_BEACON_TAG_BYTES: usize = 16;
+/// Fixed wire size for [`SnDtnBeaconWire`] (`1 + 8 + 8 + 16 = 33` bytes).
+pub const SN_DTN_BEACON_WIRE_BYTES: usize = 1 + 8 + 8 + SN_DTN_BEACON_TAG_BYTES;
+/// Binary wire version for fixed-size signed delivery tombstones.
+pub const SN_DTN_TOMBSTONE_WIRE_VERSION: u8 = 1;
+/// Fixed wire size for [`SnDtnTombstoneWire`] (`1 + 32 + 8 + 32 + 64 = 137` bytes).
+pub const SN_DTN_TOMBSTONE_WIRE_BYTES: usize = 1 + 32 + 8 + 32 + 64;
+
+fn is_all_zero(bytes: &[u8]) -> bool {
+    bytes.iter().fold(0u8, |acc, &b| acc | b) == 0
+}
+
+/// Zero-dependency 33-byte rotating `K_disc` beacon frame matching `sn-sys` and `srx-collab`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnDtnBeaconWire {
+    pub epoch: u64,
+    pub time_slot: u64,
+    pub tag: [u8; SN_DTN_BEACON_TAG_BYTES],
+}
+
+impl SnDtnBeaconWire {
+    /// Encodes this beacon into 33 little-endian bytes (`version || epoch || slot || tag`).
+    pub fn encode_wire(&self) -> Result<[u8; SN_DTN_BEACON_WIRE_BYTES], DepotPolicyError> {
+        if self.epoch == 0 || is_all_zero(&self.tag) {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "invalid DTN beacon fields".to_owned(),
+            ));
+        }
+        let mut out = [0u8; SN_DTN_BEACON_WIRE_BYTES];
+        out[0] = SN_DTN_BEACON_WIRE_VERSION;
+        out[1..9].copy_from_slice(&self.epoch.to_le_bytes());
+        out[9..17].copy_from_slice(&self.time_slot.to_le_bytes());
+        out[17..33].copy_from_slice(&self.tag);
+        Ok(out)
+    }
+
+    /// Decodes a 33-byte beacon frame, rejecting bad versions or zero epoch/tag fields.
+    pub fn decode_wire(raw: &[u8]) -> Result<Self, DepotPolicyError> {
+        if raw.len() != SN_DTN_BEACON_WIRE_BYTES {
+            return Err(DepotPolicyError::InvalidPayloadSize(raw.len()));
+        }
+        if raw[0] != SN_DTN_BEACON_WIRE_VERSION {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "unsupported DTN beacon wire version".to_owned(),
+            ));
+        }
+        let epoch = u64::from_le_bytes([
+            raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7], raw[8],
+        ]);
+        let time_slot = u64::from_le_bytes([
+            raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15], raw[16],
+        ]);
+        let mut tag = [0u8; SN_DTN_BEACON_TAG_BYTES];
+        tag.copy_from_slice(&raw[17..33]);
+        if epoch == 0 || is_all_zero(&tag) {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "invalid DTN beacon fields in wire frame".to_owned(),
+            ));
+        }
+        Ok(Self {
+            epoch,
+            time_slot,
+            tag,
+        })
+    }
+}
+
+/// Zero-dependency 137-byte signed DTN delivery tombstone frame matching `sn-sys` and `srx-collab`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnDtnTombstoneWire {
+    pub bundle_id: [u8; 32],
+    pub delivered_ns: i64,
+    pub tombstone_vk: [u8; 32],
+    pub signature: [u8; 64],
+}
+
+impl SnDtnTombstoneWire {
+    fn validate(&self) -> Result<(), DepotPolicyError> {
+        if is_all_zero(&self.bundle_id)
+            || self.delivered_ns <= 0
+            || is_all_zero(&self.tombstone_vk)
+            || is_all_zero(&self.signature)
+        {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "invalid DTN tombstone fields".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Encodes this tombstone into 137 bytes (`version || bundle_id || delivered_ns || vk || sig`).
+    pub fn encode_wire(&self) -> Result<[u8; SN_DTN_TOMBSTONE_WIRE_BYTES], DepotPolicyError> {
+        self.validate()?;
+        let mut out = [0u8; SN_DTN_TOMBSTONE_WIRE_BYTES];
+        out[0] = SN_DTN_TOMBSTONE_WIRE_VERSION;
+        out[1..33].copy_from_slice(&self.bundle_id);
+        out[33..41].copy_from_slice(&self.delivered_ns.to_le_bytes());
+        out[41..73].copy_from_slice(&self.tombstone_vk);
+        out[73..137].copy_from_slice(&self.signature);
+        Ok(out)
+    }
+
+    /// Decodes a 137-byte tombstone frame, rejecting bad versions or zero/invalid fields.
+    pub fn decode_wire(raw: &[u8]) -> Result<Self, DepotPolicyError> {
+        if raw.len() != SN_DTN_TOMBSTONE_WIRE_BYTES {
+            return Err(DepotPolicyError::InvalidPayloadSize(raw.len()));
+        }
+        if raw[0] != SN_DTN_TOMBSTONE_WIRE_VERSION {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "unsupported DTN tombstone wire version".to_owned(),
+            ));
+        }
+        let mut bundle_id = [0u8; 32];
+        bundle_id.copy_from_slice(&raw[1..33]);
+        let delivered_ns = i64::from_le_bytes([
+            raw[33], raw[34], raw[35], raw[36], raw[37], raw[38], raw[39], raw[40],
+        ]);
+        let mut tombstone_vk = [0u8; 32];
+        tombstone_vk.copy_from_slice(&raw[41..73]);
+        let mut signature = [0u8; 64];
+        signature.copy_from_slice(&raw[73..137]);
+        let val = Self {
+            bundle_id,
+            delivered_ns,
+            tombstone_vk,
+            signature,
+        };
+        val.validate()?;
+        Ok(val)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

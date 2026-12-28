@@ -5,16 +5,19 @@
 use srx_sn::depot::{
     DepotArtifactKind, DepotPolicyError, QuarantineLane, RP2350_MAX_FLASH_BYTES,
     RP2350_MAX_PQC_SRAM_BYTES, RP2350_MAX_STATIC_SRAM_BYTES, SN_CHANGE_BUNDLE_ID_MAX_LEN,
+    SN_DTN_BEACON_TAG_BYTES, SN_DTN_BEACON_WIRE_BYTES, SN_DTN_BEACON_WIRE_VERSION,
     SN_DTN_CONTROL_MAX_BYTES, SN_DTN_HAVE_HEADER_BYTES, SN_DTN_HAVE_MAX_PREFIXES,
     SN_DTN_HAVE_PREFIX_BYTES, SN_DTN_HAVE_WIRE_VERSION, SN_DTN_TELEMETRY_WIRE_BYTES,
-    SN_L2CAP_COC_MAX_BYTES, SN_PROXIMITY_HARD_BYTES, SN_PROXIMITY_LEN_PREFIX_BYTES,
-    SN_PROXIMITY_PAD_BUCKETS, SnBleGattContract, SnDeliveryTombstoneContract, SnDtnHaveSummaryWire,
-    SnDtnPriorityPool, SnDtnTelemetryWire, SnDtnTransportMode, SnL2capCocContract,
-    UNPINNED_DIGEST_SENTINEL, classify_dtn_priority_pool, classify_offline_artifact,
-    is_valid_pinned_sha256, pad_proximity_envelope, parse_c11_toolchain_pins, sanitize_lane_b_diff,
-    select_padding_bucket, unpad_proximity_envelope, validate_change_bundle_id,
-    validate_delivery_tombstone_contract, validate_optical_frontier_qr_frame,
-    validate_rp2350_offline_image, validate_xwing_rp2350_vault_budget, verify_g8_reproducible_pair,
+    SN_DTN_TOMBSTONE_WIRE_BYTES, SN_DTN_TOMBSTONE_WIRE_VERSION, SN_L2CAP_COC_MAX_BYTES,
+    SN_PROXIMITY_HARD_BYTES, SN_PROXIMITY_LEN_PREFIX_BYTES, SN_PROXIMITY_PAD_BUCKETS,
+    SnBleGattContract, SnDeliveryTombstoneContract, SnDtnBeaconWire, SnDtnHaveSummaryWire,
+    SnDtnPriorityPool, SnDtnTelemetryWire, SnDtnTombstoneWire, SnDtnTransportMode,
+    SnL2capCocContract, UNPINNED_DIGEST_SENTINEL, classify_dtn_priority_pool,
+    classify_offline_artifact, is_valid_pinned_sha256, pad_proximity_envelope,
+    parse_c11_toolchain_pins, sanitize_lane_b_diff, select_padding_bucket,
+    unpad_proximity_envelope, validate_change_bundle_id, validate_delivery_tombstone_contract,
+    validate_optical_frontier_qr_frame, validate_rp2350_offline_image,
+    validate_xwing_rp2350_vault_budget, verify_g8_reproducible_pair,
     verify_shulni_depot_manifest_pins, verify_tier1_c11_crypto_exclusion,
 };
 use srx_sn::sha256::sha256_hex;
@@ -840,4 +843,69 @@ fn dtn_telemetry_and_have_summary_wire_match_sn_sys_golden_vectors() {
     let mut huge = vec![SN_DTN_HAVE_WIRE_VERSION];
     huge.extend_from_slice(&over_count.to_le_bytes());
     assert!(SnDtnHaveSummaryWire::decode_wire(&huge).is_err());
+}
+
+#[test]
+fn dtn_beacon_and_tombstone_wire_match_sn_sys_golden_vectors() {
+    let beacon = SnDtnBeaconWire {
+        epoch: 7,
+        time_slot: 42,
+        tag: [0xABu8; SN_DTN_BEACON_TAG_BYTES],
+    };
+    let mut expected_beacon = [0u8; SN_DTN_BEACON_WIRE_BYTES];
+    expected_beacon[0] = SN_DTN_BEACON_WIRE_VERSION;
+    expected_beacon[1..9].copy_from_slice(&7u64.to_le_bytes());
+    expected_beacon[9..17].copy_from_slice(&42u64.to_le_bytes());
+    expected_beacon[17..33].copy_from_slice(&[0xABu8; SN_DTN_BEACON_TAG_BYTES]);
+    assert_eq!(beacon.encode_wire(), Ok(expected_beacon));
+    assert_eq!(SnDtnBeaconWire::decode_wire(&expected_beacon), Ok(beacon));
+
+    assert!(SnDtnBeaconWire::decode_wire(&expected_beacon[..32]).is_err());
+    let mut beacon_extra = [0u8; SN_DTN_BEACON_WIRE_BYTES + 1];
+    beacon_extra[..33].copy_from_slice(&expected_beacon);
+    assert!(SnDtnBeaconWire::decode_wire(&beacon_extra).is_err());
+    let mut beacon_ver = expected_beacon;
+    beacon_ver[0] = 2;
+    assert!(SnDtnBeaconWire::decode_wire(&beacon_ver).is_err());
+    let mut beacon_epoch = expected_beacon;
+    beacon_epoch[1..9].fill(0);
+    assert!(SnDtnBeaconWire::decode_wire(&beacon_epoch).is_err());
+    let mut beacon_tag = expected_beacon;
+    beacon_tag[17..33].fill(0);
+    assert!(SnDtnBeaconWire::decode_wire(&beacon_tag).is_err());
+
+    let tomb = SnDtnTombstoneWire {
+        bundle_id: [0x11u8; 32],
+        delivered_ns: 1_700_000_000,
+        tombstone_vk: [0x22u8; 32],
+        signature: [0x33u8; 64],
+    };
+    let mut expected_tomb = [0u8; SN_DTN_TOMBSTONE_WIRE_BYTES];
+    expected_tomb[0] = SN_DTN_TOMBSTONE_WIRE_VERSION;
+    expected_tomb[1..33].copy_from_slice(&[0x11u8; 32]);
+    expected_tomb[33..41].copy_from_slice(&1_700_000_000i64.to_le_bytes());
+    expected_tomb[41..73].copy_from_slice(&[0x22u8; 32]);
+    expected_tomb[73..137].copy_from_slice(&[0x33u8; 64]);
+    assert_eq!(tomb.encode_wire(), Ok(expected_tomb));
+    assert_eq!(SnDtnTombstoneWire::decode_wire(&expected_tomb), Ok(tomb));
+
+    assert!(SnDtnTombstoneWire::decode_wire(&expected_tomb[..136]).is_err());
+    let mut tomb_extra = [0u8; SN_DTN_TOMBSTONE_WIRE_BYTES + 1];
+    tomb_extra[..137].copy_from_slice(&expected_tomb);
+    assert!(SnDtnTombstoneWire::decode_wire(&tomb_extra).is_err());
+    let mut tomb_ver = expected_tomb;
+    tomb_ver[0] = 2;
+    assert!(SnDtnTombstoneWire::decode_wire(&tomb_ver).is_err());
+    let mut tomb_id = expected_tomb;
+    tomb_id[1..33].fill(0);
+    assert!(SnDtnTombstoneWire::decode_wire(&tomb_id).is_err());
+    let mut tomb_ts = expected_tomb;
+    tomb_ts[33..41].copy_from_slice(&(-5i64).to_le_bytes());
+    assert!(SnDtnTombstoneWire::decode_wire(&tomb_ts).is_err());
+    let mut tomb_vk = expected_tomb;
+    tomb_vk[41..73].fill(0);
+    assert!(SnDtnTombstoneWire::decode_wire(&tomb_vk).is_err());
+    let mut tomb_sig = expected_tomb;
+    tomb_sig[73..137].fill(0);
+    assert!(SnDtnTombstoneWire::decode_wire(&tomb_sig).is_err());
 }
