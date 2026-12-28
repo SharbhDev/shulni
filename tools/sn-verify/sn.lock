@@ -1,0 +1,46 @@
+schema_version = 1
+package_name = "sn_verify"
+package_version = "0.4.0"
+manifest_sha256 = "61422fa7a3f1e0bdef3de99fed8c22f75d239284b7dac9ea3c7ccc1cd330d1a4"
+
+[[module]]
+name = "analyzer"
+path = "src/analyzer.sn"
+sha256 = "8d19745f991ad69e21f57ecdd2d56ea48bcdb39f72f70dd8474ac177b69bfeda"
+imports = ["domain"]
+
+[[module]]
+name = "domain"
+path = "src/domain.sn"
+sha256 = "20f0e74058dbbe647d5bb67ede30e44631c9e26b6e54382de6e8bf8b75f3fcb2"
+imports = []
+
+[[module]]
+name = "falsify"
+path = "src/falsify.sn"
+sha256 = "77e43a76b2757225451de1fe69773d8e472cc05a8a9083069ac8dabbc372963e"
+imports = ["analyzer", "domain"]
+
+[[module]]
+name = "report"
+path = "src/report.sn"
+sha256 = "29a48332bb7f9bf03b33306ad49389fe70560be6237f18cf526bc3694a07bcfc"
+imports = ["analyzer", "sn_base::math"]
+
+[[module]]
+name = "smt2"
+path = "src/smt2.sn"
+sha256 = "1f16884e18b976cb660e56ddac65f22c2325faae333079826260264a49fc075f"
+imports = ["analyzer"]
+
+[[module]]
+name = "sn_base::math"
+path = "sn_base/src/math.sn"
+sha256 = "3dd9276f50283b73b81fe4c5fae97a932ab4750634df979d38878aa63b6d8b80"
+imports = []
+
+[[module]]
+name = "sn_verify"
+path = "src/lib.sn"
+sha256 = "f71e6dd7704ea2cf8f75e1fcd472749ac9fbb1ea99982612a46db66fe6735db0"
+imports = ["analyzer", "domain", "falsify", "report", "smt2"]

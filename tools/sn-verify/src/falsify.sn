@@ -1,0 +1,136 @@
+use analyzer::ObligationKind
+use domain::IV_MAX
+use domain::IV_MIN
+use domain::Interval
+use domain::iv_clamp_scalar
+use domain::iv_contains
+use domain::iv_is_empty
+
+pub struct FalsifyProbe {
+    val_a: I64,
+    val_b: I64,
+    triggered: Bool,
+    kind: ObligationKind,
+}
+
+pub enum BoundaryKind {
+    Lo,
+    Hi,
+    Zero,
+    One,
+    NegOne,
+}
+
+@no_trap
+pub fn select_boundary_sample(iv: Interval, bk: BoundaryKind) -> I64 ! {} {
+    if iv_is_empty(iv) {
+        return 0
+    }
+    match bk {
+        BoundaryKind::Lo => iv.lo,
+        BoundaryKind::Hi => iv.hi,
+        BoundaryKind::Zero => if iv_contains(iv, 0) {
+            0
+        } else {
+            iv.lo
+        },
+        BoundaryKind::One => if iv_contains(iv, 1) {
+            1
+        } else {
+            iv.hi
+        },
+        BoundaryKind::NegOne => if iv_contains(iv, -1) {
+            -1
+        } else {
+            iv.lo
+        },
+    }
+}
+
+@no_trap
+pub fn falsify_div_zero(divisor: Interval) -> FalsifyProbe ! {} {
+    if iv_contains(divisor, 0) {
+        return FalsifyProbe { val_a: 0, val_b: 0, triggered: true, kind: ObligationKind::DivZero }
+    }
+    FalsifyProbe { val_a: iv_clamp_scalar(divisor.lo), val_b: 0, triggered: false, kind: ObligationKind::DivZero }
+}
+
+@no_trap
+pub fn falsify_shift_oob(shift: Interval, bit_width: I64) -> FalsifyProbe ! {} {
+    if iv_is_empty(shift) {
+        return FalsifyProbe { val_a: 0, val_b: bit_width, triggered: false, kind: ObligationKind::ShiftOob }
+    }
+    if shift.lo < 0 {
+        return FalsifyProbe { val_a: shift.lo, val_b: bit_width, triggered: true, kind: ObligationKind::ShiftOob }
+    }
+    if shift.hi >= bit_width {
+        return FalsifyProbe { val_a: shift.hi, val_b: bit_width, triggered: true, kind: ObligationKind::ShiftOob }
+    }
+    FalsifyProbe { val_a: shift.hi, val_b: bit_width, triggered: false, kind: ObligationKind::ShiftOob }
+}
+
+@no_trap
+pub fn falsify_index_oob(idx: Interval, len: I64) -> FalsifyProbe ! {} {
+    if iv_is_empty(idx) {
+        return FalsifyProbe { val_a: 0, val_b: len, triggered: false, kind: ObligationKind::IndexOob }
+    }
+    if idx.lo < 0 {
+        return FalsifyProbe { val_a: idx.lo, val_b: len, triggered: true, kind: ObligationKind::IndexOob }
+    }
+    if idx.hi >= len {
+        return FalsifyProbe { val_a: idx.hi, val_b: len, triggered: true, kind: ObligationKind::IndexOob }
+    }
+    FalsifyProbe { val_a: idx.hi, val_b: len, triggered: false, kind: ObligationKind::IndexOob }
+}
+
+@no_trap
+pub fn falsify_add_overflow(a: Interval, b: Interval, bound_lo: I64, bound_hi: I64) -> FalsifyProbe ! {} {
+    if iv_is_empty(a) || iv_is_empty(b) {
+        return FalsifyProbe { val_a: 0, val_b: 0, triggered: false, kind: ObligationKind::IntBounds }
+    }
+    let a_lo = if a.lo < IV_MIN {
+        IV_MIN
+    } else {
+        if a.lo > IV_MAX {
+            IV_MAX
+        } else {
+            a.lo
+        }
+    }
+    let a_hi = if a.hi < IV_MIN {
+        IV_MIN
+    } else {
+        if a.hi > IV_MAX {
+            IV_MAX
+        } else {
+            a.hi
+        }
+    }
+    let b_lo = if b.lo < IV_MIN {
+        IV_MIN
+    } else {
+        if b.lo > IV_MAX {
+            IV_MAX
+        } else {
+            b.lo
+        }
+    }
+    let b_hi = if b.hi < IV_MIN {
+        IV_MIN
+    } else {
+        if b.hi > IV_MAX {
+            IV_MAX
+        } else {
+            b.hi
+        }
+    }
+    let hi_sum = a_hi + b_hi
+    if hi_sum > bound_hi {
+        return FalsifyProbe { val_a: a_hi, val_b: b_hi, triggered: true, kind: ObligationKind::IntBounds }
+    }
+    let lo_sum = a_lo + b_lo
+    if lo_sum < bound_lo {
+        return FalsifyProbe { val_a: a_lo, val_b: b_lo, triggered: true, kind: ObligationKind::IntBounds }
+    }
+    FalsifyProbe { val_a: a_hi, val_b: b_hi, triggered: false, kind: ObligationKind::IntBounds }
+}

@@ -1,0 +1,156 @@
+use domain::Interval
+use domain::iv_contains
+use domain::iv_contains_zero
+use domain::iv_is_empty
+use domain::iv_is_subset
+
+pub enum ObligationKind {
+    DivZero,
+    RemZero,
+    ShiftOob,
+    IndexOob,
+    IntBounds,
+    ContractVacuity,
+}
+
+pub enum ObligationStatus {
+    Proved,
+    Refuted,
+    Unknown,
+}
+
+pub enum VerifyVerdict {
+    Proved,
+    Refuted,
+    Unknown,
+    Unsupported,
+    Unavailable,
+}
+
+pub enum VerifyLane {
+    V1Interval,
+    V2Smt,
+}
+
+@no_trap
+pub fn obligation_status_code(s: ObligationStatus) -> U32 ! {} {
+    match s {
+        ObligationStatus::Proved => 0,
+        ObligationStatus::Refuted => 1,
+        ObligationStatus::Unknown => 2,
+    }
+}
+
+@no_trap
+pub fn verdict_code(v: VerifyVerdict) -> U32 ! {} {
+    match v {
+        VerifyVerdict::Proved => 0,
+        VerifyVerdict::Refuted => 1,
+        VerifyVerdict::Unknown => 2,
+        VerifyVerdict::Unsupported => 3,
+        VerifyVerdict::Unavailable => 4,
+    }
+}
+
+@no_trap
+pub fn check_div_obligation(divisor: Interval) -> ObligationStatus ! {} {
+    if iv_is_empty(divisor) {
+        return ObligationStatus::Proved
+    }
+    if divisor.lo == 0 && divisor.hi == 0 {
+        return ObligationStatus::Refuted
+    }
+    if !iv_contains_zero(divisor) {
+        return ObligationStatus::Proved
+    }
+    ObligationStatus::Unknown
+}
+
+@no_trap
+pub fn check_rem_obligation(divisor: Interval) -> ObligationStatus ! {} {
+    check_div_obligation(divisor)
+}
+
+@no_trap
+pub fn check_shift_obligation(shift: Interval, bit_width: I64) -> ObligationStatus ! {} {
+    if iv_is_empty(shift) {
+        return ObligationStatus::Proved
+    }
+    if bit_width <= 0 {
+        return ObligationStatus::Refuted
+    }
+    if shift.lo >= 0 && shift.hi < bit_width {
+        return ObligationStatus::Proved
+    }
+    if shift.hi < 0 || shift.lo >= bit_width {
+        return ObligationStatus::Refuted
+    }
+    ObligationStatus::Unknown
+}
+
+@no_trap
+pub fn check_index_obligation(idx: Interval, len: I64) -> ObligationStatus ! {} {
+    if iv_is_empty(idx) {
+        return ObligationStatus::Proved
+    }
+    if len <= 0 {
+        return ObligationStatus::Refuted
+    }
+    if idx.lo >= 0 && idx.hi < len {
+        return ObligationStatus::Proved
+    }
+    if idx.hi < 0 || idx.lo >= len {
+        return ObligationStatus::Refuted
+    }
+    ObligationStatus::Unknown
+}
+
+@no_trap
+pub fn check_bounds_obligation(val: Interval, target: Interval) -> ObligationStatus ! {} {
+    if iv_is_empty(val) {
+        return ObligationStatus::Proved
+    }
+    if iv_is_subset(val, target) {
+        return ObligationStatus::Proved
+    }
+    if iv_is_empty(target) || val.hi < target.lo || val.lo > target.hi {
+        return ObligationStatus::Refuted
+    }
+    ObligationStatus::Unknown
+}
+
+@no_trap
+pub fn check_contract_vacuity(pre: Interval, has_requires: Bool) -> Bool ! {} {
+    has_requires && iv_is_empty(pre)
+}
+
+@no_trap
+pub fn combine_fn_verdict(proved_cnt: U32, refuted_cnt: U32, unknown_cnt: U32) -> VerifyVerdict ! {} {
+    if refuted_cnt > 0 {
+        return VerifyVerdict::Refuted
+    }
+    if unknown_cnt > 0 {
+        return VerifyVerdict::Unknown
+    }
+    let _p = proved_cnt
+    VerifyVerdict::Proved
+}
+
+@no_trap
+pub fn strict_no_trap_passes(is_no_trap: Bool, v: VerifyVerdict) -> Bool ! {} {
+    if !is_no_trap {
+        return true
+    }
+    match v {
+        VerifyVerdict::Proved => true,
+        VerifyVerdict::Refuted => false,
+        VerifyVerdict::Unknown => false,
+        VerifyVerdict::Unsupported => false,
+        VerifyVerdict::Unavailable => false,
+    }
+}
+
+@no_trap
+pub fn interval_contains_witness(iv: Interval, witness: I64) -> Bool ! {} {
+    iv_contains(iv, witness)
+}

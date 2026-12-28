@@ -1,0 +1,156 @@
+use analyzer::VerifyVerdict
+use sn_base::math::saturating_add_u32
+
+pub struct VerifySummary {
+    total_fns: U32,
+    proved_fns: U32,
+    refuted_fns: U32,
+    unknown_fns: U32,
+    unsupported_fns: U32,
+    unavailable_fns: U32,
+    vacuous_fns: U32,
+    trusted_extern_fns: U32,
+    crypto_leaf_fns: U32,
+    assumed_requires_fns: U32,
+    no_trap_fns: U32,
+    no_trap_proved_fns: U32,
+    obligations_proved: U32,
+    obligations_refuted: U32,
+    obligations_unknown: U32,
+    cache_hits: U32,
+}
+
+pub enum SarifLevel {
+    None,
+    Note,
+    Warning,
+    Error,
+}
+
+pub enum VerifyExitCode {
+    Pass,
+    Violation,
+    UsageOrIo,
+}
+
+@no_trap
+pub fn summary_new() -> VerifySummary ! {} {
+    VerifySummary { total_fns: 0, proved_fns: 0, refuted_fns: 0, unknown_fns: 0, unsupported_fns: 0, unavailable_fns: 0, vacuous_fns: 0, trusted_extern_fns: 0, crypto_leaf_fns: 0, assumed_requires_fns: 0, no_trap_fns: 0, no_trap_proved_fns: 0, obligations_proved: 0, obligations_refuted: 0, obligations_unknown: 0, cache_hits: 0 }
+}
+
+@no_trap
+fn is_proved_verdict(v: VerifyVerdict) -> Bool ! {} {
+    match v {
+        VerifyVerdict::Proved => true,
+        VerifyVerdict::Refuted => false,
+        VerifyVerdict::Unknown => false,
+        VerifyVerdict::Unsupported => false,
+        VerifyVerdict::Unavailable => false,
+    }
+}
+
+@no_trap
+pub fn summary_record_fn(s: VerifySummary, v: VerifyVerdict, is_no_trap: Bool, is_vacuous: Bool, is_cache_hit: Bool, ob_proved: U32, ob_refuted: U32, ob_unknown: U32) -> VerifySummary ! {} {
+    let proved_inc: U32 = match v {
+        VerifyVerdict::Proved => 1,
+        VerifyVerdict::Refuted => 0,
+        VerifyVerdict::Unknown => 0,
+        VerifyVerdict::Unsupported => 0,
+        VerifyVerdict::Unavailable => 0,
+    }
+    let refuted_inc: U32 = match v {
+        VerifyVerdict::Proved => 0,
+        VerifyVerdict::Refuted => 1,
+        VerifyVerdict::Unknown => 0,
+        VerifyVerdict::Unsupported => 0,
+        VerifyVerdict::Unavailable => 0,
+    }
+    let unknown_inc: U32 = match v {
+        VerifyVerdict::Proved => 0,
+        VerifyVerdict::Refuted => 0,
+        VerifyVerdict::Unknown => 1,
+        VerifyVerdict::Unsupported => 0,
+        VerifyVerdict::Unavailable => 0,
+    }
+    let unsup_inc: U32 = match v {
+        VerifyVerdict::Proved => 0,
+        VerifyVerdict::Refuted => 0,
+        VerifyVerdict::Unknown => 0,
+        VerifyVerdict::Unsupported => 1,
+        VerifyVerdict::Unavailable => 0,
+    }
+    let unavail_inc: U32 = match v {
+        VerifyVerdict::Proved => 0,
+        VerifyVerdict::Refuted => 0,
+        VerifyVerdict::Unknown => 0,
+        VerifyVerdict::Unsupported => 0,
+        VerifyVerdict::Unavailable => 1,
+    }
+    let vac_inc: U32 = if is_vacuous {
+        1
+    } else {
+        0
+    }
+    let nt_inc: U32 = if is_no_trap {
+        1
+    } else {
+        0
+    }
+    let ntp_inc: U32 = if is_no_trap && is_proved_verdict(v) {
+        1
+    } else {
+        0
+    }
+    let hit_inc: U32 = if is_cache_hit {
+        1
+    } else {
+        0
+    }
+    VerifySummary { total_fns: saturating_add_u32(s.total_fns, 1), proved_fns: saturating_add_u32(s.proved_fns, proved_inc), refuted_fns: saturating_add_u32(s.refuted_fns, refuted_inc), unknown_fns: saturating_add_u32(s.unknown_fns, unknown_inc), unsupported_fns: saturating_add_u32(s.unsupported_fns, unsup_inc), unavailable_fns: saturating_add_u32(s.unavailable_fns, unavail_inc), vacuous_fns: saturating_add_u32(s.vacuous_fns, vac_inc), trusted_extern_fns: s.trusted_extern_fns, crypto_leaf_fns: s.crypto_leaf_fns, assumed_requires_fns: s.assumed_requires_fns, no_trap_fns: saturating_add_u32(s.no_trap_fns, nt_inc), no_trap_proved_fns: saturating_add_u32(s.no_trap_proved_fns, ntp_inc), obligations_proved: saturating_add_u32(s.obligations_proved, ob_proved), obligations_refuted: saturating_add_u32(s.obligations_refuted, ob_refuted), obligations_unknown: saturating_add_u32(s.obligations_unknown, ob_unknown), cache_hits: saturating_add_u32(s.cache_hits, hit_inc) }
+}
+
+@no_trap
+pub fn verdict_sarif_level(v: VerifyVerdict) -> SarifLevel ! {} {
+    match v {
+        VerifyVerdict::Proved => SarifLevel::None,
+        VerifyVerdict::Refuted => SarifLevel::Error,
+        VerifyVerdict::Unknown => SarifLevel::Warning,
+        VerifyVerdict::Unsupported => SarifLevel::Note,
+        VerifyVerdict::Unavailable => SarifLevel::Warning,
+    }
+}
+
+@no_trap
+pub fn sarif_level_code(lvl: SarifLevel) -> U32 ! {} {
+    match lvl {
+        SarifLevel::None => 0,
+        SarifLevel::Note => 1,
+        SarifLevel::Warning => 2,
+        SarifLevel::Error => 3,
+    }
+}
+
+@no_trap
+pub fn summary_all_no_trap_proved(s: VerifySummary) -> Bool ! {} {
+    s.no_trap_proved_fns == s.no_trap_fns
+}
+
+@no_trap
+pub fn summary_exit_code(s: VerifySummary, strict_no_trap: Bool) -> VerifyExitCode ! {} {
+    if s.refuted_fns > 0 {
+        return VerifyExitCode::Violation
+    }
+    if strict_no_trap && !summary_all_no_trap_proved(s) {
+        return VerifyExitCode::Violation
+    }
+    VerifyExitCode::Pass
+}
+
+@no_trap
+pub fn exit_code_u32(c: VerifyExitCode) -> U32 ! {} {
+    match c {
+        VerifyExitCode::Pass => 0,
+        VerifyExitCode::Violation => 1,
+        VerifyExitCode::UsageOrIo => 2,
+    }
+}

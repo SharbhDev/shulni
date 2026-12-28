@@ -3702,3 +3702,264 @@ pub fn opaque_try_ensures(n: U64) -> Result<U64, U32> ! {} ensures result == 1 {
     );
     Ok(())
 }
+
+#[test]
+fn tools_sn_verify_package_passes_tier1_c11_wasm_strict_no_trap_and_rust_parity()
+-> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or("failed locating repo root")?;
+    let pkg_dir = repo_root.join("tools/sn-verify");
+    let src_dir = pkg_dir.join("src");
+    let manifest_path = pkg_dir.join("sn.toml");
+    let manifest_str = manifest_path.to_string_lossy().into_owned();
+
+    let exe_name = format!("srx-sn{}", std::env::consts::EXE_SUFFIX);
+    let srx_sn = repo_root.join("target/debug").join(&exe_name);
+    if !srx_sn.is_file() {
+        let st = Command::new("cargo")
+            .current_dir(repo_root)
+            .args(["build", "-q", "-p", "srx-sn", "--bin", "srx-sn"])
+            .status()
+            .map_err(|e| format!("spawn cargo build -p srx-sn: {e}"))?;
+        assert!(st.success(), "cargo build -p srx-sn failed");
+    }
+
+    // 1. Canonical formatting across all 6 .sn modules.
+    let entries = fs::read_dir(&src_dir).map_err(|e| format!("read {src_dir:?}: {e}"))?;
+    let mut sn_count = 0usize;
+    for entry in entries {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("sn") {
+            continue;
+        }
+        let st = Command::new(&srx_sn)
+            .args(["fmt", "--check"])
+            .arg(&path)
+            .status()
+            .map_err(|e| format!("spawn srx-sn fmt: {e}"))?;
+        assert!(st.success(), "unformatted file: {}", path.display());
+        sn_count += 1;
+    }
+    assert_eq!(
+        sn_count, 6,
+        "expected 5 modules + lib.sn in tools/sn-verify"
+    );
+
+    // 2. Host profile pkg-check + locked SHA-256 + budget.
+    let check_st = Command::new(&srx_sn)
+        .args(["pkg-check", "--profile", "host", "--locked", &manifest_str])
+        .status()
+        .map_err(|e| format!("spawn srx-sn pkg-check: {e}"))?;
+    assert!(check_st.success(), "pkg-check --locked failed");
+
+    let budget_out = Command::new(&srx_sn)
+        .args([
+            "budget",
+            "--profile",
+            "host",
+            "--max-sram-bytes",
+            "262144",
+            &manifest_str,
+        ])
+        .output()
+        .map_err(|e| format!("spawn srx-sn budget: {e}"))?;
+    assert!(
+        budget_out.status.success(),
+        "srx-sn budget failed: {}",
+        String::from_utf8_lossy(&budget_out.stderr)
+    );
+    let budget_json = String::from_utf8_lossy(&budget_out.stdout);
+    let extract_usize = |key: &str| -> Result<usize, String> {
+        let needle = format!("\"{key}\":");
+        let start = budget_json
+            .find(&needle)
+            .ok_or_else(|| format!("budget JSON missing '{key}': {budget_json}"))?
+            + needle.len();
+        let rest = budget_json[start..].trim_start();
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        rest[..end]
+            .parse::<usize>()
+            .map_err(|e| format!("parse '{key}': {e}"))
+    };
+    let total_struct_bytes = extract_usize("total_struct_bytes")?;
+    let max_frame_bytes = extract_usize("max_fn_frame_bytes")?;
+    assert!(
+        total_struct_bytes.saturating_add(max_frame_bytes) < 256 * 1024,
+        "tools/sn-verify exceeds 256 KiB budget: structs={total_struct_bytes} frame={max_frame_bytes}"
+    );
+    let no_trap_fns = extract_usize("no_trap_fns")?;
+    assert!(
+        no_trap_fns >= 25,
+        "expected >= 25 @no_trap fns in tools/sn-verify, got {no_trap_fns}"
+    );
+
+    let dir = TempDir::new("tools-sn-verify")?;
+
+    // 3. Backend Tier 1: tracked abi/sn_verify.h parity + strict ISO C11 (+ UBSan) driver.
+    let c11_dir = dir.path.join("c11");
+    let abi_dir = c11_dir.join("abi");
+    let emit_st = Command::new(&srx_sn)
+        .args([
+            "pkg-emit-c11",
+            "--profile",
+            "host",
+            "--trap-sink",
+            "inline",
+            "--locked",
+            "--out-dir",
+        ])
+        .arg(&c11_dir)
+        .arg("--abi-dir")
+        .arg(&abi_dir)
+        .arg(&manifest_str)
+        .status()
+        .map_err(|e| format!("spawn pkg-emit-c11: {e}"))?;
+    assert!(emit_st.success(), "pkg-emit-c11 failed");
+    let emitted_h = fs::read_to_string(abi_dir.join("sn_verify.h"))
+        .map_err(|e| format!("read emitted sn_verify.h: {e}"))?;
+    let tracked_h = fs::read_to_string(pkg_dir.join("abi/sn_verify.h"))
+        .map_err(|e| format!("read tracked abi/sn_verify.h: {e}"))?;
+    assert_eq!(
+        emitted_h, tracked_h,
+        "tracked tools/sn-verify/abi/sn_verify.h drifted from emit_c11"
+    );
+
+    if let Some(tc) =
+        srx_sn::cc_driver::CcToolchain::detect().map_err(|e| format!("detect cc: {e}"))?
+    {
+        let r_a = sn_verify::domain::Interval::new(2, 10);
+        let r_b = sn_verify::domain::Interval::new(-3, 5);
+        let r_add = r_a.iv_add(r_b);
+        let r_sub = r_a.iv_sub(r_b);
+        let r_mul = r_a.iv_mul(r_b);
+        let r_int = r_a.intersect(r_b);
+        let r_join = r_a.join(r_b);
+        let driver = c11_dir.join("driver.c");
+        let driver_src = format!(
+            "#include \"sn_verify.h\"\n\
+int main(void) {{\n\
+    if (sn_verify_tools_sn_verify_self_check() != 0u) return 1;\n\
+    srx_domain__Interval_t a = sn_domain__iv_new(2, 10);\n\
+    srx_domain__Interval_t b = sn_domain__iv_new(-3, 5);\n\
+    srx_domain__Interval_t add = sn_domain__iv_add(a, b);\n\
+    if (add.lo != {} || add.hi != {}) return 2;\n\
+    srx_domain__Interval_t sub = sn_domain__iv_sub(a, b);\n\
+    if (sub.lo != {} || sub.hi != {}) return 3;\n\
+    srx_domain__Interval_t mul = sn_domain__iv_mul(a, b);\n\
+    if (mul.lo != {} || mul.hi != {}) return 4;\n\
+    srx_domain__Interval_t inter = sn_domain__iv_intersect(a, b);\n\
+    if (inter.lo != {} || inter.hi != {}) return 5;\n\
+    srx_domain__Interval_t joined = sn_domain__iv_join(a, b);\n\
+    if (joined.lo != {} || joined.hi != {}) return 6;\n\
+    if (sn_analyzer__obligation_status_code(sn_analyzer__check_div_obligation(sn_domain__iv_new(1, 4))) != 0u) return 7;\n\
+    if (sn_analyzer__obligation_status_code(sn_analyzer__check_shift_obligation(sn_domain__iv_new(0, 31), 32)) != 0u) return 8;\n\
+    if (sn_analyzer__obligation_status_code(sn_analyzer__check_index_obligation(sn_domain__iv_new(0, 7), 8)) != 0u) return 9;\n\
+    srx_falsify__FalsifyProbe_t fp = sn_falsify__falsify_div_zero(sn_domain__iv_new(-2, 2));\n\
+    if (!fp.triggered || fp.val_a != 0) return 10;\n\
+    if (sn_analyzer__obligation_status_code(sn_smt2__map_solver_status(SRX_SMT2__SMTSOLVERSTATUS_SMT2__UNSAT)) != 0u) return 11;\n\
+    srx_report__VerifySummary_t s0 = sn_report__summary_new();\n\
+    srx_report__VerifySummary_t s1 = sn_report__summary_record_fn(s0, SRX_ANALYZER__VERIFYVERDICT_ANALYZER__PROVED, 1, 0, 0, 2, 0, 0);\n\
+    if (sn_report__exit_code_u32(sn_report__summary_exit_code(s1, 1)) != 0u) return 12;\n\
+    return 0;\n\
+}}\n",
+            r_add.lo,
+            r_add.hi,
+            r_sub.lo,
+            r_sub.hi,
+            r_mul.lo,
+            r_mul.hi,
+            r_int.lo,
+            r_int.hi,
+            r_join.lo,
+            r_join.hi
+        );
+        fs::write(&driver, driver_src).map_err(|e| e.to_string())?;
+        let bin = c11_dir.join(if cfg!(windows) { "run.exe" } else { "run" });
+        let san = if tc.driver == srx_sn::cc_driver::CcDriver::MsvcCl {
+            srx_sn::cc_driver::SanMode::None
+        } else {
+            srx_sn::cc_driver::SanMode::Ubsan
+        };
+        let opts = srx_sn::cc_driver::CompileOpts {
+            san,
+            ..srx_sn::cc_driver::CompileOpts::default()
+        };
+        let c11_src = c11_dir.join("sn_verify.c");
+        let mut cmd = tc.build_command(
+            &[abi_dir.as_path()],
+            &[c11_src.as_path(), driver.as_path()],
+            &bin,
+            &opts,
+        )?;
+        let build = cmd
+            .output()
+            .map_err(|e| format!("compile C11 driver: {e}"))?;
+        assert!(
+            build.status.success(),
+            "C11 compile failed:\n{}\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&bin)
+            .output()
+            .map_err(|e| format!("run C11 parity driver: {e}"))?;
+        assert!(
+            run.status.success(),
+            "C11 parity driver failed ({:?}): {}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    // 4. Backend Tier 2: wasm32 emission check.
+    let wasm_dir = dir.path.join("wasm");
+    let wasm_st = Command::new(&srx_sn)
+        .args([
+            "pkg-emit-wasm",
+            "--profile",
+            "host",
+            "--locked",
+            "--out-dir",
+        ])
+        .arg(&wasm_dir)
+        .arg(&manifest_str)
+        .status()
+        .map_err(|e| format!("spawn pkg-emit-wasm: {e}"))?;
+    assert!(wasm_st.success(), "pkg-emit-wasm failed");
+    let wasm_bytes =
+        fs::read(wasm_dir.join("sn_verify.wasm")).map_err(|e| format!("read wasm: {e}"))?;
+    assert!(wasm_bytes.starts_with(b"\0asm\x01\0\0\0"));
+    assert!(
+        wasm_bytes.len() > 64,
+        "wasm too small: {}",
+        wasm_bytes.len()
+    );
+
+    // 5. Verify Lane V1 strict @no_trap proof over tools/sn-verify itself.
+    let report = verify_package(&manifest_path, &VerifyConfig::default())
+        .map_err(|diags| format!("verify_package failed: {diags:?}"))?;
+    let summary = sn_verify::VerifySummary::from_report(&report);
+    assert_eq!(
+        summary.refuted_fns, 0,
+        "unexpected refuted fns: {summary:?}"
+    );
+    assert_eq!(
+        summary.vacuous_fns, 0,
+        "unexpected vacuous fns: {summary:?}"
+    );
+    assert!(
+        summary.no_trap_fns >= 25,
+        "expected >= 25 @no_trap fns, got {}",
+        summary.no_trap_fns
+    );
+    assert_eq!(
+        summary.no_trap_proved_fns, summary.no_trap_fns,
+        "expected 100% @no_trap proved: {summary:?}"
+    );
+    Ok(())
+}

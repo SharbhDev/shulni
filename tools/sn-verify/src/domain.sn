@@ -1,0 +1,452 @@
+pub struct Interval {
+    lo: I64,
+    hi: I64,
+}
+
+pub struct DbmEdge {
+    lhs_id: U32,
+    rhs_id: U32,
+    diff_hi: I64,
+    active: Bool,
+}
+
+pub enum IntWidth {
+    Bool,
+    U8,
+    U16,
+    U32,
+    U64,
+    I8,
+    I16,
+    I32,
+    I64,
+}
+
+pub const IV_MIN: I64 = -1000000000
+
+pub const IV_MAX: I64 = 1000000000
+
+@no_trap
+pub fn iv_clamp_scalar(v: I64) -> I64 ! {} ensures result >= IV_MIN && result <= IV_MAX {
+    if v < IV_MIN {
+        return IV_MIN
+    }
+    if v > IV_MAX {
+        return IV_MAX
+    }
+    v
+}
+
+@no_trap
+pub fn iv_min_i64(a: I64, b: I64) -> I64 ! {} {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+@no_trap
+pub fn iv_max_i64(a: I64, b: I64) -> I64 ! {} {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+@no_trap
+pub fn iv_new(lo: I64, hi: I64) -> Interval ! {} {
+    Interval { lo: iv_clamp_scalar(lo), hi: iv_clamp_scalar(hi) }
+}
+
+@no_trap
+pub fn iv_bottom() -> Interval ! {} {
+    Interval { lo: 1, hi: 0 }
+}
+
+@no_trap
+pub fn iv_top() -> Interval ! {} {
+    Interval { lo: IV_MIN, hi: IV_MAX }
+}
+
+@no_trap
+pub fn iv_singleton(v: I64) -> Interval ! {} {
+    let c = iv_clamp_scalar(v)
+    Interval { lo: c, hi: c }
+}
+
+@no_trap
+pub fn iv_is_empty(iv: Interval) -> Bool ! {} {
+    iv.lo > iv.hi
+}
+
+@no_trap
+pub fn iv_is_singleton(iv: Interval) -> Bool ! {} {
+    iv.lo == iv.hi
+}
+
+@no_trap
+pub fn iv_contains(iv: Interval, v: I64) -> Bool ! {} {
+    !iv_is_empty(iv) && v >= iv.lo && v <= iv.hi
+}
+
+@no_trap
+pub fn iv_contains_zero(iv: Interval) -> Bool ! {} {
+    iv_contains(iv, 0)
+}
+
+@no_trap
+pub fn iv_is_subset(sub: Interval, sup: Interval) -> Bool ! {} {
+    if iv_is_empty(sub) {
+        return true
+    }
+    if iv_is_empty(sup) {
+        return false
+    }
+    sub.lo >= sup.lo && sub.hi <= sup.hi
+}
+
+@no_trap
+pub fn iv_is_disjoint(a: Interval, b: Interval) -> Bool ! {} {
+    iv_is_empty(iv_intersect(a, b))
+}
+
+@no_trap
+pub fn iv_from_width(w: IntWidth) -> Interval ! {} {
+    match w {
+        IntWidth::Bool => Interval { lo: 0, hi: 1 },
+        IntWidth::U8 => Interval { lo: 0, hi: 255 },
+        IntWidth::U16 => Interval { lo: 0, hi: 65535 },
+        IntWidth::U32 => Interval { lo: 0, hi: IV_MAX },
+        IntWidth::U64 => Interval { lo: 0, hi: IV_MAX },
+        IntWidth::I8 => Interval { lo: -128, hi: 127 },
+        IntWidth::I16 => Interval { lo: -32768, hi: 32767 },
+        IntWidth::I32 => Interval { lo: IV_MIN, hi: IV_MAX },
+        IntWidth::I64 => Interval { lo: IV_MIN, hi: IV_MAX },
+    }
+}
+
+@no_trap
+pub fn iv_intersect(a: Interval, b: Interval) -> Interval ! {} {
+    let lo = iv_max_i64(a.lo, b.lo)
+    let hi = iv_min_i64(a.hi, b.hi)
+    if lo > hi {
+        return iv_bottom()
+    }
+    Interval { lo: lo, hi: hi }
+}
+
+@no_trap
+pub fn iv_join(a: Interval, b: Interval) -> Interval ! {} {
+    if iv_is_empty(a) {
+        return b
+    }
+    if iv_is_empty(b) {
+        return a
+    }
+    Interval { lo: iv_min_i64(a.lo, b.lo), hi: iv_max_i64(a.hi, b.hi) }
+}
+
+@no_trap
+pub fn iv_widen(old: Interval, new_iv: Interval) -> Interval ! {} {
+    if iv_is_empty(old) {
+        return new_iv
+    }
+    if iv_is_empty(new_iv) {
+        return old
+    }
+    let lo = if new_iv.lo < old.lo {
+        IV_MIN
+    } else {
+        old.lo
+    }
+    let hi = if new_iv.hi > old.hi {
+        IV_MAX
+    } else {
+        old.hi
+    }
+    Interval { lo: lo, hi: hi }
+}
+
+@no_trap
+pub fn iv_add(a: Interval, b: Interval) -> Interval ! {} {
+    if iv_is_empty(a) || iv_is_empty(b) {
+        return iv_bottom()
+    }
+    let a_lo = if a.lo < IV_MIN {
+        IV_MIN
+    } else {
+        if a.lo > IV_MAX {
+            IV_MAX
+        } else {
+            a.lo
+        }
+    }
+    let a_hi = if a.hi < IV_MIN {
+        IV_MIN
+    } else {
+        if a.hi > IV_MAX {
+            IV_MAX
+        } else {
+            a.hi
+        }
+    }
+    let b_lo = if b.lo < IV_MIN {
+        IV_MIN
+    } else {
+        if b.lo > IV_MAX {
+            IV_MAX
+        } else {
+            b.lo
+        }
+    }
+    let b_hi = if b.hi < IV_MIN {
+        IV_MIN
+    } else {
+        if b.hi > IV_MAX {
+            IV_MAX
+        } else {
+            b.hi
+        }
+    }
+    let sum_lo = a_lo + b_lo
+    let sum_hi = a_hi + b_hi
+    iv_new(sum_lo, sum_hi)
+}
+
+@no_trap
+pub fn iv_sub(a: Interval, b: Interval) -> Interval ! {} {
+    if iv_is_empty(a) || iv_is_empty(b) {
+        return iv_bottom()
+    }
+    let a_lo = if a.lo < IV_MIN {
+        IV_MIN
+    } else {
+        if a.lo > IV_MAX {
+            IV_MAX
+        } else {
+            a.lo
+        }
+    }
+    let a_hi = if a.hi < IV_MIN {
+        IV_MIN
+    } else {
+        if a.hi > IV_MAX {
+            IV_MAX
+        } else {
+            a.hi
+        }
+    }
+    let b_lo = if b.lo < IV_MIN {
+        IV_MIN
+    } else {
+        if b.lo > IV_MAX {
+            IV_MAX
+        } else {
+            b.lo
+        }
+    }
+    let b_hi = if b.hi < IV_MIN {
+        IV_MIN
+    } else {
+        if b.hi > IV_MAX {
+            IV_MAX
+        } else {
+            b.hi
+        }
+    }
+    let diff_lo = a_lo - b_hi
+    let diff_hi = a_hi - b_lo
+    iv_new(diff_lo, diff_hi)
+}
+
+@no_trap
+pub fn iv_neg(a: Interval) -> Interval ! {} {
+    if iv_is_empty(a) {
+        return iv_bottom()
+    }
+    let a_lo = if a.lo < IV_MIN {
+        IV_MIN
+    } else {
+        if a.lo > IV_MAX {
+            IV_MAX
+        } else {
+            a.lo
+        }
+    }
+    let a_hi = if a.hi < IV_MIN {
+        IV_MIN
+    } else {
+        if a.hi > IV_MAX {
+            IV_MAX
+        } else {
+            a.hi
+        }
+    }
+    let neg_lo = 0 - a_hi
+    let neg_hi = 0 - a_lo
+    iv_new(neg_lo, neg_hi)
+}
+
+@no_trap
+pub fn iv_mul(a: Interval, b: Interval) -> Interval ! {} {
+    if iv_is_empty(a) || iv_is_empty(b) {
+        return iv_bottom()
+    }
+    let a_lo = if a.lo < IV_MIN {
+        IV_MIN
+    } else {
+        if a.lo > IV_MAX {
+            IV_MAX
+        } else {
+            a.lo
+        }
+    }
+    let a_hi = if a.hi < IV_MIN {
+        IV_MIN
+    } else {
+        if a.hi > IV_MAX {
+            IV_MAX
+        } else {
+            a.hi
+        }
+    }
+    let b_lo = if b.lo < IV_MIN {
+        IV_MIN
+    } else {
+        if b.lo > IV_MAX {
+            IV_MAX
+        } else {
+            b.lo
+        }
+    }
+    let b_hi = if b.hi < IV_MIN {
+        IV_MIN
+    } else {
+        if b.hi > IV_MAX {
+            IV_MAX
+        } else {
+            b.hi
+        }
+    }
+    let p1 = a_lo * b_lo
+    let p2 = a_lo * b_hi
+    let p3 = a_hi * b_lo
+    let p4 = a_hi * b_hi
+    let lo = iv_min_i64(iv_min_i64(p1, p2), iv_min_i64(p3, p4))
+    let hi = iv_max_i64(iv_max_i64(p1, p2), iv_max_i64(p3, p4))
+    iv_new(lo, hi)
+}
+
+@no_trap
+pub fn iv_refine_lt(a: Interval, bound: I64) -> Interval ! {} {
+    let b = if bound <= IV_MIN {
+        return iv_bottom()
+    } else {
+        if bound > IV_MAX {
+            IV_MAX
+        } else {
+            bound - 1
+        }
+    }
+    iv_intersect(a, Interval { lo: IV_MIN, hi: b })
+}
+
+@no_trap
+pub fn iv_refine_le(a: Interval, bound: I64) -> Interval ! {} {
+    iv_intersect(a, Interval { lo: IV_MIN, hi: iv_clamp_scalar(bound) })
+}
+
+@no_trap
+pub fn iv_refine_gt(a: Interval, bound: I64) -> Interval ! {} {
+    let b = if bound >= IV_MAX {
+        return iv_bottom()
+    } else {
+        if bound < IV_MIN {
+            IV_MIN
+        } else {
+            bound + 1
+        }
+    }
+    iv_intersect(a, Interval { lo: b, hi: IV_MAX })
+}
+
+@no_trap
+pub fn iv_refine_ge(a: Interval, bound: I64) -> Interval ! {} {
+    iv_intersect(a, Interval { lo: iv_clamp_scalar(bound), hi: IV_MAX })
+}
+
+@no_trap
+pub fn iv_refine_eq(a: Interval, v: I64) -> Interval ! {} {
+    iv_intersect(a, iv_singleton(v))
+}
+
+@no_trap
+pub fn iv_refine_ne(a: Interval, v: I64) -> Interval ! {} {
+    if iv_is_empty(a) {
+        return iv_bottom()
+    }
+    if a.lo == v && a.hi == v {
+        return iv_bottom()
+    }
+    if a.lo == v && v < IV_MAX {
+        return iv_new(v + 1, a.hi)
+    }
+    if a.hi == v && v > IV_MIN {
+        return iv_new(a.lo, v - 1)
+    }
+    a
+}
+
+@no_trap
+pub fn dbm_empty() -> DbmEdge ! {} {
+    DbmEdge { lhs_id: 0, rhs_id: 0, diff_hi: IV_MAX, active: false }
+}
+
+@no_trap
+pub fn dbm_edge(lhs_id: U32, rhs_id: U32, diff_hi: I64) -> DbmEdge ! {} {
+    DbmEdge { lhs_id: lhs_id, rhs_id: rhs_id, diff_hi: iv_clamp_scalar(diff_hi), active: true }
+}
+
+@no_trap
+pub fn dbm_compose(e1: DbmEdge, e2: DbmEdge) -> DbmEdge ! {} {
+    if !e1.active || !e2.active || e1.rhs_id != e2.lhs_id {
+        return dbm_empty()
+    }
+    let d1 = if e1.diff_hi < IV_MIN {
+        IV_MIN
+    } else {
+        if e1.diff_hi > IV_MAX {
+            IV_MAX
+        } else {
+            e1.diff_hi
+        }
+    }
+    let d2 = if e2.diff_hi < IV_MIN {
+        IV_MIN
+    } else {
+        if e2.diff_hi > IV_MAX {
+            IV_MAX
+        } else {
+            e2.diff_hi
+        }
+    }
+    let sum = d1 + d2
+    DbmEdge { lhs_id: e1.lhs_id, rhs_id: e2.rhs_id, diff_hi: iv_clamp_scalar(sum), active: true }
+}
+
+@no_trap
+pub fn dbm_implies_lt(e: DbmEdge, lhs_id: U32, rhs_id: U32) -> Bool ! {} {
+    e.active && e.lhs_id == lhs_id && e.rhs_id == rhs_id && e.diff_hi < 0
+}
+
+@no_trap
+pub fn dbm_implies_le(e: DbmEdge, lhs_id: U32, rhs_id: U32) -> Bool ! {} {
+    e.active && e.lhs_id == lhs_id && e.rhs_id == rhs_id && e.diff_hi <= 0
+}
+
+@no_trap
+pub fn dbm_implies_ne(e: DbmEdge, lhs_id: U32, rhs_id: U32) -> Bool ! {} {
+    dbm_implies_lt(e, lhs_id, rhs_id)
+}

@@ -1,0 +1,87 @@
+use analyzer::ObligationStatus
+
+pub struct SmtQueryPlan {
+    logic: SmtLogic,
+    bv_width: U32,
+    rlimit: U64,
+    timeout_ms: U64,
+    produce_models: Bool,
+}
+
+pub enum SmtLogic {
+    QfBv,
+    QfLia,
+}
+
+pub enum SmtSolverStatus {
+    Unsat,
+    Sat,
+    Unknown,
+    Timeout,
+    Unavailable,
+}
+
+pub const DEFAULT_RLIMIT: U64 = 100000
+
+pub const DEFAULT_TIMEOUT_MS: U64 = 2000
+
+pub const MAX_RLIMIT: U64 = 10000000
+
+pub const MAX_TIMEOUT_MS: U64 = 60000
+
+@no_trap
+pub fn smt_bv_width_valid(width: U32) -> Bool ! {} {
+    width == 8 || width == 16 || width == 32 || width == 64 || width == 128
+}
+
+@no_trap
+pub fn clamp_rlimit(rlimit: U64) -> U64 ! {} {
+    if rlimit == 0 {
+        return DEFAULT_RLIMIT
+    }
+    if rlimit > MAX_RLIMIT {
+        return MAX_RLIMIT
+    }
+    rlimit
+}
+
+@no_trap
+pub fn clamp_timeout_ms(timeout_ms: U64) -> U64 ! {} {
+    if timeout_ms == 0 {
+        return DEFAULT_TIMEOUT_MS
+    }
+    if timeout_ms > MAX_TIMEOUT_MS {
+        return MAX_TIMEOUT_MS
+    }
+    timeout_ms
+}
+
+@no_trap
+pub fn plan_v2_query(logic: SmtLogic, bv_width: U32, rlimit: U64, timeout_ms: U64, produce_models: Bool) -> SmtQueryPlan ! {} {
+    let valid_w = if smt_bv_width_valid(bv_width) {
+        bv_width
+    } else {
+        64
+    }
+    SmtQueryPlan { logic: logic, bv_width: valid_w, rlimit: clamp_rlimit(rlimit), timeout_ms: clamp_timeout_ms(timeout_ms), produce_models: produce_models }
+}
+
+@no_trap
+pub fn map_solver_status(s: SmtSolverStatus) -> ObligationStatus ! {} {
+    match s {
+        SmtSolverStatus::Unsat => ObligationStatus::Proved,
+        SmtSolverStatus::Sat => ObligationStatus::Refuted,
+        SmtSolverStatus::Unknown => ObligationStatus::Unknown,
+        SmtSolverStatus::Timeout => ObligationStatus::Unknown,
+        SmtSolverStatus::Unavailable => ObligationStatus::Unknown,
+    }
+}
+
+@no_trap
+pub fn merge_v1_v2_status(v1: ObligationStatus, v2: ObligationStatus) -> ObligationStatus ! {} {
+    match v1 {
+        ObligationStatus::Proved => ObligationStatus::Proved,
+        ObligationStatus::Refuted => ObligationStatus::Refuted,
+        ObligationStatus::Unknown => v2,
+    }
+}
