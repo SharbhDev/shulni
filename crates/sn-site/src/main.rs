@@ -1,10 +1,22 @@
-use sn_site::cli::{Command, parse_args, usage_text};
+use sn_site::cli::{Command, MAX_CLI_ARGS, parse_args, sanitize_terminal_text, usage_text};
+use sn_site::error::SiteError;
 use sn_site::{build_site, check_site, deploy_site};
 use std::env;
 use std::process::ExitCode;
 
-fn run() -> Result<(), sn_site::error::SiteError> {
-    let args: Vec<String> = env::args().skip(1).collect();
+fn run() -> Result<(), SiteError> {
+    let mut args: Vec<String> = Vec::new();
+    for raw in env::args_os().skip(1) {
+        if args.len() >= MAX_CLI_ARGS {
+            return Err(SiteError::CliUsage(format!(
+                "Too many CLI arguments (max {MAX_CLI_ARGS})."
+            )));
+        }
+        let s = raw
+            .into_string()
+            .map_err(|_| SiteError::CliUsage("CLI arguments must be valid UTF-8.".to_owned()))?;
+        args.push(s);
+    }
     match parse_args(&args)? {
         Command::Help => {
             println!("{}", usage_text());
@@ -56,7 +68,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("ERROR: {err}");
+            eprintln!("ERROR: {}", sanitize_terminal_text(&err.to_string()));
             ExitCode::FAILURE
         }
     }
