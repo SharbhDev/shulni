@@ -3,6 +3,7 @@
 const SECRET_DIAGNOSTIC_PREFIXES: &[&str] = &[
     "SRX-PQC-SK1:",
     "SRX-PQC-WRAP1:",
+    "SRX-SECRET:",
     "AKIA",
     "ASIA",
     "ghp_",
@@ -20,9 +21,11 @@ const SECRET_DIAGNOSTIC_PREFIXES: &[&str] = &[
     "sk_live_",
     "rk_live_",
     "-----BEGIN ",
+    "Bearer ",
 ];
 
-/// Rejects text containing any `K-INV-12` secret prefix (including invisible-char splits).
+/// Rejects text containing any `K-INV-12` secret prefix (including escape-split and
+/// invisible-char-split sequences).
 pub fn check_no_secret_patterns(text: &str) -> Result<(), String> {
     for prefix in SECRET_DIAGNOSTIC_PREFIXES {
         if text.contains(prefix) {
@@ -31,11 +34,11 @@ pub fn check_no_secret_patterns(text: &str) -> Result<(), String> {
             ));
         }
     }
-    if text.chars().any(crate::is_disallowed_invisible) {
-        let stripped: String = text
-            .chars()
-            .filter(|&c| !crate::is_disallowed_invisible(c))
-            .collect();
+    if text
+        .chars()
+        .any(|c| (c.is_control() && !matches!(c, '\n' | '\t')) || crate::is_disallowed_invisible(c))
+    {
+        let stripped = strip_terminal_escapes(text);
         for prefix in SECRET_DIAGNOSTIC_PREFIXES {
             if stripped.contains(prefix) {
                 return Err(format!(
@@ -251,5 +254,29 @@ mod tests {
         assert!(!out.contains("secretA"));
         assert!(!out.contains("secretB"));
         assert!(out.contains("[REDACTED:K-INV-12]"));
+    }
+
+    #[test]
+    fn check_no_secret_patterns_rejects_escape_split_srx_secret_and_bearer() {
+        for sample in [
+            "SRX-PQC-\x1b[31mSK1:ansi_split",
+            "SRX-PQC-\u{009B}31mSK1:c1_split",
+            "SRX-PQC-\rSK1:cr_split",
+            "SRX-SEC\x1b]0;t\x07RET:osc_split",
+            "Authorization: Bea\x1b[31mrer reg_bearer_tok",
+        ] {
+            assert!(
+                check_no_secret_patterns(sample).is_err(),
+                "expected rejection for {sample:?}"
+            );
+        }
+
+        let out = sanitize_error_output(
+            "err SRX-SECRET:reg_secret_val hdr=Bearer reg_bearer_val",
+            4096,
+        );
+        assert!(!out.contains("reg_secret_val"));
+        assert!(!out.contains("reg_bearer_val"));
+        assert_eq!(out, "err [REDACTED:K-INV-12] hdr=[REDACTED:K-INV-12]");
     }
 }

@@ -741,6 +741,22 @@ fn sn_reg_binary_blocks_escape_split_secrets_arg_overflow_and_non_utf8() -> Resu
     assert!(!stderr.contains('\r'));
     assert!(!stderr.contains("split_canary_999"));
 
+    let split_c1 = "SRX-SEC\u{009B}31mRET:reg_c1_secret Bea\x1b[31mrer reg_bearer_canary";
+    let bad_c1 = Command::new(bin)
+        .arg(split_c1)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!bad_c1.status.success());
+    let stderr_c1 = String::from_utf8_lossy(&bad_c1.stderr);
+    assert!(
+        stderr_c1.contains("[REDACTED:K-INV-12]"),
+        "expected redacted tag in {stderr_c1:?}"
+    );
+    assert!(!stderr_c1.contains('\x1b'));
+    assert!(!stderr_c1.contains('\u{009B}'));
+    assert!(!stderr_c1.contains("reg_c1_secret"));
+    assert!(!stderr_c1.contains("reg_bearer_canary"));
+
     let many: Vec<String> = (0..65).map(|i| format!("arg{i}")).collect();
     let too_many = Command::new(bin)
         .args(&many)
