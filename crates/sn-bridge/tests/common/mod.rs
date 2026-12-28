@@ -292,13 +292,25 @@ pub fn detect_c_std() -> Result<&'static str, String> {
         Ok(v) => match v.trim() {
             "" | "c11" => Ok("c11"),
             "c23" => Ok("c23"),
+            "c++23" | "cpp23" => Ok("c++23"),
             other => Err(format!(
-                "Invalid SRX_SN_C_STD='{other}'; expected 'c11' or 'c23'."
+                "Invalid SRX_SN_C_STD='{other}'; expected 'c11', 'c23', or 'c++23'."
             )),
         },
         Err(std::env::VarError::NotPresent) => Ok("c11"),
         Err(std::env::VarError::NotUnicode(_)) => Err("Invalid non-UTF-8 SRX_SN_C_STD.".to_owned()),
     }
+}
+
+#[allow(dead_code)]
+fn is_link_input(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("o" | "obj" | "a" | "lib" | "so" | "dylib")
+    )
 }
 
 #[allow(dead_code)]
@@ -314,12 +326,17 @@ pub fn detect_c11_cc() -> Option<(String, CcDriver, &'static str)> {
         }
         return Some((bin, driver, c_std));
     }
-    if cfg!(target_env = "msvc") && Command::new("cl").output().is_ok() && c_std == "c11" {
+    if cfg!(target_env = "msvc") && Command::new("cl").output().is_ok() && c_std != "c23" {
         return Some(("cl".to_owned(), CcDriver::MsvcCl, c_std));
     }
-    for cand in ["clang", "gcc", "cc"] {
+    let candidates: &[&str] = if c_std == "c++23" {
+        &["clang++", "c++", "g++", "clang", "gcc", "cc"]
+    } else {
+        &["clang", "gcc", "cc"]
+    };
+    for cand in candidates {
         if Command::new(cand).arg("--version").output().is_ok() {
-            return Some((cand.to_owned(), CcDriver::GnuClang, c_std));
+            return Some(((*cand).to_owned(), CcDriver::GnuClang, c_std));
         }
     }
     None
@@ -337,6 +354,7 @@ pub fn build_local_cc_cmd(
     ubsan: bool,
 ) -> Command {
     let mut cmd = Command::new(cc);
+    let is_cpp23 = c_std == "c++23";
     match driver {
         CcDriver::GnuClang => {
             cmd.args([
@@ -346,6 +364,9 @@ pub fn build_local_cc_cmd(
                 "-Wextra".to_owned(),
                 "-Werror".to_owned(),
             ]);
+            if is_cpp23 {
+                cmd.args(["-fno-exceptions", "-fno-rtti"]);
+            }
             if ubsan && cfg!(unix) {
                 cmd.arg("-fsanitize=undefined");
             }
@@ -353,21 +374,41 @@ pub fn build_local_cc_cmd(
                 cmd.arg("-c");
             }
             cmd.arg("-I").arg(include_dir);
+            let mut in_cpp_mode = false;
             for s in sources {
-                cmd.arg(s);
+                if is_cpp23 && !is_link_input(s) {
+                    if !in_cpp_mode {
+                        cmd.args(["-x", "c++"]);
+                        in_cpp_mode = true;
+                    }
+                    cmd.arg(s);
+                } else {
+                    if in_cpp_mode {
+                        cmd.args(["-x", "none"]);
+                        in_cpp_mode = false;
+                    }
+                    cmd.arg(s);
+                }
             }
             cmd.arg("-o").arg(out);
         }
         CcDriver::ClangCl => {
-            cmd.args([
-                "/nologo".to_owned(),
-                format!("/clang:-std={c_std}"),
-                "/clang:-pedantic-errors".to_owned(),
-                "/W4".to_owned(),
-                "/WX".to_owned(),
-                "/fp:strict".to_owned(),
-                "/MT".to_owned(),
-            ]);
+            cmd.arg("/nologo");
+            if is_cpp23 {
+                cmd.args([
+                    "/TP",
+                    "/clang:-std=c++23",
+                    "/clang:-pedantic-errors",
+                    "/clang:-fno-exceptions",
+                    "/clang:-fno-rtti",
+                ]);
+            } else {
+                cmd.args([
+                    format!("/clang:-std={c_std}"),
+                    "/clang:-pedantic-errors".to_owned(),
+                ]);
+            }
+            cmd.args(["/W4", "/WX", "/fp:strict", "/MT"]);
             if compile_only {
                 cmd.arg("/c");
                 cmd.arg(format!("/I{}", include_dir.display()));
@@ -384,7 +425,21 @@ pub fn build_local_cc_cmd(
             }
         }
         CcDriver::MsvcCl => {
-            cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-"]);
+            if is_cpp23 {
+                cmd.args([
+                    "/nologo",
+                    "/TP",
+                    "/std:c++23preview",
+                    "/EHs-c-",
+                    "/GR-",
+                    "/W4",
+                    "/WX",
+                    "/permissive-",
+                    "/D_HAS_EXCEPTIONS=0",
+                ]);
+            } else {
+                cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-"]);
+            }
             if compile_only {
                 cmd.arg("/c");
                 cmd.arg(format!("/I{}", include_dir.display()));

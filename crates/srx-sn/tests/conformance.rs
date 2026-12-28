@@ -142,7 +142,7 @@ pub fn step(x: U32) -> U32 ! {Timer} {
             .header_source
             .contains("#define SRX_ABI_VERSION 1u")
     );
-    assert!(artifacts.header_source.contains("_Static_assert"));
+    assert!(artifacts.header_source.contains("SRX_STATIC_ASSERT"));
 
     let dir = temp_dir("c11");
     let out_dir = dir.join("out");
@@ -1228,10 +1228,16 @@ int main(void) {
 #include <stdint.h>
 #include <stdio.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 int sn_trap_read_and_clear_boot_record(
     uint32_t watchdog_reason,
     uint32_t *out_fault_kind_word,
     uint32_t *out_site_id);
+#ifdef __cplusplus
+}
+#endif
 
 static uint64_t g_queue[16];
 static size_t g_head = 0u;
@@ -4233,7 +4239,7 @@ pub fn loop_yield(rounds: U32) -> U64 ! {Timer} {
             .contains("typedef struct Frame_child_large")
     );
     assert!(artifacts.c_source.contains(&format!(
-        "_Static_assert(sizeof(Frame_child_large_t) == {}u,",
+        "SRX_STATIC_ASSERT(sizeof(Frame_child_large_t) == {}u,",
         large_bytes
     )));
     assert!(artifacts.c_source.contains("srx_slice_t"));
@@ -4738,8 +4744,10 @@ pub fn run_yielding_interface(w: U64, h: U64, r: U64) -> U64 ! {Timer} {
             || artifacts.header_source.contains("srx_Measurable_t")
     );
     assert!(
-        artifacts.c_source.contains("_Static_assert(sizeof(")
-            || artifacts.header_source.contains("_Static_assert(sizeof(")
+        artifacts.c_source.contains("SRX_STATIC_ASSERT(sizeof(")
+            || artifacts
+                .header_source
+                .contains("SRX_STATIC_ASSERT(sizeof(")
     );
     assert!(
         !artifacts.c_source.contains("(*"),
@@ -6360,9 +6368,9 @@ pub fn mcu_smoke() -> U32 ! {} {
             r#"
 #include "sn_base.h"
 #include <stdint.h>
-_Static_assert(sizeof(srx_slice__ArenaSlice_t) == 16u, "ArenaSlice must be 16 B");
-_Static_assert(sizeof(srx_crypto__PqcSuiteMeta_t) == 24u, "PqcSuiteMeta must be 24 B");
-_Static_assert(sizeof(srx_crypto__PqcEnvelopeHeader_t) == 24u, "PqcEnvelopeHeader must be 24 B");
+SRX_STATIC_ASSERT(sizeof(srx_slice__ArenaSlice_t) == 16u, "ArenaSlice must be 16 B");
+SRX_STATIC_ASSERT(sizeof(srx_crypto__PqcSuiteMeta_t) == 24u, "PqcSuiteMeta must be 24 B");
+SRX_STATIC_ASSERT(sizeof(srx_crypto__PqcEnvelopeHeader_t) == 24u, "PqcEnvelopeHeader must be 24 B");
 int main(void) {
     return sn_sn_base_self_test() == 0u ? 0 : 1;
 }
@@ -6374,8 +6382,8 @@ int main(void) {
             r#"
 #include "sn_sys.h"
 #include <stdint.h>
-_Static_assert(sizeof(srx_spsc__SpscRing16_t) > 0u, "SpscRing16 must be sized");
-_Static_assert(sizeof(srx_reactor__CoreReactor16_t) > 0u, "CoreReactor16 must be sized");
+SRX_STATIC_ASSERT(sizeof(srx_spsc__SpscRing16_t) > 0u, "SpscRing16 must be sized");
+SRX_STATIC_ASSERT(sizeof(srx_reactor__CoreReactor16_t) > 0u, "CoreReactor16 must be sized");
 int main(void) {
     return sn_sn_sys_parity_suite() == 0u ? 0 : 1;
 }
@@ -8524,8 +8532,10 @@ fn phase_d_rp2350_trap_shim_host_mock_compile_and_exec() -> Result<(), String> {
     fs::write(
         &driver,
         "#include <stdint.h>\n\
+         #ifdef __cplusplus\nextern \"C\" {\n#endif\n\
          void sn_platform_trap(uint32_t fault_kind_word, uint32_t site_id);\n\
          int sn_trap_read_and_clear_boot_record(uint32_t watchdog_reason, uint32_t *out_fw, uint32_t *out_sid);\n\
+         #ifdef __cplusplus\n}\n#endif\n\
          int main(void) {\n\
              uint32_t fw = 0u, sid = 0u;\n\
              sn_platform_trap(0x00112204u, 0x00AABB01u);\n\
@@ -9790,7 +9800,7 @@ fn non_ascii_string_literal_keeps_utf8_bytes() -> Result<(), String> {
     let module = check_source("utf8.sn", &once).map_err(|e| format!("{e:?}"))?;
     let artifacts = emit_c11(&module, "utf8").map_err(|e| format!("{e:?}"))?;
     assert!(
-        artifacts.c_source.contains("(srx_slice_t){0u, 0u, 8u, 0u}"),
+        artifacts.c_source.contains("SRX_SLICE_LIT(8u)"),
         "C11 slice length must be the UTF-8 byte length 8"
     );
     Ok(())
@@ -10183,13 +10193,26 @@ pub fn run_kw(x: U32) -> U32 ! {} {
     )
     .map_err(|e| e.to_string())?;
     let base_tc = C11Toolchain::detect().inner;
+    let c_cc_bin = if base_tc.driver == srx_sn::cc_driver::CcDriver::GnuClang
+        && base_tc.bin.to_ascii_lowercase().ends_with("++")
+    {
+        if base_tc.bin.contains("clang") && srx_sn::cc_driver::find_in_path("clang").is_some() {
+            "clang".to_owned()
+        } else if base_tc.bin.contains("g++") && srx_sn::cc_driver::find_in_path("gcc").is_some() {
+            "gcc".to_owned()
+        } else if srx_sn::cc_driver::find_in_path("cc").is_some() {
+            "cc".to_owned()
+        } else {
+            base_tc.bin.clone()
+        }
+    } else {
+        base_tc.bin.clone()
+    };
     let c_file = out_dir.join("kw_cuj1.c");
 
     // Always verify under C11.
-    let tc11 = srx_sn::cc_driver::CcToolchain::from_parts(
-        base_tc.bin.clone(),
-        srx_sn::cc_driver::CStd::C11,
-    )?;
+    let tc11 =
+        srx_sn::cc_driver::CcToolchain::from_parts(c_cc_bin.clone(), srx_sn::cc_driver::CStd::C11)?;
     let bin11 = out_dir.join(format!("kw11{}", tc11.exe_suffix()));
     let out11 = tc11
         .build_command(
@@ -10219,7 +10242,7 @@ pub fn run_kw(x: U32) -> U32 ! {} {
         let probe_o = out_dir.join(format!("probe23.{}", base_tc.obj_ext()));
         fs::write(&probe_c, "int sn_c23_probe(void) { return 0; }\n").map_err(|e| e.to_string())?;
         let tc23 = srx_sn::cc_driver::CcToolchain::from_parts(
-            base_tc.bin.clone(),
+            c_cc_bin.clone(),
             srx_sn::cc_driver::CStd::C23,
         )?;
         let probe_ok = tc23
@@ -10259,6 +10282,196 @@ pub fn run_kw(x: U32) -> U32 ! {} {
             );
         }
     }
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn cuj1_cpp23_polyglot_keyword_and_extern_c_linkage() -> Result<(), String> {
+    // 1. Public ABI boundaries must reject ISO C++23 keywords with DIAG_C11_IDENT_KEYWORD.
+    for (label, bad_src) in [
+        ("extern_class", "extern fn class(x: U32) -> U32 ! {}\n"),
+        (
+            "pub_struct_template",
+            "pub struct Bad { template: U32 }\npub fn f(b: Bad) -> U32 ! {} { b.template }\n",
+        ),
+        (
+            "pub_enum_namespace",
+            "pub enum Bad { namespace(U32), Empty }\npub fn f() -> U32 ! {} { 0 }\n",
+        ),
+    ] {
+        let mod_ir = check_source("bad_cpp23.sn", bad_src)
+            .map_err(|e| format!("check {label} should pass frontend: {e:?}"))?;
+        let errs = srx_sn::c11::emit_c11(&mod_ir, "bad_cpp23")
+            .err()
+            .ok_or_else(|| format!("{label} unexpectedly passed emit_c11"))?;
+        assert!(
+            errs.iter()
+                .any(|d| d.code == srx_sn::catalog::DIAG_C11_IDENT_KEYWORD),
+            "{label} expected DIAG_C11_IDENT_KEYWORD, got: {errs:?}"
+        );
+    }
+
+    // 2. Private structs/enums/locals named after C++23 keywords emit cleanly and link under C11, C23, and C++23.
+    let src = "\
+extern fn host_add_one(v: U32) -> U32 ! {}
+
+struct CppKwStruct {
+    class: U32,
+    template: U32,
+    requires: U32,
+    new: U32,
+    delete: U32,
+    operator: U32,
+    namespace: U32,
+    this: U32,
+}
+
+enum CppKwEnum {
+    class(U32),
+    template(U32),
+    Empty,
+}
+
+pub fn run_cpp_kw(x: U32) -> U32 ! {} {
+    let class: U32 = host_add_one(x)
+    let template: U32 = class + 1
+    let requires: U32 = template + 1
+    let new: U32 = requires + 1
+    let delete: U32 = new + 1
+    let operator: U32 = delete + 1
+    let namespace: U32 = operator + 1
+    let this: U32 = namespace + 1
+    let s = CppKwStruct {
+        class: class,
+        template: template,
+        requires: requires,
+        new: new,
+        delete: delete,
+        operator: operator,
+        namespace: namespace,
+        this: this,
+    }
+    let e = CppKwEnum::class(s.class)
+    let v = match e {
+        CppKwEnum::class(n) => n,
+        CppKwEnum::template(n) => n,
+        CppKwEnum::Empty => 0,
+    }
+    v + s.template + s.requires + s.new + s.delete + s.operator + s.namespace + s.this
+}
+";
+    let module = check_source("cpp_kw.sn", src).map_err(|e| format!("check: {e:?}"))?;
+    let artifacts =
+        srx_sn::c11::emit_c11(&module, "cpp_kw").map_err(|e| format!("emit_c11: {e:?}"))?;
+    assert!(artifacts.header_source.contains("SRX_STATIC_ASSERT("));
+    assert!(artifacts.header_source.contains("extern \"C\" {"));
+    assert!(artifacts.c_source.contains("SRX_ZERO_INIT"));
+
+    let dir = temp_dir("cuj1-cpp23");
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&artifacts, &out_dir, &abi_dir, "cpp_kw")?;
+    let c_file = out_dir.join("cpp_kw.c");
+    let drv = out_dir.join("driver.c");
+    fs::write(
+        &drv,
+        "\
+#include \"cpp_kw.h\"
+uint32_t host_add_one(uint32_t v) { return v + 1u; }
+int main(void) { return sn_run_cpp_kw(0u) == 36u ? 0 : 1; }
+",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let base_tc = C11Toolchain::detect().inner;
+    for (std_sel, cc_override) in [
+        (srx_sn::cc_driver::CStd::C11, None),
+        (srx_sn::cc_driver::CStd::C23, None),
+        (
+            srx_sn::cc_driver::CStd::Cpp23,
+            if cfg!(windows) {
+                Some(base_tc.bin.as_str())
+            } else {
+                srx_sn::cc_driver::find_in_path("clang++")
+                    .map(|_| "clang++")
+                    .or_else(|| srx_sn::cc_driver::find_in_path("g++").map(|_| "g++"))
+            },
+        ),
+    ] {
+        if base_tc.driver == srx_sn::cc_driver::CcDriver::MsvcCl
+            && std_sel == srx_sn::cc_driver::CStd::C23
+        {
+            continue;
+        }
+        let cc_bin = if std_sel != srx_sn::cc_driver::CStd::Cpp23
+            && base_tc.driver == srx_sn::cc_driver::CcDriver::GnuClang
+            && base_tc.bin.to_ascii_lowercase().ends_with("++")
+        {
+            if base_tc.bin.contains("clang") && srx_sn::cc_driver::find_in_path("clang").is_some() {
+                "clang"
+            } else if base_tc.bin.contains("g++")
+                && srx_sn::cc_driver::find_in_path("gcc").is_some()
+            {
+                "gcc"
+            } else {
+                "cc"
+            }
+        } else {
+            cc_override.unwrap_or(base_tc.bin.as_str())
+        };
+        let tc = srx_sn::cc_driver::CcToolchain::from_parts(cc_bin.to_owned(), std_sel)?;
+        if std_sel == srx_sn::cc_driver::CStd::C23 {
+            let probe_c = out_dir.join("probe23_cpp.c");
+            let probe_o = out_dir.join(format!("probe23_cpp.{}", tc.obj_ext()));
+            fs::write(&probe_c, "int sn_c23_p(void) { return 0; }\n").map_err(|e| e.to_string())?;
+            let probe_ok = tc
+                .build_command(
+                    &[],
+                    &[probe_c.as_path()],
+                    &probe_o,
+                    &srx_sn::cc_driver::CompileOpts {
+                        compile_only: true,
+                        ..srx_sn::cc_driver::CompileOpts::default()
+                    },
+                )?
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if !probe_ok {
+                continue;
+            }
+        }
+        let bin = out_dir.join(format!(
+            "cpp_kw_{}{}",
+            std_sel.as_str().replace('+', "p"),
+            tc.exe_suffix()
+        ));
+        let out = tc
+            .build_command(
+                &[abi_dir.as_path()],
+                &[c_file.as_path(), drv.as_path()],
+                &bin,
+                &srx_sn::cc_driver::CompileOpts::default(),
+            )?
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(
+            out.status.success(),
+            "{} kw compile failed:\n{}",
+            std_sel.as_str(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            Command::new(&bin)
+                .output()
+                .map_err(|e| e.to_string())?
+                .status
+                .success(),
+            "{} kw runtime failed",
+            std_sel.as_str()
+        );
+    }
+
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

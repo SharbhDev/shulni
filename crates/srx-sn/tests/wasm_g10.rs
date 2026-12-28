@@ -265,12 +265,14 @@ fn g10_ten_thousand_program_c11_vs_wasm_differential_parity() -> Result<(), Stri
             js_path(&w_dir.join(format!("{crate_name}.wasm")))
         ));
         driver_js.push_str(&calls_js);
+        driver_c.push_str("#ifdef __cplusplus\nextern \"C\" {\n#endif\n");
         for j in 0..FNS_PER_MOD {
             let idx = m * FNS_PER_MOD + j;
             driver_c.push_str(&format!(
                 "extern uint64_t sn_f_{idx}(uint64_t, uint64_t);\n"
             ));
         }
+        driver_c.push_str("#ifdef __cplusplus\n}\n#endif\n");
         driver_c.push_str(&format!("static void run_m_{m}(void) {{\n"));
         driver_c.push_str(&calls_c);
         driver_c.push_str("}\n");

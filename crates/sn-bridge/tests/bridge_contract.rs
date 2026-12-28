@@ -88,8 +88,8 @@ fn all_five_canonical_seams_emit_valid_sn_c11_headers_and_compile_strict_c11() -
         );
 
         assert!(emitted.c11_header.contains("#define SRX_ABI_VERSION 1u"));
-        assert!(emitted.c11_header.contains("_Static_assert(sizeof("));
-        assert!(emitted.c11_header.contains("_Static_assert(offsetof("));
+        assert!(emitted.c11_header.contains("SRX_STATIC_ASSERT(sizeof("));
+        assert!(emitted.c11_header.contains("SRX_STATIC_ASSERT(offsetof("));
         assert!(emitted.rust_host_stub.contains("catch_unwind"));
         assert!(emitted.rust_host_stub.contains("Host {"));
         assert!(emitted.rust_host_stub.contains("pub fn dispatch_"));

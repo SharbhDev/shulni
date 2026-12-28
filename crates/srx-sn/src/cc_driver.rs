@@ -37,24 +37,26 @@ pub enum CcDriver {
     MsvcCl,
 }
 
-/// ISO C standard selector controlled by `SRX_SN_C_STD`.
+/// ISO C/C++ standard selector controlled by `SRX_SN_C_STD`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CStd {
     #[default]
     C11,
     C23,
+    Cpp23,
 }
 
 impl CStd {
-    /// Returns the short standard name (`"c11"` or `"c23"`).
+    /// Returns the short standard name (`"c11"`, `"c23"`, or `"c++23"`).
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::C11 => "c11",
             Self::C23 => "c23",
+            Self::Cpp23 => "c++23",
         }
     }
 
-    /// Parses `SRX_SN_C_STD` strictly (`c11` or `c23`; unset/empty defaults to `c11`).
+    /// Parses `SRX_SN_C_STD` strictly (`c11`, `c23`, or `c++23`/`cpp23`; unset/empty defaults to `c11`).
     pub fn parse(raw: Option<&str>) -> Result<Self, String> {
         let Some(raw) = raw else {
             return Ok(Self::C11);
@@ -70,8 +72,9 @@ impl CStd {
         match raw.trim_matches([' ', '\t']) {
             "" | "c11" => Ok(Self::C11),
             "c23" => Ok(Self::C23),
+            "c++23" | "cpp23" => Ok(Self::Cpp23),
             other => Err(format!(
-                "Invalid SRX_SN_C_STD='{other}'; expected 'c11' or 'c23'."
+                "Invalid SRX_SN_C_STD='{other}'; expected 'c11', 'c23', or 'c++23'."
             )),
         }
     }
@@ -82,7 +85,7 @@ impl CStd {
             Ok(v) => Self::parse(Some(&v)),
             Err(env::VarError::NotPresent) => Ok(Self::C11),
             Err(env::VarError::NotUnicode(_)) => {
-                Err("Invalid non-UTF-8 SRX_SN_C_STD; expected 'c11' or 'c23'.".to_owned())
+                Err("Invalid non-UTF-8 SRX_SN_C_STD; expected 'c11', 'c23', or 'c++23'.".to_owned())
             }
         }
     }
@@ -160,6 +163,16 @@ pub fn detect_driver(bin: &str) -> CcDriver {
     }
 }
 
+fn is_link_input(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("o" | "obj" | "a" | "lib" | "so" | "dylib")
+    )
+}
+
 /// Validates that `driver` supports `c_std`.
 pub fn validate_driver_std(driver: CcDriver, c_std: CStd) -> Result<(), String> {
     if driver == CcDriver::MsvcCl && c_std == CStd::C23 {
@@ -223,10 +236,11 @@ impl CcToolchain {
                 return Err("Invalid non-UTF-8 SRX_SN_CC.".to_owned());
             }
         }
-        let candidates: &[&str] = if cfg!(windows) {
-            &["cl.exe", "clang-cl.exe", "clang", "gcc"]
-        } else {
-            &["clang", "cc", "gcc"]
+        let candidates: &[&str] = match (cfg!(windows), c_std) {
+            (true, CStd::Cpp23) => &["cl.exe", "clang-cl.exe", "clang++", "g++"],
+            (true, _) => &["cl.exe", "clang-cl.exe", "clang", "gcc"],
+            (false, CStd::Cpp23) => &["clang++", "c++", "g++", "clang", "cc", "gcc"],
+            (false, _) => &["clang", "cc", "gcc"],
         };
         for cand in candidates {
             let probe = if matches!(detect_driver(cand), CcDriver::MsvcCl | CcDriver::ClangCl) {
@@ -318,6 +332,9 @@ impl CcToolchain {
                     "-Werror".to_owned(),
                     "-ffp-contract=off".to_owned(),
                 ]);
+                if self.c_std == CStd::Cpp23 {
+                    cmd.args(["-fno-exceptions", "-fno-rtti"]);
+                }
                 if !opts.opt.is_empty() {
                     let mapped = match opts.opt {
                         "/O2" => "-O2",
@@ -368,21 +385,41 @@ impl CcToolchain {
                 if opts.compile_only {
                     cmd.arg("-c");
                 }
+                let mut in_cpp_mode = false;
                 for src in sources {
-                    cmd.arg(src);
+                    if self.c_std == CStd::Cpp23 && !is_link_input(src) {
+                        if !in_cpp_mode {
+                            cmd.args(["-x", "c++"]);
+                            in_cpp_mode = true;
+                        }
+                        cmd.arg(src);
+                    } else {
+                        if in_cpp_mode {
+                            cmd.args(["-x", "none"]);
+                            in_cpp_mode = false;
+                        }
+                        cmd.arg(src);
+                    }
                 }
                 cmd.arg("-o").arg(output);
             }
             CcDriver::ClangCl => {
-                cmd.args([
-                    "/nologo".to_owned(),
-                    format!("/clang:-std={}", self.c_std.as_str()),
-                    "/clang:-pedantic-errors".to_owned(),
-                    "/W4".to_owned(),
-                    "/WX".to_owned(),
-                    "/fp:strict".to_owned(),
-                    "/D_CRT_SECURE_NO_WARNINGS".to_owned(),
-                ]);
+                cmd.arg("/nologo");
+                if self.c_std == CStd::Cpp23 {
+                    cmd.args([
+                        "/TP",
+                        "/clang:-std=c++23",
+                        "/clang:-pedantic-errors",
+                        "/clang:-fno-exceptions",
+                        "/clang:-fno-rtti",
+                    ]);
+                } else {
+                    cmd.args([
+                        format!("/clang:-std={}", self.c_std.as_str()),
+                        "/clang:-pedantic-errors".to_owned(),
+                    ]);
+                }
+                cmd.args(["/W4", "/WX", "/fp:strict", "/D_CRT_SECURE_NO_WARNINGS"]);
                 if !opts.opt.is_empty() {
                     let mapped = match opts.opt {
                         "-O2" => "/O2",
@@ -437,15 +474,31 @@ impl CcToolchain {
                 }
             }
             CcDriver::MsvcCl => {
-                cmd.args([
-                    "/nologo",
-                    "/std:c11",
-                    "/W4",
-                    "/WX",
-                    "/permissive-",
-                    "/fp:strict",
-                    "/D_CRT_SECURE_NO_WARNINGS",
-                ]);
+                if self.c_std == CStd::Cpp23 {
+                    cmd.args([
+                        "/nologo",
+                        "/TP",
+                        "/std:c++23preview",
+                        "/EHs-c-",
+                        "/GR-",
+                        "/W4",
+                        "/WX",
+                        "/permissive-",
+                        "/fp:strict",
+                        "/D_CRT_SECURE_NO_WARNINGS",
+                        "/D_HAS_EXCEPTIONS=0",
+                    ]);
+                } else {
+                    cmd.args([
+                        "/nologo",
+                        "/std:c11",
+                        "/W4",
+                        "/WX",
+                        "/permissive-",
+                        "/fp:strict",
+                        "/D_CRT_SECURE_NO_WARNINGS",
+                    ]);
+                }
                 if !opts.opt.is_empty() {
                     let mapped = match opts.opt {
                         "-O2" => "/O2",
@@ -464,6 +517,9 @@ impl CcToolchain {
                     cmd.arg(format!("/D{def}"));
                 }
                 for flag in opts.extra_flags {
+                    if self.c_std == CStd::Cpp23 && *flag == "/experimental:c11atomics" {
+                        continue;
+                    }
                     cmd.arg(flag);
                 }
                 for inc in include_dirs {
@@ -511,12 +567,65 @@ mod tests {
         assert_eq!(CStd::parse(Some(""))?, CStd::C11);
         assert_eq!(CStd::parse(Some("c11"))?, CStd::C11);
         assert_eq!(CStd::parse(Some("c23"))?, CStd::C23);
+        assert_eq!(CStd::parse(Some("c++23"))?, CStd::Cpp23);
+        assert_eq!(CStd::parse(Some("cpp23"))?, CStd::Cpp23);
         assert!(CStd::parse(Some("gnu23")).is_err());
 
         assert!(CcToolchain::from_parts("cl.exe", CStd::C11).is_ok());
         assert!(CcToolchain::from_parts("cl.exe", CStd::C23).is_err());
+        assert!(CcToolchain::from_parts("cl.exe", CStd::Cpp23).is_ok());
         assert!(CcToolchain::from_parts("clang-cl.exe", CStd::C23).is_ok());
+        assert!(CcToolchain::from_parts("clang-cl.exe", CStd::Cpp23).is_ok());
         assert!(CcToolchain::from_parts("gcc-14", CStd::C23).is_ok());
+        assert!(CcToolchain::from_parts("g++-14", CStd::Cpp23).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn build_command_emits_expected_cpp23_driver_flags() -> Result<(), String> {
+        let inc = Path::new("abi");
+        let src = Path::new("mod.c");
+        let obj = Path::new("helper.o");
+        let out = Path::new("mod.exe");
+
+        let gnu = CcToolchain::from_parts("clang++", CStd::Cpp23)?;
+        let cmd_gnu = gnu.build_command(&[inc], &[src, obj], out, &CompileOpts::default())?;
+        let args_gnu: Vec<_> = cmd_gnu
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args_gnu.contains(&"-std=c++23".to_owned()));
+        assert!(args_gnu.contains(&"-fno-exceptions".to_owned()));
+        assert!(args_gnu.contains(&"-fno-rtti".to_owned()));
+        assert_eq!(args_gnu.iter().filter(|a| *a == "-x").count(), 2);
+
+        let ccl = CcToolchain::from_parts("clang-cl.exe", CStd::Cpp23)?;
+        let cmd_ccl = ccl.build_command(&[inc], &[src], out, &CompileOpts::default())?;
+        let args_ccl: Vec<_> = cmd_ccl
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args_ccl.contains(&"/TP".to_owned()));
+        assert!(args_ccl.contains(&"/clang:-std=c++23".to_owned()));
+        assert!(args_ccl.contains(&"/clang:-fno-exceptions".to_owned()));
+        assert!(args_ccl.contains(&"/clang:-fno-rtti".to_owned()));
+
+        let msvc = CcToolchain::from_parts("cl.exe", CStd::Cpp23)?;
+        let opts = CompileOpts {
+            extra_flags: &["/experimental:c11atomics"],
+            ..CompileOpts::default()
+        };
+        let cmd_msvc = msvc.build_command(&[inc], &[src], out, &opts)?;
+        let args_msvc: Vec<_> = cmd_msvc
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args_msvc.contains(&"/TP".to_owned()));
+        assert!(args_msvc.contains(&"/std:c++23preview".to_owned()));
+        assert!(args_msvc.contains(&"/EHs-c-".to_owned()));
+        assert!(args_msvc.contains(&"/GR-".to_owned()));
+        assert!(args_msvc.contains(&"/D_HAS_EXCEPTIONS=0".to_owned()));
+        assert!(!args_msvc.contains(&"/experimental:c11atomics".to_owned()));
         Ok(())
     }
 
