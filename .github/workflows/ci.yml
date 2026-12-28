@@ -109,7 +109,7 @@ jobs:
           cargo test --release -p srx-sn --test conformance ten_thousand_loc -- --test-threads=1
 
   c23-check:
-    name: Non-blocking ISO C23 conformance (Phase 0)
+    name: Non-blocking ISO C23 and C++23 conformance (ADR-0011)
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
@@ -122,8 +122,8 @@ jobs:
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - name: Install gcc-14 for ISO C23 checks
-        run: sudo apt-get update && sudo apt-get install -y gcc-14
+      - name: Install gcc-14 and g++-14 for ISO C23/C++23 checks
+        run: sudo apt-get update && sudo apt-get install -y gcc-14 g++-14
 
       - name: Run Clang strict ISO C23 conformance
         env:
@@ -135,6 +135,41 @@ jobs:
         env:
           SRX_SN_CC: gcc-14
           SRX_SN_C_STD: c23
+        run: cargo test --release -p srx-sn --test conformance -- --skip ten_thousand_loc
+
+      - name: Run Clang++ strict ISO C++23 conformance
+        env:
+          SRX_SN_CC: clang++
+          SRX_SN_C_STD: c++23
+        run: cargo test --release -p srx-sn --test conformance -- --skip ten_thousand_loc
+
+      - name: Run G++ 14 strict ISO C++23 conformance
+        env:
+          SRX_SN_CC: g++-14
+          SRX_SN_C_STD: c++23
+        run: cargo test --release -p srx-sn --test conformance -- --skip ten_thousand_loc
+
+  cpp23-msvc-check:
+    name: Non-blocking Windows MSVC C++23 conformance (ADR-0011)
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Configure MSVC developer command prompt
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Run MSVC /std:c++23preview conformance
+        env:
+          SRX_SN_CC: cl.exe
+          SRX_SN_C_STD: c++23
         run: cargo test --release -p srx-sn --test conformance -- --skip ten_thousand_loc
 
   bootstrap-3os-parity:
