@@ -1238,25 +1238,119 @@ impl LspServer {
                 reply_ok(id, res)
             }
             "textDocument/typeDefinition" => {
-                let scope = self.workspace_scope();
                 let res = match (extract_uri(params), extract_pos(params)) {
-                    (Some(u), Some((line, col))) => self
-                        .docs
-                        .get(u)
-                        .map(|d| analysis::type_definition_in_scope_json(d, scope, line, col))
-                        .unwrap_or(Json::Null),
+                    (Some(u), Some((line, col))) => {
+                        let doc_info = self
+                            .docs
+                            .get(u)
+                            .map(|d| (d.path.clone(), d.version.max(0) as u64));
+                        let worker_res = match (doc_info, self.worker.as_mut()) {
+                            (Some((path, ver)), Some(worker)) => {
+                                if worker.is_degraded() {
+                                    Some(Json::Null)
+                                } else {
+                                    match worker.lsp_query(
+                                        "type_def",
+                                        &path,
+                                        line as u32,
+                                        col as u32,
+                                        Some(ver),
+                                    ) {
+                                        Ok(_) if worker.is_degraded() => Some(Json::Null),
+                                        Ok(resp)
+                                            if resp.get("ok").and_then(Json::as_bool)
+                                                == Some(true) =>
+                                        {
+                                            resp.get("payload")
+                                                .and_then(|p| p.get("location"))
+                                                .and_then(|loc| worker_location_to_lsp(u, loc))
+                                        }
+                                        _ => None,
+                                    }
+                                }
+                            }
+                            _ => None,
+                        };
+                        match worker_res {
+                            Some(val) => val,
+                            None => {
+                                let scope = self.workspace_scope();
+                                self.docs
+                                    .get(u)
+                                    .map(|d| {
+                                        analysis::type_definition_in_scope_json(d, scope, line, col)
+                                    })
+                                    .unwrap_or(Json::Null)
+                            }
+                        }
+                    }
                     _ => Json::Null,
                 };
                 reply_ok(id, res)
             }
             "textDocument/implementation" => {
-                let scope = self.workspace_scope();
                 let res = match (extract_uri(params), extract_pos(params)) {
-                    (Some(u), Some((line, col))) => self
-                        .docs
-                        .get(u)
-                        .map(|d| analysis::implementation_in_scope_json(d, scope, line, col))
-                        .unwrap_or_else(|| Json::Array(Vec::new())),
+                    (Some(u), Some((line, col))) => {
+                        let doc_info = self
+                            .docs
+                            .get(u)
+                            .map(|d| (d.path.clone(), d.version.max(0) as u64));
+                        let worker_res = match (doc_info, self.worker.as_mut()) {
+                            (Some((path, ver)), Some(worker)) => {
+                                if worker.is_degraded() {
+                                    Some(Json::Array(Vec::new()))
+                                } else {
+                                    match worker.lsp_query(
+                                        "impl",
+                                        &path,
+                                        line as u32,
+                                        col as u32,
+                                        Some(ver),
+                                    ) {
+                                        Ok(_) if worker.is_degraded() => {
+                                            Some(Json::Array(Vec::new()))
+                                        }
+                                        Ok(resp)
+                                            if resp.get("ok").and_then(Json::as_bool)
+                                                == Some(true) =>
+                                        {
+                                            let locs: Vec<Json> = resp
+                                                .get("payload")
+                                                .and_then(|p| p.get("implementations"))
+                                                .and_then(Json::as_array)
+                                                .map(|arr| {
+                                                    arr.iter()
+                                                        .filter_map(|e| {
+                                                            worker_location_to_lsp(u, e)
+                                                        })
+                                                        .collect()
+                                                })
+                                                .unwrap_or_default();
+                                            if locs.is_empty() {
+                                                None
+                                            } else {
+                                                Some(Json::Array(locs))
+                                            }
+                                        }
+                                        _ => None,
+                                    }
+                                }
+                            }
+                            _ => None,
+                        };
+                        match worker_res {
+                            Some(val) => val,
+                            None => {
+                                let scope = self.workspace_scope();
+                                self.docs
+                                    .get(u)
+                                    .map(|d| {
+                                        analysis::implementation_in_scope_json(d, scope, line, col)
+                                    })
+                                    .unwrap_or_else(|| Json::Array(Vec::new()))
+                            }
+                        }
+                    }
                     _ => Json::Array(Vec::new()),
                 };
                 reply_ok(id, res)
@@ -1353,20 +1447,29 @@ impl LspServer {
                 let prev_id = params
                     .and_then(|p| p.get("previousResultId"))
                     .and_then(Json::as_str);
-                let res = match extract_uri(params).and_then(|u| self.docs.get(u).map(|d| (u, d))) {
-                    Some((u, doc)) => {
-                        let result_id = self.diagnostic_result_id(u, doc);
+                let doc_snap = extract_uri(params).and_then(|u| {
+                    self.docs.get(u).map(|d| {
+                        let result_id = self.diagnostic_result_id(u, d);
+                        (
+                            u.to_owned(),
+                            d.path.clone(),
+                            d.version.max(0) as u64,
+                            result_id,
+                        )
+                    })
+                });
+                let res = match doc_snap {
+                    Some((u, path, ver, result_id)) => {
                         if prev_id == Some(result_id.as_str()) {
                             Json::obj([
                                 ("kind", Json::s("unchanged")),
                                 ("resultId", Json::s(result_id)),
                             ])
                         } else {
-                            let items = if self.worker_is_degraded() {
-                                degraded_lsp_diagnostics()
-                            } else {
-                                analysis::diagnostics_json(doc)
-                            };
+                            let items = self
+                                .pull_worker_diagnostics(&path, ver)
+                                .or_else(|| self.docs.get(&u).map(analysis::diagnostics_json))
+                                .unwrap_or_else(|| Json::Array(Vec::new()));
                             Json::obj([
                                 ("kind", Json::s("full")),
                                 ("resultId", Json::s(result_id)),
@@ -1396,23 +1499,34 @@ impl LspServer {
                         }
                     }
                 }
-                let mut reports = Vec::with_capacity(self.docs.len());
-                for (uri, doc) in &self.docs {
-                    let result_id = self.diagnostic_result_id(uri, doc);
+                let snaps: Vec<(String, String, i64, String)> = self
+                    .docs
+                    .iter()
+                    .map(|(uri, doc)| {
+                        let result_id = self.diagnostic_result_id(uri, doc);
+                        (uri.clone(), doc.path.clone(), doc.version, result_id)
+                    })
+                    .collect();
+                let mut reports = Vec::with_capacity(snaps.len());
+                for (uri, path, version, result_id) in snaps {
                     if prev_ids.get(uri.as_str()).copied() == Some(result_id.as_str()) {
                         reports.push(Json::obj([
                             ("uri", Json::s(uri)),
-                            ("version", Json::Number(doc.version)),
+                            ("version", Json::Number(version)),
                             ("kind", Json::s("unchanged")),
                             ("resultId", Json::s(result_id)),
                         ]));
                     } else {
+                        let items = self
+                            .pull_worker_diagnostics(&path, version.max(0) as u64)
+                            .or_else(|| self.docs.get(&uri).map(analysis::diagnostics_json))
+                            .unwrap_or_else(|| Json::Array(Vec::new()));
                         reports.push(Json::obj([
                             ("uri", Json::s(uri)),
-                            ("version", Json::Number(doc.version)),
+                            ("version", Json::Number(version)),
                             ("kind", Json::s("full")),
                             ("resultId", Json::s(result_id)),
-                            ("items", analysis::diagnostics_json(doc)),
+                            ("items", items),
                         ]));
                     }
                 }
@@ -1799,33 +1913,165 @@ impl LspServer {
                 reply_ok(id, res)
             }
             "textDocument/prepareCallHierarchy" => {
-                let scope = self.workspace_scope();
                 let res = match (extract_uri(params), extract_pos(params)) {
-                    (Some(u), Some((line, col))) => self
-                        .docs
-                        .get(u)
-                        .map(|d| {
-                            analysis::prepare_call_hierarchy_in_scope_json(d, scope, line, col)
-                        })
-                        .unwrap_or_else(|| Json::Array(Vec::new())),
+                    (Some(u), Some((line, col))) => {
+                        let doc_info = self
+                            .docs
+                            .get(u)
+                            .map(|d| (d.path.clone(), d.version.max(0) as u64));
+                        let worker_res = match (doc_info, self.worker.as_mut()) {
+                            (Some((path, ver)), Some(worker)) => {
+                                if worker.is_degraded() {
+                                    Some(Json::Array(Vec::new()))
+                                } else {
+                                    match worker.lsp_query(
+                                        "call_hierarchy",
+                                        &path,
+                                        line as u32,
+                                        col as u32,
+                                        Some(ver),
+                                    ) {
+                                        Ok(_) if worker.is_degraded() => {
+                                            Some(Json::Array(Vec::new()))
+                                        }
+                                        Ok(resp)
+                                            if resp.get("ok").and_then(Json::as_bool)
+                                                == Some(true) =>
+                                        {
+                                            resp.get("payload")
+                                                .and_then(|p| p.get("item"))
+                                                .and_then(|item| {
+                                                    worker_call_hierarchy_item_to_lsp(u, item)
+                                                })
+                                                .map(|lsp_item| Json::Array(vec![lsp_item]))
+                                        }
+                                        _ => None,
+                                    }
+                                }
+                            }
+                            _ => None,
+                        };
+                        match worker_res {
+                            Some(val) => val,
+                            None => {
+                                let scope = self.workspace_scope();
+                                self.docs
+                                    .get(u)
+                                    .map(|d| {
+                                        analysis::prepare_call_hierarchy_in_scope_json(
+                                            d, scope, line, col,
+                                        )
+                                    })
+                                    .unwrap_or_else(|| Json::Array(Vec::new()))
+                            }
+                        }
+                    }
                     _ => Json::Array(Vec::new()),
                 };
                 reply_ok(id, res)
             }
             "callHierarchy/incomingCalls" => {
-                let scope = self.workspace_scope();
-                let res = params
-                    .and_then(|p| p.get("item"))
-                    .map(|item| analysis::incoming_calls_in_scope_json(item, scope))
-                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                let res = match params.and_then(|p| p.get("item")) {
+                    Some(item) => {
+                        let worker_res =
+                            match (extract_call_hierarchy_item_loc(item), self.worker.as_mut()) {
+                                (Some((uri, line, col)), Some(worker)) => {
+                                    if worker.is_degraded() {
+                                        Some(Json::Array(Vec::new()))
+                                    } else if let Some((path, ver)) = self
+                                        .docs
+                                        .get(&uri)
+                                        .map(|d| (d.path.clone(), d.version.max(0) as u64))
+                                    {
+                                        match worker.lsp_query(
+                                            "call_hierarchy",
+                                            &path,
+                                            line,
+                                            col,
+                                            Some(ver),
+                                        ) {
+                                            Ok(_) if worker.is_degraded() => {
+                                                Some(Json::Array(Vec::new()))
+                                            }
+                                            Ok(resp)
+                                                if resp.get("ok").and_then(Json::as_bool)
+                                                    == Some(true) =>
+                                            {
+                                                worker_incoming_calls_to_lsp(&uri, &resp)
+                                            }
+                                            _ => None,
+                                        }
+                                    } else {
+                                        None
+                                    }
+                                }
+                                (_, Some(worker)) if worker.is_degraded() => {
+                                    Some(Json::Array(Vec::new()))
+                                }
+                                _ => None,
+                            };
+                        match worker_res {
+                            Some(val) => val,
+                            None => {
+                                let scope = self.workspace_scope();
+                                analysis::incoming_calls_in_scope_json(item, scope)
+                            }
+                        }
+                    }
+                    None => Json::Array(Vec::new()),
+                };
                 reply_ok(id, res)
             }
             "callHierarchy/outgoingCalls" => {
-                let scope = self.workspace_scope();
-                let res = params
-                    .and_then(|p| p.get("item"))
-                    .map(|item| analysis::outgoing_calls_in_scope_json(item, scope))
-                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                let res = match params.and_then(|p| p.get("item")) {
+                    Some(item) => {
+                        let worker_res =
+                            match (extract_call_hierarchy_item_loc(item), self.worker.as_mut()) {
+                                (Some((uri, line, col)), Some(worker)) => {
+                                    if worker.is_degraded() {
+                                        Some(Json::Array(Vec::new()))
+                                    } else if let Some((path, ver)) = self
+                                        .docs
+                                        .get(&uri)
+                                        .map(|d| (d.path.clone(), d.version.max(0) as u64))
+                                    {
+                                        match worker.lsp_query(
+                                            "call_hierarchy",
+                                            &path,
+                                            line,
+                                            col,
+                                            Some(ver),
+                                        ) {
+                                            Ok(_) if worker.is_degraded() => {
+                                                Some(Json::Array(Vec::new()))
+                                            }
+                                            Ok(resp)
+                                                if resp.get("ok").and_then(Json::as_bool)
+                                                    == Some(true) =>
+                                            {
+                                                worker_outgoing_calls_to_lsp(&uri, &resp)
+                                            }
+                                            _ => None,
+                                        }
+                                    } else {
+                                        None
+                                    }
+                                }
+                                (_, Some(worker)) if worker.is_degraded() => {
+                                    Some(Json::Array(Vec::new()))
+                                }
+                                _ => None,
+                            };
+                        match worker_res {
+                            Some(val) => val,
+                            None => {
+                                let scope = self.workspace_scope();
+                                analysis::outgoing_calls_in_scope_json(item, scope)
+                            }
+                        }
+                    }
+                    None => Json::Array(Vec::new()),
+                };
                 reply_ok(id, res)
             }
             "textDocument/prepareTypeHierarchy" => {
@@ -2110,6 +2356,96 @@ fn worker_selection_chain(envelope: &Json) -> Option<Json> {
     parent
 }
 
+fn worker_entry_range(entry: &Json) -> Option<Json> {
+    let line0 = entry
+        .get("line")
+        .and_then(Json::as_i64)?
+        .saturating_sub(1)
+        .max(0);
+    let col0 = entry
+        .get("col")
+        .and_then(Json::as_i64)?
+        .saturating_sub(1)
+        .max(0);
+    let span_len = entry
+        .get("name")
+        .or_else(|| entry.get("interface"))
+        .and_then(Json::as_str)
+        .map_or(1i64, |s| s.chars().count().max(1) as i64);
+    Some(lsp_point_range(
+        line0,
+        col0,
+        line0,
+        col0.saturating_add(span_len),
+    ))
+}
+
+fn worker_location_to_lsp(uri: &str, entry: &Json) -> Option<Json> {
+    let range = worker_entry_range(entry)?;
+    Some(Json::obj([("uri", Json::s(uri)), ("range", range)]))
+}
+
+fn worker_call_hierarchy_item_to_lsp(uri: &str, entry: &Json) -> Option<Json> {
+    let name = entry.get("name").and_then(Json::as_str)?;
+    let range = worker_entry_range(entry)?;
+    Some(Json::obj([
+        ("name", Json::s(name)),
+        ("kind", Json::Number(12)),
+        ("uri", Json::s(uri)),
+        ("range", range.clone()),
+        ("selectionRange", range),
+    ]))
+}
+
+fn extract_call_hierarchy_item_loc(item: &Json) -> Option<(String, u32, u32)> {
+    let uri = item.get("uri").and_then(Json::as_str)?.to_owned();
+    let start = item
+        .get("selectionRange")
+        .and_then(|r| r.get("start"))
+        .or_else(|| item.get("range").and_then(|r| r.get("start")))?;
+    let line = u32::try_from(start.get("line").and_then(Json::as_i64)?.max(0)).ok()?;
+    let col = u32::try_from(start.get("character").and_then(Json::as_i64)?.max(0)).ok()?;
+    Some((uri, line, col))
+}
+
+fn worker_incoming_calls_to_lsp(uri: &str, envelope: &Json) -> Option<Json> {
+    let arr = envelope
+        .get("payload")
+        .and_then(|p| p.get("incoming"))
+        .and_then(Json::as_array)?;
+    let calls: Vec<Json> = arr
+        .iter()
+        .filter_map(|entry| {
+            let from = worker_call_hierarchy_item_to_lsp(uri, entry)?;
+            let range = worker_entry_range(entry)?;
+            Some(Json::obj([
+                ("from", from),
+                ("fromRanges", Json::Array(vec![range])),
+            ]))
+        })
+        .collect();
+    Some(Json::Array(calls))
+}
+
+fn worker_outgoing_calls_to_lsp(uri: &str, envelope: &Json) -> Option<Json> {
+    let arr = envelope
+        .get("payload")
+        .and_then(|p| p.get("outgoing"))
+        .and_then(Json::as_array)?;
+    let calls: Vec<Json> = arr
+        .iter()
+        .filter_map(|entry| {
+            let to = worker_call_hierarchy_item_to_lsp(uri, entry)?;
+            let range = worker_entry_range(entry)?;
+            Some(Json::obj([
+                ("to", to),
+                ("fromRanges", Json::Array(vec![range])),
+            ]))
+        })
+        .collect();
+    Some(Json::Array(calls))
+}
+
 impl LspServer {
     fn sync_worker_overlay(&mut self, path: &str, version: i64, text: &str) -> Option<Json> {
         let worker = self.worker.as_mut()?;
@@ -2122,6 +2458,20 @@ impl LspServer {
                 }
             }
             Err(_) => Some(degraded_lsp_diagnostics()),
+        }
+    }
+
+    fn pull_worker_diagnostics(&mut self, path: &str, version: u64) -> Option<Json> {
+        let worker = self.worker.as_mut()?;
+        if worker.is_degraded() {
+            return Some(degraded_lsp_diagnostics());
+        }
+        match worker.lsp_query("diagnostics", path, 0, 0, Some(version)) {
+            Ok(_) if worker.is_degraded() => Some(degraded_lsp_diagnostics()),
+            Ok(resp) if resp.get("ok").and_then(Json::as_bool) == Some(true) => {
+                Some(worker_diags_to_lsp(&resp))
+            }
+            _ => None,
         }
     }
 }

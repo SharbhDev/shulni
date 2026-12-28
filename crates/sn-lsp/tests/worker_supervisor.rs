@@ -235,3 +235,232 @@ fn lsp_server_with_worker_restarts_three_times_then_emits_degraded_diagnostic() 
     assert_eq!(after_parsed.get("result"), Some(&Json::Null));
     Ok(())
 }
+
+#[test]
+fn lsp_server_with_worker_delegates_type_def_impl_call_hierarchy_and_pull_diagnostics()
+-> Result<(), String> {
+    use sn_lsp::json::{self, Json};
+    use sn_lsp::{LspProfile, LspServer};
+
+    let mut server = LspServer::with_worker(
+        LspProfile::HostOsSlab,
+        None,
+        WorkerClientConfig {
+            base_backoff_ms: 0,
+            max_restarts: 3,
+            ..WorkerClientConfig::default()
+        },
+    );
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    assert!(!server.handle_message(init).is_empty());
+
+    let uri = "file:///virtual/hierarchy.sn";
+    let src = "pub struct Widget {\n    val: U32,\n}\n\npub interface Renderable {\n    fn render(self: Widget) -> U32 ! {}\n}\n\nimpl Renderable for Widget {\n    fn render(self: Widget) -> U32 ! {} {\n        self.val\n    }\n}\n\npub fn inner_step(w: Widget) -> U32 ! {} {\n    w.val\n}\n\npub fn outer_call(w: Widget) -> U32 ! {} {\n    inner_step(w)\n}\n";
+    let open = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","version":1,"text":{}}}}}}}"#,
+        json::to_json_string(&Json::s(src))
+    );
+    let _ = server.handle_message(&open);
+
+    // Second doc with an undeclared effect leak for pull/workspace diagnostics.
+    let err_uri = "file:///virtual/err_pull.sn";
+    let err_src = "extern fn io_ping(code: U32) -> Unit ! {Io}\npub fn leaky(c: U32) -> Unit ! {} {\n    io_ping(c)\n}\n";
+    let open_err = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{err_uri}","version":1,"text":{}}}}}}}"#,
+        json::to_json_string(&Json::s(err_src))
+    );
+    let _ = server.handle_message(&open_err);
+
+    // 1. textDocument/typeDefinition on `Widget` in `inner_step`.
+    let td_req = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"textDocument/typeDefinition","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":14,"character":21}}}}}}"#
+    );
+    let td_resp = json::parse_json(&server.handle_message(&td_req)[0])?;
+    let td_line = td_resp
+        .get("result")
+        .and_then(|r| r.get("range"))
+        .and_then(|r| r.get("start"))
+        .and_then(|s| s.get("line"))
+        .and_then(Json::as_i64);
+    assert_eq!(
+        td_line,
+        Some(0),
+        "expected typeDefinition at line 0: {td_resp:?}"
+    );
+
+    // 2. textDocument/implementation on `Renderable`.
+    let impl_req = format!(
+        r#"{{"jsonrpc":"2.0","id":3,"method":"textDocument/implementation","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":4,"character":15}}}}}}"#
+    );
+    let impl_resp = json::parse_json(&server.handle_message(&impl_req)[0])?;
+    let impl_arr = impl_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing implementation array")?;
+    assert!(
+        !impl_arr.is_empty(),
+        "expected non-empty implementation result: {impl_resp:?}"
+    );
+    let impl_line = impl_arr[0]
+        .get("range")
+        .and_then(|r| r.get("start"))
+        .and_then(|s| s.get("line"))
+        .and_then(Json::as_i64);
+    assert_eq!(impl_line, Some(8), "expected impl at line 8: {impl_resp:?}");
+
+    // 3. textDocument/prepareCallHierarchy on `inner_step`.
+    let prep_req = format!(
+        r#"{{"jsonrpc":"2.0","id":4,"method":"textDocument/prepareCallHierarchy","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":14,"character":8}}}}}}"#
+    );
+    let prep_resp = json::parse_json(&server.handle_message(&prep_req)[0])?;
+    let inner_item = prep_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .ok_or("missing prepareCallHierarchy item")?;
+    assert_eq!(
+        inner_item.get("name").and_then(Json::as_str),
+        Some("inner_step")
+    );
+    assert_eq!(inner_item.get("kind").and_then(Json::as_i64), Some(12));
+
+    // 4. callHierarchy/incomingCalls on `inner_step` -> `outer_call`.
+    let in_req = format!(
+        r#"{{"jsonrpc":"2.0","id":5,"method":"callHierarchy/incomingCalls","params":{{"item":{}}}}}"#,
+        json::to_json_string(inner_item)
+    );
+    let in_resp = json::parse_json(&server.handle_message(&in_req)[0])?;
+    let from_name = in_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .and_then(|c| c.get("from"))
+        .and_then(|f| f.get("name"))
+        .and_then(Json::as_str);
+    assert_eq!(
+        from_name,
+        Some("outer_call"),
+        "expected incoming caller outer_call: {in_resp:?}"
+    );
+
+    // 5. callHierarchy/outgoingCalls on `outer_call` -> `inner_step`.
+    let prep_outer_req = format!(
+        r#"{{"jsonrpc":"2.0","id":6,"method":"textDocument/prepareCallHierarchy","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":18,"character":8}}}}}}"#
+    );
+    let prep_outer_resp = json::parse_json(&server.handle_message(&prep_outer_req)[0])?;
+    let outer_item = prep_outer_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .ok_or("missing outer prepareCallHierarchy item")?;
+    let out_req = format!(
+        r#"{{"jsonrpc":"2.0","id":7,"method":"callHierarchy/outgoingCalls","params":{{"item":{}}}}}"#,
+        json::to_json_string(outer_item)
+    );
+    let out_resp = json::parse_json(&server.handle_message(&out_req)[0])?;
+    let to_name = out_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .and_then(|c| c.get("to"))
+        .and_then(|t| t.get("name"))
+        .and_then(Json::as_str);
+    assert_eq!(
+        to_name,
+        Some("inner_step"),
+        "expected outgoing callee inner_step: {out_resp:?}"
+    );
+
+    // 6. textDocument/diagnostic and workspace/diagnostic return live worker diagnostics.
+    let pull_req = format!(
+        r#"{{"jsonrpc":"2.0","id":8,"method":"textDocument/diagnostic","params":{{"textDocument":{{"uri":"{err_uri}"}}}}}}"#
+    );
+    let pull_resp = json::parse_json(&server.handle_message(&pull_req)[0])?;
+    let pull_code = pull_resp
+        .get("result")
+        .and_then(|r| r.get("items"))
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .and_then(|d| d.get("code"))
+        .and_then(Json::as_str);
+    assert_eq!(
+        pull_code,
+        Some("EFF_LEAK"),
+        "expected EFF_LEAK pull diag: {pull_resp:?}"
+    );
+
+    let ws_req = r#"{"jsonrpc":"2.0","id":9,"method":"workspace/diagnostic","params":{}}"#;
+    let ws_resp = json::parse_json(&server.handle_message(ws_req)[0])?;
+    let ws_items = ws_resp
+        .get("result")
+        .and_then(|r| r.get("items"))
+        .and_then(Json::as_array)
+        .ok_or("missing workspace/diagnostic items")?;
+    let err_report = ws_items
+        .iter()
+        .find(|r| r.get("uri").and_then(Json::as_str) == Some(err_uri))
+        .ok_or("missing err_uri in workspace/diagnostic")?;
+    let ws_code = err_report
+        .get("items")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .and_then(|d| d.get("code"))
+        .and_then(Json::as_str);
+    assert_eq!(
+        ws_code,
+        Some("EFF_LEAK"),
+        "expected EFF_LEAK in workspace/diagnostic: {ws_resp:?}"
+    );
+
+    // Exhaust restart budget (4 crashes) and confirm safe degraded behavior across all endpoints.
+    for _ in 0..4 {
+        server.terminate_worker();
+        let _ = server.handle_message(&pull_req);
+    }
+    assert!(server.worker_is_degraded());
+
+    let deg_pull = json::parse_json(&server.handle_message(&pull_req)[0])?;
+    let deg_pull_code = deg_pull
+        .get("result")
+        .and_then(|r| r.get("items"))
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .and_then(|d| d.get("code"))
+        .and_then(Json::as_str);
+    assert_eq!(deg_pull_code, Some("LSP_WORKER_DEGRADED"));
+
+    let deg_ws = json::parse_json(&server.handle_message(ws_req)[0])?;
+    let deg_ws_code = deg_ws
+        .get("result")
+        .and_then(|r| r.get("items"))
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .and_then(|r| r.get("items"))
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .and_then(|d| d.get("code"))
+        .and_then(Json::as_str);
+    assert_eq!(deg_ws_code, Some("LSP_WORKER_DEGRADED"));
+
+    assert_eq!(
+        json::parse_json(&server.handle_message(&td_req)[0])?.get("result"),
+        Some(&Json::Null)
+    );
+    assert_eq!(
+        json::parse_json(&server.handle_message(&impl_req)[0])?.get("result"),
+        Some(&Json::Array(Vec::new()))
+    );
+    assert_eq!(
+        json::parse_json(&server.handle_message(&prep_req)[0])?.get("result"),
+        Some(&Json::Array(Vec::new()))
+    );
+    assert_eq!(
+        json::parse_json(&server.handle_message(&in_req)[0])?.get("result"),
+        Some(&Json::Array(Vec::new()))
+    );
+    assert_eq!(
+        json::parse_json(&server.handle_message(&out_req)[0])?.get("result"),
+        Some(&Json::Array(Vec::new()))
+    );
+    Ok(())
+}
