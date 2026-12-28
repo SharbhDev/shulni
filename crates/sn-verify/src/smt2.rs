@@ -536,6 +536,7 @@ impl<'a> SmtEmitter<'a> {
             } if matches!(method.as_str(), "index" | "generation")
                 && self
                     .resolve_ty(ctx, receiver)
+                    .or_else(|| self.resolve_expr_ty(ctx, receiver))
                     .is_some_and(|t| matches!(unwrap_ref_ty(&t), IrTy::Handle(_))) =>
             {
                 Some(SmtSort::Bv {
@@ -633,7 +634,7 @@ impl<'a> SmtEmitter<'a> {
                         return None;
                     }
                     match body.last() {
-                        Some(Stmt::Expr(e)) => self.infer_expr_sort(ctx, e),
+                        Some(Stmt::Expr(e)) => self.infer_arm_sort(ctx, e),
                         _ => None,
                     }
                 };
@@ -666,9 +667,9 @@ impl<'a> SmtEmitter<'a> {
                                 arm_ctx.ssa.insert(b.clone(), (b.clone(), sort));
                             }
                         }
-                        self.infer_expr_sort(&arm_ctx, &arm.expr)
+                        self.infer_arm_sort(&arm_ctx, &arm.expr)
                     } else {
-                        self.infer_expr_sort(ctx, &arm.expr)
+                        self.infer_arm_sort(ctx, &arm.expr)
                     };
                     acc = if idx == 0 {
                         arm_sort
@@ -680,6 +681,62 @@ impl<'a> SmtEmitter<'a> {
                 acc
             }
             _ => None,
+        }
+    }
+
+    fn infer_c11_raw_sort(&self, ctx: &FnCtx, expr: &Expr) -> Option<SmtSort> {
+        match expr {
+            Expr::Unary {
+                op: UnOp::BitNot,
+                expr: inner,
+                ..
+            } => self.infer_c11_raw_sort(ctx, inner),
+            Expr::Bin {
+                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
+                lhs,
+                rhs,
+                ..
+            } => unify_smt_sorts(
+                self.infer_c11_raw_sort(ctx, lhs),
+                self.infer_c11_raw_sort(ctx, rhs),
+            ),
+            Expr::Bin {
+                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+                lhs,
+                ..
+            } => self.infer_c11_raw_sort(ctx, lhs),
+            _ => self.infer_expr_sort(ctx, expr),
+        }
+    }
+
+    fn infer_arm_sort(&self, ctx: &FnCtx, expr: &Expr) -> Option<SmtSort> {
+        let sort = self.infer_c11_raw_sort(ctx, expr)?;
+        let is_wide_op = matches!(
+            expr,
+            Expr::Bin {
+                op: BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Rem
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr,
+                ..
+            } | Expr::Unary {
+                op: UnOp::BitNot,
+                ..
+            }
+        );
+        if is_wide_op && matches!(sort, SmtSort::Bv { bits, signed: false } if bits <= 32) {
+            Some(SmtSort::Bv {
+                bits: 64,
+                signed: false,
+            })
+        } else {
+            Some(sort)
         }
     }
 
@@ -747,6 +804,7 @@ impl<'a> SmtEmitter<'a> {
             } if matches!(method.as_str(), "index" | "generation")
                 && self
                     .resolve_ty(ctx, receiver)
+                    .or_else(|| self.resolve_expr_ty(ctx, receiver))
                     .is_some_and(|t| matches!(unwrap_ref_ty(&t), IrTy::Handle(_))) =>
             {
                 let p = expr_to_path(receiver)?;

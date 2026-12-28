@@ -764,6 +764,9 @@ impl<'a> Analyzer<'a> {
         for (k, ty) in matching {
             self.restore_ty_bounds(env, &k, &ty, 0);
         }
+        if self.active_locals.contains(prefix) && !self.var_tys.contains_key(prefix) {
+            env.set_var(prefix, Interval::top(), None);
+        }
     }
 
     fn record_div(&mut self, env: &RelEnv, lhs: &Expr, rhs: &Expr, line: usize, col: usize) {
@@ -1824,8 +1827,15 @@ impl<'a> Analyzer<'a> {
                 }
             }
             Expr::Call { callee, .. } => {
-                if callee == "Handle::new" || callee.ends_with("::Handle::new") {
+                if callee == "Handle::new"
+                    || callee.ends_with("::Handle::new")
+                    || callee == "handle_new"
+                    || callee.ends_with("::handle_new")
+                {
                     return Some(IrTy::Handle(Box::new(IrTy::U64)));
+                }
+                if callee == "ct_eq" {
+                    return Some(IrTy::Bool);
                 }
                 if let Some(f) = self.lookup_fn_ir(callee) {
                     return Some(f.ret_ty.clone());
@@ -1846,6 +1856,7 @@ impl<'a> Analyzer<'a> {
                 if matches!(method.as_str(), "index" | "generation")
                     && self
                         .resolve_ty(receiver)
+                        .or_else(|| self.infer_expr_ty(receiver))
                         .is_some_and(|t| matches!(unwrap_ref_ty(&t), IrTy::Handle(_)))
                 {
                     Some(IrTy::U32)
@@ -1875,10 +1886,10 @@ impl<'a> Analyzer<'a> {
                         } else if expr_mentions_ident(&arm.expr, b) {
                             None
                         } else {
-                            self.infer_expr_ty(&arm.expr)
+                            self.infer_arm_ty(&arm.expr)
                         }
                     } else {
-                        self.infer_expr_ty(&arm.expr)
+                        self.infer_arm_ty(&arm.expr)
                     };
                     acc = if idx == 0 {
                         arm_ty
@@ -1904,7 +1915,7 @@ impl<'a> Analyzer<'a> {
                         return None;
                     }
                     match body.last() {
-                        Some(Stmt::Expr(e)) => self.infer_expr_ty(e),
+                        Some(Stmt::Expr(e)) => self.infer_arm_ty(e),
                         _ => None,
                     }
                 };
@@ -1916,6 +1927,64 @@ impl<'a> Analyzer<'a> {
                 }
             }
             _ => None,
+        }
+    }
+
+    fn infer_c11_raw_ty(&self, expr: &Expr) -> Option<IrTy> {
+        match expr {
+            Expr::Unary {
+                op: UnOp::BitNot,
+                expr: inner,
+                ..
+            } => self.infer_c11_raw_ty(inner),
+            Expr::Bin {
+                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
+                lhs,
+                rhs,
+                ..
+            } => unify_inferred_ir_tys(self.infer_c11_raw_ty(lhs), self.infer_c11_raw_ty(rhs)),
+            Expr::Bin {
+                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+                lhs,
+                rhs,
+                ..
+            } => {
+                let lt = self.infer_c11_raw_ty(lhs);
+                if matches!(lt, Some(IrTy::Unit)) {
+                    self.infer_c11_raw_ty(rhs)
+                } else {
+                    lt
+                }
+            }
+            _ => self.infer_expr_ty(expr),
+        }
+    }
+
+    fn infer_arm_ty(&self, expr: &Expr) -> Option<IrTy> {
+        let ty = self.infer_c11_raw_ty(expr)?;
+        let is_wide_op = matches!(
+            expr,
+            Expr::Bin {
+                op: BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Rem
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr,
+                ..
+            } | Expr::Unary {
+                op: UnOp::BitNot,
+                ..
+            }
+        );
+        if is_wide_op && matches!(unwrap_ref_ty(&ty), IrTy::U8 | IrTy::U16 | IrTy::U32) {
+            Some(IrTy::U64)
+        } else {
+            Some(ty)
         }
     }
 }
@@ -2163,6 +2232,13 @@ fn check_monotone_var_updates(
 
 fn detect_result_pred(func: &FnIr) -> Option<ResultPredKind> {
     if func.params.len() != 1 || func.ret_ty != IrTy::Bool {
+        return None;
+    }
+    if func
+        .contracts
+        .iter()
+        .any(|c| c.kind == ContractKind::Requires)
+    {
         return None;
     }
     if !matches!(func.params[0].1, IrTy::Result(_, _)) {

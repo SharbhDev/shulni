@@ -2246,8 +2246,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.26");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.23");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.27");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.24");
 
     let src = "\
 @trusted_extern
@@ -3961,5 +3961,141 @@ int main(void) {{\n\
         summary.no_trap_proved_fns, summary.no_trap_fns,
         "expected 100% @no_trap proved: {summary:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn v1_result_pred_contract_untyped_rebind_and_c11_arm_ty_soundness() -> Result<(), String> {
+    let src = "\
+const CONST_K1: U64 = 1
+
+fn check_h_lt4(h: Handle<U64>) -> Result<U32, U32> ! {} {
+    let idx: U32 = h.index()
+    if idx < 4 {
+        return Ok(1)
+    }
+    Err(1)
+}
+
+fn sneaky_is_ok(r: Result<U32, U32>) -> Bool ! {} requires false else true {
+    match r {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+fn pure_is_ok(r: Result<U32, U32>) -> Bool ! {} {
+    match r {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+pub fn result_pred_requires_else_oob(h: Handle<U64>, a: [U64; 4]) -> U64 ! {} {
+    let r: Result<U32, U32> = check_h_lt4(h)
+    if sneaky_is_ok(r) {
+        let idx: U32 = h.index()
+        return a[idx]
+    }
+    0
+}
+
+pub fn result_pred_pure_ok(h: Handle<U64>, a: [U64; 4]) -> U64 ! {} {
+    let r: Result<U32, U32> = check_h_lt4(h)
+    if pure_is_ok(r) {
+        let idx: U32 = h.index()
+        return a[idx]
+    }
+    0
+}
+
+pub fn if_block_shadow_untyped_const_div(flag: Bool, x: I64) -> I64 ! {} requires x == 0 {
+    let CONST_K1 = if flag {
+        let t: I64 = x
+        t
+    } else {
+        let t: I64 = x
+        t
+    }
+    if flag {
+        let CONST_K1: U64 = 1
+    }
+    100 / CONST_K1
+}
+
+pub fn while_mut_untyped_const_div(flag: Bool, x: I64) -> I64 ! {} requires x == 0 {
+    let CONST_K1 = if flag {
+        let t: I64 = x
+        t
+    } else {
+        let t: I64 = x
+        t
+    }
+    while flag {
+        CONST_K1 = 0
+        break
+    }
+    100 / CONST_K1
+}
+
+pub fn if_bitnot_i8_signed_neg_div(flag: Bool, x: I8) -> U64 ! {} {
+    let v = if flag { ~x } else { ~x }
+    if v < 0 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn if_one_exit_i8_bitand_shift(flag: Bool, x: I8, y: I8) -> U64 ! {} {
+    (if flag { x & y } else { return 0 }) << 8
+}
+
+pub fn if_narrow_div_u32_gt_max_div(flag: Bool, a: U8, b: U64) -> U64 ! {} requires b == 4294967296 {
+    let v = if flag { a / 2 } else { b }
+    if v > 4294967295 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn if_one_exit_i8_bitand_shift_safe(flag: Bool, x: I8, y: I8) -> U64 ! {} {
+    (if flag { x & y } else { return 0 }) << 7
+}
+";
+    let rep = verify_source("arm_ty_pred_shadow_v127.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    let pred_bad = rep
+        .find_fn("result_pred_requires_else_oob")
+        .ok_or("missing result_pred_requires_else_oob")?;
+    assert_eq!(
+        pred_bad.verdict,
+        VerifyVerdict::Unknown,
+        "expected result_pred_requires_else_oob Unknown, got {pred_bad:#?}"
+    );
+
+    for name in [
+        "if_block_shadow_untyped_const_div",
+        "while_mut_untyped_const_div",
+        "if_bitnot_i8_signed_neg_div",
+        "if_one_exit_i8_bitand_shift",
+        "if_narrow_div_u32_gt_max_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted, got {f:#?}"
+        );
+    }
+
+    for name in ["result_pred_pure_ok", "if_one_exit_i8_bitand_shift_safe"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved, got {f:#?}"
+        );
+    }
     Ok(())
 }

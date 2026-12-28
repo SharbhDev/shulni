@@ -2630,3 +2630,122 @@ pub fn req_else_before_plain_v2_bad(x: U64, y: U64) -> U64 ! {} requires x > 0 e
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_c11_arm_ty_i8_shift_and_signed_bitnot_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+pub fn if_one_exit_i8_bitand_shift_bad(flag: Bool, x: I8, y: I8) -> U64 ! {} {
+    (if flag { x & y } else { return 0 }) << 8
+}
+
+pub fn if_one_exit_i8_bitand_shift_ok(flag: Bool, x: I8, y: I8) -> U64 ! {} {
+    (if flag { x & y } else { return 0 }) << 7
+}
+
+pub fn match_single_arm_bitnot_i8_shift_bad(flag: Bool, x: I8) -> U64 ! {} {
+    (match flag { _ => ~x }) << 8
+}
+
+pub fn if_bitnot_i8_signed_neg_div(flag: Bool, x: I8) -> U64 ! {} {
+    let v = if flag { ~x } else { ~x }
+    if v < 0 {
+        return 10 / 0
+    }
+    0
+}
+";
+    let smt = sn_verify::emit_source_smt2(
+        "v2_c11_arm_ty.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+
+    for name in [
+        "if_one_exit_i8_bitand_shift_bad",
+        "match_single_arm_bitnot_i8_shift_bad",
+    ] {
+        let obls: Vec<_> = smt
+            .obligations
+            .iter()
+            .filter(|o| o.fn_name == name)
+            .collect();
+        assert!(!obls.is_empty(), "expected SMT queries for {name}");
+        let answers: Vec<_> = obls
+            .iter()
+            .map(|o| {
+                sn_verify::cvc5::run_smt2_query(
+                    &solver,
+                    &o.script,
+                    sn_verify::DEFAULT_RLIMIT,
+                    sn_verify::DEFAULT_TIMEOUT_MS,
+                )
+            })
+            .collect();
+        assert!(
+            answers
+                .iter()
+                .any(|a| matches!(a, sn_verify::SolverAnswer::Sat(_))),
+            "expected Sat from live solver for {name}, got {answers:?}"
+        );
+    }
+
+    let ok_obls: Vec<_> = smt
+        .obligations
+        .iter()
+        .filter(|o| o.fn_name == "if_one_exit_i8_bitand_shift_ok")
+        .collect();
+    assert_eq!(ok_obls.len(), 1, "got {ok_obls:#?}");
+    let ok_ans = sn_verify::cvc5::run_smt2_query(
+        &solver,
+        &ok_obls[0].script,
+        sn_verify::DEFAULT_RLIMIT,
+        sn_verify::DEFAULT_TIMEOUT_MS,
+    );
+    assert_eq!(
+        ok_ans,
+        sn_verify::SolverAnswer::Unsat,
+        "expected Unsat for if_one_exit_i8_bitand_shift_ok, got {ok_ans:?}\n{}",
+        ok_obls[0].script
+    );
+
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("v2_c11_arm_ty.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in [
+        "if_one_exit_i8_bitand_shift_bad",
+        "if_bitnot_i8_signed_neg_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted in V2, got {f:#?}"
+        );
+    }
+    let m_bad = rep
+        .find_fn("match_single_arm_bitnot_i8_shift_bad")
+        .ok_or("missing match_single_arm_bitnot_i8_shift_bad")?;
+    assert_ne!(
+        m_bad.verdict,
+        VerifyVerdict::Proved,
+        "expected match_single_arm_bitnot_i8_shift_bad not Proved in V2, got {m_bad:#?}"
+    );
+    let ok_f = rep
+        .find_fn("if_one_exit_i8_bitand_shift_ok")
+        .ok_or("missing if_one_exit_i8_bitand_shift_ok")?;
+    assert_eq!(
+        ok_f.verdict,
+        VerifyVerdict::Proved,
+        "expected if_one_exit_i8_bitand_shift_ok Proved in V2, got {ok_f:#?}"
+    );
+    Ok(())
+}

@@ -1226,7 +1226,7 @@ fn resolve_expr_ty(
                     return None;
                 }
                 match body.last() {
-                    Some(Stmt::Expr(e)) => resolve_expr_ty(var_tys, env, module, e),
+                    Some(Stmt::Expr(e)) => resolve_arm_ty(var_tys, env, module, e),
                     _ => None,
                 }
             };
@@ -1234,23 +1234,7 @@ fn resolve_expr_ty(
                 (true, true) => None,
                 (true, false) => tail_ty(else_body),
                 (false, true) => tail_ty(then_body),
-                (false, false) => match (tail_ty(then_body), tail_ty(else_body)) {
-                    (Some(ta), Some(tb)) => {
-                        if matches!(ta, IrTy::Unit) {
-                            Some(tb)
-                        } else if matches!(tb, IrTy::Unit) {
-                            Some(ta)
-                        } else if (is_signed_ir_ty(&ta) || is_signed_ir_ty(&tb))
-                            && is_int_ir_ty(&ta)
-                            && is_int_ir_ty(&tb)
-                        {
-                            Some(IrTy::I64)
-                        } else {
-                            Some(ta)
-                        }
-                    }
-                    _ => None,
-                },
+                (false, false) => unify_falsify_ir_tys(tail_ty(then_body), tail_ty(else_body)),
             }
         }
         Expr::Call { callee, .. } => module
@@ -1270,6 +1254,98 @@ fn resolve_expr_ty(
             _ => None,
         },
         _ => None,
+    }
+}
+
+fn unify_falsify_ir_tys(a: Option<IrTy>, b: Option<IrTy>) -> Option<IrTy> {
+    let (Some(ta), Some(tb)) = (a, b) else {
+        return None;
+    };
+    if matches!(ta, IrTy::Unit) {
+        return Some(tb);
+    }
+    if matches!(tb, IrTy::Unit) {
+        return Some(ta);
+    }
+    if (is_signed_ir_ty(&ta) || is_signed_ir_ty(&tb)) && is_int_ir_ty(&ta) && is_int_ir_ty(&tb) {
+        return Some(IrTy::I64);
+    }
+    Some(ta)
+}
+
+fn resolve_c11_raw_ty(
+    var_tys: &BTreeMap<String, IrTy>,
+    env: &BTreeMap<String, Val>,
+    module: &ModuleIr,
+    expr: &Expr,
+) -> Option<IrTy> {
+    match expr {
+        Expr::Unary {
+            op: UnOp::BitNot,
+            expr: inner,
+            ..
+        } => resolve_c11_raw_ty(var_tys, env, module, inner),
+        Expr::Bin {
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
+            lhs,
+            rhs,
+            ..
+        } => unify_falsify_ir_tys(
+            resolve_c11_raw_ty(var_tys, env, module, lhs),
+            resolve_c11_raw_ty(var_tys, env, module, rhs),
+        ),
+        Expr::Bin {
+            op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let lt = resolve_c11_raw_ty(var_tys, env, module, lhs);
+            if matches!(lt, Some(IrTy::Unit)) {
+                resolve_c11_raw_ty(var_tys, env, module, rhs)
+            } else {
+                lt
+            }
+        }
+        _ => resolve_expr_ty(var_tys, env, module, expr),
+    }
+}
+
+fn resolve_arm_ty(
+    var_tys: &BTreeMap<String, IrTy>,
+    env: &BTreeMap<String, Val>,
+    module: &ModuleIr,
+    expr: &Expr,
+) -> Option<IrTy> {
+    let ty = resolve_c11_raw_ty(var_tys, env, module, expr)?;
+    let is_wide_op = matches!(
+        expr,
+        Expr::Bin {
+            op: BinOp::Add
+                | BinOp::Sub
+                | BinOp::Mul
+                | BinOp::Div
+                | BinOp::Rem
+                | BinOp::BitAnd
+                | BinOp::BitOr
+                | BinOp::BitXor
+                | BinOp::Shl
+                | BinOp::Shr,
+            ..
+        } | Expr::Unary {
+            op: UnOp::BitNot,
+            ..
+        }
+    );
+    if is_wide_op
+        && matches!(
+            crate::analyzer::unwrap_ref_ty(&ty),
+            IrTy::U8 | IrTy::U16 | IrTy::U32
+        )
+    {
+        Some(IrTy::U64)
+    } else {
+        Some(ty)
     }
 }
 
