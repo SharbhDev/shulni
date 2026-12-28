@@ -1046,3 +1046,67 @@ fn sn_optical_qr_v40l_multiframe_g17_5_chunk_parity_and_cap() {
         Err(CryptoError::VerificationFailed)
     );
 }
+
+#[test]
+fn sn_optical_qr_zero_alloc_multiframe_slicer_roundtrips_with_assembler() {
+    use sn_sys::{
+        SN_FRONTIER_QR_MAX_BASE45_CHARS, SN_FRONTIER_QR_MAX_FRAME_BYTES,
+        SN_FRONTIER_QR_MAX_TOTAL_BYTES, SnOpticalQrAssembler, sn_optical_qr_encode_chunk_into,
+        sn_optical_qr_frame_count,
+    };
+
+    assert_eq!(
+        sn_optical_qr_frame_count(0),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(sn_optical_qr_frame_count(1), Ok(1));
+    assert_eq!(sn_optical_qr_frame_count(2_850), Ok(1));
+    assert_eq!(sn_optical_qr_frame_count(2_851), Ok(2));
+    assert_eq!(sn_optical_qr_frame_count(7_000), Ok(3));
+    assert_eq!(
+        sn_optical_qr_frame_count(SN_FRONTIER_QR_MAX_TOTAL_BYTES),
+        Ok(8)
+    );
+    assert_eq!(
+        sn_optical_qr_frame_count(SN_FRONTIER_QR_MAX_TOTAL_BYTES + 1),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    let mut payload = [0u8; 7_000];
+    for (i, b) in payload.iter_mut().enumerate() {
+        *b = (i % 241) as u8;
+    }
+    let mut buf = [0u8; SN_FRONTIER_QR_MAX_FRAME_BYTES];
+    let mut asm: SnOpticalQrAssembler<8_192> = SnOpticalQrAssembler::new();
+    for (step, frame_idx) in [3u8, 2u8, 1u8].into_iter().enumerate() {
+        let (total, n) = sn_optical_qr_encode_chunk_into(&payload, frame_idx, &mut buf)
+            .unwrap_or_else(|e| panic!("encode chunk {frame_idx} failed: {e:?}"));
+        assert_eq!(total, 3);
+        assert!(n <= SN_FRONTIER_QR_MAX_BASE45_CHARS);
+        let done = step == 2;
+        assert_eq!(asm.ingest_frame(&buf[..n]), Ok(((step + 1) as u8, 3, done)));
+    }
+    let mut out = [0u8; 8_192];
+    let got = asm
+        .reassemble_into(&mut out)
+        .unwrap_or_else(|e| panic!("reassemble failed: {e:?}"));
+    assert_eq!(got, payload.len());
+    assert_eq!(&out[..got], &payload[..]);
+
+    assert_eq!(
+        sn_optical_qr_encode_chunk_into(&payload, 0, &mut buf),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        sn_optical_qr_encode_chunk_into(&payload, 4, &mut buf),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        sn_optical_qr_encode_chunk_into(b"", 1, &mut buf),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        sn_optical_qr_encode_chunk_into(&payload, 1, &mut buf[..32]),
+        Err(CryptoError::BufferTooSmall)
+    );
+}

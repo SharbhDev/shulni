@@ -1119,11 +1119,41 @@ pub const SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS: usize =
     SN_FRONTIER_QR_MAX_BASE45_CHARS - SN_FRONTIER_QR_HEADER_BYTES;
 /// Maximum raw binary chunk bytes encoded into one QR V40-L Base45 optical frame (`2_850`).
 pub const SN_FRONTIER_QR_MAX_CHUNK_BYTES: usize = (SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS / 3) * 2;
+/// Maximum total raw binary bytes split across `1..=8` QR V40-L optical frames (`22_800`).
+pub const SN_FRONTIER_QR_MAX_TOTAL_BYTES: usize =
+    SN_FRONTIER_QR_MAX_CHUNK_BYTES * (SN_FRONTIER_QR_MAX_FRAMES as usize);
 /// Maximum binary payload bytes per QR version-40 frame.
 pub const SN_FRONTIER_QR_MAX_BINARY_BYTES: usize = 2_953;
 /// Maximum total wire bytes for one optical QR frame (`prefix + "8/8:" + base45`).
 pub const SN_FRONTIER_QR_MAX_FRAME_BYTES: usize =
     SN_FRONTIER_QR_PREFIX.len() + 4 + SN_FRONTIER_QR_MAX_BASE45_CHARS;
+
+/// Returns the number of `2_850`-byte QR V40-L optical frames required for `payload_len` bytes.
+pub const fn sn_optical_qr_frame_count(payload_len: usize) -> Result<u8, CryptoError> {
+    if payload_len == 0 || payload_len > SN_FRONTIER_QR_MAX_TOTAL_BYTES {
+        return Err(CryptoError::VerificationFailed);
+    }
+    let count = payload_len.div_ceil(SN_FRONTIER_QR_MAX_CHUNK_BYTES);
+    Ok(count as u8)
+}
+
+/// Encodes one 1-indexed chunk of a multi-frame payload into `SRX-FRONTIER-V1:<idx>/<total>:<base45>`.
+///
+/// Returns `(total_frames, bytes_written)`.
+pub fn sn_optical_qr_encode_chunk_into(
+    payload: &[u8],
+    frame_idx: u8,
+    out: &mut [u8],
+) -> Result<(u8, usize), CryptoError> {
+    let total = sn_optical_qr_frame_count(payload.len())?;
+    if frame_idx == 0 || frame_idx > total {
+        return Err(CryptoError::VerificationFailed);
+    }
+    let start = (frame_idx as usize - 1) * SN_FRONTIER_QR_MAX_CHUNK_BYTES;
+    let end = (start + SN_FRONTIER_QR_MAX_CHUNK_BYTES).min(payload.len());
+    let written = sn_optical_qr_encode_frame_into(frame_idx, total, &payload[start..end], out)?;
+    Ok((total, written))
+}
 
 /// Encodes one binary payload into `SRX-FRONTIER-V1:<idx>/<total>:<base45>` inside `out`.
 pub fn sn_optical_qr_encode_frame_into(
