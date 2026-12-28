@@ -950,11 +950,35 @@ fn tools_list_payload() -> Json {
             ),
         ]),
         Json::obj([
+            ("name", Json::s("shulni_frontier_encode")),
+            (
+                "description",
+                Json::s("Encode a SyncFrontierWaterline TOML payload into Base45 QR frames."),
+            ),
+            (
+                "inputSchema",
+                schema_obj(vec![("waterline_toml", str_prop())], vec!["waterline_toml"]),
+            ),
+        ]),
+        Json::obj([
+            ("name", Json::s("shulni_frontier_decode")),
+            (
+                "description",
+                Json::s(
+                    "Decode Base45 QR frames into a validated canonical SyncFrontierWaterline TOML payload.",
+                ),
+            ),
+            (
+                "inputSchema",
+                schema_obj(vec![("frames", str_arr_prop())], vec!["frames"]),
+            ),
+        ]),
+        Json::obj([
             ("name", Json::s("search")),
             (
                 "description",
                 Json::s(
-                    "Discover the six live Shulni MCP tools by query and category (all, read, write).",
+                    "Discover the eight live Shulni MCP tools by query and category (all, read, write).",
                 ),
             ),
             (
@@ -969,7 +993,9 @@ fn tools_list_payload() -> Json {
             ("name", Json::s("execute")),
             (
                 "description",
-                Json::s("Execute one of the six live Shulni MCP tools through the unified facade."),
+                Json::s(
+                    "Execute one of the eight live Shulni MCP tools through the unified facade.",
+                ),
             ),
             (
                 "inputSchema",
@@ -1595,6 +1621,18 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                     "Preview FixKind::Mechanical edits by default; pass commit:true and matching reviewed_digest to write.",
                     &["file", "dry_run", "commit", "reviewed_digest"],
                 ),
+                (
+                    "shulni_frontier_encode",
+                    "read",
+                    "Encode a SyncFrontierWaterline TOML payload into Base45 QR frames.",
+                    &["waterline_toml"],
+                ),
+                (
+                    "shulni_frontier_decode",
+                    "read",
+                    "Decode Base45 QR frames into a validated canonical SyncFrontierWaterline TOML payload.",
+                    &["frames"],
+                ),
             ];
             let mut matched = Vec::new();
             for &(name, cat, desc, arg_names) in catalog {
@@ -1627,7 +1665,7 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                     (
                         "workflow",
                         Json::Array(vec![
-                            Json::s("Call search to pick one of the six live Shulni tools."),
+                            Json::s("Call search to pick one of the eight live Shulni tools."),
                             Json::s(
                                 "Call execute on write tools with default preview mode to inspect preview_source and reviewed_digest.",
                             ),
@@ -1652,10 +1690,12 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                     | "shulni_cas_patch"
                     | "shulni_check"
                     | "shulni_fix"
+                    | "shulni_frontier_encode"
+                    | "shulni_frontier_decode"
             ) {
                 return tool_text_result(
                     &format!(
-                        "Disallowed or unknown tool '{}' for execute facade (expected one of the six live shulni_* tools).",
+                        "Disallowed or unknown tool '{}' for execute facade (expected one of the eight live shulni_* tools).",
                         sanitize_error_token(tool_name)
                     ),
                     true,
@@ -1673,6 +1713,75 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                 }
             };
             call_tool(tool_name, inner_args, default_cache_dir)
+        }
+        "shulni_frontier_encode" => {
+            let Some(raw) = args.get("waterline_toml").and_then(Json::as_str) else {
+                return tool_text_result(
+                    "Missing required string argument 'waterline_toml'.",
+                    true,
+                );
+            };
+            if raw.trim().is_empty()
+                || raw.len() > crate::depot::SN_FRONTIER_WATERLINE_MAX_TOML_BYTES
+            {
+                return tool_text_result(
+                    "Invalid 'waterline_toml': must be non-empty and within byte cap.",
+                    true,
+                );
+            }
+            let waterline = match crate::depot::SnSyncFrontierWaterline::from_waterline_toml(raw) {
+                Ok(w) => w,
+                Err(e) => return tool_text_result(&e.to_string(), true),
+            };
+            let frames = match waterline.encode_qr_frames() {
+                Ok(f) => f,
+                Err(e) => return tool_text_result(&e.to_string(), true),
+            };
+            let frame_count = frames.len();
+            tool_text_result(
+                &to_json_string(&Json::obj([
+                    ("frame_count", Json::Number(frame_count as i64)),
+                    (
+                        "frames",
+                        Json::Array(frames.into_iter().map(Json::s).collect()),
+                    ),
+                ])),
+                false,
+            )
+        }
+        "shulni_frontier_decode" => {
+            let Some(Json::Array(items)) = args.get("frames") else {
+                return tool_text_result("Missing required array argument 'frames'.", true);
+            };
+            if items.is_empty()
+                || items.len() > usize::from(crate::depot::SN_FRONTIER_QR_MAX_FRAMES)
+            {
+                return tool_text_result("Invalid 'frames': count must be within 1..=8.", true);
+            }
+            let mut owned = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(s) = item.as_str() else {
+                    return tool_text_result(
+                        "Invalid 'frames': each entry must be a string.",
+                        true,
+                    );
+                };
+                if s.is_empty() || s.len() > crate::depot::SN_FRONTIER_QR_MAX_BASE45_CHARS {
+                    return tool_text_result(
+                        "Invalid 'frames': entry exceeds Base45 QR frame limit.",
+                        true,
+                    );
+                }
+                owned.push(s.to_owned());
+            }
+            let waterline = match crate::depot::SnSyncFrontierWaterline::decode_qr_frames(&owned) {
+                Ok(w) => w,
+                Err(e) => return tool_text_result(&e.to_string(), true),
+            };
+            match waterline.to_waterline_toml() {
+                Ok(toml) => tool_text_result(&toml, false),
+                Err(e) => tool_text_result(&e.to_string(), true),
+            }
         }
         other => {
             let mut end = other.len().min(MAX_ERROR_TOKEN_BYTES);
@@ -2441,6 +2550,80 @@ mod tests {
                 "expected isError=true for {req}: got {out}"
             );
         }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_optical_frontier_encode_decode_search_execute_and_fail_closed() -> Result<(), String> {
+        let dir = unique_dir("optical-frontier");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let head = "a".repeat(40);
+        let crdt = "b".repeat(64);
+        let sig = "c".repeat(crate::depot::SN_DEPOT_COMPSIG_BYTES * 2);
+        let waterline_toml = format!(
+            "version = 1\nworkspace_id = \"ws-mcp-26\"\nrepo_head_oid_hex = \"{head}\"\ncrdt_frontier_blake3_hex = \"{crdt}\"\ncreated_unix_secs = 1735689600\nsignature_hex = \"{sig}\"\n"
+        );
+        let toml_json = to_json_string(&Json::s(&waterline_toml));
+
+        // search discovers both frontier tools.
+        let search_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"search\",\"arguments\":{\"query\":\"frontier\"}}}\n";
+        let search_out = run_stdio(search_req, &dir)?;
+        assert!(
+            search_out.contains("shulni_frontier_encode"),
+            "{search_out}"
+        );
+        assert!(
+            search_out.contains("shulni_frontier_decode"),
+            "{search_out}"
+        );
+
+        // Direct encode produces 3 QR frames for G17.5 waterline.
+        let enc_req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_frontier_encode\",\"arguments\":{{\"waterline_toml\":{toml_json}}}}}}}\n"
+        );
+        let enc_json = extract_tool_json(&run_stdio(&enc_req, &dir)?)?;
+        assert_eq!(enc_json.get("frame_count").and_then(Json::as_i64), Some(3));
+        let mut frames = match enc_json.get("frames") {
+            Some(Json::Array(arr)) => arr
+                .iter()
+                .filter_map(Json::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+            _ => return Err("missing frames array".to_owned()),
+        };
+        assert_eq!(frames.len(), 3);
+        frames.reverse();
+        let frames_json = to_json_string(&Json::Array(frames.iter().map(Json::s).collect()));
+
+        // Out-of-order decode via execute facade returns exact canonical TOML.
+        let dec_req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"execute\",\"arguments\":{{\"tool\":\"shulni_frontier_decode\",\"arguments\":{{\"frames\":{frames_json}}}}}}}}}\n"
+        );
+        let dec_resp = parse_json(&run_stdio(&dec_req, &dir)?)?;
+        let dec_text = dec_resp
+            .get("result")
+            .and_then(|r| r.get("content"))
+            .and_then(|c| match c {
+                Json::Array(items) => items.first(),
+                _ => None,
+            })
+            .and_then(|i| i.get("text"))
+            .and_then(Json::as_str)
+            .ok_or_else(|| "missing decoded TOML text".to_owned())?;
+        assert_eq!(dec_text, waterline_toml);
+
+        // Fail closed on tampered frame and oversized TOML.
+        let bad_frame = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"shulni_frontier_decode\",\"arguments\":{\"frames\":[\"SRX-FRONTIER-V1:1/1:ZZZ\"]}}}\n";
+        assert!(run_stdio(bad_frame, &dir)?.contains("\"isError\":true"));
+
+        let huge_toml = "x".repeat(crate::depot::SN_FRONTIER_WATERLINE_MAX_TOML_BYTES + 1);
+        let huge_req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_frontier_encode\",\"arguments\":{{\"waterline_toml\":{}}}}}}}\n",
+            to_json_string(&Json::s(huge_toml))
+        );
+        assert!(run_stdio(&huge_req, &dir)?.contains("\"isError\":true"));
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

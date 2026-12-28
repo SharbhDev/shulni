@@ -188,6 +188,8 @@ fn mcp_cli_newline_framed_end_to_end() -> Result<(), String> {
         "shulni_cas_patch",
         "shulni_check",
         "shulni_fix",
+        "shulni_frontier_encode",
+        "shulni_frontier_decode",
         "search",
         "execute",
     ] {
