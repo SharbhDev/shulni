@@ -365,7 +365,7 @@ fn print_usage() {
         "  g2 [flags]              Run pure-Rust G2 local-LLM benchmark and BPE checks via Ollama"
     );
     println!(
-        "  bench <subcmd> [flags]  Run pure-Rust verify, bpe, fixtures, g0, or sram benchmarks"
+        "  bench <subcmd> [flags]  Run pure-Rust verify, bpe, fixtures, g0, sram, or c11-devloop benchmarks"
     );
     println!("  install-hooks           Configure git core.hooksPath .githooks");
     println!("  hook pre-commit         Run docs, plan, agents, gates, and fmt checks");

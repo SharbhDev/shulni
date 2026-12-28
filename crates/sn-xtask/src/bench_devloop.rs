@@ -1,0 +1,1101 @@
+//! Out-of-band FTLC Track 1 C11/C23 dev-loop benchmark (`design/rfc-ftlc-lessons.md`).
+//!
+//! Pure-Rust `std`-only runner comparing `clang -O0`, `clang -O2`, `gcc -O2`, and optional
+//! explicit `--ftlc-bin` / `SRX_BENCH_FTLC_BIN` (`-std=c11` and `-std=c23`) across pure-`.sn`,
+//! non-crypto `TrapSink::Inline` units. Verifies every run's exit status and stdout SHA-256
+//! against a `clang -std=c11 -O0` sanitizer oracle (ASan+UBSan, falling back to UBSan).
+//!
+//! Zero changes to `.srx/c11-toolchains.yaml`, CI gates, or `crates/srx-sn/src/c11.rs`.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Instant;
+
+use crate::bench::{
+    TempDirGuard, ensure_real_parent_dir, generate_corpus, json_str, locate_or_build_srx_sn,
+    next_flag_value, parse_u64_flag, parse_usize_flag, percentile_ns, reject_symlink_or_nonfile,
+    resolve_input_path, run_cmd_first_line, write_atomic_nofollow,
+};
+
+const MAX_DEVLOOP_ITERS: usize = 200;
+const MAX_DEVLOOP_WARMUP: usize = 50;
+const MIN_DEVLOOP_LOC: usize = 100;
+const MAX_DEVLOOP_LOC: usize = 100_000;
+const DEFAULT_DEVLOOP_ITERS: usize = 5;
+const DEFAULT_DEVLOOP_WARMUP: usize = 1;
+const DEFAULT_DEVLOOP_LOC: usize = 10_000;
+const DEFAULT_DEVLOOP_SEED: u64 = 42;
+const FTLC_SPEEDUP_KILL_FLOOR: f64 = 2.0;
+const MAX_STDERR_CHARS: usize = 400;
+
+const SN_BASE_PKG_DRIVER_C: &str = r#"
+#include <inttypes.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "sn_base.h"
+
+static uint64_t fnv_step(uint64_t h, uint64_t v) {
+    h ^= v;
+    h *= 1099511628211ULL;
+    return h;
+}
+
+int main(void) {
+    uint64_t h = 14695981039346656037ULL;
+    uint32_t self_rc = sn_sn_base_self_test();
+    h = fnv_step(h, (uint64_t)self_rc);
+    for (uint64_t i = 0ULL; i < 64ULL; i++) {
+        uint64_t a = i * 97ULL + 13ULL;
+        uint64_t b = (i % 7ULL) + 1ULL;
+        srx_res_u64_math__TrapKind_t add_r = sn_math__trap_add_u64(a, b);
+        srx_res_u64_math__TrapKind_t sub_r = sn_math__trap_sub_u64(a + 10ULL, i);
+        srx_res_u64_math__TrapKind_t mul_r = sn_math__trap_mul_u64(a, b);
+        srx_res_u64_math__TrapKind_t div_r = sn_math__trap_div_u64(a, b);
+        srx_res_u64_math__TrapKind_t rem_r = sn_math__trap_rem_u64(a, b);
+        h = fnv_step(h, (uint64_t)add_r.is_ok);
+        h = fnv_step(h, add_r.is_ok ? add_r.data.ok : add_r.data.err);
+        h = fnv_step(h, (uint64_t)sub_r.is_ok);
+        h = fnv_step(h, sub_r.is_ok ? sub_r.data.ok : sub_r.data.err);
+        h = fnv_step(h, (uint64_t)mul_r.is_ok);
+        h = fnv_step(h, mul_r.is_ok ? mul_r.data.ok : mul_r.data.err);
+        h = fnv_step(h, (uint64_t)div_r.is_ok);
+        h = fnv_step(h, div_r.is_ok ? div_r.data.ok : div_r.data.err);
+        h = fnv_step(h, (uint64_t)rem_r.is_ok);
+        h = fnv_step(h, rem_r.is_ok ? rem_r.data.ok : rem_r.data.err);
+        h = fnv_step(h, sn_math__wrap_add_u64(a, b));
+        h = fnv_step(h, sn_math__wrap_sub_u64(a, b));
+        h = fnv_step(h, sn_math__wrap_mul_u64(a, b));
+        h = fnv_step(h, (uint64_t)sn_math__saturating_add_u32((uint32_t)a, (uint32_t)b));
+        h = fnv_step(h, (uint64_t)sn_math__saturating_sub_u32((uint32_t)a, (uint32_t)b));
+    }
+    srx_res_u64_math__TrapKind_t ov_add = sn_math__trap_add_u64(UINT64_MAX, 1ULL);
+    srx_res_u64_math__TrapKind_t ov_sub = sn_math__trap_sub_u64(0ULL, 1ULL);
+    srx_res_u64_math__TrapKind_t ov_div = sn_math__trap_div_u64(42ULL, 0ULL);
+    h = fnv_step(h, (uint64_t)ov_add.is_ok + 10ULL * (uint64_t)ov_sub.is_ok + 100ULL * (uint64_t)ov_div.is_ok);
+    printf("unit=sn_base_pkg checksum=0x%016" PRIx64 "\n", h);
+    return (self_rc == 0u && ov_add.is_ok == 0u && ov_sub.is_ok == 0u && ov_div.is_ok == 0u) ? 0 : 1;
+}
+"#;
+
+const SLICE_DRIVER_C: &str = r#"
+#include <inttypes.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "slice.h"
+
+static uint64_t fnv_step(uint64_t h, uint64_t v) {
+    h ^= v;
+    h *= 1099511628211ULL;
+    return h;
+}
+
+int main(void) {
+    uint64_t h = 14695981039346656037ULL;
+    srx_FrameArena256_t arena = sn_arena_new(7u);
+    h = fnv_step(h, (uint64_t)sn_arena_remaining(&arena));
+    srx_res_ArenaSlice_SliceError_t alloc_r = sn_arena_alloc_zeroed(&arena, 32u);
+    if (alloc_r.is_ok == 0u) {
+        return 1;
+    }
+    srx_ArenaSlice_t sl = alloc_r.data.ok;
+    for (uint32_t i = 0u; i < 32u; i++) {
+        srx_res_u32_SliceError_t wr = sn_arena_write_byte(&arena, sl, i, (uint8_t)(i * 3u + 5u));
+        h = fnv_step(h, (uint64_t)wr.is_ok);
+        srx_res_u8_SliceError_t rd = sn_arena_read_byte(&arena, sl, i);
+        h = fnv_step(h, rd.is_ok ? (uint64_t)rd.data.ok : rd.data.err);
+    }
+    srx_res_u8_SliceError_t oob = sn_arena_read_byte(&arena, sl, 32u);
+    h = fnv_step(h, (uint64_t)oob.is_ok);
+    h = fnv_step(h, (uint64_t)sn_arena_remaining(&arena));
+    sn_arena_reset(&arena);
+    h = fnv_step(h, (uint64_t)sn_arena_remaining(&arena));
+    printf("unit=sn_base_slice checksum=0x%016" PRIx64 "\n", h);
+    return (oob.is_ok == 0u && sn_arena_remaining(&arena) == 256u) ? 0 : 2;
+}
+"#;
+
+const LEASE_DRIVER_C: &str = r#"
+#include <inttypes.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "lease.h"
+
+static uint64_t fnv_step(uint64_t h, uint64_t v) {
+    h ^= v;
+    h *= 1099511628211ULL;
+    return h;
+}
+
+int main(void) {
+    uint64_t h = 14695981039346656037ULL;
+    srx_SlabPool16_t pool = sn_slab_new(8u);
+    srx_res_handle_u64_LeaseError_t a1 = sn_slab_acquire(&pool);
+    srx_res_handle_u64_LeaseError_t a2 = sn_slab_acquire(&pool);
+    if (a1.is_ok == 0u || a2.is_ok == 0u) {
+        return 1;
+    }
+    uint64_t h1 = a1.data.ok;
+    uint64_t h2 = a2.data.ok;
+    srx_res_LeaseState_LeaseError_t s1 = sn_slab_state_of(&pool, h1);
+    srx_res_u32_LeaseError_t dr = sn_slab_begin_drain(&pool, h1);
+    srx_res_LeaseState_LeaseError_t s2 = sn_slab_state_of(&pool, h1);
+    srx_res_u32_LeaseError_t done = sn_slab_complete_drain(&pool, h1);
+    srx_res_LeaseState_LeaseError_t stale = sn_slab_state_of(&pool, h1);
+    srx_res_u32_LeaseError_t rel = sn_slab_release_live(&pool, h2);
+    h = fnv_step(h, s1.is_ok ? s1.data.ok : s1.data.err);
+    h = fnv_step(h, (uint64_t)dr.is_ok);
+    h = fnv_step(h, s2.is_ok ? s2.data.ok : s2.data.err);
+    h = fnv_step(h, (uint64_t)done.is_ok);
+    h = fnv_step(h, (uint64_t)stale.is_ok);
+    h = fnv_step(h, (uint64_t)rel.is_ok);
+    printf("unit=sn_base_lease checksum=0x%016" PRIx64 "\n", h);
+    return (stale.is_ok == 0u && rel.is_ok != 0u) ? 0 : 2;
+}
+"#;
+
+const FIXTURE_DRIVER_C: &str = r#"
+#include <inttypes.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "fixture_10k.h"
+
+static uint64_t fnv_step(uint64_t h, uint64_t v) {
+    h ^= v;
+    h *= 1099511628211ULL;
+    return h;
+}
+
+int main(void) {
+    uint64_t h = 14695981039346656037ULL;
+    for (uint64_t i = 0ULL; i < 64ULL; i++) {
+        uint64_t a = i * 131ULL + 7ULL;
+        uint64_t b = i * 17ULL + 3ULL;
+        h = fnv_step(h, sn_synth_0(a, b));
+        h = fnv_step(h, sn_synth_1(a, b));
+        h = fnv_step(h, sn_synth_2(a, b));
+        h = fnv_step(h, sn_synth_3(a, b));
+        h = fnv_step(h, sn_synth_4(a, b));
+        h = fnv_step(h, sn_synth_5(a, b));
+        h = fnv_step(h, sn_synth_6(a, b));
+        h = fnv_step(h, sn_synth_7(a, b));
+    }
+    printf("unit=fixture_10k checksum=0x%016" PRIx64 "\n", h);
+    return 0;
+}
+"#;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DevloopArgs {
+    pub(crate) help: bool,
+    pub(crate) self_test: bool,
+    pub(crate) iters: usize,
+    pub(crate) warmup: usize,
+    pub(crate) loc: usize,
+    pub(crate) seed: u64,
+    pub(crate) ftlc_bin: Option<PathBuf>,
+    pub(crate) srx_sn: Option<PathBuf>,
+    pub(crate) json_out: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct KillGateVerdict {
+    pub(crate) verdict: &'static str,
+    pub(crate) speedup_vs_clang_o0: Option<f64>,
+    pub(crate) reason: &'static str,
+}
+
+#[derive(Debug, Clone)]
+struct LaneSpec {
+    id: &'static str,
+    bin: String,
+    args: Vec<String>,
+    optional_ftlc: bool,
+}
+
+#[derive(Debug, Clone)]
+struct LaneOutcome {
+    status: &'static str,
+    compile_p50_ms: Option<f64>,
+    compile_p95_ms: Option<f64>,
+    compile_p99_ms: Option<f64>,
+    run_p50_ms: Option<f64>,
+    total_p50_ms: Option<f64>,
+    checksum_ok: bool,
+    detail: Option<String>,
+}
+
+fn truncate_and_sanitize(raw: &str) -> String {
+    let mut out = String::new();
+    for (idx, ch) in raw.trim().chars().enumerate() {
+        if idx >= MAX_STDERR_CHARS {
+            out.push_str("...");
+            break;
+        }
+        if crate::is_control_or_invisible(ch) {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn validate_ftlc_bin(path: &Path) -> Result<PathBuf, String> {
+    reject_symlink_or_nonfile(path)?;
+    if !path.is_file() {
+        return Err(format!(
+            "ftlc binary '{}' does not exist or is not a regular file",
+            path.display()
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
+pub(crate) fn parse_devloop_args(
+    repo_root: &Path,
+    args: &[String],
+    env_ftlc: Option<&str>,
+) -> Result<DevloopArgs, String> {
+    let mut parsed = DevloopArgs {
+        help: false,
+        self_test: false,
+        iters: DEFAULT_DEVLOOP_ITERS,
+        warmup: DEFAULT_DEVLOOP_WARMUP,
+        loc: DEFAULT_DEVLOOP_LOC,
+        seed: DEFAULT_DEVLOOP_SEED,
+        ftlc_bin: None,
+        srx_sn: None,
+        json_out: None,
+    };
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        match flag {
+            "-h" | "--help" => {
+                parsed.help = true;
+                return Ok(parsed);
+            }
+            "--self-test" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate c11-devloop flag: '--self-test'".to_owned());
+                }
+                parsed.self_test = true;
+            }
+            "--iters" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate c11-devloop flag: '--iters'".to_owned());
+                }
+                let raw = next_flag_value(args, &mut i, "--iters")?;
+                let val = parse_usize_flag(&raw, "--iters")?;
+                if val == 0 || val > MAX_DEVLOOP_ITERS {
+                    return Err(format!("--iters must be in 1..={MAX_DEVLOOP_ITERS}"));
+                }
+                parsed.iters = val;
+            }
+            "--warmup" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate c11-devloop flag: '--warmup'".to_owned());
+                }
+                let raw = next_flag_value(args, &mut i, "--warmup")?;
+                let val = parse_usize_flag(&raw, "--warmup")?;
+                if val > MAX_DEVLOOP_WARMUP {
+                    return Err(format!("--warmup must be <= {MAX_DEVLOOP_WARMUP}"));
+                }
+                parsed.warmup = val;
+            }
+            "--loc" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate c11-devloop flag: '--loc'".to_owned());
+                }
+                let raw = next_flag_value(args, &mut i, "--loc")?;
+                let val = parse_usize_flag(&raw, "--loc")?;
+                if !(MIN_DEVLOOP_LOC..=MAX_DEVLOOP_LOC).contains(&val) {
+                    return Err(format!(
+                        "--loc must be in {MIN_DEVLOOP_LOC}..={MAX_DEVLOOP_LOC}"
+                    ));
+                }
+                parsed.loc = val;
+            }
+            "--seed" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate c11-devloop flag: '--seed'".to_owned());
+                }
+                let raw = next_flag_value(args, &mut i, "--seed")?;
+                parsed.seed = parse_u64_flag(&raw, "--seed")?;
+            }
+            "--ftlc-bin" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate c11-devloop flag: '--ftlc-bin'".to_owned());
+                }
+                let raw = next_flag_value(args, &mut i, "--ftlc-bin")?;
+                parsed.ftlc_bin = Some(PathBuf::from(raw));
+            }
+            "--srx-sn" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate c11-devloop flag: '--srx-sn'".to_owned());
+                }
+                let raw = next_flag_value(args, &mut i, "--srx-sn")?;
+                parsed.srx_sn = Some(resolve_input_path(repo_root, &raw));
+            }
+            "--json-out" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate c11-devloop flag: '--json-out'".to_owned());
+                }
+                let raw = next_flag_value(args, &mut i, "--json-out")?;
+                parsed.json_out = Some(PathBuf::from(raw));
+            }
+            other => return Err(format!("Unknown c11-devloop flag: '{other}'")),
+        }
+        i += 1;
+    }
+
+    if parsed.ftlc_bin.is_none()
+        && let Some(raw_env) = env_ftlc
+    {
+        if raw_env.chars().any(crate::is_control_or_invisible) {
+            return Err(
+                "invalid SRX_BENCH_FTLC_BIN: contains forbidden control/invisible characters"
+                    .to_owned(),
+            );
+        }
+        let trimmed = raw_env.trim();
+        if !trimmed.is_empty() {
+            parsed.ftlc_bin = Some(PathBuf::from(trimmed));
+        }
+    }
+
+    Ok(parsed)
+}
+
+/// Evaluates the explicit Track 1 kill gate (`design/rfc-ftlc-lessons.md`).
+pub(crate) fn evaluate_ftlc_kill_gate(
+    clang_o0_fixture_p50_ms: f64,
+    ftlc_fixture_p50_ms: Option<f64>,
+    ftlc_all_units_parity_ok: bool,
+) -> KillGateVerdict {
+    let Some(ftlc_p50) = ftlc_fixture_p50_ms else {
+        return KillGateVerdict {
+            verdict: "unmeasured",
+            speedup_vs_clang_o0: None,
+            reason: "ftlc_bin_not_supplied",
+        };
+    };
+    if !ftlc_all_units_parity_ok {
+        return KillGateVerdict {
+            verdict: "kill",
+            speedup_vs_clang_o0: None,
+            reason: "compile_error_or_oracle_checksum_mismatch",
+        };
+    }
+    let speedup = clang_o0_fixture_p50_ms / ftlc_p50.max(0.001);
+    if speedup >= FTLC_SPEEDUP_KILL_FLOOR {
+        KillGateVerdict {
+            verdict: "pass",
+            speedup_vs_clang_o0: Some(speedup),
+            reason: "meets_2x_floor_with_oracle_parity",
+        }
+    } else {
+        KillGateVerdict {
+            verdict: "kill",
+            speedup_vs_clang_o0: Some(speedup),
+            reason: "speedup_below_2x_floor",
+        }
+    }
+}
+
+fn probe_oracle_sanitizer(clang_bin: &str, tmp_dir: &Path) -> &'static [&'static str] {
+    let probe_c = tmp_dir.join("san_probe.c");
+    let probe_bin = tmp_dir.join(format!("san_probe{}", std::env::consts::EXE_SUFFIX));
+    if write_atomic_nofollow(&probe_c, b"int main(void) { return 0; }\n").is_err() {
+        return &["-fsanitize=undefined", "-fno-sanitize-recover=all"];
+    }
+    let asan_ubsan = [
+        "-std=c11",
+        "-O0",
+        "-fsanitize=address,undefined",
+        "-fno-sanitize-recover=all",
+    ];
+    let ok = Command::new(clang_bin)
+        .args(asan_ubsan)
+        .arg(&probe_c)
+        .arg("-o")
+        .arg(&probe_bin)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let _ = fs::remove_file(&probe_c);
+    let _ = fs::remove_file(&probe_bin);
+    if ok {
+        &["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+    } else {
+        &["-fsanitize=undefined", "-fno-sanitize-recover=all"]
+    }
+}
+
+fn emit_unit(
+    srx_sn_bin: &Path,
+    src_path: &Path,
+    out_dir: &Path,
+    abi_dir: &Path,
+    is_pkg: bool,
+) -> Result<(), String> {
+    fs::create_dir_all(out_dir).map_err(|e| format!("create '{}': {e}", out_dir.display()))?;
+    fs::create_dir_all(abi_dir).map_err(|e| format!("create '{}': {e}", abi_dir.display()))?;
+    let mut cmd = Command::new(srx_sn_bin);
+    if is_pkg {
+        cmd.args([
+            "pkg-emit-c11",
+            "--trap-sink",
+            "inline",
+            "--locked",
+            "--out-dir",
+        ]);
+    } else {
+        cmd.args(["emit-c11", "--trap-sink", "inline", "--out-dir"]);
+    }
+    let out = cmd
+        .arg(out_dir)
+        .arg("--abi-dir")
+        .arg(abi_dir)
+        .arg(src_path)
+        .output()
+        .map_err(|e| format!("spawn srx-sn emit: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "srx-sn emit failed on '{}': {}",
+            src_path.display(),
+            truncate_and_sanitize(&String::from_utf8_lossy(&out.stderr))
+        ));
+    }
+    Ok(())
+}
+
+fn compile_and_run_once(
+    spec: &LaneSpec,
+    abi_dir: &Path,
+    unit_c: &Path,
+    driver_c: &Path,
+    bin_path: &Path,
+) -> Result<(u128, u128, Vec<u8>), (bool, String)> {
+    let mut cmd = Command::new(&spec.bin);
+    cmd.args(&spec.args)
+        .arg("-I")
+        .arg(abi_dir)
+        .arg(unit_c)
+        .arg(driver_c)
+        .arg("-o")
+        .arg(bin_path);
+    let t0 = Instant::now();
+    let cc_out = cmd
+        .output()
+        .map_err(|e| (true, format!("spawn '{}': {e}", spec.bin)))?;
+    let compile_ns = t0.elapsed().as_nanos();
+    if !cc_out.status.success() {
+        return Err((
+            true,
+            truncate_and_sanitize(&String::from_utf8_lossy(&cc_out.stderr)),
+        ));
+    }
+    let t1 = Instant::now();
+    let run_out = Command::new(bin_path)
+        .output()
+        .map_err(|e| (false, format!("spawn '{}': {e}", bin_path.display())))?;
+    let run_ns = t1.elapsed().as_nanos();
+    if !run_out.status.success() {
+        return Err((
+            false,
+            format!(
+                "exit {:?}: {}",
+                run_out.status.code(),
+                truncate_and_sanitize(&String::from_utf8_lossy(&run_out.stderr))
+            ),
+        ));
+    }
+    Ok((compile_ns, run_ns, run_out.stdout))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn measure_lane(
+    spec: &LaneSpec,
+    abi_dir: &Path,
+    unit_c: &Path,
+    driver_c: &Path,
+    bin_path: &Path,
+    oracle_sha256: &str,
+    warmup: usize,
+    iters: usize,
+) -> Result<LaneOutcome, String> {
+    for _ in 0..warmup {
+        match compile_and_run_once(spec, abi_dir, unit_c, driver_c, bin_path) {
+            Ok((_c, _r, stdout)) => {
+                let got = crate::sha256::sha256_hex(&stdout);
+                if got != oracle_sha256 {
+                    if spec.optional_ftlc {
+                        return Ok(LaneOutcome {
+                            status: "checksum_mismatch",
+                            compile_p50_ms: None,
+                            compile_p95_ms: None,
+                            compile_p99_ms: None,
+                            run_p50_ms: None,
+                            total_p50_ms: None,
+                            checksum_ok: false,
+                            detail: Some(format!("expected {oracle_sha256}, got {got}")),
+                        });
+                    }
+                    return Err(format!(
+                        "lane '{}' checksum mismatch: expected {oracle_sha256}, got {got}",
+                        spec.id
+                    ));
+                }
+            }
+            Err((is_compile, msg)) => {
+                if spec.optional_ftlc {
+                    return Ok(LaneOutcome {
+                        status: if is_compile {
+                            "compile_error"
+                        } else {
+                            "runtime_error"
+                        },
+                        compile_p50_ms: None,
+                        compile_p95_ms: None,
+                        compile_p99_ms: None,
+                        run_p50_ms: None,
+                        total_p50_ms: None,
+                        checksum_ok: false,
+                        detail: Some(msg),
+                    });
+                }
+                return Err(format!("lane '{}' failed: {msg}", spec.id));
+            }
+        }
+    }
+
+    let mut compile_ns = Vec::with_capacity(iters);
+    let mut run_ns = Vec::with_capacity(iters);
+    let mut total_ns = Vec::with_capacity(iters);
+    for _ in 0..iters {
+        match compile_and_run_once(spec, abi_dir, unit_c, driver_c, bin_path) {
+            Ok((c_ns, r_ns, stdout)) => {
+                let got = crate::sha256::sha256_hex(&stdout);
+                if got != oracle_sha256 {
+                    if spec.optional_ftlc {
+                        return Ok(LaneOutcome {
+                            status: "checksum_mismatch",
+                            compile_p50_ms: None,
+                            compile_p95_ms: None,
+                            compile_p99_ms: None,
+                            run_p50_ms: None,
+                            total_p50_ms: None,
+                            checksum_ok: false,
+                            detail: Some(format!("expected {oracle_sha256}, got {got}")),
+                        });
+                    }
+                    return Err(format!(
+                        "lane '{}' checksum mismatch: expected {oracle_sha256}, got {got}",
+                        spec.id
+                    ));
+                }
+                compile_ns.push(c_ns);
+                run_ns.push(r_ns);
+                total_ns.push(c_ns.saturating_add(r_ns));
+            }
+            Err((is_compile, msg)) => {
+                if spec.optional_ftlc {
+                    return Ok(LaneOutcome {
+                        status: if is_compile {
+                            "compile_error"
+                        } else {
+                            "runtime_error"
+                        },
+                        compile_p50_ms: None,
+                        compile_p95_ms: None,
+                        compile_p99_ms: None,
+                        run_p50_ms: None,
+                        total_p50_ms: None,
+                        checksum_ok: false,
+                        detail: Some(msg),
+                    });
+                }
+                return Err(format!("lane '{}' failed: {msg}", spec.id));
+            }
+        }
+    }
+
+    Ok(LaneOutcome {
+        status: "ok",
+        compile_p50_ms: Some(percentile_ns(&compile_ns, 50)),
+        compile_p95_ms: Some(percentile_ns(&compile_ns, 95)),
+        compile_p99_ms: Some(percentile_ns(&compile_ns, 99)),
+        run_p50_ms: Some(percentile_ns(&run_ns, 50)),
+        total_p50_ms: Some(percentile_ns(&total_ns, 50)),
+        checksum_ok: true,
+        detail: None,
+    })
+}
+
+fn format_lane_json(outcome: &LaneOutcome) -> String {
+    if outcome.status != "ok" {
+        let detail = outcome.detail.as_deref().unwrap_or("");
+        return format!(
+            "{{\"status\": {}, \"checksum_ok\": {}, \"detail\": {}}}",
+            json_str(outcome.status),
+            outcome.checksum_ok,
+            json_str(detail)
+        );
+    }
+    format!(
+        "{{\"status\": \"ok\", \"checksum_ok\": true, \
+         \"compile_p50_ms\": {:.3}, \"compile_p95_ms\": {:.3}, \"compile_p99_ms\": {:.3}, \
+         \"run_p50_ms\": {:.3}, \"total_p50_ms\": {:.3}}}",
+        outcome.compile_p50_ms.unwrap_or(0.0),
+        outcome.compile_p95_ms.unwrap_or(0.0),
+        outcome.compile_p99_ms.unwrap_or(0.0),
+        outcome.run_p50_ms.unwrap_or(0.0),
+        outcome.total_p50_ms.unwrap_or(0.0)
+    )
+}
+
+fn format_verdict_json(v: &KillGateVerdict) -> String {
+    let speedup_json = match v.speedup_vs_clang_o0 {
+        Some(s) => format!("{s:.3}"),
+        None => "null".to_owned(),
+    };
+    format!(
+        "{{\"verdict\": {}, \"speedup_vs_clang_o0\": {}, \"kill_floor\": {:.1}, \"reason\": {}}}",
+        json_str(v.verdict),
+        speedup_json,
+        FTLC_SPEEDUP_KILL_FLOOR,
+        json_str(v.reason)
+    )
+}
+
+fn run_devloop_self_test() -> Result<(), String> {
+    let pass = evaluate_ftlc_kill_gate(100.0, Some(40.0), true);
+    if pass.verdict != "pass" || pass.speedup_vs_clang_o0.is_none() {
+        return Err(format!("self-test failed: expected pass, got {pass:?}"));
+    }
+    let slow = evaluate_ftlc_kill_gate(100.0, Some(60.0), true);
+    if slow.verdict != "kill" || slow.reason != "speedup_below_2x_floor" {
+        return Err(format!(
+            "self-test failed: expected slow kill, got {slow:?}"
+        ));
+    }
+    let bad = evaluate_ftlc_kill_gate(100.0, Some(10.0), false);
+    if bad.verdict != "kill" || bad.reason != "compile_error_or_oracle_checksum_mismatch" {
+        return Err(format!(
+            "self-test failed: expected parity kill, got {bad:?}"
+        ));
+    }
+    let unm = evaluate_ftlc_kill_gate(100.0, None, true);
+    if unm.verdict != "unmeasured" || unm.speedup_vs_clang_o0.is_some() {
+        return Err(format!(
+            "self-test failed: expected unmeasured, got {unm:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Entry point for `cargo xtask bench c11-devloop`.
+pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    let env_ftlc = std::env::var("SRX_BENCH_FTLC_BIN").ok();
+    let cfg = parse_devloop_args(repo_root, args, env_ftlc.as_deref())?;
+    if cfg.help {
+        println!(
+            "Usage: cargo xtask bench c11-devloop [--self-test] [--iters <n>] [--warmup <n>] [--loc <n>] [--seed <n>] [--ftlc-bin <path>] [--srx-sn <bin>] [--json-out <path>]"
+        );
+        return Ok(());
+    }
+    if cfg.self_test {
+        run_devloop_self_test()?;
+        println!("{{\"status\": \"ok\", \"self_test\": \"passed\"}}");
+        return Ok(());
+    }
+
+    let ftlc_path = match cfg.ftlc_bin.as_deref() {
+        Some(p) => Some(validate_ftlc_bin(p)?),
+        None => None,
+    };
+
+    let Some(clang_path) = crate::g2::find_in_path("clang") else {
+        println!(
+            "{{\"status\": \"unmeasured\", \"reason\": \"clang not found\", \
+             \"kill_gate\": {{\"ftlc_c11\": {{\"verdict\": \"unmeasured\"}}, \"ftlc_c23\": {{\"verdict\": \"unmeasured\"}}}}}}"
+        );
+        return Ok(());
+    };
+    let gcc_path = crate::g2::find_in_path("gcc");
+    let clang_bin = clang_path.to_string_lossy().into_owned();
+    let clang_ver = run_cmd_first_line(&clang_bin, &["--version"]);
+    let gcc_ver = gcc_path
+        .as_deref()
+        .map(|p| run_cmd_first_line(&p.to_string_lossy(), &["--version"]))
+        .unwrap_or_else(|| "unmeasured".to_owned());
+    let ftlc_ver = ftlc_path
+        .as_deref()
+        .map(|p| run_cmd_first_line(&p.to_string_lossy(), &["--version"]))
+        .unwrap_or_else(|| "unmeasured".to_owned());
+
+    let srx_sn_bin = locate_or_build_srx_sn(repo_root, cfg.srx_sn.as_deref())?;
+    let tmp = TempDirGuard::create("shulni-c11-devloop")?;
+    let san_flags = probe_oracle_sanitizer(&clang_bin, tmp.path());
+    let san_label = san_flags.join(" ");
+
+    let fixture_sn = tmp.path().join("fixture_10k.sn");
+    write_atomic_nofollow(&fixture_sn, generate_corpus(cfg.loc, cfg.seed).as_bytes())?;
+
+    let units: [(&str, &str, PathBuf, &str, bool); 4] = [
+        (
+            "sn_base_pkg",
+            "sn_base",
+            repo_root.join("stdlib/sn-base/sn.toml"),
+            SN_BASE_PKG_DRIVER_C,
+            true,
+        ),
+        (
+            "sn_base_slice",
+            "slice",
+            repo_root.join("stdlib/sn-base/src/slice.sn"),
+            SLICE_DRIVER_C,
+            false,
+        ),
+        (
+            "sn_base_lease",
+            "lease",
+            repo_root.join("stdlib/sn-base/src/lease.sn"),
+            LEASE_DRIVER_C,
+            false,
+        ),
+        (
+            "fixture_10k",
+            "fixture_10k",
+            fixture_sn,
+            FIXTURE_DRIVER_C,
+            false,
+        ),
+    ];
+
+    let mut lanes = vec![
+        LaneSpec {
+            id: "clang_c11_o0",
+            bin: clang_bin.clone(),
+            args: vec![
+                "-std=c11".to_owned(),
+                "-O0".to_owned(),
+                "-Wall".to_owned(),
+                "-Wextra".to_owned(),
+                "-pedantic-errors".to_owned(),
+                "-Werror".to_owned(),
+                "-ffp-contract=off".to_owned(),
+            ],
+            optional_ftlc: false,
+        },
+        LaneSpec {
+            id: "clang_c11_o2",
+            bin: clang_bin.clone(),
+            args: vec![
+                "-std=c11".to_owned(),
+                "-O2".to_owned(),
+                "-Wall".to_owned(),
+                "-Wextra".to_owned(),
+                "-pedantic-errors".to_owned(),
+                "-Werror".to_owned(),
+                "-ffp-contract=off".to_owned(),
+            ],
+            optional_ftlc: false,
+        },
+    ];
+    if let Some(ref gp) = gcc_path {
+        lanes.push(LaneSpec {
+            id: "gcc_c11_o2",
+            bin: gp.to_string_lossy().into_owned(),
+            args: vec![
+                "-std=c11".to_owned(),
+                "-O2".to_owned(),
+                "-Wall".to_owned(),
+                "-Wextra".to_owned(),
+                "-pedantic-errors".to_owned(),
+                "-Werror".to_owned(),
+                "-ffp-contract=off".to_owned(),
+            ],
+            optional_ftlc: false,
+        });
+    }
+    if let Some(ref fp) = ftlc_path {
+        let fb = fp.to_string_lossy().into_owned();
+        lanes.push(LaneSpec {
+            id: "ftlc_c11",
+            bin: fb.clone(),
+            args: vec!["-std=c11".to_owned()],
+            optional_ftlc: true,
+        });
+        lanes.push(LaneSpec {
+            id: "ftlc_c23",
+            bin: fb,
+            args: vec!["-std=c23".to_owned()],
+            optional_ftlc: true,
+        });
+    }
+
+    let mut oracle_args: Vec<String> = vec![
+        "-std=c11".to_owned(),
+        "-O0".to_owned(),
+        "-Wall".to_owned(),
+        "-Wextra".to_owned(),
+        "-pedantic-errors".to_owned(),
+        "-Werror".to_owned(),
+    ];
+    for fl in san_flags {
+        oracle_args.push((*fl).to_owned());
+    }
+    let oracle_spec = LaneSpec {
+        id: "oracle",
+        bin: clang_bin,
+        args: oracle_args,
+        optional_ftlc: false,
+    };
+
+    let mut unit_reports = Vec::with_capacity(units.len());
+    let mut clang_o0_fixture_p50_ms: f64 = 0.0;
+    let mut ftlc_c11_fixture_p50_ms: Option<f64> = None;
+    let mut ftlc_c23_fixture_p50_ms: Option<f64> = None;
+    let mut ftlc_c11_all_ok = ftlc_path.is_some();
+    let mut ftlc_c23_all_ok = ftlc_path.is_some();
+
+    for (name, stem, src_path, driver_src, is_pkg) in &units {
+        let unit_dir = tmp.path().join(name);
+        let out_dir = unit_dir.join("out");
+        let abi_dir = unit_dir.join("abi");
+        emit_unit(&srx_sn_bin, src_path, &out_dir, &abi_dir, *is_pkg)?;
+        let unit_c = out_dir.join(format!("{stem}.c"));
+        let driver_c = unit_dir.join("driver.c");
+        write_atomic_nofollow(&driver_c, driver_src.as_bytes())?;
+
+        let oracle_bin = unit_dir.join(format!("oracle_bin{}", std::env::consts::EXE_SUFFIX));
+        let (_oc, _or, oracle_stdout) =
+            compile_and_run_once(&oracle_spec, &abi_dir, &unit_c, &driver_c, &oracle_bin)
+                .map_err(|(_, msg)| format!("oracle failed for '{name}': {msg}"))?;
+        let oracle_sha256 = crate::sha256::sha256_hex(&oracle_stdout);
+        let oracle_line = String::from_utf8_lossy(&oracle_stdout).trim().to_owned();
+
+        let mut lane_entries = Vec::new();
+        for spec in &lanes {
+            let bin = unit_dir.join(format!("{}{}", spec.id, std::env::consts::EXE_SUFFIX));
+            let outcome = measure_lane(
+                spec,
+                &abi_dir,
+                &unit_c,
+                &driver_c,
+                &bin,
+                &oracle_sha256,
+                cfg.warmup,
+                cfg.iters,
+            )?;
+            if *name == "fixture_10k" {
+                match spec.id {
+                    "clang_c11_o0" => {
+                        clang_o0_fixture_p50_ms = outcome.total_p50_ms.unwrap_or(0.0);
+                    }
+                    "ftlc_c11" => ftlc_c11_fixture_p50_ms = outcome.total_p50_ms,
+                    "ftlc_c23" => ftlc_c23_fixture_p50_ms = outcome.total_p50_ms,
+                    _ => {}
+                }
+            }
+            if spec.id == "ftlc_c11" && !outcome.checksum_ok {
+                ftlc_c11_all_ok = false;
+            }
+            if spec.id == "ftlc_c23" && !outcome.checksum_ok {
+                ftlc_c23_all_ok = false;
+            }
+            lane_entries.push(format!(
+                "      {}: {}",
+                json_str(spec.id),
+                format_lane_json(&outcome)
+            ));
+        }
+        if gcc_path.is_none() {
+            lane_entries.push("      \"gcc_c11_o2\": {\"status\": \"unmeasured\"}".to_owned());
+        }
+        if ftlc_path.is_none() {
+            lane_entries.push("      \"ftlc_c11\": {\"status\": \"unmeasured\"}".to_owned());
+            lane_entries.push("      \"ftlc_c23\": {\"status\": \"unmeasured\"}".to_owned());
+        }
+
+        unit_reports.push(format!(
+            "    {}: {{\n      \"oracle_sha256\": {},\n      \"oracle_line\": {},\n      \"lanes\": {{\n{}\n      }}\n    }}",
+            json_str(name),
+            json_str(&oracle_sha256),
+            json_str(&oracle_line),
+            lane_entries.join(",\n")
+        ));
+    }
+
+    let c11_verdict = evaluate_ftlc_kill_gate(
+        clang_o0_fixture_p50_ms,
+        ftlc_c11_fixture_p50_ms,
+        ftlc_c11_all_ok,
+    );
+    let c23_verdict = evaluate_ftlc_kill_gate(
+        clang_o0_fixture_p50_ms,
+        ftlc_c23_fixture_p50_ms,
+        ftlc_c23_all_ok,
+    );
+
+    let mut report = String::new();
+    let _ = writeln!(report, "{{");
+    let _ = writeln!(report, "  \"status\": \"ok\",");
+    let _ = writeln!(report, "  \"metadata\": {{");
+    let _ = writeln!(
+        report,
+        "    \"platform\": {},",
+        json_str(&format!(
+            "{}-{}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ))
+    );
+    let _ = writeln!(
+        report,
+        "    \"arch\": {},",
+        json_str(std::env::consts::ARCH)
+    );
+    let _ = writeln!(report, "    \"clang_version\": {},", json_str(&clang_ver));
+    let _ = writeln!(report, "    \"gcc_version\": {},", json_str(&gcc_ver));
+    let _ = writeln!(report, "    \"ftlc_version\": {},", json_str(&ftlc_ver));
+    let _ = writeln!(
+        report,
+        "    \"oracle_sanitizer\": {},",
+        json_str(&san_label)
+    );
+    let _ = writeln!(report, "    \"loc\": {},", cfg.loc);
+    let _ = writeln!(report, "    \"seed\": {},", cfg.seed);
+    let _ = writeln!(report, "    \"warmup\": {},", cfg.warmup);
+    let _ = writeln!(report, "    \"iters\": {}", cfg.iters);
+    let _ = writeln!(report, "  }},");
+    let _ = writeln!(
+        report,
+        "  \"units\": {{\n{}\n  }},",
+        unit_reports.join(",\n")
+    );
+    let _ = writeln!(report, "  \"kill_gate\": {{");
+    let _ = writeln!(
+        report,
+        "    \"ftlc_c11\": {},",
+        format_verdict_json(&c11_verdict)
+    );
+    let _ = writeln!(
+        report,
+        "    \"ftlc_c23\": {}",
+        format_verdict_json(&c23_verdict)
+    );
+    let _ = writeln!(report, "  }}");
+    let _ = write!(report, "}}");
+
+    if let Some(path) = cfg.json_out {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            ensure_real_parent_dir(parent)?;
+        }
+        write_atomic_nofollow(&path, format!("{report}\n").as_bytes())
+            .map_err(|e| format!("failed writing '{}': {e}", path.display()))?;
+    }
+    println!("{report}");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn devloop_kill_gate_pass_kill_and_unmeasured() {
+        let pass = evaluate_ftlc_kill_gate(120.0, Some(50.0), true);
+        assert_eq!(pass.verdict, "pass");
+        assert!(pass.speedup_vs_clang_o0.is_some_and(|s| s >= 2.0));
+
+        let slow = evaluate_ftlc_kill_gate(100.0, Some(55.0), true);
+        assert_eq!(slow.verdict, "kill");
+        assert_eq!(slow.reason, "speedup_below_2x_floor");
+
+        let parity_fail = evaluate_ftlc_kill_gate(100.0, Some(10.0), false);
+        assert_eq!(parity_fail.verdict, "kill");
+        assert_eq!(
+            parity_fail.reason,
+            "compile_error_or_oracle_checksum_mismatch"
+        );
+
+        let unmeasured = evaluate_ftlc_kill_gate(100.0, None, true);
+        assert_eq!(unmeasured.verdict, "unmeasured");
+        assert!(unmeasured.speedup_vs_clang_o0.is_none());
+    }
+
+    #[test]
+    fn devloop_cli_parser_rejects_duplicates_bounds_signed_and_controls() {
+        let root = Path::new(".");
+        assert!(parse_devloop_args(root, &["--iters".to_owned(), "0".to_owned()], None).is_err());
+        assert!(parse_devloop_args(root, &["--iters".to_owned(), "201".to_owned()], None).is_err());
+        assert!(parse_devloop_args(root, &["--iters".to_owned(), "+3".to_owned()], None).is_err());
+        assert!(parse_devloop_args(root, &["--warmup".to_owned(), "51".to_owned()], None).is_err());
+        assert!(parse_devloop_args(root, &["--loc".to_owned(), "99".to_owned()], None).is_err());
+        assert!(
+            parse_devloop_args(root, &["--loc".to_owned(), "100001".to_owned()], None).is_err()
+        );
+        assert!(
+            parse_devloop_args(
+                root,
+                &[
+                    "--seed".to_owned(),
+                    "1".to_owned(),
+                    "--seed".to_owned(),
+                    "2".to_owned()
+                ],
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            parse_devloop_args(
+                root,
+                &["--ftlc-bin".to_owned(), "a\u{202E}ftlc".to_owned()],
+                None
+            )
+            .is_err()
+        );
+        assert!(parse_devloop_args(root, &[], Some("ftlc\n")).is_err());
+        assert!(parse_devloop_args(root, &["--bogus".to_owned()], None).is_err());
+
+        let env_ok = parse_devloop_args(root, &[], Some("/opt/bin/ftlc")).ok();
+        assert_eq!(
+            env_ok.and_then(|c| c.ftlc_bin),
+            Some(PathBuf::from("/opt/bin/ftlc"))
+        );
+    }
+
+    #[test]
+    fn devloop_rejects_symlink_and_missing_ftlc_bin() -> Result<(), String> {
+        let dir = TempDirGuard::create("sn-devloop-ftlc")?;
+        let missing = dir.path().join("no_such_ftlc");
+        assert!(validate_ftlc_bin(&missing).is_err());
+
+        let real = dir.path().join("ftlc_real");
+        write_atomic_nofollow(&real, b"stub")?;
+        assert!(validate_ftlc_bin(&real).is_ok());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = dir.path().join("ftlc_link");
+            symlink(&real, &link).map_err(|e| e.to_string())?;
+            assert!(validate_ftlc_bin(&link).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn devloop_self_test_passes() -> Result<(), String> {
+        run_devloop_self_test()
+    }
+}

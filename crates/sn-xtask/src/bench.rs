@@ -4,8 +4,9 @@
 //! - `verify`   : Validate all 20 `tasks.yaml` verifier labels and grade candidate outputs.
 //! - `bpe`      : Check BPE token budget locally or delegate exact counting to `cargo xtask g2`.
 //! - `fixtures` : Generate deterministic seeded `.sn` corpora (`10k`/`100k LOC`).
-//! - `g0`       : Run ARM64 `G0` effect-overhead parity timing and `G1` `10k LOC` check timing.
-//! - `sram`     : Evaluate RP2350 dual-core static SRAM budget and zero-heap symbol rules.
+//! - `g0`          : Run ARM64 `G0` effect-overhead parity timing and `G1` `10k LOC` check timing.
+//! - `sram`        : Evaluate RP2350 dual-core static SRAM budget and zero-heap symbol rules.
+//! - `c11-devloop` : Run out-of-band C11/C23 dev-loop benchmark (clang/gcc/optional ftlc).
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -23,7 +24,7 @@ const MAX_FIXTURE_LOC: usize = 1_000_000;
 const MAX_G0_CHECK_ITERS: usize = 100_000;
 const MAX_G0_CHECK_WARMUP: usize = 10_000;
 
-fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
+pub(crate) fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -85,7 +86,7 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, Strin
     String::from_utf8(buf).map_err(|e| format!("invalid UTF-8 in '{}': {e}", path.display()))
 }
 
-fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     reject_symlink_or_nonfile(path)?;
     let parent = path
@@ -232,12 +233,12 @@ pub struct BloodParityResult {
     pub within_10pct_vs_switch: bool,
 }
 
-struct TempDirGuard {
+pub(crate) struct TempDirGuard {
     path: PathBuf,
 }
 
 impl TempDirGuard {
-    fn create(prefix: &str) -> Result<Self, String> {
+    pub(crate) fn create(prefix: &str) -> Result<Self, String> {
         let base = std::env::temp_dir();
         let pid = std::process::id();
         for _ in 0..64 {
@@ -268,7 +269,7 @@ impl TempDirGuard {
         Err(format!("failed creating unique temp dir for '{prefix}'"))
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }
@@ -279,11 +280,15 @@ impl Drop for TempDirGuard {
     }
 }
 
-fn json_str(raw: &str) -> String {
+pub(crate) fn json_str(raw: &str) -> String {
     format!("\"{}\"", crate::json_escape(raw))
 }
 
-fn next_flag_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String, String> {
+pub(crate) fn next_flag_value(
+    args: &[String],
+    idx: &mut usize,
+    flag: &str,
+) -> Result<String, String> {
     *idx += 1;
     let val = args
         .get(*idx)
@@ -296,7 +301,7 @@ fn next_flag_value(args: &[String], idx: &mut usize, flag: &str) -> Result<Strin
     Ok(val.clone())
 }
 
-fn parse_usize_flag(val: &str, flag: &str) -> Result<usize, String> {
+pub(crate) fn parse_usize_flag(val: &str, flag: &str) -> Result<usize, String> {
     if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!(
             "invalid integer for {flag} ('{val}'): expected unsigned ASCII digits"
@@ -306,7 +311,7 @@ fn parse_usize_flag(val: &str, flag: &str) -> Result<usize, String> {
         .map_err(|e| format!("invalid integer for {flag} ('{val}'): {e}"))
 }
 
-fn parse_u64_flag(val: &str, flag: &str) -> Result<u64, String> {
+pub(crate) fn parse_u64_flag(val: &str, flag: &str) -> Result<u64, String> {
     if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!(
             "invalid integer for {flag} ('{val}'): expected unsigned ASCII digits"
@@ -316,7 +321,7 @@ fn parse_u64_flag(val: &str, flag: &str) -> Result<u64, String> {
         .map_err(|e| format!("invalid integer for {flag} ('{val}'): {e}"))
 }
 
-fn ensure_real_parent_dir(parent: &Path) -> Result<(), String> {
+pub(crate) fn ensure_real_parent_dir(parent: &Path) -> Result<(), String> {
     if let Ok(meta) = fs::symlink_metadata(parent)
         && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
     {
@@ -335,7 +340,10 @@ fn print_bench_usage() {
     println!("  bpe [flags]       Check BPE budget or count tokens via cargo xtask g2");
     println!("  fixtures [flags]  Generate deterministic seeded .sn corpora");
     println!("  g0 [flags]        Run ARM64 G0 effect-overhead and G1 10k LOC timings");
-    println!("  sram [flags]      Evaluate RP2350 static SRAM budget and heap symbols");
+    println!("  sram [flags]         Evaluate RP2350 static SRAM budget and heap symbols");
+    println!(
+        "  c11-devloop [flags]  Out-of-band C11/C23 dev-loop benchmark (clang/gcc/optional ftlc)"
+    );
 }
 
 /// Entry point for `cargo xtask bench`.
@@ -351,6 +359,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         "fixtures" => run_fixtures(rest),
         "g0" => run_g0(repo_root, rest),
         "sram" => run_sram(rest),
+        "c11-devloop" => crate::bench_devloop::run_c11_devloop(repo_root, rest),
         "-h" | "--help" | "help" => {
             print_bench_usage();
             Ok(())
@@ -471,7 +480,7 @@ fn check_tasks_verifier_coverage(tasks_path: &Path) -> Result<(usize, usize), St
     Ok((VERIFIER_LABELS.len(), required.len()))
 }
 
-fn resolve_input_path(repo_root: &Path, raw: &str) -> PathBuf {
+pub(crate) fn resolve_input_path(repo_root: &Path, raw: &str) -> PathBuf {
     let candidate = PathBuf::from(raw);
     if candidate.exists() || candidate.is_absolute() {
         candidate
@@ -1218,7 +1227,7 @@ pub fn parse_blood_parity_line(output: &str) -> Option<BloodParityResult> {
     None
 }
 
-fn run_cmd_first_line(program: &str, args: &[&str]) -> String {
+pub(crate) fn run_cmd_first_line(program: &str, args: &[&str]) -> String {
     let Ok(out) = Command::new(program).args(args).output() else {
         return "unknown".to_owned();
     };
@@ -1233,7 +1242,10 @@ fn run_cmd_first_line(program: &str, args: &[&str]) -> String {
         .unwrap_or_else(|| "unknown".to_owned())
 }
 
-fn locate_or_build_srx_sn(repo_root: &Path, explicit: Option<&Path>) -> Result<PathBuf, String> {
+pub(crate) fn locate_or_build_srx_sn(
+    repo_root: &Path,
+    explicit: Option<&Path>,
+) -> Result<PathBuf, String> {
     if let Some(path) = explicit {
         return if path.is_file() {
             Ok(path.to_path_buf())
