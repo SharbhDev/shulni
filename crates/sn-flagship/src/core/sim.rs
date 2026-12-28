@@ -157,6 +157,17 @@ pub enum CycleMutator {
     PrismPhase,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Marble Sky-Run course.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RollMutator {
+    /// Sharbh `roll`: `Space`/`B` activates rail-guard and gem magnet field.
+    CedarMagnet,
+    /// Shulni `slagroll`: `Space`/`B` activates molten traction anchor stabilization.
+    SlagAnchor,
+    /// Prangri `prismroll`: `Space`/`B` performs a vertical micro-hop when grounded.
+    PrismHop,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -173,6 +184,7 @@ pub trait WorldPack: Copy {
     fn stack_title(self) -> &'static str;
     fn maze_title(self) -> &'static str;
     fn cycle_title(self) -> &'static str;
+    fn roll_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -187,6 +199,7 @@ pub trait WorldPack: Copy {
     fn stack_mutator(self) -> StackMutator;
     fn maze_mutator(self) -> MazeMutator;
     fn cycle_mutator(self) -> CycleMutator;
+    fn roll_mutator(self) -> RollMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -214,6 +227,7 @@ pub trait WorldPack: Copy {
     fn stack_caption_start(self) -> &'static str;
     fn maze_caption_start(self) -> &'static str;
     fn cycle_caption_start(self) -> &'static str;
+    fn roll_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

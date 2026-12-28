@@ -26,3 +26,7 @@ kata: 12-pqc-torsion-reject|architect|intermediate|rustc_test|main.rs|rejects_al
 hint: 12-pqc-torsion-reject|Check key.len() == 32 && key.iter().any(|&b| b != 0).
 kata: 13-wasm-table-cap|developer|beginner|rustc_test|main.rs|rejects_table_growth_above_hard_cap|Cap WASM Table Growth Fail-Closed|Reject WASM table growth on checked_add overflow or above hard_cap.
 hint: 13-wasm-table-cap|Compute let next = current.checked_add(delta)?; and return Some(next) only when next <= hard_cap.
+kata: 14-arena-ring-cap|developer|beginner|rustc_test|main.rs|rejects_zero_capacity_or_full_ring_push|Guard Ring Buffer Capacity|Reject pushes when capacity is zero, ring is full, or head + len overflows.
+hint: 14-arena-ring-cap|Return None when cap == 0 || len >= cap, else return head.checked_add(len).map(|n| n % cap).
+kata: 15-fixed-slope-clamp|architect|intermediate|rustc_test|main.rs|clamps_fixed_point_slope_without_overflow|Clamp Fixed-Point Slope Bounds|Return 0 when max_slope <= 0 and clamp slope symmetrically to -max_slope..=max_slope.
+hint: 15-fixed-slope-clamp|Return 0 if max_slope <= 0, else return slope.clamp(-max_slope, max_slope).

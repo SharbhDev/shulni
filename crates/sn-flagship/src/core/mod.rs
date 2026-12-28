@@ -13,6 +13,7 @@ pub mod mesh;
 pub mod pinball;
 pub mod pool;
 pub mod protocol;
+pub mod roll;
 pub mod runner;
 pub mod scene;
 pub mod sim;

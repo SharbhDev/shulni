@@ -270,4 +270,39 @@ mod tests {
         assert_eq!(g.player_dir(), 1);
         assert!(g.score() > 0);
     }
+
+    #[test]
+    fn forge_roll_initializes_rolls_and_renders() {
+        use crate::core::protocol::{GAME_ID_ROLL, IN_JUMP, IN_RIGHT, IN_SWAP, InputState};
+        use crate::core::roll::RollGame;
+        use crate::core::sim::FlagshipGame;
+        let mut e = match FlagshipEngine::new(ShulniWorld, GAME_ID_ROLL, 20_812, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("roll init failed"),
+        };
+        assert_eq!(e.tick(16_667), RC_OK);
+        assert!(e.render().is_ok_and(|n| n > 1_000));
+
+        let mut g = RollGame::new(ShulniWorld, 20_812, 0, 0);
+        let mut aud = Vec::new();
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_JUMP | IN_RIGHT | IN_SWAP,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        for _ in 0..25 {
+            g.tick(
+                1.0 / 60.0,
+                InputState {
+                    actions: IN_JUMP,
+                    ..InputState::default()
+                },
+                &mut aud,
+            );
+        }
+        assert!(g.marble_pos()[2] < -0.2);
+    }
 }
