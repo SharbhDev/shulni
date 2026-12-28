@@ -1429,6 +1429,22 @@ fn cli_binary_sanitizes_stderr_enforces_arg_bounds_and_rejects_non_utf8() -> Res
     assert!(!stderr.contains('\u{202E}'));
     assert!(!stderr.contains("cli_canary_999"));
 
+    let split_cmd = "SRX-PQC-\rSK1:cli_cr_split Bea\x1b[31mrer cli_bearer_split";
+    let split_bad = Command::new(bin)
+        .arg(split_cmd)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!split_bad.status.success());
+    let split_stderr = String::from_utf8_lossy(&split_bad.stderr);
+    assert!(
+        split_stderr.contains("[REDACTED:K-INV-12]"),
+        "expected redacted canary tag in stderr: {split_stderr:?}"
+    );
+    assert!(!split_stderr.contains('\x1b'));
+    assert!(!split_stderr.contains('\r'));
+    assert!(!split_stderr.contains("cli_cr_split"));
+    assert!(!split_stderr.contains("cli_bearer_split"));
+
     let over_seam = "s".repeat(4_097);
     let long_seam = Command::new(bin)
         .args(["emit", "--seam", &over_seam, "--out-dir", "/tmp/out"])

@@ -446,4 +446,15 @@ mod tests {
         assert!(trunc.ends_with(" ... [truncated]"));
         assert!(trunc.len() <= MAX_STDERR_SANITIZE_BYTES + " ... [truncated]".len());
     }
+
+    #[test]
+    fn sanitize_terminal_text_blocks_cr_split_and_bearer_secrets() {
+        let clean =
+            sanitize_terminal_text("SRX-PQC-\rSK1:cr_cli_secret Bea\x1b[31mrer tok_cli_bearer");
+        assert!(clean.contains("[REDACTED:K-INV-12]"));
+        assert!(!clean.contains("cr_cli_secret"));
+        assert!(!clean.contains("tok_cli_bearer"));
+        assert!(!clean.contains('\r'));
+        assert!(!clean.contains('\x1b'));
+    }
 }

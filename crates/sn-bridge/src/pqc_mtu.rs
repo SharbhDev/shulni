@@ -67,6 +67,7 @@ pub const SECRET_CANARY_PREFIXES: &[&str] = &[
     "sk_live_",
     "rk_live_",
     "-----BEGIN ",
+    "Bearer ",
 ];
 
 fn push_u16_be(out: &mut Vec<u8>, val: usize) {
@@ -242,7 +243,7 @@ fn normalize_for_canary_scan(input: &str) -> String {
             }
             continue;
         }
-        if is_invisible_or_format(ch) || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')) {
+        if is_invisible_or_format(ch) || (ch.is_control() && !matches!(ch, '\n' | '\t')) {
             continue;
         }
         out.push(ch);
@@ -858,6 +859,32 @@ mod pqc_mtu_hardening_tests {
                 !contains_secret_canary(&scrubbed),
                 "canary leaked after scrub: {scrubbed:?}"
             );
+            assert!(scrubbed.contains(TELEMETRY_REDACTED_TAG));
+        }
+    }
+
+    #[test]
+    fn scrubs_cr_split_and_bearer_canaries() {
+        let cr_split = "tok=SRX-PQC-\rSK1:cr_secret_val";
+        let bearer = "hdr=Bearer eyJ_bridge_secret_123";
+        let ansi_bearer = "hdr=Bea\x1b[31mrer eyJ_ansi_bearer_456";
+        let cr_bearer = "hdr=Bea\rrer eyJ_cr_bearer_789";
+
+        for (raw, leak) in [
+            (cr_split, "cr_secret_val"),
+            (bearer, "eyJ_bridge_secret_123"),
+            (ansi_bearer, "eyJ_ansi_bearer_456"),
+            (cr_bearer, "eyJ_cr_bearer_789"),
+        ] {
+            assert!(contains_secret_canary(raw), "missed canary: {raw:?}");
+            let scrubbed = scrub_telemetry_record(raw);
+            assert!(
+                !contains_secret_canary(&scrubbed),
+                "canary leaked after scrub: {scrubbed:?}"
+            );
+            assert!(!scrubbed.contains(leak), "tail leaked: {scrubbed:?}");
+            assert!(!scrubbed.contains('\r'));
+            assert!(!scrubbed.contains('\x1b'));
             assert!(scrubbed.contains(TELEMETRY_REDACTED_TAG));
         }
     }
