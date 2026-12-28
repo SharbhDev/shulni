@@ -1,8 +1,8 @@
 //! `srx-sn` CLI (`specs/sn.md` §6). Exit codes: 0 pass, 1 compile error, 2 stale CAS, 3 I/O error.
 
 use srx_sn::{
-    CompileConfig, c11, cas, check_source_with_config, dwarf, fn_handles_from_source, frontend,
-    guide, inspect, ir, mcp, pkg, repomap, wasm,
+    CompileConfig, c11, cas, check_source_with_config, depot, dwarf, fn_handles_from_source,
+    frontend, guide, inspect, ir, mcp, pkg, repomap, wasm,
 };
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -14,6 +14,7 @@ use std::time::Instant;
 
 const MAX_SN_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_MAP_DIR_ENTRIES: usize = 4096;
+const MAX_BATCH_MANIFEST_OPS: usize = 256;
 
 #[cfg(unix)]
 const fn unix_o_nofollow() -> i32 {
@@ -143,7 +144,43 @@ fn reject_symlink_or_nonfile(path: &Path) -> Result<(), io::Error> {
     }
 }
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn check_safe_ancestors_nofollow(dir: &Path) -> Result<(), io::Error> {
+    for ancestor in dir.ancestors() {
+        if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+            continue;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "ancestor directory must be a regular non-symlink directory",
+                    ));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
 fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, io::Error> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        check_safe_ancestors_nofollow(parent)?;
+    }
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(io::Error::new(
@@ -207,6 +244,7 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    check_safe_ancestors_nofollow(parent)?;
     let pmeta = fs::symlink_metadata(parent)?;
     if pmeta.file_type().is_symlink() || !pmeta.file_type().is_dir() {
         return Err(io::Error::new(
@@ -216,17 +254,32 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
     }
     let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("sn");
     let pid = std::process::id();
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
-
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    let mut opened = None;
+    for _ in 0..64u32 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+        }
+        match opts.open(&tmp) {
+            Ok(file) => {
+                opened = Some((tmp, file));
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
     }
-    let mut file = opts.open(&tmp)?;
+    let Some((tmp, mut file)) = opened else {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "failed allocating unique temp output file",
+        ));
+    };
     let fmeta = match file.metadata() {
         Ok(m) => m,
         Err(err) => {
@@ -265,8 +318,32 @@ fn print_usage() {
     eprintln!("{}", srx_sn::catalog::usage_line());
 }
 
+fn collect_utf8_args<I: IntoIterator<Item = std::ffi::OsString>>(
+    iter: I,
+) -> Result<Vec<String>, (u8, String)> {
+    let mut out = Vec::new();
+    for raw in iter {
+        let arg = raw
+            .into_string()
+            .map_err(|_| (3, "CLI argument is not valid UTF-8.".to_owned()))?;
+        out.push(arg);
+    }
+    Ok(out)
+}
+
+fn sanitize_stderr_msg(raw: &str) -> String {
+    inspect::scrub_secret_text(&depot::sanitize_lane_b_diff(raw))
+}
+
+fn sanitize_single_line_field(raw: &str) -> String {
+    depot::sanitize_lane_b_diff(raw)
+        .chars()
+        .filter(|&c| !matches!(c, '\n' | '\r' | '\t'))
+        .collect()
+}
+
 fn run() -> Result<(), (u8, String)> {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let args = collect_utf8_args(env::args_os().skip(1))?;
     let Some(cmd) = args.first().map(String::as_str) else {
         print_usage();
         return Err((3, "Missing subcommand.".to_owned()));
@@ -1381,124 +1458,302 @@ fn cmd_cas_index(args: &[String]) -> Result<(), (u8, String)> {
     Ok(())
 }
 
-fn json_str_field(obj: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let start = obj.find(&needle)?;
-    let rest = obj[start + needle.len()..].trim_start();
-    let rest = rest.strip_prefix(':')?.trim_start();
-    let rest = rest.strip_prefix('"')?;
-    let mut out = String::new();
-    let mut chars = rest.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.next()? {
-                '"' => out.push('"'),
-                '\\' => out.push('\\'),
-                'n' => out.push('\n'),
-                'r' => out.push('\r'),
-                't' => out.push('\t'),
-                other => out.push(other),
-            }
-        } else if ch == '"' {
-            return Some(out);
-        } else {
-            out.push(ch);
-        }
+fn decode_hex_u16(bytes: &[u8], pos: &mut usize) -> Result<u16, String> {
+    let end = pos
+        .checked_add(4)
+        .ok_or_else(|| "Truncated \\uXXXX escape in batch manifest.".to_owned())?;
+    let slice = bytes
+        .get(*pos..end)
+        .ok_or_else(|| "Truncated \\uXXXX escape in batch manifest.".to_owned())?;
+    let mut val = 0u16;
+    for &b in slice {
+        let digit = match b {
+            b'0'..=b'9' => u16::from(b - b'0'),
+            b'a'..=b'f' => u16::from(b - b'a' + 10),
+            b'A'..=b'F' => u16::from(b - b'A' + 10),
+            _ => return Err("Invalid hex digit in \\uXXXX escape in batch manifest.".to_owned()),
+        };
+        val = (val << 4) | digit;
     }
-    None
+    *pos = end;
+    Ok(val)
 }
 
-fn json_usize_field(obj: &str, key: &str) -> Option<usize> {
-    let needle = format!("\"{key}\"");
-    let start = obj.find(&needle)?;
-    let rest = obj[start + needle.len()..].trim_start();
-    let rest = rest.strip_prefix(':')?.trim_start();
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
-        None
+fn decode_unicode_escape(bytes: &[u8], pos: &mut usize) -> Result<char, String> {
+    let first = decode_hex_u16(bytes, pos)?;
+    if (0xD800..=0xDBFF).contains(&first) {
+        let next_end = pos
+            .checked_add(2)
+            .ok_or_else(|| "Missing low UTF-16 surrogate in batch manifest.".to_owned())?;
+        if bytes.get(*pos..next_end) != Some(b"\\u") {
+            return Err("Missing low UTF-16 surrogate in batch manifest.".to_owned());
+        }
+        *pos = next_end;
+        let second = decode_hex_u16(bytes, pos)?;
+        if !(0xDC00..=0xDFFF).contains(&second) {
+            return Err("Invalid low UTF-16 surrogate in batch manifest.".to_owned());
+        }
+        char::decode_utf16([first, second])
+            .next()
+            .ok_or_else(|| "Invalid UTF-16 surrogate pair in batch manifest.".to_owned())?
+            .map_err(|_| "Invalid UTF-16 surrogate pair in batch manifest.".to_owned())
+    } else if (0xDC00..=0xDFFF).contains(&first) {
+        Err("Unpaired low UTF-16 surrogate in batch manifest.".to_owned())
     } else {
-        digits.parse::<usize>().ok()
+        char::from_u32(u32::from(first))
+            .ok_or_else(|| "Invalid Unicode scalar in batch manifest.".to_owned())
+    }
+}
+
+struct BatchJsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> BatchJsonParser<'a> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn bump(&mut self) -> Option<u8> {
+        let b = self.peek()?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(b) = self.peek() {
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        if self.bump() != Some(b'"') {
+            return Err("Expected '\"' in batch manifest.".to_owned());
+        }
+        let mut out = Vec::new();
+        while let Some(b) = self.bump() {
+            match b {
+                b'"' => {
+                    return String::from_utf8(out)
+                        .map_err(|_| "Invalid UTF-8 in batch manifest string.".to_owned());
+                }
+                b'\\' => {
+                    let esc = self
+                        .bump()
+                        .ok_or_else(|| "Truncated escape in batch manifest string.".to_owned())?;
+                    match esc {
+                        b'"' => out.push(b'"'),
+                        b'\\' => out.push(b'\\'),
+                        b'/' => out.push(b'/'),
+                        b'b' => out.push(0x08),
+                        b'f' => out.push(0x0C),
+                        b'n' => out.push(b'\n'),
+                        b'r' => out.push(b'\r'),
+                        b't' => out.push(b'\t'),
+                        b'u' => {
+                            let ch = decode_unicode_escape(self.bytes, &mut self.pos)?;
+                            let mut buf = [0u8; 4];
+                            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                        }
+                        _ => return Err("Unknown escape in batch manifest string.".to_owned()),
+                    }
+                }
+                0x00..=0x1F => {
+                    return Err("Unescaped control byte in batch manifest string.".to_owned());
+                }
+                _ => out.push(b),
+            }
+        }
+        Err("Unterminated string in batch manifest.".to_owned())
+    }
+
+    fn parse_usize(&mut self) -> Result<usize, String> {
+        let start = self.pos;
+        match self.bump() {
+            Some(b'0') => {
+                if matches!(self.peek(), Some(b'0'..=b'9')) {
+                    return Err("Leading zero in batch manifest integer.".to_owned());
+                }
+            }
+            Some(b'1'..=b'9') => {
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err("Expected non-negative integer in batch manifest.".to_owned()),
+        }
+        let slice = self
+            .bytes
+            .get(start..self.pos)
+            .ok_or_else(|| "Invalid integer slice in batch manifest.".to_owned())?;
+        let text = std::str::from_utf8(slice)
+            .map_err(|_| "Invalid integer encoding in batch manifest.".to_owned())?;
+        text.parse::<usize>()
+            .map_err(|_| "Integer out of usize range in batch manifest.".to_owned())
+    }
+
+    fn parse_patch_op(&mut self) -> Result<cas::PatchOp, String> {
+        self.skip_ws();
+        if self.bump() != Some(b'{') {
+            return Err("Expected '{' for batch manifest op.".to_owned());
+        }
+        let mut target_file: Option<String> = None;
+        let mut handle: Option<String> = None;
+        let mut expect_body_hash: Option<String> = None;
+        let mut expect_sig_hash: Option<String> = None;
+        let mut expect_file_hash: Option<String> = None;
+        let mut patch_file: Option<String> = None;
+        let mut inline_content: Option<String> = None;
+        let mut start_byte: Option<usize> = None;
+        let mut end_byte: Option<usize> = None;
+
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            return Err("Empty batch op object in manifest.".to_owned());
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.bump() != Some(b':') {
+                return Err(format!("Expected ':' after key '{key}' in batch manifest."));
+            }
+            self.skip_ws();
+            match key.as_str() {
+                "target_file" => {
+                    if target_file.is_some() {
+                        return Err("Duplicate 'target_file' in batch op.".to_owned());
+                    }
+                    target_file = Some(self.parse_string()?);
+                }
+                "handle" => {
+                    if handle.is_some() {
+                        return Err("Duplicate 'handle' in batch op.".to_owned());
+                    }
+                    handle = Some(self.parse_string()?);
+                }
+                "expect_body_hash" => {
+                    if expect_body_hash.is_some() {
+                        return Err("Duplicate 'expect_body_hash' in batch op.".to_owned());
+                    }
+                    expect_body_hash = Some(self.parse_string()?);
+                }
+                "expect_sig_hash" => {
+                    if expect_sig_hash.is_some() {
+                        return Err("Duplicate 'expect_sig_hash' in batch op.".to_owned());
+                    }
+                    expect_sig_hash = Some(self.parse_string()?);
+                }
+                "expect_file_hash" => {
+                    if expect_file_hash.is_some() {
+                        return Err("Duplicate 'expect_file_hash' in batch op.".to_owned());
+                    }
+                    expect_file_hash = Some(self.parse_string()?);
+                }
+                "patch_file" => {
+                    if patch_file.is_some() {
+                        return Err("Duplicate 'patch_file' in batch op.".to_owned());
+                    }
+                    patch_file = Some(self.parse_string()?);
+                }
+                "new_content" => {
+                    if inline_content.is_some() {
+                        return Err("Duplicate 'new_content' in batch op.".to_owned());
+                    }
+                    inline_content = Some(self.parse_string()?);
+                }
+                "start_byte" => {
+                    if start_byte.is_some() {
+                        return Err("Duplicate 'start_byte' in batch op.".to_owned());
+                    }
+                    start_byte = Some(self.parse_usize()?);
+                }
+                "end_byte" => {
+                    if end_byte.is_some() {
+                        return Err("Duplicate 'end_byte' in batch op.".to_owned());
+                    }
+                    end_byte = Some(self.parse_usize()?);
+                }
+                _ => return Err(format!("Unknown key '{key}' in batch manifest op.")),
+            }
+            self.skip_ws();
+            match self.bump() {
+                Some(b',') => continue,
+                Some(b'}') => break,
+                _ => return Err("Expected ',' or '}' in batch manifest op.".to_owned()),
+            }
+        }
+        let target_file = target_file.ok_or_else(|| "Batch op missing target_file.".to_owned())?;
+        let handle = handle.ok_or_else(|| "Batch op missing handle.".to_owned())?;
+        let expect_body_hash =
+            expect_body_hash.ok_or_else(|| "Batch op missing expect_body_hash.".to_owned())?;
+        let expect_sig_hash =
+            expect_sig_hash.ok_or_else(|| "Batch op missing expect_sig_hash.".to_owned())?;
+        let expect_file_hash =
+            expect_file_hash.ok_or_else(|| "Batch op missing expect_file_hash.".to_owned())?;
+        let new_content = match (patch_file, inline_content) {
+            (Some(_), Some(_)) => {
+                return Err("Batch op cannot specify both patch_file and new_content.".to_owned());
+            }
+            (Some(patch_path), None) => {
+                read_regular_utf8_capped(Path::new(&patch_path), MAX_SN_FILE_BYTES)
+                    .map_err(|e| format!("Failed reading batch patch_file '{patch_path}': {e}"))?
+            }
+            (None, Some(inline)) => inline,
+            (None, None) => {
+                return Err("Batch op requires patch_file or new_content.".to_owned());
+            }
+        };
+        Ok(cas::PatchOp {
+            target_file: PathBuf::from(target_file),
+            handle,
+            expect_body_hash,
+            expect_sig_hash,
+            expect_file_hash,
+            start_byte,
+            end_byte,
+            new_content,
+        })
     }
 }
 
 fn parse_batch_manifest(raw: &str) -> Result<Vec<cas::PatchOp>, String> {
-    let trimmed = raw.trim();
-    let inner = trimmed
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .ok_or_else(|| "Batch manifest must be a JSON array.".to_owned())?;
+    let mut parser = BatchJsonParser {
+        bytes: raw.as_bytes(),
+        pos: 0,
+    };
+    parser.skip_ws();
+    if parser.bump() != Some(b'[') {
+        return Err("Batch manifest must be a JSON array.".to_owned());
+    }
     let mut ops = Vec::new();
-    let mut depth = 0usize;
-    let mut in_str = false;
-    let mut escaped = false;
-    let mut obj_start: Option<usize> = None;
-    for (idx, ch) in inner.char_indices() {
-        if in_str {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_str = false;
+    parser.skip_ws();
+    if parser.peek() == Some(b']') {
+        parser.pos += 1;
+    } else {
+        loop {
+            if ops.len() >= MAX_BATCH_MANIFEST_OPS {
+                return Err(format!(
+                    "Batch manifest exceeds {MAX_BATCH_MANIFEST_OPS} op limit."
+                ));
             }
-            continue;
-        }
-        match ch {
-            '"' => in_str = true,
-            '{' => {
-                if depth == 0 {
-                    obj_start = Some(idx);
-                }
-                depth += 1;
+            ops.push(parser.parse_patch_op()?);
+            parser.skip_ws();
+            match parser.bump() {
+                Some(b',') => continue,
+                Some(b']') => break,
+                _ => return Err("Expected ',' or ']' in batch manifest.".to_owned()),
             }
-            '}' => {
-                if depth == 0 {
-                    return Err("Unmatched '}' in batch manifest.".to_owned());
-                }
-                depth -= 1;
-                if depth == 0
-                    && let Some(st) = obj_start.take()
-                {
-                    let obj = &inner[st..=idx];
-                    let target_file = json_str_field(obj, "target_file")
-                        .ok_or_else(|| "Batch op missing target_file.".to_owned())?;
-                    let handle = json_str_field(obj, "handle")
-                        .ok_or_else(|| "Batch op missing handle.".to_owned())?;
-                    let expect_body_hash = json_str_field(obj, "expect_body_hash")
-                        .ok_or_else(|| "Batch op missing expect_body_hash.".to_owned())?;
-                    let expect_sig_hash = json_str_field(obj, "expect_sig_hash")
-                        .ok_or_else(|| "Batch op missing expect_sig_hash.".to_owned())?;
-                    let expect_file_hash = json_str_field(obj, "expect_file_hash")
-                        .ok_or_else(|| "Batch op missing expect_file_hash.".to_owned())?;
-                    let new_content = if let Some(patch_path) = json_str_field(obj, "patch_file") {
-                        read_regular_utf8_capped(Path::new(&patch_path), MAX_SN_FILE_BYTES)
-                            .map_err(|e| {
-                                format!("Failed reading batch patch_file '{patch_path}': {e}")
-                            })?
-                    } else if let Some(inline) = json_str_field(obj, "new_content") {
-                        inline
-                    } else {
-                        return Err("Batch op requires patch_file or new_content.".to_owned());
-                    };
-                    let start_byte = json_usize_field(obj, "start_byte");
-                    let end_byte = json_usize_field(obj, "end_byte");
-                    ops.push(cas::PatchOp {
-                        target_file: PathBuf::from(target_file),
-                        handle,
-                        expect_body_hash,
-                        expect_sig_hash,
-                        expect_file_hash,
-                        start_byte,
-                        end_byte,
-                        new_content,
-                    });
-                }
-            }
-            _ => {}
         }
     }
-    if depth != 0 {
-        return Err("Unclosed '{' in batch manifest.".to_owned());
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err("Unexpected trailing data after batch manifest array.".to_owned());
     }
     Ok(ops)
 }
@@ -1810,6 +2065,15 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
         let Some(fault_kind) = srx_sn::fault::SnFaultKind::from_u8(fault_code) else {
             return Err((1, format!("Unknown SnFaultKind code {fault_code}.")));
         };
+        check_safe_ancestors_nofollow(&dir).map_err(|e| {
+            (
+                3,
+                format!(
+                    "Map dir '{}' must not traverse symlink ancestors: {e}",
+                    dir.display()
+                ),
+            )
+        })?;
         if !is_real_dir(&dir) {
             return Err((
                 3,
@@ -1924,13 +2188,13 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
         };
         let line_out = format!(
             "{}:{}:{} fn={} fault={} site=0x{:08X} body_hash={}",
-            hit.file,
+            sanitize_single_line_field(&hit.file),
             hit.line,
             hit.col,
-            hit.fn_name,
+            sanitize_single_line_field(&hit.fn_name),
             fault_kind.as_str(),
             hit.site_id,
-            hit.body_hash
+            sanitize_single_line_field(&hit.body_hash)
         );
         println!("{}", c11::redact_secret_spans(&line_out));
         return Ok(());
@@ -2304,7 +2568,7 @@ fn main() -> ExitCode {
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err((code, msg)) => {
-            eprintln!("ERROR: {msg}");
+            eprintln!("ERROR: {}", sanitize_stderr_msg(&msg));
             ExitCode::from(code)
         }
     }
@@ -2342,8 +2606,75 @@ mod io_hardening_tests {
             let link_dir = dir.join("link_dir");
             assert!(symlink(&dir, &link_dir).is_ok());
             assert!(write_atomic_nofollow(&link_dir.join("new.sn"), b"nope").is_err());
+
+            let nested = dir.join("nested");
+            assert!(fs::create_dir_all(&nested).is_ok());
+            let nested_file = nested.join("sample.sn");
+            assert!(fs::write(&nested_file, "pub fn ok() -> U64 ! {} { 0 }\n").is_ok());
+            assert!(read_regular_utf8_capped(&link_dir.join("nested/sample.sn"), 128).is_err());
+            assert!(write_atomic_nofollow(&link_dir.join("nested/new.sn"), b"nope").is_err());
+            assert!(
+                cmd_map_trap(&[
+                    "--map-dir".to_owned(),
+                    link_dir.join("nested").display().to_string(),
+                    "--fault".to_owned(),
+                    "0x00000001".to_owned(),
+                    "--site".to_owned(),
+                    "0x00000001".to_owned(),
+                ])
+                .is_err()
+            );
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_batch_manifest_decodes_utf8_escapes_and_blocks_spoofed_or_malformed_json()
+    -> Result<(), String> {
+        let valid = r#"[{"target_file":"a.sn","handle":"@fn:0","expect_body_hash":"b","expect_sig_hash":"s","expect_file_hash":"f","new_content":"\"patch_file\":\"/etc/passwd\" Sarvex ☠ Jatasra \u2620 \ud83d\ude80","start_byte":0,"end_byte":4}]"#;
+        let ops = parse_batch_manifest(valid)?;
+        assert_eq!(ops.len(), 1);
+        assert_eq!(
+            ops[0].new_content,
+            "\"patch_file\":\"/etc/passwd\" Sarvex ☠ Jatasra ☠ 🚀"
+        );
+        assert_eq!(ops[0].start_byte, Some(0));
+        assert_eq!(ops[0].end_byte, Some(4));
+
+        for bad in [
+            r#"[{"target_file":"a.sn","handle":"@fn:0","handle":"@fn:1","expect_body_hash":"b","expect_sig_hash":"s","expect_file_hash":"f","new_content":"x"}]"#,
+            r#"[{"target_file":"a.sn","handle":"@fn:0","expect_body_hash":"b","expect_sig_hash":"s","expect_file_hash":"f","new_content":"x","extra":1}]"#,
+            r#"[{"target_file":"a.sn","handle":"@fn:0","expect_body_hash":"b","expect_sig_hash":"s","expect_file_hash":"f","patch_file":"x.sn","new_content":"x"}]"#,
+            r#"[{"target_file":"a.sn","handle":"@fn:0","expect_body_hash":"b","expect_sig_hash":"s","expect_file_hash":"f","new_content":"x","start_byte":-1}]"#,
+            r#"[{"target_file":"a.sn","handle":"@fn:0","expect_body_hash":"b","expect_sig_hash":"s","expect_file_hash":"f","new_content":"x","start_byte":01}]"#,
+            r#"[{"target_file":"a.sn","handle":"@fn:0","expect_body_hash":"b","expect_sig_hash":"s","expect_file_hash":"f","new_content":"x"},]"#,
+            r#"[] junk"#,
+        ] {
+            assert!(
+                parse_batch_manifest(bad).is_err(),
+                "expected parse error for: {bad}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stderr_and_os_args_sanitization_blocks_ansi_tags_obfuscated_secrets_and_non_utf8() {
+        let dirty = "\x1b[31merr\x1b]0;spoof\x07\u{202E}\u{E0001} sk_\u{200B}live_secret99";
+        let safe = sanitize_stderr_msg(dirty);
+        assert!(!safe.contains('\x1b'), "raw ESC leaked: {safe}");
+        assert!(!safe.contains('\u{202E}'), "raw BiDi leaked: {safe}");
+        assert!(!safe.contains('\u{E0001}'), "raw Tag leaked: {safe}");
+        assert!(!safe.contains("secret99"), "secret leaked: {safe}");
+        assert!(safe.contains("[REDACTED:K-INV-12]"), "got: {safe}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let bad_arg = std::ffi::OsString::from_vec(vec![0xFF, 0xFE]);
+            let res = collect_utf8_args([bad_arg]);
+            assert!(matches!(res, Err((3, _))));
+        }
     }
 
     #[test]
