@@ -368,6 +368,20 @@ fn sn_verify_binary_sanitizes_stderr_enforces_bounds_and_rejects_non_utf8() -> R
     assert!(!stderr.contains('\u{202E}'));
     assert!(!stderr.contains("verify_canary_888"));
 
+    let split_cmd = "SRX-PQC-\x1b[31mSK1:split_verify_ansi";
+    let split_arg = "SRX-PQC-\u{009B}31mSK1:split_verify_c1";
+    let split_bad = Command::new(bin)
+        .args([split_cmd, split_arg])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(split_bad.status.code(), Some(2));
+    let split_stderr = String::from_utf8_lossy(&split_bad.stderr);
+    assert!(!split_stderr.contains('\x1b'));
+    assert!(!split_stderr.contains('\u{009B}'));
+    assert!(!split_stderr.contains("split_verify_ansi"));
+    assert!(!split_stderr.contains("split_verify_c1"));
+    assert!(split_stderr.contains("[REDACTED:K-INV-12]"));
+
     let huge = "x".repeat(4_097);
     let long_path = Command::new(bin)
         .args(["check", &huge])

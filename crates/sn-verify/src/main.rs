@@ -48,15 +48,9 @@ fn is_invisible_or_control(ch: char) -> bool {
         )
 }
 
-fn sanitize_terminal_text(raw: &str) -> String {
-    let mut scan_end = raw.len().min(MAX_STDERR_SCAN_BYTES);
-    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
-        scan_end -= 1;
-    }
-    let mut truncated = raw.len() > scan_end;
-    let scrubbed = scrub_secret_text(&raw[..scan_end]);
-    let mut out = String::with_capacity(scrubbed.len().min(MAX_STDERR_SANITIZE_BYTES));
-    let mut chars = scrubbed.chars().peekable();
+fn strip_terminal_escapes(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             '\x1b' => match chars.peek().copied() {
@@ -105,15 +99,30 @@ fn sanitize_terminal_text(raw: &str) -> String {
             }
             '\r' => {}
             _ if is_invisible_or_control(c) && !matches!(c, '\n' | '\t') => {}
-            _ => {
-                if out.len().saturating_add(c.len_utf8()) > MAX_STDERR_SANITIZE_BYTES {
-                    truncated = true;
-                    break;
-                }
-                out.push(c);
-            }
+            _ => cleaned.push(c),
         }
     }
+    cleaned
+}
+
+fn sanitize_terminal_text(raw: &str) -> String {
+    let mut scan_end = raw.len().min(MAX_STDERR_SCAN_BYTES);
+    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
+        scan_end -= 1;
+    }
+    let mut truncated = raw.len() > scan_end;
+    let cleaned = strip_terminal_escapes(&raw[..scan_end]);
+    let scrubbed = scrub_secret_text(&cleaned);
+    let mut out = if scrubbed.len() > MAX_STDERR_SANITIZE_BYTES {
+        truncated = true;
+        let mut end = MAX_STDERR_SANITIZE_BYTES;
+        while end > 0 && !scrubbed.is_char_boundary(end) {
+            end -= 1;
+        }
+        scrubbed[..end].to_owned()
+    } else {
+        scrubbed
+    };
     if truncated {
         out.push_str(" ... [truncated]");
     }
@@ -718,5 +727,23 @@ mod tests {
         let trunc = sanitize_terminal_text(&long_utf8);
         assert!(trunc.ends_with(" ... [truncated]"));
         assert!(trunc.len() <= MAX_STDERR_SANITIZE_BYTES + " ... [truncated]".len());
+    }
+
+    #[test]
+    fn sanitize_terminal_text_blocks_escape_split_secret_reassembly() {
+        let raw = "SRX-PQC-\x1b[31mSK1:split_ansi SRX-PQC-\u{009B}31mSK1:split_c1 SRX-PQC-\x1b]0;title\x07SK1:split_osc SRX-PQC-\rSK1:split_cr";
+        let clean = sanitize_terminal_text(raw);
+        assert!(!clean.contains("split_ansi"));
+        assert!(!clean.contains("split_c1"));
+        assert!(!clean.contains("split_osc"));
+        assert!(!clean.contains("split_cr"));
+        assert!(!clean.contains("title"));
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\u{009B}'));
+        assert!(!clean.contains('\r'));
+        assert_eq!(
+            clean,
+            "[REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12]"
+        );
     }
 }
