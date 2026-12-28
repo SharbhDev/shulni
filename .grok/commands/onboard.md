@@ -19,6 +19,6 @@ This command is read-only. Do NOT edit files, create branches, or run `git commi
 5. List the exact next commands:
    - `cargo xtask learn start <id>` to copy starter files into `.srx/learn-scratch/<id>/`.
    - `cargo xtask learn check <id>` to verify edits against `srx-sn check`.
-   - `/start <slug>` when ready to create a branch or worktree and edit repository files.
+   - `/start <slug>` when ready to create a detached worktree and edit repository files.
 
 <!-- srx:door:generated -->

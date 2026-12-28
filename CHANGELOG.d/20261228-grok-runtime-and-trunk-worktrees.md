@@ -4,4 +4,4 @@
 
 ### Changed
 
-* Keep trunk-based detached worktrees and record maintainer identity as `sarvex` with `sarvex@tantrh.com`.
+* Always land on `origin/main` from detached worktrees and record maintainer identity as `sarvex` with `sarvex@tantrh.com`.

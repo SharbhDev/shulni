@@ -40,9 +40,10 @@ Canonical agent rules and front-doors live under `.agents/`.
 Coding-agent runtimes, including Grok, share the same projections (`cargo xtask agents check`).
 
 * Run `/start` ([.agents/doors/start.md](../.agents/doors/start.md)) before editing.
-* Run `/land` ([.agents/doors/land.md](../.agents/doors/land.md)) before pushing.
+* Run `/land` ([.agents/doors/land.md](../.agents/doors/land.md)) to land on `origin/main`.
 * Commit every change with a DCO 1.1 trailer (`git commit -s`).
-* Review every AI-generated diff yourself before opening a pull request.
+* Review every AI-generated diff yourself before you land on `origin/main`.
+* Do not create branches. Use detached worktrees only.
 * Do not edit generated command files directly; edit `.agents/` and run `cargo xtask agents render`.
 
 ## 4. Next Steps

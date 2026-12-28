@@ -5,6 +5,7 @@ description: "Verify changes, commit with DCO 1.1 trailer, rebase, push, and cle
 Arguments: `<argument>` (optional `<slug>`, optional `--reviewed-head <40-hex>`).
 
 1. Confirm you are inside a detached worktree (`${SRX_WORKTREE_ROOT:-../worktrees}/shulni-<slug>`).
+   Do not create or push a branch. Always land on `origin/main`.
 2. Run `cargo xtask hook pre-commit`.
    If you edited `crates/sn-site/` or site-rendered docs, also run `cargo xtask site check`.
 3. Run a cold-context review on `git diff origin/main..HEAD`.
@@ -16,7 +17,8 @@ Arguments: `<argument>` (optional `<slug>`, optional `--reviewed-head <40-hex>`)
    Maintainers sign commits on `main` and tags with SSH (`commit.gpgsign=true`).
    Never pass `--no-verify`.
 5. Fetch `origin` and rebase onto `origin/main`.
-   Push `origin HEAD:main` without force-push.
+   Always land on `origin/main` with `git push origin HEAD:main`.
+   Do not force-push `main`.
    Maintainers verify the signature with `git log -n 1 --format=fuller --show-signature`.
 6. Remove any temporary worktree with `git worktree remove <path>` and run `git worktree prune`.
 

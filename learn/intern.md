@@ -6,7 +6,7 @@
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Learn Index](./README.md) | [Quickstart](./quickstart.md) | [Developer Handbook](./developer.md) | [CONTRIBUTING](../CONTRIBUTING.md)
 
-Welcome to **Shulni (`sn` / `.sn`)**. This guide takes you from a fresh fork to your first verified DCO-signed commit.
+Welcome to **Shulni (`sn` / `.sn`)**. This guide takes you from a detached worktree to your first verified DCO-signed commit.
 
 ## 1. Repository Layout
 
@@ -21,7 +21,7 @@ Welcome to **Shulni (`sn` / `.sn`)**. This guide takes you from a fresh fork to 
 
 ## 2. First Local Check Loop
 
-Create a detached worktree from `origin/main` (`${SRX_WORKTREE_ROOT:-../worktrees}/shulni-<slug>`). Do not create a task branch:
+Create a detached worktree from `origin/main`. Do not create a branch:
 
 ```sh
 cargo xtask install-hooks
@@ -38,10 +38,10 @@ cargo xtask changelog check
 
 ```mermaid
 flowchart LR
-    WT["Fork branch or portable worktree"] --> Edit["Make one small logical edit"]
+    WT["Detached worktree from origin/main"] --> Edit["Make one small logical edit"]
     Edit --> Check["Run cargo xtask hook pre-commit"]
     Check --> Commit["Commit with git commit -s (DCO 1.1)"]
-    Commit --> Push["Rebase onto origin/main and push"]
+    Commit --> Push["Rebase and land on origin/main"]
 ```
 
 * Commit with `git commit -s` so the DCO 1.1 `Signed-off-by:` trailer passes `commit-msg`.

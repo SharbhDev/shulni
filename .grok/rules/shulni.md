@@ -43,9 +43,9 @@
 ## 5. Git and Worktree Rules
 
 * Follow SemVer starting from `0.0.1` in `VERSION`.
-* Follow trunk-based development. Use detached worktrees from `origin/main`. Do not create task branches.
+* Always land on `origin/main`. Use detached worktrees. Do not create branches.
 * Create a dedicated worktree under `~/Knowledge/worktrees/shulni-<slug>` for each task.
 * Verify `git config user.name` equals `sarvex` and `git config user.email` equals `sarvex@tantrh.com`.
 * Keep SSH commit and tag signing enabled (`gpg.format=ssh`, `commit.gpgsign=true`). Use `git commit -s` to add the required DCO 1.1 `Signed-off-by:` trailer. Do not pass `--no-gpg-sign` or `--no-verify`.
 * Write commit messages without agent names or agent trailers.
-* Make atomic signed commits after checks pass. Rebase onto `origin/main` and push without force-push.
+* Make atomic signed commits after checks pass. Rebase onto `origin/main` and push `HEAD:main` without force-push.

@@ -20,7 +20,7 @@ flowchart LR
 ## 1. Worktree and Identity Discipline
 
 * Create one isolated detached worktree per task at `~/Knowledge/worktrees/shulni-<slug>` from `origin/main`.
-* Do not create task branches. Keep trunk-based development on `main`.
+* Always land on `origin/main`. Use detached worktrees. Do not create branches.
 * Never share one mutable working tree across parallel sessions.
 * Verify `git config user.name` equals `sarvex` and `git config user.email` equals `sarvex@tantrh.com`.
 * Keep `gpg.format=ssh` and `commit.gpgsign=true`. Never pass `--no-gpg-sign` or `--no-verify`.
@@ -55,7 +55,7 @@ All canonical rules and command templates live under `.agents/`. Project across 
 | `/ship` | Pick next ready task from `plan/README.md`, implement, verify, and sync DAG. |
 | `/scout` | Refresh live-verified peer language dossiers and `design/landscape.md`. |
 | `/brainstorm` | Stress-test proposed language changes against permanent invariants. |
-| `/land` | Run `pre-commit` + `site check` (with optional `--reviewed-head <40-hex>`), commit with DCO + SSH sign, rebase, push, and clean worktree. |
+| `/land` | Run `pre-commit` + `site check` (with optional `--reviewed-head <40-hex>`), commit with DCO + SSH sign, rebase, land on `origin/main`, and clean the worktree. |
 
 Shulni delegates `cargo xtask flow` and `cargo xtask agents render|check` to canonical `srx-flow` ([Sharbh unified `/fix` workflow design](https://github.com/Tantrh/sharbh/blob/main/design/fix.md)).
 

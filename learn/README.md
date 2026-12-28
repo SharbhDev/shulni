@@ -15,8 +15,8 @@ Every command below runs locally with stable Rust `1.92.0+` and zero external to
 | :--- | :--- | :--- |
 | **1. First Run** | Check a `.sn` probe and run stdlib verification locally. | Follow [quickstart.md](./quickstart.md) or run `/onboard` ([.agents/doors/onboard.md](../.agents/doors/onboard.md)). |
 | **2. Practice** | Run offline `srx-sn check` katas in `.srx/learn-scratch/` (not an OS sandbox). | Run `cargo xtask learn list` ([katas.yaml](./katas.yaml)). |
-| **3. Start Work** | Open a fork branch or portable worktree and check hooks. | Run `/start` ([.agents/doors/start.md](../.agents/doors/start.md)). |
-| **4. Land Work** | Verify changes, add a DCO 1.1 trailer, rebase, and push. | Run `/land` ([.agents/doors/land.md](../.agents/doors/land.md)). |
+| **3. Start Work** | Open a detached worktree from `origin/main` and check hooks. | Run `/start` ([.agents/doors/start.md](../.agents/doors/start.md)). |
+| **4. Land Work** | Verify changes, add a DCO 1.1 trailer, rebase, and land on `origin/main`. | Run `/land` ([.agents/doors/land.md](../.agents/doors/land.md)). |
 
 ## Key Terms
 
@@ -39,7 +39,7 @@ Every command below runs locally with stable Rust `1.92.0+` and zero external to
 | [cookbook-wasm.md](./cookbook-wasm.md) | Runtime and web engineers | Check blood probe, SRAM budgets, katas, and static portal outputs. |
 | [cookbook-pr.md](./cookbook-pr.md) | First-time contributors | Install hooks, verify gates and katas, and open a DCO PR in 15 minutes. |
 | [troubleshooting.md](./troubleshooting.md) | All contributors | Four-part cards for compiler diagnostics and DCO hook failures. |
-| [intern.md](./intern.md) | New contributors | Repository layout, fork or worktree setup, first checks, and DCO commits. |
+| [intern.md](./intern.md) | New contributors | Repository layout, detached worktree setup, first checks, and DCO commits. |
 | [developer.md](./developer.md) | Compiler and stdlib engineers | `srx-sn` pipeline, 3-Stratum rules, `edit-CAS`, C11 conformance, and `sn-site`. |
 | [architect.md](./architect.md) | Systems architects | `ModuleSeam`, `FoundationBridge`, `Backend Tier 1/2/3`, bootstrap, and `SN-INV-01`. |
 | [manager.md](./manager.md) | Engineering and product leads | Dual-gate governance, `plan/` DAG, `DEFERRED.md`, GTM KPIs, and `Apache-2.0` policy. |

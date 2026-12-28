@@ -58,7 +58,7 @@
 | :--- | :--- | :--- |
 | **1. First Run** | Check `probes/blood/main.sn` with zero external tools. | [learn/quickstart.md](./learn/quickstart.md) |
 | **2. Learn Hub** | Role guides, key terms, interactive drills, and Vyuha links (Sharbh, Shulni, Prangri, Mandrh). | [learn/README.md](./learn/README.md) · [shulni.dev/learn/](https://shulni.dev/learn/) |
-| **3. Contribute** | Fork branch or portable worktree, hooks, DCO 1.1, and signing rules. | [CONTRIBUTING.md](./CONTRIBUTING.md) · [.agents/doors/start.md](./.agents/doors/start.md) |
+| **3. Contribute** | Detached worktree, hooks, DCO 1.1, and landing on `origin/main`. | [CONTRIBUTING.md](./CONTRIBUTING.md) · [.agents/doors/start.md](./.agents/doors/start.md) |
 
 ---
 

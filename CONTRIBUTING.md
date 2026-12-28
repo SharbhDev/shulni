@@ -7,7 +7,7 @@
 
 ## Getting Started
 
-Read these files before you open a pull request:
+Read these files before you land work on `origin/main`:
 
 * [learn/quickstart.md](./learn/quickstart.md) for the five-minute standalone quickstart.
 * [learn/README.md](./learn/README.md) for role-based onboarding guides and key terms.
@@ -17,7 +17,7 @@ Read these files before you open a pull request:
 
 ## Local Worktree and Hook Setup
 
-1. Create a detached worktree from `origin/main`. Do not create a task branch:
+1. Create a detached worktree from `origin/main`. Do not create a branch. Always land on `origin/main`:
 
    ```sh
    git worktree add --detach "${SRX_WORKTREE_ROOT:-../worktrees}/shulni-<slug>" origin/main
@@ -59,7 +59,7 @@ cargo xtask hook pre-commit
 cargo test --workspace
 ```
 
-Before opening a full PR touching compiler, docs, or site code, run:
+Before you land compiler, docs, or site changes, run:
 
 ```sh
 cargo fmt --all -- --check

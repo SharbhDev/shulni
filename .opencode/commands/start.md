@@ -6,7 +6,7 @@ description: "Start a detached worktree from origin/main and run baseline Shulni
    ```sh
    git worktree add --detach "${SRX_WORKTREE_ROOT:-../worktrees}/shulni-<slug>" origin/main
    ```
-2. Do not create a task branch. Keep trunk-based development on `main`.
+2. Do not create a branch. Always land later on `origin/main`.
 3. Install local Git hooks with `cargo xtask install-hooks`.
 4. Verify Git identity (`git config user.name` and `git config user.email`).
    Maintainers use GitHub username `sarvex` and `sarvex@tantrh.com`.
