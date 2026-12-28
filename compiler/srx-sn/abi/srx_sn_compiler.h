@@ -6,14 +6,45 @@
 
 #define SRX_ABI_VERSION 1u
 
+#ifndef SRX_STATIC_ASSERT
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define SRX_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define SRX_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+#endif
+
+#ifndef SRX_ZERO_INIT
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define SRX_ZERO_INIT {}
+#else
+#define SRX_ZERO_INIT {0}
+#endif
+#endif
+
+#ifndef SRX_SLICE_LIT
+#ifdef __cplusplus
+#define SRX_SLICE_LIT(len_u) srx_slice_t{0u, 0u, (len_u), 0u}
+#else
+#define SRX_SLICE_LIT(len_u) (srx_slice_t){0u, 0u, (len_u), 0u}
+#endif
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#ifndef SRX_SLICE_T_DEFINED
+#define SRX_SLICE_T_DEFINED
 typedef struct srx_slice {
     uint32_t arena_id;
     uint32_t offset;
     uint32_t len;
     uint32_t reserved;
 } srx_slice_t;
-_Static_assert(sizeof(srx_slice_t) == 16u, "srx_slice_t size");
-_Static_assert(offsetof(srx_slice_t, offset) == 4u, "srx_slice_t offset");
+SRX_STATIC_ASSERT(sizeof(srx_slice_t) == 16u, "srx_slice_t size");
+SRX_STATIC_ASSERT(offsetof(srx_slice_t, offset) == 4u, "srx_slice_t offset");
+#endif
 
 enum srx_guide__GuideTopic {
     SRX_GUIDE__GUIDETOPIC_GUIDE__TOPICBASE = 0u,
@@ -92,18 +123,18 @@ typedef struct srx_studio_wasm__StudioRequestVerdict {
     uint32_t input_len;
     uint8_t emits_artifact;
 } srx_studio_wasm__StudioRequestVerdict_t;
-_Static_assert(sizeof(srx_studio_wasm__StudioRequestVerdict_t) == 16u, "srx_studio_wasm__StudioRequestVerdict_t size");
-_Static_assert(offsetof(srx_studio_wasm__StudioRequestVerdict_t, rc) == 0u, "srx_studio_wasm__StudioRequestVerdict_t.rc");
-_Static_assert(offsetof(srx_studio_wasm__StudioRequestVerdict_t, mode) == 4u, "srx_studio_wasm__StudioRequestVerdict_t.mode");
-_Static_assert(offsetof(srx_studio_wasm__StudioRequestVerdict_t, input_len) == 8u, "srx_studio_wasm__StudioRequestVerdict_t.input_len");
-_Static_assert(offsetof(srx_studio_wasm__StudioRequestVerdict_t, emits_artifact) == 12u, "srx_studio_wasm__StudioRequestVerdict_t.emits_artifact");
+SRX_STATIC_ASSERT(sizeof(srx_studio_wasm__StudioRequestVerdict_t) == 16u, "srx_studio_wasm__StudioRequestVerdict_t size");
+SRX_STATIC_ASSERT(offsetof(srx_studio_wasm__StudioRequestVerdict_t, rc) == 0u, "srx_studio_wasm__StudioRequestVerdict_t.rc");
+SRX_STATIC_ASSERT(offsetof(srx_studio_wasm__StudioRequestVerdict_t, mode) == 4u, "srx_studio_wasm__StudioRequestVerdict_t.mode");
+SRX_STATIC_ASSERT(offsetof(srx_studio_wasm__StudioRequestVerdict_t, input_len) == 8u, "srx_studio_wasm__StudioRequestVerdict_t.input_len");
+SRX_STATIC_ASSERT(offsetof(srx_studio_wasm__StudioRequestVerdict_t, emits_artifact) == 12u, "srx_studio_wasm__StudioRequestVerdict_t.emits_artifact");
 
 uint32_t sn_guide__guide_topic_id(uint64_t sn_v_t);
 typedef struct srx_opt_guide__GuideTopic {
     uint8_t is_some;
     uint64_t value;
 } srx_opt_guide__GuideTopic_t;
-_Static_assert(sizeof(srx_opt_guide__GuideTopic_t) == 16u, "srx_opt_guide__GuideTopic_t size");
+SRX_STATIC_ASSERT(sizeof(srx_opt_guide__GuideTopic_t) == 16u, "srx_opt_guide__GuideTopic_t size");
 
 srx_opt_guide__GuideTopic_t sn_guide__guide_topic_from_id(uint32_t sn_v_id);
 uint8_t sn_guide__guide_topic_is_sys(uint64_t sn_v_t);
@@ -123,7 +154,7 @@ typedef struct srx_res_u64_sn_base__math__TrapKind {
         uint64_t err;
     } data;
 } srx_res_u64_sn_base__math__TrapKind_t;
-_Static_assert(sizeof(srx_res_u64_sn_base__math__TrapKind_t) == 16u, "srx_res_u64_sn_base__math__TrapKind_t size");
+SRX_STATIC_ASSERT(sizeof(srx_res_u64_sn_base__math__TrapKind_t) == 16u, "srx_res_u64_sn_base__math__TrapKind_t size");
 
 srx_res_u64_sn_base__math__TrapKind_t sn_sn_base__math__trap_add_u64(uint64_t sn_v_a, uint64_t sn_v_b);
 srx_res_u64_sn_base__math__TrapKind_t sn_sn_base__math__trap_sub_u64(uint64_t sn_v_a, uint64_t sn_v_b);
@@ -152,5 +183,9 @@ uint8_t sn_studio_wasm__studio_wasm_within_budget(uint32_t sn_v_gzip_bytes);
 uint8_t sn_studio_wasm__studio_boot_exports_complete(uint32_t sn_v_export_count);
 uint32_t sn_srx_sn_compiler_abi_version(void);
 uint32_t sn_srx_sn_compiler_self_check(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* SRX_ABI_SRX_SN_COMPILER_H */
