@@ -885,7 +885,7 @@ fn tools_list_payload() -> Json {
             (
                 "description",
                 Json::s(
-                    "Apply a locked @fn:k edit-CAS patch and emit plain-English approval deltas.",
+                    "Preview a locked @fn:k edit-CAS patch by default; pass commit:true and matching reviewed_digest to write.",
                 ),
             ),
             (
@@ -901,6 +901,8 @@ fn tools_list_payload() -> Json {
                         ("expect_body_hash", str_prop()),
                         ("expect_sig_hash", str_prop()),
                         ("expect_file_hash", str_prop()),
+                        ("commit", bool_prop()),
+                        ("reviewed_digest", str_prop()),
                     ],
                     vec!["file", "handle", "new_content"],
                 ),
@@ -928,13 +930,53 @@ fn tools_list_payload() -> Json {
             ("name", Json::s("shulni_fix")),
             (
                 "description",
-                Json::s("Apply only FixKind::Mechanical machine-applicable edits."),
+                Json::s(
+                    "Preview FixKind::Mechanical edits by default; pass commit:true and matching reviewed_digest to write.",
+                ),
             ),
             (
                 "inputSchema",
                 schema_obj(
-                    vec![("file", str_prop()), ("dry_run", bool_prop())],
+                    vec![
+                        ("file", str_prop()),
+                        ("dry_run", bool_prop()),
+                        ("commit", bool_prop()),
+                        ("reviewed_digest", str_prop()),
+                    ],
                     vec!["file"],
+                ),
+            ),
+        ]),
+        Json::obj([
+            ("name", Json::s("search")),
+            (
+                "description",
+                Json::s(
+                    "Discover the six live Shulni MCP tools by query and category (all, read, write).",
+                ),
+            ),
+            (
+                "inputSchema",
+                schema_obj(
+                    vec![("query", str_prop()), ("category", str_prop())],
+                    vec![],
+                ),
+            ),
+        ]),
+        Json::obj([
+            ("name", Json::s("execute")),
+            (
+                "description",
+                Json::s("Execute one of the six live Shulni MCP tools through the unified facade."),
+            ),
+            (
+                "inputSchema",
+                schema_obj(
+                    vec![
+                        ("tool", str_prop()),
+                        ("arguments", Json::obj([("type", Json::s("object"))])),
+                    ],
+                    vec!["tool"],
                 ),
             ),
         ]),
@@ -1129,8 +1171,80 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                 end_byte: None,
                 new_content: new_content.to_owned(),
             };
+            let commit = match opt_bool_arg(args, "commit") {
+                Ok(v) => v.unwrap_or(false),
+                Err(e) => return tool_text_result(&e, true),
+            };
+            let reviewed_digest = match opt_str_arg(args, "reviewed_digest") {
+                Ok(v) => v,
+                Err(e) => return tool_text_result(&e, true),
+            };
+            let base_digest = sidecar.file_hash.clone();
             let mut sidecars = BTreeMap::new();
-            sidecars.insert(target, sidecar);
+            sidecars.insert(target.clone(), sidecar);
+            let merged = match cas::preview_batch_patch_with_config(
+                &sidecars,
+                std::slice::from_ref(&op),
+                lock_contracts,
+                &CompileConfig::default(),
+            ) {
+                Ok(map) => match map.get(&target) {
+                    Some(src) => src.clone(),
+                    None => {
+                        return tool_text_result(
+                            "Patch preview produced no candidate output.",
+                            true,
+                        );
+                    }
+                },
+                Err(cas::CasError::ContractLocked(violations)) => {
+                    let pairs: Vec<(&Diagnostic, &str)> = violations
+                        .iter()
+                        .map(|v| (&v.diag, v.handle.as_str()))
+                        .collect();
+                    let jsonl =
+                        cas::cap_diagnostics_jsonl(&pairs, epoch, 0, cas::DiagCapConfig::default())
+                            .join("\n");
+                    let summary = format_approval_summary(&pairs).unwrap_or_default();
+                    let combined = format!("{summary}\n{jsonl}");
+                    return tool_text_result(&combined, true);
+                }
+                Err(cas::CasError::CandidateCheckFailed(errs)) => {
+                    let pairs: Vec<(&Diagnostic, &str)> =
+                        errs.iter().map(|d| (d, handle)).collect();
+                    let jsonl =
+                        cas::cap_diagnostics_jsonl(&pairs, epoch, 0, cas::DiagCapConfig::default())
+                            .join("\n");
+                    let body = if let Some(summary) = format_approval_summary(&pairs) {
+                        format!("{summary}\n{jsonl}")
+                    } else {
+                        jsonl
+                    };
+                    return tool_text_result(&body, true);
+                }
+                Err(other) => return tool_text_result(&format!("{other:?}"), true),
+            };
+            let candidate_digest = crate::sha256::sha256_hex(merged.as_bytes());
+            if !commit {
+                return tool_text_result(
+                    &to_json_string(&Json::obj([
+                        ("status", Json::s("preview")),
+                        ("committed", Json::Bool(false)),
+                        ("file", Json::s(inspect::scrub_secret_text(file))),
+                        ("handle", Json::s(handle)),
+                        ("base_digest", Json::s(base_digest)),
+                        ("reviewed_digest", Json::s(candidate_digest)),
+                        ("preview_source", Json::s(merged)),
+                    ])),
+                    false,
+                );
+            }
+            if reviewed_digest != Some(candidate_digest.as_str()) {
+                return tool_text_result(
+                    "Reviewed digest mismatch: run shulni_cas_patch preview first and pass matching 'reviewed_digest' to commit.",
+                    true,
+                );
+            }
             match cas::apply_batch_patch_with_config(
                 &cache_dir,
                 &sidecars,
@@ -1141,8 +1255,10 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                 Ok(()) => tool_text_result(
                     &to_json_string(&Json::obj([
                         ("status", Json::s("patched")),
+                        ("committed", Json::Bool(true)),
                         ("file", Json::s(inspect::scrub_secret_text(file))),
                         ("handle", Json::s(handle)),
+                        ("reviewed_digest", Json::s(candidate_digest)),
                     ])),
                     false,
                 ),
@@ -1256,9 +1372,24 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                 return tool_text_result("Missing required string argument 'file'.", true);
             };
             let dry_run = match opt_bool_arg(args, "dry_run") {
-                Ok(v) => v.unwrap_or(false),
+                Ok(v) => v,
                 Err(e) => return tool_text_result(&e, true),
             };
+            let commit = match opt_bool_arg(args, "commit") {
+                Ok(v) => v,
+                Err(e) => return tool_text_result(&e, true),
+            };
+            let reviewed_digest = match opt_str_arg(args, "reviewed_digest") {
+                Ok(v) => v,
+                Err(e) => return tool_text_result(&e, true),
+            };
+            if commit == Some(true) && dry_run == Some(true) {
+                return tool_text_result(
+                    "Conflicting arguments: 'commit: true' cannot be combined with 'dry_run: true'.",
+                    true,
+                );
+            }
+            let should_commit = commit.unwrap_or(false);
             let src = match read_regular_utf8_capped(Path::new(file), MAX_MCP_SOURCE_BYTES) {
                 Ok(s) => s,
                 Err(e) => return tool_text_result(&format!("Failed reading '{file}': {e}"), true),
@@ -1268,14 +1399,47 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                 Err(e) => return tool_text_result(&e, true),
             };
             let changed = updated != src;
-            if changed
-                && !dry_run
-                && let Err(e) = write_atomic_nofollow(Path::new(file), updated.as_bytes())
-            {
-                return tool_text_result(&e, true);
+            let base_digest = crate::sha256::sha256_hex(src.as_bytes());
+            let candidate_digest = crate::sha256::sha256_hex(updated.as_bytes());
+            if !should_commit {
+                return tool_text_result(
+                    &to_json_string(&Json::obj([
+                        ("status", Json::s("preview")),
+                        ("committed", Json::Bool(false)),
+                        ("dry_run", Json::Bool(true)),
+                        ("file", Json::s(inspect::scrub_secret_text(file))),
+                        (
+                            "applied",
+                            Json::Number(i64::try_from(applied).unwrap_or(i64::MAX)),
+                        ),
+                        (
+                            "skipped",
+                            Json::Number(i64::try_from(skipped).unwrap_or(i64::MAX)),
+                        ),
+                        ("changed", Json::Bool(changed)),
+                        ("base_digest", Json::s(base_digest)),
+                        ("reviewed_digest", Json::s(candidate_digest)),
+                        ("preview_source", Json::s(updated)),
+                    ])),
+                    false,
+                );
+            }
+            if changed {
+                if reviewed_digest != Some(candidate_digest.as_str()) {
+                    return tool_text_result(
+                        "Reviewed digest mismatch: run shulni_fix preview first and pass matching 'reviewed_digest' to commit.",
+                        true,
+                    );
+                }
+                if let Err(e) = write_atomic_nofollow(Path::new(file), updated.as_bytes()) {
+                    return tool_text_result(&e, true);
+                }
             }
             tool_text_result(
                 &to_json_string(&Json::obj([
+                    ("status", Json::s("committed")),
+                    ("committed", Json::Bool(true)),
+                    ("dry_run", Json::Bool(false)),
                     ("file", Json::s(inspect::scrub_secret_text(file))),
                     (
                         "applied",
@@ -1286,10 +1450,153 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                         Json::Number(i64::try_from(skipped).unwrap_or(i64::MAX)),
                     ),
                     ("changed", Json::Bool(changed)),
-                    ("dry_run", Json::Bool(dry_run)),
+                    ("reviewed_digest", Json::s(candidate_digest)),
                 ])),
                 false,
             )
+        }
+        "search" => {
+            let query = match opt_str_arg(args, "query") {
+                Ok(v) => v.unwrap_or(""),
+                Err(e) => return tool_text_result(&e, true),
+            };
+            let category = match opt_str_arg(args, "category") {
+                Ok(v) => v.unwrap_or("all"),
+                Err(e) => return tool_text_result(&e, true),
+            };
+            if !matches!(category, "all" | "read" | "write") {
+                return tool_text_result(
+                    "Invalid 'category' argument: expected 'all', 'read', or 'write'.",
+                    true,
+                );
+            }
+            let q = query.to_ascii_lowercase();
+            let catalog: &[(&str, &str, &str, &[&str])] = &[
+                (
+                    "shulni_stdlib_index",
+                    "read",
+                    "Return the compact G15 Shulni stdlib index (<= 2,000 tokens).",
+                    &["max_tokens"],
+                ),
+                (
+                    "shulni_repo_map",
+                    "read",
+                    "Return a deterministic integer-ranked project repo map.",
+                    &["path", "seeds", "max_tokens"],
+                ),
+                (
+                    "shulni_cas_index",
+                    "read",
+                    "Index a .sn file into edit-CAS v3 @fn:k leases.",
+                    &["file", "cache_dir", "epoch"],
+                ),
+                (
+                    "shulni_cas_patch",
+                    "write",
+                    "Preview a locked @fn:k edit-CAS patch by default; pass commit:true and matching reviewed_digest to write.",
+                    &[
+                        "file",
+                        "handle",
+                        "new_content",
+                        "cache_dir",
+                        "epoch",
+                        "lock_contracts",
+                        "expect_body_hash",
+                        "expect_sig_hash",
+                        "expect_file_hash",
+                        "commit",
+                        "reviewed_digest",
+                    ],
+                ),
+                (
+                    "shulni_check",
+                    "read",
+                    "Run Tier 0 Check with capped JSONL diagnostics and approval summaries.",
+                    &["file", "profile", "max_diagnostics"],
+                ),
+                (
+                    "shulni_fix",
+                    "write",
+                    "Preview FixKind::Mechanical edits by default; pass commit:true and matching reviewed_digest to write.",
+                    &["file", "dry_run", "commit", "reviewed_digest"],
+                ),
+            ];
+            let mut matched = Vec::new();
+            for &(name, cat, desc, arg_names) in catalog {
+                if category != "all" && category != cat {
+                    continue;
+                }
+                if !q.is_empty() {
+                    let hit = name.to_ascii_lowercase().contains(&q)
+                        || desc.to_ascii_lowercase().contains(&q)
+                        || arg_names
+                            .iter()
+                            .any(|a| a.to_ascii_lowercase().contains(&q));
+                    if !hit {
+                        continue;
+                    }
+                }
+                matched.push(Json::obj([
+                    ("name", Json::s(name)),
+                    ("category", Json::s(cat)),
+                    ("description", Json::s(desc)),
+                    (
+                        "arguments",
+                        Json::Array(arg_names.iter().map(|a| Json::s(*a)).collect()),
+                    ),
+                ]));
+            }
+            tool_text_result(
+                &to_json_string(&Json::obj([
+                    ("tools", Json::Array(matched)),
+                    (
+                        "workflow",
+                        Json::Array(vec![
+                            Json::s("Call search to pick one of the six live Shulni tools."),
+                            Json::s(
+                                "Call execute on write tools with default preview mode to inspect preview_source and reviewed_digest.",
+                            ),
+                            Json::s(
+                                "Call execute with commit:true and matching reviewed_digest to write atomically.",
+                            ),
+                        ]),
+                    ),
+                ])),
+                false,
+            )
+        }
+        "execute" => {
+            let Some(tool_name) = args.get("tool").and_then(Json::as_str) else {
+                return tool_text_result("Missing required string argument 'tool'.", true);
+            };
+            if !matches!(
+                tool_name,
+                "shulni_stdlib_index"
+                    | "shulni_repo_map"
+                    | "shulni_cas_index"
+                    | "shulni_cas_patch"
+                    | "shulni_check"
+                    | "shulni_fix"
+            ) {
+                return tool_text_result(
+                    &format!(
+                        "Disallowed or unknown tool '{tool_name}' for execute facade (expected one of the six live shulni_* tools)."
+                    ),
+                    true,
+                );
+            }
+            let empty_args = Json::obj([]);
+            let inner_args = match args.get("arguments") {
+                None => &empty_args,
+                Some(v @ Json::Object(_)) => v,
+                Some(_) => {
+                    return tool_text_result(
+                        "Invalid 'arguments' field: expected JSON object.",
+                        true,
+                    );
+                }
+            };
+            call_tool(tool_name, inner_args, default_cache_dir)
         }
         other => tool_text_result(&format!("Unknown tool '{other}'."), true),
     }
@@ -1478,6 +1785,8 @@ mod tests {
         assert_eq!(lines.len(), 8, "got: {output}");
         assert!(lines[0].contains("2024-11-05"));
         assert!(lines[1].contains("shulni_repo_map"));
+        assert!(lines[1].contains("\"search\""));
+        assert!(lines[1].contains("\"execute\""));
         assert!(lines[2].contains("schema_version: 1"));
         assert!(lines[3].contains("schema_version: 3"));
         assert!(lines[4].contains("Human approval required"));
@@ -1668,7 +1977,7 @@ mod tests {
             assert!(check_out.contains("symlink"), "got: {check_out}");
 
             let fix_req = format!(
-                "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":{path_json},\"dry_run\":false}}}}}}\n"
+                "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":{path_json},\"commit\":true}}}}}}\n"
             );
             let fix_out = run_stdio(&fix_req, &dir)?;
             assert!(fix_out.contains("\"isError\":true"), "got: {fix_out}");
@@ -1713,6 +2022,155 @@ mod tests {
 
         let rocket = parse_json("\"\\ud83d\\ude80\"")?;
         assert_eq!(rocket.as_str(), Some("🚀"));
+        Ok(())
+    }
+
+    fn extract_tool_json(resp_line: &str) -> Result<Json, String> {
+        let outer = parse_json(resp_line)?;
+        let text = outer
+            .get("result")
+            .and_then(|r| r.get("content"))
+            .and_then(Json::as_array)
+            .and_then(|a| a.first())
+            .and_then(|c| c.get("text"))
+            .and_then(Json::as_str)
+            .ok_or_else(|| format!("missing tool content text in {resp_line}"))?;
+        parse_json(text)
+    }
+
+    #[test]
+    fn mcp_preview_by_default_reviewed_digest_commit_and_search_execute_facade()
+    -> Result<(), String> {
+        let dir = unique_dir("preview-facade");
+        let cache = dir.join("cas");
+        fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+        let file = dir.join("demo.sn");
+        let orig = "pub fn add(x: U32) -> U32 ! {} {\n    let mut y: U32 = x + 1;\n    y\n}\n";
+        fs::write(&file, orig).map_err(|e| e.to_string())?;
+        let file_json = to_json_string(&Json::s(file.display().to_string()));
+        let cache_json = to_json_string(&Json::s(cache.display().to_string()));
+
+        // 1. search filters by category and rejects invalid category.
+        let s_write = run_stdio(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"search\",\"arguments\":{\"category\":\"write\"}}}\n",
+            &cache,
+        )?;
+        let sw_json = extract_tool_json(&s_write)?;
+        let sw_tools = sw_json
+            .get("tools")
+            .and_then(Json::as_array)
+            .ok_or("missing search tools")?;
+        assert_eq!(sw_tools.len(), 2);
+        let s_bad = run_stdio(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"search\",\"arguments\":{\"category\":\"bogus\"}}}\n",
+            &cache,
+        )?;
+        assert!(s_bad.contains("\"isError\":true"));
+
+        // 2. execute rejects recursive search/execute calls.
+        for disallowed in ["search", "execute", "unknown_tool"] {
+            let req = format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"execute\",\"arguments\":{{\"tool\":\"{disallowed}\"}}}}}}\n"
+            );
+            let out = run_stdio(&req, &cache)?;
+            assert!(
+                out.contains("\"isError\":true"),
+                "expected block for {disallowed}: {out}"
+            );
+        }
+
+        // 3. shulni_fix defaults to preview, leaves disk unchanged, rejects bad digest, commits on match.
+        let fix_prev_req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":{file_json}}}}}}}\n"
+        );
+        let fix_prev = extract_tool_json(&run_stdio(&fix_prev_req, &cache)?)?;
+        assert_eq!(
+            fix_prev.get("status").and_then(Json::as_str),
+            Some("preview")
+        );
+        assert_eq!(
+            fix_prev.get("committed").and_then(Json::as_bool),
+            Some(false)
+        );
+        let fix_digest = fix_prev
+            .get("reviewed_digest")
+            .and_then(Json::as_str)
+            .ok_or("missing fix reviewed_digest")?
+            .to_owned();
+        assert_eq!(fs::read_to_string(&file).map_err(|e| e.to_string())?, orig);
+
+        let fix_bad_req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":{file_json},\"commit\":true,\"reviewed_digest\":\"deadbeef\"}}}}}}\n"
+        );
+        assert!(run_stdio(&fix_bad_req, &cache)?.contains("\"isError\":true"));
+        assert_eq!(fs::read_to_string(&file).map_err(|e| e.to_string())?, orig);
+
+        let fix_commit_req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":{file_json},\"commit\":true,\"reviewed_digest\":\"{fix_digest}\"}}}}}}\n"
+        );
+        let fix_commit = extract_tool_json(&run_stdio(&fix_commit_req, &cache)?)?;
+        assert_eq!(
+            fix_commit.get("committed").and_then(Json::as_bool),
+            Some(true)
+        );
+        let after_fix = fs::read_to_string(&file).map_err(|e| e.to_string())?;
+        assert!(!after_fix.contains("let mut"));
+
+        // 4. execute routes shulni_cas_index + shulni_cas_patch (preview -> mismatch -> commit).
+        let idx_req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"execute\",\"arguments\":{{\"tool\":\"shulni_cas_index\",\"arguments\":{{\"file\":{file_json},\"cache_dir\":{cache_json},\"epoch\":1}}}}}}}}\n"
+        );
+        assert!(run_stdio(&idx_req, &cache)?.contains("\"isError\":false"));
+
+        let new_fn = "pub fn add(x: U32) -> U32 ! {} {\n    let y: U32 = x + 2;\n    y\n}";
+        let new_fn_json = to_json_string(&Json::s(new_fn));
+        let patch_prev_req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{{\"name\":\"execute\",\"arguments\":{{\"tool\":\"shulni_cas_patch\",\"arguments\":{{\"file\":{file_json},\"cache_dir\":{cache_json},\"epoch\":1,\"handle\":\"@fn:0\",\"new_content\":{new_fn_json}}}}}}}}}\n"
+        );
+        let patch_prev = extract_tool_json(&run_stdio(&patch_prev_req, &cache)?)?;
+        assert_eq!(
+            patch_prev.get("status").and_then(Json::as_str),
+            Some("preview")
+        );
+        assert_eq!(
+            patch_prev.get("committed").and_then(Json::as_bool),
+            Some(false)
+        );
+        let patch_digest = patch_prev
+            .get("reviewed_digest")
+            .and_then(Json::as_str)
+            .ok_or("missing patch reviewed_digest")?
+            .to_owned();
+        assert_eq!(
+            fs::read_to_string(&file).map_err(|e| e.to_string())?,
+            after_fix
+        );
+
+        let patch_bad_req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{{\"name\":\"execute\",\"arguments\":{{\"tool\":\"shulni_cas_patch\",\"arguments\":{{\"file\":{file_json},\"cache_dir\":{cache_json},\"epoch\":1,\"handle\":\"@fn:0\",\"new_content\":{new_fn_json},\"commit\":true,\"reviewed_digest\":\"0000\"}}}}}}}}\n"
+        );
+        assert!(run_stdio(&patch_bad_req, &cache)?.contains("\"isError\":true"));
+        assert_eq!(
+            fs::read_to_string(&file).map_err(|e| e.to_string())?,
+            after_fix
+        );
+
+        let patch_ok_req = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{{\"name\":\"execute\",\"arguments\":{{\"tool\":\"shulni_cas_patch\",\"arguments\":{{\"file\":{file_json},\"cache_dir\":{cache_json},\"epoch\":1,\"handle\":\"@fn:0\",\"new_content\":{new_fn_json},\"commit\":true,\"reviewed_digest\":\"{patch_digest}\"}}}}}}}}\n"
+        );
+        let patch_ok = extract_tool_json(&run_stdio(&patch_ok_req, &cache)?)?;
+        assert_eq!(
+            patch_ok.get("status").and_then(Json::as_str),
+            Some("patched")
+        );
+        assert_eq!(
+            patch_ok.get("committed").and_then(Json::as_bool),
+            Some(true)
+        );
+        let final_src = fs::read_to_string(&file).map_err(|e| e.to_string())?;
+        assert!(final_src.contains("x + 2"), "got: {final_src}");
+
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 

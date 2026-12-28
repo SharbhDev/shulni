@@ -1204,19 +1204,18 @@ pub fn apply_batch_patch(
     apply_batch_patch_with_config(cache_dir, sidecars, ops, false, &CompileConfig::default())
 }
 
-/// Applies up to `MAX_BATCH_FUNCTIONS` (`4`) lease-checked byte-span patches under `File::lock()`,
-/// verifying locked contract and extern-attribute invariants in memory when `lock_contracts` is true.
-///
-/// Phase A stages sibling temporary files before Phase B renames them onto targets.
-/// On non-fatal I/O errors during Phase B, already-renamed targets roll back via sibling
-/// temporary file + `rename`. Recovery from `SIGKILL` mid-rename uses `git checkout`.
-pub fn apply_batch_patch_with_config(
-    cache_dir: &Path,
+struct PreparedFile {
+    target: PathBuf,
+    prev_bytes: Vec<u8>,
+    merged_content: String,
+}
+
+fn prepare_batch_patch(
     sidecars: &BTreeMap<PathBuf, Sidecar>,
     ops: &[PatchOp],
     lock_contracts: bool,
     config: &CompileConfig,
-) -> Result<(), CasError> {
+) -> Result<Vec<PreparedFile>, CasError> {
     if ops.len() > MAX_BATCH_FUNCTIONS {
         return Err(CasError::SplitRequired(format!(
             "Batch patch touches {} functions; max is {MAX_BATCH_FUNCTIONS}. Split the refactor.",
@@ -1224,54 +1223,8 @@ pub fn apply_batch_patch_with_config(
         )));
     }
     if ops.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-
-    backend_common::reject_symlink_dir(cache_dir).map_err(CasError::LockFailed)?;
-    fs::create_dir_all(cache_dir).map_err(|e| {
-        CasError::LockFailed(format!(
-            "Failed creating cache dir '{}': {e}",
-            cache_dir.display()
-        ))
-    })?;
-    backend_common::reject_symlink_dir(cache_dir).map_err(CasError::LockFailed)?;
-    let lock_path = cache_dir.join(".lock");
-    backend_common::reject_symlink_or_nonfile(&lock_path).map_err(CasError::LockFailed)?;
-    let mut lock_opts = OpenOptions::new();
-    lock_opts
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        lock_opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let lock_file = lock_opts.open(&lock_path).map_err(|e| {
-        CasError::LockFailed(format!(
-            "Failed opening lockfile '{}': {e}",
-            lock_path.display()
-        ))
-    })?;
-    let lock_meta = lock_file.metadata().map_err(|e| {
-        CasError::LockFailed(format!(
-            "Failed stating lockfile '{}': {e}",
-            lock_path.display()
-        ))
-    })?;
-    if !lock_meta.file_type().is_file() {
-        return Err(CasError::LockFailed(format!(
-            "Lockfile '{}' is not a regular file",
-            lock_path.display()
-        )));
-    }
-    lock_file.lock().map_err(|e| {
-        CasError::LockFailed(format!(
-            "Failed acquiring exclusive lock on '{}': {e}",
-            lock_path.display()
-        ))
-    })?;
 
     // Index sidecars by normalized path for deterministic multi-file lookup.
     let mut sidecar_map: BTreeMap<PathBuf, &Sidecar> = BTreeMap::new();
@@ -1286,12 +1239,6 @@ pub fn apply_batch_patch_with_config(
             .entry(normalize_path(&op.target_file))
             .or_default()
             .push((op.target_file.clone(), op));
-    }
-
-    struct PreparedFile {
-        target: PathBuf,
-        prev_bytes: Vec<u8>,
-        merged_content: String,
     }
 
     let mut prepared: Vec<PreparedFile> = Vec::with_capacity(grouped.len());
@@ -1399,6 +1346,95 @@ pub fn apply_batch_patch_with_config(
             merged_content: merged,
         });
     }
+    Ok(prepared)
+}
+
+/// Validates and previews up to `MAX_BATCH_FUNCTIONS` (`4`) lease-checked byte-span patches
+/// in memory without acquiring `.lock` or writing any target file on disk.
+pub fn preview_batch_patch_with_config(
+    sidecars: &BTreeMap<PathBuf, Sidecar>,
+    ops: &[PatchOp],
+    lock_contracts: bool,
+    config: &CompileConfig,
+) -> Result<BTreeMap<PathBuf, String>, CasError> {
+    let prepared = prepare_batch_patch(sidecars, ops, lock_contracts, config)?;
+    let mut out = BTreeMap::new();
+    for item in prepared {
+        out.insert(item.target, item.merged_content);
+    }
+    Ok(out)
+}
+
+/// Applies up to `MAX_BATCH_FUNCTIONS` (`4`) lease-checked byte-span patches under `File::lock()`,
+/// verifying locked contract and extern-attribute invariants in memory when `lock_contracts` is true.
+///
+/// Phase A stages sibling temporary files before Phase B renames them onto targets.
+/// On non-fatal I/O errors during Phase B, already-renamed targets roll back via sibling
+/// temporary file + `rename`. Recovery from `SIGKILL` mid-rename uses `git checkout`.
+pub fn apply_batch_patch_with_config(
+    cache_dir: &Path,
+    sidecars: &BTreeMap<PathBuf, Sidecar>,
+    ops: &[PatchOp],
+    lock_contracts: bool,
+    config: &CompileConfig,
+) -> Result<(), CasError> {
+    if ops.len() > MAX_BATCH_FUNCTIONS {
+        return Err(CasError::SplitRequired(format!(
+            "Batch patch touches {} functions; max is {MAX_BATCH_FUNCTIONS}. Split the refactor.",
+            ops.len()
+        )));
+    }
+    if ops.is_empty() {
+        return Ok(());
+    }
+
+    backend_common::reject_symlink_dir(cache_dir).map_err(CasError::LockFailed)?;
+    fs::create_dir_all(cache_dir).map_err(|e| {
+        CasError::LockFailed(format!(
+            "Failed creating cache dir '{}': {e}",
+            cache_dir.display()
+        ))
+    })?;
+    backend_common::reject_symlink_dir(cache_dir).map_err(CasError::LockFailed)?;
+    let lock_path = cache_dir.join(".lock");
+    backend_common::reject_symlink_or_nonfile(&lock_path).map_err(CasError::LockFailed)?;
+    let mut lock_opts = OpenOptions::new();
+    lock_opts
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        lock_opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+    }
+    let lock_file = lock_opts.open(&lock_path).map_err(|e| {
+        CasError::LockFailed(format!(
+            "Failed opening lockfile '{}': {e}",
+            lock_path.display()
+        ))
+    })?;
+    let lock_meta = lock_file.metadata().map_err(|e| {
+        CasError::LockFailed(format!(
+            "Failed stating lockfile '{}': {e}",
+            lock_path.display()
+        ))
+    })?;
+    if !lock_meta.file_type().is_file() {
+        return Err(CasError::LockFailed(format!(
+            "Lockfile '{}' is not a regular file",
+            lock_path.display()
+        )));
+    }
+    lock_file.lock().map_err(|e| {
+        CasError::LockFailed(format!(
+            "Failed acquiring exclusive lock on '{}': {e}",
+            lock_path.display()
+        ))
+    })?;
+
+    let prepared = prepare_batch_patch(sidecars, ops, lock_contracts, config)?;
 
     // Phase A: stage every merged output into a sibling temp file.
     let mut staged: Vec<(PathBuf, PathBuf, Vec<u8>)> = Vec::with_capacity(prepared.len());

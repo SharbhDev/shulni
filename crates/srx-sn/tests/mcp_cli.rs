@@ -188,6 +188,8 @@ fn mcp_cli_newline_framed_end_to_end() -> Result<(), String> {
         "shulni_cas_patch",
         "shulni_check",
         "shulni_fix",
+        "search",
+        "execute",
     ] {
         assert!(r2.contains(tool), "missing tool {tool} in r2: {r2}");
     }
@@ -213,11 +215,61 @@ fn mcp_cli_newline_framed_end_to_end() -> Result<(), String> {
     send_line(
         &mut stdin,
         &format!(
-            "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":\"{demo_esc}\",\"dry_run\":false}}}}}}"
+            "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":\"{demo_esc}\"}}}}}}"
+        ),
+    )?;
+    let r5_prev = read_line(&mut stdout)?;
+    assert!(r5_prev.contains("\"isError\":false"), "r5_prev: {r5_prev}");
+    assert!(
+        r5_prev.contains("\\\"status\\\":\\\"preview\\\""),
+        "r5_prev: {r5_prev}"
+    );
+    assert!(
+        r5_prev.contains("\\\"committed\\\":false"),
+        "r5_prev: {r5_prev}"
+    );
+    assert!(r5_prev.contains("\\\"applied\\\":1"), "r5_prev: {r5_prev}");
+    assert!(
+        r5_prev.contains("\\\"changed\\\":true"),
+        "r5_prev: {r5_prev}"
+    );
+    let marker = "\\\"reviewed_digest\\\":\\\"";
+    let d_start = r5_prev
+        .find(marker)
+        .ok_or_else(|| format!("missing reviewed_digest in {r5_prev}"))?
+        + marker.len();
+    let d_end = r5_prev[d_start..]
+        .find("\\\"")
+        .ok_or_else(|| format!("unterminated reviewed_digest in {r5_prev}"))?;
+    let fix_digest = r5_prev[d_start..d_start + d_end].to_owned();
+    let before_commit = fs::read_to_string(&demo_path).map_err(|e| e.to_string())?;
+    assert!(
+        before_commit.contains("let mut"),
+        "preview must not modify disk: {before_commit}"
+    );
+
+    send_line(
+        &mut stdin,
+        &format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":\"{demo_esc}\",\"commit\":true,\"reviewed_digest\":\"bad-digest\"}}}}}}"
+        ),
+    )?;
+    let r5_bad = read_line(&mut stdout)?;
+    assert!(r5_bad.contains("\"isError\":true"), "r5_bad: {r5_bad}");
+    assert_eq!(
+        fs::read_to_string(&demo_path).map_err(|e| e.to_string())?,
+        before_commit
+    );
+
+    send_line(
+        &mut stdin,
+        &format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_fix\",\"arguments\":{{\"file\":\"{demo_esc}\",\"commit\":true,\"reviewed_digest\":\"{fix_digest}\"}}}}}}"
         ),
     )?;
     let r5 = read_line(&mut stdout)?;
     assert!(r5.contains("\"isError\":false"), "r5: {r5}");
+    assert!(r5.contains("\\\"committed\\\":true"), "r5: {r5}");
     assert!(r5.contains("\\\"applied\\\":1"), "r5: {r5}");
     assert!(r5.contains("\\\"changed\\\":true"), "r5: {r5}");
     let fixed_src = fs::read_to_string(&demo_path).map_err(|e| e.to_string())?;
