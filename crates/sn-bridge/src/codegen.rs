@@ -130,6 +130,49 @@ fn validate_seam_filename(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(format!(
+            "Refusing to use symlink or non-directory '{}'.",
+            dir.display()
+        ));
+    }
+    for ancestor in dir.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+            continue;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(ameta) => {
+                if ameta.file_type().is_symlink() || !ameta.file_type().is_dir() {
+                    return Err(format!(
+                        "Refusing to use symlink or non-directory ancestor '{}'.",
+                        ancestor.display()
+                    ));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(format!("Failed inspecting '{}': {err}", ancestor.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
     if dir.as_os_str().is_empty() {
         return Ok(());
@@ -138,13 +181,8 @@ fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
     let mut cur = dir;
     loop {
         match fs::symlink_metadata(cur) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                    return Err(format!(
-                        "Refusing to use symlink or non-directory '{}'.",
-                        cur.display()
-                    ));
-                }
+            Ok(_) => {
+                reject_symlink_dir(cur)?;
                 break;
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -169,16 +207,9 @@ fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
                 return Err(format!("Failed creating '{}': {err}", sub.display()));
             }
         }
-        let meta = fs::symlink_metadata(&sub)
-            .map_err(|e| format!("Failed inspecting '{}': {e}", sub.display()))?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-            return Err(format!(
-                "Refusing to use symlink or non-directory '{}'.",
-                sub.display()
-            ));
-        }
+        reject_symlink_dir(&sub)?;
     }
-    Ok(())
+    reject_symlink_dir(dir)
 }
 
 fn check_target_not_symlink(path: &Path) -> Result<(), String> {
@@ -743,6 +774,31 @@ mod tests {
         };
         assert!(write_emitted_seam(&seam, &nested_out).is_err());
         assert!(!outside.join("nested").exists());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_emitted_seam_rejects_existing_dir_under_symlink_ancestor() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_temp_dir("existing-symlink-ancestor");
+        let outside = dir.join("outside");
+        let existing_sub = outside.join("existing_sub");
+        let link = dir.join("out_link");
+        fs::create_dir_all(&existing_sub).map_err(|e| e.to_string())?;
+        symlink(&outside, &link).map_err(|e| e.to_string())?;
+        let seam = EmittedSeam {
+            seam_name: "demo_seam".to_owned(),
+            sn_source: "// sn\n".to_owned(),
+            c11_header: "// h\n".to_owned(),
+            rust_host_stub: "// rs\n".to_owned(),
+        };
+        assert!(write_emitted_seam(&seam, &link.join("existing_sub")).is_err());
+        assert!(!existing_sub.join("demo_seam.sn").exists());
+        assert!(write_emitted_seam(&seam, &link.join("existing_sub").join("deep")).is_err());
+        assert!(!existing_sub.join("deep").exists());
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
