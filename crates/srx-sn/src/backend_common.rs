@@ -171,14 +171,33 @@ pub(crate) fn unify_expr_tys(a: IrTy, b: IrTy) -> IrTy {
     a
 }
 
+pub(crate) const fn is_bidi_or_invisible(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 pub(crate) fn validate_artifact_stem(kind: &str, crate_name: &str) -> Result<(), String> {
     if crate_name.is_empty()
         || crate_name.len() > 128
         || crate_name == "."
         || crate_name == ".."
-        || crate_name
-            .chars()
-            .any(|c| c == '/' || c == '\\' || c == '\0' || c.is_control())
+        || crate_name.chars().any(|c| {
+            c == '/'
+                || c == '\\'
+                || c == ':'
+                || c == '\0'
+                || c.is_control()
+                || is_bidi_or_invisible(c)
+        })
     {
         return Err(format!(
             "Invalid {kind} artifact crate_name '{crate_name}': must be a safe single filename stem"
@@ -187,20 +206,37 @@ pub(crate) fn validate_artifact_stem(kind: &str, crate_name: &str) -> Result<(),
     Ok(())
 }
 
-pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err(format!(
-                    "Output directory '{}' must be a regular non-symlink directory",
-                    dir.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Failed inspecting '{}': {e}", dir.display())),
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
+    for ancestor in dir.ancestors() {
+        if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+            continue;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(format!(
+                        "Output directory '{}' must be a regular non-symlink directory",
+                        ancestor.display()
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("Failed inspecting '{}': {e}", ancestor.display())),
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
@@ -235,18 +271,38 @@ pub(crate) fn write_regular_atomic(
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(fallback_stem);
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+    let pid = std::process::id();
+    let mut opened = None;
+    for _ in 0..64u32 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{name}.{pid}.{seq}.tmp"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+        }
+        match opts.open(&tmp) {
+            Ok(file) => {
+                opened = Some((tmp, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!(
+                    "Failed creating temp file '{}': {e}",
+                    tmp.display()
+                ));
+            }
+        }
     }
-    let mut file = opts
-        .open(&tmp)
-        .map_err(|e| format!("Failed creating temp file '{}': {e}", tmp.display()))?;
+    let Some((tmp, mut file)) = opened else {
+        return Err(format!(
+            "Failed allocating unique temp file for '{}'",
+            path.display()
+        ));
+    };
     let fmeta = file.metadata().map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("Failed stating temp file '{}': {e}", tmp.display())
@@ -308,8 +364,11 @@ mod tests {
             "../escape",
             "a/b",
             "a\\b",
+            "a:b",
             "bad\0name",
             "bad\nname",
+            "bad\u{202E}name",
+            "bad\u{E0001}name",
             too_long.as_str(),
         ] {
             let err_c11 = match validate_artifact_stem("C11", bad) {
@@ -373,6 +432,11 @@ mod tests {
         let err = match write_regular_atomic(&link_dir.join("new.bin"), b"data", "wasm") {
             Err(e) => e,
             Ok(()) => panic!("expected symlink dir rejection"),
+        };
+        assert!(err.contains("Output directory"), "unexpected error: {err}");
+        let err = match write_regular_atomic(&link_dir.join("nested/new.bin"), b"data", "c11") {
+            Err(e) => e,
+            Ok(()) => panic!("expected symlink ancestor dir rejection"),
         };
         assert!(err.contains("Output directory"), "unexpected error: {err}");
 

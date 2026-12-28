@@ -3,16 +3,14 @@
 //! Shared by `Backend Tier 1` (`sn-emit-core`, ISO C11) and `Backend Tier 2`
 //! (`sn-emit-wasm`, `wasm32`/`WASI 0.3`). `#![forbid(unsafe_code)]`, zero external crates.
 
+use crate::backend_common;
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write as _};
+use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static DWARF_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn validate_safe_stem(stem: &str) -> Result<(), String> {
     if stem.is_empty()
+        || stem.len() > 128
         || stem == "."
         || stem == ".."
         || !stem
@@ -20,115 +18,6 @@ fn validate_safe_stem(stem: &str) -> Result<(), String> {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     {
         return Err(format!("Unsafe DWARF output stem '{stem}'."));
-    }
-    Ok(())
-}
-
-fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
-    if dir.as_os_str().is_empty() {
-        return Ok(());
-    }
-    fs::create_dir_all(dir)
-        .map_err(|e| format!("Failed creating out_dir '{}': {e}", dir.display()))?;
-    let meta = fs::symlink_metadata(dir)
-        .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        return Err(format!(
-            "Refusing to write under symlink or non-directory '{}'.",
-            dir.display()
-        ));
-    }
-    Ok(())
-}
-
-fn check_target_not_symlink(path: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                return Err(format!(
-                    "Refusing to overwrite symlink or non-regular '{}'.",
-                    path.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("Failed inspecting '{}': {err}", path.display())),
-    }
-}
-
-fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    check_target_not_symlink(path)?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let base = path.file_name().and_then(|s| s.to_str()).unwrap_or("dwarf");
-    let pid = std::process::id();
-    let mut opened = None;
-    for _ in 0..64u32 {
-        let seq = DWARF_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(format!(".{base}.tmp.{pid}.{seq}"));
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600)
-                .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-        }
-        match opts.open(&tmp) {
-            Ok(file) => {
-                opened = Some((tmp, file));
-                break;
-            }
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => {
-                return Err(format!(
-                    "Failed creating temp file '{}': {err}",
-                    tmp.display()
-                ));
-            }
-        }
-    }
-    let Some((tmp, mut file)) = opened else {
-        return Err(format!(
-            "Failed allocating unique temp file for '{}'.",
-            path.display()
-        ));
-    };
-    let write_res = (|| -> Result<(), String> {
-        let meta = file
-            .metadata()
-            .map_err(|e| format!("Failed stating temp file '{}': {e}", tmp.display()))?;
-        if !meta.file_type().is_file() {
-            return Err(format!(
-                "Temp file '{}' is not a regular file.",
-                tmp.display()
-            ));
-        }
-        file.write_all(bytes)
-            .map_err(|e| format!("Failed writing '{}': {e}", tmp.display()))?;
-        file.sync_all()
-            .map_err(|e| format!("Failed syncing '{}': {e}", tmp.display()))?;
-        Ok(())
-    })();
-    drop(file);
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = check_target_not_symlink(path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!(
-            "Failed committing '{}' -> '{}': {err}",
-            tmp.display(),
-            path.display()
-        ));
     }
     Ok(())
 }
@@ -440,7 +329,12 @@ pub fn write_dwarf_v5_files(
     stem: &str,
 ) -> Result<(), String> {
     validate_safe_stem(stem)?;
-    ensure_safe_dir_nofollow(out_dir)?;
+    if !out_dir.as_os_str().is_empty() {
+        backend_common::reject_symlink_dir(out_dir)?;
+        fs::create_dir_all(out_dir)
+            .map_err(|e| format!("Failed creating out_dir '{}': {e}", out_dir.display()))?;
+        backend_common::reject_symlink_dir(out_dir)?;
+    }
     for (suffix, bytes) in [
         ("debug_str", &sections.debug_str),
         ("debug_abbrev", &sections.debug_abbrev),
@@ -448,7 +342,7 @@ pub fn write_dwarf_v5_files(
         ("debug_line", &sections.debug_line),
     ] {
         let path = out_dir.join(format!("{stem}.{suffix}"));
-        write_atomic_nofollow(&path, bytes)?;
+        backend_common::write_regular_atomic(&path, bytes, "dwarf")?;
     }
     Ok(())
 }
@@ -471,17 +365,36 @@ pub fn emit_wasm_name_section(funcs: &[(u32, &str)]) -> Vec<u8> {
 }
 
 fn read_u16_le(bytes: &[u8], pos: usize) -> Result<u16, String> {
+    let end = pos
+        .checked_add(2)
+        .ok_or_else(|| "Truncated DWARF u16.".to_owned())?;
     let slice = bytes
-        .get(pos..pos + 2)
+        .get(pos..end)
         .ok_or_else(|| "Truncated DWARF u16.".to_owned())?;
     Ok(u16::from_le_bytes([slice[0], slice[1]]))
 }
 
 fn read_u32_le(bytes: &[u8], pos: usize) -> Result<u32, String> {
+    let end = pos
+        .checked_add(4)
+        .ok_or_else(|| "Truncated DWARF u32.".to_owned())?;
     let slice = bytes
-        .get(pos..pos + 4)
+        .get(pos..end)
         .ok_or_else(|| "Truncated DWARF u32.".to_owned())?;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn skip_uleb128(bytes: &[u8], pos: &mut usize) -> Result<(), String> {
+    for _ in 0..10 {
+        let Some(&b) = bytes.get(*pos) else {
+            return Err("Truncated ULEB128 in debug_info.".to_owned());
+        };
+        *pos += 1;
+        if (b & 0x80) == 0 {
+            return Ok(());
+        }
+    }
+    Err("Overlong ULEB128 in debug_info.".to_owned())
 }
 
 /// Validates structural invariants of emitted DWARF v5 sections.
@@ -519,6 +432,9 @@ pub fn parse_dwarf_v5_summary(sections: &DwarfSections) -> Result<DwarfSummary, 
     if line_ver != 5 {
         return Err(format!("Expected debug_line version 5, got {line_ver}."));
     }
+    if line.get(6) != Some(&address_size) || line.get(7) != Some(&0) {
+        return Err("Unexpected debug_line address_size or segment_selector_size.".to_owned());
+    }
     let line_hdr_len = read_u32_le(line, 8)? as usize;
     let prog_start = 12usize.saturating_add(line_hdr_len);
     if prog_start > line.len() {
@@ -534,12 +450,19 @@ pub fn parse_dwarf_v5_summary(sections: &DwarfSections) -> Result<DwarfSummary, 
     if info.get(pos) != Some(&1) {
         return Err("Expected compile_unit DIE abbrev 1.".to_owned());
     }
-    pos += 1 + 4 + 2 + 4 + 4 + 4; // producer, lang, name, comp_dir, stmt_list
+    pos = pos
+        .checked_add(1 + 4 + 2 + 4 + 4 + 4)
+        .ok_or_else(|| "Truncated compile_unit DIE in debug_info.".to_owned())?;
+    if pos > info.len() {
+        return Err("Truncated compile_unit DIE in debug_info.".to_owned());
+    }
     let mut subprogram_count = 0usize;
+    let mut saw_terminator = false;
     while pos < info.len() {
         let abbrev = info[pos];
         pos += 1;
         if abbrev == 0 {
+            saw_terminator = true;
             break;
         }
         if abbrev != 2 {
@@ -549,20 +472,24 @@ pub fn parse_dwarf_v5_summary(sections: &DwarfSections) -> Result<DwarfSummary, 
         if name_off >= sections.debug_str.len() {
             return Err("Subprogram DW_AT_name offset out of bounds.".to_owned());
         }
-        pos += 4;
-        // Skip 3 uleb128 fields (decl_file, decl_line, decl_col)
+        pos = pos
+            .checked_add(4)
+            .ok_or_else(|| "Truncated subprogram DIE in debug_info.".to_owned())?;
+        // Skip 3 uleb128 fields (decl_file, decl_line, decl_col).
         for _ in 0..3 {
-            while let Some(&b) = info.get(pos) {
-                pos += 1;
-                if (b & 0x80) == 0 {
-                    break;
-                }
-            }
+            skip_uleb128(info, &mut pos)?;
         }
         pos = pos
-            .saturating_add(usize::from(address_size))
-            .saturating_add(4); // low_pc + high_pc
+            .checked_add(usize::from(address_size))
+            .and_then(|p| p.checked_add(4))
+            .ok_or_else(|| "Truncated subprogram DIE in debug_info.".to_owned())?;
+        if pos > info.len() {
+            return Err("Truncated subprogram DIE in debug_info.".to_owned());
+        }
         subprogram_count += 1;
+    }
+    if !saw_terminator {
+        return Err("Missing compile_unit terminator in debug_info.".to_owned());
     }
 
     Ok(DwarfSummary {
@@ -692,11 +619,22 @@ pub fn lookup_wasm_trap_by_symbol(yaml: &str, symbol: &str) -> Result<WasmSource
         .ok_or_else(|| format!("WASM source map has no entry for symbol '{symbol}'."))
 }
 
+fn sanitize_trap_field(raw: &str) -> String {
+    raw.chars()
+        .filter(|&ch| !ch.is_control() && !backend_common::is_bidi_or_invisible(ch))
+        .collect()
+}
+
 /// Formats a `K-INV-12`-checked WASM trap report.
 pub fn format_wasm_trap_report(entry: &WasmSourceMapEntry) -> Result<String, String> {
     let report = format!(
         "file={} line={} col={} fn_path={} wasm_func_index={} body_hash={}",
-        entry.file, entry.line, entry.col, entry.fn_path, entry.wasm_func_index, entry.body_hash
+        sanitize_trap_field(&entry.file),
+        entry.line,
+        entry.col,
+        sanitize_trap_field(&entry.fn_path),
+        entry.wasm_func_index,
+        sanitize_trap_field(&entry.body_hash)
     );
     crate::c11::scrub_source_map_for_diagnostics(&report)?;
     Ok(report)
@@ -725,15 +663,106 @@ mod tests {
 
         #[cfg(unix)]
         {
+            let real_dir = dir.join("real");
+            fs::create_dir_all(&real_dir).map_err(|e| e.to_string())?;
             let outside = dir.join("outside.bin");
             fs::write(&outside, b"keep").map_err(|e| e.to_string())?;
             std::os::unix::fs::symlink(&outside, dir.join("mod.debug_str"))
                 .map_err(|e| e.to_string())?;
             assert!(write_dwarf_v5_files(&sections, &dir, "mod").is_err());
             assert_eq!(fs::read(&outside).map_err(|e| e.to_string())?, b"keep");
+
+            let link_dir = dir.join("link_dir");
+            std::os::unix::fs::symlink(&real_dir, &link_dir).map_err(|e| e.to_string())?;
+            assert!(write_dwarf_v5_files(&sections, &link_dir, "mod").is_err());
+            assert!(write_dwarf_v5_files(&sections, &link_dir.join("nested"), "mod").is_err());
+            assert!(!real_dir.join("nested").exists());
         }
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_dwarf_v5_summary_rejects_truncated_and_malformed_sections() -> Result<(), String> {
+        let base = emit_dwarf_v5(&DwarfUnit {
+            producer: "srx-sn".to_owned(),
+            file_path: "a.sn".to_owned(),
+            comp_dir: ".".to_owned(),
+            address_size: 4,
+            functions: vec![DwarfFnEntry {
+                name: "f".to_owned(),
+                line: 2,
+                col: 1,
+                code_offset: 0,
+                code_len: 8,
+                frame_bytes: 0,
+                body_hash: "00".to_owned(),
+            }],
+        });
+        assert!(parse_dwarf_v5_summary(&base).is_ok());
+
+        // Truncate subprogram DIE before high_pc and patch length header.
+        let mut trunc = base.clone();
+        trunc.debug_info.truncate(trunc.debug_info.len() - 3);
+        let trunc_len = u32::try_from(trunc.debug_info.len() - 4).map_err(|e| e.to_string())?;
+        trunc.debug_info[..4].copy_from_slice(&trunc_len.to_le_bytes());
+        assert!(parse_dwarf_v5_summary(&trunc).is_err());
+
+        // Remove trailing compile_unit terminator (0x00) and patch length header.
+        let mut no_term = base.clone();
+        no_term.debug_info.pop();
+        let no_term_len = u32::try_from(no_term.debug_info.len() - 4).map_err(|e| e.to_string())?;
+        no_term.debug_info[..4].copy_from_slice(&no_term_len.to_le_bytes());
+        assert!(parse_dwarf_v5_summary(&no_term).is_err());
+
+        // Set ULEB128 continuation bit through end of debug_info.
+        let mut bad_uleb = base.clone();
+        let uleb_start = 12 + 1 + 18 + 1 + 4;
+        for b in &mut bad_uleb.debug_info[uleb_start..] {
+            *b = 0x80;
+        }
+        assert!(parse_dwarf_v5_summary(&bad_uleb).is_err());
+
+        // Mismatch debug_line address_size byte.
+        let mut bad_line = base;
+        bad_line.debug_line[6] = 8;
+        assert!(parse_dwarf_v5_summary(&bad_line).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn format_wasm_trap_report_strips_controls_and_catches_obfuscated_secrets() -> Result<(), String>
+    {
+        let dirty = WasmSourceMapEntry {
+            file: "a\x1b[31m.sn\n\u{202E}\u{E0001}".to_owned(),
+            fn_path: "f\r\x07n".to_owned(),
+            wasm_export: "fn".to_owned(),
+            wasm_func_index: 1,
+            wasm_code_offset: 0,
+            wasm_code_len: 4,
+            line: 3,
+            col: 2,
+            body_hash: "ab\u{200B}cd".to_owned(),
+        };
+        let rendered = format_wasm_trap_report(&dirty)?;
+        assert_eq!(
+            rendered,
+            "file=a[31m.sn line=3 col=2 fn_path=fn wasm_func_index=1 body_hash=abcd"
+        );
+
+        let obfuscated = WasmSourceMapEntry {
+            file: "sk_\u{200B}live_secret.sn".to_owned(),
+            fn_path: "f".to_owned(),
+            wasm_export: "f".to_owned(),
+            wasm_func_index: 0,
+            wasm_code_offset: 0,
+            wasm_code_len: 4,
+            line: 1,
+            col: 1,
+            body_hash: "00".to_owned(),
+        };
+        assert!(format_wasm_trap_report(&obfuscated).is_err());
         Ok(())
     }
 }
