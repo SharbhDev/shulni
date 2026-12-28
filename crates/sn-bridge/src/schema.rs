@@ -423,29 +423,53 @@ fn is_reserved_codegen_ident(s: &str) -> bool {
         s,
         "alignas"
             | "alignof"
+            | "and"
+            | "and_eq"
             | "as"
+            | "asm"
             | "async"
             | "auto"
             | "await"
+            | "bitand"
+            | "bitor"
             | "bool"
             | "break"
             | "case"
+            | "catch"
             | "char"
+            | "char8_t"
+            | "char16_t"
+            | "char32_t"
+            | "class"
+            | "compl"
+            | "concept"
             | "const"
+            | "consteval"
             | "constexpr"
+            | "constinit"
+            | "const_cast"
             | "continue"
+            | "co_await"
+            | "co_return"
+            | "co_yield"
             | "crate"
+            | "decltype"
             | "default"
+            | "delete"
             | "do"
             | "double"
             | "dyn"
+            | "dynamic_cast"
             | "else"
             | "enum"
+            | "explicit"
+            | "export"
             | "extern"
             | "false"
             | "float"
             | "fn"
             | "for"
+            | "friend"
             | "goto"
             | "if"
             | "impl"
@@ -459,10 +483,24 @@ fn is_reserved_codegen_ident(s: &str) -> bool {
             | "mod"
             | "move"
             | "mut"
+            | "mutable"
+            | "namespace"
+            | "new"
+            | "noexcept"
+            | "not"
+            | "not_eq"
             | "nullptr"
+            | "operator"
+            | "or"
+            | "or_eq"
+            | "private"
+            | "protected"
             | "pub"
+            | "public"
             | "ref"
             | "register"
+            | "reinterpret_cast"
+            | "requires"
             | "restrict"
             | "return"
             | "self"
@@ -472,24 +510,36 @@ fn is_reserved_codegen_ident(s: &str) -> bool {
             | "sizeof"
             | "static"
             | "static_assert"
+            | "static_cast"
             | "struct"
             | "super"
             | "switch"
+            | "template"
+            | "this"
             | "thread_local"
+            | "throw"
             | "trait"
             | "true"
+            | "try"
             | "type"
             | "typedef"
+            | "typeid"
+            | "typename"
             | "typeof"
             | "typeof_unqual"
             | "union"
             | "unsafe"
             | "unsigned"
             | "use"
+            | "using"
+            | "virtual"
             | "void"
             | "volatile"
+            | "wchar_t"
             | "where"
             | "while"
+            | "xor"
+            | "xor_eq"
             | "_Alignas"
             | "_Alignof"
             | "_Atomic"
@@ -573,7 +623,7 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
             ));
         } else if is_reserved_codegen_ident(s.name) {
             errs.push(format!(
-                "Struct '{}' in seam '{}' uses a reserved C11/C23/Rust keyword.",
+                "Struct '{}' in seam '{}' uses a reserved C11/C23/C++23/Rust keyword.",
                 s.name, spec.seam_name
             ));
         }
@@ -605,7 +655,7 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
                 ));
             } else if is_reserved_codegen_ident(f.name) {
                 errs.push(format!(
-                    "Field '{}.{}' in seam '{}' uses a reserved C11/C23/Rust keyword.",
+                    "Field '{}.{}' in seam '{}' uses a reserved C11/C23/C++23/Rust keyword.",
                     s.name, f.name, spec.seam_name
                 ));
             }
@@ -635,7 +685,7 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
             ));
         } else if is_reserved_codegen_ident(op.name) {
             errs.push(format!(
-                "Operation '{}' in seam '{}' uses a reserved C11/C23/Rust keyword.",
+                "Operation '{}' in seam '{}' uses a reserved C11/C23/C++23/Rust keyword.",
                 op.name, spec.seam_name
             ));
         }
@@ -690,7 +740,7 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
                 ));
             } else if is_reserved_codegen_ident(p.name) {
                 errs.push(format!(
-                    "Parameter '{}.{}' in seam '{}' uses a reserved C11/C23/Rust keyword.",
+                    "Parameter '{}.{}' in seam '{}' uses a reserved C11/C23/C++23/Rust keyword.",
                     op.name, p.name, spec.seam_name
                 ));
             }
@@ -1491,7 +1541,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_seam_spec_rejects_c23_keywords() {
+    fn validate_seam_spec_rejects_c23_and_cpp23_keywords() {
         let bad = BridgeSeamSpec {
             kind: BridgeCrate::Ropey,
             seam_name: "c23kw",
@@ -1499,10 +1549,20 @@ mod tests {
             prohibited_note: "no secrets",
             structs: vec![PodStructSpec {
                 name: "nullptr",
-                fields: vec![PodField {
-                    name: "constexpr",
-                    ty: PodTy::U32,
-                }],
+                fields: vec![
+                    PodField {
+                        name: "constexpr",
+                        ty: PodTy::U32,
+                    },
+                    PodField {
+                        name: "class",
+                        ty: PodTy::U32,
+                    },
+                    PodField {
+                        name: "template",
+                        ty: PodTy::U32,
+                    },
+                ],
             }],
             ops: vec![BridgeOpSpec {
                 name: "typeof_unqual",
@@ -1525,6 +1585,24 @@ mod tests {
                         c_ty: "uint32_t",
                         rust_ty: "u32",
                     },
+                    BridgeParam {
+                        name: "namespace",
+                        sn_ty: "U32",
+                        c_ty: "uint32_t",
+                        rust_ty: "u32",
+                    },
+                    BridgeParam {
+                        name: "requires",
+                        sn_ty: "U32",
+                        c_ty: "uint32_t",
+                        rust_ty: "u32",
+                    },
+                    BridgeParam {
+                        name: "operator",
+                        sn_ty: "U32",
+                        c_ty: "uint32_t",
+                        rust_ty: "u32",
+                    },
                 ],
                 ret_sn: "U32",
                 ret_c: "uint32_t",
@@ -1537,15 +1615,20 @@ mod tests {
         for needle in [
             "Struct 'nullptr'",
             "Field 'nullptr.constexpr'",
+            "Field 'nullptr.class'",
+            "Field 'nullptr.template'",
             "Operation 'typeof_unqual'",
             "Parameter 'typeof_unqual.bool'",
             "Parameter 'typeof_unqual.thread_local'",
             "Parameter 'typeof_unqual._BitInt'",
+            "Parameter 'typeof_unqual.namespace'",
+            "Parameter 'typeof_unqual.requires'",
+            "Parameter 'typeof_unqual.operator'",
         ] {
             assert!(
                 errs.iter()
-                    .any(|e| e.contains(needle) && e.contains("C11/C23/Rust keyword")),
-                "missing C23 keyword error for {needle}: {errs:?}"
+                    .any(|e| e.contains(needle) && e.contains("C11/C23/C++23/Rust keyword")),
+                "missing C23/C++23 keyword error for {needle}: {errs:?}"
             );
         }
     }

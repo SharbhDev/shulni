@@ -6,14 +6,45 @@
 
 #define SRX_ABI_VERSION 1u
 
+#ifndef SRX_STATIC_ASSERT
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define SRX_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define SRX_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+#endif
+
+#ifndef SRX_ZERO_INIT
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define SRX_ZERO_INIT {}
+#else
+#define SRX_ZERO_INIT {0}
+#endif
+#endif
+
+#ifndef SRX_SLICE_LIT
+#ifdef __cplusplus
+#define SRX_SLICE_LIT(len_u) srx_slice_t{0u, 0u, (len_u), 0u}
+#else
+#define SRX_SLICE_LIT(len_u) (srx_slice_t){0u, 0u, (len_u), 0u}
+#endif
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#ifndef SRX_SLICE_T_DEFINED
+#define SRX_SLICE_T_DEFINED
 typedef struct srx_slice {
     uint32_t arena_id;
     uint32_t offset;
     uint32_t len;
     uint32_t reserved;
 } srx_slice_t;
-_Static_assert(sizeof(srx_slice_t) == 16u, "srx_slice_t size");
-_Static_assert(offsetof(srx_slice_t, offset) == 4u, "srx_slice_t offset");
+SRX_STATIC_ASSERT(sizeof(srx_slice_t) == 16u, "srx_slice_t size");
+SRX_STATIC_ASSERT(offsetof(srx_slice_t, offset) == 4u, "srx_slice_t offset");
+#endif
 
 enum srx_LintRule {
     SRX_LINTRULE_CLEAN = 0u,
@@ -42,5 +73,9 @@ uint64_t sn_ste_classify_sentence(uint32_t sn_v_word_count, uint8_t sn_v_is_proc
 uint64_t sn_ste_rule_severity(uint64_t sn_v_rule_code);
 uint8_t sn_ste_should_emit(uint64_t sn_v_rule_code, uint8_t sn_v_errors_only);
 uint32_t sn_ste_exit_code(uint32_t sn_v_diag_count);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* SRX_ABI_RULES_H */

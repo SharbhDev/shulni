@@ -373,6 +373,23 @@ fn emit_c11_header(spec: &BridgeSeamSpec) -> String {
     let _ = writeln!(out, "#define SRX_ABI_VERSION {SRX_ABI_VERSION}u");
     let _ = writeln!(out, "#endif");
     let _ = writeln!(out);
+    let _ = writeln!(out, "#ifndef SRX_STATIC_ASSERT");
+    let _ = writeln!(
+        out,
+        "#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)"
+    );
+    let _ = writeln!(
+        out,
+        "#define SRX_STATIC_ASSERT(cond, msg) static_assert(cond, msg)"
+    );
+    let _ = writeln!(out, "#else");
+    let _ = writeln!(
+        out,
+        "#define SRX_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)"
+    );
+    let _ = writeln!(out, "#endif");
+    let _ = writeln!(out, "#endif");
+    let _ = writeln!(out);
     let _ = writeln!(out, "#ifdef __cplusplus");
     let _ = writeln!(out, "extern \"C\" {{");
     let _ = writeln!(out, "#endif");
@@ -393,11 +410,11 @@ fn emit_c11_header(spec: &BridgeSeamSpec) -> String {
         let _ = writeln!(out, "}} srx_slice_t;");
         let _ = writeln!(
             out,
-            "_Static_assert(sizeof(srx_slice_t) == 16u, \"srx_slice_t size mismatch\");"
+            "SRX_STATIC_ASSERT(sizeof(srx_slice_t) == 16u, \"srx_slice_t size mismatch\");"
         );
         let _ = writeln!(
             out,
-            "_Static_assert(offsetof(srx_slice_t, offset) == 4u, \"srx_slice_t.offset offset mismatch\");"
+            "SRX_STATIC_ASSERT(offsetof(srx_slice_t, offset) == 4u, \"srx_slice_t.offset offset mismatch\");"
         );
         let _ = writeln!(out, "#endif");
         let _ = writeln!(out);
@@ -414,13 +431,13 @@ fn emit_c11_header(spec: &BridgeSeamSpec) -> String {
         let _ = writeln!(out, "}} {c_typedef};");
         let _ = writeln!(
             out,
-            "_Static_assert(sizeof({c_typedef}) == {}u, \"{c_typedef} size mismatch\");",
+            "SRX_STATIC_ASSERT(sizeof({c_typedef}) == {}u, \"{c_typedef} size mismatch\");",
             layout.size
         );
         for (fname, offset) in &layout.offsets {
             let _ = writeln!(
                 out,
-                "_Static_assert(offsetof({c_typedef}, {fname}) == {offset}u, \"{c_typedef}.{fname} offset mismatch\");"
+                "SRX_STATIC_ASSERT(offsetof({c_typedef}, {fname}) == {offset}u, \"{c_typedef}.{fname} offset mismatch\");"
             );
         }
         let _ = writeln!(out);
@@ -684,7 +701,7 @@ mod tests {
         assert!(
             emitted
                 .c11_header
-                .contains("_Static_assert(sizeof(srx_slice_t) == 16u,")
+                .contains("SRX_STATIC_ASSERT(sizeof(srx_slice_t) == 16u,")
         );
         Ok(())
     }

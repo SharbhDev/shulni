@@ -9,6 +9,14 @@
 #define SRX_ABI_VERSION 1u
 #endif
 
+#ifndef SRX_STATIC_ASSERT
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define SRX_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define SRX_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -19,11 +27,11 @@ typedef struct srx_bridge_SyntaxSpan {
     uint32_t kind_id;
     uint32_t flags;
 } srx_bridge_SyntaxSpan_t;
-_Static_assert(sizeof(srx_bridge_SyntaxSpan_t) == 16u, "srx_bridge_SyntaxSpan_t size mismatch");
-_Static_assert(offsetof(srx_bridge_SyntaxSpan_t, start_byte) == 0u, "srx_bridge_SyntaxSpan_t.start_byte offset mismatch");
-_Static_assert(offsetof(srx_bridge_SyntaxSpan_t, end_byte) == 4u, "srx_bridge_SyntaxSpan_t.end_byte offset mismatch");
-_Static_assert(offsetof(srx_bridge_SyntaxSpan_t, kind_id) == 8u, "srx_bridge_SyntaxSpan_t.kind_id offset mismatch");
-_Static_assert(offsetof(srx_bridge_SyntaxSpan_t, flags) == 12u, "srx_bridge_SyntaxSpan_t.flags offset mismatch");
+SRX_STATIC_ASSERT(sizeof(srx_bridge_SyntaxSpan_t) == 16u, "srx_bridge_SyntaxSpan_t size mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_SyntaxSpan_t, start_byte) == 0u, "srx_bridge_SyntaxSpan_t.start_byte offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_SyntaxSpan_t, end_byte) == 4u, "srx_bridge_SyntaxSpan_t.end_byte offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_SyntaxSpan_t, kind_id) == 8u, "srx_bridge_SyntaxSpan_t.kind_id offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_SyntaxSpan_t, flags) == 12u, "srx_bridge_SyntaxSpan_t.flags offset mismatch");
 
 typedef struct srx_bridge_ParseDelta {
     uint32_t edit_start;
@@ -31,11 +39,11 @@ typedef struct srx_bridge_ParseDelta {
     uint32_t new_end;
     uint32_t reserved;
 } srx_bridge_ParseDelta_t;
-_Static_assert(sizeof(srx_bridge_ParseDelta_t) == 16u, "srx_bridge_ParseDelta_t size mismatch");
-_Static_assert(offsetof(srx_bridge_ParseDelta_t, edit_start) == 0u, "srx_bridge_ParseDelta_t.edit_start offset mismatch");
-_Static_assert(offsetof(srx_bridge_ParseDelta_t, old_end) == 4u, "srx_bridge_ParseDelta_t.old_end offset mismatch");
-_Static_assert(offsetof(srx_bridge_ParseDelta_t, new_end) == 8u, "srx_bridge_ParseDelta_t.new_end offset mismatch");
-_Static_assert(offsetof(srx_bridge_ParseDelta_t, reserved) == 12u, "srx_bridge_ParseDelta_t.reserved offset mismatch");
+SRX_STATIC_ASSERT(sizeof(srx_bridge_ParseDelta_t) == 16u, "srx_bridge_ParseDelta_t size mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_ParseDelta_t, edit_start) == 0u, "srx_bridge_ParseDelta_t.edit_start offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_ParseDelta_t, old_end) == 4u, "srx_bridge_ParseDelta_t.old_end offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_ParseDelta_t, new_end) == 8u, "srx_bridge_ParseDelta_t.new_end offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_ParseDelta_t, reserved) == 12u, "srx_bridge_ParseDelta_t.reserved offset mismatch");
 
 uint64_t ts_open_parser(uint32_t abi_version);
 srx_bridge_SyntaxSpan_t ts_parse_delta_batch(uint64_t handle, srx_bridge_ParseDelta_t delta, uint32_t delta_count);

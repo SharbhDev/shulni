@@ -11,9 +11,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-_Static_assert(SRX_ABI_VERSION == 1u, "SRX_ABI_VERSION mismatch");
-_Static_assert(sizeof(srx_LexTokenPod_t) == 32u, "LexTokenPod size");
-_Static_assert(sizeof(srx_LexStepPod_t) == 12u, "LexStepPod size");
+SRX_STATIC_ASSERT(SRX_ABI_VERSION == 1u, "SRX_ABI_VERSION mismatch");
+SRX_STATIC_ASSERT(sizeof(srx_LexTokenPod_t) == 32u, "LexTokenPod size");
+SRX_STATIC_ASSERT(sizeof(srx_LexStepPod_t) == 12u, "LexStepPod size");
 
 static const uint64_t SRX_MERSENNE_61 = 2305843009213693951ULL;
 static const char SRX_TRAILER_PREFIX[] = "/* SRX-STAGE2-BOOTSTRAP-DIGEST ";

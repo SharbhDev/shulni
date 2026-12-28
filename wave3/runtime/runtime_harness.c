@@ -10,13 +10,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-_Static_assert(SRX_ABI_VERSION == 1u, "SRX_ABI_VERSION mismatch");
-_Static_assert(sizeof(srx_BufLeasePod_t) == 8u, "BufLeasePod size");
-_Static_assert(sizeof(srx_SlabStatePod_t) == 32u, "SlabStatePod size");
-_Static_assert(sizeof(srx_LeaseSlotPod_t) == 24u, "LeaseSlotPod size");
-_Static_assert(sizeof(srx_DualChannelPod_t) == 24u, "DualChannelPod size");
-_Static_assert(sizeof(srx_ComposerGuardPod_t) == 16u, "ComposerGuardPod size");
-_Static_assert(sizeof(srx_PoolPartitionPod_t) == 24u, "PoolPartitionPod size");
+SRX_STATIC_ASSERT(SRX_ABI_VERSION == 1u, "SRX_ABI_VERSION mismatch");
+SRX_STATIC_ASSERT(sizeof(srx_BufLeasePod_t) == 8u, "BufLeasePod size");
+SRX_STATIC_ASSERT(sizeof(srx_SlabStatePod_t) == 32u, "SlabStatePod size");
+SRX_STATIC_ASSERT(sizeof(srx_LeaseSlotPod_t) == 24u, "LeaseSlotPod size");
+SRX_STATIC_ASSERT(sizeof(srx_DualChannelPod_t) == 24u, "DualChannelPod size");
+SRX_STATIC_ASSERT(sizeof(srx_ComposerGuardPod_t) == 16u, "ComposerGuardPod size");
+SRX_STATIC_ASSERT(sizeof(srx_PoolPartitionPod_t) == 24u, "PoolPartitionPod size");
 
 static uint32_t g_coop_cancels = 0u;
 static uint32_t g_escalated_closes = 0u;

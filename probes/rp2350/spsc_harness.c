@@ -3,29 +3,51 @@
  * Strict ISO C11: compile with -std=c11 -pedantic-errors -Werror -ffp-contract=off.
  */
 
+#ifdef __cplusplus
+#include <atomic>
+#else
 #include <stdatomic.h>
+#endif
 #include <stddef.h>
 #include <stdint.h>
+
+#ifndef SRX_STATIC_ASSERT
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define SRX_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define SRX_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+#endif
 
 #define SRX_SPSC_CAP 1024u
 #define SRX_SPSC_MASK (SRX_SPSC_CAP - 1u)
 
 typedef struct srx_spsc {
+#ifdef __cplusplus
+    std::atomic<uint32_t> head;
+    std::atomic<uint32_t> tail;
+#else
     _Atomic uint32_t head;
     _Atomic uint32_t tail;
+#endif
     uint64_t slots[SRX_SPSC_CAP];
 } srx_spsc_t;
 
-_Static_assert((SRX_SPSC_CAP & SRX_SPSC_MASK) == 0u, "SPSC capacity must be power of two");
-_Static_assert(sizeof(srx_spsc_t) <= 262144u, "SRAM <= 256 KiB");
+SRX_STATIC_ASSERT((SRX_SPSC_CAP & SRX_SPSC_MASK) == 0u, "SPSC capacity must be power of two");
+SRX_STATIC_ASSERT(sizeof(srx_spsc_t) <= 262144u, "SRAM <= 256 KiB");
 
 void srx_spsc_init(srx_spsc_t *q) {
     size_t i = 0u;
     if (q == NULL) {
         return;
     }
+#ifdef __cplusplus
+    q->head.store(0u, std::memory_order_relaxed);
+    q->tail.store(0u, std::memory_order_relaxed);
+#else
     atomic_init(&q->head, 0u);
     atomic_init(&q->tail, 0u);
+#endif
     for (i = 0u; i < SRX_SPSC_CAP; ++i) {
         q->slots[i] = 0u;
     }
@@ -38,14 +60,23 @@ int srx_spsc_try_push(srx_spsc_t *q, uint64_t value) {
     if (q == NULL) {
         return 0;
     }
+#ifdef __cplusplus
+    head = q->head.load(std::memory_order_relaxed) & SRX_SPSC_MASK;
+    tail = q->tail.load(std::memory_order_acquire) & SRX_SPSC_MASK;
+#else
     head = atomic_load_explicit(&q->head, memory_order_relaxed) & SRX_SPSC_MASK;
     tail = atomic_load_explicit(&q->tail, memory_order_acquire) & SRX_SPSC_MASK;
+#endif
     next = (head + 1u) & SRX_SPSC_MASK;
     if (next == tail) {
         return 0;
     }
     q->slots[head] = value;
+#ifdef __cplusplus
+    q->head.store(next, std::memory_order_release);
+#else
     atomic_store_explicit(&q->head, next, memory_order_release);
+#endif
     return 1;
 }
 
@@ -55,13 +86,22 @@ int srx_spsc_try_pop(srx_spsc_t *q, uint64_t *out) {
     if (q == NULL || out == NULL) {
         return 0;
     }
+#ifdef __cplusplus
+    tail = q->tail.load(std::memory_order_relaxed) & SRX_SPSC_MASK;
+    head = q->head.load(std::memory_order_acquire) & SRX_SPSC_MASK;
+#else
     tail = atomic_load_explicit(&q->tail, memory_order_relaxed) & SRX_SPSC_MASK;
     head = atomic_load_explicit(&q->head, memory_order_acquire) & SRX_SPSC_MASK;
+#endif
     if (tail == head) {
         return 0;
     }
     *out = q->slots[tail];
+#ifdef __cplusplus
+    q->tail.store((tail + 1u) & SRX_SPSC_MASK, std::memory_order_release);
+#else
     atomic_store_explicit(&q->tail, (tail + 1u) & SRX_SPSC_MASK, memory_order_release);
+#endif
     return 1;
 }
 

@@ -9,6 +9,14 @@
 #define SRX_ABI_VERSION 1u
 #endif
 
+#ifndef SRX_STATIC_ASSERT
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define SRX_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define SRX_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -18,20 +26,20 @@ typedef struct srx_bridge_TxBatchHeader {
     uint32_t op_count;
     uint32_t schema_version;
 } srx_bridge_TxBatchHeader_t;
-_Static_assert(sizeof(srx_bridge_TxBatchHeader_t) == 16u, "srx_bridge_TxBatchHeader_t size mismatch");
-_Static_assert(offsetof(srx_bridge_TxBatchHeader_t, tx_id) == 0u, "srx_bridge_TxBatchHeader_t.tx_id offset mismatch");
-_Static_assert(offsetof(srx_bridge_TxBatchHeader_t, op_count) == 8u, "srx_bridge_TxBatchHeader_t.op_count offset mismatch");
-_Static_assert(offsetof(srx_bridge_TxBatchHeader_t, schema_version) == 12u, "srx_bridge_TxBatchHeader_t.schema_version offset mismatch");
+SRX_STATIC_ASSERT(sizeof(srx_bridge_TxBatchHeader_t) == 16u, "srx_bridge_TxBatchHeader_t size mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_TxBatchHeader_t, tx_id) == 0u, "srx_bridge_TxBatchHeader_t.tx_id offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_TxBatchHeader_t, op_count) == 8u, "srx_bridge_TxBatchHeader_t.op_count offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_TxBatchHeader_t, schema_version) == 12u, "srx_bridge_TxBatchHeader_t.schema_version offset mismatch");
 
 typedef struct srx_bridge_TxCommitResult {
     uint64_t revision;
     uint32_t applied_ops;
     uint32_t status;
 } srx_bridge_TxCommitResult_t;
-_Static_assert(sizeof(srx_bridge_TxCommitResult_t) == 16u, "srx_bridge_TxCommitResult_t size mismatch");
-_Static_assert(offsetof(srx_bridge_TxCommitResult_t, revision) == 0u, "srx_bridge_TxCommitResult_t.revision offset mismatch");
-_Static_assert(offsetof(srx_bridge_TxCommitResult_t, applied_ops) == 8u, "srx_bridge_TxCommitResult_t.applied_ops offset mismatch");
-_Static_assert(offsetof(srx_bridge_TxCommitResult_t, status) == 12u, "srx_bridge_TxCommitResult_t.status offset mismatch");
+SRX_STATIC_ASSERT(sizeof(srx_bridge_TxCommitResult_t) == 16u, "srx_bridge_TxCommitResult_t size mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_TxCommitResult_t, revision) == 0u, "srx_bridge_TxCommitResult_t.revision offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_TxCommitResult_t, applied_ops) == 8u, "srx_bridge_TxCommitResult_t.applied_ops offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_TxCommitResult_t, status) == 12u, "srx_bridge_TxCommitResult_t.status offset mismatch");
 
 uint64_t storage_open_handle(uint32_t abi_version);
 srx_bridge_TxCommitResult_t storage_commit_tx_batch(uint64_t handle, srx_bridge_TxBatchHeader_t hdr);

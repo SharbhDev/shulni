@@ -11,10 +11,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-_Static_assert(SRX_ABI_VERSION == 1u, "SRX_ABI_VERSION mismatch");
-_Static_assert(sizeof(srx_EmitLayoutPod_t) == 16u, "EmitLayoutPod size");
-_Static_assert(sizeof(srx_EmitFramePod_t) == 16u, "EmitFramePod size");
-_Static_assert(sizeof(srx_EmitStatusPod_t) == 16u, "EmitStatusPod size");
+SRX_STATIC_ASSERT(SRX_ABI_VERSION == 1u, "SRX_ABI_VERSION mismatch");
+SRX_STATIC_ASSERT(sizeof(srx_EmitLayoutPod_t) == 16u, "EmitLayoutPod size");
+SRX_STATIC_ASSERT(sizeof(srx_EmitFramePod_t) == 16u, "EmitFramePod size");
+SRX_STATIC_ASSERT(sizeof(srx_EmitStatusPod_t) == 16u, "EmitStatusPod size");
 
 static int run_self_tests(void) {
     uint32_t expected_sizes[16] = { 0u, 1u, 1u, 2u, 4u, 8u, 1u, 2u, 4u, 8u, 4u, 8u, 16u, 16u, 8u, 8u };
@@ -403,14 +403,34 @@ static int verify_header_prefix(const char *sn_path, const char *crate_name, con
         || sb_append_upper(&sb, crate_name, strlen(crate_name)) != 0
         || sb_append(&sb, "_H\n\n#include <stddef.h>\n#include <stdint.h>\n\n") != 0
         || sb_append(&sb, "#define SRX_ABI_VERSION 1u\n\n") != 0
+        || sb_append(&sb, "#ifndef SRX_STATIC_ASSERT\n") != 0
+        || sb_append(&sb, "#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)\n") != 0
+        || sb_append(&sb, "#define SRX_STATIC_ASSERT(cond, msg) static_assert(cond, msg)\n") != 0
+        || sb_append(&sb, "#else\n") != 0
+        || sb_append(&sb, "#define SRX_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)\n") != 0
+        || sb_append(&sb, "#endif\n#endif\n\n") != 0
+        || sb_append(&sb, "#ifndef SRX_ZERO_INIT\n") != 0
+        || sb_append(&sb, "#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)\n") != 0
+        || sb_append(&sb, "#define SRX_ZERO_INIT {}\n") != 0
+        || sb_append(&sb, "#else\n") != 0
+        || sb_append(&sb, "#define SRX_ZERO_INIT {0}\n") != 0
+        || sb_append(&sb, "#endif\n#endif\n\n") != 0
+        || sb_append(&sb, "#ifndef SRX_SLICE_LIT\n") != 0
+        || sb_append(&sb, "#ifdef __cplusplus\n") != 0
+        || sb_append(&sb, "#define SRX_SLICE_LIT(len_u) srx_slice_t{0u, 0u, (len_u), 0u}\n") != 0
+        || sb_append(&sb, "#else\n") != 0
+        || sb_append(&sb, "#define SRX_SLICE_LIT(len_u) (srx_slice_t){0u, 0u, (len_u), 0u}\n") != 0
+        || sb_append(&sb, "#endif\n#endif\n\n") != 0
+        || sb_append(&sb, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n") != 0
+        || sb_append(&sb, "#ifndef SRX_SLICE_T_DEFINED\n#define SRX_SLICE_T_DEFINED\n") != 0
         || sb_append(&sb, "typedef struct srx_slice {\n") != 0
         || sb_append(&sb, "    uint32_t arena_id;\n") != 0
         || sb_append(&sb, "    uint32_t offset;\n") != 0
         || sb_append(&sb, "    uint32_t len;\n") != 0
         || sb_append(&sb, "    uint32_t reserved;\n") != 0
         || sb_append(&sb, "} srx_slice_t;\n") != 0
-        || sb_append(&sb, "_Static_assert(sizeof(srx_slice_t) == 16u, \"srx_slice_t size\");\n") != 0
-        || sb_append(&sb, "_Static_assert(offsetof(srx_slice_t, offset) == 4u, \"srx_slice_t offset\");\n\n") != 0) {
+        || sb_append(&sb, "SRX_STATIC_ASSERT(sizeof(srx_slice_t) == 16u, \"srx_slice_t size\");\n") != 0
+        || sb_append(&sb, "SRX_STATIC_ASSERT(offsetof(srx_slice_t, offset) == 4u, \"srx_slice_t offset\");\n#endif\n\n") != 0) {
         rc = 1;
         goto cleanup;
     }
@@ -565,7 +585,7 @@ static int verify_header_prefix(const char *sn_path, const char *crate_name, con
             lay = sn_emit_layout_finish(lay);
             if (sb_append(&sb, "} srx_") != 0
                 || sb_append_mem(&sb, (const char *)(sn_bytes + sname->start), sname->len) != 0
-                || sb_append(&sb, "_t;\n_Static_assert(sizeof(srx_") != 0
+                || sb_append(&sb, "_t;\nSRX_STATIC_ASSERT(sizeof(srx_") != 0
                 || sb_append_mem(&sb, (const char *)(sn_bytes + sname->start), sname->len) != 0
                 || sb_append(&sb, "_t) == ") != 0
                 || sb_append_u32(&sb, lay.size) != 0
@@ -581,7 +601,7 @@ static int verify_header_prefix(const char *sn_path, const char *crate_name, con
                     && toks.items[cur + 1u].kind == TK_COLON
                     && toks.items[cur + 2u].kind == TK_IDENT) {
                     const Tok *fname = &toks.items[cur];
-                    if (sb_append(&sb, "_Static_assert(offsetof(srx_") != 0
+                    if (sb_append(&sb, "SRX_STATIC_ASSERT(offsetof(srx_") != 0
                         || sb_append_mem(&sb, (const char *)(sn_bytes + sname->start), sname->len) != 0
                         || sb_append(&sb, "_t, ") != 0
                         || sb_append_mem(&sb, (const char *)(sn_bytes + fname->start), fname->len) != 0

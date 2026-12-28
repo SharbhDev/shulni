@@ -6,14 +6,45 @@
 
 #define SRX_ABI_VERSION 1u
 
+#ifndef SRX_STATIC_ASSERT
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define SRX_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define SRX_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+#endif
+
+#ifndef SRX_ZERO_INIT
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define SRX_ZERO_INIT {}
+#else
+#define SRX_ZERO_INIT {0}
+#endif
+#endif
+
+#ifndef SRX_SLICE_LIT
+#ifdef __cplusplus
+#define SRX_SLICE_LIT(len_u) srx_slice_t{0u, 0u, (len_u), 0u}
+#else
+#define SRX_SLICE_LIT(len_u) (srx_slice_t){0u, 0u, (len_u), 0u}
+#endif
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#ifndef SRX_SLICE_T_DEFINED
+#define SRX_SLICE_T_DEFINED
 typedef struct srx_slice {
     uint32_t arena_id;
     uint32_t offset;
     uint32_t len;
     uint32_t reserved;
 } srx_slice_t;
-_Static_assert(sizeof(srx_slice_t) == 16u, "srx_slice_t size");
-_Static_assert(offsetof(srx_slice_t, offset) == 4u, "srx_slice_t offset");
+SRX_STATIC_ASSERT(sizeof(srx_slice_t) == 16u, "srx_slice_t size");
+SRX_STATIC_ASSERT(offsetof(srx_slice_t, offset) == 4u, "srx_slice_t offset");
+#endif
 
 enum srx_TokKindCode {
     SRX_TOKKINDCODE_TOKIDENT = 0u,
@@ -78,14 +109,14 @@ typedef struct srx_LexTokenPod {
     uint32_t pad0;
     uint64_t hash64;
 } srx_LexTokenPod_t;
-_Static_assert(sizeof(srx_LexTokenPod_t) == 32u, "srx_LexTokenPod_t size");
-_Static_assert(offsetof(srx_LexTokenPod_t, kind) == 0u, "srx_LexTokenPod_t.kind");
-_Static_assert(offsetof(srx_LexTokenPod_t, start) == 4u, "srx_LexTokenPod_t.start");
-_Static_assert(offsetof(srx_LexTokenPod_t, len) == 8u, "srx_LexTokenPod_t.len");
-_Static_assert(offsetof(srx_LexTokenPod_t, line) == 12u, "srx_LexTokenPod_t.line");
-_Static_assert(offsetof(srx_LexTokenPod_t, col) == 16u, "srx_LexTokenPod_t.col");
-_Static_assert(offsetof(srx_LexTokenPod_t, pad0) == 20u, "srx_LexTokenPod_t.pad0");
-_Static_assert(offsetof(srx_LexTokenPod_t, hash64) == 24u, "srx_LexTokenPod_t.hash64");
+SRX_STATIC_ASSERT(sizeof(srx_LexTokenPod_t) == 32u, "srx_LexTokenPod_t size");
+SRX_STATIC_ASSERT(offsetof(srx_LexTokenPod_t, kind) == 0u, "srx_LexTokenPod_t.kind");
+SRX_STATIC_ASSERT(offsetof(srx_LexTokenPod_t, start) == 4u, "srx_LexTokenPod_t.start");
+SRX_STATIC_ASSERT(offsetof(srx_LexTokenPod_t, len) == 8u, "srx_LexTokenPod_t.len");
+SRX_STATIC_ASSERT(offsetof(srx_LexTokenPod_t, line) == 12u, "srx_LexTokenPod_t.line");
+SRX_STATIC_ASSERT(offsetof(srx_LexTokenPod_t, col) == 16u, "srx_LexTokenPod_t.col");
+SRX_STATIC_ASSERT(offsetof(srx_LexTokenPod_t, pad0) == 20u, "srx_LexTokenPod_t.pad0");
+SRX_STATIC_ASSERT(offsetof(srx_LexTokenPod_t, hash64) == 24u, "srx_LexTokenPod_t.hash64");
 
 typedef struct srx_LexStepPod {
     uint32_t kind;
@@ -94,12 +125,12 @@ typedef struct srx_LexStepPod {
     uint8_t is_effect;
     uint16_t pad0;
 } srx_LexStepPod_t;
-_Static_assert(sizeof(srx_LexStepPod_t) == 12u, "srx_LexStepPod_t size");
-_Static_assert(offsetof(srx_LexStepPod_t, kind) == 0u, "srx_LexStepPod_t.kind");
-_Static_assert(offsetof(srx_LexStepPod_t, advance) == 4u, "srx_LexStepPod_t.advance");
-_Static_assert(offsetof(srx_LexStepPod_t, is_forbidden) == 8u, "srx_LexStepPod_t.is_forbidden");
-_Static_assert(offsetof(srx_LexStepPod_t, is_effect) == 9u, "srx_LexStepPod_t.is_effect");
-_Static_assert(offsetof(srx_LexStepPod_t, pad0) == 10u, "srx_LexStepPod_t.pad0");
+SRX_STATIC_ASSERT(sizeof(srx_LexStepPod_t) == 12u, "srx_LexStepPod_t size");
+SRX_STATIC_ASSERT(offsetof(srx_LexStepPod_t, kind) == 0u, "srx_LexStepPod_t.kind");
+SRX_STATIC_ASSERT(offsetof(srx_LexStepPod_t, advance) == 4u, "srx_LexStepPod_t.advance");
+SRX_STATIC_ASSERT(offsetof(srx_LexStepPod_t, is_forbidden) == 8u, "srx_LexStepPod_t.is_forbidden");
+SRX_STATIC_ASSERT(offsetof(srx_LexStepPod_t, is_effect) == 9u, "srx_LexStepPod_t.is_effect");
+SRX_STATIC_ASSERT(offsetof(srx_LexStepPod_t, pad0) == 10u, "srx_LexStepPod_t.pad0");
 
 uint8_t sn_lex_is_ws_inline(uint8_t sn_v_b);
 uint8_t sn_lex_is_newline(uint8_t sn_v_b);
@@ -115,5 +146,9 @@ uint8_t sn_lex_is_effect_ident(uint32_t sn_v_len, uint64_t sn_v_poly);
 srx_LexStepPod_t sn_lex_punct_step3(uint8_t sn_v_b0, uint8_t sn_v_b1, uint8_t sn_v_b2);
 srx_LexStepPod_t sn_lex_punct_step(uint8_t sn_v_b0, uint8_t sn_v_b1);
 uint64_t sn_lex_stream_mix(uint64_t sn_v_acc, uint32_t sn_v_kind, uint32_t sn_v_len, uint64_t sn_v_tok_poly);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* SRX_ABI_LEXER_H */

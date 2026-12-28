@@ -9,6 +9,14 @@
 #define SRX_ABI_VERSION 1u
 #endif
 
+#ifndef SRX_STATIC_ASSERT
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define SRX_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define SRX_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -19,11 +27,11 @@ typedef struct srx_bridge_BufferEditOp {
     uint32_t text_offset;
     uint32_t text_len;
 } srx_bridge_BufferEditOp_t;
-_Static_assert(sizeof(srx_bridge_BufferEditOp_t) == 16u, "srx_bridge_BufferEditOp_t size mismatch");
-_Static_assert(offsetof(srx_bridge_BufferEditOp_t, start_byte) == 0u, "srx_bridge_BufferEditOp_t.start_byte offset mismatch");
-_Static_assert(offsetof(srx_bridge_BufferEditOp_t, end_byte) == 4u, "srx_bridge_BufferEditOp_t.end_byte offset mismatch");
-_Static_assert(offsetof(srx_bridge_BufferEditOp_t, text_offset) == 8u, "srx_bridge_BufferEditOp_t.text_offset offset mismatch");
-_Static_assert(offsetof(srx_bridge_BufferEditOp_t, text_len) == 12u, "srx_bridge_BufferEditOp_t.text_len offset mismatch");
+SRX_STATIC_ASSERT(sizeof(srx_bridge_BufferEditOp_t) == 16u, "srx_bridge_BufferEditOp_t size mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_BufferEditOp_t, start_byte) == 0u, "srx_bridge_BufferEditOp_t.start_byte offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_BufferEditOp_t, end_byte) == 4u, "srx_bridge_BufferEditOp_t.end_byte offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_BufferEditOp_t, text_offset) == 8u, "srx_bridge_BufferEditOp_t.text_offset offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_BufferEditOp_t, text_len) == 12u, "srx_bridge_BufferEditOp_t.text_len offset mismatch");
 
 typedef struct srx_bridge_ViewportSlice {
     uint32_t first_line;
@@ -31,11 +39,11 @@ typedef struct srx_bridge_ViewportSlice {
     uint32_t byte_offset;
     uint32_t byte_len;
 } srx_bridge_ViewportSlice_t;
-_Static_assert(sizeof(srx_bridge_ViewportSlice_t) == 16u, "srx_bridge_ViewportSlice_t size mismatch");
-_Static_assert(offsetof(srx_bridge_ViewportSlice_t, first_line) == 0u, "srx_bridge_ViewportSlice_t.first_line offset mismatch");
-_Static_assert(offsetof(srx_bridge_ViewportSlice_t, line_count) == 4u, "srx_bridge_ViewportSlice_t.line_count offset mismatch");
-_Static_assert(offsetof(srx_bridge_ViewportSlice_t, byte_offset) == 8u, "srx_bridge_ViewportSlice_t.byte_offset offset mismatch");
-_Static_assert(offsetof(srx_bridge_ViewportSlice_t, byte_len) == 12u, "srx_bridge_ViewportSlice_t.byte_len offset mismatch");
+SRX_STATIC_ASSERT(sizeof(srx_bridge_ViewportSlice_t) == 16u, "srx_bridge_ViewportSlice_t size mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_ViewportSlice_t, first_line) == 0u, "srx_bridge_ViewportSlice_t.first_line offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_ViewportSlice_t, line_count) == 4u, "srx_bridge_ViewportSlice_t.line_count offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_ViewportSlice_t, byte_offset) == 8u, "srx_bridge_ViewportSlice_t.byte_offset offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_ViewportSlice_t, byte_len) == 12u, "srx_bridge_ViewportSlice_t.byte_len offset mismatch");
 
 uint64_t ropey_open_buffer(uint32_t abi_version);
 srx_bridge_ViewportSlice_t ropey_apply_edit_batch(uint64_t handle, srx_bridge_BufferEditOp_t op, uint32_t batch_count);

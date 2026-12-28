@@ -8,12 +8,12 @@
 #include <stdint.h>
 #include <stdio.h>
 
-_Static_assert(SRX_ABI_VERSION == 1u, "SRX_ABI_VERSION mismatch");
-_Static_assert(sizeof(srx_ProtoVersion_t) == 4u, "ProtoVersion size");
-_Static_assert(sizeof(srx_NegotiateResult_t) == 8u, "NegotiateResult size");
-_Static_assert(sizeof(srx_FrameCheckInput_t) == 32u, "FrameCheckInput size");
-_Static_assert(sizeof(srx_ByteSpanPod_t) == 24u, "ByteSpanPod size");
-_Static_assert(sizeof(srx_TofuCheckResult_t) == 8u, "TofuCheckResult size");
+SRX_STATIC_ASSERT(SRX_ABI_VERSION == 1u, "SRX_ABI_VERSION mismatch");
+SRX_STATIC_ASSERT(sizeof(srx_ProtoVersion_t) == 4u, "ProtoVersion size");
+SRX_STATIC_ASSERT(sizeof(srx_NegotiateResult_t) == 8u, "NegotiateResult size");
+SRX_STATIC_ASSERT(sizeof(srx_FrameCheckInput_t) == 32u, "FrameCheckInput size");
+SRX_STATIC_ASSERT(sizeof(srx_ByteSpanPod_t) == 24u, "ByteSpanPod size");
+SRX_STATIC_ASSERT(sizeof(srx_TofuCheckResult_t) == 8u, "TofuCheckResult size");
 
 static int ref_negotiate(
     uint16_t local_maj,

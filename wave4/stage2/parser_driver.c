@@ -12,10 +12,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-_Static_assert(SRX_ABI_VERSION == 1u, "SRX_ABI_VERSION mismatch");
-_Static_assert(sizeof(srx_ParseStatePod_t) == 16u, "ParseStatePod size");
-_Static_assert(sizeof(srx_ItemCountsPod_t) == 16u, "ItemCountsPod size");
-_Static_assert(sizeof(srx_EffectMaskPod_t) == 8u, "EffectMaskPod size");
+SRX_STATIC_ASSERT(SRX_ABI_VERSION == 1u, "SRX_ABI_VERSION mismatch");
+SRX_STATIC_ASSERT(sizeof(srx_ParseStatePod_t) == 16u, "ParseStatePod size");
+SRX_STATIC_ASSERT(sizeof(srx_ItemCountsPod_t) == 16u, "ItemCountsPod size");
+SRX_STATIC_ASSERT(sizeof(srx_EffectMaskPod_t) == 8u, "EffectMaskPod size");
 
 static int run_self_tests(void) {
     srx_ParseStatePod_t st = sn_parse_state_init();

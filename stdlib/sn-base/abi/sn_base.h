@@ -6,14 +6,45 @@
 
 #define SRX_ABI_VERSION 1u
 
+#ifndef SRX_STATIC_ASSERT
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define SRX_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define SRX_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+#endif
+
+#ifndef SRX_ZERO_INIT
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define SRX_ZERO_INIT {}
+#else
+#define SRX_ZERO_INIT {0}
+#endif
+#endif
+
+#ifndef SRX_SLICE_LIT
+#ifdef __cplusplus
+#define SRX_SLICE_LIT(len_u) srx_slice_t{0u, 0u, (len_u), 0u}
+#else
+#define SRX_SLICE_LIT(len_u) (srx_slice_t){0u, 0u, (len_u), 0u}
+#endif
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#ifndef SRX_SLICE_T_DEFINED
+#define SRX_SLICE_T_DEFINED
 typedef struct srx_slice {
     uint32_t arena_id;
     uint32_t offset;
     uint32_t len;
     uint32_t reserved;
 } srx_slice_t;
-_Static_assert(sizeof(srx_slice_t) == 16u, "srx_slice_t size");
-_Static_assert(offsetof(srx_slice_t, offset) == 4u, "srx_slice_t offset");
+SRX_STATIC_ASSERT(sizeof(srx_slice_t) == 16u, "srx_slice_t size");
+SRX_STATIC_ASSERT(offsetof(srx_slice_t, offset) == 4u, "srx_slice_t offset");
+#endif
 
 enum srx_crypto__CryptoSuite {
     SRX_CRYPTO__CRYPTOSUITE_CRYPTO__X25519MLKEM768 = 0u,
@@ -79,7 +110,7 @@ enum srx_math__TrapKind {
 typedef struct srx_arr_u8_4 {
     uint8_t data[4u];
 } srx_arr_u8_4_t;
-_Static_assert(sizeof(srx_arr_u8_4_t) == 4u, "srx_arr_u8_4_t size");
+SRX_STATIC_ASSERT(sizeof(srx_arr_u8_4_t) == 4u, "srx_arr_u8_4_t size");
 
 typedef struct srx_crypto__PqcEnvelopeHeader {
     srx_arr_u8_4_t magic;
@@ -89,23 +120,23 @@ typedef struct srx_crypto__PqcEnvelopeHeader {
     uint32_t aad_len;
     uint32_t ct_len;
 } srx_crypto__PqcEnvelopeHeader_t;
-_Static_assert(sizeof(srx_crypto__PqcEnvelopeHeader_t) == 24u, "srx_crypto__PqcEnvelopeHeader_t size");
-_Static_assert(offsetof(srx_crypto__PqcEnvelopeHeader_t, magic) == 0u, "srx_crypto__PqcEnvelopeHeader_t.magic");
-_Static_assert(offsetof(srx_crypto__PqcEnvelopeHeader_t, version) == 4u, "srx_crypto__PqcEnvelopeHeader_t.version");
-_Static_assert(offsetof(srx_crypto__PqcEnvelopeHeader_t, suite_id) == 6u, "srx_crypto__PqcEnvelopeHeader_t.suite_id");
-_Static_assert(offsetof(srx_crypto__PqcEnvelopeHeader_t, key_id) == 8u, "srx_crypto__PqcEnvelopeHeader_t.key_id");
-_Static_assert(offsetof(srx_crypto__PqcEnvelopeHeader_t, aad_len) == 16u, "srx_crypto__PqcEnvelopeHeader_t.aad_len");
-_Static_assert(offsetof(srx_crypto__PqcEnvelopeHeader_t, ct_len) == 20u, "srx_crypto__PqcEnvelopeHeader_t.ct_len");
+SRX_STATIC_ASSERT(sizeof(srx_crypto__PqcEnvelopeHeader_t) == 24u, "srx_crypto__PqcEnvelopeHeader_t size");
+SRX_STATIC_ASSERT(offsetof(srx_crypto__PqcEnvelopeHeader_t, magic) == 0u, "srx_crypto__PqcEnvelopeHeader_t.magic");
+SRX_STATIC_ASSERT(offsetof(srx_crypto__PqcEnvelopeHeader_t, version) == 4u, "srx_crypto__PqcEnvelopeHeader_t.version");
+SRX_STATIC_ASSERT(offsetof(srx_crypto__PqcEnvelopeHeader_t, suite_id) == 6u, "srx_crypto__PqcEnvelopeHeader_t.suite_id");
+SRX_STATIC_ASSERT(offsetof(srx_crypto__PqcEnvelopeHeader_t, key_id) == 8u, "srx_crypto__PqcEnvelopeHeader_t.key_id");
+SRX_STATIC_ASSERT(offsetof(srx_crypto__PqcEnvelopeHeader_t, aad_len) == 16u, "srx_crypto__PqcEnvelopeHeader_t.aad_len");
+SRX_STATIC_ASSERT(offsetof(srx_crypto__PqcEnvelopeHeader_t, ct_len) == 20u, "srx_crypto__PqcEnvelopeHeader_t.ct_len");
 
 typedef struct srx_arr_u8_6 {
     uint8_t data[6u];
 } srx_arr_u8_6_t;
-_Static_assert(sizeof(srx_arr_u8_6_t) == 6u, "srx_arr_u8_6_t size");
+SRX_STATIC_ASSERT(sizeof(srx_arr_u8_6_t) == 6u, "srx_arr_u8_6_t size");
 
 typedef struct srx_arr_u8_2 {
     uint8_t data[2u];
 } srx_arr_u8_2_t;
-_Static_assert(sizeof(srx_arr_u8_2_t) == 2u, "srx_arr_u8_2_t size");
+SRX_STATIC_ASSERT(sizeof(srx_arr_u8_2_t) == 2u, "srx_arr_u8_2_t size");
 
 typedef struct srx_crypto__PqcSuiteMeta {
     uint32_t abi_version;
@@ -115,50 +146,50 @@ typedef struct srx_crypto__PqcSuiteMeta {
     srx_arr_u8_6_t xwing_label;
     srx_arr_u8_2_t reserved;
 } srx_crypto__PqcSuiteMeta_t;
-_Static_assert(sizeof(srx_crypto__PqcSuiteMeta_t) == 24u, "srx_crypto__PqcSuiteMeta_t size");
-_Static_assert(offsetof(srx_crypto__PqcSuiteMeta_t, abi_version) == 0u, "srx_crypto__PqcSuiteMeta_t.abi_version");
-_Static_assert(offsetof(srx_crypto__PqcSuiteMeta_t, client_share_bytes) == 4u, "srx_crypto__PqcSuiteMeta_t.client_share_bytes");
-_Static_assert(offsetof(srx_crypto__PqcSuiteMeta_t, server_share_bytes) == 8u, "srx_crypto__PqcSuiteMeta_t.server_share_bytes");
-_Static_assert(offsetof(srx_crypto__PqcSuiteMeta_t, xwing_label_len) == 12u, "srx_crypto__PqcSuiteMeta_t.xwing_label_len");
-_Static_assert(offsetof(srx_crypto__PqcSuiteMeta_t, xwing_label) == 16u, "srx_crypto__PqcSuiteMeta_t.xwing_label");
-_Static_assert(offsetof(srx_crypto__PqcSuiteMeta_t, reserved) == 22u, "srx_crypto__PqcSuiteMeta_t.reserved");
+SRX_STATIC_ASSERT(sizeof(srx_crypto__PqcSuiteMeta_t) == 24u, "srx_crypto__PqcSuiteMeta_t size");
+SRX_STATIC_ASSERT(offsetof(srx_crypto__PqcSuiteMeta_t, abi_version) == 0u, "srx_crypto__PqcSuiteMeta_t.abi_version");
+SRX_STATIC_ASSERT(offsetof(srx_crypto__PqcSuiteMeta_t, client_share_bytes) == 4u, "srx_crypto__PqcSuiteMeta_t.client_share_bytes");
+SRX_STATIC_ASSERT(offsetof(srx_crypto__PqcSuiteMeta_t, server_share_bytes) == 8u, "srx_crypto__PqcSuiteMeta_t.server_share_bytes");
+SRX_STATIC_ASSERT(offsetof(srx_crypto__PqcSuiteMeta_t, xwing_label_len) == 12u, "srx_crypto__PqcSuiteMeta_t.xwing_label_len");
+SRX_STATIC_ASSERT(offsetof(srx_crypto__PqcSuiteMeta_t, xwing_label) == 16u, "srx_crypto__PqcSuiteMeta_t.xwing_label");
+SRX_STATIC_ASSERT(offsetof(srx_crypto__PqcSuiteMeta_t, reserved) == 22u, "srx_crypto__PqcSuiteMeta_t.reserved");
 
 typedef struct srx_crypto__PqcVersionFloor {
     uint16_t min_version;
 } srx_crypto__PqcVersionFloor_t;
-_Static_assert(sizeof(srx_crypto__PqcVersionFloor_t) == 2u, "srx_crypto__PqcVersionFloor_t size");
-_Static_assert(offsetof(srx_crypto__PqcVersionFloor_t, min_version) == 0u, "srx_crypto__PqcVersionFloor_t.min_version");
+SRX_STATIC_ASSERT(sizeof(srx_crypto__PqcVersionFloor_t) == 2u, "srx_crypto__PqcVersionFloor_t size");
+SRX_STATIC_ASSERT(offsetof(srx_crypto__PqcVersionFloor_t, min_version) == 0u, "srx_crypto__PqcVersionFloor_t.min_version");
 
 typedef struct srx_arr_u32_4 {
     uint32_t data[4u];
 } srx_arr_u32_4_t;
-_Static_assert(sizeof(srx_arr_u32_4_t) == 16u, "srx_arr_u32_4_t size");
+SRX_STATIC_ASSERT(sizeof(srx_arr_u32_4_t) == 16u, "srx_arr_u32_4_t size");
 
 typedef struct srx_inline_buf__InlineBuf__u32__4 {
     uint32_t len;
     srx_arr_u32_4_t data;
 } srx_inline_buf__InlineBuf__u32__4_t;
-_Static_assert(sizeof(srx_inline_buf__InlineBuf__u32__4_t) == 20u, "srx_inline_buf__InlineBuf__u32__4_t size");
-_Static_assert(offsetof(srx_inline_buf__InlineBuf__u32__4_t, len) == 0u, "srx_inline_buf__InlineBuf__u32__4_t.len");
-_Static_assert(offsetof(srx_inline_buf__InlineBuf__u32__4_t, data) == 4u, "srx_inline_buf__InlineBuf__u32__4_t.data");
+SRX_STATIC_ASSERT(sizeof(srx_inline_buf__InlineBuf__u32__4_t) == 20u, "srx_inline_buf__InlineBuf__u32__4_t size");
+SRX_STATIC_ASSERT(offsetof(srx_inline_buf__InlineBuf__u32__4_t, len) == 0u, "srx_inline_buf__InlineBuf__u32__4_t.len");
+SRX_STATIC_ASSERT(offsetof(srx_inline_buf__InlineBuf__u32__4_t, data) == 4u, "srx_inline_buf__InlineBuf__u32__4_t.data");
 
 typedef struct srx_arr_u8_16 {
     uint8_t data[16u];
 } srx_arr_u8_16_t;
-_Static_assert(sizeof(srx_arr_u8_16_t) == 16u, "srx_arr_u8_16_t size");
+SRX_STATIC_ASSERT(sizeof(srx_arr_u8_16_t) == 16u, "srx_arr_u8_16_t size");
 
 typedef struct srx_inline_str__InlineStr__16 {
     uint32_t len;
     srx_arr_u8_16_t data;
 } srx_inline_str__InlineStr__16_t;
-_Static_assert(sizeof(srx_inline_str__InlineStr__16_t) == 20u, "srx_inline_str__InlineStr__16_t size");
-_Static_assert(offsetof(srx_inline_str__InlineStr__16_t, len) == 0u, "srx_inline_str__InlineStr__16_t.len");
-_Static_assert(offsetof(srx_inline_str__InlineStr__16_t, data) == 4u, "srx_inline_str__InlineStr__16_t.data");
+SRX_STATIC_ASSERT(sizeof(srx_inline_str__InlineStr__16_t) == 20u, "srx_inline_str__InlineStr__16_t size");
+SRX_STATIC_ASSERT(offsetof(srx_inline_str__InlineStr__16_t, len) == 0u, "srx_inline_str__InlineStr__16_t.len");
+SRX_STATIC_ASSERT(offsetof(srx_inline_str__InlineStr__16_t, data) == 4u, "srx_inline_str__InlineStr__16_t.data");
 
 typedef struct srx_arr_u32_16 {
     uint32_t data[16u];
 } srx_arr_u32_16_t;
-_Static_assert(sizeof(srx_arr_u32_16_t) == 64u, "srx_arr_u32_16_t size");
+SRX_STATIC_ASSERT(sizeof(srx_arr_u32_16_t) == 64u, "srx_arr_u32_16_t size");
 
 typedef struct srx_lease__SlabPool16 {
     srx_arr_u32_16_t states;
@@ -167,12 +198,12 @@ typedef struct srx_lease__SlabPool16 {
     uint32_t live_count;
     uint32_t draining_count;
 } srx_lease__SlabPool16_t;
-_Static_assert(sizeof(srx_lease__SlabPool16_t) == 140u, "srx_lease__SlabPool16_t size");
-_Static_assert(offsetof(srx_lease__SlabPool16_t, states) == 0u, "srx_lease__SlabPool16_t.states");
-_Static_assert(offsetof(srx_lease__SlabPool16_t, gens) == 64u, "srx_lease__SlabPool16_t.gens");
-_Static_assert(offsetof(srx_lease__SlabPool16_t, draining_cap) == 128u, "srx_lease__SlabPool16_t.draining_cap");
-_Static_assert(offsetof(srx_lease__SlabPool16_t, live_count) == 132u, "srx_lease__SlabPool16_t.live_count");
-_Static_assert(offsetof(srx_lease__SlabPool16_t, draining_count) == 136u, "srx_lease__SlabPool16_t.draining_count");
+SRX_STATIC_ASSERT(sizeof(srx_lease__SlabPool16_t) == 140u, "srx_lease__SlabPool16_t size");
+SRX_STATIC_ASSERT(offsetof(srx_lease__SlabPool16_t, states) == 0u, "srx_lease__SlabPool16_t.states");
+SRX_STATIC_ASSERT(offsetof(srx_lease__SlabPool16_t, gens) == 64u, "srx_lease__SlabPool16_t.gens");
+SRX_STATIC_ASSERT(offsetof(srx_lease__SlabPool16_t, draining_cap) == 128u, "srx_lease__SlabPool16_t.draining_cap");
+SRX_STATIC_ASSERT(offsetof(srx_lease__SlabPool16_t, live_count) == 132u, "srx_lease__SlabPool16_t.live_count");
+SRX_STATIC_ASSERT(offsetof(srx_lease__SlabPool16_t, draining_count) == 136u, "srx_lease__SlabPool16_t.draining_count");
 
 typedef struct srx_slice__ArenaSlice {
     uint32_t arena_id;
@@ -180,26 +211,26 @@ typedef struct srx_slice__ArenaSlice {
     uint32_t len;
     uint32_t reserved;
 } srx_slice__ArenaSlice_t;
-_Static_assert(sizeof(srx_slice__ArenaSlice_t) == 16u, "srx_slice__ArenaSlice_t size");
-_Static_assert(offsetof(srx_slice__ArenaSlice_t, arena_id) == 0u, "srx_slice__ArenaSlice_t.arena_id");
-_Static_assert(offsetof(srx_slice__ArenaSlice_t, offset) == 4u, "srx_slice__ArenaSlice_t.offset");
-_Static_assert(offsetof(srx_slice__ArenaSlice_t, len) == 8u, "srx_slice__ArenaSlice_t.len");
-_Static_assert(offsetof(srx_slice__ArenaSlice_t, reserved) == 12u, "srx_slice__ArenaSlice_t.reserved");
+SRX_STATIC_ASSERT(sizeof(srx_slice__ArenaSlice_t) == 16u, "srx_slice__ArenaSlice_t size");
+SRX_STATIC_ASSERT(offsetof(srx_slice__ArenaSlice_t, arena_id) == 0u, "srx_slice__ArenaSlice_t.arena_id");
+SRX_STATIC_ASSERT(offsetof(srx_slice__ArenaSlice_t, offset) == 4u, "srx_slice__ArenaSlice_t.offset");
+SRX_STATIC_ASSERT(offsetof(srx_slice__ArenaSlice_t, len) == 8u, "srx_slice__ArenaSlice_t.len");
+SRX_STATIC_ASSERT(offsetof(srx_slice__ArenaSlice_t, reserved) == 12u, "srx_slice__ArenaSlice_t.reserved");
 
 typedef struct srx_arr_u8_256 {
     uint8_t data[256u];
 } srx_arr_u8_256_t;
-_Static_assert(sizeof(srx_arr_u8_256_t) == 256u, "srx_arr_u8_256_t size");
+SRX_STATIC_ASSERT(sizeof(srx_arr_u8_256_t) == 256u, "srx_arr_u8_256_t size");
 
 typedef struct srx_slice__FrameArena256 {
     uint32_t arena_id;
     uint32_t cursor;
     srx_arr_u8_256_t buf;
 } srx_slice__FrameArena256_t;
-_Static_assert(sizeof(srx_slice__FrameArena256_t) == 264u, "srx_slice__FrameArena256_t size");
-_Static_assert(offsetof(srx_slice__FrameArena256_t, arena_id) == 0u, "srx_slice__FrameArena256_t.arena_id");
-_Static_assert(offsetof(srx_slice__FrameArena256_t, cursor) == 4u, "srx_slice__FrameArena256_t.cursor");
-_Static_assert(offsetof(srx_slice__FrameArena256_t, buf) == 8u, "srx_slice__FrameArena256_t.buf");
+SRX_STATIC_ASSERT(sizeof(srx_slice__FrameArena256_t) == 264u, "srx_slice__FrameArena256_t size");
+SRX_STATIC_ASSERT(offsetof(srx_slice__FrameArena256_t, arena_id) == 0u, "srx_slice__FrameArena256_t.arena_id");
+SRX_STATIC_ASSERT(offsetof(srx_slice__FrameArena256_t, cursor) == 4u, "srx_slice__FrameArena256_t.cursor");
+SRX_STATIC_ASSERT(offsetof(srx_slice__FrameArena256_t, buf) == 8u, "srx_slice__FrameArena256_t.buf");
 
 srx_crypto__PqcSuiteMeta_t sn_crypto__suite_metadata(void);
 uint16_t sn_crypto__suite_wire_id(uint64_t sn_v_suite);
@@ -210,7 +241,7 @@ typedef struct srx_res_crypto__CryptoSuite_crypto__CryptoError {
         uint64_t err;
     } data;
 } srx_res_crypto__CryptoSuite_crypto__CryptoError_t;
-_Static_assert(sizeof(srx_res_crypto__CryptoSuite_crypto__CryptoError_t) == 16u, "srx_res_crypto__CryptoSuite_crypto__CryptoError_t size");
+SRX_STATIC_ASSERT(sizeof(srx_res_crypto__CryptoSuite_crypto__CryptoError_t) == 16u, "srx_res_crypto__CryptoSuite_crypto__CryptoError_t size");
 
 srx_res_crypto__CryptoSuite_crypto__CryptoError_t sn_crypto__suite_from_wire_id(uint16_t sn_v_id);
 typedef struct srx_res_u32_crypto__CryptoError {
@@ -220,7 +251,7 @@ typedef struct srx_res_u32_crypto__CryptoError {
         uint64_t err;
     } data;
 } srx_res_u32_crypto__CryptoError_t;
-_Static_assert(sizeof(srx_res_u32_crypto__CryptoError_t) == 16u, "srx_res_u32_crypto__CryptoError_t size");
+SRX_STATIC_ASSERT(sizeof(srx_res_u32_crypto__CryptoError_t) == 16u, "srx_res_u32_crypto__CryptoError_t size");
 
 srx_res_u32_crypto__CryptoError_t sn_crypto__validate_suite_for_profile(uint64_t sn_v_suite, uint64_t sn_v_profile);
 srx_res_u32_crypto__CryptoError_t sn_crypto__validate_sign_suite(uint64_t sn_v_suite, uint64_t sn_v_profile);
@@ -235,7 +266,7 @@ typedef struct srx_res_crypto__PqcVersionFloor_crypto__CryptoError {
         uint64_t err;
     } data;
 } srx_res_crypto__PqcVersionFloor_crypto__CryptoError_t;
-_Static_assert(sizeof(srx_res_crypto__PqcVersionFloor_crypto__CryptoError_t) == 16u, "srx_res_crypto__PqcVersionFloor_crypto__CryptoError_t size");
+SRX_STATIC_ASSERT(sizeof(srx_res_crypto__PqcVersionFloor_crypto__CryptoError_t) == 16u, "srx_res_crypto__PqcVersionFloor_crypto__CryptoError_t size");
 
 srx_res_crypto__PqcVersionFloor_crypto__CryptoError_t sn_crypto__version_floor_from_persisted(uint16_t sn_v_min_version);
 uint16_t sn_crypto__version_floor_min(const srx_crypto__PqcVersionFloor_t * sn_v_floor);
@@ -248,7 +279,7 @@ typedef struct srx_res_u16_crypto__CryptoError {
         uint64_t err;
     } data;
 } srx_res_u16_crypto__CryptoError_t;
-_Static_assert(sizeof(srx_res_u16_crypto__CryptoError_t) == 16u, "srx_res_u16_crypto__CryptoError_t size");
+SRX_STATIC_ASSERT(sizeof(srx_res_u16_crypto__CryptoError_t) == 16u, "srx_res_u16_crypto__CryptoError_t size");
 
 srx_res_u16_crypto__CryptoError_t sn_crypto__version_floor_check(const srx_crypto__PqcVersionFloor_t * sn_v_floor, uint16_t sn_v_version);
 srx_crypto__PqcEnvelopeHeader_t sn_crypto__envelope_header_new_v2(uint64_t sn_v_suite, uint64_t sn_v_key_id, uint32_t sn_v_aad_len, uint32_t sn_v_ct_len);
@@ -265,7 +296,7 @@ typedef struct srx_res_slice__ArenaSlice_slice__SliceError {
         uint64_t err;
     } data;
 } srx_res_slice__ArenaSlice_slice__SliceError_t;
-_Static_assert(sizeof(srx_res_slice__ArenaSlice_slice__SliceError_t) == 24u, "srx_res_slice__ArenaSlice_slice__SliceError_t size");
+SRX_STATIC_ASSERT(sizeof(srx_res_slice__ArenaSlice_slice__SliceError_t) == 24u, "srx_res_slice__ArenaSlice_slice__SliceError_t size");
 
 srx_res_slice__ArenaSlice_slice__SliceError_t sn_slice__arena_alloc_zeroed(srx_slice__FrameArena256_t * sn_v_a, uint32_t sn_v_len);
 typedef struct srx_res_u32_slice__SliceError {
@@ -275,7 +306,7 @@ typedef struct srx_res_u32_slice__SliceError {
         uint64_t err;
     } data;
 } srx_res_u32_slice__SliceError_t;
-_Static_assert(sizeof(srx_res_u32_slice__SliceError_t) == 16u, "srx_res_u32_slice__SliceError_t size");
+SRX_STATIC_ASSERT(sizeof(srx_res_u32_slice__SliceError_t) == 16u, "srx_res_u32_slice__SliceError_t size");
 
 srx_res_u32_slice__SliceError_t sn_slice__arena_validate_slice(const srx_slice__FrameArena256_t * sn_v_a, srx_slice__ArenaSlice_t sn_v_s);
 srx_res_u32_slice__SliceError_t sn_slice__arena_write_byte(srx_slice__FrameArena256_t * sn_v_a, srx_slice__ArenaSlice_t sn_v_s, uint32_t sn_v_idx, uint8_t sn_v_val);
@@ -286,7 +317,7 @@ typedef struct srx_res_u8_slice__SliceError {
         uint64_t err;
     } data;
 } srx_res_u8_slice__SliceError_t;
-_Static_assert(sizeof(srx_res_u8_slice__SliceError_t) == 16u, "srx_res_u8_slice__SliceError_t size");
+SRX_STATIC_ASSERT(sizeof(srx_res_u8_slice__SliceError_t) == 16u, "srx_res_u8_slice__SliceError_t size");
 
 srx_res_u8_slice__SliceError_t sn_slice__arena_read_byte(const srx_slice__FrameArena256_t * sn_v_a, srx_slice__ArenaSlice_t sn_v_s, uint32_t sn_v_idx);
 srx_lease__SlabPool16_t sn_lease__slab_new(uint32_t sn_v_draining_cap);
@@ -297,7 +328,7 @@ typedef struct srx_res_handle_u64_lease__LeaseError {
         uint64_t err;
     } data;
 } srx_res_handle_u64_lease__LeaseError_t;
-_Static_assert(sizeof(srx_res_handle_u64_lease__LeaseError_t) == 16u, "srx_res_handle_u64_lease__LeaseError_t size");
+SRX_STATIC_ASSERT(sizeof(srx_res_handle_u64_lease__LeaseError_t) == 16u, "srx_res_handle_u64_lease__LeaseError_t size");
 
 srx_res_handle_u64_lease__LeaseError_t sn_lease__slab_acquire(srx_lease__SlabPool16_t * sn_v_pool);
 typedef struct srx_res_lease__LeaseState_lease__LeaseError {
@@ -307,7 +338,7 @@ typedef struct srx_res_lease__LeaseState_lease__LeaseError {
         uint64_t err;
     } data;
 } srx_res_lease__LeaseState_lease__LeaseError_t;
-_Static_assert(sizeof(srx_res_lease__LeaseState_lease__LeaseError_t) == 16u, "srx_res_lease__LeaseState_lease__LeaseError_t size");
+SRX_STATIC_ASSERT(sizeof(srx_res_lease__LeaseState_lease__LeaseError_t) == 16u, "srx_res_lease__LeaseState_lease__LeaseError_t size");
 
 srx_res_lease__LeaseState_lease__LeaseError_t sn_lease__slab_state_of(const srx_lease__SlabPool16_t * sn_v_pool, uint64_t sn_v_lease);
 typedef struct srx_res_u32_lease__LeaseError {
@@ -317,7 +348,7 @@ typedef struct srx_res_u32_lease__LeaseError {
         uint64_t err;
     } data;
 } srx_res_u32_lease__LeaseError_t;
-_Static_assert(sizeof(srx_res_u32_lease__LeaseError_t) == 16u, "srx_res_u32_lease__LeaseError_t size");
+SRX_STATIC_ASSERT(sizeof(srx_res_u32_lease__LeaseError_t) == 16u, "srx_res_u32_lease__LeaseError_t size");
 
 srx_res_u32_lease__LeaseError_t sn_lease__slab_begin_drain(srx_lease__SlabPool16_t * sn_v_pool, uint64_t sn_v_lease);
 srx_res_u32_lease__LeaseError_t sn_lease__slab_complete_drain(srx_lease__SlabPool16_t * sn_v_pool, uint64_t sn_v_lease);
@@ -329,7 +360,7 @@ typedef struct srx_res_u64_math__TrapKind {
         uint64_t err;
     } data;
 } srx_res_u64_math__TrapKind_t;
-_Static_assert(sizeof(srx_res_u64_math__TrapKind_t) == 16u, "srx_res_u64_math__TrapKind_t size");
+SRX_STATIC_ASSERT(sizeof(srx_res_u64_math__TrapKind_t) == 16u, "srx_res_u64_math__TrapKind_t size");
 
 srx_res_u64_math__TrapKind_t sn_math__trap_add_u64(uint64_t sn_v_a, uint64_t sn_v_b);
 srx_res_u64_math__TrapKind_t sn_math__trap_sub_u64(uint64_t sn_v_a, uint64_t sn_v_b);
@@ -342,5 +373,9 @@ uint64_t sn_math__wrap_mul_u64(uint64_t sn_v_a, uint64_t sn_v_b);
 uint32_t sn_math__saturating_add_u32(uint32_t sn_v_a, uint32_t sn_v_b);
 uint32_t sn_math__saturating_sub_u32(uint32_t sn_v_a, uint32_t sn_v_b);
 uint32_t sn_sn_base_self_test(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* SRX_ABI_SN_BASE_H */

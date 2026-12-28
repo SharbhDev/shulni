@@ -17,7 +17,7 @@
 #include <io.h>
 #endif
 
-_Static_assert(SRX_ABI_VERSION == 1u, "SRX_ABI_VERSION mismatch");
+SRX_STATIC_ASSERT(SRX_ABI_VERSION == 1u, "SRX_ABI_VERSION mismatch");
 
 #ifndef SRX_LINT_VERSION
 #define SRX_LINT_VERSION "0.0.1"

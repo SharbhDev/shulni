@@ -103,7 +103,11 @@ static size_t srx_blood_pct_idx(size_t count, unsigned pct) {
     return (size_t)idx;
 }
 
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+static_assert((uint64_t)(SRX_BENCH_ITERS) > 0ull, "SRX_BENCH_ITERS must be positive");
+#else
 _Static_assert((uint64_t)(SRX_BENCH_ITERS) > 0ull, "SRX_BENCH_ITERS must be positive");
+#endif
 
 int main(void) {
     volatile uint64_t sink = 0u;

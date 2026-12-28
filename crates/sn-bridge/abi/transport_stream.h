@@ -9,6 +9,14 @@
 #define SRX_ABI_VERSION 1u
 #endif
 
+#ifndef SRX_STATIC_ASSERT
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define SRX_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define SRX_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -20,12 +28,12 @@ typedef struct srx_bridge_StreamFrameMeta {
     uint32_t flags;
     uint32_t epoch;
 } srx_bridge_StreamFrameMeta_t;
-_Static_assert(sizeof(srx_bridge_StreamFrameMeta_t) == 24u, "srx_bridge_StreamFrameMeta_t size mismatch");
-_Static_assert(offsetof(srx_bridge_StreamFrameMeta_t, lease_raw) == 0u, "srx_bridge_StreamFrameMeta_t.lease_raw offset mismatch");
-_Static_assert(offsetof(srx_bridge_StreamFrameMeta_t, stream_id) == 8u, "srx_bridge_StreamFrameMeta_t.stream_id offset mismatch");
-_Static_assert(offsetof(srx_bridge_StreamFrameMeta_t, payload_len) == 12u, "srx_bridge_StreamFrameMeta_t.payload_len offset mismatch");
-_Static_assert(offsetof(srx_bridge_StreamFrameMeta_t, flags) == 16u, "srx_bridge_StreamFrameMeta_t.flags offset mismatch");
-_Static_assert(offsetof(srx_bridge_StreamFrameMeta_t, epoch) == 20u, "srx_bridge_StreamFrameMeta_t.epoch offset mismatch");
+SRX_STATIC_ASSERT(sizeof(srx_bridge_StreamFrameMeta_t) == 24u, "srx_bridge_StreamFrameMeta_t size mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_StreamFrameMeta_t, lease_raw) == 0u, "srx_bridge_StreamFrameMeta_t.lease_raw offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_StreamFrameMeta_t, stream_id) == 8u, "srx_bridge_StreamFrameMeta_t.stream_id offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_StreamFrameMeta_t, payload_len) == 12u, "srx_bridge_StreamFrameMeta_t.payload_len offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_StreamFrameMeta_t, flags) == 16u, "srx_bridge_StreamFrameMeta_t.flags offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_StreamFrameMeta_t, epoch) == 20u, "srx_bridge_StreamFrameMeta_t.epoch offset mismatch");
 
 uint64_t transport_open_stream(uint32_t abi_version);
 uint32_t transport_submit_frame(srx_bridge_StreamFrameMeta_t meta);

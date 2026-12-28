@@ -82,11 +82,17 @@ const HOST_TRAP_SHIM_C: &str = "\
 #include <stdint.h>
 #include <stdlib.h>
 
+#ifdef __cplusplus
+extern \"C\" {
+#endif
 void sn_platform_trap(uint32_t fault_kind_word, uint32_t site_id) {
     (void)fault_kind_word;
     (void)site_id;
     abort();
 }
+#ifdef __cplusplus
+}
+#endif
 ";
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -290,32 +296,72 @@ pub fn emit_c11(module: &ModuleIr, crate_name: &str) -> Result<C11Artifacts, Vec
     emit_c11_with_options(module, crate_name, C11Options::default())
 }
 
-/// Closed list of ISO C11/C23 keywords forbidden on public ABI boundaries.
+/// Closed list of ISO C11/C23/C++23 keywords forbidden on public ABI boundaries.
 pub const ISO_C_KEYWORDS: &[&str] = &[
+    "alignas",
+    "alignof",
+    "and",
+    "and_eq",
+    "asm",
     "auto",
+    "bitand",
+    "bitor",
     "bool",
     "break",
     "case",
+    "catch",
     "char",
+    "char8_t",
+    "char16_t",
+    "char32_t",
+    "class",
+    "compl",
+    "concept",
     "const",
+    "consteval",
     "constexpr",
+    "constinit",
+    "const_cast",
     "continue",
+    "co_await",
+    "co_return",
+    "co_yield",
+    "decltype",
     "default",
+    "delete",
     "do",
     "double",
+    "dynamic_cast",
     "else",
     "enum",
+    "explicit",
+    "export",
     "extern",
     "false",
     "float",
     "for",
+    "friend",
     "goto",
     "if",
     "inline",
     "int",
     "long",
+    "mutable",
+    "namespace",
+    "new",
+    "noexcept",
+    "not",
+    "not_eq",
     "nullptr",
+    "operator",
+    "or",
+    "or_eq",
+    "private",
+    "protected",
+    "public",
     "register",
+    "reinterpret_cast",
+    "requires",
     "restrict",
     "return",
     "short",
@@ -323,20 +369,30 @@ pub const ISO_C_KEYWORDS: &[&str] = &[
     "sizeof",
     "static",
     "static_assert",
+    "static_cast",
     "struct",
     "switch",
+    "template",
+    "this",
     "thread_local",
+    "throw",
     "true",
+    "try",
     "typedef",
+    "typeid",
+    "typename",
     "typeof",
     "typeof_unqual",
     "union",
     "unsigned",
+    "using",
+    "virtual",
     "void",
     "volatile",
+    "wchar_t",
     "while",
-    "alignas",
-    "alignof",
+    "xor",
+    "xor_eq",
     "_Alignas",
     "_Alignof",
     "_Atomic",
@@ -353,7 +409,7 @@ pub const ISO_C_KEYWORDS: &[&str] = &[
     "_Thread_local",
 ];
 
-/// Returns `true` if `name` is in the closed ISO C11/C23 keyword list.
+/// Returns `true` if `name` is in the closed ISO C11/C23/C++23 keyword list.
 pub fn is_iso_c_keyword(name: &str) -> bool {
     ISO_C_KEYWORDS.contains(&name)
 }
@@ -403,7 +459,7 @@ pub fn emit_c11_with_options(
                 span: Span::single(1, 1),
                 fn_name: ex.name.clone(),
                 message: format!(
-                    "Extern function '{}' uses reserved ISO C11/C23 keyword.",
+                    "Extern function '{}' uses reserved ISO C11/C23/C++23 keyword.",
                     ex.name
                 ),
                 fix_kind: FixKind::Mechanical,
@@ -465,7 +521,7 @@ pub fn emit_c11_with_options(
                         span: Span::single(1, 1),
                         fn_name: String::new(),
                         message: format!(
-                            "Public struct field '{}.{}' uses reserved ISO C11/C23 keyword.",
+                            "Public struct field '{}.{}' uses reserved ISO C11/C23/C++23 keyword.",
                             s.name, field.name
                         ),
                         fix_kind: FixKind::Mechanical,
@@ -487,7 +543,7 @@ pub fn emit_c11_with_options(
                         span: Span::single(1, 1),
                         fn_name: String::new(),
                         message: format!(
-                            "Public enum payload variant '{}.{}' uses reserved ISO C11/C23 keyword.",
+                            "Public enum payload variant '{}.{}' uses reserved ISO C11/C23/C++23 keyword.",
                             en.name, v.name
                         ),
                         fix_kind: FixKind::Mechanical,
@@ -613,6 +669,54 @@ pub fn emit_c11_with_options(
     let _ = writeln!(header);
     let _ = writeln!(header, "#define SRX_ABI_VERSION 1u");
     let _ = writeln!(header);
+    let _ = writeln!(header, "#ifndef SRX_STATIC_ASSERT");
+    let _ = writeln!(
+        header,
+        "#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)"
+    );
+    let _ = writeln!(
+        header,
+        "#define SRX_STATIC_ASSERT(cond, msg) static_assert(cond, msg)"
+    );
+    let _ = writeln!(header, "#else");
+    let _ = writeln!(
+        header,
+        "#define SRX_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)"
+    );
+    let _ = writeln!(header, "#endif");
+    let _ = writeln!(header, "#endif");
+    let _ = writeln!(header);
+    let _ = writeln!(header, "#ifndef SRX_ZERO_INIT");
+    let _ = writeln!(
+        header,
+        "#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)"
+    );
+    let _ = writeln!(header, "#define SRX_ZERO_INIT {{}}");
+    let _ = writeln!(header, "#else");
+    let _ = writeln!(header, "#define SRX_ZERO_INIT {{0}}");
+    let _ = writeln!(header, "#endif");
+    let _ = writeln!(header, "#endif");
+    let _ = writeln!(header);
+    let _ = writeln!(header, "#ifndef SRX_SLICE_LIT");
+    let _ = writeln!(header, "#ifdef __cplusplus");
+    let _ = writeln!(
+        header,
+        "#define SRX_SLICE_LIT(len_u) srx_slice_t{{0u, 0u, (len_u), 0u}}"
+    );
+    let _ = writeln!(header, "#else");
+    let _ = writeln!(
+        header,
+        "#define SRX_SLICE_LIT(len_u) (srx_slice_t){{0u, 0u, (len_u), 0u}}"
+    );
+    let _ = writeln!(header, "#endif");
+    let _ = writeln!(header, "#endif");
+    let _ = writeln!(header);
+    let _ = writeln!(header, "#ifdef __cplusplus");
+    let _ = writeln!(header, "extern \"C\" {{");
+    let _ = writeln!(header, "#endif");
+    let _ = writeln!(header);
+    let _ = writeln!(header, "#ifndef SRX_SLICE_T_DEFINED");
+    let _ = writeln!(header, "#define SRX_SLICE_T_DEFINED");
     let _ = writeln!(header, "typedef struct srx_slice {{");
     let _ = writeln!(header, "    uint32_t arena_id;");
     let _ = writeln!(header, "    uint32_t offset;");
@@ -621,12 +725,13 @@ pub fn emit_c11_with_options(
     let _ = writeln!(header, "}} srx_slice_t;");
     let _ = writeln!(
         header,
-        "_Static_assert(sizeof(srx_slice_t) == 16u, \"srx_slice_t size\");"
+        "SRX_STATIC_ASSERT(sizeof(srx_slice_t) == 16u, \"srx_slice_t size\");"
     );
     let _ = writeln!(
         header,
-        "_Static_assert(offsetof(srx_slice_t, offset) == 4u, \"srx_slice_t offset\");"
+        "SRX_STATIC_ASSERT(offsetof(srx_slice_t, offset) == 4u, \"srx_slice_t offset\");"
     );
+    let _ = writeln!(header, "#endif");
     let _ = writeln!(header);
 
     for en in &module.enums {
@@ -653,6 +758,29 @@ pub fn emit_c11_with_options(
             emitted_types.insert(format!("srx_{}_t", en.name));
         }
     }
+    for ex in &module.externs {
+        for (_, ty) in &ex.params {
+            ensure_composite_typedef(ty, &mod_ctx, &mut emitted_types, &mut header);
+        }
+        ensure_composite_typedef(&ex.ret_ty, &mod_ctx, &mut emitted_types, &mut header);
+        emit_extern_proto(ex, &mod_ctx, &mut header);
+    }
+    if module
+        .functions
+        .iter()
+        .any(|f| f.body_callees.iter().any(|c| c == "ct_eq"))
+    {
+        let _ = writeln!(
+            header,
+            "extern uint8_t srx_sn_ct_eq(uint64_t a, uint64_t b);"
+        );
+    }
+    if options.trap_sink == TrapSink::Platform {
+        let _ = writeln!(
+            header,
+            "extern void sn_platform_trap(uint32_t fault_kind_word, uint32_t site_id);"
+        );
+    }
     for f in &module.functions {
         if f.is_pub {
             for (_, ty, _) in &f.params {
@@ -664,12 +792,16 @@ pub fn emit_c11_with_options(
         }
     }
     let _ = writeln!(header);
+    let _ = writeln!(header, "#ifdef __cplusplus");
+    let _ = writeln!(header, "}}");
+    let _ = writeln!(header, "#endif");
+    let _ = writeln!(header);
     let _ = writeln!(header, "#endif /* {guard} */");
 
     let mut c_src = String::new();
     let _ = writeln!(
         c_src,
-        "/* Generated by srx-sn Backend Tier 1 (strict ISO C11). Do not edit. */"
+        "/* Generated by srx-sn Backend Tier 1 (strict ISO C11/C23/C++23 polyglot). Do not edit. */"
     );
     let _ = writeln!(c_src, "#include \"{crate_name}.h\"");
     let _ = writeln!(c_src);
@@ -713,9 +845,19 @@ pub fn emit_c11_with_options(
 
     let mut proto_and_impls = String::new();
     let mut emitted_extern = false;
+    if !module.externs.is_empty()
+        || module
+            .functions
+            .iter()
+            .any(|f| f.body_callees.iter().any(|c| c == "ct_eq"))
+    {
+        let _ = writeln!(proto_and_impls, "#ifdef __cplusplus");
+        let _ = writeln!(proto_and_impls, "extern \"C\" {{");
+        let _ = writeln!(proto_and_impls, "#endif");
+        emitted_extern = true;
+    }
     for ex in &module.externs {
         emit_extern_proto(ex, &mod_ctx, &mut proto_and_impls);
-        emitted_extern = true;
     }
     if module
         .functions
@@ -726,9 +868,11 @@ pub fn emit_c11_with_options(
             proto_and_impls,
             "extern uint8_t srx_sn_ct_eq(uint64_t a, uint64_t b);"
         );
-        emitted_extern = true;
     }
     if emitted_extern {
+        let _ = writeln!(proto_and_impls, "#ifdef __cplusplus");
+        let _ = writeln!(proto_and_impls, "}}");
+        let _ = writeln!(proto_and_impls, "#endif");
         let _ = writeln!(proto_and_impls);
     }
 
@@ -960,10 +1104,17 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
                 let _ = writeln!(c_src);
             }
             TrapSink::Platform => {
+                let _ = writeln!(c_src, "#ifdef __cplusplus");
+                let _ = writeln!(
+                    c_src,
+                    "extern \"C\" void sn_platform_trap(uint32_t fault_kind_word, uint32_t site_id);"
+                );
+                let _ = writeln!(c_src, "#else");
                 let _ = writeln!(
                     c_src,
                     "extern void sn_platform_trap(uint32_t fault_kind_word, uint32_t site_id);"
                 );
+                let _ = writeln!(c_src, "#endif");
                 let _ = writeln!(c_src);
             }
         }
@@ -1297,13 +1448,13 @@ fn zero_init_expr(ty: &IrTy, mod_ctx: &ModuleCtx<'_>) -> String {
         IrTy::F32 => "0.0f".to_owned(),
         IrTy::F64 => "0.0".to_owned(),
         IrTy::Str | IrTy::Bytes | IrTy::Option(_) | IrTy::Result(_, _) | IrTy::Array(_, _) => {
-            "{0}".to_owned()
+            "SRX_ZERO_INIT".to_owned()
         }
         IrTy::Named(n)
             if mod_ctx.structs.contains_key(n.as_str())
                 || mod_ctx.tagged_enums.contains_key(n.as_str()) =>
         {
-            "{0}".to_owned()
+            "SRX_ZERO_INIT".to_owned()
         }
         _ => "0u".to_owned(),
     }
@@ -1354,7 +1505,7 @@ fn ensure_composite_typedef(
             let _ = writeln!(out, "}} {cname};");
             let _ = writeln!(
                 out,
-                "_Static_assert(sizeof({cname}) == {size}u, \"{cname} size\");"
+                "SRX_STATIC_ASSERT(sizeof({cname}) == {size}u, \"{cname} size\");"
             );
             let _ = writeln!(out);
         }
@@ -1375,7 +1526,7 @@ fn ensure_composite_typedef(
             let _ = writeln!(out, "}} {cname};");
             let _ = writeln!(
                 out,
-                "_Static_assert(sizeof({cname}) == {size}u, \"{cname} size\");"
+                "SRX_STATIC_ASSERT(sizeof({cname}) == {size}u, \"{cname} size\");"
             );
             let _ = writeln!(out);
         }
@@ -1407,7 +1558,7 @@ fn ensure_composite_typedef(
             let _ = writeln!(out, "}} {cname};");
             let _ = writeln!(
                 out,
-                "_Static_assert(sizeof({cname}) == {size}u, \"{cname} size\");"
+                "SRX_STATIC_ASSERT(sizeof({cname}) == {size}u, \"{cname} size\");"
             );
             let _ = writeln!(out);
         }
@@ -1463,7 +1614,7 @@ fn emit_tagged_enum_def(en: &EnumIr, mod_ctx: &ModuleCtx<'_>, out: &mut String) 
     let _ = writeln!(out, "}} srx_{}_t;", en.name);
     let _ = writeln!(
         out,
-        "_Static_assert(sizeof(srx_{}_t) == {}u, \"srx_{}_t size\");",
+        "SRX_STATIC_ASSERT(sizeof(srx_{}_t) == {}u, \"srx_{}_t size\");",
         en.name, en.size, en.name
     );
     if en
@@ -1473,7 +1624,7 @@ fn emit_tagged_enum_def(en: &EnumIr, mod_ctx: &ModuleCtx<'_>, out: &mut String) 
     {
         let _ = writeln!(
             out,
-            "_Static_assert(offsetof(srx_{}_t, data) == {}u, \"srx_{}_t.data\");",
+            "SRX_STATIC_ASSERT(offsetof(srx_{}_t, data) == {}u, \"srx_{}_t.data\");",
             en.name, en.data_offset, en.name
         );
     }
@@ -1492,14 +1643,14 @@ fn emit_struct_header(s: &StructIr, mod_ctx: &ModuleCtx<'_>, out: &mut String) {
     let _ = writeln!(out, "}} srx_{}_t;", s.name);
     let _ = writeln!(
         out,
-        "_Static_assert(sizeof(srx_{}_t) == {}u, \"srx_{}_t size\");",
+        "SRX_STATIC_ASSERT(sizeof(srx_{}_t) == {}u, \"srx_{}_t size\");",
         s.name, s.size, s.name
     );
     for field in &s.fields {
         let c_fname = c_struct_field_name(s, &field.name);
         let _ = writeln!(
             out,
-            "_Static_assert(offsetof(srx_{}_t, {c_fname}) == {}u, \"srx_{}_t.{c_fname}\");",
+            "SRX_STATIC_ASSERT(offsetof(srx_{}_t, {c_fname}) == {}u, \"srx_{}_t.{c_fname}\");",
             s.name, field.offset, s.name
         );
     }
@@ -1593,7 +1744,7 @@ fn emit_fn_impl(
         let _ = writeln!(out, "}} Frame_{}_t;", f.name);
         let _ = writeln!(
             out,
-            "_Static_assert(sizeof(Frame_{}_t) == {}u, \"Frame_{}_t size\");",
+            "SRX_STATIC_ASSERT(sizeof(Frame_{}_t) == {}u, \"Frame_{}_t size\");",
             f.name, f.frame_layout.frame_bytes, f.name
         );
         let _ = writeln!(out);
@@ -1672,7 +1823,7 @@ fn emit_fn_impl(
             .max()
             .unwrap_or(8)
             .saturating_sub(8);
-        ctx.writeln(1, &format!("Frame_{}_t sn_frame = {{0}};", f.name));
+        ctx.writeln(1, &format!("Frame_{}_t sn_frame = SRX_ZERO_INIT;", f.name));
         ctx.writeln(1, &format!("sn_frame.live_bytes = {live_bytes}u;"));
         for (name, ty, _) in &f.params {
             if !matches!(ty, IrTy::Unit)
@@ -3326,10 +3477,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
         match expr {
             Expr::Int(n, _) => (format!("(uint64_t){n}ull"), IrTy::U64),
             Expr::Bool(b, _) => (if *b { "1u" } else { "0u" }.to_owned(), IrTy::Bool),
-            Expr::Str(s, _) => (
-                format!("(srx_slice_t){{0u, 0u, {}u, 0u}}", s.len()),
-                IrTy::Str,
-            ),
+            Expr::Str(s, _) => (format!("SRX_SLICE_LIT({}u)", s.len()), IrTy::Str),
             Expr::Ident(name, _) => {
                 if name == "break" && self.loop_depth > 0 {
                     self.loop_saw_break = true;
@@ -3367,7 +3515,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     self.ensure_body_ty(&opt_ty);
                     let cty = c_type_name(&opt_ty, self.mod_ctx);
                     let tmp = self.fresh_tmp();
-                    self.writeln(indent, &format!("{cty} {tmp} = {{0}};"));
+                    self.writeln(indent, &format!("{cty} {tmp} = SRX_ZERO_INIT;"));
                     return (tmp, opt_ty);
                 }
                 let resolved = self.expected_variant(name, expected_ty);
@@ -3385,7 +3533,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     let ety = IrTy::Named(en.name.clone());
                     let cty = c_type_name(&ety, self.mod_ctx);
                     let tmp = self.fresh_tmp();
-                    self.writeln(indent, &format!("{cty} {tmp} = {{0}};"));
+                    self.writeln(indent, &format!("{cty} {tmp} = SRX_ZERO_INIT;"));
                     self.writeln(indent, &format!("{tmp}.tag = {idx}u;"));
                     return (tmp, ety);
                 }
@@ -3708,7 +3856,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     self.ensure_body_ty(&opt_ty);
                     let cty = c_type_name(&opt_ty, self.mod_ctx);
                     let tmp = self.fresh_tmp();
-                    self.writeln(indent, &format!("{cty} {tmp} = {{0}};"));
+                    self.writeln(indent, &format!("{cty} {tmp} = SRX_ZERO_INIT;"));
                     self.writeln(indent, &format!("{tmp}.is_some = 1u;"));
                     if !matches!(opt_inner, IrTy::Unit) {
                         let coerced = self.coerce_val(&v_expr, &v_ty, &opt_inner);
@@ -3727,7 +3875,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     self.ensure_body_ty(&res_ty);
                     let cty = c_type_name(&res_ty, self.mod_ctx);
                     let tmp = self.fresh_tmp();
-                    self.writeln(indent, &format!("{cty} {tmp} = {{0}};"));
+                    self.writeln(indent, &format!("{cty} {tmp} = SRX_ZERO_INIT;"));
                     self.writeln(indent, &format!("{tmp}.is_ok = 1u;"));
                     if !matches!(ok_ty, IrTy::Unit) {
                         let coerced = self.coerce_val(&v_expr, &v_ty, &ok_ty);
@@ -3746,7 +3894,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     self.ensure_body_ty(&res_ty);
                     let cty = c_type_name(&res_ty, self.mod_ctx);
                     let tmp = self.fresh_tmp();
-                    self.writeln(indent, &format!("{cty} {tmp} = {{0}};"));
+                    self.writeln(indent, &format!("{cty} {tmp} = SRX_ZERO_INIT;"));
                     self.writeln(indent, &format!("{tmp}.is_ok = 0u;"));
                     if !matches!(err_ty, IrTy::Unit) {
                         let coerced = self.coerce_val(&v_expr, &v_ty, &err_ty);
@@ -3762,7 +3910,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     let ety = IrTy::Named(en.name.clone());
                     let cty = c_type_name(&ety, self.mod_ctx);
                     let tmp = self.fresh_tmp();
-                    self.writeln(indent, &format!("{cty} {tmp} = {{0}};"));
+                    self.writeln(indent, &format!("{cty} {tmp} = SRX_ZERO_INIT;"));
                     self.writeln(indent, &format!("{tmp}.tag = {idx}u;"));
                     if let Some(variant) = en.variants.get(idx)
                         && let Some(pty) = &variant.payload
@@ -3839,7 +3987,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 self.ensure_body_ty(&arr_ty);
                 let cty = c_type_name(&arr_ty, self.mod_ctx);
                 let tmp = self.fresh_tmp();
-                self.writeln(indent, &format!("{cty} {tmp} = {{0}};"));
+                self.writeln(indent, &format!("{cty} {tmp} = SRX_ZERO_INIT;"));
                 for (i, el) in elems.iter().enumerate() {
                     let (vexpr, vty) = self.lower_expr_expected(el, indent, Some(&elem_ty));
                     if !matches!(elem_ty, IrTy::Unit) && i < arr_len {
@@ -3858,7 +4006,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 self.ensure_body_ty(&arr_ty);
                 let cty = c_type_name(&arr_ty, self.mod_ctx);
                 let tmp = self.fresh_tmp();
-                self.writeln(indent, &format!("{cty} {tmp} = {{0}};"));
+                self.writeln(indent, &format!("{cty} {tmp} = SRX_ZERO_INIT;"));
                 let (vexpr, vty) = self.lower_expr_expected(value, indent, Some(&elem_ty));
                 if *len > 0 && !matches!(elem_ty, IrTy::Unit) {
                     let coerced = self.coerce_val(&vexpr, &vty, &elem_ty);
@@ -3876,7 +4024,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             Expr::StructLit { name, fields, .. } => {
                 if let Some(s) = self.mod_ctx.structs.get(name.as_str()) {
                     let tmp = self.fresh_tmp();
-                    self.writeln(indent, &format!("srx_{name}_t {tmp} = {{0}};"));
+                    self.writeln(indent, &format!("srx_{name}_t {tmp} = SRX_ZERO_INIT;"));
                     for (fname, fval) in fields {
                         let fdesc = s.fields.iter().find(|f| f.name == *fname);
                         let fty_opt = fdesc.map(|f| &f.ty);
@@ -4356,7 +4504,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             self.ensure_body_ty(&r_ty);
                             let r_cty = c_type_name(&r_ty, self.mod_ctx);
                             let e_tmp = self.fresh_tmp();
-                            self.writeln(indent + 1, &format!("{r_cty} {e_tmp} = {{0}};"));
+                            self.writeln(indent + 1, &format!("{r_cty} {e_tmp} = SRX_ZERO_INIT;"));
                             self.emit_ensures_checks(Some(&e_tmp), indent + 1);
                             self.writeln(indent + 1, &format!("return {e_tmp};"));
                         } else {
@@ -4382,7 +4530,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             self.ensure_body_ty(&r_ty);
                             let r_cty = c_type_name(&r_ty, self.mod_ctx);
                             let e_tmp = self.fresh_tmp();
-                            self.writeln(indent + 1, &format!("{r_cty} {e_tmp} = {{0}};"));
+                            self.writeln(indent + 1, &format!("{r_cty} {e_tmp} = SRX_ZERO_INIT;"));
                             self.writeln(indent + 1, &format!("{e_tmp}.is_ok = 0u;"));
                             if !matches!(err_ty.as_ref(), IrTy::Unit)
                                 && !matches!(ret_err.as_ref(), IrTy::Unit)

@@ -12,9 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-_Static_assert(SRX_ABI_VERSION == 1u, "SRX_ABI_VERSION mismatch");
-_Static_assert(sizeof(srx_CheckSummaryPod_t) == 16u, "CheckSummaryPod size");
-_Static_assert(sizeof(srx_CheckDiagPod_t) == 16u, "CheckDiagPod size");
+SRX_STATIC_ASSERT(SRX_ABI_VERSION == 1u, "SRX_ABI_VERSION mismatch");
+SRX_STATIC_ASSERT(sizeof(srx_CheckSummaryPod_t) == 16u, "CheckSummaryPod size");
+SRX_STATIC_ASSERT(sizeof(srx_CheckDiagPod_t) == 16u, "CheckDiagPod size");
 
 #define MAX_FNS 256u
 #define MAX_SECRETS 64u

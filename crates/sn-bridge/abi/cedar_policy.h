@@ -9,6 +9,14 @@
 #define SRX_ABI_VERSION 1u
 #endif
 
+#ifndef SRX_STATIC_ASSERT
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define SRX_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define SRX_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -19,11 +27,11 @@ typedef struct srx_bridge_PolicyRequest {
     uint32_t resource_id;
     uint32_t context_hash;
 } srx_bridge_PolicyRequest_t;
-_Static_assert(sizeof(srx_bridge_PolicyRequest_t) == 16u, "srx_bridge_PolicyRequest_t size mismatch");
-_Static_assert(offsetof(srx_bridge_PolicyRequest_t, principal_id) == 0u, "srx_bridge_PolicyRequest_t.principal_id offset mismatch");
-_Static_assert(offsetof(srx_bridge_PolicyRequest_t, action_id) == 4u, "srx_bridge_PolicyRequest_t.action_id offset mismatch");
-_Static_assert(offsetof(srx_bridge_PolicyRequest_t, resource_id) == 8u, "srx_bridge_PolicyRequest_t.resource_id offset mismatch");
-_Static_assert(offsetof(srx_bridge_PolicyRequest_t, context_hash) == 12u, "srx_bridge_PolicyRequest_t.context_hash offset mismatch");
+SRX_STATIC_ASSERT(sizeof(srx_bridge_PolicyRequest_t) == 16u, "srx_bridge_PolicyRequest_t size mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_PolicyRequest_t, principal_id) == 0u, "srx_bridge_PolicyRequest_t.principal_id offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_PolicyRequest_t, action_id) == 4u, "srx_bridge_PolicyRequest_t.action_id offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_PolicyRequest_t, resource_id) == 8u, "srx_bridge_PolicyRequest_t.resource_id offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_PolicyRequest_t, context_hash) == 12u, "srx_bridge_PolicyRequest_t.context_hash offset mismatch");
 
 typedef struct srx_bridge_PolicyBatchResult {
     uint32_t evaluated;
@@ -31,11 +39,11 @@ typedef struct srx_bridge_PolicyBatchResult {
     uint32_t allow_mask_hi;
     uint32_t status;
 } srx_bridge_PolicyBatchResult_t;
-_Static_assert(sizeof(srx_bridge_PolicyBatchResult_t) == 16u, "srx_bridge_PolicyBatchResult_t size mismatch");
-_Static_assert(offsetof(srx_bridge_PolicyBatchResult_t, evaluated) == 0u, "srx_bridge_PolicyBatchResult_t.evaluated offset mismatch");
-_Static_assert(offsetof(srx_bridge_PolicyBatchResult_t, allow_mask_lo) == 4u, "srx_bridge_PolicyBatchResult_t.allow_mask_lo offset mismatch");
-_Static_assert(offsetof(srx_bridge_PolicyBatchResult_t, allow_mask_hi) == 8u, "srx_bridge_PolicyBatchResult_t.allow_mask_hi offset mismatch");
-_Static_assert(offsetof(srx_bridge_PolicyBatchResult_t, status) == 12u, "srx_bridge_PolicyBatchResult_t.status offset mismatch");
+SRX_STATIC_ASSERT(sizeof(srx_bridge_PolicyBatchResult_t) == 16u, "srx_bridge_PolicyBatchResult_t size mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_PolicyBatchResult_t, evaluated) == 0u, "srx_bridge_PolicyBatchResult_t.evaluated offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_PolicyBatchResult_t, allow_mask_lo) == 4u, "srx_bridge_PolicyBatchResult_t.allow_mask_lo offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_PolicyBatchResult_t, allow_mask_hi) == 8u, "srx_bridge_PolicyBatchResult_t.allow_mask_hi offset mismatch");
+SRX_STATIC_ASSERT(offsetof(srx_bridge_PolicyBatchResult_t, status) == 12u, "srx_bridge_PolicyBatchResult_t.status offset mismatch");
 
 srx_bridge_PolicyBatchResult_t cedar_eval_batch(uint32_t abi_version, srx_bridge_PolicyRequest_t req, uint32_t batch_count);
 
