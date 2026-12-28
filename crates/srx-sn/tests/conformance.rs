@@ -9228,7 +9228,17 @@ fn g2_llama_gbnf_export_validates_and_matches_cli() -> Result<(), String> {
     assert!(gbnf.contains("val-path ::="));
     assert!(gbnf.contains("stmt-sep ::="));
     assert!(gbnf.contains("fn-attrs ::="));
-    assert!(gbnf.contains("type-ident ::= [A-Z] [A-Za-z0-9_]*"));
+    assert!(gbnf.contains(
+        "extern-attrs ::= (\"@allow_secret\" ws)? (\"@trusted_extern\" ws (\"@no_trap\" ws)?)?"
+    ));
+    assert!(gbnf.contains("mod-path ::= use-item \"::\" use-item"));
+    assert!(gbnf.contains("expr-path ::= val-ident"));
+    assert!(gbnf.contains("type-ident ::= [A-Z] [A-Za-z0-9_]{0,47}"));
+    assert!(gbnf.contains("ident ::= [A-Za-z_] [A-Za-z0-9_]{0,47}"));
+    assert!(gbnf.contains("\"n\" [a-z0-9_] [A-Za-z0-9_]{0,40}"));
+    assert!(gbnf.contains("\"q\" (\"u\" (\"i\" (\"r\" (\"e\" ([A-Za-rt-z0-9_]"));
+    assert!(gbnf.contains("\"e\" (\"n\" (\"s\" (\"u\" (\"r\" (\"e\" ([A-Za-rt-z0-9_]"));
+    assert!(gbnf.contains("\"u\" (\"n\" (\"i\" (\"m\" (\"p\" (\"l\" ([A-Za-df-z0-9_]"));
     assert!(gbnf.contains("type-path ::= type-ident"));
     assert!(gbnf.contains(
         "method-suffix ::= \".\" (\"index\" | \"generation\" | \"is_valid\") ws \"(\" ws \")\""
@@ -9331,7 +9341,7 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
     check_hint(
         "sn_mem_02",
         "pub fn f(x: &U32) -> U32 ! {Io} { x }\n",
-        "keep borrow helpers pure",
+        "remove yielding effects (use '! {}')",
     );
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -9586,6 +9596,46 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "generic_e_new_call",
         "pub fn f() -> U32 ! {} { E::new() }\n",
         "concrete struct/enum instead of generic placeholder 'E::new'",
+    );
+    assert!(
+        srx_sn::guide::suggest_unknown_fn_hint("U32::zero")
+            .is_some_and(|h| h.contains("integer literals")),
+        "expected U32::zero hint"
+    );
+    assert!(
+        srx_sn::guide::suggest_unknown_fn_hint("U64::max_value")
+            .is_some_and(|h| h.contains("U64_MAX")),
+        "expected U64::max_value hint"
+    );
+    assert!(
+        srx_sn::guide::suggest_unknown_fn_hint("entropy::generate")
+            .is_some_and(|h| h.contains("entropy_new")),
+        "expected entropy::generate hint"
+    );
+    check_hint(
+        "no_trap_extern_trust_hint",
+        "@no_trap extern fn ext_f(x: U32) -> U32 ! {}\npub fn ok() -> U32 ! {} { 0 }\n",
+        "add '@trusted_extern' before '@no_trap'",
+    );
+    check_hint(
+        "sn_mem_02_call_site_hint",
+        "extern fn wait_io(p: &U32) -> U32 ! {Io}\npub fn f(x: U32) -> U32 ! {Io} { wait_io(&x) }\n",
+        "pass 'x' by value or Handle<T>, or make 'wait_io' pure",
+    );
+    check_hint(
+        "sn_inv_01_borrow_hint",
+        "pub fn f(s: Secret<Bytes>) -> U32 ! {} { let _r = &s\n 0 }\n",
+        "pass Secret<T> by value",
+    );
+    check_hint(
+        "bad_try_plain_value_hint",
+        "pub fn f(x: U64) -> Result<U64, U32> ! {} { let y = x?\n Ok(y) }\n",
+        "remove '?' if the expression already returns a plain value",
+    );
+    check_hint(
+        "unknown_fn_fallback_hint",
+        "pub fn f() -> U32 ! {} { missing_helper_xyz() }\n",
+        "define this function locally or declare a bodyless 'extern fn' at top level",
     );
     Ok(())
 }

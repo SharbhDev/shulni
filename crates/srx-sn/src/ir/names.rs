@@ -220,7 +220,9 @@ impl NameCheck<'_> {
                 if !self.is_callee(callee) {
                     let msg = match crate::guide::suggest_unknown_fn_hint(callee) {
                         Some(hint) => format!("Call to unknown function '{callee}'. {hint}"),
-                        None => format!("Call to unknown function '{callee}'."),
+                        None => format!(
+                            "Call to unknown function '{callee}'. Hint: define this function locally or declare a bodyless 'extern fn' at top level."
+                        ),
                     };
                     self.unknown(crate::catalog::DIAG_IR_UNKNOWN_FN, *span, msg);
                 }

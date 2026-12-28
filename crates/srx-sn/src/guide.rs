@@ -298,16 +298,16 @@ stmt-sep ::= hws (";" ws | "\n" ws)
 
 item ::= (use-def | const-def | struct-def | enum-def | interface-def | impl-def | extern-fn-def | fn-def) ws
 fn-attrs ::= ("@crypto_leaf" ws ("@no_trap" ws)? | "@no_trap" ws ("@crypto_leaf" ws)?)?
-extern-attrs ::= ("@allow_secret" ws)? ("@trusted_extern" ws)? ("@no_trap" ws)?
+extern-attrs ::= ("@allow_secret" ws)? ("@trusted_extern" ws ("@no_trap" ws)?)?
 vis ::= "pub" ws1
 
 use-def ::= vis? "use" ws1 mod-path (ws1 "as" ws1 ident)? ws ";"?
-mod-path ::= ident ("::" ident)* "::" use-item
-use-item ::= "U" ("n" ("i" ([A-Za-su-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-hj-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-mo-z0-9_] [A-Za-z0-9_]* | "") | "H" ("a" ("n" ("d" ("l" ([A-Za-df-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-km-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-ce-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-mo-z0-9_] [A-Za-z0-9_]* | "") | [A-Zb-z0-9_] [A-Za-z0-9_]* | "") | [A-GI-TV-Za-z_] [A-Za-z0-9_]*
+mod-path ::= use-item "::" use-item ("::" use-item)? ("::" use-item)? ("::" use-item)?
+use-item ::= "U" ("n" ("i" ([A-Za-su-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-hj-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-mo-z0-9_] [A-Za-z0-9_]{0,40} | "") | "H" ("a" ("n" ("d" ("l" ([A-Za-df-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-km-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-ce-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-mo-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Zb-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-GI-TV-Za-z_] [A-Za-z0-9_]{0,47}
 path-ident ::= ident ("::" ident)*
-val-ident ::= "U" ("n" ("i" ([A-Za-su-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-hj-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-mo-z0-9_] [A-Za-z0-9_]* | "") | "l" ("e" ("t" ("m" ("u" ([A-Za-su-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-ln-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-su-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-df-z0-9_] [A-Za-z0-9_]* | "") | [A-TV-Za-km-z_] [A-Za-z0-9_]*
-val-path ::= val-ident ("::" ident)*
-expr-path ::= ident ("::" ("<" ws type-list ws ">" | ident))*
+val-ident ::= "U" ("n" ("i" ([A-Za-su-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-hj-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-mo-z0-9_] [A-Za-z0-9_]{0,40} | "") | "l" ("e" ("t" ("m" ("u" ([A-Za-su-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-ln-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-su-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-df-z0-9_] [A-Za-z0-9_]{0,40} | "") | "r" ("e" ("t" ("u" ("r" ("n" [a-z0-9_] [A-Za-z0-9_]{0,40} | [A-Za-mo-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-qs-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]{0,40} | "") | "q" ("u" ("i" ("r" ("e" ([A-Za-rt-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-df-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-qs-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-hj-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-pr-su-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-df-z0-9_] [A-Za-z0-9_]{0,40} | "") | "e" ("n" ("s" ("u" ("r" ("e" ([A-Za-rt-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-df-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-qs-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-rt-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-mo-z0-9_] [A-Za-z0-9_]{0,40} | "") | "u" ("n" ("i" ("m" ("p" ("l" ([A-Za-df-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-km-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-oq-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-ln-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-hj-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-mo-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-TV-Za-df-km-qs-tv-z_] [A-Za-z0-9_]{0,47}
+val-path ::= val-ident ("::" ident)? ("::" ident)? ("::" ident)? ("::" ident)?
+expr-path ::= val-ident ("::" ("<" ws type-list ws ">" | ident))? ("::" ("<" ws type-list ws ">" | ident))? ("::" ("<" ws type-list ws ">" | ident))?
 
 type-params ::= "<" ws type-param (ws "," ws type-param)* (ws ",")? ws ">"
 type-param ::= ("const" hws1)? type-ident (hws ":" hws type-path)?
@@ -376,8 +376,8 @@ type-list ::= type-arg (ws "," ws type-arg)* (ws ",")?
 block ::= "{" ws (stmt (stmt-sep stmt)* (hws ";")?)? ws "}"
 stmt ::= let-stmt | index-assign-stmt | assign-stmt | while-stmt | for-stmt | return-stmt | break-stmt | continue-stmt | expr-stmt
 let-stmt ::= "let" hws1 let-name (hws ":" hws type-expr)? hws "=" ws expr
-let-name ::= "m" ("u" ([A-Za-su-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-ln-z_] [A-Za-z0-9_]*
-assign-ident ::= "l" ("e" ("t" ("m" ("u" ([A-Za-su-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-ln-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-su-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-df-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-km-z_] [A-Za-z0-9_]*
+let-name ::= "m" ("u" ([A-Za-su-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-ln-z_] [A-Za-z0-9_]{0,47}
+assign-ident ::= "l" ("e" ("t" ("m" ("u" ([A-Za-su-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-ln-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-su-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-df-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-km-z_] [A-Za-z0-9_]{0,47}
 index-assign-stmt ::= assign-ident ("." ident)* hws "[" ws expr ws "]" hws assign-op ws expr
 assign-stmt ::= assign-ident ("." ident)* hws assign-op ws expr
 assign-op ::= "<<=" | ">>=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "="
@@ -440,9 +440,9 @@ field-init-list ::= field-init (ws "," ws field-init)* (ws ",")?
 field-init ::= ident ws ":" ws expr
 
 bool ::= "true" | "false"
-type-ident ::= [A-Z] [A-Za-z0-9_]*
+type-ident ::= [A-Z] [A-Za-z0-9_]{0,47}
 type-path ::= type-ident
-ident ::= [A-Za-z_] [A-Za-z0-9_]*
+ident ::= [A-Za-z_] [A-Za-z0-9_]{0,47}
 int ::= "0" [xX] [0-9A-Fa-f_]+ | "0" [bB] [01_]+ | "0" [oO] [0-7_]+ | [0-9] [0-9_]*
 string ::= "\"" ([^"\\\n] | "\\" [^])* "\""
 "#;
@@ -1677,6 +1677,37 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
                 return Some(format!(
                     "Hint: declare a concrete struct/enum instead of generic placeholder '{head}::{method}'."
                 ));
+            }
+            if let Some((head, method)) = callee.split_once("::")
+                && matches!(
+                    head,
+                    "U8" | "U16"
+                        | "U32"
+                        | "U64"
+                        | "I8"
+                        | "I16"
+                        | "I32"
+                        | "I64"
+                        | "u8"
+                        | "u16"
+                        | "u32"
+                        | "u64"
+                        | "i8"
+                        | "i16"
+                        | "i32"
+                        | "i64"
+                )
+                && matches!(method, "zero" | "default" | "one" | "min_value" | "max_value")
+            {
+                return Some(format!(
+                    "Hint: Shulni integer primitives have no associated constructors like '{callee}'; use integer literals (e.g. '0', '1') or 'sn_base::math::U32_MAX'/'U64_MAX'."
+                ));
+            }
+            if callee.starts_with("entropy::") {
+                return Some(
+                    "Hint: 'entropy' is not an imported module namespace; use 'sn_sys::entropy::entropy_new' or declare a bodyless 'extern fn' with '! {Entropy}'."
+                        .to_owned(),
+                );
             }
             let root = callee.split("::").next().unwrap_or(callee);
             if callee.contains("::") && is_effect_symbol(root) {

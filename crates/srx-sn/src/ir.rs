@@ -1098,7 +1098,7 @@ pub fn lower_and_check_with_config(
                 ex.span,
                 &ex.name,
                 format!(
-                    "Extern function '{}' marked '@no_trap' must also declare '@trusted_extern'.",
+                    "Extern function '{}' marked '@no_trap' must also declare '@trusted_extern'. Hint: add '@trusted_extern' before '@no_trap' or remove '@no_trap'.",
                     ex.name
                 ),
                 FixKind::CapabilityChange,
@@ -2441,7 +2441,7 @@ pub fn lower_and_check_with_config(
                 f.span,
                 &f.name,
                 format!(
-                    "Yielding function '{}' cannot accept borrow parameters '&T'/'&mut T' across Yield (SN-MEM-02, G12). Hint: keep borrow helpers pure ('! {{}}') or pass values / Handle<T>.",
+                    "Yielding function '{}' cannot accept borrow parameters '&T'/'&mut T' across Yield (SN-MEM-02, G12). Hint: remove yielding effects (use '! {{}}') if no IO/Task/Timer occurs, or replace '&T'/'&mut T' params with values or Handle<T>.",
                     f.name
                 ),
                 FixKind::Mechanical,
@@ -3760,7 +3760,7 @@ fn check_expr(
                             *span,
                             fn_name,
                             format!(
-                                "Cannot pass borrow of '{root}' across yielding call '{callee}' (SN-MEM-02, G12)."
+                                "Cannot pass borrow of '{root}' across yielding call '{callee}' (SN-MEM-02, G12). Hint: pass '{root}' by value or Handle<T>, or make '{callee}' pure ('! {{}}')."
                             ),
                             FixKind::Mechanical,
                         ));
@@ -4174,7 +4174,7 @@ fn check_expr(
                     file,
                     *span,
                     fn_name,
-                    "Borrowing Secret<T> directly is forbidden (SN-INV-01).".to_owned(),
+                    "Borrowing Secret<T> directly is forbidden (SN-INV-01). Hint: pass Secret<T> by value (not '&Secret<T>') to 'ct_eq(a, b)' or an '@allow_secret extern fn'.".to_owned(),
                     FixKind::PqcUnsafe,
                 ));
             }
@@ -4250,7 +4250,7 @@ fn check_expr(
                         *span,
                         fn_name,
                         format!(
-                            "Operator '?' requires Option or Result, found {}.",
+                            "Operator '?' requires Option or Result, found {}. Hint: remove '?' if the expression already returns a plain value, or call a function returning Option/Result.",
                             format_ir_ty_surface(other.0)
                         ),
                         FixKind::Mechanical,
