@@ -30,7 +30,10 @@ fn parse_profile(raw: &str) -> Result<TargetProfile, String> {
     }
 }
 
+const MAX_CLI_ARGS: usize = 64;
+const MAX_CLI_ARG_BYTES: usize = 4_096;
 const MAX_STDERR_SANITIZE_BYTES: usize = 8 * 1024;
+const MAX_STDERR_SCAN_BYTES: usize = MAX_STDERR_SANITIZE_BYTES * 8;
 
 fn is_invisible_or_control(ch: char) -> bool {
     ch.is_control()
@@ -54,7 +57,12 @@ fn is_invisible_or_control(ch: char) -> bool {
 }
 
 fn validate_depot_arg(val: &str, flag: &str) -> Result<PathBuf, String> {
-    if val.is_empty() {
+    if val.len() > MAX_CLI_ARG_BYTES {
+        return Err(format!(
+            "{flag} exceeds maximum length of {MAX_CLI_ARG_BYTES} bytes."
+        ));
+    }
+    if val.trim().is_empty() {
         return Err(format!("{flag} requires a non-empty directory path."));
     }
     if val.chars().any(is_invisible_or_control) {
@@ -66,8 +74,14 @@ fn validate_depot_arg(val: &str, flag: &str) -> Result<PathBuf, String> {
 }
 
 fn sanitize_terminal_text(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(MAX_STDERR_SANITIZE_BYTES));
-    let mut chars = raw.chars().peekable();
+    let mut scan_end = raw.len().min(MAX_STDERR_SCAN_BYTES);
+    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
+        scan_end -= 1;
+    }
+    let mut truncated = raw.len() > scan_end;
+    let scrubbed = srx_sn::inspect::scrub_secret_text(&raw[..scan_end]);
+    let mut out = String::with_capacity(scrubbed.len().min(MAX_STDERR_SANITIZE_BYTES));
+    let mut chars = scrubbed.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             '\x1b' => match chars.peek().copied() {
@@ -117,16 +131,23 @@ fn sanitize_terminal_text(raw: &str) -> String {
             _ if is_invisible_or_control(c) && !matches!(c, '\n' | '\t') => {}
             _ => {
                 if out.len().saturating_add(c.len_utf8()) > MAX_STDERR_SANITIZE_BYTES {
+                    truncated = true;
                     break;
                 }
                 out.push(c);
             }
         }
     }
+    if truncated {
+        out.push_str(" ... [truncated]");
+    }
     out
 }
 
 fn parse_cli_args(args: &[String]) -> Result<LspCommand, String> {
+    if args.len() > MAX_CLI_ARGS {
+        return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
+    }
     let mut profile = TargetProfile::HostOsSlab;
     let mut depot_dir: Option<PathBuf> = None;
     let mut seen_profile = false;
@@ -198,7 +219,16 @@ fn parse_cli_args(args: &[String]) -> Result<LspCommand, String> {
 }
 
 fn run() -> Result<u8, String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = Vec::new();
+    for raw in std::env::args_os().skip(1) {
+        if args.len() >= MAX_CLI_ARGS {
+            return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
+        }
+        let s = raw
+            .into_string()
+            .map_err(|_| "CLI arguments must be valid UTF-8.".to_owned())?;
+        args.push(s);
+    }
     match parse_cli_args(&args)? {
         LspCommand::Version => {
             println!("sn-lsp {}", env!("CARGO_PKG_VERSION"));
@@ -292,5 +322,30 @@ mod tests {
             sanitize_terminal_text("err\x1b[31m\x1b]0;t\x07\u{202E}\u{E0001}ok"),
             "errok"
         );
+    }
+
+    #[test]
+    fn enforces_cli_bounds_whitespace_depot_secret_scrub_and_utf8_truncation() {
+        let too_many: Vec<String> = (0..=MAX_CLI_ARGS).map(|i| format!("arg{i}")).collect();
+        assert!(parse_cli_args(&too_many).is_err());
+        assert!(parse_cli_args(&args(&["--depot", "   "])).is_err());
+        let over_depot = "d".repeat(MAX_CLI_ARG_BYTES + 1);
+        assert!(parse_cli_args(&args(&["--depot", &over_depot])).is_err());
+
+        let clean = sanitize_terminal_text(
+            "bad\x1b[31m\x1b]0;x\x07\u{009B}2J\rline\n\t\u{202E}SRX-PQC-SK1:secret123",
+        );
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\r'));
+        assert!(!clean.contains('\u{202E}'));
+        assert!(!clean.contains('\u{009B}'));
+        assert!(!clean.contains("secret123"));
+        assert!(clean.contains('\n'));
+        assert!(clean.contains('\t'));
+
+        let long_utf8 = "é".repeat(MAX_STDERR_SANITIZE_BYTES);
+        let trunc = sanitize_terminal_text(&long_utf8);
+        assert!(trunc.ends_with(" ... [truncated]"));
+        assert!(trunc.len() <= MAX_STDERR_SANITIZE_BYTES + " ... [truncated]".len());
     }
 }

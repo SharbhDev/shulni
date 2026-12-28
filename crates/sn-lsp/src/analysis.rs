@@ -1068,6 +1068,14 @@ pub fn organize_imports_edit_json(doc: &DocumentState) -> Option<Json> {
     ]))
 }
 
+/// Returns LSP `TextEdit[]` for `textDocument/willSaveWaitUntil`, organizing clean contiguous imports losslessly.
+pub fn will_save_wait_until_json(doc: &DocumentState) -> Json {
+    match organize_imports_edit_json(doc) {
+        Some(edit) => Json::Array(vec![edit]),
+        None => Json::Array(Vec::new()),
+    }
+}
+
 /// Renders LSP `CodeAction[]` derived from `srx-sn` `fix-plan` repair items and `source.organizeImports`.
 pub fn code_actions_json(doc: &DocumentState, req_start_line: u32, req_end_line: u32) -> Json {
     code_actions_with_only_json(doc, req_start_line, req_end_line, &[])

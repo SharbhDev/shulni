@@ -48,6 +48,11 @@ fn lsp_lifecycle_initialize_diagnostics_hover_symbols_definition_formatting_and_
         .ok_or("missing textDocumentSync capability")?;
     assert_eq!(sync.get("openClose").and_then(Json::as_bool), Some(true));
     assert_eq!(sync.get("change").and_then(Json::as_i64), Some(2));
+    assert_eq!(sync.get("willSave").and_then(Json::as_bool), Some(true));
+    assert_eq!(
+        sync.get("willSaveWaitUntil").and_then(Json::as_bool),
+        Some(true)
+    );
     assert_eq!(
         sync.get("save")
             .and_then(|s| s.get("includeText"))
@@ -6571,5 +6576,172 @@ pub fn run(x: U32) -> U32 ! {} {
     assert_eq!(imp.get("unique").and_then(Json::as_str), Some("scheme"));
 
     let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn will_save_and_will_save_wait_until_organize_imports_losslessly() -> Result<(), String> {
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([("capabilities", Json::obj([]))])),
+    ])));
+
+    let clean_uri = "file:///tmp/sn-lsp-willsave-clean.sn";
+    let clean_src = "use z::B\nuse a::A\nuse a::A\npub fn f() -> U32 ! {} { 1 }\n";
+    let comment_uri = "file:///tmp/sn-lsp-willsave-comment.sn";
+    let comment_src = "use z::B\n// keep comment\nuse a::A\npub fn f() -> U32 ! {} { 1 }\n";
+    for (uri, src) in [(clean_uri, clean_src), (comment_uri, comment_src)] {
+        server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("method", Json::s("textDocument/didOpen")),
+            (
+                "params",
+                Json::obj([(
+                    "textDocument",
+                    Json::obj([
+                        ("uri", Json::s(uri)),
+                        ("version", Json::Number(1)),
+                        ("text", Json::s(src)),
+                    ]),
+                )]),
+            ),
+        ])));
+    }
+
+    let ws_out = server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/willSave")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(clean_uri))])),
+                ("reason", Json::Number(1)),
+            ]),
+        ),
+    ])));
+    assert!(ws_out.is_empty());
+
+    let wait_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(2)),
+            ("method", Json::s("textDocument/willSaveWaitUntil")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(clean_uri))])),
+                    ("reason", Json::Number(1)),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    let new_text = wait_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .and_then(|e| e.get("newText"))
+        .and_then(Json::as_str);
+    assert_eq!(new_text, Some("use a::A\nuse z::B"));
+
+    let comment_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(3)),
+            ("method", Json::s("textDocument/willSaveWaitUntil")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(comment_uri))])),
+                    ("reason", Json::Number(1)),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    assert_eq!(
+        comment_resp
+            .get("result")
+            .and_then(Json::as_array)
+            .map(<[_]>::len),
+        Some(0)
+    );
+
+    let missing_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(4)),
+            ("method", Json::s("textDocument/willSaveWaitUntil")),
+            (
+                "params",
+                Json::obj([
+                    (
+                        "textDocument",
+                        Json::obj([("uri", Json::s("file:///tmp/missing.sn"))]),
+                    ),
+                    ("reason", Json::Number(1)),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    assert_eq!(
+        missing_resp
+            .get("result")
+            .and_then(Json::as_array)
+            .map(<[_]>::len),
+        Some(0)
+    );
+    Ok(())
+}
+
+#[test]
+fn lsp_binary_sanitizes_secret_stderr_enforces_arg_bounds_and_rejects_non_utf8()
+-> Result<(), String> {
+    let bin = env!("CARGO_BIN_EXE_sn-lsp");
+
+    let evil_prof = "\x1b[31m\r\u{202E}SRX-PQC-SK1:lsp_canary_777";
+    let bad = Command::new(bin)
+        .args(["--profile", evil_prof])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(bad.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(!stderr.contains('\x1b'));
+    assert!(!stderr.contains('\r'));
+    assert!(!stderr.contains('\u{202E}'));
+    assert!(!stderr.contains("lsp_canary_777"));
+
+    let over_depot = "d".repeat(4_097);
+    let long_depot = Command::new(bin)
+        .args(["--depot", &over_depot])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(long_depot.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&long_depot.stderr).contains("exceeds maximum length"));
+
+    let many_args: Vec<String> = (0..65).map(|i| format!("arg{i}")).collect();
+    let too_many = Command::new(bin)
+        .args(&many_args)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(too_many.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&too_many.stderr).contains("Too many CLI arguments"));
+
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let non_utf8 = OsString::from_vec(vec![0xFF, 0xFE]);
+        let res = Command::new(bin)
+            .arg(non_utf8)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert_eq!(res.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&res.stderr).contains("CLI arguments must be valid UTF-8.")
+        );
+    }
     Ok(())
 }

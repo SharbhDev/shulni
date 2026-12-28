@@ -1120,3 +1120,76 @@ fn will_rename_files_and_workspace_symbol_resolve_follow_position_encoding() -> 
     }
     Ok(())
 }
+
+#[test]
+fn will_save_wait_until_follows_negotiated_position_encoding() -> Result<(), String> {
+    let uri = "file:///tmp/sn-lsp-wswu-pos.sn";
+    let src = "use z::B\nuse a::A\npub fn f() -> U32 ! {} { 1 }\n";
+    for (offered, expected_enc) in [(&[][..], "utf-16"), (&["utf-8"][..], "utf-8")] {
+        let mut server = LspServer::new(TargetProfile::HostOsSlab);
+        assert_eq!(start(&mut server, offered)?.as_deref(), Some(expected_enc));
+        send(
+            &mut server,
+            &Json::obj([
+                ("jsonrpc", Json::s("2.0")),
+                ("method", Json::s("textDocument/didOpen")),
+                (
+                    "params",
+                    Json::obj([(
+                        "textDocument",
+                        Json::obj([
+                            ("uri", Json::s(uri)),
+                            ("version", Json::Number(1)),
+                            ("text", Json::s(src)),
+                        ]),
+                    )]),
+                ),
+            ]),
+        )?;
+        let res = send(
+            &mut server,
+            &request(
+                2,
+                "textDocument/willSaveWaitUntil",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    ("reason", Json::Number(1)),
+                ]),
+            ),
+        )?;
+        let edit = res[0]
+            .get("result")
+            .and_then(Json::as_array)
+            .and_then(|a| a.first())
+            .ok_or("missing willSaveWaitUntil edit")?;
+        assert_eq!(
+            edit.get("range")
+                .and_then(|r| r.get("start"))
+                .and_then(|s| s.get("line"))
+                .and_then(Json::as_i64),
+            Some(0)
+        );
+        assert_eq!(
+            edit.get("range")
+                .and_then(|r| r.get("start"))
+                .and_then(|s| s.get("character"))
+                .and_then(Json::as_i64),
+            Some(0)
+        );
+        assert_eq!(
+            edit.get("range")
+                .and_then(|r| r.get("end"))
+                .and_then(|e| e.get("line"))
+                .and_then(Json::as_i64),
+            Some(1)
+        );
+        assert_eq!(
+            edit.get("range")
+                .and_then(|r| r.get("end"))
+                .and_then(|e| e.get("character"))
+                .and_then(Json::as_i64),
+            Some(8)
+        );
+    }
+    Ok(())
+}

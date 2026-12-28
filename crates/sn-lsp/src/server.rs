@@ -495,6 +495,8 @@ impl LspServer {
                                 Json::obj([
                                     ("openClose", Json::Bool(true)),
                                     ("change", Json::Number(2)),
+                                    ("willSave", Json::Bool(true)),
+                                    ("willSaveWaitUntil", Json::Bool(true)),
                                     ("save", Json::obj([("includeText", Json::Bool(true))])),
                                 ]),
                             ),
@@ -779,6 +781,14 @@ impl LspServer {
                     out.extend(self.refresh_sibling_package_docs(uri, &changed_path, &manifest));
                 }
                 out
+            }
+            "textDocument/willSave" => Vec::new(),
+            "textDocument/willSaveWaitUntil" => {
+                let res = extract_uri(params)
+                    .and_then(|u| self.docs.get(u))
+                    .map(analysis::will_save_wait_until_json)
+                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                reply_ok(id, res)
             }
             "textDocument/didSave" => {
                 let Some(uri) = params
