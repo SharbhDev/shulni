@@ -1213,9 +1213,86 @@ pub fn validate_xwing_rp2350_vault_budget(
     Ok(total)
 }
 
+const BASE45_ALPHABET: &[u8; 45] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
+
 fn base45_digit(byte: u8) -> Option<u32> {
-    const ALPHABET: &[u8; 45] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
-    ALPHABET.iter().position(|&c| c == byte).map(|i| i as u32)
+    BASE45_ALPHABET
+        .iter()
+        .position(|&c| c == byte)
+        .map(|i| i as u32)
+}
+
+/// Encodes `input` bytes into RFC 9285 Base45 uppercase alphanumeric text.
+#[must_use]
+pub fn encode_base45(input: &[u8]) -> String {
+    let mut out = String::with_capacity(input.len() * 3 / 2 + 2);
+    let mut i = 0usize;
+    while i + 2 <= input.len() {
+        let mut val = (u32::from(input[i]) << 8) | u32::from(input[i + 1]);
+        let c = val % 45;
+        val /= 45;
+        let d = val % 45;
+        let e = val / 45;
+        out.push(BASE45_ALPHABET[c as usize] as char);
+        out.push(BASE45_ALPHABET[d as usize] as char);
+        out.push(BASE45_ALPHABET[e as usize] as char);
+        i += 2;
+    }
+    if i < input.len() {
+        let val = u32::from(input[i]);
+        let c = val % 45;
+        let d = val / 45;
+        out.push(BASE45_ALPHABET[c as usize] as char);
+        out.push(BASE45_ALPHABET[d as usize] as char);
+    }
+    out
+}
+
+/// Decodes RFC 9285 Base45 text into binary bytes, rejecting non-canonical triplets or pairs.
+pub fn decode_base45(input: &str) -> Result<Vec<u8>, DepotPolicyError> {
+    let bytes = input.as_bytes();
+    if bytes.is_empty() || bytes.len() % 3 == 1 {
+        return Err(DepotPolicyError::InvalidGattContract(
+            "invalid Base45 input length".to_owned(),
+        ));
+    }
+    let mut out = Vec::with_capacity((bytes.len() / 3) * 2 + usize::from(bytes.len() % 3 == 2));
+    let (chunks, rem) = bytes.as_chunks::<3>();
+    for chunk in chunks {
+        let c = base45_digit(chunk[0]).ok_or_else(|| {
+            DepotPolicyError::InvalidGattContract("invalid Base45 character".to_owned())
+        })?;
+        let d = base45_digit(chunk[1]).ok_or_else(|| {
+            DepotPolicyError::InvalidGattContract("invalid Base45 character".to_owned())
+        })?;
+        let e = base45_digit(chunk[2]).ok_or_else(|| {
+            DepotPolicyError::InvalidGattContract("invalid Base45 character".to_owned())
+        })?;
+        let val = c + d * 45 + e * 2025;
+        if val > 65_535 {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "non-canonical Base45 triplet".to_owned(),
+            ));
+        }
+        out.push((val >> 8) as u8);
+        out.push((val & 0xFF) as u8);
+    }
+    if rem.len() == 2 {
+        let c = base45_digit(rem[0]).ok_or_else(|| {
+            DepotPolicyError::InvalidGattContract("invalid Base45 character".to_owned())
+        })?;
+        let d = base45_digit(rem[1]).ok_or_else(|| {
+            DepotPolicyError::InvalidGattContract("invalid Base45 character".to_owned())
+        })?;
+        let val = c + d * 45;
+        if val > 255 {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "non-canonical Base45 pair".to_owned(),
+            ));
+        }
+        out.push(val as u8);
+    }
+    Ok(out)
 }
 
 /// Validates one optical Base45 QR `SyncFrontier` frame (`SRX-FRONTIER-V1:<idx>/<total>:<base45>`).
@@ -1301,6 +1378,70 @@ pub fn validate_optical_frontier_qr_frame(
         ));
     }
     Ok((idx, total, decoded_len))
+}
+
+/// Splits `payload` into `1..=8` numbered RFC 9285 Base45 optical QR frames.
+pub fn encode_optical_frontier_qr_frames(payload: &[u8]) -> Result<Vec<String>, DepotPolicyError> {
+    let max_chunk = (SN_FRONTIER_QR_MAX_BASE45_CHARS / 3) * 2;
+    let max_total = max_chunk * usize::from(SN_FRONTIER_QR_MAX_FRAMES);
+    if payload.is_empty() || payload.len() > max_total {
+        return Err(DepotPolicyError::InvalidPayloadSize(payload.len()));
+    }
+    let count = payload.len().div_ceil(max_chunk);
+    let total = u8::try_from(count).map_err(|_| DepotPolicyError::InvalidPayloadSize(count))?;
+    let mut frames = Vec::with_capacity(count);
+    for (idx, chunk) in payload.chunks(max_chunk).enumerate() {
+        let b45 = encode_base45(chunk);
+        frames.push(format!("{SN_FRONTIER_QR_PREFIX}{}/{total}:{b45}", idx + 1));
+    }
+    Ok(frames)
+}
+
+/// Decodes `1..=8` numbered optical QR frames (in any order) into binary bytes fail-closed.
+pub fn decode_optical_frontier_qr_frames(frames: &[String]) -> Result<Vec<u8>, DepotPolicyError> {
+    if frames.is_empty() || frames.len() > usize::from(SN_FRONTIER_QR_MAX_FRAMES) {
+        return Err(DepotPolicyError::InvalidPayloadSize(frames.len()));
+    }
+    let mut expected_total: Option<u8> = None;
+    let mut slots: [Option<Vec<u8>>; SN_FRONTIER_QR_MAX_FRAMES as usize] = [const { None }; 8];
+    for frame in frames {
+        let (idx, total, _) = validate_optical_frontier_qr_frame(frame)?;
+        match expected_total {
+            None => expected_total = Some(total),
+            Some(prev) if prev != total => {
+                return Err(DepotPolicyError::InvalidGattContract(
+                    "inconsistent optical QR frame total".to_owned(),
+                ));
+            }
+            Some(_) => {}
+        }
+        let slot = usize::from(idx - 1);
+        if slots[slot].is_some() {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "duplicate optical QR frame index".to_owned(),
+            ));
+        }
+        let rest = frame.strip_prefix(SN_FRONTIER_QR_PREFIX).ok_or_else(|| {
+            DepotPolicyError::InvalidGattContract("missing frontier QR prefix".to_owned())
+        })?;
+        let (_, b45) = rest.split_once(':').ok_or_else(|| {
+            DepotPolicyError::InvalidGattContract(
+                "missing frontier QR payload separator".to_owned(),
+            )
+        })?;
+        slots[slot] = Some(decode_base45(b45)?);
+    }
+    let total = usize::from(expected_total.ok_or_else(|| {
+        DepotPolicyError::InvalidGattContract("missing optical QR frame total".to_owned())
+    })?);
+    let mut out = Vec::new();
+    for slot in &slots[..total] {
+        let chunk = slot.as_ref().ok_or_else(|| {
+            DepotPolicyError::InvalidGattContract("missing optical QR frame".to_owned())
+        })?;
+        out.extend_from_slice(chunk);
+    }
+    Ok(out)
 }
 
 /// Classifies a DTN payload length into the `Control` (`<= 4 KiB`) or `Bulk` pool.

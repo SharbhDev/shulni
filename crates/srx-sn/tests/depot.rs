@@ -13,7 +13,8 @@ use srx_sn::depot::{
     SnBleGattContract, SnDeliveryTombstoneContract, SnDtnBeaconWire, SnDtnHaveSummaryWire,
     SnDtnPriorityPool, SnDtnTelemetryWire, SnDtnTombstoneWire, SnDtnTransportMode,
     SnL2capCocContract, UNPINNED_DIGEST_SENTINEL, classify_dtn_priority_pool,
-    classify_offline_artifact, is_valid_pinned_sha256, pad_proximity_envelope,
+    classify_offline_artifact, decode_base45, decode_optical_frontier_qr_frames, encode_base45,
+    encode_optical_frontier_qr_frames, is_valid_pinned_sha256, pad_proximity_envelope,
     parse_c11_toolchain_pins, sanitize_lane_b_diff, select_padding_bucket,
     unpad_proximity_envelope, validate_change_bundle_id, validate_delivery_tombstone_contract,
     validate_optical_frontier_qr_frame, validate_rp2350_offline_image,
@@ -908,4 +909,39 @@ fn dtn_beacon_and_tombstone_wire_match_sn_sys_golden_vectors() {
     let mut tomb_sig = expected_tomb;
     tomb_sig[73..137].fill(0);
     assert!(SnDtnTombstoneWire::decode_wire(&tomb_sig).is_err());
+}
+
+#[test]
+fn base45_rfc9285_and_optical_frontier_qr_frames_roundtrip_and_fail_closed() {
+    for &(plain, expected) in &[
+        (b"AB".as_slice(), "BB8"),
+        (b"Hello!!".as_slice(), "%69 VD92EX0"),
+        (b"base-45".as_slice(), "UJCLQE7W581"),
+        (b"ietf!".as_slice(), "QED8WEX0"),
+    ] {
+        let enc = encode_base45(plain);
+        assert_eq!(enc, expected);
+        assert_eq!(decode_base45(&enc), Ok(plain.to_vec()));
+    }
+    for bad in ["", "A", "ZZZ", "::", "ab"] {
+        assert!(decode_base45(bad).is_err());
+    }
+
+    let payload: Vec<u8> = (0..4_000usize).map(|i| (i % 251) as u8).collect();
+    let mut frames = match encode_optical_frontier_qr_frames(&payload) {
+        Ok(f) => f,
+        Err(err) => panic!("encode optical frames failed: {err:?}"),
+    };
+    assert_eq!(frames.len(), 2);
+    frames.reverse();
+    assert_eq!(decode_optical_frontier_qr_frames(&frames), Ok(payload));
+
+    assert!(encode_optical_frontier_qr_frames(b"").is_err());
+    assert!(encode_optical_frontier_qr_frames(&vec![1u8; 8 * 2_864 + 1]).is_err());
+    assert!(decode_optical_frontier_qr_frames(&[]).is_err());
+    assert!(decode_optical_frontier_qr_frames(&[frames[0].clone(), frames[0].clone()]).is_err());
+    assert!(decode_optical_frontier_qr_frames(&frames[..1]).is_err());
+    let mut bad_total = frames.clone();
+    bad_total[0] = bad_total[0].replacen("/2:", "/3:", 1);
+    assert!(decode_optical_frontier_qr_frames(&bad_total).is_err());
 }
