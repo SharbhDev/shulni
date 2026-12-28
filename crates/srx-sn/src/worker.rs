@@ -1358,10 +1358,11 @@ fn handle_lsp_query(
             ),
         ]),
         other => {
+            let safe = mcp::sanitize_error_token(other);
             return err_envelope(
                 id,
                 &format!(
-                    "Unknown lsp_query kind '{other}' (expected hover, type_def, impl, call_hierarchy, selection_range, diagnostics, definition, declaration, document_symbols, formatting, references, signature_help, completion, or code_actions)."
+                    "Unknown lsp_query kind '{safe}' (expected hover, type_def, impl, call_hierarchy, selection_range, diagnostics, definition, declaration, document_symbols, formatting, references, signature_help, completion, or code_actions)."
                 ),
             );
         }
@@ -1392,10 +1393,15 @@ fn dispatch_request(req: &Json, state: &mut WorkerState, config: &WorkerConfig) 
         "overlay_update" => handle_overlay_update(id, params, state, config),
         "check" => handle_check(id, params, state, config, start),
         "lsp_query" => handle_lsp_query(id, params, state, config, start),
-        other => err_envelope(
-            id,
-            &format!("Unknown worker op '{other}' (expected overlay_update, check, or lsp_query)."),
-        ),
+        other => {
+            let safe = mcp::sanitize_error_token(other);
+            err_envelope(
+                id,
+                &format!(
+                    "Unknown worker op '{safe}' (expected overlay_update, check, or lsp_query)."
+                ),
+            )
+        }
     }
 }
 
@@ -1670,6 +1676,78 @@ mod tests {
                 .and_then(Json::as_bool),
             Some(false)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_op_and_query_kind_sanitize_and_bound_error_tokens() -> Result<(), String> {
+        let mut state = WorkerState::new();
+        let cfg = WorkerConfig::default();
+        let dirty = format!(
+            "bad_\x1b[31mSRX-PQC-\x1b[32mSK1:worker_op_canary_1_{}",
+            "z".repeat(256)
+        );
+
+        let bad_op_req = Json::obj([
+            ("id", Json::Number(1)),
+            ("op", Json::s(&dirty)),
+            ("params", Json::obj([])),
+        ]);
+        let bad_op_resp = dispatch_request(&bad_op_req, &mut state, &cfg);
+        assert_eq!(bad_op_resp.get("ok").and_then(Json::as_bool), Some(false));
+        let op_err = bad_op_resp
+            .get("payload")
+            .and_then(|p| p.get("error"))
+            .and_then(Json::as_str)
+            .ok_or("missing error message for unknown op")?;
+        assert!(op_err.len() <= 256, "error message not bounded: {op_err}");
+        assert!(op_err.contains("[REDACTED:K-INV-12]"), "got: {op_err}");
+        assert!(!op_err.contains("worker_op_canary_1"));
+        assert!(!op_err.contains('\x1b'));
+
+        let ov_req = Json::obj([
+            ("id", Json::Number(0)),
+            ("op", Json::s("overlay_update")),
+            (
+                "params",
+                Json::obj([
+                    ("path", Json::s("virtual/a.sn")),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s("pub fn f() -> U64 ! {} { 1 }\n")),
+                ]),
+            ),
+        ]);
+        assert_eq!(
+            dispatch_request(&ov_req, &mut state, &cfg)
+                .get("ok")
+                .and_then(Json::as_bool),
+            Some(true)
+        );
+
+        let bad_kind_req = Json::obj([
+            ("id", Json::Number(2)),
+            ("op", Json::s("lsp_query")),
+            (
+                "params",
+                Json::obj([
+                    ("kind", Json::s(&dirty)),
+                    ("path", Json::s("virtual/a.sn")),
+                    ("line", Json::Number(0)),
+                    ("col", Json::Number(0)),
+                    ("version", Json::Number(1)),
+                ]),
+            ),
+        ]);
+        let bad_kind_resp = dispatch_request(&bad_kind_req, &mut state, &cfg);
+        assert_eq!(bad_kind_resp.get("ok").and_then(Json::as_bool), Some(false));
+        let kind_err = bad_kind_resp
+            .get("payload")
+            .and_then(|p| p.get("error"))
+            .and_then(Json::as_str)
+            .ok_or("missing error message for unknown lsp_query kind")?;
+        assert!(kind_err.contains("[REDACTED:K-INV-12]"), "got: {kind_err}");
+        assert!(!kind_err.contains("worker_op_canary_1"));
+        assert!(!kind_err.contains('\x1b'));
         Ok(())
     }
 }

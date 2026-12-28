@@ -153,6 +153,7 @@ pub fn check_pkg_module_tag_collisions(
 const SECRET_DIAGNOSTIC_PREFIXES: &[&str] = &[
     "SRX-PQC-SK1:",
     "SRX-PQC-WRAP1:",
+    "SRX-SECRET:",
     "AKIA",
     "ASIA",
     "ghp_",
@@ -170,6 +171,7 @@ const SECRET_DIAGNOSTIC_PREFIXES: &[&str] = &[
     "sk_live_",
     "rk_live_",
     "-----BEGIN ",
+    "Bearer ",
 ];
 
 /// Generated artifacts for one `.sn` module.
@@ -4791,14 +4793,10 @@ pub fn scrub_source_map_for_diagnostics(text: &str) -> Result<(), String> {
             ));
         }
     }
-    if text
-        .chars()
-        .any(crate::backend_common::is_bidi_or_invisible)
-    {
-        let stripped: String = text
-            .chars()
-            .filter(|&c| !crate::backend_common::is_bidi_or_invisible(c))
-            .collect();
+    if text.chars().any(|c| {
+        (c.is_control() && c != '\n' && c != '\t') || crate::backend_common::is_bidi_or_invisible(c)
+    }) {
+        let stripped = crate::backend_common::strip_terminal_escapes(text);
         for prefix in SECRET_DIAGNOSTIC_PREFIXES {
             if stripped.contains(prefix) {
                 return Err(format!(
@@ -5289,6 +5287,7 @@ mod tests {
         "SRX-PQC-",
         "SRX-PQC-SK1:",
         "SRX-PQC-WRAP1:",
+        "SRX-SECRET:",
         "gh",
         "ghp_",
         "ghs_",
@@ -5304,6 +5303,7 @@ mod tests {
         "-----",
         "-----BEGIN ",
         "-----END ",
+        "Bearer ",
         "KEY",
         " ",
         "\n",

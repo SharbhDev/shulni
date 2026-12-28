@@ -1026,12 +1026,15 @@ fn validate_mcp_path(key: &str, val: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn sanitize_error_token(raw: &str) -> String {
-    let mut end = raw.len().min(MAX_ERROR_TOKEN_BYTES);
-    while end > 0 && !raw.is_char_boundary(end) {
-        end -= 1;
+pub(crate) fn sanitize_error_token(raw: &str) -> String {
+    const MAX_SCAN_BYTES: usize = 4_096;
+    let mut scan_end = raw.len().min(MAX_SCAN_BYTES);
+    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
+        scan_end -= 1;
     }
-    let cleaned: String = raw[..end]
+    let stripped = crate::backend_common::strip_terminal_escapes(&raw[..scan_end]);
+    let scrubbed = inspect::scrub_secret_text(&stripped);
+    let cleaned: String = scrubbed
         .chars()
         .map(|c| {
             if c.is_control() || crate::backend_common::is_bidi_or_invisible(c) {
@@ -1041,7 +1044,11 @@ fn sanitize_error_token(raw: &str) -> String {
             }
         })
         .collect();
-    inspect::scrub_secret_text(&cleaned)
+    let mut end = cleaned.len().min(MAX_ERROR_TOKEN_BYTES);
+    while end > 0 && !cleaned.is_char_boundary(end) {
+        end -= 1;
+    }
+    cleaned[..end].to_owned()
 }
 
 fn opt_str_arg<'a>(args: &'a Json, key: &str) -> Result<Option<&'a str>, String> {

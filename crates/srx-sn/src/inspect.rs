@@ -138,14 +138,11 @@ fn json_scrub_escape(input: &str) -> String {
 
 pub fn scrub_secret_text(raw: &str) -> String {
     let direct = c11::redact_secret_spans(raw);
-    if direct
-        .chars()
-        .any(crate::backend_common::is_bidi_or_invisible)
-    {
-        let stripped: String = direct
-            .chars()
-            .filter(|&c| !crate::backend_common::is_bidi_or_invisible(c))
-            .collect();
+    if direct.chars().any(|c| {
+        matches!(c, '\x1b' | '\r' | '\u{0080}'..='\u{009F}')
+            || crate::backend_common::is_bidi_or_invisible(c)
+    }) {
+        let stripped = crate::backend_common::strip_terminal_escapes(&direct);
         let redacted_stripped = c11::redact_secret_spans(&stripped);
         if redacted_stripped != stripped {
             return redacted_stripped;
@@ -1202,5 +1199,29 @@ pub fn ok() -> U32 ! {} {
                 .iter()
                 .any(|r| r.code == crate::catalog::DIAG_MECH_BUILTIN_USE)
         );
+    }
+
+    #[test]
+    fn scrub_secret_text_and_source_map_block_split_secrets_and_keep_crlf() {
+        let cases = [
+            "SRX-SECRET:tok_direct_1",
+            "Bearer jwt_direct_2",
+            "SRX-PQC-\x1b[31mSK1:canary_ansi",
+            "SRX-PQC-\u{009B}31mSK1:canary_c1",
+            "SRX-PQC-\rSK1:canary_cr",
+            "SRX-PQC-\u{3164}SK1:canary_filler",
+        ];
+        for sample in cases {
+            let scrubbed = scrub_secret_text(sample);
+            assert!(
+                scrubbed.contains("[REDACTED:K-INV-12]"),
+                "expected redaction for {sample:?}, got {scrubbed:?}"
+            );
+            assert!(
+                c11::scrub_source_map_for_diagnostics(sample).is_err(),
+                "expected source map rejection for {sample:?}"
+            );
+        }
+        assert_eq!(scrub_secret_text("line1\r\nline2"), "line1\r\nline2");
     }
 }

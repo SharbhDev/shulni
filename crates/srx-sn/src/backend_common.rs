@@ -180,15 +180,50 @@ pub(crate) const fn is_bidi_or_invisible(ch: char) -> bool {
         '\u{00AD}'
             | '\u{034F}'
             | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{2069}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
             | '\u{E0000}'..='\u{E007F}'
     )
 }
 
-pub(crate) fn sanitize_trap_field(raw: &str) -> String {
+fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while let Some(&c) = chars.peek() {
+        if ('\x20'..='\x3f').contains(&c) {
+            let _ = chars.next();
+        } else {
+            break;
+        }
+    }
+    if let Some(&c) = chars.peek()
+        && ('\x40'..='\x7e').contains(&c)
+    {
+        let _ = chars.next();
+    }
+}
+
+fn skip_string_control_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while let Some(c) = chars.next() {
+        if c == '\x07' || c == '\u{009C}' {
+            break;
+        }
+        if c == '\x1b' && chars.peek().copied() == Some('\\') {
+            let _ = chars.next();
+            break;
+        }
+    }
+}
+
+/// Strips 7-bit ANSI and 8-bit C1 terminal escape sequences, `\r`, non-whitespace controls,
+/// and BiDi/invisible formatting characters while preserving `\n` and `\t`.
+pub(crate) fn strip_terminal_escapes(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -196,30 +231,11 @@ pub(crate) fn sanitize_trap_field(raw: &str) -> String {
             match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    while let Some(&c) = chars.peek() {
-                        if ('\x20'..='\x3f').contains(&c) {
-                            let _ = chars.next();
-                        } else {
-                            break;
-                        }
-                    }
-                    if let Some(&c) = chars.peek()
-                        && ('\x40'..='\x7e').contains(&c)
-                    {
-                        let _ = chars.next();
-                    }
+                    skip_csi_sequence(&mut chars);
                 }
                 Some(']' | 'P' | 'X' | '^' | '_') => {
                     let _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
+                    skip_string_control_sequence(&mut chars);
                 }
                 Some(_) => {
                     let _ = chars.next();
@@ -228,12 +244,30 @@ pub(crate) fn sanitize_trap_field(raw: &str) -> String {
             }
             continue;
         }
-        if ch.is_control() || is_bidi_or_invisible(ch) {
+        if ch == '\u{009B}' {
+            skip_csi_sequence(&mut chars);
+            continue;
+        }
+        if matches!(
+            ch,
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}'
+        ) {
+            skip_string_control_sequence(&mut chars);
+            continue;
+        }
+        if ch == '\r' || (ch.is_control() && ch != '\n' && ch != '\t') || is_bidi_or_invisible(ch) {
             continue;
         }
         out.push(ch);
     }
     out
+}
+
+pub(crate) fn sanitize_trap_field(raw: &str) -> String {
+    strip_terminal_escapes(raw)
+        .chars()
+        .filter(|&ch| ch != '\n' && ch != '\t')
+        .collect()
 }
 
 fn parse_yaml_hex4(bytes: &[u8], pos: &mut usize) -> Result<u16, String> {
