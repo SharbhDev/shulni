@@ -331,6 +331,61 @@ fn is_ident_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_'
 }
 
+fn is_invisible_or_control(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+fn is_safe_resolve_str(s: &str, max_bytes: usize) -> bool {
+    !s.is_empty() && s.len() <= max_bytes && !s.chars().any(is_invisible_or_control)
+}
+
+fn path_has_pkg_component(path: &Path, pkg: &str) -> bool {
+    use std::path::Component;
+
+    if pkg.is_empty() || !pkg.chars().all(is_ident_char) {
+        return false;
+    }
+    let hyphen = pkg.replace('_', "-");
+    let under = pkg.replace('-', "_");
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    parent.components().any(|comp| {
+        let Component::Normal(seg) = comp else {
+            return false;
+        };
+        let Some(name) = seg.to_str() else {
+            return false;
+        };
+        name == hyphen
+            || name == under
+            || name
+                .strip_prefix(&hyphen)
+                .is_some_and(|rest| rest.starts_with('-') || rest.starts_with('@'))
+            || name.strip_prefix(&under).is_some_and(|rest| {
+                rest.starts_with('_') || rest.starts_with('-') || rest.starts_with('@')
+            })
+    })
+}
+
 fn format_ty(ty: &Ty) -> String {
     match ty {
         Ty::Named(n) => n.clone(),
@@ -1578,7 +1633,7 @@ pub fn resolve_completion_item_in_scope_json(item: &Json, scope: WorkspaceScope<
     let Some(label) = map
         .get("label")
         .and_then(Json::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= MAX_COMPLETION_RESOLVE_LABEL_BYTES)
+        .filter(|s| is_safe_resolve_str(s, MAX_COMPLETION_RESOLVE_LABEL_BYTES))
         .map(str::to_owned)
     else {
         return Json::Object(map);
@@ -1587,7 +1642,8 @@ pub fn resolve_completion_item_in_scope_json(item: &Json, scope: WorkspaceScope<
     let origin_uri = map
         .get("data")
         .and_then(|d| d.get("uri"))
-        .and_then(Json::as_str);
+        .and_then(Json::as_str)
+        .filter(|s| is_safe_resolve_str(s, MAX_RESOLVE_URI_BYTES));
 
     let mut md: Option<String> = None;
     if let Some(uri) = origin_uri
@@ -2379,13 +2435,13 @@ pub fn resolve_inlay_hint_in_scope_json(hint: &Json, scope: WorkspaceScope<'_>) 
         .get("data")
         .and_then(|d| d.get("uri"))
         .and_then(Json::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= MAX_RESOLVE_URI_BYTES)
+        .filter(|s| is_safe_resolve_str(s, MAX_RESOLVE_URI_BYTES))
         .map(str::to_owned);
     let name = map
         .get("data")
         .and_then(|d| d.get("name"))
         .and_then(Json::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= MAX_RESOLVE_IDENTIFIER_BYTES)
+        .filter(|s| is_safe_resolve_str(s, MAX_RESOLVE_IDENTIFIER_BYTES))
         .map(str::to_owned);
     let (Some(uri), Some(name)) = (uri, name) else {
         return Json::Object(map);
@@ -2440,21 +2496,9 @@ fn find_decl_in_scope(
                 && u.path.len() >= 2
                 && let Some(item_name) = u.path.last()
             {
-                let mod_stem = format!("{}.sn", u.path[u.path.len() - 2]);
-                let pkg_hint = if u.path.len() >= 3 {
-                    Some(u.path[u.path.len() - 3].replace('_', "-"))
-                } else {
-                    None
-                };
                 for (path, text) in &sources {
-                    if path.file_name().and_then(|n| n.to_str()) != Some(mod_stem.as_str()) {
+                    if !path_matches_use_hint(path, u) {
                         continue;
-                    }
-                    if let Some(hint) = &pkg_hint {
-                        let raw = path.display().to_string();
-                        if !raw.contains(hint) && !raw.contains(&hint.replace('-', "_")) {
-                            continue;
-                        }
                     }
                     if let Ok(other_ast) = frontend::parse_module(&path.display().to_string(), text)
                         && let Some(span) = find_local_decl_span(&other_ast, item_name)
@@ -3454,12 +3498,8 @@ fn path_matches_use_hint(path: &Path, u: &frontend::UseDecl) -> bool {
     if path.file_name().and_then(|n| n.to_str()) != Some(mod_stem.as_str()) {
         return false;
     }
-    if u.path.len() >= 3 {
-        let hint = u.path[u.path.len() - 3].replace('_', "-");
-        let raw = path.display().to_string();
-        if !raw.contains(&hint) && !raw.contains(&hint.replace('-', "_")) {
-            return false;
-        }
+    if u.path.len() >= 3 && !path_has_pkg_component(path, &u.path[u.path.len() - 3]) {
+        return false;
     }
     true
 }
@@ -5126,19 +5166,19 @@ pub fn document_links_in_scope_json(doc: &DocumentState, scope: WorkspaceScope<'
 }
 
 fn path_matches_module_segments(path: &Path, segs: &[&str]) -> bool {
-    if segs.len() < 2 || segs.iter().any(|s| s.is_empty()) {
+    if segs.len() < 2
+        || segs
+            .iter()
+            .any(|s| s.is_empty() || !s.chars().all(is_ident_char))
+    {
         return false;
     }
     let mod_stem = format!("{}.sn", segs[segs.len() - 2]);
     if path.file_name().and_then(|n| n.to_str()) != Some(mod_stem.as_str()) {
         return false;
     }
-    if segs.len() >= 3 {
-        let hint = segs[segs.len() - 3].replace('_', "-");
-        let raw = path.display().to_string();
-        if !raw.contains(&hint) && !raw.contains(&hint.replace('-', "_")) {
-            return false;
-        }
+    if segs.len() >= 3 && !path_has_pkg_component(path, segs[segs.len() - 3]) {
+        return false;
     }
     true
 }
@@ -5152,13 +5192,13 @@ pub fn resolve_document_link_in_scope_json(link: &Json, scope: WorkspaceScope<'_
         .get("data")
         .and_then(|d| d.get("uri"))
         .and_then(Json::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= MAX_RESOLVE_URI_BYTES)
+        .filter(|s| is_safe_resolve_str(s, MAX_RESOLVE_URI_BYTES))
         .map(str::to_owned);
     let module = map
         .get("data")
         .and_then(|d| d.get("module"))
         .and_then(Json::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= MAX_RESOLVE_IDENTIFIER_BYTES)
+        .filter(|s| is_safe_resolve_str(s, MAX_RESOLVE_IDENTIFIER_BYTES))
         .map(str::to_owned);
     let (Some(uri), Some(module)) = (uri, module) else {
         return Json::Object(map);
@@ -5445,13 +5485,13 @@ pub fn resolve_code_lens_in_scope_json(lens: &Json, scope: WorkspaceScope<'_>) -
         .get("data")
         .and_then(|d| d.get("uri"))
         .and_then(Json::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= MAX_RESOLVE_URI_BYTES)
+        .filter(|s| is_safe_resolve_str(s, MAX_RESOLVE_URI_BYTES))
         .map(str::to_owned);
     let name = map
         .get("data")
         .and_then(|d| d.get("name"))
         .and_then(Json::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= MAX_RESOLVE_IDENTIFIER_BYTES)
+        .filter(|s| is_safe_resolve_str(s, MAX_RESOLVE_IDENTIFIER_BYTES))
         .map(str::to_owned);
     let kind = map
         .get("data")
@@ -6475,5 +6515,72 @@ mod analysis_hardening_tests {
         let arr = edits.as_array().unwrap_or(&[]);
         assert_eq!(arr.len(), 1);
         assert_eq!(arr[0].get("newText").and_then(Json::as_str), Some("    "));
+    }
+
+    #[test]
+    fn pkg_component_matching_rejects_unrelated_substrings_and_resolve_blocks_bad_payloads() {
+        assert!(path_matches_module_segments(
+            Path::new("/ws/depot/dep-math/src/lib.sn"),
+            &["dep_math", "lib", "twice"]
+        ));
+        assert!(path_matches_module_segments(
+            Path::new("/ws/depot/dep-math-0.1.0/src/lib.sn"),
+            &["dep_math", "lib", "twice"]
+        ));
+        assert!(!path_matches_module_segments(
+            Path::new("/home/alice/other_pkg/src/util.sn"),
+            &["a", "util", "helper"]
+        ));
+        assert!(!path_matches_module_segments(
+            Path::new("/ws/src/util.sn"),
+            &["../etc", "util", "helper"]
+        ));
+
+        let uri = "file:///tmp/resolve_ok.sn".to_owned();
+        let doc = analyze_document(
+            &uri,
+            1,
+            "pub fn helper() -> U32 ! {} { 1 }\n".to_owned(),
+            TargetProfile::HostOsSlab,
+        );
+        let mut open_docs = BTreeMap::new();
+        open_docs.insert(uri.clone(), doc);
+        let scope = WorkspaceScope {
+            open_docs: &open_docs,
+            workspace_root: None,
+            workspace_folders: &[],
+            depot_dir: None,
+            position_encoding: PositionEncoding::Utf16,
+        };
+
+        let bad_link = Json::obj([(
+            "data",
+            Json::obj([
+                ("uri", Json::s(&uri)),
+                ("module", Json::s("../etc::resolve_ok::helper")),
+            ]),
+        )]);
+        assert!(
+            resolve_document_link_in_scope_json(&bad_link, scope)
+                .get("target")
+                .is_none()
+        );
+
+        let bad_hint = Json::obj([(
+            "data",
+            Json::obj([("uri", Json::s(&uri)), ("name", Json::s("helper\u{202E}"))]),
+        )]);
+        assert!(
+            resolve_inlay_hint_in_scope_json(&bad_hint, scope)
+                .get("tooltip")
+                .is_none()
+        );
+
+        let bad_comp = Json::obj([("label", Json::s("helper\u{E0001}"))]);
+        assert!(
+            resolve_completion_item_in_scope_json(&bad_comp, scope)
+                .get("documentation")
+                .is_none()
+        );
     }
 }
