@@ -1,13 +1,15 @@
 //! `sn-lsp` stdio binary entry point.
 
-use sn_lsp::LspServer;
-use srx_sn::ir::TargetProfile;
+use sn_lsp::worker_client::WorkerClientConfig;
+use sn_lsp::{LspProfile, LspServer, profile};
 use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn print_usage() {
-    println!("Usage: sn-lsp [--profile <host|rp2350>] [--depot <dir>] [--version] [--help]");
+    println!(
+        "Usage: sn-lsp [--profile <host|rp2350>] [--depot <dir>] [--worker] [--version] [--help]"
+    );
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -15,19 +17,10 @@ enum LspCommand {
     Version,
     Help,
     Serve {
-        profile: TargetProfile,
+        profile: LspProfile,
         depot_dir: Option<PathBuf>,
+        use_worker: bool,
     },
-}
-
-fn parse_profile(raw: &str) -> Result<TargetProfile, String> {
-    match raw {
-        "host" | "HostOsSlab" => Ok(TargetProfile::HostOsSlab),
-        "rp2350" | "mcu" | "McuStaticVault" | "McuRp2350" => Ok(TargetProfile::McuStaticVault),
-        other => Err(format!(
-            "Unknown profile '{other}'. Expected 'host' or 'rp2350'."
-        )),
-    }
 }
 
 const MAX_CLI_ARGS: usize = 64;
@@ -79,7 +72,7 @@ fn sanitize_terminal_text(raw: &str) -> String {
         scan_end -= 1;
     }
     let mut truncated = raw.len() > scan_end;
-    let scrubbed = srx_sn::inspect::scrub_secret_text(&raw[..scan_end]);
+    let scrubbed = sn_lsp::scrub::scrub_secret_text(&raw[..scan_end]);
     let mut out = String::with_capacity(scrubbed.len().min(MAX_STDERR_SANITIZE_BYTES));
     let mut chars = scrubbed.chars().peekable();
     while let Some(c) = chars.next() {
@@ -148,10 +141,12 @@ fn parse_cli_args(args: &[String]) -> Result<LspCommand, String> {
     if args.len() > MAX_CLI_ARGS {
         return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
     }
-    let mut profile = TargetProfile::HostOsSlab;
+    let mut profile_val = LspProfile::HostOsSlab;
     let mut depot_dir: Option<PathBuf> = None;
+    let mut use_worker = std::env::var("SRX_LSP_WORKER").ok().as_deref() == Some("1");
     let mut seen_profile = false;
     let mut seen_depot = false;
+    let mut seen_worker = false;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -167,6 +162,13 @@ fn parse_cli_args(args: &[String]) -> Result<LspCommand, String> {
                 }
                 return Ok(LspCommand::Help);
             }
+            "--worker" => {
+                if seen_worker {
+                    return Err("Duplicate --worker flag.".to_owned());
+                }
+                seen_worker = true;
+                use_worker = true;
+            }
             "--profile" => {
                 if seen_profile {
                     return Err("Duplicate --profile flag.".to_owned());
@@ -176,7 +178,7 @@ fn parse_cli_args(args: &[String]) -> Result<LspCommand, String> {
                 let Some(val) = args.get(i) else {
                     return Err("--profile requires 'host' or 'rp2350'.".to_owned());
                 };
-                profile = parse_profile(val)?;
+                profile_val = profile::parse_profile(val)?;
             }
             other if other.starts_with("--profile=") => {
                 if seen_profile {
@@ -186,7 +188,7 @@ fn parse_cli_args(args: &[String]) -> Result<LspCommand, String> {
                 let Some(val) = other.strip_prefix("--profile=") else {
                     return Err("--profile= requires 'host' or 'rp2350'.".to_owned());
                 };
-                profile = parse_profile(val)?;
+                profile_val = profile::parse_profile(val)?;
             }
             "--depot" => {
                 if seen_depot {
@@ -215,7 +217,11 @@ fn parse_cli_args(args: &[String]) -> Result<LspCommand, String> {
         }
         i += 1;
     }
-    Ok(LspCommand::Serve { profile, depot_dir })
+    Ok(LspCommand::Serve {
+        profile: profile_val,
+        depot_dir,
+        use_worker,
+    })
 }
 
 fn run() -> Result<u8, String> {
@@ -238,16 +244,24 @@ fn run() -> Result<u8, String> {
             print_usage();
             Ok(0)
         }
-        LspCommand::Serve { profile, depot_dir } => {
+        LspCommand::Serve {
+            profile,
+            depot_dir,
+            use_worker,
+        } => {
             let stdin = io::stdin();
             let stdout = io::stdout();
-            let mut server = LspServer::with_depot(profile, depot_dir);
+            let mut server = if use_worker {
+                LspServer::with_worker(profile, depot_dir, WorkerClientConfig::default())
+            } else {
+                LspServer::with_depot(profile, depot_dir)
+            };
             server.run_stdio(&mut stdin.lock(), &mut stdout.lock())
         }
     }
 }
 
-/// Worker thread stack matching `srx_sn::frontend::MAX_TREE_DEPTH` (512) and
+/// Worker thread stack matching `srx-sn`'s `MAX_TREE_DEPTH` (512) and
 /// `crates/srx-sn/src/main.rs` so deep valid `.sn` ASTs do not overflow the default main stack.
 const MAIN_STACK_BYTES: usize = 64 * 1024 * 1024;
 
@@ -288,17 +302,28 @@ mod tests {
         assert_eq!(
             parse_cli_args(&args(&["--depot=--depot=dir"])),
             Ok(LspCommand::Serve {
-                profile: TargetProfile::HostOsSlab,
+                profile: LspProfile::HostOsSlab,
                 depot_dir: Some(PathBuf::from("--depot=dir")),
+                use_worker: false,
             })
         );
         assert_eq!(
             parse_cli_args(&args(&["--profile=rp2350", "--depot", "/tmp/depot"])),
             Ok(LspCommand::Serve {
-                profile: TargetProfile::McuStaticVault,
+                profile: LspProfile::McuStaticVault,
                 depot_dir: Some(PathBuf::from("/tmp/depot")),
+                use_worker: false,
             })
         );
+        assert_eq!(
+            parse_cli_args(&args(&["--worker", "--profile=host"])),
+            Ok(LspCommand::Serve {
+                profile: LspProfile::HostOsSlab,
+                depot_dir: None,
+                use_worker: true,
+            })
+        );
+        assert!(parse_cli_args(&args(&["--worker", "--worker"])).is_err());
     }
 
     #[test]

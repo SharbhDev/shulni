@@ -1,9 +1,8 @@
 //! Workspace-wide `sn.toml` discovery, path-dependency traversal, and source merging.
 
 use crate::analysis::DocumentState;
+use crate::manifest_local::{self, DepotIndex};
 use crate::text_pos::PositionEncoding;
-use srx_sn::depot::{self, DepotIndex};
-use srx_sn::pkg;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Read as _;
@@ -192,7 +191,7 @@ pub fn collect_package_files_with_depot(
     manifest_path: &Path,
     depot_dir: Option<&Path>,
 ) -> Vec<PathBuf> {
-    let loaded_depot = depot_dir.map(|dir| (dir, depot::load_depot_index(dir).ok()));
+    let loaded_depot = depot_dir.map(|dir| (dir, manifest_local::load_depot_index(dir).ok()));
     let depot_ref = loaded_depot.as_ref().map(|(dir, idx)| (*dir, idx.as_ref()));
     let mut visited_manifests = BTreeSet::new();
     let mut files = BTreeSet::new();
@@ -226,7 +225,7 @@ fn collect_pkg_recursive(
     else {
         return;
     };
-    let Ok(manifest) = pkg::parse_manifest(&manifest_text) else {
+    let Ok(manifest) = manifest_local::parse_manifest(&manifest_text) else {
         return;
     };
     for (dep_name, dep) in &manifest.dependencies {

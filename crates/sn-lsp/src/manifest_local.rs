@@ -1,0 +1,528 @@
+//! Local `sn.toml` manifest and `sn.depot.yaml` index parsers decoupled from `srx-sn` (`ADR-0009`).
+
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Read as _;
+use std::path::Path;
+
+const DEPOT_INDEX_FILE: &str = "sn.depot.yaml";
+const MAX_DEPOT_FILE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Local path dependency entry declared in `sn.toml` `[dependencies]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalDepSpec {
+    pub path: String,
+}
+
+/// Minimal `sn.toml` manifest fields required by `sn-lsp` workspace discovery.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalManifest {
+    pub name: String,
+    pub entry: String,
+    pub dependencies: BTreeMap<String, LocalDepSpec>,
+}
+
+/// One pinned package entry parsed from `sn.depot.yaml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DepotPkgEntry {
+    pub name: String,
+    pub version: String,
+    pub dir_name: String,
+    pub sha256: String,
+    pub mcu_ready: bool,
+}
+
+/// Verified offline package index parsed from `sn.depot.yaml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DepotIndex {
+    pub schema_version: u32,
+    pub root_name: String,
+    pub root_version: String,
+    pub packages: BTreeMap<String, DepotPkgEntry>,
+}
+
+fn unquote_toml_value(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        if inner.contains('"') {
+            return Err(format!("Malformed quoted TOML string '{trimmed}'."));
+        }
+        return Ok(inner.to_owned());
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+    {
+        if inner.contains('\'') {
+            return Err(format!("Malformed quoted TOML string '{trimmed}'."));
+        }
+        return Ok(inner.to_owned());
+    }
+    Err(format!("Expected quoted TOML string, found '{trimmed}'."))
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '#' => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+/// Parses `[package].name`, optional `[package].entry`, and `[dependencies]` from `sn.toml`.
+pub fn parse_manifest(raw: &str) -> Result<LocalManifest, String> {
+    let mut section = String::new();
+    let mut name = String::new();
+    let mut entry = "src/lib.sn".to_owned();
+    let mut dependencies = BTreeMap::new();
+
+    for (idx, line) in raw.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = strip_toml_comment(line).trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(sec) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            section = sec.trim().to_owned();
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            return Err(format!("Malformed sn.toml line {line_no}: '{trimmed}'."));
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match section.as_str() {
+            "package" => match key {
+                "name" => name = unquote_toml_value(val)?,
+                "entry" => entry = unquote_toml_value(val)?,
+                _ => {}
+            },
+            "dependencies" => {
+                let dep_path =
+                    if let Some(inner) = val.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                        let mut found_path: Option<String> = None;
+                        for part in inner.split(',') {
+                            let p = part.trim();
+                            if p.is_empty() {
+                                continue;
+                            }
+                            let Some((pk, pv)) = p.split_once('=') else {
+                                return Err(format!(
+                                    "Malformed dependency table for '{key}' at line {line_no}."
+                                ));
+                            };
+                            if pk.trim() == "path" {
+                                found_path = Some(unquote_toml_value(pv)?);
+                            }
+                        }
+                        found_path.unwrap_or_default()
+                    } else {
+                        unquote_toml_value(val)?
+                    };
+                if dependencies.contains_key(key) {
+                    return Err(format!("Duplicate dependency '{key}' at line {line_no}."));
+                }
+                dependencies.insert(key.to_owned(), LocalDepSpec { path: dep_path });
+            }
+            _ => {}
+        }
+    }
+    if name.is_empty() {
+        return Err("sn.toml missing [package].name.".to_owned());
+    }
+    Ok(LocalManifest {
+        name,
+        entry,
+        dependencies,
+    })
+}
+
+fn unquote_depot_yaml(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return inner.to_owned();
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+    {
+        return inner.to_owned();
+    }
+    trimmed.to_owned()
+}
+
+fn is_valid_pinned_sha256(hex: &str) -> bool {
+    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn finalize_depot_entry(
+    packages: &mut BTreeMap<String, DepotPkgEntry>,
+    entry: DepotPkgEntry,
+) -> Result<(), String> {
+    if entry.name.is_empty() {
+        return Err("sn.depot.yaml package entry missing name.".to_owned());
+    }
+    if entry.dir_name.is_empty() {
+        return Err(format!(
+            "sn.depot.yaml package '{}' missing dir_name.",
+            entry.name
+        ));
+    }
+    if !is_valid_pinned_sha256(&entry.sha256) {
+        return Err(format!(
+            "sn.depot.yaml package '{}' has invalid sha256 '{}'.",
+            entry.name, entry.sha256
+        ));
+    }
+    if packages.contains_key(&entry.name) {
+        return Err(format!(
+            "Duplicate package '{}' in sn.depot.yaml.",
+            entry.name
+        ));
+    }
+    packages.insert(entry.name.clone(), entry);
+    Ok(())
+}
+
+/// Parses and validates `sn.depot.yaml` schema v1.
+pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
+    let mut schema_version = 0u32;
+    let mut seen_schema = false;
+    let mut root_name = String::new();
+    let mut seen_root_name = false;
+    let mut root_version = String::new();
+    let mut seen_root_version = false;
+    let mut packages = BTreeMap::new();
+    let mut cur: Option<DepotPkgEntry> = None;
+    let mut seen_version = false;
+    let mut seen_dir_name = false;
+    let mut seen_sha256 = false;
+    let mut seen_mcu_ready = false;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "packages:" {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("schema_version:")
+            && cur.is_none()
+        {
+            if seen_schema {
+                return Err("Duplicate schema_version in sn.depot.yaml.".to_owned());
+            }
+            seen_schema = true;
+            schema_version = rest
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| format!("Invalid schema_version '{rest}'."))?;
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("root_name:")
+            && cur.is_none()
+        {
+            if seen_root_name {
+                return Err("Duplicate root_name in sn.depot.yaml.".to_owned());
+            }
+            seen_root_name = true;
+            root_name = unquote_depot_yaml(rest);
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("root_version:")
+            && cur.is_none()
+        {
+            if seen_root_version {
+                return Err("Duplicate root_version in sn.depot.yaml.".to_owned());
+            }
+            seen_root_version = true;
+            root_version = unquote_depot_yaml(rest);
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("- name:") {
+            if let Some(prev) = cur.take() {
+                finalize_depot_entry(&mut packages, prev)?;
+            }
+            seen_version = false;
+            seen_dir_name = false;
+            seen_sha256 = false;
+            seen_mcu_ready = false;
+            cur = Some(DepotPkgEntry {
+                name: unquote_depot_yaml(rest),
+                version: String::new(),
+                dir_name: String::new(),
+                sha256: String::new(),
+                mcu_ready: false,
+            });
+            continue;
+        }
+        if let Some(entry) = cur.as_mut() {
+            if let Some(rest) = trimmed.strip_prefix("version:") {
+                if seen_version {
+                    return Err(format!(
+                        "Duplicate version field for package '{}'.",
+                        entry.name
+                    ));
+                }
+                seen_version = true;
+                entry.version = unquote_depot_yaml(rest);
+            } else if let Some(rest) = trimmed.strip_prefix("dir_name:") {
+                if seen_dir_name {
+                    return Err(format!(
+                        "Duplicate dir_name field for package '{}'.",
+                        entry.name
+                    ));
+                }
+                seen_dir_name = true;
+                entry.dir_name = unquote_depot_yaml(rest);
+            } else if let Some(rest) = trimmed.strip_prefix("sha256:") {
+                if seen_sha256 {
+                    return Err(format!(
+                        "Duplicate sha256 field for package '{}'.",
+                        entry.name
+                    ));
+                }
+                seen_sha256 = true;
+                entry.sha256 = unquote_depot_yaml(rest);
+            } else if let Some(rest) = trimmed.strip_prefix("mcu_ready:") {
+                if seen_mcu_ready {
+                    return Err(format!(
+                        "Duplicate mcu_ready field for package '{}'.",
+                        entry.name
+                    ));
+                }
+                seen_mcu_ready = true;
+                entry.mcu_ready = match rest.trim() {
+                    "true" => true,
+                    "false" => false,
+                    other => return Err(format!("Invalid mcu_ready boolean '{other}'.")),
+                };
+            } else {
+                return Err(format!("Unexpected sn.depot.yaml line: '{trimmed}'."));
+            }
+        } else {
+            return Err(format!("Unexpected sn.depot.yaml line: '{trimmed}'."));
+        }
+    }
+    if let Some(prev) = cur.take() {
+        finalize_depot_entry(&mut packages, prev)?;
+    }
+    if schema_version != 1 {
+        return Err(format!(
+            "Unsupported sn.depot.yaml schema_version {schema_version}."
+        ));
+    }
+    if packages.is_empty() {
+        return Err("sn.depot.yaml contains zero packages.".to_owned());
+    }
+    Ok(DepotIndex {
+        schema_version,
+        root_name,
+        root_version,
+        packages,
+    })
+}
+
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        for ancestor in parent.ancestors() {
+            if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+                continue;
+            }
+            match fs::symlink_metadata(ancestor) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                        return Err(format!(
+                            "Refusing to traverse symlink or non-directory ancestor '{}'.",
+                            ancestor.display()
+                        ));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    return Err(format!(
+                        "Failed inspecting ancestor '{}': {err}",
+                        ancestor.display()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    check_safe_ancestors_nofollow(path)?;
+    let pre = fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+        return Err(format!(
+            "Refusing to read symlink or non-regular file '{}'.",
+            path.display()
+        ));
+    }
+    if pre.len() > max_bytes as u64 {
+        return Err(format!(
+            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
+            path.display(),
+            pre.len()
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Failed opening '{}': {e}", path.display()))?;
+    let post = file
+        .metadata()
+        .map_err(|e| format!("Failed stating '{}': {e}", path.display()))?;
+    if !post.file_type().is_file() {
+        return Err(format!(
+            "Opened descriptor '{}' is not a regular file.",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if pre.dev() != post.dev() || pre.ino() != post.ino() {
+            return Err(format!(
+                "File '{}' changed identity while opening.",
+                path.display()
+            ));
+        }
+    }
+    if post.len() > max_bytes as u64 {
+        return Err(format!(
+            "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
+            path.display(),
+            post.len()
+        ));
+    }
+    let cap = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::with_capacity((post.len() as usize).min(max_bytes));
+    file.take(cap)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
+    if buf.len() > max_bytes {
+        return Err(format!(
+            "File '{}' grew past {max_bytes} byte cap.",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
+
+/// Loads and validates `<depot_dir>/sn.depot.yaml` with symlink and size caps.
+pub fn load_depot_index(depot_dir: &Path) -> Result<DepotIndex, String> {
+    check_safe_ancestors_nofollow(depot_dir)?;
+    let dir_meta = fs::symlink_metadata(depot_dir)
+        .map_err(|e| format!("Failed inspecting '{}': {e}", depot_dir.display()))?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Err(format!(
+            "Refusing to load symlink or non-directory depot '{}'.",
+            depot_dir.display()
+        ));
+    }
+    let depot_path = depot_dir.join(DEPOT_INDEX_FILE);
+    let raw_bytes = read_regular_file_capped(&depot_path, MAX_DEPOT_FILE_BYTES)?;
+    let raw = String::from_utf8(raw_bytes)
+        .map_err(|e| format!("Invalid UTF-8 in '{}': {e}", depot_path.display()))?;
+    parse_depot_index(&raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{load_depot_index, parse_depot_index, parse_manifest};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn parses_manifest_and_rejects_malformed_or_missing_name() {
+        let ok = "[package]\nname = \"demo\" # comment\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n[dependencies]\nsn_base = { path = \"../sn-base\" }\n";
+        let m = parse_manifest(ok);
+        assert!(m.is_ok());
+        if let Ok(m) = m {
+            assert_eq!(m.name, "demo");
+            assert_eq!(m.entry, "src/main.sn");
+            assert_eq!(
+                m.dependencies.get("sn_base").map(|d| d.path.as_str()),
+                Some("../sn-base")
+            );
+        }
+        assert!(parse_manifest("[package]\nversion = \"0.1.0\"\n").is_err());
+        assert!(parse_manifest("[package]\nname = \"demo\"\n[dependencies]\na = { path = \"x\" }\na = { path = \"y\" }\n").is_err());
+    }
+
+    #[test]
+    fn parses_depot_index_and_rejects_bad_schema_or_symlinks() {
+        let sha = "a".repeat(64);
+        let ok = format!(
+            "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        let idx = parse_depot_index(&ok);
+        assert!(idx.is_ok());
+        if let Ok(idx) = idx {
+            assert_eq!(idx.schema_version, 1);
+            assert!(idx.packages.get("dep").is_some_and(|p| p.mcu_ready));
+        }
+        assert!(parse_depot_index(&ok.replace("schema_version: 1", "schema_version: 2")).is_err());
+        assert!(parse_depot_index(&ok.replace(&sha, "not-hex")).is_err());
+        assert!(parse_depot_index(&format!("{ok}    version: \"0.2.0\"\n")).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let dir = std::env::temp_dir()
+                .join(format!("sn-lsp-depot-sym-{}-{nanos}", std::process::id()));
+            let _ = fs::create_dir_all(&dir);
+            let real = dir.join("real.yaml");
+            let _ = fs::write(&real, &ok);
+            let _ = symlink(&real, dir.join("sn.depot.yaml"));
+            assert!(load_depot_index(&dir).is_err());
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+}

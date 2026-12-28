@@ -2,13 +2,19 @@
 //! for Shulni (`.sn`) backed directly by `srx-sn`.
 
 pub mod analysis;
+pub mod guide_local;
 pub mod json;
+pub mod manifest_local;
+pub mod profile;
+pub mod scrub;
 pub mod server;
+pub mod sha256;
 pub mod text_pos;
 pub mod transport;
 pub mod worker_client;
 pub mod workspace;
 
+pub use profile::LspProfile;
 pub use server::LspServer;
 
 #[cfg(unix)]

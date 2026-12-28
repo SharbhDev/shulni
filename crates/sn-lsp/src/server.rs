@@ -2,10 +2,12 @@
 
 use crate::analysis::{self, DocumentState};
 use crate::json::{self, Json};
+use crate::profile::LspProfile;
+use crate::sha256;
 use crate::text_pos::PositionEncoding;
 use crate::transport;
+use crate::worker_client::{WorkerClientConfig, WorkerSupervisor};
 use crate::workspace::{self, WorkspaceScope};
-use srx_sn::ir::TargetProfile;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -115,7 +117,8 @@ pub struct LspServer {
     workspace_root: Option<PathBuf>,
     workspace_folders: Vec<PathBuf>,
     depot_dir: Option<PathBuf>,
-    profile: TargetProfile,
+    profile: LspProfile,
+    worker: Option<WorkerSupervisor>,
     position_encoding: PositionEncoding,
     analysis_runs: u64,
     watched_generation: u64,
@@ -126,31 +129,71 @@ pub struct LspServer {
 
 impl Default for LspServer {
     fn default() -> Self {
-        Self::new(TargetProfile::HostOsSlab)
+        Self::new(LspProfile::HostOsSlab)
     }
 }
 
 impl LspServer {
     /// Creates a new LSP server configured with `profile`.
-    pub fn new(profile: TargetProfile) -> Self {
+    pub fn new(profile: impl Into<LspProfile>) -> Self {
         Self::with_depot(profile, None)
     }
 
     /// Creates a new LSP server configured with `profile` and an optional offline `depot_dir`.
-    pub fn with_depot(profile: TargetProfile, depot_dir: Option<PathBuf>) -> Self {
+    pub fn with_depot(profile: impl Into<LspProfile>, depot_dir: Option<PathBuf>) -> Self {
         Self {
             docs: BTreeMap::new(),
             semantic_token_cache: BTreeMap::new(),
             workspace_root: None,
             workspace_folders: Vec::new(),
             depot_dir,
-            profile,
+            profile: profile.into(),
+            worker: None,
             position_encoding: PositionEncoding::default(),
             analysis_runs: 0,
             watched_generation: 0,
             initialized: false,
             shutdown_requested: false,
             exit_code: None,
+        }
+    }
+
+    /// Creates a new LSP server backed by a supervised `srx-sn worker --stdio` subprocess.
+    pub fn with_worker(
+        profile: impl Into<LspProfile>,
+        depot_dir: Option<PathBuf>,
+        mut worker_config: WorkerClientConfig,
+    ) -> Self {
+        let prof = profile.into();
+        if worker_config.profile.is_empty() || worker_config.profile == "host" {
+            worker_config.profile = prof.as_cli_flag().to_owned();
+        }
+        if worker_config.depot_dir.is_none() {
+            worker_config.depot_dir.clone_from(&depot_dir);
+        }
+        let mut server = Self::with_depot(prof, depot_dir);
+        server.worker = Some(WorkerSupervisor::new(worker_config));
+        server
+    }
+
+    /// Returns `true` when the attached worker exhausted its restart budget.
+    pub fn worker_is_degraded(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(WorkerSupervisor::is_degraded)
+    }
+
+    /// Returns the restart count of the attached worker subprocess, or `0` when disabled.
+    pub fn worker_restart_count(&self) -> u32 {
+        self.worker
+            .as_ref()
+            .map_or(0, WorkerSupervisor::restart_count)
+    }
+
+    /// Forcefully stops the attached worker subprocess (for tests and graceful teardown).
+    pub fn terminate_worker(&mut self) {
+        if let Some(ref mut worker) = self.worker {
+            worker.terminate_child();
         }
     }
 
@@ -180,7 +223,7 @@ impl LspServer {
             material.push_str(&other_doc.content_hash);
             material.push('\n');
         }
-        srx_sn::sha256::sha256_hex(material.as_bytes())
+        sha256::sha256_hex(material.as_bytes())
     }
 
     /// Returns the number of full document analysis executions performed in this session.
@@ -205,7 +248,7 @@ impl LspServer {
             doc.content_hash,
             self.position_encoding.as_str()
         );
-        srx_sn::sha256::sha256_hex(material.as_bytes())
+        sha256::sha256_hex(material.as_bytes())
     }
 
     fn workspace_scope(&self) -> WorkspaceScope<'_> {
@@ -338,8 +381,8 @@ impl LspServer {
         out
     }
 
-    /// Returns the active [`TargetProfile`].
-    pub const fn profile(&self) -> TargetProfile {
+    /// Returns the active [`LspProfile`].
+    pub const fn profile(&self) -> LspProfile {
         self.profile
     }
 
@@ -416,9 +459,9 @@ impl LspServer {
                 {
                     self.profile = match prof_str {
                         "rp2350" | "mcu" | "McuStaticVault" | "McuRp2350" => {
-                            TargetProfile::McuStaticVault
+                            LspProfile::McuStaticVault
                         }
-                        _ => TargetProfile::HostOsSlab,
+                        _ => LspProfile::HostOsSlab,
                     };
                 }
                 if let Some(depot_str) = params
@@ -686,11 +729,9 @@ impl LspServer {
                 let overlays = self.open_overlays();
                 let state = self.analyze_with_overlays(uri, version, text.to_owned(), &overlays);
                 let changed_path = PathBuf::from(&state.path);
-                let mut out = vec![publish_diagnostics(
-                    uri,
-                    Some(version),
-                    analysis::diagnostics_json(&state),
-                )];
+                let worker_diags = self.sync_worker_overlay(&state.path, version, text);
+                let diags = worker_diags.unwrap_or_else(|| analysis::diagnostics_json(&state));
+                let mut out = vec![publish_diagnostics(uri, Some(version), diags)];
                 self.docs.insert(uri.to_owned(), state);
                 if let Some(manifest) = workspace::find_package_manifest(&changed_path) {
                     out.extend(self.refresh_sibling_package_docs(uri, &changed_path, &manifest));
@@ -757,25 +798,25 @@ impl LspServer {
                     }
                     current_text = next_text;
                 }
-                let new_hash = srx_sn::sha256::sha256_hex(current_text.as_bytes());
+                let new_hash = sha256::sha256_hex(current_text.as_bytes());
+                let is_degraded = self.worker_is_degraded();
                 if let Some(existing) = self.docs.get_mut(uri)
                     && existing.content_hash == new_hash
                 {
                     existing.version = version;
-                    return vec![publish_diagnostics(
-                        uri,
-                        Some(version),
-                        analysis::diagnostics_json(existing),
-                    )];
+                    let diags = if is_degraded {
+                        degraded_lsp_diagnostics()
+                    } else {
+                        analysis::diagnostics_json(existing)
+                    };
+                    return vec![publish_diagnostics(uri, Some(version), diags)];
                 }
                 let overlays = self.open_overlays();
                 let state = self.analyze_with_overlays(uri, version, current_text, &overlays);
                 let changed_path = PathBuf::from(&state.path);
-                let mut out = vec![publish_diagnostics(
-                    uri,
-                    Some(version),
-                    analysis::diagnostics_json(&state),
-                )];
+                let worker_diags = self.sync_worker_overlay(&state.path, version, &state.text);
+                let diags = worker_diags.unwrap_or_else(|| analysis::diagnostics_json(&state));
+                let mut out = vec![publish_diagnostics(uri, Some(version), diags)];
                 self.docs.insert(uri.to_owned(), state);
                 if let Some(manifest) = workspace::find_package_manifest(&changed_path) {
                     out.extend(self.refresh_sibling_package_docs(uri, &changed_path, &manifest));
@@ -812,25 +853,24 @@ impl LspServer {
                 {
                     return Vec::new();
                 }
-                let new_hash = srx_sn::sha256::sha256_hex(text.as_bytes());
+                let new_hash = sha256::sha256_hex(text.as_bytes());
                 if let Some(existing) = self.docs.get(uri)
                     && existing.content_hash == new_hash
                 {
-                    return vec![publish_diagnostics(
-                        uri,
-                        Some(existing.version),
-                        analysis::diagnostics_json(existing),
-                    )];
+                    let diags = if self.worker_is_degraded() {
+                        degraded_lsp_diagnostics()
+                    } else {
+                        analysis::diagnostics_json(existing)
+                    };
+                    return vec![publish_diagnostics(uri, Some(existing.version), diags)];
                 }
                 let version = self.docs.get(uri).map(|d| d.version).unwrap_or(1);
                 let overlays = self.open_overlays();
                 let state = self.analyze_with_overlays(uri, version, text, &overlays);
                 let changed_path = PathBuf::from(&state.path);
-                let mut out = vec![publish_diagnostics(
-                    uri,
-                    Some(version),
-                    analysis::diagnostics_json(&state),
-                )];
+                let worker_diags = self.sync_worker_overlay(&state.path, version, &state.text);
+                let diags = worker_diags.unwrap_or_else(|| analysis::diagnostics_json(&state));
+                let mut out = vec![publish_diagnostics(uri, Some(version), diags)];
                 self.docs.insert(uri.to_owned(), state);
                 if let Some(manifest) = workspace::find_package_manifest(&changed_path) {
                     out.extend(self.refresh_sibling_package_docs(uri, &changed_path, &manifest));
@@ -852,6 +892,9 @@ impl LspServer {
                 self.semantic_token_cache.remove(uri);
                 let mut out = vec![publish_diagnostics(uri, None, Json::Array(Vec::new()))];
                 if let Some(doc) = removed {
+                    if let Some(ref mut worker) = self.worker {
+                        let _ = worker.remove_overlay(&doc.path, doc.version.max(0) as u64);
+                    }
                     let changed_path = PathBuf::from(&doc.path);
                     if let Some(manifest) = workspace::find_package_manifest(&changed_path) {
                         out.extend(self.refresh_sibling_package_docs(
@@ -873,11 +916,65 @@ impl LspServer {
             }
             "textDocument/hover" => {
                 let res = match (extract_uri(params), extract_pos(params)) {
-                    (Some(u), Some((line, col))) => self
-                        .docs
-                        .get(u)
-                        .map(|d| analysis::hover_json(d, line, col))
-                        .unwrap_or(Json::Null),
+                    (Some(u), Some((line, col))) => {
+                        let doc_info = self
+                            .docs
+                            .get(u)
+                            .map(|d| (d.path.clone(), d.version.max(0) as u64));
+                        match (doc_info, self.worker.as_mut()) {
+                            (Some((path, ver)), Some(worker)) => {
+                                if worker.is_degraded() {
+                                    Json::Null
+                                } else {
+                                    match worker.lsp_query(
+                                        "hover",
+                                        &path,
+                                        line as u32,
+                                        col as u32,
+                                        Some(ver),
+                                    ) {
+                                        Ok(resp) if worker.is_degraded() => {
+                                            let _ = resp;
+                                            Json::Null
+                                        }
+                                        Ok(resp)
+                                            if resp.get("ok").and_then(Json::as_bool)
+                                                == Some(true) =>
+                                        {
+                                            if let Some(val) = resp
+                                                .get("payload")
+                                                .and_then(|p| p.get("contents"))
+                                                .and_then(Json::as_str)
+                                            {
+                                                Json::obj([(
+                                                    "contents",
+                                                    Json::obj([
+                                                        ("kind", Json::s("markdown")),
+                                                        ("value", Json::s(val)),
+                                                    ]),
+                                                )])
+                                            } else {
+                                                self.docs
+                                                    .get(u)
+                                                    .map(|d| analysis::hover_json(d, line, col))
+                                                    .unwrap_or(Json::Null)
+                                            }
+                                        }
+                                        _ => self
+                                            .docs
+                                            .get(u)
+                                            .map(|d| analysis::hover_json(d, line, col))
+                                            .unwrap_or(Json::Null),
+                                    }
+                                }
+                            }
+                            _ => self
+                                .docs
+                                .get(u)
+                                .map(|d| analysis::hover_json(d, line, col))
+                                .unwrap_or(Json::Null),
+                        }
+                    }
                     _ => Json::Null,
                 };
                 reply_ok(id, res)
@@ -1182,10 +1279,63 @@ impl LspServer {
                             .collect()
                     })
                     .unwrap_or_default();
-                let res = extract_uri(params)
-                    .and_then(|u| self.docs.get(u))
-                    .map(|d| analysis::selection_ranges_json(d, &positions))
-                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                let res = match extract_uri(params) {
+                    Some(u) => {
+                        let doc_info = self
+                            .docs
+                            .get(u)
+                            .map(|d| (d.path.clone(), d.version.max(0) as u64));
+                        match (doc_info, self.worker.as_mut()) {
+                            (Some((path, ver)), Some(worker)) => {
+                                if worker.is_degraded() {
+                                    Json::Array(Vec::new())
+                                } else {
+                                    let mut items = Vec::with_capacity(positions.len());
+                                    let mut degraded_hit = false;
+                                    for &(line, col) in &positions {
+                                        match worker.lsp_query(
+                                            "selection_range",
+                                            &path,
+                                            line as u32,
+                                            col as u32,
+                                            Some(ver),
+                                        ) {
+                                            Ok(_) if worker.is_degraded() => {
+                                                degraded_hit = true;
+                                                break;
+                                            }
+                                            Ok(resp)
+                                                if resp.get("ok").and_then(Json::as_bool)
+                                                    == Some(true) =>
+                                            {
+                                                if let Some(chain) = worker_selection_chain(&resp) {
+                                                    items.push(chain);
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    if degraded_hit {
+                                        Json::Array(Vec::new())
+                                    } else if !items.is_empty() {
+                                        Json::Array(items)
+                                    } else {
+                                        self.docs
+                                            .get(u)
+                                            .map(|d| analysis::selection_ranges_json(d, &positions))
+                                            .unwrap_or_else(|| Json::Array(Vec::new()))
+                                    }
+                                }
+                            }
+                            _ => self
+                                .docs
+                                .get(u)
+                                .map(|d| analysis::selection_ranges_json(d, &positions))
+                                .unwrap_or_else(|| Json::Array(Vec::new())),
+                        }
+                    }
+                    None => Json::Array(Vec::new()),
+                };
                 reply_ok(id, res)
             }
             "textDocument/linkedEditingRange" => {
@@ -1212,10 +1362,15 @@ impl LspServer {
                                 ("resultId", Json::s(result_id)),
                             ])
                         } else {
+                            let items = if self.worker_is_degraded() {
+                                degraded_lsp_diagnostics()
+                            } else {
+                                analysis::diagnostics_json(doc)
+                            };
                             Json::obj([
                                 ("kind", Json::s("full")),
                                 ("resultId", Json::s(result_id)),
-                                ("items", analysis::diagnostics_json(doc)),
+                                ("items", items),
                             ])
                         }
                     }
@@ -1272,10 +1427,10 @@ impl LspServer {
                     if let Some(prof_str) = cfg_obj.get("profile").and_then(Json::as_str) {
                         match prof_str {
                             "rp2350" | "mcu" | "McuStaticVault" | "McuRp2350" => {
-                                new_profile = TargetProfile::McuStaticVault;
+                                new_profile = LspProfile::McuStaticVault;
                             }
                             "host" | "HostOsSlab" => {
-                                new_profile = TargetProfile::HostOsSlab;
+                                new_profile = LspProfile::HostOsSlab;
                             }
                             _ => {}
                         }
@@ -1857,6 +2012,118 @@ fn publish_diagnostics(uri: &str, version: Option<i64>, diagnostics: Json) -> St
         ("params", Json::obj(params)),
     ]);
     json::to_json_string(&notif)
+}
+
+fn lsp_point_range(sl: i64, sc: i64, el: i64, ec: i64) -> Json {
+    Json::obj([
+        (
+            "start",
+            Json::obj([
+                ("line", Json::Number(sl.max(0))),
+                ("character", Json::Number(sc.max(0))),
+            ]),
+        ),
+        (
+            "end",
+            Json::obj([
+                ("line", Json::Number(el.max(0))),
+                ("character", Json::Number(ec.max(0))),
+            ]),
+        ),
+    ])
+}
+
+fn degraded_lsp_diagnostics() -> Json {
+    Json::Array(vec![Json::obj([
+        ("range", lsp_point_range(0, 0, 0, 0)),
+        ("severity", Json::Number(2)),
+        ("code", Json::s("LSP_WORKER_DEGRADED")),
+        ("source", Json::s("srx-sn-worker")),
+        (
+            "message",
+            Json::s("srx-sn worker degraded after 3 restarts; read-only diagnostics mode active."),
+        ),
+    ])])
+}
+
+fn worker_diags_to_lsp(envelope: &Json) -> Json {
+    let Some(arr) = envelope.get("diagnostics").and_then(Json::as_array) else {
+        return Json::Array(Vec::new());
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for d in arr {
+        let code = d.get("code").and_then(Json::as_str).unwrap_or("SN_ERR");
+        let sev = match d.get("severity").and_then(Json::as_str) {
+            Some("error") => 1,
+            Some("warning") => 2,
+            _ => 3,
+        };
+        let line0 = d
+            .get("line")
+            .and_then(Json::as_i64)
+            .unwrap_or(1)
+            .saturating_sub(1)
+            .max(0);
+        let col0 = d
+            .get("col")
+            .and_then(Json::as_i64)
+            .unwrap_or(1)
+            .saturating_sub(1)
+            .max(0);
+        let message = d.get("message").and_then(Json::as_str).unwrap_or("");
+        let source = if code == "LSP_WORKER_DEGRADED" {
+            "srx-sn-worker"
+        } else {
+            "srx-sn"
+        };
+        out.push(Json::obj([
+            ("range", lsp_point_range(line0, col0, line0, col0)),
+            ("severity", Json::Number(sev)),
+            ("code", Json::s(code)),
+            ("source", Json::s(source)),
+            ("message", Json::s(message)),
+        ]));
+    }
+    Json::Array(out)
+}
+
+fn worker_selection_chain(envelope: &Json) -> Option<Json> {
+    let ranges = envelope
+        .get("payload")
+        .and_then(|p| p.get("ranges"))
+        .and_then(Json::as_array)?;
+    if ranges.is_empty() {
+        return None;
+    }
+    let mut parent: Option<Json> = None;
+    for r in ranges.iter().rev() {
+        let sl = r.get("start_line").and_then(Json::as_i64)?;
+        let sc = r.get("start_col").and_then(Json::as_i64)?;
+        let el = r.get("end_line").and_then(Json::as_i64)?;
+        let ec = r.get("end_col").and_then(Json::as_i64)?;
+        let mut fields = vec![("range", lsp_point_range(sl, sc, el, ec))];
+        if let Some(p) = parent.take() {
+            fields.push(("parent", p));
+        }
+        parent = Some(Json::obj(fields));
+    }
+    parent
+}
+
+impl LspServer {
+    fn sync_worker_overlay(&mut self, path: &str, version: i64, text: &str) -> Option<Json> {
+        let worker = self.worker.as_mut()?;
+        match worker.overlay_update(path, version.max(0) as u64, text) {
+            Ok(resp) => {
+                if worker.is_degraded() {
+                    Some(degraded_lsp_diagnostics())
+                } else {
+                    Some(worker_diags_to_lsp(&resp))
+                }
+            }
+            Err(_) => Some(degraded_lsp_diagnostics()),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -86,6 +86,18 @@ pub struct WorkerSupervisor {
     warned_rust_backend: bool,
 }
 
+impl std::fmt::Debug for WorkerSupervisor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerSupervisor")
+            .field("config", &self.config)
+            .field("overlay_count", &self.overlays.len())
+            .field("running", &self.child.is_some())
+            .field("restart_count", &self.restart_count)
+            .field("degraded", &self.degraded)
+            .finish()
+    }
+}
+
 impl Drop for WorkerSupervisor {
     fn drop(&mut self) {
         self.terminate_child();

@@ -3,7 +3,15 @@
 //! The analysis works on UTF-8 byte offsets. These helpers convert a byte offset in a
 //! line to the LSP `character` unit of the session, and back.
 
-use srx_sn::frontend::Span;
+/// Local 1-based source span decoupled from `srx_sn::frontend::Span` (`ADR-0009`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSpan {
+    pub line: usize,
+    pub col: usize,
+    pub end_line: usize,
+    pub start_byte: usize,
+    pub end_byte: usize,
+}
 
 /// Unit of the LSP `Position.character` field for one session (LSP 3.17 `PositionEncodingKind`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -117,11 +125,12 @@ impl<'a> LineIndex<'a> {
         u32::try_from(units).unwrap_or(u32::MAX)
     }
 
-    /// Converts a 1-based `srx-sn` [`Span`] into a 0-based LSP range
+    /// Converts a 1-based [`TextSpan`] into a 0-based LSP range
     /// `(start_line, start_col, end_line, end_col)`.
     ///
     /// `span.col` is a 1-based byte column, as the `srx-sn` lexer counts it.
-    pub fn range(&self, span: Span) -> (u32, u32, u32, u32) {
+    pub fn range(&self, span: impl Into<TextSpan>) -> (u32, u32, u32, u32) {
+        let span = span.into();
         let max_line = self.lines.len().saturating_sub(1);
         let start_line = span.line.saturating_sub(1).min(max_line);
         let end_line = span.end_line.max(span.line).saturating_sub(1).min(max_line);
@@ -189,8 +198,7 @@ impl ColumnCursor {
 
 #[cfg(test)]
 mod tests {
-    use super::{ColumnCursor, LineIndex, PositionEncoding};
-    use srx_sn::frontend::Span;
+    use super::{ColumnCursor, LineIndex, PositionEncoding, TextSpan};
 
     const ENCODINGS: [PositionEncoding; 2] = [PositionEncoding::Utf8, PositionEncoding::Utf16];
 
@@ -202,7 +210,7 @@ mod tests {
         u32::try_from(enc.units(&line[..b])).unwrap_or(0)
     }
 
-    fn naive_range(text: &str, enc: PositionEncoding, span: Span) -> (u32, u32, u32, u32) {
+    fn naive_range(text: &str, enc: PositionEncoding, span: TextSpan) -> (u32, u32, u32, u32) {
         let lines: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
         let max_line = lines.len().saturating_sub(1);
         let start_line = span.line.saturating_sub(1).min(max_line);
@@ -232,8 +240,8 @@ mod tests {
         )
     }
 
-    fn span(line: usize, col: usize, end_line: usize, len: usize) -> Span {
-        Span {
+    fn span(line: usize, col: usize, end_line: usize, len: usize) -> TextSpan {
+        TextSpan {
             line,
             col,
             end_line,
@@ -268,7 +276,7 @@ mod tests {
     fn line_index_range_counts_byte_columns_after_non_ascii_text() {
         // Given: `x` at byte column 9 after "é😀" (2 + 4 bytes, 1 + 2 UTF-16 units).
         let text = "let s = \"é😀\"; x";
-        let sp = Span {
+        let sp = TextSpan {
             line: 1,
             col: 18,
             end_line: 1,

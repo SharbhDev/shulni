@@ -451,7 +451,7 @@ fn lsp_diagnostics_code_actions_k_inv_12_scrub_and_mcu_profile() -> Result<(), S
         ),
     ]));
     let _ = server.handle_message(&init_mcu);
-    assert_eq!(server.profile(), TargetProfile::McuStaticVault);
+    assert_eq!(server.profile(), TargetProfile::McuStaticVault.into());
 
     let secret_token = "SRX-PQC-SK1:testsecret123";
     let bad_src = format!(
@@ -4221,7 +4221,7 @@ pub fn use_alloc() -> U64 ! {Alloc} {
             )]),
         ),
     ])));
-    assert_eq!(server.profile(), TargetProfile::McuStaticVault);
+    assert_eq!(server.profile(), TargetProfile::McuStaticVault.into());
     assert_eq!(mcu_notifs.len(), 2);
 
     // 5. Old previousResultIds are invalidated -> full reports with non-empty alloc diagnostics.
@@ -4266,7 +4266,7 @@ pub fn use_alloc() -> U64 ! {Alloc} {
             Json::obj([("settings", Json::obj([("profile", Json::s("host"))]))]),
         ),
     ])));
-    assert_eq!(server.profile(), TargetProfile::HostOsSlab);
+    assert_eq!(server.profile(), TargetProfile::HostOsSlab.into());
     assert_eq!(host_notifs.len(), 2);
     for raw in &host_notifs {
         let msg = json::parse_json(raw)?;

@@ -1,15 +1,47 @@
 //! Per-document `srx-sn` analysis backing LSP diagnostics, hover, symbols,
 //! definitions, formatting, completion, and `fix-plan` code actions.
 
+use crate::guide_local as guide;
 use crate::json::Json;
-use crate::text_pos::{ColumnCursor, LineIndex, PositionEncoding};
+use crate::manifest_local;
+use crate::profile::LspProfile;
+use crate::scrub;
+use crate::sha256;
+use crate::text_pos::{ColumnCursor, LineIndex, PositionEncoding, TextSpan};
 use crate::workspace::{self, WorkspaceScope};
 use srx_sn::frontend::{self, Diagnostic, Effect, FixKind, Module, Span, Ty};
-use srx_sn::guide;
 use srx_sn::inspect::{self, RepairItem};
 use srx_sn::ir::{ModuleIr, TargetProfile};
 use srx_sn::pkg;
 use srx_sn::{CompileConfig, check_source_with_config};
+
+impl From<Span> for TextSpan {
+    fn from(s: Span) -> Self {
+        Self {
+            line: s.line,
+            col: s.col,
+            end_line: s.end_line,
+            start_byte: s.start_byte,
+            end_byte: s.end_byte,
+        }
+    }
+}
+
+impl From<TargetProfile> for LspProfile {
+    fn from(p: TargetProfile) -> Self {
+        match p {
+            TargetProfile::HostOsSlab => Self::HostOsSlab,
+            TargetProfile::McuStaticVault => Self::McuStaticVault,
+        }
+    }
+}
+
+const fn to_srx_profile(p: LspProfile) -> TargetProfile {
+    match p {
+        LspProfile::HostOsSlab => TargetProfile::HostOsSlab,
+        LspProfile::McuStaticVault => TargetProfile::McuStaticVault,
+    }
+}
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
@@ -210,7 +242,7 @@ pub fn analyze_document(
     uri: &str,
     version: i64,
     text: String,
-    profile: TargetProfile,
+    profile: impl Into<LspProfile>,
 ) -> DocumentState {
     analyze_document_with_depot(uri, version, text, profile, None)
 }
@@ -220,7 +252,7 @@ pub fn analyze_document_with_depot(
     uri: &str,
     version: i64,
     text: String,
-    profile: TargetProfile,
+    profile: impl Into<LspProfile>,
     depot_dir: Option<&Path>,
 ) -> DocumentState {
     analyze_document_with_overlays(uri, version, text, profile, depot_dir, &BTreeMap::new())
@@ -231,16 +263,16 @@ pub fn analyze_document_with_overlays(
     uri: &str,
     version: i64,
     text: String,
-    profile: TargetProfile,
+    profile: impl Into<LspProfile>,
     depot_dir: Option<&Path>,
     open_overlays: &BTreeMap<PathBuf, String>,
 ) -> DocumentState {
     let path = uri_to_path(uri);
     let doc_path = Path::new(&path);
     let norm_doc = workspace::normalize_path(doc_path);
-    let content_hash = srx_sn::sha256::sha256_hex(text.as_bytes());
+    let content_hash = sha256::sha256_hex(text.as_bytes());
     let config = CompileConfig {
-        target_profile: profile,
+        target_profile: to_srx_profile(profile.into()),
         depot_dir: depot_dir.map(Path::to_path_buf),
         ..CompileConfig::default()
     };
@@ -275,7 +307,7 @@ pub fn analyze_document_with_overlays(
             }
             Err(errs) => {
                 let merged_file_name = read_regular_text_capped(&manifest, MAX_ANALYSIS_FILE_BYTES)
-                    .and_then(|raw| pkg::parse_manifest(&raw).ok())
+                    .and_then(|raw| manifest_local::parse_manifest(&raw).ok())
                     .map(|m| format!("{}.sn", m.name));
                 let doc_name = doc_path.file_name().and_then(|n| n.to_str());
                 let filtered: Vec<Diagnostic> = errs
@@ -491,10 +523,10 @@ pub fn diagnostics_json(doc: &DocumentState) -> Json {
         .take(MAX_PUBLISHED_DIAGNOSTICS)
         .map(|d| {
             let (sl, sc, el, ec) = index.range(d.span);
-            let scrubbed_msg = inspect::scrub_secret_text(&d.message);
+            let scrubbed_msg = scrub::scrub_secret_text(&d.message);
             let mut full_msg = scrubbed_msg;
             if !d.delta.is_empty() {
-                let _ = write!(full_msg, " ({})", inspect::scrub_secret_text(&d.delta));
+                let _ = write!(full_msg, " ({})", scrub::scrub_secret_text(&d.delta));
             }
             Json::obj([
                 ("range", lsp_range_json(sl, sc, el, ec)),
@@ -659,7 +691,7 @@ pub fn hover_json(doc: &DocumentState, line0: usize, col0: usize) -> Json {
     let Some(md) = build_hover_markdown(doc, &word) else {
         return Json::Null;
     };
-    let scrubbed = inspect::scrub_secret_text(&md);
+    let scrubbed = scrub::scrub_secret_text(&md);
     Json::obj([(
         "contents",
         Json::obj([("kind", Json::s("markdown")), ("value", Json::s(scrubbed))]),
@@ -1104,8 +1136,8 @@ pub fn code_actions_with_only_json(
                 FixKind::ContractChange => "contract-change",
                 FixKind::StaleHandle => "stale-handle",
             };
-            let scrubbed_action = inspect::scrub_secret_text(&item.action);
-            let scrubbed_msg = inspect::scrub_secret_text(&item.message);
+            let scrubbed_action = scrub::scrub_secret_text(&item.action);
+            let scrubbed_msg = scrub::scrub_secret_text(&item.message);
             let title = format!("[{}] {} ({})", item.code, scrubbed_action, kind_label);
             let mut entries = vec![
                 ("title", Json::s(title)),
@@ -1122,8 +1154,8 @@ pub fn code_actions_with_only_json(
                             "requiresHumanApproval",
                             Json::Bool(item.fix_kind.requires_human_approval()),
                         ),
-                        ("code", Json::s(inspect::scrub_secret_text(&item.code))),
-                        ("handle", Json::s(inspect::scrub_secret_text(&item.handle))),
+                        ("code", Json::s(scrub::scrub_secret_text(&item.code))),
+                        ("handle", Json::s(scrub::scrub_secret_text(&item.handle))),
                     ]),
                 ),
                 (
@@ -1388,14 +1420,14 @@ fn build_comment_scaffold_edit(
                 .collect::<String>()
         })
         .unwrap_or_default();
-    let code = inspect::scrub_secret_text(&item.code);
-    let action = inspect::scrub_secret_text(&item.action);
+    let code = scrub::scrub_secret_text(&item.code);
+    let action = scrub::scrub_secret_text(&item.action);
     let fn_or_handle = if item.fn_name.is_empty() {
-        inspect::scrub_secret_text(&item.handle)
+        scrub::scrub_secret_text(&item.handle)
     } else {
-        inspect::scrub_secret_text(&item.fn_name)
+        scrub::scrub_secret_text(&item.fn_name)
     };
-    let handle = inspect::scrub_secret_text(&item.handle);
+    let handle = scrub::scrub_secret_text(&item.handle);
     let comment = match item.fix_kind {
         FixKind::Mechanical => format!("{indent}// srx-sn({kind_label}, {code}): {action}\n"),
         FixKind::SignatureWidening => format!(
@@ -1675,7 +1707,7 @@ pub fn resolve_completion_item_in_scope_json(item: &Json, scope: WorkspaceScope<
         }
     }
     if let Some(text) = md {
-        let scrubbed = inspect::scrub_secret_text(&text);
+        let scrubbed = scrub::scrub_secret_text(&text);
         map.insert(
             "documentation".to_owned(),
             Json::obj([("kind", Json::s("markdown")), ("value", Json::s(scrubbed))]),
@@ -2481,7 +2513,7 @@ pub fn resolve_inlay_hint_in_scope_json(hint: &Json, scope: WorkspaceScope<'_>) 
         md.push_str("\n\n");
         md.push_str(crypto_note);
     }
-    let scrubbed = inspect::scrub_secret_text(&md);
+    let scrubbed = scrub::scrub_secret_text(&md);
     map.insert(
         "tooltip".to_owned(),
         Json::obj([("kind", Json::s("markdown")), ("value", Json::s(scrubbed))]),
@@ -3114,7 +3146,7 @@ pub fn signature_help_in_scope_json(
     } else {
         raw_param_idx.min(u32::try_from(sig.param_labels.len() - 1).unwrap_or(0))
     };
-    let scrubbed = inspect::scrub_secret_text(&sig.doc_md);
+    let scrubbed = scrub::scrub_secret_text(&sig.doc_md);
     let params_json: Vec<Json> = sig
         .param_labels
         .into_iter()
@@ -5292,7 +5324,7 @@ pub fn resolve_document_link_in_scope_json(link: &Json, scope: WorkspaceScope<'_
     map.insert("target".to_owned(), Json::s(target_uri));
     map.insert(
         "tooltip".to_owned(),
-        Json::s(inspect::scrub_secret_text(&tooltip)),
+        Json::s(scrub::scrub_secret_text(&tooltip)),
     );
     Json::Object(map)
 }
@@ -6411,10 +6443,7 @@ fn module_stem_for_path(path: &Path) -> String {
 fn moniker_json(identifier: String, unique: &str, kind: &str) -> Json {
     Json::obj([
         ("scheme", Json::s("shulni")),
-        (
-            "identifier",
-            Json::s(inspect::scrub_secret_text(&identifier)),
-        ),
+        ("identifier", Json::s(scrub::scrub_secret_text(&identifier))),
         ("unique", Json::s(unique)),
         ("kind", Json::s(kind)),
     ])
