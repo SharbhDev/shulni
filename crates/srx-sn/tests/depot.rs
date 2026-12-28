@@ -937,11 +937,89 @@ fn base45_rfc9285_and_optical_frontier_qr_frames_roundtrip_and_fail_closed() {
     assert_eq!(decode_optical_frontier_qr_frames(&frames), Ok(payload));
 
     assert!(encode_optical_frontier_qr_frames(b"").is_err());
-    assert!(encode_optical_frontier_qr_frames(&vec![1u8; 8 * 2_864 + 1]).is_err());
+    assert!(encode_optical_frontier_qr_frames(&vec![1u8; 8 * 2_850 + 1]).is_err());
     assert!(decode_optical_frontier_qr_frames(&[]).is_err());
     assert!(decode_optical_frontier_qr_frames(&[frames[0].clone(), frames[0].clone()]).is_err());
     assert!(decode_optical_frontier_qr_frames(&frames[..1]).is_err());
     let mut bad_total = frames.clone();
     bad_total[0] = bad_total[0].replacen("/2:", "/3:", 1);
     assert!(decode_optical_frontier_qr_frames(&bad_total).is_err());
+}
+
+#[test]
+fn sync_frontier_waterline_toml_and_g17_5_multiframe_qr_parity() {
+    use srx_sn::depot::{
+        SN_DEPOT_COMPSIG_BYTES, SN_FRONTIER_QR_MAX_BASE45_CHARS,
+        SN_FRONTIER_WATERLINE_MAX_TOML_BYTES, SnSyncFrontierWaterline,
+    };
+
+    let head = "a".repeat(40);
+    let crdt = "b".repeat(64);
+    let unsigned = SnSyncFrontierWaterline {
+        version: 1,
+        workspace_id: "ws-airgap-01".to_owned(),
+        repo_head_oid_hex: head.clone(),
+        crdt_frontier_blake3_hex: crdt.clone(),
+        created_unix_secs: 1_735_689_600,
+        signature_hex: None,
+    };
+    let expected_toml = format!(
+        "version = 1\nworkspace_id = \"ws-airgap-01\"\nrepo_head_oid_hex = \"{head}\"\ncrdt_frontier_blake3_hex = \"{crdt}\"\ncreated_unix_secs = 1735689600\n"
+    );
+    assert_eq!(unsigned.to_waterline_toml(), Ok(expected_toml.clone()));
+    assert_eq!(
+        unsigned.canonical_unsigned_bytes(),
+        Ok(format!("v=1\nws=ws-airgap-01\nhead={head}\ncrdt={crdt}\nts=1735689600\n").into_bytes())
+    );
+    let u_frames = match unsigned.encode_qr_frames() {
+        Ok(f) => f,
+        Err(err) => panic!("unsigned encode failed: {err:?}"),
+    };
+    assert_eq!(u_frames.len(), 1);
+    assert!(u_frames[0].len() <= SN_FRONTIER_QR_MAX_BASE45_CHARS);
+    assert_eq!(
+        SnSyncFrontierWaterline::decode_qr_frames(&u_frames),
+        Ok(unsigned.clone())
+    );
+
+    let g175 = SnSyncFrontierWaterline {
+        signature_hex: Some("c".repeat(SN_DEPOT_COMPSIG_BYTES * 2)),
+        ..unsigned
+    };
+    let mut s_frames = match g175.encode_qr_frames() {
+        Ok(f) => f,
+        Err(err) => panic!("signed encode failed: {err:?}"),
+    };
+    assert_eq!(s_frames.len(), 3);
+    for frame in &s_frames {
+        assert!(frame.len() <= SN_FRONTIER_QR_MAX_BASE45_CHARS);
+    }
+    s_frames.reverse();
+    assert_eq!(
+        SnSyncFrontierWaterline::decode_qr_frames(&s_frames),
+        Ok(g175)
+    );
+
+    let dup_toml = format!("{expected_toml}version = 1\n");
+    let unknown_toml = format!("{expected_toml}extra_field = \"nope\"\n");
+    let bad_ver_toml = expected_toml.replacen("version = 1", "version = 2", 1);
+    let bad_sig_toml = format!("{expected_toml}signature_hex = \"{}\"\n", "d".repeat(64));
+    let zero_ts_toml = expected_toml.replacen("1735689600", "0", 1);
+    let oversize_toml = format!(
+        "{expected_toml}# {}\n",
+        "x".repeat(SN_FRONTIER_WATERLINE_MAX_TOML_BYTES)
+    );
+    for bad in [
+        dup_toml,
+        unknown_toml,
+        bad_ver_toml,
+        bad_sig_toml,
+        zero_ts_toml,
+        oversize_toml,
+    ] {
+        assert!(
+            SnSyncFrontierWaterline::from_waterline_toml(&bad).is_err(),
+            "expected rejection for malformed waterline TOML"
+        );
+    }
 }

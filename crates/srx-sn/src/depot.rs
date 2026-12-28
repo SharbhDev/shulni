@@ -170,11 +170,20 @@ pub const SN_FRONTIER_QR_PREFIX: &str = "SRX-FRONTIER-V1:";
 pub const SN_FRONTIER_QR_MAX_BINARY_BYTES: usize = 2_953;
 /// Maximum RFC 9285 Base45 alphanumeric characters per QR frame.
 pub const SN_FRONTIER_QR_MAX_BASE45_CHARS: usize = 4_296;
+/// Maximum byte length of the `SRX-FRONTIER-V1:<idx>/<total>:` optical frame header.
+pub const SN_FRONTIER_QR_HEADER_BYTES: usize = 20;
+/// Maximum Base45 payload characters per QR frame after subtracting the optical header.
+pub const SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS: usize =
+    SN_FRONTIER_QR_MAX_BASE45_CHARS - SN_FRONTIER_QR_HEADER_BYTES;
 /// Maximum numbered optical frames permitted for one `SyncFrontier` waterline.
 pub const SN_FRONTIER_QR_MAX_FRAMES: u8 = 8;
 /// Maximum total wire bytes for one optical QR frame (`prefix + "8/8:" + base45`).
 pub const SN_FRONTIER_QR_MAX_FRAME_BYTES: usize =
     SN_FRONTIER_QR_PREFIX.len() + 4 + SN_FRONTIER_QR_MAX_BASE45_CHARS;
+/// Detached `G17.5` composite signature length (`ML-DSA-65 + Ed25519`) in bytes.
+pub const SN_DEPOT_COMPSIG_BYTES: usize = 3_405;
+/// Maximum accepted byte length for a serialized `SyncFrontierWaterline` TOML document (`16 KiB`).
+pub const SN_FRONTIER_WATERLINE_MAX_TOML_BYTES: usize = 16 * 1024;
 /// Maximum payload bytes for high-priority DTN control preemption pool (`4 KiB`).
 pub const SN_DTN_CONTROL_MAX_BYTES: usize = 4_096;
 /// Discovery-key (`K_disc`) epoch rotation interval in seconds (`15 min`).
@@ -1332,7 +1341,10 @@ pub fn validate_optical_frontier_qr_frame(
         ));
     }
     let bytes = b45.as_bytes();
-    if bytes.is_empty() || bytes.len() > SN_FRONTIER_QR_MAX_BASE45_CHARS || bytes.len() % 3 == 1 {
+    if bytes.is_empty()
+        || bytes.len() > SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS
+        || bytes.len() % 3 == 1
+    {
         return Err(DepotPolicyError::InvalidGattContract(
             "frontier QR Base45 payload length invalid".to_owned(),
         ));
@@ -1382,7 +1394,7 @@ pub fn validate_optical_frontier_qr_frame(
 
 /// Splits `payload` into `1..=8` numbered RFC 9285 Base45 optical QR frames.
 pub fn encode_optical_frontier_qr_frames(payload: &[u8]) -> Result<Vec<String>, DepotPolicyError> {
-    let max_chunk = (SN_FRONTIER_QR_MAX_BASE45_CHARS / 3) * 2;
+    let max_chunk = (SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS / 3) * 2;
     let max_total = max_chunk * usize::from(SN_FRONTIER_QR_MAX_FRAMES);
     if payload.is_empty() || payload.len() > max_total {
         return Err(DepotPolicyError::InvalidPayloadSize(payload.len()));
@@ -1392,9 +1404,271 @@ pub fn encode_optical_frontier_qr_frames(payload: &[u8]) -> Result<Vec<String>, 
     let mut frames = Vec::with_capacity(count);
     for (idx, chunk) in payload.chunks(max_chunk).enumerate() {
         let b45 = encode_base45(chunk);
-        frames.push(format!("{SN_FRONTIER_QR_PREFIX}{}/{total}:{b45}", idx + 1));
+        let frame = format!("{SN_FRONTIER_QR_PREFIX}{}/{total}:{b45}", idx + 1);
+        if frame.len() > SN_FRONTIER_QR_MAX_BASE45_CHARS {
+            return Err(DepotPolicyError::InvalidPayloadSize(frame.len()));
+        }
+        frames.push(frame);
     }
     Ok(frames)
+}
+
+/// Compact offline `SyncFrontier` waterline suitable for optical Base45 QR bootstrap (`ADR-0017`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnSyncFrontierWaterline {
+    pub version: u8,
+    pub workspace_id: String,
+    pub repo_head_oid_hex: String,
+    pub crdt_frontier_blake3_hex: String,
+    pub created_unix_secs: u64,
+    pub signature_hex: Option<String>,
+}
+
+impl SnSyncFrontierWaterline {
+    fn parse_quoted_toml_str(raw: &str) -> Result<&str, DepotPolicyError> {
+        let inner = raw
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .ok_or_else(|| {
+                DepotPolicyError::InvalidGattContract(
+                    "expected double-quoted SyncFrontier TOML string".to_owned(),
+                )
+            })?;
+        if inner.contains('"') || inner.contains('\\') {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "escaped quotes or backslashes not permitted in SyncFrontier TOML".to_owned(),
+            ));
+        }
+        Ok(inner)
+    }
+
+    /// Validates version, identifiers, timestamp, digest hex, and signature hex lengths.
+    pub fn validate(&self) -> Result<(), DepotPolicyError> {
+        if self.version != 1 {
+            return Err(DepotPolicyError::InvalidGattContract(format!(
+                "unsupported SyncFrontier version {}",
+                self.version
+            )));
+        }
+        if self.workspace_id.is_empty()
+            || self.workspace_id.len() > 128
+            || !self
+                .workspace_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "invalid SyncFrontier workspace_id".to_owned(),
+            ));
+        }
+        if (self.repo_head_oid_hex.len() != 40 && self.repo_head_oid_hex.len() != 64)
+            || !self
+                .repo_head_oid_hex
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "invalid SyncFrontier repo_head_oid_hex".to_owned(),
+            ));
+        }
+        if self.crdt_frontier_blake3_hex.len() != 64
+            || !self
+                .crdt_frontier_blake3_hex
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "invalid SyncFrontier crdt_frontier_blake3_hex".to_owned(),
+            ));
+        }
+        if self.created_unix_secs == 0 {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "SyncFrontier created_unix_secs must be positive".to_owned(),
+            ));
+        }
+        if let Some(ref sig_hex) = self.signature_hex
+            && ((sig_hex.len() != 128 && sig_hex.len() != SN_DEPOT_COMPSIG_BYTES * 2)
+                || !sig_hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "invalid SyncFrontier signature_hex length or encoding".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Returns canonical unsigned bytes used for detached `G17.5` signing and verification.
+    pub fn canonical_unsigned_bytes(&self) -> Result<Vec<u8>, DepotPolicyError> {
+        self.validate()?;
+        Ok(format!(
+            "v={}\nws={}\nhead={}\ncrdt={}\nts={}\n",
+            self.version,
+            self.workspace_id,
+            self.repo_head_oid_hex.to_ascii_lowercase(),
+            self.crdt_frontier_blake3_hex.to_ascii_lowercase(),
+            self.created_unix_secs
+        )
+        .into_bytes())
+    }
+
+    /// Serializes this validated waterline into canonical TOML matching `srx-sys`.
+    pub fn to_waterline_toml(&self) -> Result<String, DepotPolicyError> {
+        self.validate()?;
+        let mut out = format!(
+            "version = {}\nworkspace_id = \"{}\"\nrepo_head_oid_hex = \"{}\"\ncrdt_frontier_blake3_hex = \"{}\"\ncreated_unix_secs = {}\n",
+            self.version,
+            self.workspace_id,
+            self.repo_head_oid_hex,
+            self.crdt_frontier_blake3_hex,
+            self.created_unix_secs
+        );
+        if let Some(ref sig_hex) = self.signature_hex {
+            out.push_str("signature_hex = \"");
+            out.push_str(sig_hex);
+            out.push_str("\"\n");
+        }
+        Ok(out)
+    }
+
+    /// Parses and validates a bounded `SyncFrontierWaterline` TOML document fail-closed.
+    pub fn from_waterline_toml(text: &str) -> Result<Self, DepotPolicyError> {
+        if text.is_empty() || text.len() > SN_FRONTIER_WATERLINE_MAX_TOML_BYTES {
+            return Err(DepotPolicyError::InvalidPayloadSize(text.len()));
+        }
+        let mut version: Option<u8> = None;
+        let mut workspace_id: Option<String> = None;
+        let mut repo_head_oid_hex: Option<String> = None;
+        let mut crdt_frontier_blake3_hex: Option<String> = None;
+        let mut created_unix_secs: Option<u64> = None;
+        let mut signature_hex: Option<String> = None;
+
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let (key_raw, val_raw) = trimmed.split_once('=').ok_or_else(|| {
+                DepotPolicyError::InvalidGattContract(
+                    "malformed SyncFrontier waterline TOML line".to_owned(),
+                )
+            })?;
+            let key = key_raw.trim();
+            let val = val_raw.trim();
+            match key {
+                "version" => {
+                    if version.is_some() {
+                        return Err(DepotPolicyError::InvalidGattContract(
+                            "duplicate version field".to_owned(),
+                        ));
+                    }
+                    let v: u8 = val.parse().map_err(|_| {
+                        DepotPolicyError::InvalidGattContract(
+                            "invalid SyncFrontier version".to_owned(),
+                        )
+                    })?;
+                    version = Some(v);
+                }
+                "workspace_id" => {
+                    if workspace_id.is_some() {
+                        return Err(DepotPolicyError::InvalidGattContract(
+                            "duplicate workspace_id field".to_owned(),
+                        ));
+                    }
+                    workspace_id = Some(Self::parse_quoted_toml_str(val)?.to_owned());
+                }
+                "repo_head_oid_hex" => {
+                    if repo_head_oid_hex.is_some() {
+                        return Err(DepotPolicyError::InvalidGattContract(
+                            "duplicate repo_head_oid_hex field".to_owned(),
+                        ));
+                    }
+                    repo_head_oid_hex = Some(Self::parse_quoted_toml_str(val)?.to_owned());
+                }
+                "crdt_frontier_blake3_hex" => {
+                    if crdt_frontier_blake3_hex.is_some() {
+                        return Err(DepotPolicyError::InvalidGattContract(
+                            "duplicate crdt_frontier_blake3_hex field".to_owned(),
+                        ));
+                    }
+                    crdt_frontier_blake3_hex = Some(Self::parse_quoted_toml_str(val)?.to_owned());
+                }
+                "created_unix_secs" => {
+                    if created_unix_secs.is_some() {
+                        return Err(DepotPolicyError::InvalidGattContract(
+                            "duplicate created_unix_secs field".to_owned(),
+                        ));
+                    }
+                    let ts: u64 = val.parse().map_err(|_| {
+                        DepotPolicyError::InvalidGattContract(
+                            "invalid SyncFrontier created_unix_secs".to_owned(),
+                        )
+                    })?;
+                    created_unix_secs = Some(ts);
+                }
+                "signature_hex" => {
+                    if signature_hex.is_some() {
+                        return Err(DepotPolicyError::InvalidGattContract(
+                            "duplicate signature_hex field".to_owned(),
+                        ));
+                    }
+                    signature_hex = Some(Self::parse_quoted_toml_str(val)?.to_owned());
+                }
+                _ => {
+                    return Err(DepotPolicyError::InvalidGattContract(
+                        "unknown SyncFrontier waterline field".to_owned(),
+                    ));
+                }
+            }
+        }
+
+        let waterline = Self {
+            version: version.ok_or_else(|| {
+                DepotPolicyError::InvalidGattContract(
+                    "missing SyncFrontier version field".to_owned(),
+                )
+            })?,
+            workspace_id: workspace_id.ok_or_else(|| {
+                DepotPolicyError::InvalidGattContract(
+                    "missing SyncFrontier workspace_id field".to_owned(),
+                )
+            })?,
+            repo_head_oid_hex: repo_head_oid_hex.ok_or_else(|| {
+                DepotPolicyError::InvalidGattContract(
+                    "missing SyncFrontier repo_head_oid_hex field".to_owned(),
+                )
+            })?,
+            crdt_frontier_blake3_hex: crdt_frontier_blake3_hex.ok_or_else(|| {
+                DepotPolicyError::InvalidGattContract(
+                    "missing SyncFrontier crdt_frontier_blake3_hex field".to_owned(),
+                )
+            })?,
+            created_unix_secs: created_unix_secs.ok_or_else(|| {
+                DepotPolicyError::InvalidGattContract(
+                    "missing SyncFrontier created_unix_secs field".to_owned(),
+                )
+            })?,
+            signature_hex,
+        };
+        waterline.validate()?;
+        Ok(waterline)
+    }
+
+    /// Encodes this validated waterline into `1..=8` numbered RFC 9285 Base45 optical QR frames.
+    pub fn encode_qr_frames(&self) -> Result<Vec<String>, DepotPolicyError> {
+        let toml = self.to_waterline_toml()?;
+        encode_optical_frontier_qr_frames(toml.as_bytes())
+    }
+
+    /// Decodes `1..=8` numbered optical QR frames (in any order) into a validated waterline.
+    pub fn decode_qr_frames(frames: &[String]) -> Result<Self, DepotPolicyError> {
+        let bytes = decode_optical_frontier_qr_frames(frames)?;
+        let text = core::str::from_utf8(&bytes).map_err(|_| {
+            DepotPolicyError::InvalidGattContract(
+                "SyncFrontier QR payload is not valid UTF-8".to_owned(),
+            )
+        })?;
+        Self::from_waterline_toml(text)
+    }
 }
 
 /// Decodes `1..=8` numbered optical QR frames (in any order) into binary bytes fail-closed.
