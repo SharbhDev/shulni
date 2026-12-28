@@ -30,6 +30,10 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 | [rfc-verify-lane-v2.md](./rfc-verify-lane-v2.md) | Proposed | Optional out-of-process `cvc5` `SMT-LIB 2.6` (`QF_BV`) `Verify Lane V2` proof-replay RFC. |
 | [rfc-seam-contracts.md](./rfc-seam-contracts.md) | Implemented | Additive `v0.3.0` `requires ... else` C-ABI guards, `O(AST)` `@no_trap` lint, and multi-TU `sn_platform_trap` telemetry. |
 | [rfc-zero-churn-hardening.md](./rfc-zero-churn-hardening.md) | Implemented | Pre-`v0.3.0` opt-in `allowed_effects`/`allow_extern` ceilings, `extern fn` takeover fix, `CoreReactor` `complete_escalated_fd`, and `sn-verify` shrinking/vacuity. |
+| [rfc-rust-to-shulni-migration.md](./rfc-rust-to-shulni-migration.md) | Superseded | Initial brainstorm brief superseded by `rfc-oracle-retirement.md`. |
+| [rfc-rust-to-shulni-migration-review.md](./rfc-rust-to-shulni-migration-review.md) | Resolved | Goldfish annotated review and resolution report (`egm-resolve`) for `rfc-rust-to-shulni-migration.md`. |
+| [rfc-oracle-retirement.md](./rfc-oracle-retirement.md) | Proposed | Formal `egm-draft` design for `ADR-0009`: shrink-in-place leaves (`sn-sys`/`sn-bridge`/`sn-verify`), pruned `stage0_min.c` multi-CC DDC, and retirement contract. |
+| [rfc-oracle-retirement-review.md](./rfc-oracle-retirement-review.md) | Resolved | Consolidated 5-stage Goldfish review report (`egm-review`) for `rfc-oracle-retirement.md` (`8` Blockers, `7` Majors, `3` Nits). |
 
 ## Related Directories
 

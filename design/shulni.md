@@ -6,7 +6,7 @@
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Vision & SWOT](./vision.md) | [Roadmap](./roadmap.md) | [Core Principles](../principles/README.md) | [Compiler Spec](../specs/sn.md) | [Memory Spec](../specs/memory.md) | [ABI Spec](../specs/abi.md) | [WASM Spec](../specs/wasm.md) | [ADR Index](../adr/README.md)
 
-This document defines the standalone architecture of **Shulni (`sn` / `.sn`)**, the explicit-effect systems language of the four-pillar `Sharbh Vyuha`. Cross-repo Track A/B migration policy lives in [Sharbh ADR-0009](https://github.com/Tantrh/sharbh/blob/main/adr/0009-shulini.md) and Track A PQC runtime changes live in [Sharbh ADR-0010](https://github.com/Tantrh/sharbh/blob/main/adr/0010-pqc.md).
+This document defines the standalone architecture of **Shulni (`sn` / `.sn`)**, the Right Wing (*Dakshinacara*) programming language of the Sharbh Trinity. Cross-repo Track A/B migration policy lives in [Sharbh ADR-0009](https://github.com/SharbhDev/sharbh/blob/main/adr/0009-shulini.md) and Track A PQC runtime changes live in [Sharbh ADR-0010](https://github.com/SharbhDev/sharbh/blob/main/adr/0010-pqc.md).
 
 ## 1. Compiler Pipeline and Backend Ladder
 
@@ -29,7 +29,7 @@ flowchart LR
 * **`Backend Tier 2` (`sn-emit-wasm`, Shulni `v0.3.0`):** Direct `wasm32`/`WASI 0.3` emitter serving `Prangri v0.3.0` (`pn-web`, `<= 2.0 MiB` gzip) and `Sharbh v0.4.0` (`srx-wasm`). Verified by `10,000` differential fuzz programs against `Backend Tier 1` (`G10`).
 * **`Backend Tier 3` (post-`v0.4`, `OQ-5`):** Optional direct `ARM64`, `x86-64`, `Thumb-2`, and `RV32IMAC` code generators evaluated strictly after `Stage 2a == Stage 2b` (`G8`).
 
-**Terminology rule:** `Stage 1` (Rust bootstrap compiler), `Stage 2a`, and `Stage 2b` (self-hosted `.sn` compiler) refer strictly to bootstrap self-hosting (`G8`), never to the backend ladder.
+**Terminology rule:** `Stage 0` (`stage0_min.c`), `Stage 1` (Rust bootstrap compiler), `Stage 2a`, `Stage 2b_src`, and `Stage 2c_src` (self-hosted `.sn` compiler) refer strictly to bootstrap self-hosting (`G8`, [ADR-0009](../adr/0009-oracle-retirement.md)), never to the backend ladder. Planned backend dialect updates (`ADR-0010`) live in draft `design/c23-backend.md`.
 
 ## 2. Three-Stratum Zero-Lifetime Memory Model (`ADR-0002`, `specs/memory.md`)
 
@@ -43,7 +43,7 @@ Shulni permanently rejects tracing GC, implicit RC, and explicit `'a` lifetime s
 
 ## 3. Hosting `Prangri` (All `10` Runtime Crates)
 
-`Tantrh/prangri` currently contains **`10` runtime `pn-*` crates** (`pn-core`, `pn-diff`, `pn-layout`, `pn-platform`, `pn-render`, `pn-sbc`, `pn-seam`, `pn-shell`, `pn-web`, `pn-widgets`) plus excluded `pn-site`. Shulni hosts them across `v0.2.0`–`v0.3.0`:
+`SharbhDev/prangri` currently contains **`10` runtime `pn-*` crates** (`pn-core`, `pn-diff`, `pn-layout`, `pn-platform`, `pn-render`, `pn-sbc`, `pn-seam`, `pn-shell`, `pn-web`, `pn-widgets`) plus excluded `pn-site`. Shulni hosts them across `v0.2.0`–`v0.3.0`:
 
 * **`pn-seam` & `pn-core`:** Expose `StranglerSeam` (`ViewModel` / `UiIntent`), `SrxDisplayList`, overlays, TV focus grid, and `AccessKit` descriptors via queued command buffers (`0` recursive UI reentrancy across effect boundaries, `G11`).
 * **`pn-layout` & `pn-diff`:** Map reactive `SignalGraph` nodes onto Stratum 3 `Handle<T>` slots with cycle breakers and `FrameArena` layout sweeps (`0` leaked observers across `50` morphs, `G6`).
@@ -52,7 +52,7 @@ Shulni permanently rejects tracing GC, implicit RC, and explicit `'a` lifetime s
 
 ## 4. Hosting `Sharbh` Core & Coarse `FoundationBridge` Seams
 
-Track A host security crates (`srxd`, `srx-kernel`, `srx-sandbox`, `srx-pty`, and `srx-mobile`) stay permanently in stable Rust per [Sharbh ADR-0009](https://github.com/Tantrh/sharbh/blob/main/adr/0009-shulini.md) and Sharbh `P-11`. Shulni targets edge, single-board computer, microcontroller, and opt-in leaf modules (`srx-lint`, `srx-proto` non-crypto, `srx-sbc`) behind versioned tracked headers (`abi/*.h`, `SRX_ABI_VERSION = 1u`, zero `cbindgen`, `G16`).
+Track A host security crates (`srxd`, `srx-kernel`, `srx-sandbox`, `srx-pty`, and `srx-mobile`) stay permanently in stable Rust per [Sharbh ADR-0009](https://github.com/SharbhDev/sharbh/blob/main/adr/0009-shulini.md) and Sharbh `P-11`. Shulni targets edge, single-board computer, microcontroller, and opt-in leaf modules (`srx-lint`, `srx-proto` non-crypto, `srx-sbc`) behind versioned tracked headers (`abi/*.h`, `SRX_ABI_VERSION = 1u`, zero `cbindgen`, `G16`).
 
 Audited Rust `Foundation` crates remain behind **coarse-grained handle-batched `FoundationBridge` seams**:
 
@@ -93,6 +93,8 @@ Audited Rust `Foundation` crates remain behind **coarse-grained handle-batched `
 | `crates/sn-xtask` | Excluded | Pure Rust `std`, zero deps | `docs/plan/agents/gates/site check`, `plan sync`, `agents render`, `install-hooks`. |
 | `crates/sn-site` | Excluded | Pure Rust | Static generator for `shulni.dev` and `gh-pages` mirror. |
 | `crates/sn-arcade` & `sn-arcade-sys` | Excluded | Rust / `wasm32` | Procedural 3D WebGL2 arcade (`EFFECT: BREAKER`) per [arcade.md](./arcade.md). |
+
+Rust bootstrap crates follow the [ADR-0009](../adr/0009-oracle-retirement.md) shrink-in-place and retirement lifecycle. `crates/sn-sys`, `crates/sn-bridge`, and `crates/sn-verify` shrink to permanent crypto, host-guard, and solver-runner leaves. `crates/sn-base` and `crates/srx-sn` retire after `G8` soak.
 
 ## 9. Critical User Journeys (CUJs)
 

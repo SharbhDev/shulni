@@ -4,7 +4,7 @@
 * **Version:** `0.0.1`
 * **Status:** Active Dual-Gate Roadmap
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Vision](./vision.md) | [Architecture](./shulni.md) | [Plan DAG](../plan/README.md) | [DEFERRED.md](../DEFERRED.md) | [Gates Ledger](../.srx/gates.yaml)
+* **References:** [Vision](./vision.md) | [Architecture](./shulni.md) | [Oracle Retirement Design](./rfc-oracle-retirement.md) | [ADR-0009](../adr/0009-oracle-retirement.md) | [Plan DAG](../plan/README.md) | [DEFERRED.md](../DEFERRED.md) | [Gates Ledger](../.srx/gates.yaml)
 
 This roadmap separates **Shulni language SemVer releases** (`v0.1.0` to `v1.0.0`, tracked in `plan/`) from **Sharbh Track B adoption gates** (`G0` to `G17` and `G17.1` to `G17.7`, frozen in `.srx/gates.yaml`).
 
@@ -24,12 +24,12 @@ Per `SN-P06`, this table distinguishes working `v0.0.1` code from planned compil
 | Area | Live `v0.0.1` Status | Target Version |
 | :--- | :--- | :--- |
 | `frontend.rs` & `c11.rs` control flow | Supports `if`/`else if`, `loop`, `while`, `continue`, early `return`, bitwise ops, shift traps (`>= 64`). | Live (`v0.0.1`) |
-| `ir.rs` generics, arrays, tagged enums | `Option<T>`, `Result<T, E>`, tagged enums, `[T; N]`, user generics, and closed static interfaces monomorphize with zero erasure (`t-v01-real-types`, `t-v02-generics`). | Live (`v0.2.0`-scope prototype, `VERSION = 0.0.1`) |
-| `c11.rs` `Yield` state-machine hoisting | Multi-block `while`/`switch` state machine, hoisted pointer-free live slots (`srx_slice_t`), computed topological subframes, and `1023`-case ISO C11 chunking (`t-v01-yield-hoisting`). | Live (`v0.1.0`-scope prototype, `VERSION = 0.0.1`) |
+| `ir.rs` generics, arrays, tagged enums | `Option<T>`, `Result<T, E>`, tagged enums, `[T; N]`, user generics, and closed static interfaces monomorphize with zero erasure (`t-v01-real-types`, `t-v02-generics`). | Live (`v0.2.0` done) |
+| `c11.rs` `Yield` state-machine hoisting | Multi-block `while`/`switch` state machine, hoisted pointer-free live slots (`srx_slice_t`), computed topological subframes, and `1023`-case ISO C11 chunking (`t-v01-yield-hoisting`). | Live (`v0.1.0` done) |
 | `guide.rs` `LLGUIDANCE_EBNF` | Synced 1:1 with `frontend.rs` (`t-v01-ebnf-sync` done; `::` paths staged with `t-v01-real-types` / `t-v02-modules`). | Live (`v0.0.1` -> `v0.1.0`) |
-| `sn-base` & `sn-sys` | Native `.sn` stdlib packages `stdlib/sn-base` and `stdlib/sn-sys` (`sn.toml`, `sn.lock`, zero `! {Alloc}`) pass `HostOsSlab` and UBSan alongside the `#![no_std]` Rust bootstrap crates; `PQC_PROFILE` rejects `Aes256GcmSivHostOnly` on `McuStaticVault`, while `math`, `slice`, `lease`, `spsc`, and `reactor` pass `McuStaticVault` (`t-v02-sn-stdlib`). | Live (`v0.2.0`-scope prototype, `VERSION = 0.0.1`) |
+| `sn-base` & `sn-sys` | Native `.sn` stdlib packages `stdlib/sn-base` and `stdlib/sn-sys` (`sn.toml`, `sn.lock`, zero `! {Alloc}`) pass `HostOsSlab` and UBSan alongside the `#![no_std]` Rust bootstrap crates; `PQC_PROFILE` rejects `Aes256GcmSivHostOnly` on `McuStaticVault`, while `math`, `slice`, `lease`, `spsc`, and `reactor` pass `McuStaticVault` (`t-v02-sn-stdlib`). | Live (`v0.2.0` done) |
 | `wave4/stage2/*.sn` | Five POD kernel modules linked via C driver `srx_sn_stage2.c`; full compiler self-host arrives in `v0.4.0` (`SN-DEF-008`). | `v0.4.0` |
-| `Backend Tier 2` (`sn-emit-wasm`) | Implemented in `crates/srx-sn/src/wasm.rs` ahead of Sharbh `v0.4.0` `srx-wasm` (`t-v03-wasm-backend`). | Live (`v0.3.0`-scope prototype, `VERSION = 0.0.1`) |
+| `Backend Tier 2` (`sn-emit-wasm`) | Implemented in `crates/srx-sn/src/wasm.rs` ahead of Sharbh `v0.4.0` `srx-wasm` (`t-v03-wasm-backend`). | Live (`v0.3.0` done) |
 | Physical `G0`/`G2`/`G14` & `G17.1`–`G17.2` | Harnesses ready; physical Pi Zero 2 W, `RP2350`, `7B–14B` models, and ACVP/dudect runs pending (`SN-DEF-007`). | `v0.1.0`–`v0.3.0` |
 
 ## 2. SemVer Milestones and Exit Gates
@@ -38,7 +38,7 @@ Per `SN-P06`, this table distinguishes working `v0.0.1` code from planned compil
 | :--- | :--- | :--- | :--- | :--- |
 | **`v0.0.1`** | Canon & Scaffold | `srx-sn` bootstrap compiler, `sn-base`/`sn-sys` Rust crates, `sn-xtask`, `sn-site`, 12 principles, 15 dossiers, GTM/SWOT. | All CI jobs green; `docs/plan/agents/gates/site check` exit `0`. | `G1`, `G9`, `G15`, `G16` (harnesses) |
 | **`v0.1.0`** | Bootstrap Parity | Sync `guide.rs` EBNF; real `Result<T, E>`, `Option<T>`, tagged enums, fixed arrays; real multi-block `Yield` hoisting; run physical `G0`, `G2`, `G5`, `G14`. | Zero erased enums/arrays; zero UBSan/ASan/MSan/TSan hits; `G2` 3-arm CI report published. | `G0`, `G1`, `G2`, `G5`, `G9`, `G11`, `G14`, `G15` |
-| **`v0.2.0`** | Modules, Generics & `Prangri` | `sn.toml` module loader; monomorphized generics + static interfaces; non-storable `&`/`&mut` + `Handle<T>`; `.sn`-native `sn-base`/`sn-sys`; host all `10` `pn-*` crates. | `<= 32 MiB` SBC idle `VmRSS`; `0` leaked observers (`50` morphs); `48` theme/`CVD` LUT parity. | `G4`, `G6`, `G13`, `G14`, `G16` |
+| **`v0.2.0`** | Modules, Generics & `Prangri` | `sn.toml` module loader; monomorphized generics + static interfaces; non-storable `&`/`&mut` + `Handle<T>`; `.sn`-native `sn-base`/`sn-sys`; host all `10` `pn-*` crates. | `<= 32 MiB` SBC idle `VmRSS`; `0` leaked observers (`50` morphs); `44` theme/`CVD` LUT parity. | `G4`, `G6`, `G13`, `G14`, `G16` |
 | **`v0.3.0`** | `Sharbh` Core & `WASI 0.3` | `Backend Tier 2` (`sn-emit-wasm` for `pn-web` & `srx-wasm`); coarse `FoundationBridge` codegen; host dispatch seams; migrate `srxd`, `srx-pty`, `srx-editor`, `srx-kit`, `srx-agent`, `srx-vcs`, `srx-lint`. | `>= 10,000` `Tier 1` vs `Tier 2` fuzz parity; `<= 2.0 MiB` gzip `pn-web`; `10,000` reactor cancels clean; `60 d` `srx-lint` canary. | `G3`, `G7`, `G10`, `G12`, `G16`, `G17.1`–`G17.7` |
 | **`v0.4.0`** | Self-Host, LSP & `OQ-5` | Full `srx-sn` rewritten in `.sn`; incremental `sn-lsp`; DWARF v5 source-map debug; evaluate `Backend Tier 3` native emitters (`OQ-5`). | `SHA-256(Stage 2a) == SHA-256(Stage 2b)` on 3 OSes; pre-`G8` external audit complete. | `G8`, `G11` |
 | **`v1.0.0`** | Public GA Freeze | Freeze `.sn` `1.0` grammar, IR, ABI; public package registry + `SHA-256` lockfile; GTM public launch kit (`SKILL.md`, interactive drills). | `72 h` soak; `10M` fuzz runs; CycloneDX `1.6` SBOM + `sigstore`/`DSSE` signed releases. | All `G0`–`G17` |
@@ -48,3 +48,19 @@ Per `SN-P06`, this table distinguishes working `v0.0.1` code from planned compil
 1. Keep `.srx/gates.yaml` frozen at exactly `18` primary + `7` PQC sub-gates (`sn-site` validates this exact count).
 2. Track every compiler task inside `plan/tasks/*.md` with `ext.milestone` and `ext.satisfies_gates`.
 3. Note timing difference explicitly: **Shulni `v0.3.0`** delivers `Backend Tier 2` (`sn-emit-wasm`) ahead of **Sharbh `v0.4.0`** (`srx-wasm`) so `Prangri v0.3.0` (`pn-web`) consumes it first.
+
+## 4. Crate-by-Crate Oracle Retirement and Rollback Matrix
+
+Per [ADR-0009](../adr/0009-oracle-retirement.md) and [rfc-oracle-retirement.md](./rfc-oracle-retirement.md), Rust bootstrap crates follow a three-step lifecycle: (1) shadow parity (`1` minor release, or `>= 30` days and `50` green 3-OS commits, with Rust non-crypto feature freeze and `stderr` deprecation warnings on `=rust` overrides), (2) default flip, and (3) duplicate Rust retirement. Post-retirement `=rust` requests fail closed with `exit 4` (`SRX_ERR_ORACLE_RETIRED`), keeping `exit 3` for I/O errors. Physical hardware probes (`SN-DEF-007`) stay unblocked.
+
+| Crate / Surface | Disposition | Canonical `.sn` Target | Surviving Rust Leaf | Switch Boundary | Phase |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`sn-base`** | Retire after parity | `stdlib/sn-base` (`Apache-2.0 WITH LLVM-exception`) | Move `src/crypto.rs` (`PqcEngine`, `Secret<T>`, `ct_eq_bytes`) to `crates/sn-sys` | Compile-time manifest / Git revert | P0–P3 |
+| **`sn-sys`** | Shrink in place | `stdlib/sn-sys` (`reactor`, `spsc`, non-crypto `dtn`, `McuVault8` policy) | `-fno-lto` crypto, `wipe.rs`, `entropy.rs`, `McuStaticVault`, `HostOsSlab`, moved `crypto.rs` | Compile-time manifest / Git revert | P0–P3 |
+| **`sn-bridge`** | Shrink in place | `stdlib/sn-bridge` (`schema`, `codegen`, `pqc_mtu`, lint, routes) | `catch_unwind`, `size_of`/`offset_of!`, inline lease/status/`SRX_ABI_VERSION`, host router | `BridgeCrate` runtime env vars | P0–P3 |
+| **`sn-verify`** | Shrink in place | `tools/sn-verify` (pure `V1`, `smt2`, shrinking, `SARIF 2.1.0`) | Thin CLI runner (`cvc5.rs`, `cache.rs`, `soundness.rs`, zero `srx-sn` dep) | `SRX_BACKEND_SN_VERIFY=rust\|sn` | P1–P2 |
+| **`srx-sn`** | Migrate and retire | `compiler/srx-sn` + `bootstrap/stage0/stage0_min.c` | None post-soak (signed tag `v0.4.0-rust-oracle-eol`) | `SRX_SN_BACKEND=rust\|sn` (`exit 4` post-EOL) | P0–P3 |
+| **`sn-island`** | Retire lib; keep `sn-island-boot` | `compiler/srx-sn/src/studio_wasm.sn` (`Backend Tier 2` `sn-emit-wasm`) | `sn-island-boot` binary only (zero `srx-sn` dep); retire `crates/sn-island-sys` | `SRX_SN_BACKEND=rust\|sn` at site build | P1 |
+| **`sn-lsp`** | Defer `.sn` post-`v0.4.0` | Future `tools/sn-lsp` (`v1.x`) | Pure Rust via 3-op `srx-sn worker --stdio` | `SRX_SN_BACKEND=rust\|sn` | P1 |
+| **`sn-reg`** | Defer `.sn` post-`v0.4.0` | Future `tools/sn-reg` (`v1.x`) | Pure Rust with local manifest/`TargetProfile` parser | N/A | P1 |
+| **`sn-xtask`, `sn-site`, `sn-arcade*`, `sn-flagship*`** | Permanent Rust/WASM | N/A | Permanent pure Rust (`*-sys` WASM `cdylib` leaves) | N/A (`sn-site` honors `SRX_SN_BACKEND`) | P0–P3 |

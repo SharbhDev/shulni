@@ -11,8 +11,8 @@ This dashboard tracks Shulni SemVer milestones (`v0.0.1` to `v1.0.0`) with `sati
 ## Summary
 
 <!-- srx:plan:start:summary -->
-* **Epics:** 6 | **Tasks:** 22 (`17` done, `4` in progress, `0` in review, `0` blocked, `1` todo, `0` backlog, `0` cancelled)
-* **Next Ready Task:** none
+* **Epics:** 6 | **Tasks:** 26 (`17` done, `4` in progress, `0` in review, `0` blocked, `5` todo, `0` backlog, `0` cancelled)
+* **Next Ready Task:** `t-v04-oracle-assets` (Relocate canonical assets out of crates/srx-sn and update gates)
 <!-- srx:plan:end:summary -->
 
 ## Epics
@@ -24,7 +24,7 @@ This dashboard tracks Shulni SemVer milestones (`v0.0.1` to `v1.0.0`) with `sati
 | [`e-v01-bootstrap`](./epics/e-v01-bootstrap.md) | `todo` | `p0` | `v0.1.0` | `5/6` | Bootstrap Parity, Real Types, and Yield Lowering |
 | [`e-v02-prangri-host`](./epics/e-v02-prangri-host.md) | `in_progress` | `p1` | `v0.2.0` | `4/5` | Modules, Generics, 3-Stratum Memory, and Prangri Hosting |
 | [`e-v03-sharbh-wasi`](./epics/e-v03-sharbh-wasi.md) | `in_progress` | `p1` | `v0.3.0` | `2/3` | Backend Tier 2 WASI 0.3, FoundationBridge, and Sharbh Core |
-| [`e-v04-selfhost-lsp`](./epics/e-v04-selfhost-lsp.md) | `in_progress` | `p2` | `v0.4.0` | `0/1` | Full Self-Hosted Stage 2a==2b, LSP, and OQ-5 Eval |
+| [`e-v04-selfhost-lsp`](./epics/e-v04-selfhost-lsp.md) | `in_progress` | `p2` | `v0.4.0` | `0/5` | Full Self-Hosted Stage 2a==2b, LSP, and OQ-5 Eval |
 | [`e-v10-ga-public`](./epics/e-v10-ga-public.md) | `todo` | `p2` | `v1.0.0` | `0/1` | Public v1.0.0 Freeze, Registry, Fuzz, Soak, and GTM Launch |
 <!-- srx:plan:end:epics -->
 
@@ -53,6 +53,10 @@ flowchart TD
     n_t_v03_seam_contracts["[DONE] Implement seam contracts, @no_trap lint, and fault tel"]
     n_t_v03_sharbh_core["[WIP] Add FoundationBridge seams and host Sharbh ADE core"]
     n_t_v03_wasm_backend["[DONE] Build Backend Tier 2 sn-emit-wasm (WASI 0.3) and G10"]
+    n_t_v04_oracle_assets["[TODO] Relocate canonical assets out of crates/srx-sn and upd"]
+    n_t_v04_oracle_decouple["[TODO] Decouple Rust consumers, shrink sn-verify, and emit st"]
+    n_t_v04_oracle_leaves["[TODO] Shrink sn-sys and sn-bridge leaves and freeze non-cryp"]
+    n_t_v04_oracle_retire["[TODO] Commit stage0_min.c, pass multi-CC DDC soak, and retir"]
     n_t_v04_selfhost["[WIP] Complete full Stage 2a==2b self-host, sn-lsp, and OQ-5"]
     n_t_v10_ga_freeze["[TODO] Freeze v1.0.0 grammar, ABI, registry, fuzz, and GTM"]
     n_t_canon_constitution --> n_t_canon_brand_specs
@@ -78,6 +82,14 @@ flowchart TD
     n_t_v03_wasm_backend --> n_t_v03_sharbh_core
     n_t_v02_prangri_10 --> n_t_v03_sharbh_core
     n_t_v02_sn_stdlib --> n_t_v03_wasm_backend
+    n_t_v03_seam_contracts --> n_t_v04_oracle_assets
+    n_t_v04_oracle_leaves --> n_t_v04_oracle_decouple
+    n_t_v04_oracle_assets --> n_t_v04_oracle_decouple
+    n_t_v03_wasm_backend --> n_t_v04_oracle_decouple
+    n_t_v02_sn_stdlib --> n_t_v04_oracle_leaves
+    n_t_v03_seam_contracts --> n_t_v04_oracle_leaves
+    n_t_v04_selfhost --> n_t_v04_oracle_retire
+    n_t_v04_oracle_decouple --> n_t_v04_oracle_retire
     n_t_v03_sharbh_core --> n_t_v04_selfhost
     n_t_v04_selfhost --> n_t_v10_ga_freeze
 ```
@@ -108,6 +120,10 @@ flowchart TD
 | [`t-v03-seam-contracts`](./tasks/t-v03-seam-contracts.md) | `done` | `p1` | `e-v03-sharbh-wasi` | `v0.3.0` | G1, G2, G5, G7, G8, G9, G10, G15, G16, G17.6 | t-v01-compiler-hardening, t-v02-sn-stdlib, t-v03-wasm-backend | Implement seam contracts, @no_trap lint, and fault telemetry |
 | [`t-v03-sharbh-core`](./tasks/t-v03-sharbh-core.md) | `in_progress` | `p1` | `e-v03-sharbh-wasi` | `v0.3.0` | G3, G7, G12, G16, G17 | t-v03-wasm-backend, t-v02-prangri-10 | Add FoundationBridge seams and host Sharbh ADE core |
 | [`t-v03-wasm-backend`](./tasks/t-v03-wasm-backend.md) | `done` | `p1` | `e-v03-sharbh-wasi` | `v0.3.0` | G10 | t-v02-sn-stdlib | Build Backend Tier 2 sn-emit-wasm (WASI 0.3) and G10 |
+| [`t-v04-oracle-assets`](./tasks/t-v04-oracle-assets.md) | `todo` | `p2` | `e-v04-selfhost-lsp` | `v0.4.0` | G1, G2, G8, G15 | t-v03-seam-contracts | Relocate canonical assets out of crates/srx-sn and update gates |
+| [`t-v04-oracle-decouple`](./tasks/t-v04-oracle-decouple.md) | `todo` | `p2` | `e-v04-selfhost-lsp` | `v0.4.0` | G1, G10, G15, G16 | t-v04-oracle-leaves, t-v04-oracle-assets, t-v03-wasm-backend | Decouple Rust consumers, shrink sn-verify, and emit studio WASM |
+| [`t-v04-oracle-leaves`](./tasks/t-v04-oracle-leaves.md) | `todo` | `p2` | `e-v04-selfhost-lsp` | `v0.4.0` | G16, G17 | t-v02-sn-stdlib, t-v03-seam-contracts | Shrink sn-sys and sn-bridge leaves and freeze non-crypto drift |
+| [`t-v04-oracle-retire`](./tasks/t-v04-oracle-retire.md) | `todo` | `p2` | `e-v04-selfhost-lsp` | `v0.4.0` | G8, G9, G16, G17 | t-v04-selfhost, t-v04-oracle-decouple | Commit stage0_min.c, pass multi-CC DDC soak, and retire Rust oracles |
 | [`t-v04-selfhost`](./tasks/t-v04-selfhost.md) | `in_progress` | `p2` | `e-v04-selfhost-lsp` | `v0.4.0` | G8, G11 | t-v03-sharbh-core | Complete full Stage 2a==2b self-host, sn-lsp, and OQ-5 |
 | [`t-v10-ga-freeze`](./tasks/t-v10-ga-freeze.md) | `todo` | `p2` | `e-v10-ga-public` | `v1.0.0` | G8, G9, G10, G16, G17 | t-v04-selfhost | Freeze v1.0.0 grammar, ABI, registry, fuzz, and GTM |
 <!-- srx:plan:end:kanban -->
