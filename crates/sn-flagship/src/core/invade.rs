@@ -686,11 +686,15 @@ impl<W: WorldPack> FlagshipGame for InvadeGame<W> {
         );
         frame.set_fx(self.reduced_motion, self.flash_t * 0.4, false);
         frame.push_light([self.player_x, 1.6, PLAYER_Z], 8.5, pal[0], 1.7);
-        frame.push_light([0.0, 4.5, -2.5], 12.0, pal[2], 1.2);
+        if let Some(ux) = self.ufo_x {
+            frame.push_light([ux, 1.8, -6.9], 7.0, pal[1], 1.4);
+        } else {
+            frame.push_light([0.0, 4.5, -2.5], 12.0, pal[2], 1.2);
+        }
         frame.mat_trs(
             MeshId::Slab,
-            [0.0, -0.34, 0.2],
-            [16.2, 0.45, 16.4],
+            [0.0, -0.10, 0.2],
+            [(DECK_HALF_W * 2.0 + 0.8) / 9.6, 1.0, 15.6 / 8.4],
             [0.055, 0.068, 0.11],
             0.04,
             MAT_ASPHALT_WET,
@@ -698,8 +702,8 @@ impl<W: WorldPack> FlagshipGame for InvadeGame<W> {
         for sx in [-DECK_HALF_W - 0.2, DECK_HALF_W + 0.2] {
             frame.mat_trs(
                 MeshId::Rail,
-                [sx, 0.12, 0.2],
-                [0.24, 0.42, 16.4],
+                [sx, 0.08, 0.2],
+                [1.0, 1.6, 15.6 / 8.4],
                 pal[0],
                 0.72,
                 MAT_BRUSHED_STEEL,
@@ -712,35 +716,53 @@ impl<W: WorldPack> FlagshipGame for InvadeGame<W> {
             let r = i / COLS;
             let p = self.inv_pos(i);
             let bob = (self.time_s * 3.0 + (i as f32) * 0.35).sin() * 0.08;
-            let (mesh, col) = if r == 0 {
-                (MeshId::Starfighter, pal[1])
-            } else if r <= 2 {
-                (MeshId::OctaGem, pal[2])
-            } else {
-                (MeshId::CutDiamond, pal[3])
-            };
+            let roll = (self.time_s * 2.2 + (i as f32)).sin() * 0.14;
             frame.instances.push(InstanceDraw::contact_shadow(
-                [p[0], -0.10, p[1]],
+                [p[0], -0.086, p[1]],
+                0.48,
                 0.44,
-                0.40,
                 [0.04, 0.05, 0.09],
                 0.62,
             ));
-            frame.mat_trrs(
-                mesh,
-                [p[0], 0.56 + bob, p[1]],
-                [PI, 0.0, (self.time_s * 2.2 + (i as f32)).sin() * 0.14],
-                [0.52, 0.44, 0.52],
-                col,
-                0.78,
-                MAT_LACQUER,
-            );
+            if r == 0 {
+                frame.mat_trrs(
+                    MeshId::Starfighter,
+                    [p[0], 0.56 + bob, p[1]],
+                    [PI, 0.0, roll],
+                    [0.52, 0.44, 0.52],
+                    pal[1],
+                    0.78,
+                    MAT_LACQUER,
+                );
+                frame.mat_trs(
+                    MeshId::Orb,
+                    [p[0], 0.56 + bob, p[1] - 0.42],
+                    [0.14; 3],
+                    pal[1],
+                    1.25,
+                    MAT_ENERGY,
+                );
+            } else {
+                let (mesh, col) = if r <= 2 {
+                    (MeshId::OctaGem, pal[2])
+                } else {
+                    (MeshId::CutDiamond, pal[3])
+                };
+                frame.gem_trrs(
+                    mesh,
+                    [p[0], 0.56 + bob, p[1]],
+                    [PI, 0.0, roll],
+                    [0.52, 0.44, 0.52],
+                    col,
+                    0.94,
+                );
+            }
         }
         if let Some(rd) = self.raider {
             frame.instances.push(InstanceDraw::contact_shadow(
-                [rd.x, -0.10, rd.z],
-                0.52,
-                0.46,
+                [rd.x, -0.086, rd.z],
+                0.56,
+                0.50,
                 [0.04, 0.05, 0.09],
                 0.72,
             ));
@@ -755,6 +777,13 @@ impl<W: WorldPack> FlagshipGame for InvadeGame<W> {
             );
         }
         if let Some(ux) = self.ufo_x {
+            frame.instances.push(InstanceDraw::contact_shadow(
+                [ux, -0.086, -6.9],
+                0.92,
+                0.72,
+                [0.04, 0.05, 0.09],
+                0.66,
+            ));
             frame.mat_trs(
                 MeshId::Ring,
                 [ux, 0.85, -6.9],
@@ -763,13 +792,13 @@ impl<W: WorldPack> FlagshipGame for InvadeGame<W> {
                 1.35,
                 MAT_CHROME,
             );
-            frame.mat_trs(
-                MeshId::Orb,
-                [ux, 0.92, -6.9],
-                [0.42, 0.32, 0.42],
+            frame.gem_trrs(
+                MeshId::CutDiamond,
+                [ux, 0.98, -6.9],
+                [self.time_s * 3.0, 0.0, 0.0],
+                [0.48, 0.36, 0.48],
                 pal[0],
-                1.45,
-                MAT_ENERGY,
+                0.94,
             );
         }
         for bi in 0..BUNKERS {
@@ -781,15 +810,15 @@ impl<W: WorldPack> FlagshipGame for InvadeGame<W> {
                     }
                     let bp = bunker_pos(bi, r, c);
                     frame.instances.push(InstanceDraw::contact_shadow(
-                        [bp[0], -0.10, bp[1]],
-                        0.32,
-                        0.28,
+                        [bp[0], -0.086, bp[1]],
+                        0.42,
+                        0.36,
                         [0.04, 0.05, 0.09],
-                        0.60,
+                        0.64,
                     ));
                     frame.mat_trs(
                         MeshId::BevelCube,
-                        [bp[0], 0.26, bp[1]],
+                        [bp[0], if hp == 2 { 0.15 } else { 0.05 }, bp[1]],
                         [0.48, if hp == 2 { 0.52 } else { 0.30 }, 0.38],
                         if hp == 2 { pal[3] } else { pal[1] },
                         if hp == 2 { 0.55 } else { 0.95 },
@@ -799,9 +828,9 @@ impl<W: WorldPack> FlagshipGame for InvadeGame<W> {
             }
         }
         frame.instances.push(InstanceDraw::contact_shadow(
-            [self.player_x, -0.10, PLAYER_Z],
+            [self.player_x, -0.086, PLAYER_Z],
+            0.82,
             0.70,
-            0.60,
             [0.04, 0.05, 0.09],
             0.76,
         ));
@@ -813,6 +842,33 @@ impl<W: WorldPack> FlagshipGame for InvadeGame<W> {
             if self.mut_t > 0.0 { 1.35 } else { 0.85 },
             MAT_CHROME,
         );
+        frame.mat_trs(
+            MeshId::BevelCube,
+            [self.player_x, 0.64, PLAYER_Z - 0.06],
+            [0.24, 0.14, 0.42],
+            [0.04, 0.06, 0.11],
+            0.04,
+            MAT_LACQUER,
+        );
+        for sx in [-0.52_f32, 0.52_f32] {
+            frame.mat_trs(
+                MeshId::CapsuleLimb,
+                [self.player_x + sx, 0.46, PLAYER_Z - 0.18],
+                [0.10, 0.22, 0.10],
+                pal[0],
+                1.20,
+                MAT_ENERGY,
+            );
+            if !self.reduced_motion {
+                frame.streak_v3(
+                    [self.player_x + sx * 0.48, 0.46, PLAYER_Z + 0.56],
+                    [0.0, 0.0, 2.2],
+                    0.12,
+                    pal[0],
+                    1.35,
+                );
+            }
+        }
         if self.mut_t > 0.0 && self.world.invade_mutator() == InvadeMutator::CedarAegis {
             frame.mat_trs(
                 MeshId::Ring,
@@ -824,6 +880,7 @@ impl<W: WorldPack> FlagshipGame for InvadeGame<W> {
             );
         }
         for b in &self.bolts {
+            let bcol = if b.friendly { pal[0] } else { pal[2] };
             frame.mat_trs(
                 MeshId::Orb,
                 [b.x, 0.48, b.z],
@@ -832,12 +889,21 @@ impl<W: WorldPack> FlagshipGame for InvadeGame<W> {
                 } else {
                     [0.14, 0.14, 0.42]
                 },
-                if b.friendly { pal[0] } else { pal[2] },
+                bcol,
                 1.55,
                 MAT_ENERGY,
             );
+            if !self.reduced_motion {
+                frame.streak_v3(
+                    [b.x, 0.48, b.z],
+                    [-b.vx * 0.08, 0.0, -b.vz * 0.08],
+                    0.10,
+                    bcol,
+                    1.45,
+                );
+            }
         }
-        frame.emit_rings(&self.rings, 0.25, 1.25, 1.6);
+        frame.emit_rings(&self.rings, 0.48, 0.35, 1.85);
         frame.emit_streaks(&self.sparks, 0.09, 0.42, 1.5);
     }
 

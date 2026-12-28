@@ -6,8 +6,9 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame, Spark,
-    emit_sparks, neon_palette, pack_header_flags, step_sparks,
+    HudSnapshot, InstanceDraw, MAT_BALL_STRIPE, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
+    MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark, emit_sparks, neon_palette,
+    pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, HopMutator, WorldPack};
 
@@ -56,6 +57,7 @@ pub struct HopGame<W: WorldPack> {
     row: i32,
     col: i32,
     hop_t: f32,
+    face_yaw: f32,
     tiles: [u8; TILES],
     disc_mask: u8,
     lives: i32,
@@ -68,6 +70,7 @@ pub struct HopGame<W: WorldPack> {
     last_actions: u32,
     hazards: Vec<Hazard>,
     sparks: Vec<Spark>,
+    rings: Vec<ShockRing>,
     game_over: bool,
     victory: bool,
     cvd_safe: bool,
@@ -91,6 +94,7 @@ impl<W: WorldPack> HopGame<W> {
             row: 0,
             col: 0,
             hop_t: 0.0,
+            face_yaw: 0.0,
             tiles,
             disc_mask: 0b11,
             lives: START_LIVES,
@@ -103,6 +107,7 @@ impl<W: WorldPack> HopGame<W> {
             last_actions: 0,
             hazards: Vec::with_capacity(6),
             sparks: Vec::with_capacity(MAX_SPARKS),
+            rings: Vec::with_capacity(12),
             game_over: false,
             victory: false,
             cvd_safe: (flags & OPT_CVD_SAFE) != 0,
@@ -130,6 +135,17 @@ impl<W: WorldPack> HopGame<W> {
             self.score += 25;
         }
         self.tiles[idx] = next;
+        if next >= tgt && cur < tgt {
+            let p = tile_pos(r, c);
+            let col = neon_palette(self.cvd_safe)[3];
+            push_ring(
+                &mut self.rings,
+                [p[0], p[1] + 0.38, p[2]],
+                col,
+                12,
+                self.reduced_motion,
+            );
+        }
     }
 
     fn lit_count(&self) -> usize {
@@ -171,27 +187,43 @@ impl<W: WorldPack> HopGame<W> {
                 audio.push(AudioCue::Jump as u8);
             }
         }
+        let p = tile_pos(self.row, self.col);
         emit_sparks(
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
             MAX_SPARKS,
-            tile_pos(self.row, self.col),
+            p,
             pal[0],
             10,
+        );
+        push_ring(
+            &mut self.rings,
+            [p[0], p[1] + 0.38, p[2]],
+            pal[0],
+            12,
+            self.reduced_motion,
         );
     }
 
     fn hurt(&mut self, audio: &mut Vec<u8>) {
         let pal = neon_palette(self.cvd_safe);
+        let p = tile_pos(self.row, self.col);
         emit_sparks(
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
             MAX_SPARKS,
-            tile_pos(self.row, self.col),
+            p,
             pal[2],
             14,
+        );
+        push_ring(
+            &mut self.rings,
+            [p[0], p[1] + 0.38, p[2]],
+            pal[2],
+            12,
+            self.reduced_motion,
         );
         self.lives -= 1;
         self.flash_t = 0.35;
@@ -247,19 +279,21 @@ impl<W: WorldPack> FlagshipGame for HopGame<W> {
         self.mut_cd = (self.mut_cd - dt_s).max(0.0);
         self.flash_t = (self.flash_t - dt_s).max(0.0);
         step_sparks(&mut self.sparks, dt_s, 10.0);
+        step_rings(&mut self.rings, dt_s, 0.42);
 
         let delta = if (rising & IN_JUMP) != 0 {
-            Some((-1, -1))
+            Some((-1, -1, -2.4_f32))
         } else if (rising & IN_RIGHT) != 0 {
-            Some((-1, 0))
+            Some((-1, 0, 2.4_f32))
         } else if (rising & IN_LEFT) != 0 {
-            Some((1, 0))
+            Some((1, 0, -0.72_f32))
         } else if (rising & IN_ROLL) != 0 {
-            Some((1, 1))
+            Some((1, 1, 0.72_f32))
         } else {
             None
         };
-        if let Some((dr, dc)) = delta {
+        if let Some((dr, dc, fyaw)) = delta {
+            self.face_yaw = fyaw;
             let (nr, nc) = (self.row + dr, self.col + dc);
             if tile_idx(nr, nc).is_some() {
                 self.row = nr;
@@ -268,19 +302,35 @@ impl<W: WorldPack> FlagshipGame for HopGame<W> {
                 self.stamp(nr, nc);
                 audio.push(AudioCue::LaneShift as u8);
             } else if self.row == 4 && self.col == 0 && dr == -1 && (self.disc_mask & 1) != 0 {
+                let dp = tile_pos(4, 0);
                 self.disc_mask &= !1;
                 self.row = 0;
                 self.col = 0;
                 self.hazards.clear();
                 self.score += 200;
+                push_ring(
+                    &mut self.rings,
+                    [dp[0] - 1.25, dp[1] + 0.32, dp[2]],
+                    neon_palette(self.cvd_safe)[0],
+                    12,
+                    self.reduced_motion,
+                );
                 self.caption = "Left Warp Disc cleared hazards! +200";
                 audio.push(AudioCue::Pickup as u8);
             } else if self.row == 4 && self.col == 4 && dr == -1 && (self.disc_mask & 2) != 0 {
+                let dp = tile_pos(4, 4);
                 self.disc_mask &= !2;
                 self.row = 0;
                 self.col = 0;
                 self.hazards.clear();
                 self.score += 200;
+                push_ring(
+                    &mut self.rings,
+                    [dp[0] + 1.25, dp[1] + 0.32, dp[2]],
+                    neon_palette(self.cvd_safe)[0],
+                    12,
+                    self.reduced_motion,
+                );
                 self.caption = "Right Warp Disc cleared hazards! +200";
                 audio.push(AudioCue::Pickup as u8);
             } else if self.shield_t <= 0.0 {
@@ -354,6 +404,14 @@ impl<W: WorldPack> FlagshipGame for HopGame<W> {
 
         if self.lit_count() == TILES {
             self.score += 400 + i64::from(self.lives) * 100;
+            let ap = tile_pos(0, 0);
+            push_ring(
+                &mut self.rings,
+                [ap[0], ap[1] + 0.42, ap[2]],
+                neon_palette(self.cvd_safe)[3],
+                12,
+                self.reduced_motion,
+            );
             audio.push(AudioCue::StageClear as u8);
             if self.stage + 1 >= MAX_STAGE {
                 self.victory = true;
@@ -422,46 +480,127 @@ impl<W: WorldPack> FlagshipGame for HopGame<W> {
                     1.15,
                     MAT_ENERGY,
                 );
+                frame.gem_trrs(
+                    MeshId::CutDiamond,
+                    [p[0] + xoff, p[1] + 0.42, p[2]],
+                    [self.time_s * 2.4, 0.0, 0.0],
+                    [0.30; 3],
+                    pal[0],
+                    0.94,
+                );
             }
         }
+        // Articulated 5-part Cyber-Hopper rig + flush contact shadow.
         let arc = (self.hop_t / 0.16).clamp(0.0, 1.0);
-        let py = (arc * core::f32::consts::PI).sin() * 0.72;
+        let hop_s = (arc * core::f32::consts::PI).sin();
+        let py = hop_s * 0.72;
+        let stretch = 1.0 + hop_s * 0.22;
+        let sq = 1.0 / stretch.sqrt();
+        let (fx, fz) = self.face_yaw.sin_cos();
+        let (rx, rz) = (fz, -fx);
+        let sr = (0.42 - py * 0.14).max(0.24);
+        let by = pp[1] + 0.36 + py;
+        let body_mat = if self.shield_t > 0.0 {
+            MAT_CHROME
+        } else {
+            MAT_LACQUER
+        };
+        let body_em = if self.shield_t > 0.0 { 1.25 } else { 0.75 };
         frame.instances.push(InstanceDraw::contact_shadow(
-            [pp[0], pp[1] + 0.37, pp[2]],
-            0.38,
-            0.38,
+            [pp[0], pp[1] + 0.360, pp[2]],
+            sr,
+            sr,
             [0.05, 0.07, 0.11],
             0.68,
         ));
+        for side in [-0.13_f32, 0.13_f32] {
+            frame.mat_trrs(
+                MeshId::CapsuleLimb,
+                [
+                    pp[0] + rx * side,
+                    by + 0.10 + hop_s * 0.08,
+                    pp[2] + rz * side,
+                ],
+                [self.face_yaw, -hop_s * 0.32, 0.0],
+                [0.20, 0.28, 0.20],
+                [0.22, 0.28, 0.38],
+                0.14,
+                MAT_BRUSHED_STEEL,
+            );
+        }
         frame.mat_trs(
             MeshId::Orb,
-            [pp[0], pp[1] + 0.72 + py, pp[2]],
-            [0.44, 0.44, 0.44],
+            [pp[0], by + 0.36, pp[2]],
+            [0.46 * sq, 0.48 * stretch, 0.46 * sq],
             pal[0],
-            if self.shield_t > 0.0 { 1.25 } else { 0.75 },
-            if self.shield_t > 0.0 {
-                MAT_CHROME
-            } else {
-                MAT_LACQUER
-            },
+            body_em,
+            body_mat,
         );
-        for h in &self.hazards {
-            let hp = tile_pos(h.row, h.col);
-            let mesh = if h.chaser {
-                MeshId::OctaGem
-            } else {
-                MeshId::Orb
-            };
+        frame.mat_trrs(
+            MeshId::BevelCube,
+            [pp[0] + fx * 0.19, by + 0.42, pp[2] + fz * 0.19],
+            [self.face_yaw, 0.0, 0.0],
+            [0.24, 0.10, 0.08],
+            [0.92, 0.98, 1.0],
+            1.30,
+            MAT_ENERGY,
+        );
+        if self.shield_t > 0.0 {
             frame.mat_trs(
-                mesh,
-                [hp[0], hp[1] + 0.68, hp[2]],
-                [0.36, 0.40, 0.36],
-                if self.freeze_t > 0.0 { pal[0] } else { pal[2] },
-                1.05,
+                MeshId::Ring,
+                [pp[0], by + 0.36, pp[2]],
+                [0.74, 0.10, 0.74],
+                pal[0],
+                1.25,
                 MAT_ENERGY,
             );
         }
+        for h in &self.hazards {
+            let hp = tile_pos(h.row, h.col);
+            let hcol = if self.freeze_t > 0.0 { pal[0] } else { pal[2] };
+            let hb = if self.reduced_motion {
+                0.0
+            } else {
+                (self.time_s * 5.0 + hp[0]).sin() * 0.06
+            };
+            frame.instances.push(InstanceDraw::contact_shadow(
+                [hp[0], hp[1] + 0.360, hp[2]],
+                0.36,
+                0.36,
+                [0.05, 0.07, 0.11],
+                0.64,
+            ));
+            if h.chaser {
+                frame.gem_trrs(
+                    MeshId::OctaGem,
+                    [hp[0], hp[1] + 0.72 + hb, hp[2]],
+                    [self.time_s * 2.8, 0.0, 0.0],
+                    [0.38, 0.48, 0.38],
+                    hcol,
+                    0.94,
+                );
+                frame.mat_trs(
+                    MeshId::Ring,
+                    [hp[0], hp[1] + 0.44 + hb, hp[2]],
+                    [0.44, 0.10, 0.44],
+                    hcol,
+                    1.05,
+                    MAT_ENERGY,
+                );
+            } else {
+                frame.mat_trrs(
+                    MeshId::Orb,
+                    [hp[0], hp[1] + 0.62 + hb.abs(), hp[2]],
+                    [0.0, self.time_s * 5.0, self.time_s * 3.0],
+                    [0.38; 3],
+                    hcol,
+                    0.75,
+                    MAT_BALL_STRIPE,
+                );
+            }
+        }
         frame.emit_streaks(&self.sparks, 0.09, 0.42, 1.5);
+        frame.emit_rings(&self.rings, 0.42, 0.32, 1.65);
     }
 
     fn hud(&self) -> HudSnapshot {

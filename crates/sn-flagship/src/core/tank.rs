@@ -7,8 +7,8 @@ use crate::core::protocol::{
 };
 use crate::core::scene::{
     HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
-    MAT_ENERGY, MAT_LACQUER, SceneFrame, Spark, emit_sparks, neon_palette, pack_header_flags,
-    step_sparks,
+    MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark, emit_sparks, neon_palette,
+    pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, TankMutator, WorldPack};
 
@@ -108,6 +108,7 @@ pub struct TankGame<W: WorldPack> {
     enemies: Vec<Enemy>,
     shells: Vec<Shell>,
     sparks: Vec<Spark>,
+    rings: Vec<ShockRing>,
     game_over: bool,
     victory: bool,
     cvd_safe: bool,
@@ -164,6 +165,7 @@ impl<W: WorldPack> TankGame<W> {
             enemies,
             shells: Vec::with_capacity(MAX_SHELLS),
             sparks: Vec::with_capacity(MAX_SPARKS),
+            rings: Vec::with_capacity(12),
             game_over: false,
             victory: false,
             cvd_safe: (flags & OPT_CVD_SAFE) != 0,
@@ -266,6 +268,13 @@ impl<W: WorldPack> TankGame<W> {
             }
         }
         self.spawn_sparks([self.px, 0.55, self.pz], pal[0], 10);
+        push_ring(
+            &mut self.rings,
+            [self.px, 0.06, self.pz],
+            pal[0],
+            12,
+            self.reduced_motion,
+        );
     }
 
     fn alive_enemies(&self) -> usize {
@@ -312,6 +321,7 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
         self.mut_cd = (self.mut_cd - dt_s).max(0.0);
         self.flash_t = (self.flash_t - dt_s).max(0.0);
         step_sparks(&mut self.sparks, dt_s, 10.0);
+        step_rings(&mut self.rings, dt_s, 0.44);
 
         let pillars = stage_pillars(self.stage);
         let turn = if (input.actions & IN_LEFT) != 0 {
@@ -390,6 +400,7 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
         let mut player_hit = false;
         let mut next_shells = Vec::with_capacity(self.shells.len());
         let mut pending_sparks: Vec<([f32; 3], [f32; 3], usize)> = Vec::new();
+        let mut pending_rings: Vec<([f32; 3], [f32; 3])> = Vec::new();
         for mut sh in self.shells.drain(..) {
             sh.ttl -= dt_s;
             if sh.ttl <= 0.0 {
@@ -425,6 +436,7 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
             if hit_wall {
                 if sh.bounces == 0 {
                     pending_sparks.push(([sh.x, 0.45, sh.z], pal[1], 5));
+                    pending_rings.push(([sh.x, 0.04, sh.z], pal[1]));
                     continue;
                 }
                 sh.bounces -= 1;
@@ -447,6 +459,7 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
                         };
                         audio.push(AudioCue::SpecialBlast as u8);
                         pending_sparks.push(([e.x, 0.55, e.z], pal[2], 14));
+                        pending_rings.push(([e.x, 0.06, e.z], pal[2]));
                         break;
                     }
                 }
@@ -459,6 +472,7 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
                     self.score += 50;
                     audio.push(AudioCue::LaneShift as u8);
                     pending_sparks.push(([sh.x, 0.55, sh.z], pal[0], 8));
+                    pending_rings.push(([sh.x, 0.06, sh.z], pal[0]));
                 } else if self.invuln_t <= 0.0 {
                     consumed = true;
                     player_hit = true;
@@ -472,11 +486,21 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
         for (pos, rgb, n) in pending_sparks {
             self.spawn_sparks(pos, rgb, n);
         }
+        for (pos, rgb) in pending_rings {
+            push_ring(&mut self.rings, pos, rgb, 12, self.reduced_motion);
+        }
         if player_hit {
             self.lives -= 1;
             self.flash_t = 0.35;
             self.invuln_t = 1.6;
             self.spawn_sparks([self.px, 0.55, self.pz], pal[2], 16);
+            push_ring(
+                &mut self.rings,
+                [self.px, 0.06, self.pz],
+                pal[2],
+                12,
+                self.reduced_motion,
+            );
             audio.push(AudioCue::Crash as u8);
             if self.lives <= 0 {
                 self.game_over = true;
@@ -526,7 +550,22 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
         );
         frame.set_fx(self.reduced_motion, self.flash_t, false);
         frame.push_light([self.px, 1.4, self.pz], 7.5, pal[0], 1.8);
-        frame.push_light([0.0, 2.2, 0.0], 11.0, pal[1], 1.1);
+        if let Some(sh) = self.shells.first() {
+            frame.push_light(
+                [sh.x, 1.0, sh.z],
+                6.5,
+                if sh.molten {
+                    pal[1]
+                } else if sh.from_player {
+                    pal[3]
+                } else {
+                    pal[2]
+                },
+                1.6,
+            );
+        } else {
+            frame.push_light([0.0, 2.2, 0.0], 11.0, pal[1], 1.1);
+        }
 
         // Wet asphalt arena floor & neon perimeter rails.
         frame.mat_trs(
@@ -555,48 +594,78 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
                 MAT_BRUSHED_STEEL,
             );
         }
-        // Cover monolith pillars + contact shadows.
+        // Grounded cover monolith pillars + top neon caps + flush contact shadows.
         for &p in &stage_pillars(self.stage) {
             frame.instances.push(InstanceDraw::contact_shadow(
-                [p.0, 0.015, p.1],
-                p.2 + 0.25,
-                p.3 + 0.25,
+                [p.0, -0.086, p.1],
+                p.2 * 2.4 + 0.35,
+                p.3 * 2.4 + 0.35,
                 [0.05, 0.07, 0.11],
-                0.65,
+                0.68,
             ));
             frame.mat_trs(
                 MeshId::BevelCube,
-                [p.0, 0.56, p.1],
+                [p.0, 0.44, p.1],
                 [p.2 * 2.0, 1.12, p.3 * 2.0],
                 [0.14, 0.19, 0.27],
                 0.12,
                 MAT_CARBON,
             );
+            frame.mat_trs(
+                MeshId::BevelCube,
+                [p.0, 1.00, p.1],
+                [p.2 * 1.84, 0.06, p.3 * 1.84],
+                pal[0],
+                0.55,
+                MAT_ENERGY,
+            );
         }
-        // Render player tank (hull + turret + barrel + shield ring).
+        // Grounded armored tank rig (twin carbon treads + hull + exhaust + turret + muzzle).
         let draw_tank =
             |f: &mut SceneFrame, x: f32, z: f32, hy: f32, ay: f32, rgb: [f32; 3], em: f32| {
+                let (hx, hz) = hy.sin_cos();
+                let (rx, rz) = (hz, -hx);
                 f.instances.push(InstanceDraw::contact_shadow(
-                    [x, 0.018, z],
-                    0.85,
-                    0.85,
+                    [x, -0.086, z],
+                    1.28,
+                    1.28,
                     [0.05, 0.07, 0.11],
-                    0.72,
+                    0.74,
                 ));
+                for side in [-0.46_f32, 0.46_f32] {
+                    f.mat_trrs(
+                        MeshId::BevelCube,
+                        [x + rx * side, 0.03, z + rz * side],
+                        [hy, 0.0, 0.0],
+                        [0.24, 0.24, 1.28],
+                        [0.09, 0.11, 0.16],
+                        0.06,
+                        MAT_CARBON,
+                    );
+                }
                 f.mat_trrs(
                     MeshId::BevelCube,
-                    [x, 0.30, z],
+                    [x, 0.14, z],
                     [hy, 0.0, 0.0],
-                    [0.92, 0.38, 1.24],
+                    [0.76, 0.34, 1.18],
                     rgb,
                     em,
                     MAT_LACQUER,
                 );
                 f.mat_trrs(
+                    MeshId::BevelCube,
+                    [x - hx * 0.58, 0.16, z - hz * 0.58],
+                    [hy, 0.0, 0.0],
+                    [0.42, 0.10, 0.08],
+                    rgb,
+                    1.20,
+                    MAT_ENERGY,
+                );
+                f.mat_trrs(
                     MeshId::Turret,
-                    [x, 0.62, z],
+                    [x, 0.38, z],
                     [ay, 0.0, 0.0],
-                    [0.52, 0.44, 0.52],
+                    [0.54, 0.44, 0.54],
                     rgb,
                     em + 0.15,
                     MAT_CHROME,
@@ -604,12 +673,20 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
                 let (sx, cz) = ay.sin_cos();
                 f.mat_trrs(
                     MeshId::Rail,
-                    [x + sx * 0.56, 0.64, z + cz * 0.56],
+                    [x + sx * 0.58, 0.44, z + cz * 0.58],
                     [ay, 0.0, 0.0],
                     [0.14, 0.14, 0.85],
                     [0.82, 0.88, 0.96],
                     0.35,
                     MAT_BRUSHED_STEEL,
+                );
+                f.mat_trs(
+                    MeshId::Orb,
+                    [x + sx * 0.98, 0.44, z + cz * 0.98],
+                    [0.16, 0.16, 0.16],
+                    rgb,
+                    1.05,
+                    MAT_ENERGY,
                 );
             };
         draw_tank(
@@ -647,14 +724,24 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
             };
             frame.mat_trs(
                 MeshId::Orb,
-                [sh.x, 0.58, sh.z],
+                [sh.x, 0.44, sh.z],
                 [0.24, 0.24, 0.24],
                 rgb,
                 1.35,
                 MAT_ENERGY,
             );
+            if !self.reduced_motion {
+                frame.streak_v3(
+                    [sh.x, 0.44, sh.z],
+                    [-sh.vx * 0.14, 0.0, -sh.vz * 0.14],
+                    0.12,
+                    rgb,
+                    1.35,
+                );
+            }
         }
         frame.emit_streaks(&self.sparks, 0.09, 0.42, 1.5);
+        frame.emit_rings(&self.rings, 0.44, 0.38, 1.95);
     }
 
     fn hud(&self) -> HudSnapshot {
