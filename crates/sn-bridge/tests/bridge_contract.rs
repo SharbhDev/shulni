@@ -1335,3 +1335,57 @@ fn g17_7_mtu_1280_1500_multi_segment_client_hello_and_zero_canary_leaks() -> Res
     }
     Ok(())
 }
+
+#[test]
+fn cli_binary_sanitizes_stderr_enforces_arg_bounds_and_rejects_non_utf8() -> Result<(), String> {
+    let bin = env!("CARGO_BIN_EXE_sn-bridge");
+
+    let evil_cmd = "\x1b[31m\x1b]0;title\x07\rspoof\u{202E}SRX-PQC-SK1:cli_canary_999";
+    let bad = Command::new(bin)
+        .arg(evil_cmd)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!bad.status.success());
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        stderr.contains("[REDACTED:K-INV-12]"),
+        "expected redacted canary tag in stderr: {stderr:?}"
+    );
+    assert!(!stderr.contains('\x1b'));
+    assert!(!stderr.contains('\r'));
+    assert!(!stderr.contains('\u{202E}'));
+    assert!(!stderr.contains("cli_canary_999"));
+
+    let over_seam = "s".repeat(4_097);
+    let long_seam = Command::new(bin)
+        .args(["emit", "--seam", &over_seam, "--out-dir", "/tmp/out"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!long_seam.status.success());
+    assert!(String::from_utf8_lossy(&long_seam.stderr).contains("exceeds maximum length"));
+
+    let many_args: Vec<String> = (0..65).map(|i| format!("arg{i}")).collect();
+    let too_many = Command::new(bin)
+        .args(&many_args)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!too_many.status.success());
+    assert!(String::from_utf8_lossy(&too_many.stderr).contains("Too many CLI arguments"));
+
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let non_utf8 = OsString::from_vec(vec![0xFF, 0xFE]);
+        let res = Command::new(bin)
+            .arg(non_utf8)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert_eq!(res.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&res.stderr).contains("CLI arguments must be valid UTF-8.")
+        );
+    }
+    Ok(())
+}

@@ -1,9 +1,42 @@
 //! `sn-bridge` CLI for inspecting, validating, and emitting `FoundationBridge` seams.
 
 use sn_bridge::codegen;
+use sn_bridge::pqc_mtu;
 use sn_bridge::schema;
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+const MAX_CLI_ARGS: usize = 64;
+const MAX_CLI_ARG_BYTES: usize = 4_096;
+const MAX_STDERR_SANITIZE_BYTES: usize = 8 * 1024;
+const MAX_STDERR_SCAN_BYTES: usize = MAX_STDERR_SANITIZE_BYTES * 8;
+
+fn sanitize_terminal_text(raw: &str) -> String {
+    let mut scan_end = raw.len().min(MAX_STDERR_SCAN_BYTES);
+    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
+        scan_end -= 1;
+    }
+    let mut truncated = raw.len() > scan_end;
+    let scrubbed = pqc_mtu::scrub_telemetry_record(&raw[..scan_end]);
+    let mut out = String::with_capacity(scrubbed.len().min(MAX_STDERR_SANITIZE_BYTES));
+    for ch in scrubbed.chars() {
+        if ch == '\r'
+            || schema::is_invisible_or_format(ch)
+            || (ch.is_control() && !matches!(ch, '\n' | '\t'))
+        {
+            continue;
+        }
+        if out.len().saturating_add(ch.len_utf8()) > MAX_STDERR_SANITIZE_BYTES {
+            truncated = true;
+            break;
+        }
+        out.push(ch);
+    }
+    if truncated {
+        out.push_str(" ... [truncated]");
+    }
+    out
+}
 
 fn print_usage() {
     println!("Usage: sn-bridge <list|list-ade|check|emit|verify-abi> [args]");
@@ -31,6 +64,11 @@ fn set_seam_arg(seam_sel: &mut Option<String>, val: &str) -> Result<(), String> 
     if seam_sel.is_some() {
         return Err("Duplicate --seam argument.".to_owned());
     }
+    if val.len() > MAX_CLI_ARG_BYTES {
+        return Err(format!(
+            "--seam exceeds maximum length of {MAX_CLI_ARG_BYTES} bytes."
+        ));
+    }
     if val.trim().is_empty()
         || val.starts_with('-')
         || val.chars().any(char::is_whitespace)
@@ -46,6 +84,11 @@ fn set_out_dir_arg(out_dir: &mut Option<PathBuf>, val: &str) -> Result<(), Strin
     if out_dir.is_some() {
         return Err("Duplicate --out-dir argument.".to_owned());
     }
+    if val.len() > MAX_CLI_ARG_BYTES {
+        return Err(format!(
+            "--out-dir exceeds maximum length of {MAX_CLI_ARG_BYTES} bytes."
+        ));
+    }
     if val.trim().is_empty() || val.starts_with('-') || schema::has_control_or_invisible(val) {
         return Err("--out-dir requires a valid non-empty directory path.".to_owned());
     }
@@ -54,6 +97,9 @@ fn set_out_dir_arg(out_dir: &mut Option<PathBuf>, val: &str) -> Result<(), Strin
 }
 
 fn parse_cli_args(args: &[String]) -> Result<BridgeCommand, String> {
+    if args.len() > MAX_CLI_ARGS {
+        return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
+    }
     let Some(cmd) = args.first().map(String::as_str) else {
         return Err("Missing subcommand.".to_owned());
     };
@@ -140,7 +186,16 @@ fn parse_cli_args(args: &[String]) -> Result<BridgeCommand, String> {
 }
 
 fn run() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = Vec::new();
+    for raw in std::env::args_os().skip(1) {
+        if args.len() >= MAX_CLI_ARGS {
+            return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
+        }
+        let s = raw
+            .into_string()
+            .map_err(|_| "CLI arguments must be valid UTF-8.".to_owned())?;
+        args.push(s);
+    }
     if args.is_empty() {
         print_usage();
         return Err("Missing subcommand.".to_owned());
@@ -225,7 +280,7 @@ fn run() -> Result<(), String> {
             }
             println!(
                 "OK: emitted {emitted_count} FoundationBridge seam(s) into '{}'.",
-                out_dir.display()
+                sanitize_terminal_text(&out_dir.display().to_string())
             );
             Ok(())
         }
@@ -236,7 +291,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
-            eprintln!("ERROR: {msg}");
+            eprintln!("ERROR: {}", sanitize_terminal_text(&msg));
             ExitCode::FAILURE
         }
     }
@@ -327,5 +382,68 @@ mod tests {
         );
         assert!(parse_cli_args(&args(&["emit", "--out-dir=/tmp/out\u{202E}txt"])).is_err());
         assert!(parse_cli_args(&args(&["emit", "--out-dir=/tmp/out\u{3164}"])).is_err());
+    }
+
+    #[test]
+    fn parse_cli_args_enforces_arg_count_and_byte_caps() {
+        let too_many: Vec<String> = (0..=MAX_CLI_ARGS).map(|i| format!("arg{i}")).collect();
+        assert!(parse_cli_args(&too_many).is_err());
+
+        let exact_seam = "a".repeat(MAX_CLI_ARG_BYTES);
+        let over_seam = "a".repeat(MAX_CLI_ARG_BYTES + 1);
+        assert_eq!(
+            parse_cli_args(&args(&[
+                "emit",
+                "--seam",
+                &exact_seam,
+                "--out-dir",
+                "/tmp/o"
+            ])),
+            Ok(BridgeCommand::Emit {
+                seam_sel: exact_seam,
+                out_dir: PathBuf::from("/tmp/o"),
+            })
+        );
+        assert!(
+            parse_cli_args(&args(&[
+                "emit",
+                "--seam",
+                &over_seam,
+                "--out-dir",
+                "/tmp/o"
+            ]))
+            .is_err()
+        );
+
+        let exact_dir = format!("/{}", "d".repeat(MAX_CLI_ARG_BYTES - 1));
+        let over_dir = format!("/{}", "d".repeat(MAX_CLI_ARG_BYTES));
+        assert_eq!(
+            parse_cli_args(&args(&["emit", "--out-dir", &exact_dir])),
+            Ok(BridgeCommand::Emit {
+                seam_sel: "all".to_owned(),
+                out_dir: PathBuf::from(&exact_dir),
+            })
+        );
+        assert!(parse_cli_args(&args(&["emit", "--out-dir", &over_dir])).is_err());
+    }
+
+    #[test]
+    fn sanitize_terminal_text_strips_escapes_cr_bidi_redacts_secrets_and_truncates_utf8() {
+        let raw = "a\x1b[31mred\x1b[0m\t\x1b]52;c;abcd\x07\u{009B}2J\rline\n\u{202E}SRX-PQC-SK1:secret123 ghp_deadbeef";
+        let clean = sanitize_terminal_text(raw);
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\r'));
+        assert!(!clean.contains('\u{202E}'));
+        assert!(!clean.contains('\u{009B}'));
+        assert!(!clean.contains("secret123"));
+        assert!(!clean.contains("deadbeef"));
+        assert!(clean.contains('\t'));
+        assert!(clean.contains('\n'));
+        assert!(clean.contains("[REDACTED:K-INV-12]"));
+
+        let long_utf8 = "é".repeat(MAX_STDERR_SANITIZE_BYTES);
+        let trunc = sanitize_terminal_text(&long_utf8);
+        assert!(trunc.ends_with(" ... [truncated]"));
+        assert!(trunc.len() <= MAX_STDERR_SANITIZE_BYTES + " ... [truncated]".len());
     }
 }
