@@ -297,6 +297,7 @@ fn page_shell_with_meta(
 <link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"{}\">\n\
 <link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"{}\">\n\
 <link rel=\"stylesheet\" href=\"{}\">\n\
+<link rel=\"stylesheet\" href=\"{}\">\n\
 {extra_head}</head>\n<body>\n\
 <a class=\"skip-link\" href=\"#content\">Skip to content</a>\n\
 <input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-light\">\
@@ -306,6 +307,7 @@ fn page_shell_with_meta(
 {morph_radios}<input class=\"density-radio\" type=\"radio\" name=\"sn-density\" id=\"density-compact\">\
 <input class=\"density-radio\" type=\"radio\" name=\"sn-density\" id=\"density-normal\" checked>\
 <input class=\"density-radio\" type=\"radio\" name=\"sn-density\" id=\"density-comfortable\">\n\
+{}\
 {prefs_script_tag}\
 <div class=\"page-backdrop\" aria-hidden=\"true\"></div>\n\
 <header class=\"site-header\"><div class=\"header-inner\">\n\
@@ -314,6 +316,7 @@ fn page_shell_with_meta(
 <div class=\"nav-actions\">\n\
 <button type=\"button\" class=\"morph-trigger\" popovertarget=\"morph-popover\" title=\"Effects\" aria-label=\"Effects\">{}<span class=\"morph-trigger-dot\" aria-hidden=\"true\"></span><span class=\"sr-only\">FX</span></button>\n\
 <button type=\"button\" class=\"density-trigger\" popovertarget=\"density-popover\" title=\"Spacing\" aria-label=\"Spacing\">{}<span class=\"sr-only\">Spacing</span></button>\n\
+<button type=\"button\" class=\"pal-trigger\" popovertarget=\"pal-popover\" title=\"Color theme\" aria-label=\"Color theme\">{}<span class=\"pal-trigger-dot\" aria-hidden=\"true\"></span><span class=\"sr-only\">Themes</span></button>\n\
 <div class=\"mode-switch\" role=\"group\" aria-label=\"Page preview color mode\">\
 <label class=\"mode-opt\" for=\"sn-mode-light\" title=\"Light mode (page preview)\">{}<span class=\"sr-only\">Light</span></label>\
 <label class=\"mode-opt\" for=\"sn-mode-auto\" title=\"Follow system theme\">{}<span class=\"sr-only\">System</span></label>\
@@ -353,6 +356,7 @@ fn page_shell_with_meta(
 <label class=\"density-opt\" for=\"density-comfortable\" title=\"Comfortable spacing\">Comfortable</label>\
 </div>\
 </div>\
+{}\
 </nav>\n\
 <div id=\"morph-popover\" class=\"morph-popover\" popover=\"auto\" aria-label=\"Morph fidelity level\">\n\
 <div class=\"pop-head\"><strong>Effects</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"morph-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
@@ -389,6 +393,7 @@ fn page_shell_with_meta(
 </div>\n\
 <p class=\"morph-caption\">Adjust card padding, grid gaps, and vertical section rhythm across all pages.</p>\n\
 </div>\n\
+{}\
 <main id=\"content\"><div class=\"container\">\n<!--email_off-->\n{body_html}\n<!--/email_off-->\n</div></main>\n\
 <footer class=\"site-footer\"><!--email_off--><div class=\"footer-cols\">\
 <div class=\"footer-col\"><h4>Shulni</h4><ul>\
@@ -447,12 +452,15 @@ fn page_shell_with_meta(
         html_escape(&ctx.resolver.asset("favicon-32x32.png")),
         html_escape(&ctx.resolver.asset("apple-touch-icon.png")),
         html_escape(&ctx.resolver.asset("site.css")),
+        html_escape(&ctx.resolver.asset("themes.css")),
+        crate::theme::community_theme_radios(),
         html_escape(&ctx.resolver.href("/")),
         html_escape(&ctx.resolver.asset("brand/mark.svg")),
         html_escape(ctx.version),
         html_escape(ctx.nav_maturity),
         icon("sparkles"),
         icon("sliders"),
+        icon("palette"),
         icon("sun"),
         icon("monitor"),
         icon("moon"),
@@ -462,7 +470,9 @@ fn page_shell_with_meta(
         icon("monitor"),
         icon("moon"),
         icon("eye"),
+        crate::theme::community_theme_mobile_block(),
         html_escape(&ctx.resolver.href("/showcase/")),
+        crate::theme::community_theme_popover(),
         html_escape(&ctx.resolver.href("/")),
         html_escape(&ctx.resolver.href("/waves/")),
         html_escape(&ctx.resolver.href("/reference/")),
