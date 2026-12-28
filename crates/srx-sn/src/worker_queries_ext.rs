@@ -431,14 +431,62 @@ pub(crate) fn query_inlay_hints(text: &str, ast: Option<&Module>) -> Vec<Json> {
     out
 }
 
-/// Emits reference-count code lenses for top-level functions in `ast`.
-pub(crate) fn query_code_lens(path: &str, text: &str, ast: Option<&Module>) -> Vec<Json> {
+/// Emits reference-count code lenses for top-level functions in `ast` in a single O(N) pass.
+pub(crate) fn query_code_lens(_path: &str, text: &str, ast: Option<&Module>) -> Vec<Json> {
     let Some(m) = ast else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    for f in m.functions.iter().take(MAX_CODE_LENSES) {
-        let occs = crate::worker_queries::query_references(path, text, Some(&f.name)).len();
+    let funcs: Vec<&FnDecl> = m.functions.iter().take(MAX_CODE_LENSES).collect();
+    if funcs.is_empty() {
+        return Vec::new();
+    }
+    let mut counts: BTreeMap<&str, usize> =
+        funcs.iter().map(|f| (f.name.as_str(), 0usize)).collect();
+
+    for raw_line in text.lines() {
+        let bytes = raw_line.as_bytes();
+        let len = bytes.len();
+        let mut i = 0usize;
+        let mut in_str = false;
+        while i < len {
+            let b = bytes[i];
+            if in_str {
+                if b == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if b == b'"' {
+                    in_str = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'"' {
+                in_str = true;
+                i += 1;
+                continue;
+            }
+            if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+                break;
+            }
+            if is_ident_byte(b) {
+                let start = i;
+                while i < len && is_ident_byte(bytes[i]) {
+                    i += 1;
+                }
+                let word = &raw_line[start..i];
+                if let Some(cnt) = counts.get_mut(word) {
+                    *cnt = cnt.saturating_add(1);
+                }
+                continue;
+            }
+            i += 1;
+        }
+    }
+
+    let mut out = Vec::with_capacity(funcs.len());
+    for f in funcs {
+        let occs = counts.get(f.name.as_str()).copied().unwrap_or(0);
         let refs = occs.saturating_sub(1);
         let title = if refs == 1 {
             "1 reference".to_owned()
@@ -636,6 +684,17 @@ mod tests {
             _ => 0,
         };
         assert_eq!(sub_len, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn code_lens_ignores_strings_and_comments_and_counts_calls() -> Result<(), String> {
+        let src = "// target target\npub fn target(x: U32) -> U32 ! {} { x }\npub fn caller() -> U32 ! {} {\n    let _msg: Str = \"target \\\" target\";\n    target(1) + target(2)\n}\n";
+        let ast = frontend::parse_module("lens.sn", src).map_err(|d| format!("{d:?}"))?;
+        let lenses = query_code_lens("lens.sn", src, Some(&ast));
+        assert_eq!(lenses.len(), 2);
+        assert_eq!(lenses[0].get("title"), Some(&Json::s("2 references")));
+        assert_eq!(lenses[1].get("title"), Some(&Json::s("0 references")));
         Ok(())
     }
 }
