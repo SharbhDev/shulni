@@ -2,7 +2,7 @@
 
 #[cfg(any(test, feature = "in-process-oracle"))]
 use sn_verify::read_regular_sn_file;
-use sn_verify::scrub::scrub_secret_text;
+use sn_verify::scrub::{is_disallowed_invisible, scrub_secret_text, strip_terminal_escapes};
 use sn_verify::{DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, VerifyLane};
 #[cfg(feature = "in-process-oracle")]
 use sn_verify::{
@@ -34,81 +34,7 @@ const MAX_STDERR_SANITIZE_BYTES: usize = 8 * 1024;
 const MAX_STDERR_SCAN_BYTES: usize = MAX_STDERR_SANITIZE_BYTES * 8;
 
 fn is_invisible_or_control(ch: char) -> bool {
-    ch.is_control()
-        || matches!(
-            ch,
-            '\u{00AD}'
-                | '\u{034F}'
-                | '\u{061C}'
-                | '\u{115F}'..='\u{1160}'
-                | '\u{17B4}'..='\u{17B5}'
-                | '\u{180E}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{3164}'
-                | '\u{FEFF}'
-                | '\u{FFA0}'
-                | '\u{FFF9}'..='\u{FFFB}'
-                | '\u{E0000}'..='\u{E007F}'
-        )
-}
-
-fn strip_terminal_escapes(raw: &str) -> String {
-    let mut cleaned = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    for next in chars.by_ref() {
-                        if ('@'..='~').contains(&next) {
-                            break;
-                        }
-                    }
-                }
-                Some(']' | 'P' | 'X' | '^' | '_') => {
-                    let _ = chars.next();
-                    while let Some(next) = chars.next() {
-                        if next == '\x07' || next == '\u{009C}' {
-                            break;
-                        }
-                        if next == '\x1b' && chars.peek() == Some(&'\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-                Some(_) => {
-                    let _ = chars.next();
-                }
-                None => {}
-            },
-            '\u{009B}' => {
-                for next in chars.by_ref() {
-                    if ('@'..='~').contains(&next) {
-                        break;
-                    }
-                }
-            }
-            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
-                while let Some(next) = chars.next() {
-                    if next == '\x07' || next == '\u{009C}' {
-                        break;
-                    }
-                    if next == '\x1b' && chars.peek() == Some(&'\\') {
-                        let _ = chars.next();
-                        break;
-                    }
-                }
-            }
-            '\r' => {}
-            _ if is_invisible_or_control(c) && !matches!(c, '\n' | '\t') => {}
-            _ => cleaned.push(c),
-        }
-    }
-    cleaned
+    ch.is_control() || is_disallowed_invisible(ch)
 }
 
 fn sanitize_terminal_text(raw: &str) -> String {

@@ -1,6 +1,6 @@
 //! Opt-in SHA-256 content-addressed provenance cache for `sn-verify`.
 
-use crate::scrub::scrub_secret_text;
+use crate::scrub::{scrub_secret_text, strip_terminal_escapes};
 use crate::sha256::sha256_hex;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -14,6 +14,11 @@ static CACHE_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const VERIFIER_VERSION: &str = "sn-verify-v1.30";
 pub const VERIFIER_VERSION_V2: &str = "sn-verify-v2.27";
+
+fn sanitize_cex(raw: &str) -> String {
+    let cleaned = strip_terminal_escapes(raw);
+    scrub_secret_text(&cleaned).replace(['\n', '\r', '\t'], " ")
+}
 
 fn is_valid_cache_key(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -168,7 +173,7 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
                     _ => return None,
                 };
             }
-            "cex" => cex = scrub_secret_text(val).replace(['\n', '\r'], " "),
+            "cex" => cex = sanitize_cex(val),
             _ => return None,
         }
     }
@@ -197,7 +202,7 @@ fn store_ext(cache_dir: &Path, key: &str, ext: &str, entry: &CachedVerdict) -> R
     {
         return Err("cache target must be a regular file, not a symlink".to_owned());
     }
-    let safe_cex = scrub_secret_text(&entry.cex).replace(['\n', '\r'], " ");
+    let safe_cex = sanitize_cex(&entry.cex);
     let body = format!(
         "no_trap={}\nverdict={}\nproved={}\nrefuted={}\nunknown={}\nvacuous={}\ncex={safe_cex}\n",
         entry.is_no_trap, entry.verdict, entry.proved, entry.refuted, entry.unknown, entry.vacuous
@@ -363,6 +368,42 @@ mod tests {
         )
         .map_err(|e| e.to_string())?;
         assert!(load(&dir, &key).is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn cache_strips_terminal_escapes_and_blocks_split_secrets_in_cex() -> Result<(), String> {
+        let dir = unique_temp_dir("cex-scrub");
+        let key = "d".repeat(64);
+        let mut entry = sample_verdict();
+        entry.cex = "bad \x1b[31mSRX-PQC-\u{009B}31mSK1:cache_cex_canary_1\u{202E}\tend".to_owned();
+        store(&dir, &key, &entry)?;
+        let loaded = load(&dir, &key).ok_or_else(|| "expected cached verdict".to_owned())?;
+        assert!(loaded.cex.contains("[REDACTED:K-INV-12]"), "{}", loaded.cex);
+        assert!(!loaded.cex.contains("cache_cex_canary_1"));
+        assert!(!loaded.cex.contains('\x1b'));
+        assert!(!loaded.cex.contains('\u{009B}'));
+        assert!(!loaded.cex.contains('\u{202E}'));
+        assert!(!loaded.cex.contains('\t'));
+
+        // Tampered on-disk cache file must also be sanitized on load.
+        let p = dir.join(format!("{key}.v1"));
+        fs::write(
+            &p,
+            "no_trap=false\nverdict=refuted\nproved=0\nrefuted=1\nunknown=0\nvacuous=false\ncex=SRX-PQC-\x1b[32mSK1:tamper_cex_2\u{3164}\n",
+        )
+        .map_err(|e| e.to_string())?;
+        let tampered = load(&dir, &key).ok_or_else(|| "expected tampered verdict".to_owned())?;
+        assert!(
+            tampered.cex.contains("[REDACTED:K-INV-12]"),
+            "{}",
+            tampered.cex
+        );
+        assert!(!tampered.cex.contains("tamper_cex_2"));
+        assert!(!tampered.cex.contains('\x1b'));
+        assert!(!tampered.cex.contains('\u{3164}'));
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

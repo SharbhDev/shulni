@@ -8,7 +8,7 @@
 use crate::analyzer::eval_module_consts;
 #[cfg(feature = "in-process-oracle")]
 use crate::falsify;
-use crate::scrub::scrub_secret_text;
+use crate::scrub::{is_disallowed_invisible, scrub_secret_text, strip_terminal_escapes};
 #[cfg(feature = "in-process-oracle")]
 use crate::smt2::{emit_function_smt2, emit_requires_sat_smt2};
 #[cfg(feature = "in-process-oracle")]
@@ -31,7 +31,30 @@ pub const MAX_TIMEOUT_MS: u64 = 300_000;
 const MAX_STDOUT_BYTES: u64 = 64 * 1024;
 const VERSION_TIMEOUT_MS: u64 = 2_000;
 const MAX_VERSION_BYTES: u64 = 4 * 1024;
+const MAX_VERSION_LINE_BYTES: usize = 256;
+const MAX_SOLVER_PATH_BYTES: usize = 4_096;
 const MAX_MODEL_EXPR_DEPTH: usize = 32;
+
+fn validate_solver_bin_path(bin: &Path) -> Result<(), String> {
+    let raw = bin
+        .to_str()
+        .ok_or_else(|| "solver binary path must be valid UTF-8".to_owned())?;
+    if raw.trim().is_empty() {
+        return Err("solver binary path must not be empty".to_owned());
+    }
+    if raw.len() > MAX_SOLVER_PATH_BYTES {
+        return Err(format!(
+            "solver binary path exceeds {MAX_SOLVER_PATH_BYTES} byte cap"
+        ));
+    }
+    if raw
+        .chars()
+        .any(|c| c.is_control() || is_disallowed_invisible(c))
+    {
+        return Err("solver binary path contains control or invisible characters".to_owned());
+    }
+    Ok(())
+}
 
 /// Parsed response from one out-of-process `cvc5` invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +143,7 @@ fn wait_with_bounded_stdout(
 
 /// Probes `cvc5 --version` with a bounded timeout and stdout cap.
 pub fn probe_cvc5_version(cvc5_bin: &Path) -> Option<String> {
+    validate_solver_bin_path(cvc5_bin).ok()?;
     let child = Command::new(cvc5_bin)
         .arg("--version")
         .stdin(Stdio::null())
@@ -134,7 +158,19 @@ pub fn probe_cvc5_version(cvc5_bin: &Path) -> Option<String> {
     }
     let text = String::from_utf8_lossy(&bytes);
     let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
-    Some(scrub_secret_text(line))
+    let cleaned = strip_terminal_escapes(line);
+    let scrubbed = scrub_secret_text(&cleaned)
+        .replace(['\t', '\n'], " ")
+        .trim()
+        .to_owned();
+    if scrubbed.is_empty() {
+        return None;
+    }
+    let mut end = scrubbed.len().min(MAX_VERSION_LINE_BYTES);
+    while end > 0 && !scrubbed.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(scrubbed[..end].to_owned())
 }
 
 fn is_z3_binary(bin: &Path) -> bool {
@@ -147,6 +183,9 @@ fn is_z3_binary(bin: &Path) -> bool {
 
 /// Runs a single `SMT-LIB 2.6` query against an out-of-process `cvc5` or `z3` binary.
 pub fn run_smt2_query(cvc5_bin: &Path, script: &str, rlimit: u64, timeout_ms: u64) -> SolverAnswer {
+    if let Err(msg) = validate_solver_bin_path(cvc5_bin) {
+        return SolverAnswer::Unavailable(msg);
+    }
     let eff_rlimit = clamp_rlimit(rlimit);
     let eff_timeout = clamp_timeout_ms(timeout_ms);
     let rlimit_arg = if is_z3_binary(cvc5_bin) {
@@ -717,5 +756,29 @@ mod tests {
             parse_solver_output(with_model, Some(1), "sat\n"),
             SolverAnswer::Unknown
         );
+    }
+
+    #[test]
+    fn cvc5_rejects_control_invisible_or_oversized_bin_paths() {
+        let huge = "c".repeat(MAX_SOLVER_PATH_BYTES + 1);
+        for bad in [
+            "",
+            "   ",
+            "cvc5\nbad",
+            "cvc5\0bad",
+            "cvc5\u{202E}",
+            "cvc5\u{3164}",
+            huge.as_str(),
+        ] {
+            let p = Path::new(bad);
+            assert!(probe_cvc5_version(p).is_none(), "probe must reject {bad:?}");
+            assert!(
+                matches!(
+                    run_smt2_query(p, "(check-sat)", 0, 0),
+                    SolverAnswer::Unavailable(_)
+                ),
+                "run_smt2_query must reject {bad:?}"
+            );
+        }
     }
 }

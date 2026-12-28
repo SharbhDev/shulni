@@ -24,7 +24,7 @@ const SECRET_DIAGNOSTIC_PREFIXES: &[&str] = &[
     "Bearer ",
 ];
 
-const fn is_disallowed_invisible(ch: char) -> bool {
+pub const fn is_disallowed_invisible(ch: char) -> bool {
     matches!(
         ch,
         '\u{00AD}'
@@ -105,14 +105,73 @@ fn redact_secret_spans(raw: &str) -> String {
     out
 }
 
-/// Scrubs direct and invisible-char-split `K-INV-12` secret spans from diagnostic text.
+/// Strips 7-bit ANSI and 8-bit C1 terminal escape sequences, `\r`, non-whitespace controls,
+/// and BiDi/invisible formatting characters while preserving `\n` and `\t`.
+pub fn strip_terminal_escapes(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            '\r' => {}
+            _ if (c.is_control() && !matches!(c, '\n' | '\t')) || is_disallowed_invisible(c) => {}
+            _ => cleaned.push(c),
+        }
+    }
+    cleaned
+}
+
+/// Scrubs direct and escape/invisible-char-split `K-INV-12` secret spans from diagnostic text.
 pub fn scrub_secret_text(raw: &str) -> String {
     let direct = redact_secret_spans(raw);
-    if direct.chars().any(is_disallowed_invisible) {
-        let stripped: String = direct
-            .chars()
-            .filter(|&c| !is_disallowed_invisible(c))
-            .collect();
+    if direct
+        .chars()
+        .any(|c| matches!(c, '\x1b' | '\r' | '\u{0080}'..='\u{009F}') || is_disallowed_invisible(c))
+    {
+        let stripped = strip_terminal_escapes(&direct);
         let redacted_stripped = redact_secret_spans(&stripped);
         if redacted_stripped != stripped {
             return redacted_stripped;
@@ -144,5 +203,25 @@ mod tests {
             "hdr=[REDACTED:K-INV-12]"
         );
         assert_eq!(scrub_secret_text("plain safe text"), "plain safe text");
+    }
+
+    #[test]
+    fn scrub_secret_text_blocks_ansi_c1_cr_and_filler_split_secrets_while_preserving_crlf() {
+        let cases = [
+            "SRX-PQC-\x1b[31mSK1:ansi_canary_1",
+            "SRX-PQC-\u{009B}31mSK1:c1_canary_2",
+            "SRX-PQC-\rSK1:cr_canary_3",
+            "SRX-PQC-\u{3164}SK1:filler_canary_4",
+            "Bea\x1b[31mrer tok_bearer_5",
+            "SRX-SEC\u{009B}31mRET:sec_6",
+        ];
+        for sample in cases {
+            let scrubbed = scrub_secret_text(sample);
+            assert!(
+                scrubbed.contains("[REDACTED:K-INV-12]"),
+                "expected redaction for {sample:?}, got {scrubbed:?}"
+            );
+        }
+        assert_eq!(scrub_secret_text("line1\r\nline2"), "line1\r\nline2");
     }
 }
