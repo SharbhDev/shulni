@@ -31,8 +31,11 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 | [rfc-seam-contracts.md](./rfc-seam-contracts.md) | Implemented | Additive `v0.3.0` `requires ... else` C-ABI guards, `O(AST)` `@no_trap` lint, and multi-TU `sn_platform_trap` telemetry. |
 | [rfc-zero-churn-hardening.md](./rfc-zero-churn-hardening.md) | Implemented | Pre-`v0.3.0` opt-in `allowed_effects`/`allow_extern` ceilings, `extern fn` takeover fix, `CoreReactor` `complete_escalated_fd`, and `sn-verify` shrinking/vacuity. |
 | [rfc-rust-to-shulni-migration.md](./rfc-rust-to-shulni-migration.md) | Superseded | Initial brainstorm brief superseded by `rfc-oracle-retirement.md`. |
+| [rfc-ftlc-lessons.md](./rfc-ftlc-lessons.md) | Draft | Brainstorm brief evaluating FTLC across four tracks: out-of-band C11/C23 dev benchmark, dossier routing, `OQ-5` `Backend Tier 3` dual-mode emission, and plugin-free `sn-asset-gen`. |
+| [c23-backend.md](./c23-backend.md) | Proposed | Formal `egm-draft` design for `ADR-0010`: minimal `C11 ∩ C23` segmented core (`SRX_ABI_VERSION 1u`, 3-CC DDC), Phase 0 escaping and 2 shared `CcDriver` helpers, and post-`v0.4.0` probed `#embed`/`<stdckdint.h>`. |
+| [c23-backend-review.md](./c23-backend-review.md) | Resolved | Consolidated 5-stage Goldfish review report for `design/c23-backend.md` (`11` blockers, `9` majors, `5` nits resolved via `C11 ∩ C23` canon alignment). |
 | [rfc-rust-to-shulni-migration-review.md](./rfc-rust-to-shulni-migration-review.md) | Resolved | Goldfish annotated review and resolution report (`egm-resolve`) for `rfc-rust-to-shulni-migration.md`. |
-| [rfc-oracle-retirement.md](./rfc-oracle-retirement.md) | Proposed | Formal `egm-draft` design for `ADR-0009`: shrink-in-place leaves (`sn-sys`/`sn-bridge`/`sn-verify`), pruned `stage0_min.c` multi-CC DDC, and retirement contract. |
+| [rfc-oracle-retirement.md](./rfc-oracle-retirement.md) | Proposed | Formal `egm-draft` design for `ADR-0009`: shrink-in-place leaves (`sn-sys`/`sn-bridge`/`sn-verify`), pruned `stage0_min.c` 3-CC DDC, and retirement contract aligned with `c23-backend.md`. |
 | [rfc-oracle-retirement-review.md](./rfc-oracle-retirement-review.md) | Resolved | Consolidated 5-stage Goldfish review report (`egm-review`) for `rfc-oracle-retirement.md` (`8` Blockers, `7` Majors, `3` Nits). |
 
 ## Related Directories

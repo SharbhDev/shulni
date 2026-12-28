@@ -5,7 +5,7 @@
 * **Status:** Resolved
 * **Date:** `2026-12-28`
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Oracle Retirement Design](./rfc-oracle-retirement.md) | [Roadmap](./roadmap.md) | [Gates Ledger](../.srx/gates.yaml) | [Toolchains](../.srx/c11-toolchains.yaml)
+* **References:** [Oracle Retirement Design](./rfc-oracle-retirement.md) | [C23 Backend Design](./c23-backend.md) | [FTLC Evaluation Brief](./rfc-ftlc-lessons.md) | [Roadmap](./roadmap.md) | [Gates Ledger](../.srx/gates.yaml) | [Toolchains](../.srx/c11-toolchains.yaml)
 
 ---
 
@@ -33,13 +33,13 @@ Shulni (`sn` / `.sn`) currently maintains dual implementations: pure-Rust bootst
 
 ### [B1] [`egm-zoom-out`, `egm-design`, `egm-codebase-details`, `egm-implementation-readiness`] - Severity: Blocker
 * **Affected Scope:** [Lines 17–18, 26–27, 83–99, 154–157, and 250–264](./rfc-oracle-retirement.md#L17-L27) (`Overview`, `Technical Plan §1, §6`, `Detailed Implementation Plan §2, §4`)
-* **Discrepancy Description:** The draft conflicts with `design/c23-backend.md` (`ADR-0010`: strict ISO C23, Windows `clang-cl >= 19`, 2-CC DDC, rejects C++23 and FTLC inside [.srx/c11-toolchains.yaml](../.srx/c11-toolchains.yaml)) and `design/rfc-ftlc-lessons.md` (Blocker 1). One `flags` array cannot mix `-std=c23` and `-std=c++23`. MSVC `/std:c++23preview` needs `19.43` (not `19.40`) and rejects C mode; `/std:clatest` is incomplete C-only; bare-metal MCU C drivers cannot compile `.cc`.
+* **Discrepancy Description:** The draft conflicts with [design/c23-backend.md](./c23-backend.md) (`ADR-0010`: strict ISO C23, Windows `clang-cl >= 19`, 2-CC DDC, rejects C++23 and FTLC inside [.srx/c11-toolchains.yaml](../.srx/c11-toolchains.yaml)) and [design/rfc-ftlc-lessons.md](./rfc-ftlc-lessons.md) (Blocker 1). One `flags` array cannot mix `-std=c23` and `-std=c++23`. MSVC `/std:c++23preview` needs `19.43` (not `19.40`) and rejects C mode; `/std:clatest` is incomplete C-only; bare-metal MCU C drivers cannot compile `.cc`.
 * **Rationale:** Two active design docs cannot define conflicting `ADR-0010` dialects, and the combined `C23 ∩ C++23` flags do not compile cleanly across the 6 pinned targets.
 * ***AI Suggestion:*** PROPOSE FIX
-* ***Justification:*** Decoupling `ADR-0009` (oracle retirement) from `ADR-0010` (backend dialect) removes the collision with `design/c23-backend.md`, eliminates unbuildable polyglot flags, and preserves out-of-band FTLC Track 1 per `design/rfc-ftlc-lessons.md`. You can override this choice via write-in if you want to supersede `design/c23-backend.md` with C++23 and FTLC instead.
+* ***Justification:*** Decoupling `ADR-0009` (oracle retirement) from `ADR-0010` (backend dialect) removes the collision with [design/c23-backend.md](./c23-backend.md), eliminates unbuildable polyglot flags, and preserves out-of-band FTLC Track 1 per [design/rfc-ftlc-lessons.md](./rfc-ftlc-lessons.md). You can override this choice via write-in if you want to supersede `design/c23-backend.md` with C++23 and FTLC instead.
 * ***Proposed Edit:***
     * Location: `Overview`, `Goals`, `Technical Plan §1, §3, §6`, `Detailed Implementation Plan §2, §4`.
-    * Change: Remove C++23, FTLC dual-lane compilation, MSVC `/std:c++23preview`/`/std:clatest`, and `adr/0010-c23-cpp23-ftlc-backend.md` from `rfc-oracle-retirement.md`. Delegate `Backend Tier 1` dialect (`ISO C23`, Windows `clang-cl >= 19 /clang:-std=c23`, 2-CC `GCC` + `Clang` DDC, and the 6 C-driver harness refactors) to `design/c23-backend.md`, keeping FTLC out-of-band per `design/rfc-ftlc-lessons.md` Track 1.
+    * Change: Remove C++23, FTLC dual-lane compilation, MSVC `/std:c++23preview`/`/std:clatest`, and `adr/0010-c23-cpp23-ftlc-backend.md` from `rfc-oracle-retirement.md`. Delegate `Backend Tier 1` dialect (`ISO C23`, Windows `clang-cl >= 19 /clang:-std=c23`, 2-CC `GCC` + `Clang` DDC, and the 6 C-driver harness refactors) to [design/c23-backend.md](./c23-backend.md), keeping FTLC out-of-band per [design/rfc-ftlc-lessons.md](./rfc-ftlc-lessons.md) Track 1.
 
 ### [B2] [`egm-zoom-out`, `egm-design`, `egm-codebase-details`, `egm-implementation-readiness`] - Severity: Blocker
 * **Affected Scope:** [Lines 16, 102–112, and 260–284](./rfc-oracle-retirement.md#L102-L112) (`Overview`, `Technical Plan §2`, `Detailed Implementation Plan §4, §7, §8`)
@@ -136,7 +136,7 @@ Shulni (`sn` / `.sn`) currently maintains dual implementations: pure-Rust bootst
 * **Discrepancy Description:** A full-compiler `stage0.cc` (`30–60k` LOC generated code) creates high Git churn and weakens human audit on seed-refresh PRs.
 * **Rationale:** Using a pruned entrypoint reuses the same dead-function-elimination pass planned for `studio_wasm.sn` without maintaining a second compiler codebase.
 * ***AI Suggestion:*** PROPOSE FIX
-* ***Justification:*** Aligns with `design/c23-backend.md` and resolves Stage 5/7/8 auditability findings. You can keep full `stage0.cc` via write-in if you prefer single-hop bootstrap over seed auditability.
+* ***Justification:*** Aligns with [design/c23-backend.md](./c23-backend.md) and resolves Stage 5/7/8 auditability findings. You can keep full `stage0.cc` via write-in if you prefer single-hop bootstrap over seed auditability.
 * ***Proposed Edit:***
     * Location: `Technical Plan §3`, `Alternative F`, `Detailed Implementation Plan §9`.
     * Change: Specify a pruned ISO C23 seed (`bootstrap/stage0/stage0_min.c`, roughly `8–12k` LOC) emitted from `compiler/srx-sn/src/stage0_entry.sn` (`lex`/`parse`/`ir`/`c23_emit` only, excluding `lsp`/`wasm`/`dwarf`/`guide`).
@@ -173,13 +173,13 @@ Shulni (`sn` / `.sn`) currently maintains dual implementations: pure-Rust bootst
 
 ### [M7] [`egm-style`, `egm-structural`, `egm-zoom-out`] - Severity: Major
 * **Affected Scope:** [Lines 5–326](./rfc-oracle-retirement.md#L5-L326) (document-wide style and structure)
-* **Discrepancy Description:** Over 35 sentences exceed ASD-STE100 Issue 9 limits (`<= 25` descriptive / `<= 20` procedural words). Multiple clauses use passive voice or present-perfect tense. `Status: Proposed` differs from active sibling drafts (`Status: Draft`). `## Open Questions` repeats already-resolved decisions 4–5 times. `References:` omits `design/c23-backend.md`.
+* **Discrepancy Description:** Over 35 sentences exceed ASD-STE100 Issue 9 limits (`<= 25` descriptive / `<= 20` procedural words). Multiple clauses use passive voice or present-perfect tense. `Status: Proposed` differs from active sibling drafts (`Status: Draft`). `## Open Questions` repeats already-resolved decisions 4–5 times. `References:` omits `[C23 Backend Design](./c23-backend.md)`.
 * **Rationale:** Fails `AGENTS.md` §3 writing rules and structural hygiene.
 * ***AI Suggestion:*** PROPOSE FIX
 * ***Justification:*** Mechanical clarity pass improving readability and `egm-style` compliance.
 * ***Proposed Edit:***
     * Location: Header and document-wide prose.
-    * Change: Set `Status: Draft` while revisions remain open, add `design/c23-backend.md` to `References:`, condense `## Open Questions` to `None open.`, split sentences exceeding `20`/`25` words, and rewrite passive/present-perfect clauses in active voice simple tense.
+    * Change: Set `Status: Draft` while revisions remain open, add `[C23 Backend Design](./c23-backend.md)` to `References:`, condense `## Open Questions` to `None open.`, split sentences exceeding `20`/`25` words, and rewrite passive/present-perfect clauses in active voice simple tense.
 
 ### [N1] [`egm-structural`, `egm-style`] - Severity: Nit
 * **Affected Scope:** [Lines 14–173, 243, and 289](./rfc-oracle-retirement.md#L172-L173)
@@ -242,7 +242,7 @@ Shulni (`sn` / `.sn`) currently maintains dual implementations: pure-Rust bootst
 
 | Area | Current Draft | Simplified Architecture |
 | :--- | :--- | :--- |
-| **Backend and Toolchain** | Dual-lane `C23/C++23` + FTLC + MSVC `/std:clatest` + 4-CC DDC | Delegate to `design/c23-backend.md` (`ADR-0010`: strict ISO C23, `clang-cl`, 2-CC DDC); keep FTLC out-of-band |
+| **Backend and Toolchain** | Dual-lane `C23/C++23` + FTLC + MSVC `/std:clatest` + 4-CC DDC | Delegate to [design/c23-backend.md](./c23-backend.md) (`ADR-0010`: strict ISO C23, `clang-cl`, 2-CC DDC); keep FTLC out-of-band |
 | **Stage 0 Seed** | Full `30–60k` LOC `stage0.cc`, binary hash, `cargo xtask` offline paradox | Pruned `bootstrap/stage0/stage0_min.c` (`~8–12k` LOC ISO C23), emitted-source hash, direct `cc` offline command |
 | **Permanent Leaves** | Broken `sn-sys`/`sn-bridge` -> deleted `sn-base`; `sn-verify` moved into `sn-xtask`; inverted `sn-island-sys` | Self-contained `-fno-lto` `crates/sn-sys` (`crypto.rs` + `entropy.rs`), clean `crates/sn-bridge`, shrink-in-place `crates/sn-verify`, retire `sn-island*` via `sn-emit-wasm` |
 | **IPC and Rollback** | New 10-op `worker --stdio` + duplicate CLI + `#![no_std]` env vars + exit code `3` collision | One-shot CLI for batch ops, 3-op LSP worker reusing `mcp.rs`/`transport.rs`, env vars on executables only, exit code `4` or `78` |
