@@ -60,8 +60,10 @@ fn print_usage() {
 /// Worker thread stack matching `srx_sn::frontend::MAX_TREE_DEPTH` (512) and
 /// `crates/srx-sn/src/main.rs` so deep valid `.sn` ASTs do not overflow the default main stack.
 const MAIN_STACK_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CLI_ARGS: usize = 64;
 const MAX_CLI_ARG_BYTES: usize = 4_096;
 const MAX_STDERR_SANITIZE_BYTES: usize = 8 * 1024;
+const MAX_STDERR_SCAN_BYTES: usize = MAX_STDERR_SANITIZE_BYTES * 8;
 
 fn parse_profile(raw: &str) -> Result<TargetProfile, String> {
     match raw {
@@ -99,63 +101,25 @@ fn has_control_or_invisible(s: &str) -> bool {
 }
 
 fn sanitize_terminal_text(raw: &str) -> String {
-    let scrubbed = sn_reg::scrub::scrub_secret_text(raw);
-    let mut out = String::with_capacity(scrubbed.len().min(MAX_STDERR_SANITIZE_BYTES));
-    let mut chars = scrubbed.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    for next in chars.by_ref() {
-                        if ('@'..='~').contains(&next) {
-                            break;
-                        }
-                    }
-                }
-                Some(']' | 'P' | 'X' | '^' | '_') => {
-                    let _ = chars.next();
-                    while let Some(next) = chars.next() {
-                        if next == '\x07' || next == '\u{009C}' {
-                            break;
-                        }
-                        if next == '\x1b' && chars.peek() == Some(&'\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-                Some(_) => {
-                    let _ = chars.next();
-                }
-                None => {}
-            },
-            '\u{009B}' => {
-                for next in chars.by_ref() {
-                    if ('@'..='~').contains(&next) {
-                        break;
-                    }
-                }
-            }
-            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
-                while let Some(next) = chars.next() {
-                    if next == '\x07' || next == '\u{009C}' {
-                        break;
-                    }
-                    if next == '\x1b' && chars.peek() == Some(&'\\') {
-                        let _ = chars.next();
-                        break;
-                    }
-                }
-            }
-            _ if is_invisible_or_control(c) && !matches!(c, '\n' | '\t') => {}
-            _ => {
-                if out.len().saturating_add(c.len_utf8()) > MAX_STDERR_SANITIZE_BYTES {
-                    break;
-                }
-                out.push(c);
-            }
+    let mut scan_end = raw.len().min(MAX_STDERR_SCAN_BYTES);
+    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
+        scan_end -= 1;
+    }
+    let mut truncated = raw.len() > scan_end;
+    let cleaned = sn_reg::scrub::strip_terminal_escapes(&raw[..scan_end]);
+    let scrubbed = sn_reg::scrub::scrub_secret_text(&cleaned);
+    let mut end = 0usize;
+    for (idx, ch) in scrubbed.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > MAX_STDERR_SANITIZE_BYTES {
+            truncated = true;
+            break;
         }
+        end = next;
+    }
+    let mut out = scrubbed[..end].to_owned();
+    if truncated {
+        out.push_str(" ... [truncated]");
     }
     out
 }
@@ -231,6 +195,9 @@ fn parse_two_positionals(
 }
 
 fn parse_cli_args(args: &[String]) -> Result<RegCommand, String> {
+    if args.len() > MAX_CLI_ARGS {
+        return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
+    }
     let Some(cmd) = args.first().map(String::as_str) else {
         return Err("Missing command.".to_owned());
     };
@@ -450,7 +417,16 @@ fn parse_cli_args(args: &[String]) -> Result<RegCommand, String> {
 }
 
 fn run() -> Result<(), String> {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let mut args: Vec<String> = Vec::new();
+    for raw in env::args_os().skip(1) {
+        if args.len() >= MAX_CLI_ARGS {
+            return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
+        }
+        let s = raw
+            .into_string()
+            .map_err(|_| "CLI arguments must be valid UTF-8.".to_owned())?;
+        args.push(s);
+    }
     let parsed = match parse_cli_args(&args) {
         Ok(cmd) => cmd,
         Err(err) => {
@@ -811,5 +787,26 @@ mod tests {
         assert!(
             parse_cli_args(&args(&["fetch", "--registry=r", &huge, "1.0.0", "--out=o"])).is_err()
         );
+        let too_many: Vec<String> = (0..=MAX_CLI_ARGS).map(|i| format!("arg{i}")).collect();
+        assert!(parse_cli_args(&too_many).is_err());
+    }
+
+    #[test]
+    fn sanitize_terminal_text_blocks_escape_split_secrets_and_truncates_utf8() {
+        let raw = "a\r\n\tSRX-PQC-\x1b[31mSK1:splitsecret SRX-PQC-\u{009B}31mSK1:c1secret";
+        let out = sanitize_terminal_text(raw);
+        assert!(!out.contains('\x1b'));
+        assert!(!out.contains('\u{009B}'));
+        assert!(!out.contains('\r'));
+        assert!(!out.contains("splitsecret"));
+        assert!(!out.contains("c1secret"));
+        assert!(out.contains('\n'));
+        assert!(out.contains('\t'));
+        assert!(out.contains("[REDACTED:K-INV-12]"));
+
+        let long_utf8 = "é".repeat(MAX_STDERR_SANITIZE_BYTES);
+        let trunc = sanitize_terminal_text(&long_utf8);
+        assert!(trunc.ends_with(" ... [truncated]"));
+        assert!(trunc.len() <= MAX_STDERR_SANITIZE_BYTES + " ... [truncated]".len());
     }
 }

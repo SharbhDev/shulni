@@ -721,3 +721,48 @@ fn sn_reg_binary_sanitizes_terminal_escapes_and_secrets_in_stderr() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn sn_reg_binary_blocks_escape_split_secrets_arg_overflow_and_non_utf8() -> Result<(), String> {
+    let bin = env!("CARGO_BIN_EXE_sn-reg");
+
+    let split_cmd = "bad\rSRX-PQC-\x1b[31mSK1:split_canary_999";
+    let bad = Command::new(bin)
+        .arg(split_cmd)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!bad.status.success());
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        stderr.contains("[REDACTED:K-INV-12]"),
+        "expected redacted tag in {stderr:?}"
+    );
+    assert!(!stderr.contains('\x1b'));
+    assert!(!stderr.contains('\r'));
+    assert!(!stderr.contains("split_canary_999"));
+
+    let many: Vec<String> = (0..65).map(|i| format!("arg{i}")).collect();
+    let too_many = Command::new(bin)
+        .args(&many)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!too_many.status.success());
+    assert!(String::from_utf8_lossy(&too_many.stderr).contains("Too many CLI arguments"));
+
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let non_utf8 = OsString::from_vec(vec![0xFF, 0xFE]);
+        let res = Command::new(bin)
+            .arg(non_utf8)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert_eq!(res.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&res.stderr).contains("CLI arguments must be valid UTF-8.")
+        );
+    }
+    Ok(())
+}

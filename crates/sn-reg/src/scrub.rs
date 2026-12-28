@@ -125,35 +125,29 @@ pub fn scrub_secret_text(raw: &str) -> String {
     direct
 }
 
-/// Strips ANSI escapes, disallowed controls/invisible chars, scrubs secrets, and caps UTF-8 length.
-pub(crate) fn sanitize_error_output(raw: &str, max_bytes: usize) -> String {
+/// Strips 7-bit ANSI and 8-bit C1 terminal escape sequences, `\r`, disallowed controls,
+/// and invisible/BiDi/format characters while preserving `\n` and `\t`.
+pub fn strip_terminal_escapes(raw: &str) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    while let Some(&c) = chars.peek() {
-                        if ('\x20'..='\x3f').contains(&c) {
-                            let _ = chars.next();
-                        } else {
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
                             break;
                         }
-                    }
-                    if let Some(&c) = chars.peek()
-                        && ('\x40'..='\x7e').contains(&c)
-                    {
-                        let _ = chars.next();
                     }
                 }
                 Some(']' | 'P' | 'X' | '^' | '_') => {
                     let _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
                             break;
                         }
-                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
+                        if next == '\x1b' && chars.peek().copied() == Some('\\') {
                             let _ = chars.next();
                             break;
                         }
@@ -163,14 +157,37 @@ pub(crate) fn sanitize_error_output(raw: &str, max_bytes: usize) -> String {
                     let _ = chars.next();
                 }
                 None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
             }
-            continue;
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek().copied() == Some('\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            '\r' => {}
+            _ if (ch.is_control() && !matches!(ch, '\n' | '\t'))
+                || crate::is_disallowed_invisible(ch) => {}
+            _ => cleaned.push(ch),
         }
-        if (ch.is_control() && ch != '\n' && ch != '\t') || crate::is_disallowed_invisible(ch) {
-            continue;
-        }
-        cleaned.push(ch);
     }
+    cleaned
+}
+
+/// Strips ANSI/C1 escapes, disallowed controls/invisible chars, scrubs secrets, and caps UTF-8 length.
+pub(crate) fn sanitize_error_output(raw: &str, max_bytes: usize) -> String {
+    let cleaned = strip_terminal_escapes(raw);
     let scrubbed = scrub_secret_text(&cleaned);
     let trimmed = scrubbed.trim();
     if trimmed.len() <= max_bytes {
@@ -221,5 +238,18 @@ mod tests {
         let multi = "a\u{00E9}\u{00E9}\u{00E9}";
         let trunc = sanitize_error_output(multi, 4);
         assert_eq!(trunc, "a\u{00E9}...");
+    }
+
+    #[test]
+    fn sanitize_error_output_blocks_c1_escapes_and_escape_split_secrets() {
+        let raw = "\u{009B}31m\u{009D}0;title\u{009C}SRX-PQC-\x1b[31mSK1:secretA SRX-PQC-\u{009B}31mSK1:secretB";
+        let out = sanitize_error_output(raw, 4096);
+        assert!(!out.contains('\u{009B}'));
+        assert!(!out.contains('\u{009D}'));
+        assert!(!out.contains('\u{009C}'));
+        assert!(!out.contains("title"));
+        assert!(!out.contains("secretA"));
+        assert!(!out.contains("secretB"));
+        assert!(out.contains("[REDACTED:K-INV-12]"));
     }
 }
