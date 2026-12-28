@@ -408,4 +408,39 @@ mod tests {
         assert!(g.active_bolts() >= 1);
         assert!(g.mutator_active());
     }
+
+    #[test]
+    fn forge_bomber_initializes_drops_detonates_and_renders() {
+        use crate::core::bomber::BomberGame;
+        use crate::core::protocol::{GAME_ID_BOMBER, IN_BOARD, IN_SWAP, InputState};
+        use crate::core::sim::FlagshipGame;
+        let mut e = match FlagshipEngine::new(ShulniWorld, GAME_ID_BOMBER, 20_812, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("bomber init failed"),
+        };
+        assert_eq!(e.tick(16_667), RC_OK);
+        assert!(e.render().is_ok_and(|n| n > 1_000));
+
+        let mut g = BomberGame::new(ShulniWorld, 20_812, 0, 0);
+        let mut aud = Vec::new();
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_SWAP,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert_eq!(g.active_bombs(), 1);
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_BOARD,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert_eq!(g.active_bombs(), 0);
+        assert!(g.mutator_active());
+    }
 }

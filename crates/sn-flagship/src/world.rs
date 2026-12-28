@@ -1,10 +1,10 @@
 //! Shulni-specific `WorldPack` (`forge` foundry runner + `crucible` 8x8 Match-3).
 
 use crate::core::sim::{
-    BowlMutator, BreakerMutator, CrossMutator, CycleMutator, DriftMutator, GolfMutator,
-    HockeyMutator, HopMutator, InvadeMutator, Match3Mutator, MazeMutator, PinballMutator,
-    PoolMutator, RollMutator, RunnerMutator, StackMutator, StarMutator, TankMutator, TowerMutator,
-    WorldPack,
+    BomberMutator, BowlMutator, BreakerMutator, CrossMutator, CycleMutator, DriftMutator,
+    GolfMutator, HockeyMutator, HopMutator, InvadeMutator, Match3Mutator, MazeMutator,
+    PinballMutator, PoolMutator, RollMutator, RunnerMutator, StackMutator, StarMutator,
+    TankMutator, TowerMutator, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -88,6 +88,10 @@ impl WorldPack for ShulniWorld {
         "FORGE INVADE"
     }
 
+    fn bomber_title(self) -> &'static str {
+        "FORGE BOMBER"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -162,6 +166,10 @@ impl WorldPack for ShulniWorld {
 
     fn invade_mutator(self) -> InvadeMutator {
         InvadeMutator::SlagBarrage
+    }
+
+    fn bomber_mutator(self) -> BomberMutator {
+        BomberMutator::SlagChain
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -308,6 +316,10 @@ impl WorldPack for ShulniWorld {
 
     fn invade_caption_start(self) -> &'static str {
         "Arrows/AD strafe, Space/click fires plasma, B triggers Slag Barrage."
+    }
+
+    fn bomber_caption_start(self) -> &'static str {
+        "WASD/Arrows move, Space/click drops bomb, B detonates Slag Chain."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

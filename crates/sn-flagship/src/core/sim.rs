@@ -212,6 +212,17 @@ pub enum InvadeMutator {
     PrismSplit,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Grid Bomber arena.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BomberMutator {
+    /// Sharbh `bomber`: `B` grants `3.5s` self-blast shield and `+1` blast reach.
+    CedarBlast,
+    /// Shulni `slagbomber`: `B` detonates all live bombs in a `+50%` chain cascade.
+    SlagChain,
+    /// Prangri `prismbomber`: `B` enables `4.0s` diagonal prism blasts and speed boost.
+    PrismCross,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -233,6 +244,7 @@ pub trait WorldPack: Copy {
     fn tank_title(self) -> &'static str;
     fn hop_title(self) -> &'static str;
     fn invade_title(self) -> &'static str;
+    fn bomber_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -252,6 +264,7 @@ pub trait WorldPack: Copy {
     fn tank_mutator(self) -> TankMutator;
     fn hop_mutator(self) -> HopMutator;
     fn invade_mutator(self) -> InvadeMutator;
+    fn bomber_mutator(self) -> BomberMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -284,6 +297,7 @@ pub trait WorldPack: Copy {
     fn tank_caption_start(self) -> &'static str;
     fn hop_caption_start(self) -> &'static str;
     fn invade_caption_start(self) -> &'static str;
+    fn bomber_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

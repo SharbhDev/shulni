@@ -38,3 +38,5 @@ kata: 18-tile-flip-saturation|developer|beginner|rustc_test|main.rs|saturates_ti
 hint: 18-tile-flip-saturation|Use target == 0 -> 0, toggle && cur >= target -> target - 1, else cur.saturating_add(1).min(target).
 kata: 19-bunker-cell-erosion|developer|beginner|rustc_test|main.rs|saturates_bunker_damage_and_repair|Saturate Bunker Damage and Repair|Keep destroyed cells at 0, apply saturating damage, then clamp repaired HP to max_hp.
 hint: 19-bunker-cell-erosion|Return 0 when hp == 0, else hp.saturating_sub(damage).saturating_add(repair).min(max_hp).
+kata: 20-chain-detonation-bfs|developer|beginner|rustc_test|main.rs|bfs_chain_detonation_counts_each_bomb_once|Chain Bomb Detonations with BFS|Count all bombs triggered by orthogonal chain blasts without visiting any bomb twice.
+hint: 20-chain-detonation-bfs|Maintain a visited Vec<bool> and BFS queue; enqueue unvisited bombs sharing a row or column within range.
