@@ -28,6 +28,7 @@ pub mod sha256;
 pub mod wasm;
 pub mod worker;
 pub(crate) mod worker_queries;
+pub(crate) mod worker_queries_ext;
 
 #[cfg(unix)]
 pub(crate) const fn unix_o_nofollow() -> i32 {

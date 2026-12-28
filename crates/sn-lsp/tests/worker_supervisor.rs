@@ -910,3 +910,189 @@ fn lsp_server_delegates_highlight_folding_linked_rename_and_will_save_to_worker(
     );
     Ok(())
 }
+
+#[test]
+fn lsp_server_delegates_semantic_tokens_inlay_codelens_moniker_and_type_hierarchy_to_worker()
+-> Result<(), String> {
+    use sn_lsp::json::{self, Json};
+    use sn_lsp::{LspProfile, LspServer};
+
+    let mut server = LspServer::with_worker(
+        LspProfile::HostOsSlab,
+        None,
+        WorkerClientConfig {
+            base_backoff_ms: 0,
+            max_restarts: 3,
+            ..WorkerClientConfig::default()
+        },
+    );
+    let _ = server.handle_message(r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"#);
+
+    let uri = "file:///virtual/slice17.sn";
+    let src = "// header comment\ninterface Drawable {\n    fn draw(self: Self) -> U32 ! {}\n}\nstruct Widget {\n    id: U32,\n}\nimpl Drawable for Widget {\n    fn draw(self: Widget) -> U32 ! {} { self.id }\n}\n@no_trap\npub fn helper(count: U32) -> U32 ! {Io} { count }\npub fn render(w: Widget) -> U32 ! {Io} { helper(w.id) }\n";
+    let open = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","version":1,"text":{}}}}}}}"#,
+        json::to_json_string(&Json::s(src))
+    );
+    let _ = server.handle_message(&open);
+
+    // 1. textDocument/semanticTokens/full
+    let sem_full_req = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"textDocument/semanticTokens/full","params":{{"textDocument":{{"uri":"{uri}"}}}}}}"#
+    );
+    let sem_full = json::parse_json(&server.handle_message(&sem_full_req)[0])?;
+    let sem_data = sem_full
+        .get("result")
+        .and_then(|r| r.get("data"))
+        .and_then(Json::as_array)
+        .ok_or("missing semanticTokens data")?;
+    assert!(!sem_data.is_empty() && sem_data.len() % 5 == 0);
+    let result_id = sem_full
+        .get("result")
+        .and_then(|r| r.get("resultId"))
+        .and_then(Json::as_str)
+        .ok_or("missing resultId")?
+        .to_owned();
+
+    // 2. textDocument/semanticTokens/full/delta (unchanged -> empty edits)
+    let sem_delta_req = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"textDocument/semanticTokens/full/delta","params":{{"textDocument":{{"uri":"{uri}"}},"previousResultId":"{result_id}"}}}}"#
+    );
+    let sem_delta = json::parse_json(&server.handle_message(&sem_delta_req)[0])?;
+    let delta_edits = sem_delta
+        .get("result")
+        .and_then(|r| r.get("edits"))
+        .and_then(Json::as_array)
+        .ok_or("missing delta edits")?;
+    assert_eq!(delta_edits.len(), 0, "expected empty delta: {sem_delta:?}");
+
+    // 3. textDocument/semanticTokens/range
+    let sem_range_req = format!(
+        r#"{{"jsonrpc":"2.0","id":3,"method":"textDocument/semanticTokens/range","params":{{"textDocument":{{"uri":"{uri}"}},"range":{{"start":{{"line":0,"character":0}},"end":{{"line":2,"character":40}}}}}}}}"#
+    );
+    let sem_range = json::parse_json(&server.handle_message(&sem_range_req)[0])?;
+    let range_data = sem_range
+        .get("result")
+        .and_then(|r| r.get("data"))
+        .and_then(Json::as_array)
+        .ok_or("missing range data")?;
+    assert!(!range_data.is_empty() && range_data.len() % 5 == 0);
+
+    // 4. textDocument/inlayHint
+    let hint_req = format!(
+        r#"{{"jsonrpc":"2.0","id":4,"method":"textDocument/inlayHint","params":{{"textDocument":{{"uri":"{uri}"}},"range":{{"start":{{"line":0,"character":0}},"end":{{"line":20,"character":0}}}}}}}}"#
+    );
+    let hint_resp = json::parse_json(&server.handle_message(&hint_req)[0])?;
+    let hints = hint_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing inlayHint array")?;
+    assert!(!hints.is_empty(), "expected inlay hints: {hint_resp:?}");
+
+    // 5. textDocument/codeLens
+    let lens_req = format!(
+        r#"{{"jsonrpc":"2.0","id":5,"method":"textDocument/codeLens","params":{{"textDocument":{{"uri":"{uri}"}}}}}}"#
+    );
+    let lens_resp = json::parse_json(&server.handle_message(&lens_req)[0])?;
+    let lenses = lens_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing codeLens array")?;
+    assert!(!lenses.is_empty(), "expected code lenses: {lens_resp:?}");
+
+    // 6. textDocument/moniker on `render` (line 12, col 8)
+    let mon_req = format!(
+        r#"{{"jsonrpc":"2.0","id":6,"method":"textDocument/moniker","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":12,"character":8}}}}}}"#
+    );
+    let mon_resp = json::parse_json(&server.handle_message(&mon_req)[0])?;
+    let mons = mon_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing moniker array")?;
+    assert_eq!(mons.len(), 1, "expected 1 moniker: {mon_resp:?}");
+    assert_eq!(mons[0].get("kind").and_then(Json::as_str), Some("export"));
+    assert_eq!(mons[0].get("scheme").and_then(Json::as_str), Some("shulni"));
+
+    // 7. textDocument/prepareTypeHierarchy + supertypes / subtypes
+    let th_widget_req = format!(
+        r#"{{"jsonrpc":"2.0","id":7,"method":"textDocument/prepareTypeHierarchy","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":4,"character":8}}}}}}"#
+    );
+    let th_widget = json::parse_json(&server.handle_message(&th_widget_req)[0])?;
+    let widget_items = th_widget
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing Widget typeHierarchy array")?;
+    assert_eq!(widget_items.len(), 1);
+    let sup_req = format!(
+        r#"{{"jsonrpc":"2.0","id":8,"method":"typeHierarchy/supertypes","params":{{"item":{}}}}}"#,
+        json::to_json_string(&widget_items[0])
+    );
+    let sup_resp = json::parse_json(&server.handle_message(&sup_req)[0])?;
+    let sups = sup_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing supertypes array")?;
+    assert!(
+        sups.iter()
+            .any(|s| s.get("name").and_then(Json::as_str) == Some("Drawable")),
+        "missing Drawable supertype: {sup_resp:?}"
+    );
+
+    let th_iface_req = format!(
+        r#"{{"jsonrpc":"2.0","id":9,"method":"textDocument/prepareTypeHierarchy","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":1,"character":11}}}}}}"#
+    );
+    let th_iface = json::parse_json(&server.handle_message(&th_iface_req)[0])?;
+    let iface_items = th_iface
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing Drawable typeHierarchy array")?;
+    assert_eq!(iface_items.len(), 1);
+    let sub_req = format!(
+        r#"{{"jsonrpc":"2.0","id":10,"method":"typeHierarchy/subtypes","params":{{"item":{}}}}}"#,
+        json::to_json_string(&iface_items[0])
+    );
+    let sub_resp = json::parse_json(&server.handle_message(&sub_req)[0])?;
+    let subs = sub_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing subtypes array")?;
+    assert!(
+        subs.iter()
+            .any(|s| s.get("name").and_then(Json::as_str) == Some("Widget")),
+        "missing Widget subtype: {sub_resp:?}"
+    );
+
+    // 8. Degraded mode returns safe empty payloads.
+    for _ in 0..4 {
+        server.terminate_worker();
+        let _ = server.handle_message(&sem_full_req);
+    }
+    assert!(server.worker_is_degraded());
+    for req in [&sem_full_req, &sem_delta_req, &sem_range_req] {
+        assert_eq!(
+            json::parse_json(&server.handle_message(req)[0])?
+                .get("result")
+                .and_then(|r| r.get("data"))
+                .and_then(Json::as_array)
+                .map(|a| a.len()),
+            Some(0)
+        );
+    }
+    for req in [
+        &hint_req,
+        &lens_req,
+        &mon_req,
+        &th_widget_req,
+        &sup_req,
+        &sub_req,
+    ] {
+        assert_eq!(
+            json::parse_json(&server.handle_message(req)[0])?
+                .get("result")
+                .and_then(Json::as_array)
+                .map(|a| a.len()),
+            Some(0)
+        );
+    }
+    Ok(())
+}

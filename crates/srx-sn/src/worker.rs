@@ -1387,12 +1387,59 @@ fn handle_lsp_query(
             word.as_ref().map(|(_, s, e)| (*s, *e)),
         ),
         "rename" => crate::worker_queries::query_rename(path, &text, sym),
+        "semantic_tokens" => Json::obj([
+            ("kind", Json::s("semantic_tokens")),
+            (
+                "data",
+                Json::Array(
+                    crate::worker_queries_ext::query_semantic_tokens(&text)
+                        .into_iter()
+                        .map(Json::Number)
+                        .collect(),
+                ),
+            ),
+        ]),
+        "inlay_hints" => Json::obj([
+            ("kind", Json::s("inlay_hints")),
+            (
+                "hints",
+                Json::Array(crate::worker_queries_ext::query_inlay_hints(
+                    &text,
+                    ast.as_ref(),
+                )),
+            ),
+        ]),
+        "code_lens" => Json::obj([
+            ("kind", Json::s("code_lens")),
+            (
+                "lenses",
+                Json::Array(crate::worker_queries_ext::query_code_lens(
+                    path,
+                    &text,
+                    ast.as_ref(),
+                )),
+            ),
+        ]),
+        "moniker" => Json::obj([
+            ("kind", Json::s("moniker")),
+            (
+                "monikers",
+                Json::Array(crate::worker_queries_ext::query_moniker(
+                    path,
+                    sym,
+                    ast.as_ref(),
+                )),
+            ),
+        ]),
+        "type_hierarchy" => {
+            crate::worker_queries_ext::query_type_hierarchy(path, sym, ast.as_ref())
+        }
         other => {
             let safe = mcp::sanitize_error_token(other);
             return err_envelope(
                 id,
                 &format!(
-                    "Unknown lsp_query kind '{safe}' (expected hover, type_def, impl, call_hierarchy, selection_range, diagnostics, definition, declaration, document_symbols, formatting, references, signature_help, completion, code_actions, document_highlight, folding_range, linked_editing, prepare_rename, or rename)."
+                    "Unknown lsp_query kind '{safe}' (expected hover, type_def, impl, call_hierarchy, selection_range, diagnostics, definition, declaration, document_symbols, formatting, references, signature_help, completion, code_actions, document_highlight, folding_range, linked_editing, prepare_rename, rename, semantic_tokens, inlay_hints, code_lens, moniker, or type_hierarchy)."
                 ),
             );
         }

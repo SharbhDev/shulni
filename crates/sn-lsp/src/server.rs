@@ -1697,8 +1697,41 @@ impl LspServer {
             "textDocument/semanticTokens/full" => {
                 let res = match extract_uri(params).and_then(|u| self.docs.get(u).map(|d| (u, d))) {
                     Some((u, doc)) => {
-                        let raw = analysis::semantic_tokens_raw(doc);
+                        let path = doc.path.clone();
+                        let ver = doc.version.max(0) as u64;
                         let result_id = self.semantic_token_result_id(u, doc);
+                        if let Some(worker) = self.worker.as_mut() {
+                            if worker.is_degraded() {
+                                return reply_ok(
+                                    id,
+                                    Json::obj([("data", Json::Array(Vec::new()))]),
+                                );
+                            }
+                            match worker.lsp_query("semantic_tokens", &path, 0, 0, Some(ver)) {
+                                Ok(_) if worker.is_degraded() => {
+                                    return reply_ok(
+                                        id,
+                                        Json::obj([("data", Json::Array(Vec::new()))]),
+                                    );
+                                }
+                                Ok(resp)
+                                    if resp.get("ok").and_then(Json::as_bool) == Some(true) =>
+                                {
+                                    if let Some(raw) = worker_semantic_tokens_raw(&resp) {
+                                        let json =
+                                            worker_semantic_tokens_full_json(&result_id, &raw);
+                                        self.semantic_token_cache
+                                            .insert(u.to_owned(), (result_id, raw));
+                                        return reply_ok(id, json);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        let Some(doc) = self.docs.get(u) else {
+                            return reply_ok(id, Json::obj([("data", Json::Array(Vec::new()))]));
+                        };
+                        let raw = analysis::semantic_tokens_raw(doc);
                         let json = analysis::semantic_tokens_full_with_id_json(&result_id, &raw);
                         self.semantic_token_cache
                             .insert(u.to_owned(), (result_id, raw));
@@ -1714,8 +1747,50 @@ impl LspServer {
                     .and_then(Json::as_str);
                 let res = match extract_uri(params).and_then(|u| self.docs.get(u).map(|d| (u, d))) {
                     Some((u, doc)) => {
-                        let raw = analysis::semantic_tokens_raw(doc);
+                        let path = doc.path.clone();
+                        let ver = doc.version.max(0) as u64;
                         let result_id = self.semantic_token_result_id(u, doc);
+                        if let Some(worker) = self.worker.as_mut() {
+                            if worker.is_degraded() {
+                                return reply_ok(
+                                    id,
+                                    Json::obj([("data", Json::Array(Vec::new()))]),
+                                );
+                            }
+                            match worker.lsp_query("semantic_tokens", &path, 0, 0, Some(ver)) {
+                                Ok(_) if worker.is_degraded() => {
+                                    return reply_ok(
+                                        id,
+                                        Json::obj([("data", Json::Array(Vec::new()))]),
+                                    );
+                                }
+                                Ok(resp)
+                                    if resp.get("ok").and_then(Json::as_bool) == Some(true) =>
+                                {
+                                    if let Some(raw) = worker_semantic_tokens_raw(&resp) {
+                                        let json = match (prev_id, self.semantic_token_cache.get(u))
+                                        {
+                                            (Some(pid), Some((cached_id, cached_raw)))
+                                                if pid == cached_id =>
+                                            {
+                                                worker_semantic_tokens_delta_json(
+                                                    &result_id, cached_raw, &raw,
+                                                )
+                                            }
+                                            _ => worker_semantic_tokens_full_json(&result_id, &raw),
+                                        };
+                                        self.semantic_token_cache
+                                            .insert(u.to_owned(), (result_id, raw));
+                                        return reply_ok(id, json);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        let Some(doc) = self.docs.get(u) else {
+                            return reply_ok(id, Json::obj([("data", Json::Array(Vec::new()))]));
+                        };
+                        let raw = analysis::semantic_tokens_raw(doc);
                         let json = match (prev_id, self.semantic_token_cache.get(u)) {
                             (Some(pid), Some((cached_id, cached_raw))) if pid == cached_id => {
                                 analysis::semantic_tokens_delta_json(&result_id, cached_raw, &raw)
@@ -1734,9 +1809,44 @@ impl LspServer {
                 let range = params
                     .and_then(|p| p.get("range"))
                     .and_then(|r| parse_range(Some(r)));
-                let res = match (extract_uri(params).and_then(|u| self.docs.get(u)), range) {
-                    (Some(doc), Some((sl, sc, el, ec))) => {
-                        analysis::semantic_tokens_range_json(doc, sl, sc, el, ec)
+                let res = match (extract_uri(params), range) {
+                    (Some(u), Some((sl, sc, el, ec))) => {
+                        let doc_info = self
+                            .docs
+                            .get(u)
+                            .map(|d| (d.path.clone(), d.version.max(0) as u64));
+                        if let (Some((path, ver)), Some(worker)) = (doc_info, self.worker.as_mut())
+                        {
+                            if worker.is_degraded() {
+                                return reply_ok(
+                                    id,
+                                    Json::obj([("data", Json::Array(Vec::new()))]),
+                                );
+                            }
+                            match worker.lsp_query("semantic_tokens", &path, 0, 0, Some(ver)) {
+                                Ok(_) if worker.is_degraded() => {
+                                    return reply_ok(
+                                        id,
+                                        Json::obj([("data", Json::Array(Vec::new()))]),
+                                    );
+                                }
+                                Ok(resp)
+                                    if resp.get("ok").and_then(Json::as_bool) == Some(true) =>
+                                {
+                                    if let Some(raw) = worker_semantic_tokens_raw(&resp) {
+                                        return reply_ok(
+                                            id,
+                                            worker_semantic_tokens_range_json(&raw, sl, sc, el, ec),
+                                        );
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        self.docs
+                            .get(u)
+                            .map(|doc| analysis::semantic_tokens_range_json(doc, sl, sc, el, ec))
+                            .unwrap_or_else(|| Json::obj([("data", Json::Array(Vec::new()))]))
                     }
                     _ => Json::obj([("data", Json::Array(Vec::new()))]),
                 };
@@ -1750,10 +1860,36 @@ impl LspServer {
                     Some((sl, _, el, _)) => (sl, el),
                     None => (0, usize::MAX),
                 };
-                let res = extract_uri(params)
-                    .and_then(|u| self.docs.get(u))
-                    .map(|d| analysis::inlay_hints_json(d, sl, el))
-                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                let res = match extract_uri(params) {
+                    Some(u) => {
+                        let doc_info = self
+                            .docs
+                            .get(u)
+                            .map(|d| (d.path.clone(), d.version.max(0) as u64));
+                        if let (Some((path, ver)), Some(worker)) = (doc_info, self.worker.as_mut())
+                        {
+                            if worker.is_degraded() {
+                                return reply_ok(id, Json::Array(Vec::new()));
+                            }
+                            match worker.lsp_query("inlay_hints", &path, 0, 0, Some(ver)) {
+                                Ok(_) if worker.is_degraded() => {
+                                    return reply_ok(id, Json::Array(Vec::new()));
+                                }
+                                Ok(resp)
+                                    if resp.get("ok").and_then(Json::as_bool) == Some(true) =>
+                                {
+                                    return reply_ok(id, worker_inlay_hints_to_lsp(&resp, sl, el));
+                                }
+                                _ => {}
+                            }
+                        }
+                        self.docs
+                            .get(u)
+                            .map(|d| analysis::inlay_hints_json(d, sl, el))
+                            .unwrap_or_else(|| Json::Array(Vec::new()))
+                    }
+                    None => Json::Array(Vec::new()),
+                };
                 reply_ok(id, res)
             }
             "textDocument/typeDefinition" => {
@@ -2421,13 +2557,41 @@ impl LspServer {
                 reply_ok(id, res)
             }
             "textDocument/moniker" => {
-                let scope = self.workspace_scope();
                 let res = match (extract_uri(params), extract_pos(params)) {
-                    (Some(u), Some((line, col))) => self
-                        .docs
-                        .get(u)
-                        .map(|d| analysis::monikers_in_scope_json(d, scope, line, col))
-                        .unwrap_or_else(|| Json::Array(Vec::new())),
+                    (Some(u), Some((line, col))) => {
+                        let doc_info = self
+                            .docs
+                            .get(u)
+                            .map(|d| (d.path.clone(), d.version.max(0) as u64));
+                        if let (Some((path, ver)), Some(worker)) = (doc_info, self.worker.as_mut())
+                        {
+                            if worker.is_degraded() {
+                                return reply_ok(id, Json::Array(Vec::new()));
+                            }
+                            match worker.lsp_query(
+                                "moniker",
+                                &path,
+                                line as u32,
+                                col as u32,
+                                Some(ver),
+                            ) {
+                                Ok(_) if worker.is_degraded() => {
+                                    return reply_ok(id, Json::Array(Vec::new()));
+                                }
+                                Ok(resp)
+                                    if resp.get("ok").and_then(Json::as_bool) == Some(true) =>
+                                {
+                                    return reply_ok(id, worker_monikers_to_lsp(&resp));
+                                }
+                                _ => {}
+                            }
+                        }
+                        let scope = self.workspace_scope();
+                        self.docs
+                            .get(u)
+                            .map(|d| analysis::monikers_in_scope_json(d, scope, line, col))
+                            .unwrap_or_else(|| Json::Array(Vec::new()))
+                    }
                     _ => Json::Array(Vec::new()),
                 };
                 reply_ok(id, res)
@@ -2455,11 +2619,37 @@ impl LspServer {
                 reply_ok(id, res)
             }
             "textDocument/codeLens" => {
-                let scope = self.workspace_scope();
-                let res = extract_uri(params)
-                    .and_then(|u| self.docs.get(u))
-                    .map(|d| analysis::code_lens_in_scope_json(d, scope))
-                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                let res = match extract_uri(params) {
+                    Some(u) => {
+                        let doc_info = self
+                            .docs
+                            .get(u)
+                            .map(|d| (d.path.clone(), d.version.max(0) as u64));
+                        if let (Some((path, ver)), Some(worker)) = (doc_info, self.worker.as_mut())
+                        {
+                            if worker.is_degraded() {
+                                return reply_ok(id, Json::Array(Vec::new()));
+                            }
+                            match worker.lsp_query("code_lens", &path, 0, 0, Some(ver)) {
+                                Ok(_) if worker.is_degraded() => {
+                                    return reply_ok(id, Json::Array(Vec::new()));
+                                }
+                                Ok(resp)
+                                    if resp.get("ok").and_then(Json::as_bool) == Some(true) =>
+                                {
+                                    return reply_ok(id, worker_code_lens_to_lsp(&resp));
+                                }
+                                _ => {}
+                            }
+                        }
+                        let scope = self.workspace_scope();
+                        self.docs
+                            .get(u)
+                            .map(|d| analysis::code_lens_in_scope_json(d, scope))
+                            .unwrap_or_else(|| Json::Array(Vec::new()))
+                    }
+                    None => Json::Array(Vec::new()),
+                };
                 reply_ok(id, res)
             }
             "codeLens/resolve" => {
@@ -2632,32 +2822,132 @@ impl LspServer {
                 reply_ok(id, res)
             }
             "textDocument/prepareTypeHierarchy" => {
-                let scope = self.workspace_scope();
                 let res = match (extract_uri(params), extract_pos(params)) {
-                    (Some(u), Some((line, col))) => self
-                        .docs
-                        .get(u)
-                        .map(|d| {
-                            analysis::prepare_type_hierarchy_in_scope_json(d, scope, line, col)
-                        })
-                        .unwrap_or_else(|| Json::Array(Vec::new())),
+                    (Some(u), Some((line, col))) => {
+                        let doc_info = self
+                            .docs
+                            .get(u)
+                            .map(|d| (d.path.clone(), d.version.max(0) as u64));
+                        if let (Some((path, ver)), Some(worker)) = (doc_info, self.worker.as_mut())
+                        {
+                            if worker.is_degraded() {
+                                return reply_ok(id, Json::Array(Vec::new()));
+                            }
+                            match worker.lsp_query(
+                                "type_hierarchy",
+                                &path,
+                                line as u32,
+                                col as u32,
+                                Some(ver),
+                            ) {
+                                Ok(_) if worker.is_degraded() => {
+                                    return reply_ok(id, Json::Array(Vec::new()));
+                                }
+                                Ok(resp)
+                                    if resp.get("ok").and_then(Json::as_bool) == Some(true) =>
+                                {
+                                    let items = resp
+                                        .get("payload")
+                                        .and_then(|p| p.get("item"))
+                                        .and_then(|it| worker_type_hierarchy_item_to_lsp(u, it))
+                                        .map(|it| vec![it])
+                                        .unwrap_or_default();
+                                    return reply_ok(id, Json::Array(items));
+                                }
+                                _ => {}
+                            }
+                        }
+                        let scope = self.workspace_scope();
+                        self.docs
+                            .get(u)
+                            .map(|d| {
+                                analysis::prepare_type_hierarchy_in_scope_json(d, scope, line, col)
+                            })
+                            .unwrap_or_else(|| Json::Array(Vec::new()))
+                    }
                     _ => Json::Array(Vec::new()),
                 };
                 reply_ok(id, res)
             }
             "typeHierarchy/supertypes" => {
+                let item = params.and_then(|p| p.get("item"));
+                if let (Some(it), Some(worker)) = (item, self.worker.as_mut()) {
+                    if worker.is_degraded() {
+                        return reply_ok(id, Json::Array(Vec::new()));
+                    }
+                    if let (Some(uri), Some((line, col))) = (
+                        it.get("uri").and_then(Json::as_str),
+                        it.get("selectionRange")
+                            .and_then(|r| r.get("start"))
+                            .and_then(|s| {
+                                Some((
+                                    s.get("line")?.as_i64()?.max(0) as u32,
+                                    s.get("character")?.as_i64()?.max(0) as u32,
+                                ))
+                            }),
+                    ) && let Some((path, ver)) = self
+                        .docs
+                        .get(uri)
+                        .map(|d| (d.path.clone(), d.version.max(0) as u64))
+                    {
+                        match worker.lsp_query("type_hierarchy", &path, line, col, Some(ver)) {
+                            Ok(_) if worker.is_degraded() => {
+                                return reply_ok(id, Json::Array(Vec::new()));
+                            }
+                            Ok(resp) if resp.get("ok").and_then(Json::as_bool) == Some(true) => {
+                                return reply_ok(
+                                    id,
+                                    worker_type_hierarchy_list_to_lsp(uri, &resp, "supertypes"),
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 let scope = self.workspace_scope();
-                let res = params
-                    .and_then(|p| p.get("item"))
-                    .map(|item| analysis::type_hierarchy_supertypes_in_scope_json(item, scope))
+                let res = item
+                    .map(|it| analysis::type_hierarchy_supertypes_in_scope_json(it, scope))
                     .unwrap_or_else(|| Json::Array(Vec::new()));
                 reply_ok(id, res)
             }
             "typeHierarchy/subtypes" => {
+                let item = params.and_then(|p| p.get("item"));
+                if let (Some(it), Some(worker)) = (item, self.worker.as_mut()) {
+                    if worker.is_degraded() {
+                        return reply_ok(id, Json::Array(Vec::new()));
+                    }
+                    if let (Some(uri), Some((line, col))) = (
+                        it.get("uri").and_then(Json::as_str),
+                        it.get("selectionRange")
+                            .and_then(|r| r.get("start"))
+                            .and_then(|s| {
+                                Some((
+                                    s.get("line")?.as_i64()?.max(0) as u32,
+                                    s.get("character")?.as_i64()?.max(0) as u32,
+                                ))
+                            }),
+                    ) && let Some((path, ver)) = self
+                        .docs
+                        .get(uri)
+                        .map(|d| (d.path.clone(), d.version.max(0) as u64))
+                    {
+                        match worker.lsp_query("type_hierarchy", &path, line, col, Some(ver)) {
+                            Ok(_) if worker.is_degraded() => {
+                                return reply_ok(id, Json::Array(Vec::new()));
+                            }
+                            Ok(resp) if resp.get("ok").and_then(Json::as_bool) == Some(true) => {
+                                return reply_ok(
+                                    id,
+                                    worker_type_hierarchy_list_to_lsp(uri, &resp, "subtypes"),
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 let scope = self.workspace_scope();
-                let res = params
-                    .and_then(|p| p.get("item"))
-                    .map(|item| analysis::type_hierarchy_subtypes_in_scope_json(item, scope))
+                let res = item
+                    .map(|it| analysis::type_hierarchy_subtypes_in_scope_json(it, scope))
                     .unwrap_or_else(|| Json::Array(Vec::new()));
                 reply_ok(id, res)
             }
@@ -3120,6 +3410,250 @@ const MAX_WORKER_SELECTION_DEPTH: usize = 64;
 const MAX_WORKER_RENAME_IDENT_BYTES: usize = 256;
 const MAX_WORKER_WORD_PATTERN_BYTES: usize = 256;
 const MAX_LSP_ERROR_TOKEN_BYTES: usize = 128;
+const MAX_WORKER_SEMANTIC_INTS: usize = 20_480;
+
+fn worker_semantic_tokens_raw(resp: &Json) -> Option<Vec<u32>> {
+    let arr = resp
+        .get("payload")
+        .and_then(|p| p.get("data"))
+        .and_then(Json::as_array)?;
+    if arr.len() > MAX_WORKER_SEMANTIC_INTS || arr.len() % 5 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for v in arr {
+        let n = v.as_i64()?;
+        out.push(u32::try_from(n).ok()?);
+    }
+    Some(out)
+}
+
+fn worker_semantic_tokens_full_json(result_id: &str, raw: &[u32]) -> Json {
+    Json::obj([
+        ("resultId", Json::s(result_id)),
+        (
+            "data",
+            Json::Array(raw.iter().map(|v| Json::Number(i64::from(*v))).collect()),
+        ),
+    ])
+}
+
+fn worker_semantic_tokens_delta_json(result_id: &str, prev: &[u32], next: &[u32]) -> Json {
+    let mut prefix = 0usize;
+    while prefix < prev.len() && prefix < next.len() && prev[prefix] == next[prefix] {
+        prefix += 1;
+    }
+    let mut prev_end = prev.len();
+    let mut next_end = next.len();
+    while prev_end > prefix && next_end > prefix && prev[prev_end - 1] == next[next_end - 1] {
+        prev_end -= 1;
+        next_end -= 1;
+    }
+    let edits = if prefix == prev_end && prefix == next_end {
+        Vec::new()
+    } else {
+        vec![Json::obj([
+            ("start", Json::Number(prefix as i64)),
+            ("deleteCount", Json::Number((prev_end - prefix) as i64)),
+            (
+                "data",
+                Json::Array(
+                    next[prefix..next_end]
+                        .iter()
+                        .map(|v| Json::Number(i64::from(*v)))
+                        .collect(),
+                ),
+            ),
+        ])]
+    };
+    Json::obj([
+        ("resultId", Json::s(result_id)),
+        ("edits", Json::Array(edits)),
+    ])
+}
+
+fn worker_semantic_tokens_range_json(
+    raw: &[u32],
+    sl: usize,
+    sc: usize,
+    el: usize,
+    ec: usize,
+) -> Json {
+    let mut data = Vec::new();
+    let mut abs_line = 0usize;
+    let mut abs_col = 0usize;
+    let mut out_line = 0usize;
+    let mut out_col = 0usize;
+    for chunk in raw.as_chunks::<5>().0 {
+        let dl = chunk[0] as usize;
+        let ds = chunk[1] as usize;
+        let len = chunk[2] as usize;
+        abs_line = abs_line.saturating_add(dl);
+        abs_col = if dl == 0 {
+            abs_col.saturating_add(ds)
+        } else {
+            ds
+        };
+        let tok_end = abs_col.saturating_add(len);
+        let in_range = abs_line >= sl
+            && abs_line <= el
+            && !(abs_line == sl && tok_end <= sc)
+            && !(abs_line == el && abs_col >= ec);
+        if in_range {
+            let odl = abs_line.saturating_sub(out_line);
+            let ods = if odl == 0 {
+                abs_col.saturating_sub(out_col)
+            } else {
+                abs_col
+            };
+            data.push(Json::Number(odl as i64));
+            data.push(Json::Number(ods as i64));
+            data.push(Json::Number(i64::from(chunk[2])));
+            data.push(Json::Number(i64::from(chunk[3])));
+            data.push(Json::Number(i64::from(chunk[4])));
+            out_line = abs_line;
+            out_col = abs_col;
+        }
+    }
+    Json::obj([("data", Json::Array(data))])
+}
+
+fn worker_inlay_hints_to_lsp(resp: &Json, sl: usize, el: usize) -> Json {
+    let items: Vec<Json> = resp
+        .get("payload")
+        .and_then(|p| p.get("hints"))
+        .and_then(Json::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(MAX_WORKER_ITEMS)
+                .filter_map(|h| {
+                    let line0 = h
+                        .get("line")
+                        .and_then(Json::as_i64)?
+                        .saturating_sub(1)
+                        .max(0);
+                    let line_u = usize::try_from(line0).ok()?;
+                    if line_u < sl || line_u > el {
+                        return None;
+                    }
+                    let col0 = h
+                        .get("col")
+                        .and_then(Json::as_i64)?
+                        .saturating_sub(1)
+                        .max(0);
+                    let label = sanitize_worker_text(h.get("label").and_then(Json::as_str)?);
+                    let kind = h
+                        .get("kind")
+                        .and_then(Json::as_i64)
+                        .unwrap_or(1)
+                        .clamp(1, 2);
+                    Some(Json::obj([
+                        (
+                            "position",
+                            Json::obj([
+                                ("line", Json::Number(line0)),
+                                ("character", Json::Number(col0)),
+                            ]),
+                        ),
+                        ("label", Json::s(label)),
+                        ("kind", Json::Number(kind)),
+                    ]))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Json::Array(items)
+}
+
+fn worker_code_lens_to_lsp(resp: &Json) -> Json {
+    let items: Vec<Json> = resp
+        .get("payload")
+        .and_then(|p| p.get("lenses"))
+        .and_then(Json::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(MAX_WORKER_ITEMS)
+                .filter_map(|l| {
+                    let range = worker_span_to_lsp_range(l)?;
+                    let title = sanitize_worker_text(l.get("title").and_then(Json::as_str)?);
+                    let command = l
+                        .get("command")
+                        .and_then(Json::as_str)
+                        .unwrap_or("shulni.showReferences");
+                    Some(Json::obj([
+                        ("range", range),
+                        (
+                            "command",
+                            Json::obj([("title", Json::s(title)), ("command", Json::s(command))]),
+                        ),
+                    ]))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Json::Array(items)
+}
+
+fn worker_monikers_to_lsp(resp: &Json) -> Json {
+    let items: Vec<Json> = resp
+        .get("payload")
+        .and_then(|p| p.get("monikers"))
+        .and_then(Json::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(MAX_WORKER_ITEMS)
+                .filter_map(|m| {
+                    let scheme = m.get("scheme").and_then(Json::as_str).unwrap_or("shulni");
+                    let identifier =
+                        sanitize_worker_text(m.get("identifier").and_then(Json::as_str)?);
+                    let unique = m
+                        .get("unique")
+                        .and_then(Json::as_str)
+                        .unwrap_or("workspace");
+                    let kind = m.get("kind").and_then(Json::as_str).unwrap_or("local");
+                    Some(Json::obj([
+                        ("scheme", Json::s(scheme)),
+                        ("identifier", Json::s(identifier)),
+                        ("unique", Json::s(unique)),
+                        ("kind", Json::s(kind)),
+                    ]))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Json::Array(items)
+}
+
+fn worker_type_hierarchy_item_to_lsp(uri: &str, item: &Json) -> Option<Json> {
+    let name = sanitize_worker_text(item.get("name").and_then(Json::as_str)?);
+    if name.is_empty() {
+        return None;
+    }
+    let kind = item.get("kind").and_then(Json::as_i64).unwrap_or(23);
+    let range = worker_span_to_lsp_range(item)?;
+    Some(Json::obj([
+        ("name", Json::s(name)),
+        ("kind", Json::Number(kind)),
+        ("uri", Json::s(uri)),
+        ("range", range.clone()),
+        ("selectionRange", range),
+    ]))
+}
+
+fn worker_type_hierarchy_list_to_lsp(uri: &str, resp: &Json, key: &str) -> Json {
+    let items: Vec<Json> = resp
+        .get("payload")
+        .and_then(|p| p.get(key))
+        .and_then(Json::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(MAX_WORKER_ITEMS)
+                .filter_map(|it| worker_type_hierarchy_item_to_lsp(uri, it))
+                .collect()
+        })
+        .unwrap_or_default();
+    Json::Array(items)
+}
 
 const WORKER_RESERVED_IDENTIFIERS: &[&str] = &[
     "pub",
