@@ -37,7 +37,7 @@ cargo run -p srx-sn -- emit-c11 --out-dir target/sn/blood --abi-dir target/sn/bl
 ## 3. AI-Assisted Contributors
 
 Canonical agent rules and front-doors live under `.agents/`.
-Six coding-agent runtimes share the same projections (`cargo xtask agents check`).
+Coding-agent runtimes, including Grok, share the same projections (`cargo xtask agents check`).
 
 * Run `/start` ([.agents/doors/start.md](../.agents/doors/start.md)) before editing.
 * Run `/land` ([.agents/doors/land.md](../.agents/doors/land.md)) before pushing.

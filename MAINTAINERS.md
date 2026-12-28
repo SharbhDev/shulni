@@ -7,4 +7,4 @@
 
 | Name | Handle | Email | Role |
 | :--- | :--- | :--- | :--- |
-| Sarvex ☠ Jatasra | `@sarvex` | `sarvex.jatasra@gmail.com` | Lead Maintainer |
+| Sarvex ☠ Jatasra | `@sarvex` | `sarvex@tantrh.com` | Lead Maintainer |

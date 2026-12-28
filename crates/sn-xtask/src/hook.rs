@@ -193,6 +193,7 @@ pub fn select_pre_commit_checks(staged: &[String]) -> PreCommitPlan {
             || path.starts_with(".codex/")
             || path.starts_with(".cursor/")
             || path.starts_with(".gemini/")
+            || path.starts_with(".grok/")
             || path.starts_with(".opencode/")
             || path == "AGENTS.md"
             || path == "GEMINI.md"

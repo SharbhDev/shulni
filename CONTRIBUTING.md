@@ -15,12 +15,12 @@ Read these files before you open a pull request:
 * [AGENTS.md](./AGENTS.md) for license boundaries, writing rules, and Git policy.
 * [CONDUCT.md](./CONDUCT.md) for community expectations.
 
-## Local Branch, Worktree, and Hook Setup
+## Local Worktree and Hook Setup
 
-1. Work on a branch inside your fork, or create a portable worktree from `origin/main`:
+1. Create a detached worktree from `origin/main`. Do not create a task branch:
 
    ```sh
-   git worktree add -b feat/<slug> "${SRX_WORKTREE_ROOT:-../worktrees}/shulni-<slug>" origin/main
+   git worktree add --detach "${SRX_WORKTREE_ROOT:-../worktrees}/shulni-<slug>" origin/main
    ```
 
 2. Install local Git hooks (zero external `srx-flow` binary required):

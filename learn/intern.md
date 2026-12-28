@@ -21,7 +21,7 @@ Welcome to **Shulni (`sn` / `.sn`)**. This guide takes you from a fresh fork to 
 
 ## 2. First Local Check Loop
 
-Work on a feature branch in your fork, or create a portable worktree (`${SRX_WORKTREE_ROOT:-../worktrees}/shulni-<slug>`):
+Create a detached worktree from `origin/main` (`${SRX_WORKTREE_ROOT:-../worktrees}/shulni-<slug>`). Do not create a task branch:
 
 ```sh
 cargo xtask install-hooks
@@ -48,5 +48,5 @@ flowchart LR
 * External fork contributors may leave SSH commit signing optional.
 * Maintainers keep `gpg.format=ssh` and `commit.gpgsign=true` on `main` and release tags.
 * Never pass `--no-verify`.
-* Never edit projected files (`AGENTS.md`, `GEMINI.md`, `.claude/`, `.cursor/`, `.gemini/`, `.opencode/`) by hand; edit `.agents/` and run `cargo xtask agents render`.
+* Never edit projected files (`AGENTS.md`, `GEMINI.md`, `.claude/`, `.cursor/`, `.gemini/`, `.grok/`, `.opencode/`) by hand; edit `.agents/` and run `cargo xtask agents render`.
 * Read [developer.md](./developer.md) next before modifying compiler code.

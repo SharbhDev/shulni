@@ -1,0 +1,5 @@
+[mcp_servers.srx-sn]
+command = "cargo"
+args = ["run", "--quiet", "-p", "srx-sn", "--", "mcp"]
+enabled = true
+startup_timeout_sec = 120

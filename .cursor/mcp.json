@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "srx-sn": {
+      "type": "stdio",
+      "command": "cargo",
+      "args": ["run", "--quiet", "-p", "srx-sn", "--", "mcp"]
+    }
+  }
+}

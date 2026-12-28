@@ -1,6 +1,6 @@
 # Shulni Agentic Compiler Development Workflows
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Active Workflow
 * **Standard:** ASD-STE100 Issue 9
@@ -19,9 +19,10 @@ flowchart LR
 
 ## 1. Worktree and Identity Discipline
 
-* Create one isolated worktree per task at `~/Knowledge/worktrees/shulni-<slug>` from `origin/main`.
+* Create one isolated detached worktree per task at `~/Knowledge/worktrees/shulni-<slug>` from `origin/main`.
+* Do not create task branches. Keep trunk-based development on `main`.
 * Never share one mutable working tree across parallel sessions.
-* Verify `git config user.name` equals `Sarvex ☠ Jatasra` and `git config user.email` equals `sarvex.jatasra@gmail.com`.
+* Verify `git config user.name` equals `sarvex` and `git config user.email` equals `sarvex@tantrh.com`.
 * Keep `gpg.format=ssh` and `commit.gpgsign=true`. Never pass `--no-gpg-sign` or `--no-verify`.
 * Install hooks with `cargo xtask install-hooks` (sets `git config core.hooksPath .githooks`, compatible with Git submodules).
 
@@ -41,7 +42,7 @@ Agents inspect, repair, and connect to `srx-sn` with `srx-sn repo-map`, `srx-sn 
 
 ## 3. Canonical `.agents/` Doors
 
-All canonical rules and command templates live under `.agents/`. Project across Core 6 agent runtimes (`AGENTS.md`, `GEMINI.md`, `.claude/`, `.cursor/`, `.gemini/`, `.codex/`, `.opencode/`) with `cargo xtask agents render`.
+All canonical rules and command templates live under `.agents/`. Project across agent runtimes (`AGENTS.md`, `GEMINI.md`, `.claude/`, `.cursor/`, `.gemini/`, `.codex/`, `.grok/`, `.opencode/`) with `cargo xtask agents render`.
 
 | Door | Purpose |
 | :--- | :--- |

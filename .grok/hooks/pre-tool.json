@@ -1,0 +1,9 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [{"type": "command", "command": "cargo xtask hook pre-tool", "timeout": 30}]
+      }
+    ]
+  }
+}
