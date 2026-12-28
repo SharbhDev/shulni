@@ -234,4 +234,40 @@ mod tests {
         );
         assert!(g.fright_active());
     }
+
+    #[test]
+    fn forge_cycle_initializes_steers_and_renders() {
+        use crate::core::cycle::CycleGame;
+        use crate::core::protocol::{GAME_ID_CYCLE, IN_JUMP, IN_RIGHT, InputState};
+        use crate::core::sim::FlagshipGame;
+        let mut e = match FlagshipEngine::new(ShulniWorld, GAME_ID_CYCLE, 20_812, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("cycle init failed"),
+        };
+        assert_eq!(e.tick(16_667), RC_OK);
+        assert!(e.render().is_ok_and(|n| n > 1_000));
+
+        let mut g = CycleGame::new(ShulniWorld, 20_812, 0, 0);
+        let mut aud = Vec::new();
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_RIGHT | IN_JUMP,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        for _ in 0..10 {
+            g.tick(
+                1.0 / 60.0,
+                InputState {
+                    actions: IN_JUMP,
+                    ..InputState::default()
+                },
+                &mut aud,
+            );
+        }
+        assert_eq!(g.player_dir(), 1);
+        assert!(g.score() > 0);
+    }
 }

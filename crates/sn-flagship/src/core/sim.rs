@@ -146,6 +146,17 @@ pub enum MazeMutator {
     PrismWarp,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Light-Cycles arena.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CycleMutator {
+    /// Sharbh `cycle`: `B`/`Space` triggers Cedar Jump over 2 light-ribbon cells.
+    CedarJump,
+    /// Shulni `slagcycle`: `B`/`Space` melts 3 cells of rival ribbon straight ahead.
+    SlagBurn,
+    /// Prangri `prismcycle`: `B`/`Space` phases through light-ribbons for `0.6s`.
+    PrismPhase,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -161,6 +172,7 @@ pub trait WorldPack: Copy {
     fn hockey_title(self) -> &'static str;
     fn stack_title(self) -> &'static str;
     fn maze_title(self) -> &'static str;
+    fn cycle_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -174,6 +186,7 @@ pub trait WorldPack: Copy {
     fn hockey_mutator(self) -> HockeyMutator;
     fn stack_mutator(self) -> StackMutator;
     fn maze_mutator(self) -> MazeMutator;
+    fn cycle_mutator(self) -> CycleMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -200,6 +213,7 @@ pub trait WorldPack: Copy {
     fn hockey_caption_start(self) -> &'static str;
     fn stack_caption_start(self) -> &'static str;
     fn maze_caption_start(self) -> &'static str;
+    fn cycle_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

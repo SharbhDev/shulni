@@ -2,6 +2,7 @@
 
 pub mod bowl;
 pub mod breaker;
+pub mod cycle;
 pub mod drift;
 pub mod golf;
 pub mod hockey;
