@@ -292,7 +292,7 @@ a:hover { color: var(--sn-link-hover); }
 
 .nav-primary { display: none; align-items: center; justify-content: center; gap: 0.25rem; }
 .nav-primary a {
-  color: var(--sn-prose); text-decoration: none; font-size: 0.86rem; font-weight: 560;
+  color: var(--sn-prose); text-decoration: none; font-size: 0.86rem; font-weight: 500;
   padding: 0.38rem 0.78rem; border-radius: var(--sn-r-pill); white-space: nowrap;
   transition: background-color 140ms ease, color 140ms ease;
 }
