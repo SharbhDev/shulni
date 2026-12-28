@@ -506,7 +506,11 @@ impl LspServer {
                                 Json::obj([("prepareProvider", Json::Bool(true))]),
                             ),
                             ("documentSymbolProvider", Json::Bool(true)),
-                            ("workspaceSymbolProvider", Json::Bool(true)),
+                            (
+                                "workspaceSymbolProvider",
+                                Json::obj([("resolveProvider", Json::Bool(true))]),
+                            ),
+                            ("monikerProvider", Json::Bool(true)),
                             ("definitionProvider", Json::Bool(true)),
                             ("declarationProvider", Json::Bool(true)),
                             ("typeDefinitionProvider", Json::Bool(true)),
@@ -533,13 +537,16 @@ impl LspServer {
                             ),
                             (
                                 "codeActionProvider",
-                                Json::obj([(
-                                    "codeActionKinds",
-                                    Json::Array(vec![
-                                        Json::s("quickfix"),
-                                        Json::s("source.organizeImports"),
-                                    ]),
-                                )]),
+                                Json::obj([
+                                    ("resolveProvider", Json::Bool(true)),
+                                    (
+                                        "codeActionKinds",
+                                        Json::Array(vec![
+                                            Json::s("quickfix"),
+                                            Json::s("source.organizeImports"),
+                                        ]),
+                                    ),
+                                ]),
                             ),
                             (
                                 "executeCommandProvider",
@@ -629,6 +636,7 @@ impl LspServer {
                                         "fileOperations",
                                         Json::obj([
                                             ("didCreate", file_operation_registration()),
+                                            ("willRename", file_operation_registration()),
                                             ("didRename", file_operation_registration()),
                                             ("didDelete", file_operation_registration()),
                                         ]),
@@ -896,6 +904,13 @@ impl LspServer {
                 let res = analysis::workspace_symbols_in_scope_json(self.workspace_scope(), query);
                 reply_ok(id, res)
             }
+            "workspaceSymbol/resolve" => {
+                let scope = self.workspace_scope();
+                let res = params
+                    .map(|p| analysis::resolve_workspace_symbol_in_scope_json(p, scope))
+                    .unwrap_or(Json::Null);
+                reply_ok(id, res)
+            }
             "textDocument/references" => {
                 let include_decl = params
                     .and_then(|p| p.get("context"))
@@ -972,6 +987,13 @@ impl LspServer {
                     .and_then(|u| self.docs.get(u))
                     .map(|d| analysis::code_actions_with_only_json(d, sl, el, &only))
                     .unwrap_or_else(|| Json::Array(Vec::new()));
+                reply_ok(id, res)
+            }
+            "codeAction/resolve" => {
+                let scope = self.workspace_scope();
+                let res = params
+                    .map(|p| analysis::resolve_code_action_in_scope_json(p, scope))
+                    .unwrap_or(Json::Null);
                 reply_ok(id, res)
             }
             "workspace/executeCommand" => {
@@ -1543,6 +1565,36 @@ impl LspServer {
                     &skip_uris,
                 ));
                 out
+            }
+            "workspace/willRenameFiles" => {
+                let mut pairs: Vec<(String, String)> = Vec::new();
+                if let Some(files) = params.and_then(|p| p.get("files")).and_then(Json::as_array) {
+                    for entry in files.iter().take(MAX_FILE_OPERATIONS) {
+                        let (Some(old_uri), Some(new_uri)) = (
+                            entry.get("oldUri").and_then(Json::as_str),
+                            entry.get("newUri").and_then(Json::as_str),
+                        ) else {
+                            continue;
+                        };
+                        if is_valid_lsp_uri(old_uri) && is_valid_lsp_uri(new_uri) {
+                            pairs.push((old_uri.to_owned(), new_uri.to_owned()));
+                        }
+                    }
+                }
+                let res = analysis::will_rename_files_in_scope_json(&pairs, self.workspace_scope());
+                reply_ok(id, res)
+            }
+            "textDocument/moniker" => {
+                let scope = self.workspace_scope();
+                let res = match (extract_uri(params), extract_pos(params)) {
+                    (Some(u), Some((line, col))) => self
+                        .docs
+                        .get(u)
+                        .map(|d| analysis::monikers_in_scope_json(d, scope, line, col))
+                        .unwrap_or_else(|| Json::Array(Vec::new())),
+                    _ => Json::Array(Vec::new()),
+                };
+                reply_ok(id, res)
             }
             "inlayHint/resolve" => {
                 let scope = self.workspace_scope();

@@ -1016,3 +1016,107 @@ fn resolve_providers_preserve_utf16_and_utf8_positions() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn will_rename_files_and_workspace_symbol_resolve_follow_position_encoding() -> Result<(), String> {
+    let helper_uri = "file:///tmp/sn-lsp-wr-pos/helper.sn";
+    let new_uri = "file:///tmp/sn-lsp-wr-pos/math_util.sn";
+    let main_uri = "file:///tmp/sn-lsp-wr-pos/main.sn";
+    let helper_src = "const _S: Str = \"é😀\"; pub fn calc(x: U32) -> U32 ! {} { x }\n";
+    let main_src = "use helper::calc\nconst _S: Str = \"é😀\"; pub fn go(x: U32) -> U32 ! {} { helper::calc(x) }\n";
+    // helper.sn: `const _S: Str = "` (17) + `é` (1/2) + `😀` (2/4) + `"; ` (3) = 23/26 (`pub fn calc` decl span).
+    // main.sn line 1: `const _S: Str = "` (17) + `é` (1/2) + `😀` (2/4) + `"; pub fn go(x: U32) -> U32 ! {} { ` (35) = 55/58.
+    for (offered, expected_enc, expected_calc_col, expected_qual_col) in [
+        (&[][..], "utf-16", 23, 55),
+        (&["utf-8"][..], "utf-8", 26, 58),
+    ] {
+        let mut server = LspServer::new(TargetProfile::HostOsSlab);
+        assert_eq!(start(&mut server, offered)?.as_deref(), Some(expected_enc));
+        for (uri, text) in [(helper_uri, helper_src), (main_uri, main_src)] {
+            send(
+                &mut server,
+                &Json::obj([
+                    ("jsonrpc", Json::s("2.0")),
+                    ("method", Json::s("textDocument/didOpen")),
+                    (
+                        "params",
+                        Json::obj([(
+                            "textDocument",
+                            Json::obj([
+                                ("uri", Json::s(uri)),
+                                ("version", Json::Number(1)),
+                                ("text", Json::s(text)),
+                            ]),
+                        )]),
+                    ),
+                ]),
+            )?;
+        }
+
+        let wr = send(
+            &mut server,
+            &request(
+                2,
+                "workspace/willRenameFiles",
+                Json::obj([(
+                    "files",
+                    Json::Array(vec![Json::obj([
+                        ("oldUri", Json::s(helper_uri)),
+                        ("newUri", Json::s(new_uri)),
+                    ])]),
+                )]),
+            ),
+        )?;
+        let edits = wr[0]
+            .get("result")
+            .and_then(|r| r.get("changes"))
+            .and_then(|c| c.get(main_uri))
+            .and_then(Json::as_array)
+            .ok_or("missing willRenameFiles edits")?;
+        assert_eq!(edits.len(), 2);
+        assert_eq!(
+            edits[1]
+                .get("range")
+                .and_then(|r| r.get("start"))
+                .and_then(|s| s.get("character"))
+                .and_then(Json::as_i64),
+            Some(expected_qual_col)
+        );
+
+        let syms = send(
+            &mut server,
+            &request(
+                2,
+                "workspace/symbol",
+                Json::obj([("query", Json::s("calc"))]),
+            ),
+        )?;
+        let sym = syms[0]
+            .get("result")
+            .and_then(Json::as_array)
+            .and_then(|a| a.first())
+            .ok_or("missing calc workspace symbol")?;
+        let stripped = match sym.clone() {
+            Json::Object(mut m) => {
+                m.remove("location");
+                Json::Object(m)
+            }
+            other => other,
+        };
+        let resolved = send(
+            &mut server,
+            &request(3, "workspaceSymbol/resolve", stripped),
+        )?;
+        assert_eq!(
+            resolved[0]
+                .get("result")
+                .and_then(|r| r.get("location"))
+                .and_then(|l| l.get("range"))
+                .and_then(|r| r.get("start"))
+                .and_then(|s| s.get("character"))
+                .and_then(Json::as_i64),
+            Some(expected_calc_col)
+        );
+    }
+    Ok(())
+}

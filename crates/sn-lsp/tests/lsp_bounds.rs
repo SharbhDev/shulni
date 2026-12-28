@@ -745,3 +745,83 @@ fn resolve_providers_and_file_operations_enforce_caps_and_uri_hygiene() -> Resul
     );
     Ok(())
 }
+
+#[test]
+fn will_rename_moniker_and_resolve_enforce_caps_and_uri_hygiene() -> Result<(), String> {
+    use sn_lsp::analysis::MAX_RESOLVE_IDENTIFIER_BYTES;
+    use sn_lsp::server::MAX_FILE_OPERATIONS;
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let oversized = "x".repeat(MAX_RESOLVE_IDENTIFIER_BYTES + 16);
+    for method in ["codeAction/resolve", "workspaceSymbol/resolve"] {
+        let non_obj = json::parse_json(
+            &server.handle_message(&json::to_json_string(&request(1, method, Json::Null)))[0],
+        )?;
+        assert_eq!(non_obj.get("result"), Some(&Json::Null));
+
+        let payload = Json::obj([(
+            "data",
+            Json::obj([
+                ("uri", Json::s("file:///tmp/missing.sn")),
+                ("code", Json::s(&oversized)),
+                ("name", Json::s(&oversized)),
+            ]),
+        )]);
+        let resp = json::parse_json(
+            &server.handle_message(&json::to_json_string(&request(2, method, payload)))[0],
+        )?;
+        let res = resp.get("result").ok_or("missing resolve result")?;
+        assert!(res.get("edit").is_none());
+        assert!(res.get("location").is_none());
+    }
+
+    let mut bad_files: Vec<Json> = (0..(MAX_FILE_OPERATIONS + 20))
+        .map(|i| {
+            Json::obj([
+                ("oldUri", Json::s(format!("file:///tmp/same_{i}.sn"))),
+                ("newUri", Json::s(format!("file:///tmp/same_{i}.sn"))),
+            ])
+        })
+        .collect();
+    bad_files.push(Json::obj([
+        ("oldUri", Json::s("file:///tmp/\u{202E}evil.sn")),
+        ("newUri", Json::s("file:///tmp/good.sn")),
+    ]));
+    bad_files.push(Json::obj([
+        ("oldUri", Json::s("file:///tmp/123bad.sn")),
+        ("newUri", Json::s("file:///tmp/fn.sn")),
+    ]));
+    let wr_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&request(
+            3,
+            "workspace/willRenameFiles",
+            Json::obj([("files", Json::Array(bad_files))]),
+        )))[0],
+    )?;
+    assert_eq!(wr_resp.get("result"), Some(&Json::Null));
+
+    let mon_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&request(
+            4,
+            "textDocument/moniker",
+            Json::obj([
+                (
+                    "textDocument",
+                    Json::obj([("uri", Json::s("file:///tmp/missing.sn"))]),
+                ),
+                (
+                    "position",
+                    Json::obj([("line", Json::Number(0)), ("character", Json::Number(0))]),
+                ),
+            ]),
+        )))[0],
+    )?;
+    assert_eq!(
+        mon_resp
+            .get("result")
+            .and_then(Json::as_array)
+            .map(<[_]>::len),
+        Some(0)
+    );
+    Ok(())
+}

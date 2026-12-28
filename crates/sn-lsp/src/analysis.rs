@@ -1106,6 +1106,8 @@ pub fn code_actions_with_only_json(
                 (
                     "data",
                     Json::obj([
+                        ("uri", Json::s(doc.uri.clone())),
+                        ("line", Json::Number(i64::from(item_line))),
                         ("fixKind", Json::s(kind_label)),
                         ("autoFixable", Json::Bool(item.fix_kind.auto_fixable())),
                         (
@@ -1150,10 +1152,92 @@ pub fn code_actions_with_only_json(
             ("title", Json::s("Organize imports")),
             ("kind", Json::s("source.organizeImports")),
             ("isPreferred", Json::Bool(true)),
+            (
+                "data",
+                Json::obj([
+                    ("uri", Json::s(doc.uri.clone())),
+                    ("kind", Json::s("source.organizeImports")),
+                ]),
+            ),
             ("edit", Json::obj([("changes", Json::Object(changes))])),
         ]));
     }
     Json::Array(actions)
+}
+
+/// Recomputes workspace edit details for an LSP `codeAction/resolve` request.
+pub fn resolve_code_action_in_scope_json(action: &Json, scope: WorkspaceScope<'_>) -> Json {
+    let Json::Object(mut map) = action.clone() else {
+        return action.clone();
+    };
+    let Some(uri) = map
+        .get("data")
+        .and_then(|d| d.get("uri"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= MAX_RESOLVE_URI_BYTES)
+        .map(str::to_owned)
+    else {
+        return Json::Object(map);
+    };
+    let Some(doc) = scope.open_docs.get(&uri) else {
+        return Json::Object(map);
+    };
+    let is_organize = map.get("kind").and_then(Json::as_str) == Some("source.organizeImports")
+        || map
+            .get("data")
+            .and_then(|d| d.get("kind"))
+            .and_then(Json::as_str)
+            == Some("source.organizeImports");
+    if is_organize {
+        if let Some(text_edit) = organize_imports_edit_json(doc) {
+            let mut changes = BTreeMap::new();
+            changes.insert(uri, Json::Array(vec![text_edit]));
+            map.insert(
+                "edit".to_owned(),
+                Json::obj([("changes", Json::Object(changes))]),
+            );
+        }
+        return Json::Object(map);
+    }
+    let Some(code) = map
+        .get("data")
+        .and_then(|d| d.get("code"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= MAX_RESOLVE_IDENTIFIER_BYTES)
+        .map(str::to_owned)
+    else {
+        return Json::Object(map);
+    };
+    let handle = map
+        .get("data")
+        .and_then(|d| d.get("handle"))
+        .and_then(Json::as_str)
+        .filter(|s| s.len() <= MAX_RESOLVE_IDENTIFIER_BYTES)
+        .map(str::to_owned);
+    let line = map
+        .get("data")
+        .and_then(|d| d.get("line"))
+        .and_then(Json::as_i64);
+    let matched = doc
+        .repair_items
+        .iter()
+        .find(|item| {
+            item.code == code
+                && handle.as_deref().is_none_or(|h| item.handle == h)
+                && line.is_none_or(|l| i64::try_from(item.line.saturating_sub(1)).ok() == Some(l))
+        })
+        .or_else(|| {
+            doc.repair_items.iter().find(|item| {
+                item.code == code && handle.as_deref().is_none_or(|h| item.handle == h)
+            })
+        })
+        .or_else(|| doc.repair_items.iter().find(|item| item.code == code));
+    if let Some(item) = matched
+        && let Some(edit) = build_fix_workspace_edit(doc, item, item.line.saturating_sub(1))
+    {
+        map.insert("edit".to_owned(), edit);
+    }
+    Json::Object(map)
 }
 
 /// Renders LSP `TextEdit[]` for `textDocument/onTypeFormatting` on `}` and `\n`.
@@ -2566,19 +2650,74 @@ pub fn workspace_symbols_in_scope_json(scope: WorkspaceScope<'_>, query: &str) -
         hits.into_iter()
             .map(|(name, uri, kind, (sl, sc, el, ec))| {
                 Json::obj([
-                    ("name", Json::s(name)),
+                    ("name", Json::s(name.clone())),
                     ("kind", Json::Number(kind)),
                     (
                         "location",
                         Json::obj([
-                            ("uri", Json::s(uri)),
+                            ("uri", Json::s(uri.clone())),
                             ("range", lsp_range_json(sl, sc, el, ec)),
                         ]),
+                    ),
+                    (
+                        "data",
+                        Json::obj([("uri", Json::s(uri)), ("name", Json::s(name))]),
                     ),
                 ])
             })
             .collect(),
     )
+}
+
+/// Resolves exact `location` details for an LSP `workspaceSymbol/resolve` request.
+pub fn resolve_workspace_symbol_in_scope_json(sym: &Json, scope: WorkspaceScope<'_>) -> Json {
+    let Json::Object(mut map) = sym.clone() else {
+        return sym.clone();
+    };
+    let uri = map
+        .get("data")
+        .and_then(|d| d.get("uri"))
+        .or_else(|| map.get("location").and_then(|l| l.get("uri")))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= MAX_RESOLVE_URI_BYTES)
+        .map(str::to_owned);
+    let name = map
+        .get("data")
+        .and_then(|d| d.get("name"))
+        .or_else(|| map.get("name"))
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= MAX_RESOLVE_IDENTIFIER_BYTES)
+        .map(str::to_owned);
+    let (Some(uri), Some(name)) = (uri, name) else {
+        return Json::Object(map);
+    };
+    let ws = build_safe_workspace_map(scope.open_docs.get(&uri), scope);
+    let uri_norm = workspace::normalize_path(Path::new(&uri_to_path(&uri)));
+    let Some((target_path, target_text)) = ws.sources.iter().find(|(p, _)| {
+        ws.path_to_uri.get(*p).map(String::as_str) == Some(uri.as_str()) || **p == uri_norm
+    }) else {
+        return Json::Object(map);
+    };
+    let Ok(m_ast) = frontend::parse_module(&target_path.display().to_string(), target_text) else {
+        return Json::Object(map);
+    };
+    let Some(span) = find_local_decl_span(&m_ast, &name) else {
+        return Json::Object(map);
+    };
+    let (sl, sc, el, ec) = LineIndex::new(target_text, scope.position_encoding).range(span);
+    let resolved_uri = ws
+        .path_to_uri
+        .get(target_path)
+        .cloned()
+        .unwrap_or_else(|| workspace::path_to_file_uri(target_path));
+    map.insert(
+        "location".to_owned(),
+        Json::obj([
+            ("uri", Json::s(resolved_uri)),
+            ("range", lsp_range_json(sl, sc, el, ec)),
+        ]),
+    );
+    Json::Object(map)
 }
 
 /// Maximum locations returned by `textDocument/references` and `textDocument/documentHighlight`,
@@ -6120,4 +6259,239 @@ pub fn declaration_in_scope_json(
         }
     }
     definition_in_scope_json(doc, scope, line0, col0)
+}
+
+/// Computes `WorkspaceEdit` rewriting `use` imports and qualified module paths for `workspace/willRenameFiles`.
+pub fn will_rename_files_in_scope_json(
+    renames: &[(String, String)],
+    scope: WorkspaceScope<'_>,
+) -> Json {
+    let valid_renames: Vec<(PathBuf, String, String)> = renames
+        .iter()
+        .filter_map(|(old_uri, new_uri)| {
+            let old_raw = uri_to_path(old_uri);
+            let new_raw = uri_to_path(new_uri);
+            if !old_raw.ends_with(".sn") || !new_raw.ends_with(".sn") {
+                return None;
+            }
+            let old_path = workspace::normalize_path(Path::new(&old_raw));
+            let new_path = workspace::normalize_path(Path::new(&new_raw));
+            let old_stem = old_path.file_stem()?.to_str()?.to_owned();
+            let new_stem = new_path.file_stem()?.to_str()?.to_owned();
+            if old_stem == new_stem
+                || !is_valid_rename_ident(&old_stem)
+                || !is_valid_rename_ident(&new_stem)
+            {
+                return None;
+            }
+            Some((old_path, old_stem, new_stem))
+        })
+        .collect();
+    if valid_renames.is_empty() {
+        return Json::Null;
+    }
+
+    let ws = build_safe_workspace_map(None, scope);
+    let mut changes: BTreeMap<String, Json> = BTreeMap::new();
+    let mut total_edits = 0usize;
+
+    for (file_path, text) in &ws.sources {
+        let Ok(ast) = frontend::parse_module(&file_path.display().to_string(), text) else {
+            continue;
+        };
+        let index = LineIndex::new(text, scope.position_encoding);
+        let file_manifest =
+            workspace::find_package_manifest(file_path).map(|m| workspace::normalize_path(&m));
+        let mut seen_spans: BTreeSet<(usize, usize)> = BTreeSet::new();
+        let mut file_edits: Vec<(usize, Json)> = Vec::new();
+
+        for (old_norm, old_stem, new_stem) in &valid_renames {
+            let mut has_matching_use = false;
+            for u in &ast.uses {
+                if u.path.len() < 2 || !path_matches_use_hint(old_norm, u) {
+                    continue;
+                }
+                has_matching_use = true;
+                let prefix_segs = &u.path[..u.path.len() - 2];
+                let prefix_bytes: usize =
+                    prefix_segs.iter().map(|s| s.len().saturating_add(2)).sum();
+                let seg_start = u.span.start_byte.saturating_add(prefix_bytes);
+                let seg_end = seg_start.saturating_add(old_stem.len());
+                if text.get(seg_start..seg_end) == Some(old_stem.as_str())
+                    && seen_spans.insert((seg_start, seg_end))
+                {
+                    let seg_span =
+                        Span::with_bytes(u.span.line, u.span.col, u.span.line, seg_start, seg_end);
+                    let (sl, sc, el, ec) = index.range(seg_span);
+                    file_edits.push((
+                        seg_start,
+                        Json::obj([
+                            ("range", lsp_range_json(sl, sc, el, ec)),
+                            ("newText", Json::s(new_stem.clone())),
+                        ]),
+                    ));
+                }
+            }
+            let same_dir = file_path.parent().is_some() && file_path.parent() == old_norm.parent();
+            let same_pkg = file_manifest.is_some()
+                && file_manifest
+                    == workspace::find_package_manifest(old_norm)
+                        .map(|m| workspace::normalize_path(&m));
+            if has_matching_use || same_dir || same_pkg {
+                let bytes = text.as_bytes();
+                for (range, start, end) in
+                    find_ident_occurrence_bytes(text, old_stem, scope.position_encoding)
+                {
+                    let followed_by_sep = bytes.get(end..end.saturating_add(2)) == Some(b"::");
+                    let preceded_by_sep = start >= 2 && bytes.get(start - 2..start) == Some(b"::");
+                    if followed_by_sep && !preceded_by_sep && seen_spans.insert((start, end)) {
+                        file_edits.push((
+                            start,
+                            Json::obj([
+                                ("range", lsp_range_json(range.0, range.1, range.2, range.3)),
+                                ("newText", Json::s(new_stem.clone())),
+                            ]),
+                        ));
+                    }
+                }
+            }
+        }
+
+        if file_edits.is_empty() {
+            continue;
+        }
+        total_edits = total_edits.saturating_add(file_edits.len());
+        if total_edits > MAX_OCCURRENCE_RESULTS {
+            return Json::Null;
+        }
+        file_edits.sort_by_key(|(start, _)| *start);
+        let file_uri = ws
+            .path_to_uri
+            .get(file_path)
+            .cloned()
+            .unwrap_or_else(|| workspace::path_to_file_uri(file_path));
+        changes.insert(
+            file_uri,
+            Json::Array(file_edits.into_iter().map(|(_, edit)| edit).collect()),
+        );
+    }
+
+    if changes.is_empty() {
+        Json::Null
+    } else {
+        Json::obj([("changes", Json::Object(changes))])
+    }
+}
+
+fn package_name_for_path(path: &Path) -> String {
+    workspace::find_package_manifest(path)
+        .and_then(|manifest| read_regular_text_capped(&manifest, MAX_ANALYSIS_FILE_BYTES))
+        .and_then(|raw| pkg::parse_manifest(&raw).ok())
+        .map(|m| m.name)
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "local".to_owned())
+}
+
+fn module_stem_for_path(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main")
+        .to_owned()
+}
+
+fn moniker_json(identifier: String, unique: &str, kind: &str) -> Json {
+    Json::obj([
+        ("scheme", Json::s("shulni")),
+        (
+            "identifier",
+            Json::s(inspect::scrub_secret_text(&identifier)),
+        ),
+        ("unique", Json::s(unique)),
+        ("kind", Json::s(kind)),
+    ])
+}
+
+/// Returns LSP `Moniker[]` identifying the exported, local, or imported symbol at `(line0, col0)`.
+pub fn monikers_in_scope_json(
+    doc: &DocumentState,
+    scope: WorkspaceScope<'_>,
+    line0: usize,
+    col0: usize,
+) -> Json {
+    let Some(word) = word_at_position(&doc.text, line0, col0, doc.position_encoding) else {
+        return Json::Array(Vec::new());
+    };
+    let doc_path = workspace::normalize_path(Path::new(&doc.path));
+    if let Some(ast) = &doc.ast {
+        let pkg = package_name_for_path(&doc_path);
+        let mod_stem = module_stem_for_path(&doc_path);
+        let local_pub: Option<bool> = ast
+            .functions
+            .iter()
+            .find(|f| f.name == word)
+            .map(|f| f.is_pub)
+            .or_else(|| {
+                ast.structs
+                    .iter()
+                    .find(|s| s.name == word)
+                    .map(|s| s.is_pub)
+            })
+            .or_else(|| ast.enums.iter().find(|e| e.name == word).map(|e| e.is_pub))
+            .or_else(|| ast.consts.iter().find(|c| c.name == word).map(|c| c.is_pub))
+            .or_else(|| {
+                ast.interfaces
+                    .iter()
+                    .find(|i| i.name == word)
+                    .map(|i| i.is_pub)
+            });
+        if let Some(is_pub) = local_pub {
+            let (kind, unique) = if is_pub {
+                ("export", "scheme")
+            } else {
+                ("local", "document")
+            };
+            return Json::Array(vec![moniker_json(
+                format!("{pkg}::{mod_stem}::{word}"),
+                unique,
+                kind,
+            )]);
+        }
+        if ast.externs.iter().any(|ex| ex.name == word) {
+            return Json::Array(vec![moniker_json(
+                format!("{pkg}::{mod_stem}::{word}"),
+                "scheme",
+                "import",
+            )]);
+        }
+        for im in &ast.impls {
+            if let Some(m) = im.methods.iter().find(|m| m.name == word) {
+                let (kind, unique) = if m.is_pub {
+                    ("export", "scheme")
+                } else {
+                    ("local", "document")
+                };
+                let ident = match extract_named_type(&im.target_ty) {
+                    Some(tname) => format!("{pkg}::{mod_stem}::{tname}::{}", m.name),
+                    None => format!("{pkg}::{mod_stem}::{}", m.name),
+                };
+                return Json::Array(vec![moniker_json(ident, unique, kind)]);
+            }
+        }
+    }
+    if let Some((target_path, _, _)) = find_decl_in_scope(doc, &word, scope) {
+        let target_pkg = package_name_for_path(&target_path);
+        let target_mod = module_stem_for_path(&target_path);
+        let canon = doc
+            .ast
+            .as_ref()
+            .map(|ast| resolve_use_canon_name(ast, &word))
+            .unwrap_or(word);
+        return Json::Array(vec![moniker_json(
+            format!("{target_pkg}::{target_mod}::{canon}"),
+            "scheme",
+            "import",
+        )]);
+    }
+    Json::Array(Vec::new())
 }

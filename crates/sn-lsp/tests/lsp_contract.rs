@@ -929,8 +929,29 @@ fn lsp_workspace_package_definition_symbols_references_and_signature_help() -> R
         .and_then(|r| r.get("capabilities"))
         .ok_or("missing capabilities")?;
     assert_eq!(
-        caps.get("workspaceSymbolProvider").and_then(Json::as_bool),
+        caps.get("workspaceSymbolProvider")
+            .and_then(|w| w.get("resolveProvider"))
+            .and_then(Json::as_bool),
         Some(true)
+    );
+    assert_eq!(
+        caps.get("codeActionProvider")
+            .and_then(|c| c.get("resolveProvider"))
+            .and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        caps.get("monikerProvider").and_then(Json::as_bool),
+        Some(true)
+    );
+    assert!(
+        caps.get("workspace")
+            .and_then(|w| w.get("fileOperations"))
+            .and_then(|f| f.get("willRename"))
+            .and_then(|r| r.get("filters"))
+            .and_then(Json::as_array)
+            .is_some_and(|a| !a.is_empty()),
+        "missing workspace.fileOperations.willRename.filters"
     );
     assert_eq!(
         caps.get("referencesProvider").and_then(Json::as_bool),
@@ -6172,6 +6193,382 @@ fn workspace_file_operations_sync_open_docs_and_diagnostics() -> Result<(), Stri
         }),
         "expected deleted URI diagnostics cleared"
     );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn code_action_and_workspace_symbol_resolve_end_to_end() -> Result<(), String> {
+    use sn_lsp::analysis::{
+        DocumentState, code_actions_with_only_json, resolve_code_action_in_scope_json,
+    };
+    use sn_lsp::text_pos::PositionEncoding;
+    use sn_lsp::workspace::WorkspaceScope;
+    use srx_sn::frontend::FixKind;
+    use srx_sn::inspect::RepairItem;
+    use std::collections::BTreeMap;
+
+    let uri = "file:///tmp/sn-lsp-ca-ws-resolve.sn";
+    let src = "use z::B\nuse a::A\npub fn compute(x: U32) -> U32 ! {} {\n    x + 1\n}\n";
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([("capabilities", Json::obj([]))])),
+    ])));
+    server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(uri)),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(src)),
+                ]),
+            )]),
+        ),
+    ])));
+
+    // 1. codeAction/resolve restores edit for source.organizeImports.
+    let ca_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(2)),
+            ("method", Json::s("textDocument/codeAction")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                    (
+                        "context",
+                        Json::obj([("only", Json::Array(vec![Json::s("source.organizeImports")]))]),
+                    ),
+                ]),
+            ),
+        ])))[0],
+    )?;
+    let action = ca_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .ok_or("missing organizeImports action")?;
+    assert_eq!(
+        action
+            .get("data")
+            .and_then(|d| d.get("uri"))
+            .and_then(Json::as_str),
+        Some(uri)
+    );
+    let stripped_action = match action.clone() {
+        Json::Object(mut m) => {
+            m.remove("edit");
+            Json::Object(m)
+        }
+        other => other,
+    };
+    let ca_resolved = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(3)),
+            ("method", Json::s("codeAction/resolve")),
+            ("params", stripped_action),
+        ])))[0],
+    )?;
+    let new_text = ca_resolved
+        .get("result")
+        .and_then(|r| r.get("edit"))
+        .and_then(|e| e.get("changes"))
+        .and_then(|c| c.get(uri))
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .and_then(|e| e.get("newText"))
+        .and_then(Json::as_str);
+    assert_eq!(new_text, Some("use a::A\nuse z::B"));
+
+    // 2. codeAction/resolve handles quickfix actions with data.{uri, line, code, handle}.
+    let doc = DocumentState {
+        uri: uri.to_owned(),
+        path: "/tmp/sn-lsp-ca-ws-resolve.sn".to_owned(),
+        version: 1,
+        text: "pub fn demo() -> U64 ! {} {\n    0\n}\n".to_owned(),
+        content_hash: String::new(),
+        position_encoding: PositionEncoding::Utf16,
+        diagnostics: Vec::new(),
+        repair_items: vec![RepairItem {
+            code: "MECH_01".to_owned(),
+            fix_kind: FixKind::Mechanical,
+            line: 1,
+            col: 1,
+            fn_name: "demo".to_owned(),
+            handle: "h1".to_owned(),
+            message: "mechanical fix".to_owned(),
+            action: "Add annotation".to_owned(),
+            edits: Vec::new(),
+        }],
+        ast: None,
+        ir: None,
+    };
+    let qf_actions = code_actions_with_only_json(&doc, 0, 5, &["quickfix"]);
+    let qf = qf_actions
+        .as_array()
+        .and_then(|a| a.first())
+        .ok_or("missing quickfix action")?;
+    assert_eq!(
+        qf.get("data")
+            .and_then(|d| d.get("uri"))
+            .and_then(Json::as_str),
+        Some(uri)
+    );
+    assert_eq!(
+        qf.get("data")
+            .and_then(|d| d.get("line"))
+            .and_then(Json::as_i64),
+        Some(0)
+    );
+    let mut open_docs = BTreeMap::new();
+    open_docs.insert(uri.to_owned(), doc);
+    let scope = WorkspaceScope {
+        open_docs: &open_docs,
+        workspace_root: None,
+        workspace_folders: &[],
+        depot_dir: None,
+        position_encoding: PositionEncoding::Utf16,
+    };
+    let qf_stripped = match qf.clone() {
+        Json::Object(mut m) => {
+            m.remove("edit");
+            Json::Object(m)
+        }
+        other => other,
+    };
+    let qf_resolved = resolve_code_action_in_scope_json(&qf_stripped, scope);
+    assert_eq!(
+        qf_resolved
+            .get("data")
+            .and_then(|d| d.get("code"))
+            .and_then(Json::as_str),
+        Some("MECH_01")
+    );
+
+    // 3. workspaceSymbol/resolve restores exact location after stripping location.
+    let ws_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(4)),
+            ("method", Json::s("workspace/symbol")),
+            ("params", Json::obj([("query", Json::s("compute"))])),
+        ])))[0],
+    )?;
+    let sym = ws_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .ok_or("missing workspace symbol")?;
+    assert_eq!(
+        sym.get("data")
+            .and_then(|d| d.get("name"))
+            .and_then(Json::as_str),
+        Some("compute")
+    );
+    let stripped_sym = match sym.clone() {
+        Json::Object(mut m) => {
+            m.remove("location");
+            Json::Object(m)
+        }
+        other => other,
+    };
+    let sym_resolved = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(5)),
+            ("method", Json::s("workspaceSymbol/resolve")),
+            ("params", stripped_sym),
+        ])))[0],
+    )?;
+    let loc = sym_resolved
+        .get("result")
+        .and_then(|r| r.get("location"))
+        .ok_or("missing resolved location")?;
+    assert_eq!(loc.get("uri").and_then(Json::as_str), Some(uri));
+    assert_eq!(
+        loc.get("range")
+            .and_then(|r| r.get("start"))
+            .and_then(|s| s.get("line"))
+            .and_then(Json::as_i64),
+        Some(2)
+    );
+    Ok(())
+}
+
+#[test]
+fn will_rename_files_updates_imports_and_moniker_identifies_exports_and_imports()
+-> Result<(), String> {
+    let dir = temp_test_dir("will-rename-moniker");
+    let pkg_dir = dir.join("pkg");
+    let src_dir = pkg_dir.join("src");
+    let _ = fs::create_dir_all(&src_dir);
+    let _ = fs::write(
+        pkg_dir.join("sn.toml"),
+        "[package]\nname = \"moniker_demo\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n",
+    );
+    let helper_path = src_dir.join("helper.sn");
+    let math_path = src_dir.join("math_util.sn");
+    let main_path = src_dir.join("main.sn");
+    let helper_src = "\
+pub fn calc(x: U32) -> U32 ! {} {
+    x + 1
+}
+fn internal(x: U32) -> U32 ! {} {
+    x
+}
+";
+    let main_src = "\
+use helper::calc
+// helper::calc in comment must stay untouched
+pub fn run(x: U32) -> U32 ! {} {
+    let _msg: Str = \"helper::calc\"
+    calc(x) + helper::calc(x)
+}
+";
+    let _ = fs::write(&helper_path, helper_src);
+    let _ = fs::write(&main_path, main_src);
+    let helper_uri = format!("file://{}", helper_path.display());
+    let math_uri = format!("file://{}", math_path.display());
+    let main_uri = format!("file://{}", main_path.display());
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        (
+            "params",
+            Json::obj([
+                ("rootUri", Json::s(format!("file://{}", pkg_dir.display()))),
+                ("capabilities", Json::obj([])),
+            ]),
+        ),
+    ])));
+    for (uri, text) in [(&helper_uri, helper_src), (&main_uri, main_src)] {
+        server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("method", Json::s("textDocument/didOpen")),
+            (
+                "params",
+                Json::obj([(
+                    "textDocument",
+                    Json::obj([
+                        ("uri", Json::s(uri)),
+                        ("version", Json::Number(1)),
+                        ("text", Json::s(text)),
+                    ]),
+                )]),
+            ),
+        ])));
+    }
+
+    // 1. workspace/willRenameFiles rewrites `use helper::calc` and `helper::calc(x)` only.
+    let wr_resp = json::parse_json(
+        &server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(2)),
+            ("method", Json::s("workspace/willRenameFiles")),
+            (
+                "params",
+                Json::obj([(
+                    "files",
+                    Json::Array(vec![Json::obj([
+                        ("oldUri", Json::s(&helper_uri)),
+                        ("newUri", Json::s(&math_uri)),
+                    ])]),
+                )]),
+            ),
+        ])))[0],
+    )?;
+    let edits = wr_resp
+        .get("result")
+        .and_then(|r| r.get("changes"))
+        .and_then(|c| c.get(&main_uri))
+        .and_then(Json::as_array)
+        .ok_or("missing willRenameFiles edits for main.sn")?;
+    assert_eq!(
+        edits.len(),
+        2,
+        "expected 2 edits (use + call), got: {edits:?}"
+    );
+    let lines: Vec<Option<i64>> = edits
+        .iter()
+        .map(|e| {
+            e.get("range")
+                .and_then(|r| r.get("start"))
+                .and_then(|s| s.get("line"))
+                .and_then(Json::as_i64)
+        })
+        .collect();
+    assert_eq!(lines, vec![Some(0), Some(4)]);
+    for e in edits {
+        assert_eq!(e.get("newText").and_then(Json::as_str), Some("math_util"));
+    }
+
+    // 2. textDocument/moniker reports export, local, and import identities.
+    let get_moniker =
+        |srv: &mut LspServer, id: i64, uri: &str, line: i64, ch: i64| -> Result<Json, String> {
+            let resp = json::parse_json(
+                &srv.handle_message(&json::to_json_string(&Json::obj([
+                    ("jsonrpc", Json::s("2.0")),
+                    ("id", Json::Number(id)),
+                    ("method", Json::s("textDocument/moniker")),
+                    (
+                        "params",
+                        Json::obj([
+                            ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                            (
+                                "position",
+                                Json::obj([
+                                    ("line", Json::Number(line)),
+                                    ("character", Json::Number(ch)),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ])))[0],
+            )?;
+            resp.get("result")
+                .and_then(Json::as_array)
+                .and_then(|a| a.first())
+                .cloned()
+                .ok_or_else(|| format!("missing moniker at {uri}:{line}:{ch}"))
+        };
+
+    let exp = get_moniker(&mut server, 3, &helper_uri, 0, 8)?;
+    assert_eq!(exp.get("scheme").and_then(Json::as_str), Some("shulni"));
+    assert_eq!(
+        exp.get("identifier").and_then(Json::as_str),
+        Some("moniker_demo::helper::calc")
+    );
+    assert_eq!(exp.get("kind").and_then(Json::as_str), Some("export"));
+    assert_eq!(exp.get("unique").and_then(Json::as_str), Some("scheme"));
+
+    let loc = get_moniker(&mut server, 4, &helper_uri, 3, 4)?;
+    assert_eq!(
+        loc.get("identifier").and_then(Json::as_str),
+        Some("moniker_demo::helper::internal")
+    );
+    assert_eq!(loc.get("kind").and_then(Json::as_str), Some("local"));
+    assert_eq!(loc.get("unique").and_then(Json::as_str), Some("document"));
+
+    let imp = get_moniker(&mut server, 5, &main_uri, 4, 5)?;
+    assert_eq!(
+        imp.get("identifier").and_then(Json::as_str),
+        Some("moniker_demo::helper::calc")
+    );
+    assert_eq!(imp.get("kind").and_then(Json::as_str), Some("import"));
+    assert_eq!(imp.get("unique").and_then(Json::as_str), Some("scheme"));
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())
