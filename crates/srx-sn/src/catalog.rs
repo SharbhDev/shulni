@@ -428,6 +428,7 @@ pub const DIAG_C11_CONTRACT_TRAP_MCU: &str = "C11_CONTRACT_TRAP_MCU";
 pub const DIAG_C11_FLOAT_COND: &str = "C11_FLOAT_COND";
 pub const DIAG_C11_FLOAT_OP: &str = "C11_FLOAT_OP";
 pub const DIAG_C11_FLOAT_TO_INT: &str = "C11_FLOAT_TO_INT";
+pub const DIAG_C11_IDENT_KEYWORD: &str = "C11_IDENT_KEYWORD";
 pub const DIAG_C11_NO_CRYPTO: &str = "C11_NO_CRYPTO";
 pub const DIAG_C11_TAG_COLLISION: &str = "C11_TAG_COLLISION";
 pub const DIAG_C11_TRAP_SITE_LIMIT: &str = "C11_TRAP_SITE_LIMIT";
@@ -604,6 +605,12 @@ pub const DIAG_CODES: &[DiagSpec] = &[
         "c11",
         FixKind::Mechanical,
         "Implicit float-to-integer conversion is forbidden in C11 emit.",
+    ),
+    d(
+        DIAG_C11_IDENT_KEYWORD,
+        "c11",
+        FixKind::Mechanical,
+        "Public ABI identifier uses a reserved ISO C11/C23 keyword.",
     ),
     d(
         DIAG_C11_NO_CRYPTO,

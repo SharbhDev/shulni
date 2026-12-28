@@ -11,6 +11,7 @@ pub(crate) mod backend_common;
 pub mod c11;
 pub mod cas;
 pub mod catalog;
+pub mod cc_driver;
 pub mod depot;
 pub mod dwarf;
 pub mod fault;

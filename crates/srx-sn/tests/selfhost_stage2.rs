@@ -31,22 +31,8 @@ fn temp_dir(label: &str) -> PathBuf {
 }
 
 fn detect_c11_cc() -> Option<(String, bool)> {
-    if let Ok(explicit) = std::env::var("SRX_SN_CC")
-        && !explicit.trim().is_empty()
-    {
-        let bin = explicit.trim().to_owned();
-        let lower = bin.to_ascii_lowercase();
-        return Some((bin, lower == "cl" || lower.ends_with("cl.exe")));
-    }
-    if cfg!(target_env = "msvc") && Command::new("cl").output().is_ok() {
-        return Some(("cl".to_owned(), true));
-    }
-    for cand in ["clang", "gcc", "cc"] {
-        if Command::new(cand).arg("--version").output().is_ok() {
-            return Some((cand.to_owned(), false));
-        }
-    }
-    None
+    let tc = srx_sn::cc_driver::CcToolchain::detect().ok().flatten()?;
+    Some((tc.bin, tc.driver == srx_sn::cc_driver::CcDriver::MsvcCl))
 }
 
 fn compile_c11(
@@ -64,7 +50,7 @@ fn compile_c11(
 #[allow(clippy::too_many_arguments)]
 fn compile_c11_opt(
     cc: &str,
-    is_msvc: bool,
+    _is_msvc: bool,
     dir: &std::path::Path,
     abi_dir: &std::path::Path,
     sources: &[&str],
@@ -72,50 +58,39 @@ fn compile_c11_opt(
     ubsan: bool,
     opt: bool,
 ) -> Result<(), String> {
-    let mut cmd = Command::new(cc);
-    cmd.current_dir(dir);
-    if is_msvc {
-        cmd.args([
-            "/nologo",
-            "/std:c11",
-            "/W4",
-            "/WX",
-            "/permissive-",
-            "/D_CRT_SECURE_NO_WARNINGS",
-            // Stage 2's freestanding C11 emitter relies on ISO C11 §6.3.1.3 implicit integer
-            // conversions matching GCC/Clang `-std=c11 -pedantic-errors -Wall -Wextra -Werror`
-            // (which does not enable `-Wconversion`). Stage 1 `c11.rs` stays gated without
-            // `/wd4244` in `conformance.rs`, `g3_lint_shadow.rs`, and `wasm_g10.rs`.
-            "/wd4244",
-        ]);
-        if opt {
-            cmd.arg("/O2");
-        }
-        cmd.arg(format!("/I{}", abi_dir.display()));
-        for s in sources {
-            cmd.arg(s);
-        }
-        cmd.arg(format!("/Fe:{}", out_bin.display()));
+    let c_std = srx_sn::cc_driver::CStd::from_env()?;
+    let tc = srx_sn::cc_driver::CcToolchain::from_parts(cc.to_owned(), c_std)?;
+    let extra: &[&str] = if tc.driver == srx_sn::cc_driver::CcDriver::MsvcCl {
+        // Stage 2's freestanding C11 emitter relies on ISO C11 §6.3.1.3 implicit integer
+        // conversions matching GCC/Clang `-std=c11 -pedantic-errors -Wall -Wextra -Werror`
+        // (which does not enable `-Wconversion`). Stage 1 `c11.rs` stays gated without
+        // `/wd4244` in `conformance.rs`, `g3_lint_shadow.rs`, and `wasm_g10.rs`.
+        &["/wd4244"]
     } else {
-        cmd.args([
-            "-std=c11",
-            "-pedantic-errors",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-        ]);
-        if opt {
-            cmd.arg("-O1");
+        &[]
+    };
+    let opt_flag = if opt {
+        if tc.driver == srx_sn::cc_driver::CcDriver::GnuClang {
+            "-O1"
+        } else {
+            "/O2"
         }
-        if ubsan {
-            cmd.arg("-fsanitize=undefined");
-        }
-        cmd.arg("-I").arg(abi_dir);
-        for s in sources {
-            cmd.arg(s);
-        }
-        cmd.arg("-o").arg(out_bin);
-    }
+    } else {
+        ""
+    };
+    let src_paths: Vec<&std::path::Path> = sources.iter().map(std::path::Path::new).collect();
+    let opts = srx_sn::cc_driver::CompileOpts {
+        opt: opt_flag,
+        san: if ubsan && tc.driver != srx_sn::cc_driver::CcDriver::MsvcCl {
+            srx_sn::cc_driver::SanMode::Ubsan
+        } else {
+            srx_sn::cc_driver::SanMode::None
+        },
+        extra_flags: extra,
+        ..srx_sn::cc_driver::CompileOpts::default()
+    };
+    let mut cmd = tc.build_command(&[abi_dir], &src_paths, out_bin, &opts)?;
+    cmd.current_dir(dir);
     let out = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
     if !out.status.success() {
         return Err(format!(
@@ -647,7 +622,7 @@ int main(int argc, char **argv) {
         );
         assert!(
             emitted_s93.contains("extern uint8_t srx_sn_ct_eq(uint64_t a, uint64_t b);")
-                && emitted_s93.contains("srx_sn_ct_eq((uint64_t)(a), (uint64_t)(b))")
+                && emitted_s93.contains("srx_sn_ct_eq((uint64_t)(sn_v_a), (uint64_t)(sn_v_b))")
                 && emitted_s93.contains("sn_cmp_secret")
                 && emitted_s93.contains("sn_pass_secret"),
             "missing expected s93 C11 ct_eq output:\n{emitted_s93}"
@@ -702,7 +677,8 @@ int main(int argc, char **argv) {
         assert!(
             emitted_s71.contains("union {")
                 && emitted_s71.contains(".tag = SRX_Msg_Num")
-                && emitted_s71.contains(".data.Pair")
+                && emitted_s71.contains(".data.sn_f_Pair")
+                && emitted_s71.contains(".sn_f_a")
                 && emitted_s71.contains("sn_msg_eval"),
             "missing expected s71 C11 output:\n{emitted_s71}"
         );
@@ -748,7 +724,7 @@ int main(int argc, char **argv) {
         );
         assert!(
             emitted_s53.contains("srx_res_Pair_t")
-                && emitted_s53.contains("(void)_chk;")
+                && emitted_s53.contains("(void)sn_v__chk;")
                 && emitted_s54.contains("srx_opt_PairOpt_t"),
             "missing expected s53/s54 C11 output:\ns53:\n{emitted_s53}\ns54:\n{emitted_s54}"
         );
@@ -763,11 +739,11 @@ int main(int argc, char **argv) {
             "missing expected s49 C11 output:\ns49:\n{emitted_s49}"
         );
         assert!(
-            emitted_s47.contains("uint8_t f[20] = { 0 };")
-                && emitted_s47.contains("uint32_t a[20] = { 0 };")
+            emitted_s47.contains("uint8_t sn_v_f[20] = { 0 };")
+                && emitted_s47.contains("uint32_t sn_v_a[20] = { 0 };")
                 && !emitted_s47.contains("ULLULL")
                 && emitted_s47.contains(
-                    "for (uint64_t srx_ai = 0ULL; srx_ai < 20ULL; srx_ai += 1ULL) { a[srx_ai] = 255ULL; }"
+                    "for (uint64_t srx_ai = 0ULL; srx_ai < 20ULL; srx_ai += 1ULL) { sn_v_a[srx_ai] = 255ULL; }"
                 )
                 && emitted_s47.contains("sn_repeat_mod")
                 && emitted_s48.contains("sn_f9"),
@@ -780,14 +756,14 @@ int main(int argc, char **argv) {
                 && emitted_s8.contains("sn_safe_inc")
                 && emitted_s11.contains("BASE")
                 && emitted_s11.contains("typedef struct srx_Pair")
-                && emitted_s11.contains("for (uint64_t i")
+                && emitted_s11.contains("for (uint64_t sn_v_i")
                 && emitted_s11.contains("sn_score")
                 && emitted_s14.contains("typedef uint32_t srx_Mode_t;")
                 && emitted_s14.contains("#define SRX_Mode_Add 0u")
-                && emitted_s14.contains("uint64_t buf[4] = { 0 };")
+                && emitted_s14.contains("uint64_t sn_v_buf[4] = { 0 };")
                 && emitted_s14.contains("sn_run_arr")
-                && emitted_s17.contains("srx_Counter_t *c")
-                && emitted_s17.contains("c->total +=")
+                && emitted_s17.contains("srx_Counter_t *sn_v_c")
+                && emitted_s17.contains("sn_v_c->sn_f_total +=")
                 && emitted_s17.contains("continue;")
                 && emitted_s17.contains("break;")
                 && emitted_s17.contains("sn_tally_odds")
@@ -800,16 +776,16 @@ int main(int argc, char **argv) {
                 && emitted_s22.contains("srx_opt_t")
                 && emitted_s22.contains("srx_try_")
                 && emitted_s22.contains("sn_eval_wrap")
-                && emitted_s26.contains("uint64_t data[4];")
+                && emitted_s26.contains("uint64_t sn_f_data[4];")
                 && emitted_s26.contains("void sn_push_val")
                 && emitted_s26.contains("return;")
-                && emitted_s26.contains("r->data[i] = v;")
-                && emitted_s26.contains("const uint64_t *a")
+                && emitted_s26.contains("sn_v_r->sn_f_data[sn_v_i] = sn_v_v;")
+                && emitted_s26.contains("const uint64_t *sn_v_a")
                 && emitted_s26.contains("sn_ring_total")
                 && emitted_s27.contains("#define SRX_math__K 3ULL")
                 && emitted_s27.contains("sn_math__scale")
                 && emitted_s27.contains("sn_mod_eval")
-                && emitted_s31.contains("uint64_t tbl[4] = { 16ULL, 10ULL, 100ULL, x };")
+                && emitted_s31.contains("uint64_t sn_v_tbl[4] = { 16ULL, 10ULL, 100ULL, sn_v_x };")
                 && emitted_s31.contains("void sn_patch_arr")
                 && emitted_s31.contains("sn_mix4")
                 && emitted_s31.contains("sn_multi_arr_eval")
@@ -822,15 +798,16 @@ int main(int argc, char **argv) {
                 && emitted_s36.contains("sn_tail_calc")
                 && emitted_s37.contains("extern uint64_t host_bump(")
                 && emitted_s37.contains("sn_ext_step")
-                && emitted_s42.contains("uint8_t tag;")
-                && emitted_s42.contains("uint32_t len;")
-                && emitted_s42.contains("uint8_t buf[4];")
-                && emitted_s42.contains("uint8_t sn_is_dig(uint8_t b)")
-                && emitted_s42.contains("uint32_t sn_sum_u8(const uint8_t *a, uint32_t n)")
-                && emitted_s42.contains("uint32_t sn_frame_score(uint8_t b)")
-                && emitted_s43.contains("uint16_t ver;")
-                && emitted_s43.contains("srx_Hdr_t hdr;")
-                && emitted_s43.contains("srx_Op_t op;")
+                && emitted_s42.contains("uint8_t sn_f_tag;")
+                && emitted_s42.contains("uint32_t sn_f_len;")
+                && emitted_s42.contains("uint8_t sn_f_buf[4];")
+                && emitted_s42.contains("uint8_t sn_is_dig(uint8_t sn_v_b)")
+                && emitted_s42
+                    .contains("uint32_t sn_sum_u8(const uint8_t *sn_v_a, uint32_t sn_v_n)")
+                && emitted_s42.contains("uint32_t sn_frame_score(uint8_t sn_v_b)")
+                && emitted_s43.contains("uint16_t sn_f_ver;")
+                && emitted_s43.contains("srx_Hdr_t sn_f_hdr;")
+                && emitted_s43.contains("srx_Op_t sn_f_op;")
                 && emitted_s43.contains("sn_pkt_eval")
                 && emitted_s44.contains("sn_step_acc")
                 && emitted_s44.contains("sn_compound_eval"),
@@ -4077,19 +4054,19 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
     replace_exact_once(
         &mut host_lex,
         "pub const SRC_CAP: U32 = 4096",
-        "pub const SRC_CAP: U32 = 524288",
+        "pub const SRC_CAP: U32 = 589824",
         "SRC_CAP",
     )?;
     replace_exact_once(
         &mut host_lex,
         "bytes: [U8; 4096]",
-        "bytes: [U8; 524288]",
+        "bytes: [U8; 589824]",
         "SrcBuf.bytes",
     )?;
     replace_exact_once(
         &mut host_lex,
         "bytes: [0; 4096]",
-        "bytes: [0; 524288]",
+        "bytes: [0; 589824]",
         "src_new",
     )?;
     replace_exact_once(
@@ -4435,7 +4412,7 @@ int main(int argc, char **argv) {
         return 3;
     }
     while ((ch = fgetc(fin)) != EOF) {
-        if (src->len >= 524288u) {
+        if (src->len >= 589824u) {
             fclose(fin);
             free(src); free(toks); free(ast); free(out);
             return 4;
@@ -4589,7 +4566,7 @@ int main(int argc, char **argv) {
         return 3;
     }
     while ((ch = fgetc(fin)) != EOF) {
-        if (src->len >= 524288u) {
+        if (src->len >= 589824u) {
             fclose(fin);
             free(src); free(toks); free(ast); free(out);
             return 4;

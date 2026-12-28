@@ -3,6 +3,7 @@
 pub mod agents;
 pub mod agents_core;
 pub mod bench;
+pub mod cc_driver;
 pub mod changelog;
 pub mod docs;
 pub mod flow;

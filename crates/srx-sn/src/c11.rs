@@ -290,6 +290,90 @@ pub fn emit_c11(module: &ModuleIr, crate_name: &str) -> Result<C11Artifacts, Vec
     emit_c11_with_options(module, crate_name, C11Options::default())
 }
 
+/// Closed list of ISO C11/C23 keywords forbidden on public ABI boundaries.
+pub const ISO_C_KEYWORDS: &[&str] = &[
+    "auto",
+    "bool",
+    "break",
+    "case",
+    "char",
+    "const",
+    "constexpr",
+    "continue",
+    "default",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "extern",
+    "false",
+    "float",
+    "for",
+    "goto",
+    "if",
+    "inline",
+    "int",
+    "long",
+    "nullptr",
+    "register",
+    "restrict",
+    "return",
+    "short",
+    "signed",
+    "sizeof",
+    "static",
+    "static_assert",
+    "struct",
+    "switch",
+    "thread_local",
+    "true",
+    "typedef",
+    "typeof",
+    "typeof_unqual",
+    "union",
+    "unsigned",
+    "void",
+    "volatile",
+    "while",
+    "alignas",
+    "alignof",
+    "_Alignas",
+    "_Alignof",
+    "_Atomic",
+    "_BitInt",
+    "_Bool",
+    "_Complex",
+    "_Decimal32",
+    "_Decimal64",
+    "_Decimal128",
+    "_Generic",
+    "_Imaginary",
+    "_Noreturn",
+    "_Static_assert",
+    "_Thread_local",
+];
+
+/// Returns `true` if `name` is in the closed ISO C11/C23 keyword list.
+pub fn is_iso_c_keyword(name: &str) -> bool {
+    ISO_C_KEYWORDS.contains(&name)
+}
+
+fn c_struct_field_name(s: &StructIr, field: &str) -> String {
+    if s.is_pub {
+        field.to_owned()
+    } else {
+        format!("sn_f_{field}")
+    }
+}
+
+fn c_enum_variant_field_name(en: &EnumIr, variant: &str) -> String {
+    if en.is_pub {
+        variant.to_owned()
+    } else {
+        format!("sn_f_{variant}")
+    }
+}
+
 /// Emits strict ISO C11 artifacts with explicit contract and target profile options.
 pub fn emit_c11_with_options(
     module: &ModuleIr,
@@ -312,6 +396,20 @@ pub fn emit_c11_with_options(
         return Err(errs);
     }
     for ex in &module.externs {
+        if is_iso_c_keyword(&ex.name) {
+            errs.push(Diagnostic {
+                code: crate::catalog::DIAG_C11_IDENT_KEYWORD.to_owned(),
+                file: module.module_path.clone(),
+                span: Span::single(1, 1),
+                fn_name: ex.name.clone(),
+                message: format!(
+                    "Extern function '{}' uses reserved ISO C11/C23 keyword.",
+                    ex.name
+                ),
+                fix_kind: FixKind::Mechanical,
+                delta: String::new(),
+            });
+        }
         if let Some(tok) = scan_name_for_crypto_token(&ex.name) {
             errs.push(Diagnostic {
                 code: crate::catalog::DIAG_C11_NO_CRYPTO.to_owned(),
@@ -355,6 +453,48 @@ pub fn emit_c11_with_options(
                 fix_kind: FixKind::PqcUnsafe,
                 delta: String::new(),
             });
+        }
+    }
+    for s in &module.structs {
+        if s.is_pub {
+            for field in &s.fields {
+                if is_iso_c_keyword(&field.name) {
+                    errs.push(Diagnostic {
+                        code: crate::catalog::DIAG_C11_IDENT_KEYWORD.to_owned(),
+                        file: module.module_path.clone(),
+                        span: Span::single(1, 1),
+                        fn_name: String::new(),
+                        message: format!(
+                            "Public struct field '{}.{}' uses reserved ISO C11/C23 keyword.",
+                            s.name, field.name
+                        ),
+                        fix_kind: FixKind::Mechanical,
+                        delta: String::new(),
+                    });
+                }
+            }
+        }
+    }
+    for en in &module.enums {
+        if en.is_pub {
+            for v in &en.variants {
+                if v.payload.as_ref().is_some_and(|p| !matches!(p, IrTy::Unit))
+                    && is_iso_c_keyword(&v.name)
+                {
+                    errs.push(Diagnostic {
+                        code: crate::catalog::DIAG_C11_IDENT_KEYWORD.to_owned(),
+                        file: module.module_path.clone(),
+                        span: Span::single(1, 1),
+                        fn_name: String::new(),
+                        message: format!(
+                            "Public enum payload variant '{}.{}' uses reserved ISO C11/C23 keyword.",
+                            en.name, v.name
+                        ),
+                        fix_kind: FixKind::Mechanical,
+                        delta: String::new(),
+                    });
+                }
+            }
         }
     }
     if !errs.is_empty() {
@@ -1292,7 +1432,8 @@ fn emit_tagged_enum_def(en: &EnumIr, mod_ctx: &ModuleCtx<'_>, out: &mut String) 
     if !payload_variants.is_empty() {
         let _ = writeln!(out, "    union {{");
         for (vname, pty) in payload_variants {
-            let _ = writeln!(out, "        {} {vname};", c_type_name(pty, mod_ctx));
+            let c_vname = c_enum_variant_field_name(en, vname);
+            let _ = writeln!(out, "        {} {c_vname};", c_type_name(pty, mod_ctx));
         }
         let _ = writeln!(out, "    }} data;");
     }
@@ -1319,12 +1460,8 @@ fn emit_tagged_enum_def(en: &EnumIr, mod_ctx: &ModuleCtx<'_>, out: &mut String) 
 fn emit_struct_header(s: &StructIr, mod_ctx: &ModuleCtx<'_>, out: &mut String) {
     let _ = writeln!(out, "typedef struct srx_{} {{", s.name);
     for field in &s.fields {
-        let _ = writeln!(
-            out,
-            "    {} {};",
-            c_type_name(&field.ty, mod_ctx),
-            field.name
-        );
+        let c_fname = c_struct_field_name(s, &field.name);
+        let _ = writeln!(out, "    {} {c_fname};", c_type_name(&field.ty, mod_ctx));
     }
     if s.fields.is_empty() {
         let _ = writeln!(out, "    uint8_t sn_pad;");
@@ -1336,10 +1473,11 @@ fn emit_struct_header(s: &StructIr, mod_ctx: &ModuleCtx<'_>, out: &mut String) {
         s.name, s.size, s.name
     );
     for field in &s.fields {
+        let c_fname = c_struct_field_name(s, &field.name);
         let _ = writeln!(
             out,
-            "_Static_assert(offsetof(srx_{}_t, {}) == {}u, \"srx_{}_t.{}\");",
-            s.name, field.name, field.offset, s.name, field.name
+            "_Static_assert(offsetof(srx_{}_t, {c_fname}) == {}u, \"srx_{}_t.{c_fname}\");",
+            s.name, field.offset, s.name
         );
     }
     let _ = writeln!(out);
@@ -2734,7 +2872,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             } else {
                                 lhs_expr.push('.');
                             }
-                            lhs_expr.push_str(field);
+                            let c_field = self.c_field_name_for_ty(&target_ty, field);
+                            lhs_expr.push_str(&c_field);
                             target_ty = self.resolve_field_ty(&target_ty, field);
                         }
                         (lhs_expr, target_ty)
@@ -2771,7 +2910,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             } else {
                                 lhs_expr.push('.');
                             }
-                            lhs_expr.push_str(field);
+                            let c_field = self.c_field_name_for_ty(&target_ty, field);
+                            lhs_expr.push_str(&c_field);
                             target_ty = self.resolve_field_ty(&target_ty, field);
                         }
                         let deref_data = fields.is_empty() && via_ptr;
@@ -3609,10 +3749,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         let (v_expr, v_ty) = self.lower_expr_expected(arg0, indent, Some(pty));
                         if !matches!(pty, IrTy::Unit) {
                             let coerced = self.coerce_val(&v_expr, &v_ty, pty);
-                            self.writeln(
-                                indent,
-                                &format!("{tmp}.data.{} = {coerced};", variant.name),
-                            );
+                            let c_vname = c_enum_variant_field_name(en, &variant.name);
+                            self.writeln(indent, &format!("{tmp}.data.{c_vname} = {coerced};"));
                         }
                     }
                     return (tmp, ety);
@@ -3728,7 +3866,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             }
                             let (vexpr, vty) = self.lower_expr_expected(fval, indent, fty_opt);
                             let coerced = self.coerce_val(&vexpr, &vty, &fd.ty);
-                            self.writeln(indent, &format!("{tmp}.{fname} = {coerced};"));
+                            let c_fname = c_struct_field_name(s, fname);
+                            self.writeln(indent, &format!("{tmp}.{c_fname} = {coerced};"));
                         } else {
                             let _ = self.lower_expr_expected(fval, indent, fty_opt);
                         }
@@ -3752,7 +3891,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         self.ensure_body_ty(&fty);
                         let cty = c_type_name(&fty, self.mod_ctx);
                         let tmp = self.fresh_tmp();
-                        self.writeln(indent, &format!("{cty} {tmp} = ({cname})->{name};"));
+                        let c_fname = self.c_field_name_for_ty(&inner, name);
+                        self.writeln(indent, &format!("{cty} {tmp} = ({cname})->{c_fname};"));
                         return (tmp, fty);
                     }
                     return ("0u".to_owned(), IrTy::U64);
@@ -3765,7 +3905,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     self.ensure_body_ty(&fty);
                     let cty = c_type_name(&fty, self.mod_ctx);
                     let tmp = self.fresh_tmp();
-                    self.writeln(indent, &format!("{cty} {tmp} = ({tval}).{name};"));
+                    let c_fname = self.c_field_name_for_ty(&tty, name);
+                    self.writeln(indent, &format!("{cty} {tmp} = ({tval}).{c_fname};"));
                     (tmp, fty)
                 } else {
                     ("0u".to_owned(), IrTy::U64)
@@ -4022,9 +4163,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             {
                                 let b_cty = c_type_name(pty, self.mod_ctx);
                                 let b_cname = self.fresh_local(b);
+                                let c_vname = c_enum_variant_field_name(en_ref, &var.name);
                                 self.writeln(
                                     indent + 1,
-                                    &format!("{b_cty} {b_cname} = {s_tmp}.data.{};", var.name),
+                                    &format!("{b_cty} {b_cname} = {s_tmp}.data.{c_vname};"),
                                 );
                                 self.writeln(indent + 1, &format!("(void){b_cname};"));
                                 if let Some(sc) = self.scopes.last_mut() {
@@ -4391,6 +4533,19 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
         self.is_stable_lvalue(e) && matches!(self.infer_expr_ty(e), IrTy::Array(..))
     }
 
+    fn c_field_name_for_ty(&self, ty: &IrTy, field: &str) -> String {
+        let base = match ty {
+            IrTy::Ref { inner, .. } => inner.as_ref(),
+            other => other,
+        };
+        if let IrTy::Named(sname) = base
+            && let Some(s) = self.mod_ctx.structs.get(sname.as_str())
+        {
+            return c_struct_field_name(s, field);
+        }
+        field.to_owned()
+    }
+
     fn lower_lvalue_ptr(&mut self, target: &Expr, indent: usize) -> (String, IrTy) {
         match target {
             Expr::Ident(name, _) => {
@@ -4407,7 +4562,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             } => {
                 let (bptr, bty) = self.lower_lvalue_ptr(base, indent);
                 let fty = self.resolve_field_ty(&bty, name);
-                (format!("(&({bptr})->{name})"), fty)
+                let c_fname = self.c_field_name_for_ty(&bty, name);
+                (format!("(&({bptr})->{c_fname})"), fty)
             }
             Expr::Index {
                 target: base,
@@ -5108,5 +5264,82 @@ mod tests {
             sanitized,
             "src/a.sn_#include \\\"/etc/passwd\\\"___\\\"\\\\"
         );
+    }
+
+    #[test]
+    fn c11_rejects_iso_c_keywords_on_public_abi_boundaries() -> Result<(), String> {
+        let src_extern =
+            "extern fn nullptr(x: U32) -> U32 ! {}\npub fn f(x: U32) -> U32 ! {} { nullptr(x) }\n";
+        let m_ext = crate::ir::lower_and_check(
+            &crate::frontend::parse_module("a.sn", src_extern).map_err(|e| format!("{e:?}"))?,
+            src_extern,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let e_ext = emit_c11(&m_ext, "a")
+            .err()
+            .ok_or("expected keyword error for extern fn")?;
+        assert!(
+            e_ext
+                .iter()
+                .any(|d| d.code == crate::catalog::DIAG_C11_IDENT_KEYWORD)
+        );
+
+        let src_pub_struct =
+            "pub struct Bad { constexpr: U32 }\npub fn f(b: Bad) -> U32 ! {} { b.constexpr }\n";
+        let m_st = crate::ir::lower_and_check(
+            &crate::frontend::parse_module("a.sn", src_pub_struct).map_err(|e| format!("{e:?}"))?,
+            src_pub_struct,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let e_st = emit_c11(&m_st, "a")
+            .err()
+            .ok_or("expected keyword error for pub struct field")?;
+        assert!(
+            e_st.iter()
+                .any(|d| d.code == crate::catalog::DIAG_C11_IDENT_KEYWORD)
+        );
+
+        let src_pub_enum = "pub enum Bad { typeof_unqual(U32), Ok0 }\npub fn f(b: Bad) -> U32 ! {} { match b { typeof_unqual(v) => v, Ok0 => 0 } }\n";
+        let m_en = crate::ir::lower_and_check(
+            &crate::frontend::parse_module("a.sn", src_pub_enum).map_err(|e| format!("{e:?}"))?,
+            src_pub_enum,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let e_en = emit_c11(&m_en, "a")
+            .err()
+            .ok_or("expected keyword error for pub enum variant")?;
+        assert!(
+            e_en.iter()
+                .any(|d| d.code == crate::catalog::DIAG_C11_IDENT_KEYWORD)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn c11_prefixes_private_struct_and_enum_fields_with_sn_f() -> Result<(), String> {
+        let src = "struct Priv { constexpr: U32, bool: U32 }\n\
+enum PrivEnum { nullptr(U32), Empty }\n\
+pub fn run(x: U32) -> U32 ! {} {\n\
+    let p = Priv { constexpr: x, bool: 1 }\n\
+    let e = PrivEnum::nullptr(p.constexpr + p.bool)\n\
+    match e { PrivEnum::nullptr(v) => v, PrivEnum::Empty => 0 }\n\
+}\n";
+        let m = crate::ir::lower_and_check(
+            &crate::frontend::parse_module("a.sn", src).map_err(|e| format!("{e:?}"))?,
+            src,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let art = emit_c11(&m, "a").map_err(|e| format!("private keyword fields failed: {e:?}"))?;
+        assert!(art.header_source.contains("sn_f_constexpr"));
+        assert!(art.header_source.contains("sn_f_bool"));
+        assert!(
+            art.header_source
+                .contains("offsetof(srx_Priv_t, sn_f_constexpr)")
+        );
+        assert!(art.c_source.contains(".sn_f_constexpr"));
+        assert!(art.c_source.contains(".sn_f_bool"));
+        assert!(art.c_source.contains("sn_f_nullptr;"));
+        assert!(art.c_source.contains(".data.sn_f_nullptr"));
+        Ok(())
     }
 }

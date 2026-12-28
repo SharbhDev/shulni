@@ -35,19 +35,23 @@ impl Drop for TempDir {
     }
 }
 
-fn find_c11_cc() -> (String, bool) {
-    if let Ok(cc) = std::env::var("SRX_SN_CC") {
-        let t = cc.trim();
-        if !t.is_empty() {
-            let msvc = t.to_ascii_lowercase().ends_with("cl.exe") || t == "cl";
-            return (t.to_owned(), msvc);
-        }
-    }
-    if cfg!(windows) {
-        ("cl.exe".to_owned(), true)
-    } else {
-        ("cc".to_owned(), false)
-    }
+fn find_c11_cc() -> srx_sn::cc_driver::CcToolchain {
+    srx_sn::cc_driver::CcToolchain::detect()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| srx_sn::cc_driver::CcToolchain {
+            bin: if cfg!(windows) {
+                "cl.exe".to_owned()
+            } else {
+                "cc".to_owned()
+            },
+            driver: if cfg!(windows) {
+                srx_sn::cc_driver::CcDriver::MsvcCl
+            } else {
+                srx_sn::cc_driver::CcDriver::GnuClang
+            },
+            c_std: srx_sn::cc_driver::CStd::C11,
+        })
 }
 
 fn has_node() -> bool {
@@ -81,51 +85,30 @@ fn compile_and_run_c11_opts(
     bin_name: &str,
     ubsan: bool,
 ) -> Result<std::process::Output, String> {
-    let (cc, is_msvc) = find_c11_cc();
-    let bin = dir.join(format!("{bin_name}{}", std::env::consts::EXE_SUFFIX));
-    let mut cmd = Command::new(&cc);
-    cmd.current_dir(dir);
-    if is_msvc {
-        cmd.args([
-            "/nologo",
-            "/std:c11",
-            "/W4",
-            "/WX",
-            "/permissive-",
-            "/fp:strict",
-            "/O2",
-            "/D_CRT_SECURE_NO_WARNINGS",
-            // MSVC `/O2 /W4 /WX` emits C4702 unreachable-code warnings after `sn_trap()`
-            // (`abort()`) in generated C11, whereas GCC/Clang `-O2 -Wall -Wextra -Werror` does not.
-            "/wd4702",
-        ]);
-        cmd.arg(format!("/I{}", include_dir.display()));
-        for s in sources {
-            cmd.arg(s);
-        }
-        cmd.arg(format!("/Fe:{}", bin.display()));
+    let tc = find_c11_cc();
+    let bin = dir.join(format!("{bin_name}{}", tc.exe_suffix()));
+    let extra: &[&str] = if tc.driver == srx_sn::cc_driver::CcDriver::MsvcCl {
+        // MSVC `/O2 /W4 /WX` emits C4702 unreachable-code warnings after `sn_trap()`
+        // (`abort()`) in generated C11, whereas GCC/Clang `-O2 -Wall -Wextra -Werror` does not.
+        &["/wd4702"]
     } else {
-        cmd.args([
-            "-std=c11",
-            "-pedantic-errors",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-ffp-contract=off",
-            "-O2",
-        ]);
-        if ubsan {
-            cmd.arg("-fsanitize=undefined");
-        }
-        cmd.arg("-I").arg(include_dir);
-        for s in sources {
-            cmd.arg(s);
-        }
-        cmd.arg("-o").arg(&bin);
-    }
+        &[]
+    };
+    let opts = srx_sn::cc_driver::CompileOpts {
+        opt: "-O2",
+        san: if ubsan && tc.driver != srx_sn::cc_driver::CcDriver::MsvcCl {
+            srx_sn::cc_driver::SanMode::Ubsan
+        } else {
+            srx_sn::cc_driver::SanMode::None
+        },
+        extra_flags: extra,
+        ..srx_sn::cc_driver::CompileOpts::default()
+    };
+    let mut cmd = tc.build_command(&[include_dir], sources, &bin, &opts)?;
+    cmd.current_dir(dir);
     let build = cmd
         .output()
-        .map_err(|e| format!("failed spawning C11 compiler '{cc}': {e}"))?;
+        .map_err(|e| format!("failed spawning C compiler '{}': {e}", tc.bin))?;
     if !build.status.success() {
         return Err(format!(
             "C11 compile failed:\n{}\n{}",
@@ -1771,7 +1754,7 @@ pub fn sum_to(n: I32) -> I64 ! {} {
     // With MSVC /O2 the C11 build returns 1 for sum_to(-1). The emitted C is
     // well defined and gcc and clang return 0, so the C11 value of that case is
     // compared only with other compilers. The wasm value is compared everywhere.
-    let c11_neg_bound = !find_c11_cc().1;
+    let c11_neg_bound = find_c11_cc().driver != srx_sn::cc_driver::CcDriver::MsvcCl;
     assert_c11_wasm_results(
         "for_signed",
         src,

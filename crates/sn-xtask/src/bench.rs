@@ -1389,7 +1389,11 @@ fn run_g0(repo_root: &Path, args: &[String]) -> Result<(), String> {
         run_cmd_first_line("uname", &["-p"])
     };
     let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
-    let cc_ver = run_cmd_first_line("clang", &["--version"]);
+    let tc = crate::cc_driver::CcToolchain::detect()?;
+    let cc_ver = tc
+        .as_ref()
+        .map(|t| run_cmd_first_line(&t.bin, &["--version"]))
+        .unwrap_or_else(|| "unmeasured".to_owned());
     let rustc_ver = run_cmd_first_line("rustc", &["--version"]);
     let root_str = repo_root.to_string_lossy();
     let shulni_sha = run_cmd_first_line("git", &["-C", &root_str, "rev-parse", "--short", "HEAD"]);
@@ -1413,33 +1417,29 @@ fn run_g0(repo_root: &Path, args: &[String]) -> Result<(), String> {
         return Err(String::from_utf8_lossy(&emit_out.stderr).trim().to_owned());
     }
 
-    let g0_json = if let Some(cc) = crate::g2::find_in_path("clang") {
+    let g0_json = if let Some(ref tc) = tc {
         let driver_bin = tmp
             .path()
             .join(format!("blood_bench{}", std::env::consts::EXE_SUFFIX));
         let emitted_c = out_dir.join("main.c");
-        let inc_arg = format!("-I{}", abi_dir.display());
-        let iters_arg = format!("-DSRX_BENCH_ITERS={iters}u");
-        let rounds_arg = format!("-DSRX_BENCH_ROUNDS={rounds}u");
-        let cc_out = Command::new(&cc)
-            .args([
-                "-std=c11",
-                "-O2",
-                "-pedantic-errors",
-                "-Werror",
-                "-ffp-contract=off",
-                "-DSRX_BLOOD_HEADER=\"main.h\"",
-                &iters_arg,
-                &rounds_arg,
-                &inc_arg,
-            ])
-            .arg(&emitted_c)
-            .arg(probes_blood.join("baseline.c"))
-            .arg(probes_blood.join("bench_driver.c"))
-            .arg("-o")
-            .arg(&driver_bin)
+        let base_c = probes_blood.join("baseline.c");
+        let drv_c = probes_blood.join("bench_driver.c");
+        let iters_arg = format!("SRX_BENCH_ITERS={iters}u");
+        let rounds_arg = format!("SRX_BENCH_ROUNDS={rounds}u");
+        let opts = crate::cc_driver::CompileOpts {
+            opt: "-O2",
+            defines: &["SRX_BLOOD_HEADER=\"main.h\"", &iters_arg, &rounds_arg],
+            ..crate::cc_driver::CompileOpts::default()
+        };
+        let mut cc_cmd = tc.build_command(
+            &[&abi_dir],
+            &[&emitted_c, &base_c, &drv_c],
+            &driver_bin,
+            &opts,
+        )?;
+        let cc_out = cc_cmd
             .output()
-            .map_err(|e| format!("failed spawning clang: {e}"))?;
+            .map_err(|e| format!("failed spawning {}: {e}", tc.bin))?;
         if !cc_out.status.success() {
             return Err(String::from_utf8_lossy(&cc_out.stderr).trim().to_owned());
         }

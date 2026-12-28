@@ -201,13 +201,31 @@ impl DiffTy {
 
 #[derive(Clone, Debug)]
 struct StructDef {
+    is_pub: bool,
     fields: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug)]
 struct EnumDef {
+    is_pub: bool,
     variants: Vec<(String, Option<String>)>,
     has_payloads: bool,
+}
+
+fn c_struct_field(def: &StructDef, fname: &str) -> String {
+    if def.is_pub {
+        fname.to_owned()
+    } else {
+        format!("sn_f_{fname}")
+    }
+}
+
+fn c_enum_variant_field(def: &EnumDef, vname: &str) -> String {
+    if def.is_pub {
+        vname.to_owned()
+    } else {
+        format!("sn_f_{vname}")
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -454,6 +472,25 @@ fn elapsed_ms(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
+fn detect_diff_tc() -> crate::cc_driver::CcToolchain {
+    crate::cc_driver::CcToolchain::detect()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| crate::cc_driver::CcToolchain {
+            bin: if cfg!(windows) {
+                "cl.exe".to_owned()
+            } else {
+                "cc".to_owned()
+            },
+            driver: if cfg!(windows) {
+                crate::cc_driver::CcDriver::MsvcCl
+            } else {
+                crate::cc_driver::CcDriver::GnuClang
+            },
+            c_std: crate::cc_driver::CStd::C11,
+        })
+}
+
 fn make_verdict(
     handle: &str,
     fn_name: &str,
@@ -471,7 +508,7 @@ fn make_verdict(
         total_samples,
         verify_ms: elapsed_ms(start),
         target_triple: host_target_triple(),
-        compiler: C11HostCompiler::detect().tag(),
+        compiler: detect_diff_tc().tag(),
         cex: cex.into(),
     }
 }
@@ -760,7 +797,7 @@ fn execute_diff(repo_root: &Path, args: &DiffArgs, start: Instant) -> Verdict {
         );
     }
 
-    let tc = C11HostCompiler::detect();
+    let tc = detect_diff_tc();
     let v0_obj = tmp.path.join(format!("v0.{}", tc.obj_ext()));
     let v1_obj = tmp.path.join(format!("v1.{}", tc.obj_ext()));
     let drv_obj = tmp.path.join(format!("drv.{}", tc.obj_ext()));
@@ -779,8 +816,8 @@ fn execute_diff(repo_root: &Path, args: &DiffArgs, start: Instant) -> Verdict {
         .map(|f| format!("sn_{}=v1_sn_{}", f.name, f.name))
         .collect();
 
-    let use_san = tc.probe_sanitizers(&tmp.path);
-    if let Err(e) = tc.compile_obj(&v0_abi, &v0_c, &v0_obj, &v0_defs, use_san) {
+    let use_san = probe_sanitizers(&tc, &tmp.path);
+    if let Err(e) = compile_diff_obj(&tc, &v0_abi, &v0_c, &v0_obj, &v0_defs, use_san) {
         return make_verdict(
             &handle,
             &fn_name,
@@ -791,7 +828,7 @@ fn execute_diff(repo_root: &Path, args: &DiffArgs, start: Instant) -> Verdict {
             format!("v0 compile failed: {e}"),
         );
     }
-    if let Err(e) = tc.compile_obj(&v1_abi, &v1_c, &v1_obj, &v1_defs, use_san) {
+    if let Err(e) = compile_diff_obj(&tc, &v1_abi, &v1_c, &v1_obj, &v1_defs, use_san) {
         return make_verdict(
             &handle,
             &fn_name,
@@ -802,7 +839,7 @@ fn execute_diff(repo_root: &Path, args: &DiffArgs, start: Instant) -> Verdict {
             format!("v1 compile failed: {e}"),
         );
     }
-    if let Err(e) = tc.compile_obj(&v0_abi, &driver_c, &drv_obj, &[], use_san) {
+    if let Err(e) = compile_diff_obj(&tc, &v0_abi, &driver_c, &drv_obj, &[], use_san) {
         return make_verdict(
             &handle,
             &fn_name,
@@ -813,7 +850,7 @@ fn execute_diff(repo_root: &Path, args: &DiffArgs, start: Instant) -> Verdict {
             format!("driver compile failed: {e}"),
         );
     }
-    if let Err(e) = tc.link_bin(&[&v0_obj, &v1_obj, &drv_obj], &bin_path, use_san) {
+    if let Err(e) = link_diff_bin(&tc, &[&v0_obj, &v1_obj, &drv_obj], &bin_path, use_san) {
         return make_verdict(
             &handle,
             &fn_name,
@@ -831,7 +868,7 @@ fn execute_diff(repo_root: &Path, args: &DiffArgs, start: Instant) -> Verdict {
         &tmp.path,
         args.timeout_ms,
         use_san,
-        tc.is_msvc,
+        tc.is_msvc_like(),
     ) {
         RunOutcome::TimedOut => make_verdict(
             &handle,
@@ -879,7 +916,7 @@ fn execute_diff(repo_root: &Path, args: &DiffArgs, start: Instant) -> Verdict {
                     &tmp.path,
                     trace_timeout,
                     use_san,
-                    tc.is_msvc,
+                    tc.is_msvc_like(),
                 ) {
                     RunOutcome::Finished { stdout: tr_out, .. } => tr_out
                         .lines()
@@ -997,172 +1034,89 @@ fn run_emit_c11(bin: &Path, file: &Path, out_dir: &Path, abi_dir: &Path) -> Resu
 // Host C11 compiler detection and wall-clock-bounded execution
 // ---------------------------------------------------------------------------
 
-struct C11HostCompiler {
-    bin: String,
-    is_msvc: bool,
+fn probe_sanitizers(tc: &crate::cc_driver::CcToolchain, work_dir: &Path) -> bool {
+    if tc.driver == crate::cc_driver::CcDriver::MsvcCl {
+        return false;
+    }
+    let probe_c = work_dir.join("_san_probe.c");
+    let probe_bin = work_dir.join(format!("_san_probe{}", std::env::consts::EXE_SUFFIX));
+    if fs::write(&probe_c, "int main(void) { return 0; }\n").is_err() {
+        return false;
+    }
+    let opts = crate::cc_driver::CompileOpts {
+        san: crate::cc_driver::SanMode::AsanUbsan,
+        ..crate::cc_driver::CompileOpts::default()
+    };
+    let ok = tc
+        .build_command(&[], &[&probe_c], &probe_bin, &opts)
+        .and_then(|mut c| c.output().map_err(|e| e.to_string()))
+        .is_ok_and(|o| o.status.success());
+    let _ = fs::remove_file(&probe_c);
+    let _ = fs::remove_file(&probe_bin);
+    ok
 }
 
-impl C11HostCompiler {
-    fn detect() -> Self {
-        if let Ok(cc) = env::var("SRX_SN_CC") {
-            let trimmed = cc.trim();
-            if !trimmed.is_empty() {
-                let is_msvc = trimmed.to_ascii_lowercase().ends_with("cl.exe") || trimmed == "cl";
-                return Self {
-                    bin: trimmed.to_owned(),
-                    is_msvc,
-                };
-            }
-        }
-        let candidates: &[(&str, bool)] = if cfg!(windows) {
-            &[("cl.exe", true), ("clang", false), ("gcc", false)]
+fn compile_diff_obj(
+    tc: &crate::cc_driver::CcToolchain,
+    include_dir: &Path,
+    src: &Path,
+    obj: &Path,
+    defines: &[String],
+    use_san: bool,
+) -> Result<(), String> {
+    let def_refs: Vec<&str> = defines.iter().map(String::as_str).collect();
+    let opts = crate::cc_driver::CompileOpts {
+        compile_only: true,
+        san: if use_san {
+            crate::cc_driver::SanMode::AsanUbsan
         } else {
-            &[("clang", false), ("cc", false), ("gcc", false)]
-        };
-        for (bin, is_msvc) in candidates {
-            let probe = if *is_msvc {
-                Command::new(bin).arg("/?").output()
-            } else {
-                Command::new(bin).arg("--version").output()
-            };
-            if probe.is_ok() {
-                return Self {
-                    bin: (*bin).to_owned(),
-                    is_msvc: *is_msvc,
-                };
-            }
-        }
-        Self {
-            bin: if cfg!(windows) {
-                "cl.exe".to_owned()
-            } else {
-                "cc".to_owned()
-            },
-            is_msvc: cfg!(windows),
-        }
+            crate::cc_driver::SanMode::None
+        },
+        defines: &def_refs,
+        ..crate::cc_driver::CompileOpts::default()
+    };
+    let out = tc
+        .build_command(&[include_dir], &[src], obj, &opts)?
+        .output()
+        .map_err(|e| format!("failed spawning {}: {e}", tc.bin))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        Err(err.lines().next().unwrap_or("compile error").to_owned())
     }
+}
 
-    fn tag(&self) -> String {
-        if self.is_msvc {
-            format!("msvc:{}", self.bin)
-        } else {
-            format!("c11:{}", self.bin)
+fn link_diff_bin(
+    tc: &crate::cc_driver::CcToolchain,
+    objs: &[&Path],
+    out_bin: &Path,
+    use_san: bool,
+) -> Result<(), String> {
+    let mut cmd = Command::new(&tc.bin);
+    if tc.is_msvc_like() {
+        cmd.args(["/nologo"]);
+        for obj in objs {
+            cmd.arg(obj);
         }
+        cmd.arg(format!("/Fe:{}", out_bin.display()));
+    } else {
+        if use_san {
+            cmd.arg("-fsanitize=undefined,address");
+        }
+        for obj in objs {
+            cmd.arg(obj);
+        }
+        cmd.arg("-o").arg(out_bin);
     }
-
-    fn obj_ext(&self) -> &'static str {
-        if self.is_msvc { "obj" } else { "o" }
-    }
-
-    fn probe_sanitizers(&self, work_dir: &Path) -> bool {
-        if self.is_msvc {
-            return false;
-        }
-        let probe_c = work_dir.join("_san_probe.c");
-        let probe_bin = work_dir.join("_san_probe");
-        if fs::write(&probe_c, "int main(void) { return 0; }\n").is_err() {
-            return false;
-        }
-        let ok = Command::new(&self.bin)
-            .args([
-                "-std=c11",
-                "-fsanitize=undefined,address",
-                &probe_c.display().to_string(),
-                "-o",
-                &probe_bin.display().to_string(),
-            ])
-            .output()
-            .is_ok_and(|o| o.status.success());
-        let _ = fs::remove_file(&probe_c);
-        let _ = fs::remove_file(&probe_bin);
-        ok
-    }
-
-    fn compile_obj(
-        &self,
-        include_dir: &Path,
-        src: &Path,
-        obj: &Path,
-        defines: &[String],
-        use_san: bool,
-    ) -> Result<(), String> {
-        let mut cmd = Command::new(&self.bin);
-        if self.is_msvc {
-            cmd.args([
-                "/nologo",
-                "/std:c11",
-                "/W4",
-                "/WX",
-                "/permissive-",
-                "/fp:strict",
-                "/D_CRT_SECURE_NO_WARNINGS",
-            ]);
-            for d in defines {
-                cmd.arg(format!("/D{d}"));
-            }
-            cmd.arg("/c")
-                .arg(format!("/I{}", include_dir.display()))
-                .arg(src)
-                .arg(format!("/Fo:{}", obj.display()));
-        } else {
-            cmd.args([
-                "-std=c11",
-                "-pedantic-errors",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-ffp-contract=off",
-            ]);
-            if use_san {
-                cmd.arg("-fsanitize=undefined,address");
-            }
-            for d in defines {
-                cmd.arg(format!("-D{d}"));
-            }
-            cmd.arg("-I")
-                .arg(include_dir)
-                .arg("-c")
-                .arg(src)
-                .arg("-o")
-                .arg(obj);
-        }
-        let out = cmd
-            .output()
-            .map_err(|e| format!("failed spawning {}: {e}", self.bin))?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            let err = String::from_utf8_lossy(&out.stderr);
-            Err(err.lines().next().unwrap_or("compile error").to_owned())
-        }
-    }
-
-    fn link_bin(&self, objs: &[&Path], out_bin: &Path, use_san: bool) -> Result<(), String> {
-        let mut cmd = Command::new(&self.bin);
-        if self.is_msvc {
-            cmd.args(["/nologo"]);
-            for obj in objs {
-                cmd.arg(obj);
-            }
-            cmd.arg(format!("/Fe:{}", out_bin.display()));
-        } else {
-            if use_san {
-                cmd.arg("-fsanitize=undefined,address");
-            }
-            for obj in objs {
-                cmd.arg(obj);
-            }
-            cmd.arg("-o").arg(out_bin);
-        }
-        let out = cmd
-            .output()
-            .map_err(|e| format!("failed linking {}: {e}", self.bin))?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            let err = String::from_utf8_lossy(&out.stderr);
-            Err(err.lines().next().unwrap_or("link error").to_owned())
-        }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("failed linking {}: {e}", tc.bin))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        Err(err.lines().next().unwrap_or("link error").to_owned())
     }
 }
 
@@ -1428,7 +1382,7 @@ fn parse_sn_file(raw: &str) -> ParsedFile {
                     }
                 }
                 if !name.is_empty() {
-                    structs.insert(name, StructDef { fields });
+                    structs.insert(name, StructDef { is_pub, fields });
                 }
                 pos = end + 1;
                 continue;
@@ -1468,6 +1422,7 @@ fn parse_sn_file(raw: &str) -> ParsedFile {
                     enums.insert(
                         name,
                         EnumDef {
+                            is_pub,
                             variants,
                             has_payloads,
                         },
@@ -2121,7 +2076,15 @@ impl<'a> ExprParser<'a> {
                         }),
                     _ => None,
                 };
-                expr = format!("{expr}.{fname}");
+                let c_fname = match ty {
+                    Some(DiffTy::Struct(ref sn)) => self
+                        .structs
+                        .get(sn)
+                        .map(|s| c_struct_field(s, &fname))
+                        .unwrap_or_else(|| fname.clone()),
+                    _ => fname.clone(),
+                };
+                expr = format!("{expr}.{c_fname}");
                 ty = next_ty;
             } else if self.eat("[") {
                 let idx = self.parse_logic_or()?;
@@ -2760,9 +2723,10 @@ fn emit_random_init(
                             resolve_diff_ty(pty_raw, structs, enums, &mut BTreeSet::new())
                         && !matches!(pty_ty, DiffTy::Unit)
                     {
+                        let c_vname = c_enum_variant_field(def, vname);
                         let _ = writeln!(out, "{pad}    case {idx}u:");
                         emit_random_init(
-                            &format!("{lhs}.data.{vname}"),
+                            &format!("{lhs}.data.{c_vname}"),
                             &pty_ty,
                             structs,
                             enums,
@@ -2798,8 +2762,9 @@ fn emit_random_init(
                 for (fname, fty_raw) in &def.fields {
                     if let Ok(fty) = resolve_diff_ty(fty_raw, structs, enums, &mut BTreeSet::new())
                     {
+                        let c_fname = c_struct_field(def, fname);
                         emit_random_init(
-                            &format!("{lhs}.{fname}"),
+                            &format!("{lhs}.{c_fname}"),
                             &fty,
                             structs,
                             enums,
@@ -2967,9 +2932,10 @@ fn emit_type_helpers(
             let _ = writeln!(out, "    switch (a.tag) {{");
             for (idx, (vname, pty_opt)) in v_types.iter().enumerate() {
                 if let Some(pty) = pty_opt {
+                    let c_vname = c_enum_variant_field(def, vname);
                     let _ = writeln!(
                         out,
-                        "        case {idx}u: return sn_eq_{}(a.data.{vname}, b.data.{vname});",
+                        "        case {idx}u: return sn_eq_{}(a.data.{c_vname}, b.data.{c_vname});",
                         pty.mangle()
                     );
                 } else {
@@ -2983,11 +2949,12 @@ fn emit_type_helpers(
             let _ = writeln!(out, "    switch (a.tag) {{");
             for (idx, (vname, pty_opt)) in v_types.iter().enumerate() {
                 if let Some(pty) = pty_opt {
+                    let c_vname = c_enum_variant_field(def, vname);
                     let _ = writeln!(out, "        case {idx}u:");
                     let _ = writeln!(out, "            printf(\"{name}::{vname}(\");");
                     let _ = writeln!(
                         out,
-                        "            sn_print_{}(a.data.{vname});",
+                        "            sn_print_{}(a.data.{c_vname});",
                         pty.mangle()
                     );
                     let _ = writeln!(out, "            printf(\")\");");
@@ -3039,9 +3006,10 @@ fn emit_type_helpers(
             }
             let _ = writeln!(out, "static int sn_eq_{m}({cty} a, {cty} b) {{");
             for (fname, fty) in &f_types {
+                let c_fname = c_struct_field(def, fname);
                 let _ = writeln!(
                     out,
-                    "    if (!sn_eq_{}(a.{fname}, b.{fname})) {{ return 0; }}",
+                    "    if (!sn_eq_{}(a.{c_fname}, b.{c_fname})) {{ return 0; }}",
                     fty.mangle()
                 );
             }
@@ -3050,11 +3018,12 @@ fn emit_type_helpers(
             let _ = writeln!(out, "static void sn_print_{m}({cty} a) {{");
             let _ = writeln!(out, "    printf(\"{{\");");
             for (idx, (fname, fty)) in f_types.iter().enumerate() {
+                let c_fname = c_struct_field(def, fname);
                 if idx > 0 {
                     let _ = writeln!(out, "    printf(\",\");");
                 }
                 let _ = writeln!(out, "    printf(\"{fname}:\");");
-                let _ = writeln!(out, "    sn_print_{}(a.{fname});", fty.mangle());
+                let _ = writeln!(out, "    sn_print_{}(a.{c_fname});", fty.mangle());
             }
             let _ = writeln!(out, "    printf(\"}}\");");
             let _ = writeln!(out, "}}");

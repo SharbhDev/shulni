@@ -28,23 +28,143 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
-fn detect_c11_cc() -> Option<(String, bool)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CcDriver {
+    GnuClang,
+    ClangCl,
+    MsvcCl,
+}
+
+fn detect_cc_driver(bin: &str) -> CcDriver {
+    let fname = std::path::Path::new(bin)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(bin);
+    let fname = fname.rsplit('\\').next().unwrap_or(fname);
+    let lower = fname.trim().to_ascii_lowercase();
+    if lower == "clang-cl" || lower == "clang-cl.exe" {
+        CcDriver::ClangCl
+    } else if lower == "cl" || lower == "cl.exe" {
+        CcDriver::MsvcCl
+    } else {
+        CcDriver::GnuClang
+    }
+}
+
+fn detect_c_std() -> Result<&'static str, String> {
+    match std::env::var("SRX_SN_C_STD") {
+        Ok(v) => match v.trim() {
+            "" | "c11" => Ok("c11"),
+            "c23" => Ok("c23"),
+            other => Err(format!(
+                "Invalid SRX_SN_C_STD='{other}'; expected 'c11' or 'c23'."
+            )),
+        },
+        Err(std::env::VarError::NotPresent) => Ok("c11"),
+        Err(std::env::VarError::NotUnicode(_)) => Err("Invalid non-UTF-8 SRX_SN_C_STD.".to_owned()),
+    }
+}
+
+fn detect_c11_cc() -> Option<(String, CcDriver, &'static str)> {
+    let c_std = detect_c_std().ok()?;
     if let Ok(explicit) = std::env::var("SRX_SN_CC")
         && !explicit.trim().is_empty()
     {
         let bin = explicit.trim().to_owned();
-        let lower = bin.to_ascii_lowercase();
-        return Some((bin, lower == "cl" || lower.ends_with("cl.exe")));
+        let driver = detect_cc_driver(&bin);
+        if driver == CcDriver::MsvcCl && c_std == "c23" {
+            return None;
+        }
+        return Some((bin, driver, c_std));
     }
-    if cfg!(target_env = "msvc") && Command::new("cl").output().is_ok() {
-        return Some(("cl".to_owned(), true));
+    if cfg!(target_env = "msvc") && Command::new("cl").output().is_ok() && c_std == "c11" {
+        return Some(("cl".to_owned(), CcDriver::MsvcCl, c_std));
     }
     for cand in ["clang", "gcc", "cc"] {
         if Command::new(cand).arg("--version").output().is_ok() {
-            return Some((cand.to_owned(), false));
+            return Some((cand.to_owned(), CcDriver::GnuClang, c_std));
         }
     }
     None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_local_cc_cmd(
+    cc: &str,
+    driver: CcDriver,
+    c_std: &str,
+    include_dir: &std::path::Path,
+    sources: &[&std::path::Path],
+    out: &std::path::Path,
+    compile_only: bool,
+    ubsan: bool,
+) -> Command {
+    let mut cmd = Command::new(cc);
+    match driver {
+        CcDriver::GnuClang => {
+            cmd.args([
+                format!("-std={c_std}"),
+                "-pedantic-errors".to_owned(),
+                "-Wall".to_owned(),
+                "-Wextra".to_owned(),
+                "-Werror".to_owned(),
+            ]);
+            if ubsan && cfg!(unix) {
+                cmd.arg("-fsanitize=undefined");
+            }
+            if compile_only {
+                cmd.arg("-c");
+            }
+            cmd.arg("-I").arg(include_dir);
+            for s in sources {
+                cmd.arg(s);
+            }
+            cmd.arg("-o").arg(out);
+        }
+        CcDriver::ClangCl => {
+            cmd.args([
+                "/nologo".to_owned(),
+                format!("/clang:-std={c_std}"),
+                "/clang:-pedantic-errors".to_owned(),
+                "/W4".to_owned(),
+                "/WX".to_owned(),
+                "/fp:strict".to_owned(),
+                "/MT".to_owned(),
+            ]);
+            if compile_only {
+                cmd.arg("/c");
+                cmd.arg(format!("/I{}", include_dir.display()));
+                for s in sources {
+                    cmd.arg(s);
+                }
+                cmd.arg(format!("/Fo:{}", out.display()));
+            } else {
+                cmd.arg(format!("/I{}", include_dir.display()));
+                for s in sources {
+                    cmd.arg(s);
+                }
+                cmd.arg(format!("/Fe:{}", out.display()));
+            }
+        }
+        CcDriver::MsvcCl => {
+            cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-"]);
+            if compile_only {
+                cmd.arg("/c");
+                cmd.arg(format!("/I{}", include_dir.display()));
+                for s in sources {
+                    cmd.arg(s);
+                }
+                cmd.arg(format!("/Fo:{}", out.display()));
+            } else {
+                cmd.arg(format!("/I{}", include_dir.display()));
+                for s in sources {
+                    cmd.arg(s);
+                }
+                cmd.arg(format!("/Fe:{}", out.display()));
+            }
+        }
+    }
+    cmd
 }
 
 #[test]
@@ -133,38 +253,18 @@ fn all_five_canonical_seams_emit_valid_sn_c11_headers_and_compile_strict_c11() -
         );
     }
 
-    if let Some((cc, is_msvc)) = detect_c11_cc() {
+    if let Some((cc, cc_driver, c_std)) = detect_c11_cc() {
         let tu = dir.join("verify_all.c");
-        let obj = dir.join(if is_msvc {
-            "verify_all.obj"
-        } else {
+        let obj = dir.join(if cc_driver == CcDriver::GnuClang {
             "verify_all.o"
+        } else {
+            "verify_all.obj"
         });
         let c_body = format!(
             "{includes}\nint srx_bridge_verify_dummy(void) {{ return (int)SRX_ABI_VERSION; }}\n"
         );
         fs::write(&tu, c_body).map_err(|e| format!("write verify_all.c: {e}"))?;
-        let mut cmd = Command::new(&cc);
-        if is_msvc {
-            cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-", "/c"])
-                .arg(format!("/I{}", dir.display()))
-                .arg(&tu)
-                .arg(format!("/Fo:{}", obj.display()));
-        } else {
-            cmd.args([
-                "-std=c11",
-                "-pedantic-errors",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-c",
-            ])
-            .arg("-I")
-            .arg(&dir)
-            .arg(&tu)
-            .arg("-o")
-            .arg(&obj);
-        }
+        let mut cmd = build_local_cc_cmd(&cc, cc_driver, c_std, &dir, &[&tu], &obj, true, false);
         let out = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
         assert!(
             out.status.success(),
@@ -608,7 +708,7 @@ fn sharbh_core_seven_ade_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> R
         "missing sn_platform_trap declaration in platform-sink sharbh-core C11"
     );
 
-    if let Some((cc, is_msvc)) = detect_c11_cc() {
+    if let Some((cc, cc_driver, c_std)) = detect_c11_cc() {
         let driver = out_dir.join("driver.c");
         fs::write(
             &driver,
@@ -616,32 +716,20 @@ fn sharbh_core_seven_ade_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> R
         )
         .map_err(|e| e.to_string())?;
         let bin = out_dir.join(if cfg!(windows) { "run.exe" } else { "run" });
-        let mut cmd = Command::new(&cc);
+        let mut cmd = build_local_cc_cmd(
+            &cc,
+            cc_driver,
+            c_std,
+            &abi_dir,
+            &[
+                std::path::Path::new("sharbh_core.c"),
+                std::path::Path::new("driver.c"),
+            ],
+            &bin,
+            false,
+            true,
+        );
         cmd.current_dir(&out_dir);
-        if is_msvc {
-            cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-"])
-                .arg(format!("/I{}", abi_dir.display()))
-                .arg("sharbh_core.c")
-                .arg("driver.c")
-                .arg(format!("/Fe:{}", bin.display()));
-        } else {
-            cmd.args([
-                "-std=c11",
-                "-pedantic-errors",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-            ]);
-            if cfg!(unix) {
-                cmd.arg("-fsanitize=undefined");
-            }
-            cmd.arg("-I")
-                .arg(&abi_dir)
-                .arg("sharbh_core.c")
-                .arg("driver.c")
-                .arg("-o")
-                .arg(&bin);
-        }
         let build = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
         assert!(
             build.status.success(),
@@ -751,7 +839,7 @@ fn g3_ade_rollback_switches_and_srx_lint_shadow_parity() -> Result<(), String> {
     assert!(ade_out.contains("srxd\tsrxd\ttrack_a\tSRX_BACKEND_SRXD"));
     assert!(ade_out.contains("srx_lint\tsrx-lint\ttrack_b\tSRX_BACKEND_SRX_LINT"));
 
-    if let Some((cc, is_msvc)) = detect_c11_cc() {
+    if let Some((cc, cc_driver, c_std)) = detect_c11_cc() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let repo_root = manifest_dir
             .parent()
@@ -820,32 +908,20 @@ int main(void) {
         } else {
             "shadow"
         });
-        let mut cmd = Command::new(&cc);
+        let mut cmd = build_local_cc_cmd(
+            &cc,
+            cc_driver,
+            c_std,
+            &abi_dir,
+            &[
+                std::path::Path::new("sharbh_core.c"),
+                std::path::Path::new("driver.c"),
+            ],
+            &exe,
+            false,
+            true,
+        );
         cmd.current_dir(&out_dir);
-        if is_msvc {
-            cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-"])
-                .arg(format!("/I{}", abi_dir.display()))
-                .arg("sharbh_core.c")
-                .arg("driver.c")
-                .arg(format!("/Fe:{}", exe.display()));
-        } else {
-            cmd.args([
-                "-std=c11",
-                "-pedantic-errors",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-            ]);
-            if cfg!(unix) {
-                cmd.arg("-fsanitize=undefined");
-            }
-            cmd.arg("-I")
-                .arg(&abi_dir)
-                .arg("sharbh_core.c")
-                .arg("driver.c")
-                .arg("-o")
-                .arg(&exe);
-        }
         let build = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
         assert!(
             build.status.success(),
@@ -947,7 +1023,7 @@ fn g12_ten_thousand_mid_flight_drain_cancels_zero_stale_writes() -> Result<(), S
         );
     }
 
-    if let Some((cc, is_msvc)) = detect_c11_cc() {
+    if let Some((cc, cc_driver, c_std)) = detect_c11_cc() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let repo_root = manifest_dir
             .parent()
@@ -1009,32 +1085,20 @@ int main(void) {
 ";
         fs::write(&driver, driver_c).map_err(|e| e.to_string())?;
         let exe = out_dir.join(if cfg!(windows) { "drain.exe" } else { "drain" });
-        let mut cmd = Command::new(&cc);
+        let mut cmd = build_local_cc_cmd(
+            &cc,
+            cc_driver,
+            c_std,
+            &abi_dir,
+            &[
+                std::path::Path::new("sharbh_core.c"),
+                std::path::Path::new("driver.c"),
+            ],
+            &exe,
+            false,
+            true,
+        );
         cmd.current_dir(&out_dir);
-        if is_msvc {
-            cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-"])
-                .arg(format!("/I{}", abi_dir.display()))
-                .arg("sharbh_core.c")
-                .arg("driver.c")
-                .arg(format!("/Fe:{}", exe.display()));
-        } else {
-            cmd.args([
-                "-std=c11",
-                "-pedantic-errors",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-            ]);
-            if cfg!(unix) {
-                cmd.arg("-fsanitize=undefined");
-            }
-            cmd.arg("-I")
-                .arg(&abi_dir)
-                .arg("sharbh_core.c")
-                .arg("driver.c")
-                .arg("-o")
-                .arg(&exe);
-        }
         let build = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
         assert!(
             build.status.success(),
@@ -1112,7 +1176,7 @@ fn g16_stdlib_base_and_sys_tracked_abi_headers_zero_drift() -> Result<(), String
     }
     let _ = fs::remove_dir_all(&emit_root);
 
-    if let Some((cc, is_msvc)) = detect_c11_cc() {
+    if let Some((cc, cc_driver, c_std)) = detect_c11_cc() {
         let dir = temp_dir("g16-stdlib-headers");
         for (idx, (crate_name, header_name)) in [("sn_base", "sn_base.h"), ("sn_sys", "sn_sys.h")]
             .into_iter()
@@ -1120,37 +1184,17 @@ fn g16_stdlib_base_and_sys_tracked_abi_headers_zero_drift() -> Result<(), String
         {
             let inc = &include_flags[idx];
             let tu = dir.join(format!("check_{crate_name}.c"));
-            let obj = dir.join(if is_msvc {
-                format!("check_{crate_name}.obj")
-            } else {
+            let obj = dir.join(if cc_driver == CcDriver::GnuClang {
                 format!("check_{crate_name}.o")
+            } else {
+                format!("check_{crate_name}.obj")
             });
             fs::write(
                 &tu,
                 format!("#include \"{header_name}\"\nint g16_{crate_name}_ok(void) {{ return (int)SRX_ABI_VERSION; }}\n"),
             )
             .map_err(|e| e.to_string())?;
-            let mut cmd = Command::new(&cc);
-            if is_msvc {
-                cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-", "/c"])
-                    .arg(format!("/I{}", inc.display()))
-                    .arg(&tu)
-                    .arg(format!("/Fo:{}", obj.display()));
-            } else {
-                cmd.args([
-                    "-std=c11",
-                    "-pedantic-errors",
-                    "-Wall",
-                    "-Wextra",
-                    "-Werror",
-                    "-c",
-                ])
-                .arg("-I")
-                .arg(inc)
-                .arg(&tu)
-                .arg("-o")
-                .arg(&obj);
-            }
+            let mut cmd = build_local_cc_cmd(&cc, cc_driver, c_std, inc, &[&tu], &obj, true, false);
             let out = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
             assert!(
                 out.status.success(),

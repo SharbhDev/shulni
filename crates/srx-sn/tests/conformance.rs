@@ -704,46 +704,42 @@ enum SanMode {
 
 #[derive(Clone, Debug)]
 struct C11Toolchain {
-    bin: String,
-    is_msvc: bool,
+    inner: srx_sn::cc_driver::CcToolchain,
 }
 
 impl C11Toolchain {
     fn detect() -> Self {
-        let bin = if let Ok(explicit) = std::env::var("SRX_SN_CC")
-            && !explicit.trim().is_empty()
-        {
-            explicit.trim().to_owned()
-        } else if cfg!(target_env = "msvc") && Command::new("cl").output().is_ok() {
-            "cl".to_owned()
-        } else if Command::new("clang").arg("--version").output().is_ok() {
-            "clang".to_owned()
-        } else if Command::new("gcc").arg("--version").output().is_ok() {
-            "gcc".to_owned()
-        } else {
-            "cc".to_owned()
-        };
-        let lower = bin.to_ascii_lowercase();
-        let is_msvc = lower == "cl" || lower.ends_with("cl.exe");
-        Self { bin, is_msvc }
+        let inner = srx_sn::cc_driver::CcToolchain::detect()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| srx_sn::cc_driver::CcToolchain {
+                bin: if cfg!(windows) {
+                    "cl.exe".to_owned()
+                } else {
+                    "cc".to_owned()
+                },
+                driver: if cfg!(windows) {
+                    srx_sn::cc_driver::CcDriver::MsvcCl
+                } else {
+                    srx_sn::cc_driver::CcDriver::GnuClang
+                },
+                c_std: srx_sn::cc_driver::CStd::C11,
+            });
+        Self { inner }
     }
 
     fn obj_ext(&self) -> &'static str {
-        if self.is_msvc { "obj" } else { "o" }
+        self.inner.obj_ext()
     }
 
-    fn push_san_args(&self, cmd: &mut Command, san: SanMode) {
-        if self.is_msvc || cfg!(target_os = "windows") {
-            return;
+    fn map_san(&self, san: SanMode) -> srx_sn::cc_driver::SanMode {
+        if self.inner.driver == srx_sn::cc_driver::CcDriver::MsvcCl || cfg!(target_os = "windows") {
+            return srx_sn::cc_driver::SanMode::None;
         }
         match san {
-            SanMode::None => {}
-            SanMode::Ubsan => {
-                cmd.arg("-fsanitize=undefined");
-            }
-            SanMode::AsanUbsan => {
-                cmd.arg("-fsanitize=address,undefined");
-            }
+            SanMode::None => srx_sn::cc_driver::SanMode::None,
+            SanMode::Ubsan => srx_sn::cc_driver::SanMode::Ubsan,
+            SanMode::AsanUbsan => srx_sn::cc_driver::SanMode::AsanUbsan,
         }
     }
 
@@ -756,82 +752,42 @@ impl C11Toolchain {
         san: SanMode,
         repro: bool,
     ) -> Result<(), String> {
-        let mut cmd = Command::new(&self.bin);
         let rel_repro =
             if repro && src.parent() == Some(include_dir) && obj.parent() == Some(include_dir) {
                 match (src.file_name(), obj.file_name()) {
-                    (Some(src_name), Some(obj_name)) => {
-                        cmd.current_dir(include_dir);
-                        Some((src_name, obj_name))
-                    }
+                    (Some(src_name), Some(obj_name)) => Some((src_name, obj_name)),
                     _ => None,
                 }
             } else {
                 None
             };
-        if self.is_msvc {
-            cmd.args([
-                "/nologo",
-                "/std:c11",
-                "/W4",
-                "/WX",
-                "/permissive-",
-                "/fp:strict",
-                "/D_CRT_SECURE_NO_WARNINGS",
-            ]);
-            if opt {
-                cmd.arg("/O2");
-            }
-            if repro {
-                cmd.arg("/Brepro");
-            }
-            if let Some((src_name, obj_name)) = rel_repro {
-                cmd.arg("/c")
-                    .arg("/I.")
-                    .arg(src_name)
-                    .arg(format!("/Fo:{}", Path::new(obj_name).display()));
-            } else {
-                cmd.arg("/c")
-                    .arg(format!("/I{}", include_dir.display()))
-                    .arg(src)
-                    .arg(format!("/Fo:{}", obj.display()));
-            }
+        let opts = srx_sn::cc_driver::CompileOpts {
+            opt: if opt { "-O2" } else { "" },
+            repro,
+            compile_only: true,
+            san: self.map_san(san),
+            ..srx_sn::cc_driver::CompileOpts::default()
+        };
+        let mut cmd = if let Some((src_name, obj_name)) = rel_repro {
+            let mut c = self.inner.build_command(
+                &[Path::new(".")],
+                &[Path::new(src_name)],
+                Path::new(obj_name),
+                &opts,
+            )?;
+            c.current_dir(include_dir);
+            c
         } else {
-            cmd.args([
-                "-std=c11",
-                "-pedantic-errors",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-ffp-contract=off",
-            ]);
-            if opt {
-                cmd.arg("-O2");
-            }
-            self.push_san_args(&mut cmd, san);
-            if let Some((src_name, obj_name)) = rel_repro {
-                cmd.arg("-I")
-                    .arg(".")
-                    .arg("-c")
-                    .arg(src_name)
-                    .arg("-o")
-                    .arg(obj_name);
-            } else {
-                cmd.arg("-I")
-                    .arg(include_dir)
-                    .arg("-c")
-                    .arg(src)
-                    .arg("-o")
-                    .arg(obj);
-            }
-        }
+            self.inner
+                .build_command(&[include_dir], &[src], obj, &opts)?
+        };
         let out = cmd
             .output()
-            .map_err(|e| format!("failed spawning {}: {e}", self.bin))?;
+            .map_err(|e| format!("failed spawning {}: {e}", self.inner.bin))?;
         if !out.status.success() {
             return Err(format!(
                 "{} failed compiling {}:\n{}\n{}",
-                self.bin,
+                self.inner.bin,
                 src.display(),
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr)
@@ -851,58 +807,23 @@ impl C11Toolchain {
         debug: bool,
         san: SanMode,
     ) -> Result<(), String> {
-        let mut cmd = Command::new(&self.bin);
+        let opts = srx_sn::cc_driver::CompileOpts {
+            opt: if opt { "-O2" } else { "" },
+            debug,
+            san: self.map_san(san),
+            ..srx_sn::cc_driver::CompileOpts::default()
+        };
+        let mut cmd = self
+            .inner
+            .build_command(&[include_dir], inputs, out_bin, &opts)?;
         cmd.current_dir(work_dir);
-        if self.is_msvc {
-            cmd.args([
-                "/nologo",
-                "/std:c11",
-                "/W4",
-                "/WX",
-                "/permissive-",
-                "/fp:strict",
-                "/D_CRT_SECURE_NO_WARNINGS",
-            ]);
-            if opt {
-                cmd.arg("/O2");
-            }
-            if debug {
-                cmd.arg("/Zi");
-            }
-            cmd.arg(format!("/I{}", include_dir.display()));
-            for input in inputs {
-                cmd.arg(input);
-            }
-            cmd.arg(format!("/Fe:{}", out_bin.display()));
-        } else {
-            cmd.args([
-                "-std=c11",
-                "-pedantic-errors",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-ffp-contract=off",
-            ]);
-            if opt {
-                cmd.arg("-O2");
-            }
-            if debug {
-                cmd.arg("-g");
-            }
-            self.push_san_args(&mut cmd, san);
-            cmd.arg("-I").arg(include_dir);
-            for input in inputs {
-                cmd.arg(input);
-            }
-            cmd.arg("-o").arg(out_bin);
-        }
         let out = cmd
             .output()
-            .map_err(|e| format!("failed spawning {}: {e}", self.bin))?;
+            .map_err(|e| format!("failed spawning {}: {e}", self.inner.bin))?;
         if !out.status.success() {
             return Err(format!(
                 "{} failed linking {}:\n{}\n{}",
-                self.bin,
+                self.inner.bin,
                 out_bin.display(),
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr)
@@ -912,7 +833,7 @@ impl C11Toolchain {
     }
 
     fn inspect_symbols(&self, obj: &Path) -> Result<String, String> {
-        let out = if self.is_msvc {
+        let out = if self.inner.driver == srx_sn::cc_driver::CcDriver::MsvcCl {
             Command::new("dumpbin")
                 .args(["/NOLOGO", "/SYMBOLS"])
                 .arg(obj)
@@ -1361,45 +1282,31 @@ int main(void) {
     } else {
         "rp2350_plat_exec"
     });
-    let mut plat_cmd = Command::new(&tc.bin);
-    plat_cmd.current_dir(&plat_out);
-    if tc.is_msvc {
-        plat_cmd.args([
-            "/nologo",
-            "/std:c11",
-            "/experimental:c11atomics",
-            "/W4",
-            "/WX",
-            "/permissive-",
-            "/fp:strict",
-            "/D_CRT_SECURE_NO_WARNINGS",
-            "/DSN_TRAP_HOST_MOCK=1",
-        ]);
-        plat_cmd.arg(format!("/I{}", plat_abi.display()));
-        plat_cmd.arg(&plat_c);
-        plat_cmd.arg(&shim_c);
-        plat_cmd.arg(&plat_driver_path);
-        plat_cmd.arg(format!("/Fe:{}", plat_bin.display()));
+    let plat_extra: &[&str] = if tc.inner.driver == srx_sn::cc_driver::CcDriver::MsvcCl {
+        &["/experimental:c11atomics"]
     } else {
-        plat_cmd.args([
-            "-std=c11",
-            "-pedantic-errors",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-ffp-contract=off",
-            "-DSN_TRAP_HOST_MOCK=1",
-        ]);
-        tc.push_san_args(&mut plat_cmd, SanMode::Ubsan);
-        plat_cmd.arg("-I").arg(&plat_abi);
-        plat_cmd.arg(&plat_c);
-        plat_cmd.arg(&shim_c);
-        plat_cmd.arg(&plat_driver_path);
-        plat_cmd.arg("-o").arg(&plat_bin);
-    }
+        &[]
+    };
+    let plat_opts = srx_sn::cc_driver::CompileOpts {
+        san: tc.map_san(SanMode::Ubsan),
+        extra_flags: plat_extra,
+        defines: &["SN_TRAP_HOST_MOCK=1"],
+        ..srx_sn::cc_driver::CompileOpts::default()
+    };
+    let mut plat_cmd = tc.inner.build_command(
+        &[plat_abi.as_path()],
+        &[
+            plat_c.as_path(),
+            shim_c.as_path(),
+            plat_driver_path.as_path(),
+        ],
+        &plat_bin,
+        &plat_opts,
+    )?;
+    plat_cmd.current_dir(&plat_out);
     let plat_cc = plat_cmd
         .output()
-        .map_err(|e| format!("failed spawning {}: {e}", tc.bin))?;
+        .map_err(|e| format!("failed spawning {}: {e}", tc.inner.bin))?;
     if !plat_cc.status.success() {
         let _ = fs::remove_dir_all(&plat_dir);
         return Err(format!(
@@ -6974,36 +6881,18 @@ int main(void) {
     .map_err(|e| e.to_string())?;
     let tc = C11Toolchain::detect();
     let bin = dir.join(format!("driver{}", std::env::consts::EXE_SUFFIX));
-    let mut cmd = Command::new(&tc.bin);
+    let cg_c = out_dir.join("cg_parity.c");
+    let cg_opts = srx_sn::cc_driver::CompileOpts {
+        san: tc.map_san(SanMode::Ubsan),
+        ..srx_sn::cc_driver::CompileOpts::default()
+    };
+    let mut cmd = tc.inner.build_command(
+        &[abi_dir.as_path()],
+        &[cg_c.as_path(), driver.as_path()],
+        &bin,
+        &cg_opts,
+    )?;
     cmd.current_dir(&dir);
-    if tc.is_msvc {
-        cmd.args([
-            "/nologo",
-            "/std:c11",
-            "/W4",
-            "/WX",
-            "/permissive-",
-            "/fp:strict",
-            "/D_CRT_SECURE_NO_WARNINGS",
-        ]);
-        cmd.arg(format!("/I{}", abi_dir.display()));
-        cmd.arg(out_dir.join("cg_parity.c"));
-        cmd.arg(&driver);
-        cmd.arg(format!("/Fe:{}", bin.display()));
-    } else {
-        cmd.args([
-            "-std=c11",
-            "-pedantic-errors",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-        ]);
-        tc.push_san_args(&mut cmd, SanMode::Ubsan);
-        cmd.arg("-I").arg(&abi_dir);
-        cmd.arg(out_dir.join("cg_parity.c"));
-        cmd.arg(&driver);
-        cmd.arg("-o").arg(&bin);
-    }
     let build = cmd.output().map_err(|e| e.to_string())?;
     assert!(
         build.status.success(),
@@ -7169,36 +7058,18 @@ pub fn shl_const_u32_ok(x: U32) -> U32 ! {} { x << 31 }
     .map_err(|e| e.to_string())?;
     let tc = C11Toolchain::detect();
     let ok_bin = dir.join(format!("ok{}", std::env::consts::EXE_SUFFIX));
-    let mut cmd = Command::new(&tc.bin);
+    let sw_c = out_dir.join("shift_widths.c");
+    let sw_opts = srx_sn::cc_driver::CompileOpts {
+        san: tc.map_san(SanMode::Ubsan),
+        ..srx_sn::cc_driver::CompileOpts::default()
+    };
+    let mut cmd = tc.inner.build_command(
+        &[abi_dir.as_path()],
+        &[sw_c.as_path(), ok_driver.as_path()],
+        &ok_bin,
+        &sw_opts,
+    )?;
     cmd.current_dir(&dir);
-    if tc.is_msvc {
-        cmd.args([
-            "/nologo",
-            "/std:c11",
-            "/W4",
-            "/WX",
-            "/permissive-",
-            "/fp:strict",
-            "/D_CRT_SECURE_NO_WARNINGS",
-        ]);
-        cmd.arg(format!("/I{}", abi_dir.display()));
-        cmd.arg(out_dir.join("shift_widths.c"));
-        cmd.arg(&ok_driver);
-        cmd.arg(format!("/Fe:{}", ok_bin.display()));
-    } else {
-        cmd.args([
-            "-std=c11",
-            "-pedantic-errors",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-        ]);
-        tc.push_san_args(&mut cmd, SanMode::Ubsan);
-        cmd.arg("-I").arg(&abi_dir);
-        cmd.arg(out_dir.join("shift_widths.c"));
-        cmd.arg(&ok_driver);
-        cmd.arg("-o").arg(&ok_bin);
-    }
     let build = cmd.output().map_err(|e| e.to_string())?;
     assert!(
         build.status.success(),
@@ -7230,29 +7101,13 @@ pub fn shl_const_u32_ok(x: U32) -> U32 ! {} { x << 31 }
         )
         .map_err(|e| e.to_string())?;
         let bin = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        let mut tcmd = Command::new(&tc.bin);
+        let mut tcmd = tc.inner.build_command(
+            &[abi_dir.as_path()],
+            &[sw_c.as_path(), drv.as_path()],
+            &bin,
+            &srx_sn::cc_driver::CompileOpts::default(),
+        )?;
         tcmd.current_dir(&dir);
-        if tc.is_msvc {
-            tcmd.args([
-                "/nologo",
-                "/std:c11",
-                "/W4",
-                "/WX",
-                "/permissive-",
-                "/fp:strict",
-                "/D_CRT_SECURE_NO_WARNINGS",
-            ]);
-            tcmd.arg(format!("/I{}", abi_dir.display()));
-            tcmd.arg(out_dir.join("shift_widths.c"));
-            tcmd.arg(&drv);
-            tcmd.arg(format!("/Fe:{}", bin.display()));
-        } else {
-            tcmd.args(["-std=c11", "-pedantic-errors", "-Werror"]);
-            tcmd.arg("-I").arg(&abi_dir);
-            tcmd.arg(out_dir.join("shift_widths.c"));
-            tcmd.arg(&drv);
-            tcmd.arg("-o").arg(&bin);
-        }
         let tb = tcmd.output().map_err(|e| e.to_string())?;
         assert!(
             tb.status.success(),
@@ -8222,34 +8077,14 @@ pub fn guard_yield(x: U64) -> U64 ! {Io} requires x > 0 else 9 ensures false {
         )
         .map_err(|e| e.to_string())?;
         let bin = out_dir.join(format!("driver{}", std::env::consts::EXE_SUFFIX));
-        let mut cmd = Command::new(&tc.bin);
+        let pd_guard_c = out_dir.join("pd_guard.c");
+        let mut cmd = tc.inner.build_command(
+            &[abi_dir.as_path()],
+            &[pd_guard_c.as_path(), driver.as_path()],
+            &bin,
+            &srx_sn::cc_driver::CompileOpts::default(),
+        )?;
         cmd.current_dir(&out_dir);
-        if tc.is_msvc {
-            cmd.args([
-                "/nologo",
-                "/std:c11",
-                "/W4",
-                "/WX",
-                "/permissive-",
-                "/fp:strict",
-            ]);
-            cmd.arg(format!("/I{}", abi_dir.display()));
-            cmd.arg(out_dir.join("pd_guard.c"));
-            cmd.arg(&driver);
-            cmd.arg(format!("/Fe:{}", bin.display()));
-        } else {
-            cmd.args([
-                "-std=c11",
-                "-pedantic-errors",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-            ]);
-            cmd.arg("-I").arg(&abi_dir);
-            cmd.arg(out_dir.join("pd_guard.c"));
-            cmd.arg(&driver);
-            cmd.arg("-o").arg(&bin);
-        }
         let cc = cmd.output().map_err(|e| e.to_string())?;
         assert!(
             cc.status.success(),
@@ -8345,34 +8180,15 @@ pub fn wrap_mix(a: U64, b: U64) -> U64 ! {} {
     let abi_dir = dir.join("abi");
     write_artifacts(&art, &out_dir, &abi_dir, "pd_notrap")?;
     let tc = C11Toolchain::detect();
-    let obj = out_dir.join("pd_notrap.o");
-    let mut cmd = Command::new(&tc.bin);
-    if tc.is_msvc {
-        cmd.args([
-            "/nologo",
-            "/std:c11",
-            "/W4",
-            "/WX",
-            "/permissive-",
-            "/fp:strict",
-            "/c",
-        ]);
-        cmd.arg(format!("/I{}", abi_dir.display()));
-        cmd.arg(out_dir.join("pd_notrap.c"));
-        cmd.arg(format!("/Fo:{}", obj.display()));
-    } else {
-        cmd.args([
-            "-std=c11",
-            "-pedantic-errors",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-c",
-        ]);
-        cmd.arg("-I").arg(&abi_dir);
-        cmd.arg(out_dir.join("pd_notrap.c"));
-        cmd.arg("-o").arg(&obj);
-    }
+    let obj = out_dir.join(format!("pd_notrap.{}", tc.obj_ext()));
+    let pd_notrap_c = out_dir.join("pd_notrap.c");
+    let opts = srx_sn::cc_driver::CompileOpts {
+        compile_only: true,
+        ..srx_sn::cc_driver::CompileOpts::default()
+    };
+    let mut cmd =
+        tc.inner
+            .build_command(&[abi_dir.as_path()], &[pd_notrap_c.as_path()], &obj, &opts)?;
     let cc = cmd.output().map_err(|e| e.to_string())?;
     assert!(
         cc.status.success(),
@@ -8425,24 +8241,14 @@ pub fn rem_i(a: I64, b: I64) -> I64 ! {} { a % b }
     let shim_path = out_dir.join("sn_trap_runtime.c");
     assert!(shim_path.exists(), "expected sn_trap_runtime.c");
     let tc = C11Toolchain::detect();
-    let shim_obj = out_dir.join("sn_trap_runtime.o");
-    let mut shim_cmd = Command::new(&tc.bin);
-    if tc.is_msvc {
-        shim_cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-", "/c"]);
-        shim_cmd.arg(&shim_path);
-        shim_cmd.arg(format!("/Fo:{}", shim_obj.display()));
-    } else {
-        shim_cmd.args([
-            "-std=c11",
-            "-pedantic-errors",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-c",
-        ]);
-        shim_cmd.arg(&shim_path);
-        shim_cmd.arg("-o").arg(&shim_obj);
-    }
+    let shim_obj = out_dir.join(format!("sn_trap_runtime.{}", tc.obj_ext()));
+    let shim_opts = srx_sn::cc_driver::CompileOpts {
+        compile_only: true,
+        ..srx_sn::cc_driver::CompileOpts::default()
+    };
+    let mut shim_cmd =
+        tc.inner
+            .build_command(&[], &[shim_path.as_path()], &shim_obj, &shim_opts)?;
     let sc = shim_cmd.output().map_err(|e| e.to_string())?;
     assert!(
         sc.status.success(),
@@ -8491,33 +8297,13 @@ pub fn rem_i(a: I64, b: I64) -> I64 ! {} { a % b }
     )
     .map_err(|e| e.to_string())?;
     let hook_bin = out_dir.join(format!("hook_driver{}", std::env::consts::EXE_SUFFIX));
-    let mut hcmd = Command::new(&tc.bin);
-    if tc.is_msvc {
-        hcmd.args([
-            "/nologo",
-            "/std:c11",
-            "/W4",
-            "/WX",
-            "/permissive-",
-            "/fp:strict",
-        ]);
-        hcmd.arg(format!("/I{}", abi_dir.display()));
-        hcmd.arg(out_dir.join("pd_plat.c"));
-        hcmd.arg(&driver);
-        hcmd.arg(format!("/Fe:{}", hook_bin.display()));
-    } else {
-        hcmd.args([
-            "-std=c11",
-            "-pedantic-errors",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-        ]);
-        hcmd.arg("-I").arg(&abi_dir);
-        hcmd.arg(out_dir.join("pd_plat.c"));
-        hcmd.arg(&driver);
-        hcmd.arg("-o").arg(&hook_bin);
-    }
+    let pd_plat_c = out_dir.join("pd_plat.c");
+    let mut hcmd = tc.inner.build_command(
+        &[abi_dir.as_path()],
+        &[pd_plat_c.as_path(), driver.as_path()],
+        &hook_bin,
+        &srx_sn::cc_driver::CompileOpts::default(),
+    )?;
     let hc = hcmd.output().map_err(|e| e.to_string())?;
     assert!(
         hc.status.success(),
@@ -8710,33 +8496,21 @@ fn phase_d_rp2350_trap_shim_host_mock_compile_and_exec() -> Result<(), String> {
     let tc = C11Toolchain::detect();
 
     // 1. Standalone freestanding-style object compile (without SN_TRAP_HOST_MOCK).
-    let standalone_obj = dir.join("sn_trap_rp2350.o");
-    let mut c1 = Command::new(&tc.bin);
-    c1.current_dir(&dir);
-    if tc.is_msvc {
-        c1.args([
-            "/nologo",
-            "/std:c11",
-            "/experimental:c11atomics",
-            "/W4",
-            "/WX",
-            "/permissive-",
-            "/c",
-        ]);
-        c1.arg(&shim_c);
-        c1.arg(format!("/Fo:{}", standalone_obj.display()));
+    let standalone_obj = dir.join(format!("sn_trap_rp2350.{}", tc.obj_ext()));
+    let shim_extra: &[&str] = if tc.inner.driver == srx_sn::cc_driver::CcDriver::MsvcCl {
+        &["/experimental:c11atomics"]
     } else {
-        c1.args([
-            "-std=c11",
-            "-pedantic-errors",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-c",
-        ]);
-        c1.arg(&shim_c);
-        c1.arg("-o").arg(&standalone_obj);
-    }
+        &[]
+    };
+    let c1_opts = srx_sn::cc_driver::CompileOpts {
+        compile_only: true,
+        extra_flags: shim_extra,
+        ..srx_sn::cc_driver::CompileOpts::default()
+    };
+    let mut c1 = tc
+        .inner
+        .build_command(&[], &[shim_c.as_path()], &standalone_obj, &c1_opts)?;
+    c1.current_dir(&dir);
     let r1 = c1.output().map_err(|e| e.to_string())?;
     assert!(
         r1.status.success(),
@@ -8768,34 +8542,15 @@ fn phase_d_rp2350_trap_shim_host_mock_compile_and_exec() -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     let bin = dir.join(format!("shim_test{}", std::env::consts::EXE_SUFFIX));
-    let mut c2 = Command::new(&tc.bin);
+    let c2_opts = srx_sn::cc_driver::CompileOpts {
+        extra_flags: shim_extra,
+        defines: &["SN_TRAP_HOST_MOCK=1"],
+        ..srx_sn::cc_driver::CompileOpts::default()
+    };
+    let mut c2 =
+        tc.inner
+            .build_command(&[], &[shim_c.as_path(), driver.as_path()], &bin, &c2_opts)?;
     c2.current_dir(&dir);
-    if tc.is_msvc {
-        c2.args([
-            "/nologo",
-            "/std:c11",
-            "/experimental:c11atomics",
-            "/W4",
-            "/WX",
-            "/permissive-",
-            "/DSN_TRAP_HOST_MOCK=1",
-        ]);
-        c2.arg(&shim_c);
-        c2.arg(&driver);
-        c2.arg(format!("/Fe:{}", bin.display()));
-    } else {
-        c2.args([
-            "-std=c11",
-            "-pedantic-errors",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-DSN_TRAP_HOST_MOCK=1",
-        ]);
-        c2.arg(&shim_c);
-        c2.arg(&driver);
-        c2.arg("-o").arg(&bin);
-    }
     let r2 = c2.output().map_err(|e| e.to_string())?;
     assert!(
         r2.status.success(),
@@ -10144,5 +9899,150 @@ fn rfc_p1_manifest_dups_containment_and_cap_ceilings() -> Result<(), String> {
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&outside);
     let _ = fs::remove_dir_all(&strict_ws);
+    Ok(())
+}
+
+#[test]
+fn cuj1_c11_and_c23_keyword_collision_emits_and_compiles() -> Result<(), String> {
+    let src = "\
+struct KwStruct {
+    bool: U32,
+    nullptr: U32,
+    constexpr: U32,
+    typeof: U32,
+    typeof_unqual: U32,
+    alignas: U32,
+    alignof: U32,
+    static_assert: U32,
+    thread_local: U32,
+}
+
+enum KwEnum {
+    typeof_unqual(U32),
+    constexpr(U32),
+    Empty,
+}
+
+pub fn run_kw(x: U32) -> U32 ! {} {
+    let bool: U32 = x + 1
+    let nullptr: U32 = bool + 2
+    let constexpr: U32 = nullptr + 3
+    let typeof: U32 = constexpr + 4
+    let typeof_unqual: U32 = typeof + 5
+    let alignas: U32 = typeof_unqual + 6
+    let alignof: U32 = alignas + 7
+    let static_assert: U32 = alignof + 8
+    let thread_local: U32 = static_assert + 9
+    let s = KwStruct {
+        bool: bool,
+        nullptr: nullptr,
+        constexpr: constexpr,
+        typeof: typeof,
+        typeof_unqual: typeof_unqual,
+        alignas: alignas,
+        alignof: alignof,
+        static_assert: static_assert,
+        thread_local: thread_local,
+    }
+    let e = KwEnum::typeof_unqual(s.typeof_unqual)
+    let v = match e {
+        KwEnum::typeof_unqual(n) => n,
+        KwEnum::constexpr(n) => n,
+        KwEnum::Empty => 0,
+    }
+    v + s.bool + s.nullptr + s.constexpr + s.typeof + s.alignas + s.alignof + s.static_assert + s.thread_local
+}
+";
+    let module = check_source("kw_cuj1.sn", src).map_err(|e| format!("check: {e:?}"))?;
+    let artifacts =
+        srx_sn::c11::emit_c11(&module, "kw_cuj1").map_err(|e| format!("emit_c11: {e:?}"))?;
+    let dir = temp_dir("cuj1-kw");
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&artifacts, &out_dir, &abi_dir, "kw_cuj1")?;
+    let drv = out_dir.join("driver.c");
+    fs::write(
+        &drv,
+        "#include \"kw_cuj1.h\"\nint main(void) { return sn_run_kw(0u) > 0u ? 0 : 1; }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let base_tc = C11Toolchain::detect().inner;
+    let c_file = out_dir.join("kw_cuj1.c");
+
+    // Always verify under C11.
+    let tc11 = srx_sn::cc_driver::CcToolchain::from_parts(
+        base_tc.bin.clone(),
+        srx_sn::cc_driver::CStd::C11,
+    )?;
+    let bin11 = out_dir.join(format!("kw11{}", tc11.exe_suffix()));
+    let out11 = tc11
+        .build_command(
+            &[abi_dir.as_path()],
+            &[c_file.as_path(), drv.as_path()],
+            &bin11,
+            &srx_sn::cc_driver::CompileOpts::default(),
+        )?
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        out11.status.success(),
+        "C11 kw compile failed:\n{}",
+        String::from_utf8_lossy(&out11.stderr)
+    );
+    assert!(
+        Command::new(&bin11)
+            .output()
+            .map_err(|e| e.to_string())?
+            .status
+            .success()
+    );
+
+    // Verify under C23 when host compiler is not native MSVC cl.exe and accepts -std=c23.
+    if base_tc.driver != srx_sn::cc_driver::CcDriver::MsvcCl {
+        let probe_c = out_dir.join("probe23.c");
+        let probe_o = out_dir.join(format!("probe23.{}", base_tc.obj_ext()));
+        fs::write(&probe_c, "int sn_c23_probe(void) { return 0; }\n").map_err(|e| e.to_string())?;
+        let tc23 = srx_sn::cc_driver::CcToolchain::from_parts(
+            base_tc.bin.clone(),
+            srx_sn::cc_driver::CStd::C23,
+        )?;
+        let probe_ok = tc23
+            .build_command(
+                &[],
+                &[probe_c.as_path()],
+                &probe_o,
+                &srx_sn::cc_driver::CompileOpts {
+                    compile_only: true,
+                    ..srx_sn::cc_driver::CompileOpts::default()
+                },
+            )?
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if probe_ok {
+            let bin23 = out_dir.join(format!("kw23{}", tc23.exe_suffix()));
+            let out23 = tc23
+                .build_command(
+                    &[abi_dir.as_path()],
+                    &[c_file.as_path(), drv.as_path()],
+                    &bin23,
+                    &srx_sn::cc_driver::CompileOpts::default(),
+                )?
+                .output()
+                .map_err(|e| e.to_string())?;
+            assert!(
+                out23.status.success(),
+                "C23 kw compile failed:\n{}",
+                String::from_utf8_lossy(&out23.stderr)
+            );
+            assert!(
+                Command::new(&bin23)
+                    .output()
+                    .map_err(|e| e.to_string())?
+                    .status
+                    .success()
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

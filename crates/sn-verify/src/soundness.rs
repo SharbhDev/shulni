@@ -238,31 +238,25 @@ impl Drop for TempDir {
     }
 }
 
-fn detect_cc() -> Option<String> {
-    for cc in ["cc", "clang", "gcc"] {
-        if Command::new(cc)
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
-        {
-            return Some(cc.to_owned());
-        }
-    }
-    None
+fn detect_cc() -> Option<srx_sn::cc_driver::CcToolchain> {
+    srx_sn::cc_driver::CcToolchain::detect().ok().flatten()
 }
 
-fn cc_supports_ubsan(cc: &str, tmp: &Path) -> bool {
+fn cc_supports_ubsan(tc: &srx_sn::cc_driver::CcToolchain, tmp: &Path) -> bool {
+    if tc.driver == srx_sn::cc_driver::CcDriver::MsvcCl {
+        return false;
+    }
     let probe_c = tmp.join("ub_probe.c");
-    let probe_bin = tmp.join(format!("ub_probe{}", std::env::consts::EXE_SUFFIX));
+    let probe_bin = tmp.join(format!("ub_probe{}", tc.exe_suffix()));
     if fs::write(&probe_c, "int main(void){return 0;}\n").is_err() {
         return false;
     }
-    Command::new(cc)
-        .args(["-std=c11", "-fsanitize=undefined"])
-        .arg(&probe_c)
-        .arg("-o")
-        .arg(&probe_bin)
-        .output()
+    let opts = srx_sn::cc_driver::CompileOpts {
+        san: srx_sn::cc_driver::SanMode::Ubsan,
+        ..srx_sn::cc_driver::CompileOpts::default()
+    };
+    tc.build_command(&[], &[&probe_c], &probe_bin, &opts)
+        .and_then(|mut c| c.output().map_err(|e| e.to_string()))
         .is_ok_and(|o| o.status.success())
 }
 
@@ -1382,23 +1376,21 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
 
             let bin_path = tmp
                 .path
-                .join(format!("soundness_bin{}", std::env::consts::EXE_SUFFIX));
-            let mut cmd = Command::new(compiler);
-            cmd.args([
-                "-std=c11",
-                "-pedantic-errors",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-            ]);
-            if ubsan_enabled {
-                cmd.arg("-fsanitize=undefined");
-            }
-            cmd.arg("-I").arg(&tmp.path).arg(&c_path).arg(&drv_path);
+                .join(format!("soundness_bin{}", compiler.exe_suffix()));
+            let mut sources: Vec<&Path> = vec![c_path.as_path(), drv_path.as_path()];
             if let Some(ref sp) = shim_path {
-                cmd.arg(sp);
+                sources.push(sp.as_path());
             }
-            cmd.arg("-o").arg(&bin_path);
+            let opts = srx_sn::cc_driver::CompileOpts {
+                san: if ubsan_enabled {
+                    srx_sn::cc_driver::SanMode::Ubsan
+                } else {
+                    srx_sn::cc_driver::SanMode::None
+                },
+                ..srx_sn::cc_driver::CompileOpts::default()
+            };
+            let mut cmd =
+                compiler.build_command(&[tmp.path.as_path()], &sources, &bin_path, &opts)?;
             let compile = cmd
                 .output()
                 .map_err(|e| format!("batch {batch_idx} cc spawn failed: {e}"))?;

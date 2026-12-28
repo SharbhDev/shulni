@@ -156,19 +156,23 @@ impl Drop for TempDir {
     }
 }
 
-fn find_c11_cc() -> (String, bool) {
-    if let Ok(cc) = std::env::var("SRX_SN_CC") {
-        let t = cc.trim();
-        if !t.is_empty() {
-            let msvc = t.to_ascii_lowercase().ends_with("cl.exe") || t == "cl";
-            return (t.to_owned(), msvc);
-        }
-    }
-    if cfg!(windows) {
-        ("cl.exe".to_owned(), true)
-    } else {
-        ("cc".to_owned(), false)
-    }
+fn find_c11_cc() -> srx_sn::cc_driver::CcToolchain {
+    srx_sn::cc_driver::CcToolchain::detect()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| srx_sn::cc_driver::CcToolchain {
+            bin: if cfg!(windows) {
+                "cl.exe".to_owned()
+            } else {
+                "cc".to_owned()
+            },
+            driver: if cfg!(windows) {
+                srx_sn::cc_driver::CcDriver::MsvcCl
+            } else {
+                srx_sn::cc_driver::CcDriver::GnuClang
+            },
+            c_std: srx_sn::cc_driver::CStd::C11,
+        })
 }
 
 fn has_node() -> bool {
@@ -189,44 +193,21 @@ fn compile_c11(
     bin_name: &str,
     ubsan: bool,
 ) -> Result<PathBuf, String> {
-    let (cc, is_msvc) = find_c11_cc();
-    let bin = dir.join(format!("{bin_name}{}", std::env::consts::EXE_SUFFIX));
-    let mut cmd = Command::new(&cc);
+    let tc = find_c11_cc();
+    let bin = dir.join(format!("{bin_name}{}", tc.exe_suffix()));
+    let opts = srx_sn::cc_driver::CompileOpts {
+        san: if ubsan && tc.driver != srx_sn::cc_driver::CcDriver::MsvcCl {
+            srx_sn::cc_driver::SanMode::Ubsan
+        } else {
+            srx_sn::cc_driver::SanMode::None
+        },
+        ..srx_sn::cc_driver::CompileOpts::default()
+    };
+    let mut cmd = tc.build_command(&[include_dir], sources, &bin, &opts)?;
     cmd.current_dir(dir);
-    if is_msvc {
-        cmd.args([
-            "/nologo",
-            "/std:c11",
-            "/W4",
-            "/WX",
-            "/permissive-",
-            "/D_CRT_SECURE_NO_WARNINGS",
-        ]);
-        cmd.arg(format!("/I{}", include_dir.display()));
-        for s in sources {
-            cmd.arg(s);
-        }
-        cmd.arg(format!("/Fe:{}", bin.display()));
-    } else {
-        cmd.args([
-            "-std=c11",
-            "-pedantic-errors",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-        ]);
-        if ubsan {
-            cmd.arg("-fsanitize=undefined");
-        }
-        cmd.arg("-I").arg(include_dir);
-        for s in sources {
-            cmd.arg(s);
-        }
-        cmd.arg("-o").arg(&bin);
-    }
     let build = cmd
         .output()
-        .map_err(|e| format!("failed spawning C11 compiler '{cc}': {e}"))?;
+        .map_err(|e| format!("failed spawning C compiler '{}': {e}", tc.bin))?;
     if !build.status.success() {
         return Err(format!(
             "C11 compile failed:\n{}\n{}",

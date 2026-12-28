@@ -421,13 +421,18 @@ fn is_valid_ascii_ident(s: &str) -> bool {
 fn is_reserved_codegen_ident(s: &str) -> bool {
     matches!(
         s,
-        "as" | "async"
+        "alignas"
+            | "alignof"
+            | "as"
+            | "async"
             | "auto"
             | "await"
+            | "bool"
             | "break"
             | "case"
             | "char"
             | "const"
+            | "constexpr"
             | "continue"
             | "crate"
             | "default"
@@ -454,6 +459,7 @@ fn is_reserved_codegen_ident(s: &str) -> bool {
             | "mod"
             | "move"
             | "mut"
+            | "nullptr"
             | "pub"
             | "ref"
             | "register"
@@ -465,13 +471,17 @@ fn is_reserved_codegen_ident(s: &str) -> bool {
             | "signed"
             | "sizeof"
             | "static"
+            | "static_assert"
             | "struct"
             | "super"
             | "switch"
+            | "thread_local"
             | "trait"
             | "true"
             | "type"
             | "typedef"
+            | "typeof"
+            | "typeof_unqual"
             | "union"
             | "unsafe"
             | "unsigned"
@@ -480,6 +490,20 @@ fn is_reserved_codegen_ident(s: &str) -> bool {
             | "volatile"
             | "where"
             | "while"
+            | "_Alignas"
+            | "_Alignof"
+            | "_Atomic"
+            | "_BitInt"
+            | "_Bool"
+            | "_Complex"
+            | "_Decimal32"
+            | "_Decimal64"
+            | "_Decimal128"
+            | "_Generic"
+            | "_Imaginary"
+            | "_Noreturn"
+            | "_Static_assert"
+            | "_Thread_local"
     )
 }
 
@@ -549,7 +573,7 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
             ));
         } else if is_reserved_codegen_ident(s.name) {
             errs.push(format!(
-                "Struct '{}' in seam '{}' uses a reserved C11/Rust keyword.",
+                "Struct '{}' in seam '{}' uses a reserved C11/C23/Rust keyword.",
                 s.name, spec.seam_name
             ));
         }
@@ -581,7 +605,7 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
                 ));
             } else if is_reserved_codegen_ident(f.name) {
                 errs.push(format!(
-                    "Field '{}.{}' in seam '{}' uses a reserved C11/Rust keyword.",
+                    "Field '{}.{}' in seam '{}' uses a reserved C11/C23/Rust keyword.",
                     s.name, f.name, spec.seam_name
                 ));
             }
@@ -611,7 +635,7 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
             ));
         } else if is_reserved_codegen_ident(op.name) {
             errs.push(format!(
-                "Operation '{}' in seam '{}' uses a reserved C11/Rust keyword.",
+                "Operation '{}' in seam '{}' uses a reserved C11/C23/Rust keyword.",
                 op.name, spec.seam_name
             ));
         }
@@ -666,7 +690,7 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
                 ));
             } else if is_reserved_codegen_ident(p.name) {
                 errs.push(format!(
-                    "Parameter '{}.{}' in seam '{}' uses a reserved C11/Rust keyword.",
+                    "Parameter '{}.{}' in seam '{}' uses a reserved C11/C23/Rust keyword.",
                     op.name, p.name, spec.seam_name
                 ));
             }
@@ -1464,5 +1488,65 @@ mod tests {
         assert!(errs.iter().any(|e| e.contains("Return type 'u32 extra'")));
 
         assert_eq!(align_up(usize::MAX, 8), usize::MAX);
+    }
+
+    #[test]
+    fn validate_seam_spec_rejects_c23_keywords() {
+        let bad = BridgeSeamSpec {
+            kind: BridgeCrate::Ropey,
+            seam_name: "c23kw",
+            handle_type: "Handle",
+            prohibited_note: "no secrets",
+            structs: vec![PodStructSpec {
+                name: "nullptr",
+                fields: vec![PodField {
+                    name: "constexpr",
+                    ty: PodTy::U32,
+                }],
+            }],
+            ops: vec![BridgeOpSpec {
+                name: "typeof_unqual",
+                params: vec![
+                    BridgeParam {
+                        name: "bool",
+                        sn_ty: "U32",
+                        c_ty: "uint32_t",
+                        rust_ty: "u32",
+                    },
+                    BridgeParam {
+                        name: "thread_local",
+                        sn_ty: "U32",
+                        c_ty: "uint32_t",
+                        rust_ty: "u32",
+                    },
+                    BridgeParam {
+                        name: "_BitInt",
+                        sn_ty: "U32",
+                        c_ty: "uint32_t",
+                        rust_ty: "u32",
+                    },
+                ],
+                ret_sn: "U32",
+                ret_c: "uint32_t",
+                ret_rust: "u32",
+                effects: vec![],
+                is_batched: true,
+            }],
+        };
+        let errs = validate_seam_spec(&bad).err().unwrap_or_default();
+        for needle in [
+            "Struct 'nullptr'",
+            "Field 'nullptr.constexpr'",
+            "Operation 'typeof_unqual'",
+            "Parameter 'typeof_unqual.bool'",
+            "Parameter 'typeof_unqual.thread_local'",
+            "Parameter 'typeof_unqual._BitInt'",
+        ] {
+            assert!(
+                errs.iter()
+                    .any(|e| e.contains(needle) && e.contains("C11/C23/Rust keyword")),
+                "missing C23 keyword error for {needle}: {errs:?}"
+            );
+        }
     }
 }

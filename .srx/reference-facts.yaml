@@ -42,6 +42,7 @@ diag: C11_CONTRACT_TRAP_MCU|c11|capability_change|false|shipped|Trapping contrac
 diag: C11_FLOAT_COND|c11|mechanical|true|shipped|Condition expression uses a float type in C11 emit.
 diag: C11_FLOAT_OP|c11|mechanical|true|shipped|Operator does not accept a float operand in C11 emit.
 diag: C11_FLOAT_TO_INT|c11|mechanical|true|shipped|Implicit float-to-integer conversion is forbidden in C11 emit.
+diag: C11_IDENT_KEYWORD|c11|mechanical|true|shipped|Public ABI identifier uses a reserved ISO C11/C23 keyword.
 diag: C11_NO_CRYPTO|c11|pqc_unsafe|false|shipped|Legacy or unsafe crypto primitive is forbidden in C11 emit.
 diag: C11_TAG_COLLISION|c11|mechanical|true|shipped|Module or function 24-bit trap tag collided in C11 emit.
 diag: C11_TRAP_SITE_LIMIT|c11|split_required|false|shipped|Function exceeds the maximum C11 trap-site table limit.
