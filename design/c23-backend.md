@@ -15,7 +15,7 @@ This design defines how **Shulni (`sn` / `.sn`)** adopts ISO C23 (`ISO/IEC 9899:
 
 The design uses a **polyglot `C11 ∩ C23 ∩ C++23` boundary**:
 
-* **Public `abi/*.h` headers (`19` tracked files) and Stage 1 `.c` units:** Compile cleanly under `-std=c11`, `-std=c23`, `-std=c++23`, and MSVC `/TP /std:c++23preview` at `SRX_ABI_VERSION 1u`. They emit `SRX_STATIC_ASSERT`, `SRX_ZERO_INIT`, `SRX_SLICE_LIT`, `SRX_SLICE_T_DEFINED`, and `extern "C"` linkage guards.
+* **Public `abi/*.h` headers (`19` tracked files) and Stage 1 `.c` units:** Compile cleanly under `-std=c11`, `-std=c23`, `-std=c++23`, and MSVC `/std:c++23` at `SRX_ABI_VERSION 1u`. They emit `SRX_STATIC_ASSERT`, `SRX_ZERO_INIT`, `SRX_SLICE_LIT`, `SRX_SLICE_T_DEFINED`, and `extern "C"` linkage guards.
 * **Stage 2 freestanding emitter (`wave4/selfhost/src/emit.sn`):** Stays inside `C11 ∩ C23` while `OUT_CAP = 16384`. Stage 1 output (`stage2_core.c`) compiles cleanly under C++23.
 * **Private emitted `.c` translation units (TUs):** Compile under `-std=c11`, `-std=c23`, and `-std=c++23` in **Phase 0**. After `v0.4.0` `G8` and `SN-DEF-007` close, **Phase 1** enables probed private-TU C23 extensions (`#embed` and `<stdckdint.h>`) only when benchmarks show `>= 2%` gain.
 * **Out-of-band FTLC:** The Faster Than Light Compiler (FTLC, a C23/C++23 compiler by Rysana, Inc.) stays out of `.srx/c11-toolchains.yaml`. Out-of-band benchmarking runs via `cargo xtask bench c11-devloop` across C11, C23, and C++23 lanes ([rfc-ftlc-lessons.md](./rfc-ftlc-lessons.md)).

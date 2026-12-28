@@ -346,7 +346,6 @@ impl CcToolchain {
                 cmd.arg("/nologo");
                 if self.c_std == CStd::Cpp23 {
                     cmd.args([
-                        "/TP",
                         "/clang:-std=c++23",
                         "/clang:-pedantic-errors",
                         "/clang:-fno-exceptions",
@@ -409,6 +408,9 @@ impl CcToolchain {
                     cmd.arg(format!("/Fe:{}", output.display()));
                 }
                 for src in sources {
+                    if self.c_std == CStd::Cpp23 && !is_link_input(src) {
+                        cmd.arg("/Tp");
+                    }
                     cmd.arg(src);
                 }
             }
@@ -419,8 +421,7 @@ impl CcToolchain {
                 if self.c_std == CStd::Cpp23 {
                     cmd.args([
                         "/nologo",
-                        "/TP",
-                        "/std:c++23preview",
+                        "/std:c++23",
                         "/EHs-c-",
                         "/GR-",
                         "/W4",
@@ -474,6 +475,9 @@ impl CcToolchain {
                     cmd.arg(format!("/Fe:{}", output.display()));
                 }
                 for src in sources {
+                    if self.c_std == CStd::Cpp23 && !is_link_input(src) {
+                        cmd.arg("/Tp");
+                    }
                     cmd.arg(src);
                 }
             }
@@ -603,6 +607,48 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn cpp23_msvc_and_clang_cl_use_per_source_tp_and_std_cpp23() -> Result<(), String> {
+        let inc = Path::new("abi");
+        let src = Path::new("mod.c");
+        let obj = Path::new("helper.obj");
+        let out = Path::new("mod.exe");
+
+        let ccl = CcToolchain::from_parts("clang-cl.exe", CStd::Cpp23)?;
+        let ccl_args: Vec<_> = ccl
+            .build_command(&[inc], &[src, obj], out, &CompileOpts::default())?
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(!ccl_args.contains(&"/TP".to_owned()));
+        assert_eq!(ccl_args.iter().filter(|a| *a == "/Tp").count(), 1);
+        let ccl_tp = ccl_args
+            .iter()
+            .position(|a| a == "/Tp")
+            .ok_or_else(|| "missing /Tp for clang-cl".to_owned())?;
+        assert_eq!(ccl_args.get(ccl_tp + 1).map(String::as_str), Some("mod.c"));
+
+        let msvc = CcToolchain::from_parts("cl.exe", CStd::Cpp23)?;
+        let msvc_args: Vec<_> = msvc
+            .build_command(&[inc], &[src, obj], out, &CompileOpts::default())?
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(!msvc_args.contains(&"/TP".to_owned()));
+        assert_eq!(msvc_args.iter().filter(|a| *a == "/Tp").count(), 1);
+        let msvc_tp = msvc_args
+            .iter()
+            .position(|a| a == "/Tp")
+            .ok_or_else(|| "missing /Tp for msvc".to_owned())?;
+        assert_eq!(
+            msvc_args.get(msvc_tp + 1).map(String::as_str),
+            Some("mod.c")
+        );
+        assert!(msvc_args.contains(&"/std:c++23".to_owned()));
+        assert!(!msvc_args.contains(&"/std:c++23preview".to_owned()));
         Ok(())
     }
 }

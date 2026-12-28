@@ -396,7 +396,6 @@ pub fn build_local_cc_cmd(
             cmd.arg("/nologo");
             if is_cpp23 {
                 cmd.args([
-                    "/TP",
                     "/clang:-std=c++23",
                     "/clang:-pedantic-errors",
                     "/clang:-fno-exceptions",
@@ -413,12 +412,18 @@ pub fn build_local_cc_cmd(
                 cmd.arg("/c");
                 cmd.arg(format!("/I{}", include_dir.display()));
                 for s in sources {
+                    if is_cpp23 && !is_link_input(s) {
+                        cmd.arg("/Tp");
+                    }
                     cmd.arg(s);
                 }
                 cmd.arg(format!("/Fo:{}", out.display()));
             } else {
                 cmd.arg(format!("/I{}", include_dir.display()));
                 for s in sources {
+                    if is_cpp23 && !is_link_input(s) {
+                        cmd.arg("/Tp");
+                    }
                     cmd.arg(s);
                 }
                 cmd.arg(format!("/Fe:{}", out.display()));
@@ -428,8 +433,7 @@ pub fn build_local_cc_cmd(
             if is_cpp23 {
                 cmd.args([
                     "/nologo",
-                    "/TP",
-                    "/std:c++23preview",
+                    "/std:c++23",
                     "/EHs-c-",
                     "/GR-",
                     "/W4",
@@ -444,12 +448,18 @@ pub fn build_local_cc_cmd(
                 cmd.arg("/c");
                 cmd.arg(format!("/I{}", include_dir.display()));
                 for s in sources {
+                    if is_cpp23 && !is_link_input(s) {
+                        cmd.arg("/Tp");
+                    }
                     cmd.arg(s);
                 }
                 cmd.arg(format!("/Fo:{}", out.display()));
             } else {
                 cmd.arg(format!("/I{}", include_dir.display()));
                 for s in sources {
+                    if is_cpp23 && !is_link_input(s) {
+                        cmd.arg("/Tp");
+                    }
                     cmd.arg(s);
                 }
                 cmd.arg(format!("/Fe:{}", out.display()));

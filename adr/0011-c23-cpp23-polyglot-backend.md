@@ -39,8 +39,8 @@ Public ABI keyword rejection also omitted 50 ISO C++23 keywords and alternative 
 
 4. **Add `CStd::Cpp23` (`SRX_SN_C_STD=c++23|cpp23`) to all compiler driver helpers:**
    * On `GnuClang`, pass `-std=c++23 -fno-exceptions -fno-rtti` and wrap non-link inputs with `-x c++` (resetting with `-x none` only before link inputs).
-   * On `ClangCl`, pass `/TP /clang:-std=c++23 /clang:-pedantic-errors /clang:-fno-exceptions /clang:-fno-rtti`.
-   * On native MSVC `cl.exe`, pass `/TP /std:c++23preview /EHs-c- /GR- /D_HAS_EXCEPTIONS=0` and skip `/experimental:c11atomics`.
+   * On `ClangCl`, pass `/Tp` per non-link input with `/clang:-std=c++23 /clang:-pedantic-errors /clang:-fno-exceptions /clang:-fno-rtti`.
+   * On native MSVC `cl.exe`, pass `/Tp` per non-link input with `/std:c++23 /EHs-c- /GR- /D_HAS_EXCEPTIONS=0` and skip `/experimental:c11atomics`.
    * Preserve native MSVC `/std:c11` for `G8` 3-CC DDC and keep rejecting `SRX_SN_C_STD=c23` on `MsvcCl`.
 
 5. **Extend `c11-devloop` and non-blocking CI:**
@@ -50,7 +50,7 @@ Public ABI keyword rejection also omitted 50 ISO C++23 keywords and alternative 
 
 ## Consequences
 
-* **Positive:** Emitted `abi/*.h` headers and `.c`/`.cc` TUs compile cleanly under `-std=c11`, `-std=c23`, `-std=c++23`, and MSVC `/std:c++23preview` with zero ABI break.
+* **Positive:** Emitted `abi/*.h` headers and `.c`/`.cc` TUs compile cleanly under `-std=c11`, `-std=c23`, `-std=c++23`, and MSVC `/std:c++23` with zero ABI break.
   Host C++23 drivers link directly with unmangled C ABI symbols.
 * **Trade-off:** Public ABI names cannot match ISO C11, C23, or C++23 keywords.
   Stage 2 `emit.sn` output waits on `OUT_CAP` expansion under `SN-DEF-008`.

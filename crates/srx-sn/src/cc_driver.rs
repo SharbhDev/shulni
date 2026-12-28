@@ -407,7 +407,6 @@ impl CcToolchain {
                 cmd.arg("/nologo");
                 if self.c_std == CStd::Cpp23 {
                     cmd.args([
-                        "/TP",
                         "/clang:-std=c++23",
                         "/clang:-pedantic-errors",
                         "/clang:-fno-exceptions",
@@ -470,6 +469,9 @@ impl CcToolchain {
                     cmd.arg(format!("/Fe:{}", output.display()));
                 }
                 for src in sources {
+                    if self.c_std == CStd::Cpp23 && !is_link_input(src) {
+                        cmd.arg("/Tp");
+                    }
                     cmd.arg(src);
                 }
             }
@@ -477,8 +479,7 @@ impl CcToolchain {
                 if self.c_std == CStd::Cpp23 {
                     cmd.args([
                         "/nologo",
-                        "/TP",
-                        "/std:c++23preview",
+                        "/std:c++23",
                         "/EHs-c-",
                         "/GR-",
                         "/W4",
@@ -532,6 +533,9 @@ impl CcToolchain {
                     cmd.arg(format!("/Fe:{}", output.display()));
                 }
                 for src in sources {
+                    if self.c_std == CStd::Cpp23 && !is_link_input(src) {
+                        cmd.arg("/Tp");
+                    }
                     cmd.arg(src);
                 }
             }
@@ -600,12 +604,19 @@ mod tests {
         assert_eq!(args_gnu.iter().filter(|a| *a == "-x").count(), 2);
 
         let ccl = CcToolchain::from_parts("clang-cl.exe", CStd::Cpp23)?;
-        let cmd_ccl = ccl.build_command(&[inc], &[src], out, &CompileOpts::default())?;
+        let win_obj = Path::new("helper.obj");
+        let cmd_ccl = ccl.build_command(&[inc], &[src, win_obj], out, &CompileOpts::default())?;
         let args_ccl: Vec<_> = cmd_ccl
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert!(args_ccl.contains(&"/TP".to_owned()));
+        assert!(!args_ccl.contains(&"/TP".to_owned()));
+        assert_eq!(args_ccl.iter().filter(|a| *a == "/Tp").count(), 1);
+        let ccl_tp = args_ccl
+            .iter()
+            .position(|a| a == "/Tp")
+            .ok_or_else(|| "missing /Tp for clang-cl".to_owned())?;
+        assert_eq!(args_ccl.get(ccl_tp + 1).map(String::as_str), Some("mod.c"));
         assert!(args_ccl.contains(&"/clang:-std=c++23".to_owned()));
         assert!(args_ccl.contains(&"/clang:-fno-exceptions".to_owned()));
         assert!(args_ccl.contains(&"/clang:-fno-rtti".to_owned()));
@@ -615,13 +626,23 @@ mod tests {
             extra_flags: &["/experimental:c11atomics"],
             ..CompileOpts::default()
         };
-        let cmd_msvc = msvc.build_command(&[inc], &[src], out, &opts)?;
+        let cmd_msvc = msvc.build_command(&[inc], &[src, win_obj], out, &opts)?;
         let args_msvc: Vec<_> = cmd_msvc
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert!(args_msvc.contains(&"/TP".to_owned()));
-        assert!(args_msvc.contains(&"/std:c++23preview".to_owned()));
+        assert!(!args_msvc.contains(&"/TP".to_owned()));
+        assert_eq!(args_msvc.iter().filter(|a| *a == "/Tp").count(), 1);
+        let msvc_tp = args_msvc
+            .iter()
+            .position(|a| a == "/Tp")
+            .ok_or_else(|| "missing /Tp for msvc".to_owned())?;
+        assert_eq!(
+            args_msvc.get(msvc_tp + 1).map(String::as_str),
+            Some("mod.c")
+        );
+        assert!(args_msvc.contains(&"/std:c++23".to_owned()));
+        assert!(!args_msvc.contains(&"/std:c++23preview".to_owned()));
         assert!(args_msvc.contains(&"/EHs-c-".to_owned()));
         assert!(args_msvc.contains(&"/GR-".to_owned()));
         assert!(args_msvc.contains(&"/D_HAS_EXCEPTIONS=0".to_owned()));

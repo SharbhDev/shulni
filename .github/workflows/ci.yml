@@ -166,7 +166,7 @@ jobs:
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - name: Run MSVC /std:c++23preview conformance
+      - name: Run MSVC /std:c++23 conformance
         env:
           SRX_SN_CC: cl.exe
           SRX_SN_C_STD: c++23
