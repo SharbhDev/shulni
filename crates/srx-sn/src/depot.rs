@@ -22,7 +22,7 @@ fn is_system_root_symlink(path: &Path) -> bool {
     }
 }
 
-fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
+pub(crate) fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         for ancestor in parent.ancestors() {
             if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
@@ -777,7 +777,7 @@ fn parse_strict_u32(raw: &str) -> Option<u32> {
     t.parse::<u32>().ok()
 }
 
-fn has_control_or_invisible(raw: &str) -> bool {
+pub(crate) fn has_control_or_invisible(raw: &str) -> bool {
     raw.chars()
         .any(|c| c.is_control() || is_bidi_or_invisible(c))
 }
@@ -851,7 +851,7 @@ pub fn validate_path_hygiene(rel: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
+pub(crate) fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
     validate_path_hygiene(rel)?;
     for seg in rel.split('/') {
         if seg == "." || seg == ".." {

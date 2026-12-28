@@ -15,10 +15,17 @@ const MAX_MODULE_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_LOCKFILE_BYTES: u64 = 4 * 1024 * 1024;
 
 fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    crate::depot::check_safe_ancestors_nofollow(path)?;
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(format!(
             "path '{}' must be a regular non-symlink file",
+            path.display()
+        ));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "file '{}' exceeds {max_bytes} byte limit",
             path.display()
         ));
     }
@@ -33,6 +40,16 @@ fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     let fmeta = file.metadata().map_err(|e| e.to_string())?;
     if !fmeta.file_type().is_file() {
         return Err(format!("path '{}' is not a regular file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if meta.dev() != fmeta.dev() || meta.ino() != fmeta.ino() {
+            return Err(format!(
+                "file '{}' changed identity while opening",
+                path.display()
+            ));
+        }
     }
     if fmeta.len() > max_bytes {
         return Err(format!(
@@ -249,16 +266,18 @@ fn is_valid_pkg_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+fn is_valid_pkg_version(version: &str) -> bool {
+    let bytes = version.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 128
+        && bytes[0].is_ascii_digit()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+}
+
 fn is_safe_rel_path(raw: &str) -> bool {
-    if raw.is_empty() || raw.starts_with('/') || raw.starts_with('\\') {
-        return false;
-    }
-    for comp in raw.split(['/', '\\']) {
-        if comp == ".." {
-            return false;
-        }
-    }
-    true
+    crate::depot::validate_safe_rel_path(raw).is_ok() && !raw.contains('"')
 }
 
 fn parse_toml_bool(key: &str, val: &str, line_no: usize) -> Result<bool, String> {
@@ -492,17 +511,24 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
         return Err(format!("Invalid package name '{pkg_name}'."));
     }
     let pkg_version = version.ok_or_else(|| "Manifest missing [package].version.".to_owned())?;
-    if pkg_version.is_empty() {
-        return Err("Manifest [package].version cannot be empty.".to_owned());
+    if !is_valid_pkg_version(&pkg_version) {
+        return Err(format!(
+            "Invalid manifest [package].version '{pkg_version}'."
+        ));
     }
     let pkg_entry = entry.unwrap_or_else(|| "src/lib.sn".to_owned());
     if !is_safe_rel_path(&pkg_entry) {
         return Err(format!("Unsafe manifest entry path '{pkg_entry}'."));
     }
     if let Some(ref lic) = license
-        && lic.trim().is_empty()
+        && (lic.trim().is_empty()
+            || crate::depot::has_control_or_invisible(lic)
+            || lic.contains('"')
+            || lic.contains('\\'))
     {
-        return Err("Manifest [package].license cannot be empty.".to_owned());
+        return Err(
+            "Manifest [package].license contains empty or forbidden characters.".to_owned(),
+        );
     }
 
     Ok(PackageManifest {
@@ -2616,25 +2642,55 @@ pub fn fn_handles_for_package(manifest_path: &Path) -> BTreeMap<String, String> 
     map
 }
 
+fn escape_toml_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04X}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Renders a deterministic `SHA-256` `sn.lock` TOML document.
 pub fn render_lockfile(lock: &PackageLock) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "schema_version = {}", lock.schema_version);
-    let _ = writeln!(out, "package_name = \"{}\"", lock.package_name);
-    let _ = writeln!(out, "package_version = \"{}\"", lock.package_version);
-    let _ = writeln!(out, "manifest_sha256 = \"{}\"", lock.manifest_sha256);
+    let _ = writeln!(
+        out,
+        "package_name = \"{}\"",
+        escape_toml_str(&lock.package_name)
+    );
+    let _ = writeln!(
+        out,
+        "package_version = \"{}\"",
+        escape_toml_str(&lock.package_version)
+    );
+    let _ = writeln!(
+        out,
+        "manifest_sha256 = \"{}\"",
+        escape_toml_str(&lock.manifest_sha256)
+    );
     for m in &lock.modules {
         let _ = writeln!(out);
         let _ = writeln!(out, "[[module]]");
-        let _ = writeln!(out, "name = \"{}\"", m.module_path);
-        let _ = writeln!(out, "path = \"{}\"", m.rel_path);
-        let _ = writeln!(out, "sha256 = \"{}\"", m.sha256);
+        let _ = writeln!(out, "name = \"{}\"", escape_toml_str(&m.module_path));
+        let _ = writeln!(out, "path = \"{}\"", escape_toml_str(&m.rel_path));
+        let _ = writeln!(out, "sha256 = \"{}\"", escape_toml_str(&m.sha256));
         let _ = write!(out, "imports = [");
         for (i, imp) in m.imports.iter().enumerate() {
             if i > 0 {
                 let _ = write!(out, ", ");
             }
-            let _ = write!(out, "\"{imp}\"");
+            let _ = write!(out, "\"{}\"", escape_toml_str(imp));
         }
         let _ = writeln!(out, "]");
     }
@@ -2733,5 +2789,113 @@ mod tests {
 
         let dup_lic = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlicense = \"MIT\"\nlicense = \"Apache-2.0\"\n";
         assert!(parse_manifest(dup_lic).is_err());
+    }
+
+    #[test]
+    fn parse_manifest_rejects_toml_injection_control_chars_and_unsafe_entry_paths() {
+        for bad_ver in [
+            "0.1.0\\\"\nmanifest_sha256 = \\\"00\\\"",
+            "0.1.0\u{202E}",
+            "abc",
+            "",
+        ] {
+            let src = format!("[package]\nname = \"demo\"\nversion = \"{bad_ver}\"\n");
+            assert!(
+                parse_manifest(&src).is_err(),
+                "expected version rejection: {bad_ver:?}"
+            );
+        }
+
+        for bad_lic in [
+            "MIT\\\"\nfoo = \\\"bar\\\"",
+            "MIT\\n",
+            "MIT\\\\x",
+            "MIT\u{200B}",
+        ] {
+            let src = format!(
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlicense = \"{bad_lic}\"\n"
+            );
+            assert!(
+                parse_manifest(&src).is_err(),
+                "expected license rejection: {bad_lic:?}"
+            );
+        }
+
+        for bad_entry in [
+            "C:evil.sn",
+            "src//lib.sn",
+            "src/./lib.sn",
+            "src/lib.sn\u{202E}",
+            "src/\\\"lib\\\".sn",
+            "src\\\\lib.sn",
+        ] {
+            let src = format!(
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nentry = \"{bad_entry}\"\n"
+            );
+            assert!(
+                parse_manifest(&src).is_err(),
+                "expected entry rejection: {bad_entry:?}"
+            );
+        }
+
+        let good = "[package]\nname = \"demo\"\nversion = \"0.1.0-alpha.1+build.7\"\nlicense = \"Apache-2.0 WITH LLVM-exception\"\nentry = \"src/lib.sn\"\n";
+        assert!(parse_manifest(good).is_ok());
+    }
+
+    #[test]
+    fn render_lockfile_escapes_quotes_backslashes_and_newlines() {
+        let lock = PackageLock {
+            schema_version: 1,
+            package_name: "demo".to_owned(),
+            package_version: "0.1.0\"\nmanifest_sha256 = \"00\\".to_owned(),
+            manifest_sha256: "ab".repeat(32),
+            modules: vec![LockEntry {
+                module_path: "demo".to_owned(),
+                rel_path: "src\\lib\".sn\ninjected = \"1".to_owned(),
+                sha256: "cd".repeat(32),
+                imports: vec!["a\"b\nc\\d".to_owned()],
+            }],
+        };
+        let rendered = render_lockfile(&lock);
+        assert!(
+            rendered.contains("package_version = \"0.1.0\\\"\\nmanifest_sha256 = \\\"00\\\\\"")
+        );
+        assert!(rendered.contains("path = \"src\\\\lib\\\".sn\\ninjected = \\\"1\""));
+        assert!(rendered.contains("imports = [\"a\\\"b\\nc\\\\d\"]"));
+        assert!(!rendered.lines().any(|line| line.starts_with("injected = ")));
+        assert_eq!(
+            rendered
+                .lines()
+                .filter(|line| line.starts_with("manifest_sha256 = "))
+                .count(),
+            1
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_package_and_lockfile_reject_symlink_ancestor_dirs() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_temp_dir("sym-ancestor");
+        let pkg_dir = dir.join("pkg");
+        let real_src = pkg_dir.join("real_src");
+        let _ = fs::create_dir_all(&real_src);
+        let _ = fs::write(real_src.join("lib.sn"), "pub fn id(x: U64) -> U64 { x }\n");
+        let _ = symlink(&real_src, pkg_dir.join("src"));
+        let _ = fs::write(
+            pkg_dir.join("sn.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+        );
+        assert!(load_package(&pkg_dir.join("sn.toml")).is_err());
+
+        let real_dir = dir.join("real_dir");
+        let link_dir = dir.join("link_dir");
+        let _ = fs::create_dir_all(&real_dir);
+        let _ = fs::write(real_dir.join("sn.lock"), "schema_version = 1\n");
+        let _ = symlink(&real_dir, &link_dir);
+        assert_eq!(lockfile_digest_or_none(&link_dir), "none");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
