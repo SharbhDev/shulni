@@ -1183,3 +1183,60 @@ fn sn_dtn_spool_ring_direct_wire_emitters_roundtrip_and_fail_closed() -> Result<
     );
     Ok(())
 }
+
+#[test]
+fn sn_dtn_evict_expired_negative_clock_and_signed_tombstone_wire_fail_closed()
+-> Result<(), CryptoError> {
+    use sn_sys::{
+        SN_DTN_MAX_HOPS, SN_DTN_TOMBSTONE_WIRE_BYTES, SnDtnDeliveryTombstone, SnDtnSpoolRing,
+        SnDtnSpoolSlot, ed25519_public_key,
+    };
+
+    let seed = [0x31u8; 32];
+    let other_seed = [0x73u8; 32];
+    let vk = ed25519_public_key(&seed);
+    let other_vk = ed25519_public_key(&other_seed);
+    let bundle_id = [0xCDu8; 32];
+    let now = 1_000i64;
+    let mut ring: SnDtnSpoolRing<2> = SnDtnSpoolRing::new();
+    let slot = SnDtnSpoolSlot {
+        bundle_id,
+        payload_len: 128,
+        hop_count: 0,
+        max_hops: SN_DTN_MAX_HOPS,
+        expires_ns: now + 5_000,
+        local_origin: true,
+    };
+    assert_eq!(ring.insert(slot, now), Ok(true));
+    assert_eq!(ring.evict_expired(-1), 0);
+    assert_eq!(ring.len(), 1);
+
+    let tomb = SnDtnDeliveryTombstone::sign(bundle_id, 1_700_000_000_000i64, &seed)?;
+    let mut wire = [0u8; SN_DTN_TOMBSTONE_WIRE_BYTES];
+    assert_eq!(tomb.encode_into(&mut wire), Ok(SN_DTN_TOMBSTONE_WIRE_BYTES));
+
+    // Truncated wire, wrong verifying key, and tampered signature all fail closed.
+    assert_eq!(
+        ring.apply_signed_tombstone_wire(&wire[..SN_DTN_TOMBSTONE_WIRE_BYTES - 1], &vk),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        ring.apply_signed_tombstone_wire(&wire, &other_vk),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut bad_sig = wire;
+    bad_sig[SN_DTN_TOMBSTONE_WIRE_BYTES - 1] ^= 0x01;
+    assert_eq!(
+        ring.apply_signed_tombstone_wire(&bad_sig, &vk),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(ring.len(), 1);
+    assert!(!ring.is_tombstoned(&bundle_id));
+
+    // Valid wire purges queued slot and blocks re-insertion.
+    assert_eq!(ring.apply_signed_tombstone_wire(&wire, &vk), Ok(true));
+    assert!(ring.is_empty());
+    assert!(ring.is_tombstoned(&bundle_id));
+    assert_eq!(ring.insert(slot, now), Ok(false));
+    Ok(())
+}

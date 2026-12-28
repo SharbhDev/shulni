@@ -387,6 +387,9 @@ impl<const CAP: usize> SnDtnSpoolRing<CAP> {
 
     /// Clears expired slots (`expires_ns <= now_ns`) and returns how many were removed.
     pub fn evict_expired(&mut self, now_ns: i64) -> usize {
+        if now_ns < 0 {
+            return 0;
+        }
         let mut removed = 0usize;
         for slot in &mut self.slots {
             if let Some(entry) = *slot
@@ -875,6 +878,16 @@ impl<const CAP: usize> SnDtnSpoolRing<CAP> {
     ) -> Result<bool, CryptoError> {
         tombstone.verify(expected_vk)?;
         Ok(self.mark_tombstoned(tombstone.bundle_id))
+    }
+
+    /// Decodes and verifies a 137-byte `v1` signed tombstone wire frame before purging and recording it.
+    pub fn apply_signed_tombstone_wire(
+        &mut self,
+        raw: &[u8],
+        expected_vk: &[u8; ED25519_PUBLIC_KEY_BYTES],
+    ) -> Result<bool, CryptoError> {
+        let tombstone = SnDtnDeliveryTombstone::decode_from(raw)?;
+        self.apply_signed_tombstone(&tombstone, expected_vk)
     }
 }
 
