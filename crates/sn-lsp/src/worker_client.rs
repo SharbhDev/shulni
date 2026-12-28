@@ -32,6 +32,8 @@ pub const MAX_SUPERVISOR_OVERLAYS: usize = 4096;
 /// Maximum UTF-8 source buffer accepted per overlay (`16 MiB`).
 pub const MAX_SUPERVISOR_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 
+const MAX_WORKER_PATH_BYTES: usize = 4_096;
+
 /// Configuration for [`WorkerSupervisor`].
 #[derive(Clone, Debug)]
 pub struct WorkerClientConfig {
@@ -132,35 +134,27 @@ fn find_workspace_root() -> Option<PathBuf> {
 }
 
 fn has_control_or_invisible(s: &str) -> bool {
-    s.chars().any(|c| {
-        c.is_control()
-            || matches!(
-                c,
-                '\u{00AD}'
-                    | '\u{034F}'
-                    | '\u{061C}'
-                    | '\u{200B}'..='\u{200F}'
-                    | '\u{2028}'..='\u{202E}'
-                    | '\u{2060}'..='\u{2069}'
-                    | '\u{FEFF}'
-                    | '\u{E0000}'..='\u{E007F}'
-            )
-    })
+    s.chars()
+        .any(|c| c.is_control() || crate::scrub::is_disallowed_invisible(c))
 }
 
 fn validate_env_bin(val: &std::ffi::OsStr) -> Result<PathBuf, String> {
     if val.is_empty() {
         return Err("SRX_SN_BIN must not be empty.".to_owned());
     }
-    if let Some(s) = val.to_str()
-        && (s.trim().is_empty() || has_control_or_invisible(s))
-    {
-        return Err("SRX_SN_BIN contains whitespace-only, control, or invisible chars.".to_owned());
+    let Some(s) = val.to_str() else {
+        return Err("SRX_SN_BIN must be valid UTF-8.".to_owned());
+    };
+    if s.len() > MAX_WORKER_PATH_BYTES || s.trim().is_empty() || has_control_or_invisible(s) {
+        return Err(
+            "SRX_SN_BIN exceeds max length or contains whitespace-only, control, or invisible chars."
+                .to_owned(),
+        );
     }
-    let path = PathBuf::from(val);
-    if !fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+    let path = PathBuf::from(s);
+    if !is_regular_file(&path) {
         return Err(format!(
-            "SRX_SN_BIN path '{}' is not an existing file.",
+            "SRX_SN_BIN path '{}' is not an existing regular file.",
             path.display()
         ));
     }
@@ -169,10 +163,24 @@ fn validate_env_bin(val: &std::ffi::OsStr) -> Result<PathBuf, String> {
 
 fn resolve_worker_bin(config: &WorkerClientConfig) -> Result<PathBuf, String> {
     if let Some(ref b) = config.bin {
-        if let Some(s) = b.to_str()
-            && (s.trim().is_empty() || has_control_or_invisible(s))
+        let Some(s) = b.to_str() else {
+            return Err("Worker binary path must be valid UTF-8.".to_owned());
+        };
+        if s.is_empty()
+            || s.len() > MAX_WORKER_PATH_BYTES
+            || s.trim().is_empty()
+            || has_control_or_invisible(s)
         {
-            return Err("Worker binary path contains invalid characters.".to_owned());
+            return Err(
+                "Worker binary path is empty, oversized, or contains invalid characters."
+                    .to_owned(),
+            );
+        }
+        if !is_regular_file(b) {
+            return Err(format!(
+                "Worker binary path '{}' is not an existing regular file.",
+                b.display()
+            ));
         }
         return Ok(b.clone());
     }
@@ -309,8 +317,14 @@ impl WorkerSupervisor {
         let bin = resolve_worker_bin(&self.config)?;
         let mut cmd = Command::new(&bin);
         if self.config.extra_args.is_empty() {
-            if self.config.profile.is_empty() || has_control_or_invisible(&self.config.profile) {
-                return Err("Worker profile is empty or contains invalid characters.".to_owned());
+            if self.config.profile.trim().is_empty()
+                || self.config.profile.len() > MAX_WORKER_PATH_BYTES
+                || has_control_or_invisible(&self.config.profile)
+            {
+                return Err(
+                    "Worker profile is empty, oversized, or contains invalid characters."
+                        .to_owned(),
+                );
             }
             cmd.args([
                 "worker",
@@ -323,15 +337,17 @@ impl WorkerSupervisor {
                 &self.config.timeout_ms.to_string(),
             ]);
             if let Some(ref depot) = self.config.depot_dir {
-                let depot_arg = if let Some(s) = depot.to_str() {
-                    if s.is_empty() || has_control_or_invisible(s) {
-                        return Err("Worker depot path is empty or invalid.".to_owned());
-                    }
-                    if depot.is_relative() && s.starts_with('-') {
-                        Path::new(".").join(depot).into_os_string()
-                    } else {
-                        depot.as_os_str().to_os_string()
-                    }
+                let s = depot
+                    .to_str()
+                    .ok_or_else(|| "Worker depot path must be valid UTF-8.".to_owned())?;
+                if s.trim().is_empty()
+                    || s.len() > MAX_WORKER_PATH_BYTES
+                    || has_control_or_invisible(s)
+                {
+                    return Err("Worker depot path is empty, oversized, or invalid.".to_owned());
+                }
+                let depot_arg = if depot.is_relative() && s.starts_with('-') {
+                    Path::new(".").join(depot).into_os_string()
                 } else {
                     depot.as_os_str().to_os_string()
                 };
@@ -593,5 +609,60 @@ mod tests {
         assert!(validate_env_bin(OsStr::new("   ")).is_err());
         assert!(validate_env_bin(OsStr::new("bad\u{202E}bin")).is_err());
         assert!(validate_env_bin(OsStr::new("/nonexistent-srx-sn-worker-check")).is_err());
+    }
+
+    #[test]
+    fn validate_env_bin_and_config_bin_reject_symlinks_fillers_oversized_and_non_utf8()
+    -> Result<(), String> {
+        use std::ffi::OsStr;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = env::temp_dir().join(format!("sn-lsp-worker-bin-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let regular = dir.join("fake_srx_sn");
+        fs::write(&regular, b"stub").map_err(|e| e.to_string())?;
+
+        assert_eq!(validate_env_bin(regular.as_os_str())?, regular);
+        let ok_cfg = WorkerClientConfig {
+            bin: Some(regular.clone()),
+            ..WorkerClientConfig::default()
+        };
+        assert_eq!(resolve_worker_bin(&ok_cfg)?, regular);
+
+        let oversized = "a".repeat(MAX_WORKER_PATH_BYTES + 1);
+        for bad in ["bad\u{3164}bin", "bad\u{180E}bin", oversized.as_str()] {
+            assert!(validate_env_bin(OsStr::new(bad)).is_err());
+            let bad_cfg = WorkerClientConfig {
+                bin: Some(PathBuf::from(bad)),
+                ..WorkerClientConfig::default()
+            };
+            assert!(resolve_worker_bin(&bad_cfg).is_err());
+        }
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt as _;
+            use std::os::unix::fs::symlink;
+
+            let link = dir.join("link_srx_sn");
+            symlink(&regular, &link).map_err(|e| e.to_string())?;
+            assert!(validate_env_bin(link.as_os_str()).is_err());
+            let link_cfg = WorkerClientConfig {
+                bin: Some(link),
+                ..WorkerClientConfig::default()
+            };
+            assert!(resolve_worker_bin(&link_cfg).is_err());
+
+            let non_utf8 = OsString::from_vec(vec![0xFF, 0xFE]);
+            assert!(validate_env_bin(non_utf8.as_os_str()).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

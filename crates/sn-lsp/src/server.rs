@@ -950,7 +950,10 @@ impl LspServer {
                                                     "contents",
                                                     Json::obj([
                                                         ("kind", Json::s("markdown")),
-                                                        ("value", Json::s(val)),
+                                                        (
+                                                            "value",
+                                                            Json::s(sanitize_worker_text(val)),
+                                                        ),
                                                     ]),
                                                 )])
                                             } else {
@@ -2292,12 +2295,19 @@ fn degraded_lsp_diagnostics() -> Json {
     ])])
 }
 
+const MAX_WORKER_DIAGNOSTICS: usize = 512;
+
+fn sanitize_worker_text(raw: &str) -> String {
+    let cleaned = crate::scrub::strip_terminal_escapes(raw);
+    crate::scrub::scrub_secret_text(&cleaned)
+}
+
 fn worker_diags_to_lsp(envelope: &Json) -> Json {
     let Some(arr) = envelope.get("diagnostics").and_then(Json::as_array) else {
         return Json::Array(Vec::new());
     };
-    let mut out = Vec::with_capacity(arr.len());
-    for d in arr {
+    let mut out = Vec::with_capacity(arr.len().min(MAX_WORKER_DIAGNOSTICS));
+    for d in arr.iter().take(MAX_WORKER_DIAGNOSTICS) {
         let code = d.get("code").and_then(Json::as_str).unwrap_or("SN_ERR");
         let sev = match d.get("severity").and_then(Json::as_str) {
             Some("error") => 1,
@@ -2316,7 +2326,7 @@ fn worker_diags_to_lsp(envelope: &Json) -> Json {
             .unwrap_or(1)
             .saturating_sub(1)
             .max(0);
-        let message = d.get("message").and_then(Json::as_str).unwrap_or("");
+        let message = sanitize_worker_text(d.get("message").and_then(Json::as_str).unwrap_or(""));
         let source = if code == "LSP_WORKER_DEGRADED" {
             "srx-sn-worker"
         } else {
@@ -2699,5 +2709,39 @@ mod tests {
             assert!(srv.handle_message(&watched).is_empty());
         }
         assert_eq!(srv.watched_generation, 0);
+    }
+
+    #[test]
+    fn worker_diags_to_lsp_scrubs_secrets_and_escapes_and_caps_count() {
+        let mut diags = Vec::with_capacity(600);
+        diags.push(Json::obj([
+            ("code", Json::s("E001")),
+            ("severity", Json::s("error")),
+            ("line", Json::Number(1)),
+            ("col", Json::Number(1)),
+            (
+                "message",
+                Json::s("err SRX-PQC-\x1b[31mSK1:worker_canary_1 hdr=Bearer worker_jwt_2\u{202E}"),
+            ),
+        ]));
+        for _ in 1..600 {
+            diags.push(Json::obj([
+                ("code", Json::s("E002")),
+                ("severity", Json::s("warning")),
+                ("line", Json::Number(2)),
+                ("col", Json::Number(1)),
+                ("message", Json::s("warn")),
+            ]));
+        }
+        let env = Json::obj([("diagnostics", Json::Array(diags))]);
+        let mapped = super::worker_diags_to_lsp(&env);
+        let arr = mapped.as_array().unwrap_or(&[]);
+        assert_eq!(arr.len(), super::MAX_WORKER_DIAGNOSTICS);
+        let msg = arr[0].get("message").and_then(Json::as_str).unwrap_or("");
+        assert!(msg.contains("[REDACTED:K-INV-12]"));
+        assert!(!msg.contains("worker_canary_1"));
+        assert!(!msg.contains("worker_jwt_2"));
+        assert!(!msg.contains('\x1b'));
+        assert!(!msg.contains('\u{202E}'));
     }
 }
