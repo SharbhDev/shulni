@@ -354,9 +354,6 @@ pub fn slhdsa_shake_192s_verify_internal(
     msg: &[u8],
     sig: &[u8; SLHDSA_SHAKE_192S_SIG_BYTES],
 ) -> Result<(), CryptoError> {
-    if is_all_zero(pk) || is_all_zero(sig) {
-        return Err(CryptoError::VerificationFailed);
-    }
     let pk_seed: &[u8; N] = pk[..N]
         .try_into()
         .map_err(|_| CryptoError::VerificationFailed)?;
@@ -366,6 +363,14 @@ pub fn slhdsa_shake_192s_verify_internal(
     let r = &sig[..N];
     let sig_fors = &sig[N..N + FORS_SIG_BYTES];
     let sig_ht = &sig[N + FORS_SIG_BYTES..];
+    if is_all_zero(pk_seed)
+        || is_all_zero(pk_root)
+        || is_all_zero(r)
+        || is_all_zero(sig_fors)
+        || is_all_zero(sig_ht)
+    {
+        return Err(CryptoError::VerificationFailed);
+    }
 
     let mut xof = Shake256::new();
     xof.update(r);
@@ -388,9 +393,6 @@ pub fn slhdsa_shake_192s_verify(
     if ctx.len() > SLHDSA_MAX_CTX_BYTES {
         return Err(CryptoError::InvalidDomainTag);
     }
-    if is_all_zero(pk) || is_all_zero(sig) {
-        return Err(CryptoError::VerificationFailed);
-    }
     let pk_seed: &[u8; N] = pk[..N]
         .try_into()
         .map_err(|_| CryptoError::VerificationFailed)?;
@@ -400,6 +402,14 @@ pub fn slhdsa_shake_192s_verify(
     let r = &sig[..N];
     let sig_fors = &sig[N..N + FORS_SIG_BYTES];
     let sig_ht = &sig[N + FORS_SIG_BYTES..];
+    if is_all_zero(pk_seed)
+        || is_all_zero(pk_root)
+        || is_all_zero(r)
+        || is_all_zero(sig_fors)
+        || is_all_zero(sig_ht)
+    {
+        return Err(CryptoError::VerificationFailed);
+    }
 
     let mut xof = Shake256::new();
     xof.update(r);
@@ -426,4 +436,81 @@ pub fn slhdsa_shake_192s_verify_with_oid(
         return Err(CryptoError::DowngradeRejected);
     }
     slhdsa_shake_192s_verify(pk, msg, ctx, sig)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slhdsa_rejects_half_zero_pk_zero_sig_components_long_ctx_and_bad_oid() {
+        let good_pk = [0x11u8; SLHDSA_SHAKE_192S_PK_BYTES];
+        let mut sig = [0x42u8; SLHDSA_SHAKE_192S_SIG_BYTES];
+
+        // Half-zero pk_seed and pk_root must both fail closed.
+        let mut zero_seed_pk = good_pk;
+        zero_seed_pk[..N].fill(0);
+        let mut zero_root_pk = good_pk;
+        zero_root_pk[N..].fill(0);
+        for bad_pk in [&zero_seed_pk, &zero_root_pk] {
+            assert_eq!(
+                slhdsa_shake_192s_verify_internal(bad_pk, b"msg", &sig),
+                Err(CryptoError::VerificationFailed)
+            );
+            assert_eq!(
+                slhdsa_shake_192s_verify(bad_pk, b"msg", b"ctx", &sig),
+                Err(CryptoError::VerificationFailed)
+            );
+        }
+
+        // Zero r, zero sig_fors, and zero sig_ht must each fail closed independently.
+        sig[..N].fill(0);
+        assert_eq!(
+            slhdsa_shake_192s_verify_internal(&good_pk, b"msg", &sig),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert_eq!(
+            slhdsa_shake_192s_verify(&good_pk, b"msg", b"ctx", &sig),
+            Err(CryptoError::VerificationFailed)
+        );
+        sig[..N].fill(0x42);
+
+        sig[N..N + FORS_SIG_BYTES].fill(0);
+        assert_eq!(
+            slhdsa_shake_192s_verify_internal(&good_pk, b"msg", &sig),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert_eq!(
+            slhdsa_shake_192s_verify(&good_pk, b"msg", b"ctx", &sig),
+            Err(CryptoError::VerificationFailed)
+        );
+        sig[N..N + FORS_SIG_BYTES].fill(0x42);
+
+        sig[N + FORS_SIG_BYTES..].fill(0);
+        assert_eq!(
+            slhdsa_shake_192s_verify_internal(&good_pk, b"msg", &sig),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert_eq!(
+            slhdsa_shake_192s_verify(&good_pk, b"msg", b"ctx", &sig),
+            Err(CryptoError::VerificationFailed)
+        );
+
+        let long_ctx = [0x41u8; SLHDSA_MAX_CTX_BYTES + 1];
+        assert_eq!(
+            slhdsa_shake_192s_verify(&good_pk, b"msg", &long_ctx, &sig),
+            Err(CryptoError::InvalidDomainTag)
+        );
+
+        assert_eq!(
+            slhdsa_shake_192s_verify_with_oid(
+                "2.16.840.1.101.3.4.3.27",
+                &good_pk,
+                b"msg",
+                b"ctx",
+                &sig,
+            ),
+            Err(CryptoError::DowngradeRejected)
+        );
+    }
 }
