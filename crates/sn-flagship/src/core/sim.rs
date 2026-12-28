@@ -223,6 +223,17 @@ pub enum BomberMutator {
     PrismCross,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Vector Meteor Field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeteorMutator {
+    /// Sharbh `meteor`: `B` fires a Cedar EMP pulse that shatters shards and raises a shield.
+    CedarPulse,
+    /// Shulni `slagmeteor`: `B` activates `4.2s` piercing molten Slag Lance bolts.
+    SlagNova,
+    /// Prangri `prismmeteor`: `B` activates `4.5s` triple-fan prism shots and inertia brake.
+    PrismSpread,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -245,6 +256,7 @@ pub trait WorldPack: Copy {
     fn hop_title(self) -> &'static str;
     fn invade_title(self) -> &'static str;
     fn bomber_title(self) -> &'static str;
+    fn meteor_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -265,6 +277,7 @@ pub trait WorldPack: Copy {
     fn hop_mutator(self) -> HopMutator;
     fn invade_mutator(self) -> InvadeMutator;
     fn bomber_mutator(self) -> BomberMutator;
+    fn meteor_mutator(self) -> MeteorMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -298,6 +311,7 @@ pub trait WorldPack: Copy {
     fn hop_caption_start(self) -> &'static str;
     fn invade_caption_start(self) -> &'static str;
     fn bomber_caption_start(self) -> &'static str;
+    fn meteor_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

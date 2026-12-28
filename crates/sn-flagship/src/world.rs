@@ -3,7 +3,7 @@
 use crate::core::sim::{
     BomberMutator, BowlMutator, BreakerMutator, CrossMutator, CycleMutator, DriftMutator,
     GolfMutator, HockeyMutator, HopMutator, InvadeMutator, Match3Mutator, MazeMutator,
-    PinballMutator, PoolMutator, RollMutator, RunnerMutator, StackMutator, StarMutator,
+    MeteorMutator, PinballMutator, PoolMutator, RollMutator, RunnerMutator, StackMutator, StarMutator,
     TankMutator, TowerMutator, WorldPack,
 };
 
@@ -92,6 +92,10 @@ impl WorldPack for ShulniWorld {
         "FORGE BOMBER"
     }
 
+    fn meteor_title(self) -> &'static str {
+        "FORGE METEOR"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -170,6 +174,10 @@ impl WorldPack for ShulniWorld {
 
     fn bomber_mutator(self) -> BomberMutator {
         BomberMutator::SlagChain
+    }
+
+    fn meteor_mutator(self) -> MeteorMutator {
+        MeteorMutator::SlagNova
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -320,6 +328,10 @@ impl WorldPack for ShulniWorld {
 
     fn bomber_caption_start(self) -> &'static str {
         "WASD/Arrows move, Space/click drops bomb, B detonates Slag Chain."
+    }
+
+    fn meteor_caption_start(self) -> &'static str {
+        "A/D rotate, W/Up thrust, Space/click fires plasma, B triggers Slag Nova."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

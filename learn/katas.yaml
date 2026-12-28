@@ -40,3 +40,5 @@ kata: 19-bunker-cell-erosion|developer|beginner|rustc_test|main.rs|saturates_bun
 hint: 19-bunker-cell-erosion|Return 0 when hp == 0, else hp.saturating_sub(damage).saturating_add(repair).min(max_hp).
 kata: 20-chain-detonation-bfs|developer|beginner|rustc_test|main.rs|bfs_chain_detonation_counts_each_bomb_once|Chain Bomb Detonations with BFS|Count all bombs triggered by orthogonal chain blasts without visiting any bomb twice.
 hint: 20-chain-detonation-bfs|Maintain a visited Vec<bool> and BFS queue; enqueue unvisited bombs sharing a row or column within range.
+kata: 21-meteor-split-budget|developer|beginner|rustc_test|main.rs|caps_meteor_splits_by_tier_and_budget|Cap Meteor Splits by Tier and Budget|Return 2 child meteors only when tier > 1 and active + 2 stays within max_meteors.
+hint: 21-meteor-split-budget|Check tier > 1 && active.checked_add(2).is_some_and(|n| n <= max_meteors).
