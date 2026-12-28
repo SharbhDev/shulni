@@ -155,6 +155,16 @@ fn put_field_ident(o: &mut OutBuf, s: &SrcBuf, st: U32, ln: U32, is_pub: Bool) -
     put_slice(o, s, st, ln)
 }
 
+fn mask_clr(m: U64, b: U32) -> U64 {
+    let one: U64 = 1
+    let bit: U64 = one << (b & 63)
+    if m & bit != 0 {
+        m - bit
+    } else {
+        m
+    }
+}
+
 fn find_local_struct_ty(vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vcnt: U32, ln: U32, h: U64) -> U32 {
     let lim: U32 = vcnt
     if lim > 64 {
@@ -3951,7 +3961,10 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
             let one_f: U64 = 1
             let bdepth: U32 = 1
             let y_state: U32 = 0
-            let last_was_top_ret: Bool = false
+            let term_mask: U64 = 0
+            let then_term_mask: U64 = 0
+            let else_mask: U64 = 0
+            let loop_mask: U64 = 0
             let depth: U32 = 1
             if is_yield {
                 put_indent(o, 1)
@@ -4069,9 +4082,12 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                         lscope[lsp] = lvcnt
                         lsp += 1
                     }
-                    if bdepth == 1 {
-                        last_was_top_ret = false
-                    }
+                    term_mask = mask_clr(term_mask, bdepth)
+                    let nb_s: U32 = bdepth + 1
+                    term_mask = mask_clr(term_mask, nb_s)
+                    then_term_mask = mask_clr(then_term_mask, nb_s)
+                    else_mask = mask_clr(else_mask, nb_s)
+                    loop_mask = mask_clr(loop_mask, nb_s)
                     bdepth += 1
                     depth += 1
                     si += 1
@@ -4080,9 +4096,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                 if sk == ST_BREAK {
                     put_indent(o, depth)
                     put_bytes_u64(o, 2880082148684386, 7)
-                    if bdepth == 1 {
-                        last_was_top_ret = false
-                    }
+                    term_mask = mask_clr(term_mask, bdepth)
                     si += 1
                     continue
                 }
@@ -4090,9 +4104,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     put_indent(o, depth)
                     put_bytes_u64(o, 7310870969309884259, 8)
                     put_bytes_u64(o, 2619, 2)
-                    if bdepth == 1 {
-                        last_was_top_ret = false
-                    }
+                    term_mask = mask_clr(term_mask, bdepth)
                     si += 1
                     continue
                 }
@@ -4139,9 +4151,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
                     put_byte(o, 59)
                     put_byte(o, 10)
-                    if bdepth == 1 {
-                        last_was_top_ret = false
-                    }
+                    term_mask = mask_clr(term_mask, bdepth)
                     check_y = true
                 }
                 if sk == ST_FIELD_INDEX_ASSIGN {
@@ -4181,9 +4191,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     put_expr(o, s, a, bi, cur_gfi, a.st_expr2[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
                     put_byte(o, 59)
                     put_byte(o, 10)
-                    if bdepth == 1 {
-                        last_was_top_ret = false
-                    }
+                    term_mask = mask_clr(term_mask, bdepth)
                     check_y = true
                 }
                 if sk == ST_LET {
@@ -4478,9 +4486,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                             }
                         }
                     }
-                    if bdepth == 1 {
-                        last_was_top_ret = false
-                    }
+                    term_mask = mask_clr(term_mask, bdepth)
                     check_y = true
                 }
                 if sk == ST_INDEX_ASSIGN {
@@ -4511,9 +4517,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     put_expr(o, s, a, bi, cur_gfi, a.st_expr2[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
                     put_byte(o, 59)
                     put_byte(o, 10)
-                    if bdepth == 1 {
-                        last_was_top_ret = false
-                    }
+                    term_mask = mask_clr(term_mask, bdepth)
                     check_y = true
                 }
                 if sk == ST_ASSIGN {
@@ -4541,13 +4545,11 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
                     put_byte(o, 59)
                     put_byte(o, 10)
-                    if bdepth == 1 {
-                        last_was_top_ret = false
-                    }
+                    term_mask = mask_clr(term_mask, bdepth)
                     check_y = true
                 }
                 if sk == ST_RETURN {
-                    if is_yield && bdepth == 1 {
+                    if is_yield && loop_mask == 0 {
                         if a.st_arr_len[gs] != 1 {
                             emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
                             put_indent(o, depth)
@@ -4562,7 +4564,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                         put_bytes_u64(o, 11250485502013, 6)
                         put_indent(o, depth)
                         put_bytes_u64(o, 2880082148684386, 7)
-                        last_was_top_ret = true
+                        term_mask = term_mask | one_f << (bdepth & 63)
                     } else {
                         if a.st_arr_len[gs] == 1 {
                             if has_ens {
@@ -4615,6 +4617,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                 put_byte(o, 10)
                             }
                         }
+                        term_mask = term_mask | one_f << (bdepth & 63)
                     }
                 }
                 if sk == ST_CALL {
@@ -4642,9 +4645,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     put_expr(o, s, a, bi, cur_gfi, ce_id, &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask)
                     put_byte(o, 59)
                     put_byte(o, 10)
-                    if bdepth == 1 {
-                        last_was_top_ret = false
-                    }
+                    term_mask = mask_clr(term_mask, bdepth)
                     check_y = true
                 }
                 if sk == ST_IF_START {
@@ -4663,9 +4664,12 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                         lscope[lsp] = lvcnt
                         lsp += 1
                     }
-                    if bdepth == 1 {
-                        last_was_top_ret = false
-                    }
+                    term_mask = mask_clr(term_mask, bdepth)
+                    let nb_if: U32 = bdepth + 1
+                    term_mask = mask_clr(term_mask, nb_if)
+                    then_term_mask = mask_clr(then_term_mask, nb_if)
+                    else_mask = mask_clr(else_mask, nb_if)
+                    loop_mask = mask_clr(loop_mask, nb_if)
                     bdepth += 1
                     depth += 1
                 }
@@ -4683,6 +4687,14 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                             frame_mask = frame_mask & (one_f << lvcnt) - one_f
                         }
                     }
+                    let eb: U64 = one_f << (bdepth & 63)
+                    if term_mask & eb != 0 {
+                        then_term_mask = then_term_mask | eb
+                    } else {
+                        then_term_mask = mask_clr(then_term_mask, bdepth)
+                    }
+                    else_mask = else_mask | eb
+                    term_mask = mask_clr(term_mask, bdepth)
                     put_indent(o, depth)
                     put_bytes_u64(o, 8872202812334088317, 8)
                     put_bytes_u64(o, 10, 1)
@@ -4704,9 +4716,12 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                         lscope[lsp] = lvcnt
                         lsp += 1
                     }
-                    if bdepth == 1 {
-                        last_was_top_ret = false
-                    }
+                    term_mask = mask_clr(term_mask, bdepth)
+                    let nb_w: U32 = bdepth + 1
+                    term_mask = mask_clr(term_mask, nb_w)
+                    then_term_mask = mask_clr(then_term_mask, nb_w)
+                    else_mask = mask_clr(else_mask, nb_w)
+                    loop_mask = loop_mask | one_f << (nb_w & 63)
                     bdepth += 1
                     depth += 1
                 }
@@ -4739,9 +4754,12 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                         lvgfi[lvcnt] = 255
                         lvcnt += 1
                     }
-                    if bdepth == 1 {
-                        last_was_top_ret = false
-                    }
+                    term_mask = mask_clr(term_mask, bdepth)
+                    let nb_f: U32 = bdepth + 1
+                    term_mask = mask_clr(term_mask, nb_f)
+                    then_term_mask = mask_clr(then_term_mask, nb_f)
+                    else_mask = mask_clr(else_mask, nb_f)
+                    loop_mask = loop_mask | one_f << (nb_f & 63)
                     bdepth += 1
                     depth += 1
                 }
@@ -4749,6 +4767,13 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     if depth > 1 {
                         depth -= 1
                     }
+                    let cb: U32 = bdepth
+                    let cbit: U64 = one_f << (cb & 63)
+                    let closed_term: Bool = else_mask & cbit != 0 && then_term_mask & cbit != 0 && term_mask & cbit != 0
+                    term_mask = mask_clr(term_mask, cb)
+                    then_term_mask = mask_clr(then_term_mask, cb)
+                    else_mask = mask_clr(else_mask, cb)
+                    loop_mask = mask_clr(loop_mask, cb)
                     if bdepth > 1 {
                         bdepth -= 1
                     }
@@ -4763,8 +4788,10 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                             frame_mask = frame_mask & (one_f << lvcnt) - one_f
                         }
                     }
-                    if bdepth == 1 {
-                        last_was_top_ret = false
+                    if closed_term {
+                        term_mask = term_mask | one_f << (bdepth & 63)
+                    } else {
+                        term_mask = mask_clr(term_mask, bdepth)
                     }
                     put_indent(o, depth)
                     put_byte(o, 125)
@@ -4797,7 +4824,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                 si += 1
             }
             if is_yield {
-                if !last_was_top_ret {
+                if term_mask & 2 == 0 {
                     put_indent(o, depth)
                     put_bytes_u64(o, 2334393406565871219, 8)
                     put_bytes_u64(o, 11250485502013, 6)

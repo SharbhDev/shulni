@@ -20,25 +20,6 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
-fn detect_c11_cc() -> Option<(String, bool)> {
-    if let Ok(explicit) = std::env::var("SRX_SN_CC")
-        && !explicit.trim().is_empty()
-    {
-        let bin = explicit.trim().to_owned();
-        let lower = bin.to_ascii_lowercase();
-        return Some((bin, lower == "cl" || lower.ends_with("cl.exe")));
-    }
-    if cfg!(target_env = "msvc") && Command::new("cl").output().is_ok() {
-        return Some(("cl".to_owned(), true));
-    }
-    for cand in ["clang", "gcc", "cc"] {
-        if Command::new(cand).arg("--version").output().is_ok() {
-            return Some((cand.to_owned(), false));
-        }
-    }
-    None
-}
-
 #[test]
 fn prangri_core_ten_pn_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -164,40 +145,34 @@ fn prangri_core_ten_pn_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> Res
         .map_err(|e| format!("read prangri_core.map.yaml: {e}"))?;
     common::validate_source_map_v2_yaml(&map_yaml, "rp2350", "platform", false)?;
 
-    if let Some((cc, is_msvc)) = detect_c11_cc() {
+    if let Some((cc, cc_driver, c_std)) = common::detect_c11_cc() {
         let driver = out_dir.join("driver.c");
         fs::write(
             &driver,
             "#include \"prangri_core.h\"\nint main(void) { return sn_prangri_core_parity_suite() == 0u ? 0 : 1; }\n",
         )
         .map_err(|e| e.to_string())?;
-        let bin = out_dir.join(if cfg!(windows) { "run.exe" } else { "run" });
-        let mut cmd = Command::new(&cc);
+        let bin = out_dir.join(
+            if cc_driver != common::CcDriver::GnuClang || cfg!(windows) {
+                "run.exe"
+            } else {
+                "run"
+            },
+        );
+        let mut cmd = common::build_local_cc_cmd(
+            &cc,
+            cc_driver,
+            c_std,
+            &abi_dir,
+            &[
+                std::path::Path::new("prangri_core.c"),
+                std::path::Path::new("driver.c"),
+            ],
+            &bin,
+            false,
+            true,
+        );
         cmd.current_dir(&out_dir);
-        if is_msvc {
-            cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-"])
-                .arg(format!("/I{}", abi_dir.display()))
-                .arg("prangri_core.c")
-                .arg("driver.c")
-                .arg(format!("/Fe:{}", bin.display()));
-        } else {
-            cmd.args([
-                "-std=c11",
-                "-pedantic-errors",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-            ]);
-            if cfg!(unix) {
-                cmd.arg("-fsanitize=undefined");
-            }
-            cmd.arg("-I")
-                .arg(&abi_dir)
-                .arg("prangri_core.c")
-                .arg("driver.c")
-                .arg("-o")
-                .arg(&bin);
-        }
         let build = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
         assert!(
             build.status.success(),

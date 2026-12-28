@@ -259,3 +259,147 @@ pub fn validate_source_map_v2_yaml(
     }
     Ok(())
 }
+
+/// Host C compiler driver convention for `sn-bridge` integration tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum CcDriver {
+    GnuClang,
+    ClangCl,
+    MsvcCl,
+}
+
+#[allow(dead_code)]
+pub fn detect_cc_driver(bin: &str) -> CcDriver {
+    let fname = Path::new(bin)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(bin);
+    let fname = fname.rsplit('\\').next().unwrap_or(fname);
+    let lower = fname.trim().to_ascii_lowercase();
+    if lower == "clang-cl" || lower == "clang-cl.exe" {
+        CcDriver::ClangCl
+    } else if lower == "cl" || lower == "cl.exe" {
+        CcDriver::MsvcCl
+    } else {
+        CcDriver::GnuClang
+    }
+}
+
+#[allow(dead_code)]
+pub fn detect_c_std() -> Result<&'static str, String> {
+    match std::env::var("SRX_SN_C_STD") {
+        Ok(v) => match v.trim() {
+            "" | "c11" => Ok("c11"),
+            "c23" => Ok("c23"),
+            other => Err(format!(
+                "Invalid SRX_SN_C_STD='{other}'; expected 'c11' or 'c23'."
+            )),
+        },
+        Err(std::env::VarError::NotPresent) => Ok("c11"),
+        Err(std::env::VarError::NotUnicode(_)) => Err("Invalid non-UTF-8 SRX_SN_C_STD.".to_owned()),
+    }
+}
+
+#[allow(dead_code)]
+pub fn detect_c11_cc() -> Option<(String, CcDriver, &'static str)> {
+    let c_std = detect_c_std().ok()?;
+    if let Ok(explicit) = std::env::var("SRX_SN_CC")
+        && !explicit.trim().is_empty()
+    {
+        let bin = explicit.trim().to_owned();
+        let driver = detect_cc_driver(&bin);
+        if driver == CcDriver::MsvcCl && c_std == "c23" {
+            return None;
+        }
+        return Some((bin, driver, c_std));
+    }
+    if cfg!(target_env = "msvc") && Command::new("cl").output().is_ok() && c_std == "c11" {
+        return Some(("cl".to_owned(), CcDriver::MsvcCl, c_std));
+    }
+    for cand in ["clang", "gcc", "cc"] {
+        if Command::new(cand).arg("--version").output().is_ok() {
+            return Some((cand.to_owned(), CcDriver::GnuClang, c_std));
+        }
+    }
+    None
+}
+
+#[allow(dead_code, clippy::too_many_arguments)]
+pub fn build_local_cc_cmd(
+    cc: &str,
+    driver: CcDriver,
+    c_std: &str,
+    include_dir: &Path,
+    sources: &[&Path],
+    out: &Path,
+    compile_only: bool,
+    ubsan: bool,
+) -> Command {
+    let mut cmd = Command::new(cc);
+    match driver {
+        CcDriver::GnuClang => {
+            cmd.args([
+                format!("-std={c_std}"),
+                "-pedantic-errors".to_owned(),
+                "-Wall".to_owned(),
+                "-Wextra".to_owned(),
+                "-Werror".to_owned(),
+            ]);
+            if ubsan && cfg!(unix) {
+                cmd.arg("-fsanitize=undefined");
+            }
+            if compile_only {
+                cmd.arg("-c");
+            }
+            cmd.arg("-I").arg(include_dir);
+            for s in sources {
+                cmd.arg(s);
+            }
+            cmd.arg("-o").arg(out);
+        }
+        CcDriver::ClangCl => {
+            cmd.args([
+                "/nologo".to_owned(),
+                format!("/clang:-std={c_std}"),
+                "/clang:-pedantic-errors".to_owned(),
+                "/W4".to_owned(),
+                "/WX".to_owned(),
+                "/fp:strict".to_owned(),
+                "/MT".to_owned(),
+            ]);
+            if compile_only {
+                cmd.arg("/c");
+                cmd.arg(format!("/I{}", include_dir.display()));
+                for s in sources {
+                    cmd.arg(s);
+                }
+                cmd.arg(format!("/Fo:{}", out.display()));
+            } else {
+                cmd.arg(format!("/I{}", include_dir.display()));
+                for s in sources {
+                    cmd.arg(s);
+                }
+                cmd.arg(format!("/Fe:{}", out.display()));
+            }
+        }
+        CcDriver::MsvcCl => {
+            cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-"]);
+            if compile_only {
+                cmd.arg("/c");
+                cmd.arg(format!("/I{}", include_dir.display()));
+                for s in sources {
+                    cmd.arg(s);
+                }
+                cmd.arg(format!("/Fo:{}", out.display()));
+            } else {
+                cmd.arg(format!("/I{}", include_dir.display()));
+                for s in sources {
+                    cmd.arg(s);
+                }
+                cmd.arg(format!("/Fe:{}", out.display()));
+            }
+        }
+    }
+    cmd
+}

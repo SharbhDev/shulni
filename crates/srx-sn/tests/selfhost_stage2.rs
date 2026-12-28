@@ -5738,6 +5738,32 @@ int main(void) {
 }
 "#,
     )?;
+    let wave3_c = fs::read_to_string(out_dir.join("single_wave3_runtime_1.c"))
+        .map_err(|e| format!("read single_wave3_runtime_1.c: {e}"))?;
+    let fn_start = wave3_c
+        .find("uint32_t sn_rt_slot_cancel_step(srx_LeaseSlotPod_t sn_v_slot, srx_BufLeasePod_t sn_v_lease, uint64_t sn_v_now_ns) {")
+        .ok_or("missing sn_rt_slot_cancel_step definition in single_wave3_runtime_1.c")?;
+    let fn_body = &wave3_c[fn_start..];
+    let default_idx = fn_body
+        .find("default:")
+        .ok_or("missing default case in sn_rt_slot_cancel_step")?;
+    let fn_cases = &fn_body[..default_idx];
+    assert!(
+        fn_cases.contains("srx_ret = SRX_CancelOutcome_CancelOk;"),
+        "expected lowered yield return for CancelOk:\n{fn_cases}"
+    );
+    assert!(
+        fn_cases.contains("srx_ret = SRX_CancelOutcome_CancelStaleLease;"),
+        "expected lowered yield return for CancelStaleLease:\n{fn_cases}"
+    );
+    assert!(
+        !fn_cases.contains("return SRX_CancelOutcome_CancelOk;"),
+        "unexpected raw return inside yield state machine:\n{fn_cases}"
+    );
+    assert!(
+        !fn_cases.contains("            }\n            sn_done = 1u;"),
+        "unexpected unreachable trailing sn_done after exhaustive if/else:\n{fn_cases}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())
