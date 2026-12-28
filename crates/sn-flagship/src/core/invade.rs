@@ -385,10 +385,7 @@ impl<W: WorldPack> InvadeGame<W> {
                             continue;
                         }
                         let bp = bunker_pos(bi, r, c);
-                        if (b.x - bp[0]).abs() < 0.34
-                            && (b.z - bp[1]).abs() < 0.30
-                            && !b.pierce
-                        {
+                        if (b.x - bp[0]).abs() < 0.34 && (b.z - bp[1]).abs() < 0.30 && !b.pierce {
                             self.bunkers[idx] -= 1;
                             hit = true;
                             emit_sparks(
