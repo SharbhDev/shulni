@@ -363,6 +363,8 @@ fn run() -> Result<(), (u8, String)> {
         "pkg-lock" => cmd_pkg_lock(rest),
         "pkg-emit-c11" => cmd_pkg_emit_c11(rest),
         "pkg-emit-wasm" => cmd_pkg_emit_wasm(rest),
+        "frontier-encode" => cmd_frontier_encode(rest),
+        "frontier-decode" => cmd_frontier_decode(rest),
         "cas-index" => cmd_cas_index(rest),
         "cas-patch" => cmd_cas_patch(rest),
         "map-trap" => cmd_map_trap(rest),
@@ -961,6 +963,121 @@ fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
         let lock_raw = read_regular_utf8_capped(&lock_path, MAX_SN_FILE_BYTES)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", lock_path.display())))?;
         pkg::verify_lockfile(&lock_raw, &loaded.lock).map_err(|e| (1, e))?;
+    }
+    Ok(())
+}
+
+fn cmd_frontier_encode(args: &[String]) -> Result<(), (u8, String)> {
+    let mut out_path: Option<PathBuf> = None;
+    let mut in_path: Option<PathBuf> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "frontier-encode --out requires a file path.".to_owned()));
+                };
+                out_path = Some(PathBuf::from(val));
+            }
+            other if other.starts_with("--out=") => {
+                out_path = Some(PathBuf::from(other.trim_start_matches("--out=")));
+            }
+            other if other.starts_with('-') => {
+                return Err((3, format!("Unknown frontier-encode argument '{other}'.")));
+            }
+            p => {
+                if in_path.is_some() {
+                    return Err((
+                        3,
+                        "frontier-encode accepts exactly one waterline TOML path.".to_owned(),
+                    ));
+                }
+                in_path = Some(PathBuf::from(p));
+            }
+        }
+        i += 1;
+    }
+    let Some(path) = in_path else {
+        return Err((
+            3,
+            "frontier-encode requires a waterline TOML path.".to_owned(),
+        ));
+    };
+    let raw = read_regular_utf8_capped(&path, depot::SN_FRONTIER_WATERLINE_MAX_TOML_BYTES as u64)
+        .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
+    let waterline = depot::SnSyncFrontierWaterline::from_waterline_toml(&raw)
+        .map_err(|e| (1, e.to_string()))?;
+    let frames = waterline
+        .encode_qr_frames()
+        .map_err(|e| (1, e.to_string()))?;
+    let mut rendered = frames.join("\n");
+    rendered.push('\n');
+    if let Some(dest) = out_path {
+        write_atomic_nofollow(&dest, rendered.as_bytes())
+            .map_err(|e| (3, format!("Failed writing '{}': {e}", dest.display())))?;
+    } else {
+        print!("{rendered}");
+    }
+    Ok(())
+}
+
+fn cmd_frontier_decode(args: &[String]) -> Result<(), (u8, String)> {
+    const MAX_FRAMES_FILE_BYTES: u64 = 40 * 1024;
+    let mut out_path: Option<PathBuf> = None;
+    let mut in_path: Option<PathBuf> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "frontier-decode --out requires a file path.".to_owned()));
+                };
+                out_path = Some(PathBuf::from(val));
+            }
+            other if other.starts_with("--out=") => {
+                out_path = Some(PathBuf::from(other.trim_start_matches("--out=")));
+            }
+            other if other.starts_with('-') => {
+                return Err((3, format!("Unknown frontier-decode argument '{other}'.")));
+            }
+            p => {
+                if in_path.is_some() {
+                    return Err((
+                        3,
+                        "frontier-decode accepts exactly one frames file path.".to_owned(),
+                    ));
+                }
+                in_path = Some(PathBuf::from(p));
+            }
+        }
+        i += 1;
+    }
+    let Some(path) = in_path else {
+        return Err((
+            3,
+            "frontier-decode requires a QR frames file path.".to_owned(),
+        ));
+    };
+    let raw = read_regular_utf8_capped(&path, MAX_FRAMES_FILE_BYTES)
+        .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
+    let frames: Vec<String> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let waterline = depot::SnSyncFrontierWaterline::decode_qr_frames(&frames)
+        .map_err(|e| (1, e.to_string()))?;
+    let rendered = waterline
+        .to_waterline_toml()
+        .map_err(|e| (1, e.to_string()))?;
+    if let Some(dest) = out_path {
+        write_atomic_nofollow(&dest, rendered.as_bytes())
+            .map_err(|e| (3, format!("Failed writing '{}': {e}", dest.display())))?;
+    } else {
+        print!("{rendered}");
     }
     Ok(())
 }

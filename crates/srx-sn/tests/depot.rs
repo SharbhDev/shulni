@@ -1023,3 +1023,109 @@ fn sync_frontier_waterline_toml_and_g17_5_multiframe_qr_parity() {
         );
     }
 }
+
+#[test]
+fn cli_frontier_encode_and_decode_roundtrip_and_reject_tampered() -> Result<(), String> {
+    use srx_sn::depot::{SN_DEPOT_COMPSIG_BYTES, SN_FRONTIER_QR_MAX_BASE45_CHARS};
+    use std::fs;
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "srx-sn-frontier-cli-{}-{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+    let head = "a".repeat(40);
+    let crdt = "b".repeat(64);
+    let sig = "c".repeat(SN_DEPOT_COMPSIG_BYTES * 2);
+    let waterline_toml = format!(
+        "version = 1\nworkspace_id = \"ws-airgap-24\"\nrepo_head_oid_hex = \"{head}\"\ncrdt_frontier_blake3_hex = \"{crdt}\"\ncreated_unix_secs = 1735689600\nsignature_hex = \"{sig}\"\n"
+    );
+    let in_toml = dir.join("waterline.toml");
+    let frames_file = dir.join("frames.txt");
+    let frames_rev_file = dir.join("frames-rev.txt");
+    let decoded_toml = dir.join("decoded.toml");
+    fs::write(&in_toml, &waterline_toml).map_err(|e| e.to_string())?;
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let enc = Command::new(bin)
+        .args([
+            "frontier-encode",
+            &in_toml.display().to_string(),
+            "--out",
+            &frames_file.display().to_string(),
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        enc.status.success(),
+        "frontier-encode failed: {}",
+        String::from_utf8_lossy(&enc.stderr)
+    );
+    let raw_frames = fs::read_to_string(&frames_file).map_err(|e| e.to_string())?;
+    let mut lines: Vec<&str> = raw_frames.lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(lines.len(), 3);
+    for line in &lines {
+        assert!(line.len() <= SN_FRONTIER_QR_MAX_BASE45_CHARS);
+    }
+    lines.reverse();
+    let rev_text = format!("{}\n", lines.join("\n"));
+    fs::write(&frames_rev_file, rev_text).map_err(|e| e.to_string())?;
+
+    let dec = Command::new(bin)
+        .args([
+            "frontier-decode",
+            &frames_rev_file.display().to_string(),
+            "--out",
+            &decoded_toml.display().to_string(),
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        dec.status.success(),
+        "frontier-decode failed: {}",
+        String::from_utf8_lossy(&dec.stderr)
+    );
+    let decoded = fs::read_to_string(&decoded_toml).map_err(|e| e.to_string())?;
+    assert_eq!(decoded, waterline_toml);
+
+    // Tampered frame must fail closed.
+    let bad_frames = dir.join("bad-frames.txt");
+    fs::write(&bad_frames, "SRX-FRONTIER-V1:1/1:ZZZ\n").map_err(|e| e.to_string())?;
+    let bad_dec = Command::new(bin)
+        .args(["frontier-decode", &bad_frames.display().to_string()])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!bad_dec.status.success());
+
+    // Unknown TOML field must fail closed.
+    let bad_toml = dir.join("bad.toml");
+    fs::write(&bad_toml, format!("{waterline_toml}extra = \"nope\"\n"))
+        .map_err(|e| e.to_string())?;
+    let bad_enc = Command::new(bin)
+        .args(["frontier-encode", &bad_toml.display().to_string()])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!bad_enc.status.success());
+
+    // Symlink input must fail closed.
+    #[cfg(unix)]
+    {
+        let link = dir.join("link.toml");
+        std::os::unix::fs::symlink(&in_toml, &link).map_err(|e| e.to_string())?;
+        let sym_enc = Command::new(bin)
+            .args(["frontier-encode", &link.display().to_string()])
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(!sym_enc.status.success());
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
