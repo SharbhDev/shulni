@@ -365,6 +365,20 @@ fn resolve_srx_sn_backend_from(val: Option<&str>) -> Result<SrxSnBackend, (u8, S
     }
 }
 
+fn resolve_srx_sn_backend_var(
+    val: Result<String, env::VarError>,
+) -> Result<SrxSnBackend, (u8, String)> {
+    match val {
+        Ok(v) => resolve_srx_sn_backend_from(Some(&v)),
+        Err(env::VarError::NotPresent) => Ok(SrxSnBackend::Default),
+        Err(env::VarError::NotUnicode(_)) => Err((
+            3,
+            "Invalid SRX_SN_BACKEND value: must be valid UTF-8 (expected 'rust' or 'sn')."
+                .to_owned(),
+        )),
+    }
+}
+
 fn run() -> Result<(), (u8, String)> {
     let args = collect_utf8_args(env::args_os().skip(1))?;
     let Some(cmd) = args.first().map(String::as_str) else {
@@ -375,8 +389,7 @@ fn run() -> Result<(), (u8, String)> {
         print_usage();
         return Ok(());
     }
-    let backend_env = env::var("SRX_SN_BACKEND").ok();
-    match resolve_srx_sn_backend_from(backend_env.as_deref())? {
+    match resolve_srx_sn_backend_var(env::var("SRX_SN_BACKEND"))? {
         SrxSnBackend::Default => {}
         SrxSnBackend::RustExplicit => {
             let _ = writeln!(
@@ -497,7 +510,7 @@ fn parse_diag_cap_flag(
             Ok(true)
         }
         other if other.starts_with("--max-diagnostics=") => {
-            let val = other.trim_start_matches("--max-diagnostics=");
+            let val = other.strip_prefix("--max-diagnostics=").unwrap_or("");
             let n = val
                 .parse::<usize>()
                 .map_err(|e| (3, format!("Bad --max-diagnostics value '{val}': {e}")))?;
@@ -828,7 +841,7 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                 contract_mode = parse_contract_mode(val)?;
             }
             other if other.starts_with("--contracts=") => {
-                let val = other.trim_start_matches("--contracts=");
+                let val = other.strip_prefix("--contracts=").unwrap_or("");
                 contract_mode = parse_contract_mode(val)?;
             }
             "--trap-sink" => {
@@ -842,7 +855,7 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                 trap_sink_override = Some(parse_trap_sink(val)?);
             }
             other if other.starts_with("--trap-sink=") => {
-                let val = other.trim_start_matches("--trap-sink=");
+                let val = other.strip_prefix("--trap-sink=").unwrap_or("");
                 trap_sink_override = Some(parse_trap_sink(val)?);
             }
             "--emit-trap-shim" => {
@@ -946,7 +959,7 @@ fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
                 config.depot_dir = Some(PathBuf::from(val));
             }
             other if other.starts_with("--depot=") => {
-                let val = other.trim_start_matches("--depot=");
+                let val = other.strip_prefix("--depot=").unwrap_or("");
                 config.depot_dir = Some(PathBuf::from(val));
             }
             other if other.starts_with('-') => {
@@ -1048,7 +1061,7 @@ fn cmd_frontier_encode(args: &[String]) -> Result<(), (u8, String)> {
                 if out_path.is_some() {
                     return Err((3, "Duplicate frontier-encode --out flag.".to_owned()));
                 }
-                let val = other.trim_start_matches("--out=");
+                let val = other.strip_prefix("--out=").unwrap_or("");
                 out_path = Some(validate_frontier_path_arg("frontier --out", val, true)?);
             }
             other if other.starts_with('-') => {
@@ -1142,7 +1155,7 @@ fn cmd_frontier_decode(args: &[String]) -> Result<(), (u8, String)> {
                 if out_path.is_some() {
                     return Err((3, "Duplicate frontier-decode --out flag.".to_owned()));
                 }
-                let val = other.trim_start_matches("--out=");
+                let val = other.strip_prefix("--out=").unwrap_or("");
                 out_path = Some(validate_frontier_path_arg("frontier --out", val, true)?);
             }
             other if other.starts_with('-') => {
@@ -1243,7 +1256,7 @@ fn cmd_pkg_lock(args: &[String]) -> Result<(), (u8, String)> {
                 depot_dir = Some(PathBuf::from(val));
             }
             other if other.starts_with("--depot=") => {
-                let val = other.trim_start_matches("--depot=");
+                let val = other.strip_prefix("--depot=").unwrap_or("");
                 depot_dir = Some(PathBuf::from(val));
             }
             other if other.starts_with('-') => {
@@ -1323,7 +1336,7 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                 contract_mode = parse_contract_mode(val)?;
             }
             other if other.starts_with("--contracts=") => {
-                let val = other.trim_start_matches("--contracts=");
+                let val = other.strip_prefix("--contracts=").unwrap_or("");
                 contract_mode = parse_contract_mode(val)?;
             }
             "--trap-sink" => {
@@ -1337,7 +1350,7 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                 trap_sink_override = Some(parse_trap_sink(val)?);
             }
             other if other.starts_with("--trap-sink=") => {
-                let val = other.trim_start_matches("--trap-sink=");
+                let val = other.strip_prefix("--trap-sink=").unwrap_or("");
                 trap_sink_override = Some(parse_trap_sink(val)?);
             }
             "--emit-trap-shim" => {
@@ -1355,10 +1368,28 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                     ));
                 };
                 export_roots.extend(dce::parse_export_roots(val).map_err(|e| (3, e))?);
+                if export_roots.len() > dce::MAX_EXPORT_ROOTS {
+                    return Err((
+                        3,
+                        format!(
+                            "--export-roots exceeds maximum root count ({}).",
+                            dce::MAX_EXPORT_ROOTS
+                        ),
+                    ));
+                }
             }
             other if other.starts_with("--export-roots=") => {
-                let val = other.trim_start_matches("--export-roots=");
+                let val = other.strip_prefix("--export-roots=").unwrap_or("");
                 export_roots.extend(dce::parse_export_roots(val).map_err(|e| (3, e))?);
+                if export_roots.len() > dce::MAX_EXPORT_ROOTS {
+                    return Err((
+                        3,
+                        format!(
+                            "--export-roots exceeds maximum root count ({}).",
+                            dce::MAX_EXPORT_ROOTS
+                        ),
+                    ));
+                }
             }
             "--depot" => {
                 i += 1;
@@ -1371,7 +1402,7 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                 config.depot_dir = Some(PathBuf::from(val));
             }
             other if other.starts_with("--depot=") => {
-                let val = other.trim_start_matches("--depot=");
+                let val = other.strip_prefix("--depot=").unwrap_or("");
                 config.depot_dir = Some(PathBuf::from(val));
             }
             other if other.starts_with('-') => {
@@ -1394,7 +1425,11 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
         for d in &errs {
             eprintln!(
                 "{}:{}:{}: [{}] {}",
-                d.file, d.span.line, d.span.col, d.code, d.message
+                d.file,
+                d.span.line,
+                d.span.col,
+                d.code,
+                inspect::scrub_secret_text(&d.message)
             );
         }
         (1, "Package check failed before C11 emit.".to_owned())
@@ -1512,7 +1547,7 @@ fn cmd_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                 contract_mode = parse_contract_mode(val)?;
             }
             other if other.starts_with("--contracts=") => {
-                let val = other.trim_start_matches("--contracts=");
+                let val = other.strip_prefix("--contracts=").unwrap_or("");
                 contract_mode = parse_contract_mode(val)?;
             }
             "--preset" => {
@@ -1526,7 +1561,7 @@ fn cmd_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                 host_preset = parse_wasm_preset(val)?;
             }
             other if other.starts_with("--preset=") => {
-                let val = other.trim_start_matches("--preset=");
+                let val = other.strip_prefix("--preset=").unwrap_or("");
                 host_preset = parse_wasm_preset(val)?;
             }
             "--debug-info" => {
@@ -1615,7 +1650,7 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                 contract_mode = parse_contract_mode(val)?;
             }
             other if other.starts_with("--contracts=") => {
-                let val = other.trim_start_matches("--contracts=");
+                let val = other.strip_prefix("--contracts=").unwrap_or("");
                 contract_mode = parse_contract_mode(val)?;
             }
             "--preset" => {
@@ -1629,7 +1664,7 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                 host_preset = parse_wasm_preset(val)?;
             }
             other if other.starts_with("--preset=") => {
-                let val = other.trim_start_matches("--preset=");
+                let val = other.strip_prefix("--preset=").unwrap_or("");
                 host_preset = parse_wasm_preset(val)?;
             }
             "--debug-info" => {
@@ -1645,10 +1680,28 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                     ));
                 };
                 export_roots.extend(dce::parse_export_roots(val).map_err(|e| (3, e))?);
+                if export_roots.len() > dce::MAX_EXPORT_ROOTS {
+                    return Err((
+                        3,
+                        format!(
+                            "--export-roots exceeds maximum root count ({}).",
+                            dce::MAX_EXPORT_ROOTS
+                        ),
+                    ));
+                }
             }
             other if other.starts_with("--export-roots=") => {
-                let val = other.trim_start_matches("--export-roots=");
+                let val = other.strip_prefix("--export-roots=").unwrap_or("");
                 export_roots.extend(dce::parse_export_roots(val).map_err(|e| (3, e))?);
+                if export_roots.len() > dce::MAX_EXPORT_ROOTS {
+                    return Err((
+                        3,
+                        format!(
+                            "--export-roots exceeds maximum root count ({}).",
+                            dce::MAX_EXPORT_ROOTS
+                        ),
+                    ));
+                }
             }
             "--depot" => {
                 i += 1;
@@ -1661,7 +1714,7 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                 config.depot_dir = Some(PathBuf::from(val));
             }
             other if other.starts_with("--depot=") => {
-                let val = other.trim_start_matches("--depot=");
+                let val = other.strip_prefix("--depot=").unwrap_or("");
                 config.depot_dir = Some(PathBuf::from(val));
             }
             other if other.starts_with('-') => {
@@ -1681,7 +1734,11 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
         for d in &errs {
             eprintln!(
                 "{}:{}:{}: [{}] {}",
-                d.file, d.span.line, d.span.col, d.code, d.message
+                d.file,
+                d.span.line,
+                d.span.col,
+                d.code,
+                inspect::scrub_secret_text(&d.message)
             );
         }
         (1, "Package check failed before WASM emit.".to_owned())
@@ -3188,7 +3245,7 @@ fn cmd_worker(args: &[String]) -> Result<(), (u8, String)> {
                     return Err((3, "Duplicate --profile flag.".to_owned()));
                 }
                 seen_profile = true;
-                let val = other.trim_start_matches("--profile=");
+                let val = other.strip_prefix("--profile=").unwrap_or("");
                 config.profile = parse_profile(val)?;
             }
             "--depot" => {
@@ -3210,7 +3267,7 @@ fn cmd_worker(args: &[String]) -> Result<(), (u8, String)> {
                     return Err((3, "Duplicate --depot flag.".to_owned()));
                 }
                 seen_depot = true;
-                let val = other.trim_start_matches("--depot=");
+                let val = other.strip_prefix("--depot=").unwrap_or("");
                 if val.is_empty() || has_worker_arg_control(val) {
                     return Err((3, "Invalid worker --depot value.".to_owned()));
                 }
@@ -3235,7 +3292,7 @@ fn cmd_worker(args: &[String]) -> Result<(), (u8, String)> {
                     return Err((3, "Duplicate --max-cache-bytes flag.".to_owned()));
                 }
                 seen_cache = true;
-                let val = other.trim_start_matches("--max-cache-bytes=");
+                let val = other.strip_prefix("--max-cache-bytes=").unwrap_or("");
                 config.max_cache_bytes = parse_worker_usize("--max-cache-bytes", val)?;
             }
             "--timeout-ms" => {
@@ -3254,7 +3311,7 @@ fn cmd_worker(args: &[String]) -> Result<(), (u8, String)> {
                     return Err((3, "Duplicate --timeout-ms flag.".to_owned()));
                 }
                 seen_timeout = true;
-                let val = other.trim_start_matches("--timeout-ms=");
+                let val = other.strip_prefix("--timeout-ms=").unwrap_or("");
                 config.timeout_ms = parse_worker_u64("--timeout-ms", val)?;
             }
             other => {
@@ -3456,6 +3513,24 @@ mod io_hardening_tests {
         );
         assert!(matches!(
             resolve_srx_sn_backend_from(Some("bogus\nline")),
+            Err((3, _))
+        ));
+    }
+
+    #[test]
+    fn resolve_srx_sn_backend_var_fails_closed_on_non_unicode() {
+        assert_eq!(
+            resolve_srx_sn_backend_var(Err(env::VarError::NotPresent)),
+            Ok(SrxSnBackend::Default)
+        );
+        assert_eq!(
+            resolve_srx_sn_backend_var(Ok("rust".to_owned())),
+            Ok(SrxSnBackend::RustExplicit)
+        );
+        assert!(matches!(
+            resolve_srx_sn_backend_var(Err(env::VarError::NotUnicode(std::ffi::OsString::from(
+                "bad"
+            )))),
             Err((3, _))
         ));
     }

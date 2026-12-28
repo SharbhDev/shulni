@@ -1747,7 +1747,10 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
             let frame_count = frames.len();
             tool_text_result(
                 &to_json_string(&Json::obj([
-                    ("frame_count", Json::Number(frame_count as i64)),
+                    (
+                        "frame_count",
+                        Json::Number(i64::try_from(frame_count).unwrap_or(i64::MAX)),
+                    ),
                     (
                         "frames",
                         Json::Array(frames.into_iter().map(Json::s).collect()),
@@ -1776,6 +1779,14 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                 if s.is_empty() || s.len() > crate::depot::SN_FRONTIER_QR_MAX_BASE45_CHARS {
                     return tool_text_result(
                         "Invalid 'frames': entry exceeds Base45 QR frame limit.",
+                        true,
+                    );
+                }
+                if s.chars()
+                    .any(|c| c.is_control() || crate::backend_common::is_bidi_or_invisible(c))
+                {
+                    return tool_text_result(
+                        "Invalid 'frames': entry contains disallowed control or invisible characters.",
                         true,
                     );
                 }
@@ -2632,6 +2643,35 @@ mod tests {
         );
         assert!(run_stdio(&huge_req, &dir)?.contains("\"isError\":true"));
 
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_frontier_decode_rejects_control_and_invisible_frame_chars() -> Result<(), String> {
+        let dir =
+            std::env::temp_dir().join(format!("srx-sn-mcp-frontier-ctrl-{}", std::process::id()));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        for bad in [
+            "SRX-FRONTIER-V1:1/1:AA\x1b[31m",
+            "SRX-FRONTIER-V1:1/1:AA\0",
+            "SRX-FRONTIER-V1:1/1:AA\u{202E}",
+            "SRX-FRONTIER-V1:1/1:AA\u{E0001}",
+        ] {
+            let req = format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"shulni_frontier_decode\",\"arguments\":{{\"frames\":[{}]}}}}}}\n",
+                to_json_string(&Json::s(bad))
+            );
+            let out = run_stdio(&req, &dir)?;
+            assert!(
+                out.contains("\"isError\":true"),
+                "expected error for {bad:?}: {out}"
+            );
+            assert!(!out.contains("\\u001b"), "ESC echoed in {out}");
+            assert!(!out.contains("\\u0000"), "NUL echoed in {out}");
+            assert!(!out.contains("\\u202e"), "RLO echoed in {out}");
+            assert!(!out.contains("\\udb40"), "tag echoed in {out}");
+        }
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

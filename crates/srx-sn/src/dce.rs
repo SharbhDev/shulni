@@ -12,24 +12,50 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 /// Diagnostic code emitted when an explicit `--export-roots` entry is missing from `ModuleIr`.
 pub const DIAG_DCE_UNKNOWN_ROOT: &str = "SN_DCE_UNKNOWN_ROOT";
 
-/// Parses a comma-separated `--export-roots` flag value, rejecting empty or control tokens.
+/// Maximum number of explicit export root function names accepted by DCE.
+pub const MAX_EXPORT_ROOTS: usize = 4_096;
+
+/// Maximum UTF-8 byte length of a single export root function name.
+pub const MAX_EXPORT_ROOT_NAME_BYTES: usize = 256;
+
+fn sanitize_root_for_diag(raw: &str) -> String {
+    let cleaned = crate::backend_common::sanitize_trap_field(raw);
+    let mut end = cleaned.len().min(MAX_EXPORT_ROOT_NAME_BYTES);
+    while end > 0 && !cleaned.is_char_boundary(end) {
+        end -= 1;
+    }
+    cleaned[..end].to_owned()
+}
+
+/// Parses a comma-separated `--export-roots` flag value, rejecting empty, oversized,
+/// control, invisible, or whitespace tokens, and deduplicating in first-seen order.
 pub fn parse_export_roots(raw: &str) -> Result<Vec<String>, String> {
     if raw.trim().is_empty() {
         return Err("--export-roots requires at least one function name.".to_owned());
     }
     let mut out = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
     for part in raw.split(',') {
         let name = part.trim();
         if name.is_empty() {
             return Err("--export-roots contains an empty function name.".to_owned());
         }
-        if name
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'))
-        {
-            return Err("--export-roots contains disallowed control characters.".to_owned());
+        if name.len() > MAX_EXPORT_ROOT_NAME_BYTES {
+            return Err("--export-roots contains an overlong function name.".to_owned());
         }
-        out.push(name.to_owned());
+        if name.chars().any(|c| {
+            c.is_control() || crate::backend_common::is_bidi_or_invisible(c) || c.is_whitespace()
+        }) {
+            return Err(
+                "--export-roots contains disallowed control or whitespace characters.".to_owned(),
+            );
+        }
+        if seen.insert(name.to_owned()) {
+            if out.len() >= MAX_EXPORT_ROOTS {
+                return Err("--export-roots exceeds maximum root count.".to_owned());
+            }
+            out.push(name.to_owned());
+        }
     }
     Ok(out)
 }
@@ -46,6 +72,17 @@ pub fn prune_unreachable_from_roots(
     if roots.is_empty() {
         return Ok(module.clone());
     }
+    if roots.len() > MAX_EXPORT_ROOTS {
+        return Err(vec![Diagnostic {
+            code: DIAG_DCE_UNKNOWN_ROOT.to_owned(),
+            file: module.module_path.clone(),
+            span: Span::single(1, 1),
+            fn_name: String::new(),
+            message: format!("Export roots count exceeds maximum ({MAX_EXPORT_ROOTS})."),
+            fix_kind: FixKind::ContractChange,
+            delta: String::new(),
+        }]);
+    }
 
     let fn_names: BTreeMap<&str, usize> = module
         .functions
@@ -53,7 +90,12 @@ pub fn prune_unreachable_from_roots(
         .enumerate()
         .map(|(idx, f)| (f.name.as_str(), idx))
         .collect();
-    let extern_names: BTreeSet<&str> = module.externs.iter().map(|e| e.name.as_str()).collect();
+    let extern_map: BTreeMap<&str, usize> = module
+        .externs
+        .iter()
+        .enumerate()
+        .map(|(idx, e)| (e.name.as_str(), idx))
+        .collect();
     let const_map: BTreeMap<&str, usize> = module
         .consts
         .iter()
@@ -88,15 +130,42 @@ pub fn prune_unreachable_from_roots(
     for raw in roots {
         let name = raw.trim();
         if name.is_empty() {
-            continue;
-        }
-        if !fn_names.contains_key(name) {
             errs.push(Diagnostic {
                 code: DIAG_DCE_UNKNOWN_ROOT.to_owned(),
                 file: module.module_path.clone(),
                 span: Span::single(1, 1),
-                fn_name: name.to_owned(),
-                message: format!("Export root function '{name}' not found in module."),
+                fn_name: String::new(),
+                message: "Export root function name must not be empty.".to_owned(),
+                fix_kind: FixKind::ContractChange,
+                delta: String::new(),
+            });
+        } else if name.len() > MAX_EXPORT_ROOT_NAME_BYTES
+            || name.chars().any(|c| {
+                c.is_control()
+                    || crate::backend_common::is_bidi_or_invisible(c)
+                    || c.is_whitespace()
+            })
+        {
+            let safe = sanitize_root_for_diag(name);
+            errs.push(Diagnostic {
+                code: DIAG_DCE_UNKNOWN_ROOT.to_owned(),
+                file: module.module_path.clone(),
+                span: Span::single(1, 1),
+                fn_name: safe.clone(),
+                message: format!(
+                    "Export root function '{safe}' contains disallowed characters or exceeds length cap."
+                ),
+                fix_kind: FixKind::ContractChange,
+                delta: String::new(),
+            });
+        } else if !fn_names.contains_key(name) {
+            let safe = sanitize_root_for_diag(name);
+            errs.push(Diagnostic {
+                code: DIAG_DCE_UNKNOWN_ROOT.to_owned(),
+                file: module.module_path.clone(),
+                span: Span::single(1, 1),
+                fn_name: safe.clone(),
+                message: format!("Export root function '{safe}' not found in module."),
                 fix_kind: FixKind::ContractChange,
                 delta: String::new(),
             });
@@ -106,9 +175,6 @@ pub fn prune_unreachable_from_roots(
     }
     if !errs.is_empty() {
         return Err(errs);
-    }
-    if root_set.is_empty() {
-        return Ok(module.clone());
     }
 
     // Build dependency adjacency from module.dep_edges for fast traversal.
@@ -133,7 +199,7 @@ pub fn prune_unreachable_from_roots(
 
     let mut collector = RefCollector {
         fn_names: &fn_names,
-        extern_names: &extern_names,
+        extern_map: &extern_map,
         const_map: &const_map,
         struct_map: &struct_map,
         enum_map: &enum_map,
@@ -144,52 +210,57 @@ pub fn prune_unreachable_from_roots(
         kept_structs: &mut kept_structs,
         kept_enums: &mut kept_enums,
         fn_queue: &mut fn_queue,
+        extern_queue: VecDeque::new(),
         const_queue: VecDeque::new(),
         struct_queue: VecDeque::new(),
         enum_queue: VecDeque::new(),
     };
 
-    while let Some(fn_name) = collector.fn_queue.pop_front() {
-        let Some(&idx) = fn_names.get(fn_name.as_str()) else {
-            continue;
-        };
-        let f = &module.functions[idx];
-        for (_, ty, _) in &f.params {
-            collector.visit_ir_ty(ty);
-        }
-        collector.visit_ir_ty(&f.ret_ty);
-        for slot in &f.frame_layout.live_slots {
-            collector.visit_ir_ty(&slot.ty);
-        }
-        for c in &f.contracts {
-            collector.visit_expr(&c.expr);
-            if let Some(ref fb) = c.fallback {
-                collector.visit_expr(fb);
-            }
-        }
-        collector.visit_stmts(&f.body);
-        for callee in &f.body_callees {
-            collector.record_callee(callee);
-        }
-        if let Some(callees) = edge_map.get(fn_name.as_str()) {
-            for callee in callees {
-                collector.record_callee(callee);
-            }
-        }
-    }
-
-    for ex in &module.externs {
-        if collector.kept_externs.contains(&ex.name) {
-            for (_, ty) in &ex.params {
-                collector.visit_ir_ty(ty);
-            }
-            collector.visit_ir_ty(&ex.ret_ty);
-        }
-    }
-
-    // Fixed-point expansion over referenced constants, structs, and enums.
+    // Unified fixed-point expansion across functions, externs, constants, structs, and enums.
     loop {
         let mut progressed = false;
+        while let Some(fn_name) = collector.fn_queue.pop_front() {
+            progressed = true;
+            let Some(&idx) = fn_names.get(fn_name.as_str()) else {
+                continue;
+            };
+            let f = &module.functions[idx];
+            for (_, ty, _) in &f.params {
+                collector.visit_ir_ty(ty);
+            }
+            collector.visit_ir_ty(&f.ret_ty);
+            for slot in &f.frame_layout.live_slots {
+                collector.visit_ir_ty(&slot.ty);
+            }
+            for yp in &f.frame_layout.yield_points {
+                collector.record_callee(&yp.callee);
+            }
+            for c in &f.contracts {
+                collector.visit_expr(&c.expr);
+                if let Some(ref fb) = c.fallback {
+                    collector.visit_expr(fb);
+                }
+            }
+            collector.visit_stmts(&f.body);
+            for callee in &f.body_callees {
+                collector.record_callee(callee);
+            }
+            if let Some(callees) = edge_map.get(fn_name.as_str()) {
+                for callee in callees {
+                    collector.record_callee(callee);
+                }
+            }
+        }
+        while let Some(ex_name) = collector.extern_queue.pop_front() {
+            progressed = true;
+            if let Some(&idx) = extern_map.get(ex_name.as_str()) {
+                let ex = &module.externs[idx];
+                for (_, ty) in &ex.params {
+                    collector.visit_ir_ty(ty);
+                }
+                collector.visit_ir_ty(&ex.ret_ty);
+            }
+        }
         while let Some(cname) = collector.const_queue.pop_front() {
             progressed = true;
             if let Some(&idx) = const_map.get(cname.as_str()) {
@@ -293,7 +364,7 @@ pub fn prune_unreachable_from_roots(
 
 struct RefCollector<'a> {
     fn_names: &'a BTreeMap<&'a str, usize>,
-    extern_names: &'a BTreeSet<&'a str>,
+    extern_map: &'a BTreeMap<&'a str, usize>,
     const_map: &'a BTreeMap<&'a str, usize>,
     struct_map: &'a BTreeMap<&'a str, usize>,
     enum_map: &'a BTreeMap<&'a str, usize>,
@@ -304,6 +375,7 @@ struct RefCollector<'a> {
     kept_structs: &'a mut BTreeSet<String>,
     kept_enums: &'a mut BTreeSet<String>,
     fn_queue: &'a mut VecDeque<String>,
+    extern_queue: VecDeque<String>,
     const_queue: VecDeque<String>,
     struct_queue: VecDeque<String>,
     enum_queue: VecDeque<String>,
@@ -314,8 +386,8 @@ impl RefCollector<'_> {
         if self.fn_names.contains_key(name) && self.kept_fns.insert(name.to_owned()) {
             self.fn_queue.push_back(name.to_owned());
         }
-        if self.extern_names.contains(name) {
-            self.kept_externs.insert(name.to_owned());
+        if self.extern_map.contains_key(name) && self.kept_externs.insert(name.to_owned()) {
+            self.extern_queue.push_back(name.to_owned());
         }
     }
 
@@ -609,5 +681,92 @@ pub fn drop_root(d: DropTag) -> DropBox ! {} {
         if let Err(diags) = err {
             assert_eq!(diags[0].code, DIAG_DCE_UNKNOWN_ROOT);
         }
+    }
+
+    #[test]
+    fn parse_export_roots_rejects_bidi_tags_whitespace_overlong_and_dedups() {
+        for bad in ["fn\u{00AD}a", "fn\u{061C}a", "fn\u{E0001}a", "a b", "a\tb"] {
+            assert!(
+                parse_export_roots(bad).is_err(),
+                "expected error for {bad:?}"
+            );
+        }
+        let overlong = "a".repeat(MAX_EXPORT_ROOT_NAME_BYTES + 1);
+        assert!(parse_export_roots(&overlong).is_err());
+
+        let too_many = (0..=MAX_EXPORT_ROOTS)
+            .map(|i| format!("r{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(parse_export_roots(&too_many).is_err());
+
+        assert_eq!(
+            parse_export_roots("a, b, a"),
+            Ok(vec!["a".to_owned(), "b".to_owned()])
+        );
+    }
+
+    #[test]
+    fn prune_fails_closed_on_whitespace_roots_and_sanitizes_diagnostics() {
+        let src = "pub fn a() -> U32 ! {} { 1 }\n";
+        let ir = match check_source("dce_ws.sn", src) {
+            Ok(ir) => ir,
+            Err(e) => panic!("check failed: {e:?}"),
+        };
+        assert!(prune_unreachable_from_roots(&ir, &["   ".to_owned()]).is_err());
+
+        let bad_root = "\x1b[31m\u{202E}\u{E0001}missing".to_owned();
+        let err = prune_unreachable_from_roots(&ir, &[bad_root]);
+        let Err(diags) = err else {
+            panic!("expected error for control/bidi root");
+        };
+        assert_eq!(diags[0].code, DIAG_DCE_UNKNOWN_ROOT);
+        for field in [&diags[0].fn_name, &diags[0].message] {
+            assert!(!field.contains('\x1b'), "ESC leaked in {field:?}");
+            assert!(!field.contains('\u{202E}'), "RLO leaked in {field:?}");
+            assert!(!field.contains('\u{E0001}'), "tag leaked in {field:?}");
+        }
+    }
+
+    #[test]
+    fn prune_retains_fn_and_extern_referenced_from_kept_const_initializer() {
+        let src = "\
+const KEEP_C: U32 = 1
+pub struct ExtArg { val: U32 }
+extern fn host_ext(arg: ExtArg) -> U32 ! {}
+pub fn helper_from_const() -> U32 ! {} {
+    host_ext(ExtArg { val: 7 })
+}
+pub fn root_fn() -> U32 ! {} {
+    KEEP_C
+}
+pub fn drop_fn() -> U32 ! {} {
+    99
+}
+";
+        let mut ir = match check_source("dce_const_fixpoint.sn", src) {
+            Ok(ir) => ir,
+            Err(e) => panic!("check failed: {e:?}"),
+        };
+        let Some(c) = ir.consts.iter_mut().find(|c| c.name == "KEEP_C") else {
+            panic!("missing KEEP_C");
+        };
+        c.value = Expr::Call {
+            callee: "helper_from_const".to_owned(),
+            type_args: Vec::new(),
+            args: Vec::new(),
+            span: Span::single(1, 1),
+        };
+
+        let pruned = match prune_unreachable_from_roots(&ir, &["root_fn".to_owned()]) {
+            Ok(p) => p,
+            Err(e) => panic!("dce failed: {e:?}"),
+        };
+        let kept_fns: BTreeSet<&str> = pruned.functions.iter().map(|f| f.name.as_str()).collect();
+        assert!(kept_fns.contains("root_fn"));
+        assert!(kept_fns.contains("helper_from_const"));
+        assert!(!kept_fns.contains("drop_fn"));
+        assert!(pruned.externs.iter().any(|e| e.name == "host_ext"));
+        assert!(pruned.structs.iter().any(|s| s.name == "ExtArg"));
     }
 }
