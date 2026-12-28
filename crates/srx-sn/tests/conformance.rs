@@ -9100,7 +9100,12 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
     check_hint(
         "sn_mem_02",
         "pub fn f(x: &U32) -> U32 ! {Io} { x }\n",
-        "keep borrow helpers pure ('! {}') if no IO/Task/Timer occurs",
+        "body makes no yielding calls; remove 'Io' from '! { ... }' (use '! {}')",
+    );
+    check_hint(
+        "sn_mem_02_with_yielding_call",
+        "extern fn do_io() -> U32 ! {Io}\npub fn f(x: &U32) -> U32 ! {Io} { do_io() }\n",
+        "replace '&T'/'&mut T' on (x) with owned values or Handle<T>",
     );
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -9395,6 +9400,62 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "unknown_fn_fallback_hint",
         "pub fn f() -> U32 ! {} { missing_helper_xyz() }\n",
         "define this function locally or declare a bodyless 'extern fn' at top level",
+    );
+    for &(name, _) in srx_sn::guide::STDLIB_FN_SIGS {
+        assert!(
+            srx_sn::guide::suggest_stdlib_import(name).is_some(),
+            "STDLIB_FN_SIGS entry '{name}' missing from STDLIB_IMPORT_HINTS"
+        );
+    }
+    check_hint(
+        "arena_alloc_zeroed_sig_hint",
+        "pub fn f() -> U32 ! {} { let _r = arena_alloc_zeroed(0)\n 0 }\n",
+        "(signature: arena_alloc_zeroed(&mut FrameArena256, U32) -> Result<ArenaSlice, SliceError>)",
+    );
+    check_hint(
+        "arena_write_byte_sig_hint",
+        "pub fn f() -> U32 ! {} { let _r = arena_write_byte(0)\n 0 }\n",
+        "(signature: arena_write_byte(&mut FrameArena256, ArenaSlice, U32, U8) -> Result<U32, SliceError>)",
+    );
+    check_hint(
+        "effect_ident_bare_io",
+        "pub fn f() -> U32 ! {Io} { Io }\n",
+        "'Io' is an effect declared on fn signatures",
+    );
+    check_hint(
+        "effect_ident_qualified_io",
+        "pub fn f() -> U32 ! {Io} { Io::read }\n",
+        "'Io' is an effect declared on fn signatures",
+    );
+    check_hint(
+        "effect_ident_pqcsign",
+        "pub fn f() -> U32 ! {PqcSign} { PqcSign }\n",
+        "'PqcSign' is an effect declared on fn signatures",
+    );
+    check_hint(
+        "pqc_env_header_const_hint",
+        "pub fn f() -> U32 ! {} { PqcEnvelopeHeader::MIN_SIZE }\n",
+        "PQC_ENVELOPE_HEADER_BYTES",
+    );
+    check_hint(
+        "pqc_env_header_method_hint",
+        "pub fn f() -> U32 ! {} { PqcEnvelopeHeader::parse_suite() }\n",
+        "envelope_header_validate",
+    );
+    check_hint(
+        "lease_state_stale_hint",
+        "pub fn f() -> U32 ! {} { let _s = LeaseState::Stale\n 0 }\n",
+        "LeaseError::StaleGeneration",
+    );
+    check_hint(
+        "unknown_custom_type_hint",
+        "pub fn f(p: CorePacket) -> U32 ! {} { 0 }\n",
+        "declare a local struct/enum 'CorePacket'",
+    );
+    check_hint(
+        "no_trap_extern_reminder_hint",
+        "extern fn ext_io() -> U32 ! {Io}\n@no_trap pub fn f() -> U32 ! {Io} { ext_io() }\n",
+        "use '@trusted_extern @no_trap' if extern",
     );
     Ok(())
 }

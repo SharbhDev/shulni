@@ -1332,6 +1332,41 @@ pub fn suggest_unknown_ident_hint(name: &str) -> Option<String> {
                 );
             }
             let root = name.split("::").next().unwrap_or(name);
+            if is_effect_symbol(root) {
+                return Some(format!(
+                    "Hint: '{root}' is an effect declared on fn signatures ('! {{{root}}}'), not a value or module; declare a bodyless 'extern fn' with '! {{{root}}}' and call it."
+                ));
+            }
+            if name.starts_with("PqcEnvelopeHeader::") {
+                return Some(
+                    "Hint: 'PqcEnvelopeHeader' is a struct with no associated constants; import 'sn_base::crypto::PQC_ENVELOPE_HEADER_BYTES' or 'envelope_header_validate'."
+                        .to_owned(),
+                );
+            }
+            if let Some((enum_head, member)) = name.split_once("::") {
+                let mut variants = Vec::new();
+                let mut enum_path = None;
+                for &(v, ename, path) in STDLIB_VARIANT_HINTS {
+                    if ename == enum_head {
+                        variants.push(v);
+                        enum_path = Some(path);
+                    }
+                }
+                if let Some(path) = enum_path
+                    && !variants.contains(&member)
+                {
+                    let extra = if enum_head == "LeaseState" && member == "Stale" {
+                        " For stale handles use 'LeaseError::StaleGeneration' via 'use sn_base::lease::LeaseError'."
+                    } else {
+                        ""
+                    };
+                    return Some(format!(
+                        "Hint: '{enum_head}' (via 'use {path}') has no variant '{member}'. Available variants: {}.{}",
+                        variants.join(", "),
+                        extra
+                    ));
+                }
+            }
             suggest_stdlib_import(root)
                 .map(|path| format!("Hint: add 'use {path}'."))
                 .or_else(|| suggest_stdlib_variant_hint(name))
@@ -1592,9 +1627,215 @@ pub fn suggest_unknown_type_hint(name: &str) -> Option<String> {
     None
 }
 
+/// Verified function signatures from `stdlib/sn-base` and `stdlib/sn-sys` for actionable hints.
+pub const STDLIB_FN_SIGS: &[(&str, &str)] = &[
+    // sn_base::math
+    (
+        "trap_add_u64",
+        "trap_add_u64(U64, U64) -> Result<U64, TrapKind>",
+    ),
+    (
+        "trap_sub_u64",
+        "trap_sub_u64(U64, U64) -> Result<U64, TrapKind>",
+    ),
+    (
+        "trap_mul_u64",
+        "trap_mul_u64(U64, U64) -> Result<U64, TrapKind>",
+    ),
+    (
+        "trap_div_u64",
+        "trap_div_u64(U64, U64) -> Result<U64, TrapKind>",
+    ),
+    (
+        "trap_rem_u64",
+        "trap_rem_u64(U64, U64) -> Result<U64, TrapKind>",
+    ),
+    ("wrap_add_u64", "wrap_add_u64(U64, U64) -> U64"),
+    ("wrap_sub_u64", "wrap_sub_u64(U64, U64) -> U64"),
+    ("wrap_mul_u64", "wrap_mul_u64(U64, U64) -> U64"),
+    ("saturating_add_u32", "saturating_add_u32(U32, U32) -> U32"),
+    ("saturating_sub_u32", "saturating_sub_u32(U32, U32) -> U32"),
+    // sn_base::slice
+    ("arena_new", "arena_new(U32) -> FrameArena256"),
+    ("arena_remaining", "arena_remaining(&FrameArena256) -> U32"),
+    ("arena_reset", "arena_reset(&mut FrameArena256) -> Unit"),
+    (
+        "arena_alloc_zeroed",
+        "arena_alloc_zeroed(&mut FrameArena256, U32) -> Result<ArenaSlice, SliceError>",
+    ),
+    (
+        "arena_validate_slice",
+        "arena_validate_slice(&FrameArena256, ArenaSlice) -> Result<U32, SliceError>",
+    ),
+    (
+        "arena_write_byte",
+        "arena_write_byte(&mut FrameArena256, ArenaSlice, U32, U8) -> Result<U32, SliceError>",
+    ),
+    (
+        "arena_read_byte",
+        "arena_read_byte(&FrameArena256, ArenaSlice, U32) -> Result<U8, SliceError>",
+    ),
+    // sn_base::lease
+    ("slab_new", "slab_new(U32) -> SlabPool16"),
+    (
+        "slab_acquire",
+        "slab_acquire(&mut SlabPool16) -> Result<Handle<U64>, LeaseError>",
+    ),
+    (
+        "slab_state_of",
+        "slab_state_of(&SlabPool16, Handle<U64>) -> Result<LeaseState, LeaseError>",
+    ),
+    (
+        "slab_begin_drain",
+        "slab_begin_drain(&mut SlabPool16, Handle<U64>) -> Result<U32, LeaseError>",
+    ),
+    (
+        "slab_complete_drain",
+        "slab_complete_drain(&mut SlabPool16, Handle<U64>) -> Result<U32, LeaseError>",
+    ),
+    (
+        "slab_release_live",
+        "slab_release_live(&mut SlabPool16, Handle<U64>) -> Result<U32, LeaseError>",
+    ),
+    // sn_base::crypto
+    ("suite_metadata", "suite_metadata() -> PqcSuiteMeta"),
+    ("suite_wire_id", "suite_wire_id(CryptoSuite) -> U16"),
+    (
+        "suite_from_wire_id",
+        "suite_from_wire_id(U16) -> Result<CryptoSuite, CryptoError>",
+    ),
+    (
+        "validate_suite_for_profile",
+        "validate_suite_for_profile(CryptoSuite, TargetProfile) -> Result<U32, CryptoError>",
+    ),
+    (
+        "validate_sign_suite",
+        "validate_sign_suite(CryptoSuite, TargetProfile) -> Result<U32, CryptoError>",
+    ),
+    (
+        "validate_x25519_mlkem768_shares",
+        "validate_x25519_mlkem768_shares(U32, U32) -> Result<U32, CryptoError>",
+    ),
+    (
+        "envelope_header_new",
+        "envelope_header_new(CryptoSuite, U64, U32, U32) -> PqcEnvelopeHeader",
+    ),
+    (
+        "envelope_header_validate",
+        "envelope_header_validate(&PqcEnvelopeHeader, TargetProfile) -> Result<CryptoSuite, CryptoError>",
+    ),
+    // sn_sys::entropy
+    (
+        "stepping_startup_target",
+        "stepping_startup_target(SiliconStepping) -> U32",
+    ),
+    (
+        "entropy_new",
+        "entropy_new(SiliconStepping) -> EntropyHealth",
+    ),
+    (
+        "entropy_with_cutoffs",
+        "entropy_with_cutoffs(SiliconStepping, U32, U32) -> Result<EntropyHealth, CryptoError>",
+    ),
+    (
+        "entropy_is_ready",
+        "entropy_is_ready(&EntropyHealth) -> Bool",
+    ),
+    (
+        "entropy_feed_raw_sample",
+        "entropy_feed_raw_sample(&mut EntropyHealth, U8) -> Result<U32, CryptoError>",
+    ),
+    (
+        "entropy_notify_power_loss",
+        "entropy_notify_power_loss(&mut EntropyHealth) -> Unit",
+    ),
+    (
+        "entropy_reset_and_reseed",
+        "entropy_reset_and_reseed(&mut EntropyHealth) -> Unit",
+    ),
+    (
+        "entropy_consume_budget",
+        "entropy_consume_budget(&mut EntropyHealth, U64) -> Result<U32, CryptoError>",
+    ),
+    // sn_sys::reactor
+    (
+        "block_pools_new",
+        "block_pools_new(U32, U32, U32) -> BlockFfiPools",
+    ),
+    (
+        "block_pools_acquire",
+        "block_pools_acquire(&mut BlockFfiPools, BlockPoolKind) -> Result<U32, ReactorError>",
+    ),
+    (
+        "block_pools_release",
+        "block_pools_release(&mut BlockFfiPools, BlockPoolKind) -> Result<U32, ReactorError>",
+    ),
+    (
+        "block_pools_active",
+        "block_pools_active(&BlockFfiPools, BlockPoolKind) -> U32",
+    ),
+    (
+        "reactor_new",
+        "reactor_new(U32, IdleWaitMode) -> CoreReactor16",
+    ),
+    (
+        "reactor_submit_io",
+        "reactor_submit_io(&mut CoreReactor16, U32) -> Result<Handle<U64>, ReactorError>",
+    ),
+    (
+        "reactor_cancel_io",
+        "reactor_cancel_io(&mut CoreReactor16, Handle<U64>, U64, U64) -> Result<U32, ReactorError>",
+    ),
+    (
+        "reactor_complete_io",
+        "reactor_complete_io(&mut CoreReactor16, Handle<U64>) -> Result<U32, ReactorError>",
+    ),
+    (
+        "reactor_escalated_count",
+        "reactor_escalated_count(&CoreReactor16) -> U32",
+    ),
+    (
+        "reactor_has_unreported_escalations",
+        "reactor_has_unreported_escalations(&CoreReactor16) -> Bool",
+    ),
+    (
+        "reactor_sweep_stuck_drains_capped",
+        "reactor_sweep_stuck_drains_capped(&mut CoreReactor16, U64, &mut [U32; 16], U32) -> U32",
+    ),
+    (
+        "reactor_sweep_stuck_drains",
+        "reactor_sweep_stuck_drains(&mut CoreReactor16, U64, &mut [U32; 16]) -> U32",
+    ),
+    (
+        "reactor_complete_escalated_fd",
+        "reactor_complete_escalated_fd(&mut CoreReactor16, U32) -> U32",
+    ),
+    // sn_sys::spsc
+    ("spsc_new", "spsc_new() -> SpscRing16"),
+    ("spsc_len", "spsc_len(&SpscRing16) -> U32"),
+    ("spsc_is_empty", "spsc_is_empty(&SpscRing16) -> Bool"),
+    ("spsc_is_full", "spsc_is_full(&SpscRing16) -> Bool"),
+    (
+        "spsc_push",
+        "spsc_push(&mut SpscRing16, U64) -> Result<U32, RingError>",
+    ),
+    ("spsc_pop", "spsc_pop(&mut SpscRing16) -> Option<U64>"),
+];
+
+/// Returns the verified signature string for a known `sn-base`/`sn-sys` function.
+pub fn suggest_stdlib_fn_sig(item: &str) -> Option<&'static str> {
+    STDLIB_FN_SIGS
+        .iter()
+        .find(|(name, _)| *name == item)
+        .map(|(_, sig)| *sig)
+}
+
 /// Returns an actionable hint for a call to an unknown function or path.
 pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
     if let Some(path) = suggest_stdlib_import(callee) {
+        if let Some(sig) = suggest_stdlib_fn_sig(callee) {
+            return Some(format!("Hint: add 'use {path}' (signature: {sig})."));
+        }
         return Some(format!("Hint: add 'use {path}'."));
     }
     if let Some(hint) = suggest_rust_only_stdlib_hint(callee) {
@@ -1706,6 +1947,12 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
             if callee.starts_with("entropy::") {
                 return Some(
                     "Hint: 'entropy' is not an imported module namespace; use 'sn_sys::entropy::entropy_new' or declare a bodyless 'extern fn' with '! {Entropy}'."
+                        .to_owned(),
+                );
+            }
+            if callee.starts_with("PqcEnvelopeHeader::") {
+                return Some(
+                    "Hint: 'PqcEnvelopeHeader' is a struct with no associated methods; use free functions like 'sn_base::crypto::envelope_header_validate' or 'envelope_header_new'."
                         .to_owned(),
                 );
             }

@@ -2435,15 +2435,48 @@ pub fn lower_and_check_with_config(
             ));
         }
         if has_yield && !ref_params.is_empty() {
+            let body_has_yielding_call = callees.iter().any(|c| {
+                extern_effects
+                    .get(c)
+                    .or_else(|| declared_map.get(c))
+                    .copied()
+                    .unwrap_or_default()
+                    .has_yielding()
+            });
+            let ref_list = ref_params
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let yield_effs = declared
+                .to_vec()
+                .into_iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        Effect::Io | Effect::Timer | Effect::Task | Effect::BlockFfi
+                    )
+                })
+                .map(Effect::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let msg = if !body_has_yielding_call && !yield_effs.is_empty() {
+                format!(
+                    "Yielding function '{}' cannot accept borrow parameter(s) ({ref_list}) across Yield (SN-MEM-02, G12). Hint: body makes no yielding calls; remove '{yield_effs}' from '! {{ ... }}' (use '! {{}}'), or replace '&T'/'&mut T' on ({ref_list}) with owned values / Handle<T>.",
+                    f.name
+                )
+            } else {
+                format!(
+                    "Yielding function '{}' cannot accept borrow parameter(s) ({ref_list}) across Yield (SN-MEM-02, G12). Hint: replace '&T'/'&mut T' on ({ref_list}) with owned values or Handle<T>, or move borrow work into a pure '! {{}}' helper.",
+                    f.name
+                )
+            };
             errs.push(make_diag(
                 crate::catalog::DIAG_SN_MEM_02,
                 &module.file,
                 f.span,
                 &f.name,
-                format!(
-                    "Yielding function '{}' cannot accept borrow parameters '&T'/'&mut T' across Yield (SN-MEM-02, G12). Hint: keep borrow helpers pure ('! {{}}') if no IO/Task/Timer occurs, or replace '&T'/'&mut T' params with values / Handle<T>.",
-                    f.name
-                ),
+                msg,
                 FixKind::Mechanical,
             ));
         }
@@ -4768,7 +4801,9 @@ fn check_ty_known(
             if !known.contains(n) {
                 let msg = match crate::guide::suggest_unknown_type_hint(n) {
                     Some(hint) => format!("Unknown type '{n}'. {hint}"),
-                    None => format!("Unknown type '{n}'."),
+                    None => format!(
+                        "Unknown type '{n}'. Hint: declare a local struct/enum '{n}' or use a Shulni primitive ('U32', 'U64', 'Bool')."
+                    ),
                 };
                 errs.push(make_diag(
                     crate::catalog::DIAG_IR_UNKNOWN_TYPE,
@@ -6930,7 +6965,7 @@ impl<'a> NoTrapCtx<'a> {
                         self.emit_violation(
                             *span,
                             format!(
-                                "Call to non-'@no_trap' function '{callee}' is forbidden inside '@no_trap' function '{}'. Hint: remove '@no_trap' from '{}' or mark '{callee}' with '@no_trap'.",
+                                "Call to non-'@no_trap' function '{callee}' is forbidden inside '@no_trap' function '{}'. Hint: remove '@no_trap' from '{}' or mark '{callee}' with '@no_trap' (use '@trusted_extern @no_trap' if extern).",
                                 self.fn_name, self.fn_name
                             ),
                         );
