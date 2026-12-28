@@ -386,7 +386,7 @@ impl<W: WorldPack> FlagshipEngine<W> {
         }
 
         // Pass 3: Refractive Gems & Optical Canopies.
-        if self.frame.post_fx.is_match3 && !self.frame.refractive.is_empty() {
+        if !self.frame.refractive.is_empty() {
             let mut gem_buckets: [Vec<[f32; 20]>; MESH_COUNT] =
                 core::array::from_fn(|_| Vec::new());
             for g in &self.frame.refractive {
@@ -770,5 +770,25 @@ mod tests {
             .filter(|&&c| c == AudioCue::LaneShift as u8)
             .count();
         assert_eq!(replayed_shifts, 0);
+    }
+
+    #[test]
+    fn render_emits_begin_refract_when_refractive_present_even_if_not_match3() {
+        let mut eng = match FlagshipEngine::new(
+            TestWorld,
+            crate::core::protocol::GAME_ID_ROLL,
+            20_812,
+            960,
+            540,
+            0,
+        ) {
+            Ok(e) => e,
+            Err(rc) => panic!("init failed: {rc}"),
+        };
+        assert_eq!(eng.tick(16_667), RC_OK);
+        assert!(eng.render().is_ok());
+        assert!(!eng.frame.post_fx.is_match3);
+        assert!(!eng.frame.refractive.is_empty());
+        assert!(eng.cmd_buf.contains(&(CmdOp::BeginRefract as u8)));
     }
 }

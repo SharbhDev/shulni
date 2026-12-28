@@ -6,10 +6,11 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing,
-    Spark, pack_header_flags, push_ring, step_rings, step_sparks,
+    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame,
+    ShockRing, Spark, pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, StackMutator, WorldPack};
+use core::f32::consts::FRAC_PI_2;
 
 const BOARD_W: usize = 10;
 const BOARD_H: usize = 18;
@@ -463,8 +464,8 @@ impl<W: WorldPack> FlagshipGame for StackGame<W> {
         frame.setup_top(
             self.time_s,
             1.0,
-            [0.6, well_h * 0.56, 13.8],
-            [0.0, well_h * 0.46, 0.0],
+            [0.6, well_h * 0.50, 15.8],
+            [0.2, well_h * 0.50, 0.0],
             0.66,
         );
         frame.set_env(
@@ -514,12 +515,12 @@ impl<W: WorldPack> FlagshipGame for StackGame<W> {
             MAT_ENERGY,
         );
         frame.mat_trs(
-            MeshId::Slab,
+            MeshId::BevelCube,
             [0.0, well_h * 0.5, -0.58],
-            [well_w / 9.6, well_h / 8.4, 0.12],
-            [0.08, 0.11, 0.16],
-            0.04,
-            MAT_BRUSHED_STEEL,
+            [well_w + 0.20, well_h + 0.20, 0.18],
+            [0.06, 0.09, 0.14],
+            0.03,
+            MAT_CARBON,
         );
 
         // Locked stack blocks.
@@ -549,12 +550,13 @@ impl<W: WorldPack> FlagshipGame for StackGame<W> {
                 let y = gy + oy;
                 if (0..BOARD_W as i32).contains(&x) && (0..BOARD_H as i32).contains(&y) {
                     let p = Self::cell_world(x as usize, y as usize);
-                    frame.mat_trs(
+                    frame.mat_trrs(
                         MeshId::Ring,
-                        [p[0], p[1], p[2] + 0.05],
-                        [CELL * 0.42, CELL * 0.42, 0.08],
+                        [p[0], p[1], p[2] + 0.14],
+                        [0.0, FRAC_PI_2, 0.0],
+                        [CELL * 0.72, 0.14, CELL * 0.72],
                         active_col,
-                        0.72,
+                        0.82,
                         MAT_ENERGY,
                     );
                 }
@@ -575,9 +577,9 @@ impl<W: WorldPack> FlagshipGame for StackGame<W> {
                     );
                     frame.gem_trrs(
                         MeshId::CutDiamond,
-                        [p[0], p[1], p[2] + 0.18],
+                        [p[0], p[1], p[2] + 0.26],
                         [self.time_s * 2.2, 0.0, 0.0],
-                        [CELL * 0.36; 3],
+                        [CELL * 0.46; 3],
                         active_col,
                         0.92,
                     );

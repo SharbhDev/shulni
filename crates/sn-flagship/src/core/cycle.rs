@@ -603,16 +603,19 @@ impl<W: WorldPack> FlagshipGame for CycleGame<W> {
                 0.04,
                 MAT_LACQUER,
             );
-            for woff in [-0.40_f32, 0.40_f32] {
-                frame.mat_trrs(
-                    MeshId::Ring,
-                    [wx + fx * woff, 0.14, wz + fz * woff],
-                    [yaw, 0.0, FRAC_PI_2],
-                    [0.28, 0.14, 0.28],
-                    pal[i],
-                    1.15,
-                    MAT_ENERGY,
-                );
+            let (rx, rz) = (-fz, fx);
+            for woff in [-0.42_f32, 0.42_f32] {
+                for side in [-0.39_f32, 0.39_f32] {
+                    frame.mat_trrs(
+                        MeshId::Ring,
+                        [wx + fx * woff + rx * side, 0.14, wz + fz * woff + rz * side],
+                        [yaw, 0.0, FRAC_PI_2],
+                        [0.26, 0.10, 0.26],
+                        pal[i],
+                        1.20,
+                        MAT_ENERGY,
+                    );
+                }
             }
             if !self.reduced_motion {
                 let mult = if i == 0 && self.turbo { 2.4 } else { 1.35 };
