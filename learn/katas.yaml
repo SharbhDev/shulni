@@ -34,3 +34,5 @@ kata: 16-bridge-ttl-cap|developer|beginner|rustc_test|main.rs|enforces_molten_br
 hint: 16-bridge-ttl-cap|Return ttl_ms > 0 && ttl_ms <= max_ttl_ms && elapsed_ms < ttl_ms.
 kata: 17-mortar-spread-clamp|developer|beginner|rustc_test|main.rs|clamps_mortar_spread_and_heat|Clamp Slag Mortar Spread and Heat|Require 1..=max_shells and checked heat + cost within max_heat.
 hint: 17-mortar-spread-clamp|Return (1..=max_shells).contains(&shells) && heat.checked_add(cost).is_some_and(|h| h <= max_heat).
+kata: 18-tile-flip-saturation|developer|beginner|rustc_test|main.rs|saturates_tile_flip_to_target|Saturate Pyramid Tile Flip|Return 0 if target is 0, decrement on toggle at target, else saturating increment capped at target.
+hint: 18-tile-flip-saturation|Use target == 0 -> 0, toggle && cur >= target -> target - 1, else cur.saturating_add(1).min(target).

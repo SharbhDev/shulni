@@ -10,9 +10,9 @@ use crate::core::mesh::{MeshData, build_all_meshes};
 use crate::core::protocol::{
     CMD_FRAME_CAP, CMD_INIT_CAP, CmdOp, FLAGSHIP_ABI_VERSION, FLAGSHIP_MAGIC, FlagshipHeader,
     GAME_ID_BOWL, GAME_ID_BREAKER, GAME_ID_CROSS, GAME_ID_CYCLE, GAME_ID_DRIFT, GAME_ID_GOLF,
-    GAME_ID_HOCKEY, GAME_ID_MAZE, GAME_ID_METRO, GAME_ID_PINBALL, GAME_ID_POOL, GAME_ID_ROLL,
-    GAME_ID_STACK, GAME_ID_STAR, GAME_ID_TANK, GAME_ID_TOWER, GAME_ID_VAULT, HEADER_SIZE,
-    InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST,
+    GAME_ID_HOCKEY, GAME_ID_HOP, GAME_ID_MAZE, GAME_ID_METRO, GAME_ID_PINBALL, GAME_ID_POOL,
+    GAME_ID_ROLL, GAME_ID_STACK, GAME_ID_STAR, GAME_ID_TANK, GAME_ID_TOWER, GAME_ID_VAULT,
+    HEADER_SIZE, InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST,
     OPT_REDUCED_MOTION, OPT_RESTART, RC_INVALID_GAME, RC_OK, RC_OVERFLOW, push_f32, push_mat4,
     push_u32,
 };
@@ -21,6 +21,7 @@ const ALL_INIT_OPT_FLAGS: u32 = OPT_CVD_SAFE | OPT_HIGH_CONTRAST | OPT_REDUCED_M
 use crate::core::drift::DriftGame;
 use crate::core::golf::GolfGame;
 use crate::core::hockey::HockeyGame;
+use crate::core::hop::HopGame;
 use crate::core::maze::MazeGame;
 use crate::core::pinball::PinballGame;
 use crate::core::pool::PoolGame;
@@ -55,6 +56,7 @@ enum ActiveGame<W: WorldPack> {
     Roll(Box<RollGame<W>>),
     Cross(Box<CrossGame<W>>),
     Tank(Box<TankGame<W>>),
+    Hop(Box<HopGame<W>>),
 }
 
 macro_rules! dispatch_game {
@@ -77,6 +79,7 @@ macro_rules! dispatch_game {
             Self::Roll($g) => $body,
             Self::Cross($g) => $body,
             Self::Tank($g) => $body,
+            Self::Hop($g) => $body,
         }
     };
 }
@@ -165,6 +168,7 @@ impl<W: WorldPack> FlagshipEngine<W> {
             GAME_ID_TANK => {
                 ActiveGame::Tank(Box::new(TankGame::new(world, utc_day, 0, safe_flags)))
             }
+            GAME_ID_HOP => ActiveGame::Hop(Box::new(HopGame::new(world, utc_day, 0, safe_flags))),
             _ => return Err(RC_INVALID_GAME),
         };
         Ok(Self {
@@ -514,8 +518,9 @@ mod tests {
     use crate::core::protocol::{AudioCue, IN_LEFT};
     use crate::core::sim::{
         BowlMutator, BreakerMutator, CrossMutator, CycleMutator, DriftMutator, GolfMutator,
-        HockeyMutator, Match3Mutator, MazeMutator, PinballMutator, PoolMutator, RollMutator,
-        RunnerMutator, StackMutator, StarMutator, TankMutator, TowerMutator, WorldPack,
+        HockeyMutator, HopMutator, Match3Mutator, MazeMutator, PinballMutator, PoolMutator,
+        RollMutator, RunnerMutator, StackMutator, StarMutator, TankMutator, TowerMutator,
+        WorldPack,
     };
 
     #[derive(Clone, Copy)]
@@ -573,6 +578,9 @@ mod tests {
         fn tank_title(self) -> &'static str {
             "TEST"
         }
+        fn hop_title(self) -> &'static str {
+            "TEST"
+        }
         fn runner_mutator(self) -> RunnerMutator {
             RunnerMutator::SwitchTracks
         }
@@ -623,6 +631,9 @@ mod tests {
         }
         fn tank_mutator(self) -> TankMutator {
             TankMutator::CedarShield
+        }
+        fn hop_mutator(self) -> HopMutator {
+            HopMutator::CedarFreeze
         }
         fn runner_bg_fog(self) -> [f32; 3] {
             [0.1; 3]
@@ -712,6 +723,9 @@ mod tests {
             "start"
         }
         fn tank_caption_start(self) -> &'static str {
+            "start"
+        }
+        fn hop_caption_start(self) -> &'static str {
             "start"
         }
         fn runner_easter_egg_label(self) -> &'static str {

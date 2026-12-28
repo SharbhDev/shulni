@@ -7,10 +7,10 @@ use crate::core::protocol::{
 };
 use crate::core::scene::{
     HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
-    MAT_ENERGY, MAT_LACQUER, SceneFrame, Spark, pack_header_flags, step_sparks,
+    MAT_ENERGY, MAT_LACQUER, SceneFrame, Spark, emit_sparks, neon_palette, pack_header_flags,
+    step_sparks,
 };
 use crate::core::sim::{FlagshipGame, TankMutator, WorldPack};
-use core::f32::consts::TAU;
 
 const HALF_X: f32 = 8.4;
 const HALF_Z: f32 = 6.2;
@@ -24,15 +24,7 @@ const PLAYER_SPEED: f32 = 4.6;
 const TURN_SPEED: f32 = 3.1;
 const SHELL_SPEED: f32 = 10.8;
 
-#[derive(Debug, Clone, Copy)]
-struct Pillar {
-    x: f32,
-    z: f32,
-    hx: f32,
-    hz: f32,
-}
-
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct Shell {
     x: f32,
     z: f32,
@@ -45,7 +37,7 @@ struct Shell {
     bounced: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct Enemy {
     x: f32,
     z: f32,
@@ -56,94 +48,33 @@ struct Enemy {
     alive: bool,
 }
 
-fn stage_pillars(stage: u8) -> [Pillar; 4] {
+// (x, z, hx, hz)
+fn stage_pillars(stage: u8) -> [(f32, f32, f32, f32); 4] {
     match stage % MAX_STAGE {
         0 => [
-            Pillar {
-                x: -3.6,
-                z: -2.0,
-                hx: 0.9,
-                hz: 1.2,
-            },
-            Pillar {
-                x: 3.6,
-                z: -2.0,
-                hx: 0.9,
-                hz: 1.2,
-            },
-            Pillar {
-                x: -3.6,
-                z: 2.2,
-                hx: 0.9,
-                hz: 0.9,
-            },
-            Pillar {
-                x: 3.6,
-                z: 2.2,
-                hx: 0.9,
-                hz: 0.9,
-            },
+            (-3.6, -2.0, 0.9, 1.2),
+            (3.6, -2.0, 0.9, 1.2),
+            (-3.6, 2.2, 0.9, 0.9),
+            (3.6, 2.2, 0.9, 0.9),
         ],
         1 => [
-            Pillar {
-                x: 0.0,
-                z: -2.6,
-                hx: 2.1,
-                hz: 0.7,
-            },
-            Pillar {
-                x: 0.0,
-                z: 2.6,
-                hx: 2.1,
-                hz: 0.7,
-            },
-            Pillar {
-                x: -4.8,
-                z: 0.0,
-                hx: 0.7,
-                hz: 1.6,
-            },
-            Pillar {
-                x: 4.8,
-                z: 0.0,
-                hx: 0.7,
-                hz: 1.6,
-            },
+            (0.0, -2.6, 2.1, 0.7),
+            (0.0, 2.6, 2.1, 0.7),
+            (-4.8, 0.0, 0.7, 1.6),
+            (4.8, 0.0, 0.7, 1.6),
         ],
         _ => [
-            Pillar {
-                x: -3.2,
-                z: -2.5,
-                hx: 1.3,
-                hz: 0.7,
-            },
-            Pillar {
-                x: 3.2,
-                z: -2.5,
-                hx: 1.3,
-                hz: 0.7,
-            },
-            Pillar {
-                x: -2.4,
-                z: 2.1,
-                hx: 0.7,
-                hz: 1.4,
-            },
-            Pillar {
-                x: 2.4,
-                z: 2.1,
-                hx: 0.7,
-                hz: 1.4,
-            },
+            (-3.2, -2.5, 1.3, 0.7),
+            (3.2, -2.5, 1.3, 0.7),
+            (-2.4, 2.1, 0.7, 1.4),
+            (2.4, 2.1, 0.7, 1.4),
         ],
     }
 }
 
-fn push_out_pillar(x: &mut f32, z: &mut f32, r: f32, p: Pillar) {
-    let dx = *x - p.x;
-    let dz = *z - p.z;
-    let ox = p.hx + r - dx.abs();
-    let oz = p.hz + r - dz.abs();
+fn push_out_pillar(x: &mut f32, z: &mut f32, r: f32, p: (f32, f32, f32, f32)) {
+    let (dx, dz) = (*x - p.0, *z - p.1);
+    let (ox, oz) = (p.2 + r - dx.abs(), p.3 + r - dz.abs());
     if ox > 0.0 && oz > 0.0 {
         if ox < oz {
             *x += if dx >= 0.0 { ox } else { -ox };
@@ -242,41 +173,19 @@ impl<W: WorldPack> TankGame<W> {
     }
 
     fn palette(&self) -> [[f32; 3]; 4] {
-        if self.cvd_safe {
-            [
-                [0.0, 0.62, 0.88],
-                [0.95, 0.62, 0.05],
-                [0.85, 0.35, 0.65],
-                [0.10, 0.72, 0.55],
-            ]
-        } else {
-            [
-                [0.10, 0.90, 1.0],
-                [1.0, 0.58, 0.12],
-                [1.0, 0.20, 0.44],
-                [0.20, 0.96, 0.60],
-            ]
-        }
+        neon_palette(self.cvd_safe)
     }
 
     fn spawn_sparks(&mut self, pos: [f32; 3], rgb: [f32; 3], n: usize) {
-        if self.reduced_motion {
-            return;
-        }
-        for _ in 0..n {
-            if self.sparks.len() >= MAX_SPARKS {
-                break;
-            }
-            let ang = self.rng.next_f32() * TAU;
-            let spd = 2.0 + self.rng.next_f32() * 4.5;
-            let (s, c) = ang.sin_cos();
-            self.sparks.push((
-                pos,
-                [c * spd, 2.0 + self.rng.next_f32() * 2.8, s * spd],
-                0.32 + self.rng.next_f32() * 0.24,
-                rgb,
-            ));
-        }
+        emit_sparks(
+            &mut self.sparks,
+            &mut self.rng,
+            self.reduced_motion,
+            MAX_SPARKS,
+            pos,
+            rgb,
+            n,
+        );
     }
 
     fn push_shell(
@@ -500,10 +409,8 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
                 hit_wall = true;
             }
             for &p in &pillars {
-                let dx = sh.x - p.x;
-                let dz = sh.z - p.z;
-                let ox = p.hx + SHELL_R - dx.abs();
-                let oz = p.hz + SHELL_R - dz.abs();
+                let (dx, dz) = (sh.x - p.0, sh.z - p.1);
+                let (ox, oz) = (p.2 + SHELL_R - dx.abs(), p.3 + SHELL_R - dz.abs());
                 if ox > 0.0 && oz > 0.0 {
                     if ox < oz {
                         sh.x += if dx >= 0.0 { ox } else { -ox };
@@ -651,16 +558,16 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
         // Cover monolith pillars + contact shadows.
         for &p in &stage_pillars(self.stage) {
             frame.instances.push(InstanceDraw::contact_shadow(
-                [p.x, 0.015, p.z],
-                p.hx + 0.25,
-                p.hz + 0.25,
+                [p.0, 0.015, p.1],
+                p.2 + 0.25,
+                p.3 + 0.25,
                 [0.05, 0.07, 0.11],
                 0.65,
             ));
             frame.mat_trs(
                 MeshId::BevelCube,
-                [p.x, 0.56, p.z],
-                [p.hx * 2.0, 1.12, p.hz * 2.0],
+                [p.0, 0.56, p.1],
+                [p.2 * 2.0, 1.12, p.3 * 2.0],
                 [0.14, 0.19, 0.27],
                 0.12,
                 MAT_CARBON,

@@ -636,6 +636,54 @@ impl HudSnapshot {
     }
 }
 
+/// Shared 4-color neon palette with CVD-safe Okabe-Ito branch.
+pub fn neon_palette(cvd_safe: bool) -> [[f32; 3]; 4] {
+    if cvd_safe {
+        [
+            [0.0, 0.62, 0.88],
+            [0.95, 0.62, 0.05],
+            [0.85, 0.35, 0.65],
+            [0.10, 0.72, 0.55],
+        ]
+    } else {
+        [
+            [0.10, 0.90, 1.0],
+            [1.0, 0.56, 0.12],
+            [1.0, 0.20, 0.44],
+            [0.18, 0.96, 0.62],
+        ]
+    }
+}
+
+/// Emit radial burst sparks capped at `max`, skipped under reduced motion.
+pub fn emit_sparks(
+    sparks: &mut Vec<Spark>,
+    rng: &mut crate::core::math::SplitMix64,
+    reduced: bool,
+    max: usize,
+    pos: [f32; 3],
+    rgb: [f32; 3],
+    n: usize,
+) {
+    if reduced {
+        return;
+    }
+    for _ in 0..n {
+        if sparks.len() >= max {
+            break;
+        }
+        let ang = rng.next_f32() * core::f32::consts::TAU;
+        let spd = 2.0 + rng.next_f32() * 4.4;
+        let (s, c) = ang.sin_cos();
+        sparks.push((
+            pos,
+            [c * spd, 2.0 + rng.next_f32() * 2.8, s * spd],
+            0.32 + rng.next_f32() * 0.24,
+            rgb,
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

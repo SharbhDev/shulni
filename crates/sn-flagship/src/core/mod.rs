@@ -7,6 +7,7 @@ pub mod cycle;
 pub mod drift;
 pub mod golf;
 pub mod hockey;
+pub mod hop;
 pub mod match3;
 pub mod math;
 pub mod maze;

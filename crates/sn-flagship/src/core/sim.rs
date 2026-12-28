@@ -190,6 +190,17 @@ pub enum TankMutator {
     PrismRicochet,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Iso-Pyramid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HopMutator {
+    /// Sharbh `hop`: `Space`/`B` freezes all pyramid hazards for `2.6s`.
+    CedarFreeze,
+    /// Shulni `slaghop`: `Space`/`B` flips the current tile and neighbors toward target.
+    SlagStamp,
+    /// Prangri `prismhop`: `Space`/`B` phase-warps to the apex with brief shield.
+    PrismApex,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -209,6 +220,7 @@ pub trait WorldPack: Copy {
     fn roll_title(self) -> &'static str;
     fn cross_title(self) -> &'static str;
     fn tank_title(self) -> &'static str;
+    fn hop_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -226,6 +238,7 @@ pub trait WorldPack: Copy {
     fn roll_mutator(self) -> RollMutator;
     fn cross_mutator(self) -> CrossMutator;
     fn tank_mutator(self) -> TankMutator;
+    fn hop_mutator(self) -> HopMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -256,6 +269,7 @@ pub trait WorldPack: Copy {
     fn roll_caption_start(self) -> &'static str;
     fn cross_caption_start(self) -> &'static str;
     fn tank_caption_start(self) -> &'static str;
+    fn hop_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

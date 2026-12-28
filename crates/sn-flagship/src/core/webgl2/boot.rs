@@ -308,7 +308,7 @@ function bindInput(){{
     if(k==="arrowleft"||k==="a"||(gid===5&&k==="z")){{act|={IN_LEFT};keysHeld|={IN_LEFT};}}
     else if(k==="arrowright"||k==="d"||(gid===5&&k==="/")){{act|={IN_RIGHT};keysHeld|={IN_RIGHT};}}
     else if(k==="arrowup"||k==="w"){{act|={IN_JUMP};if(gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===13||gid===14||gid===15||gid===17)keysHeld|={IN_JUMP};}}
-    else if(sp||k==="enter"){{const f=gid===4||gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===12||gid===14||gid===15||gid===16||gid===17?{IN_SWAP}:{IN_JUMP};act|=f;if(gid===5||gid===6||gid===7)keysHeld|=f;}}
+    else if(sp||k==="enter"){{const f=gid===4||gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===12||gid===14||gid===15||gid===16||gid===17||gid===18?{IN_SWAP}:{IN_JUMP};act|=f;if(gid===5||gid===6||gid===7)keysHeld|=f;}}
     else if(k==="arrowdown"||k==="s"){{act|={IN_ROLL};if(gid===5||gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===12||gid===13||gid===15||gid===17)keysHeld|={IN_ROLL};}}
     else if(k==="b")act|={IN_BOARD};
     else if(gid===4&&(k==="1"||k==="2"||k==="3"||k==="4"))cellSwap[1]=+k;
@@ -340,7 +340,7 @@ function bindInput(){{
     cv.focus({{preventScroll:true}});
     if(gid===3){{const r=cv.getBoundingClientRect();lastPtr=[((e.clientX-r.left)/Math.max(1,r.width))*2-1,1];act|={IN_JUMP};return;}}
     if(gid===7){{const r=cv.getBoundingClientRect();lastPtr=[((e.clientX-r.left)/Math.max(1,r.width))*2-1,((e.clientY-r.top)/Math.max(1,r.height))*2-1];act|={IN_SWAP};keysHeld|={IN_SWAP};return;}}
-    if(gid===8||gid===9||gid===10||gid===11||gid===12||gid===13||gid===14||gid===15||gid===16||gid===17){{const r=cv.getBoundingClientRect();lastPtr=[((e.clientX-r.left)/Math.max(1,r.width))*2-1,((e.clientY-r.top)/Math.max(1,r.height))*2-1];act|={IN_SWAP};return;}}
+    if(gid===8||gid===9||gid===10||gid===11||gid===12||gid===13||gid===14||gid===15||gid===16||gid===17||gid===18){{const r=cv.getBoundingClientRect();lastPtr=[((e.clientX-r.left)/Math.max(1,r.width))*2-1,((e.clientY-r.top)/Math.max(1,r.height))*2-1];act|={IN_SWAP};return;}}
     if(gid===4){{const tc=towerCell(e);if(tc)selCell=tc;act|={IN_SWAP};return;}}
     if(gid===5){{const r=cv.getBoundingClientRect();const x=(e.clientX-r.left)/Math.max(1,r.width);const f=x<0.42?{IN_LEFT}:x>0.58?{IN_RIGHT}:{IN_JUMP};act|=f;keysHeld|=f;return;}}
     if(gid===6){{const r=cv.getBoundingClientRect();const x=(e.clientX-r.left)/Math.max(1,r.width);const f=x<0.38?({IN_LEFT}|{IN_JUMP}):x>0.62?({IN_RIGHT}|{IN_JUMP}):({IN_JUMP}|{IN_SWAP});act|=f|(x>=0.38&&x<=0.62?{IN_BOARD}:0);keysHeld|=f;return;}}
