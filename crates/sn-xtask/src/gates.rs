@@ -770,10 +770,7 @@ pub fn check_seed_guard_paths(paths: &[String]) -> Result<(), String> {
 }
 
 fn validate_git_ref(flag: &str, raw: &str) -> Result<String, String> {
-    if raw.is_empty()
-        || raw.starts_with('-')
-        || raw.chars().any(crate::is_control_or_invisible)
-    {
+    if raw.is_empty() || raw.starts_with('-') || raw.chars().any(crate::is_control_or_invisible) {
         return Err(format!("Invalid {flag} git ref."));
     }
     Ok(raw.to_owned())

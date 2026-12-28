@@ -342,18 +342,12 @@ fn print_usage() {
     println!(
         "                          Verify cross-OS Stage 2a==2b==2c SHA-256 bootstrap receipts"
     );
-    println!(
-        "  gates check-seed-guard [--paths <csv> | --base <ref> --head <ref>]"
-    );
+    println!("  gates check-seed-guard [--paths <csv> | --base <ref> --head <ref>]");
     println!(
         "                          Reject PRs modifying both stage0_min.c and compiler/srx-sn/"
     );
-    println!(
-        "  compiler build [--cc <cc>] [--out <dir>]"
-    );
-    println!(
-        "                          Build stage0_min.c with ISO C23 and emit stage2a.c"
-    );
+    println!("  compiler build [--cc <cc>] [--out <dir>]");
+    println!("                          Build stage0_min.c with ISO C23 and emit stage2a.c");
     println!(
         "  site check              Verify sn-site dual-target static builds (website and gh-pages)"
     );

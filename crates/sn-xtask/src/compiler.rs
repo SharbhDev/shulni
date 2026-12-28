@@ -7,17 +7,11 @@ use std::process::Command;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompilerAction {
     Help,
-    Build {
-        cc: String,
-        out_dir: PathBuf,
-    },
+    Build { cc: String, out_dir: PathBuf },
 }
 
 fn validate_token(flag: &str, raw: &str) -> Result<String, String> {
-    if raw.is_empty()
-        || raw.starts_with('-')
-        || raw.chars().any(crate::is_control_or_invisible)
-    {
+    if raw.is_empty() || raw.starts_with('-') || raw.chars().any(crate::is_control_or_invisible) {
         return Err(format!("Invalid {flag} value."));
     }
     Ok(raw.to_owned())
@@ -232,10 +226,8 @@ mod tests {
 
     #[test]
     fn compiler_build_fails_closed_when_phase2_seed_is_missing() {
-        let dir = std::env::temp_dir().join(format!(
-            "sn-xtask-compiler-miss-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("sn-xtask-compiler-miss-{}", std::process::id()));
         let res = run(&dir, &strs(&["build"]));
         assert!(res.is_err());
         if let Err(msg) = res {
