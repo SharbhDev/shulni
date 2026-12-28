@@ -960,39 +960,63 @@ fn parse_done_counts(stdout: &str) -> (usize, usize) {
     (0, 0)
 }
 
+const MAX_DIFF_PATH_BYTES: usize = 4_096;
+
+fn is_regular_non_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+}
+
+fn validate_srx_sn_bin(raw: &std::ffi::OsStr, label: &str) -> Result<PathBuf, String> {
+    if raw.is_empty() {
+        return Err(format!("{label} must not be empty."));
+    }
+    let Some(s) = raw.to_str() else {
+        return Err(format!("{label} must be valid UTF-8."));
+    };
+    if s.trim().is_empty()
+        || s.len() > MAX_DIFF_PATH_BYTES
+        || s.chars().any(crate::is_control_or_invisible)
+    {
+        return Err(format!(
+            "{label} is whitespace-only, oversized, or contains control/invisible characters."
+        ));
+    }
+    let p = PathBuf::from(s);
+    if !is_regular_non_symlink(&p) {
+        return Err(format!(
+            "{label} path '{}' is not a regular non-symlink file.",
+            p.display()
+        ));
+    }
+    Ok(p)
+}
+
 fn resolve_srx_sn_bin(repo_root: &Path, explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(p) = explicit {
-        return Ok(p.to_path_buf());
+        return validate_srx_sn_bin(p.as_os_str(), "srx-sn binary");
     }
     if let Some(env_p) = env::var_os("SRX_SN_BIN") {
-        let p = PathBuf::from(env_p);
-        if p.is_file() {
-            return Ok(p);
-        }
+        return validate_srx_sn_bin(&env_p, "SRX_SN_BIN");
     }
     let exe = format!("srx-sn{}", std::env::consts::EXE_SUFFIX);
     let dbg = repo_root.join("target/debug").join(&exe);
-    if dbg.is_file() {
+    if is_regular_non_symlink(&dbg) {
         return Ok(dbg);
     }
     let rel = repo_root.join("target/release").join(&exe);
-    if rel.is_file() {
+    if is_regular_non_symlink(&rel) {
         return Ok(rel);
     }
     let status = Command::new("cargo")
-        .args([
-            "build",
-            "--manifest-path",
-            &repo_root.join("Cargo.toml").display().to_string(),
-            "-p",
-            "srx-sn",
-        ])
+        .args(["build", "--manifest-path"])
+        .arg(repo_root.join("Cargo.toml"))
+        .args(["-p", "srx-sn"])
         .status()
         .map_err(|e| format!("Failed invoking cargo build -p srx-sn: {e}"))?;
     if !status.success() {
         return Err("Failed building srx-sn binary.".to_owned());
     }
-    if dbg.is_file() {
+    if is_regular_non_symlink(&dbg) {
         Ok(dbg)
     } else {
         Err("Built srx-sn binary not found at target/debug/srx-sn.".to_owned())
@@ -1008,8 +1032,12 @@ fn run_srx_check(bin: &Path, file: &Path) -> Result<(), String> {
     if out.status.success() {
         Ok(())
     } else {
-        let msg = String::from_utf8_lossy(&out.stderr);
-        Err(msg.lines().next().unwrap_or("check error").to_owned())
+        let clean = scrub_k_inv_12(&String::from_utf8_lossy(&out.stderr), 240);
+        Err(if clean.is_empty() {
+            "check error".to_owned()
+        } else {
+            clean
+        })
     }
 }
 
@@ -1025,8 +1053,12 @@ fn run_emit_c11(bin: &Path, file: &Path, out_dir: &Path, abi_dir: &Path) -> Resu
     if out.status.success() {
         Ok(())
     } else {
-        let msg = String::from_utf8_lossy(&out.stderr);
-        Err(msg.lines().next().unwrap_or("emit error").to_owned())
+        let clean = scrub_k_inv_12(&String::from_utf8_lossy(&out.stderr), 240);
+        Err(if clean.is_empty() {
+            "emit error".to_owned()
+        } else {
+            clean
+        })
     }
 }
 
@@ -3040,30 +3072,52 @@ fn strip_ansi_escapes(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
                 Some('[') => {
-                    chars.next();
+                    let _ = chars.next();
                     for c in chars.by_ref() {
-                        if ('\u{0040}'..='\u{007E}').contains(&c) {
+                        if ('@'..='~').contains(&c) {
                             break;
                         }
                     }
                 }
-                Some(']') => {
-                    chars.next();
-                    let mut prev_esc = false;
-                    for c in chars.by_ref() {
-                        if c == '\x07' || (prev_esc && c == '\\') {
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' || c == '\u{009C}' {
                             break;
                         }
-                        prev_esc = c == '\x1b';
+                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
+                            let _ = chars.next();
+                            break;
+                        }
                     }
                 }
-                _ => {}
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
             }
-        } else {
-            out.push(ch);
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(c) = chars.next() {
+                    if c == '\x07' || c == '\u{009C}' {
+                        break;
+                    }
+                    if c == '\x1b' && chars.peek().copied() == Some('\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            _ => out.push(ch),
         }
     }
     out
@@ -3074,9 +3128,9 @@ fn scrub_k_inv_12(raw: &str, max_len: usize) -> String {
     let single_line: String = stripped
         .chars()
         .filter_map(|c| {
-            if matches!(c, '\n' | '\r' | '\t') {
+            if matches!(c, '\n' | '\t') {
                 Some(' ')
-            } else if crate::is_control_or_invisible(c) {
+            } else if c == '\r' || crate::is_control_or_invisible(c) {
                 None
             } else {
                 Some(c)
@@ -3084,19 +3138,42 @@ fn scrub_k_inv_12(raw: &str, max_len: usize) -> String {
         })
         .collect();
     let mut out = String::new();
-    for tok in single_line.split_whitespace() {
+    let mut toks = single_line.split_whitespace().peekable();
+    while let Some(tok) = toks.next() {
         let lower = tok.to_ascii_lowercase();
         let is_hex64 = tok.len() == 64 && tok.bytes().all(|b| b.is_ascii_hexdigit());
-        let is_secret = lower.starts_with("ghp_")
-            || lower.starts_with("github_pat_")
-            || lower.starts_with("ghs_")
-            || lower.starts_with("ghu_")
-            || lower.starts_with("glpat-")
-            || lower.starts_with("sk-")
-            || lower.starts_with("akia")
-            || lower.starts_with("xoxb-")
-            || lower.starts_with("xoxp-")
-            || lower.starts_with("gho_");
+        if lower == "bearer" {
+            let _ = toks.next();
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str("<redacted>");
+            continue;
+        }
+        let is_secret = [
+            "srx-pqc-sk1:",
+            "srx-pqc-wrap1:",
+            "srx-secret:",
+            "ghp_",
+            "gho_",
+            "ghs_",
+            "ghu_",
+            "ghr_",
+            "github_pat_",
+            "glpat-",
+            "sk-",
+            "sk_live_",
+            "rk_live_",
+            "akia",
+            "asia",
+            "xoxb-",
+            "xoxp-",
+            "xoxa-",
+            "xoxs-",
+            "-----begin",
+        ]
+        .iter()
+        .any(|p| lower.contains(p));
         let is_abs_path = tok.starts_with("/Users/")
             || tok.starts_with("/home/")
             || tok.starts_with("/tmp/")
@@ -3404,6 +3481,65 @@ pub fn guarded_pair(x: U32) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 0 
         let dirty = "\x1b[31merr\x1b[0m \x1b]0;title\x07ok\u{202E}x github_pat_abc glpat-xyz ghp_123 /Users/alice/x.sn";
         let scrubbed = scrub_k_inv_12(dirty, 200);
         assert_eq!(scrubbed, "err okx <redacted> <redacted> <redacted> <path>");
+    }
+
+    #[test]
+    fn validate_srx_sn_bin_and_scrub_k_inv_12_block_symlinks_c1_and_split_secrets()
+    -> Result<(), String> {
+        use super::{MAX_DIFF_PATH_BYTES, scrub_k_inv_12, validate_srx_sn_bin};
+        use std::ffi::OsStr;
+
+        let dir = env::temp_dir().join(format!("sn-diff-bin-hard-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let regular = dir.join("srx-sn");
+        fs::write(&regular, b"stub").map_err(|e| e.to_string())?;
+
+        assert_eq!(validate_srx_sn_bin(regular.as_os_str(), "bin")?, regular);
+        let oversized = "a".repeat(MAX_DIFF_PATH_BYTES + 1);
+        for bad in ["", "   ", "bad\u{3164}bin", oversized.as_str()] {
+            assert!(validate_srx_sn_bin(OsStr::new(bad), "bin").is_err());
+        }
+        #[cfg(unix)]
+        {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt as _;
+            use std::os::unix::fs::symlink;
+
+            let link = dir.join("srx-sn-link");
+            symlink(&regular, &link).map_err(|e| e.to_string())?;
+            assert!(validate_srx_sn_bin(link.as_os_str(), "bin").is_err());
+
+            let non_utf8 = OsString::from_vec(vec![0xFF, 0xFE]);
+            assert!(validate_srx_sn_bin(non_utf8.as_os_str(), "bin").is_err());
+        }
+        let _ = fs::remove_dir_all(&dir);
+
+        let raw = "\u{009B}31m\u{009D}0;t\u{009C}\x1bPdcs\x1b\\SRX-PQC-\x1b[31mSK1:diff_ansi SRX-PQC-\u{009B}31mSK1:diff_c1 SRX-PQC-\rSK1:diff_cr key=ghp_embed99 Bearer diff_jwt_secret";
+        let scrubbed = scrub_k_inv_12(raw, 400);
+        for forbidden in [
+            "\x1b",
+            "\u{009B}",
+            "\u{009D}",
+            "\u{009C}",
+            "\r",
+            "dcs",
+            "diff_ansi",
+            "diff_c1",
+            "diff_cr",
+            "ghp_embed99",
+            "diff_jwt_secret",
+        ] {
+            assert!(
+                !scrubbed.contains(forbidden),
+                "leaked {forbidden:?} in {scrubbed:?}"
+            );
+        }
+        assert_eq!(
+            scrubbed,
+            "<redacted> <redacted> <redacted> <redacted> <redacted>"
+        );
+        Ok(())
     }
 
     #[test]
