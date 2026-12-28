@@ -447,11 +447,39 @@ Run 21 measured commit `ca46252` on `llama-server` with `--grammar-sn` and `max_
 * **Two follow-up regressions to fix in Wave 16:** On `14B` `edit-xyz`, `E-01` to `E-09` held identical (`compiler_pass_1` rose `66.67%` to `70.00%`, `pqc_opacity` held `100.00%`), while `E-10` dropped `2/3` to `0/3` (`E-10_42` passed compiler at Turn 1 with `vr = false`; `E-10_43` truncated at `1024`; `E-10_44` hit `SYN_IDENT`). On `7B` `default`, `T-24_43` and `T-25` (`3/3`) called `sig_verify` and `rand_u64` from `guide:crypto` without declaring the `extern fn`.
 * **Run 21 exact diagnostic counts (`14B` `default`):** `25` `[IR_UNKNOWN_IDENT]` (top: `7` `requires`, `4` `ensures`, `2` `span`, `2` `result`, `2` `e`, `2` `PqcEnvelopeHeader::MIN_SIZE`), `22` `[IR_UNKNOWN_FN]`, `20` `[SN_INV_01]` (mostly `sig_verify` taking non-secret params on `T-24`), `7` `[IR_CALL_ARITY]`, `4` `[IR_BAD_METHOD]`, `3` `[MOD_UNRESOLVED]`, `3` `[IR_BAD_TRY]`, `2` `[SYN_EXPECTED]`, `2` `[IR_UNKNOWN_TYPE]`, `1` `[SN_NO_TRAP_VIOLATION]`, `1` `[SN_MEM_02]`, `1` `[SN_MEM_01]`, `1` `[MOD_NOT_FOUND]`.
 
-## 26. Follow-Up Actions
+## 26. Run 22: Wave 16 Crypto, Base, and Slice Cards with Diagnostic Hints
 
-* Update `sig_verify` in `guide:crypto` to `@allow_secret extern fn sig_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>) -> Bool ! {PqcSign}` and add hints reminding models to declare `sig_verify` and `rand_u64` as `extern fn` (targets `14B` `T-24` and `7B` `T-24`/`T-25`).
-* Restore `14B` `edit-xyz` `E-10` (`2/3` to `3/3`) by keeping `guide:slice` free of unrelated math noise and checking `cas_stale_reject` verifier coverage.
-* Close the remaining `14B` `default` cluster (`11` `requires`/`ensures` in `{ body }`, `7` `[IR_CALL_ARITY]`, `3` `trap_add_u32`/`trap_sub_u32` on `T-14`).
+Run 22 measured commit `494d24f` on `llama-server` with `--grammar-sn` and `max_repair_turns = 1`.
+
+* Commit `494d24f` left `LLAMA_GBNF`, `STDLIB_INDEX_PREFIX` (`1,314 / 2,000`), `CRYPTO_INDEX_LINES` (`174 / 260`), `guide:reactor` (`384 / 400`), and `guide:spsc` (`261 / 400`) unchanged.
+* It updated `guide:base` (single-line contract syntax), `guide:slice` (`-11` tokens), and `guide:crypto` (`@allow_secret extern fn sig_verify`, `@trusted_extern @no_trap extern fn rand_u64`, `Secret::new`).
+* It added `SN_INV_01` non-secret parameter hints, `SN_MEM_01` `&mut T` hints, `Secret::new`/`sig_verify`/`rand_u64` hints, and `suggest_stdlib_item_typo_hint` in `pkg.rs`.
+* **Exact `7B` BPE budgets (`12/12` pass):** `stdlib-index = 1,314 / 2,000`, `crypto-index-slice = 174 / 260`, `guide:base = 250 / 400`, `guide:slice = 325 / 400`, `guide:crypto = 387 / 400`, `guide:reactor = 384 / 400`, `guide:spsc = 261 / 400`. All runs had `over_budget_turns = 0`.
+
+| Model / Suite / Arm (`srx-sn`, `--grammar-sn`) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `default` `shulni_with_guide_pull` | `90` | `84.44%` / `85.56%` | `35.90%` / `58.97%` | `36.67%` `[22.22%, 52.22%]` | `56.67%` `[42.22%, 71.11%]` | `53.33%` / `53.33%` | `2,332` | `1,224.8 s` |
+| `14B` `edit-xyz` `shulni_with_guide_pull` | `30` | `100.00%` / `100.00%` | `66.67%` / `70.00%` | `66.67%` `[36.67%, 93.33%]` | `70.00%` `[43.33%, 93.33%]` | **`100.00%` / `100.00%`** | `2,465` | `339.6 s` |
+| `14B` `edit-xyz` `shulni_minimal` | `30` | `100.00%` / `96.67%` | `30.00%` / **`40.00%`** | `30.00%` `[6.67%, 56.67%]` | **`40.00%`** `[20.00%, 63.33%]` | `33.33%` / `33.33%` | `2,104` | `260.9 s` |
+| `7B` `default` `shulni_with_guide_pull` | `90` | `84.44%` / `84.44%` | **`39.74%` / `55.13%`** | **`42.22%`** `[26.67%, 58.89%]` | **`55.56%`** `[38.89%, 71.11%]` | **`80.00%` / `80.00%`** | `2,361` | `417.8 s` |
+
+* **Record `7B` `default` results:** Combined `pass@repair` reached **`55.56%`** (`50 / 90`, `+2.23 pp` vs Run 21 `53.33%`). This score beats `14B` `constrained_rust` (`51.11%`) by **`+4.45 pp`**.
+* `7B` `pass@1` rose `38.89%` to **`42.22%`** (`+3.33 pp`). `pqc_opacity` jumped `53.33%` to **`80.00%`** (`12 / 15`; `T-22` to `T-25` passed `3/3` at Turn 1). `max_prompt_tokens` fell `2,447` to `2,361`.
+* **`14B` `edit-xyz`:** `shulni_with_guide_pull` held `70.00%` (`100.00%` verifier, `100.00%` `pqc_opacity`, `E-10` remained `0/3`). `shulni_minimal` rose `36.67%` to **`40.00%`** (`+3.33 pp`).
+* **`14B` `default` wins:** `[IR_UNKNOWN_FN]` dropped `22` to **`0`** (`-100.0%`). `T-12` rose `1/3` to `3/3`. `T-14` rose `0/3` to `1/3`. `max_prompt_tokens` fell `2,480` to `2,332`. Wall time fell `1,353.6 s` to `1,224.8 s`.
+* **`14B` `default` regression root causes:** Combined `pass@repair` slipped `61.11%` to `56.67%` (`51 / 90`, tying `raw_rust` `56.67%` and beating `constrained_rust` by `+5.56 pp`). Three isolated causes drove the dip:
+  1. Dropping `arena_read_byte` from `guide:base` pushed `[IR_CALL_ARITY]` from `7` to `20` (`14` on 2-argument `arena_read_byte` calls).
+  2. Tightening `guide:slice` pushed `[IR_UNKNOWN_TYPE]` from `2` to `9` (`T-18` fell `3/3` to `0/3` on missing `use sn_base::slice::SliceError`; `4` `FrameArena256`; `2` `SlabPool16`).
+  3. On `T-23` (`0/3`) and `T-24` (`0/3`), `14B` omitted `@allow_secret` on `extern fn` declarations and returned `Secret<T>` from non-secret functions (`13` `[SN_INV_01]`).
+* **Run 22 exact diagnostic counts (`14B` `default`):** `20` `[IR_CALL_ARITY]` (`14` `arena_read_byte`), `19` `[IR_UNKNOWN_IDENT]` (`4` `result`, `4` `requires`, `4` `ensures`, `2` `span`, `2` `e`, `1` `let`, `1` `continue`, `1` `SPSC_RING_16_CAP`), `13` `[SN_INV_01]`, `9` `[IR_UNKNOWN_TYPE]` (`4` `FrameArena256`, `3` `SliceError`, `2` `SlabPool16`), `4` `[SN_MEM_02]`, `4` `[IR_BAD_TRY]`, `3` `[IR_BAD_METHOD]`, `2` `[SYN_EXPECTED]`, `2` `[SN_NO_TRAP_EXTERN_TRUST]`, `2` `[IR_BOOL_TO_INT]`, `1` `[SN_MEM_01]`, `1` `[MOD_UNRESOLVED]`, `1` `[CONTRACT_NOT_BOOL]`, `0` `[IR_UNKNOWN_FN]`.
+* **Run 22 exact diagnostic counts (`7B` `default`):** `16` `[SN_MEM_01]`, `16` `[IR_UNKNOWN_FN]`, `10` `[CONTRACT_NOT_BOOL]`, `9` `[SN_MEM_02]`, `9` `[IR_BAD_TRY]`, `7` `[IR_UNKNOWN_IDENT]`, `6` `[SN_CONTRACT_FALLBACK_TYPE]`, `5` `[MOD_NOT_FOUND]`, `3` `[SYN_IDENT]`, `3` `[MOD_UNRESOLVED]`, `3` `[CONTRACT_UNBOUND_IDENT]`, `2` `[IR_UNKNOWN_TYPE]`, `1` `[SYN_EXPR]`, `1` `[SYN_EXPECTED]`, `1` `[GEN_UNRESOLVED_TYPE]`.
+
+## 27. Follow-Up Actions
+
+* Restore the 3-argument `arena_read_byte(&arena, s, i)` example in `guide:base` to remove `14` `[IR_CALL_ARITY]` errors.
+* Add an explicit `use sn_base::slice::{FrameArena256, ArenaSlice, SliceError, ...};` import line in `guide:slice` to recover `T-18` (`0/3` to `3/3`) and cut `7` `[IR_UNKNOWN_TYPE]` errors.
+* Keep `guide:crypto` `@allow_secret extern fn` and non-secret `Bool`/`U64` wrapper return examples explicit for `14B` `T-23` and `T-24`.
+* Recover `14B` `edit-xyz` `E-10` by showing `ArenaSlice` free functions and builtin `ct_eq(a, b)` without a `use` import.
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
 
 ## 27. Run 22: Wave 16 Guide and Verifier Follow-Ups
