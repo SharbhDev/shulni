@@ -11,7 +11,7 @@ This dashboard tracks Shulni SemVer milestones (`v0.0.1` to `v1.0.0`) with `sati
 ## Summary
 
 <!-- srx:plan:start:summary -->
-* **Epics:** 6 | **Tasks:** 28 (`19` done, `6` in progress, `0` in review, `0` blocked, `3` todo, `0` backlog, `0` cancelled)
+* **Epics:** 6 | **Tasks:** 28 (`20` done, `5` in progress, `0` in review, `0` blocked, `3` todo, `0` backlog, `0` cancelled)
 * **Next Ready Task:** `t-v02-sn-cli` (Ship one .sn CLI program)
 <!-- srx:plan:end:summary -->
 
@@ -21,7 +21,7 @@ This dashboard tracks Shulni SemVer milestones (`v0.0.1` to `v1.0.0`) with `sati
 | Epic | Status | Priority | Milestone | Progress | Title |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [`e-canon-foundation`](./epics/e-canon-foundation.md) | `done` | `p0` | `v0.0.1` | `6/6` | Standalone Canon, Dossiers, GTM, and Pure-Rust Tooling |
-| [`e-v01-bootstrap`](./epics/e-v01-bootstrap.md) | `todo` | `p0` | `v0.1.0` | `5/7` | Bootstrap Parity, Real Types, and Yield Lowering |
+| [`e-v01-bootstrap`](./epics/e-v01-bootstrap.md) | `todo` | `p0` | `v0.1.0` | `6/7` | Bootstrap Parity, Real Types, and Yield Lowering |
 | [`e-v02-prangri-host`](./epics/e-v02-prangri-host.md) | `in_progress` | `p1` | `v0.2.0` | `4/6` | Modules, Generics, 3-Stratum Memory, and Prangri Hosting |
 | [`e-v03-sharbh-wasi`](./epics/e-v03-sharbh-wasi.md) | `in_progress` | `p1` | `v0.3.0` | `2/3` | Backend Tier 2 WASI 0.3, FoundationBridge, and Sharbh Core |
 | [`e-v04-selfhost-lsp`](./epics/e-v04-selfhost-lsp.md) | `in_progress` | `p2` | `v0.4.0` | `2/5` | Full Self-Hosted Stage 2a==2b, LSP, and OQ-5 Eval |
@@ -43,7 +43,7 @@ flowchart TD
     n_t_v01_ebnf_sync["[DONE] Sync guide.rs LLGUIDANCE_EBNF with frontend.rs grammar"]
     n_t_v01_real_types["[DONE] Lower Result, Option, tagged enums, and fixed arrays"]
     n_t_v01_yield_hoisting["[DONE] Implement multi-block Yield state-machine hoisting"]
-    n_t_v01_agent_loop["[WIP] Ship the v0.1.0 agent edit loop"]
+    n_t_v01_agent_loop["[DONE] Ship the v0.1.0 agent edit loop"]
     n_t_v01_blood_eval["[DONE] Run Phase 1 G0 hardware and supplemental G2 Blood eval"]
     n_t_v01_hw_probes["[WIP] Execute physical G0, G2, G5, and G14 benchmark runs"]
     n_t_v02_borrows_handles["[DONE] Enforce non-storable borrows and Handle<T> SlabPool"]
@@ -114,7 +114,7 @@ flowchart TD
 | [`t-v01-ebnf-sync`](./tasks/t-v01-ebnf-sync.md) | `done` | `p0` | `e-v01-bootstrap` | `v0.1.0` | G2, G15 | t-canon-site-wire | Sync guide.rs LLGUIDANCE_EBNF with frontend.rs grammar |
 | [`t-v01-real-types`](./tasks/t-v01-real-types.md) | `done` | `p0` | `e-v01-bootstrap` | `v0.1.0` | G9, G16 | t-v01-ebnf-sync | Lower Result, Option, tagged enums, and fixed arrays |
 | [`t-v01-yield-hoisting`](./tasks/t-v01-yield-hoisting.md) | `done` | `p0` | `e-v01-bootstrap` | `v0.1.0` | G11, G12 | t-v01-real-types | Implement multi-block Yield state-machine hoisting |
-| [`t-v01-agent-loop`](./tasks/t-v01-agent-loop.md) | `in_progress` | `p1` | `e-v01-bootstrap` | `v0.1.0` | G2, G15 | t-v01-compiler-hardening | Ship the v0.1.0 agent edit loop |
+| [`t-v01-agent-loop`](./tasks/t-v01-agent-loop.md) | `done` | `p1` | `e-v01-bootstrap` | `v0.1.0` | G2, G15 | t-v01-compiler-hardening | Ship the v0.1.0 agent edit loop |
 | [`t-v01-blood-eval`](./tasks/t-v01-blood-eval.md) | `done` | `p1` | `e-v01-bootstrap` | `v0.1.0` | G0, G2, G5 | t-v01-compiler-hardening | Run Phase 1 G0 hardware and supplemental G2 Blood evaluation |
 | [`t-v01-hw-probes`](./tasks/t-v01-hw-probes.md) | `in_progress` | `p1` | `e-v01-bootstrap` | `v0.1.0` | G0, G2, G5, G14 | t-v01-yield-hoisting | Execute physical G0, G2, G5, and G14 benchmark runs |
 | [`t-v02-borrows-handles`](./tasks/t-v02-borrows-handles.md) | `done` | `p1` | `e-v02-prangri-host` | `v0.2.0` | G6, G12 | t-v02-generics | Enforce non-storable borrows and Handle<T> SlabPool |

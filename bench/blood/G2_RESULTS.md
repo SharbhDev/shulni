@@ -514,3 +514,30 @@ Run 22 measured the uncommitted Wave 16 follow-ups on base commit `067289c`. The
 * Close the remaining `14B` `default` cluster (`[IR_CALL_ARITY]` `18`, body-placed `requires`/`ensures`).
 * Remeasure `7B` after `qwen2.5-coder:7b` is present in local Ollama tags.
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
+* Guide cards now show `arena_read_byte(&arena, s, i)`, explicit slice imports, `@allow_secret` `sig_verify`, and builtin `ct_eq(a, b)`.
+
+## 29. Run 23: Agent-Loop Guide Card Follow-Ups
+
+Run 23 measured the guide-card follow-ups on base commit `6725f41` plus the remaining-feature edits. The run used `llama-server 1.2.0` (`build 13368`) with `--grammar-sn` and `max_repair_turns = 1`.
+
+* Local Ollama has `qwen2.5-coder:14b` only. The `7B` model is absent, so this run leaves `7B` unmeasured.
+* **Exact `14B` BPE budgets (`12/12` pass):** `stdlib-index = 1,314 / 2,000`, `crypto-index-slice = 174 / 260`, `guide:base = 351 / 400`, `guide:slice = 365 / 400`, `guide:crypto = 393 / 400`, `guide:reactor = 384 / 400`, `blood-guide-card = 208 / 400`. All runs had `over_budget_turns = 0`.
+
+| Model / Suite / Arm (`srx-sn`, `--grammar-sn`) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `default` `shulni_with_guide_pull` | `90` | `82.22%` / `82.22%` | `51.28%` / **`71.79%`** | `46.67%` `[32.22%, 62.22%]` | **`64.44%`** `[50.00%, 78.89%]` | **`60.00%` / `60.00%`** | `2,407` | `1,208.8 s` |
+| `14B` `edit-xyz` `shulni_with_guide_pull` | `30` | `100.00%` / `100.00%` | `66.67%` / `66.67%` | `66.67%` `[36.67%, 93.33%]` | **`66.67%`** `[36.67%, 93.33%]` | **`100.00%` / `100.00%`** | `2,459` | `381.6 s` |
+| `14B` `edit-xyz` `shulni_minimal` | `30` | `100.00%` / `100.00%` | `30.00%` / `40.00%` | `30.00%` `[6.67%, 56.67%]` | **`40.00%`** `[20.00%, 63.33%]` | `33.33%` / `33.33%` | `2,096` | `277.5 s` |
+| `7B` `default` `shulni_with_guide_pull` | `0` | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured | n/a | n/a |
+
+* **`14B` `default`:** Combined `pass@repair` rose `62.22%` to **`64.44%`** (`58 / 90`, **`+2.22 pp`** vs Run 22). Combined `pass@1` rose `40.00%` to `46.67%`. `compiler_pass_repair` rose `67.95%` to **`71.79%`**. `pqc_opacity` held `60.00%`.
+* `T-18` reached `3/3`. `T-24` stayed `0/3` because the model declared `pqc_verify` without `@allow_secret`.
+* **Run 23 exact diagnostic counts (`14B` `default`):** `19` `[IR_UNKNOWN_IDENT]`, `15` `[SN_INV_01]`, `4` `[IR_CALL_ARITY]`, `2` `[SYN_EXPECTED]`, `2` `[IR_BAD_METHOD]`, `1` `[SYN_EXPR]`, `1` `[IR_BAD_TRY]`, `1` `[MOD_UNRESOLVED]`, `1` `[MOD_NOT_FOUND]`, `1` `[IR_UNKNOWN_FN]`.
+* **`14B` `edit-xyz`:** `shulni_with_guide_pull` fell `70.00%` to **`66.67%`**. `E-10` fell `1/3` to `0/3`. Seed `42` still invents `ArenaSlice::new`. Seeds `43` and `44` still truncate. `shulni_minimal` held **`40.00%`**.
+
+## 30. Remaining Follow-Up Actions
+
+* Repair `14B` `T-24` so models mark `pqc_verify` or `sig_verify` with `@allow_secret` and return a non-secret `Bool`.
+* Restore `14B` `edit-xyz` `E-10` from `0/3` toward `3/3`. Seed `42` still calls `ArenaSlice::new`. Seeds `43` and `44` still truncate.
+* Remeasure `7B` after `qwen2.5-coder:7b` is present in local Ollama tags.
+* Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.

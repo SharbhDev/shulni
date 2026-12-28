@@ -49,6 +49,7 @@ Coding-agent runtimes, including Grok, share the same projections (`cargo xtask 
 ## 4. Next Steps
 
 * Pick a role guide from [learn/README.md](./README.md).
+* Follow [agent-edit.md](./agent-edit.md) for the 60-second `probes/blood/main.sn` repair demo.
 * Follow [cookbook-check.md](./cookbook-check.md) for a step-by-step check and C11 emit workflow.
 * Follow [cookbook-pr.md](./cookbook-pr.md) to ship your first signed DCO pull request in 15 minutes.
 * Check [troubleshooting.md](./troubleshooting.md) for compiler diagnostics and hook errors.

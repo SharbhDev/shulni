@@ -860,12 +860,17 @@ crate: sn-base
 summary: \"Zero-Alloc core package (stdlib/sn-base, sn.lock, SRX_ABI_VERSION=1).\"
 apis: [math, slice, lease, crypto, inline_buf, inline_str]
 types: [InlineBuf<T, N>, InlineStr<N>, CapacityError]
-invariants: \"No heap allocation, no exceptions, no hidden GC; Secret<T> banned inline (SN-MEM-04). Place requires/ensures on the fn header after ! {} before { body }; index [U8; N] directly (never slice_get/arr_get); return Err(LeaseError::StaleGeneration) from pure ! {} helpers.\"
+invariants: \"No heap allocation, no exceptions, no hidden GC; Secret<T> banned inline (SN-MEM-04). Place requires/ensures on the fn header after ! {} before { body }; index [U8; N] directly (never slice_get/arr_get); return Err(LeaseError::StaleGeneration) from pure ! {} helpers. Call arena_read_byte with 3 args.\"
 example: |
   use sn_base::math::TrapKind
   use sn_base::math::trap_add_u64
+  use sn_base::slice::FrameArena256
+  use sn_base::slice::ArenaSlice
+  use sn_base::slice::SliceError
+  use sn_base::slice::arena_read_byte
   pub fn demo() -> Result<U64, TrapKind> ! {} { trap_add_u64(40, 2) }
   pub fn get_byte(buf: [U8; 4], idx: U32) -> U8 ! {} requires idx < 4 else 0 ensures result <= 255 { buf[idx] }
+  pub fn read_one(arena: &FrameArena256, s: ArenaSlice, i: U32) -> Result<U8, SliceError> ! {} { arena_read_byte(&arena, s, i) }
 "
             .to_owned()
         }
@@ -877,12 +882,15 @@ crate: sn-base
 summary: \"Bounded bump-arena slices (FrameArena256, ArenaSlice 16 B, SliceError).\"
 apis: [\"arena_new(U32)->FrameArena256\", \"arena_alloc_zeroed(&mut FrameArena256, U32)->Result<ArenaSlice,SliceError>\", \"arena_validate_slice(&FrameArena256, ArenaSlice)->Result<U32,SliceError>\", \"arena_write_byte(&mut FrameArena256, ArenaSlice, U32, U8)->Result<U32,SliceError>\", \"arena_read_byte(&FrameArena256, ArenaSlice, U32)->Result<U8,SliceError>\", \"arena_remaining(&FrameArena256)->U32\", \"arena_reset(&mut FrameArena256)->Unit\"]
 variants: \"SliceError(OutOfMemory|WrongArena|OutOfBounds|SizeOverflow)\"
-invariants: \"Bounds-checked; allocate ArenaSlice via arena_alloc_zeroed (never ArenaSlice::new); import FrameArena256/SliceError when named.\"
+invariants: \"Bounds-checked; allocate via arena_alloc_zeroed. Import each named item on its own line. Call free functions, never methods.\"
 example: |
   use sn_base::slice::FrameArena256
+  use sn_base::slice::ArenaSlice
+  use sn_base::slice::SliceError
   use sn_base::slice::arena_new
-  use sn_base::slice::arena_reset
-  pub fn demo() -> U32 ! {} { let a: FrameArena256 = arena_new(1); arena_reset(&mut a); 0 }
+  use sn_base::slice::arena_read_byte
+  pub fn demo() -> U32 ! {} { let a: FrameArena256 = arena_new(1); 0 }
+  pub fn read_one(a: &FrameArena256, s: ArenaSlice, i: U32) -> Result<U8, SliceError> ! {} { arena_read_byte(a, s, i) }
 "
             .to_owned()
         }

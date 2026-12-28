@@ -33,6 +33,7 @@ Every command below runs locally with stable Rust `1.92.0+` and zero external to
 | Guide | Audience | Focus |
 | :--- | :--- | :--- |
 | [quickstart.md](./quickstart.md) | First-time contributors | Five-minute `srx-sn check`, stdlib verification, hooks, and AI rules. |
+| [agent-edit.md](./agent-edit.md) | Local agents | First probe check, previewed `edit-CAS` repair, and digest-matched commit. |
 | [cookbook-check.md](./cookbook-check.md) | First-time contributors | Format, check, emit C11, and validate docs offline. |
 | [cookbook-c11.md](./cookbook-c11.md) | Compiler and embedded engineers | Emit strict ISO C11 for `rp2350`, inspect ABI headers, and check katas. |
 | [cookbook-verify.md](./cookbook-verify.md) | All contributors | Validate `.srx/gates.yaml`, agent sync, docs checks, and all ten katas. |

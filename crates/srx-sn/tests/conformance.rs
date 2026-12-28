@@ -9561,10 +9561,17 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
     let base_card = srx_sn::guide::render_guide_card("base")?;
     assert!(base_card.contains("requires idx < 4 else 0"));
     assert!(base_card.contains("LeaseError::StaleGeneration"));
+    assert!(base_card.contains("arena_read_byte(&arena, s, i)"));
     let slice_card = srx_sn::guide::render_guide_card("slice")?;
     assert!(slice_card.contains("arena_alloc_zeroed"));
+    assert!(slice_card.contains("use sn_base::slice::ArenaSlice"));
+    assert!(slice_card.contains("use sn_base::slice::SliceError"));
+    assert!(slice_card.contains("arena_read_byte(a, s, i)"));
     assert!(!slice_card.contains("trap_add_u64"));
     assert!(!slice_card.contains("SRX_ABI_VERSION"));
+    assert!(crypto_card.contains("@allow_secret"));
+    assert!(crypto_card.contains("ct_eq(a, b)"));
+    assert!(crypto_card.contains("-> Bool ! {PqcSign}"));
     check_hint(
         "secret_new_hint",
         "pub fn f() -> U32 ! {} { let _s = Secret::new()\n 0 }\n",

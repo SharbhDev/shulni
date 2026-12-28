@@ -209,6 +209,13 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         home_html.contains("Sharbh Trika"),
         "index.html missing Sharbh Trika branding"
     );
+    assert!(
+        home_html.contains("id=\"live-receipts\""),
+        "index.html missing live G0/G2/G5 receipts"
+    );
+    assert!(home_html.contains("64.44%"));
+    assert!(home_html.contains("36,904 / 262,144 B"));
+    assert!(home_html.contains("55.478 ms"));
     for needle in [
         "home-brand-showcase",
         "foundry-hero.jpg",
@@ -237,6 +244,10 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     assert!(showcase_html.contains("Trika Portal Parity"));
     assert!(!showcase_html.contains("Sharbh Trinity"));
     let llms_txt = fs::read_to_string(out.join("llms.txt")).map_err(|e| e.to_string())?;
+    assert!(llms_txt.contains("## Operator Procedure"));
+    assert!(llms_txt.contains("srx-sn check probes/blood/main.sn"));
+    assert!(llms_txt.contains("reviewed_digest"));
+    assert!(llms_txt.contains("cargo xtask demo agent-edit"));
     assert!(llms_txt.contains("## Sharbh Trika"));
     assert!(!llms_txt.contains("Sharbh Trinity"));
     for url in ["https://sharbh.dev/", "https://prangri.dev/"] {

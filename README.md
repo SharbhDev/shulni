@@ -60,6 +60,17 @@
 | **2. Learn Hub** | Role guides, key terms, interactive drills, and Vyuha links (Sharbh, Shulni, Prangri, Mandrh). | [learn/README.md](./learn/README.md) · [shulni.dev/learn/](https://shulni.dev/learn/) |
 | **3. Contribute** | Detached worktree, hooks, DCO 1.1, and landing on `origin/main`. | [CONTRIBUTING.md](./CONTRIBUTING.md) · [.agents/doors/start.md](./.agents/doors/start.md) |
 
+## Live Receipts
+
+| Gate | Receipt | Status |
+| :--- | :--- | :--- |
+| `G0` | Host ARM64 Shulni lowered `p50 +0.00%` vs C11 `switch`. Check `p99 = 55.478 ms`. | **PASS** |
+| `G2` | Run 23 `14B` default `pass@repair = 64.44%` (`58/90`). Local `7B` remesure stays open. | **MEASURED** |
+| `G5` | RP2350 SRAM `36,904 / 262,144 B`. Zero heap symbols. | **PASS** |
+| `G14` | Physical Pi Zero 2 W (`512 MiB` RAM) probe. Host is absent. | **UNMEASURED** |
+
+Keep remaining gaps in [DEFERRED.md](./DEFERRED.md). Run the 60-second repair demo with `cargo xtask demo agent-edit`.
+
 ---
 
 ## Why Shulni

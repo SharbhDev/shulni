@@ -1750,6 +1750,13 @@ fn render_home(
 <p class=\"proof-receipt-links\"><a href=\"{waves_blood_href}\">Inspect /waves/blood/ &rarr;</a><a href=\"{waves_href}\">All Wave Modules &rarr;</a><a href=\"{gates_href}\">Gate Ledger &rarr;</a></p>\
 </div>\
 </details>\n\
+<div class=\"card\" id=\"live-receipts\">\
+<div class=\"eyebrow\">LIVE RECEIPTS</div>\
+<h2>Measured G0, G2, and G5</h2>\
+<p class=\"muted\">Host ARM64 <code>G0</code> Shulni lowered <code>p50 +0.00%</code> vs C11 <code>switch</code>. Check <code>p99 = 55.478 ms</code>.</p>\
+<p class=\"muted\">Run 23 <code>14B</code> <code>G2</code> default <code>pass@repair = 64.44%</code> (<code>58/90</code>). Local <code>7B</code> remesure stays open.</p>\
+<p class=\"muted\">RP2350 <code>G5</code> SRAM <code>36,904 / 262,144 B</code> with zero heap symbols. Pi Zero 2 W <code>G14</code> stays unmeasured.</p>\
+</div>\n\
 </section>\n\
 <section class=\"home-band\" data-band=\"2\">\n\
 <div>\n\
@@ -3994,7 +4001,7 @@ fn render_learn_katas(data: &SiteData, resolver: &UrlResolver) -> String {
 fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
     let m = &data.messaging;
     let mut s = format!(
-        "# Shulni\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Runtime\nDocumentation and core routes run under script-src 'self' with only the SRI-pinned assets/prefs.js helper (<= 1 KiB gzip). /learn/studio/ and six arcade routes under /learn/ load SRI-pinned WASM on shulni.dev.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Five-Minute Quickstart]({})\n- [Onboarding Katas]({})\n- [Cookbook: Check and Emit]({})
+        "# Shulni\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Operator Procedure\nCanonical `.sn` source is the authority. Do not edit emitted C11 bytes.\n\n1. Check one probe: `srx-sn check probes/blood/main.sn`.\n2. Index leases: `srx-sn cas-index --cache-dir target/sn-cache --epoch 0 probes/blood/main.sn`.\n3. Call MCP `search`, then `execute` on one of the six live `shulni_*` tools.\n4. Preview writes with default MCP `shulni_cas_patch` or `shulni_fix`. Copy `preview_source` and `reviewed_digest`.\n5. Commit only when `commit:true` and `reviewed_digest` match the preview.\n6. Check the same probe again. Keep the original file intact until the digest matches.\n7. Run the 60-second repair demo: `cargo xtask demo agent-edit`.\n\n## Runtime\nDocumentation and core routes run under script-src 'self' with only the SRI-pinned assets/prefs.js helper (<= 1 KiB gzip). /learn/studio/ and six arcade routes under /learn/ load SRI-pinned WASM on shulni.dev.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Five-Minute Quickstart]({})\n- [Onboarding Katas]({})\n- [Cookbook: Check and Emit]({})
 - [Cookbook: Emit Strict ISO C11]({})\n- [Cookbook: Verify Gates and Katas]({})\n- [Cookbook: Blood Probe and Site]({})\n- [Cookbook: Ship Your First Signed PR]({})\n- [Troubleshooting Guide]({})\n- [Live Compiler Studio (WASM)]({})\n- [Morph Fidelity Showcase]({})\n- [Docs Hub]({})\n",
         m.meta_description,
         data.version,

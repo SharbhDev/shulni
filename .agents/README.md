@@ -9,7 +9,7 @@ Do not edit projected files (`AGENTS.md`, `GEMINI.md`, `.claude/`, `.gemini/`, `
 | :--- | :--- |
 | [rules/shulni.md](./rules/shulni.md) | Workspace rules, invariants, license allowlist, ASD-STE100 standard, and Git policy. |
 | [doors/](./doors/) | Thirteen compiler-focused front-door command templates projected across agent runtimes, including Grok. |
-| [skills/](./skills/) | Generated door skills plus three hand-authored skills (`worktree-commit`, `research`, `design-refresh`) mirrored to `.claude/skills/` and `.grok/skills/`. |
+| [skills/](./skills/) | Generated door skills plus four hand-authored skills (`agent-edit`, `worktree-commit`, `research`, `design-refresh`) mirrored to `.claude/skills/` and `.grok/skills/`. |
 | [hooks.yaml](./hooks.yaml) | Best-effort UX hygiene hook config for Antigravity. |
 
 ## Door List (`13`)

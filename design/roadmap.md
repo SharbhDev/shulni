@@ -31,7 +31,7 @@ Per `SN-P06`, this table distinguishes working `v0.0.1` code from planned compil
 | `wave4/stage2/*.sn` | Five POD kernel modules linked via C driver `srx_sn_stage2.c`; full compiler self-host arrives in `v0.4.0` (`SN-DEF-008`). | `v0.4.0` |
 | `Backend Tier 2` (`sn-emit-wasm`) | Implemented in `crates/srx-sn/src/wasm.rs` ahead of Sharbh `v0.4.0` `srx-wasm` (`t-v03-wasm-backend`). | Live (`v0.3.0` done) |
 | Physical `G0`/`G2`/`G14` & `G17.1`–`G17.2` | Harnesses ready; physical Pi Zero 2 W, `RP2350`, `7B–14B` models, and ACVP/dudect runs pending (`SN-DEF-007`). | `v0.1.0`–`v0.3.0` |
-| Agent edit loop | `srx-sn mcp` exposes six tools. `llms.txt` lists pages. Preview-and-copy commit is not the default. | `v0.1.0` |
+| Agent edit loop | MCP defaults writes to preview-and-copy. `llms.txt` is an operator procedure. The 60-second blood repair demo is live. | `v0.1.0` |
 
 ## 2. SemVer Milestones and Exit Gates
 

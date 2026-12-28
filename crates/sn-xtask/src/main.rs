@@ -13,6 +13,7 @@ enum CliAction<'a> {
     AgentsCheck,
     Flow(&'a [String]),
     Learn(&'a [String]),
+    Demo(&'a [String]),
     GatesCheck,
     GatesCheckBootstrapReceipts { dir: String, min_os: usize },
     GatesCheckSeedGuard(&'a [String]),
@@ -418,6 +419,7 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction<'_>, String> {
         },
         "flow" => Ok(CliAction::Flow(rest)),
         "learn" => Ok(CliAction::Learn(rest)),
+        "demo" => Ok(CliAction::Demo(rest)),
         "gates" => match rest.first().map(String::as_str) {
             Some("check") => {
                 reject_extra_args("gates check", &rest[1..])?;
@@ -508,6 +510,7 @@ fn print_usage() {
     println!(
         "  learn <subcmd>          Run offline onboarding katas in .srx/learn-scratch/ (not an OS sandbox)"
     );
+    println!("  demo agent-edit         Run the 60-second probes/blood/main.sn repair demo");
     println!(
         "  gates check             Validate .srx/gates.yaml, .srx/c11-toolchains.yaml, and G2 tasks.yaml"
     );
@@ -583,6 +586,7 @@ fn run() -> Result<(), String> {
         CliAction::AgentsCheck => sn_xtask::agents::check(&root),
         CliAction::Flow(sub) => sn_xtask::flow::run(&root, sub),
         CliAction::Learn(sub) => sn_xtask::learn::run(&root, sub),
+        CliAction::Demo(sub) => sn_xtask::agent_edit::run(&root, sub),
         CliAction::GatesCheck => sn_xtask::gates::check(&root),
         CliAction::GatesCheckBootstrapReceipts { dir, min_os } => {
             let msg =
