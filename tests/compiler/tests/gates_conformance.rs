@@ -510,6 +510,108 @@ fn g17_6_secret_opacity_enforced_sn_inv_01() -> Result<(), String> {
 }
 
 #[test]
+fn fuzz_c11_six_compiler_harnesses_compile_and_smoke_under_ubsan() -> Result<(), String> {
+    let root = repo_root()?;
+    let bin = srx_sn_bin(&root)?;
+    let dir = temp_dir("fuzz-c11-smoke")?;
+    let c11_dir = dir.join("c11");
+    let abi_dir = c11_dir.join("abi");
+    let c11_str = c11_dir.to_string_lossy().into_owned();
+    let abi_str = abi_dir.to_string_lossy().into_owned();
+
+    let stage2_cases = [
+        ("lexer", "wave4/stage2/lexer.sn", "fuzz_lexer.c"),
+        ("parser", "wave4/stage2/parser.sn", "fuzz_parser.c"),
+        ("checker", "wave4/stage2/checker.sn", "fuzz_ir_check.c"),
+        ("cas", "wave4/stage2/cas.sn", "fuzz_cas_patch.c"),
+        ("emitter", "wave4/stage2/emitter.sn", "fuzz_c11_emit.c"),
+    ];
+    for (_, sn_rel, _) in stage2_cases {
+        let sn_path = root.join(sn_rel);
+        let sn_str = sn_path.to_string_lossy().into_owned();
+        run_srx_sn(
+            &bin,
+            &[
+                "emit-c11",
+                "--profile",
+                "host",
+                "--trap-sink",
+                "inline",
+                "--out-dir",
+                &c11_str,
+                "--abi-dir",
+                &abi_str,
+                &sn_str,
+            ],
+        )?;
+    }
+
+    let compiler_manifest = root.join("compiler/srx-sn/sn.toml");
+    let compiler_manifest_str = compiler_manifest.to_string_lossy().into_owned();
+    run_srx_sn(
+        &bin,
+        &[
+            "pkg-emit-c11",
+            "--profile",
+            "host",
+            "--trap-sink",
+            "inline",
+            "--locked",
+            "--out-dir",
+            &c11_str,
+            "--abi-dir",
+            &abi_str,
+            &compiler_manifest_str,
+        ],
+    )?;
+
+    if let Some((cc, is_msvc)) = detect_c11_cc() {
+        let smoke_main = root.join("fuzz/c11/smoke_main.c");
+        let mut all_cases = Vec::with_capacity(6);
+        for (stem, _, harness) in stage2_cases {
+            all_cases.push((stem, harness));
+        }
+        all_cases.push(("srx_sn_compiler", "fuzz_wasm_emit.c"));
+
+        for (stem, harness) in all_cases {
+            let emitted_c = c11_dir.join(format!("{stem}.c"));
+            let harness_c = root.join("fuzz/c11").join(harness);
+            let out_bin = c11_dir.join(if cfg!(windows) {
+                format!("{harness}.exe")
+            } else {
+                format!("{harness}.bin")
+            });
+            compile_and_link_c11(
+                &cc,
+                is_msvc,
+                &c11_dir,
+                &abi_dir,
+                &[
+                    emitted_c.as_path(),
+                    harness_c.as_path(),
+                    smoke_main.as_path(),
+                ],
+                &out_bin,
+                true,
+            )?;
+            let out = Command::new(&out_bin)
+                .output()
+                .map_err(|e| format!("run fuzz smoke {harness}: {e}"))?;
+            assert!(
+                out.status.success(),
+                "fuzz smoke {harness} failed ({:?}): stdout='{}' stderr='{}'",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
 fn tools_sn_cli_checks_emits_and_runs_on_host() -> Result<(), String> {
     let root = repo_root()?;
     let bin = srx_sn_bin(&root)?;

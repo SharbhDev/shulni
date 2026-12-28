@@ -17,3 +17,5 @@ satisfies_gates = ["G8", "G9", "G16", "G17"]
 # Commit stage0_min.c, pass multi-CC DDC soak, and retire Rust oracles
 
 Commit pruned `bootstrap/stage0/stage0_min.c` (`~8–12k` LOC ISO C from `compiler/srx-sn/src/stage0_entry.sn`) in a separate seed-only PR with CI dual-edit prohibition. Verify multi-CC DDC (per `.srx/c11-toolchains.yaml` and planned `ADR-0010`) over deterministic emitted source (`Stage 2b_src == Stage 2c_src`), standalone zero-`cargo` `cc` offline bootstrap, `G1 <= 100 ms`, `fuzz/c23/` harnesses, and 30-day / 50-commit shadow parity soak with `stderr` deprecation warnings. Tag signed `v0.4.0-rust-oracle-eol`, retire `crates/srx-sn`, `crates/sn-base`, `crates/sn-island-sys`, and `crates/sn-island/src/lib.rs`, update `REUSE.toml` and `docs.rs`, and enforce `exit 4` (`SRX_ERR_ORACLE_RETIRED`).
+
+* **Prep slice (done):** Added 6 strict ISO C11/C23 libFuzzer and UBSan smoke harnesses under `fuzz/c11/` (`lexer`, `parser`, `ir_check`, `cas_patch`, `c11_emit`, `wasm_emit`) verified by `gates_conformance::fuzz_c11_six_compiler_harnesses_compile_and_smoke_under_ubsan`.
