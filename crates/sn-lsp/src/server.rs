@@ -2568,22 +2568,26 @@ impl LspServer {
                             if worker.is_degraded() {
                                 return reply_ok(id, Json::Array(Vec::new()));
                             }
-                            match worker.lsp_query(
-                                "moniker",
-                                &path,
-                                line as u32,
-                                col as u32,
-                                Some(ver),
-                            ) {
-                                Ok(_) if worker.is_degraded() => {
-                                    return reply_ok(id, Json::Array(Vec::new()));
+                            if let (Ok(line_u32), Ok(col_u32)) =
+                                (u32::try_from(line), u32::try_from(col))
+                            {
+                                match worker.lsp_query(
+                                    "moniker",
+                                    &path,
+                                    line_u32,
+                                    col_u32,
+                                    Some(ver),
+                                ) {
+                                    Ok(_) if worker.is_degraded() => {
+                                        return reply_ok(id, Json::Array(Vec::new()));
+                                    }
+                                    Ok(resp)
+                                        if resp.get("ok").and_then(Json::as_bool) == Some(true) =>
+                                    {
+                                        return reply_ok(id, worker_monikers_to_lsp(&resp));
+                                    }
+                                    _ => {}
                                 }
-                                Ok(resp)
-                                    if resp.get("ok").and_then(Json::as_bool) == Some(true) =>
-                                {
-                                    return reply_ok(id, worker_monikers_to_lsp(&resp));
-                                }
-                                _ => {}
                             }
                         }
                         let scope = self.workspace_scope();
@@ -2833,28 +2837,32 @@ impl LspServer {
                             if worker.is_degraded() {
                                 return reply_ok(id, Json::Array(Vec::new()));
                             }
-                            match worker.lsp_query(
-                                "type_hierarchy",
-                                &path,
-                                line as u32,
-                                col as u32,
-                                Some(ver),
-                            ) {
-                                Ok(_) if worker.is_degraded() => {
-                                    return reply_ok(id, Json::Array(Vec::new()));
+                            if let (Ok(line_u32), Ok(col_u32)) =
+                                (u32::try_from(line), u32::try_from(col))
+                            {
+                                match worker.lsp_query(
+                                    "type_hierarchy",
+                                    &path,
+                                    line_u32,
+                                    col_u32,
+                                    Some(ver),
+                                ) {
+                                    Ok(_) if worker.is_degraded() => {
+                                        return reply_ok(id, Json::Array(Vec::new()));
+                                    }
+                                    Ok(resp)
+                                        if resp.get("ok").and_then(Json::as_bool) == Some(true) =>
+                                    {
+                                        let items = resp
+                                            .get("payload")
+                                            .and_then(|p| p.get("item"))
+                                            .and_then(|it| worker_type_hierarchy_item_to_lsp(u, it))
+                                            .map(|it| vec![it])
+                                            .unwrap_or_default();
+                                        return reply_ok(id, Json::Array(items));
+                                    }
+                                    _ => {}
                                 }
-                                Ok(resp)
-                                    if resp.get("ok").and_then(Json::as_bool) == Some(true) =>
-                                {
-                                    let items = resp
-                                        .get("payload")
-                                        .and_then(|p| p.get("item"))
-                                        .and_then(|it| worker_type_hierarchy_item_to_lsp(u, it))
-                                        .map(|it| vec![it])
-                                        .unwrap_or_default();
-                                    return reply_ok(id, Json::Array(items));
-                                }
-                                _ => {}
                             }
                         }
                         let scope = self.workspace_scope();
@@ -2881,8 +2889,8 @@ impl LspServer {
                             .and_then(|r| r.get("start"))
                             .and_then(|s| {
                                 Some((
-                                    s.get("line")?.as_i64()?.max(0) as u32,
-                                    s.get("character")?.as_i64()?.max(0) as u32,
+                                    u32::try_from(s.get("line")?.as_i64()?).ok()?,
+                                    u32::try_from(s.get("character")?.as_i64()?).ok()?,
                                 ))
                             }),
                     ) && let Some((path, ver)) = self
@@ -2922,8 +2930,8 @@ impl LspServer {
                             .and_then(|r| r.get("start"))
                             .and_then(|s| {
                                 Some((
-                                    s.get("line")?.as_i64()?.max(0) as u32,
-                                    s.get("character")?.as_i64()?.max(0) as u32,
+                                    u32::try_from(s.get("line")?.as_i64()?).ok()?,
+                                    u32::try_from(s.get("character")?.as_i64()?).ok()?,
                                 ))
                             }),
                     ) && let Some((path, ver)) = self
@@ -3420,10 +3428,18 @@ fn worker_semantic_tokens_raw(resp: &Json) -> Option<Vec<u32>> {
     if arr.len() > MAX_WORKER_SEMANTIC_INTS || arr.len() % 5 != 0 {
         return None;
     }
+    let max_tok_type = analysis::SEMANTIC_TOKEN_TYPES.len() as u32;
+    let mod_mask = (1u32 << analysis::SEMANTIC_TOKEN_MODIFIERS.len()) - 1;
     let mut out = Vec::with_capacity(arr.len());
-    for v in arr {
+    for (idx, v) in arr.iter().enumerate() {
         let n = v.as_i64()?;
-        out.push(u32::try_from(n).ok()?);
+        let val = u32::try_from(n).ok()?;
+        match idx % 5 {
+            3 if val >= max_tok_type => return None,
+            4 if (val & !mod_mask) != 0 => return None,
+            _ => {}
+        }
+        out.push(val);
     }
     Some(out)
 }
@@ -3566,6 +3582,11 @@ fn worker_inlay_hints_to_lsp(resp: &Json, sl: usize, el: usize) -> Json {
 }
 
 fn worker_code_lens_to_lsp(resp: &Json) -> Json {
+    const ALLOWED_COMMANDS: &[&str] = &[
+        "shulni.showReferences",
+        "sn-lsp.showReferences",
+        "sn-lsp.showImplementations",
+    ];
     let items: Vec<Json> = resp
         .get("payload")
         .and_then(|p| p.get("lenses"))
@@ -3576,10 +3597,11 @@ fn worker_code_lens_to_lsp(resp: &Json) -> Json {
                 .filter_map(|l| {
                     let range = worker_span_to_lsp_range(l)?;
                     let title = sanitize_worker_text(l.get("title").and_then(Json::as_str)?);
-                    let command = l
-                        .get("command")
-                        .and_then(Json::as_str)
-                        .unwrap_or("shulni.showReferences");
+                    let command = match l.get("command").and_then(Json::as_str) {
+                        None => "shulni.showReferences",
+                        Some(cmd) if ALLOWED_COMMANDS.contains(&cmd) => cmd,
+                        Some(_) => return None,
+                    };
                     Some(Json::obj([
                         ("range", range),
                         (
@@ -3595,6 +3617,15 @@ fn worker_code_lens_to_lsp(resp: &Json) -> Json {
 }
 
 fn worker_monikers_to_lsp(resp: &Json) -> Json {
+    const ALLOWED_UNIQUES: &[&str] = &[
+        "document",
+        "project",
+        "group",
+        "scheme",
+        "global",
+        "workspace",
+    ];
+    const ALLOWED_KINDS: &[&str] = &["import", "export", "local"];
     let items: Vec<Json> = resp
         .get("payload")
         .and_then(|p| p.get("monikers"))
@@ -3603,14 +3634,23 @@ fn worker_monikers_to_lsp(resp: &Json) -> Json {
             arr.iter()
                 .take(MAX_WORKER_ITEMS)
                 .filter_map(|m| {
-                    let scheme = m.get("scheme").and_then(Json::as_str).unwrap_or("shulni");
+                    let scheme = match m.get("scheme").and_then(Json::as_str) {
+                        None => "shulni",
+                        Some("shulni") => "shulni",
+                        Some(_) => return None,
+                    };
                     let identifier =
                         sanitize_worker_text(m.get("identifier").and_then(Json::as_str)?);
-                    let unique = m
-                        .get("unique")
-                        .and_then(Json::as_str)
-                        .unwrap_or("workspace");
-                    let kind = m.get("kind").and_then(Json::as_str).unwrap_or("local");
+                    let unique = match m.get("unique").and_then(Json::as_str) {
+                        None => "workspace",
+                        Some(u) if ALLOWED_UNIQUES.contains(&u) => u,
+                        Some(_) => return None,
+                    };
+                    let kind = match m.get("kind").and_then(Json::as_str) {
+                        None => "local",
+                        Some(k) if ALLOWED_KINDS.contains(&k) => k,
+                        Some(_) => return None,
+                    };
                     Some(Json::obj([
                         ("scheme", Json::s(scheme)),
                         ("identifier", Json::s(identifier)),
@@ -3629,7 +3669,16 @@ fn worker_type_hierarchy_item_to_lsp(uri: &str, item: &Json) -> Option<Json> {
     if name.is_empty() {
         return None;
     }
-    let kind = item.get("kind").and_then(Json::as_i64).unwrap_or(23);
+    let kind = match item.get("kind") {
+        None | Some(Json::Null) => 23,
+        Some(v) => {
+            let k = v.as_i64()?;
+            if !(1..=26).contains(&k) {
+                return None;
+            }
+            k
+        }
+    };
     let range = worker_span_to_lsp_range(item)?;
     Some(Json::obj([
         ("name", Json::s(name)),
@@ -3804,7 +3853,13 @@ fn worker_diags_to_lsp(envelope: &Json) -> Json {
     };
     let mut out = Vec::with_capacity(arr.len().min(MAX_WORKER_DIAGNOSTICS));
     for d in arr.iter().take(MAX_WORKER_DIAGNOSTICS) {
-        let code = d.get("code").and_then(Json::as_str).unwrap_or("SN_ERR");
+        let raw_code = d.get("code").and_then(Json::as_str).unwrap_or("SN_ERR");
+        let clean_code = sanitize_error_token(raw_code);
+        let code = if clean_code.is_empty() {
+            "SN_ERR".to_owned()
+        } else {
+            clean_code
+        };
         let sev = match d.get("severity").and_then(Json::as_str) {
             Some("error") => 1,
             Some("warning") => 2,
@@ -4145,7 +4200,16 @@ fn worker_completion_to_lsp(envelope: &Json) -> Json {
                 .take(MAX_WORKER_ITEMS)
                 .filter_map(|it| {
                     let label = sanitize_worker_text(it.get("label").and_then(Json::as_str)?);
-                    let kind = it.get("kind").and_then(Json::as_i64).unwrap_or(14);
+                    let kind = match it.get("kind") {
+                        None | Some(Json::Null) => 14,
+                        Some(v) => {
+                            let k = v.as_i64()?;
+                            if !(1..=25).contains(&k) {
+                                return None;
+                            }
+                            k
+                        }
+                    };
                     let detail =
                         sanitize_worker_text(it.get("detail").and_then(Json::as_str).unwrap_or(""));
                     Some(Json::obj([
@@ -4803,5 +4867,151 @@ mod tests {
                 .and_then(Json::as_str),
             Some("[A-Za-z_][A-Za-z0-9_]*")
         );
+    }
+
+    #[test]
+    fn worker_ext_adapters_validate_allowlists_symbol_kinds_codes_and_token_legend() {
+        let bad_tok_type = Json::obj([(
+            "payload",
+            Json::obj([(
+                "data",
+                Json::Array(vec![
+                    Json::Number(0),
+                    Json::Number(0),
+                    Json::Number(3),
+                    Json::Number(99),
+                    Json::Number(0),
+                ]),
+            )]),
+        )]);
+        assert!(super::worker_semantic_tokens_raw(&bad_tok_type).is_none());
+
+        let bad_tok_mod = Json::obj([(
+            "payload",
+            Json::obj([(
+                "data",
+                Json::Array(vec![
+                    Json::Number(0),
+                    Json::Number(0),
+                    Json::Number(3),
+                    Json::Number(0),
+                    Json::Number(0x10),
+                ]),
+            )]),
+        )]);
+        assert!(super::worker_semantic_tokens_raw(&bad_tok_mod).is_none());
+
+        let lenses = Json::obj([(
+            "payload",
+            Json::obj([(
+                "lenses",
+                Json::Array(vec![
+                    Json::obj([
+                        ("line", Json::Number(1)),
+                        ("col", Json::Number(1)),
+                        ("end_col", Json::Number(5)),
+                        ("title", Json::s("1 reference")),
+                        ("command", Json::s("evil.exec\x1b[31m")),
+                    ]),
+                    Json::obj([
+                        ("line", Json::Number(2)),
+                        ("col", Json::Number(1)),
+                        ("end_col", Json::Number(5)),
+                        ("title", Json::s("2 references")),
+                        ("command", Json::s("shulni.showReferences")),
+                    ]),
+                ]),
+            )]),
+        )]);
+        let mapped_lenses = super::worker_code_lens_to_lsp(&lenses);
+        assert_eq!(mapped_lenses.as_array().map(<[_]>::len), Some(1));
+
+        let monikers = Json::obj([(
+            "payload",
+            Json::obj([(
+                "monikers",
+                Json::Array(vec![
+                    Json::obj([
+                        ("scheme", Json::s("file\u{202E}")),
+                        ("identifier", Json::s("x")),
+                    ]),
+                    Json::obj([
+                        ("scheme", Json::s("shulni")),
+                        ("identifier", Json::s("x")),
+                        ("unique", Json::s("evil")),
+                    ]),
+                    Json::obj([
+                        ("scheme", Json::s("shulni")),
+                        ("identifier", Json::s("x")),
+                        ("kind", Json::s("evil")),
+                    ]),
+                    Json::obj([
+                        ("scheme", Json::s("shulni")),
+                        ("identifier", Json::s("mod::sym")),
+                        ("unique", Json::s("workspace")),
+                        ("kind", Json::s("export")),
+                    ]),
+                ]),
+            )]),
+        )]);
+        let mapped_monikers = super::worker_monikers_to_lsp(&monikers);
+        assert_eq!(mapped_monikers.as_array().map(<[_]>::len), Some(1));
+
+        let bad_th = Json::obj([
+            ("name", Json::s("Widget")),
+            ("kind", Json::Number(999)),
+            ("line", Json::Number(1)),
+            ("col", Json::Number(1)),
+        ]);
+        assert!(super::worker_type_hierarchy_item_to_lsp("file:///a.sn", &bad_th).is_none());
+
+        let comp = Json::obj([(
+            "payload",
+            Json::obj([(
+                "items",
+                Json::Array(vec![
+                    Json::obj([("label", Json::s("bad")), ("kind", Json::Number(99))]),
+                    Json::obj([("label", Json::s("ok")), ("kind", Json::Number(14))]),
+                ]),
+            )]),
+        )]);
+        assert_eq!(
+            super::worker_completion_to_lsp(&comp)
+                .as_array()
+                .map(<[_]>::len),
+            Some(1)
+        );
+
+        let diags = Json::obj([(
+            "diagnostics",
+            Json::Array(vec![
+                Json::obj([
+                    (
+                        "code",
+                        Json::s("SRX-PQC-\x1b[31mSK1:diag_code_canary\u{202E}"),
+                    ),
+                    ("severity", Json::s("error")),
+                    ("line", Json::Number(1)),
+                    ("col", Json::Number(1)),
+                    ("message", Json::s("err")),
+                ]),
+                Json::obj([
+                    ("code", Json::s("\x1b[31m")),
+                    ("severity", Json::s("warning")),
+                    ("line", Json::Number(2)),
+                    ("col", Json::Number(1)),
+                    ("message", Json::s("warn")),
+                ]),
+            ]),
+        )]);
+        let mapped_diags = super::worker_diags_to_lsp(&diags);
+        let d_arr = mapped_diags.as_array().unwrap_or(&[]);
+        assert_eq!(d_arr.len(), 2);
+        let first_code = d_arr[0].get("code").and_then(Json::as_str).unwrap_or("");
+        assert!(first_code.contains("[REDACTED:K-INV-12]"), "{first_code}");
+        assert!(!first_code.contains("diag_code_canary"));
+        assert!(!first_code.contains('\x1b'));
+        assert!(!first_code.contains('\u{202E}'));
+        assert_eq!(d_arr[1].get("code").and_then(Json::as_str), Some("SN_ERR"));
     }
 }

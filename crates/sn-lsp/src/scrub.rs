@@ -165,14 +165,14 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
     cleaned
 }
 
-/// Scrubs direct and invisible-char-split `K-INV-12` secret spans from diagnostic text.
+/// Scrubs direct, control/escape-split, and invisible-char-split `K-INV-12` secret spans.
 pub fn scrub_secret_text(raw: &str) -> String {
     let direct = redact_secret_spans(raw);
-    if direct.chars().any(is_disallowed_invisible) {
-        let stripped: String = direct
-            .chars()
-            .filter(|&c| !is_disallowed_invisible(c))
-            .collect();
+    if direct
+        .chars()
+        .any(|c| (c.is_control() && !matches!(c, '\n' | '\t')) || is_disallowed_invisible(c))
+    {
+        let stripped = strip_terminal_escapes(&direct);
         let redacted_stripped = redact_secret_spans(&stripped);
         if redacted_stripped != stripped {
             return redacted_stripped;
@@ -199,6 +199,19 @@ mod tests {
             scrub_secret_text("tok=sk_\u{180E}live_secret"),
             "tok=[REDACTED:K-INV-12]"
         );
+        assert_eq!(
+            scrub_secret_text("tok=sk_live\0_nul_tok"),
+            "tok=[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_secret_text("tok=gh\x08p_bs_tok"),
+            "tok=[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_secret_text("tok=SRX-PQC-\x1b[31mSK1:ansi_direct"),
+            "tok=[REDACTED:K-INV-12]"
+        );
+        assert_eq!(scrub_secret_text("line1\r\nline2"), "line1\r\nline2");
         assert_eq!(
             scrub_secret_text("hdr=Bearer abc.def.ghi"),
             "hdr=[REDACTED:K-INV-12]"
