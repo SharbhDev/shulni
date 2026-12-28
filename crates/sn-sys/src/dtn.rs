@@ -203,7 +203,13 @@ pub fn dtn_xwing_seal_into(
 
     let seal_res = chacha20_poly1305_seal_parts(&key, nonce, header, aad, plaintext, body);
     zeroize(&mut key);
-    let sealed_len = seal_res?;
+    let sealed_len = match seal_res {
+        Ok(n) => n,
+        Err(err) => {
+            zeroize(&mut out[..DTN_XWING_HEADER_BYTES]);
+            return Err(err);
+        }
+    };
     Ok(DTN_XWING_HEADER_BYTES + sealed_len)
 }
 
@@ -215,17 +221,21 @@ pub fn dtn_xwing_open_into(
     out: &mut [u8],
 ) -> Result<([u8; 16], usize), CryptoError> {
     if packet.len() <= DTN_XWING_OVERHEAD_BYTES {
+        zeroize(out);
         return Err(CryptoError::BufferTooSmall);
     }
     if is_all_zero(recipient_seed) {
+        zeroize(out);
         return Err(CryptoError::VerificationFailed);
     }
     let (header, ct_and_tag) = packet.split_at(DTN_XWING_HEADER_BYTES);
     if header[0] != DTN_XWING_ENVELOPE_VERSION {
+        zeroize(out);
         return Err(CryptoError::InvalidEnvelopeVersion);
     }
     let pt_need = ct_and_tag.len() - POLY1305_TAG_BYTES;
     if out.len() < pt_need {
+        zeroize(out);
         return Err(CryptoError::BufferTooSmall);
     }
 
@@ -234,22 +244,36 @@ pub fn dtn_xwing_open_into(
     let mut nonce = [0u8; CHACHA20_NONCE_BYTES];
     nonce.copy_from_slice(&header[17..29]);
     if is_all_zero(&envelope_id) || is_all_zero(&nonce) {
+        zeroize(out);
         return Err(CryptoError::VerificationFailed);
     }
     let mut ct = [0u8; XWING_CT_BYTES];
     ct.copy_from_slice(&header[29..DTN_XWING_HEADER_BYTES]);
     if is_all_zero(&ct) {
+        zeroize(out);
         return Err(CryptoError::VerificationFailed);
     }
 
     let mut ss = xwing_decapsulate(recipient_seed, &ct);
     let key_res = derive_dtn_aead_key(&ss, &envelope_id, &nonce);
     zeroize(&mut ss);
-    let mut key = key_res?;
+    let mut key = match key_res {
+        Ok(k) => k,
+        Err(err) => {
+            zeroize(out);
+            return Err(err);
+        }
+    };
 
     let open_res = chacha20_poly1305_open_parts(&key, &nonce, header, aad, ct_and_tag, out);
     zeroize(&mut key);
-    let pt_len = open_res?;
+    let pt_len = match open_res {
+        Ok(n) => n,
+        Err(err) => {
+            zeroize(out);
+            return Err(err);
+        }
+    };
     Ok((envelope_id, pt_len))
 }
 
@@ -839,7 +863,7 @@ pub struct SnDtnBeaconFrame {
 impl SnDtnBeaconFrame {
     /// Encodes this beacon into 33 little-endian bytes (`version || epoch || slot || tag`).
     pub fn encode_into(&self, out: &mut [u8]) -> Result<usize, CryptoError> {
-        if self.epoch == 0 || self.tag == [0u8; SN_DTN_BEACON_TAG_BYTES] {
+        if self.epoch == 0 || is_all_zero(&self.tag) {
             return Err(CryptoError::VerificationFailed);
         }
         if out.len() < SN_DTN_BEACON_WIRE_BYTES {
@@ -868,7 +892,7 @@ impl SnDtnBeaconFrame {
         ]);
         let mut tag = [0u8; SN_DTN_BEACON_TAG_BYTES];
         tag.copy_from_slice(&raw[17..33]);
-        if epoch == 0 || tag == [0u8; SN_DTN_BEACON_TAG_BYTES] {
+        if epoch == 0 || is_all_zero(&tag) {
             return Err(CryptoError::VerificationFailed);
         }
         Ok(Self {
@@ -961,7 +985,7 @@ impl<const MAX_REVOKED: usize> SnDtnDiscoveryEpoch<MAX_REVOKED> {
     /// Verifies a beacon frame in constant time against the active epoch and `K_disc`.
     #[must_use]
     pub fn verify_beacon(&self, frame: &SnDtnBeaconFrame) -> bool {
-        if frame.epoch == 0 || frame.epoch != self.epoch {
+        if frame.epoch == 0 || frame.epoch != self.epoch || is_all_zero(&frame.tag) {
             return false;
         }
         if is_all_zero(&self.k_disc) {
@@ -977,7 +1001,8 @@ impl<const MAX_REVOKED: usize> SnDtnDiscoveryEpoch<MAX_REVOKED> {
         revoked_peer_id: [u8; 32],
         mut fresh_entropy: [u8; 32],
     ) -> Result<u64, CryptoError> {
-        if is_all_zero(&revoked_peer_id) || is_all_zero(&fresh_entropy) {
+        if is_all_zero(&revoked_peer_id) || is_all_zero(&fresh_entropy) || is_all_zero(&self.k_disc)
+        {
             zeroize(&mut fresh_entropy);
             return Err(CryptoError::VerificationFailed);
         }
@@ -985,13 +1010,6 @@ impl<const MAX_REVOKED: usize> SnDtnDiscoveryEpoch<MAX_REVOKED> {
             zeroize(&mut fresh_entropy);
             return Err(CryptoError::VerificationFailed);
         };
-        if MAX_REVOKED > 0 && !self.is_peer_revoked(&revoked_peer_id) {
-            self.revoked_peers[self.revoked_head] = revoked_peer_id;
-            self.revoked_head = (self.revoked_head + 1) % MAX_REVOKED;
-            if self.revoked_len < MAX_REVOKED {
-                self.revoked_len += 1;
-            }
-        }
         let mut material = [0u8; SN_DTN_KDISC_ROTATE_INFO.len() + 32 + 32 + 8];
         let mut off = 0;
         material[off..off + SN_DTN_KDISC_ROTATE_INFO.len()]
@@ -1009,6 +1027,13 @@ impl<const MAX_REVOKED: usize> SnDtnDiscoveryEpoch<MAX_REVOKED> {
         if is_all_zero(&next_key) {
             zeroize(&mut next_key);
             return Err(CryptoError::VerificationFailed);
+        }
+        if MAX_REVOKED > 0 && !self.is_peer_revoked(&revoked_peer_id) {
+            self.revoked_peers[self.revoked_head] = revoked_peer_id;
+            self.revoked_head = (self.revoked_head + 1) % MAX_REVOKED;
+            if self.revoked_len < MAX_REVOKED {
+                self.revoked_len += 1;
+            }
         }
         zeroize(&mut self.k_disc);
         self.k_disc.copy_from_slice(&next_key);
@@ -1081,11 +1106,21 @@ pub fn sn_base45_decode_into(input: &[u8], out: &mut [u8]) -> Result<usize, Cryp
     let mut in_idx = 0usize;
     let mut out_idx = 0usize;
     while in_idx + 3 <= input.len() {
-        let c = sn_base45_digit(input[in_idx]).ok_or(CryptoError::InvalidDomainTag)?;
-        let d = sn_base45_digit(input[in_idx + 1]).ok_or(CryptoError::InvalidDomainTag)?;
-        let e = sn_base45_digit(input[in_idx + 2]).ok_or(CryptoError::InvalidDomainTag)?;
+        let Some(c) = sn_base45_digit(input[in_idx]) else {
+            zeroize(&mut out[..out_idx]);
+            return Err(CryptoError::InvalidDomainTag);
+        };
+        let Some(d) = sn_base45_digit(input[in_idx + 1]) else {
+            zeroize(&mut out[..out_idx]);
+            return Err(CryptoError::InvalidDomainTag);
+        };
+        let Some(e) = sn_base45_digit(input[in_idx + 2]) else {
+            zeroize(&mut out[..out_idx]);
+            return Err(CryptoError::InvalidDomainTag);
+        };
         let val = c + d * 45 + e * 2025;
         if val > 65_535 {
+            zeroize(&mut out[..out_idx]);
             return Err(CryptoError::VerificationFailed);
         }
         out[out_idx] = (val >> 8) as u8;
@@ -1094,10 +1129,17 @@ pub fn sn_base45_decode_into(input: &[u8], out: &mut [u8]) -> Result<usize, Cryp
         out_idx += 2;
     }
     if rem_len == 2 {
-        let c = sn_base45_digit(input[in_idx]).ok_or(CryptoError::InvalidDomainTag)?;
-        let d = sn_base45_digit(input[in_idx + 1]).ok_or(CryptoError::InvalidDomainTag)?;
+        let Some(c) = sn_base45_digit(input[in_idx]) else {
+            zeroize(&mut out[..out_idx]);
+            return Err(CryptoError::InvalidDomainTag);
+        };
+        let Some(d) = sn_base45_digit(input[in_idx + 1]) else {
+            zeroize(&mut out[..out_idx]);
+            return Err(CryptoError::InvalidDomainTag);
+        };
         let val = c + d * 45;
         if val > 255 {
+            zeroize(&mut out[..out_idx]);
             return Err(CryptoError::VerificationFailed);
         }
         out[out_idx] = val as u8;
@@ -1223,6 +1265,8 @@ pub fn sn_optical_qr_decode_frame_into(
     }
     let decoded_len = sn_base45_decode_into(b45, out)?;
     if decoded_len == 0 || decoded_len > SN_FRONTIER_QR_MAX_BINARY_BYTES {
+        let wipe_len = decoded_len.min(out.len());
+        zeroize(&mut out[..wipe_len]);
         return Err(CryptoError::VerificationFailed);
     }
     Ok((idx, total, decoded_len))
@@ -1303,7 +1347,7 @@ impl<const MAX_BYTES: usize> SnOpticalQrAssembler<MAX_BYTES> {
 
     /// Zeroizes all buffered bytes and clears frame state for immediate reuse.
     pub fn reset(&mut self) {
-        zeroize(&mut self.storage[..self.used]);
+        zeroize(&mut self.storage);
         self.expected_total = 0;
         self.received_mask = 0;
         self.frame_starts = [0; SN_FRONTIER_QR_MAX_FRAMES as usize];
@@ -1423,7 +1467,7 @@ pub fn sn_dtn_unpad(padded: &[u8]) -> Result<&[u8], CryptoError> {
     if sn_dtn_select_pad_bucket(inner_len) != Some(padded.len()) {
         return Err(CryptoError::VerificationFailed);
     }
-    if padded[end..].iter().fold(0u8, |acc, &b| acc | b) != 0 {
+    if !is_all_zero(&padded[end..]) {
         return Err(CryptoError::VerificationFailed);
     }
     Ok(&padded[SN_DTN_PAD_LEN_PREFIX_BYTES..end])
@@ -1607,6 +1651,135 @@ mod dtn_hardening_tests {
             SnDtnDeliveryTombstone::decode_from(&wire),
             Err(CryptoError::VerificationFailed)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn dtn_xwing_open_into_wipes_output_on_every_error_path() -> Result<(), CryptoError> {
+        let seed = [0x17u8; XWING_SEED_BYTES];
+        let pk = xwing_keygen_deterministic(&seed);
+        let encap = [0x42u8; XWING_ENCAP_SEED_BYTES];
+        let env_id = [0xA5u8; 16];
+        let nonce = [0x33u8; CHACHA20_NONCE_BYTES];
+        let mut packet = [0u8; DTN_XWING_OVERHEAD_BYTES + 32];
+        let total =
+            dtn_xwing_seal_into(&pk, &encap, &env_id, &nonce, b"aad", b"secret", &mut packet)?;
+
+        // Short packet.
+        let mut out = [0xA5u8; 32];
+        assert_eq!(
+            dtn_xwing_open_into(&seed, b"aad", &packet[..8], &mut out),
+            Err(CryptoError::BufferTooSmall)
+        );
+        assert!(out.iter().all(|&b| b == 0));
+
+        // All-zero recipient seed.
+        out.fill(0xA5);
+        assert_eq!(
+            dtn_xwing_open_into(&[0u8; XWING_SEED_BYTES], b"aad", &packet[..total], &mut out),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert!(out.iter().all(|&b| b == 0));
+
+        // Bad version.
+        let mut bad_ver = packet;
+        bad_ver[0] = DTN_XWING_ENVELOPE_VERSION.wrapping_add(1);
+        out.fill(0xA5);
+        assert_eq!(
+            dtn_xwing_open_into(&seed, b"aad", &bad_ver[..total], &mut out),
+            Err(CryptoError::InvalidEnvelopeVersion)
+        );
+        assert!(out.iter().all(|&b| b == 0));
+
+        // Short output buffer.
+        let mut tiny = [0xA5u8; 2];
+        assert_eq!(
+            dtn_xwing_open_into(&seed, b"aad", &packet[..total], &mut tiny),
+            Err(CryptoError::BufferTooSmall)
+        );
+        assert!(tiny.iter().all(|&b| b == 0));
+
+        // All-zero envelope_id, nonce, and ciphertext.
+        for range in [1..17, 17..29, 29..DTN_XWING_HEADER_BYTES] {
+            let mut zeroed = packet;
+            zeroed[range].fill(0);
+            out.fill(0xA5);
+            assert_eq!(
+                dtn_xwing_open_into(&seed, b"aad", &zeroed[..total], &mut out),
+                Err(CryptoError::VerificationFailed)
+            );
+            assert!(out.iter().all(|&b| b == 0));
+        }
+
+        // Wrong AAD fails closed and wipes out.
+        out.fill(0xA5);
+        assert_eq!(
+            dtn_xwing_open_into(&seed, b"bad", &packet[..total], &mut out),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert!(out.iter().all(|&b| b == 0));
+        Ok(())
+    }
+
+    #[test]
+    fn base45_and_optical_qr_wipe_partial_output_on_midstream_decode_error() {
+        let mut out = [0u8; 16];
+        // First triplet "BB8" decodes cleanly, second triplet "0!0" has invalid char '!'.
+        assert_eq!(
+            sn_base45_decode_into(b"BB80!0", &mut out),
+            Err(CryptoError::InvalidDomainTag)
+        );
+        assert!(out.iter().all(|&b| b == 0));
+
+        // First triplet "BB8" decodes cleanly, second triplet "ZZZ" is non-canonical.
+        assert_eq!(
+            sn_base45_decode_into(b"BB8ZZZ", &mut out),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert!(out.iter().all(|&b| b == 0));
+
+        // Assembler leaves storage completely zeroed on mid-frame decode error and reset.
+        let mut asm: SnOpticalQrAssembler<32> = SnOpticalQrAssembler::new();
+        assert_eq!(
+            asm.ingest_frame(b"SRX-FRONTIER-V1:1/1:BB8ZZZ"),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert!(asm.storage.iter().all(|&b| b == 0));
+        asm.storage[10] = 0xCC;
+        asm.reset();
+        assert!(asm.storage.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn discovery_epoch_rejects_zero_tag_and_preserves_state_on_failed_rotation()
+    -> Result<(), CryptoError> {
+        let mut epoch: SnDtnDiscoveryEpoch<4> = SnDtnDiscoveryEpoch::try_new([0x55u8; 32])?;
+        let zero_beacon = SnDtnBeaconFrame {
+            epoch: 1,
+            time_slot: 1,
+            tag: [0u8; SN_DTN_BEACON_TAG_BYTES],
+        };
+        assert!(!epoch.verify_beacon(&zero_beacon));
+
+        // Epoch overflow must not record the revoked peer.
+        epoch.epoch = u64::MAX;
+        assert_eq!(
+            epoch.rotate_on_revocation([0x11u8; 32], [0x99u8; 32]),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert_eq!(epoch.epoch(), u64::MAX);
+        assert_eq!(epoch.revoked_len, 0);
+        assert!(!epoch.is_peer_revoked(&[0x11u8; 32]));
+
+        // Zeroed k_disc rejects rotation without mutating revoked peers.
+        epoch.epoch = 1;
+        epoch.k_disc = [0u8; 32];
+        assert_eq!(
+            epoch.rotate_on_revocation([0x22u8; 32], [0x99u8; 32]),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert_eq!(epoch.epoch(), 1);
+        assert_eq!(epoch.revoked_len, 0);
         Ok(())
     }
 }
