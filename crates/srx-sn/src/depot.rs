@@ -432,8 +432,15 @@ pub fn parse_c11_toolchain_pins(yaml_text: &str) -> Vec<(String, String)> {
 
 /// Enforces the `Backend Tier 1` ISO C11 crypto-exclusion wall (`Shulni ADR-0006`).
 pub fn verify_tier1_c11_crypto_exclusion(source: &str) -> Result<(), DepotPolicyError> {
+    let lower = source.to_ascii_lowercase();
+    let stripped_lower: String = source
+        .chars()
+        .filter(|&c| !is_bidi_or_invisible(c))
+        .collect::<String>()
+        .to_ascii_lowercase();
     for marker in TIER1_CRYPTO_WALL_MARKERS {
-        if source.contains(marker) {
+        let marker_lower = marker.to_ascii_lowercase();
+        if lower.contains(&marker_lower) || stripped_lower.contains(&marker_lower) {
             return Err(DepotPolicyError::CryptoExclusionViolation(
                 (*marker).to_owned(),
             ));
@@ -473,28 +480,26 @@ pub fn validate_rp2350_offline_image(
 }
 
 const fn is_bidi_or_invisible(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2069}'
-            | '\u{FEFF}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
+    crate::backend_common::is_bidi_or_invisible(ch)
+        || matches!(
+            ch,
+            '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{206A}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+        )
 }
 
-/// Strips ANSI CSI/OSC/DCS/PM/APC/SOS escapes, C0/C1 control chars (except `\n` and `\t`), and BiDi/invisible/Tag chars.
+/// Strips ANSI/C1 CSI/OSC/DCS/PM/APC/SOS escapes, C0/C1 control chars (except `\n` and `\t`), and BiDi/invisible/Tag chars.
 pub fn sanitize_lane_b_diff(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
                     for c in chars.by_ref() {
@@ -506,7 +511,7 @@ pub fn sanitize_lane_b_diff(input: &str) -> String {
                 Some(']' | 'P' | '^' | '_' | 'X') => {
                     let _ = chars.next();
                     while let Some(c) = chars.next() {
-                        if c == '\x07' {
+                        if c == '\x07' || c == '\u{009C}' {
                             break;
                         }
                         if c == '\x1b' && chars.peek().copied() == Some('\\') {
@@ -515,18 +520,40 @@ pub fn sanitize_lane_b_diff(input: &str) -> String {
                         }
                     }
                 }
-                _ => {}
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
             }
-            continue;
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(c) = chars.next() {
+                    if c == '\x07' || c == '\u{009C}' {
+                        break;
+                    }
+                    if c == '\x1b' && chars.peek().copied() == Some('\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            _ => {
+                let code = ch as u32;
+                if (code <= 0x1F && ch != '\n' && ch != '\t') || (0x7F..=0x9F).contains(&code) {
+                    continue;
+                }
+                if is_bidi_or_invisible(ch) {
+                    continue;
+                }
+                out.push(ch);
+            }
         }
-        let code = ch as u32;
-        if (code <= 0x1F && ch != '\n' && ch != '\t') || (0x7F..=0x9F).contains(&code) {
-            continue;
-        }
-        if is_bidi_or_invisible(ch) {
-            continue;
-        }
-        out.push(ch);
     }
     out
 }
@@ -737,6 +764,23 @@ pub fn verify_shulni_depot_manifest_pins(
 
 const BUNDLE_MAGIC: &str = "SN-BUNDLE-V1";
 const DEPOT_INDEX_FILE: &str = "sn.depot.yaml";
+const MAX_DEPOT_PACKAGES: usize = 4_096;
+
+fn parse_strict_u32(raw: &str) -> Option<u32> {
+    let t = raw.trim();
+    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if t.len() > 1 && t.starts_with('0') {
+        return None;
+    }
+    t.parse::<u32>().ok()
+}
+
+fn has_control_or_invisible(raw: &str) -> bool {
+    raw.chars()
+        .any(|c| c.is_control() || is_bidi_or_invisible(c))
+}
 
 /// One pinned package entry parsed from `sn.depot.yaml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -826,6 +870,16 @@ fn finalize_depot_entry(
     if entry.name.is_empty() || entry.version.is_empty() {
         return Err("sn.depot.yaml package entry missing name or version.".to_owned());
     }
+    if has_control_or_invisible(&entry.name) || has_control_or_invisible(&entry.version) {
+        return Err(
+            "sn.depot.yaml package name or version contains control/invisible chars.".to_owned(),
+        );
+    }
+    if packages.len() >= MAX_DEPOT_PACKAGES {
+        return Err(format!(
+            "sn.depot.yaml exceeds maximum package count ({MAX_DEPOT_PACKAGES})."
+        ));
+    }
     validate_safe_rel_path(&entry.dir_name)?;
     if entry.dir_name.contains('/') {
         return Err(format!(
@@ -876,10 +930,8 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
                 return Err("Duplicate schema_version in sn.depot.yaml.".to_owned());
             }
             seen_schema = true;
-            schema_version = rest
-                .trim()
-                .parse::<u32>()
-                .map_err(|_| format!("Invalid schema_version '{rest}'."))?;
+            schema_version = parse_strict_u32(rest)
+                .ok_or_else(|| format!("Invalid schema_version '{rest}'."))?;
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("root_name:")
@@ -890,6 +942,9 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
             }
             seen_root_name = true;
             root_name = unquote_depot_yaml(rest);
+            if has_control_or_invisible(&root_name) {
+                return Err("sn.depot.yaml root_name contains control/invisible chars.".to_owned());
+            }
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("root_version:")
@@ -900,6 +955,11 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
             }
             seen_root_version = true;
             root_version = unquote_depot_yaml(rest);
+            if has_control_or_invisible(&root_version) {
+                return Err(
+                    "sn.depot.yaml root_version contains control/invisible chars.".to_owned(),
+                );
+            }
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("- name:") {
@@ -1071,10 +1131,8 @@ pub fn compute_materialized_bundle_sha256(
                     return Err("Duplicate schema_version in sn.lock.".to_owned());
                 }
                 seen_schema = true;
-                lock_schema = rest
-                    .trim()
-                    .parse::<u32>()
-                    .map_err(|_| format!("Invalid sn.lock schema_version '{rest}'."))?;
+                lock_schema = parse_strict_u32(rest)
+                    .ok_or_else(|| format!("Invalid sn.lock schema_version '{rest}'."))?;
             } else if let Some(rest) = line.strip_prefix("package_name =") {
                 if seen_name {
                     return Err("Duplicate package_name in sn.lock.".to_owned());
@@ -1148,6 +1206,11 @@ pub fn compute_materialized_bundle_sha256(
         }
         file_map.insert(rel_path, mod_bytes);
         module_count = module_count.saturating_add(1);
+    }
+    if !file_map.contains_key(entry_rel) {
+        return Err(format!(
+            "sn.lock missing entry module '{entry_rel}' for {name}@{version}."
+        ));
     }
 
     let mut header = String::new();
@@ -1234,7 +1297,7 @@ fn base45_digit(byte: u8) -> Option<u32> {
 /// Encodes `input` bytes into RFC 9285 Base45 uppercase alphanumeric text.
 #[must_use]
 pub fn encode_base45(input: &[u8]) -> String {
-    let mut out = String::with_capacity(input.len() * 3 / 2 + 2);
+    let mut out = String::with_capacity(input.len().saturating_mul(3) / 2 + 2);
     let mut i = 0usize;
     while i + 2 <= input.len() {
         let mut val = (u32::from(input[i]) << 8) | u32::from(input[i + 1]);
@@ -1760,6 +1823,36 @@ pub fn validate_delivery_tombstone_contract(
     Ok(())
 }
 
+fn is_windows_reserved_stem(id: &str) -> bool {
+    let stem = id.split('.').next().unwrap_or(id);
+    let lower = stem.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
 /// Validates an offline change bundle identifier against option injection and path traversal.
 pub fn validate_change_bundle_id(change_id: &str) -> Result<(), DepotPolicyError> {
     if change_id.is_empty() || change_id.len() > SN_CHANGE_BUNDLE_ID_MAX_LEN {
@@ -1767,14 +1860,23 @@ pub fn validate_change_bundle_id(change_id: &str) -> Result<(), DepotPolicyError
             "change_id length must be within 1..={SN_CHANGE_BUNDLE_ID_MAX_LEN}"
         )));
     }
-    if change_id.starts_with('-') {
+    if change_id.starts_with('-')
+        || change_id == "."
+        || change_id.starts_with('.')
+        || change_id.ends_with('.')
+    {
         return Err(DepotPolicyError::InvalidGattContract(
-            "change_id must not start with '-'".to_owned(),
+            "change_id must not start with '-' or start/end with '.'".to_owned(),
         ));
     }
     if change_id.contains("..") {
         return Err(DepotPolicyError::InvalidGattContract(
             "change_id must not contain '..'".to_owned(),
+        ));
+    }
+    if is_windows_reserved_stem(change_id) {
+        return Err(DepotPolicyError::InvalidGattContract(
+            "change_id must not be a reserved device name".to_owned(),
         ));
     }
     if !change_id
@@ -2265,6 +2367,76 @@ mod tests {
             compute_materialized_bundle_sha256(&pkg_dir, "a", "0.1.0", "src/lib.sn", true).is_err()
         );
 
+        let _ = fs::remove_dir_all(&pkg_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn sanitize_lane_b_diff_strips_c1_sequences_and_fillers() {
+        let raw = "a\u{009B}31mb\u{009D}52;c;ab\u{009C}c\x1b]0;title\u{009C}d\u{3164}e\x1bMf";
+        assert_eq!(sanitize_lane_b_diff(raw), "abcdef");
+    }
+
+    #[test]
+    fn crypto_exclusion_catches_case_variants_and_invisible_splits() {
+        for bad in [
+            "@CRYPTO_LEAF fn k() {}",
+            "MLKEM768_encaps()",
+            "@crypto\u{200B}_leaf",
+            "HostOs\u{202E}Slab",
+        ] {
+            assert!(
+                matches!(
+                    verify_tier1_c11_crypto_exclusion(bad),
+                    Err(DepotPolicyError::CryptoExclusionViolation(_))
+                ),
+                "expected crypto exclusion for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn depot_index_lock_and_change_id_reject_malformed_and_reserved_values() -> Result<(), String> {
+        let pin = crate::sha256::sha256_hex(b"valid-pin");
+        for bad_schema in ["+1", "01"] {
+            let y = format!(
+                "schema_version: {bad_schema}\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+            );
+            assert!(parse_depot_index(&y).is_err());
+        }
+        let bad_name = format!(
+            "schema_version: 1\nroot_name: \"a\u{202E}\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_index(&bad_name).is_err());
+
+        for bad_id in [".", ".a", "a.", "nul", "CON", "com1.txt", "LPT9"] {
+            assert!(validate_change_bundle_id(bad_id).is_err(), "id={bad_id}");
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pkg_dir =
+            std::env::temp_dir().join(format!("srx-sn-depot-entry-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(pkg_dir.join("src")).map_err(|e| e.to_string())?;
+        let manifest = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n";
+        let m_sha = crate::sha256::sha256_hex(manifest.as_bytes());
+        let signed_schema = format!(
+            "schema_version = +1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{m_sha}\"\n"
+        );
+        fs::write(pkg_dir.join("sn.toml"), manifest).map_err(|e| e.to_string())?;
+        fs::write(pkg_dir.join("sn.lock"), signed_schema).map_err(|e| e.to_string())?;
+        assert!(
+            compute_materialized_bundle_sha256(&pkg_dir, "a", "0.1.0", "src/lib.sn", true).is_err()
+        );
+        let missing_entry = format!(
+            "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{m_sha}\"\n"
+        );
+        fs::write(pkg_dir.join("sn.lock"), missing_entry).map_err(|e| e.to_string())?;
+        assert!(
+            compute_materialized_bundle_sha256(&pkg_dir, "a", "0.1.0", "src/lib.sn", true).is_err()
+        );
         let _ = fs::remove_dir_all(&pkg_dir);
         Ok(())
     }

@@ -22,13 +22,14 @@ pub const MAX_SAP_INPUT_BYTES: usize = 1024 * 1024;
 pub const MAX_SAP_NODES: usize = 65_536;
 const MAX_JOURNAL_BYTES: u64 = 16 * 1024 * 1024;
 
-const FORBIDDEN_SECRET_MARKERS: [&str; 6] = [
+const FORBIDDEN_SECRET_MARKERS: [&str; 7] = [
     "SRX-PQC-SK1:",
     "Secret<",
     "sk-",
     "ghp_",
     "BEGIN PRIVATE KEY",
     "XWING_SK",
+    "Bearer ",
 ];
 
 /// Explicit static FSM states for host/SBC agent orchestration.
@@ -202,21 +203,182 @@ pub struct JournalRecord {
     pub integrity_sha256: String,
 }
 
-fn contains_secret_material(text: &str) -> Option<&'static str> {
-    FORBIDDEN_SECRET_MARKERS
-        .iter()
-        .copied()
-        .find(|marker| text.contains(marker))
+fn is_extended_invisible(ch: char) -> bool {
+    crate::backend_common::is_bidi_or_invisible(ch)
+        || matches!(
+            ch,
+            '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{206A}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+        )
 }
 
-fn scrub_all_secret_markers(input: &str) -> String {
-    let mut out = inspect::scrub_secret_text(input);
-    for marker in FORBIDDEN_SECRET_MARKERS {
-        if out.contains(marker) {
-            out = out.replace(marker, "[REDACTED:SN-INV-01]");
+fn strip_escapes_and_invisible(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' || c == '\u{009C}' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(c) = chars.next() {
+                    if c == '\x07' || c == '\u{009C}' {
+                        break;
+                    }
+                    if c == '\x1b' && chars.peek().copied() == Some('\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            _ if (ch.is_control() && !matches!(ch, '\n' | '\t')) || is_extended_invisible(ch) => {}
+            _ => out.push(ch),
         }
     }
     out
+}
+
+fn starts_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    haystack
+        .get(..needle.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle))
+}
+
+fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    for (idx, _) in haystack.char_indices() {
+        if starts_with_ignore_ascii_case(&haystack[idx..], needle) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn redact_forbidden_marker_spans(input: &str) -> String {
+    const TAG: &str = "[REDACTED:SN-INV-01]";
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    while cursor < input.len() {
+        let rest = &input[cursor..];
+        let matched = FORBIDDEN_SECRET_MARKERS
+            .iter()
+            .copied()
+            .find(|marker| starts_with_ignore_ascii_case(rest, marker));
+        if let Some(marker) = matched {
+            let after = &rest[marker.len()..];
+            let skip = if marker == "BEGIN PRIVATE KEY" {
+                if let Some(end_idx) = find_ignore_ascii_case(after, "END PRIVATE KEY") {
+                    marker.len() + end_idx + "END PRIVATE KEY".len()
+                } else {
+                    let nl = after.find('\n').unwrap_or(after.len());
+                    marker.len() + nl
+                }
+            } else if marker == "Secret<" {
+                let end_rel = after
+                    .find(['>', ',', ';', ')', ']', '}', '\'', '"', '\n', '\r', '\t'])
+                    .map_or(after.len(), |idx| {
+                        if after.as_bytes()[idx] == b'>' {
+                            idx + 1
+                        } else {
+                            idx
+                        }
+                    });
+                marker.len() + end_rel
+            } else {
+                let end_rel = after
+                    .find(|c: char| {
+                        c.is_whitespace()
+                            || matches!(
+                                c,
+                                ',' | ';' | ')' | ']' | '}' | '\'' | '"' | '\n' | '\r' | '\t'
+                            )
+                    })
+                    .unwrap_or(after.len());
+                marker.len() + end_rel
+            };
+            out.push_str(TAG);
+            cursor += skip;
+        } else if let Some(ch) = rest.chars().next() {
+            out.push(ch);
+            cursor += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn contains_secret_material(text: &str) -> Option<&'static str> {
+    if let Some(marker) = FORBIDDEN_SECRET_MARKERS
+        .iter()
+        .copied()
+        .find(|marker| find_ignore_ascii_case(text, marker).is_some())
+    {
+        return Some(marker);
+    }
+    if inspect::scrub_secret_text(text) != text {
+        return Some("K-INV-12");
+    }
+    let stripped = strip_escapes_and_invisible(text);
+    if let Some(marker) = FORBIDDEN_SECRET_MARKERS
+        .iter()
+        .copied()
+        .find(|marker| find_ignore_ascii_case(&stripped, marker).is_some())
+    {
+        return Some(marker);
+    }
+    if inspect::scrub_secret_text(&stripped) != stripped {
+        return Some("K-INV-12");
+    }
+    None
+}
+
+fn scrub_all_secret_markers(input: &str) -> String {
+    let direct = redact_forbidden_marker_spans(&inspect::scrub_secret_text(input));
+    let stripped = strip_escapes_and_invisible(&direct);
+    let scrubbed_stripped = redact_forbidden_marker_spans(&inspect::scrub_secret_text(&stripped));
+    if scrubbed_stripped != stripped {
+        scrubbed_stripped
+    } else {
+        direct
+    }
 }
 
 fn is_system_root_symlink(path: &Path) -> bool {
@@ -697,6 +859,16 @@ impl StepJournal {
                     detail,
                 }
             })?;
+            let expected_seq = u64::try_from(journal.records.len()).unwrap_or(u64::MAX);
+            if rec.seq != expected_seq {
+                return Err(JournalError::IntegrityMismatch { line: line_no });
+            }
+            if journal.index.contains_key(&rec.step_key) {
+                return Err(JournalError::MalformedRecord {
+                    line: line_no,
+                    detail: "duplicate step_key".to_owned(),
+                });
+            }
             let expected = compute_record_hash(rec.seq, &rec.step_key, &rec.step_name, &rec.output);
             if rec.integrity_sha256 != expected {
                 return Err(JournalError::IntegrityMismatch { line: line_no });
@@ -871,6 +1043,9 @@ impl<'a> SapParser<'a> {
         let text = std::str::from_utf8(slice)
             .map_err(|_| "Invalid UTF-8 in bare value.")?
             .trim();
+        if text.is_empty() {
+            return Err("Expected bare value.".to_owned());
+        }
         match text.to_ascii_lowercase().as_str() {
             "null" | "none" => Ok(RawSap::Null),
             "true" | "yes" => Ok(RawSap::Bool(true)),
@@ -987,20 +1162,27 @@ fn coerce_value(field: &'static str, ty: SapType, raw: &RawSap) -> Result<SapVal
                 value: format!("{raw:?}"),
             }),
         },
-        SapType::U64 => {
-            match raw {
-                RawSap::Str(s) => s.trim().parse::<u64>().map(SapValue::U64).map_err(|_| {
-                    SapError::CoercionFailed {
+        SapType::U64 => match raw {
+            RawSap::Str(s) => {
+                let t = s.trim();
+                if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(SapError::CoercionFailed {
                         field,
                         value: s.clone(),
-                    }
-                }),
-                _ => Err(SapError::CoercionFailed {
-                    field,
-                    value: format!("{raw:?}"),
-                }),
+                    });
+                }
+                t.parse::<u64>()
+                    .map(SapValue::U64)
+                    .map_err(|_| SapError::CoercionFailed {
+                        field,
+                        value: s.clone(),
+                    })
             }
-        }
+            _ => Err(SapError::CoercionFailed {
+                field,
+                value: format!("{raw:?}"),
+            }),
+        },
         SapType::I64 => {
             match raw {
                 RawSap::Str(s) => s.trim().parse::<i64>().map(SapValue::I64).map_err(|_| {
@@ -1384,5 +1566,114 @@ mod tests {
         assert!(read_regular_journal_capped(&path, 16).is_err());
         let _ = fs::remove_file(&path);
         Ok(())
+    }
+
+    #[test]
+    fn journal_blocks_case_k_inv_and_split_secrets_and_redacts_full_spans() -> Result<(), String> {
+        let mut j = StepJournal::new("sess-sec");
+        for secret in [
+            "srx-pqc-sk1:deadbeef",
+            "AKIA1234567890ABCDEF",
+            "sk_live_canary42",
+            "Bearer eyJhbGciOi",
+            "gh\x1b[31mp_splitsecret99",
+            "SRX-\u{200B}PQC-SK1:deadbeef",
+        ] {
+            assert!(
+                matches!(
+                    j.record_step_strict("emit", "k", secret, None),
+                    Err(JournalError::SecretLeakBlocked(_))
+                ),
+                "strict journal must block: {secret:?}"
+            );
+        }
+
+        let r1 = j
+            .record_step_redacted("emit", "k1", "tok=sk-live12345 ok", None)
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!r1.output.contains("live12345"));
+        assert!(r1.output.contains("[REDACTED:SN-INV-01]"));
+
+        let r2 = j
+            .record_step_redacted("emit", "k2", "xwing_sk_deadbeef ok", None)
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!r2.output.contains("deadbeef"));
+
+        let r3 = j
+            .record_step_redacted("emit", "k3", "SRX-\u{200B}PQC-SK1:hidden99", None)
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!r3.output.contains("hidden99"));
+        Ok(())
+    }
+
+    #[test]
+    fn journal_load_rejects_gapped_seq_and_duplicate_step_key() -> Result<(), String> {
+        let path_seq = unique_path("bad-seq");
+        let k1 = "k1".to_owned();
+        let h1 = compute_record_hash(1, &k1, "s", "o");
+        let line_seq = format!(
+            "{{\"seq\":1,\"step_key\":\"{k1}\",\"step_name\":\"s\",\"output\":\"o\",\"integrity_sha256\":\"{h1}\"}}\n"
+        );
+        fs::write(&path_seq, line_seq).map_err(|e| e.to_string())?;
+        assert!(matches!(
+            StepJournal::load_journal("sess", &path_seq),
+            Err(JournalError::IntegrityMismatch { line: 1 })
+        ));
+        let _ = fs::remove_file(&path_seq);
+
+        let path_dup = unique_path("dup-key");
+        let h0 = compute_record_hash(0, &k1, "s", "o");
+        let h1_dup = compute_record_hash(1, &k1, "s", "o");
+        let content = format!(
+            "{{\"seq\":0,\"step_key\":\"{k1}\",\"step_name\":\"s\",\"output\":\"o\",\"integrity_sha256\":\"{h0}\"}}\n\
+             {{\"seq\":1,\"step_key\":\"{k1}\",\"step_name\":\"s\",\"output\":\"o\",\"integrity_sha256\":\"{h1_dup}\"}}\n"
+        );
+        fs::write(&path_dup, content).map_err(|e| e.to_string())?;
+        assert!(matches!(
+            StepJournal::load_journal("sess", &path_dup),
+            Err(JournalError::MalformedRecord { line: 2, .. })
+        ));
+        let _ = fs::remove_file(&path_dup);
+        Ok(())
+    }
+
+    #[test]
+    fn sap_rejects_signed_u64_and_empty_bare_value() {
+        let schema = [
+            SapFieldSpec {
+                name: "action",
+                ty: SapType::String,
+                required: true,
+            },
+            SapFieldSpec {
+                name: "epoch",
+                ty: SapType::U64,
+                required: true,
+            },
+            SapFieldSpec {
+                name: "approve",
+                ty: SapType::Bool,
+                required: true,
+            },
+            SapFieldSpec {
+                name: "files",
+                ty: SapType::StringList,
+                required: true,
+            },
+        ];
+        assert!(matches!(
+            sap_parse_object(
+                "{ action: 'ok', epoch: '+7', approve: true, files: 'a.sn' }",
+                &schema
+            ),
+            Err(SapError::CoercionFailed { field: "epoch", .. })
+        ));
+        assert!(matches!(
+            sap_parse_object(
+                "{ action: 'ok', epoch: , approve: true, files: 'a.sn' }",
+                &schema
+            ),
+            Err(SapError::Syntax(_))
+        ));
     }
 }

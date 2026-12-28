@@ -1,0 +1,5 @@
+### Fixed
+
+* Harden `crates/srx-sn/src/agent_kit.rs` with ANSI/C1 and extended invisible character stripping, case-insensitive full-span secret redaction, `K-INV-12` checks in `record_step_strict`, contiguous `seq` and duplicate `step_key` checks in `StepJournal::load_journal`, non-empty bare SAP values, and unsigned ASCII-digit `SapType::U64` coercion.
+* Harden `crates/srx-sn/src/depot.rs` with shared extended invisible checks, C1 sequence and `\u{009C}` ST stripping in `sanitize_lane_b_diff`, case-insensitive and invisible-stripped crypto-exclusion checks, strict `u32` schema parsing, `MAX_DEPOT_PACKAGES`, control/invisible name checks, mandatory `entry_rel` presence in `sn.lock`, saturating Base45 capacity, and dot/reserved-name rejection in `validate_change_bundle_id`.
+* Harden `crates/srx-sn/src/cc_driver.rs` with control/invisible and non-UTF-8 checks across `CStd::parse`, `CcToolchain::from_parts`, `CcToolchain::detect`, `find_in_path`, and `CcToolchain::build_command`, plus `MAX_CC_ARG_BYTES` and strict preprocessor define validation.
