@@ -58,6 +58,18 @@ pub(crate) fn has_control_or_invisible(s: &str) -> bool {
         .any(|ch| ch.is_control() || is_disallowed_invisible(ch))
 }
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
     let meta = fs::symlink_metadata(dir)
         .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
@@ -66,6 +78,23 @@ pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
             "Refusing to use symlink or non-directory '{}'.",
             dir.display()
         ));
+    }
+    for ancestor in dir.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+            continue;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(ameta) => {
+                if ameta.file_type().is_symlink() || !ameta.file_type().is_dir() {
+                    return Err(format!(
+                        "Refusing to use symlink or non-directory ancestor '{}'.",
+                        ancestor.display()
+                    ));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("Failed inspecting '{}': {e}", ancestor.display())),
+        }
     }
     Ok(())
 }
@@ -80,13 +109,8 @@ pub(crate) fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
     let mut cur = dir;
     loop {
         match fs::symlink_metadata(cur) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                    return Err(format!(
-                        "Refusing to use symlink or non-directory '{}'.",
-                        cur.display()
-                    ));
-                }
+            Ok(_) => {
+                reject_symlink_dir(cur)?;
                 break;
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -172,7 +196,43 @@ pub(crate) fn verify_existing_dir_chain(root: &Path, rel_dir: &Path) -> Result<(
     Ok(())
 }
 
+/// Verifies `root` and every existing relative parent component of `rel_path` are real directories.
+///
+/// Stops cleanly if an intermediate directory does not exist yet.
+pub(crate) fn reject_symlink_rel_parents(root: &Path, rel_path: &Path) -> Result<(), String> {
+    reject_symlink_dir(root)?;
+    let Some(parent) = rel_path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(());
+    };
+    let mut cur = root.to_path_buf();
+    for comp in parent.components() {
+        let Component::Normal(seg) = comp else {
+            return Err(format!(
+                "Unsafe relative parent component in '{}'.",
+                rel_path.display()
+            ));
+        };
+        cur.push(seg);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(format!(
+                        "Refusing to use symlink or non-directory '{}'.",
+                        cur.display()
+                    ));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => break,
+            Err(err) => return Err(format!("Failed inspecting '{}': {err}", cur.display())),
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        reject_symlink_dir(parent)?;
+    }
     let pre = fs::symlink_metadata(path)
         .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
     if pre.file_type().is_symlink() || !pre.file_type().is_file() {
@@ -441,5 +501,43 @@ pub(crate) const fn unix_o_nonblock() -> i32 {
     )))]
     {
         0
+    }
+}
+
+#[cfg(test)]
+mod symlink_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn reject_symlink_helpers_block_symlinked_ancestors_and_parents() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-reg-sym-{}-{nanos}-{}",
+            std::process::id(),
+            next_temp_seq()
+        ));
+        let real = dir.join("real");
+        fs::create_dir_all(&real).map_err(|e| e.to_string())?;
+        let real_file = real.join("f.txt");
+        fs::write(&real_file, b"ok").map_err(|e| e.to_string())?;
+        let link = dir.join("link");
+        symlink(&real, &link).map_err(|e| e.to_string())?;
+
+        assert!(reject_symlink_dir(&link).is_err());
+        assert!(reject_symlink_dir(&link.join("nested")).is_err());
+        assert!(ensure_safe_dir_nofollow(&link.join("new_sub")).is_err());
+        assert!(read_regular_file_capped(&link.join("f.txt"), 64).is_err());
+        assert!(reject_symlink_rel_parents(&dir, Path::new("link/f.txt")).is_err());
+        assert!(reject_symlink_rel_parents(&dir, Path::new("missing/nested/f.txt")).is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

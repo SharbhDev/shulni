@@ -22,20 +22,6 @@ const SECRET_DIAGNOSTIC_PREFIXES: &[&str] = &[
     "-----BEGIN ",
 ];
 
-const fn is_bidi_or_invisible(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{2069}'
-            | '\u{FEFF}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
-}
-
 /// Rejects text containing any `K-INV-12` secret prefix (including invisible-char splits).
 pub fn check_no_secret_patterns(text: &str) -> Result<(), String> {
     for prefix in SECRET_DIAGNOSTIC_PREFIXES {
@@ -45,8 +31,11 @@ pub fn check_no_secret_patterns(text: &str) -> Result<(), String> {
             ));
         }
     }
-    if text.chars().any(is_bidi_or_invisible) {
-        let stripped: String = text.chars().filter(|&c| !is_bidi_or_invisible(c)).collect();
+    if text.chars().any(crate::is_disallowed_invisible) {
+        let stripped: String = text
+            .chars()
+            .filter(|&c| !crate::is_disallowed_invisible(c))
+            .collect();
         for prefix in SECRET_DIAGNOSTIC_PREFIXES {
             if stripped.contains(prefix) {
                 return Err(format!(
@@ -123,10 +112,10 @@ pub fn redact_secret_spans(raw: &str) -> String {
 /// Scrubs direct and invisible-char-split `K-INV-12` secret spans from diagnostic text.
 pub fn scrub_secret_text(raw: &str) -> String {
     let direct = redact_secret_spans(raw);
-    if direct.chars().any(is_bidi_or_invisible) {
+    if direct.chars().any(crate::is_disallowed_invisible) {
         let stripped: String = direct
             .chars()
-            .filter(|&c| !is_bidi_or_invisible(c))
+            .filter(|&c| !crate::is_disallowed_invisible(c))
             .collect();
         let redacted_stripped = redact_secret_spans(&stripped);
         if redacted_stripped != stripped {
@@ -134,4 +123,103 @@ pub fn scrub_secret_text(raw: &str) -> String {
         }
     }
     direct
+}
+
+/// Strips ANSI escapes, disallowed controls/invisible chars, scrubs secrets, and caps UTF-8 length.
+pub(crate) fn sanitize_error_output(raw: &str, max_bytes: usize) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    while let Some(&c) = chars.peek() {
+                        if ('\x20'..='\x3f').contains(&c) {
+                            let _ = chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    if let Some(&c) = chars.peek()
+                        && ('\x40'..='\x7e').contains(&c)
+                    {
+                        let _ = chars.next();
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if (ch.is_control() && ch != '\n' && ch != '\t') || crate::is_disallowed_invisible(ch) {
+            continue;
+        }
+        cleaned.push(ch);
+    }
+    let scrubbed = scrub_secret_text(&cleaned);
+    let trimmed = scrubbed.trim();
+    if trimmed.len() <= max_bytes {
+        return trimmed.to_owned();
+    }
+    let mut end = 0usize;
+    for (idx, ch) in trimmed.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    let mut out = trimmed[..end].to_owned();
+    out.push_str("...");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catches_hangul_filler_and_mongolian_vowel_separator_secrets() {
+        assert!(check_no_secret_patterns("ghp_\u{3164}1234567890abcdef").is_err());
+        assert!(check_no_secret_patterns("sk_\u{180E}live_secret").is_err());
+        assert_eq!(
+            scrub_secret_text("k=ghp_\u{3164}1234567890abcdef"),
+            "k=[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_secret_text("k=sk_\u{180E}live_secret"),
+            "k=[REDACTED:K-INV-12]"
+        );
+    }
+
+    #[test]
+    fn sanitize_error_output_strips_ansi_scrubs_and_truncates_utf8_safely() {
+        let raw = " \x1b[31merr\x1b]0;title\x07\x1bPignored\x1b\\ \u{3164}\u{202E}SRX-PQC-SK1:canary99 \u{00E9}\u{00E9}\u{00E9} ";
+        let out = sanitize_error_output(raw, 4096);
+        assert!(!out.contains('\x1b'));
+        assert!(!out.contains('\u{3164}'));
+        assert!(!out.contains('\u{202E}'));
+        assert!(!out.contains("canary99"));
+        assert!(out.contains("err"));
+        assert!(out.contains("[REDACTED:K-INV-12]"));
+
+        let multi = "a\u{00E9}\u{00E9}\u{00E9}";
+        let trunc = sanitize_error_output(multi, 4);
+        assert_eq!(trunc, "a\u{00E9}...");
+    }
 }

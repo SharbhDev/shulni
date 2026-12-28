@@ -254,6 +254,26 @@ pub fn pack_package(manifest_path: &Path, profile: TargetProfile) -> Result<Pack
         String::from_utf8(lock_bytes).map_err(|e| format!("sn.lock is not valid UTF-8: {e}"))?;
     let lock = pkg_local::parse_lockfile(&lock_text)?;
 
+    if lock.package_name != manifest.name {
+        return Err(format!(
+            "sn.lock package_name '{}' does not match sn.toml name '{}'.",
+            lock.package_name, manifest.name
+        ));
+    }
+    if lock.package_version != manifest.version {
+        return Err(format!(
+            "sn.lock package_version '{}' does not match sn.toml version '{}'.",
+            lock.package_version, manifest.version
+        ));
+    }
+    let actual_manifest_sha256 = sha256_hex(&manifest_bytes);
+    if actual_manifest_sha256 != lock.manifest_sha256 {
+        return Err(format!(
+            "sn.lock manifest_sha256 mismatch: expected {}, got {actual_manifest_sha256}.",
+            lock.manifest_sha256
+        ));
+    }
+
     // Verify lockfile freshness and compile cleanly under the requested target profile.
     srx_cli::pkg_check(manifest_path, profile, true, None, false)?;
     let mcu_ready = match profile {
@@ -275,10 +295,19 @@ pub fn pack_package(manifest_path: &Path, profile: TargetProfile) -> Result<Pack
     file_map.insert("sn.toml".to_owned(), manifest_bytes);
     file_map.insert("sn.lock".to_owned(), lock_text.into_bytes());
 
-    let canonical_root = fs::canonicalize(root_dir).unwrap_or_else(|_| root_dir.to_path_buf());
+    let canonical_root = fs::canonicalize(root_dir)
+        .map_err(|e| format!("Failed canonicalizing '{}': {e}", root_dir.display()))?;
     let mut module_count = 0u32;
     for entry in &lock.modules {
         validate_safe_rel_path(&entry.path)?;
+        if entry.path == "sn.toml" || entry.path == "sn.lock" || file_map.contains_key(&entry.path)
+        {
+            return Err(format!(
+                "Invalid or duplicate module path '{}' in sn.lock.",
+                entry.path
+            ));
+        }
+        crate::reject_symlink_rel_parents(root_dir, Path::new(&entry.path))?;
         let full = root_dir.join(&entry.path);
         match fs::symlink_metadata(&full) {
             Ok(meta) => {
@@ -288,9 +317,14 @@ pub fn pack_package(manifest_path: &Path, profile: TargetProfile) -> Result<Pack
                         full.display()
                     ));
                 }
-                let canonical_file = fs::canonicalize(&full).unwrap_or_else(|_| full.clone());
+                let canonical_file = fs::canonicalize(&full)
+                    .map_err(|e| format!("Failed canonicalizing '{}': {e}", full.display()))?;
                 if canonical_file.strip_prefix(&canonical_root).is_err() {
-                    continue; // External path dependency belongs in its own package bundle.
+                    return Err(format!(
+                        "Module '{}' escapes package root '{}'.",
+                        full.display(),
+                        root_dir.display()
+                    ));
                 }
                 let bytes = read_regular_file_capped(&full, MAX_PACKAGE_FILE_BYTES)?;
                 let actual = sha256_hex(&bytes);
@@ -774,5 +808,65 @@ mod tests {
         );
         let bc_hash = sha256_hex(big_claim.as_bytes());
         assert!(parse_and_verify_bundle(big_claim.as_bytes(), &bc_hash).is_err());
+    }
+
+    #[test]
+    fn pack_package_rejects_lockfile_manifest_mismatch() -> Result<(), String> {
+        let dir = unique_temp_dir("lock_mismatch");
+        fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
+        let manifest = "[package]\nname = \"pkg\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n";
+        let h = "0".repeat(64);
+        let lock = format!(
+            "schema_version = 1\npackage_name = \"other\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{h}\"\n"
+        );
+        fs::write(dir.join("sn.toml"), manifest).map_err(|e| e.to_string())?;
+        fs::write(dir.join("sn.lock"), lock).map_err(|e| e.to_string())?;
+        let err = pack_package(&dir.join("sn.toml"), TargetProfile::HostOsSlab)
+            .err()
+            .ok_or_else(|| "expected mismatch error".to_owned())?;
+        assert!(err.contains("package_name"), "unexpected error: {err}");
+
+        let lock_bad_hash = format!(
+            "schema_version = 1\npackage_name = \"pkg\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{h}\"\n"
+        );
+        fs::write(dir.join("sn.lock"), lock_bad_hash).map_err(|e| e.to_string())?;
+        let err_h = pack_package(&dir.join("sn.toml"), TargetProfile::HostOsSlab)
+            .err()
+            .ok_or_else(|| "expected manifest hash error".to_owned())?;
+        assert!(
+            err_h.contains("manifest_sha256"),
+            "unexpected error: {err_h}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pack_package_rejects_symlinked_src_dir() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_temp_dir("pack_symlink_src");
+        let outside = dir.join("outside");
+        let pkg = dir.join("pkg");
+        fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&pkg).map_err(|e| e.to_string())?;
+        let lib = b"pub fn ok() -> U32 ! {} { 1 }\n";
+        fs::write(outside.join("lib.sn"), lib).map_err(|e| e.to_string())?;
+        symlink(&outside, pkg.join("src")).map_err(|e| e.to_string())?;
+
+        let manifest = b"[package]\nname = \"pkg\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n";
+        let m_hash = sha256_hex(manifest);
+        let l_hash = sha256_hex(lib);
+        let lock = format!(
+            "schema_version = 1\npackage_name = \"pkg\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{m_hash}\"\n\n[[module]]\nname = \"pkg\"\npath = \"src/lib.sn\"\nsha256 = \"{l_hash}\"\n"
+        );
+        fs::write(pkg.join("sn.toml"), manifest).map_err(|e| e.to_string())?;
+        fs::write(pkg.join("sn.lock"), lock).map_err(|e| e.to_string())?;
+
+        assert!(pack_package(&pkg.join("sn.toml"), TargetProfile::HostOsSlab).is_err());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

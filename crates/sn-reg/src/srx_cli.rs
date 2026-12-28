@@ -3,12 +3,61 @@
 use crate::profile::TargetProfile;
 use crate::scrub;
 use std::env;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+const MAX_CLI_ERROR_BYTES: usize = 4096;
+
 static SRX_SN_BIN: OnceLock<PathBuf> = OnceLock::new();
+
+fn validate_explicit_bin_path(raw: &OsStr) -> Result<PathBuf, String> {
+    if raw.is_empty() {
+        return Err("SRX_SN_BIN must not be empty.".to_owned());
+    }
+    if let Some(s) = raw.to_str()
+        && (s.trim().is_empty() || crate::has_control_or_invisible(s))
+    {
+        return Err(
+            "SRX_SN_BIN contains whitespace-only, control, or invisible characters.".to_owned(),
+        );
+    }
+    let path = PathBuf::from(raw);
+    if !fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+        return Err(format!(
+            "SRX_SN_BIN path '{}' is not an existing file.",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
+fn safe_cli_path_arg(path: &Path) -> Result<OsString, String> {
+    if let Some(s) = path.to_str() {
+        if s.is_empty() || crate::has_control_or_invisible(s) {
+            return Err(format!(
+                "CLI path argument '{}' is empty or contains disallowed characters.",
+                path.display()
+            ));
+        }
+        if path.is_relative() && s.starts_with('-') {
+            return Ok(Path::new(".").join(path).into_os_string());
+        }
+    } else if path.as_os_str().is_empty() {
+        return Err("CLI path argument must not be empty.".to_owned());
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            if path.is_relative() && path.as_os_str().as_bytes().starts_with(b"-") {
+                return Ok(Path::new(".").join(path).into_os_string());
+            }
+        }
+    }
+    Ok(path.as_os_str().to_os_string())
+}
 
 fn is_regular_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
@@ -38,13 +87,14 @@ fn find_workspace_root() -> Option<PathBuf> {
 }
 
 fn resolve_srx_sn_bin() -> Result<PathBuf, String> {
+    if let Some(val) = env::var_os("SRX_SN_BIN") {
+        return validate_explicit_bin_path(&val);
+    }
     if let Some(cached) = SRX_SN_BIN.get() {
         return Ok(cached.clone());
     }
     let exe_name = format!("srx-sn{}", env::consts::EXE_SUFFIX);
-    let resolved = if let Some(val) = env::var_os("SRX_SN_BIN").filter(|v| !v.is_empty()) {
-        PathBuf::from(val)
-    } else if let Ok(cur) = env::current_exe()
+    let resolved = if let Ok(cur) = env::current_exe()
         && let Some(sibling) = cur.parent().map(|p| p.join(&exe_name))
         && is_regular_file(&sibling)
     {
@@ -89,25 +139,27 @@ fn resolve_srx_sn_bin() -> Result<PathBuf, String> {
     Ok(resolved)
 }
 
-fn run_cli(args: &[String]) -> Result<(), String> {
+fn run_cli(subcmd: &str, args: &[OsString]) -> Result<(), String> {
     let bin = resolve_srx_sn_bin()?;
     let output = Command::new(&bin)
+        .arg(subcmd)
         .args(args)
         .output()
         .map_err(|e| format!("Failed spawning '{}': {e}", bin.display()))?;
     if output.status.success() {
         return Ok(());
     }
-    let stderr = scrub::scrub_secret_text(&String::from_utf8_lossy(&output.stderr));
-    let stdout = scrub::scrub_secret_text(&String::from_utf8_lossy(&output.stdout));
-    let detail = if !stderr.trim().is_empty() {
-        stderr.trim().to_owned()
-    } else {
-        stdout.trim().to_owned()
-    };
+    let stderr = scrub::sanitize_error_output(
+        &String::from_utf8_lossy(&output.stderr),
+        MAX_CLI_ERROR_BYTES,
+    );
+    let stdout = scrub::sanitize_error_output(
+        &String::from_utf8_lossy(&output.stdout),
+        MAX_CLI_ERROR_BYTES,
+    );
+    let detail = if !stderr.is_empty() { stderr } else { stdout };
     Err(format!(
-        "srx-sn {} failed ({:?}): {detail}",
-        args.first().map(String::as_str).unwrap_or(""),
+        "srx-sn {subcmd} failed ({:?}): {detail}",
         output.status.code()
     ))
 }
@@ -121,26 +173,69 @@ pub fn pkg_check(
     strict_caps: bool,
 ) -> Result<(), String> {
     let mut args = vec![
-        "pkg-check".to_owned(),
-        "--profile".to_owned(),
-        profile.as_str().to_owned(),
+        OsString::from("--profile"),
+        OsString::from(profile.as_str()),
     ];
     if locked {
-        args.push("--locked".to_owned());
+        args.push(OsString::from("--locked"));
     }
     if let Some(dir) = depot_dir {
-        args.push("--depot".to_owned());
-        args.push(dir.display().to_string());
+        args.push(OsString::from("--depot"));
+        args.push(safe_cli_path_arg(dir)?);
     }
     if strict_caps {
-        args.push("--strict-caps".to_owned());
+        args.push(OsString::from("--strict-caps"));
     }
-    args.push(manifest_path.display().to_string());
-    run_cli(&args)
+    args.push(safe_cli_path_arg(manifest_path)?);
+    run_cli("pkg-check", &args)
 }
 
 /// Generates or refreshes `sn.lock` next to `manifest_path` via `srx-sn pkg-lock`.
 pub fn pkg_lock(manifest_path: &Path) -> Result<(), String> {
-    let args = vec!["pkg-lock".to_owned(), manifest_path.display().to_string()];
-    run_cli(&args)
+    let args = vec![safe_cli_path_arg(manifest_path)?];
+    run_cli("pkg-lock", &args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_cli_path_arg_prefixes_leading_dash_and_rejects_disallowed_chars() -> Result<(), String>
+    {
+        assert_eq!(
+            safe_cli_path_arg(Path::new("-flag.toml"))?,
+            OsString::from("./-flag.toml")
+        );
+        assert_eq!(
+            safe_cli_path_arg(Path::new("dir/sn.toml"))?,
+            OsString::from("dir/sn.toml")
+        );
+        assert!(safe_cli_path_arg(Path::new("")).is_err());
+        assert!(safe_cli_path_arg(Path::new("bad\u{202E}sn.toml")).is_err());
+        assert!(safe_cli_path_arg(Path::new("bad\x1bsn.toml")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn validate_explicit_bin_path_checks_file_and_characters() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!(
+            "sn-reg-srx-cli-{}-{}",
+            std::process::id(),
+            crate::next_temp_seq()
+        ));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let bin = dir.join("fake_srx_sn");
+        fs::write(&bin, b"stub").map_err(|e| e.to_string())?;
+
+        assert_eq!(validate_explicit_bin_path(bin.as_os_str())?, bin);
+        assert!(validate_explicit_bin_path(OsStr::new("")).is_err());
+        assert!(validate_explicit_bin_path(OsStr::new("   ")).is_err());
+        assert!(validate_explicit_bin_path(OsStr::new("/no/such/srx-sn-bin")).is_err());
+        assert!(validate_explicit_bin_path(dir.as_os_str()).is_err());
+        assert!(validate_explicit_bin_path(OsStr::new("bin\u{200B}")).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

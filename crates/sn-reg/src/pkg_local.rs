@@ -6,6 +6,11 @@ const KNOWN_EFFECTS: &[&str] = &[
     "Io", "Timer", "Task", "Alloc", "BlockFfi", "PqcKem", "PqcSign", "Entropy",
 ];
 
+const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
+const MAX_LOCKFILE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_LOCK_MODULES: usize = 4096;
+const MAX_MANIFEST_DEPS: usize = 512;
+
 /// Parsed `[dependencies]` entry from `sn.toml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DepSpec {
@@ -67,30 +72,68 @@ fn strip_toml_comment(line: &str) -> &str {
     line
 }
 
+fn parse_toml_unicode4(chars: &mut std::str::Chars<'_>) -> Result<char, String> {
+    let mut hex = String::with_capacity(4);
+    for _ in 0..4 {
+        let ch = chars
+            .next()
+            .ok_or_else(|| "Truncated \\u escape in TOML string.".to_owned())?;
+        hex.push(ch);
+    }
+    let val = u32::from_str_radix(&hex, 16)
+        .map_err(|e| format!("Invalid \\u escape '\\u{hex}' in TOML string: {e}"))?;
+    if (0xD800..=0xDFFF).contains(&val) {
+        return Err(format!(
+            "Surrogate code point '\\u{val:04x}' is not allowed in TOML string."
+        ));
+    }
+    char::from_u32(val)
+        .ok_or_else(|| format!("Invalid Unicode scalar '\\u{val:04x}' in TOML string."))
+}
+
 fn unquote_toml_str(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                match chars.next() {
-                    Some('\\') => out.push('\\'),
-                    Some('"') => out.push('"'),
-                    Some('n') => out.push('\n'),
-                    Some('r') => out.push('\r'),
-                    Some('t') => out.push('\t'),
-                    Some(other) => return Err(format!("Unsupported escape '\\{other}' in TOML.")),
-                    None => return Err("Trailing backslash in TOML string.".to_owned()),
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        Ok(out)
-    } else {
-        Err(format!("Expected quoted string value, found '{trimmed}'."))
+    if !trimmed.starts_with('"') {
+        return Err(format!("Expected quoted string value, found '{trimmed}'."));
     }
+    let mut out = String::with_capacity(trimmed.len());
+    let mut chars = trimmed[1..].chars();
+    let mut closed = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                closed = true;
+                break;
+            }
+            '\\' => match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('b') => out.push('\u{0008}'),
+                Some('f') => out.push('\u{000C}'),
+                Some('u') => out.push(parse_toml_unicode4(&mut chars)?),
+                Some(other) => return Err(format!("Unsupported escape '\\{other}' in TOML.")),
+                None => return Err("Trailing backslash in TOML string.".to_owned()),
+            },
+            ch if ch.is_control() || crate::is_disallowed_invisible(ch) => {
+                return Err(format!(
+                    "Disallowed control or invisible character in TOML string '{trimmed}'."
+                ));
+            }
+            ch => out.push(ch),
+        }
+    }
+    if !closed {
+        return Err(format!("Unterminated TOML string '{trimmed}'."));
+    }
+    if !chars.as_str().trim().is_empty() {
+        return Err(format!(
+            "Unexpected trailing characters after TOML string '{trimmed}'."
+        ));
+    }
+    Ok(out)
 }
 
 fn is_valid_pkg_name(name: &str) -> bool {
@@ -100,16 +143,27 @@ fn is_valid_pkg_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn is_safe_rel_path(raw: &str) -> bool {
-    if raw.is_empty() || raw.starts_with('/') || raw.starts_with('\\') {
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_valid_version(v: &str) -> bool {
+    !v.is_empty()
+        && !v
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || crate::is_disallowed_invisible(c))
+}
+
+fn is_safe_dep_path(raw: &str) -> bool {
+    if raw.is_empty()
+        || raw.starts_with('/')
+        || raw.starts_with('\\')
+        || crate::has_control_or_invisible(raw)
+    {
         return false;
     }
-    for comp in raw.split(['/', '\\']) {
-        if comp == ".." {
-            return false;
-        }
-    }
-    true
+    let bytes = raw.as_bytes();
+    !(bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
 }
 
 fn parse_toml_bool(key: &str, val: &str, line_no: usize) -> Result<bool, String> {
@@ -127,6 +181,7 @@ fn split_top_level_commas(input: &str) -> Result<Vec<&str>, String> {
     let mut in_quote = false;
     let mut escaped = false;
     let mut bracket_depth = 0usize;
+    let mut brace_depth = 0usize;
     let mut start = 0usize;
     for (idx, ch) in input.char_indices() {
         if in_quote {
@@ -148,7 +203,14 @@ fn split_top_level_commas(input: &str) -> Result<Vec<&str>, String> {
                 }
                 bracket_depth -= 1;
             }
-            ',' if bracket_depth == 0 => {
+            '{' => brace_depth += 1,
+            '}' => {
+                if brace_depth == 0 {
+                    return Err("Unmatched '}' in TOML value.".to_owned());
+                }
+                brace_depth -= 1;
+            }
+            ',' if bracket_depth == 0 && brace_depth == 0 => {
                 parts.push(&input[start..idx]);
                 start = idx + 1;
             }
@@ -160,6 +222,9 @@ fn split_top_level_commas(input: &str) -> Result<Vec<&str>, String> {
     }
     if bracket_depth != 0 {
         return Err("Unclosed '[' in TOML value.".to_owned());
+    }
+    if brace_depth != 0 {
+        return Err("Unclosed '{' in TOML value.".to_owned());
     }
     parts.push(&input[start..]);
     Ok(parts)
@@ -211,7 +276,13 @@ fn parse_allowed_effects(val: &str, line_no: usize) -> Result<Vec<String>, Strin
 
 /// Parses a `sn.toml` package manifest.
 pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
+    if src.len() > MAX_MANIFEST_BYTES {
+        return Err(format!(
+            "sn.toml exceeds maximum size ({MAX_MANIFEST_BYTES} bytes)."
+        ));
+    }
     let mut section = String::new();
+    let mut seen_sections: BTreeSet<String> = BTreeSet::new();
     let mut seen_pkg_keys: BTreeSet<String> = BTreeSet::new();
     let mut name: Option<String> = None;
     let mut version: Option<String> = None;
@@ -231,6 +302,11 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
             let sec_name = sec.trim();
             if sec_name != "package" && sec_name != "dependencies" {
                 return Err(format!("Unknown section '[{sec_name}]' at line {line_no}."));
+            }
+            if !seen_sections.insert(sec_name.to_owned()) {
+                return Err(format!(
+                    "Duplicate section '[{sec_name}]' at line {line_no}."
+                ));
             }
             section = sec_name.to_owned();
             continue;
@@ -272,15 +348,26 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
                 if dependencies.contains_key(key) {
                     return Err(format!("Duplicate dependency '{key}' at line {line_no}."));
                 }
+                if dependencies.len() >= MAX_MANIFEST_DEPS {
+                    return Err(format!(
+                        "sn.toml exceeds maximum dependency count ({MAX_MANIFEST_DEPS})."
+                    ));
+                }
                 let mut dep_path: Option<String> = None;
                 let mut dep_allowed_effects: Option<Vec<String>> = None;
                 let mut dep_allow_extern: Option<bool> = None;
                 if let Some(inner) = val.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
                     let mut seen_inline = BTreeSet::new();
-                    for part in split_top_level_commas(inner)? {
-                        let p = part.trim();
+                    let parts = split_top_level_commas(inner)?;
+                    for (pidx, raw_part) in parts.iter().enumerate() {
+                        let p = raw_part.trim();
                         if p.is_empty() {
-                            continue;
+                            if pidx + 1 == parts.len() {
+                                continue;
+                            }
+                            return Err(format!(
+                                "Empty field in inline dependency '{key}' at line {line_no}."
+                            ));
                         }
                         let Some((ik, iv)) = p.split_once('=') else {
                             return Err(format!(
@@ -316,7 +403,7 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
                         "Dependency '{key}' missing 'path' at line {line_no}."
                     ));
                 };
-                if dep_path.is_empty() || dep_path.starts_with('/') || dep_path.starts_with('\\') {
+                if !is_safe_dep_path(&dep_path) {
                     return Err(format!(
                         "Invalid dependency path '{dep_path}' for '{key}' at line {line_no}."
                     ));
@@ -344,10 +431,16 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
         return Err(format!("Invalid package name '{pkg_name}'."));
     }
     let pkg_version = version.ok_or_else(|| "sn.toml missing [package].version.".to_owned())?;
-    let pkg_entry = entry.ok_or_else(|| "sn.toml missing [package].entry.".to_owned())?;
-    if !is_safe_rel_path(&pkg_entry) {
-        return Err(format!("Unsafe entry path '{pkg_entry}' in sn.toml."));
+    if !is_valid_version(&pkg_version) {
+        return Err(format!("Invalid package version '{pkg_version}'."));
     }
+    if let Some(ref lic) = license
+        && crate::has_control_or_invisible(lic)
+    {
+        return Err("Disallowed control or invisible character in [package].license.".to_owned());
+    }
+    let pkg_entry = entry.ok_or_else(|| "sn.toml missing [package].entry.".to_owned())?;
+    crate::bundle::validate_safe_rel_path(&pkg_entry)?;
     Ok(PackageManifest {
         name: pkg_name,
         version: pkg_version,
@@ -369,27 +462,56 @@ struct PartialLockEntry {
 
 impl PartialLockEntry {
     fn finish(self) -> Result<LockEntry, String> {
+        let name = self
+            .name
+            .ok_or_else(|| "sn.lock [[module]] missing name.".to_owned())?;
+        if name.is_empty() || crate::has_control_or_invisible(&name) {
+            return Err(format!("Invalid module name '{name}' in sn.lock."));
+        }
+        let path = self
+            .path
+            .ok_or_else(|| "sn.lock [[module]] missing path.".to_owned())?;
+        crate::bundle::validate_safe_rel_path(&path)?;
+        let sha256 = self
+            .sha256
+            .ok_or_else(|| "sn.lock [[module]] missing sha256.".to_owned())?;
+        if !is_valid_sha256_hex(&sha256) {
+            return Err(format!(
+                "Invalid sha256 '{sha256}' for module '{name}' in sn.lock."
+            ));
+        }
+        let imports = self.imports.unwrap_or_default();
+        for imp in &imports {
+            if imp.is_empty() || crate::has_control_or_invisible(imp) {
+                return Err(format!(
+                    "Invalid import '{imp}' in sn.lock module '{name}'."
+                ));
+            }
+        }
         Ok(LockEntry {
-            name: self
-                .name
-                .ok_or_else(|| "sn.lock [[module]] missing name.".to_owned())?,
-            path: self
-                .path
-                .ok_or_else(|| "sn.lock [[module]] missing path.".to_owned())?,
-            sha256: self
-                .sha256
-                .ok_or_else(|| "sn.lock [[module]] missing sha256.".to_owned())?,
-            imports: self.imports.unwrap_or_default(),
+            name,
+            path,
+            sha256,
+            imports,
         })
     }
 }
 
 /// Parses a deterministic `sn.lock` lockfile (`schema_version = 1`).
 pub fn parse_lockfile(src: &str) -> Result<PackageLock, String> {
+    if src.len() > MAX_LOCKFILE_BYTES {
+        return Err(format!(
+            "sn.lock exceeds maximum size ({MAX_LOCKFILE_BYTES} bytes)."
+        ));
+    }
     let mut schema_version: Option<u32> = None;
     let mut package_name: Option<String> = None;
     let mut package_version: Option<String> = None;
     let mut manifest_sha256: Option<String> = None;
+    let mut seen_top: BTreeSet<String> = BTreeSet::new();
+    let mut seen_mod_keys: BTreeSet<String> = BTreeSet::new();
+    let mut seen_mod_paths: BTreeSet<String> = BTreeSet::new();
+    let mut seen_mod_names: BTreeSet<String> = BTreeSet::new();
     let mut modules = Vec::new();
     let mut current: Option<PartialLockEntry> = None;
 
@@ -401,8 +523,27 @@ pub fn parse_lockfile(src: &str) -> Result<PackageLock, String> {
         }
         if line == "[[module]]" {
             if let Some(prev) = current.take() {
-                modules.push(prev.finish()?);
+                let finished = prev.finish()?;
+                if !seen_mod_paths.insert(finished.path.clone()) {
+                    return Err(format!(
+                        "Duplicate module path '{}' in sn.lock.",
+                        finished.path
+                    ));
+                }
+                if !seen_mod_names.insert(finished.name.clone()) {
+                    return Err(format!(
+                        "Duplicate module name '{}' in sn.lock.",
+                        finished.name
+                    ));
+                }
+                if modules.len() >= MAX_LOCK_MODULES {
+                    return Err(format!(
+                        "sn.lock exceeds maximum module count ({MAX_LOCK_MODULES})."
+                    ));
+                }
+                modules.push(finished);
             }
+            seen_mod_keys.clear();
             current = Some(PartialLockEntry::default());
             continue;
         }
@@ -412,6 +553,11 @@ pub fn parse_lockfile(src: &str) -> Result<PackageLock, String> {
         let key = k.trim();
         let val = v.trim();
         if let Some(entry) = current.as_mut() {
+            if !seen_mod_keys.insert(key.to_owned()) {
+                return Err(format!(
+                    "Duplicate key '{key}' in sn.lock [[module]] at line {line_no}."
+                ));
+            }
             match key {
                 "name" => entry.name = Some(unquote_toml_str(val)?),
                 "path" => entry.path = Some(unquote_toml_str(val)?),
@@ -424,6 +570,11 @@ pub fn parse_lockfile(src: &str) -> Result<PackageLock, String> {
                 }
             }
         } else {
+            if !seen_top.insert(key.to_owned()) {
+                return Err(format!(
+                    "Duplicate top-level key '{key}' in sn.lock at line {line_no}."
+                ));
+            }
             match key {
                 "schema_version" => {
                     schema_version = Some(
@@ -443,7 +594,25 @@ pub fn parse_lockfile(src: &str) -> Result<PackageLock, String> {
         }
     }
     if let Some(last) = current.take() {
-        modules.push(last.finish()?);
+        let finished = last.finish()?;
+        if !seen_mod_paths.insert(finished.path.clone()) {
+            return Err(format!(
+                "Duplicate module path '{}' in sn.lock.",
+                finished.path
+            ));
+        }
+        if !seen_mod_names.insert(finished.name.clone()) {
+            return Err(format!(
+                "Duplicate module name '{}' in sn.lock.",
+                finished.name
+            ));
+        }
+        if modules.len() >= MAX_LOCK_MODULES {
+            return Err(format!(
+                "sn.lock exceeds maximum module count ({MAX_LOCK_MODULES})."
+            ));
+        }
+        modules.push(finished);
     }
     let schema_version =
         schema_version.ok_or_else(|| "sn.lock missing schema_version.".to_owned())?;
@@ -452,13 +621,96 @@ pub fn parse_lockfile(src: &str) -> Result<PackageLock, String> {
             "Unsupported sn.lock schema_version {schema_version}; expected 1."
         ));
     }
+    let package_name = package_name.ok_or_else(|| "sn.lock missing package_name.".to_owned())?;
+    if !is_valid_pkg_name(&package_name) {
+        return Err(format!("Invalid package_name '{package_name}' in sn.lock."));
+    }
+    let package_version =
+        package_version.ok_or_else(|| "sn.lock missing package_version.".to_owned())?;
+    if !is_valid_version(&package_version) {
+        return Err(format!(
+            "Invalid package_version '{package_version}' in sn.lock."
+        ));
+    }
+    let manifest_sha256 =
+        manifest_sha256.ok_or_else(|| "sn.lock missing manifest_sha256.".to_owned())?;
+    if !is_valid_sha256_hex(&manifest_sha256) {
+        return Err(format!(
+            "Invalid manifest_sha256 '{manifest_sha256}' in sn.lock."
+        ));
+    }
     Ok(PackageLock {
         schema_version,
-        package_name: package_name.ok_or_else(|| "sn.lock missing package_name.".to_owned())?,
-        package_version: package_version
-            .ok_or_else(|| "sn.lock missing package_version.".to_owned())?,
-        manifest_sha256: manifest_sha256
-            .ok_or_else(|| "sn.lock missing manifest_sha256.".to_owned())?,
+        package_name,
+        package_version,
+        manifest_sha256,
         modules,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn zero_hash() -> String {
+        "0".repeat(64)
+    }
+
+    #[test]
+    fn parses_valid_manifest_with_relative_dep_and_valid_lockfile() -> Result<(), String> {
+        let m_src = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\nlicense = \"Apache-2.0\"\nallowed_effects = [\"Io\"]\nallow_extern = false\n\n[dependencies]\ndep_a = { path = \"../dep_a\", allow_extern = false }\n";
+        let m = parse_manifest(m_src)?;
+        assert_eq!(m.name, "app");
+        assert_eq!(m.dependencies["dep_a"].path, "../dep_a");
+
+        let h = zero_hash();
+        let l_src = format!(
+            "schema_version = 1\npackage_name = \"app\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{h}\"\n\n[[module]]\nname = \"app\"\npath = \"src/lib.sn\"\nsha256 = \"{h}\"\nimports = [\"dep_a::f\"]\n"
+        );
+        let l = parse_lockfile(&l_src)?;
+        assert_eq!(l.modules.len(), 1);
+        assert_eq!(l.modules[0].imports, vec!["dep_a::f".to_owned()]);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_malformed_toml_strings_duplicates_and_unsafe_paths() {
+        assert!(unquote_toml_str("\"foo\" + \"bar\"").is_err());
+        assert!(unquote_toml_str("\"ctrl\nchar\"").is_err());
+        assert!(unquote_toml_str("\"bidi\u{202E}\"").is_err());
+        assert!(unquote_toml_str("\"\\uD800\"").is_err());
+        assert!(unquote_toml_str("\"\\uZZZZ\"").is_err());
+
+        let dup_sec =
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n[package]\n";
+        assert!(parse_manifest(dup_sec).is_err());
+        let dup_deps = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n[dependencies]\n[dependencies]\n";
+        assert!(parse_manifest(dup_deps).is_err());
+        let bad_entry = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"../escape.sn\"\n";
+        assert!(parse_manifest(bad_entry).is_err());
+        let win_dep = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n[dependencies]\nd = \"C:/abs\"\n";
+        assert!(parse_manifest(win_dep).is_err());
+        let empty_inline = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n[dependencies]\nd = { path = \"../d\", , allow_extern = false }\n";
+        assert!(parse_manifest(empty_inline).is_err());
+
+        let h = zero_hash();
+        let dup_top = format!(
+            "schema_version = 1\nschema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{h}\"\n"
+        );
+        assert!(parse_lockfile(&dup_top).is_err());
+        let bad_hash = "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"abc\"\n";
+        assert!(parse_lockfile(bad_hash).is_err());
+        let dup_mod_path = format!(
+            "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{h}\"\n[[module]]\nname = \"m1\"\npath = \"src/a.sn\"\nsha256 = \"{h}\"\n[[module]]\nname = \"m2\"\npath = \"src/a.sn\"\nsha256 = \"{h}\"\n"
+        );
+        assert!(parse_lockfile(&dup_mod_path).is_err());
+        let dup_mod_name = format!(
+            "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{h}\"\n[[module]]\nname = \"m1\"\npath = \"src/a.sn\"\nsha256 = \"{h}\"\n[[module]]\nname = \"m1\"\npath = \"src/b.sn\"\nsha256 = \"{h}\"\n"
+        );
+        assert!(parse_lockfile(&dup_mod_name).is_err());
+        let dup_mod_key = format!(
+            "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{h}\"\n[[module]]\nname = \"m1\"\nname = \"m1\"\npath = \"src/a.sn\"\nsha256 = \"{h}\"\n"
+        );
+        assert!(parse_lockfile(&dup_mod_key).is_err());
+    }
 }
