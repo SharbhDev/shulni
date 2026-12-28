@@ -3,6 +3,7 @@
 //! Zero floating-point arithmetic (`SN-P04`), zero external dependencies, and
 //! secret-scrubbed output (`K-INV-12`). Keeps the static `G15` `stdlib-index` unchanged.
 
+use crate::backend_common;
 use crate::frontend::{self, Effect, Expr, FnDecl, Module, Stmt};
 use crate::guide;
 use crate::inspect;
@@ -79,7 +80,15 @@ fn to_posix(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+fn check_parent_ancestors_nofollow(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        backend_common::reject_symlink_dir(parent)?;
+    }
+    Ok(())
+}
+
 fn read_regular_utf8_capped(path: &Path, max_bytes: usize) -> Result<String, String> {
+    check_parent_ancestors_nofollow(path)?;
     let pre = fs::symlink_metadata(path)
         .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
     if pre.file_type().is_symlink() || !pre.file_type().is_file() {
@@ -206,6 +215,7 @@ pub fn discover_sn_files(inputs: &[PathBuf]) -> Result<(PathBuf, Vec<(String, Pa
         return Err("repo-map requires at least one path.".to_owned());
     }
     let first = &inputs[0];
+    check_parent_ancestors_nofollow(first)?;
     let first_meta = fs::symlink_metadata(first).map_err(|e| {
         format!(
             "Path does not exist or cannot be inspected: '{}': {e}",
@@ -215,6 +225,14 @@ pub fn discover_sn_files(inputs: &[PathBuf]) -> Result<(PathBuf, Vec<(String, Pa
     if first_meta.file_type().is_symlink() {
         return Err(format!(
             "Refusing to scan symlink path '{}'.",
+            first.display()
+        ));
+    }
+    if first_meta.file_type().is_dir() {
+        backend_common::reject_symlink_dir(first)?;
+    } else if !first_meta.file_type().is_file() {
+        return Err(format!(
+            "Refusing to scan non-regular path '{}'.",
             first.display()
         ));
     }
@@ -230,6 +248,7 @@ pub fn discover_sn_files(inputs: &[PathBuf]) -> Result<(PathBuf, Vec<(String, Pa
 
     let mut raw_files: Vec<PathBuf> = Vec::new();
     for input in inputs {
+        check_parent_ancestors_nofollow(input)?;
         let meta = fs::symlink_metadata(input)
             .map_err(|_| format!("Path does not exist: '{}'.", input.display()))?;
         if meta.file_type().is_symlink() {
@@ -239,14 +258,20 @@ pub fn discover_sn_files(inputs: &[PathBuf]) -> Result<(PathBuf, Vec<(String, Pa
             ));
         }
         if meta.file_type().is_dir() {
+            backend_common::reject_symlink_dir(input)?;
             walk_dir_sn(input, 0, &mut raw_files)?;
+        } else if !meta.file_type().is_file() {
+            return Err(format!(
+                "Refusing to scan non-regular path '{}'.",
+                input.display()
+            ));
         } else if input.file_name().and_then(|n| n.to_str()) == Some("sn.toml") {
             let parent = input
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new("."));
             walk_dir_sn(parent, 0, &mut raw_files)?;
-        } else if meta.file_type().is_file() {
+        } else {
             push_discovered_file(&mut raw_files, input.clone())?;
         }
     }
@@ -538,7 +563,13 @@ pub fn build_repo_map(inputs: &[PathBuf], seeds: &[PathBuf]) -> Result<RepoMap, 
     let (canon_root, files) = discover_sn_files(inputs)?;
     let mut seed_files = BTreeSet::new();
     for s in seeds {
-        let canon = fs::canonicalize(s).unwrap_or_else(|_| s.clone());
+        let safe_to_canon = check_parent_ancestors_nofollow(s).is_ok()
+            && fs::symlink_metadata(s).is_ok_and(|m| !m.file_type().is_symlink());
+        let canon = if safe_to_canon {
+            fs::canonicalize(s).unwrap_or_else(|_| s.clone())
+        } else {
+            s.clone()
+        };
         let rel = canon
             .strip_prefix(&canon_root)
             .map(to_posix)
@@ -593,43 +624,14 @@ pub fn build_repo_map(inputs: &[PathBuf], seeds: &[PathBuf]) -> Result<RepoMap, 
     })
 }
 
-fn should_escape_json_control(ch: char) -> bool {
-    let code = ch as u32;
-    code < 0x20
-        || code == 0x7F
-        || (0x80..=0x9F).contains(&code)
-        || matches!(
-            ch,
-            '\u{061C}'
-                | '\u{200E}'
-                | '\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{E0000}'..='\u{E007F}'
-        )
+fn strip_invisible_and_controls(raw: &str) -> String {
+    raw.chars()
+        .filter(|&ch| !ch.is_control() && !backend_common::is_bidi_or_invisible(ch))
+        .collect()
 }
 
-fn json_escape(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if should_escape_json_control(c) => {
-                let mut buf = [0u16; 2];
-                for unit in c.encode_utf16(&mut buf) {
-                    let _ = write!(out, "\\u{unit:04x}");
-                }
-            }
-            c => out.push(c),
-        }
-    }
-    out
+fn scrub_and_sanitize_text(raw: &str) -> String {
+    inspect::scrub_secret_text(&strip_invisible_and_controls(raw))
 }
 
 fn render_text_prefix(map: &RepoMap, included_syms: usize, omitted_syms: usize) -> String {
@@ -645,11 +647,11 @@ fn render_text_prefix(map: &RepoMap, included_syms: usize, omitted_syms: usize) 
     for sym in map.symbols.iter().take(included_syms) {
         if sym.file != current_file {
             current_file = sym.file.as_str();
-            let safe_file = inspect::scrub_secret_text(current_file);
+            let safe_file = scrub_and_sanitize_text(current_file);
             let _ = writeln!(out, "{safe_file}:");
         }
-        let safe_handle = inspect::scrub_secret_text(&sym.handle);
-        let safe_sig = inspect::scrub_secret_text(&sym.signature);
+        let safe_handle = scrub_and_sanitize_text(&sym.handle);
+        let safe_sig = scrub_and_sanitize_text(&sym.signature);
         let _ = writeln!(out, "  {safe_handle} {safe_sig} [rank={}]", sym.score);
     }
     if omitted_syms > 0 {
@@ -698,8 +700,8 @@ fn render_json_prefix(
         if idx > 0 {
             out.push(',');
         }
-        let safe_f = inspect::scrub_secret_text(f);
-        let _ = write!(out, "\"{}\"", json_escape(&safe_f));
+        let safe_f = scrub_and_sanitize_text(f);
+        let _ = write!(out, "\"{}\"", inspect::json_escape(&safe_f));
     }
     let _ = write!(
         out,
@@ -710,21 +712,21 @@ fn render_json_prefix(
         if idx > 0 {
             out.push(',');
         }
-        let safe_file = inspect::scrub_secret_text(&sym.file);
-        let safe_handle = inspect::scrub_secret_text(&sym.handle);
-        let safe_name = inspect::scrub_secret_text(&sym.name);
-        let safe_hash = inspect::scrub_secret_text(&sym.dep_env_hash);
-        let safe_sig = inspect::scrub_secret_text(&sym.signature);
+        let safe_file = scrub_and_sanitize_text(&sym.file);
+        let safe_handle = scrub_and_sanitize_text(&sym.handle);
+        let safe_name = scrub_and_sanitize_text(&sym.name);
+        let safe_hash = scrub_and_sanitize_text(&sym.dep_env_hash);
+        let safe_sig = scrub_and_sanitize_text(&sym.signature);
         let _ = write!(
             out,
             "{{\"file\":\"{}\",\"handle\":\"{}\",\"name\":\"{}\",\"is_pub\":{},\"score\":{},\"dep_env_hash\":\"{}\",\"sig\":\"{}\"}}",
-            json_escape(&safe_file),
-            json_escape(&safe_handle),
-            json_escape(&safe_name),
+            inspect::json_escape(&safe_file),
+            inspect::json_escape(&safe_handle),
+            inspect::json_escape(&safe_name),
             sym.is_pub,
             sym.score,
-            json_escape(&safe_hash),
-            json_escape(&safe_sig)
+            inspect::json_escape(&safe_hash),
+            inspect::json_escape(&safe_sig)
         );
     }
     out.push_str("]}");
@@ -839,7 +841,11 @@ mod tests {
 
         let top_link_dir = dir.join("link_proj");
         symlink(&root, &top_link_dir).map_err(|e| e.to_string())?;
-        assert!(build_repo_map(&[top_link_dir], &[]).is_err());
+        assert!(build_repo_map(std::slice::from_ref(&top_link_dir), &[]).is_err());
+        assert!(build_repo_map(&[top_link_dir.join("sub")], &[]).is_err());
+        assert!(build_repo_map(&[top_link_dir.join("real.sn")], &[]).is_err());
+        fs::write(root.join("sn.toml"), "[package]\nname = \"p\"\n").map_err(|e| e.to_string())?;
+        assert!(build_repo_map(&[top_link_dir.join("sn.toml")], &[]).is_err());
 
         let top_link_file = dir.join("link_real.sn");
         symlink(&real_sn, &top_link_file).map_err(|e| e.to_string())?;
@@ -884,8 +890,51 @@ mod tests {
     }
 
     #[test]
+    fn repo_map_strips_controls_bidi_tags_and_catches_obfuscated_secrets() {
+        let map = RepoMap {
+            files_scanned: 1,
+            degraded_files: vec![
+                "sk_\u{200B}live_hidden99.sn\x1b[31m\n\u{202E}\u{E0001}".to_owned(),
+            ],
+            types: Vec::new(),
+            symbols: vec![RepoSymbol {
+                file: "a\x1b[31m\n\u{202E}\u{E0001}.sn".to_owned(),
+                fn_index: 0,
+                handle: "@fn:0".to_owned(),
+                name: "ok".to_owned(),
+                is_pub: true,
+                signature: "pub fn ok() -> U64 ! {} sk_\u{200B}live_hidden99".to_owned(),
+                effects: Vec::new(),
+                callees: Vec::new(),
+                dep_env_hash: "ab".to_owned(),
+                score: 1,
+            }],
+        };
+        let text = render_repo_map_text(&map, 0);
+        let json = render_repo_map_json(&map, 0);
+        for rendered in [&text, &json] {
+            assert!(!rendered.contains('\x1b'), "raw ESC in: {rendered}");
+            assert!(!rendered.contains('\u{202E}'), "raw BiDi in: {rendered}");
+            assert!(!rendered.contains('\u{E0001}'), "raw Tag in: {rendered}");
+            assert!(
+                !rendered.contains("hidden99"),
+                "leaked secret in: {rendered}"
+            );
+            assert!(
+                rendered.contains("[REDACTED:K-INV-12]"),
+                "missing redact in: {rendered}"
+            );
+        }
+    }
+
+    #[test]
     fn json_escape_handles_del_c1_bidi_and_unicode_tag_chars() {
-        let escaped = json_escape("a\u{0008}\u{000C}\u{007F}\u{0085}\u{202E}\u{E0001}b");
-        assert_eq!(escaped, "a\\b\\f\\u007f\\u0085\\u202e\\udb40\\udc01b");
+        let escaped = inspect::json_escape(
+            "a\u{0008}\u{000C}\u{007F}\u{0085}\u{200B}\u{2028}\u{2029}\u{202E}\u{FEFF}\u{E0001}b",
+        );
+        assert_eq!(
+            escaped,
+            "a\\u0008\\u000c\\u007f\\u0085\\u200b\\u2028\\u2029\\u202e\\ufeff\\udb40\\udc01b"
+        );
     }
 }
