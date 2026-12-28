@@ -2,6 +2,7 @@ use lex::TK_AMP
 use lex::TK_ANDAND
 use lex::TK_BANG
 use lex::TK_CARET
+use lex::TK_EQEQ
 use lex::TK_GE
 use lex::TK_GT
 use lex::TK_LE
@@ -29,6 +30,7 @@ use parse::EXPR_CAP
 use parse::EX_ARR_LIT
 use parse::EX_ARR_REPEAT
 use parse::EX_BIN
+use parse::EX_BOOL
 use parse::EX_BORROW
 use parse::EX_CALL
 use parse::EX_ENUM_VAL
@@ -144,6 +146,8 @@ pub const ERR_SECRET_CONTAINER: U32 = 47
 pub const ERR_FLOAT_OP: U32 = 48
 
 pub const ERR_FLOAT_COND: U32 = 49
+
+pub const ERR_CONTRACT_INVALID: U32 = 50
 
 fn var_ref_kind(ln_arr: &[U32; 64], h_arr: &[U64; 64], ref_arr: &[U32; 64], cnt: U32, ln: U32, h: U64) -> U32 {
     let lim: U32 = if cnt > 64 {
@@ -734,7 +738,7 @@ fn var_mutated_in_fn(a: &AstBuf, fi: U32, ln: U32, h: U64) -> Bool {
     let st_base = a.fn_s_st[fii]
     while si < a.fn_s_cnt[fii] {
         let gs: U32 = (st_base + si) % STMT_CAP
-        if gs < STMT_CAP && a.st_kind[gs] == ST_ASSIGN && a.st_name_ln[gs] == ln && a.st_name_h[gs] == h {
+        if gs < STMT_CAP && (a.st_kind[gs] == ST_ASSIGN || a.st_kind[gs] == ST_FIELD_ASSIGN || a.st_kind[gs] == ST_INDEX_ASSIGN || a.st_kind[gs] == ST_FIELD_INDEX_ASSIGN) && a.st_name_ln[gs] == ln && a.st_name_h[gs] == h {
             return true
         }
         si += 1
@@ -1284,6 +1288,92 @@ fn expr_is_float(a: &AstBuf, m: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64],
         }
     }
     false
+}
+
+fn check_contract_expr(a: &AstBuf, fi: U32, root: U32, is_ens: Bool, vln: &[U32; 64], vh: &[U64; 64], vcnt: U32, float_mask: U64) -> U32 {
+    let cur_mod = a.fn_mod[fi % FN_CAP]
+    let ri0: U32 = root % EXPR_CAP
+    let rk = a.ex_kind[ri0]
+    if rk == EX_INT || rk == EX_STR || rk == EX_ENUM_VAL || rk == EX_WRAP {
+        return ERR_CONTRACT_INVALID
+    }
+    if rk == EX_UNARY && a.ex_op[ri0] != TK_BANG {
+        return ERR_CONTRACT_INVALID
+    }
+    if rk == EX_BIN {
+        let bop = a.ex_op[ri0]
+        if bop != TK_EQEQ && bop != TK_NE && bop != TK_LT && bop != TK_LE && bop != TK_GT && bop != TK_GE && bop != TK_ANDAND && bop != TK_OROR {
+            return ERR_CONTRACT_INVALID
+        }
+    }
+    if rk == EX_VAR {
+        if is_ens && is_result_binding_ident(a.ex_name_ln[ri0], a.ex_name_h[ri0]) {
+            if a.fn_ret_is_unit[fi % FN_CAP] || a.fn_ret_wrap[fi % FN_CAP] != WRAP_NONE || a.fn_ret_ty_ln[fi % FN_CAP] != 4 || a.fn_ret_ty_h[fi % FN_CAP] != 150293526 {
+                return ERR_CONTRACT_INVALID
+            }
+        } else {
+            let matched_p: Bool = false
+            let pi: U32 = 0
+            while pi < a.fn_p_cnt[fi % FN_CAP] {
+                let gp: U32 = (a.fn_p_st[fi % FN_CAP] + pi) % PARAM_CAP
+                if a.p_name_ln[gp] == a.ex_name_ln[ri0] && a.p_name_h[gp] == a.ex_name_h[ri0] {
+                    matched_p = true
+                    if a.p_wrap[gp] != WRAP_NONE || a.p_arr_len[gp] != 0 || a.p_ty_ln[gp] != 4 || a.p_ty_h[gp] != 150293526 {
+                        return ERR_CONTRACT_INVALID
+                    }
+                    break
+                }
+                pi += 1
+            }
+            if !matched_p {
+                let rci = resolve_const(a, cur_mod, a.ex_name_ln[ri0], a.ex_name_h[ri0])
+                if rci != 255 && a.cn_val[rci % CONST_CAP] > 1 {
+                    return ERR_CONTRACT_INVALID
+                }
+            }
+        }
+    }
+    if rk != EX_BOOL && rk != EX_VAR && rk != EX_BIN && rk != EX_UNARY && rk != EX_FIELD && rk != EX_INDEX {
+        return ERR_CONTRACT_INVALID
+    }
+    let stk: [U32; 32] = [0; 32]
+    let sp: U32 = 1
+    stk[0] = root
+    while sp > 0 {
+        sp -= 1
+        let ei: U32 = stk[sp & 31] % EXPR_CAP
+        let k = a.ex_kind[ei]
+        if expr_is_float(a, cur_mod, ei, vln, vh, vcnt, float_mask) {
+            return ERR_CONTRACT_INVALID
+        }
+        if k == EX_CALL || k == EX_IF || k == EX_MATCH || k == EX_BORROW || k == EX_TRY || k == EX_STRUCT_LIT || k == EX_ARR_LIT || k == EX_ARR_REPEAT {
+            return ERR_CONTRACT_INVALID
+        }
+        if k == EX_VAR && is_ens {
+            if a.fn_ret_is_unit[fi % FN_CAP] && is_result_binding_ident(a.ex_name_ln[ei], a.ex_name_h[ei]) {
+                return ERR_CONTRACT_INVALID
+            }
+            let mp: U32 = 0
+            while mp < a.fn_p_cnt[fi % FN_CAP] {
+                let gp: U32 = (a.fn_p_st[fi % FN_CAP] + mp) % PARAM_CAP
+                if a.ex_name_ln[ei] == a.p_name_ln[gp] && a.ex_name_h[ei] == a.p_name_h[gp] && var_mutated_in_fn(a, fi, a.ex_name_ln[ei], a.ex_name_h[ei]) {
+                    return ERR_CONTRACT_INVALID
+                }
+                mp += 1
+            }
+        }
+        if (k == EX_BIN || k == EX_INDEX) && sp + 2 <= 32 {
+            stk[sp] = a.ex_lhs[ei]
+            stk[sp + 1] = a.ex_rhs[ei]
+            sp += 2
+        } else {
+            if (k == EX_UNARY || k == EX_FIELD) && sp < 32 {
+                stk[sp] = a.ex_lhs[ei]
+                sp += 1
+            }
+        }
+    }
+    0
 }
 
 fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vety: &[U32; 64], varr: &[U32; 64], vref: &[U32; 64], vwrap: &[U32; 64], vgs: &[U32; 64], vcnt: U32, slice_mask: U64, float_mask: U64, lock_mask: &mut [U64; 1], reach: &mut [U64; 1024]) -> U32 {
@@ -2542,16 +2632,23 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                 }
                 rpi += 1
             }
+            let rci_ens: U32 = 0
+            while rci_ens < a.cn_count && rci_ens < CONST_CAP {
+                if a.cn_mod[rci_ens] == cur_mod && is_result_binding_ident(a.cn_name_ln[rci_ens], a.cn_name_h[rci_ens]) {
+                    return ERR_CONTRACT_INVALID
+                }
+                rci_ens += 1
+            }
         }
         let ri: U32 = 0
         while ri < a.fn_req_cnt[fi] {
             let gr = a.fn_req_st[fi] + ri
-            if a.fn_is_no_trap[fi] && !a.req_has_else[gr] {
+            if a.fn_is_no_trap[fi] && !a.req_is_ensures[gr] && !a.req_has_else[gr] {
                 return ERR_NO_TRAP_REQUIRES_ELSE
             }
             if a.req_is_ensures[gr] {
                 let saved_vcnt = vcnt
-                if vcnt < 64 {
+                if !a.fn_ret_is_unit[fi] && vcnt < 64 {
                     vln[vcnt] = 6
                     vh[vcnt] = 4428066864801
                     if a.fn_ret_wrap[fi] == WRAP_NONE && a.fn_ret_ty_ln[fi] > 0 {
@@ -2570,6 +2667,10 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                 if expr_uses_secret(a, cur_mod, a.req_cond[gr], &vln, &vh, &vwrap, vcnt, false) {
                     return ERR_SECRET_LEAK
                 }
+                let ce = check_contract_expr(a, fi, a.req_cond[gr], true, &vln, &vh, vcnt, float_mask)
+                if ce != 0 {
+                    return ce
+                }
                 let rce = check_expr(a, fi, a.req_cond[gr], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, slice_mask, float_mask, &mut lock_mask, &mut reach)
                 if rce != 0 {
                     return rce
@@ -2579,13 +2680,75 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                 if expr_uses_secret(a, cur_mod, a.req_cond[gr], &vln, &vh, &vwrap, vcnt, false) {
                     return ERR_SECRET_LEAK
                 }
+                let ce = check_contract_expr(a, fi, a.req_cond[gr], false, &vln, &vh, vcnt, float_mask)
+                if ce != 0 {
+                    return ce
+                }
                 let rce = check_expr(a, fi, a.req_cond[gr], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, slice_mask, float_mask, &mut lock_mask, &mut reach)
                 if rce != 0 {
                     return rce
                 }
                 if a.req_has_else[gr] {
+                    if a.fn_ret_is_unit[fi] {
+                        return ERR_CONTRACT_INVALID
+                    }
                     if expr_uses_secret(a, cur_mod, a.req_else[gr], &vln, &vh, &vwrap, vcnt, false) {
                         return ERR_SECRET_LEAK
+                    }
+                    if is_borrow_expr(a, fi, a.req_else[gr] % EXPR_CAP, &vln, &vh, &vref, vcnt) {
+                        return ERR_BORROW_STORED
+                    }
+                    let fbs: [U32; 16] = [0; 16]
+                    let fsp: U32 = 1
+                    fbs[0] = a.req_else[gr]
+                    while fsp > 0 {
+                        fsp -= 1
+                        let fei: U32 = fbs[fsp & 15] % EXPR_CAP
+                        let fk = a.ex_kind[fei]
+                        if fk == EX_CALL {
+                            let fop = a.ex_op[fei]
+                            let fcal: U32 = 255
+                            if fop == 0 {
+                                fcal = resolve_fn(a, cur_mod, a.ex_name_ln[fei], a.ex_name_h[fei])
+                            } else {
+                                if fop == 2 {
+                                    let ftm = find_mod(a, a.ex_rhs[fei], a.ex_val[fei])
+                                    if ftm != 255 {
+                                        fcal = find_fn_in_mod(a, ftm, a.ex_name_ln[fei], a.ex_name_h[fei])
+                                    }
+                                } else {
+                                    if fop == 3 {
+                                        let ifk: U32 = 0
+                                        while ifk < a.ifm_count && ifk < IFM_CAP {
+                                            if a.ifm_name_ln[ifk] == a.ex_name_ln[fei] && a.ifm_name_h[ifk] == a.ex_name_h[fei] && a.ifm_eff_mask[ifk] != 0 {
+                                                return ERR_CONTRACT_INVALID
+                                            }
+                                            ifk += 1
+                                        }
+                                    }
+                                }
+                            }
+                            if fcal != 255 && a.fn_eff_mask[fcal % FN_CAP] != 0 {
+                                return ERR_CONTRACT_INVALID
+                            }
+                            let fai: U32 = 0
+                            while fai < a.ex_argc[fei] && fsp < 16 {
+                                fbs[fsp] = a.ca_expr[(a.ex_lhs[fei] + fai) % CALL_ARG_CAP]
+                                fsp += 1
+                                fai += 1
+                            }
+                        } else {
+                            if (fk == EX_BIN || fk == EX_INDEX) && fsp + 2 <= 16 {
+                                fbs[fsp] = a.ex_lhs[fei]
+                                fbs[fsp + 1] = a.ex_rhs[fei]
+                                fsp += 2
+                            } else {
+                                if (fk == EX_UNARY || fk == EX_FIELD || fk == EX_WRAP) && fsp < 16 {
+                                    fbs[fsp] = a.ex_lhs[fei]
+                                    fsp += 1
+                                }
+                            }
+                        }
                     }
                     let ree = check_expr(a, fi, a.req_else[gr], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, slice_mask, float_mask, &mut lock_mask, &mut reach)
                     if ree != 0 {
@@ -2617,7 +2780,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                 if a.sf_arr_len[a.sd_f_st[bsi] + sfi] == 0 {
                     return ERR_INDEX_NOT_ARRAY
                 }
-                if expr_uses_secret(a, cur_mod, a.st_expr[gs], &vln, &vh, &vwrap, vcnt, true) {
+                if expr_uses_secret(a, cur_mod, a.st_expr[gs], &vln, &vh, &vwrap, vcnt, true) || expr_uses_secret(a, cur_mod, a.st_expr2[gs], &vln, &vh, &vwrap, vcnt, true) {
                     return ERR_SECRET_LEAK
                 }
                 let ie = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, slice_mask, float_mask, &mut lock_mask, &mut reach)
@@ -2880,6 +3043,9 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                 if find_struct_field(a, bsi, a.st_ty_ln[gs], a.st_ty_h[gs]) == 255 {
                     return ERR_UNKNOWN_FIELD
                 }
+                if expr_uses_secret(a, cur_mod, a.st_expr[gs], &vln, &vh, &vwrap, vcnt, true) {
+                    return ERR_SECRET_LEAK
+                }
                 let fe = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, slice_mask, float_mask, &mut lock_mask, &mut reach)
                 if fe != 0 {
                     return fe
@@ -2901,7 +3067,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                 if var_arr_len(&vln, &vh, &varr, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) == 0 {
                     return ERR_INDEX_NOT_ARRAY
                 }
-                if expr_uses_secret(a, cur_mod, a.st_expr[gs], &vln, &vh, &vwrap, vcnt, true) {
+                if var_wrap_ty(&vln, &vh, &vwrap, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) == WRAP_SECRET || expr_uses_secret(a, cur_mod, a.st_expr[gs], &vln, &vh, &vwrap, vcnt, true) || expr_uses_secret(a, cur_mod, a.st_expr2[gs], &vln, &vh, &vwrap, vcnt, true) {
                     return ERR_SECRET_LEAK
                 }
                 let ie = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, slice_mask, float_mask, &mut lock_mask, &mut reach)
@@ -2922,6 +3088,12 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
             if sk == ST_ASSIGN {
                 if !var_defined(&vln, &vh, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) {
                     return ERR_UNDEF_VAR
+                }
+                if var_ref_kind(&vln, &vh, &vref, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) == 1 {
+                    return ERR_IMMUT_REF_MUT
+                }
+                if var_wrap_ty(&vln, &vh, &vwrap, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) == WRAP_SECRET || expr_uses_secret(a, cur_mod, a.st_expr[gs], &vln, &vh, &vwrap, vcnt, true) {
+                    return ERR_SECRET_LEAK
                 }
                 let as_e: U32 = a.st_expr[gs] % EXPR_CAP
                 if is_borrow_expr(a, fi, as_e, &vln, &vh, &vref, vcnt) {

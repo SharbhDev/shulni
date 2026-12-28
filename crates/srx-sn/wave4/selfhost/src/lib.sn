@@ -2,6 +2,7 @@ pub use check::ERR_ARITY
 pub use check::ERR_BORROW_ALIAS
 pub use check::ERR_BORROW_STORED
 pub use check::ERR_BREAK_OUTSIDE_LOOP
+pub use check::ERR_CONTRACT_INVALID
 pub use check::ERR_CRYPTO_LEAF_C11
 pub use check::ERR_EFFECT_LEAK
 pub use check::ERR_EFFECT_RECURSION
@@ -971,6 +972,78 @@ fn push_err_float_unary_not(s: &mut SrcBuf) -> Unit {
     }
 }
 
+fn push_requires_trap_ok(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 116] = [112, 117, 98, 32, 102, 110, 32, 114, 101, 113, 95, 116, 114, 97, 112, 95, 97, 100, 100, 40, 120, 58, 32, 85, 51, 50, 44, 32, 121, 58, 32, 85, 51, 50, 41, 32, 45, 62, 32, 85, 51, 50, 32, 33, 32, 123, 125, 32, 114, 101, 113, 117, 105, 114, 101, 115, 32, 120, 32, 62, 32, 48, 32, 114, 101, 113, 117, 105, 114, 101, 115, 32, 121, 32, 60, 32, 49, 48, 48, 32, 101, 110, 115, 117, 114, 101, 115, 32, 114, 101, 115, 117, 108, 116, 32, 62, 61, 32, 120, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 120, 32, 43, 32, 121, 32, 125]
+    let i: U32 = 0
+    while i < 116 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_contract_call(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 124] = [102, 110, 32, 104, 101, 108, 112, 101, 114, 40, 120, 58, 32, 85, 51, 50, 41, 32, 45, 62, 32, 66, 111, 111, 108, 32, 33, 32, 123, 125, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 120, 32, 62, 32, 48, 32, 125, 32, 112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 95, 99, 95, 99, 97, 108, 108, 40, 120, 58, 32, 85, 51, 50, 41, 32, 45, 62, 32, 85, 51, 50, 32, 33, 32, 123, 125, 32, 114, 101, 113, 117, 105, 114, 101, 115, 32, 104, 101, 108, 112, 101, 114, 40, 120, 41, 32, 101, 108, 115, 101, 32, 48, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 120, 32, 125]
+    let i: U32 = 0
+    while i < 124 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_contract_not_bool(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 72] = [112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 95, 99, 95, 98, 111, 111, 108, 40, 120, 58, 32, 85, 51, 50, 41, 32, 45, 62, 32, 85, 51, 50, 32, 33, 32, 123, 125, 32, 114, 101, 113, 117, 105, 114, 101, 115, 32, 120, 32, 43, 32, 49, 32, 101, 108, 115, 101, 32, 48, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 120, 32, 125]
+    let i: U32 = 0
+    while i < 72 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_contract_mutated_param(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 79] = [112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 95, 99, 95, 109, 117, 116, 40, 120, 58, 32, 85, 51, 50, 41, 32, 45, 62, 32, 85, 51, 50, 32, 33, 32, 123, 125, 32, 101, 110, 115, 117, 114, 101, 115, 32, 114, 101, 115, 117, 108, 116, 32, 62, 61, 32, 120, 32, 123, 32, 120, 32, 61, 32, 120, 32, 43, 32, 49, 32, 114, 101, 116, 117, 114, 110, 32, 120, 32, 125]
+    let i: U32 = 0
+    while i < 79 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_contract_unit_result(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 82] = [112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 95, 99, 95, 117, 110, 105, 116, 95, 114, 101, 115, 40, 120, 58, 32, 85, 51, 50, 41, 32, 45, 62, 32, 85, 110, 105, 116, 32, 33, 32, 123, 125, 32, 101, 110, 115, 117, 114, 101, 115, 32, 114, 101, 115, 117, 108, 116, 32, 61, 61, 32, 48, 32, 123, 32, 108, 101, 116, 32, 95, 121, 58, 32, 85, 51, 50, 32, 61, 32, 120, 32, 125]
+    let i: U32 = 0
+    while i < 82 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_contract_unit_fallback(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 83] = [112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 95, 99, 95, 117, 110, 105, 116, 95, 102, 98, 40, 120, 58, 32, 85, 51, 50, 41, 32, 45, 62, 32, 85, 110, 105, 116, 32, 33, 32, 123, 125, 32, 114, 101, 113, 117, 105, 114, 101, 115, 32, 120, 32, 62, 32, 48, 32, 101, 108, 115, 101, 32, 48, 32, 123, 32, 108, 101, 116, 32, 95, 121, 58, 32, 85, 51, 50, 32, 61, 32, 120, 32, 125]
+    let i: U32 = 0
+    while i < 83 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_contract_impure_fb(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 114] = [101, 120, 116, 101, 114, 110, 32, 102, 110, 32, 105, 111, 95, 102, 98, 40, 41, 32, 45, 62, 32, 85, 51, 50, 32, 33, 32, 123, 73, 111, 125, 32, 112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 95, 99, 95, 105, 109, 112, 117, 114, 101, 40, 120, 58, 32, 85, 51, 50, 41, 32, 45, 62, 32, 85, 51, 50, 32, 33, 32, 123, 73, 111, 125, 32, 114, 101, 113, 117, 105, 114, 101, 115, 32, 120, 32, 62, 32, 48, 32, 101, 108, 115, 101, 32, 105, 111, 95, 102, 98, 40, 41, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 120, 32, 125]
+    let i: U32 = 0
+    while i < 114 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_secret_assign(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 98] = [64, 97, 108, 108, 111, 119, 95, 115, 101, 99, 114, 101, 116, 32, 112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 95, 115, 101, 99, 95, 97, 115, 115, 105, 103, 110, 40, 97, 58, 32, 83, 101, 99, 114, 101, 116, 60, 85, 54, 52, 62, 44, 32, 98, 58, 32, 83, 101, 99, 114, 101, 116, 60, 85, 54, 52, 62, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 97, 32, 61, 32, 98, 32, 114, 101, 116, 117, 114, 110, 32, 48, 32, 125]
+    let i: U32 = 0
+    while i < 98 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
 pub fn stage2_load_sample(id: U32, s: &mut SrcBuf) -> Unit ! {} {
     s.len = 0
     if id == 91 {
@@ -1011,6 +1084,38 @@ pub fn stage2_load_sample(id: U32, s: &mut SrcBuf) -> Unit ! {} {
     }
     if id == 100 {
         push_err_float_unary_not(s)
+        return
+    }
+    if id == 101 {
+        push_requires_trap_ok(s)
+        return
+    }
+    if id == 102 {
+        push_err_contract_call(s)
+        return
+    }
+    if id == 103 {
+        push_err_contract_not_bool(s)
+        return
+    }
+    if id == 104 {
+        push_err_contract_mutated_param(s)
+        return
+    }
+    if id == 105 {
+        push_err_contract_unit_result(s)
+        return
+    }
+    if id == 106 {
+        push_err_contract_unit_fallback(s)
+        return
+    }
+    if id == 107 {
+        push_err_contract_impure_fb(s)
+        return
+    }
+    if id == 108 {
+        push_err_secret_assign(s)
         return
     }
     if id == 49 {
@@ -1827,6 +1932,33 @@ pub fn selfhost_parity_suite() -> U32 ! {} {
     }
     if stage2_sample_compile_code(100) != ERR_FLOAT_OP {
         return 140
+    }
+    if stage2_sample_compile_code(101) != ERR_OK {
+        return 141
+    }
+    if stage2_sample_out_len(101) == 0 {
+        return 142
+    }
+    if stage2_sample_compile_code(102) != ERR_CONTRACT_INVALID {
+        return 143
+    }
+    if stage2_sample_compile_code(103) != ERR_CONTRACT_INVALID {
+        return 144
+    }
+    if stage2_sample_compile_code(104) != ERR_CONTRACT_INVALID {
+        return 145
+    }
+    if stage2_sample_compile_code(105) != ERR_CONTRACT_INVALID {
+        return 146
+    }
+    if stage2_sample_compile_code(106) != ERR_CONTRACT_INVALID {
+        return 147
+    }
+    if stage2_sample_compile_code(107) != ERR_CONTRACT_INVALID {
+        return 148
+    }
+    if stage2_sample_compile_code(108) != ERR_SECRET_LEAK {
+        return 149
     }
     0
 }

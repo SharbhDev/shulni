@@ -411,7 +411,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "selfhost_parity_suite failed: %u\n", suite);
         return 10;
     }
-    if (argc == 42) {
+    if (argc == 43) {
         if (dump_sample(1u, argv[1]) != 0) return 11;
         if (dump_sample(2u, argv[2]) != 0) return 12;
         if (dump_sample(3u, argv[3]) != 0) return 13;
@@ -453,8 +453,9 @@ int main(int argc, char **argv) {
         if (dump_sample(91u, argv[39]) != 0) return 49;
         if (dump_sample(92u, argv[40]) != 0) return 50;
         if (dump_sample(93u, argv[41]) != 0) return 51;
+        if (dump_sample(101u, argv[42]) != 0) return 52;
     }
-    for (uint32_t id = 1u; id <= 100u; id += 1u) {
+    for (uint32_t id = 1u; id <= 108u; id += 1u) {
         uint32_t code = sn_stage2_sample_compile_code(id);
         uint32_t len = sn_stage2_sample_out_len(id);
         uint64_t dig = sn_stage2_sample_out_digest(id);
@@ -516,6 +517,7 @@ int main(int argc, char **argv) {
         let s91 = out_dir.join("emitted_yield_state_machine_ok.c");
         let s92 = out_dir.join("emitted_yield_req_ens_ok.c");
         let s93 = out_dir.join("emitted_ct_eq_secret_ok.c");
+        let s101 = out_dir.join("emitted_requires_trap_ok.c");
         let run = Command::new(&bin)
             .arg(&s1)
             .arg(&s2)
@@ -558,6 +560,7 @@ int main(int argc, char **argv) {
             .arg(&s91)
             .arg(&s92)
             .arg(&s93)
+            .arg(&s101)
             .output()
             .map_err(|e| format!("run stage2 c11: {e}"))?;
         assert!(
@@ -586,7 +589,7 @@ int main(int argc, char **argv) {
                 .map_err(|e| e.to_string())?;
             c11_digests.push((code, len, dig));
         }
-        assert_eq!(c11_digests.len(), 100);
+        assert_eq!(c11_digests.len(), 108);
 
         // Compile & execute the actual ISO C11 emitted BY the pure-.sn Stage 2 compiler!
         let check_dir = dir.join("emitted_check");
@@ -633,6 +636,15 @@ int main(int argc, char **argv) {
         let emitted_s91 = fs::read_to_string(&s91).map_err(|e| e.to_string())?;
         let emitted_s92 = fs::read_to_string(&s92).map_err(|e| e.to_string())?;
         let emitted_s93 = fs::read_to_string(&s93).map_err(|e| e.to_string())?;
+        let emitted_s101 = fs::read_to_string(&s101).map_err(|e| e.to_string())?;
+        assert!(
+            emitted_s101.contains("#include <stdlib.h>")
+                && emitted_s101.contains("sn_req_trap_add")
+                && emitted_s101.contains("0ULL")
+                && emitted_s101.contains("100ULL")
+                && emitted_s101.matches("abort();").count() == 3,
+            "missing expected s101 C11 requires-trap output:\n{emitted_s101}"
+        );
         assert!(
             emitted_s93.contains("extern uint8_t srx_sn_ct_eq(uint64_t a, uint64_t b);")
                 && emitted_s93.contains("srx_sn_ct_eq((uint64_t)(a), (uint64_t)(b))")
@@ -865,6 +877,7 @@ int main(int argc, char **argv) {
         fs::write(check_dir.join("s91.c"), &emitted_s91).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s92.c"), &emitted_s92).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s93.c"), &emitted_s93).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s101.c"), &emitted_s101).map_err(|e| e.to_string())?;
         fs::write(
             &harness,
             r#"
@@ -1255,6 +1268,43 @@ int main(void) {
             exec_s93.status.code(),
             String::from_utf8_lossy(&exec_s93.stderr)
         );
+        let s101_harness = check_dir.join("s101_harness.c");
+        fs::write(
+            &s101_harness,
+            r#"
+#include <stdint.h>
+uint32_t sn_req_trap_add(uint32_t x, uint32_t y);
+int main(void) {
+    if (sn_req_trap_add(5u, 10u) != 15u) return 99;
+    if (sn_req_trap_add(1u, 99u) != 100u) return 100;
+    return 0;
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        let s101_bin = check_dir.join(if is_msvc {
+            "exec_s101.exe"
+        } else {
+            "exec_s101"
+        });
+        compile_c11(
+            &cc,
+            is_msvc,
+            &check_dir,
+            &check_dir,
+            &["s101.c", "s101_harness.c"],
+            &s101_bin,
+            true,
+        )?;
+        let exec_s101 = Command::new(&s101_bin)
+            .output()
+            .map_err(|e| format!("run emitted s101 c11: {e}"))?;
+        assert!(
+            exec_s101.status.success(),
+            "emitted s101 C11 execution failed ({:?}): {}",
+            exec_s101.status.code(),
+            String::from_utf8_lossy(&exec_s101.stderr)
+        );
 
         // 3b. Verbatim self-compilation of live wave4/selfhost/src/lex.sn core items.
         let lex_path = src_dir.join("lex.sn");
@@ -1616,7 +1666,7 @@ int main(void) {
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         let js = format!(
-            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=100;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
+            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=108;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
         );
         let out = Command::new("node")
             .args(["-e", &js])
