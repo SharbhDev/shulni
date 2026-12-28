@@ -1,7 +1,8 @@
-//! Out-of-band FTLC Track 1 C11/C23 dev-loop benchmark (`design/rfc-ftlc-lessons.md`).
+//! Out-of-band FTLC Track 1 C11/C23/C++23 dev-loop benchmark (`design/rfc-ftlc-lessons.md`).
 //!
-//! Pure-Rust `std`-only runner comparing `clang -O0`, `clang -O2`, `gcc -O2`, and optional
-//! explicit `--ftlc-bin` / `SRX_BENCH_FTLC_BIN` (`-std=c11` and `-std=c23`) across pure-`.sn`,
+//! Pure-Rust `std`-only runner comparing `clang -std=c11 -O0/-O2`, `clang -std=c23 -O0/-O2`,
+//! `clang++ -std=c++23 -O0/-O2`, `gcc -O2`, and optional explicit `--ftlc-bin` /
+//! `SRX_BENCH_FTLC_BIN` (`-std=c11`, `-std=c23`, `-std=c++23`) across pure-`.sn`,
 //! non-crypto `TrapSink::Inline` units. Verifies every run's exit status and stdout SHA-256
 //! against a `clang -std=c11 -O0` sanitizer oracle (ASan+UBSan, falling back to UBSan).
 //!
@@ -237,6 +238,7 @@ struct LaneSpec {
     id: &'static str,
     bin: String,
     args: Vec<String>,
+    use_cpp_ext: bool,
     optional_ftlc: bool,
 }
 
@@ -929,13 +931,18 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
     let Some(clang_path) = crate::g2::find_in_path("clang") else {
         println!(
             "{{\"status\": \"unmeasured\", \"reason\": \"clang not found\", \
-             \"kill_gate\": {{\"ftlc_c11\": {{\"verdict\": \"unmeasured\"}}, \"ftlc_c23\": {{\"verdict\": \"unmeasured\"}}}}}}"
+             \"kill_gate\": {{\"ftlc_c11\": {{\"verdict\": \"unmeasured\"}}, \"ftlc_c23\": {{\"verdict\": \"unmeasured\"}}, \"ftlc_cpp23\": {{\"verdict\": \"unmeasured\"}}}}}}"
         );
         return Ok(());
     };
+    let clangxx_path = crate::g2::find_in_path("clang++");
     let gcc_path = crate::g2::find_in_path("gcc");
     let clang_bin = clang_path.to_string_lossy().into_owned();
     let clang_ver = run_cmd_first_line(&clang_bin, &["--version"]);
+    let clangxx_ver = clangxx_path
+        .as_deref()
+        .map(|p| run_cmd_first_line(&p.to_string_lossy(), &["--version"]))
+        .unwrap_or_else(|| "unmeasured".to_owned());
     let gcc_ver = gcc_path
         .as_deref()
         .map(|p| run_cmd_first_line(&p.to_string_lossy(), &["--version"]))
@@ -997,6 +1004,7 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
                 "-Werror".to_owned(),
                 "-ffp-contract=off".to_owned(),
             ],
+            use_cpp_ext: false,
             optional_ftlc: false,
         },
         LaneSpec {
@@ -1011,9 +1019,77 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
                 "-Werror".to_owned(),
                 "-ffp-contract=off".to_owned(),
             ],
+            use_cpp_ext: false,
+            optional_ftlc: false,
+        },
+        LaneSpec {
+            id: "clang_c23_o0",
+            bin: clang_bin.clone(),
+            args: vec![
+                "-std=c23".to_owned(),
+                "-O0".to_owned(),
+                "-Wall".to_owned(),
+                "-Wextra".to_owned(),
+                "-pedantic-errors".to_owned(),
+                "-Werror".to_owned(),
+                "-ffp-contract=off".to_owned(),
+            ],
+            use_cpp_ext: false,
+            optional_ftlc: false,
+        },
+        LaneSpec {
+            id: "clang_c23_o2",
+            bin: clang_bin.clone(),
+            args: vec![
+                "-std=c23".to_owned(),
+                "-O2".to_owned(),
+                "-Wall".to_owned(),
+                "-Wextra".to_owned(),
+                "-pedantic-errors".to_owned(),
+                "-Werror".to_owned(),
+                "-ffp-contract=off".to_owned(),
+            ],
+            use_cpp_ext: false,
             optional_ftlc: false,
         },
     ];
+    if let Some(ref cxp) = clangxx_path {
+        let cxb = cxp.to_string_lossy().into_owned();
+        lanes.push(LaneSpec {
+            id: "clangxx_cpp23_o0",
+            bin: cxb.clone(),
+            args: vec![
+                "-std=c++23".to_owned(),
+                "-fno-exceptions".to_owned(),
+                "-fno-rtti".to_owned(),
+                "-O0".to_owned(),
+                "-Wall".to_owned(),
+                "-Wextra".to_owned(),
+                "-pedantic-errors".to_owned(),
+                "-Werror".to_owned(),
+                "-ffp-contract=off".to_owned(),
+            ],
+            use_cpp_ext: true,
+            optional_ftlc: false,
+        });
+        lanes.push(LaneSpec {
+            id: "clangxx_cpp23_o2",
+            bin: cxb,
+            args: vec![
+                "-std=c++23".to_owned(),
+                "-fno-exceptions".to_owned(),
+                "-fno-rtti".to_owned(),
+                "-O2".to_owned(),
+                "-Wall".to_owned(),
+                "-Wextra".to_owned(),
+                "-pedantic-errors".to_owned(),
+                "-Werror".to_owned(),
+                "-ffp-contract=off".to_owned(),
+            ],
+            use_cpp_ext: true,
+            optional_ftlc: false,
+        });
+    }
     if let Some(ref gp) = gcc_path {
         lanes.push(LaneSpec {
             id: "gcc_c11_o2",
@@ -1027,6 +1103,7 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
                 "-Werror".to_owned(),
                 "-ffp-contract=off".to_owned(),
             ],
+            use_cpp_ext: false,
             optional_ftlc: false,
         });
     }
@@ -1036,12 +1113,21 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
             id: "ftlc_c11",
             bin: fb.clone(),
             args: vec!["-std=c11".to_owned()],
+            use_cpp_ext: false,
             optional_ftlc: true,
         });
         lanes.push(LaneSpec {
             id: "ftlc_c23",
-            bin: fb,
+            bin: fb.clone(),
             args: vec!["-std=c23".to_owned()],
+            use_cpp_ext: false,
+            optional_ftlc: true,
+        });
+        lanes.push(LaneSpec {
+            id: "ftlc_cpp23",
+            bin: fb,
+            args: vec!["-std=c++23".to_owned()],
+            use_cpp_ext: true,
             optional_ftlc: true,
         });
     }
@@ -1061,6 +1147,7 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
         id: "oracle",
         bin: clang_bin,
         args: oracle_args,
+        use_cpp_ext: false,
         optional_ftlc: false,
     };
 
@@ -1068,8 +1155,10 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
     let mut clang_o0_fixture_p50_ms: f64 = 0.0;
     let mut ftlc_c11_fixture_p50_ms: Option<f64> = None;
     let mut ftlc_c23_fixture_p50_ms: Option<f64> = None;
+    let mut ftlc_cpp23_fixture_p50_ms: Option<f64> = None;
     let mut ftlc_c11_all_ok = ftlc_path.is_some();
     let mut ftlc_c23_all_ok = ftlc_path.is_some();
+    let mut ftlc_cpp23_all_ok = ftlc_path.is_some();
 
     for (name, stem, src_path, driver_src, is_pkg) in &units {
         let unit_dir = tmp.path().join(name);
@@ -1077,8 +1166,14 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
         let abi_dir = unit_dir.join("abi");
         emit_unit(&srx_sn_bin, src_path, &out_dir, &abi_dir, *is_pkg)?;
         let unit_c = out_dir.join(format!("{stem}.c"));
+        let unit_cc = out_dir.join(format!("{stem}.cc"));
+        let unit_bytes =
+            fs::read(&unit_c).map_err(|e| format!("read '{}': {e}", unit_c.display()))?;
+        write_atomic_nofollow(&unit_cc, &unit_bytes)?;
         let driver_c = unit_dir.join("driver.c");
+        let driver_cc = unit_dir.join("driver.cc");
         write_atomic_nofollow(&driver_c, driver_src.as_bytes())?;
+        write_atomic_nofollow(&driver_cc, driver_src.as_bytes())?;
 
         let oracle_bin = unit_dir.join(format!("oracle_bin{}", std::env::consts::EXE_SUFFIX));
         let (_oc, _or, oracle_stdout) =
@@ -1090,11 +1185,16 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
         let mut lane_entries = Vec::new();
         for spec in &lanes {
             let bin = unit_dir.join(format!("{}{}", spec.id, std::env::consts::EXE_SUFFIX));
+            let (src_u, src_d) = if spec.use_cpp_ext {
+                (&unit_cc, &driver_cc)
+            } else {
+                (&unit_c, &driver_c)
+            };
             let outcome = measure_lane(
                 spec,
                 &abi_dir,
-                &unit_c,
-                &driver_c,
+                src_u,
+                src_d,
                 &bin,
                 &oracle_sha256,
                 cfg.warmup,
@@ -1107,6 +1207,7 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
                     }
                     "ftlc_c11" => ftlc_c11_fixture_p50_ms = outcome.total_p50_ms,
                     "ftlc_c23" => ftlc_c23_fixture_p50_ms = outcome.total_p50_ms,
+                    "ftlc_cpp23" => ftlc_cpp23_fixture_p50_ms = outcome.total_p50_ms,
                     _ => {}
                 }
             }
@@ -1116,11 +1217,20 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
             if spec.id == "ftlc_c23" && !outcome.checksum_ok {
                 ftlc_c23_all_ok = false;
             }
+            if spec.id == "ftlc_cpp23" && !outcome.checksum_ok {
+                ftlc_cpp23_all_ok = false;
+            }
             lane_entries.push(format!(
                 "      {}: {}",
                 json_str(spec.id),
                 format_lane_json(&outcome)
             ));
+        }
+        if clangxx_path.is_none() {
+            lane_entries
+                .push("      \"clangxx_cpp23_o0\": {\"status\": \"unmeasured\"}".to_owned());
+            lane_entries
+                .push("      \"clangxx_cpp23_o2\": {\"status\": \"unmeasured\"}".to_owned());
         }
         if gcc_path.is_none() {
             lane_entries.push("      \"gcc_c11_o2\": {\"status\": \"unmeasured\"}".to_owned());
@@ -1128,6 +1238,7 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
         if ftlc_path.is_none() {
             lane_entries.push("      \"ftlc_c11\": {\"status\": \"unmeasured\"}".to_owned());
             lane_entries.push("      \"ftlc_c23\": {\"status\": \"unmeasured\"}".to_owned());
+            lane_entries.push("      \"ftlc_cpp23\": {\"status\": \"unmeasured\"}".to_owned());
         }
 
         unit_reports.push(format!(
@@ -1149,6 +1260,11 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
         ftlc_c23_fixture_p50_ms,
         ftlc_c23_all_ok,
     );
+    let cpp23_verdict = evaluate_ftlc_kill_gate(
+        clang_o0_fixture_p50_ms,
+        ftlc_cpp23_fixture_p50_ms,
+        ftlc_cpp23_all_ok,
+    );
 
     let mut report = String::new();
     let _ = writeln!(report, "{{");
@@ -1169,6 +1285,11 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
         json_str(std::env::consts::ARCH)
     );
     let _ = writeln!(report, "    \"clang_version\": {},", json_str(&clang_ver));
+    let _ = writeln!(
+        report,
+        "    \"clangxx_version\": {},",
+        json_str(&clangxx_ver)
+    );
     let _ = writeln!(report, "    \"gcc_version\": {},", json_str(&gcc_ver));
     let _ = writeln!(report, "    \"ftlc_version\": {},", json_str(&ftlc_ver));
     let _ = writeln!(
@@ -1194,8 +1315,13 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
     );
     let _ = writeln!(
         report,
-        "    \"ftlc_c23\": {}",
+        "    \"ftlc_c23\": {},",
         format_verdict_json(&c23_verdict)
+    );
+    let _ = writeln!(
+        report,
+        "    \"ftlc_cpp23\": {}",
+        format_verdict_json(&cpp23_verdict)
     );
     let _ = writeln!(report, "  }}");
     let _ = write!(report, "}}");
