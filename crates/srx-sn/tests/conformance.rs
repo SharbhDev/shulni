@@ -9543,6 +9543,25 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "pub fn f() -> U32 ! {} { nonce }\n",
         "declare 'nonce' with 'let nonce = ...'",
     );
+    check_hint(
+        "bool_true_hint",
+        "pub fn f() -> Bool ! {} { Bool::True }\n",
+        "lowercase literals 'true' and 'false'",
+    );
+    check_hint(
+        "bool_false_hint",
+        "pub fn f() -> Bool ! {} { Bool::False }\n",
+        "lowercase literals 'true' and 'false'",
+    );
+    let crypto_card = srx_sn::guide::render_guide_card("crypto")?;
+    assert!(crypto_card.contains("! {PqcSign}"));
+    assert!(crypto_card.contains("! {Entropy}"));
+    let base_card = srx_sn::guide::render_guide_card("base")?;
+    assert!(base_card.contains("requires idx < 4 else 0"));
+    assert!(base_card.contains("LeaseError::StaleGeneration"));
+    let slice_card = srx_sn::guide::render_guide_card("slice")?;
+    assert!(slice_card.contains("trap_add_u64"));
+    assert!(slice_card.contains("SRX_ABI_VERSION"));
     Ok(())
 }
 

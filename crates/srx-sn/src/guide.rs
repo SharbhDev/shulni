@@ -860,11 +860,17 @@ crate: sn-base
 summary: \"Zero-Alloc core package (stdlib/sn-base, sn.lock, SRX_ABI_VERSION=1).\"
 apis: [math, slice, lease, crypto, inline_buf, inline_str]
 types: [InlineBuf<T, N>, InlineStr<N>, CapacityError]
-invariants: \"No heap allocation, no exceptions, no hidden GC; Secret<T> banned inline (SN-MEM-04).\"
+invariants: \"No heap allocation, no exceptions, no hidden GC; Secret<T> banned inline (SN-MEM-04). Place requires/ensures after ! {} before { body }; index [U8; N] directly or import arena_read_byte; return Err(LeaseError::StaleGeneration) from pure ! {} helpers.\"
 example: |
   use sn_base::math::TrapKind
   use sn_base::math::trap_add_u64
   pub fn demo() -> Result<U64, TrapKind> ! {} { trap_add_u64(40, 2) }
+  pub fn get_byte(buf: [U8; 4], idx: U32) -> U8 ! {}
+    requires idx < 4 else 0
+    ensures result <= 255
+  {
+    buf[idx]
+  }
 "
             .to_owned()
         }
@@ -876,11 +882,12 @@ crate: sn-base
 summary: \"Bounded bump-arena slices (FrameArena256, ArenaSlice 16 B, SliceError).\"
 apis: [\"arena_new(U32)->FrameArena256\", \"arena_alloc_zeroed(&mut FrameArena256, U32)->Result<ArenaSlice,SliceError>\", \"arena_validate_slice(&FrameArena256, ArenaSlice)->Result<U32,SliceError>\", \"arena_write_byte(&mut FrameArena256, ArenaSlice, U32, U8)->Result<U32,SliceError>\", \"arena_read_byte(&FrameArena256, ArenaSlice, U32)->Result<U8,SliceError>\", \"arena_remaining(&FrameArena256)->U32\", \"arena_reset(&mut FrameArena256)->Unit\"]
 variants: \"SliceError(OutOfMemory|WrongArena|OutOfBounds|SizeOverflow)\"
-invariants: \"Bounds-checked; create ArenaSlice via arena_alloc_zeroed (never ArenaSlice::new) and import any enum/type you name.\"
+invariants: \"Bounds-checked; create ArenaSlice via arena_alloc_zeroed (never ArenaSlice::new); import FrameArena256/SliceError when named; use sn_base::math::trap_add_u64 for overflow checks and sn_base::math::SRX_ABI_VERSION for ABI checks.\"
 example: |
+  use sn_base::slice::FrameArena256
   use sn_base::slice::arena_new
   use sn_base::slice::arena_reset
-  pub fn demo() -> U32 ! {} { let a = arena_new(1); arena_reset(&mut a); 0 }
+  pub fn demo() -> U32 ! {} { let a: FrameArena256 = arena_new(1); arena_reset(&mut a); 0 }
 "
             .to_owned()
         }
@@ -922,7 +929,7 @@ schema_version: 1
 topic: crypto
 crate: sn-base
 summary: \"PQC suite metadata and SN-INV-01 affine Secret<T> guard rails (Secret<T> and ct_eq are builtins; never import them).\"
-invariants: \"@allow_secret applies ONLY to bodyless extern fn declarations; NEVER add { body } to extern fn.\"
+invariants: \"@allow_secret applies ONLY to bodyless extern fn declarations; wrap PqcKem, PqcSign, and Entropy via bodyless extern fn (not PqcSign::* or Entropy::*).\"
 ",
             );
             for line in CRYPTO_INDEX_LINES {
@@ -934,6 +941,8 @@ invariants: \"@allow_secret applies ONLY to bodyless extern fn declarations; NEV
 example: |
   @allow_secret
   extern fn kem_op(h: Secret<Bytes>) -> U64 ! {PqcKem}
+  extern fn sig_verify(msg: U64, sig: U64) -> Bool ! {PqcSign}
+  extern fn rand_u64() -> U64 ! {Entropy}
 
   pub fn eq(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool ! {} { ct_eq(a, b) }
 ",
@@ -1322,6 +1331,10 @@ pub fn suggest_unknown_ident_hint(name: &str) -> Option<String> {
         ),
         "for" | "while" => Some(
             "Hint: 'for'/'while' are statements, not expressions; write 'for i in 0..n { ... }' as a statement inside '{ ... }'."
+                .to_owned(),
+        ),
+        "Bool::True" | "Bool::False" => Some(
+            "Hint: Shulni booleans are lowercase literals 'true' and 'false', not 'Bool::True'/'Bool::False'."
                 .to_owned(),
         ),
         _ => {
