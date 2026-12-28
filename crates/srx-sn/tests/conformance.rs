@@ -9229,16 +9229,20 @@ fn g2_llama_gbnf_export_validates_and_matches_cli() -> Result<(), String> {
     assert!(gbnf.contains("stmt-sep ::="));
     assert!(gbnf.contains("fn-attrs ::="));
     assert!(gbnf.contains(
-        "extern-attrs ::= (\"@allow_secret\" ws)? (\"@trusted_extern\" ws (\"@no_trap\" ws)?)?"
+        "extern-attrs ::= (\"@allow_secret\" ws)? (\"@trusted_extern\" ws)? (\"@no_trap\" ws)?"
     ));
+    assert!(
+        gbnf.contains("use-def ::= vis? \"use\" ws1 mod-path (ws1 \"as\" ws1 ident)? stmt-sep")
+    );
+    assert!(gbnf.contains(
+        "const-def ::= vis? \"const\" ws1 ident ws \":\" ws type-expr ws \"=\" ws expr stmt-sep"
+    ));
+    assert!(gbnf.contains("extern-fn-def ::= extern-attrs \"extern\" ws1 \"fn\" ws1 ident ws \"(\" ws param-list? ws \")\" (ws \"->\" ws type-expr)? (ws effect-clause)? stmt-sep"));
     assert!(gbnf.contains("mod-path ::= use-item \"::\" use-item"));
     assert!(gbnf.contains("expr-path ::= val-ident"));
     assert!(gbnf.contains("type-ident ::= [A-Z] [A-Za-z0-9_]{0,47}"));
     assert!(gbnf.contains("ident ::= [A-Za-z_] [A-Za-z0-9_]{0,47}"));
-    assert!(gbnf.contains("\"n\" [a-z0-9_] [A-Za-z0-9_]{0,40}"));
-    assert!(gbnf.contains("\"q\" (\"u\" (\"i\" (\"r\" (\"e\" ([A-Za-rt-z0-9_]"));
-    assert!(gbnf.contains("\"e\" (\"n\" (\"s\" (\"u\" (\"r\" (\"e\" ([A-Za-rt-z0-9_]"));
-    assert!(gbnf.contains("\"u\" (\"n\" (\"i\" (\"m\" (\"p\" (\"l\" ([A-Za-df-z0-9_]"));
+    assert!(!gbnf.contains("\"n\" [a-z0-9_] [A-Za-z0-9_]{0,40}"));
     assert!(gbnf.contains("type-path ::= type-ident"));
     assert!(gbnf.contains(
         "method-suffix ::= \".\" (\"index\" | \"generation\" | \"is_valid\") ws \"(\" ws \")\""
@@ -9341,7 +9345,7 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
     check_hint(
         "sn_mem_02",
         "pub fn f(x: &U32) -> U32 ! {Io} { x }\n",
-        "remove yielding effects (use '! {}')",
+        "keep borrow helpers pure ('! {}') if no IO/Task/Timer occurs",
     );
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

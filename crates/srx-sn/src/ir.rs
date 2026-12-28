@@ -2441,7 +2441,7 @@ pub fn lower_and_check_with_config(
                 f.span,
                 &f.name,
                 format!(
-                    "Yielding function '{}' cannot accept borrow parameters '&T'/'&mut T' across Yield (SN-MEM-02, G12). Hint: remove yielding effects (use '! {{}}') if no IO/Task/Timer occurs, or replace '&T'/'&mut T' params with values or Handle<T>.",
+                    "Yielding function '{}' cannot accept borrow parameters '&T'/'&mut T' across Yield (SN-MEM-02, G12). Hint: keep borrow helpers pure ('! {{}}') if no IO/Task/Timer occurs, or replace '&T'/'&mut T' params with values / Handle<T>.",
                     f.name
                 ),
                 FixKind::Mechanical,

@@ -298,21 +298,21 @@ stmt-sep ::= hws (";" ws | "\n" ws)
 
 item ::= (use-def | const-def | struct-def | enum-def | interface-def | impl-def | extern-fn-def | fn-def) ws
 fn-attrs ::= ("@crypto_leaf" ws ("@no_trap" ws)? | "@no_trap" ws ("@crypto_leaf" ws)?)?
-extern-attrs ::= ("@allow_secret" ws)? ("@trusted_extern" ws ("@no_trap" ws)?)?
+extern-attrs ::= ("@allow_secret" ws)? ("@trusted_extern" ws)? ("@no_trap" ws)?
 vis ::= "pub" ws1
 
-use-def ::= vis? "use" ws1 mod-path (ws1 "as" ws1 ident)? ws ";"?
+use-def ::= vis? "use" ws1 mod-path (ws1 "as" ws1 ident)? stmt-sep
 mod-path ::= use-item "::" use-item ("::" use-item)? ("::" use-item)? ("::" use-item)?
 use-item ::= "U" ("n" ("i" ([A-Za-su-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-hj-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-mo-z0-9_] [A-Za-z0-9_]{0,40} | "") | "H" ("a" ("n" ("d" ("l" ([A-Za-df-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-km-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-ce-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-mo-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Zb-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-GI-TV-Za-z_] [A-Za-z0-9_]{0,47}
 path-ident ::= ident ("::" ident)*
-val-ident ::= "U" ("n" ("i" ([A-Za-su-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-hj-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-mo-z0-9_] [A-Za-z0-9_]{0,40} | "") | "l" ("e" ("t" ("m" ("u" ([A-Za-su-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-ln-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-su-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-df-z0-9_] [A-Za-z0-9_]{0,40} | "") | "r" ("e" ("t" ("u" ("r" ("n" [a-z0-9_] [A-Za-z0-9_]{0,40} | [A-Za-mo-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-qs-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]{0,40} | "") | "q" ("u" ("i" ("r" ("e" ([A-Za-rt-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-df-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-qs-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-hj-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-pr-su-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-df-z0-9_] [A-Za-z0-9_]{0,40} | "") | "e" ("n" ("s" ("u" ("r" ("e" ([A-Za-rt-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-df-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-qs-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-rt-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-mo-z0-9_] [A-Za-z0-9_]{0,40} | "") | "u" ("n" ("i" ("m" ("p" ("l" ([A-Za-df-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-km-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-oq-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-ln-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-hj-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-mo-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-TV-Za-df-km-qs-tv-z_] [A-Za-z0-9_]{0,47}
+val-ident ::= "U" ("n" ("i" ([A-Za-su-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-hj-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-mo-z0-9_] [A-Za-z0-9_]{0,40} | "") | "l" ("e" ("t" ("m" ("u" ([A-Za-su-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-ln-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-su-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-Za-df-z0-9_] [A-Za-z0-9_]{0,40} | "") | [A-TV-Za-km-z_] [A-Za-z0-9_]{0,47}
 val-path ::= val-ident ("::" ident)? ("::" ident)? ("::" ident)? ("::" ident)?
 expr-path ::= val-ident ("::" ("<" ws type-list ws ">" | ident))? ("::" ("<" ws type-list ws ">" | ident))? ("::" ("<" ws type-list ws ">" | ident))?
 
 type-params ::= "<" ws type-param (ws "," ws type-param)* (ws ",")? ws ">"
 type-param ::= ("const" hws1)? type-ident (hws ":" hws type-path)?
 
-const-def ::= vis? "const" ws1 ident ws ":" ws type-expr ws "=" ws expr ws ";"?
+const-def ::= vis? "const" ws1 ident ws ":" ws type-expr ws "=" ws expr stmt-sep
 
 struct-def ::= vis? "struct" hws1 type-ident hws type-params? ws "{" ws field-list? ws "}"
 field-list ::= field (ws "," ws field)* (ws ",")?
@@ -326,7 +326,7 @@ interface-def ::= vis? "interface" hws1 type-ident ws "{" ws (interface-method w
 interface-method ::= "fn" ws1 ident ws "(" ws param-list? ws ")" (ws "->" ws type-expr)? (ws effect-clause)? ws ";"?
 impl-def ::= "impl" hws1 type-path hws1 "for" hws1 type-expr ws "{" ws (fn-def ws)* ws "}"
 
-extern-fn-def ::= extern-attrs "extern" ws1 "fn" ws1 ident ws "(" ws param-list? ws ")" (ws "->" ws type-expr)? (ws effect-clause)? ws ";"?
+extern-fn-def ::= extern-attrs "extern" ws1 "fn" ws1 ident ws "(" ws param-list? ws ")" (ws "->" ws type-expr)? (ws effect-clause)? stmt-sep
 fn-def ::= fn-attrs vis? "fn" ws1 ident ws type-params? ws "(" ws param-list? ws ")" (ws "->" ws type-expr)? ws effect-clause (ws contract)* ws block
 
 param-list ::= param (ws "," ws param)* (ws ",")?
