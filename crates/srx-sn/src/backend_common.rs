@@ -171,6 +171,9 @@ pub(crate) fn unify_expr_tys(a: IrTy, b: IrTy) -> IrTy {
     a
 }
 
+pub(crate) const MAX_SOURCE_MAP_YAML_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_SOURCE_MAP_ENTRIES: usize = 65_536;
+
 pub(crate) const fn is_bidi_or_invisible(ch: char) -> bool {
     matches!(
         ch,
@@ -183,6 +186,158 @@ pub(crate) const fn is_bidi_or_invisible(ch: char) -> bool {
             | '\u{FEFF}'
             | '\u{E0000}'..='\u{E007F}'
     )
+}
+
+pub(crate) fn sanitize_trap_field(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    while let Some(&c) = chars.peek() {
+                        if ('\x20'..='\x3f').contains(&c) {
+                            let _ = chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    if let Some(&c) = chars.peek()
+                        && ('\x40'..='\x7e').contains(&c)
+                    {
+                        let _ = chars.next();
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if ch.is_control() || is_bidi_or_invisible(ch) {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn parse_yaml_hex4(bytes: &[u8], pos: &mut usize) -> Result<u16, String> {
+    let end = pos
+        .checked_add(4)
+        .filter(|&e| e <= bytes.len())
+        .ok_or_else(|| "Truncated \\u escape in YAML scalar.".to_owned())?;
+    let slice = &bytes[*pos..end];
+    let hex_str = std::str::from_utf8(slice)
+        .map_err(|_| "Invalid UTF-8 in \\u escape in YAML scalar.".to_owned())?;
+    let val = u16::from_str_radix(hex_str, 16)
+        .map_err(|e| format!("Invalid \\u escape '\\u{hex_str}' in YAML scalar: {e}"))?;
+    *pos = end;
+    Ok(val)
+}
+
+pub(crate) fn unquote_yaml_scalar(raw: &str) -> Result<String, String> {
+    let t = raw.trim();
+    if !t.starts_with('"') {
+        if t.bytes().any(|b| b < 0x20 || b == 0x7F) {
+            return Err(format!("Unescaped control byte in YAML scalar '{t}'."));
+        }
+        return Ok(t.to_owned());
+    }
+    let bytes = t.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut pos = 1usize;
+    let mut closed = false;
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        pos += 1;
+        match b {
+            b'"' => {
+                closed = true;
+                break;
+            }
+            b'\\' => {
+                if pos >= bytes.len() {
+                    return Err(format!("Truncated escape in YAML scalar '{t}'."));
+                }
+                let esc = bytes[pos];
+                pos += 1;
+                match esc {
+                    b'"' => out.push(b'"'),
+                    b'\\' => out.push(b'\\'),
+                    b'/' => out.push(b'/'),
+                    b'b' => out.push(0x08),
+                    b'f' => out.push(0x0C),
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    b'u' => {
+                        let unit = parse_yaml_hex4(bytes, &mut pos)?;
+                        let ch = if (0xD800..=0xDBFF).contains(&unit) {
+                            if bytes.get(pos) != Some(&b'\\') || bytes.get(pos + 1) != Some(&b'u') {
+                                return Err(
+                                    "Expected low surrogate \\u escape in YAML scalar.".to_owned()
+                                );
+                            }
+                            pos += 2;
+                            let lo = parse_yaml_hex4(bytes, &mut pos)?;
+                            if !(0xDC00..=0xDFFF).contains(&lo) {
+                                return Err(format!(
+                                    "Invalid low surrogate '\\u{lo:04x}' in YAML scalar."
+                                ));
+                            }
+                            char::decode_utf16([unit, lo])
+                                .next()
+                                .ok_or_else(|| "Missing decoded UTF-16 scalar.".to_owned())?
+                                .map_err(|_| "Invalid UTF-16 surrogate pair.".to_owned())?
+                        } else if (0xDC00..=0xDFFF).contains(&unit) {
+                            return Err(format!(
+                                "Unexpected lone low surrogate '\\u{unit:04x}' in YAML scalar."
+                            ));
+                        } else {
+                            char::from_u32(u32::from(unit)).ok_or_else(|| {
+                                format!("Invalid Unicode scalar '\\u{unit:04x}' in YAML scalar.")
+                            })?
+                        };
+                        let mut buf = [0u8; 4];
+                        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                    }
+                    _ => {
+                        return Err(format!(
+                            "Unknown escape '\\{}' in YAML scalar.",
+                            esc as char
+                        ));
+                    }
+                }
+            }
+            0x00..=0x1F => {
+                return Err(format!("Unescaped control byte in YAML scalar '{t}'."));
+            }
+            _ => out.push(b),
+        }
+    }
+    if !closed {
+        return Err(format!("Unterminated quoted YAML scalar '{t}'."));
+    }
+    let trailing = t[pos..].trim_start();
+    if !trailing.is_empty() && !trailing.starts_with('#') {
+        return Err(format!("Unexpected trailing content in YAML scalar '{t}'."));
+    }
+    String::from_utf8(out).map_err(|e| format!("Invalid UTF-8 in YAML scalar: {e}"))
 }
 
 pub(crate) fn validate_artifact_stem(kind: &str, crate_name: &str) -> Result<(), String> {
@@ -509,5 +664,44 @@ mod tests {
         assert_eq!(unify_expr_tys(IrTy::U32, IrTy::I32), IrTy::I64);
         assert_eq!(unify_expr_tys(IrTy::I16, IrTy::U8), IrTy::I64);
         assert_eq!(unify_expr_tys(IrTy::U32, IrTy::U16), IrTy::U32);
+    }
+
+    #[test]
+    fn sanitize_trap_field_strips_ansi_sequences_controls_and_bidi() {
+        let raw = "a\x1b[31m\x1b[1;32mb\x1b]0;title\x07c\x1bPignored\x1b\\d\x1bXsos\x1b\\e\x1b^pm\x07f\x1b_apc\x1b\\g\x1b=h\n\r\t\u{00AD}\u{034F}\u{202E}\u{E0001}i";
+        assert_eq!(sanitize_trap_field(raw), "abcdefghi");
+    }
+
+    #[test]
+    fn unquote_yaml_scalar_round_trips_escapes_and_rejects_invalid_inputs() -> Result<(), String> {
+        assert_eq!(unquote_yaml_scalar("plain_val")?, "plain_val");
+        assert_eq!(
+            unquote_yaml_scalar(r#""a\"b\\c\nd\te\u0041\udb40\udc01""#)?,
+            "a\"b\\c\nd\teA\u{E0001}"
+        );
+        assert_eq!(unquote_yaml_scalar(r#""ok" # inline comment"#)?, "ok");
+        assert_eq!(unquote_yaml_scalar(r#""\/""#)?, "/");
+        assert_eq!(unquote_yaml_scalar(r#""\b\f\r""#)?, "\u{0008}\u{000C}\r");
+
+        for bad in [
+            "\"unterminated",
+            "\"bad\\q\"",
+            "\"ctrl\nchar\"",
+            "plain\x7fctrl",
+            "plain\nctrl",
+            "\"ok\" trailing",
+            "\"\\uD800\"",
+            "\"\\uDC00\"",
+            "\"\\uD800\\u0041\"",
+            "\"\\u12\"",
+            "\"\\uZZZZ\"",
+            "\"\\\"",
+        ] {
+            assert!(
+                unquote_yaml_scalar(bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+        Ok(())
     }
 }

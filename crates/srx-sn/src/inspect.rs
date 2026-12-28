@@ -107,18 +107,6 @@ pub struct RepairItem {
     pub edits: Vec<TextEdit>,
 }
 
-fn is_invisible_or_bidi(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{061C}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{2069}'
-            | '\u{FEFF}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
-}
-
 /// Escapes a string for JSON output, including C0, DEL, C1, BiDi, line separators, and Unicode Tag characters.
 pub fn json_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -132,15 +120,10 @@ pub fn json_escape(input: &str) -> String {
             c if (c as u32) < 0x20 || c == '\u{007F}' || ('\u{0080}'..='\u{009F}').contains(&c) => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
-            c if is_invisible_or_bidi(c) => {
-                let code = c as u32;
-                if code <= 0xFFFF {
-                    let _ = write!(out, "\\u{code:04x}");
-                } else {
-                    let adj = code - 0x1_0000;
-                    let hi = 0xD800 + (adj >> 10);
-                    let lo = 0xDC00 + (adj & 0x3FF);
-                    let _ = write!(out, "\\u{hi:04x}\\u{lo:04x}");
+            c if crate::backend_common::is_bidi_or_invisible(c) => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    let _ = write!(out, "\\u{unit:04x}");
                 }
             }
             c => out.push(c),
@@ -154,7 +137,21 @@ fn json_scrub_escape(input: &str) -> String {
 }
 
 pub fn scrub_secret_text(raw: &str) -> String {
-    c11::redact_secret_spans(raw)
+    let direct = c11::redact_secret_spans(raw);
+    if direct
+        .chars()
+        .any(crate::backend_common::is_bidi_or_invisible)
+    {
+        let stripped: String = direct
+            .chars()
+            .filter(|&c| !crate::backend_common::is_bidi_or_invisible(c))
+            .collect();
+        let redacted_stripped = c11::redact_secret_spans(&stripped);
+        if redacted_stripped != stripped {
+            return redacted_stripped;
+        }
+    }
+    direct
 }
 
 fn write_str_array(out: &mut String, items: &[String]) {
@@ -483,6 +480,10 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
+fn is_ident_start_byte(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
+}
+
 fn byte_to_line_col(src: &str, byte_offset: usize) -> (usize, usize) {
     let mut line = 1usize;
     let mut col = 1usize;
@@ -520,7 +521,8 @@ pub fn build_preparse_mechanical_repairs(src: &str) -> Vec<RepairItem> {
             i += 1;
             while i < len {
                 if bytes[i] == b'\\' {
-                    i = (i + 2).min(len);
+                    let next_len = src[i + 1..].chars().next().map_or(0, char::len_utf8);
+                    i += 1 + next_len;
                     continue;
                 }
                 if bytes[i] == b'"' {
@@ -549,7 +551,7 @@ pub fn build_preparse_mechanical_repairs(src: &str) -> Vec<RepairItem> {
                         while k < len && matches!(bytes[k], b' ' | b'\t') {
                             k += 1;
                         }
-                        if k < len && is_ident_byte(bytes[k]) {
+                        if k < len && is_ident_start_byte(bytes[k]) {
                             let (line, col) = byte_to_line_col(src, i);
                             repairs.push(RepairItem {
                                 code: crate::catalog::DIAG_MECH_LET_MUT.to_owned(),
@@ -699,7 +701,10 @@ pub fn build_fix_plan(file: &str, src: &str) -> Vec<RepairItem> {
             .skip_while(|b| matches!(b, b' ' | b'\t'))
             .copied()
             .collect::<Vec<_>>();
-        if !matches!(trimmed_prefix.as_slice(), b"use " | b"use\t") {
+        let Some(after_use) = trimmed_prefix.strip_prefix(b"use") else {
+            continue;
+        };
+        if after_use.is_empty() || !after_use.iter().all(|b| matches!(b, b' ' | b'\t')) {
             continue;
         }
         let path_end = u.span.start_byte + expected_path.len();
@@ -712,7 +717,11 @@ pub fn build_fix_plan(file: &str, src: &str) -> Vec<RepairItem> {
         while line_end < bytes.len() && bytes[line_end] != b'\n' {
             let b = bytes[line_end];
             if b == b'\r' {
-                line_end += 1;
+                if bytes.get(line_end + 1) == Some(&b'\n') || line_end + 1 == bytes.len() {
+                    line_end += 1;
+                    break;
+                }
+                trailing_ok = false;
                 break;
             }
             if !matches!(b, b' ' | b'\t' | b';') {
@@ -900,13 +909,13 @@ pub fn render_fix_plan_json(file: &str, items: &[RepairItem]) -> String {
         let _ = write!(
             out,
             "{{\"code\":\"{}\",\"line\":{},\"col\":{},\"fn\":\"{}\",\"handle\":\"{}\",\"fix_kind\":\"{}\",\"action\":\"{}\",\"auto_fixable\":{auto_fixable},\"requires_human_approval\":{requires_human_approval},\"msg\":\"{}\",\"edits\":[",
-            json_escape(&item.code),
+            json_scrub_escape(&item.code),
             item.line,
             item.col,
             json_scrub_escape(&item.fn_name),
-            json_escape(&item.handle),
+            json_scrub_escape(&item.handle),
             item.fix_kind.as_str(),
-            json_escape(&item.action),
+            json_scrub_escape(&item.action),
             json_escape(&safe_msg)
         );
         for (eidx, edit) in item.edits.iter().enumerate() {
@@ -920,7 +929,7 @@ pub fn render_fix_plan_json(file: &str, items: &[RepairItem]) -> String {
                 edit.start_byte,
                 edit.end_byte,
                 json_escape(&safe_rep),
-                json_escape(edit.applicability)
+                json_scrub_escape(edit.applicability)
             );
         }
         out.push_str("]}");
@@ -1122,5 +1131,76 @@ pub fn ok() -> U32 ! {} {
         assert!(fixed.contains("use sn_base::math::trap_add_u64"));
         assert!(fixed.contains("pub fn ok() -> U32 ! {} {"));
         Ok(())
+    }
+
+    #[test]
+    fn json_escape_covers_soft_hyphen_cgj_and_utf16_surrogates() {
+        let escaped = json_escape("x\u{00AD}\u{034F}\u{E0001}y");
+        assert_eq!(escaped, "x\\u00ad\\u034f\\udb40\\udc01y");
+    }
+
+    #[test]
+    fn scrub_secret_text_redacts_invisible_obfuscated_secrets() {
+        let ghp = scrub_secret_text("tok=ghp_\u{200B}1234567890abcdef");
+        assert_eq!(ghp, "tok=[REDACTED:K-INV-12]");
+        let pqc = scrub_secret_text("SRX-PQC-\u{FEFF}SK1:canary123456");
+        assert_eq!(pqc, "[REDACTED:K-INV-12]");
+        assert_eq!(scrub_secret_text("plain\u{200B}note"), "plain\u{200B}note");
+        assert_eq!(scrub_secret_text("plain text"), "plain text");
+        let mixed = scrub_secret_text("a=ghp_123 b=sk_\u{200B}live_456");
+        assert_eq!(mixed, "a=[REDACTED:K-INV-12] b=[REDACTED:K-INV-12]");
+    }
+
+    #[test]
+    fn render_fix_plan_json_scrubs_code_handle_action_and_applicability() {
+        let items = vec![RepairItem {
+            code: "ghp_secretcode01".to_owned(),
+            line: 1,
+            col: 1,
+            fn_name: String::new(),
+            handle: "sk_live_handle01".to_owned(),
+            fix_kind: FixKind::Mechanical,
+            action: "rk_live_action01".to_owned(),
+            message: "msg".to_owned(),
+            edits: vec![TextEdit {
+                start_byte: 0,
+                end_byte: 1,
+                replacement: "x".to_owned(),
+                applicability: "machine_applicable",
+            }],
+        }];
+        let json = render_fix_plan_json("a.sn", &items);
+        assert!(!json.contains("ghp_secretcode01"));
+        assert!(!json.contains("sk_live_handle01"));
+        assert!(!json.contains("rk_live_action01"));
+        assert!(json.matches("[REDACTED:K-INV-12]").count() >= 3);
+    }
+
+    #[test]
+    fn preparse_mechanical_repairs_ignore_numeric_and_handle_utf8_escape() {
+        let src = "let mut 123\nlet s: Str = \"\\\u{00E9} let mut x\"\nlet mut y: U64 = 1\n";
+        let repairs = build_preparse_mechanical_repairs(src);
+        assert_eq!(repairs.len(), 1);
+        assert_eq!(repairs[0].line, 3);
+        assert_eq!(repairs[0].code, crate::catalog::DIAG_MECH_LET_MUT);
+    }
+
+    #[test]
+    fn fix_plan_keeps_builtin_use_with_lone_cr_and_strips_extra_spaces() {
+        let lone_cr = "use sn_base::Handle\rpub fn keep() -> U32 ! {} { 0 }\n";
+        let plan_cr = build_fix_plan("cr.sn", lone_cr);
+        assert!(
+            !plan_cr
+                .iter()
+                .any(|r| r.code == crate::catalog::DIAG_MECH_BUILTIN_USE)
+        );
+
+        let spaced = "use  sn_base::Handle\npub fn keep() -> U32 ! {} { 0 }\n";
+        let plan_sp = build_fix_plan("sp.sn", spaced);
+        assert!(
+            plan_sp
+                .iter()
+                .any(|r| r.code == crate::catalog::DIAG_MECH_BUILTIN_USE)
+        );
     }
 }

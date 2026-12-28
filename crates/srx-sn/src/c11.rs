@@ -816,8 +816,16 @@ pub fn emit_c11_with_options(
         options.target_profile.canonical_name()
     );
     let _ = writeln!(map, "trap_sink: \"{}\"", options.trap_sink.canonical_name());
-    let _ = writeln!(map, "file: \"{}\"", module.module_path);
-    let _ = writeln!(map, "source_hash: \"{}\"", module.source_hash);
+    let _ = writeln!(
+        map,
+        "file: \"{}\"",
+        crate::inspect::json_escape(&module.module_path)
+    );
+    let _ = writeln!(
+        map,
+        "source_hash: \"{}\"",
+        crate::inspect::json_escape(&module.source_hash)
+    );
     let _ = writeln!(map, "entries:");
     #[cfg(feature = "dwarf")]
     let mut dwarf_fns = Vec::new();
@@ -839,24 +847,27 @@ pub fn emit_c11_with_options(
                 body_hash: f.body_hash.clone(),
             });
         }
-        let _ = writeln!(map, "  - fn_path: \"{}\"", f.name);
-        let _ = writeln!(map, "    c_symbol: \"{c_symbol}\"");
+        let esc_fn_name = crate::inspect::json_escape(&f.name);
+        let esc_c_symbol = crate::inspect::json_escape(&c_symbol);
+        let esc_body_hash = crate::inspect::json_escape(&f.body_hash);
+        let _ = writeln!(map, "  - fn_path: \"{esc_fn_name}\"");
+        let _ = writeln!(map, "    c_symbol: \"{esc_c_symbol}\"");
         let _ = writeln!(map, "    line: {}", f.span.line);
         let _ = writeln!(map, "    col: {}", f.span.col);
         let _ = writeln!(map, "    c_start_line: {c_start_line}");
         let _ = writeln!(map, "    c_end_line: {c_end_line}");
-        let _ = writeln!(map, "    body_hash: \"{}\"", f.body_hash);
+        let _ = writeln!(map, "    body_hash: \"{esc_body_hash}\"");
         let _ = writeln!(map, "    frame_bytes: {}", f.frame_layout.frame_bytes);
         for (sn_line, sn_col, c_rel_start, c_rel_end) in span.contract_c_spans {
             let cs = prefix_lines.saturating_add(c_rel_start);
             let ce = prefix_lines.saturating_add(c_rel_end);
-            let _ = writeln!(map, "  - fn_path: \"{}\"", f.name);
-            let _ = writeln!(map, "    c_symbol: \"{c_symbol}\"");
+            let _ = writeln!(map, "  - fn_path: \"{esc_fn_name}\"");
+            let _ = writeln!(map, "    c_symbol: \"{esc_c_symbol}\"");
             let _ = writeln!(map, "    line: {sn_line}");
             let _ = writeln!(map, "    col: {sn_col}");
             let _ = writeln!(map, "    c_start_line: {cs}");
             let _ = writeln!(map, "    c_end_line: {ce}");
-            let _ = writeln!(map, "    body_hash: \"{}\"", f.body_hash);
+            let _ = writeln!(map, "    body_hash: \"{esc_body_hash}\"");
             let _ = writeln!(map, "    frame_bytes: {}", f.frame_layout.frame_bytes);
         }
         all_trap_sites.extend(span.trap_sites);
@@ -877,11 +888,23 @@ pub fn emit_c11_with_options(
         } else {
             let _ = writeln!(map, "    fault_kind: {}", ts.fault_kind);
         }
-        let _ = writeln!(map, "    file: \"{}\"", ts.file);
+        let _ = writeln!(
+            map,
+            "    file: \"{}\"",
+            crate::inspect::json_escape(&ts.file)
+        );
         let _ = writeln!(map, "    line: {}", ts.line);
         let _ = writeln!(map, "    col: {}", ts.col);
-        let _ = writeln!(map, "    fn_name: \"{}\"", ts.fn_name);
-        let _ = writeln!(map, "    body_hash: \"{}\"", ts.body_hash);
+        let _ = writeln!(
+            map,
+            "    fn_name: \"{}\"",
+            crate::inspect::json_escape(&ts.fn_name)
+        );
+        let _ = writeln!(
+            map,
+            "    body_hash: \"{}\"",
+            crate::inspect::json_escape(&ts.body_hash)
+        );
     }
 
     #[cfg(feature = "dwarf")]
@@ -4620,6 +4643,22 @@ pub fn scrub_source_map_for_diagnostics(text: &str) -> Result<(), String> {
             ));
         }
     }
+    if text
+        .chars()
+        .any(crate::backend_common::is_bidi_or_invisible)
+    {
+        let stripped: String = text
+            .chars()
+            .filter(|&c| !crate::backend_common::is_bidi_or_invisible(c))
+            .collect();
+        for prefix in SECRET_DIAGNOSTIC_PREFIXES {
+            if stripped.contains(prefix) {
+                return Err(format!(
+                    "K-INV-12 scrub rejected diagnostic containing secret prefix '{prefix}'."
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -4689,17 +4728,14 @@ pub fn redact_secret_spans(raw: &str) -> String {
     out
 }
 
-fn unquote_yaml_val(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        inner.to_owned()
-    } else {
-        trimmed.to_owned()
-    }
-}
-
 /// Parses an emitted `.map.yaml` source map into structured entries (`G7`).
 pub fn parse_source_map_yaml(yaml: &str) -> Result<Vec<SourceMapEntry>, String> {
+    if yaml.len() > crate::backend_common::MAX_SOURCE_MAP_YAML_BYTES {
+        return Err(format!(
+            "Source map YAML exceeds maximum size ({} bytes).",
+            crate::backend_common::MAX_SOURCE_MAP_YAML_BYTES
+        ));
+    }
     let mut file = String::new();
     let mut entries = Vec::new();
     let mut current: Option<SourceMapEntry> = None;
@@ -4715,18 +4751,30 @@ pub fn parse_source_map_yaml(yaml: &str) -> Result<Vec<SourceMapEntry>, String> 
         if let Some(rest) = trimmed.strip_prefix("file:")
             && current.is_none()
         {
-            file = unquote_yaml_val(rest);
+            file = crate::backend_common::unquote_yaml_scalar(rest)?;
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("- fn_path:") {
             if let Some(prev) = current.take() {
+                if prev.c_end_line != 0 && prev.c_start_line > prev.c_end_line {
+                    return Err(format!(
+                        "Source map entry '{}' has inverted line range {}..{}.",
+                        prev.fn_path, prev.c_start_line, prev.c_end_line
+                    ));
+                }
+                if entries.len() >= crate::backend_common::MAX_SOURCE_MAP_ENTRIES {
+                    return Err(format!(
+                        "Source map YAML exceeds maximum entry count ({}).",
+                        crate::backend_common::MAX_SOURCE_MAP_ENTRIES
+                    ));
+                }
                 entries.push(prev);
             }
             current = Some(SourceMapEntry {
                 file: file.clone(),
                 line: 0,
                 col: 0,
-                fn_path: unquote_yaml_val(rest),
+                fn_path: crate::backend_common::unquote_yaml_scalar(rest)?,
                 c_symbol: String::new(),
                 c_start_line: 0,
                 c_end_line: 0,
@@ -4739,7 +4787,7 @@ pub fn parse_source_map_yaml(yaml: &str) -> Result<Vec<SourceMapEntry>, String> 
             continue;
         };
         if let Some(rest) = trimmed.strip_prefix("c_symbol:") {
-            entry.c_symbol = unquote_yaml_val(rest);
+            entry.c_symbol = crate::backend_common::unquote_yaml_scalar(rest)?;
         } else if let Some(rest) = trimmed.strip_prefix("line:") {
             entry.line = rest
                 .trim()
@@ -4761,7 +4809,7 @@ pub fn parse_source_map_yaml(yaml: &str) -> Result<Vec<SourceMapEntry>, String> 
                 .parse::<u32>()
                 .map_err(|e| format!("Invalid source map c_end_line '{rest}': {e}"))?;
         } else if let Some(rest) = trimmed.strip_prefix("body_hash:") {
-            entry.body_hash = unquote_yaml_val(rest);
+            entry.body_hash = crate::backend_common::unquote_yaml_scalar(rest)?;
         } else if let Some(rest) = trimmed.strip_prefix("frame_bytes:") {
             entry.frame_bytes = rest
                 .trim()
@@ -4770,6 +4818,18 @@ pub fn parse_source_map_yaml(yaml: &str) -> Result<Vec<SourceMapEntry>, String> 
         }
     }
     if let Some(last) = current.take() {
+        if last.c_end_line != 0 && last.c_start_line > last.c_end_line {
+            return Err(format!(
+                "Source map entry '{}' has inverted line range {}..{}.",
+                last.fn_path, last.c_start_line, last.c_end_line
+            ));
+        }
+        if entries.len() >= crate::backend_common::MAX_SOURCE_MAP_ENTRIES {
+            return Err(format!(
+                "Source map YAML exceeds maximum entry count ({}).",
+                crate::backend_common::MAX_SOURCE_MAP_ENTRIES
+            ));
+        }
         entries.push(last);
     }
     Ok(entries)
@@ -4793,6 +4853,12 @@ fn parse_u32_hex_yaml(raw: &str) -> Result<u32, String> {
 
 /// Parses a full `.map.yaml` `schema_version: 2` source map including `trap_sites:` (`G7`).
 pub fn parse_source_map_v2_yaml(yaml: &str) -> Result<ParsedSourceMap, String> {
+    if yaml.len() > crate::backend_common::MAX_SOURCE_MAP_YAML_BYTES {
+        return Err(format!(
+            "Source map YAML exceeds maximum size ({} bytes).",
+            crate::backend_common::MAX_SOURCE_MAP_YAML_BYTES
+        ));
+    }
     let entries = parse_source_map_yaml(yaml)?;
     let mut schema_version: Option<u32> = None;
     let mut profile = String::new();
@@ -4820,18 +4886,24 @@ pub fn parse_source_map_v2_yaml(yaml: &str) -> Result<ParsedSourceMap, String> {
                         .map_err(|e| format!("Invalid source map schema_version '{rest}': {e}"))?,
                 );
             } else if let Some(rest) = trimmed.strip_prefix("profile:") {
-                profile = unquote_yaml_val(rest);
+                profile = crate::backend_common::unquote_yaml_scalar(rest)?;
             } else if let Some(rest) = trimmed.strip_prefix("trap_sink:") {
-                trap_sink = unquote_yaml_val(rest);
+                trap_sink = crate::backend_common::unquote_yaml_scalar(rest)?;
             } else if let Some(rest) = trimmed.strip_prefix("file:") {
-                file = unquote_yaml_val(rest);
+                file = crate::backend_common::unquote_yaml_scalar(rest)?;
             } else if let Some(rest) = trimmed.strip_prefix("source_hash:") {
-                source_hash = unquote_yaml_val(rest);
+                source_hash = crate::backend_common::unquote_yaml_scalar(rest)?;
             }
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("- mod_tag_24:") {
             if let Some(prev) = current.take() {
+                if trap_sites.len() >= crate::backend_common::MAX_SOURCE_MAP_ENTRIES {
+                    return Err(format!(
+                        "Source map YAML exceeds maximum trap_sites count ({}).",
+                        crate::backend_common::MAX_SOURCE_MAP_ENTRIES
+                    ));
+                }
                 trap_sites.push(prev);
             }
             let mod_tag_24 = strip_yaml_comment(rest)
@@ -4872,7 +4944,7 @@ pub fn parse_source_map_v2_yaml(yaml: &str) -> Result<ParsedSourceMap, String> {
                 .parse::<u8>()
                 .map_err(|e| format!("Invalid fault_kind '{rest}': {e}"))?;
         } else if let Some(rest) = trimmed.strip_prefix("file:") {
-            ts.file = unquote_yaml_val(rest);
+            ts.file = crate::backend_common::unquote_yaml_scalar(rest)?;
         } else if let Some(rest) = trimmed.strip_prefix("line:") {
             ts.line = strip_yaml_comment(rest)
                 .parse::<u32>()
@@ -4882,12 +4954,18 @@ pub fn parse_source_map_v2_yaml(yaml: &str) -> Result<ParsedSourceMap, String> {
                 .parse::<u32>()
                 .map_err(|e| format!("Invalid trap_site col '{rest}': {e}"))?;
         } else if let Some(rest) = trimmed.strip_prefix("fn_name:") {
-            ts.fn_name = unquote_yaml_val(rest);
+            ts.fn_name = crate::backend_common::unquote_yaml_scalar(rest)?;
         } else if let Some(rest) = trimmed.strip_prefix("body_hash:") {
-            ts.body_hash = unquote_yaml_val(rest);
+            ts.body_hash = crate::backend_common::unquote_yaml_scalar(rest)?;
         }
     }
     if let Some(last) = current.take() {
+        if trap_sites.len() >= crate::backend_common::MAX_SOURCE_MAP_ENTRIES {
+            return Err(format!(
+                "Source map YAML exceeds maximum trap_sites count ({}).",
+                crate::backend_common::MAX_SOURCE_MAP_ENTRIES
+            ));
+        }
         trap_sites.push(last);
     }
     let ver = schema_version.ok_or_else(|| "Source map missing schema_version.".to_owned())?;
@@ -4937,7 +5015,11 @@ pub fn lookup_trap_by_c_line(yaml: &str, c_line: u32) -> Result<SourceMapEntry, 
 pub fn format_trap_report(entry: &SourceMapEntry) -> Result<String, String> {
     let report = format!(
         "file={} line={} col={} fn_path={} body_hash={}",
-        entry.file, entry.line, entry.col, entry.fn_path, entry.body_hash
+        crate::backend_common::sanitize_trap_field(&entry.file),
+        entry.line,
+        entry.col,
+        crate::backend_common::sanitize_trap_field(&entry.fn_path),
+        crate::backend_common::sanitize_trap_field(&entry.body_hash)
     );
     scrub_source_map_for_diagnostics(&report)?;
     Ok(report)
@@ -5340,6 +5422,59 @@ pub fn run(x: U32) -> U32 ! {} {\n\
         assert!(art.c_source.contains(".sn_f_bool"));
         assert!(art.c_source.contains("sn_f_nullptr;"));
         assert!(art.c_source.contains(".data.sn_f_nullptr"));
+        Ok(())
+    }
+
+    #[test]
+    fn source_map_yaml_round_trips_escaped_paths_and_rejects_bad_ranges() -> Result<(), String> {
+        let src = "pub fn ok(x: U32) -> U32 ! {} { x }\n";
+        let weird_path = "dir\"quote\\slash/ok.sn";
+        let m = crate::ir::lower_and_check(
+            &crate::frontend::parse_module(weird_path, src).map_err(|e| format!("{e:?}"))?,
+            src,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let art = emit_c11(&m, "esc_mod").map_err(|e| format!("{e:?}"))?;
+        let parsed = parse_source_map_v2_yaml(&art.source_map_yaml)?;
+        assert_eq!(parsed.file, weird_path);
+        assert_eq!(parsed.entries.len(), 1);
+        assert_eq!(parsed.entries[0].file, weird_path);
+
+        let unterminated =
+            "schema_version: 2\nprofile: \"mcu\"\ntrap_sink: \"inline\"\nfile: \"bad\n";
+        assert!(parse_source_map_v2_yaml(unterminated).is_err());
+
+        let inverted = "file: \"ok.sn\"\nentries:\n  - fn_path: \"f\"\n    c_start_line: 10\n    c_end_line: 5\n";
+        assert!(parse_source_map_yaml(inverted).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn scrub_and_format_trap_report_handle_ansi_and_invisible_secrets() -> Result<(), String> {
+        assert!(scrub_source_map_for_diagnostics("sk_\u{200B}live_secret").is_err());
+        assert!(scrub_source_map_for_diagnostics("ghp_\u{FEFF}token").is_err());
+
+        let dirty = SourceMapEntry {
+            file: "a\x1b[31m\x1b]0;osc\x07.sn\n\u{202E}\u{E0001}".to_owned(),
+            line: 2,
+            col: 3,
+            fn_path: "f\r\x1bPignored\x1b\\n".to_owned(),
+            c_symbol: "sn_fn".to_owned(),
+            c_start_line: 1,
+            c_end_line: 4,
+            body_hash: "ab\u{00AD}cd".to_owned(),
+            frame_bytes: 0,
+        };
+        assert_eq!(
+            format_trap_report(&dirty)?,
+            "file=a.sn line=2 col=3 fn_path=fn body_hash=abcd"
+        );
+
+        let secret_entry = SourceMapEntry {
+            file: "SRX-PQC-\u{200B}SK1:canary.sn".to_owned(),
+            ..dirty
+        };
+        assert!(format_trap_report(&secret_entry).is_err());
         Ok(())
     }
 }

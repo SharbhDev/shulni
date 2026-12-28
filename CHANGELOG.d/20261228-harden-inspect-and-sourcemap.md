@@ -1,0 +1,5 @@
+### Fixed
+
+* Unify JSON escaping in `crates/srx-sn/src/inspect.rs` with `backend_common::is_bidi_or_invisible` and `char::encode_utf16`, redact BiDi or invisible-obfuscated `K-INV-12` secrets in `scrub_secret_text` and `render_fix_plan_json`, and fix `let mut` identifier-start, UTF-8 string escape skipping, and lone-`\r` `MECH_BUILTIN_USE` checks.
+* Add shared `sanitize_trap_field` (stripping ANSI CSI, OSC, DCS, SOS, PM, APC, two-character ESC sequences, controls, BiDi, and invisible chars) and strict `unquote_yaml_scalar` (escape decoding, UTF-16 surrogate pairs, inline comment handling, and fail-closed rejection of invalid scalars) in `crates/srx-sn/src/backend_common.rs`.
+* Escape emitted `.map.yaml` and `.wasm.map.yaml` scalar strings via `inspect::json_escape`, enforce `MAX_SOURCE_MAP_YAML_BYTES` and `MAX_SOURCE_MAP_ENTRIES` limits, reject inverted C11 line ranges, detect invisible-obfuscated `K-INV-12` prefixes in `scrub_source_map_for_diagnostics`, and route C11 and Wasm trap reports through `backend_common::sanitize_trap_field`.

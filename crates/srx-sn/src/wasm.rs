@@ -645,19 +645,29 @@ pub fn emit_wasm_with_options(
         "max_mem_pages: {}",
         options.host_preset.max_mem_pages()
     );
-    let _ = writeln!(map, "file: \"{}\"", module.module_path);
-    let _ = writeln!(map, "source_hash: \"{}\"", module.source_hash);
+    let _ = writeln!(
+        map,
+        "file: \"{}\"",
+        crate::inspect::json_escape(&module.module_path)
+    );
+    let _ = writeln!(
+        map,
+        "source_hash: \"{}\"",
+        crate::inspect::json_escape(&module.source_hash)
+    );
     let _ = writeln!(map, "entries:");
     for (pos, (name, fn_idx, line, col, body_hash)) in map_entries.into_iter().enumerate() {
         let (code_offset, code_len) = code_spans.get(pos).copied().unwrap_or((0, 0));
-        let _ = writeln!(map, "  - fn_path: \"{name}\"");
-        let _ = writeln!(map, "    wasm_export: \"{name}\"");
+        let esc_name = crate::inspect::json_escape(&name);
+        let esc_body_hash = crate::inspect::json_escape(&body_hash);
+        let _ = writeln!(map, "  - fn_path: \"{esc_name}\"");
+        let _ = writeln!(map, "    wasm_export: \"{esc_name}\"");
         let _ = writeln!(map, "    wasm_func_index: {fn_idx}");
         let _ = writeln!(map, "    wasm_code_offset: {code_offset}");
         let _ = writeln!(map, "    wasm_code_len: {code_len}");
         let _ = writeln!(map, "    line: {line}");
         let _ = writeln!(map, "    col: {col}");
-        let _ = writeln!(map, "    body_hash: \"{body_hash}\"");
+        let _ = writeln!(map, "    body_hash: \"{esc_body_hash}\"");
     }
 
     Ok(WasmArtifacts {
@@ -4362,5 +4372,17 @@ mod tests {
         assert!(write_wasm_artifacts(&artifacts, &sym_dir, "fresh").is_err());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wasm_source_map_yaml_escapes_quotes_and_backslashes() -> Result<(), String> {
+        let src = "pub fn ok(x: U32) -> U32 ! {} { x }\n";
+        let weird_path = "dir\"quote\\slash/ok.sn";
+        let m = crate::check_source(weird_path, src).map_err(|e| format!("{e:?}"))?;
+        let art = emit_wasm(&m, "esc_wasm").map_err(|e| format!("{e:?}"))?;
+        let entries = crate::dwarf::parse_wasm_source_map_yaml(&art.source_map_yaml)?;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].file, weird_path);
+        Ok(())
     }
 }

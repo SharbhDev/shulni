@@ -502,17 +502,14 @@ pub fn parse_dwarf_v5_summary(sections: &DwarfSections) -> Result<DwarfSummary, 
     })
 }
 
-fn unquote_val(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        inner.to_owned()
-    } else {
-        trimmed.to_owned()
-    }
-}
-
 /// Parses a `.wasm.map.yaml` source map into structured entries (`G7`).
 pub fn parse_wasm_source_map_yaml(yaml: &str) -> Result<Vec<WasmSourceMapEntry>, String> {
+    if yaml.len() > backend_common::MAX_SOURCE_MAP_YAML_BYTES {
+        return Err(format!(
+            "WASM source map YAML exceeds maximum size ({} bytes).",
+            backend_common::MAX_SOURCE_MAP_YAML_BYTES
+        ));
+    }
     let mut file = String::new();
     let mut entries = Vec::new();
     let mut current: Option<WasmSourceMapEntry> = None;
@@ -525,16 +522,22 @@ pub fn parse_wasm_source_map_yaml(yaml: &str) -> Result<Vec<WasmSourceMapEntry>,
         if let Some(rest) = trimmed.strip_prefix("file:")
             && current.is_none()
         {
-            file = unquote_val(rest);
+            file = backend_common::unquote_yaml_scalar(rest)?;
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("- fn_path:") {
             if let Some(prev) = current.take() {
+                if entries.len() >= backend_common::MAX_SOURCE_MAP_ENTRIES {
+                    return Err(format!(
+                        "WASM source map YAML exceeds maximum entry count ({}).",
+                        backend_common::MAX_SOURCE_MAP_ENTRIES
+                    ));
+                }
                 entries.push(prev);
             }
             current = Some(WasmSourceMapEntry {
                 file: file.clone(),
-                fn_path: unquote_val(rest),
+                fn_path: backend_common::unquote_yaml_scalar(rest)?,
                 wasm_export: String::new(),
                 wasm_func_index: 0,
                 wasm_code_offset: 0,
@@ -549,7 +552,7 @@ pub fn parse_wasm_source_map_yaml(yaml: &str) -> Result<Vec<WasmSourceMapEntry>,
             continue;
         };
         if let Some(rest) = trimmed.strip_prefix("wasm_export:") {
-            entry.wasm_export = unquote_val(rest);
+            entry.wasm_export = backend_common::unquote_yaml_scalar(rest)?;
         } else if let Some(rest) = trimmed.strip_prefix("wasm_func_index:") {
             entry.wasm_func_index = rest
                 .trim()
@@ -576,10 +579,16 @@ pub fn parse_wasm_source_map_yaml(yaml: &str) -> Result<Vec<WasmSourceMapEntry>,
                 .parse::<u32>()
                 .map_err(|e| format!("Invalid wasm map col '{rest}': {e}"))?;
         } else if let Some(rest) = trimmed.strip_prefix("body_hash:") {
-            entry.body_hash = unquote_val(rest);
+            entry.body_hash = backend_common::unquote_yaml_scalar(rest)?;
         }
     }
     if let Some(last) = current.take() {
+        if entries.len() >= backend_common::MAX_SOURCE_MAP_ENTRIES {
+            return Err(format!(
+                "WASM source map YAML exceeds maximum entry count ({}).",
+                backend_common::MAX_SOURCE_MAP_ENTRIES
+            ));
+        }
         entries.push(last);
     }
     Ok(entries)
@@ -619,22 +628,16 @@ pub fn lookup_wasm_trap_by_symbol(yaml: &str, symbol: &str) -> Result<WasmSource
         .ok_or_else(|| format!("WASM source map has no entry for symbol '{symbol}'."))
 }
 
-fn sanitize_trap_field(raw: &str) -> String {
-    raw.chars()
-        .filter(|&ch| !ch.is_control() && !backend_common::is_bidi_or_invisible(ch))
-        .collect()
-}
-
 /// Formats a `K-INV-12`-checked WASM trap report.
 pub fn format_wasm_trap_report(entry: &WasmSourceMapEntry) -> Result<String, String> {
     let report = format!(
         "file={} line={} col={} fn_path={} wasm_func_index={} body_hash={}",
-        sanitize_trap_field(&entry.file),
+        backend_common::sanitize_trap_field(&entry.file),
         entry.line,
         entry.col,
-        sanitize_trap_field(&entry.fn_path),
+        backend_common::sanitize_trap_field(&entry.fn_path),
         entry.wasm_func_index,
-        sanitize_trap_field(&entry.body_hash)
+        backend_common::sanitize_trap_field(&entry.body_hash)
     );
     crate::c11::scrub_source_map_for_diagnostics(&report)?;
     Ok(report)
@@ -735,8 +738,8 @@ mod tests {
     fn format_wasm_trap_report_strips_controls_and_catches_obfuscated_secrets() -> Result<(), String>
     {
         let dirty = WasmSourceMapEntry {
-            file: "a\x1b[31m.sn\n\u{202E}\u{E0001}".to_owned(),
-            fn_path: "f\r\x07n".to_owned(),
+            file: "a\x1b[31m\x1b]0;title\x07.sn\n\u{202E}\u{E0001}".to_owned(),
+            fn_path: "f\r\x07\x1bPignored\x1b\\n".to_owned(),
             wasm_export: "fn".to_owned(),
             wasm_func_index: 1,
             wasm_code_offset: 0,
@@ -748,8 +751,10 @@ mod tests {
         let rendered = format_wasm_trap_report(&dirty)?;
         assert_eq!(
             rendered,
-            "file=a[31m.sn line=3 col=2 fn_path=fn wasm_func_index=1 body_hash=abcd"
+            "file=a.sn line=3 col=2 fn_path=fn wasm_func_index=1 body_hash=abcd"
         );
+
+        assert!(parse_wasm_source_map_yaml("file: \"unterminated\n").is_err());
 
         let obfuscated = WasmSourceMapEntry {
             file: "sk_\u{200B}live_secret.sn".to_owned(),
