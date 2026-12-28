@@ -343,6 +343,28 @@ fn sanitize_single_line_field(raw: &str) -> String {
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SrxSnBackend {
+    Default,
+    RustExplicit,
+    Shulni,
+}
+
+fn resolve_srx_sn_backend_from(val: Option<&str>) -> Result<SrxSnBackend, (u8, String)> {
+    match val {
+        None | Some("") => Ok(SrxSnBackend::Default),
+        Some("rust") => Ok(SrxSnBackend::RustExplicit),
+        Some("sn") => Ok(SrxSnBackend::Shulni),
+        Some(other) => Err((
+            3,
+            format!(
+                "Invalid SRX_SN_BACKEND value '{}' (expected 'rust' or 'sn').",
+                sanitize_single_line_field(other)
+            ),
+        )),
+    }
+}
+
 fn run() -> Result<(), (u8, String)> {
     let args = collect_utf8_args(env::args_os().skip(1))?;
     let Some(cmd) = args.first().map(String::as_str) else {
@@ -352,6 +374,23 @@ fn run() -> Result<(), (u8, String)> {
     if matches!(cmd, "-h" | "--help" | "help") {
         print_usage();
         return Ok(());
+    }
+    let backend_env = env::var("SRX_SN_BACKEND").ok();
+    match resolve_srx_sn_backend_from(backend_env.as_deref())? {
+        SrxSnBackend::Default => {}
+        SrxSnBackend::RustExplicit => {
+            let _ = writeln!(
+                io::stderr(),
+                "warning: SRX_SN_BACKEND=rust is deprecated during ADR-0009 soak."
+            );
+        }
+        SrxSnBackend::Shulni => {
+            return Err((
+                3,
+                "SRX_SN_BACKEND=sn requires a Phase 2 Stage 2 .sn compiler binary (bootstrap/stage0/stage0_min.c not yet landed per ADR-0009)."
+                    .to_owned(),
+            ));
+        }
     }
     let rest = &args[1..];
     match cmd {
@@ -3184,12 +3223,6 @@ fn cmd_worker(args: &[String]) -> Result<(), (u8, String)> {
     if let Some(ref depot) = config.depot_dir {
         check_safe_ancestors_nofollow(depot).map_err(|e| (3, e.to_string()))?;
     }
-    if env::var("SRX_SN_BACKEND").ok().as_deref() == Some("rust") {
-        let _ = writeln!(
-            io::stderr(),
-            "warning: SRX_SN_BACKEND=rust is deprecated during ADR-0009 soak."
-        );
-    }
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = stdin.lock();
@@ -3346,6 +3379,27 @@ mod io_hardening_tests {
         assert!(line.contains("\\n"), "missing escaped newline: {line}");
         assert!(line.contains("\\r"), "missing escaped CR: {line}");
         assert!(line.contains("\\u202e"), "missing escaped BiDi: {line}");
+    }
+
+    #[test]
+    fn resolves_srx_sn_backend_env_values() {
+        assert_eq!(resolve_srx_sn_backend_from(None), Ok(SrxSnBackend::Default));
+        assert_eq!(
+            resolve_srx_sn_backend_from(Some("")),
+            Ok(SrxSnBackend::Default)
+        );
+        assert_eq!(
+            resolve_srx_sn_backend_from(Some("rust")),
+            Ok(SrxSnBackend::RustExplicit)
+        );
+        assert_eq!(
+            resolve_srx_sn_backend_from(Some("sn")),
+            Ok(SrxSnBackend::Shulni)
+        );
+        assert!(matches!(
+            resolve_srx_sn_backend_from(Some("bogus\nline")),
+            Err((3, _))
+        ));
     }
 
     #[test]

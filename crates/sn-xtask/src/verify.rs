@@ -1,5 +1,8 @@
 //! Zero-dependency wrapper invoking the excluded `crates/sn-verify` static checker.
 
+use std::ffi::OsStr;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -506,6 +509,289 @@ fn invoke_sn_verify_multi(
     }
 }
 
+fn is_regular_non_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+}
+
+fn validate_env_bin_path(raw: &OsStr, label: &str) -> Result<PathBuf, String> {
+    if raw.is_empty() {
+        return Err(format!("{label} must not be empty."));
+    }
+    let Some(s) = raw.to_str() else {
+        return Err(format!("{label} must be valid UTF-8."));
+    };
+    if s.trim().is_empty() || s.chars().any(crate::is_control_or_invisible) {
+        return Err(format!(
+            "{label} must not be whitespace-only or contain control/invisible characters."
+        ));
+    }
+    let p = PathBuf::from(s);
+    if !is_regular_non_symlink(&p) {
+        return Err(format!(
+            "{label} path '{}' is not a regular non-symlink file.",
+            p.display()
+        ));
+    }
+    Ok(p)
+}
+
+fn ensure_safe_subdir(base: &Path, rel: &Path) -> Result<PathBuf, String> {
+    let mut cur = base.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(format!(
+                        "Refusing to traverse symlink or non-directory '{}'.",
+                        cur.display()
+                    ));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&cur)
+                    .map_err(|e| format!("Failed creating '{}': {e}", cur.display()))?;
+            }
+            Err(err) => {
+                return Err(format!("Failed inspecting '{}': {err}", cur.display()));
+            }
+        }
+    }
+    Ok(cur)
+}
+
+fn write_regular_bytes_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(format!(
+            "Refusing to overwrite symlink or non-regular '{}'.",
+            path.display()
+        ));
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("Missing parent directory for '{}'.", path.display()))?;
+    let name = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| format!("Invalid file name for '{}'.", path.display()))?;
+    let tmp = parent.join(format!(".{name}.tmp.{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+    }
+    let mut f = opts
+        .open(&tmp)
+        .map_err(|e| format!("Failed creating temp file '{}': {e}", tmp.display()))?;
+    if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed writing '{}': {e}", tmp.display()));
+    }
+    drop(f);
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Failed renaming '{}' to '{}': {e}",
+            tmp.display(),
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_srx_sn_for_probe(repo_root: &Path) -> Result<PathBuf, String> {
+    if let Some(env_bin) = std::env::var_os("SRX_SN_BIN") {
+        return validate_env_bin_path(&env_bin, "SRX_SN_BIN");
+    }
+    let exe_name = format!("srx-sn{}", std::env::consts::EXE_SUFFIX);
+    let debug_bin = repo_root.join("target/debug").join(&exe_name);
+    if is_regular_non_symlink(&debug_bin) {
+        return Ok(debug_bin);
+    }
+    let out = Command::new("cargo")
+        .args(["build", "--quiet", "--manifest-path"])
+        .arg(repo_root.join("Cargo.toml"))
+        .args(["-p", "srx-sn", "--bin", "srx-sn"])
+        .output()
+        .map_err(|e| format!("Failed spawning cargo build -p srx-sn: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "Failed building srx-sn (exit {:?}): {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    if !is_regular_non_symlink(&debug_bin) {
+        return Err(format!(
+            "Built srx-sn missing or non-regular at '{}'.",
+            debug_bin.display()
+        ));
+    }
+    Ok(debug_bin)
+}
+
+fn detect_c11_cc_for_probe() -> Result<(String, bool), String> {
+    if let Some(raw) = std::env::var_os("SRX_SN_CC") {
+        let Some(s) = raw.to_str() else {
+            return Err("SRX_SN_CC must be valid UTF-8.".to_owned());
+        };
+        if s.trim().is_empty()
+            || s.starts_with('-')
+            || s.chars().any(crate::is_control_or_invisible)
+        {
+            return Err("Invalid SRX_SN_CC compiler token.".to_owned());
+        }
+        let lower = s.to_ascii_lowercase();
+        let is_msvc = lower == "cl" || lower.ends_with("cl.exe");
+        return Ok((s.to_owned(), is_msvc));
+    }
+    if cfg!(target_env = "msvc") && Command::new("cl").output().is_ok() {
+        return Ok(("cl".to_owned(), true));
+    }
+    for cand in ["clang", "gcc", "cc"] {
+        if Command::new(cand).arg("--version").output().is_ok() {
+            return Ok((cand.to_owned(), false));
+        }
+    }
+    Err("No ISO C11 compiler found for SRX_BACKEND_SN_VERIFY=sn probe.".to_owned())
+}
+
+fn run_sn_verify_tool_probe(repo_root: &Path) -> Result<(), String> {
+    let tool_manifest = repo_root.join("tools/sn-verify/sn.toml");
+    let tool_lock = repo_root.join("tools/sn-verify/sn.lock");
+    let tracked_h = repo_root.join("tools/sn-verify/abi/sn_verify.h");
+    if !is_regular_non_symlink(&tool_manifest) {
+        return Err(format!(
+            "SRX_BACKEND_SN_VERIFY=sn requested, but '{}' is not yet available (ADR-0009 Phase 1).",
+            tool_manifest.display()
+        ));
+    }
+    if !is_regular_non_symlink(&tool_lock) || !is_regular_non_symlink(&tracked_h) {
+        return Err("Missing tools/sn-verify/sn.lock or abi/sn_verify.h.".to_owned());
+    }
+
+    let srx_sn = resolve_srx_sn_for_probe(repo_root)?;
+    let check_out = Command::new(&srx_sn)
+        .args(["pkg-check", "--profile", "host", "--locked"])
+        .arg(&tool_manifest)
+        .output()
+        .map_err(|e| format!("Failed spawning srx-sn pkg-check: {e}"))?;
+    if !check_out.status.success() {
+        return Err(format!(
+            "tools/sn-verify pkg-check failed ({:?}): {}",
+            check_out.status.code(),
+            String::from_utf8_lossy(&check_out.stderr).trim()
+        ));
+    }
+
+    let cache_dir = ensure_safe_subdir(repo_root, Path::new("target/sn-verify-sn"))?;
+    let abi_dir = ensure_safe_subdir(&cache_dir, Path::new("abi"))?;
+    let lock_bytes =
+        fs::read(&tool_lock).map_err(|e| format!("Failed reading tools/sn-verify/sn.lock: {e}"))?;
+    let stamp_path = cache_dir.join("sn_lock.stamp");
+    let probe_bin = cache_dir.join(if cfg!(windows) {
+        "sn_verify_sn_probe.exe"
+    } else {
+        "sn_verify_sn_probe"
+    });
+    let cache_hit = is_regular_non_symlink(&probe_bin)
+        && is_regular_non_symlink(&stamp_path)
+        && fs::read(&stamp_path).is_ok_and(|b| b == lock_bytes);
+
+    if !cache_hit {
+        let emit_out = Command::new(&srx_sn)
+            .args([
+                "pkg-emit-c11",
+                "--profile",
+                "host",
+                "--trap-sink",
+                "inline",
+                "--locked",
+                "--out-dir",
+            ])
+            .arg(&cache_dir)
+            .arg("--abi-dir")
+            .arg(&abi_dir)
+            .arg(&tool_manifest)
+            .output()
+            .map_err(|e| format!("Failed spawning srx-sn pkg-emit-c11: {e}"))?;
+        if !emit_out.status.success() {
+            return Err(format!(
+                "tools/sn-verify pkg-emit-c11 failed ({:?}): {}",
+                emit_out.status.code(),
+                String::from_utf8_lossy(&emit_out.stderr).trim()
+            ));
+        }
+        let emitted_h = fs::read(abi_dir.join("sn_verify.h"))
+            .map_err(|e| format!("Failed reading emitted sn_verify.h: {e}"))?;
+        let tracked_h_bytes =
+            fs::read(&tracked_h).map_err(|e| format!("Failed reading tracked sn_verify.h: {e}"))?;
+        if emitted_h != tracked_h_bytes {
+            return Err(
+                "Tracked tools/sn-verify/abi/sn_verify.h drifted from pkg-emit-c11.".to_owned(),
+            );
+        }
+
+        let driver_path = cache_dir.join("probe_driver.c");
+        write_regular_bytes_nofollow(
+            &driver_path,
+            b"#include \"sn_verify.h\"\nint main(void) {\n    return sn_verify_tools_sn_verify_self_check() == 0u ? 0 : 1;\n}\n",
+        )?;
+
+        let (cc, is_msvc) = detect_c11_cc_for_probe()?;
+        let c11_src = cache_dir.join("sn_verify.c");
+        let mut cmd = Command::new(&cc);
+        if is_msvc {
+            cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-"])
+                .arg(format!("/I{}", abi_dir.display()))
+                .arg(&c11_src)
+                .arg(&driver_path)
+                .arg(format!("/Fe:{}", probe_bin.display()));
+        } else {
+            cmd.args([
+                "-std=c11",
+                "-pedantic-errors",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+            ])
+            .arg("-I")
+            .arg(&abi_dir)
+            .arg(&c11_src)
+            .arg(&driver_path)
+            .arg("-o")
+            .arg(&probe_bin);
+        }
+        let cc_out = cmd
+            .output()
+            .map_err(|e| format!("Failed compiling tools/sn-verify probe with '{cc}': {e}"))?;
+        if !cc_out.status.success() {
+            return Err(format!(
+                "tools/sn-verify C11 probe compile failed ({:?}): {}",
+                cc_out.status.code(),
+                String::from_utf8_lossy(&cc_out.stderr).trim()
+            ));
+        }
+        write_regular_bytes_nofollow(&stamp_path, &lock_bytes)?;
+    }
+
+    let run_out = Command::new(&probe_bin)
+        .output()
+        .map_err(|e| format!("Failed running tools/sn-verify probe: {e}"))?;
+    if !run_out.status.success() {
+        return Err(format!(
+            "tools/sn-verify self-check failed with exit {:?}.",
+            run_out.status.code()
+        ));
+    }
+    Ok(())
+}
+
 fn invoke_sn_verify(
     manifest: &Path,
     subcmd: &str,
@@ -530,17 +816,7 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
             );
         }
         VerifyBackend::Shulni => {
-            let tool_manifest = repo_root.join("tools/sn-verify/sn.toml");
-            if !tool_manifest.is_file() {
-                return Err(format!(
-                    "SRX_BACKEND_SN_VERIFY=sn requested, but '{}' is not yet available (ADR-0009 Phase 1).",
-                    tool_manifest.display()
-                ));
-            }
-            return Err(
-                "SRX_BACKEND_SN_VERIFY=sn execution runner is not yet wired (ADR-0009 Phase 1)."
-                    .to_owned(),
-            );
+            run_sn_verify_tool_probe(repo_root)?;
         }
     }
     match &parsed.action {
@@ -864,5 +1140,35 @@ mod tests {
             Ok(VerifyBackend::Shulni)
         );
         assert!(resolve_verify_backend_from(Some("bogus\u{202E}")).is_err());
+    }
+
+    #[test]
+    fn sn_verify_probe_validates_bin_and_fails_closed_when_missing() {
+        use super::{run_sn_verify_tool_probe, validate_env_bin_path};
+        use std::ffi::OsStr;
+
+        assert!(validate_env_bin_path(OsStr::new(""), "SRX_SN_BIN").is_err());
+        assert!(validate_env_bin_path(OsStr::new("bad\u{202E}bin"), "SRX_SN_BIN").is_err());
+        let dir =
+            std::env::temp_dir().join(format!("sn-xtask-verify-probe-miss-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let res = run_sn_verify_tool_probe(&dir);
+        assert!(res.is_err());
+        if let Err(msg) = res {
+            assert!(msg.contains("tools/sn-verify/sn.toml"), "got: {msg}");
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let _ = std::fs::create_dir_all(&dir);
+            let reg = dir.join("srx-sn");
+            let link = dir.join("srx-sn-link");
+            let _ = std::fs::write(&reg, b"stub");
+            let _ = symlink(&reg, &link);
+            assert!(validate_env_bin_path(reg.as_os_str(), "SRX_SN_BIN").is_ok());
+            assert!(validate_env_bin_path(link.as_os_str(), "SRX_SN_BIN").is_err());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

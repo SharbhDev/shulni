@@ -9,6 +9,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
 const MAX_JSON_DEPTH: usize = 64;
@@ -127,9 +128,36 @@ pub(crate) fn sanitize_error_text(raw: &str, max_bytes: usize) -> String {
     out
 }
 
+fn validate_srx_sn_backend_from(
+    val: Option<&str>,
+    has_explicit_bin: bool,
+) -> Result<bool, SiteError> {
+    match val {
+        None | Some("") => Ok(false),
+        Some("rust") => Ok(true),
+        Some("sn") if has_explicit_bin => Ok(false),
+        Some("sn") => Err(SiteError::CompilerError(
+            "SRX_SN_BACKEND=sn requires SRX_SN_BIN pointing to a Stage 2 .sn compiler binary (ADR-0009 Phase 2)."
+                .to_owned(),
+        )),
+        Some(other) => Err(SiteError::CompilerError(format!(
+            "Invalid SRX_SN_BACKEND value '{}' (expected 'rust' or 'sn').",
+            sanitize_error_text(other, 64)
+        ))),
+    }
+}
+
 /// Resolves or builds the `srx-sn` CLI binary once per process.
 pub fn srx_sn_bin(repo_root: &Path) -> Result<PathBuf, SiteError> {
-    if let Some(env_bin) = env::var_os("SRX_SN_BIN") {
+    static WARNED_RUST_BACKEND: AtomicBool = AtomicBool::new(false);
+    let env_bin = env::var_os("SRX_SN_BIN");
+    let backend_env = env::var("SRX_SN_BACKEND").ok();
+    if validate_srx_sn_backend_from(backend_env.as_deref(), env_bin.is_some())?
+        && !WARNED_RUST_BACKEND.swap(true, Ordering::Relaxed)
+    {
+        eprintln!("warning: SRX_SN_BACKEND=rust is deprecated during ADR-0009 soak.");
+    }
+    if let Some(env_bin) = env_bin {
         return validate_env_bin(&env_bin);
     }
 
@@ -894,6 +922,17 @@ mod tests {
             scrubbed,
             "[REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12]"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn validate_srx_sn_backend_handles_all_modes() -> Result<(), SiteError> {
+        assert!(!validate_srx_sn_backend_from(None, false)?);
+        assert!(!validate_srx_sn_backend_from(Some(""), false)?);
+        assert!(validate_srx_sn_backend_from(Some("rust"), false)?);
+        assert!(!validate_srx_sn_backend_from(Some("sn"), true)?);
+        assert!(validate_srx_sn_backend_from(Some("sn"), false).is_err());
+        assert!(validate_srx_sn_backend_from(Some("bogus"), false).is_err());
         Ok(())
     }
 }

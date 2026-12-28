@@ -793,3 +793,44 @@ int main(void) {\n\
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn srx_sn_backend_env_validation_and_deprecation_warning() -> Result<(), String> {
+    let root = repo_root()?;
+    let bin = srx_sn_bin(&root)?;
+
+    let out_rust = Command::new(&bin)
+        .args(["guide", "--json"])
+        .env("SRX_SN_BACKEND", "rust")
+        .output()
+        .map_err(|e| format!("spawn srx-sn guide (rust): {e}"))?;
+    assert_eq!(out_rust.status.code(), Some(0));
+    let stdout_rust = String::from_utf8_lossy(&out_rust.stdout);
+    let stderr_rust = String::from_utf8_lossy(&out_rust.stderr);
+    assert!(
+        stdout_rust.trim_start().starts_with('{') && !stdout_rust.contains("warning:"),
+        "stdout must remain clean JSON: {stdout_rust}"
+    );
+    assert!(
+        stderr_rust.contains("SRX_SN_BACKEND=rust is deprecated"),
+        "expected deprecation warning on stderr: {stderr_rust}"
+    );
+
+    let out_sn = Command::new(&bin)
+        .args(["guide", "--json"])
+        .env("SRX_SN_BACKEND", "sn")
+        .output()
+        .map_err(|e| format!("spawn srx-sn guide (sn): {e}"))?;
+    assert_eq!(out_sn.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&out_sn.stderr).contains("ADR-0009"));
+
+    let out_bad = Command::new(&bin)
+        .args(["guide", "--json"])
+        .env("SRX_SN_BACKEND", "bogus")
+        .output()
+        .map_err(|e| format!("spawn srx-sn guide (bogus): {e}"))?;
+    assert_eq!(out_bad.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&out_bad.stderr).contains("Invalid SRX_SN_BACKEND"));
+
+    Ok(())
+}
