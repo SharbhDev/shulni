@@ -399,9 +399,33 @@ Run 19 measured commit `370584e` on `llama-server` with `--grammar-sn` and `max_
 * **`7B` `default`:** `pqc_opacity` `pass@repair` rose `20.00%` to **`26.67%`** (`+6.67 pp`). Wall time fell to `379.8 s`.
 * **Run 19 exact diagnostic counts (`14B` `default`):** `23` `[IR_UNKNOWN_IDENT]` (top: `6` `unimplemented`, `3` `requires`, `2` `j`, `2` `e`, `2` `continue`), `8` `[IR_UNKNOWN_FN]`, `6` `[IR_CALL_ARITY]`, `5` `[IR_BAD_TRY]`, `4` `[MOD_NOT_FOUND]`, `3` `[SYN_EXPECTED]`, `3` `[IR_BAD_METHOD]`, `2` `[SN_MEM_02]`, `2` `[IR_UNKNOWN_TYPE]`, `1` `[MOD_UNRESOLVED]`, `1` `[GEN_CONST_ARG]`.
 
-## 24. Follow-Up Actions
+## 24. Run 20: Wave 14 Diagnostic and Static-Checker Refinements
 
-* Reduce the remaining `14B` `default` cluster (`6` `unimplemented`, `6` `[IR_CALL_ARITY]`, `5` `[IR_BAD_TRY]`, `3` `requires`) while keeping `stdlib-index <= 1,350` BPE tokens.
+Run 20 measured commit `555f373` on `llama-server` with `--grammar-sn` and `max_repair_turns = 1`.
+
+* Commit `555f373` left `LLAMA_GBNF`, `STDLIB_INDEX_PREFIX`, and all guide cards unchanged. Turn 1 scores stayed identical to Run 19.
+* It added inline qualified stdlib call and identifier hints, top-level `use` hints, and free-constructor hints for six stdlib structs.
+* It refined pure-body `SN_MEM_02` hints to show exact `'! {eff}'` to `'! {}'` edits when only yielding effects exist.
+* It suppressed spurious `SN_NO_TRAP_VIOLATION` errors on undeclared callees and added hints for `SN_INV_01` returns, `SN_IR_02` recursion, and unknown identifiers.
+* **Exact `7B` BPE budgets (`12/12` pass):** `stdlib-index = 1,314 / 2,000`, `crypto-index-slice = 174 / 260`, `guide:reactor = 384 / 400`, `blood-guide-card = 208 / 400`. All runs had `over_budget_turns = 0`.
+
+| Model / Suite / Arm (`srx-sn`, `--grammar-sn`) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `default` `shulni_with_guide_pull` | `90` | `83.33%` / `83.33%` | `35.90%` / **`61.54%`** | **`37.78%`** `[23.33%, 53.33%]` | **`56.67%`** `[40.00%, 71.11%]` | **`60.00%` / `60.00%`** | `2,452` | `1,266.5 s` |
+| `14B` `edit-xyz` `shulni_with_guide_pull` | `30` | `100.00%` / `100.00%` | `66.67%` / `76.67%` | `66.67%` `[36.67%, 93.33%]` | **`76.67%`** `[53.33%, 96.67%]` | **`100.00%` / `100.00%`** | `2,469` | `245.3 s` |
+| `14B` `edit-xyz` `shulni_minimal` | `30` | `100.00%` / `100.00%` | `30.00%` / `36.67%` | `30.00%` `[6.67%, 56.67%]` | `36.67%` `[16.67%, 60.00%]` | `33.33%` / `33.33%` | `2,105` | `193.8 s` |
+| `7B` `default` `shulni_with_guide_pull` | `90` | `83.33%` / `83.33%` | `29.49%` / `42.31%` | `32.22%` `[16.67%, 47.78%]` | `43.33%` `[26.67%, 61.11%]` | `20.00%` / `20.00%` | `2,518` | `339.3 s` |
+
+* **Measured parity and noise reductions (`14B` `default`):** Combined `pass@repair` held **`56.67%`** (`51 / 90` trials). This score beats `14B` `constrained_rust` (`51.11%`) by **`+5.56 pp`** and ties `raw_rust` (`56.67%`).
+* Total diagnostics on `14B` `default` fell `58` to **`54`** (`-6.9%`). `[IR_CALL_ARITY]` fell `6` to **`3`** (`-50.0%`). `[GEN_CONST_ARG]` hit `0`. `[IR_BAD_TRY]` fell `5` to `4`. `[IR_UNKNOWN_IDENT]` fell `23` to `22`.
+* **`14B` `edit-xyz`:** `shulni_with_guide_pull` held **`76.67%`** (`100%` verifier and `100%` `pqc_opacity`). `shulni_minimal` returned to `36.67%` (`-10.00 pp` vs Run 19, equal to Run 18).
+* **`7B` `default`:** `[SN_NO_TRAP_VIOLATION]` fell `5` to **`2`** (`-60.0%`) with zero bogus errors on undeclared callees in `T-24` and `T-25`. `[SN_INV_01]` fell `1` to `0` on `T-24_44`. `pass@repair` shifted `44.44%` to `43.33%` (`-1` trial on `T-23_43`).
+* Wall times dropped across all suites: `14B` `default` fell `1,302.7 s` to `1,266.5 s`, `14B` `edit-xyz` total fell `544.5 s` to `439.1 s`, and `7B` `default` fell `379.8 s` to `339.3 s`.
+* **Run 20 exact diagnostic counts (`14B` `default`):** `22` `[IR_UNKNOWN_IDENT]` (top: `6` `unimplemented`, `3` `requires`, `2` `span`, `2` `e`), `9` `[IR_UNKNOWN_FN]`, `5` `[MOD_NOT_FOUND]`, `4` `[IR_BAD_TRY]`, `3` `[SYN_EXPECTED]`, `3` `[IR_CALL_ARITY]`, `3` `[IR_BAD_METHOD]`, `2` `[SN_MEM_02]`, `2` `[IR_UNKNOWN_TYPE]`, `1` `[MOD_UNRESOLVED]`.
+
+## 25. Follow-Up Actions
+
+* Reduce the remaining `14B` `default` cluster (`6` `unimplemented`, `9` `[IR_UNKNOWN_FN]`, `5` `[MOD_NOT_FOUND]`, `4` `[IR_BAD_TRY]`, `3` `requires`) while keeping `stdlib-index <= 1,350` BPE tokens.
 * Check why `T-05` passes `srx-sn check` (`3/3`) yet fails the `unit_overflow` verifier check.
-* Investigate why `7B` `default` `T-29` and `T-30` dropped with the `remove 'Io'` wording on `SN_MEM_02`.
+* Test targeted `guide:slice`, `guide:crypto`, and `guide:math` pull-card tweaks to close the remaining `14B` `default` single-error misses (`T-12`, `T-13`, `T-17`, `T-24`, `T-25`).
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
