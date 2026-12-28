@@ -5,7 +5,7 @@
 * **Status:** Draft Review
 * **Date:** `2026-12-28`
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [README](./README.md) | [Roadmap](./design/roadmap.md) | [Gates](./.srx/gates.yaml) | [G2 Receipts](./crates/srx-sn/bench/blood/G2_RESULTS.md) | [Deferred Register](./DEFERRED.md) | [C23 Backend Draft](./design/c23-backend.md)
+* **References:** [README](./README.md) | [Roadmap](./design/roadmap.md) | [Gates](./.srx/gates.yaml) | [G2 Receipts](./bench/blood/G2_RESULTS.md) | [Deferred Register](./DEFERRED.md) | [C23 Backend Design](./design/c23-backend.md) | [ADR-0010](./adr/0010-c23-backend.md)
 
 This note records a skeptical industry review of Shulni (`sn` / `.sn`) at commit `72f4202`. The review judges claims against executable evidence.
 
@@ -84,11 +84,11 @@ The tree also keeps two compilers: `41,436` lines of Rust `srx-sn` sources, and 
 
 ## 8. Backend dialect gap
 
-The live backend is ISO C11. CLI commands, `.srx/c11-toolchains.yaml`, `G9`, `ADR-0001`, and the README all still say C11.
+The live backend still compiles as ISO C11. CLI commands, `.srx/c11-toolchains.yaml`, `G9`, `ADR-0001`, and the README still say C11.
 
-Later docs planned a dialect update. `ADR-0009` and `design/rfc-oracle-retirement.md` cite `design/c23-backend.md` and planned `ADR-0010`. Those files did not exist before this review. A dual-lane C23/C++23 plan appeared and then lost in review. The surviving intent is strict ISO C23. C++23 is not the live plan.
+[ADR-0010](./adr/0010-c23-backend.md) now accepts a `C11 ∩ C23` segmented core. Public headers stay at `SRX_ABI_VERSION 1u`. Windows keeps native `cl.exe`. A non-blocking Linux job compiles with `-std=c23`. C++23 is not the live plan.
 
-Until toolchain flags say `-std=c23`, Backend Tier 1 remains C11. A C23 bump would not close `G2`, `G14`, or the PQC audit gap.
+Until default toolchain flags say `-std=c23`, Backend Tier 1 remains C11 for `G9`. A C23 bump would not close `G2`, `G14`, or the PQC audit gap.
 
 ## 9. Process
 
@@ -104,6 +104,6 @@ Until toolchain flags say `-std=c23`, Backend Tier 1 remains C11. A C23 bump wou
 4. Rerun `G2` with fresh Rust baselines and `pass@1` as the primary metric.
 5. Run the physical Pi Zero 2 W `G14` probe.
 6. Require one external `.sn` program before more canon work.
-7. Land or withdraw the C23 dialect contract. Do not leave dangling `ADR-0010` citations.
+7. Keep `ADR-0010` aligned with live `G9` flags. Do not flip the default dialect in silence.
 
 Until those actions close, Shulni remains an internal research spike with production branding.
