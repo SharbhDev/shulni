@@ -3,7 +3,7 @@
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -127,24 +127,36 @@ fn is_unsafe_cli_char(c: char) -> bool {
                 | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{206F}'
                 | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
                 | '\u{FEFF}'
                 | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
                 | '\u{E0000}'..='\u{E007F}'
         )
 }
 
 fn validate_out_path_arg(raw: &str) -> io::Result<()> {
-    if raw.trim().is_empty() || raw.chars().any(is_unsafe_cli_char) {
+    if raw.trim().is_empty()
+        || raw.starts_with('-')
+        || raw.ends_with('/')
+        || raw.ends_with('\\')
+        || raw.chars().any(is_unsafe_cli_char)
+        || Path::new(raw).file_name().is_none()
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "invalid --out path: empty or contains unsafe control/invisible characters",
+            "invalid --out path: empty, directory-only, flag-like, or contains unsafe characters",
         ));
     }
     Ok(())
 }
 
-fn reject_symlink_deepest_existing_ancestor(parent: &Path) -> io::Result<()> {
-    let mut cur = parent;
+fn ensure_safe_dir_nofollow(dir: &Path) -> io::Result<()> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let mut to_create: Vec<PathBuf> = Vec::new();
+    let mut cur = dir;
     loop {
         match fs::symlink_metadata(cur) {
             Ok(meta) => {
@@ -157,15 +169,36 @@ fn reject_symlink_deepest_existing_ancestor(parent: &Path) -> io::Result<()> {
                         ),
                     ));
                 }
-                return Ok(());
+                break;
             }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => match cur.parent() {
-                Some(p) if !p.as_os_str().is_empty() => cur = p,
-                _ => return Ok(()),
-            },
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                to_create.push(cur.to_path_buf());
+                match cur.parent() {
+                    Some(p) if !p.as_os_str().is_empty() && p != cur => cur = p,
+                    _ => break,
+                }
+            }
             Err(err) => return Err(err),
         }
     }
+    for sub in to_create.into_iter().rev() {
+        match fs::create_dir(&sub) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+        let meta = fs::symlink_metadata(&sub)?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "refusing symlink or non-directory ancestor {}",
+                    sub.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn check_regular_target_or_missing(path: &Path) -> io::Result<()> {
@@ -191,35 +224,64 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> io::Result<()> {
             "boot.js output exceeds 64 KiB safety cap",
         ));
     }
+    if path.as_os_str().is_empty() || path.file_name().is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to write directory or empty path {}",
+                path.display()
+            ),
+        ));
+    }
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        reject_symlink_deepest_existing_ancestor(parent)?;
-        fs::create_dir_all(parent)?;
-        let meta = fs::symlink_metadata(parent)?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("refusing symlink parent {}", parent.display()),
-            ));
-        }
+        ensure_safe_dir_nofollow(parent)?;
     }
     check_regular_target_or_missing(path)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".boot-{}-{seq}.tmp", std::process::id()));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    let pid = std::process::id();
+    let mut opened = None;
+    for _ in 0..64u32 {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".boot-{pid}-{seq}.tmp"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600)
+                .custom_flags(unix_o_nofollow() | unix_o_nonblock());
+        }
+        match opts.open(&tmp) {
+            Ok(file) => {
+                opened = Some((tmp, file));
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
     }
-    let mut file = opts.open(&tmp)?;
-    let res = file.write_all(bytes).and_then(|()| file.sync_all());
+    let Some((tmp, mut file)) = opened else {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("failed allocating unique temp file for {}", path.display()),
+        ));
+    };
+    let res = (|| -> io::Result<()> {
+        let meta = file.metadata()?;
+        if !meta.file_type().is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("temp file {} is not regular", tmp.display()),
+            ));
+        }
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
     drop(file);
     if let Err(err) = res {
         let _ = fs::remove_file(&tmp);
@@ -232,46 +294,82 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn parse_out_arg(args: &[String]) -> Result<Option<String>, &'static str> {
+#[derive(Debug, PartialEq, Eq)]
+enum BootCommand {
+    Stdout,
+    Out(String),
+    Help,
+    Version,
+}
+
+fn parse_cli_args(args: &[String]) -> Result<BootCommand, &'static str> {
+    if args.len() == 1 {
+        match args[0].as_str() {
+            "-h" | "--help" => return Ok(BootCommand::Help),
+            "-V" | "--version" => return Ok(BootCommand::Version),
+            _ => {}
+        }
+    }
     let mut out_path: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
-            "--out" if i + 1 < args.len() => {
-                if out_path.is_some() {
-                    return Err("duplicate --out flag");
-                }
-                if validate_out_path_arg(&args[i + 1]).is_err() {
-                    return Err("invalid --out path");
-                }
-                out_path = Some(args[i + 1].clone());
-                i += 2;
+        let arg = args[i].as_str();
+        if arg == "--out" {
+            if i + 1 >= args.len() {
+                return Err("Usage: sn-flagship-boot --out <path>");
             }
-            _ => return Err("Usage: sn-flagship-boot --out <path>"),
+            if out_path.is_some() {
+                return Err("duplicate --out flag");
+            }
+            if validate_out_path_arg(&args[i + 1]).is_err() {
+                return Err("invalid --out path");
+            }
+            out_path = Some(args[i + 1].clone());
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--out=") {
+            if out_path.is_some() {
+                return Err("duplicate --out flag");
+            }
+            if validate_out_path_arg(val).is_err() {
+                return Err("invalid --out path");
+            }
+            out_path = Some(val.to_owned());
+            i += 1;
+        } else {
+            return Err("Usage: sn-flagship-boot --out <path>");
         }
     }
-    Ok(out_path)
+    Ok(out_path.map_or(BootCommand::Stdout, BootCommand::Out))
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    let out_path = match parse_out_arg(&args) {
-        Ok(p) => p,
+    match parse_cli_args(&args) {
+        Ok(BootCommand::Help) => {
+            println!("Usage: sn-flagship-boot [--out <path>]");
+            ExitCode::SUCCESS
+        }
+        Ok(BootCommand::Version) => {
+            println!("sn-flagship-boot {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        Ok(BootCommand::Out(p)) => {
+            let js = sn_flagship::emit_boot_js();
+            if let Err(err) = write_atomic_nofollow(Path::new(&p), js.as_bytes()) {
+                eprintln!("ERROR: {err}");
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
+        }
+        Ok(BootCommand::Stdout) => {
+            print!("{}", sn_flagship::emit_boot_js());
+            ExitCode::SUCCESS
+        }
         Err(msg) => {
             eprintln!("{msg}");
-            return ExitCode::from(2);
+            ExitCode::from(2)
         }
-    };
-    let js = sn_flagship::emit_boot_js();
-    if let Some(p) = out_path {
-        if let Err(err) = write_atomic_nofollow(Path::new(&p), js.as_bytes()) {
-            eprintln!("ERROR: {err}");
-            return ExitCode::FAILURE;
-        }
-    } else {
-        print!("{js}");
     }
-    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -279,23 +377,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_out_arg_rejects_duplicate_empty_and_invisible_paths() {
-        assert_eq!(parse_out_arg(&[]), Ok(None));
+    fn parse_cli_args_rejects_duplicate_empty_flag_dir_and_invisible_paths() {
+        assert_eq!(parse_cli_args(&[]), Ok(BootCommand::Stdout));
         assert_eq!(
-            parse_out_arg(&["--out".to_owned(), "boot.js".to_owned()]),
-            Ok(Some("boot.js".to_owned()))
+            parse_cli_args(&["--out".to_owned(), "boot.js".to_owned()]),
+            Ok(BootCommand::Out("boot.js".to_owned()))
         );
-        assert!(
-            parse_out_arg(&[
+        assert_eq!(
+            parse_cli_args(&["--out=target/boot.js".to_owned()]),
+            Ok(BootCommand::Out("target/boot.js".to_owned()))
+        );
+        assert_eq!(
+            parse_cli_args(&["--help".to_owned()]),
+            Ok(BootCommand::Help)
+        );
+        assert_eq!(parse_cli_args(&["-h".to_owned()]), Ok(BootCommand::Help));
+        assert_eq!(
+            parse_cli_args(&["--version".to_owned()]),
+            Ok(BootCommand::Version)
+        );
+        assert_eq!(parse_cli_args(&["-V".to_owned()]), Ok(BootCommand::Version));
+
+        for bad in [
+            vec!["--out".to_owned()],
+            vec![
                 "--out".to_owned(),
                 "a.js".to_owned(),
                 "--out".to_owned(),
-                "b.js".to_owned()
-            ])
-            .is_err()
-        );
-        assert!(parse_out_arg(&["--out".to_owned(), "   ".to_owned()]).is_err());
-        assert!(parse_out_arg(&["--out".to_owned(), "boot\u{E0061}.js".to_owned()]).is_err());
+                "b.js".to_owned(),
+            ],
+            vec!["--out=a.js".to_owned(), "--out=b.js".to_owned()],
+            vec!["--out".to_owned(), "   ".to_owned()],
+            vec!["--out".to_owned(), "--flag".to_owned()],
+            vec!["--out".to_owned(), "dir/".to_owned()],
+            vec!["--out".to_owned(), "dir\\".to_owned()],
+            vec!["--out".to_owned(), "..".to_owned()],
+            vec!["--out".to_owned(), ".".to_owned()],
+            vec!["--out".to_owned(), "boot\u{E0061}.js".to_owned()],
+            vec!["--out".to_owned(), "boot\u{FE0F}.js".to_owned()],
+            vec!["--unknown".to_owned()],
+        ] {
+            assert!(
+                parse_cli_args(&bad).is_err(),
+                "expected parse_cli_args to reject {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn write_atomic_nofollow_rejects_empty_and_directory_paths() -> io::Result<()> {
+        assert!(write_atomic_nofollow(Path::new(""), b"x").is_err());
+        assert!(write_atomic_nofollow(Path::new("."), b"x").is_err());
+        assert!(write_atomic_nofollow(Path::new(".."), b"x").is_err());
+        let dir = std::env::temp_dir().join(format!("sn-flagship-dir-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        assert!(write_atomic_nofollow(&dir, b"x").is_err());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     #[cfg(unix)]
