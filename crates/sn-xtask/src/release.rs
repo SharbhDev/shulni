@@ -817,7 +817,8 @@ fn cmd_smoke(args: &[String]) -> Result<(), String> {
             .and_then(|s| s.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
         if is_zip {
-            if cfg!(windows) {
+            #[cfg(windows)]
+            {
                 let mut cmd = Command::new("pwsh");
                 cmd.env("SRX_ZIP_SRC", &archive_path)
                     .env("SRX_ZIP_DST", &extract)
@@ -827,7 +828,9 @@ fn cmd_smoke(args: &[String]) -> Result<(), String> {
                         "Expand-Archive -Path $env:SRX_ZIP_SRC -DestinationPath $env:SRX_ZIP_DST -Force",
                     ]);
                 run_cmd(cmd, "pwsh Expand-Archive")?;
-            } else {
+            }
+            #[cfg(not(windows))]
+            {
                 validate_zip_entries(&archive_path)?;
                 let mut cmd = Command::new("unzip");
                 cmd.args(["-q"]).arg(&archive_path).arg("-d").arg(&extract);
