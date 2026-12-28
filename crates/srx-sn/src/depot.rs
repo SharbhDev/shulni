@@ -1373,6 +1373,190 @@ pub fn validate_change_bundle_id(change_id: &str) -> Result<(), DepotPolicyError
     Ok(())
 }
 
+/// Fixed binary wire length for DTN spool telemetry matching `sn-sys`, `pn-seam`, and `srx-collab`.
+pub const SN_DTN_TELEMETRY_WIRE_BYTES: usize = 17;
+/// Binary wire version for DTN `HaveSummary` anti-entropy frames.
+pub const SN_DTN_HAVE_WIRE_VERSION: u8 = 1;
+/// Binary wire header length for DTN `HaveSummary` (`version: u8` + `count: u16` LE).
+pub const SN_DTN_HAVE_HEADER_BYTES: usize = 3;
+/// Truncated bundle ID prefix width carried in DTN `HaveSummary` frames.
+pub const SN_DTN_HAVE_PREFIX_BYTES: usize = 8;
+/// Maximum prefixes permitted in one zero-dep [`SnDtnHaveSummaryWire`] frame.
+pub const SN_DTN_HAVE_MAX_PREFIXES: usize = 256;
+
+/// Canonical transport mode byte for 17-byte DTN telemetry wire frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnDtnTransportMode {
+    Disabled = 0,
+    Gatt = 1,
+    L2capCoc = 2,
+}
+
+impl SnDtnTransportMode {
+    /// Encodes this transport mode into its canonical wire byte (`0..=2`).
+    #[must_use]
+    pub const fn to_wire_byte(self) -> u8 {
+        self as u8
+    }
+
+    /// Parses a binary wire byte into [`SnDtnTransportMode`].
+    #[must_use]
+    pub const fn from_wire_byte(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(Self::Disabled),
+            1 => Some(Self::Gatt),
+            2 => Some(Self::L2capCoc),
+            _ => None,
+        }
+    }
+}
+
+/// Zero-dependency 17-byte LE DTN spool telemetry wire frame matching `sn-sys`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnDtnTelemetryWire {
+    pub transport: SnDtnTransportMode,
+    pub queued_bundles: u32,
+    pub control_bundles: u32,
+    pub bulk_bundles: u32,
+    pub tombstones: u32,
+}
+
+impl SnDtnTelemetryWire {
+    /// Returns a zeroed disabled telemetry frame.
+    #[must_use]
+    pub const fn disabled() -> Self {
+        Self {
+            transport: SnDtnTransportMode::Disabled,
+            queued_bundles: 0,
+            control_bundles: 0,
+            bulk_bundles: 0,
+            tombstones: 0,
+        }
+    }
+
+    fn validate(&self) -> Result<(), DepotPolicyError> {
+        if self.transport == SnDtnTransportMode::Disabled {
+            if (self.queued_bundles | self.control_bundles | self.bulk_bundles | self.tombstones)
+                != 0
+            {
+                return Err(DepotPolicyError::InvalidGattContract(
+                    "disabled DTN telemetry must have zero counters".to_owned(),
+                ));
+            }
+            return Ok(());
+        }
+        let sum = self
+            .control_bundles
+            .checked_add(self.bulk_bundles)
+            .ok_or_else(|| {
+                DepotPolicyError::InvalidGattContract("DTN telemetry counter overflow".to_owned())
+            })?;
+        if self.queued_bundles < sum {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "queued_bundles must be >= control + bulk".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Encodes a validated telemetry snapshot into 17 little-endian bytes.
+    pub fn encode_wire(&self) -> Result<[u8; SN_DTN_TELEMETRY_WIRE_BYTES], DepotPolicyError> {
+        self.validate()?;
+        let mut out = [0u8; SN_DTN_TELEMETRY_WIRE_BYTES];
+        out[0] = self.transport.to_wire_byte();
+        out[1..5].copy_from_slice(&self.queued_bundles.to_le_bytes());
+        out[5..9].copy_from_slice(&self.control_bundles.to_le_bytes());
+        out[9..13].copy_from_slice(&self.bulk_bundles.to_le_bytes());
+        out[13..17].copy_from_slice(&self.tombstones.to_le_bytes());
+        Ok(out)
+    }
+
+    /// Decodes and validates a 17-byte little-endian telemetry snapshot.
+    pub fn decode_wire(raw: &[u8]) -> Result<Self, DepotPolicyError> {
+        if raw.len() != SN_DTN_TELEMETRY_WIRE_BYTES {
+            return Err(DepotPolicyError::InvalidPayloadSize(raw.len()));
+        }
+        let transport = SnDtnTransportMode::from_wire_byte(raw[0]).ok_or_else(|| {
+            DepotPolicyError::InvalidGattContract("unknown DTN transport wire byte".to_owned())
+        })?;
+        let val = Self {
+            transport,
+            queued_bundles: u32::from_le_bytes([raw[1], raw[2], raw[3], raw[4]]),
+            control_bundles: u32::from_le_bytes([raw[5], raw[6], raw[7], raw[8]]),
+            bulk_bundles: u32::from_le_bytes([raw[9], raw[10], raw[11], raw[12]]),
+            tombstones: u32::from_le_bytes([raw[13], raw[14], raw[15], raw[16]]),
+        };
+        val.validate()?;
+        Ok(val)
+    }
+}
+
+/// Zero-dependency binary wire codec for DTN `HaveSummary` anti-entropy frames (`v1`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SnDtnHaveSummaryWire {
+    pub prefixes: Vec<[u8; SN_DTN_HAVE_PREFIX_BYTES]>,
+}
+
+impl SnDtnHaveSummaryWire {
+    /// Encodes this summary as `version(1) || count(u16 LE) || prefixes`.
+    pub fn encode_wire(&self) -> Result<Vec<u8>, DepotPolicyError> {
+        if self.prefixes.len() > SN_DTN_HAVE_MAX_PREFIXES {
+            return Err(DepotPolicyError::InvalidPayloadSize(self.prefixes.len()));
+        }
+        for (idx, p) in self.prefixes.iter().enumerate() {
+            if self.prefixes[..idx].contains(p) {
+                return Err(DepotPolicyError::InvalidGattContract(
+                    "duplicate DTN HaveSummary prefix".to_owned(),
+                ));
+            }
+        }
+        let count_u16 = u16::try_from(self.prefixes.len())
+            .map_err(|_| DepotPolicyError::InvalidPayloadSize(self.prefixes.len()))?;
+        let mut out = Vec::with_capacity(
+            SN_DTN_HAVE_HEADER_BYTES + self.prefixes.len() * SN_DTN_HAVE_PREFIX_BYTES,
+        );
+        out.push(SN_DTN_HAVE_WIRE_VERSION);
+        out.extend_from_slice(&count_u16.to_le_bytes());
+        for prefix in &self.prefixes {
+            out.extend_from_slice(prefix);
+        }
+        Ok(out)
+    }
+
+    /// Decodes a `v1` `HaveSummary` frame, rejecting bad versions, counts, trailing bytes, or duplicates.
+    pub fn decode_wire(raw: &[u8]) -> Result<Self, DepotPolicyError> {
+        if raw.len() < SN_DTN_HAVE_HEADER_BYTES {
+            return Err(DepotPolicyError::InvalidPayloadSize(raw.len()));
+        }
+        if raw[0] != SN_DTN_HAVE_WIRE_VERSION {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "unsupported DTN HaveSummary wire version".to_owned(),
+            ));
+        }
+        let count = usize::from(u16::from_le_bytes([raw[1], raw[2]]));
+        if count > SN_DTN_HAVE_MAX_PREFIXES {
+            return Err(DepotPolicyError::InvalidPayloadSize(count));
+        }
+        let expected_len = SN_DTN_HAVE_HEADER_BYTES + count * SN_DTN_HAVE_PREFIX_BYTES;
+        if raw.len() != expected_len {
+            return Err(DepotPolicyError::InvalidPayloadSize(raw.len()));
+        }
+        let mut prefixes = Vec::with_capacity(count);
+        for idx in 0..count {
+            let start = SN_DTN_HAVE_HEADER_BYTES + idx * SN_DTN_HAVE_PREFIX_BYTES;
+            let mut prefix = [0u8; SN_DTN_HAVE_PREFIX_BYTES];
+            prefix.copy_from_slice(&raw[start..start + SN_DTN_HAVE_PREFIX_BYTES]);
+            if prefixes.contains(&prefix) {
+                return Err(DepotPolicyError::InvalidGattContract(
+                    "duplicate DTN HaveSummary prefix".to_owned(),
+                ));
+            }
+            prefixes.push(prefix);
+        }
+        Ok(Self { prefixes })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

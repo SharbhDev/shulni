@@ -5,14 +5,16 @@
 use srx_sn::depot::{
     DepotArtifactKind, DepotPolicyError, QuarantineLane, RP2350_MAX_FLASH_BYTES,
     RP2350_MAX_PQC_SRAM_BYTES, RP2350_MAX_STATIC_SRAM_BYTES, SN_CHANGE_BUNDLE_ID_MAX_LEN,
-    SN_DTN_CONTROL_MAX_BYTES, SN_L2CAP_COC_MAX_BYTES, SN_PROXIMITY_HARD_BYTES,
-    SN_PROXIMITY_LEN_PREFIX_BYTES, SN_PROXIMITY_PAD_BUCKETS, SnBleGattContract,
-    SnDeliveryTombstoneContract, SnDtnPriorityPool, SnL2capCocContract, UNPINNED_DIGEST_SENTINEL,
-    classify_dtn_priority_pool, classify_offline_artifact, is_valid_pinned_sha256,
-    pad_proximity_envelope, parse_c11_toolchain_pins, sanitize_lane_b_diff, select_padding_bucket,
-    unpad_proximity_envelope, validate_change_bundle_id, validate_delivery_tombstone_contract,
-    validate_optical_frontier_qr_frame, validate_rp2350_offline_image,
-    validate_xwing_rp2350_vault_budget, verify_g8_reproducible_pair,
+    SN_DTN_CONTROL_MAX_BYTES, SN_DTN_HAVE_HEADER_BYTES, SN_DTN_HAVE_MAX_PREFIXES,
+    SN_DTN_HAVE_PREFIX_BYTES, SN_DTN_HAVE_WIRE_VERSION, SN_DTN_TELEMETRY_WIRE_BYTES,
+    SN_L2CAP_COC_MAX_BYTES, SN_PROXIMITY_HARD_BYTES, SN_PROXIMITY_LEN_PREFIX_BYTES,
+    SN_PROXIMITY_PAD_BUCKETS, SnBleGattContract, SnDeliveryTombstoneContract, SnDtnHaveSummaryWire,
+    SnDtnPriorityPool, SnDtnTelemetryWire, SnDtnTransportMode, SnL2capCocContract,
+    UNPINNED_DIGEST_SENTINEL, classify_dtn_priority_pool, classify_offline_artifact,
+    is_valid_pinned_sha256, pad_proximity_envelope, parse_c11_toolchain_pins, sanitize_lane_b_diff,
+    select_padding_bucket, unpad_proximity_envelope, validate_change_bundle_id,
+    validate_delivery_tombstone_contract, validate_optical_frontier_qr_frame,
+    validate_rp2350_offline_image, validate_xwing_rp2350_vault_budget, verify_g8_reproducible_pair,
     verify_shulni_depot_manifest_pins, verify_tier1_c11_crypto_exclusion,
 };
 use srx_sn::sha256::sha256_hex;
@@ -737,4 +739,105 @@ fn pads_and_unpads_proximity_envelopes_matching_sn_sys_buckets() {
         unpad_proximity_envelope(&dirty_pad),
         Err(DepotPolicyError::InvalidGattContract(_))
     ));
+}
+
+#[test]
+fn dtn_telemetry_and_have_summary_wire_match_sn_sys_golden_vectors() {
+    let disabled = SnDtnTelemetryWire::disabled();
+    assert_eq!(
+        disabled.encode_wire(),
+        Ok([0u8; SN_DTN_TELEMETRY_WIRE_BYTES])
+    );
+    assert_eq!(
+        SnDtnTelemetryWire::decode_wire(&[0u8; SN_DTN_TELEMETRY_WIRE_BYTES]),
+        Ok(disabled)
+    );
+
+    let l2cap = SnDtnTelemetryWire {
+        transport: SnDtnTransportMode::L2capCoc,
+        queued_bundles: 5,
+        control_bundles: 2,
+        bulk_bundles: 3,
+        tombstones: 1,
+    };
+    let expected_l2cap: [u8; SN_DTN_TELEMETRY_WIRE_BYTES] =
+        [2, 5, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0];
+    assert_eq!(l2cap.encode_wire(), Ok(expected_l2cap));
+    assert_eq!(SnDtnTelemetryWire::decode_wire(&expected_l2cap), Ok(l2cap));
+
+    let gatt = SnDtnTelemetryWire {
+        transport: SnDtnTransportMode::Gatt,
+        ..l2cap
+    };
+    let gatt_wire = match gatt.encode_wire() {
+        Ok(w) => w,
+        Err(err) => panic!("encode gatt failed: {err:?}"),
+    };
+    assert_eq!(gatt_wire[0], 1);
+    assert_eq!(SnDtnTelemetryWire::decode_wire(&gatt_wire), Ok(gatt));
+
+    // Telemetry fail-closed rejections.
+    let mut bad_mode = expected_l2cap;
+    bad_mode[0] = 9;
+    let mut bad_disabled = [0u8; SN_DTN_TELEMETRY_WIRE_BYTES];
+    bad_disabled[1..5].copy_from_slice(&1u32.to_le_bytes());
+    let mut bad_overflow = expected_l2cap;
+    bad_overflow[5..9].copy_from_slice(&u32::MAX.to_le_bytes());
+    bad_overflow[9..13].copy_from_slice(&1u32.to_le_bytes());
+    let mut bad_queued = expected_l2cap;
+    bad_queued[1..5].copy_from_slice(&4u32.to_le_bytes());
+    let trailing = [0u8; SN_DTN_TELEMETRY_WIRE_BYTES + 1];
+    for bad in [
+        &expected_l2cap[..16],
+        &trailing[..],
+        &bad_mode[..],
+        &bad_disabled[..],
+        &bad_overflow[..],
+        &bad_queued[..],
+    ] {
+        assert!(SnDtnTelemetryWire::decode_wire(bad).is_err());
+    }
+
+    // HaveSummary golden vectors.
+    let empty = SnDtnHaveSummaryWire::default();
+    assert_eq!(
+        empty.encode_wire(),
+        Ok(vec![SN_DTN_HAVE_WIRE_VERSION, 0, 0])
+    );
+    assert_eq!(
+        SnDtnHaveSummaryWire::decode_wire(&[SN_DTN_HAVE_WIRE_VERSION, 0, 0]),
+        Ok(empty)
+    );
+
+    let two = SnDtnHaveSummaryWire {
+        prefixes: vec![
+            [0x11u8; SN_DTN_HAVE_PREFIX_BYTES],
+            [0x22u8; SN_DTN_HAVE_PREFIX_BYTES],
+        ],
+    };
+    let mut expected_two = vec![SN_DTN_HAVE_WIRE_VERSION, 2, 0];
+    expected_two.extend_from_slice(&[0x11u8; SN_DTN_HAVE_PREFIX_BYTES]);
+    expected_two.extend_from_slice(&[0x22u8; SN_DTN_HAVE_PREFIX_BYTES]);
+    assert_eq!(
+        expected_two.len(),
+        SN_DTN_HAVE_HEADER_BYTES + 2 * SN_DTN_HAVE_PREFIX_BYTES
+    );
+    assert_eq!(two.encode_wire(), Ok(expected_two.clone()));
+    assert_eq!(SnDtnHaveSummaryWire::decode_wire(&expected_two), Ok(two));
+
+    // HaveSummary fail-closed rejections.
+    assert!(SnDtnHaveSummaryWire::decode_wire(&expected_two[..2]).is_err());
+    let mut bad_ver = expected_two.clone();
+    bad_ver[0] = 2;
+    assert!(SnDtnHaveSummaryWire::decode_wire(&bad_ver).is_err());
+    let mut extra = expected_two.clone();
+    extra.push(0);
+    assert!(SnDtnHaveSummaryWire::decode_wire(&extra).is_err());
+    let mut dup_wire = expected_two;
+    dup_wire[SN_DTN_HAVE_HEADER_BYTES + SN_DTN_HAVE_PREFIX_BYTES..].copy_from_slice(&[0x11u8; 8]);
+    assert!(SnDtnHaveSummaryWire::decode_wire(&dup_wire).is_err());
+    let over_count = (SN_DTN_HAVE_MAX_PREFIXES as u16) + 1;
+    let mut huge = vec![SN_DTN_HAVE_WIRE_VERSION];
+    huge.extend_from_slice(&over_count.to_le_bytes());
+    assert!(SnDtnHaveSummaryWire::decode_wire(&huge).is_err());
 }
