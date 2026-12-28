@@ -1119,6 +1119,18 @@ fn g17_7_mtu_1280_1500_multi_segment_client_hello_and_zero_canary_leaks() -> Res
         Ok(share.as_slice())
     );
 
+    let frag_512 = pqc_mtu::fragment_tls_handshake_records(&hello, 512)
+        .map_err(|e| format!("512 B TLS record fragmentation failed: {e:?}"))?;
+    let (seg_frag, re_frag) =
+        pqc_mtu::transfer_client_hello_over_host(&mut host, &frag_512, pqc_mtu::IPV6_MIN_MTU, 0)
+            .map_err(|e| format!("fragmented TLS record transfer failed: {e:?}"))?;
+    assert!(seg_frag >= 2);
+    assert_eq!(re_frag, frag_512);
+    assert_eq!(
+        pqc_mtu::parse_x25519_mlkem768_key_share_records(&re_frag),
+        Ok(share)
+    );
+
     // Negative: below IPv6 minimum MTU fails closed.
     assert_eq!(
         pqc_mtu::transfer_client_hello_over_host(&mut host, &hello, 576, 0),

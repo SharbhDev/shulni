@@ -21,6 +21,12 @@ pub const TRANSPORT_HEADER_OVERHEAD: usize = 60;
 /// IANA TLS `NamedGroup` codepoint for hybrid `X25519MLKEM768`.
 pub const TLS_GROUP_X25519_MLKEM768: u16 = 0x11ec;
 
+/// Maximum `TLSPlaintext.length` permitted per `RFC 8446 §5.1`.
+pub const MAX_TLS_PLAINTEXT_LEN: usize = 16_384;
+
+/// Fail-closed ceiling for reassembled `ClientHello` handshake bytes across fragmented records.
+pub const MAX_TLS_CLIENT_HELLO_BYTES: usize = 65_536;
+
 /// Replacement token emitted when a telemetry canary is redacted (`K-INV-12`).
 pub const TELEMETRY_REDACTED_TAG: &str = "[REDACTED:K-INV-12]";
 
@@ -82,7 +88,16 @@ pub fn build_x25519_mlkem768_client_hello(
         sni_end -= 1;
     }
     let sni_bytes = &sni.as_bytes()[..sni_end];
-    let pad_len = padding_bytes.min(16_384);
+    let sni_ext_len = if sni_bytes.is_empty() {
+        0
+    } else {
+        4 + sni_bytes.len() + 5
+    };
+    let key_share_ext_len = 4 + 2 + 2 + 2 + client_share.len();
+    let base_body_len = 2 + 32 + 1 + 4 + 2 + 2 + sni_ext_len + key_share_ext_len;
+    let base_rec_len = 4 + base_body_len;
+    let max_pad = MAX_TLS_PLAINTEXT_LEN.saturating_sub(base_rec_len.saturating_add(4));
+    let pad_len = padding_bytes.min(max_pad);
 
     let mut exts = Vec::with_capacity(sni_bytes.len() + client_share.len() + pad_len + 32);
 
@@ -220,33 +235,25 @@ fn normalize_for_canary_scan(input: &str) -> String {
     out
 }
 
-/// Parses and validates the `X25519MLKEM768` (`1,216 B`) `key_share` from a `ClientHello` record.
-pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeStatus> {
-    if record.len() < 9 || record[0] != 0x16 || record[1] != 0x03 || record[2] != 0x01 {
+fn parse_client_hello_handshake_key_share(handshake: &[u8]) -> Result<&[u8], BridgeStatus> {
+    if handshake.len() < 4 || handshake[0] != 0x01 {
         return Err(BridgeStatus::SchemaUnsupported);
     }
-    let rec_len = read_u16_be(record, 3).ok_or(BridgeStatus::SchemaUnsupported)?;
-    if record.len() != 5usize.saturating_add(rec_len) {
-        return Err(BridgeStatus::SchemaUnsupported);
-    }
-    if record[5] != 0x01 {
-        return Err(BridgeStatus::SchemaUnsupported);
-    }
-    let hs_len = read_u24_be(record, 6).ok_or(BridgeStatus::SchemaUnsupported)?;
-    if hs_len.saturating_add(4) != rec_len {
+    let hs_len = read_u24_be(handshake, 1).ok_or(BridgeStatus::SchemaUnsupported)?;
+    if handshake.len() != 4usize.saturating_add(hs_len) {
         return Err(BridgeStatus::SchemaUnsupported);
     }
 
-    let body_end = 9usize.saturating_add(hs_len);
-    let mut pos = 9usize;
+    let body_end = handshake.len();
+    let mut pos = 4usize;
 
     // legacy_version (2) must be TLS 1.2 (0x0303) per RFC 8446 §4.1.2.
-    if record.get(9..11) != Some(&[0x03, 0x03]) {
+    if handshake.get(4..6) != Some(&[0x03, 0x03]) {
         return Err(BridgeStatus::SchemaUnsupported);
     }
     // legacy_version (2) + random (32)
     pos = pos.checked_add(34).ok_or(BridgeStatus::SchemaUnsupported)?;
-    let sid_len = usize::from(*record.get(pos).ok_or(BridgeStatus::SchemaUnsupported)?);
+    let sid_len = usize::from(*handshake.get(pos).ok_or(BridgeStatus::SchemaUnsupported)?);
     if sid_len > 32 {
         return Err(BridgeStatus::SchemaUnsupported);
     }
@@ -254,7 +261,7 @@ pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeSta
         .checked_add(1 + sid_len)
         .ok_or(BridgeStatus::SchemaUnsupported)?;
 
-    let cs_len = read_u16_be(record, pos).ok_or(BridgeStatus::SchemaUnsupported)?;
+    let cs_len = read_u16_be(handshake, pos).ok_or(BridgeStatus::SchemaUnsupported)?;
     if cs_len < 2 || cs_len % 2 != 0 {
         return Err(BridgeStatus::SchemaUnsupported);
     }
@@ -264,12 +271,12 @@ pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeSta
 
     // RFC 8446 §4.1.2: legacy_compression_methods MUST be exactly [0x01, 0x00].
     let cm_end = pos.checked_add(2).ok_or(BridgeStatus::SchemaUnsupported)?;
-    if record.get(pos..cm_end) != Some(&[0x01, 0x00]) {
+    if handshake.get(pos..cm_end) != Some(&[0x01, 0x00]) {
         return Err(BridgeStatus::SchemaUnsupported);
     }
     pos = cm_end;
 
-    let ext_total = read_u16_be(record, pos).ok_or(BridgeStatus::SchemaUnsupported)?;
+    let ext_total = read_u16_be(handshake, pos).ok_or(BridgeStatus::SchemaUnsupported)?;
     pos = pos.checked_add(2).ok_or(BridgeStatus::SchemaUnsupported)?;
     let ext_end = pos
         .checked_add(ext_total)
@@ -283,8 +290,8 @@ pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeSta
     let mut matched_share: Option<&[u8]> = None;
 
     while pos < ext_end {
-        let ext_type = read_u16_be(record, pos).ok_or(BridgeStatus::SchemaUnsupported)?;
-        let ext_len = read_u16_be(record, pos + 2).ok_or(BridgeStatus::SchemaUnsupported)?;
+        let ext_type = read_u16_be(handshake, pos).ok_or(BridgeStatus::SchemaUnsupported)?;
+        let ext_len = read_u16_be(handshake, pos + 2).ok_or(BridgeStatus::SchemaUnsupported)?;
         if !seen_ext_types.insert(ext_type) {
             return Err(BridgeStatus::SchemaUnsupported);
         }
@@ -296,12 +303,47 @@ pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeSta
             return Err(BridgeStatus::SchemaUnsupported);
         }
 
-        if ext_type == 0x0033 {
+        if ext_type == 0x0000 {
+            // RFC 6066 §3: validate server_name list and reject empty/duplicate host_name entries.
+            if ext_len < 5 {
+                return Err(BridgeStatus::SchemaUnsupported);
+            }
+            let list_len = read_u16_be(handshake, pos).ok_or(BridgeStatus::SchemaUnsupported)?;
+            if list_len < 3 || list_len.saturating_add(2) != ext_len {
+                return Err(BridgeStatus::SchemaUnsupported);
+            }
+            let mut spos = pos + 2;
+            let send = spos
+                .checked_add(list_len)
+                .ok_or(BridgeStatus::SchemaUnsupported)?;
+            let mut seen_host_name = false;
+            while spos < send {
+                let name_type = *handshake.get(spos).ok_or(BridgeStatus::SchemaUnsupported)?;
+                let host_len =
+                    read_u16_be(handshake, spos + 1).ok_or(BridgeStatus::SchemaUnsupported)?;
+                if name_type == 0x00 {
+                    if seen_host_name || host_len == 0 {
+                        return Err(BridgeStatus::SchemaUnsupported);
+                    }
+                    seen_host_name = true;
+                }
+                spos = spos
+                    .checked_add(3)
+                    .and_then(|n| n.checked_add(host_len))
+                    .ok_or(BridgeStatus::SchemaUnsupported)?;
+                if spos > send {
+                    return Err(BridgeStatus::SchemaUnsupported);
+                }
+            }
+            if spos != send || !seen_host_name {
+                return Err(BridgeStatus::SchemaUnsupported);
+            }
+        } else if ext_type == 0x0033 {
             if seen_key_share_ext || ext_len < 2 {
                 return Err(BridgeStatus::SchemaUnsupported);
             }
             seen_key_share_ext = true;
-            let list_len = read_u16_be(record, pos).ok_or(BridgeStatus::SchemaUnsupported)?;
+            let list_len = read_u16_be(handshake, pos).ok_or(BridgeStatus::SchemaUnsupported)?;
             if list_len.saturating_add(2) != ext_len {
                 return Err(BridgeStatus::SchemaUnsupported);
             }
@@ -311,9 +353,9 @@ pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeSta
                 .ok_or(BridgeStatus::SchemaUnsupported)?;
             let mut seen_groups = BTreeSet::new();
             while spos < send {
-                let group = read_u16_be(record, spos).ok_or(BridgeStatus::SchemaUnsupported)?;
+                let group = read_u16_be(handshake, spos).ok_or(BridgeStatus::SchemaUnsupported)?;
                 let key_len =
-                    read_u16_be(record, spos + 2).ok_or(BridgeStatus::SchemaUnsupported)?;
+                    read_u16_be(handshake, spos + 2).ok_or(BridgeStatus::SchemaUnsupported)?;
                 if key_len == 0 || !seen_groups.insert(group) {
                     return Err(BridgeStatus::SchemaUnsupported);
                 }
@@ -325,7 +367,7 @@ pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeSta
                     return Err(BridgeStatus::SchemaUnsupported);
                 }
                 if group == usize::from(TLS_GROUP_X25519_MLKEM768) {
-                    let share = record
+                    let share = handshake
                         .get(spos..key_end)
                         .ok_or(BridgeStatus::SchemaUnsupported)?;
                     validate_x25519_mlkem768_shares(share.len(), X25519MLKEM768_SERVER_SHARE_BYTES)
@@ -342,6 +384,113 @@ pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeSta
     }
 
     matched_share.ok_or(BridgeStatus::SchemaUnsupported)
+}
+
+/// Parses and validates the `X25519MLKEM768` (`1,216 B`) `key_share` from a `ClientHello` record.
+pub fn parse_x25519_mlkem768_key_share(record: &[u8]) -> Result<&[u8], BridgeStatus> {
+    if record.len() < 9
+        || record[0] != 0x16
+        || record[1] != 0x03
+        || !matches!(record[2], 0x01 | 0x03)
+    {
+        return Err(BridgeStatus::SchemaUnsupported);
+    }
+    let rec_len = read_u16_be(record, 3).ok_or(BridgeStatus::SchemaUnsupported)?;
+    if !(4..=MAX_TLS_PLAINTEXT_LEN).contains(&rec_len)
+        || record.len() != 5usize.saturating_add(rec_len)
+    {
+        return Err(BridgeStatus::SchemaUnsupported);
+    }
+    parse_client_hello_handshake_key_share(&record[5..])
+}
+
+/// Splits a single TLS 1.3 handshake record into consecutive `0x16` `TLSPlaintext` fragments.
+pub fn fragment_tls_handshake_records(
+    record: &[u8],
+    max_fragment_len: usize,
+) -> Result<Vec<u8>, BridgeStatus> {
+    if !(1..=MAX_TLS_PLAINTEXT_LEN).contains(&max_fragment_len) {
+        return Err(BridgeStatus::SchemaUnsupported);
+    }
+    if record.len() < 9
+        || record[0] != 0x16
+        || record[1] != 0x03
+        || !matches!(record[2], 0x01 | 0x03)
+    {
+        return Err(BridgeStatus::SchemaUnsupported);
+    }
+    let rec_len = read_u16_be(record, 3).ok_or(BridgeStatus::SchemaUnsupported)?;
+    if !(4..=MAX_TLS_PLAINTEXT_LEN).contains(&rec_len)
+        || record.len() != 5usize.saturating_add(rec_len)
+    {
+        return Err(BridgeStatus::SchemaUnsupported);
+    }
+    let payload = &record[5..];
+    let chunk_count = payload.len().div_ceil(max_fragment_len);
+    if chunk_count > MAX_BATCH_OPS {
+        return Err(BridgeStatus::BatchTooLarge);
+    }
+    let mut out = Vec::with_capacity(payload.len().saturating_add(chunk_count * 5));
+    for (idx, chunk) in payload.chunks(max_fragment_len).enumerate() {
+        let minor = if idx == 0 { 0x01 } else { 0x03 };
+        out.extend_from_slice(&[0x16, 0x03, minor]);
+        push_u16_be(&mut out, chunk.len());
+        out.extend_from_slice(chunk);
+    }
+    Ok(out)
+}
+
+/// Reassembles one or more consecutive TLS 1.3 `0x16` handshake records and extracts the
+/// validated `X25519MLKEM768` (`1,216 B`) `key_share`.
+pub fn parse_x25519_mlkem768_key_share_records(
+    records: &[u8],
+) -> Result<[u8; X25519MLKEM768_CLIENT_SHARE_BYTES], BridgeStatus> {
+    if records.is_empty() {
+        return Err(BridgeStatus::SchemaUnsupported);
+    }
+    let mut handshake = Vec::new();
+    let mut offset = 0usize;
+    let mut record_count = 0usize;
+
+    while offset < records.len() {
+        if record_count >= MAX_BATCH_OPS {
+            return Err(BridgeStatus::BatchTooLarge);
+        }
+        let header_end = offset
+            .checked_add(5)
+            .ok_or(BridgeStatus::SchemaUnsupported)?;
+        let header = records
+            .get(offset..header_end)
+            .ok_or(BridgeStatus::SchemaUnsupported)?;
+        if header[0] != 0x16 || header[1] != 0x03 || !matches!(header[2], 0x01 | 0x03) {
+            return Err(BridgeStatus::SchemaUnsupported);
+        }
+        let rec_len = read_u16_be(records, offset + 3).ok_or(BridgeStatus::SchemaUnsupported)?;
+        if !(1..=MAX_TLS_PLAINTEXT_LEN).contains(&rec_len) {
+            return Err(BridgeStatus::SchemaUnsupported);
+        }
+        let frag_end = header_end
+            .checked_add(rec_len)
+            .ok_or(BridgeStatus::SchemaUnsupported)?;
+        if frag_end > records.len() {
+            return Err(BridgeStatus::SchemaUnsupported);
+        }
+        let next_len = handshake
+            .len()
+            .checked_add(rec_len)
+            .ok_or(BridgeStatus::SchemaUnsupported)?;
+        if next_len > MAX_TLS_CLIENT_HELLO_BYTES {
+            return Err(BridgeStatus::SchemaUnsupported);
+        }
+        handshake.extend_from_slice(&records[header_end..frag_end]);
+        offset = frag_end;
+        record_count += 1;
+    }
+
+    let share = parse_client_hello_handshake_key_share(&handshake)?;
+    share
+        .try_into()
+        .map_err(|_| BridgeStatus::SchemaUnsupported)
 }
 
 /// Splits a `ClientHello` payload into MTU-sized segments respecting transport overhead.
@@ -387,7 +536,7 @@ pub fn transfer_client_hello_over_host<const SLOTS: usize>(
 
     host.begin_stream_drain(lease)?;
     host.complete_stream_drain(lease)?;
-    let _share = parse_x25519_mlkem768_key_share(&reassembled)?;
+    let _share = parse_x25519_mlkem768_key_share_records(&reassembled)?;
     Ok((segments.len(), reassembled))
 }
 
@@ -696,5 +845,202 @@ mod pqc_mtu_hardening_tests {
             );
             assert!(scrubbed.contains(TELEMETRY_REDACTED_TAG));
         }
+    }
+
+    fn wrap_client_hello_with_exts(exts: &[u8]) -> Vec<u8> {
+        let mut body = vec![0x03, 0x03];
+        body.extend_from_slice(&[0x55u8; 32]);
+        body.push(0x00);
+        body.extend_from_slice(&[0x00, 0x02, 0x13, 0x01, 0x01, 0x00]);
+        push_u16_be(&mut body, exts.len());
+        body.extend_from_slice(exts);
+        let mut rec = vec![0x16, 0x03, 0x01];
+        push_u16_be(&mut rec, 4 + body.len());
+        rec.push(0x01);
+        push_u24_be(&mut rec, body.len());
+        rec.extend_from_slice(&body);
+        rec
+    }
+
+    #[test]
+    fn build_caps_padding_within_tls_plaintext_limit() {
+        let good = [0x42u8; X25519MLKEM768_CLIENT_SHARE_BYTES];
+        let max_rec = build_x25519_mlkem768_client_hello("api.sharbh.dev", &good, usize::MAX);
+        let rec_len = max_rec.len().saturating_sub(5);
+        assert!(rec_len <= MAX_TLS_PLAINTEXT_LEN);
+        assert_eq!(rec_len, MAX_TLS_PLAINTEXT_LEN);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&max_rec),
+            Ok(good.as_slice())
+        );
+
+        let oversized_len = MAX_TLS_PLAINTEXT_LEN + 1;
+        let mut oversized = vec![0x16, 0x03, 0x01];
+        push_u16_be(&mut oversized, oversized_len);
+        oversized.push(0x01);
+        push_u24_be(&mut oversized, oversized_len - 4);
+        oversized.resize(5 + oversized_len, 0u8);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&oversized),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+    }
+
+    #[test]
+    fn multi_record_tls_fragmented_client_hello_roundtrips_and_rejects_malformed()
+    -> Result<(), BridgeStatus> {
+        let good = [0x42u8; X25519MLKEM768_CLIENT_SHARE_BYTES];
+        let hello = build_x25519_mlkem768_client_hello("relay.sharbh.local", &good, 256);
+
+        let frag = fragment_tls_handshake_records(&hello, 512)?;
+        assert!(frag.len() > hello.len());
+        assert_eq!(parse_x25519_mlkem768_key_share_records(&frag), Ok(good));
+
+        let mut host = FoundationHost::<4>::new();
+        let (segs, reassembled) =
+            transfer_client_hello_over_host(&mut host, &frag, IPV6_MIN_MTU, 0)?;
+        assert!(segs >= 2);
+        assert_eq!(reassembled, frag);
+
+        // Single-record legacy_record_version 0x0303 parses; 0x0302 and 0x0304 fail closed.
+        let mut v0303 = hello.clone();
+        v0303[2] = 0x03;
+        assert_eq!(parse_x25519_mlkem768_key_share(&v0303), Ok(good.as_slice()));
+        for bad_minor in [0x02u8, 0x04u8] {
+            let mut bad = hello.clone();
+            bad[2] = bad_minor;
+            assert_eq!(
+                parse_x25519_mlkem768_key_share(&bad),
+                Err(BridgeStatus::SchemaUnsupported)
+            );
+        }
+
+        // Empty slice fails closed.
+        assert_eq!(
+            parse_x25519_mlkem768_key_share_records(&[]),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        // Zero-length 0x16 fragment inserted between valid fragments fails closed.
+        let first_len = read_u16_be(&frag, 3).ok_or(BridgeStatus::SchemaUnsupported)?;
+        let split_at = 5 + first_len;
+        let mut with_empty = Vec::with_capacity(frag.len() + 5);
+        with_empty.extend_from_slice(&frag[..split_at]);
+        with_empty.extend_from_slice(&[0x16, 0x03, 0x03, 0x00, 0x00]);
+        with_empty.extend_from_slice(&frag[split_at..]);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share_records(&with_empty),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        // Interleaved 0x17 application_data record fails closed.
+        let mut with_app = Vec::with_capacity(frag.len() + 6);
+        with_app.extend_from_slice(&frag[..split_at]);
+        with_app.extend_from_slice(&[0x17, 0x03, 0x03, 0x00, 0x01, 0xAA]);
+        with_app.extend_from_slice(&frag[split_at..]);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share_records(&with_app),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        // Truncated trailing record fails closed.
+        assert_eq!(
+            parse_x25519_mlkem768_key_share_records(&frag[..frag.len() - 1]),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        // Exceeding MAX_BATCH_OPS fragments fails closed with BatchTooLarge.
+        let mut too_many = Vec::with_capacity((MAX_BATCH_OPS + 1) * 6);
+        for idx in 0..=MAX_BATCH_OPS {
+            let minor = if idx == 0 { 0x01 } else { 0x03 };
+            too_many.extend_from_slice(&[0x16, 0x03, minor, 0x00, 0x01, 0x00]);
+        }
+        assert_eq!(
+            parse_x25519_mlkem768_key_share_records(&too_many),
+            Err(BridgeStatus::BatchTooLarge)
+        );
+
+        // Oversized fragment (> MAX_TLS_PLAINTEXT_LEN) fails closed.
+        let oversized_len = MAX_TLS_PLAINTEXT_LEN + 1;
+        let mut oversized = vec![0x16, 0x03, 0x01];
+        push_u16_be(&mut oversized, oversized_len);
+        oversized.resize(5 + oversized_len, 0u8);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share_records(&oversized),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        // fragment_tls_handshake_records bounds checks.
+        assert_eq!(
+            fragment_tls_handshake_records(&hello, 0),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        assert_eq!(
+            fragment_tls_handshake_records(&hello, MAX_TLS_PLAINTEXT_LEN + 1),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        assert_eq!(
+            fragment_tls_handshake_records(&hello, 1),
+            Err(BridgeStatus::BatchTooLarge)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn client_hello_rejects_malformed_sni_extension() {
+        let good = [0x42u8; X25519MLKEM768_CLIENT_SHARE_BYTES];
+        let mut key_share = Vec::new();
+        let entry_len = 2 + 2 + good.len();
+        push_u16_be(&mut key_share, 0x0033);
+        push_u16_be(&mut key_share, 2 + entry_len);
+        push_u16_be(&mut key_share, entry_len);
+        push_u16_be(&mut key_share, usize::from(TLS_GROUP_X25519_MLKEM768));
+        push_u16_be(&mut key_share, good.len());
+        key_share.extend_from_slice(&good);
+
+        // Zero-length host_name inside server_name extension.
+        let mut empty_host_exts = vec![0x00, 0x00, 0x00, 0x05, 0x00, 0x03, 0x00, 0x00, 0x00];
+        empty_host_exts.extend_from_slice(&key_share);
+        let empty_host_rec = wrap_client_hello_with_exts(&empty_host_exts);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&empty_host_rec),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        // Duplicate host_name entries inside server_name list.
+        let host_a = b"a.example";
+        let host_b = b"b.example";
+        let list_len = (1 + 2 + host_a.len()) + (1 + 2 + host_b.len());
+        let mut dup_sni_exts = Vec::new();
+        push_u16_be(&mut dup_sni_exts, 0x0000);
+        push_u16_be(&mut dup_sni_exts, 2 + list_len);
+        push_u16_be(&mut dup_sni_exts, list_len);
+        dup_sni_exts.push(0x00);
+        push_u16_be(&mut dup_sni_exts, host_a.len());
+        dup_sni_exts.extend_from_slice(host_a);
+        dup_sni_exts.push(0x00);
+        push_u16_be(&mut dup_sni_exts, host_b.len());
+        dup_sni_exts.extend_from_slice(host_b);
+        dup_sni_exts.extend_from_slice(&key_share);
+        let dup_sni_rec = wrap_client_hello_with_exts(&dup_sni_exts);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&dup_sni_rec),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        // Truncated server_name_list (host_len exceeds list_len).
+        let mut trunc_sni_exts = vec![
+            0x00, 0x00, 0x00, 0x06, // ext_len = 6
+            0x00, 0x04, // list_len = 4
+            0x00, // host_name
+            0x00, 0x05, // host_len = 5 (overflows list_len)
+            b'a',
+        ];
+        trunc_sni_exts.extend_from_slice(&key_share);
+        let trunc_sni_rec = wrap_client_hello_with_exts(&trunc_sni_exts);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&trunc_sni_rec),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
     }
 }
