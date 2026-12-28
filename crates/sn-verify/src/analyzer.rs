@@ -221,6 +221,7 @@ impl<'a> Analyzer<'a> {
     }
 
     fn eval_requires_contracts(&mut self, mut env: RelEnv) -> RelEnv {
+        let mut prior_mut_roots: BTreeSet<String> = BTreeSet::new();
         for ct in &self.func.contracts {
             if ct.kind != ContractKind::Requires {
                 continue;
@@ -232,6 +233,11 @@ impl<'a> Analyzer<'a> {
                 let _ = self.eval_expr(&mut env, &ct.expr);
                 let mut cond_muts = BTreeSet::new();
                 collect_expr_mutated(&ct.expr, &self.mut_ref_params, &mut cond_muts);
+                for m in &cond_muts {
+                    if let Some(root) = m.split('.').next() {
+                        prior_mut_roots.insert(root.to_owned());
+                    }
+                }
                 let mut fail_env = env.clone();
                 if cond_muts.is_empty() {
                     fail_env.refine_cond(&ct.expr, false, &self.consts);
@@ -250,7 +256,10 @@ impl<'a> Analyzer<'a> {
                 for m in &cond_muts {
                     self.rebind_mutated_prefix(&mut env, m);
                 }
-            } else {
+            } else if !self.expr_has_mutation(&ct.expr)
+                && (prior_mut_roots.is_empty()
+                    || !expr_mentions_any_ident(&ct.expr, &prior_mut_roots))
+            {
                 env.refine_cond(&ct.expr, true, &self.consts);
             }
         }
@@ -1135,6 +1144,7 @@ impl<'a> Analyzer<'a> {
                             for (&pidx, &piv) in &summary.ok_param_handle_idx {
                                 if let Some(arg) = args.get(pidx)
                                     && let Some(ap) = arg_to_path(arg)
+                                    && !path_conflicts_with(name, &ap)
                                     && !path_is_mutated(&ap, &call_muts)
                                 {
                                     facts.push((handle_idx_key(&ap), piv));
@@ -1155,6 +1165,7 @@ impl<'a> Analyzer<'a> {
                             for (&pidx, &piv) in &summary.ok_param_handle_idx {
                                 if let Some(arg) = args.get(pidx)
                                     && let Some(ap) = arg_to_path(arg)
+                                    && !path_conflicts_with(name, &ap)
                                     && !path_is_mutated(&ap, &call_muts)
                                 {
                                     env.tighten(&handle_idx_key(&ap), piv);
@@ -2345,6 +2356,9 @@ fn detect_result_pred(func: &FnIr) -> Option<ResultPredKind> {
     if expr_to_path(scrutinee).as_deref() != Some(pname.as_str()) {
         return None;
     }
+    if arms.len() != 2 {
+        return None;
+    }
     let mut ok_bool: Option<bool> = None;
     let mut err_bool: Option<bool> = None;
     for arm in arms {
@@ -2352,8 +2366,14 @@ fn detect_result_pred(func: &FnIr) -> Option<ResultPredKind> {
             return None;
         };
         if arm.pat == "Ok" || arm.pat.ends_with("::Ok") {
+            if ok_bool.is_some() {
+                return None;
+            }
             ok_bool = Some(val);
         } else if arm.pat == "Err" || arm.pat.ends_with("::Err") {
+            if err_bool.is_some() {
+                return None;
+            }
             err_bool = Some(val);
         } else {
             return None;
@@ -3008,6 +3028,11 @@ fn ty_contains_secret(module: &ModuleIr, ty: &IrTy, visited: &mut BTreeSet<Strin
 
 fn expr_contains_secret_ty(module: &ModuleIr, expr: &Expr) -> bool {
     match expr {
+        Expr::Ident(n, _) => module
+            .consts
+            .iter()
+            .find(|c| c.name == *n)
+            .is_some_and(|c| ty_contains_secret(module, &c.ty, &mut BTreeSet::new())),
         Expr::StructLit { name, fields, .. } => {
             ty_contains_secret(module, &IrTy::Named(name.clone()), &mut BTreeSet::new())
                 || fields
@@ -3044,7 +3069,19 @@ fn expr_contains_secret_ty(module: &ModuleIr, expr: &Expr) -> bool {
         Expr::Index { target, index, .. } => {
             expr_contains_secret_ty(module, target) || expr_contains_secret_ty(module, index)
         }
-        Expr::Call { args, .. } => args.iter().any(|a| expr_contains_secret_ty(module, a)),
+        Expr::Call { callee, args, .. } => {
+            args.iter().any(|a| expr_contains_secret_ty(module, a))
+                || module.enums.iter().any(|en| {
+                    en.variants
+                        .iter()
+                        .any(|v| v.name == *callee || callee.ends_with(&format!("::{}", v.name)))
+                        && ty_contains_secret(
+                            module,
+                            &IrTy::Named(en.name.clone()),
+                            &mut BTreeSet::new(),
+                        )
+                })
+        }
         Expr::MethodCall { receiver, args, .. } => {
             expr_contains_secret_ty(module, receiver)
                 || args.iter().any(|a| expr_contains_secret_ty(module, a))
@@ -3550,12 +3587,15 @@ pub(crate) fn match_arm_binding_ty(
         IrTy::Result(_, err) if arm.pat == "Err" || arm.pat.ends_with("::Err") => {
             Some((**err).clone())
         }
-        IrTy::Named(en_name) => module
-            .enums
-            .iter()
-            .find(|en| en.name == *en_name)
-            .and_then(|en| en.variants.iter().find(|v| v.name == arm.pat))
-            .and_then(|v| v.payload.clone()),
+        IrTy::Named(en_name) => {
+            let pat_tail = arm.pat.rsplit("::").next().unwrap_or(arm.pat.as_str());
+            module
+                .enums
+                .iter()
+                .find(|en| en.name == *en_name)
+                .and_then(|en| en.variants.iter().find(|v| v.name == pat_tail))
+                .and_then(|v| v.payload.clone())
+        }
         _ => None,
     }
 }
@@ -3577,7 +3617,7 @@ fn expr_mentions_ident(expr: &Expr, target: &str) -> bool {
     expr_mentions_any_ident(expr, &set)
 }
 
-fn expr_mentions_any_ident(expr: &Expr, names: &BTreeSet<String>) -> bool {
+pub(crate) fn expr_mentions_any_ident(expr: &Expr, names: &BTreeSet<String>) -> bool {
     match expr {
         Expr::Ident(n, _) => names.contains(n),
         Expr::Unary { expr: inner, .. }

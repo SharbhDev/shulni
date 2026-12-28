@@ -6,8 +6,8 @@
 use crate::analyzer::{
     ObligationKind, ObligationStatus, analyze_function_with_summaries, build_module_summaries,
     build_path_expr, call_arg_mut_root, collect_expr_mutated, collect_mutated, eval_module_consts,
-    expr_contains_break, is_opaque_secret_fn, is_vacuous_requires_v1, match_arm_binding_ty,
-    mut_ref_params, path_is_mutated, stmts_contain_break, unwrap_ref_ty,
+    expr_contains_break, expr_mentions_any_ident, is_opaque_secret_fn, is_vacuous_requires_v1,
+    match_arm_binding_ty, mut_ref_params, path_is_mutated, stmts_contain_break, unwrap_ref_ty,
 };
 use crate::domain::expr_to_path;
 use crate::json_escape;
@@ -1688,6 +1688,7 @@ impl<'a> SmtEmitter<'a> {
             self.declare_ty(&mut ctx, pname, pty, 0);
         }
         self.initial_syms = ctx.initial_syms.clone();
+        let mut prior_mut_roots: BTreeSet<String> = BTreeSet::new();
         for ct in &self.func.contracts {
             if ct.kind != ContractKind::Requires {
                 continue;
@@ -1696,6 +1697,11 @@ impl<'a> SmtEmitter<'a> {
                 self.walk_expr(&mut ctx, &ct.expr);
                 let mut cond_muts = BTreeSet::new();
                 collect_expr_mutated(&ct.expr, &self.mut_ref_params, &mut cond_muts);
+                for m in &cond_muts {
+                    if let Some(root) = m.split('.').next() {
+                        prior_mut_roots.insert(root.to_owned());
+                    }
+                }
                 let g_smt = if cond_muts.is_empty() {
                     self.encode_expr(&mut ctx, &ct.expr)
                         .filter(|t| t.sort == SmtSort::Bool)
@@ -1712,7 +1718,10 @@ impl<'a> SmtEmitter<'a> {
                 if let Some(g) = g_smt {
                     ctx.asserts.push(g);
                 }
-            } else if let Some(req_t) = self.encode_expr(&mut ctx, &ct.expr)
+            } else if !self.expr_has_mutation(&ct.expr)
+                && (prior_mut_roots.is_empty()
+                    || !expr_mentions_any_ident(&ct.expr, &prior_mut_roots))
+                && let Some(req_t) = self.encode_expr(&mut ctx, &ct.expr)
                 && req_t.sort == SmtSort::Bool
             {
                 ctx.asserts.push(req_t.expr);

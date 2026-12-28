@@ -2246,8 +2246,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.28");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.25");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.29");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.26");
 
     let src = "\
 @trusted_extern
@@ -4567,6 +4567,175 @@ fn tools_sn_cli_package_passes_strict_no_trap_verification() -> Result<(), Strin
     assert_eq!(
         summary.no_trap_proved_fns, summary.no_trap_fns,
         "expected 100% @no_trap proved in tools/sn-cli: {summary:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn v1_req_mut_before_plain_dup_pred_and_shadow_handle_try_soundness() -> Result<(), String> {
+    let src = "\
+pub enum Msg {
+    Byte(U8),
+    Empty,
+}
+
+fn check_h_lt4(h: Handle<U64>) -> Result<U32, U32> ! {} {
+    let idx: U32 = h.index()
+    if idx < 4 {
+        return Ok(1)
+    }
+    Err(1)
+}
+
+fn sneaky_dup_is_ok(r: Result<U32, U32>) -> Bool ! {} {
+    match r {
+        Err(_) => true,
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+fn check_param_return_big_handle(p: Handle<U64>) -> Result<Handle<U64>, U32> ! {} {
+    let idx: U32 = p.index()
+    if idx < 4 {
+        return Ok(Handle::new(10, 1))
+    }
+    Err(1)
+}
+
+pub fn dup_arm_result_pred_oob(h: Handle<U64>, a: [U64; 4]) -> U64 ! {} {
+    let r: Result<U32, U32> = check_h_lt4(h)
+    if sneaky_dup_is_ok(r) {
+        let idx: U32 = h.index()
+        return a[idx]
+    }
+    0
+}
+
+pub fn let_try_shadow_handle_param_oob(h: Handle<U64>, a: [U64; 4]) -> Result<U64, U32> ! {} {
+    let h: Handle<U64> = check_param_return_big_handle(h)?
+    let idx: U32 = h.index()
+    Ok(a[idx])
+}
+
+pub fn let_try_non_shadow_handle_ok(h: Handle<U64>, a: [U64; 4]) -> Result<U64, U32> ! {} {
+    let _h2: Handle<U64> = check_param_return_big_handle(h)?
+    let idx: U32 = h.index()
+    Ok(a[idx])
+}
+
+pub fn qualified_enum_match_shift_bad(m: Msg) -> U64 ! {} {
+    match m {
+        Msg::Byte(b) => b << 8,
+        Msg::Empty => 0,
+    }
+}
+
+pub fn qualified_enum_match_shift_ok(m: Msg) -> U64 ! {} {
+    match m {
+        Msg::Byte(b) => b << 7,
+        Msg::Empty => 0,
+    }
+}
+";
+    let rep = verify_source("req_pred_shadow_v129.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in ["dup_arm_result_pred_oob", "let_try_shadow_handle_param_oob"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Unknown,
+            "expected {name} Unknown, got {f:#?}"
+        );
+    }
+
+    let q_bad = rep
+        .find_fn("qualified_enum_match_shift_bad")
+        .ok_or("missing qualified_enum_match_shift_bad")?;
+    assert_ne!(
+        q_bad.verdict,
+        VerifyVerdict::Proved,
+        "expected qualified_enum_match_shift_bad not Proved, got {q_bad:#?}"
+    );
+
+    for name in [
+        "let_try_non_shadow_handle_ok",
+        "qualified_enum_match_shift_ok",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved, got {f:#?}"
+        );
+    }
+
+    // Defense-in-depth for prior_mut_roots: synthetic mutating requires before plain requires.
+    let mut req_mod = srx_sn::check_source_with_profile(
+        "req_mut_before_plain_v1.sn",
+        "pub struct BoxVal { val: U32 }\nfn reset_box(b: &mut BoxVal) -> U32 ! {} { b.val = 0\n 0 }\npub fn req_mut_before_plain_req_div(b: &mut BoxVal) -> U32 ! {} requires b.val > 0 { 100 / b.val }\n",
+        srx_sn::ir::TargetProfile::default(),
+    )
+    .map_err(|d| format!("req_mut check failed: {d:?}"))?;
+    let sp = srx_sn::frontend::Span::single(1, 1);
+    let mut_req = srx_sn::ir::ContractIr {
+        kind: srx_sn::ir::ContractKind::Requires,
+        expr: srx_sn::frontend::Expr::Bin {
+            op: srx_sn::frontend::BinOp::Eq,
+            lhs: Box::new(srx_sn::frontend::Expr::Call {
+                callee: "reset_box".to_string(),
+                type_args: Vec::new(),
+                args: vec![srx_sn::frontend::Expr::Borrow {
+                    is_mut: true,
+                    target: Box::new(srx_sn::frontend::Expr::Ident("b".to_string(), sp)),
+                    span: sp,
+                }],
+                span: sp,
+            }),
+            rhs: Box::new(srx_sn::frontend::Expr::Int(0, sp)),
+            span: sp,
+        },
+        fallback: Some(srx_sn::frontend::Expr::Int(0, sp)),
+        span: sp,
+    };
+    if let Some(fn_ir) = req_mod
+        .functions
+        .iter_mut()
+        .find(|f| f.name == "req_mut_before_plain_req_div")
+    {
+        fn_ir.contracts.insert(0, mut_req);
+    }
+    let req_rep = sn_verify::verify_module_ir(&req_mod, &VerifyConfig::default());
+    let req_bad = req_rep
+        .find_fn("req_mut_before_plain_req_div")
+        .ok_or("missing req_mut_before_plain_req_div")?;
+    assert_ne!(
+        req_bad.verdict,
+        VerifyVerdict::Proved,
+        "expected req_mut_before_plain_req_div not Proved, got {req_bad:#?}"
+    );
+
+    // SN-INV-01 defense-in-depth: enum variant constructor of a secret-carrying enum is Unsupported.
+    let mut mod_ir = srx_sn::check_source_with_profile(
+        "sec_enum_ctor.sn",
+        "pub enum SecWrap { Key(U64), None }\npub fn build_sec_wrap() -> U64 ! {} { let _w = Key(1)\n 0 }\n",
+        srx_sn::ir::TargetProfile::default(),
+    )
+    .map_err(|d| format!("sec enum check failed: {d:?}"))?;
+    if let Some(en) = mod_ir.enums.iter_mut().find(|e| e.name == "SecWrap")
+        && let Some(v) = en.variants.iter_mut().find(|v| v.name == "Key")
+    {
+        v.payload = Some(srx_sn::ir::IrTy::SecretHandle);
+    }
+    let sec_rep = sn_verify::verify_module_ir(&mod_ir, &VerifyConfig::default());
+    let sec_fn = sec_rep
+        .find_fn("build_sec_wrap")
+        .ok_or("missing build_sec_wrap")?;
+    assert_eq!(
+        sec_fn.verdict,
+        VerifyVerdict::Unsupported,
+        "expected build_sec_wrap Unsupported under SN-INV-01, got {sec_fn:#?}"
     );
     Ok(())
 }

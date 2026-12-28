@@ -2839,3 +2839,128 @@ pub fn safe_pure_index_and_while(a: [U64; 4], flag: Bool, x: U64) -> U64 ! {} {
     );
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_req_mut_before_plain_req_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+
+    let enum_src = "\
+pub enum Msg {
+    Byte(U8),
+    Empty,
+}
+
+pub fn qualified_enum_match_shift_bad(m: Msg) -> U64 ! {} {
+    match m {
+        Msg::Byte(b) => b << 8,
+        Msg::Empty => 0,
+    }
+}
+
+pub fn qualified_enum_match_shift_ok(m: Msg) -> U64 ! {} {
+    match m {
+        Msg::Byte(b) => b << 7,
+        Msg::Empty => 0,
+    }
+}
+";
+    let enum_rep = verify_source("v2_qualified_enum_match.sn", enum_src, &cfg)
+        .map_err(|d| format!("{d:?}"))?;
+    let enum_bad = enum_rep
+        .find_fn("qualified_enum_match_shift_bad")
+        .ok_or("missing qualified_enum_match_shift_bad")?;
+    assert_ne!(
+        enum_bad.verdict,
+        VerifyVerdict::Proved,
+        "expected qualified_enum_match_shift_bad not Proved in V2, got {enum_bad:#?}"
+    );
+    let enum_ok = enum_rep
+        .find_fn("qualified_enum_match_shift_ok")
+        .ok_or("missing qualified_enum_match_shift_ok")?;
+    assert_eq!(
+        enum_ok.verdict,
+        VerifyVerdict::Proved,
+        "expected qualified_enum_match_shift_ok Proved in V2, got {enum_ok:#?}"
+    );
+
+    // Defense-in-depth for prior_mut_roots in V2: synthetic mutating requires before plain requires.
+    let src = "\
+pub struct BoxVal {
+    val: U32,
+}
+
+fn reset_box(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 0
+    0
+}
+
+pub fn req_mut_before_plain_req_v2_div(b: &mut BoxVal) -> U32 ! {} requires (b.val & 1) == 1 {
+    100 / (b.val & 1)
+}
+
+pub fn safe_plain_req_bitwise_div(b: &mut BoxVal) -> U32 ! {} requires b.val > 0 requires (b.val & 1) == 1 {
+    100 / (b.val & 1)
+}
+";
+    let mut req_mod = srx_sn::check_source_with_profile(
+        "v2_req_mut_before_plain.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+    )
+    .map_err(|d| format!("{d:?}"))?;
+    let sp = srx_sn::frontend::Span::single(1, 1);
+    let mut_req = srx_sn::ir::ContractIr {
+        kind: srx_sn::ir::ContractKind::Requires,
+        expr: srx_sn::frontend::Expr::Bin {
+            op: srx_sn::frontend::BinOp::Eq,
+            lhs: Box::new(srx_sn::frontend::Expr::Call {
+                callee: "reset_box".to_string(),
+                type_args: Vec::new(),
+                args: vec![srx_sn::frontend::Expr::Borrow {
+                    is_mut: true,
+                    target: Box::new(srx_sn::frontend::Expr::Ident("b".to_string(), sp)),
+                    span: sp,
+                }],
+                span: sp,
+            }),
+            rhs: Box::new(srx_sn::frontend::Expr::Int(0, sp)),
+            span: sp,
+        },
+        fallback: Some(srx_sn::frontend::Expr::Int(0, sp)),
+        span: sp,
+    };
+    if let Some(fn_ir) = req_mod
+        .functions
+        .iter_mut()
+        .find(|f| f.name == "req_mut_before_plain_req_v2_div")
+    {
+        fn_ir.contracts.insert(0, mut_req);
+    }
+    let rep = sn_verify::verify_module_ir(&req_mod, &cfg);
+
+    let bad_f = rep
+        .find_fn("req_mut_before_plain_req_v2_div")
+        .ok_or("missing req_mut_before_plain_req_v2_div")?;
+    assert_ne!(
+        bad_f.verdict,
+        VerifyVerdict::Proved,
+        "expected req_mut_before_plain_req_v2_div not Proved in V2, got {bad_f:#?}"
+    );
+
+    let ok_f = rep
+        .find_fn("safe_plain_req_bitwise_div")
+        .ok_or("missing safe_plain_req_bitwise_div")?;
+    assert_eq!(
+        ok_f.verdict,
+        VerifyVerdict::Proved,
+        "expected safe_plain_req_bitwise_div Proved in V2, got {ok_f:#?}"
+    );
+    Ok(())
+}

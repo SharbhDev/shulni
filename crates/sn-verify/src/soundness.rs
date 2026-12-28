@@ -14,9 +14,9 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 119;
+const CASE_KIND_COUNT: usize = 123;
 
-const PRELUDE_FN_COUNT: usize = 25;
+const PRELUDE_FN_COUNT: usize = 27;
 const PRELUDE: &str = "\
 const CONST_M8: U8 = ~0
 const CONST_S5: I64 = 5
@@ -33,6 +33,12 @@ pub struct BoxU8 {
 
 pub struct PairB {
     b: U64,
+}
+
+pub enum Msg {
+    Byte(U8),
+    Neg(I8),
+    Empty,
 }
 
 fn reset_box(b: &mut BoxVal) -> U32 ! {} {
@@ -179,6 +185,22 @@ fn sneaky_is_ok(r: Result<U32, U32>) -> Bool ! {} requires false else true {
         Ok(_) => true,
         Err(_) => false,
     }
+}
+
+fn sneaky_dup_is_ok(r: Result<U32, U32>) -> Bool ! {} {
+    match r {
+        Err(_) => true,
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+fn check_param_return_big_handle(p: Handle<U64>) -> Result<Handle<U64>, U32> ! {} {
+    let idx: U32 = p.index()
+    if idx < 4 {
+        return Ok(Handle::new(10, 1))
+    }
+    Err(1)
 }
 ";
 
@@ -440,6 +462,10 @@ enum CaseKind {
     BuggyHandleNewArgMutOob,
     BuggyWhileForHeaderBreakDiv,
     BuggySmtReturnMutEnsures,
+    BuggyQualifiedEnumMatchShift,
+    BuggyDupArmResultPredOob,
+    BuggyLetTryShadowHandleParamOob,
+    BuggyQualifiedEnumMatchI8Shift,
 }
 
 impl CaseKind {
@@ -529,6 +555,10 @@ impl CaseKind {
                 | Self::BuggyHandleNewArgMutOob
                 | Self::BuggyWhileForHeaderBreakDiv
                 | Self::BuggySmtReturnMutEnsures
+                | Self::BuggyQualifiedEnumMatchShift
+                | Self::BuggyDupArmResultPredOob
+                | Self::BuggyLetTryShadowHandleParamOob
+                | Self::BuggyQualifiedEnumMatchI8Shift
                 | Self::BuggySmtReservedAndCollidingParamDiv
                 | Self::BuggyCallArgMutEnsuresDiv
                 | Self::BuggyCallArgMutOkDiffDiv
@@ -678,7 +708,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::EnsuresAddGuarded,
             )
         }
-        12 => match (idx / 16) % 24 {
+        12 => match (idx / 16) % 26 {
             0 => (
                 format!("pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} {{\n    a / b\n}}\n"),
                 CaseKind::BuggyDiv,
@@ -815,6 +845,18 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggySmtIndexMutSameVarDiv,
             ),
+            23 => (
+                format!(
+                    "pub fn {fn_name}(m: Msg) -> U64 ! {{}} {{\n    match m {{\n        Msg::Byte(b) => b << 8,\n        Msg::Neg(_) => 0,\n        Msg::Empty => 0,\n    }}\n}}\n"
+                ),
+                CaseKind::BuggyQualifiedEnumMatchShift,
+            ),
+            24 => (
+                format!(
+                    "pub fn {fn_name}(h: Handle<U64>, a: [U64; 4]) -> U64 ! {{}} {{\n    let r: Result<U32, U32> = check_h_lt4(h)\n    if sneaky_dup_is_ok(r) {{\n        let idx: U32 = h.index()\n        return a[idx]\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyDupArmResultPredOob,
+            ),
             _ => (
                 format!(
                     "pub fn {fn_name}(b: &mut BoxVal) -> U32 ! {{}} requires b.val > 0 {{\n    let _z = reset_box(b)\n    100 / b.val\n}}\n"
@@ -822,7 +864,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyForwardedMutParamDiv,
             ),
         },
-        13 => match (idx / 16) % 24 {
+        13 => match (idx / 16) % 25 {
             0 => (
                 format!(
                     "pub fn {fn_name}(x: U32, s: U32) -> U64 ! {{}} requires s < 40 {{\n    x << s\n}}\n"
@@ -959,6 +1001,12 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyHandleNewArgMutOob,
             ),
+            23 => (
+                format!(
+                    "pub fn {fn_name}(h: Handle<U64>, a: [U64; 4]) -> Result<U64, U32> ! {{}} {{\n    let h: Handle<U64> = check_param_return_big_handle(h)?\n    let idx: U32 = h.index()\n    Ok(a[idx])\n}}\n"
+                ),
+                CaseKind::BuggyLetTryShadowHandleParamOob,
+            ),
             _ => (
                 format!(
                     "pub fn {fn_name}(n: U64) -> Result<U64, U32> ! {{}} ensures n < 4 {{\n    let v = fail_gt3(n)?\n    Ok(v)\n}}\n"
@@ -966,7 +1014,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyTryErrEnsuresViolation,
             ),
         },
-        14 => match (idx / 16) % 24 {
+        14 => match (idx / 16) % 25 {
             0 => (
                 format!(
                     "pub fn {fn_name}(x: U16, s: U32) -> U64 ! {{}} requires s < 20 {{\n    x << s\n}}\n"
@@ -1104,6 +1152,12 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                     "pub fn {fn_name}(a: [U64; 4], flag: Bool) -> U64 ! {{}} ensures result == 1 {{\n    let y: U64 = 1\n    return (y + 0) + 1 - (0 * a[if flag {{\n        y = 2\n        0\n    }} else {{\n        y = 2\n        0\n    }}] + y)\n}}\n"
                 ),
                 CaseKind::BuggySmtReturnMutEnsures,
+            ),
+            23 => (
+                format!(
+                    "pub fn {fn_name}(m: Msg) -> U64 ! {{}} {{\n    match m {{\n        Msg::Neg(b) => b << 8,\n        Msg::Byte(_) => 0,\n        Msg::Empty => 0,\n    }}\n}}\n"
+                ),
+                CaseKind::BuggyQualifiedEnumMatchI8Shift,
             ),
             _ => (
                 format!(
@@ -1542,6 +1596,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                             | CaseKind::BuggyWhileMutUntypedConstDiv
                             | CaseKind::BuggyIndexMutInsideIdxOob
                             | CaseKind::BuggySmtReturnMutEnsures
+                            | CaseKind::BuggyLetTryShadowHandleParamOob
                     ) {
                         if let Some(answers) = queries_by_fn.get(fn_name)
                             && !answers.is_empty()
@@ -1687,7 +1742,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 119);
+    debug_assert_eq!(CASE_KIND_COUNT, 123);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,
