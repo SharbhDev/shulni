@@ -7,6 +7,13 @@ use std::env;
 use std::path::Path;
 use std::process::Command;
 
+const MAX_CC_ARG_BYTES: usize = 4_096;
+
+fn has_control_or_invisible_allow_tab(s: &str) -> bool {
+    s.chars()
+        .any(|c| (c.is_control() && c != '\t') || crate::is_invisible_or_bidi(c))
+}
+
 /// Supported C compiler CLI dialects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CcDriver {
@@ -37,11 +44,19 @@ impl CStd {
     }
 
     pub fn parse(raw: Option<&str>) -> Result<Self, String> {
-        match raw.map(str::trim) {
-            None | Some("") | Some("c11") => Ok(Self::C11),
-            Some("c23") => Ok(Self::C23),
-            Some("c++23") | Some("cpp23") => Ok(Self::Cpp23),
-            Some(other) => Err(format!(
+        let Some(raw) = raw else {
+            return Ok(Self::C11);
+        };
+        if has_control_or_invisible_allow_tab(raw) {
+            return Err(
+                "Invalid SRX_SN_C_STD: contains control or invisible characters.".to_owned(),
+            );
+        }
+        match raw.trim_matches([' ', '\t']) {
+            "" | "c11" => Ok(Self::C11),
+            "c23" => Ok(Self::C23),
+            "c++23" | "cpp23" => Ok(Self::Cpp23),
+            other => Err(format!(
                 "Invalid SRX_SN_C_STD='{other}'; expected 'c11', 'c23', or 'c++23'."
             )),
         }
@@ -142,6 +157,13 @@ pub fn validate_driver_std(driver: CcDriver, c_std: CStd) -> Result<(), String> 
 impl CcToolchain {
     pub fn from_parts(bin: impl Into<String>, c_std: CStd) -> Result<Self, String> {
         let bin = bin.into();
+        if bin.is_empty()
+            || bin.len() > MAX_CC_ARG_BYTES
+            || bin.starts_with('-')
+            || bin.chars().any(crate::is_control_or_invisible)
+        {
+            return Err("Invalid C compiler binary path.".to_owned());
+        }
         let driver = detect_driver(&bin);
         validate_driver_std(driver, c_std)?;
         Ok(Self { bin, driver, c_std })
@@ -149,10 +171,21 @@ impl CcToolchain {
 
     pub fn detect() -> Result<Option<Self>, String> {
         let c_std = CStd::from_env()?;
-        if let Ok(explicit) = env::var("SRX_SN_CC") {
-            let trimmed = explicit.trim();
-            if !trimmed.is_empty() {
-                return Self::from_parts(trimmed.to_owned(), c_std).map(Some);
+        match env::var("SRX_SN_CC") {
+            Ok(explicit) => {
+                if has_control_or_invisible_allow_tab(&explicit) {
+                    return Err(
+                        "Invalid SRX_SN_CC: contains control or invisible characters.".to_owned(),
+                    );
+                }
+                let trimmed = explicit.trim_matches([' ', '\t']);
+                if !trimmed.is_empty() {
+                    return Self::from_parts(trimmed.to_owned(), c_std).map(Some);
+                }
+            }
+            Err(env::VarError::NotPresent) => {}
+            Err(env::VarError::NotUnicode(_)) => {
+                return Err("Invalid non-UTF-8 SRX_SN_CC.".to_owned());
             }
         }
         let candidates: &[&str] = match (cfg!(windows), c_std) {
@@ -205,6 +238,28 @@ impl CcToolchain {
         opts: &CompileOpts<'_>,
     ) -> Result<Command, String> {
         validate_driver_std(self.driver, self.c_std)?;
+        if opts.opt.chars().any(crate::is_control_or_invisible) {
+            return Err(
+                "Invalid optimization flag: contains control or invisible chars.".to_owned(),
+            );
+        }
+        for flag in opts.extra_flags {
+            if flag.chars().any(crate::is_control_or_invisible) {
+                return Err(
+                    "Invalid extra compiler flag: contains control or invisible chars.".to_owned(),
+                );
+            }
+        }
+        for def in opts.defines {
+            if def.is_empty()
+                || def.starts_with('-')
+                || def.starts_with('/')
+                || def.chars().any(char::is_whitespace)
+                || def.chars().any(crate::is_control_or_invisible)
+            {
+                return Err("Invalid preprocessor define.".to_owned());
+            }
+        }
         let mut cmd = Command::new(&self.bin);
         match self.driver {
             CcDriver::GnuClang => {
@@ -358,6 +413,9 @@ impl CcToolchain {
                 }
             }
             CcDriver::MsvcCl => {
+                if opts.san != SanMode::None {
+                    return Err("Sanitizers are not supported with MSVC cl.exe".to_owned());
+                }
                 if self.c_std == CStd::Cpp23 {
                     cmd.args([
                         "/nologo",
@@ -468,6 +526,82 @@ mod tests {
         assert_eq!(
             CcToolchain::from_parts("clang++", CStd::Cpp23)?.tag(),
             "c++23:clang++"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cc_driver_rejects_control_bidi_invalid_bin_defines_and_msvc_sanitizers() -> Result<(), String>
+    {
+        assert_eq!(CStd::parse(Some(" c11\t"))?, CStd::C11);
+        assert_eq!(CStd::parse(Some("c++23"))?, CStd::Cpp23);
+        assert_eq!(CStd::parse(Some("cpp23"))?, CStd::Cpp23);
+        for bad_std in ["c11\n", "c11\x1b", "c11\u{202E}", "c11\u{3164}"] {
+            assert!(CStd::parse(Some(bad_std)).is_err(), "std={bad_std:?}");
+        }
+
+        let too_long = "c".repeat(MAX_CC_ARG_BYTES + 1);
+        for bad_bin in ["", "-clang", &too_long, "clang\x1b", "clang\u{202E}"] {
+            assert!(
+                CcToolchain::from_parts(bad_bin, CStd::C11).is_err(),
+                "bin={bad_bin:?}"
+            );
+        }
+
+        let gnu = CcToolchain::from_parts("clang", CStd::C11)?;
+        let out = Path::new("out");
+        assert!(
+            gnu.build_command(
+                &[],
+                &[],
+                out,
+                &CompileOpts {
+                    opt: "-O2\u{202E}",
+                    ..CompileOpts::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            gnu.build_command(
+                &[],
+                &[],
+                out,
+                &CompileOpts {
+                    extra_flags: &["-Wall\x1b"],
+                    ..CompileOpts::default()
+                }
+            )
+            .is_err()
+        );
+        for bad_def in ["", "-D", "/D", "A B", "A\u{202E}"] {
+            assert!(
+                gnu.build_command(
+                    &[],
+                    &[],
+                    out,
+                    &CompileOpts {
+                        defines: &[bad_def],
+                        ..CompileOpts::default()
+                    }
+                )
+                .is_err(),
+                "def={bad_def:?}"
+            );
+        }
+
+        let msvc = CcToolchain::from_parts("cl.exe", CStd::C11)?;
+        assert!(
+            msvc.build_command(
+                &[],
+                &[],
+                out,
+                &CompileOpts {
+                    san: SanMode::Ubsan,
+                    ..CompileOpts::default()
+                }
+            )
+            .is_err()
         );
         Ok(())
     }

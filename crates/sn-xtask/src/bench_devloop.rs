@@ -1166,10 +1166,11 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
         let abi_dir = unit_dir.join("abi");
         emit_unit(&srx_sn_bin, src_path, &out_dir, &abi_dir, *is_pkg)?;
         let unit_c = out_dir.join(format!("{stem}.c"));
+        const MAX_EMITTED_C_BYTES: u64 = 64 * 1024 * 1024;
         let unit_cc = out_dir.join(format!("{stem}.cc"));
-        let unit_bytes =
-            fs::read(&unit_c).map_err(|e| format!("read '{}': {e}", unit_c.display()))?;
-        write_atomic_nofollow(&unit_cc, &unit_bytes)?;
+        let unit_src = crate::read_regular_utf8_capped(&unit_c, MAX_EMITTED_C_BYTES)
+            .map_err(|e| format!("read '{}': {e}", unit_c.display()))?;
+        write_atomic_nofollow(&unit_cc, unit_src.as_bytes())?;
         let driver_c = unit_dir.join("driver.c");
         let driver_cc = unit_dir.join("driver.cc");
         write_atomic_nofollow(&driver_c, driver_src.as_bytes())?;
