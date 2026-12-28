@@ -508,3 +508,117 @@ fn g17_6_secret_opacity_enforced_sn_inv_01() -> Result<(), String> {
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn compiler_srx_sn_package_cli_c11_and_wasm_budget() -> Result<(), String> {
+    let root = repo_root()?;
+    let bin = srx_sn_bin(&root)?;
+    let pkg_dir = root.join("compiler/srx-sn");
+    let manifest_path = pkg_dir.join("sn.toml");
+    let manifest_str = manifest_path.to_string_lossy().into_owned();
+
+    for name in ["guide.sn", "stage0_entry.sn", "studio_wasm.sn", "main.sn"] {
+        let path = pkg_dir.join("src").join(name);
+        let path_str = path.to_string_lossy();
+        run_srx_sn(&bin, &["fmt", "--check", &path_str])?;
+    }
+
+    run_srx_sn(
+        &bin,
+        &["pkg-check", "--profile", "host", "--locked", &manifest_str],
+    )?;
+
+    let dir = temp_dir("compiler-srx-sn")?;
+    let c11_dir = dir.join("c11");
+    let abi_dir = c11_dir.join("abi");
+    let c11_str = c11_dir.to_string_lossy();
+    let abi_str = abi_dir.to_string_lossy();
+    run_srx_sn(
+        &bin,
+        &[
+            "pkg-emit-c11",
+            "--profile",
+            "host",
+            "--trap-sink",
+            "inline",
+            "--locked",
+            "--out-dir",
+            &c11_str,
+            "--abi-dir",
+            &abi_str,
+            &manifest_str,
+        ],
+    )?;
+
+    let emitted_h = fs::read_to_string(abi_dir.join("srx_sn_compiler.h"))
+        .map_err(|e| format!("read emitted header: {e}"))?;
+    let tracked_h = fs::read_to_string(pkg_dir.join("abi/srx_sn_compiler.h"))
+        .map_err(|e| format!("read tracked header: {e}"))?;
+    assert_eq!(
+        emitted_h, tracked_h,
+        "tracked compiler/srx-sn/abi/srx_sn_compiler.h drifted from pkg-emit-c11"
+    );
+
+    if let Some((cc, is_msvc)) = detect_c11_cc() {
+        let driver = c11_dir.join("driver.c");
+        fs::write(
+            &driver,
+            "#include \"srx_sn_compiler.h\"\n\
+int main(void) {\n\
+    if (sn_srx_sn_compiler_self_check() != 0u) return 1;\n\
+    if (sn_srx_sn_compiler_abi_version() != SRX_ABI_VERSION) return 2;\n\
+    return 0;\n\
+}\n",
+        )
+        .map_err(|e| e.to_string())?;
+        let out_bin = c11_dir.join(if cfg!(windows) { "run.exe" } else { "run" });
+        let c11_src = c11_dir.join("srx_sn_compiler.c");
+        compile_and_link_c11(
+            &cc,
+            is_msvc,
+            &c11_dir,
+            &abi_dir,
+            &[c11_src.as_path(), driver.as_path()],
+            &out_bin,
+            true,
+        )?;
+        let run = Command::new(&out_bin)
+            .output()
+            .map_err(|e| format!("run C11 driver: {e}"))?;
+        assert!(
+            run.status.success(),
+            "C11 driver failed ({:?}): {}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    let wasm_dir = dir.join("wasm");
+    let wasm_str = wasm_dir.to_string_lossy();
+    run_srx_sn(
+        &bin,
+        &[
+            "pkg-emit-wasm",
+            "--profile",
+            "host",
+            "--locked",
+            "--out-dir",
+            &wasm_str,
+            &manifest_str,
+        ],
+    )?;
+    let wasm_path = wasm_dir.join("srx_sn_compiler.wasm");
+    let wasm_bytes = fs::read(&wasm_path).map_err(|e| format!("read wasm: {e}"))?;
+    assert!(wasm_bytes.starts_with(b"\0asm\x01\0\0\0"));
+    assert!(
+        wasm_bytes.len() > 64 && wasm_bytes.len() <= 204_800,
+        "wasm size out of budget: {}",
+        wasm_bytes.len()
+    );
+    if check_node_available() {
+        validate_wasm_with_node(&wasm_path)?;
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

@@ -3965,6 +3965,275 @@ int main(void) {{\n\
 }
 
 #[test]
+fn compiler_srx_sn_package_passes_tier1_c11_wasm_strict_no_trap_and_rust_parity()
+-> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or("failed locating repo root")?;
+    let pkg_dir = repo_root.join("compiler/srx-sn");
+    let src_dir = pkg_dir.join("src");
+    let manifest_path = pkg_dir.join("sn.toml");
+    let manifest_str = manifest_path.to_string_lossy().into_owned();
+
+    let exe_name = format!("srx-sn{}", std::env::consts::EXE_SUFFIX);
+    let srx_sn = repo_root.join("target/debug").join(&exe_name);
+    if !srx_sn.is_file() {
+        let st = Command::new("cargo")
+            .current_dir(repo_root)
+            .args(["build", "-q", "-p", "srx-sn", "--bin", "srx-sn"])
+            .status()
+            .map_err(|e| format!("spawn cargo build -p srx-sn: {e}"))?;
+        assert!(st.success(), "cargo build -p srx-sn failed");
+    }
+
+    // 1. Canonical formatting across all 4 .sn modules.
+    let entries = fs::read_dir(&src_dir).map_err(|e| format!("read {src_dir:?}: {e}"))?;
+    let mut sn_count = 0usize;
+    for entry in entries {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("sn") {
+            continue;
+        }
+        let st = Command::new(&srx_sn)
+            .args(["fmt", "--check"])
+            .arg(&path)
+            .status()
+            .map_err(|e| format!("spawn srx-sn fmt: {e}"))?;
+        assert!(st.success(), "unformatted file: {}", path.display());
+        sn_count += 1;
+    }
+    assert_eq!(sn_count, 4, "expected 4 .sn files in compiler/srx-sn/src");
+
+    // 2. Host profile pkg-check + locked SHA-256 + budget.
+    let check_st = Command::new(&srx_sn)
+        .args(["pkg-check", "--profile", "host", "--locked", &manifest_str])
+        .status()
+        .map_err(|e| format!("spawn srx-sn pkg-check: {e}"))?;
+    assert!(check_st.success(), "pkg-check --locked failed");
+
+    let budget_out = Command::new(&srx_sn)
+        .args([
+            "budget",
+            "--profile",
+            "host",
+            "--max-sram-bytes",
+            "262144",
+            &manifest_str,
+        ])
+        .output()
+        .map_err(|e| format!("spawn srx-sn budget: {e}"))?;
+    assert!(
+        budget_out.status.success(),
+        "srx-sn budget failed: {}",
+        String::from_utf8_lossy(&budget_out.stderr)
+    );
+    let budget_json = String::from_utf8_lossy(&budget_out.stdout);
+    let extract_usize = |key: &str| -> Result<usize, String> {
+        let needle = format!("\"{key}\":");
+        let start = budget_json
+            .find(&needle)
+            .ok_or_else(|| format!("budget JSON missing '{key}': {budget_json}"))?
+            + needle.len();
+        let rest = budget_json[start..].trim_start();
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        rest[..end]
+            .parse::<usize>()
+            .map_err(|e| format!("parse '{key}': {e}"))
+    };
+    let no_trap_fns = extract_usize("no_trap_fns")?;
+    assert!(
+        no_trap_fns >= 20,
+        "expected >= 20 @no_trap fns in compiler/srx-sn, got {no_trap_fns}"
+    );
+
+    let dir = TempDir::new("compiler-srx-sn")?;
+
+    // 3. Backend Tier 1: tracked abi/srx_sn_compiler.h parity + strict ISO C11 (+ UBSan) driver.
+    let c11_dir = dir.path.join("c11");
+    let abi_dir = c11_dir.join("abi");
+    let emit_st = Command::new(&srx_sn)
+        .args([
+            "pkg-emit-c11",
+            "--profile",
+            "host",
+            "--trap-sink",
+            "inline",
+            "--locked",
+            "--out-dir",
+        ])
+        .arg(&c11_dir)
+        .arg("--abi-dir")
+        .arg(&abi_dir)
+        .arg(&manifest_str)
+        .status()
+        .map_err(|e| format!("spawn pkg-emit-c11: {e}"))?;
+    assert!(emit_st.success(), "pkg-emit-c11 failed");
+
+    let emitted_h = fs::read_to_string(abi_dir.join("srx_sn_compiler.h"))
+        .map_err(|e| format!("read emitted srx_sn_compiler.h: {e}"))?;
+    let tracked_h = fs::read_to_string(pkg_dir.join("abi/srx_sn_compiler.h"))
+        .map_err(|e| format!("read tracked abi/srx_sn_compiler.h: {e}"))?;
+    assert_eq!(
+        emitted_h, tracked_h,
+        "tracked compiler/srx-sn/abi/srx_sn_compiler.h drifted from emit_c11"
+    );
+
+    if let Some(tc) =
+        srx_sn::cc_driver::CcToolchain::detect().map_err(|e| format!("detect cc: {e}"))?
+    {
+        let driver = c11_dir.join("driver.c");
+        let driver_src = format!(
+            "#include \"srx_sn_compiler.h\"\n\
+int main(void) {{\n\
+    if (sn_srx_sn_compiler_self_check() != 0u) return 1;\n\
+    if (sn_srx_sn_compiler_abi_version() != SRX_ABI_VERSION) return 2;\n\
+    if (!sn_guide__guide_stdlib_within_budget({}u) || sn_guide__guide_stdlib_within_budget({}u)) return 3;\n\
+    if (!sn_guide__guide_crypto_within_budget({}u) || sn_guide__guide_crypto_within_budget({}u)) return 4;\n\
+    if (!sn_guide__guide_card_within_budget({}u) || sn_guide__guide_card_within_budget({}u)) return 5;\n\
+    if (!sn_guide__guide_topic_from_id({}u).is_some || sn_guide__guide_topic_from_id({}u).is_some) return 6;\n\
+    if (sn_guide__effect_set_is_valid(256u) || !sn_guide__effect_set_is_valid({}u)) return 7;\n\
+    if (sn_guide__forbidden_keyword_id(SRX_GUIDE__FORBIDDENKEYWORD_GUIDE__KWSETJMP) != {}u) return 8;\n\
+    if (!sn_stage0_entry__stage0_includes_subsystem(SRX_STAGE0_ENTRY__STAGE0SUBSYSTEM_STAGE0_ENTRY__SUBEMITC23)) return 9;\n\
+    if (sn_stage0_entry__stage0_includes_subsystem(SRX_STAGE0_ENTRY__STAGE0SUBSYSTEM_STAGE0_ENTRY__SUBWASM)) return 10;\n\
+    if (sn_stage0_entry__stage0_backend_exit_code(sn_stage0_entry__stage0_resolve_backend(1, 1)) != 4u) return 11;\n\
+    if (!sn_studio_wasm__studio_is_disallowed_scalar(0x202Eu) || !sn_studio_wasm__studio_is_disallowed_scalar(0xFEFFu) || !sn_studio_wasm__studio_is_disallowed_scalar(0xE0001u)) return 12;\n\
+    if (sn_studio_wasm__studio_is_disallowed_scalar((uint32_t)'\\t') || sn_studio_wasm__studio_is_disallowed_scalar((uint32_t)'a')) return 13;\n\
+    if (!sn_studio_wasm__studio_wasm_within_budget(204800u) || sn_studio_wasm__studio_wasm_within_budget(204801u)) return 14;\n\
+    if (!sn_studio_wasm__studio_boot_exports_complete(8u) || sn_studio_wasm__studio_boot_exports_complete(7u)) return 15;\n\
+    return 0;\n\
+}}\n",
+            srx_sn::guide::MAX_STDLIB_INDEX_TOKENS,
+            srx_sn::guide::MAX_STDLIB_INDEX_TOKENS + 1,
+            srx_sn::guide::MAX_CRYPTO_INDEX_TOKENS,
+            srx_sn::guide::MAX_CRYPTO_INDEX_TOKENS + 1,
+            srx_sn::guide::MAX_GUIDE_CARD_TOKENS,
+            srx_sn::guide::MAX_GUIDE_CARD_TOKENS + 1,
+            srx_sn::guide::GUIDE_TOPICS.len() - 1,
+            srx_sn::guide::GUIDE_TOPICS.len(),
+            (1u32 << srx_sn::guide::REQUIRED_EFFECTS.len()) - 1,
+            srx_sn::guide::FORBIDDEN_KEYWORDS.len() - 1,
+        );
+        fs::write(&driver, driver_src).map_err(|e| e.to_string())?;
+        let bin = c11_dir.join(if cfg!(windows) { "run.exe" } else { "run" });
+        let san = if tc.driver == srx_sn::cc_driver::CcDriver::MsvcCl {
+            srx_sn::cc_driver::SanMode::None
+        } else {
+            srx_sn::cc_driver::SanMode::Ubsan
+        };
+        let opts = srx_sn::cc_driver::CompileOpts {
+            san,
+            ..srx_sn::cc_driver::CompileOpts::default()
+        };
+        let c11_src = c11_dir.join("srx_sn_compiler.c");
+        let mut cmd = tc.build_command(
+            &[abi_dir.as_path()],
+            &[c11_src.as_path(), driver.as_path()],
+            &bin,
+            &opts,
+        )?;
+        let build = cmd
+            .output()
+            .map_err(|e| format!("compile C11 driver: {e}"))?;
+        assert!(
+            build.status.success(),
+            "C11 compile failed:\n{}\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&bin)
+            .output()
+            .map_err(|e| format!("run C11 parity driver: {e}"))?;
+        assert!(
+            run.status.success(),
+            "C11 parity driver failed ({:?}): {}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    // 4. Backend Tier 2: wasm32 emission, size budget, and optional node V8 execution.
+    let wasm_dir = dir.path.join("wasm");
+    let wasm_st = Command::new(&srx_sn)
+        .args([
+            "pkg-emit-wasm",
+            "--profile",
+            "host",
+            "--locked",
+            "--out-dir",
+        ])
+        .arg(&wasm_dir)
+        .arg(&manifest_str)
+        .status()
+        .map_err(|e| format!("spawn pkg-emit-wasm: {e}"))?;
+    assert!(wasm_st.success(), "pkg-emit-wasm failed");
+    let wasm_path = wasm_dir.join("srx_sn_compiler.wasm");
+    let wasm_bytes = fs::read(&wasm_path).map_err(|e| format!("read wasm: {e}"))?;
+    assert!(wasm_bytes.starts_with(b"\0asm\x01\0\0\0"));
+    assert!(
+        wasm_bytes.len() > 64 && wasm_bytes.len() <= 204_800,
+        "wasm size out of budget: {}",
+        wasm_bytes.len()
+    );
+    if Command::new("node").arg("--version").output().is_ok() {
+        let escaped = wasm_path
+            .display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let js = format!(
+            "const fs=require('fs');const b=fs.readFileSync(\"{escaped}\");\
+if(!WebAssembly.validate(b))process.exit(2);\
+WebAssembly.instantiate(b,{{}}).then(({{instance}})=>{{\
+const ex=instance.exports;\
+if(ex.srx_sn_compiler_self_check()!==0)process.exit(3);\
+if(ex.srx_sn_compiler_abi_version()!==1)process.exit(4);\
+}}).catch(()=>process.exit(5));"
+        );
+        let node_out = Command::new("node")
+            .args(["-e", &js])
+            .output()
+            .map_err(|e| format!("spawn node: {e}"))?;
+        assert!(
+            node_out.status.success(),
+            "node WASM check failed ({:?}): {}",
+            node_out.status.code(),
+            String::from_utf8_lossy(&node_out.stderr)
+        );
+    }
+
+    // 5. Verify Lane V1 strict @no_trap proof over compiler/srx-sn itself.
+    let report = verify_package(&manifest_path, &VerifyConfig::default())
+        .map_err(|diags| format!("verify_package failed: {diags:?}"))?;
+    let summary = sn_verify::VerifySummary::from_report(&report);
+    assert_eq!(
+        summary.refuted_fns, 0,
+        "unexpected refuted fns: {summary:?}"
+    );
+    assert_eq!(
+        summary.unknown_fns, 0,
+        "unexpected unknown fns: {summary:?}"
+    );
+    assert_eq!(
+        summary.vacuous_fns, 0,
+        "unexpected vacuous fns: {summary:?}"
+    );
+    assert!(
+        summary.no_trap_fns >= 20,
+        "expected >= 20 @no_trap fns, got {}",
+        summary.no_trap_fns
+    );
+    assert_eq!(
+        summary.no_trap_proved_fns, summary.no_trap_fns,
+        "expected 100% @no_trap proved: {summary:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn v1_result_pred_contract_untyped_rebind_and_c11_arm_ty_soundness() -> Result<(), String> {
     let src = "\
 const CONST_K1: U64 = 1

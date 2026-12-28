@@ -1,0 +1,34 @@
+schema_version = 1
+package_name = "srx_sn_compiler"
+package_version = "0.4.0"
+manifest_sha256 = "dad2654eba69d17cb3e01f3adec90b7b832bffd88a4fcecd1561b4e40576218d"
+
+[[module]]
+name = "guide"
+path = "src/guide.sn"
+sha256 = "1d9400cc7d2e029a97b73fbd2c470c1c9cf3484ac5175b1844604f53db9cdd7b"
+imports = []
+
+[[module]]
+name = "sn_base::math"
+path = "sn_base/src/math.sn"
+sha256 = "3dd9276f50283b73b81fe4c5fae97a932ab4750634df979d38878aa63b6d8b80"
+imports = []
+
+[[module]]
+name = "srx_sn_compiler"
+path = "src/main.sn"
+sha256 = "e54730ff6e03195ba5586ebcf9ae20830349376377ebfa787491f693c7c64c24"
+imports = ["guide", "sn_base::math", "stage0_entry", "studio_wasm"]
+
+[[module]]
+name = "stage0_entry"
+path = "src/stage0_entry.sn"
+sha256 = "54fdc44da974333f5481f74bcd091fbbd5884d8d6a1798dc17f45c6fe6da2a61"
+imports = []
+
+[[module]]
+name = "studio_wasm"
+path = "src/studio_wasm.sn"
+sha256 = "9010382cd1f1fc2f8ccb3b1cf0a4430fdec0cbefdcc20b2bfa1394f94e22fbde"
+imports = []

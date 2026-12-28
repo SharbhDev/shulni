@@ -1,0 +1,167 @@
+pub enum GuideTopic {
+    TopicBase,
+    TopicSlice,
+    TopicLease,
+    TopicMath,
+    TopicCrypto,
+    TopicSys,
+    TopicEntropy,
+    TopicReactor,
+    TopicSpsc,
+}
+
+pub enum EffectKind {
+    EffAlloc,
+    EffBlockFfi,
+    EffEntropy,
+    EffIo,
+    EffPqcKem,
+    EffPqcSign,
+    EffTask,
+    EffTimer,
+}
+
+pub enum ForbiddenKeyword {
+    KwAsync,
+    KwAwait,
+    KwUnsafe,
+    KwMacro,
+    KwDyn,
+    KwYield,
+    KwGoto,
+    KwSetjmp,
+}
+
+pub const MAX_STDLIB_INDEX_TOKENS: U32 = 2000
+
+pub const MAX_CRYPTO_INDEX_TOKENS: U32 = 260
+
+pub const MAX_GUIDE_CARD_TOKENS: U32 = 400
+
+pub const GUIDE_TOPIC_COUNT: U32 = 9
+
+pub const REQUIRED_EFFECT_COUNT: U32 = 8
+
+pub const FORBIDDEN_KEYWORD_COUNT: U32 = 8
+
+pub const EFF_MASK_ALL: U32 = 255
+
+pub const EFF_MASK_YIELDING: U32 = 202
+
+@no_trap
+pub fn guide_topic_id(t: GuideTopic) -> U32 ! {} {
+    match t {
+        GuideTopic::TopicBase => 0,
+        GuideTopic::TopicSlice => 1,
+        GuideTopic::TopicLease => 2,
+        GuideTopic::TopicMath => 3,
+        GuideTopic::TopicCrypto => 4,
+        GuideTopic::TopicSys => 5,
+        GuideTopic::TopicEntropy => 6,
+        GuideTopic::TopicReactor => 7,
+        GuideTopic::TopicSpsc => 8,
+    }
+}
+
+@no_trap
+pub fn guide_topic_from_id(id: U32) -> Option<GuideTopic> ! {} {
+    match id {
+        0 => Some(GuideTopic::TopicBase),
+        1 => Some(GuideTopic::TopicSlice),
+        2 => Some(GuideTopic::TopicLease),
+        3 => Some(GuideTopic::TopicMath),
+        4 => Some(GuideTopic::TopicCrypto),
+        5 => Some(GuideTopic::TopicSys),
+        6 => Some(GuideTopic::TopicEntropy),
+        7 => Some(GuideTopic::TopicReactor),
+        8 => Some(GuideTopic::TopicSpsc),
+        _ => None,
+    }
+}
+
+@no_trap
+pub fn guide_topic_is_sys(t: GuideTopic) -> Bool ! {} {
+    match t {
+        GuideTopic::TopicBase => false,
+        GuideTopic::TopicSlice => false,
+        GuideTopic::TopicLease => false,
+        GuideTopic::TopicMath => false,
+        GuideTopic::TopicCrypto => false,
+        GuideTopic::TopicSys => true,
+        GuideTopic::TopicEntropy => true,
+        GuideTopic::TopicReactor => true,
+        GuideTopic::TopicSpsc => true,
+    }
+}
+
+@no_trap
+pub fn guide_stdlib_within_budget(tokens: U32) -> Bool ! {} {
+    tokens > 0 && tokens <= MAX_STDLIB_INDEX_TOKENS
+}
+
+@no_trap
+pub fn guide_crypto_within_budget(tokens: U32) -> Bool ! {} {
+    tokens > 0 && tokens <= MAX_CRYPTO_INDEX_TOKENS
+}
+
+@no_trap
+pub fn guide_card_within_budget(tokens: U32) -> Bool ! {} {
+    tokens > 0 && tokens <= MAX_GUIDE_CARD_TOKENS
+}
+
+@no_trap
+pub fn effect_kind_bit(e: EffectKind) -> U32 ! {} {
+    match e {
+        EffectKind::EffAlloc => 1,
+        EffectKind::EffBlockFfi => 2,
+        EffectKind::EffEntropy => 4,
+        EffectKind::EffIo => 8,
+        EffectKind::EffPqcKem => 16,
+        EffectKind::EffPqcSign => 32,
+        EffectKind::EffTask => 64,
+        EffectKind::EffTimer => 128,
+    }
+}
+
+@no_trap
+pub fn effect_is_yielding(e: EffectKind) -> Bool ! {} {
+    match e {
+        EffectKind::EffAlloc => false,
+        EffectKind::EffBlockFfi => true,
+        EffectKind::EffEntropy => false,
+        EffectKind::EffIo => true,
+        EffectKind::EffPqcKem => false,
+        EffectKind::EffPqcSign => false,
+        EffectKind::EffTask => true,
+        EffectKind::EffTimer => true,
+    }
+}
+
+@no_trap
+pub fn effect_set_is_valid(mask: U32) -> Bool ! {} {
+    mask & EFF_MASK_ALL == mask
+}
+
+@no_trap
+pub fn effect_set_has_yielding(mask: U32) -> Bool ! {} {
+    mask & EFF_MASK_YIELDING != 0
+}
+
+@no_trap
+pub fn effect_set_is_subset(sub: U32, sup: U32) -> Bool ! {} {
+    sub & sup == sub
+}
+
+@no_trap
+pub fn forbidden_keyword_id(kw: ForbiddenKeyword) -> U32 ! {} {
+    match kw {
+        ForbiddenKeyword::KwAsync => 0,
+        ForbiddenKeyword::KwAwait => 1,
+        ForbiddenKeyword::KwUnsafe => 2,
+        ForbiddenKeyword::KwMacro => 3,
+        ForbiddenKeyword::KwDyn => 4,
+        ForbiddenKeyword::KwYield => 5,
+        ForbiddenKeyword::KwGoto => 6,
+        ForbiddenKeyword::KwSetjmp => 7,
+    }
+}

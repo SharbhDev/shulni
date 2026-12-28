@@ -1,0 +1,202 @@
+pub use guide::EFF_MASK_ALL
+pub use guide::EFF_MASK_YIELDING
+pub use guide::EffectKind
+pub use guide::FORBIDDEN_KEYWORD_COUNT
+pub use guide::ForbiddenKeyword
+pub use guide::GUIDE_TOPIC_COUNT
+pub use guide::GuideTopic
+pub use guide::MAX_CRYPTO_INDEX_TOKENS
+pub use guide::MAX_GUIDE_CARD_TOKENS
+pub use guide::MAX_STDLIB_INDEX_TOKENS
+pub use guide::REQUIRED_EFFECT_COUNT
+pub use guide::effect_is_yielding
+pub use guide::effect_kind_bit
+pub use guide::effect_set_has_yielding
+pub use guide::effect_set_is_subset
+pub use guide::effect_set_is_valid
+pub use guide::forbidden_keyword_id
+pub use guide::guide_card_within_budget
+pub use guide::guide_crypto_within_budget
+pub use guide::guide_stdlib_within_budget
+pub use guide::guide_topic_from_id
+pub use guide::guide_topic_id
+pub use guide::guide_topic_is_sys
+use sn_base::math::SRX_ABI_VERSION
+pub use stage0_entry::BackendChoice
+pub use stage0_entry::MAX_SN_FILE_BYTES
+pub use stage0_entry::STAGE0_C_STD_11
+pub use stage0_entry::STAGE0_C_STD_23
+pub use stage0_entry::STAGE0_EXIT_ORACLE_RETIRED
+pub use stage0_entry::Stage0Status
+pub use stage0_entry::Stage0Subsystem
+pub use stage0_entry::stage0_backend_exit_code
+pub use stage0_entry::stage0_ddc_all_match
+pub use stage0_entry::stage0_ddc_quorum_ok
+pub use stage0_entry::stage0_includes_subsystem
+pub use stage0_entry::stage0_resolve_backend
+pub use stage0_entry::stage0_status_code
+pub use stage0_entry::stage0_validate_c_std
+pub use stage0_entry::stage0_validate_input_bytes
+pub use studio_wasm::STUDIO_MAX_INPUT_BYTES
+pub use studio_wasm::STUDIO_MAX_MODE
+pub use studio_wasm::STUDIO_MODE_ABI_H
+pub use studio_wasm::STUDIO_MODE_APPLY_FIXES
+pub use studio_wasm::STUDIO_MODE_C11
+pub use studio_wasm::STUDIO_MODE_CAS_YAML
+pub use studio_wasm::STUDIO_MODE_FIX_PLAN_JSON
+pub use studio_wasm::STUDIO_MODE_SUMMARY_JSONL
+pub use studio_wasm::STUDIO_RC_BAD_INPUT
+pub use studio_wasm::STUDIO_RC_DIAGNOSTIC
+pub use studio_wasm::STUDIO_RC_OK
+pub use studio_wasm::STUDIO_REQUIRED_EXPORTS
+pub use studio_wasm::STUDIO_WASM_GZIP_BUDGET
+pub use studio_wasm::StudioRequestVerdict
+pub use studio_wasm::studio_boot_exports_complete
+pub use studio_wasm::studio_classify_outcome
+pub use studio_wasm::studio_is_disallowed_scalar
+pub use studio_wasm::studio_mode_emits_artifact
+pub use studio_wasm::studio_mode_is_valid
+pub use studio_wasm::studio_validate_request
+pub use studio_wasm::studio_wasm_within_budget
+
+@no_trap
+pub fn srx_sn_compiler_abi_version() -> U32 ! {} {
+    SRX_ABI_VERSION
+}
+
+@no_trap
+pub fn srx_sn_compiler_self_check() -> U32 ! {} {
+    if SRX_ABI_VERSION != 1 {
+        return 1
+    }
+    if guide_topic_id(GuideTopic::TopicBase) != 0 {
+        return 2
+    }
+    if guide_topic_id(GuideTopic::TopicSpsc) != 8 {
+        return 3
+    }
+    let t0_ok: Bool = match guide_topic_from_id(0) {
+        Some(t) => guide_topic_id(t) == 0,
+        None => false,
+    }
+    if !t0_ok {
+        return 4
+    }
+    let t8_ok: Bool = match guide_topic_from_id(8) {
+        Some(t) => guide_topic_id(t) == 8,
+        None => false,
+    }
+    if !t8_ok {
+        return 5
+    }
+    let t9_none: Bool = match guide_topic_from_id(9) {
+        Some(_t) => false,
+        None => true,
+    }
+    if !t9_none {
+        return 6
+    }
+    if guide_topic_is_sys(GuideTopic::TopicMath) {
+        return 7
+    }
+    if !guide_topic_is_sys(GuideTopic::TopicReactor) {
+        return 8
+    }
+    if !guide_stdlib_within_budget(2000) || guide_stdlib_within_budget(2001) || guide_stdlib_within_budget(0) {
+        return 9
+    }
+    if !guide_crypto_within_budget(260) || guide_crypto_within_budget(261) {
+        return 10
+    }
+    if !guide_card_within_budget(400) || guide_card_within_budget(401) {
+        return 11
+    }
+    if effect_kind_bit(EffectKind::EffAlloc) != 1 || effect_kind_bit(EffectKind::EffTimer) != 128 {
+        return 12
+    }
+    if effect_is_yielding(EffectKind::EffPqcKem) || !effect_is_yielding(EffectKind::EffIo) {
+        return 13
+    }
+    if !effect_set_is_valid(255) || effect_set_is_valid(256) {
+        return 14
+    }
+    if !effect_set_has_yielding(202) || effect_set_has_yielding(53) {
+        return 15
+    }
+    if !effect_set_is_subset(10, 202) || effect_set_is_subset(11, 202) {
+        return 16
+    }
+    if forbidden_keyword_id(ForbiddenKeyword::KwAsync) != 0 || forbidden_keyword_id(ForbiddenKeyword::KwSetjmp) != 7 {
+        return 17
+    }
+    if !stage0_includes_subsystem(Stage0Subsystem::SubLex) || !stage0_includes_subsystem(Stage0Subsystem::SubEmitC23) {
+        return 18
+    }
+    if stage0_includes_subsystem(Stage0Subsystem::SubLsp) || stage0_includes_subsystem(Stage0Subsystem::SubGuide) {
+        return 19
+    }
+    if stage0_status_code(stage0_validate_input_bytes(0)) != 1 {
+        return 20
+    }
+    if stage0_status_code(stage0_validate_input_bytes(MAX_SN_FILE_BYTES)) != 0 {
+        return 21
+    }
+    if stage0_status_code(stage0_validate_input_bytes(16777217)) != 2 {
+        return 22
+    }
+    if stage0_status_code(stage0_validate_c_std(11)) != 0 || stage0_status_code(stage0_validate_c_std(23)) != 0 {
+        return 23
+    }
+    if stage0_status_code(stage0_validate_c_std(99)) != 3 {
+        return 24
+    }
+    if !stage0_ddc_all_match(1, 2, 1, 2, 1, 2) || stage0_ddc_all_match(1, 2, 1, 2, 3, 4) {
+        return 25
+    }
+    if !stage0_ddc_quorum_ok(1, 2, 1, 2, 3, 4) || stage0_ddc_quorum_ok(1, 2, 3, 4, 5, 6) {
+        return 26
+    }
+    if stage0_backend_exit_code(stage0_resolve_backend(false, true)) != 0 {
+        return 27
+    }
+    if stage0_backend_exit_code(stage0_resolve_backend(true, false)) != 0 {
+        return 28
+    }
+    if stage0_backend_exit_code(stage0_resolve_backend(true, true)) != 4 {
+        return 29
+    }
+    if !studio_mode_is_valid(0) || !studio_mode_is_valid(5) || studio_mode_is_valid(6) {
+        return 30
+    }
+    if !studio_mode_emits_artifact(3) || studio_mode_emits_artifact(4) {
+        return 31
+    }
+    if studio_validate_request(16384, 5) != 1 || studio_validate_request(16385, 0) != 0 || studio_validate_request(1, 6) != 0 {
+        return 32
+    }
+    let v_ok: StudioRequestVerdict = studio_classify_outcome(128, 0, false, false, false)
+    if v_ok.rc != 1 || !v_ok.emits_artifact {
+        return 33
+    }
+    let v_bad: StudioRequestVerdict = studio_classify_outcome(128, 0, true, false, false)
+    if v_bad.rc != 0 || v_bad.emits_artifact {
+        return 34
+    }
+    let v_diag: StudioRequestVerdict = studio_classify_outcome(128, 4, false, true, false)
+    if v_diag.rc != 2 || v_diag.emits_artifact {
+        return 35
+    }
+    if !studio_is_disallowed_scalar(8238) || !studio_is_disallowed_scalar(65279) || !studio_is_disallowed_scalar(917505) {
+        return 36
+    }
+    if studio_is_disallowed_scalar(9) || studio_is_disallowed_scalar(10) || studio_is_disallowed_scalar(97) {
+        return 37
+    }
+    if !studio_wasm_within_budget(204800) || studio_wasm_within_budget(204801) {
+        return 38
+    }
+    if !studio_boot_exports_complete(8) || studio_boot_exports_complete(7) {
+        return 39
+    }
+    0
+}

@@ -1,0 +1,119 @@
+pub enum Stage0Subsystem {
+    SubLex,
+    SubParse,
+    SubCheck,
+    SubEmitC11,
+    SubEmitC23,
+    SubLsp,
+    SubWasm,
+    SubDwarf,
+    SubMcp,
+    SubGuide,
+}
+
+pub enum Stage0Status {
+    Stage0Ok,
+    Stage0EmptyInput,
+    Stage0InputTooLarge,
+    Stage0BadCStd,
+    Stage0ExcludedSub,
+    Stage0DdcMismatch,
+}
+
+pub enum BackendChoice {
+    BackendSn,
+    BackendRustLegacy,
+    BackendRustRetired,
+    BackendInvalid,
+}
+
+pub const MAX_SN_FILE_BYTES: U32 = 16777216
+
+pub const STAGE0_C_STD_11: U32 = 11
+
+pub const STAGE0_C_STD_23: U32 = 23
+
+pub const STAGE0_EXIT_ORACLE_RETIRED: U32 = 4
+
+@no_trap
+pub fn stage0_includes_subsystem(sub: Stage0Subsystem) -> Bool ! {} {
+    match sub {
+        Stage0Subsystem::SubLex => true,
+        Stage0Subsystem::SubParse => true,
+        Stage0Subsystem::SubCheck => true,
+        Stage0Subsystem::SubEmitC11 => true,
+        Stage0Subsystem::SubEmitC23 => true,
+        Stage0Subsystem::SubLsp => false,
+        Stage0Subsystem::SubWasm => false,
+        Stage0Subsystem::SubDwarf => false,
+        Stage0Subsystem::SubMcp => false,
+        Stage0Subsystem::SubGuide => false,
+    }
+}
+
+@no_trap
+pub fn stage0_validate_input_bytes(len: U32) -> Stage0Status ! {} {
+    if len == 0 {
+        return Stage0Status::Stage0EmptyInput
+    }
+    if len > MAX_SN_FILE_BYTES {
+        return Stage0Status::Stage0InputTooLarge
+    }
+    Stage0Status::Stage0Ok
+}
+
+@no_trap
+pub fn stage0_validate_c_std(std_ver: U32) -> Stage0Status ! {} {
+    if std_ver == STAGE0_C_STD_11 || std_ver == STAGE0_C_STD_23 {
+        return Stage0Status::Stage0Ok
+    }
+    Stage0Status::Stage0BadCStd
+}
+
+@no_trap
+pub fn stage0_status_code(st: Stage0Status) -> U32 ! {} {
+    match st {
+        Stage0Status::Stage0Ok => 0,
+        Stage0Status::Stage0EmptyInput => 1,
+        Stage0Status::Stage0InputTooLarge => 2,
+        Stage0Status::Stage0BadCStd => 3,
+        Stage0Status::Stage0ExcludedSub => 4,
+        Stage0Status::Stage0DdcMismatch => 5,
+    }
+}
+
+@no_trap
+pub fn stage0_ddc_all_match(a_lo: U64, a_hi: U64, b_lo: U64, b_hi: U64, c_lo: U64, c_hi: U64) -> Bool ! {} {
+    let ab: Bool = a_lo == b_lo && a_hi == b_hi
+    let bc: Bool = b_lo == c_lo && b_hi == c_hi
+    ab && bc
+}
+
+@no_trap
+pub fn stage0_ddc_quorum_ok(a_lo: U64, a_hi: U64, b_lo: U64, b_hi: U64, c_lo: U64, c_hi: U64) -> Bool ! {} {
+    let ab: Bool = a_lo == b_lo && a_hi == b_hi
+    let ac: Bool = a_lo == c_lo && a_hi == c_hi
+    let bc: Bool = b_lo == c_lo && b_hi == c_hi
+    ab || ac || bc
+}
+
+@no_trap
+pub fn stage0_resolve_backend(wants_rust: Bool, eol_reached: Bool) -> BackendChoice ! {} {
+    if !wants_rust {
+        return BackendChoice::BackendSn
+    }
+    if eol_reached {
+        return BackendChoice::BackendRustRetired
+    }
+    BackendChoice::BackendRustLegacy
+}
+
+@no_trap
+pub fn stage0_backend_exit_code(choice: BackendChoice) -> U32 ! {} {
+    match choice {
+        BackendChoice::BackendSn => 0,
+        BackendChoice::BackendRustLegacy => 0,
+        BackendChoice::BackendRustRetired => STAGE0_EXIT_ORACLE_RETIRED,
+        BackendChoice::BackendInvalid => 2,
+    }
+}

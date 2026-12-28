@@ -1,0 +1,106 @@
+pub struct StudioRequestVerdict {
+    rc: U32,
+    mode: U32,
+    input_len: U32,
+    emits_artifact: Bool,
+}
+
+pub const STUDIO_MAX_INPUT_BYTES: U32 = 16384
+
+pub const STUDIO_MODE_C11: U32 = 0
+
+pub const STUDIO_MODE_ABI_H: U32 = 1
+
+pub const STUDIO_MODE_CAS_YAML: U32 = 2
+
+pub const STUDIO_MODE_SUMMARY_JSONL: U32 = 3
+
+pub const STUDIO_MODE_FIX_PLAN_JSON: U32 = 4
+
+pub const STUDIO_MODE_APPLY_FIXES: U32 = 5
+
+pub const STUDIO_MAX_MODE: U32 = 5
+
+pub const STUDIO_RC_BAD_INPUT: U32 = 0
+
+pub const STUDIO_RC_OK: U32 = 1
+
+pub const STUDIO_RC_DIAGNOSTIC: U32 = 2
+
+pub const STUDIO_WASM_GZIP_BUDGET: U32 = 204800
+
+pub const STUDIO_REQUIRED_EXPORTS: U32 = 8
+
+@no_trap
+pub fn studio_is_disallowed_scalar(cp: U32) -> Bool ! {} {
+    if cp <= 31 && cp != 9 && cp != 10 && cp != 13 {
+        return true
+    }
+    if cp >= 127 && cp <= 159 {
+        return true
+    }
+    if cp == 173 || cp == 847 {
+        return true
+    }
+    if cp >= 1536 && cp <= 1541 || cp == 1564 || cp == 1757 || cp == 1807 {
+        return true
+    }
+    if cp >= 2192 && cp <= 2193 || cp == 2274 {
+        return true
+    }
+    if cp >= 4447 && cp <= 4448 || cp >= 6068 && cp <= 6069 || cp >= 6155 && cp <= 6158 {
+        return true
+    }
+    if cp >= 8203 && cp <= 8207 || cp >= 8232 && cp <= 8238 || cp >= 8288 && cp <= 8303 {
+        return true
+    }
+    if cp == 12644 || cp >= 65024 && cp <= 65039 || cp == 65279 || cp == 65440 || cp >= 65529 && cp <= 65531 {
+        return true
+    }
+    if cp >= 113824 && cp <= 113827 || cp >= 119155 && cp <= 119162 || cp >= 917504 && cp <= 917631 || cp >= 917760 && cp <= 917999 {
+        return true
+    }
+    false
+}
+
+@no_trap
+pub fn studio_mode_is_valid(mode: U32) -> Bool ! {} {
+    mode <= STUDIO_MAX_MODE
+}
+
+@no_trap
+pub fn studio_mode_emits_artifact(mode: U32) -> Bool ! {} {
+    mode <= STUDIO_MODE_SUMMARY_JSONL
+}
+
+@no_trap
+pub fn studio_validate_request(in_len: U32, out_mode: U32) -> U32 ! {} {
+    if !studio_mode_is_valid(out_mode) {
+        return STUDIO_RC_BAD_INPUT
+    }
+    if in_len > STUDIO_MAX_INPUT_BYTES {
+        return STUDIO_RC_BAD_INPUT
+    }
+    STUDIO_RC_OK
+}
+
+@no_trap
+pub fn studio_classify_outcome(in_len: U32, out_mode: U32, has_disallowed: Bool, has_diag: Bool, has_manual_fix: Bool) -> StudioRequestVerdict ! {} {
+    if studio_validate_request(in_len, out_mode) != STUDIO_RC_OK || has_disallowed {
+        return StudioRequestVerdict { rc: STUDIO_RC_BAD_INPUT, mode: out_mode, input_len: in_len, emits_artifact: false }
+    }
+    if has_diag || has_manual_fix {
+        return StudioRequestVerdict { rc: STUDIO_RC_DIAGNOSTIC, mode: out_mode, input_len: in_len, emits_artifact: false }
+    }
+    StudioRequestVerdict { rc: STUDIO_RC_OK, mode: out_mode, input_len: in_len, emits_artifact: studio_mode_emits_artifact(out_mode) }
+}
+
+@no_trap
+pub fn studio_wasm_within_budget(gzip_bytes: U32) -> Bool ! {} {
+    gzip_bytes > 0 && gzip_bytes <= STUDIO_WASM_GZIP_BUDGET
+}
+
+@no_trap
+pub fn studio_boot_exports_complete(export_count: U32) -> Bool ! {} {
+    export_count == STUDIO_REQUIRED_EXPORTS
+}

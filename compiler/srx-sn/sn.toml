@@ -1,0 +1,8 @@
+[package]
+name = "srx_sn_compiler"
+version = "0.4.0"
+entry = "src/main.sn"
+license = "Apache-2.0"
+
+[dependencies]
+sn_base = { path = "../../stdlib/sn-base" }
