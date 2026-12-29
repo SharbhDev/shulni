@@ -12,7 +12,7 @@ imports = ["lex", "parse"]
 [[module]]
 name = "emit"
 path = "src/emit.sn"
-sha256 = "558c9fa91e9b3e80258bbed7934807bf80ee5ee584c8251319682df2f8918c22"
+sha256 = "fbb7a17f0b83a64d0cef29120b57c81539a005fd0023aa4e14fbd9928b26e733"
 imports = ["lex", "parse"]
 
 [[module]]

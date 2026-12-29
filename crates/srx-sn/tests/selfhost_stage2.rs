@@ -4144,7 +4144,7 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
     replace_exact_once(
         &mut host_lex,
         "pub const TOK_CAP: U32 = 1024",
-        "pub const TOK_CAP: U32 = 98304",
+        "pub const TOK_CAP: U32 = 131072",
         "TOK_CAP",
     )?;
     for &(name, ty) in &[
@@ -4157,13 +4157,13 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
         replace_exact_once(
             &mut host_lex,
             &format!("{name}: [{ty}; 1024]"),
-            &format!("{name}: [{ty}; 98304]"),
+            &format!("{name}: [{ty}; 131072]"),
             name,
         )?;
         replace_exact_once(
             &mut host_lex,
             &format!("{name}: [0; 1024]"),
-            &format!("{name}: [0; 98304]"),
+            &format!("{name}: [0; 131072]"),
             name,
         )?;
     }
@@ -4328,7 +4328,7 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
             ("st_expr2", "U32", "0"),
         ],
         256,
-        12288,
+        16384,
     )?;
     scale_ast_group(
         &mut host_parse,
@@ -6067,6 +6067,169 @@ int main(void) {
         return Err(format!(
             "selfhost_stage2 .sn coverage mismatch: missing={missing:?} extra={extra:?}"
         ));
+    }
+
+    // Synthetic SN-SEM-01 runtime trap & @no_trap / float elision check (in temp dir, not repo).
+    {
+        let trap_sn = out_dir.join("sn_sem_01_traps.sn");
+        let trap_c1 = out_dir.join("sn_sem_01_traps_1.c");
+        let trap_c2 = out_dir.join("sn_sem_01_traps_2.c");
+        let trap_harness = out_dir.join("sn_sem_01_traps_harness.c");
+        let trap_bin = out_dir.join(if is_msvc {
+            "sn_sem_01_traps_exec.exe"
+        } else {
+            "sn_sem_01_traps_exec"
+        });
+        fs::write(
+            &trap_sn,
+            r#"
+pub fn div_u64_trap(a: U64, b: U64) -> U64 ! {} {
+    a / b
+}
+pub fn rem_u64_trap(a: U64, b: U64) -> U64 ! {} {
+    a % b
+}
+pub fn div_i64_trap(a: I64, b: I64) -> I64 ! {} {
+    a / b
+}
+pub fn rem_i64_trap(a: I64, b: I64) -> I64 ! {} {
+    a % b
+}
+pub fn shl_u64_trap(a: U64, b: U64) -> U64 ! {} {
+    a << b
+}
+pub fn shr_u64_trap(a: U64, b: U64) -> U64 ! {} {
+    a >> b
+}
+pub fn div_f64_ok(a: F64, b: F64) -> F64 ! {} {
+    a / b
+}
+@no_trap
+pub fn div_no_trap(a: U64, b: U64) -> U64 ! {} requires b > 0 else 0 {
+    a / b
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        for out_c in [&trap_c1, &trap_c2] {
+            let r = Command::new(&host_bin)
+                .arg(&trap_sn)
+                .arg(out_c)
+                .output()
+                .map_err(|e| format!("run host stage2 on sn_sem_01_traps: {e}"))?;
+            assert!(
+                r.status.success(),
+                "self-compile sn_sem_01_traps failed ({:?}): {}",
+                r.status.code(),
+                String::from_utf8_lossy(&r.stderr)
+            );
+        }
+        let b1 = fs::read(&trap_c1).map_err(|e| e.to_string())?;
+        let b2 = fs::read(&trap_c2).map_err(|e| e.to_string())?;
+        assert_eq!(
+            srx_sn::sha256::sha256_hex(&b1),
+            srx_sn::sha256::sha256_hex(&b2),
+            "non-deterministic SHA-256 on sn_sem_01_traps"
+        );
+        let c_text = String::from_utf8_lossy(&b1);
+        for (fn_sig, forbidden) in [
+            (
+                "double sn_div_f64_ok(double sn_v_a, double sn_v_b) {",
+                "sn_div_",
+            ),
+            (
+                "uint64_t sn_div_no_trap(uint64_t sn_v_a, uint64_t sn_v_b) {",
+                "sn_div_",
+            ),
+        ] {
+            let start = c_text
+                .find(fn_sig)
+                .ok_or_else(|| format!("missing `{fn_sig}` in sn_sem_01_traps_1.c:\n{c_text}"))?;
+            let body = &c_text[start + fn_sig.len()..];
+            let end = body
+                .find("\n}")
+                .ok_or_else(|| format!("unterminated `{fn_sig}` in sn_sem_01_traps_1.c"))?;
+            assert!(
+                !body[..end].contains(forbidden),
+                "unexpected `{forbidden}` inside `{fn_sig}`:\n{}",
+                &body[..end]
+            );
+        }
+        fs::write(
+            &trap_harness,
+            r#"
+#include <stdint.h>
+#include <stdlib.h>
+uint64_t sn_div_u64_trap(uint64_t a, uint64_t b);
+uint64_t sn_rem_u64_trap(uint64_t a, uint64_t b);
+int64_t sn_div_i64_trap(int64_t a, int64_t b);
+int64_t sn_rem_i64_trap(int64_t a, int64_t b);
+uint64_t sn_shl_u64_trap(uint64_t a, uint64_t b);
+uint64_t sn_shr_u64_trap(uint64_t a, uint64_t b);
+double sn_div_f64_ok(double a, double b);
+uint64_t sn_div_no_trap(uint64_t a, uint64_t b);
+int main(int argc, char **argv) {
+    int mode = (argc > 1) ? atoi(argv[1]) : 0;
+    int64_t imin = (-9223372036854775807LL - 1LL);
+    if (mode == 0) {
+        if (sn_div_u64_trap(20ULL, 4ULL) != 5ULL) return 1;
+        if (sn_rem_u64_trap(20ULL, 6ULL) != 2ULL) return 2;
+        if (sn_div_i64_trap(-20LL, 4LL) != -5LL) return 3;
+        if (sn_rem_i64_trap(-20LL, 6LL) != -2LL) return 4;
+        if (sn_shl_u64_trap(1ULL, 5ULL) != 32ULL) return 5;
+        if (sn_shr_u64_trap(32ULL, 5ULL) != 1ULL) return 6;
+        if (sn_div_f64_ok(9.0, 2.0) != 4.5) return 7;
+        if (sn_div_no_trap(20ULL, 4ULL) != 5ULL) return 8;
+        if (sn_div_no_trap(20ULL, 0ULL) != 0ULL) return 9;
+        return 0;
+    }
+    if (mode == 1) return (int)sn_div_u64_trap(10ULL, 0ULL);
+    if (mode == 2) return (int)sn_rem_u64_trap(10ULL, 0ULL);
+    if (mode == 3) return (int)sn_div_i64_trap(10LL, 0LL);
+    if (mode == 4) return (int)sn_div_i64_trap(imin, -1LL);
+    if (mode == 5) return (int)sn_rem_i64_trap(10LL, 0LL);
+    if (mode == 6) return (int)sn_rem_i64_trap(imin, -1LL);
+    if (mode == 7) return (int)sn_shl_u64_trap(1ULL, 64ULL);
+    if (mode == 8) return (int)sn_shr_u64_trap(1ULL, 64ULL);
+    return 99;
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        compile_c11(
+            &cc,
+            is_msvc,
+            &out_dir,
+            &out_dir,
+            &["sn_sem_01_traps_1.c", "sn_sem_01_traps_harness.c"],
+            &trap_bin,
+            true,
+        )?;
+        let ok_run = Command::new(&trap_bin)
+            .arg("0")
+            .output()
+            .map_err(|e| format!("run sn_sem_01_traps mode 0: {e}"))?;
+        assert!(
+            ok_run.status.success(),
+            "sn_sem_01_traps mode 0 failed ({:?}): {}",
+            ok_run.status.code(),
+            String::from_utf8_lossy(&ok_run.stderr)
+        );
+        for mode in 1..=8 {
+            let trap_run = Command::new(&trap_bin)
+                .arg(mode.to_string())
+                .output()
+                .map_err(|e| format!("run sn_sem_01_traps mode {mode}: {e}"))?;
+            let stderr = String::from_utf8_lossy(&trap_run.stderr);
+            assert!(
+                !trap_run.status.success(),
+                "expected SN-SEM-01 trap for mode {mode}, got exit 0"
+            );
+            assert!(
+                !stderr.contains("runtime error:"),
+                "UBSan runtime error on trap mode {mode}: {stderr}"
+            );
+        }
     }
 
     let _ = fs::remove_dir_all(&dir);

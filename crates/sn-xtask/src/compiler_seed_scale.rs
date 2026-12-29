@@ -308,7 +308,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("st_expr2", "U32", "0"),
         ],
         256,
-        12288,
+        16384,
     ),
     (
         "EXPR_CAP",
@@ -409,7 +409,7 @@ fn scale_ast_group(
 }
 
 /// Scales live `wave4/selfhost` sources deterministically to host compiler capacities
-/// (`SRC_CAP=589824`, `TOK_CAP=98304`, `OUT_CAP=1048576`).
+/// (`SRC_CAP=589824`, `TOK_CAP=131072`, `OUT_CAP=1048576`).
 pub fn scale_wave4_selfhost_to_host(
     lex_src: &str,
     parse_src: &str,
@@ -438,7 +438,7 @@ pub fn scale_wave4_selfhost_to_host(
     replace_exact_once(
         &mut host_lex,
         "pub const TOK_CAP: U32 = 1024",
-        "pub const TOK_CAP: U32 = 98304",
+        "pub const TOK_CAP: U32 = 131072",
         "TOK_CAP",
     )?;
     for &(name, ty) in &[
@@ -451,13 +451,13 @@ pub fn scale_wave4_selfhost_to_host(
         replace_exact_once(
             &mut host_lex,
             &format!("{name}: [{ty}; 1024]"),
-            &format!("{name}: [{ty}; 98304]"),
+            &format!("{name}: [{ty}; 131072]"),
             name,
         )?;
         replace_exact_once(
             &mut host_lex,
             &format!("{name}: [0; 1024]"),
-            &format!("{name}: [0; 98304]"),
+            &format!("{name}: [0; 131072]"),
             name,
         )?;
     }
@@ -602,7 +602,7 @@ mod tests {
         let (lex, parse, check, emit) = read_live_selfhost_sources(&repo_root)?;
         let scaled = scale_wave4_selfhost_to_host(&lex, &parse, &check, &emit)?;
         assert!(scaled.lex.contains("pub const SRC_CAP: U32 = 589824"));
-        assert!(scaled.lex.contains("pub const TOK_CAP: U32 = 98304"));
+        assert!(scaled.lex.contains("pub const TOK_CAP: U32 = 131072"));
         assert!(scaled.parse.contains("pub const INIT_CAP: U32 = 512"));
         assert!(scaled.parse.contains("pub const FN_CAP: U32 = 256"));
         assert!(scaled.parse.contains("pub const EXPR_CAP: U32 = 49152"));

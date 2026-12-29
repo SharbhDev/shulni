@@ -1304,10 +1304,11 @@ fn emit_expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64
     255
 }
 
-fn emit_expr_is_signed(a: &AstBuf, m: U32, root: U32, lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvsigned: U64, lvcnt: U32) -> Bool {
+fn emit_expr_num_kind(a: &AstBuf, m: U32, root: U32, lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvsigned: U64, lvfloat: U64, lvcnt: U32) -> U32 {
     let stk: [U32; 64] = [0; 64]
     let sp: U32 = 1
     let one_s: U64 = 1
+    let saw_signed: Bool = false
     stk[0] = root
     while sp > 0 {
         sp -= 1
@@ -1317,7 +1318,7 @@ fn emit_expr_is_signed(a: &AstBuf, m: U32, root: U32, lvln: &[U32; 64], lvh: &[U
             let rci = emit_resolve_const(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
             if rci != 255 {
                 if a.cn_signed[rci] != 0 {
-                    return true
+                    saw_signed = true
                 }
                 continue
             }
@@ -1329,8 +1330,12 @@ fn emit_expr_is_signed(a: &AstBuf, m: U32, root: U32, lvln: &[U32; 64], lvh: &[U
             while vi > 0 {
                 vi -= 1
                 if lvln[vi & 63] == a.ex_name_ln[ei] && lvh[vi & 63] == a.ex_name_h[ei] {
-                    if lvsigned & one_s << (vi & 63) != 0 {
-                        return true
+                    let vbit: U64 = one_s << (vi & 63)
+                    if lvfloat & vbit != 0 {
+                        return 2
+                    }
+                    if lvsigned & vbit != 0 {
+                        saw_signed = true
                     }
                     break
                 }
@@ -1344,8 +1349,11 @@ fn emit_expr_is_signed(a: &AstBuf, m: U32, root: U32, lvln: &[U32; 64], lvh: &[U
                 if sfi != 255 {
                     let gfi = (a.sd_f_st[fsi % STRUCT_CAP] + sfi) % FIELD_CAP
                     let fsc = scalar_ty_code(a.sf_ty_ln[gfi], a.sf_ty_h[gfi])
+                    if fsc == 8 || fsc == 9 {
+                        return 2
+                    }
                     if fsc >= 4 && fsc <= 7 {
-                        return true
+                        saw_signed = true
                     }
                 }
             }
@@ -1365,8 +1373,11 @@ fn emit_expr_is_signed(a: &AstBuf, m: U32, root: U32, lvln: &[U32; 64], lvh: &[U
             }
             if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] == WRAP_NONE {
                 let rsc = scalar_ty_code(a.fn_ret_ty_ln[cal % FN_CAP], a.fn_ret_ty_h[cal % FN_CAP])
+                if rsc == 8 || rsc == 9 {
+                    return 2
+                }
                 if rsc >= 4 && rsc <= 7 {
-                    return true
+                    saw_signed = true
                 }
             }
             continue
@@ -1393,7 +1404,7 @@ fn emit_expr_is_signed(a: &AstBuf, m: U32, root: U32, lvln: &[U32; 64], lvh: &[U
         }
         if k == EX_UNARY {
             if a.ex_op[ei] == TK_MINUS {
-                return true
+                saw_signed = true
             }
             if sp + 1 <= 64 {
                 stk[sp] = a.ex_lhs[ei]
@@ -1413,7 +1424,123 @@ fn emit_expr_is_signed(a: &AstBuf, m: U32, root: U32, lvln: &[U32; 64], lvh: &[U
             continue
         }
     }
-    false
+    if saw_signed {
+        return 1
+    }
+    0
+}
+
+fn put_trap_sig_u64(o: &mut OutBuf) -> Unit {
+    put_bytes_u64(o, 7956019032261817695, 8)
+    put_bytes_u64(o, 3197872894595315316, 8)
+    put_bytes_u64(o, 6860168006088619296, 8)
+    put_bytes_u64(o, 7575189951300640884, 8)
+    put_bytes_u64(o, 2323080192088088678, 8)
+    put_bytes_u64(o, 7088982650203690288, 8)
+    put_bytes_u64(o, 8223637967536943727, 8)
+    put_bytes_u64(o, 2333181740693419109, 8)
+}
+
+fn put_trap_sig_i64(o: &mut OutBuf) -> Unit {
+    put_bytes_u64(o, 8389758777233402207, 8)
+    put_bytes_u64(o, 2318334700208206902, 8)
+    put_bytes_u64(o, 2338598784368668265, 8)
+    put_bytes_u64(o, 2334669045063756130, 8)
+    put_bytes_u64(o, 5489923393155260968, 8)
+    put_bytes_u64(o, 2333190201947201612, 8)
+    put_bytes_u64(o, 3617016316841442621, 8)
+    put_bytes_u64(o, 4050481196960265011, 8)
+    put_bytes_u64(o, 3976740272178934837, 8)
+    put_bytes_u64(o, 5497823259378338892, 8)
+    put_bytes_u64(o, 4404628325786853417, 8)
+    put_bytes_u64(o, 2965985719726448701, 8)
+    put_bytes_u64(o, 2965748389467283744, 8)
+    put_bytes_u64(o, 7958552634295722043, 8)
+    put_bytes_u64(o, 2122016, 3)
+}
+
+fn put_trap_pfx_u64(o: &mut OutBuf) -> Unit {
+    put_bytes_u64(o, 7575163877812434035, 8)
+    put_bytes_u64(o, 7599015566273768558, 8)
+    put_bytes_u64(o, 8295758465863152750, 8)
+    put_bytes_u64(o, 24430, 2)
+}
+
+fn put_trap_pfx_i64(o: &mut OutBuf) -> Unit {
+    put_bytes_u64(o, 7575163877812434035, 8)
+    put_bytes_u64(o, 7955925836742880366, 8)
+    put_bytes_u64(o, 7958740650679350900, 8)
+    put_bytes_u64(o, 95, 1)
+}
+
+fn put_trap_sig_sh(o: &mut OutBuf) -> Unit {
+    put_bytes_u64(o, 7956019032261817695, 8)
+    put_bytes_u64(o, 3197872894595315316, 8)
+    put_bytes_u64(o, 6860168006088619296, 8)
+    put_bytes_u64(o, 7575189951300640884, 8)
+    put_bytes_u64(o, 2323081291599716454, 8)
+    put_bytes_u64(o, 6998639228608656438, 8)
+    put_bytes_u64(o, 2322495286568709986, 8)
+    put_bytes_u64(o, 6998715258809640306, 8)
+    put_bytes_u64(o, 32, 1)
+}
+
+fn rev_bytes(o: &mut OutBuf, lo: U32, hi: U32) -> Unit {
+    if lo >= hi || hi > OUT_CAP {
+        return
+    }
+    let l: U32 = lo
+    let r: U32 = hi - 1
+    while l < r {
+        let tmp: U8 = o.bytes[l % OUT_CAP]
+        o.bytes[l % OUT_CAP] = o.bytes[r % OUT_CAP]
+        o.bytes[r % OUT_CAP] = tmp
+        l += 1
+        r -= 1
+    }
+}
+
+fn put_trap_helpers(o: &mut OutBuf, mask: U32) -> Unit {
+    if mask & 1 != 0 {
+        put_trap_pfx_u64(o)
+        put_bytes_u64(o, 7760228, 3)
+        put_trap_sig_u64(o)
+        put_bytes_u64(o, 2952327155818543, 7)
+    }
+    if mask & 2 != 0 {
+        put_trap_pfx_i64(o)
+        put_bytes_u64(o, 7760228, 3)
+        put_trap_sig_i64(o)
+        put_bytes_u64(o, 2952327155818543, 7)
+    }
+    if mask & 4 != 0 {
+        put_trap_pfx_u64(o)
+        put_bytes_u64(o, 7169394, 3)
+        put_trap_sig_u64(o)
+        put_bytes_u64(o, 2952327155818533, 7)
+    }
+    if mask & 8 != 0 {
+        put_trap_pfx_i64(o)
+        put_bytes_u64(o, 7169394, 3)
+        put_trap_sig_i64(o)
+        put_bytes_u64(o, 2952327155818533, 7)
+    }
+    if mask & 16 != 0 {
+        put_trap_pfx_u64(o)
+        put_bytes_u64(o, 7104627, 3)
+        put_trap_sig_sh(o)
+        put_bytes_u64(o, 7598538445767588924, 8)
+        put_bytes_u64(o, 2322557962757172839, 8)
+        put_bytes_u64(o, 2685, 2)
+    }
+    if mask & 32 != 0 {
+        put_trap_pfx_u64(o)
+        put_bytes_u64(o, 7497843, 3)
+        put_trap_sig_sh(o)
+        put_bytes_u64(o, 7598538445767589438, 8)
+        put_bytes_u64(o, 2322557962757172839, 8)
+        put_bytes_u64(o, 2685, 2)
+    }
 }
 
 fn put_enum_ty_name(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, ei: U32) -> Unit {
@@ -1816,7 +1943,7 @@ fn find_hoist_tmp(exs: &[U32; 16], tmps: &[U32; 16], cnt: U32, node: U32) -> U32
     65535
 }
 
-fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root: U32, try_ex: &[U32; 16], try_tmp: &[U32; 16], try_cnt: U32, ms_ex: &[U32; 16], ms_tmp: &[U32; 16], ms_cnt: U32, lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvcnt: U32, frame_mask: U64, lvsigned: U64) -> Unit {
+fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root: U32, try_ex: &[U32; 16], try_tmp: &[U32; 16], try_cnt: U32, ms_ex: &[U32; 16], ms_tmp: &[U32; 16], ms_cnt: U32, lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvcnt: U32, frame_mask: U64, lvsigned: U64, lvfloat: U64, used_traps: &mut [U32; 1]) -> Unit {
     let tags: [U32; 768] = [0; 768]
     let vals: [U32; 768] = [0; 768]
     let b_ln: [U32; 768] = [0; 768]
@@ -2400,8 +2527,12 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                 if sp + 5 <= 768 {
                     let blhs = a.ex_lhs[val]
                     let brhs = a.ex_rhs[val]
-                    let lhs_s = emit_expr_is_signed(a, a.fn_mod[fi], blhs, lvln, lvh, lvsty, lvety, lvsigned, lvcnt)
-                    let rhs_s = emit_expr_is_signed(a, a.fn_mod[fi], brhs, lvln, lvh, lvsty, lvety, lvsigned, lvcnt)
+                    let bop = a.ex_op[val]
+                    let lhs_k = emit_expr_num_kind(a, a.fn_mod[fi], blhs, lvln, lvh, lvsty, lvety, lvsigned, lvfloat, lvcnt)
+                    let rhs_k = emit_expr_num_kind(a, a.fn_mod[fi], brhs, lvln, lvh, lvsty, lvety, lvsigned, lvfloat, lvcnt)
+                    let lhs_s = lhs_k == 1
+                    let rhs_s = rhs_k == 1
+                    let is_flt = lhs_k == 2 || rhs_k == 2
                     let rtag: U32 = 0
                     if lhs_s && a.ex_kind[brhs % EXPR_CAP] == EX_INT && a.ex_val[brhs % EXPR_CAP] <= 9223372036854775807 {
                         rtag = 33
@@ -2409,6 +2540,80 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                     let ltag: U32 = 0
                     if rhs_s && a.ex_kind[blhs % EXPR_CAP] == EX_INT && a.ex_val[blhs % EXPR_CAP] <= 9223372036854775807 {
                         ltag = 33
+                    }
+                    if !a.fn_is_no_trap[fi % FN_CAP] && !is_flt {
+                        let rhs_nz_int = a.ex_kind[brhs % EXPR_CAP] == EX_INT && a.ex_val[brhs % EXPR_CAP] != 0
+                        let rhs_sh_int = a.ex_kind[brhs % EXPR_CAP] == EX_INT && a.ex_val[brhs % EXPR_CAP] < 64
+                        let trap_fn: U32 = 0
+                        if bop == TK_SLASH {
+                            if lhs_s || rhs_s {
+                                trap_fn = 2
+                            } else {
+                                if !rhs_nz_int {
+                                    trap_fn = 1
+                                }
+                            }
+                        } else {
+                            if bop == TK_PERCENT {
+                                if lhs_s || rhs_s {
+                                    trap_fn = 4
+                                } else {
+                                    if !rhs_nz_int {
+                                        trap_fn = 3
+                                    }
+                                }
+                            } else {
+                                if bop == TK_SHL && !lhs_s && !rhs_s && !rhs_sh_int {
+                                    trap_fn = 5
+                                } else {
+                                    if bop == TK_SHR && !lhs_s && !rhs_s && !rhs_sh_int {
+                                        trap_fn = 6
+                                    }
+                                }
+                            }
+                        }
+                        if trap_fn != 0 {
+                            let one_t: U32 = 1
+                            used_traps[0] = used_traps[0] | one_t << (trap_fn - 1 & 31)
+                            if trap_fn == 1 {
+                                put_bytes_u64(o, 8457608820252700275, 8)
+                            } else {
+                                if trap_fn == 2 {
+                                    put_bytes_u64(o, 7592917691797565043, 8)
+                                } else {
+                                    if trap_fn == 3 {
+                                        put_bytes_u64(o, 8457598907703062131, 8)
+                                    } else {
+                                        if trap_fn == 4 {
+                                            put_bytes_u64(o, 7592907779247926899, 8)
+                                        } else {
+                                            if trap_fn == 5 {
+                                                put_bytes_u64(o, 8457597821093113459, 8)
+                                            } else {
+                                                put_bytes_u64(o, 8457604418162880115, 8)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            put_bytes_u64(o, 2634806, 3)
+                            tags[sp] = 1
+                            vals[sp] = 41
+                            tags[sp + 1] = rtag
+                            vals[sp + 1] = brhs
+                            b_ln[sp + 1] = cur_bln
+                            b_h[sp + 1] = cur_bh
+                            b_sc[sp + 1] = cur_bsc
+                            tags[sp + 2] = 3
+                            vals[sp + 2] = 0
+                            tags[sp + 3] = ltag
+                            vals[sp + 3] = blhs
+                            b_ln[sp + 3] = cur_bln
+                            b_h[sp + 3] = cur_bh
+                            b_sc[sp + 3] = cur_bsc
+                            sp += 4
+                            continue
+                        }
                     }
                     tags[sp] = 1
                     vals[sp] = 41
@@ -2418,7 +2623,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                     b_h[sp + 1] = cur_bh
                     b_sc[sp + 1] = cur_bsc
                     tags[sp + 2] = 2
-                    vals[sp + 2] = a.ex_op[val]
+                    vals[sp + 2] = bop
                     tags[sp + 3] = ltag
                     vals[sp + 3] = blhs
                     b_ln[sp + 3] = cur_bln
@@ -3145,7 +3350,7 @@ fn call_ret_wrap_struct_idx(a: &AstBuf, cur_mod: U32, ex: U32) -> U32 {
     255
 }
 
-fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root: U32, depth: U32, hc: &mut [U32; 3], try_ex: &mut [U32; 16], try_tmp: &mut [U32; 16], ms_ex: &mut [U32; 16], ms_tmp: &mut [U32; 16], lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvcnt: U32, frame_mask: U64, lvsigned: U64) -> Unit {
+fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root: U32, depth: U32, hc: &mut [U32; 3], try_ex: &mut [U32; 16], try_tmp: &mut [U32; 16], ms_ex: &mut [U32; 16], ms_tmp: &mut [U32; 16], lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvcnt: U32, frame_mask: U64, lvsigned: U64, lvfloat: U64, used_traps: &mut [U32; 1]) -> Unit {
     let st_id: [U32; 256] = [0; 256]
     let st_vis: [U32; 256] = [0; 256]
     let sp: U32 = 1
@@ -3263,7 +3468,7 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U3
             put_bytes_u64(o, 6879655749928645235, 8)
             put_u32_dec(o, tid)
             put_bytes_u64(o, 2112800, 3)
-            put_expr(o, s, a, fi, cur_gfi, a.ex_lhs[id % EXPR_CAP], try_ex, try_tmp, hc[1], ms_ex, ms_tmp, hc[2], lvln, lvh, lvsty, lvety, lvcnt, frame_mask, lvsigned)
+            put_expr(o, s, a, fi, cur_gfi, a.ex_lhs[id % EXPR_CAP], try_ex, try_tmp, hc[1], ms_ex, ms_tmp, hc[2], lvln, lvh, lvsty, lvety, lvcnt, frame_mask, lvsigned, lvfloat, used_traps)
             put_byte(o, 59)
             put_byte(o, 10)
             put_indent(o, depth)
@@ -3369,7 +3574,7 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U3
                     put_bytes_u64(o, 26867036377870963, 7)
                     put_u32_dec(o, mid)
                     put_bytes_u64(o, 2112800, 3)
-                    put_expr(o, s, a, fi, cur_gfi, scrut, try_ex, try_tmp, hc[1], ms_ex, ms_tmp, hc[2], lvln, lvh, lvsty, lvety, lvcnt, frame_mask, lvsigned)
+                    put_expr(o, s, a, fi, cur_gfi, scrut, try_ex, try_tmp, hc[1], ms_ex, ms_tmp, hc[2], lvln, lvh, lvsty, lvety, lvcnt, frame_mask, lvsigned, lvfloat, used_traps)
                     put_byte(o, 59)
                     put_byte(o, 10)
                     let mc = hc[2]
@@ -3404,7 +3609,7 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U3
                         put_bytes_u64(o, 26867036377870963, 7)
                         put_u32_dec(o, mid)
                         put_bytes_u64(o, 2112800, 3)
-                        put_expr(o, s, a, fi, cur_gfi, scrut, try_ex, try_tmp, hc[1], ms_ex, ms_tmp, hc[2], lvln, lvh, lvsty, lvety, lvcnt, frame_mask, lvsigned)
+                        put_expr(o, s, a, fi, cur_gfi, scrut, try_ex, try_tmp, hc[1], ms_ex, ms_tmp, hc[2], lvln, lvh, lvsty, lvety, lvcnt, frame_mask, lvsigned, lvfloat, used_traps)
                         put_byte(o, 59)
                         put_byte(o, 10)
                         let mc = hc[2]
@@ -3677,7 +3882,7 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
     }
 }
 
-fn put_ensures_checks(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, bi: U32, cur_gfi: U32, depth: U32, try_ex: &[U32; 16], try_tmp: &[U32; 16], ms_ex: &[U32; 16], ms_tmp: &[U32; 16], lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvcnt: U32, frame_mask: U64, lvsigned: U64) -> Unit {
+fn put_ensures_checks(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, bi: U32, cur_gfi: U32, depth: U32, try_ex: &[U32; 16], try_tmp: &[U32; 16], ms_ex: &[U32; 16], ms_tmp: &[U32; 16], lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvcnt: U32, frame_mask: U64, lvsigned: U64, lvfloat: U64, used_traps: &mut [U32; 1]) -> Unit {
     let bii: U32 = bi % FN_CAP
     let ri: U32 = 0
     while ri < a.fn_req_cnt[bii] {
@@ -3685,7 +3890,7 @@ fn put_ensures_checks(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, bi: U32, cur_gfi: 
         if gr < REQ_CAP && a.req_is_ensures[gr] {
             put_indent(o, depth)
             put_bytes_u64(o, 44122872243817, 6)
-            put_expr(o, s, a, bii, cur_gfi, a.req_cond[gr], try_ex, try_tmp, 999, ms_ex, ms_tmp, 0, lvln, lvh, lvsty, lvety, lvcnt, frame_mask, lvsigned)
+            put_expr(o, s, a, bii, cur_gfi, a.req_cond[gr], try_ex, try_tmp, 999, ms_ex, ms_tmp, 0, lvln, lvh, lvsty, lvety, lvcnt, frame_mask, lvsigned, lvfloat, used_traps)
             put_bytes_u64(o, 8026084278060198185, 8)
             put_bytes_u64(o, 755795750933787762, 8)
         }
@@ -3974,10 +4179,7 @@ fn put_yield_frame_decl(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, bi: U32, cur_gfi
     put_bytes_u64(o, 43121341535, 5)
 }
 
-pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
-    o.len = 0
-    o.overflow = false
-    put_header(o)
+fn put_preamble(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Bool {
     let any_ens: Bool = false
     let eri0: U32 = 0
     while eri0 < a.req_count {
@@ -4033,6 +4235,16 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
     }
     put_iface_dispatchers(o, s, a, true)
     put_byte(o, 10)
+    any_ens
+}
+
+pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
+    o.len = 0
+    o.overflow = false
+    put_header(o)
+    let hdr_pos: U32 = o.len
+    let used_traps: [U32; 1] = [0; 1]
+    let any_ens: Bool = put_preamble(o, s, a)
     let pass: U32 = 0
     while pass < 2 {
         let p_lim: U32 = a.fn_count
@@ -4085,6 +4297,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
             let lvgfi: [U32; 64] = [255; 64]
             let lvcnt: U32 = 0
             let lvsigned: U64 = 0
+            let lvfloat: U64 = 0
             let one_s: U64 = 1
             let lscope: [U32; 64] = [0; 64]
             let lsp: U32 = 0
@@ -4109,6 +4322,9 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                             if psc >= 4 && psc <= 7 {
                                 lvsigned = lvsigned | one_s << (lvcnt & 63)
                             }
+                            if psc == 8 || psc == 9 {
+                                lvfloat = lvfloat | one_s << (lvcnt & 63)
+                            }
                         } else {
                             lvety[lvcnt] = 255
                         }
@@ -4132,15 +4348,15 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     if a.req_has_else[gr] {
                         put_indent(o, 1)
                         put_bytes_u64(o, 44122872243817, 6)
-                        put_expr(o, s, a, bi, cur_gfi, a.req_cond[gr], &try_ex, &try_tmp, 0, &ms_ex, &ms_tmp, 0, &lvln, &lvh, &lvsty, &lvety, lvcnt, 0, lvsigned)
+                        put_expr(o, s, a, bi, cur_gfi, a.req_cond[gr], &try_ex, &try_tmp, 0, &ms_ex, &ms_tmp, 0, &lvln, &lvh, &lvsty, &lvety, lvcnt, 0, lvsigned, lvfloat, &mut used_traps)
                         put_bytes_u64(o, 8387235364877642025, 8)
                         put_bytes_u64(o, 544109173, 4)
-                        put_expr(o, s, a, bi, cur_gfi, a.req_else[gr], &try_ex, &try_tmp, 0, &ms_ex, &ms_tmp, 0, &lvln, &lvh, &lvsty, &lvety, lvcnt, 0, lvsigned)
+                        put_expr(o, s, a, bi, cur_gfi, a.req_else[gr], &try_ex, &try_tmp, 0, &ms_ex, &ms_tmp, 0, &lvln, &lvh, &lvsty, &lvety, lvcnt, 0, lvsigned, lvfloat, &mut used_traps)
                         put_bytes_u64(o, 175972411, 4)
                     } else {
                         put_indent(o, 1)
                         put_bytes_u64(o, 44122872243817, 6)
-                        put_expr(o, s, a, bi, cur_gfi, a.req_cond[gr], &try_ex, &try_tmp, 0, &ms_ex, &ms_tmp, 0, &lvln, &lvh, &lvsty, &lvety, lvcnt, 0, lvsigned)
+                        put_expr(o, s, a, bi, cur_gfi, a.req_cond[gr], &try_ex, &try_tmp, 0, &ms_ex, &ms_tmp, 0, &lvln, &lvh, &lvsty, &lvety, lvcnt, 0, lvsigned, lvfloat, &mut used_traps)
                         put_bytes_u64(o, 8026084278060198185, 8)
                         put_bytes_u64(o, 755795750933787762, 8)
                     }
@@ -4299,7 +4515,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     continue
                 }
                 if sk == ST_FIELD_ASSIGN {
-                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_indent(o, depth)
                     if frame_mask != 0 {
                         let fvi: U32 = if lvcnt > 64 {
@@ -4338,15 +4554,15 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     }
                     put_byte(o, 61)
                     put_byte(o, 32)
-                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_byte(o, 59)
                     put_byte(o, 10)
                     term_mask = mask_clr(term_mask, bdepth)
                     check_y = true
                 }
                 if sk == ST_FIELD_INDEX_ASSIGN {
-                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
-                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr2[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr2[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_indent(o, depth)
                     if frame_mask != 0 {
                         let fvi: U32 = if lvcnt > 64 {
@@ -4376,16 +4592,16 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     let fia_pub: Bool = fia_si == 255 || a.sd_is_pub[fia_si % STRUCT_CAP]
                     put_field_ident(o, s, a.st_ty_st[gs], a.st_ty_ln[gs], fia_pub)
                     put_byte(o, 91)
-                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_bytes_u64(o, 540876893, 4)
-                    put_expr(o, s, a, bi, cur_gfi, a.st_expr2[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    put_expr(o, s, a, bi, cur_gfi, a.st_expr2[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_byte(o, 59)
                     put_byte(o, 10)
                     term_mask = mask_clr(term_mask, bdepth)
                     check_y = true
                 }
                 if sk == ST_LET {
-                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     let sty: U32 = 255
                     let ety: U32 = 255
                     let wty: U32 = a.st_wrap[gs]
@@ -4483,7 +4699,8 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     }
                     let rhs_lvcnt: U32 = lvcnt
                     let rhs_lvsigned: U64 = lvsigned
-                    let let_is_signed: Bool = false
+                    let rhs_lvfloat: U64 = lvfloat
+                    let let_nk: U32 = 0
                     if alen == 0 && wty == WRAP_NONE && sty == 255 && ety == 255 {
                         if a.st_ty_ln[gs] > 0 {
                             let ls_tln: U32 = a.st_ty_ln[gs]
@@ -4494,9 +4711,15 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                 ls_th = a.gf_ty_h[g_i]
                             }
                             let lsc = scalar_ty_code(ls_tln, ls_th)
-                            let_is_signed = lsc >= 4 && lsc <= 7
+                            if lsc >= 4 && lsc <= 7 {
+                                let_nk = 1
+                            } else {
+                                if lsc == 8 || lsc == 9 {
+                                    let_nk = 2
+                                }
+                            }
                         } else {
-                            let_is_signed = emit_expr_is_signed(a, a.fn_mod[bi], a.st_expr[gs], &lvln, &lvh, &lvsty, &lvety, rhs_lvsigned, rhs_lvcnt)
+                            let_nk = emit_expr_num_kind(a, a.fn_mod[bi], a.st_expr[gs], &lvln, &lvh, &lvsty, &lvety, rhs_lvsigned, rhs_lvfloat, rhs_lvcnt)
                         }
                     }
                     if lvcnt < 64 {
@@ -4506,10 +4729,15 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                         lvety[lvcnt] = ety
                         lvwrap[lvcnt] = wty
                         lvgfi[lvcnt] = let_gfi
-                        if let_is_signed {
+                        if let_nk == 1 {
                             lvsigned = lvsigned | one_s << (lvcnt & 63)
                         } else {
                             lvsigned = mask_clr(lvsigned, lvcnt)
+                        }
+                        if let_nk == 2 {
+                            lvfloat = lvfloat | one_s << (lvcnt & 63)
+                        } else {
+                            lvfloat = mask_clr(lvfloat, lvcnt)
                         }
                         lvcnt += 1
                     }
@@ -4528,7 +4756,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                     put_byte(o, 91)
                                     put_u32_dec(o, ai_l)
                                     put_bytes_u64(o, 540876893, 4)
-                                    put_expr(o, s, a, bi, cur_gfi, a.ca_expr[(ca_l + ai_l) % CALL_ARG_CAP], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, rhs_lvcnt, frame_mask, rhs_lvsigned)
+                                    put_expr(o, s, a, bi, cur_gfi, a.ca_expr[(ca_l + ai_l) % CALL_ARG_CAP], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, rhs_lvcnt, frame_mask, rhs_lvsigned, rhs_lvfloat, &mut used_traps)
                                     put_byte(o, 59)
                                     put_byte(o, 10)
                                     ai_l += 1
@@ -4552,7 +4780,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                         put_var_ident(o, s, a.st_name_st[gs], a.st_name_ln[gs])
                                         put_bytes_u64(o, 6731018180752470875, 8)
                                         put_bytes_u64(o, 2112800, 3)
-                                        put_expr(o, s, a, bi, cur_gfi, iv, &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, rhs_lvcnt, frame_mask, rhs_lvsigned)
+                                        put_expr(o, s, a, bi, cur_gfi, iv, &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, rhs_lvcnt, frame_mask, rhs_lvsigned, rhs_lvfloat, &mut used_traps)
                                         put_bytes_u64(o, 175972411, 4)
                                     }
                                 }
@@ -4569,7 +4797,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                             put_byte(o, 93)
                             if a.ex_kind[init_ex] == EX_ARR_LIT {
                                 put_bytes_u64(o, 2112800, 3)
-                                put_expr(o, s, a, bi, cur_gfi, init_ex, &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, rhs_lvcnt, frame_mask, rhs_lvsigned)
+                                put_expr(o, s, a, bi, cur_gfi, init_ex, &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, rhs_lvcnt, frame_mask, rhs_lvsigned, rhs_lvfloat, &mut used_traps)
                                 put_byte(o, 59)
                                 put_byte(o, 10)
                             } else {
@@ -4592,7 +4820,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                         put_var_ident(o, s, a.st_name_st[gs], a.st_name_ln[gs])
                                         put_bytes_u64(o, 6731018180752470875, 8)
                                         put_bytes_u64(o, 2112800, 3)
-                                        put_expr(o, s, a, bi, cur_gfi, iv, &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, rhs_lvcnt, frame_mask, rhs_lvsigned)
+                                        put_expr(o, s, a, bi, cur_gfi, iv, &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, rhs_lvcnt, frame_mask, rhs_lvsigned, rhs_lvfloat, &mut used_traps)
                                         put_bytes_u64(o, 175972411, 4)
                                     }
                                 }
@@ -4665,7 +4893,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                                             lt_h = a.fn_ret_ty_h[lcal % FN_CAP]
                                                         }
                                                     }
-                                                    if let_is_signed {
+                                                    if let_nk == 1 {
                                                         put_bytes_u64(o, 2338598784368668265, 8)
                                                     } else {
                                                         put_scalar_ty(o, lt_ln, lt_h)
@@ -4684,7 +4912,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                         if (sty != 255 || ety != 255 && a.en_is_tagged[ety % ENUM_CAP] || scalar_ty_code(a.st_ty_ln[gs], a.st_ty_h[gs]) == 10) && a.ex_kind[a.st_expr[gs] % EXPR_CAP] == EX_INT && a.ex_val[a.st_expr[gs] % EXPR_CAP] == 0 {
                             put_bytes_u64(o, 537410936955, 5)
                         } else {
-                            put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, rhs_lvcnt, frame_mask, rhs_lvsigned)
+                            put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, rhs_lvcnt, frame_mask, rhs_lvsigned, rhs_lvfloat, &mut used_traps)
                         }
                         put_byte(o, 59)
                         put_byte(o, 10)
@@ -4706,8 +4934,8 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     check_y = true
                 }
                 if sk == ST_INDEX_ASSIGN {
-                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
-                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr2[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr2[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_indent(o, depth)
                     if frame_mask != 0 {
                         let fvi: U32 = if lvcnt > 64 {
@@ -4728,16 +4956,16 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     }
                     put_var_ident(o, s, a.st_name_st[gs], a.st_name_ln[gs])
                     put_byte(o, 91)
-                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_bytes_u64(o, 540876893, 4)
-                    put_expr(o, s, a, bi, cur_gfi, a.st_expr2[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    put_expr(o, s, a, bi, cur_gfi, a.st_expr2[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_byte(o, 59)
                     put_byte(o, 10)
                     term_mask = mask_clr(term_mask, bdepth)
                     check_y = true
                 }
                 if sk == ST_ASSIGN {
-                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_indent(o, depth)
                     if frame_mask != 0 {
                         let fvi: U32 = if lvcnt > 64 {
@@ -4758,7 +4986,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     }
                     put_var_ident(o, s, a.st_name_st[gs], a.st_name_ln[gs])
                     put_bytes_u64(o, 2112800, 3)
-                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_byte(o, 59)
                     put_byte(o, 10)
                     term_mask = mask_clr(term_mask, bdepth)
@@ -4767,11 +4995,11 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                 if sk == ST_RETURN {
                     if is_yield && loop_mask == 0 {
                         if a.st_arr_len[gs] != 1 {
-                            emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                            emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                             put_indent(o, depth)
                             put_bytes_u64(o, 2338605648414536307, 8)
                             put_bytes_u64(o, 8253, 2)
-                            put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                            put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                             put_byte(o, 59)
                             put_byte(o, 10)
                         }
@@ -4784,12 +5012,12 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     } else {
                         if a.st_arr_len[gs] == 1 {
                             if has_ens {
-                                put_ensures_checks(o, s, a, bi, cur_gfi, depth, &try_ex, &try_tmp, &ms_ex, &ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                                put_ensures_checks(o, s, a, bi, cur_gfi, depth, &try_ex, &try_tmp, &ms_ex, &ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                             }
                             put_indent(o, depth)
                             put_bytes_u64(o, 737304401881097586, 8)
                         } else {
-                            emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                            emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                             put_indent(o, depth)
                             if has_ens {
                                 let rln: U32 = a.fn_ret_ty_ln[bi]
@@ -4817,10 +5045,10 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                 }
                                 put_bytes_u64(o, 2338605648414536307, 8)
                                 put_bytes_u64(o, 8253, 2)
-                                put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                                put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                                 put_byte(o, 59)
                                 put_byte(o, 10)
-                                put_ensures_checks(o, s, a, bi, cur_gfi, depth, &try_ex, &try_tmp, &ms_ex, &ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                                put_ensures_checks(o, s, a, bi, cur_gfi, depth, &try_ex, &try_tmp, &ms_ex, &ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                                 put_indent(o, depth)
                                 put_bytes_u64(o, 9128637130630514, 7)
                                 put_bytes_u64(o, 32762639200842355, 7)
@@ -4828,7 +5056,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                 put_byte(o, 10)
                             } else {
                                 put_bytes_u64(o, 9128637130630514, 7)
-                                put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                                put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                                 put_byte(o, 59)
                                 put_byte(o, 10)
                             }
@@ -4837,7 +5065,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     }
                 }
                 if sk == ST_CALL {
-                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_indent(o, depth)
                     let is_unit_call = false
                     let ce_id = a.st_expr[gs]
@@ -4858,21 +5086,21 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     if !is_unit_call {
                         put_bytes_u64(o, 45511242380840, 6)
                     }
-                    put_expr(o, s, a, bi, cur_gfi, ce_id, &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    put_expr(o, s, a, bi, cur_gfi, ce_id, &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_byte(o, 59)
                     put_byte(o, 10)
                     term_mask = mask_clr(term_mask, bdepth)
                     check_y = true
                 }
                 if sk == ST_IF_START {
-                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_indent(o, depth)
                     put_bytes_u64(o, 2123369, 3)
                     if a.ex_kind[a.st_expr[gs]] == EX_BIN {
-                        put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                        put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     } else {
                         put_byte(o, 40)
-                        put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                        put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                         put_byte(o, 41)
                     }
                     put_bytes_u64(o, 686880, 3)
@@ -4899,10 +5127,12 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     if lvcnt == 0 {
                         frame_mask = 0
                         lvsigned = 0
+                        lvfloat = 0
                     } else {
                         if lvcnt < 64 {
                             frame_mask = frame_mask & (one_f << lvcnt) - one_f
                             lvsigned = lvsigned & (one_s << lvcnt) - one_s
+                            lvfloat = lvfloat & (one_s << lvcnt) - one_s
                         }
                     }
                     let eb: U64 = one_f << (bdepth & 63)
@@ -4919,14 +5149,14 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     depth += 1
                 }
                 if sk == ST_WHILE_START {
-                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_indent(o, depth)
                     put_bytes_u64(o, 35619982633079, 6)
                     if a.ex_kind[a.st_expr[gs]] == EX_BIN {
-                        put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                        put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     } else {
                         put_byte(o, 40)
-                        put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                        put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                         put_byte(o, 41)
                     }
                     put_bytes_u64(o, 686880, 3)
@@ -4949,11 +5179,11 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     put_bytes_u64(o, 35684185552500, 6)
                     put_var_ident(o, s, a.st_name_st[gs], a.st_name_ln[gs])
                     put_bytes_u64(o, 673201440, 4)
-                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_bytes_u64(o, 2112297, 3)
                     put_var_ident(o, s, a.st_name_st[gs], a.st_name_ln[gs])
                     put_bytes_u64(o, 673201184, 4)
-                    put_expr(o, s, a, bi, cur_gfi, a.st_expr2[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    put_expr(o, s, a, bi, cur_gfi, a.st_expr2[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_bytes_u64(o, 2112297, 3)
                     put_var_ident(o, s, a.st_name_st[gs], a.st_name_ln[gs])
                     put_bytes_u64(o, 5497862914595171104, 8)
@@ -4971,6 +5201,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                         lvwrap[lvcnt] = 0
                         lvgfi[lvcnt] = 255
                         lvsigned = mask_clr(lvsigned, lvcnt)
+                        lvfloat = mask_clr(lvfloat, lvcnt)
                         lvcnt += 1
                     }
                     term_mask = mask_clr(term_mask, bdepth)
@@ -5003,10 +5234,12 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     if lvcnt == 0 {
                         frame_mask = 0
                         lvsigned = 0
+                        lvfloat = 0
                     } else {
                         if lvcnt < 64 {
                             frame_mask = frame_mask & (one_f << lvcnt) - one_f
                             lvsigned = lvsigned & (one_s << lvcnt) - one_s
+                            lvfloat = lvfloat & (one_s << lvcnt) - one_s
                         }
                     }
                     if closed_term {
@@ -5073,7 +5306,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                 put_byte(o, 125)
                 put_byte(o, 10)
                 if has_ens {
-                    put_ensures_checks(o, s, a, bi, cur_gfi, 1, &try_ex, &try_tmp, &ms_ex, &ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    put_ensures_checks(o, s, a, bi, cur_gfi, 1, &try_ex, &try_tmp, &ms_ex, &ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                 }
                 if !a.fn_ret_is_unit[bi] {
                     put_indent(o, 1)
@@ -5084,7 +5317,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                 }
             } else {
                 if has_ens && a.fn_ret_is_unit[bi] {
-                    put_ensures_checks(o, s, a, bi, cur_gfi, 1, &try_ex, &try_tmp, &ms_ex, &ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned)
+                    put_ensures_checks(o, s, a, bi, cur_gfi, 1, &try_ex, &try_tmp, &ms_ex, &ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                 }
             }
             put_bytes_u64(o, 658045, 3)
@@ -5093,6 +5326,20 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
         pass += 1
     }
     put_iface_dispatchers(o, s, a, false)
+    if used_traps[0] != 0 {
+        let body_end: U32 = o.len
+        if !any_ens {
+            put_bytes_u64(o, 7306093603886885155, 8)
+            put_bytes_u64(o, 7091318266977795104, 8)
+            put_bytes_u64(o, 43121535022, 5)
+        }
+        put_trap_helpers(o, used_traps[0])
+        if !o.overflow && o.len > body_end && body_end > hdr_pos {
+            rev_bytes(o, hdr_pos, body_end)
+            rev_bytes(o, body_end, o.len)
+            rev_bytes(o, hdr_pos, o.len)
+        }
+    }
     if o.overflow {
         return ERR_EMIT_OVERFLOW
     }
