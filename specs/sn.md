@@ -249,7 +249,14 @@ Raw hashes never enter LLM-visible JSONL lines (prevents hash hallucination on `
 | `srx-sn repo-map [--json] [--seed <path>] [--max-tokens <n>] <path...>` | Builds a deterministic integer-ranked symbol map bounded by `--max-tokens`. |
 | `srx-sn mcp [--cache-dir <dir>]` | Runs the zero-dependency `stdio` JSON-RPC 2.0 MCP server with `K-INV-12` secret redaction and plain-English approval summaries. |
 
-* **Exit codes:** `0` = pass; `1` = syntax, type, effect, or contract check error; `2` = stale `edit-CAS` handle, `K > 4` rejection, or `--lock-contracts` drift; `3` = internal or I/O error; `4` = retired Rust oracle requested via `SRX_SN_BACKEND` or `SRX_BACKEND_<CRATE>` (prints `SRX_ERR_ORACLE_RETIRED` on `stderr`, per [ADR-0009](../adr/0009-oracle-retirement.md)).
+| Exit Code | Meaning |
+| :--- | :--- |
+| `0` | Pass. |
+| `1` | Syntax, type, effect, or contract check error. |
+| `2` | Stale `edit-CAS` handle, `K > 4` rejection, or `--lock-contracts` drift. |
+| `3` | CLI usage, internal, or I/O error. This includes invalid `SRX_SN_BACKEND` values and unavailable `SRX_SN_BACKEND=sn`. |
+
+**Planned, non-normative ([ADR-0009](../adr/0009-oracle-retirement.md), Proposed):** After oracle retirement, the proposal assigns `4` and `SRX_ERR_ORACLE_RETIRED` to requests for the retired Rust backend.
 
 ### `crates/srx-xtask/src/sn.rs` Isolation Contract
 
@@ -356,9 +363,11 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 
 ---
 
-## 12. Differential Verification and `[T1:SHULNI]` Diagnostics (`ADR-0008`)
+## 12. Planned Differential Verification and `[T1:SHULNI]` Diagnostics
 
-`crates/sn-xtask/src/sn_diff.rs` compares Shulni SSA IR evaluation against strict ISO C11 (`-std=c11 -pedantic-errors -Werror`) output per proposed [ADR-0008](../adr/0008-testing.md) and [Sharbh ADR-0028](https://github.com/SharbhDev/sharbh/blob/main/adr/0028-testing.md).
+**Planned, non-normative ([ADR-0008](../adr/0008-testing.md), Proposed).** These bullets describe the proposed differential test contract, not current CLI requirements.
+
+`crates/sn-xtask/src/sn_diff.rs` provides differential verification. The proposal compares Shulni SSA IR results with strict ISO C11 output.
 
 * **Target and compiler tags:** Every run records target triple and compiler version.
 * **OS-gated `ASAN`:** Pass `ASAN_OPTIONS=detect_leaks=0` on targets without leak detection. Omit `ASAN` on `MSVC`.
