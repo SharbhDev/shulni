@@ -6,6 +6,7 @@ use srx_sn::cas::{
     enforce_cache_cap, format_diagnostic_jsonl, lease_path_for, load_lease_sidecar,
     parse_sidecar_yaml, render_sidecar_yaml, write_sidecar,
 };
+use srx_sn::cc_driver::SanMode;
 use srx_sn::check_source;
 use srx_sn::frontend::{Diagnostic, FixKind, Span, format_module, parse_module};
 use std::collections::BTreeMap;
@@ -13,6 +14,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[path = "sanitizer/profile.rs"]
+mod sanitizer;
 
 fn temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -695,13 +699,6 @@ pub fn step(x: U32) -> U32 ! {Timer} {
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SanMode {
-    None,
-    Ubsan,
-    AsanUbsan,
-}
-
 #[derive(Clone, Debug)]
 struct C11Toolchain {
     inner: srx_sn::cc_driver::CcToolchain,
@@ -732,15 +729,15 @@ impl C11Toolchain {
         self.inner.obj_ext()
     }
 
-    fn map_san(&self, san: SanMode) -> srx_sn::cc_driver::SanMode {
-        if self.inner.driver == srx_sn::cc_driver::CcDriver::MsvcCl || cfg!(target_os = "windows") {
-            return srx_sn::cc_driver::SanMode::None;
-        }
-        match san {
-            SanMode::None => srx_sn::cc_driver::SanMode::None,
-            SanMode::Ubsan => srx_sn::cc_driver::SanMode::Ubsan,
-            SanMode::AsanUbsan => srx_sn::cc_driver::SanMode::AsanUbsan,
-        }
+    fn map_san(&self, san: SanMode) -> Result<SanMode, String> {
+        let default = if self.inner.driver == srx_sn::cc_driver::CcDriver::MsvcCl
+            || cfg!(target_os = "windows")
+        {
+            SanMode::None
+        } else {
+            san
+        };
+        sanitizer::selected(&self.inner, default)
     }
 
     fn compile_obj(
@@ -765,7 +762,7 @@ impl C11Toolchain {
             opt: if opt { "-O2" } else { "" },
             repro,
             compile_only: true,
-            san: self.map_san(san),
+            san: self.map_san(san)?,
             ..srx_sn::cc_driver::CompileOpts::default()
         };
         let mut cmd = if let Some((src_name, obj_name)) = rel_repro {
@@ -810,7 +807,7 @@ impl C11Toolchain {
         let opts = srx_sn::cc_driver::CompileOpts {
             opt: if opt { "-O2" } else { "" },
             debug,
-            san: self.map_san(san),
+            san: self.map_san(san)?,
             ..srx_sn::cc_driver::CompileOpts::default()
         };
         let mut cmd = self
@@ -1294,7 +1291,7 @@ int main(void) {
         &[]
     };
     let plat_opts = srx_sn::cc_driver::CompileOpts {
-        san: tc.map_san(SanMode::Ubsan),
+        san: tc.map_san(SanMode::Ubsan)?,
         extra_flags: plat_extra,
         defines: &["SN_TRAP_HOST_MOCK=1"],
         ..srx_sn::cc_driver::CompileOpts::default()
@@ -1333,6 +1330,61 @@ int main(void) {
     );
 
     Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+#[ignore = "run with the ISO C11 sanitizer matrix"]
+fn rp2350_emitted_probe_uses_spsc_across_threads() -> Result<(), String> {
+    let dir = temp_dir("rp2350-threads");
+    let run = (|| {
+        let name = "rp2350_threads";
+        let source = include_str!("../../../probes/rp2350/main.sn");
+        let module = check_source("rp2350.sn", source).map_err(|e| format!("{e:?}"))?;
+        let artifacts = emit_c11(&module, name).map_err(|e| format!("{e:?}"))?;
+        let abi = dir.join("abi");
+        write_artifacts(&artifacts, &dir, &abi, name)?;
+
+        let tc = C11Toolchain::detect();
+        let options = srx_sn::cc_driver::CompileOpts {
+            opt: "-O1",
+            debug: true,
+            san: tc.map_san(SanMode::Ubsan)?,
+            extra_flags: &["-pthread"],
+            ..srx_sn::cc_driver::CompileOpts::default()
+        };
+        let harness = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sanitizer/spsc_threads.c");
+        let binary = dir.join(name);
+        let build = tc
+            .inner
+            .build_command(
+                &[&abi],
+                &[&dir.join("rp2350_threads.c"), &harness],
+                &binary,
+                &options,
+            )?
+            .output()
+            .map_err(|e| format!("compile SPSC harness: {e}"))?;
+        if !build.status.success() {
+            return Err(format!(
+                "compile SPSC harness: {}",
+                String::from_utf8_lossy(&build.stderr)
+            ));
+        }
+        let run = Command::new(&binary)
+            .output()
+            .map_err(|e| format!("run SPSC harness: {e}"))?;
+        if !run.status.success() {
+            return Err(format!(
+                "SPSC harness failed ({}): {}",
+                run.status,
+                String::from_utf8_lossy(&run.stderr)
+            ));
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&dir);
+    run
 }
 
 #[test]
@@ -6917,7 +6969,7 @@ int main(void) {
     let bin = dir.join(format!("driver{}", std::env::consts::EXE_SUFFIX));
     let cg_c = out_dir.join("cg_parity.c");
     let cg_opts = srx_sn::cc_driver::CompileOpts {
-        san: tc.map_san(SanMode::Ubsan),
+        san: tc.map_san(SanMode::Ubsan)?,
         ..srx_sn::cc_driver::CompileOpts::default()
     };
     let mut cmd = tc.inner.build_command(
@@ -7094,7 +7146,7 @@ pub fn shl_const_u32_ok(x: U32) -> U32 ! {} { x << 31 }
     let ok_bin = dir.join(format!("ok{}", std::env::consts::EXE_SUFFIX));
     let sw_c = out_dir.join("shift_widths.c");
     let sw_opts = srx_sn::cc_driver::CompileOpts {
-        san: tc.map_san(SanMode::Ubsan),
+        san: tc.map_san(SanMode::Ubsan)?,
         ..srx_sn::cc_driver::CompileOpts::default()
     };
     let mut cmd = tc.inner.build_command(

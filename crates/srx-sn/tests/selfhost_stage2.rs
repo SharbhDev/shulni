@@ -25,6 +25,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "sanitizer/profile.rs"]
+mod sanitizer;
+
 fn collect_repo_sn_files_inner(
     root: &Path,
     dir: &Path,
@@ -148,11 +151,14 @@ fn compile_c11_opt(
     let src_paths: Vec<&std::path::Path> = sources.iter().map(std::path::Path::new).collect();
     let opts = srx_sn::cc_driver::CompileOpts {
         opt: opt_flag,
-        san: if ubsan && tc.driver != srx_sn::cc_driver::CcDriver::MsvcCl {
-            srx_sn::cc_driver::SanMode::Ubsan
-        } else {
-            srx_sn::cc_driver::SanMode::None
-        },
+        san: sanitizer::selected(
+            &tc,
+            if ubsan && tc.driver != srx_sn::cc_driver::CcDriver::MsvcCl {
+                srx_sn::cc_driver::SanMode::Ubsan
+            } else {
+                srx_sn::cc_driver::SanMode::None
+            },
+        )?,
         extra_flags: extra,
         ..srx_sn::cc_driver::CompileOpts::default()
     };

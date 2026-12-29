@@ -300,6 +300,91 @@ jobs:
           SRX_SN_C_STD: c++23
         run: cargo test --release -p srx-sn --test conformance -- --skip ten_thousand_loc
 
+  tier1-sanitizers:
+    name: ISO C11 ${{ matrix.profile }} (${{ matrix.cc }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cc: gcc
+            profile: asan-ubsan
+          - cc: clang
+            profile: asan-ubsan
+          - cc: clang
+            profile: msan
+          - cc: clang
+            profile: tsan
+    env:
+      SRX_SN_CC: ${{ matrix.cc }}
+      SRX_SN_C_STD: c11
+      SRX_SN_TEST_SANITIZER: ${{ matrix.profile }}
+      ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      MSAN_OPTIONS: halt_on_error=1
+      TSAN_OPTIONS: halt_on_error=1
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: tier1-sanitizers
+
+      - name: Reserve address space for sanitizer shadow memory
+        run: |
+          if (( $(sysctl -n vm.mmap_rnd_bits) > 28 )); then
+            sudo sysctl -w vm.mmap_rnd_bits=28
+          fi
+
+      - name: Run instrumented C11 harnesses
+        shell: bash
+        run: |
+          mkdir -p target/sanitizer-receipts
+          {
+            printf 'commit=%s\nprofile=%s\n' "$GITHUB_SHA" "$SRX_SN_TEST_SANITIZER"
+            "$SRX_SN_CC" --version
+            sha256sum "$(command -v "$SRX_SN_CC")"
+
+            cargo test --release -p srx-sn --test conformance \
+              rp2350_emitted_probe_uses_spsc_across_threads -- --ignored --exact --nocapture
+            if [[ "$SRX_SN_TEST_SANITIZER" == tsan ]]; then
+              cargo test --release -p srx-sn --test conformance \
+                v02_sn_stdlib_packages_verify_locks_mcu_profile_and_execute_under_ubsan -- --exact --nocapture
+            else
+              cargo test --release -p srx-sn --test conformance \
+                -- phase3_probes_link_and_execute wave1_ wave3_runtime_ wave4_stage2_ --nocapture
+              cargo test --release -p srx-sn --test selfhost_stage2 \
+                selfhost_stage2_pure_sn_compiler_tier1_c11_exec_and_tier2_wasm_parity -- --exact --nocapture
+            fi
+          } 2>&1 | tee target/sanitizer-receipts/harnesses.txt
+
+      - name: Run differential equivalence under ASan and UBSan
+        if: matrix.profile == 'asan-ubsan'
+        shell: bash
+        run: |
+          cargo build --release -p srx-sn --bin srx-sn
+          printf 'pub fn twice(x: U8) -> U16 ! {} { x + x }\n' > target/sanitizer-receipts/baseline.sn
+          printf 'pub fn twice(x: U8) -> U16 ! {} { x * 2 }\n' > target/sanitizer-receipts/candidate.sn
+          cargo xtask sn-diff --require-sanitizers --srx-sn target/release/srx-sn \
+            --baseline target/sanitizer-receipts/baseline.sn \
+            --candidate target/sanitizer-receipts/candidate.sn \
+            --fn twice --seed 331 --samples 512 --json 2>&1 | tee target/sanitizer-receipts/sn-diff.txt
+
+      - name: Upload sanitizer receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tier1-sanitizer-${{ matrix.profile }}-${{ matrix.cc }}
+          path: target/sanitizer-receipts/*.txt
+          if-no-files-found: error
+          retention-days: 7
+
   bootstrap-3os-parity:
     name: Stage 2a==2b==2c 3-OS SHA-256 parity (G8)
     needs: [check]

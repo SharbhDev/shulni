@@ -1,4 +1,4 @@
-//! Stateless, zero-dependency host C11 + UBSan differential equivalence runner (`cargo xtask sn-diff`).
+//! Stateless, zero-dependency host C11 differential equivalence runner (`cargo xtask sn-diff`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -79,6 +79,7 @@ struct DiffArgs {
     samples: usize,
     timeout_ms: u64,
     srx_sn_bin: Option<PathBuf>,
+    require_sanitizers: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -405,9 +406,9 @@ fn parse_args(args: &[String]) -> Result<DiffArgs, String> {
                 }
                 srx_sn_bin = Some(PathBuf::from(next_arg_value(args, &mut i, "--srx-sn")?));
             }
-            "--json" => {
+            "--json" | "--require-sanitizers" => {
                 if !seen.insert(flag) {
-                    return Err("Duplicate sn-diff argument '--json'.".to_owned());
+                    return Err(format!("Duplicate sn-diff argument '{flag}'."));
                 }
             }
             other => return Err(format!("Unknown sn-diff argument '{other}'.")),
@@ -422,6 +423,7 @@ fn parse_args(args: &[String]) -> Result<DiffArgs, String> {
         samples,
         timeout_ms,
         srx_sn_bin,
+        require_sanitizers: seen.contains("--require-sanitizers"),
     })
 }
 
@@ -774,6 +776,17 @@ fn execute_diff(repo_root: &Path, args: &DiffArgs, start: Instant) -> Verdict {
         .collect();
 
     let use_san = probe_sanitizers(&tc, &tmp.path);
+    if args.require_sanitizers && !use_san {
+        return make_verdict(
+            &handle,
+            &fn_name,
+            "inconclusive",
+            0,
+            0,
+            start,
+            "ASan+UBSan compiler support is required.".to_owned(),
+        );
+    }
     if let Err(e) = compile_diff_obj(&tc, &v0_abi, &v0_c, &v0_obj, &v0_defs, use_san) {
         return make_verdict(
             &handle,
@@ -3241,6 +3254,7 @@ pub fn guarded_pair(x: U32) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 0 
             samples: 100,
             timeout_ms: DEFAULT_TIMEOUT_MS,
             srx_sn_bin: None,
+            require_sanitizers: false,
         };
         let repro = format_t1_shulni_reproducer(&verdict, &args);
         assert!(repro.starts_with("[T1:SHULNI]"));
@@ -3266,9 +3280,10 @@ pub fn guarded_pair(x: U32) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 0 
             "--timeout-ms",
             "500",
             "--json",
+            "--require-sanitizers",
         ]
         .map(str::to_owned);
-        assert!(parse_args(&ok_args).is_ok());
+        assert!(parse_args(&ok_args).is_ok_and(|args| args.require_sanitizers));
 
         let ok_ident = [
             "--baseline",
@@ -3279,7 +3294,7 @@ pub fn guarded_pair(x: U32) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 0 
             "add_u64",
         ]
         .map(str::to_owned);
-        assert!(parse_args(&ok_ident).is_ok());
+        assert!(parse_args(&ok_ident).is_ok_and(|args| !args.require_sanitizers));
 
         for bad in [
             vec![
