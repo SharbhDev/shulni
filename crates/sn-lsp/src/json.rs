@@ -134,16 +134,7 @@ fn write_json(val: &Json, out: &mut String) {
 }
 
 fn is_escaped_special_unicode(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{007F}'..='\u{009F}'
-            | '\u{061C}'
-            | '\u{200E}'
-            | '\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
+    matches!(ch, '\u{007F}'..='\u{009F}') || crate::scrub::is_disallowed_invisible(ch)
 }
 
 fn write_json_str(s: &str, out: &mut String) {
@@ -503,7 +494,7 @@ mod tests {
 
     #[test]
     fn to_json_string_escapes_del_c1_bidi_and_tag_chars_and_roundtrips() {
-        let raw = "a\u{007F}\u{0085}\u{009B}\u{061C}\u{200E}\u{2028}\u{202E}\u{2066}\u{E0001}\u{E007F}é😀z";
+        let raw = "a\u{007F}\u{0085}\u{009B}\u{061C}\u{200E}\u{2028}\u{202E}\u{2066}\u{3164}\u{FE00}\u{E0001}\u{E007F}\u{E0100}é😀z";
         let serialized = to_json_string(&Json::s(raw));
         assert!(serialized.contains("\\u007f"), "missing DEL: {serialized}");
         assert!(serialized.contains("\\u0085"), "missing C1: {serialized}");
@@ -514,12 +505,21 @@ mod tests {
         assert!(serialized.contains("\\u202e"), "missing RLO: {serialized}");
         assert!(serialized.contains("\\u2066"), "missing LRI: {serialized}");
         assert!(
+            serialized.contains("\\u3164"),
+            "missing filler: {serialized}"
+        );
+        assert!(serialized.contains("\\ufe00"), "missing VS1: {serialized}");
+        assert!(
             serialized.contains("\\udb40\\udc01"),
             "missing Tag surrogate pair: {serialized}"
         );
         assert!(
             serialized.contains("\\udb40\\udc7f"),
             "missing Tag end surrogate pair: {serialized}"
+        );
+        assert!(
+            serialized.contains("\\udb40\\udd00"),
+            "missing VS17 surrogate pair: {serialized}"
         );
         assert!(
             serialized.contains("é😀"),

@@ -272,19 +272,7 @@ fn sanitize_c11_line_directive_path(path: &str) -> String {
         match ch {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
-            c if c.is_control()
-                || matches!(
-                    c,
-                    '\u{00AD}'
-                        | '\u{061C}'
-                        | '\u{180E}'
-                        | '\u{200B}'..='\u{200F}'
-                        | '\u{2028}'..='\u{202E}'
-                        | '\u{2060}'..='\u{206F}'
-                        | '\u{FEFF}'
-                        | '\u{E0000}'..='\u{E007F}'
-                ) =>
-            {
+            c if c.is_control() || crate::backend_common::is_bidi_or_invisible(c) => {
                 out.push('_');
             }
             c => out.push(c),

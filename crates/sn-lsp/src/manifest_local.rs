@@ -161,7 +161,17 @@ fn strip_toml_comment(line: &str) -> &str {
 
 /// Parses `[package].name`, optional `[package].entry`, and `[dependencies]` from `sn.toml`.
 pub fn parse_manifest(raw: &str) -> Result<LocalManifest, String> {
+    if let Some(bad) = raw.chars().find(|&c| {
+        (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            || crate::scrub::is_disallowed_invisible(c)
+    }) {
+        return Err(format!(
+            "sn.toml contains forbidden control or invisible Unicode character U+{:04X}.",
+            bad as u32
+        ));
+    }
     let mut section = String::new();
+    let mut seen_sections: BTreeSet<String> = BTreeSet::new();
     let mut name = String::new();
     let mut seen_name = false;
     let mut entry = "src/lib.sn".to_owned();
@@ -175,7 +185,18 @@ pub fn parse_manifest(raw: &str) -> Result<LocalManifest, String> {
             continue;
         }
         if let Some(sec) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            section = sec.trim().to_owned();
+            let sec_name = sec.trim();
+            if sec_name.is_empty() {
+                return Err(format!(
+                    "Empty section header in sn.toml at line {line_no}."
+                ));
+            }
+            if !seen_sections.insert(sec_name.to_owned()) {
+                return Err(format!(
+                    "Duplicate section '[{sec_name}]' at line {line_no}."
+                ));
+            }
+            section = sec_name.to_owned();
             continue;
         }
         let Some((k, v)) = trimmed.split_once('=') else {
@@ -769,5 +790,17 @@ mod tests {
             "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep_a\"\n    version: \"0.1.0\"\n    dir_name: \"CorePkg\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n  - name: \"dep_b\"\n    version: \"0.1.0\"\n    dir_name: \"corepkg\"\n    sha256: \"{sha}\"\n    mcu_ready: false\n"
         );
         assert!(parse_depot_index(&case_collision).is_err());
+
+        for bad_manifest in [
+            "[package]\nname = \"a\"\n[package]\n",
+            "[package]\nname = \"a\"\n[dependencies]\n[dependencies]\n",
+            "[package]\nname = \"a\"\n# \u{FE0F} vs16\n",
+            "[package]\nname = \"a\"\n# \u{E0100} vs_supp\n",
+        ] {
+            assert!(
+                parse_manifest(bad_manifest).is_err(),
+                "expected manifest rejection for {bad_manifest:?}"
+            );
+        }
     }
 }

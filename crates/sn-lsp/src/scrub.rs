@@ -37,10 +37,12 @@ pub const fn is_disallowed_invisible(ch: char) -> bool {
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
             | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
             | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
     )
 }
 
@@ -197,6 +199,14 @@ mod tests {
         );
         assert_eq!(
             scrub_secret_text("tok=sk_\u{180E}live_secret"),
+            "tok=[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_secret_text("tok=sk_\u{FE0F}live_vs16"),
+            "tok=[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_secret_text("tok=ghp_\u{E0100}vs_supp"),
             "tok=[REDACTED:K-INV-12]"
         );
         assert_eq!(

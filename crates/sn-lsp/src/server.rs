@@ -40,24 +40,7 @@ pub const MAX_URI_BYTES: usize = 4_096;
 pub const MAX_CONTENT_CHANGES_PER_NOTIFICATION: usize = 4_096;
 
 fn is_invisible_or_control(ch: char) -> bool {
-    ch.is_control()
-        || matches!(
-            ch,
-            '\u{00AD}'
-                | '\u{034F}'
-                | '\u{061C}'
-                | '\u{115F}'..='\u{1160}'
-                | '\u{17B4}'..='\u{17B5}'
-                | '\u{180E}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{3164}'
-                | '\u{FEFF}'
-                | '\u{FFA0}'
-                | '\u{FFF9}'..='\u{FFFB}'
-                | '\u{E0000}'..='\u{E007F}'
-        )
+    ch.is_control() || crate::scrub::is_disallowed_invisible(ch)
 }
 
 fn is_valid_lsp_uri(uri: &str) -> bool {

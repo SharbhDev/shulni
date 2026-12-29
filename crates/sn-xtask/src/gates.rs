@@ -21,18 +21,7 @@ fn is_real_file(path: &Path) -> bool {
 }
 
 fn is_forbidden_text_char(ch: char) -> bool {
-    (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
-        || matches!(
-            ch,
-            '\u{00AD}'
-                | '\u{034F}'
-                | '\u{061C}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{FEFF}'
-                | '\u{E0000}'..='\u{E007F}'
-        )
+    (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')) || crate::is_invisible_or_bidi(ch)
 }
 
 fn is_safe_receipt_token(s: &str) -> bool {

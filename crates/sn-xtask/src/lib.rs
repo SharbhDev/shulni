@@ -48,10 +48,12 @@ pub const fn is_invisible_or_bidi(c: char) -> bool {
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
             | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
             | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
     )
 }
 
@@ -648,10 +650,18 @@ mod lib_hardening_tests {
 
     #[test]
     fn json_escape_encodes_rfc8259_controls_bidi_and_tags() {
-        let escaped = json_escape("a\"\\\n\r\t\x00\x1b\u{007F}\u{0085}\u{2028}\u{202E}\u{E0001}b");
+        let escaped = json_escape(
+            "a\"\\\n\r\t\x00\x1b\u{007F}\u{0085}\u{2028}\u{202E}\u{FE00}\u{E0001}\u{E0100}b",
+        );
         assert_eq!(
             escaped,
-            "a\\\"\\\\\\n\\r\\t\\u0000\\u001b\\u007f\\u0085\\u2028\\u202e\\udb40\\udc01b"
+            "a\\\"\\\\\\n\\r\\t\\u0000\\u001b\\u007f\\u0085\\u2028\\u202e\\ufe00\\udb40\\udc01\\udb40\\udd00b"
+        );
+        assert!(is_invisible_or_bidi('\u{FE0F}'));
+        assert!(is_invisible_or_bidi('\u{E0100}'));
+        assert_eq!(
+            scrub_terminal_text("tok=sk_\u{FE0F}live_vs16", 128, false),
+            "tok=[REDACTED:K-INV-12]"
         );
     }
 }
