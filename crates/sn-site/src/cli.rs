@@ -417,7 +417,7 @@ pub fn validate_origin(origin: &str) -> Result<(), SiteError> {
                 "Origin has unclosed IPv6 literal: '{origin}'."
             )));
         };
-        if ipv6.is_empty() || !ipv6.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+        if ipv6.is_empty() || ipv6.parse::<std::net::Ipv6Addr>().is_err() {
             return Err(SiteError::CliUsage(format!(
                 "Origin has invalid IPv6 host: '{origin}'."
             )));
@@ -1105,5 +1105,20 @@ mod tests {
             scrub_terminal_text("hdr=Bearer tok_eq"),
             "hdr=[REDACTED:K-INV-12]"
         );
+    }
+
+    #[test]
+    fn validate_origin_rejects_malformed_ipv6_literals() {
+        assert!(validate_origin("https://[2001:db8::1]:8443").is_ok());
+        for bad_ipv6 in [
+            "https://[::::]",
+            "https://[1:2:3:4:5:6:7:8:9]",
+            "https://[::1::2]",
+        ] {
+            assert!(
+                validate_origin(bad_ipv6).is_err(),
+                "must reject invalid IPv6 origin: {bad_ipv6}"
+            );
+        }
     }
 }
