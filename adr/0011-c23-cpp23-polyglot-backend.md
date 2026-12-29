@@ -43,10 +43,11 @@ Public ABI keyword rejection also omitted 50 ISO C++23 keywords and alternative 
    * On native MSVC `cl.exe`, pass `/Tp` per non-link input with `/std:c++23 /EHs-c- /GR- /D_HAS_EXCEPTIONS=0` and skip `/experimental:c11atomics`.
    * Preserve native MSVC `/std:c11` for `G8` 3-CC DDC and keep rejecting `SRX_SN_C_STD=c23` on `MsvcCl`.
 
-5. **Extend `c11-devloop` and non-blocking CI:**
+5. **Extend `c11-devloop` and require polyglot checks in CI:**
    * Add `clang_c23_o0`, `clang_c23_o2`, `clangxx_cpp23_o0`, `clangxx_cpp23_o2`, and optional `ftlc_cpp23` lanes to `cargo xtask bench c11-devloop`.
-   * Extend non-blocking Linux `c23-check` with `clang++` and `g++-14` `c++23` runs.
-   * Add non-blocking Windows `cpp23-msvc-check` running `cl.exe` with `SRX_SN_C_STD=c++23`.
+   * Require Linux `c23-check` to pass with Clang and GCC in C23 and C++23 modes.
+   * Require Windows `cpp23-msvc-check` to pass with `cl.exe` and `SRX_SN_C_STD=c++23`.
+   * Keep strict ISO C11 as the G9 floor. Require the polyglot checks in addition to this floor.
 
 ## Consequences
 

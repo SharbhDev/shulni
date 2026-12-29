@@ -224,9 +224,8 @@ jobs:
         run: cargo test --release -p sn-sys --test ct_g17_2 "--" --ignored --nocapture --test-threads=1
 
   c23-check:
-    name: Non-blocking ISO C23 and C++23 conformance (ADR-0011)
+    name: ISO C23 and C++23 conformance (ADR-0011)
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -280,9 +279,8 @@ jobs:
         run: cargo test --release -p srx-sn --test conformance -- --skip ten_thousand_loc
 
   cpp23-msvc-check:
-    name: Non-blocking Windows MSVC C++23 conformance (ADR-0011)
+    name: Windows MSVC C++23 conformance (ADR-0011)
     runs-on: windows-latest
-    continue-on-error: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

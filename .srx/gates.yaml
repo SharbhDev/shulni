@@ -50,7 +50,7 @@ gates:
   - id: "G9"
     wave: "0 / 1"
     status: "harness_ready"
-    threshold: "0 UBSan/ASan/MSan/TSan hits across GCC, Clang, MSVC (-std=c11 -pedantic-errors -Werror); 0 GNU extensions or setjmp/longjmp; pinned digests; cargo-deny pass."
+    threshold: "Strict ISO C11 floor (-std=c11 -pedantic-errors -Werror, or MSVC /std:c11 /W4 /WX /permissive-). ADR-0011 C11 ∩ C23 ∩ C++23 host conformance blocks CI. 0 UBSan/ASan/MSan/TSan hits on supported profiles; 0 GNU extensions or setjmp/longjmp; pinned digests; cargo-deny pass."
     evidence: ".srx/c11-toolchains.yaml"
   - id: "G10"
     wave: "v0.4"
