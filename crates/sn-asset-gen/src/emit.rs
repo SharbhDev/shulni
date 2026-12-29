@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::csv::{MAX_CSV_FILE_BYTES, lower_csv};
-use crate::diagnostics::Diagnostic;
+use crate::diagnostics::{DiagCode, Diagnostic};
 use crate::manifest::{AssetKind, MAX_MANIFEST_BYTES, parse_manifest};
 use crate::raw_bytes::lower_raw_bytes;
 use crate::security::{
@@ -168,22 +168,47 @@ pub fn run_manifest(manifest_path: &Path, check_only: bool) -> Result<(), Vec<Di
         let mut errs = Vec::new();
         for item in &generated {
             let out_path = base_dir.join(&item.rel_out);
+            if let Err(e) = check_safe_ancestors_nofollow(&out_path) {
+                errs.push(Diagnostic::path_unsafe(&item.rel_out, e));
+                continue;
+            }
+            match fs::symlink_metadata(&out_path) {
+                Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+                    errs.push(Diagnostic::path_unsafe(
+                        &item.rel_out,
+                        "Refusing symlink or non-regular file at generated output path.",
+                    ));
+                    continue;
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    errs.push(Diagnostic::stale_output(
+                        &item.rel_out,
+                        "Generated output is missing.",
+                    ));
+                    continue;
+                }
+                Err(e) => {
+                    errs.push(Diagnostic::path_unsafe(
+                        &item.rel_out,
+                        format!("Failed inspecting generated output: {e}"),
+                    ));
+                    continue;
+                }
+            }
             match open_regular_confined(&out_path, item.bytes.len().saturating_add(1_048_576)) {
                 Ok(on_disk) if on_disk == item.bytes => {}
                 Ok(_) => errs.push(Diagnostic::stale_output(
                     &item.rel_out,
                     "Generated output differs from current source.",
                 )),
-                Err(d) if d.message.contains("No such file") || d.message.contains("NotFound") => {
+                Err(d) if d.code == DiagCode::AssetRodataCap => {
                     errs.push(Diagnostic::stale_output(
                         &item.rel_out,
-                        "Generated output is missing.",
+                        "Generated output differs from current source.",
                     ));
                 }
-                Err(d) => errs.push(Diagnostic::stale_output(
-                    &item.rel_out,
-                    format!("Generated output cannot be verified: {}", d.message),
-                )),
+                Err(d) => errs.push(d),
             }
         }
         let mut existing = Vec::new();
