@@ -176,7 +176,15 @@ pub fn json_escape(input: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 || c == '\u{007F}' || ('\u{0080}'..='\u{009F}').contains(&c) => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c if crate::is_bidi_or_invisible(c) => {
+                let mut buf = [0u16; 2];
+                for unit in c.encode_utf16(&mut buf) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
             c => out.push(c),
         }
     }
@@ -295,12 +303,20 @@ fn extract_latest_changelog_iso_date(changelog_md: &str) -> Option<String> {
     latest
 }
 
+fn parse_source_date_epoch(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let secs = trimmed.parse::<i64>().ok()?;
+    unix_epoch_to_iso_date(secs)
+}
+
 /// Resolves deterministic O(1) sitemap `<lastmod>` date (`YYYY-MM-DD`).
 /// Order: `SOURCE_DATE_EPOCH` -> `git show -s --format=%cs HEAD` -> latest `CHANGELOG.md` date.
 pub fn resolve_sitemap_lastmod(repo_root: &Path, changelog_md: &str) -> Option<String> {
     if let Ok(raw) = env::var("SOURCE_DATE_EPOCH")
-        && let Ok(secs) = raw.trim().parse::<i64>()
-        && let Some(date) = unix_epoch_to_iso_date(secs)
+        && let Some(date) = parse_source_date_epoch(&raw)
     {
         return Some(date);
     }
@@ -454,5 +470,22 @@ mod tests {
         ] {
             assert!(!is_valid_iso_date(bad), "must reject date: {bad}");
         }
+    }
+
+    #[test]
+    fn json_escape_escapes_del_c1_bidi_and_unicode_tags() {
+        let raw = "\x00\x7F\u{0085}\u{2028}\u{202E}\u{3164}\u{E0001}";
+        assert_eq!(
+            json_escape(raw),
+            "\\u0000\\u007f\\u0085\\u2028\\u202e\\u3164\\udb40\\udc01"
+        );
+    }
+
+    #[test]
+    fn parse_source_date_epoch_rejects_signed_and_malformed() {
+        assert_eq!(parse_source_date_epoch("0").as_deref(), Some("1970-01-01"));
+        assert_eq!(parse_source_date_epoch("+100"), None);
+        assert_eq!(parse_source_date_epoch("-1"), None);
+        assert_eq!(parse_source_date_epoch("abc"), None);
     }
 }

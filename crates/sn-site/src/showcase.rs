@@ -3,19 +3,46 @@
 use crate::markdown::html_escape;
 
 fn is_forbidden_url_char(c: char) -> bool {
-    c.is_control()
-        || c.is_whitespace()
-        || crate::is_bidi_or_invisible(c)
-        || matches!(
-            c,
-            '\u{115F}'..='\u{1160}'
-                | '\u{17B4}'..='\u{17B5}'
-                | '\u{180E}'
-                | '\u{206A}'..='\u{206F}'
-                | '\u{3164}'
-                | '\u{FFA0}'
-                | '\u{FFF9}'..='\u{FFFB}'
-        )
+    c.is_control() || c.is_whitespace() || crate::is_bidi_or_invisible(c)
+}
+
+fn is_valid_http_authority(authority: &str) -> bool {
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let valid_port = |port: &str| {
+        (1..=5).contains(&port.len())
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|p| p > 0)
+    };
+    let valid_host = |host: &str| {
+        !host.is_empty()
+            && !host.starts_with('.')
+            && !host.ends_with('.')
+            && !host.starts_with('-')
+            && !host.ends_with('-')
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    };
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, rest)) = after_open.split_once(']') else {
+            return false;
+        };
+        if ipv6.is_empty()
+            || !ipv6
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.'))
+        {
+            return false;
+        }
+        rest.is_empty() || rest.strip_prefix(':').is_some_and(valid_port)
+    } else {
+        match authority.split_once(':') {
+            Some((host, port)) => !port.contains(':') && valid_port(port) && valid_host(host),
+            None => valid_host(authority),
+        }
+    }
 }
 
 fn sanitize_href(raw: &str, fallback: &str) -> String {
@@ -39,15 +66,7 @@ fn sanitize_href(raw: &str, fallback: &str) -> String {
         .or_else(|| lower.strip_prefix("http://"))
     {
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        if authority.is_empty() || authority.contains('@') {
-            false
-        } else if let Some(after_open) = authority.strip_prefix('[') {
-            after_open
-                .split_once(']')
-                .is_some_and(|(ipv6, _)| !ipv6.is_empty())
-        } else {
-            !authority.split(':').next().unwrap_or("").is_empty()
-        }
+        is_valid_http_authority(authority)
     } else {
         let first_delim = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
         !trimmed[..first_delim].contains(':')
@@ -164,12 +183,25 @@ mod tests {
         let valid = render_showcase_page("../docs/", "https://shulni.dev/gates/");
         assert!(valid.contains("href=\"../docs/\""));
         assert!(valid.contains("href=\"https://shulni.dev/gates/\""));
+        assert!(
+            render_showcase_page("https://shulni.dev:443/gates/", "/gates/")
+                .contains("href=\"https://shulni.dev:443/gates/\"")
+        );
+        assert!(
+            render_showcase_page("https://[2001:db8::1]:8443/docs/", "/gates/")
+                .contains("href=\"https://[2001:db8::1]:8443/docs/\"")
+        );
 
         for bad in [
             "https://@",
             "https://:80",
             "https://user@shulni.dev/",
             "HTTPS://",
+            "https://example.com:abc/",
+            "https://example.com:99999/",
+            "https://example.com:0/",
+            "https://[2001:db8::1]extra/",
+            "https://[::1]:bad/",
             "/docs/\u{202E}evil",
             "/docs/\u{3164}evil",
         ] {

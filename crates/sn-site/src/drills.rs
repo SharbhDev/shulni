@@ -1,51 +1,20 @@
 use crate::error::SiteError;
 use crate::markdown::html_escape;
 use crate::theme::icon;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read};
 use std::path::Path;
 
 const MAX_DRILL_BYTES: u64 = 1024 * 1024;
+const MAX_DRILL_ROUNDS: usize = 64;
+const MAX_DRILL_CHOICES: usize = 16;
 
-fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, io::Error> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "path must be a regular non-symlink file",
-        ));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let file = opts.open(path)?;
-    let fmeta = file.metadata()?;
-    if !fmeta.file_type().is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "path is not a regular file",
-        ));
-    }
-    if fmeta.len() > max_bytes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("file exceeds {max_bytes} byte limit"),
-        ));
-    }
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)?;
-    if (buf.len() as u64) > max_bytes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("file exceeds {max_bytes} byte limit"),
-        ));
-    }
-    String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, SiteError> {
+    let bytes = crate::read_regular_capped(path, max_bytes)?;
+    String::from_utf8(bytes).map_err(|e| {
+        SiteError::InvalidManifest(format!(
+            "Drill '{}' is not valid UTF-8: {e}",
+            path.display()
+        ))
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -85,9 +54,7 @@ pub fn load_drills(repo_root: &Path) -> Result<Vec<Drill>, SiteError> {
         "contracts.yaml",
     ] {
         let path = dir.join(name);
-        let raw = read_regular_utf8_capped(&path, MAX_DRILL_BYTES).map_err(|e| {
-            SiteError::InvalidManifest(format!("Failed reading drill '{}': {e}", path.display()))
-        })?;
+        let raw = read_regular_utf8_capped(&path, MAX_DRILL_BYTES)?;
         let d = parse_drill_yaml(&raw)?;
         if d.rounds.len() != 6 {
             return Err(SiteError::InvalidManifest(format!(
@@ -101,18 +68,7 @@ pub fn load_drills(repo_root: &Path) -> Result<Vec<Drill>, SiteError> {
 }
 
 fn is_forbidden_drill_char(c: char) -> bool {
-    (c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
-        || crate::is_bidi_or_invisible(c)
-        || matches!(
-            c,
-            '\u{115F}'..='\u{1160}'
-                | '\u{17B4}'..='\u{17B5}'
-                | '\u{180E}'
-                | '\u{206A}'..='\u{206F}'
-                | '\u{3164}'
-                | '\u{FFA0}'
-                | '\u{FFF9}'..='\u{FFFB}'
-        )
+    (c.is_control() && !matches!(c, '\t' | '\r' | '\n')) || crate::is_bidi_or_invisible(c)
 }
 
 fn is_valid_drill_slug(slug: &str) -> bool {
@@ -164,9 +120,17 @@ pub fn parse_drill_yaml(raw: &str) -> Result<Drill, SiteError> {
     let mut eyebrow = String::new();
     let mut subtitle = String::new();
     let mut gate_ref = String::new();
+    let mut seen_slug = false;
+    let mut seen_title = false;
+    let mut seen_eyebrow = false;
+    let mut seen_subtitle = false;
+    let mut seen_gate_ref = false;
     let mut rounds: Vec<DrillRound> = Vec::new();
     let mut cur_round: Option<DrillRound> = None;
     let mut cur_choice: Option<DrillChoice> = None;
+    let mut seen_code = false;
+    let mut seen_correct = false;
+    let mut seen_feedback = false;
     let mut in_choices = false;
 
     for line in raw.lines() {
@@ -178,11 +142,51 @@ pub fn parse_drill_yaml(raw: &str) -> Result<Drill, SiteError> {
         if indent == 0 {
             if let Some((k, v)) = trimmed.split_once(':') {
                 match k.trim() {
-                    "slug" => slug = unquote(v),
-                    "title" => title = unquote(v),
-                    "eyebrow" => eyebrow = unquote(v),
-                    "subtitle" => subtitle = unquote(v),
-                    "gate_ref" => gate_ref = unquote(v),
+                    "slug" => {
+                        if seen_slug {
+                            return Err(SiteError::InvalidManifest(
+                                "Duplicate 'slug' key in drill YAML.".to_owned(),
+                            ));
+                        }
+                        seen_slug = true;
+                        slug = unquote(v);
+                    }
+                    "title" => {
+                        if seen_title {
+                            return Err(SiteError::InvalidManifest(
+                                "Duplicate 'title' key in drill YAML.".to_owned(),
+                            ));
+                        }
+                        seen_title = true;
+                        title = unquote(v);
+                    }
+                    "eyebrow" => {
+                        if seen_eyebrow {
+                            return Err(SiteError::InvalidManifest(
+                                "Duplicate 'eyebrow' key in drill YAML.".to_owned(),
+                            ));
+                        }
+                        seen_eyebrow = true;
+                        eyebrow = unquote(v);
+                    }
+                    "subtitle" => {
+                        if seen_subtitle {
+                            return Err(SiteError::InvalidManifest(
+                                "Duplicate 'subtitle' key in drill YAML.".to_owned(),
+                            ));
+                        }
+                        seen_subtitle = true;
+                        subtitle = unquote(v);
+                    }
+                    "gate_ref" => {
+                        if seen_gate_ref {
+                            return Err(SiteError::InvalidManifest(
+                                "Duplicate 'gate_ref' key in drill YAML.".to_owned(),
+                            ));
+                        }
+                        seen_gate_ref = true;
+                        gate_ref = unquote(v);
+                    }
                     "rounds" => {}
                     _ => {}
                 }
@@ -193,12 +197,25 @@ pub fn parse_drill_yaml(raw: &str) -> Result<Drill, SiteError> {
             if let Some(c) = cur_choice.take()
                 && let Some(r) = cur_round.as_mut()
             {
+                if r.choices.len() >= MAX_DRILL_CHOICES {
+                    return Err(SiteError::BudgetExceeded(format!(
+                        "Drill round exceeded {MAX_DRILL_CHOICES} choices."
+                    )));
+                }
                 r.choices.push(c);
             }
             if let Some(r) = cur_round.take() {
+                if rounds.len() >= MAX_DRILL_ROUNDS {
+                    return Err(SiteError::BudgetExceeded(format!(
+                        "Drill exceeded {MAX_DRILL_ROUNDS} rounds."
+                    )));
+                }
                 rounds.push(r);
             }
             in_choices = false;
+            seen_code = false;
+            seen_correct = false;
+            seen_feedback = false;
             cur_round = Some(DrillRound {
                 prompt: unquote(rest),
                 code: String::new(),
@@ -215,8 +232,15 @@ pub fn parse_drill_yaml(raw: &str) -> Result<Drill, SiteError> {
                 if let Some(c) = cur_choice.take()
                     && let Some(r) = cur_round.as_mut()
                 {
+                    if r.choices.len() >= MAX_DRILL_CHOICES {
+                        return Err(SiteError::BudgetExceeded(format!(
+                            "Drill round exceeded {MAX_DRILL_CHOICES} choices."
+                        )));
+                    }
                     r.choices.push(c);
                 }
+                seen_correct = false;
+                seen_feedback = false;
                 cur_choice = Some(DrillChoice {
                     label: unquote(rest),
                     correct: false,
@@ -226,8 +250,32 @@ pub fn parse_drill_yaml(raw: &str) -> Result<Drill, SiteError> {
                 && let Some((k, v)) = trimmed.split_once(':')
             {
                 match k.trim() {
-                    "correct" => c.correct = v.trim() == "true",
-                    "feedback" => c.feedback = unquote(v),
+                    "correct" => {
+                        if seen_correct {
+                            return Err(SiteError::InvalidManifest(
+                                "Duplicate 'correct' key in drill choice.".to_owned(),
+                            ));
+                        }
+                        seen_correct = true;
+                        c.correct = match v.trim() {
+                            "true" => true,
+                            "false" => false,
+                            other => {
+                                return Err(SiteError::InvalidManifest(format!(
+                                    "Invalid boolean '{other}' for drill choice 'correct'."
+                                )));
+                            }
+                        };
+                    }
+                    "feedback" => {
+                        if seen_feedback {
+                            return Err(SiteError::InvalidManifest(
+                                "Duplicate 'feedback' key in drill choice.".to_owned(),
+                            ));
+                        }
+                        seen_feedback = true;
+                        c.feedback = unquote(v);
+                    }
                     _ => {}
                 }
             }
@@ -235,15 +283,31 @@ pub fn parse_drill_yaml(raw: &str) -> Result<Drill, SiteError> {
             && let Some((k, v)) = trimmed.split_once(':')
             && k.trim() == "code"
         {
+            if seen_code {
+                return Err(SiteError::InvalidManifest(
+                    "Duplicate 'code' key in drill round.".to_owned(),
+                ));
+            }
+            seen_code = true;
             r.code = unquote(v);
         }
     }
     if let Some(c) = cur_choice.take()
         && let Some(r) = cur_round.as_mut()
     {
+        if r.choices.len() >= MAX_DRILL_CHOICES {
+            return Err(SiteError::BudgetExceeded(format!(
+                "Drill round exceeded {MAX_DRILL_CHOICES} choices."
+            )));
+        }
         r.choices.push(c);
     }
     if let Some(r) = cur_round.take() {
+        if rounds.len() >= MAX_DRILL_ROUNDS {
+            return Err(SiteError::BudgetExceeded(format!(
+                "Drill exceeded {MAX_DRILL_ROUNDS} rounds."
+            )));
+        }
         rounds.push(r);
     }
     if !is_valid_drill_slug(&slug) {
@@ -366,6 +430,7 @@ pub fn render_drill_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     #[test]
@@ -377,8 +442,9 @@ mod tests {
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = fs::remove_dir_all(&dir);
-        assert!(fs::create_dir_all(&dir).is_ok());
-        let file = dir.join("drill.yaml");
+        let real_dir = dir.join("real");
+        assert!(fs::create_dir_all(&real_dir).is_ok());
+        let file = real_dir.join("drill.yaml");
         assert!(fs::write(&file, "slug: ok\n").is_ok());
         assert_eq!(
             read_regular_utf8_capped(&file, 64).ok().as_deref(),
@@ -391,7 +457,16 @@ mod tests {
             use std::os::unix::fs::symlink;
             let link = dir.join("link.yaml");
             assert!(symlink(&file, &link).is_ok());
-            assert!(read_regular_utf8_capped(&link, 64).is_err());
+            assert!(matches!(
+                read_regular_utf8_capped(&link, 64),
+                Err(SiteError::SecurityViolation(_))
+            ));
+            let link_dir = dir.join("link_dir");
+            assert!(symlink(&real_dir, &link_dir).is_ok());
+            assert!(matches!(
+                read_regular_utf8_capped(&link_dir.join("drill.yaml"), 64),
+                Err(SiteError::SecurityViolation(_))
+            ));
         }
         let _ = fs::remove_dir_all(&dir);
     }
@@ -406,5 +481,39 @@ mod tests {
         assert!(parse_drill_yaml("slug: \"ok\"\ntitle: \"x\x07\"\n").is_err());
         let ok = parse_drill_yaml("slug: \"demo_1\"\ntitle: \"Demo\\\\nTitle\"\n");
         assert!(matches!(ok, Ok(ref d) if d.slug == "demo_1" && d.title == "Demo\\nTitle"));
+    }
+
+    #[test]
+    fn parse_drill_yaml_rejects_bad_bools_duplicates_and_excess_items() {
+        let bad_bool = "slug: \"ok\"\nrounds:\n  - prompt: \"p\"\n    choices:\n      - label: \"a\"\n        correct: yes\n";
+        assert!(parse_drill_yaml(bad_bool).is_err());
+        assert!(parse_drill_yaml("slug: \"a\"\nslug: \"b\"\n").is_err());
+        let dup_correct = "slug: \"ok\"\nrounds:\n  - prompt: \"p\"\n    choices:\n      - label: \"a\"\n        correct: true\n        correct: false\n";
+        assert!(parse_drill_yaml(dup_correct).is_err());
+
+        let mut too_many_rounds = String::from("slug: \"ok\"\nrounds:\n");
+        for i in 0..=MAX_DRILL_ROUNDS {
+            too_many_rounds.push_str(&format!("  - prompt: \"p{i}\"\n"));
+        }
+        assert!(matches!(
+            parse_drill_yaml(&too_many_rounds),
+            Err(SiteError::BudgetExceeded(_))
+        ));
+
+        let mut too_many_choices =
+            String::from("slug: \"ok\"\nrounds:\n  - prompt: \"p\"\n    choices:\n");
+        for i in 0..=MAX_DRILL_CHOICES {
+            too_many_choices.push_str(&format!(
+                "      - label: \"c{i}\"\n        correct: false\n"
+            ));
+        }
+        assert!(matches!(
+            parse_drill_yaml(&too_many_choices),
+            Err(SiteError::BudgetExceeded(_))
+        ));
+
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let loaded = load_drills(&repo_root);
+        assert!(matches!(loaded, Ok(ref d) if d.len() == 7));
     }
 }
