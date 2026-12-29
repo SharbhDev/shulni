@@ -170,11 +170,13 @@ fn is_valid_version(v: &str) -> bool {
 
 fn is_safe_dep_path(raw: &str) -> bool {
     !(raw.trim().is_empty()
+        || raw.trim() != raw
         || raw.len() > 1_024
         || raw.starts_with('/')
         || raw.contains('\\')
         || raw.contains(':')
         || raw.contains('"')
+        || raw.contains("//")
         || crate::has_control_or_invisible(raw))
 }
 
@@ -450,7 +452,10 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
         return Err(format!("Invalid package version '{pkg_version}'."));
     }
     if let Some(ref lic) = license
-        && (crate::has_control_or_invisible(lic) || lic.contains('"') || lic.contains('\\'))
+        && (lic.trim().is_empty()
+            || crate::has_control_or_invisible(lic)
+            || lic.contains('"')
+            || lic.contains('\\'))
     {
         return Err("Disallowed character in [package].license.".to_owned());
     }
@@ -806,8 +811,25 @@ mod tests {
 
     #[test]
     fn rejects_whitespace_dep_path_and_sanitizes_control_error() -> Result<(), String> {
-        let ws_dep = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n[dependencies]\nd = \"   \"\n";
-        assert!(parse_manifest(ws_dep).is_err());
+        for bad_dep in ["   ", " ../a", "../a ", "a//b"] {
+            let m = format!(
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n[dependencies]\nd = \"{bad_dep}\"\n"
+            );
+            assert!(
+                parse_manifest(&m).is_err(),
+                "expected rejection for dep path {bad_dep:?}"
+            );
+        }
+
+        for bad_lic in ["", "   "] {
+            let m = format!(
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\nlicense = \"{bad_lic}\"\n"
+            );
+            assert!(
+                parse_manifest(&m).is_err(),
+                "expected rejection for license {bad_lic:?}"
+            );
+        }
 
         for (input, forbidden) in [("\"\u{202E}\"", '\u{202E}'), ("\"\x1b\"", '\x1b')] {
             let err = unquote_toml_str(input)

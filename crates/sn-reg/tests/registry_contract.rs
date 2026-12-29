@@ -347,16 +347,26 @@ fn resolve_closure_airgapped_compile_verify_depot_and_cli() -> Result<(), String
     // 6. Dependency cycle (cyc_a -> cyc_b -> cyc_a) fails closed.
     let cyc_reg = dir.join("reg_cyc");
     let cyc_store = RegistryStore::open(cyc_reg);
-    let make_cyc_entry = |name: &str, dep: &str| -> Result<(), String> {
+    let make_cyc_entry = |name: &str, dep: &str| -> Result<(String, String, String), String> {
         let m = format!(
             "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\n{dep} = {{ path = \"../{dep}\" }}\n"
         );
+        let m_sha = sha256_hex(m.as_bytes());
+        let lock = format!(
+            "schema_version = 1\npackage_name = \"{name}\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{m_sha}\"\n"
+        );
+        let l_sha = sha256_hex(lock.as_bytes());
         let l = "pub fn f() -> U32 ! {} { 1 }\n".to_owned();
         let files = vec![
             BundleFile {
                 rel_path: "sn.toml".to_owned(),
-                sha256: sha256_hex(m.as_bytes()),
+                sha256: m_sha.clone(),
                 bytes: m.into_bytes(),
+            },
+            BundleFile {
+                rel_path: "sn.lock".to_owned(),
+                sha256: l_sha.clone(),
+                bytes: lock.into_bytes(),
             },
             BundleFile {
                 rel_path: "src/lib.sn".to_owned(),
@@ -364,7 +374,7 @@ fn resolve_closure_airgapped_compile_verify_depot_and_cli() -> Result<(), String
                 bytes: l.into_bytes(),
             },
         ];
-        let (bytes, sha) = bundle::encode_bundle(name, "0.1.0", "0", "0", true, 1, files)?;
+        let (bytes, sha) = bundle::encode_bundle(name, "0.1.0", &m_sha, &l_sha, true, 1, files)?;
         let blob_path = cyc_store
             .root()
             .join("blobs/sha256")
@@ -373,31 +383,13 @@ fn resolve_closure_airgapped_compile_verify_depot_and_cli() -> Result<(), String
             fs::create_dir_all(p).map_err(|e| e.to_string())?;
         }
         fs::write(&blob_path, &bytes).map_err(|e| e.to_string())?;
-        Ok(())
+        Ok((sha, m_sha, l_sha))
     };
-    make_cyc_entry("cyc_a", "cyc_b")?;
-    make_cyc_entry("cyc_b", "cyc_a")?;
     let mut cyc_idx = String::from("schema_version: 1\nentries:\n");
     for (name, dep) in [("cyc_a", "cyc_b"), ("cyc_b", "cyc_a")] {
-        let m = format!(
-            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\n{dep} = {{ path = \"../{dep}\" }}\n"
-        );
-        let l = "pub fn f() -> U32 ! {} { 1 }\n".to_owned();
-        let files = vec![
-            BundleFile {
-                rel_path: "sn.toml".to_owned(),
-                sha256: sha256_hex(m.as_bytes()),
-                bytes: m.into_bytes(),
-            },
-            BundleFile {
-                rel_path: "src/lib.sn".to_owned(),
-                sha256: sha256_hex(l.as_bytes()),
-                bytes: l.into_bytes(),
-            },
-        ];
-        let (_, sha) = bundle::encode_bundle(name, "0.1.0", "0", "0", true, 1, files)?;
+        let (sha, m_sha, l_sha) = make_cyc_entry(name, dep)?;
         cyc_idx.push_str(&format!(
-            "  - name: \"{name}\"\n    version: \"0.1.0\"\n    sha256: \"{sha}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+            "  - name: \"{name}\"\n    version: \"0.1.0\"\n    sha256: \"{sha}\"\n    manifest_sha256: \"{m_sha}\"\n    lock_sha256: \"{l_sha}\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
         ));
     }
     fs::write(cyc_store.root().join("index.yaml"), cyc_idx).map_err(|e| e.to_string())?;

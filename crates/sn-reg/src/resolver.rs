@@ -98,6 +98,11 @@ fn dep_dir_name(dep_name: &str, rel_path: &str) -> Result<String, String> {
             "Depot dir_name must be single segment: '{chosen}'."
         ));
     }
+    if chosen.eq_ignore_ascii_case(DEPOT_FILENAME) {
+        return Err(format!(
+            "Depot dir_name '{chosen}' collides with '{DEPOT_FILENAME}'."
+        ));
+    }
     Ok(chosen)
 }
 
@@ -169,10 +174,44 @@ impl ResolveCtx<'_> {
             .iter()
             .find(|f| f.rel_path == "sn.toml")
             .ok_or_else(|| format!("Package {pkg_name}@{pkg_version} missing sn.toml."))?;
+        if manifest_bytes.sha256 != entry.manifest_sha256 {
+            return Err(format!(
+                "Embedded sn.toml SHA-256 mismatch for {pkg_name}@{pkg_version}: expected {}, got {}.",
+                entry.manifest_sha256, manifest_bytes.sha256
+            ));
+        }
         let manifest_text = std::str::from_utf8(&manifest_bytes.bytes)
             .map_err(|e| format!("sn.toml for {pkg_name}@{pkg_version} is invalid UTF-8: {e}"))?;
         let manifest = pkg_local::parse_manifest(manifest_text)
             .map_err(|e| format!("Invalid sn.toml for {pkg_name}@{pkg_version}: {e}"))?;
+        if manifest.name != pkg_name || manifest.version != pkg_version {
+            return Err(format!(
+                "Embedded sn.toml identity mismatch: expected {pkg_name}@{pkg_version}, found {}@{}.",
+                manifest.name, manifest.version
+            ));
+        }
+        let lock_bytes = files
+            .iter()
+            .find(|f| f.rel_path == "sn.lock")
+            .ok_or_else(|| format!("Package {pkg_name}@{pkg_version} missing sn.lock."))?;
+        if lock_bytes.sha256 != entry.lock_sha256 {
+            return Err(format!(
+                "Embedded sn.lock SHA-256 mismatch for {pkg_name}@{pkg_version}: expected {}, got {}.",
+                entry.lock_sha256, lock_bytes.sha256
+            ));
+        }
+        let lock_text = std::str::from_utf8(&lock_bytes.bytes)
+            .map_err(|e| format!("sn.lock for {pkg_name}@{pkg_version} is invalid UTF-8: {e}"))?;
+        let lock = pkg_local::parse_lockfile(lock_text)
+            .map_err(|e| format!("Invalid sn.lock for {pkg_name}@{pkg_version}: {e}"))?;
+        if lock.package_name != pkg_name
+            || lock.package_version != pkg_version
+            || lock.manifest_sha256 != entry.manifest_sha256
+        {
+            return Err(format!(
+                "Embedded sn.lock identity mismatch for {pkg_name}@{pkg_version}."
+            ));
+        }
 
         self.active_stack.push(pkg_name.to_owned());
         for (dep_key, dep_spec) in &manifest.dependencies {
@@ -301,7 +340,7 @@ pub fn verify_depot_with_strict_caps(
     for entry in &depot.packages {
         crate::store::validate_sha256_hex(&entry.sha256)?;
         bundle::validate_safe_rel_path(&entry.dir_name)?;
-        if entry.dir_name.contains('/') {
+        if entry.dir_name.contains('/') || entry.dir_name.eq_ignore_ascii_case(DEPOT_FILENAME) {
             return Err(format!("Unsafe depot dir_name '{}'.", entry.dir_name));
         }
         let pkg_dir = depot_dir.join(&entry.dir_name);
@@ -966,5 +1005,114 @@ mod tests {
                 "expected rejection for {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn dep_dir_name_rejects_depot_manifest_collision() {
+        assert!(dep_dir_name("a", "../sn.depot.yaml").is_err());
+        assert!(dep_dir_name("a", "../SN.DEPOT.YAML").is_err());
+        assert_eq!(dep_dir_name("a", "../pkg_a").as_deref(), Ok("pkg_a"));
+    }
+
+    #[test]
+    fn resolve_closure_rejects_mismatched_embedded_manifest_or_lockfile() -> Result<(), String> {
+        use crate::sha256::sha256_hex;
+
+        let dir = unique_temp_dir("identity-bind");
+        let reg_dir = dir.join("reg");
+        let blobs_dir = reg_dir.join("blobs/sha256");
+        fs::create_dir_all(&blobs_dir).map_err(|e| e.to_string())?;
+
+        let write_pkg_case = |manifest_bytes: &[u8],
+                              lock_bytes: Option<&[u8]>,
+                              hdr_manifest_sha: &str,
+                              hdr_lock_sha: &str|
+         -> Result<String, String> {
+            let mut files = vec![bundle::BundleFile {
+                rel_path: "sn.toml".to_owned(),
+                sha256: sha256_hex(manifest_bytes),
+                bytes: manifest_bytes.to_vec(),
+            }];
+            if let Some(lb) = lock_bytes {
+                files.push(bundle::BundleFile {
+                    rel_path: "sn.lock".to_owned(),
+                    sha256: sha256_hex(lb),
+                    bytes: lb.to_vec(),
+                });
+            }
+            let (raw, b_sha) = bundle::encode_bundle(
+                "spoof",
+                "0.1.0",
+                hdr_manifest_sha,
+                hdr_lock_sha,
+                true,
+                1,
+                files,
+            )?;
+            fs::write(blobs_dir.join(format!("{b_sha}.bundle")), raw).map_err(|e| e.to_string())?;
+            let index = format!(
+                "schema_version: 1\nentries:\n  - name: \"spoof\"\n    version: \"0.1.0\"\n    sha256: \"{b_sha}\"\n    manifest_sha256: \"{hdr_manifest_sha}\"\n    lock_sha256: \"{hdr_lock_sha}\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+            );
+            fs::write(reg_dir.join("index.yaml"), index).map_err(|e| e.to_string())?;
+            Ok(b_sha)
+        };
+
+        let store = RegistryStore::open(reg_dir.clone());
+        let valid_manifest =
+            b"[package]\nname = \"spoof\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n";
+        let valid_m_sha = sha256_hex(valid_manifest);
+        let valid_lock = format!(
+            "schema_version = 1\npackage_name = \"spoof\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{valid_m_sha}\"\n"
+        );
+        let valid_l_sha = sha256_hex(valid_lock.as_bytes());
+        let wrong_manifest =
+            b"[package]\nname = \"other\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n";
+        let wrong_m_sha = sha256_hex(wrong_manifest);
+        let wrong_lock = format!(
+            "schema_version = 1\npackage_name = \"other\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{valid_m_sha}\"\n"
+        );
+        let wrong_l_sha = sha256_hex(wrong_lock.as_bytes());
+
+        // 1. Header manifest_sha256 disagrees with embedded sn.toml hash.
+        let dest = dir.join("dest1");
+        write_pkg_case(
+            valid_manifest,
+            Some(valid_lock.as_bytes()),
+            &"0".repeat(64),
+            &valid_l_sha,
+        )?;
+        assert!(resolve_closure(&store, "spoof", "0.1.0", &dest, false).is_err());
+        assert!(!dest.exists());
+
+        // 2. Embedded sn.toml declares a different package name.
+        let dest2 = dir.join("dest2");
+        write_pkg_case(
+            wrong_manifest,
+            Some(valid_lock.as_bytes()),
+            &wrong_m_sha,
+            &valid_l_sha,
+        )?;
+        assert!(resolve_closure(&store, "spoof", "0.1.0", &dest2, false).is_err());
+        assert!(!dest2.exists());
+
+        // 3. Embedded sn.lock is missing.
+        let dest3 = dir.join("dest3");
+        write_pkg_case(valid_manifest, None, &valid_m_sha, &valid_l_sha)?;
+        assert!(resolve_closure(&store, "spoof", "0.1.0", &dest3, false).is_err());
+        assert!(!dest3.exists());
+
+        // 4. Embedded sn.lock declares a different package name.
+        let dest4 = dir.join("dest4");
+        write_pkg_case(
+            valid_manifest,
+            Some(wrong_lock.as_bytes()),
+            &valid_m_sha,
+            &wrong_l_sha,
+        )?;
+        assert!(resolve_closure(&store, "spoof", "0.1.0", &dest4, false).is_err());
+        assert!(!dest4.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }
