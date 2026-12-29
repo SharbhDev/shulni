@@ -731,6 +731,7 @@ mod tests {
             "schema_version = 1\nname = ok\r",
             "schema_version = 1\n# evil\u{202E}comment\n",
             "schema_version = 1\nname = a\u{3164}b\n",
+            "schema_version = 1\nname = a\u{FFF9}b\n",
             "\u{FEFF}schema_version = 1\n",
         ] {
             assert_eq!(

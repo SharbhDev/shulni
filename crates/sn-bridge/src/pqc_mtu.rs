@@ -1183,4 +1183,18 @@ mod pqc_mtu_hardening_tests {
             Err(BridgeStatus::SchemaUnsupported)
         );
     }
+
+    #[test]
+    fn interlinear_annotation_chars_cannot_bypass_canary_or_scrub() {
+        let raw = "SRX-PQC-\u{FFF9}SK1:ia_secret Bea\u{FFFB}rer ia_jwt";
+        assert!(contains_secret_canary(raw));
+        let scrubbed = scrub_telemetry_record(raw);
+        for forbidden in ["\u{FFF9}", "\u{FFFB}", "ia_secret", "ia_jwt"] {
+            assert!(
+                !scrubbed.contains(forbidden),
+                "unexpected {forbidden:?} in {scrubbed:?}"
+            );
+        }
+        assert_eq!(scrubbed.matches(TELEMETRY_REDACTED_TAG).count(), 2);
+    }
 }
