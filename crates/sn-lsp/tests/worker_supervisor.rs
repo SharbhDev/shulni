@@ -1372,3 +1372,27 @@ fn lsp_server_delegates_workspace_symbols_on_type_commands_links_will_rename_and
     }
     Ok(())
 }
+
+#[cfg(not(feature = "in-process-oracle"))]
+#[test]
+fn zero_oracle_sn_lsp_rejects_rust_backend_with_exit_4_oracle_retired() -> Result<(), String> {
+    let bin = env!("CARGO_BIN_EXE_sn-lsp");
+
+    let retired = std::process::Command::new(bin)
+        .env("SRX_SN_BACKEND", "rust")
+        .output()
+        .map_err(|e| format!("spawn sn-lsp (rust): {e}"))?;
+    assert_eq!(retired.status.code(), Some(4), "expected exit 4");
+    let stderr = String::from_utf8_lossy(&retired.stderr);
+    assert!(
+        stderr.contains("SRX_ERR_ORACLE_RETIRED"),
+        "expected SRX_ERR_ORACLE_RETIRED in stderr: {stderr}"
+    );
+
+    let bad = std::process::Command::new(bin)
+        .env("SRX_SN_BACKEND", "bogus")
+        .output()
+        .map_err(|e| format!("spawn sn-lsp (bogus): {e}"))?;
+    assert_eq!(bad.status.code(), Some(2), "expected exit 2");
+    Ok(())
+}

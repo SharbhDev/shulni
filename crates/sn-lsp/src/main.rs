@@ -27,6 +27,41 @@ const MAX_CLI_ARGS: usize = 64;
 const MAX_CLI_ARG_BYTES: usize = 4_096;
 const MAX_STDERR_SANITIZE_BYTES: usize = 8 * 1024;
 const MAX_STDERR_SCAN_BYTES: usize = MAX_STDERR_SANITIZE_BYTES * 8;
+const EXIT_ORACLE_RETIRED: u8 = 4;
+const SRX_ERR_ORACLE_RETIRED: &str = "SRX_ERR_ORACLE_RETIRED";
+
+fn validate_srx_sn_backend_env(
+    raw: Result<String, std::env::VarError>,
+    has_in_process_oracle: bool,
+) -> Result<bool, (u8, String)> {
+    match raw {
+        Err(std::env::VarError::NotPresent) => Ok(false),
+        Err(std::env::VarError::NotUnicode(_)) => Err((
+            2,
+            "Invalid SRX_SN_BACKEND value: must be valid UTF-8 (expected 'rust' or 'sn')."
+                .to_owned(),
+        )),
+        Ok(val) if val.is_empty() || val == "sn" => Ok(false),
+        Ok(val) if val == "rust" => {
+            if !has_in_process_oracle {
+                return Err((
+                    EXIT_ORACLE_RETIRED,
+                    format!(
+                        "{SRX_ERR_ORACLE_RETIRED}: SRX_SN_BACKEND=rust is retired in zero-oracle sn-lsp builds (ADR-0009)."
+                    ),
+                ));
+            }
+            Ok(true)
+        }
+        Ok(other) => Err((
+            2,
+            format!(
+                "Invalid SRX_SN_BACKEND value '{}' (expected 'rust' or 'sn').",
+                sanitize_terminal_text(&other)
+            ),
+        )),
+    }
+}
 
 fn is_invisible_or_control(ch: char) -> bool {
     ch.is_control() || sn_lsp::scrub::is_disallowed_invisible(ch)
@@ -186,6 +221,19 @@ fn run() -> Result<u8, String> {
             depot_dir,
             use_worker,
         } => {
+            let warn_rust = match validate_srx_sn_backend_env(
+                std::env::var("SRX_SN_BACKEND"),
+                cfg!(feature = "in-process-oracle"),
+            ) {
+                Ok(warn) => warn,
+                Err((code, msg)) => {
+                    eprintln!("ERROR: {}", sanitize_terminal_text(&msg));
+                    return Ok(code);
+                }
+            };
+            if warn_rust && !use_worker {
+                eprintln!("warning: SRX_SN_BACKEND=rust is deprecated during ADR-0009 soak.");
+            }
             let stdin = io::stdin();
             let stdout = io::stdout();
             let mut server = if use_worker {
@@ -328,5 +376,45 @@ mod tests {
             clean,
             "[REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12]"
         );
+    }
+
+    #[test]
+    fn validate_srx_sn_backend_env_enforces_oracle_retired_and_scrubs_errors() {
+        use std::env::VarError;
+        assert_eq!(
+            validate_srx_sn_backend_env(Err(VarError::NotPresent), false),
+            Ok(false)
+        );
+        assert_eq!(
+            validate_srx_sn_backend_env(Ok(String::new()), false),
+            Ok(false)
+        );
+        assert_eq!(
+            validate_srx_sn_backend_env(Ok("sn".to_owned()), false),
+            Ok(false)
+        );
+        assert_eq!(
+            validate_srx_sn_backend_env(Ok("rust".to_owned()), true),
+            Ok(true)
+        );
+        let retired = validate_srx_sn_backend_env(Ok("rust".to_owned()), false);
+        assert!(matches!(
+            retired,
+            Err((EXIT_ORACLE_RETIRED, ref msg)) if msg.contains(SRX_ERR_ORACLE_RETIRED)
+        ));
+        let bad =
+            validate_srx_sn_backend_env(Ok("bad\x1b[31mSRX-PQC-SK1:env_canary".to_owned()), false);
+        match bad {
+            Err((2, msg)) => {
+                assert!(msg.contains("[REDACTED:K-INV-12]"), "{msg}");
+                assert!(!msg.contains("env_canary"), "{msg}");
+                assert!(!msg.contains('\x1b'), "{msg}");
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+        assert!(matches!(
+            validate_srx_sn_backend_env(Err(VarError::NotUnicode("x".into())), false),
+            Err((2, _))
+        ));
     }
 }

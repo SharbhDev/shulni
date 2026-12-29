@@ -19,6 +19,30 @@ in-process-oracle = ["dep:srx-sn"]
 [dependencies]
 srx-sn = { path = "../srx-sn", version = "0.0.1", optional = true }
 
+[[test]]
+name = "verify_hardening"
+required-features = ["in-process-oracle"]
+
+[[test]]
+name = "verify_lane_v1"
+required-features = ["in-process-oracle"]
+
+[[test]]
+name = "verify_lane_v2_cvc5"
+required-features = ["in-process-oracle"]
+
+[[test]]
+name = "verify_lane_v2_smt2"
+required-features = ["in-process-oracle"]
+
+[[test]]
+name = "verify_report_sarif"
+required-features = ["in-process-oracle"]
+
+[[test]]
+name = "verify_soundness_c11"
+required-features = ["in-process-oracle"]
+
 [lints.rust]
 unsafe_code = "forbid"
 rust_2018_idioms = { level = "deny", priority = -1 }

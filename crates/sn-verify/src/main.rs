@@ -32,6 +32,61 @@ const MAX_CLI_ARGS: usize = 256;
 const MAX_CLI_ARG_BYTES: usize = 4_096;
 const MAX_STDERR_SANITIZE_BYTES: usize = 8 * 1024;
 const MAX_STDERR_SCAN_BYTES: usize = MAX_STDERR_SANITIZE_BYTES * 8;
+const EXIT_ORACLE_RETIRED: u8 = 4;
+const SRX_ERR_ORACLE_RETIRED: &str = "SRX_ERR_ORACLE_RETIRED";
+
+fn validate_backend_env_var(
+    var_name: &str,
+    raw: Result<String, env::VarError>,
+    has_in_process_oracle: bool,
+) -> Result<bool, (u8, String)> {
+    match raw {
+        Err(env::VarError::NotPresent) => Ok(false),
+        Err(env::VarError::NotUnicode(_)) => Err((
+            2,
+            format!("invalid {var_name} value: must be valid UTF-8 (expected 'rust' or 'sn')"),
+        )),
+        Ok(val) if val.is_empty() || val == "sn" => Ok(false),
+        Ok(val) if val == "rust" => {
+            if !has_in_process_oracle {
+                return Err((
+                    EXIT_ORACLE_RETIRED,
+                    format!(
+                        "{SRX_ERR_ORACLE_RETIRED}: {var_name}=rust is retired in zero-oracle sn-verify builds (ADR-0009)."
+                    ),
+                ));
+            }
+            Ok(true)
+        }
+        Ok(other) => Err((
+            2,
+            format!(
+                "invalid {var_name} value '{}' (expected 'rust' or 'sn')",
+                sanitize_terminal_text(&other)
+            ),
+        )),
+    }
+}
+
+fn check_backend_env() -> Option<u8> {
+    for var_name in ["SRX_BACKEND_SN_VERIFY", "SRX_SN_BACKEND"] {
+        match validate_backend_env_var(
+            var_name,
+            env::var(var_name),
+            cfg!(feature = "in-process-oracle"),
+        ) {
+            Ok(true) => {
+                eprintln!("warning: {var_name}=rust is deprecated during ADR-0009 soak.");
+            }
+            Ok(false) => {}
+            Err((code, msg)) => {
+                eprint_error(&msg);
+                return Some(code);
+            }
+        }
+    }
+    None
+}
 
 fn is_invisible_or_control(ch: char) -> bool {
     ch.is_control() || is_disallowed_invisible(ch)
@@ -368,6 +423,9 @@ fn run_args(args: &[String]) -> u8 {
         rlimit: rlimit_opt.unwrap_or(DEFAULT_RLIMIT),
         timeout_ms: timeout_ms_opt.unwrap_or(DEFAULT_TIMEOUT_MS),
     };
+    if let Some(code) = check_backend_env() {
+        return code;
+    }
     dispatch_cli(cmd, opts)
 }
 
@@ -755,5 +813,53 @@ mod tests {
         let mk = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(run_args(&mk(&["check", "a.sn"])), 2);
         assert_eq!(run_args(&mk(&["soundness"])), 2);
+    }
+
+    #[test]
+    fn validate_backend_env_enforces_oracle_retired_and_scrubs_errors() {
+        for var_name in ["SRX_BACKEND_SN_VERIFY", "SRX_SN_BACKEND"] {
+            assert_eq!(
+                validate_backend_env_var(var_name, Err(env::VarError::NotPresent), false),
+                Ok(false)
+            );
+            assert_eq!(
+                validate_backend_env_var(var_name, Ok(String::new()), false),
+                Ok(false)
+            );
+            assert_eq!(
+                validate_backend_env_var(var_name, Ok("sn".to_owned()), false),
+                Ok(false)
+            );
+            assert_eq!(
+                validate_backend_env_var(var_name, Ok("rust".to_owned()), true),
+                Ok(true)
+            );
+            let retired = validate_backend_env_var(var_name, Ok("rust".to_owned()), false);
+            assert!(matches!(
+                retired,
+                Err((EXIT_ORACLE_RETIRED, ref msg)) if msg.contains(SRX_ERR_ORACLE_RETIRED)
+            ));
+            let bad = validate_backend_env_var(
+                var_name,
+                Ok("bad\x1b[31mSRX-PQC-SK1:verify_canary".to_owned()),
+                false,
+            );
+            match bad {
+                Err((2, msg)) => {
+                    assert!(msg.contains("[REDACTED:K-INV-12]"), "{msg}");
+                    assert!(!msg.contains("verify_canary"), "{msg}");
+                    assert!(!msg.contains('\x1b'), "{msg}");
+                }
+                other => panic!("unexpected result: {other:?}"),
+            }
+            assert!(matches!(
+                validate_backend_env_var(
+                    var_name,
+                    Err(env::VarError::NotUnicode("x".into())),
+                    false
+                ),
+                Err((2, _))
+            ));
+        }
     }
 }
