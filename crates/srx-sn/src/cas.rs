@@ -19,6 +19,57 @@ const MAX_SIDECAR_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_SOURCE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CACHE_SCAN_DEPTH: usize = 16;
 const MAX_CACHE_SCAN_ENTRIES: usize = 16_384;
+const MAX_SIDECAR_FUNCTIONS: usize = 16_384;
+const MAX_YAML_ERROR_SNIPPET_CHARS: usize = 120;
+
+fn sanitize_yaml_error_token(raw: &str) -> String {
+    let scrubbed = inspect::scrub_secret_text(&backend_common::sanitize_trap_field(raw));
+    let mut out = String::new();
+    for (count, ch) in scrubbed.chars().enumerate() {
+        if count >= MAX_YAML_ERROR_SNIPPET_CHARS {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn parse_strict_usize(raw: &str, label: &str) -> Result<usize, String> {
+    let t = raw.trim();
+    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "Invalid {label} '{}': expected unsigned decimal digits.",
+            sanitize_yaml_error_token(t)
+        ));
+    }
+    t.parse::<usize>()
+        .map_err(|e| format!("Invalid {label} '{}': {e}", sanitize_yaml_error_token(t)))
+}
+
+fn parse_strict_u32(raw: &str, label: &str) -> Result<u32, String> {
+    let t = raw.trim();
+    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "Invalid {label} '{}': expected unsigned decimal digits.",
+            sanitize_yaml_error_token(t)
+        ));
+    }
+    t.parse::<u32>()
+        .map_err(|e| format!("Invalid {label} '{}': {e}", sanitize_yaml_error_token(t)))
+}
+
+fn parse_strict_u64(raw: &str, label: &str) -> Result<u64, String> {
+    let t = raw.trim();
+    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "Invalid {label} '{}': expected unsigned decimal digits.",
+            sanitize_yaml_error_token(t)
+        ));
+    }
+    t.parse::<u64>()
+        .map_err(|e| format!("Invalid {label} '{}': {e}", sanitize_yaml_error_token(t)))
+}
 
 fn check_parent_dir_nofollow(path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -88,13 +139,20 @@ fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-fn write_new_temp_file(tmp_path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn write_new_temp_file(tmp_path: &Path, bytes: &[u8], restrict_mode: bool) -> Result<(), String> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+        if restrict_mode {
+            opts.mode(0o600);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = restrict_mode;
     }
     let mut file = opts
         .open(tmp_path)
@@ -359,12 +417,23 @@ fn decode_unicode_escape(bytes: &[u8], pos: &mut usize) -> Result<char, String> 
 
 fn unquote_yaml(raw: &str) -> Result<String, String> {
     let t = raw.trim();
+    if t.chars()
+        .any(|ch| ch.is_control() || backend_common::is_bidi_or_invisible(ch))
+    {
+        return Err(format!(
+            "Unescaped control or invisible character in YAML string '{}'.",
+            sanitize_yaml_error_token(t)
+        ));
+    }
     if !t.starts_with('"') {
         return Ok(t.to_owned());
     }
     let bytes = t.as_bytes();
     if bytes.len() < 2 || bytes[bytes.len() - 1] != b'"' {
-        return Err(format!("Unterminated quoted YAML string '{t}'."));
+        return Err(format!(
+            "Unterminated quoted YAML string '{}'.",
+            sanitize_yaml_error_token(t)
+        ));
     }
     let mut out = Vec::new();
     let mut pos = 1usize;
@@ -373,10 +442,18 @@ fn unquote_yaml(raw: &str) -> Result<String, String> {
         let b = bytes[pos];
         pos += 1;
         match b {
-            b'"' => return Err(format!("Unescaped quote in YAML string '{t}'.")),
+            b'"' => {
+                return Err(format!(
+                    "Unescaped quote in YAML string '{}'.",
+                    sanitize_yaml_error_token(t)
+                ));
+            }
             b'\\' => {
                 if pos >= end {
-                    return Err(format!("Truncated escape in YAML string '{t}'."));
+                    return Err(format!(
+                        "Truncated escape in YAML string '{}'.",
+                        sanitize_yaml_error_token(t)
+                    ));
                 }
                 let esc = bytes[pos];
                 pos += 1;
@@ -394,16 +471,29 @@ fn unquote_yaml(raw: &str) -> Result<String, String> {
                         let mut buf = [0u8; 4];
                         out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
                     }
-                    _ => return Err(format!("Unknown escape in YAML string '{t}'.")),
+                    _ => {
+                        return Err(format!(
+                            "Unknown escape in YAML string '{}'.",
+                            sanitize_yaml_error_token(t)
+                        ));
+                    }
                 }
             }
             0x00..=0x1F => {
-                return Err(format!("Unescaped control byte in YAML string '{t}'."));
+                return Err(format!(
+                    "Unescaped control byte in YAML string '{}'.",
+                    sanitize_yaml_error_token(t)
+                ));
             }
             _ => out.push(b),
         }
     }
-    String::from_utf8(out).map_err(|_| format!("Invalid UTF-8 in YAML string '{t}'."))
+    String::from_utf8(out).map_err(|_| {
+        format!(
+            "Invalid UTF-8 in YAML string '{}'.",
+            sanitize_yaml_error_token(t)
+        )
+    })
 }
 
 fn parse_span_inline(raw: &str) -> Result<(usize, usize, usize, usize), String> {
@@ -411,7 +501,7 @@ fn parse_span_inline(raw: &str) -> Result<(usize, usize, usize, usize), String> 
     let inner = t
         .strip_prefix('{')
         .and_then(|s| s.strip_suffix('}'))
-        .ok_or_else(|| format!("Invalid span object '{raw}'."))?;
+        .ok_or_else(|| format!("Invalid span object '{}'.", sanitize_yaml_error_token(raw)))?;
     let mut start_line = None;
     let mut end_line = None;
     let mut start_byte = None;
@@ -422,13 +512,14 @@ fn parse_span_inline(raw: &str) -> Result<(usize, usize, usize, usize), String> 
             continue;
         }
         let Some((k, v)) = part.split_once(':') else {
-            return Err(format!("Malformed span entry '{part}'."));
+            return Err(format!(
+                "Malformed span entry '{}'.",
+                sanitize_yaml_error_token(part)
+            ));
         };
-        let parsed = v
-            .trim()
-            .parse::<usize>()
-            .map_err(|e| format!("Invalid span integer '{}': {e}", v.trim()))?;
-        match k.trim() {
+        let key = k.trim();
+        let parsed = parse_strict_usize(v, "span integer")?;
+        match key {
             "start_line" => {
                 if start_line.is_some() {
                     return Err("Duplicate span.start_line.".to_owned());
@@ -453,15 +544,29 @@ fn parse_span_inline(raw: &str) -> Result<(usize, usize, usize, usize), String> 
                 }
                 end_byte = Some(parsed);
             }
-            other => return Err(format!("Unknown span field '{other}'.")),
+            other => {
+                return Err(format!(
+                    "Unknown span field '{}'.",
+                    sanitize_yaml_error_token(other)
+                ));
+            }
         }
     }
-    Ok((
-        start_line.ok_or_else(|| "Missing span.start_line.".to_owned())?,
-        end_line.ok_or_else(|| "Missing span.end_line.".to_owned())?,
-        start_byte.ok_or_else(|| "Missing span.start_byte.".to_owned())?,
-        end_byte.ok_or_else(|| "Missing span.end_byte.".to_owned())?,
-    ))
+    let start_line = start_line.ok_or_else(|| "Missing span.start_line.".to_owned())?;
+    let end_line = end_line.ok_or_else(|| "Missing span.end_line.".to_owned())?;
+    let start_byte = start_byte.ok_or_else(|| "Missing span.start_byte.".to_owned())?;
+    let end_byte = end_byte.ok_or_else(|| "Missing span.end_byte.".to_owned())?;
+    if start_line > end_line {
+        return Err(format!(
+            "Invalid span line range {start_line}..{end_line}: start_line exceeds end_line."
+        ));
+    }
+    if start_byte > end_byte {
+        return Err(format!(
+            "Invalid span byte range {start_byte}..{end_byte}: start_byte exceeds end_byte."
+        ));
+    }
+    Ok((start_line, end_line, start_byte, end_byte))
 }
 
 #[derive(Default)]
@@ -519,6 +624,10 @@ impl FnLeaseBuilder {
 
 /// Parses canonical v3 sidecar YAML and fails closed on old or unknown schema versions.
 pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
+    parse_sidecar_yaml_capped(raw, MAX_SIDECAR_FUNCTIONS)
+}
+
+fn parse_sidecar_yaml_capped(raw: &str, max_functions: usize) -> Result<Sidecar, String> {
     let mut schema_version: Option<u32> = None;
     let mut hash_alg: Option<String> = None;
     let mut prompt_epoch: Option<u64> = None;
@@ -530,6 +639,15 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
     let mut current: Option<FnLeaseBuilder> = None;
 
     for line in raw.lines() {
+        if line
+            .chars()
+            .any(|ch| (ch.is_control() && ch != '\t') || backend_common::is_bidi_or_invisible(ch))
+        {
+            return Err(format!(
+                "Unescaped control or invisible character in sidecar YAML line: '{}'.",
+                sanitize_yaml_error_token(line.trim())
+            ));
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "functions:" {
             continue;
@@ -538,12 +656,20 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
             if let Some(prev) = current.take() {
                 functions.push(prev.build()?);
             }
+            if functions.len() >= max_functions {
+                return Err(format!(
+                    "Sidecar function lease count exceeded maximum ({max_functions})."
+                ));
+            }
             let handle = unquote_yaml(after_dash)?;
             if handle.is_empty() {
                 return Err("Empty function lease handle.".to_owned());
             }
             if !seen_handles.insert(handle.clone()) {
-                return Err(format!("Duplicate function lease handle '{handle}'."));
+                return Err(format!(
+                    "Duplicate function lease handle '{}'.",
+                    sanitize_yaml_error_token(&handle)
+                ));
             }
             current = Some(FnLeaseBuilder {
                 handle,
@@ -552,7 +678,10 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
             continue;
         }
         let Some((key, val)) = trimmed.split_once(':') else {
-            return Err(format!("Malformed sidecar YAML line: '{trimmed}'."));
+            return Err(format!(
+                "Malformed sidecar YAML line: '{}'.",
+                sanitize_yaml_error_token(trimmed)
+            ));
         };
         let key = key.trim();
         let val = val.trim();
@@ -560,37 +689,55 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
             match key {
                 "name" => {
                     if func.name.is_some() {
-                        return Err(format!("Duplicate name for '{}'.", func.handle));
+                        return Err(format!(
+                            "Duplicate name for '{}'.",
+                            sanitize_yaml_error_token(&func.handle)
+                        ));
                     }
                     func.name = Some(unquote_yaml(val)?);
                 }
                 "span" => {
                     if func.span.is_some() {
-                        return Err(format!("Duplicate span for '{}'.", func.handle));
+                        return Err(format!(
+                            "Duplicate span for '{}'.",
+                            sanitize_yaml_error_token(&func.handle)
+                        ));
                     }
                     func.span = Some(parse_span_inline(val)?);
                 }
                 "body_hash" => {
                     if func.body_hash.is_some() {
-                        return Err(format!("Duplicate body_hash for '{}'.", func.handle));
+                        return Err(format!(
+                            "Duplicate body_hash for '{}'.",
+                            sanitize_yaml_error_token(&func.handle)
+                        ));
                     }
                     func.body_hash = Some(unquote_yaml(val)?);
                 }
                 "sig_hash" => {
                     if func.sig_hash.is_some() {
-                        return Err(format!("Duplicate sig_hash for '{}'.", func.handle));
+                        return Err(format!(
+                            "Duplicate sig_hash for '{}'.",
+                            sanitize_yaml_error_token(&func.handle)
+                        ));
                     }
                     func.sig_hash = Some(unquote_yaml(val)?);
                 }
                 "contract_hash" => {
                     if func.contract_hash.is_some() {
-                        return Err(format!("Duplicate contract_hash for '{}'.", func.handle));
+                        return Err(format!(
+                            "Duplicate contract_hash for '{}'.",
+                            sanitize_yaml_error_token(&func.handle)
+                        ));
                     }
                     func.contract_hash = Some(unquote_yaml(val)?);
                 }
                 "dep_env_hash" => {
                     if func.dep_env_hash.is_some() {
-                        return Err(format!("Duplicate dep_env_hash for '{}'.", func.handle));
+                        return Err(format!(
+                            "Duplicate dep_env_hash for '{}'.",
+                            sanitize_yaml_error_token(&func.handle)
+                        ));
                     }
                     func.dep_env_hash = Some(unquote_yaml(val)?);
                 }
@@ -598,7 +745,7 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
                     if func.inferred_effect_hash.is_some() {
                         return Err(format!(
                             "Duplicate inferred_effect_hash for '{}'.",
-                            func.handle
+                            sanitize_yaml_error_token(&func.handle)
                         ));
                     }
                     func.inferred_effect_hash = Some(unquote_yaml(val)?);
@@ -607,15 +754,18 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
                     if func.inferred_frame_bytes.is_some() {
                         return Err(format!(
                             "Duplicate inferred_frame_bytes for '{}'.",
-                            func.handle
+                            sanitize_yaml_error_token(&func.handle)
                         ));
                     }
-                    func.inferred_frame_bytes = Some(
-                        val.parse::<usize>()
-                            .map_err(|e| format!("Invalid inferred_frame_bytes '{val}': {e}"))?,
-                    );
+                    func.inferred_frame_bytes =
+                        Some(parse_strict_usize(val, "inferred_frame_bytes")?);
                 }
-                other => return Err(format!("Unknown function lease field '{other}'.")),
+                other => {
+                    return Err(format!(
+                        "Unknown function lease field '{}'.",
+                        sanitize_yaml_error_token(other)
+                    ));
+                }
             }
         } else {
             match key {
@@ -623,10 +773,7 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
                     if schema_version.is_some() {
                         return Err("Duplicate sidecar field 'schema_version'.".to_owned());
                     }
-                    schema_version = Some(
-                        val.parse::<u32>()
-                            .map_err(|e| format!("Invalid schema_version '{val}': {e}"))?,
-                    );
+                    schema_version = Some(parse_strict_u32(val, "schema_version")?);
                 }
                 "hash_alg" => {
                     if hash_alg.is_some() {
@@ -638,10 +785,7 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
                     if prompt_epoch.is_some() {
                         return Err("Duplicate sidecar field 'prompt_epoch'.".to_owned());
                     }
-                    prompt_epoch = Some(
-                        val.parse::<u64>()
-                            .map_err(|e| format!("Invalid prompt_epoch '{val}': {e}"))?,
-                    );
+                    prompt_epoch = Some(parse_strict_u64(val, "prompt_epoch")?);
                 }
                 "file_path" => {
                     if file_path.is_some() {
@@ -661,7 +805,12 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
                     }
                     extern_attrs_hash = Some(unquote_yaml(val)?);
                 }
-                other => return Err(format!("Unknown sidecar field '{other}'.")),
+                other => {
+                    return Err(format!(
+                        "Unknown sidecar field '{}'.",
+                        sanitize_yaml_error_token(other)
+                    ));
+                }
             }
         }
     }
@@ -677,7 +826,10 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
     }
     let alg = hash_alg.ok_or_else(|| "Sidecar missing hash_alg.".to_owned())?;
     if alg != "sha256" {
-        return Err(format!("Unsupported sidecar hash_alg '{alg}'."));
+        return Err(format!(
+            "Unsupported sidecar hash_alg '{}'.",
+            sanitize_yaml_error_token(&alg)
+        ));
     }
     Ok(Sidecar {
         schema_version: ver,
@@ -738,7 +890,7 @@ pub fn write_sidecar(
     let seq = SIDECAR_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = leases_dir.join(format!(".{final_name}.tmp.{}.{seq}", process::id()));
     let body = render_sidecar_yaml(sidecar);
-    write_new_temp_file(&tmp_path, body.as_bytes())?;
+    write_new_temp_file(&tmp_path, body.as_bytes(), true)?;
     if let Err(e) = backend_common::reject_symlink_or_nonfile(&final_path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(e);
@@ -769,7 +921,10 @@ fn prune_retained_epochs(leases_dir: &Path, path_key: &str, max_epochs: usize) {
         let Some(epoch_str) = name_str.strip_suffix(&suffix) else {
             continue;
         };
-        if let Ok(ep) = epoch_str.parse::<u64>() {
+        if !epoch_str.is_empty()
+            && epoch_str.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(ep) = epoch_str.parse::<u64>()
+        {
             matching.push((ep, entry.path()));
         }
     }
@@ -1407,7 +1562,9 @@ pub fn apply_batch_patch_with_config(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        lock_opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+        lock_opts
+            .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock())
+            .mode(0o600);
     }
     let lock_file = lock_opts.open(&lock_path).map_err(|e| {
         CasError::LockFailed(format!(
@@ -1448,7 +1605,7 @@ pub fn apply_batch_patch_with_config(
             return Err(CasError::Io(err));
         }
         let tmp = sibling_temp_path(&item.target, "patch", idx);
-        if let Err(err) = write_new_temp_file(&tmp, item.merged_content.as_bytes()) {
+        if let Err(err) = write_new_temp_file(&tmp, item.merged_content.as_bytes(), false) {
             let _ = fs::remove_file(&tmp);
             for (other_tmp, _, _) in staged {
                 let _ = fs::remove_file(other_tmp);
@@ -1475,7 +1632,7 @@ pub fn apply_batch_patch_with_config(
             for (ridx, (bpath, bdata)) in committed.into_iter().enumerate() {
                 let rtmp = sibling_temp_path(&bpath, "rollback", ridx);
                 if check_parent_dir_nofollow(&bpath).is_ok()
-                    && write_new_temp_file(&rtmp, &bdata).is_ok()
+                    && write_new_temp_file(&rtmp, &bdata, false).is_ok()
                 {
                     if check_parent_dir_nofollow(&bpath).is_err()
                         || backend_common::reject_symlink_or_nonfile(&bpath).is_err()
@@ -1573,17 +1730,20 @@ pub fn format_diagnostic_jsonl(
     handle: &str,
     check_ms: u64,
 ) -> String {
+    let safe_handle = inspect::scrub_secret_text(handle);
+    let safe_code = inspect::scrub_secret_text(&diag.code);
+    let safe_fn_name = inspect::scrub_secret_text(&diag.fn_name);
     let safe_file = inspect::scrub_secret_text(&diag.file);
     let safe_msg = inspect::scrub_secret_text(&diag.message);
     let safe_delta = inspect::scrub_secret_text(&diag.delta);
     format!(
         "{{\"ep\":{epoch},\"h\":\"{}\",\"op\":\"err\",\"code\":\"{}\",\"loc\":\"{}:{}:{}\",\"fn\":\"{}\",\"msg\":\"{}\",\"fix_kind\":\"{}\",\"auto_fixable\":{},\"requires_human_approval\":{},\"delta\":\"{}\",\"check_ms\":{check_ms}}}",
-        inspect::json_escape(handle),
-        inspect::json_escape(&diag.code),
+        inspect::json_escape(&safe_handle),
+        inspect::json_escape(&safe_code),
         inspect::json_escape(&safe_file),
         diag.span.line,
         diag.span.col,
-        inspect::json_escape(&diag.fn_name),
+        inspect::json_escape(&safe_fn_name),
         inspect::json_escape(&safe_msg),
         diag.fix_kind.as_str(),
         diag.fix_kind.auto_fixable(),
@@ -1854,5 +2014,143 @@ mod tests {
         assert!(line.contains("\\u202e"));
         assert!(line.contains("\\udb40\\udc01"));
         assert!(line.contains("[REDACTED"));
+    }
+
+    #[test]
+    fn sidecar_yaml_rejects_signed_ints_inverted_spans_raw_controls_and_caps_functions() {
+        let base = Sidecar {
+            schema_version: SIDECAR_SCHEMA_VERSION,
+            hash_alg: "sha256".to_owned(),
+            prompt_epoch: 3,
+            file_path: "demo.sn".to_owned(),
+            file_hash: sha256_hex(b"file"),
+            extern_attrs_hash: sha256_hex(b"ext"),
+            functions: vec![FunctionLease {
+                handle: "@fn:0".to_owned(),
+                name: "ok".to_owned(),
+                start_line: 1,
+                end_line: 2,
+                start_byte: 0,
+                end_byte: 10,
+                body_hash: sha256_hex(b"body"),
+                sig_hash: sha256_hex(b"sig"),
+                contract_hash: sha256_hex(b"con"),
+                dep_env_hash: sha256_hex(b"dep"),
+                inferred_effect_hash: sha256_hex(b"eff"),
+                inferred_frame_bytes: 16,
+            }],
+        };
+        let yaml = render_sidecar_yaml(&base);
+
+        // Signed '+' integers rejected.
+        assert!(
+            parse_sidecar_yaml(&yaml.replace("schema_version: 3", "schema_version: +3")).is_err()
+        );
+        assert!(parse_sidecar_yaml(&yaml.replace("prompt_epoch: 3", "prompt_epoch: +3")).is_err());
+        assert!(
+            parse_sidecar_yaml(
+                &yaml.replace("inferred_frame_bytes: 16", "inferred_frame_bytes: +16")
+            )
+            .is_err()
+        );
+        assert!(parse_sidecar_yaml(&yaml.replace("start_line: 1", "start_line: +1")).is_err());
+
+        // Inverted spans rejected.
+        assert!(
+            parse_sidecar_yaml(
+                &yaml.replace("start_line: 1, end_line: 2", "start_line: 3, end_line: 2")
+            )
+            .is_err()
+        );
+        assert!(
+            parse_sidecar_yaml(&yaml.replace(
+                "start_byte: 0, end_byte: 10",
+                "start_byte: 11, end_byte: 10"
+            ))
+            .is_err()
+        );
+
+        // Raw unescaped control/DEL/C1/BiDi/invisible chars rejected in quoted and unquoted values.
+        for bad in ["\x1b", "\u{007F}", "\u{009B}", "\u{202E}", "\u{FE0F}"] {
+            let unquoted = yaml.replace("hash_alg: \"sha256\"", &format!("hash_alg: sha{bad}256"));
+            assert!(parse_sidecar_yaml(&unquoted).is_err());
+            let quoted = yaml.replace(
+                "file_path: \"demo.sn\"",
+                &format!("file_path: \"d{bad}.sn\""),
+            );
+            assert!(parse_sidecar_yaml(&quoted).is_err());
+        }
+
+        // Error messages scrub ANSI/C1/BiDi and secrets.
+        let bad_field = format!("{yaml}bad\x1b[31m\u{009B}31m\u{202E}_sk_live_canary77: 1\n");
+        let err = parse_sidecar_yaml(&bad_field).err().unwrap_or_default();
+        assert!(!err.contains('\x1b'), "raw ESC in error: {err}");
+        assert!(!err.contains('\u{009B}'), "raw C1 in error: {err}");
+        assert!(!err.contains('\u{202E}'), "raw BiDi in error: {err}");
+        assert!(!err.contains("[31m"), "CSI residue in error: {err}");
+        assert!(!err.contains("canary77"), "secret leaked in error: {err}");
+        assert!(
+            err.contains("[REDACTED:K-INV-12]"),
+            "missing redact in: {err}"
+        );
+
+        // Function count cap enforced.
+        assert!(parse_sidecar_yaml_capped(&yaml, 1).is_ok());
+        let cap_err = parse_sidecar_yaml_capped(&yaml, 0);
+        assert!(cap_err.is_err());
+        assert!(
+            cap_err
+                .err()
+                .is_some_and(|msg| msg.contains("exceeded maximum (0)"))
+        );
+    }
+
+    #[test]
+    fn format_diagnostic_jsonl_scrubs_handle_code_and_fn_name() {
+        let diag = Diagnostic {
+            code: "ghp_codecanary01".to_owned(),
+            file: "src/ok.sn".to_owned(),
+            span: Span::single(1, 2),
+            fn_name: "sk_live_fncanary02".to_owned(),
+            message: "msg".to_owned(),
+            fix_kind: FixKind::Mechanical,
+            delta: String::new(),
+        };
+        let line = format_diagnostic_jsonl(&diag, 1, "rk_live_hcanary03", 5);
+        assert!(!line.contains("codecanary01"), "leaked code: {line}");
+        assert!(!line.contains("fncanary02"), "leaked fn_name: {line}");
+        assert!(!line.contains("hcanary03"), "leaked handle: {line}");
+        assert!(
+            line.matches("[REDACTED:K-INV-12]").count() >= 3,
+            "expected 3 redactions in: {line}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_sidecar_sets_private_0600_mode() -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = unique_temp_dir("mode0600");
+        let cache = dir.join("cache");
+        fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+        let sidecar = Sidecar {
+            schema_version: SIDECAR_SCHEMA_VERSION,
+            hash_alg: "sha256".to_owned(),
+            prompt_epoch: 1,
+            file_path: "demo.sn".to_owned(),
+            file_hash: sha256_hex(b"file"),
+            extern_attrs_hash: sha256_hex(b"ext"),
+            functions: Vec::new(),
+        };
+        let path = write_sidecar(&cache, &sidecar, MAX_CACHE_BYTES)?;
+        let mode = fs::metadata(&path)
+            .map_err(|e| e.to_string())?
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "expected 0600 sidecar mode, got {mode:o}");
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }
