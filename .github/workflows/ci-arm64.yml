@@ -1,0 +1,94 @@
+name: ci-arm64 (non-blocking)
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  macos-arm64:
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: macos-15
+    timeout-minutes: 35
+    concurrency:
+      group: ci-arm64-main
+      cancel-in-progress: true
+    steps:
+      - name: Checkout tested main commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-workspace-crates: true
+
+      - name: Generate Apple Silicon Stage 2 bootstrap receipt
+        env:
+          SRX_SN_STAGE2_RECEIPT_PATH: ${{ runner.temp }}/bootstrap-macOS-arm64.txt
+        run: cargo test --locked -p srx-sn --test selfhost_stage2 selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1 -- --exact
+
+      - name: Upload Apple Silicon receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bootstrap-receipt-macOS-arm64
+          path: ${{ runner.temp }}/bootstrap-macOS-arm64.txt
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      - name: Compare with verified Linux and Windows receipts when available
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ github.event.workflow_run.id }}
+          CI_SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARTIFACT="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${CI_RUN}/artifacts?name=bootstrap-parity" \
+            --jq '.artifacts[] | select(.expired == false) | .id')"
+          if [[ -z "$ARTIFACT" ]]; then
+            echo "::notice::No verified parity bundle for this commit. The Apple Silicon receipt still records local parity."
+            exit 0
+          fi
+          PRIMARY="$RUNNER_TEMP/primary-parity"
+          PARITY="$RUNNER_TEMP/arm64-parity"
+          gh run download "$CI_RUN" --repo "$GITHUB_REPOSITORY" --name bootstrap-parity --dir "$PRIMARY"
+          grep -Fx "commit=$CI_SHA" "$PRIMARY/source.txt"
+          mkdir "$PARITY"
+          cp "$PRIMARY/bootstrap-Linux.txt" "$PRIMARY/bootstrap-Windows.txt" \
+            "$RUNNER_TEMP/bootstrap-macOS-arm64.txt" "$PARITY/"
+          cargo xtask gates check-bootstrap-receipts "$PARITY"
+
+      - name: Check formatting and clippy
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy -p sn-lsp --no-default-features --all-targets -- -D warnings
+
+      - name: Run tests (debug)
+        run: |
+          cargo test --workspace -- --skip selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1
+          cargo build -p srx-sn --bin srx-sn
+          cargo test -p sn-lsp --no-default-features
+
+      - name: Run tests (release)
+        run: cargo test --release --workspace -- --skip ten_thousand_loc
+
+      - name: Run 10k LOC latency gates (release, isolated)
+        run: cargo test --release -p srx-sn --test conformance ten_thousand_loc -- --test-threads=1
+
+      - name: Run G17.2 constant-time Welch t-test suite (release, isolated)
+        run: cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture --test-threads=1

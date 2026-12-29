@@ -113,6 +113,8 @@ Zero hidden state makes `.sn` code statically bounded for small hardware and pre
 
 ## Pipeline
 
+See the [bootstrap receipt archive](./bootstrap/receipts/) for verified G8 parity evidence.
+
 One typed SSA IR (`ir.rs`) drives static checks, `edit-CAS` sidecars, ISO C11 output (`sn-emit-core`), and `WASI 0.3` output (`sn-emit-wasm`). Cryptographic primitives link as external `-fno-lto` archives and never pass through ISO C11:
 
 ```mermaid

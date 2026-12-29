@@ -48,6 +48,25 @@ Read these files before you land work on `origin/main`:
 * Write documentation and messages in ASD-STE100 Issue 9 style.
 * Edit agent rules and front-doors only under `.agents/`, then run `cargo xtask agents render`.
 
+## Landing on Main
+
+* Group related hardening commits in one push.
+* Before the next push, wait for `ci.yml` on the current `origin/main` commit to pass.
+* Require all three OS checks, their release checks, and the `Stage 2a==2b==2c 3-OS SHA-256 parity (G8)` check.
+* If CI fails, stop unrelated pushes. Coordinate one recovery push that fixes the failure.
+* Recheck the current `origin/main` commit after each fetch or push race.
+
+Find the run for the fetched commit. Set `RUN_ID` to the run ID before you use `gh run watch`.
+
+```sh
+git fetch origin main
+gh run list --repo Tantrh/shulni --workflow ci.yml --branch main --event push \
+  --commit "$(git rev-parse origin/main)"
+gh run watch "$RUN_ID" --repo Tantrh/shulni --exit-status
+gh run view "$RUN_ID" --repo Tantrh/shulni --json jobs \
+  --jq '.jobs[] | [.name, .conclusion] | @tsv'
+```
+
 ## Required Verification Before Commit
 
 Run the checks that match your changes:

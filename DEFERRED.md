@@ -8,6 +8,8 @@
 
 This register logs every live `v0.0.1` gap between Shulni specifications and current executable compiler enforcement. Entries shrink only as `plan/tasks/` close with tests.
 
+For `SN-DEF-008`, see the [bootstrap receipt archive](./bootstrap/receipts/). These receipts do not close `G8`.
+
 | ID | Spec / Gate Ref | Target Version | Enforced By (When Closed) | Honest `v0.0.1` Status & Rationale |
 | :--- | :--- | :--- | :--- | :--- |
 | `SN-DEF-007` | `G0`, `G2`, `G5`, `G14`, `G17.1`–`G17.2` | `v0.1.0`–`v0.3.0` | `t-v01-hw-probes`, `t-v03-sharbh-core` | Host `G0`/`G2`/`G5` receipts exist. Physical Pi Zero 2 W `G14`, local `7B` remesure, and NIST ACVP / `dudect` hardware runs remain pending. |

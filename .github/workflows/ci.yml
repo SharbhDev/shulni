@@ -10,17 +10,25 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A queued main commit must not replace another commit's run.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   check:
     name: ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            runner: ubuntu-latest
+          - os: macos-latest
+            runner: macos-15-intel # Keep the required check off the constrained ARM64 pool.
+          - os: windows-latest
+            runner: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -36,6 +44,26 @@ jobs:
 
       - name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            .
+            crates/sn-xtask
+            crates/sn-verify
+            tests/compiler
+
+      - name: Generate Stage 2 bootstrap receipt
+        env:
+          SRX_SN_STAGE2_RECEIPT_PATH: ${{ runner.temp }}/bootstrap-${{ runner.os }}.txt
+        run: cargo test --locked -p srx-sn --test selfhost_stage2 selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1 "--" --exact
+
+      - name: Upload Stage 2 bootstrap receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bootstrap-receipt-${{ runner.os }}
+          path: ${{ runner.temp }}/bootstrap-${{ runner.os }}.txt
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -88,37 +116,18 @@ jobs:
         run: cargo clippy -p sn-lsp --no-default-features --all-targets -- -D warnings
 
       - name: Run tests (debug)
-        env:
-          SRX_SN_STAGE2_RECEIPT_PATH: ${{ github.workspace }}/target/bootstrap-${{ runner.os }}.txt
-        run: cargo test --workspace
+        run: cargo test --workspace "--" --skip selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1
 
       - name: Run tests (sn-lsp without in-process-oracle)
         run: |
           cargo build -p srx-sn --bin srx-sn
           cargo test -p sn-lsp --no-default-features
 
-      - name: Upload Stage 2 bootstrap receipt
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: bootstrap-receipt-${{ runner.os }}
-          path: target/bootstrap-${{ runner.os }}.txt
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Run tests (release)
-        run: cargo test --release --workspace "--" --skip ten_thousand_loc
-
-      - name: Run 10k LOC latency gates (release, isolated)
-        run: cargo test --release -p srx-sn --test conformance ten_thousand_loc "--" --test-threads=1
-
-      - name: Run G17.2 constant-time Welch t-test suite (release, isolated)
-        run: cargo test --release -p sn-sys --test ct_g17_2 "--" --ignored --nocapture --test-threads=1
-
       - name: Run GCC strict ISO C11 conformance (G9)
         if: runner.os == 'Linux'
         env:
           SRX_SN_CC: gcc
-          SRX_SN_STAGE2_RECEIPT_PATH: ${{ github.workspace }}/target/bootstrap-Linux-gcc.txt
+          SRX_SN_STAGE2_RECEIPT_PATH: ${{ runner.temp }}/bootstrap-Linux-gcc.txt
         run: |
           cargo test --release -p srx-sn --test conformance -- --skip ten_thousand_loc
           cargo test --release -p srx-sn --test conformance ten_thousand_loc -- --test-threads=1
@@ -129,9 +138,10 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: bootstrap-receipt-Linux-gcc
-          path: target/bootstrap-Linux-gcc.txt
+          path: ${{ runner.temp }}/bootstrap-Linux-gcc.txt
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
+          overwrite: true
 
       - name: Check ADR-0009 seed-poisoning guard (PR)
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
@@ -166,6 +176,45 @@ jobs:
       - name: Verify DCE-pruned studio_wasm WASM artifact (ADR-0009)
         if: runner.os == 'Linux'
         run: cargo xtask compiler studio-wasm --out target/studio-wasm
+
+  release-check:
+    name: Release (${{ matrix.os }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            runner: ubuntu-latest
+          - os: macos-latest
+            runner: macos-15-intel
+          - os: windows-latest
+            runner: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Configure MSVC developer command prompt
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Cache release build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-workspace-crates: true
+
+      - name: Run tests (release)
+        run: cargo test --release --workspace "--" --skip ten_thousand_loc
+
+      - name: Run 10k LOC latency gates (release, isolated)
+        run: cargo test --release -p srx-sn --test conformance ten_thousand_loc "--" --test-threads=1
+
+      - name: Run G17.2 constant-time Welch t-test suite (release, isolated)
+        run: cargo test --release -p sn-sys --test ct_g17_2 "--" --ignored --nocapture --test-threads=1
 
   c23-check:
     name: Non-blocking ISO C23 and C++23 conformance (ADR-0011)
@@ -249,7 +298,9 @@ jobs:
   bootstrap-3os-parity:
     name: Stage 2a==2b==2c 3-OS SHA-256 parity (G8)
     needs: [check]
+    if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -265,7 +316,29 @@ jobs:
           merge-multiple: true
 
       - name: Verify cross-OS Stage 2a==2b==2c SHA-256 parity
-        run: cargo xtask gates check-bootstrap-receipts target/bootstrap-receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          for os in Linux macOS Windows; do
+            test -s "target/bootstrap-receipts/bootstrap-${os}.txt" || {
+              echo "::error::Missing Stage 2 bootstrap receipt for ${os}."
+              exit 1
+            }
+          done
+          cargo xtask gates check-bootstrap-receipts target/bootstrap-receipts |
+            tee target/bootstrap-receipts/parity.txt
+          printf 'commit=%s\nrun=%s/%s/actions/runs/%s\n' \
+            "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" \
+            > target/bootstrap-receipts/source.txt
+
+      - name: Upload verified 3-OS parity bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bootstrap-parity
+          path: target/bootstrap-receipts/
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
 
   zero-cargo-bootstrap:
     name: Offline zero-Cargo C11 bootstrap (ADR-0009)

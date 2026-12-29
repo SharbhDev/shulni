@@ -54,3 +54,5 @@ alwaysApply: true
 * Keep SSH commit and tag signing enabled (`gpg.format=ssh`, `commit.gpgsign=true`). Use `git commit -s` to add the required DCO 1.1 `Signed-off-by:` trailer. Do not pass `--no-gpg-sign` or `--no-verify`.
 * Write commit messages without agent names or agent trailers.
 * Make atomic signed commits after checks pass. Rebase onto `origin/main` and push `HEAD:main` without force-push.
+* Group related hardening commits in one push. Wait for `ci.yml` on the current `origin/main` commit to pass before the next push.
+* Require all three OS checks, their release checks, and the G8 parity check. If CI fails, coordinate one recovery push and stop unrelated pushes.
