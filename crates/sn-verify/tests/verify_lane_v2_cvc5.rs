@@ -4111,3 +4111,76 @@ pub fn safe_return_if_ite_expected_u64_no_trunc(flag: Bool, a: U8, b: U64) -> U6
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_arr_if_i8_add_and_mut_ref_wrap_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg_v1 = VerifyConfig::default();
+    let cfg_v2 = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+pub fn buggy_arr_if_i8_add_div(flag: Bool, x: I8, y: I8) -> I64 ! {} {
+    let arr = [if flag { x + y } else { x + y }]
+    if arr[0] == 200 {
+        return 100 / 0
+    }
+    1
+}
+
+pub fn safe_arr_if_i8_shift(flag: Bool, x: I8, y: I8, s: U64) -> U64 ! {} requires s == 16 {
+    let arr = [if flag { x } else { y }]
+    arr[0] >> s
+}
+
+pub fn buggy_mut_ref_u8_assign_if_wrap_div(x: &mut U8, k: U64, flag: Bool) -> U64 ! {} requires k > 4096 && k < 10000 && (k & 255) == 0 && flag {
+    x = if flag { k } else { 1 }
+    100 / x
+}
+";
+    let rep_v1 =
+        verify_source("v2_arr_i8_mutref.sn", src, &cfg_v1).map_err(|d| format!("{d:?}"))?;
+    let mut_ref_v1 = rep_v1
+        .find_fn("buggy_mut_ref_u8_assign_if_wrap_div")
+        .ok_or("missing buggy_mut_ref_u8_assign_if_wrap_div in v1")?;
+    assert_eq!(
+        mut_ref_v1.verdict,
+        VerifyVerdict::Unknown,
+        "expected V1 Unknown for buggy_mut_ref_u8_assign_if_wrap_div so V2 runs, got {mut_ref_v1:#?}"
+    );
+
+    let rep_v2 =
+        verify_source("v2_arr_i8_mutref.sn", src, &cfg_v2).map_err(|d| format!("{d:?}"))?;
+
+    let arr_bug = rep_v2
+        .find_fn("buggy_arr_if_i8_add_div")
+        .ok_or("missing buggy_arr_if_i8_add_div")?;
+    assert_ne!(
+        arr_bug.verdict,
+        VerifyVerdict::Proved,
+        "SOUNDNESS BUG: V2 must not prove buggy_arr_if_i8_add_div, got {arr_bug:#?}"
+    );
+
+    let arr_shift = rep_v2
+        .find_fn("safe_arr_if_i8_shift")
+        .ok_or("missing safe_arr_if_i8_shift")?;
+    assert_eq!(
+        arr_shift.verdict,
+        VerifyVerdict::Proved,
+        "expected V2 to prove safe_arr_if_i8_shift, got {arr_shift:#?}"
+    );
+
+    let mut_ref_v2 = rep_v2
+        .find_fn("buggy_mut_ref_u8_assign_if_wrap_div")
+        .ok_or("missing buggy_mut_ref_u8_assign_if_wrap_div in v2")?;
+    assert_eq!(
+        mut_ref_v2.verdict,
+        VerifyVerdict::Refuted,
+        "expected V2 to refute buggy_mut_ref_u8_assign_if_wrap_div, got {mut_ref_v2:#?}"
+    );
+    Ok(())
+}

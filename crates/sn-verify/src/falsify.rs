@@ -2078,14 +2078,14 @@ pub fn try_falsify(
 
     // 1. Deterministic boundary vectors for small scalar signatures.
     if func.params.len() <= 3
-        && func
-            .params
-            .iter()
-            .all(|(_, ty, _)| crate::domain::Interval::from_ir_ty(ty).is_some())
+        && func.params.iter().all(|(_, ty, _)| {
+            crate::domain::Interval::from_ir_ty(crate::analyzer::unwrap_ref_ty(ty)).is_some()
+        })
     {
         let mut envs: Vec<BTreeMap<String, Val>> = vec![BTreeMap::new()];
         for (pname, pty, _) in &func.params {
-            let vals = gen_boundary_ints(pty, &extra_ints);
+            let inner_ty = crate::analyzer::unwrap_ref_ty(pty);
+            let vals = gen_boundary_ints(inner_ty, &extra_ints);
             let mut next = Vec::new();
             for base in &envs {
                 for &v in &vals {
@@ -2093,7 +2093,7 @@ pub fn try_falsify(
                         break;
                     }
                     let mut e = base.clone();
-                    let val = if *pty == IrTy::Bool {
+                    let val = if *inner_ty == IrTy::Bool {
                         Val::Bool(v != 0)
                     } else {
                         Val::Int(v)
@@ -2122,10 +2122,11 @@ pub fn try_falsify(
             let mut env = BTreeMap::new();
             let mut ok = true;
             for (pname, pty, _) in &func.params {
-                if let Some(iv) = crate::domain::Interval::from_ir_ty(pty)
+                let inner_ty = crate::analyzer::unwrap_ref_ty(pty);
+                if let Some(iv) = crate::domain::Interval::from_ir_ty(inner_ty)
                     && iv.contains(cand)
                 {
-                    let val = if *pty == IrTy::Bool {
+                    let val = if *inner_ty == IrTy::Bool {
                         Val::Bool(cand != 0)
                     } else {
                         Val::Int(cand)
@@ -2161,7 +2162,7 @@ pub fn try_falsify(
 
 fn interpret_model_int(raw: i128, ty: &IrTy) -> Option<Val> {
     let u = u128::from_le_bytes(raw.to_le_bytes());
-    match ty {
+    match crate::analyzer::unwrap_ref_ty(ty) {
         IrTy::Bool => Some(Val::Bool(raw != 0)),
         IrTy::U8 => Some(Val::Int(i128::from((u & 0xff) as u8))),
         IrTy::U16 => Some(Val::Int(i128::from((u & 0xffff) as u16))),

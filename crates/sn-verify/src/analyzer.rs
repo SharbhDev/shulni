@@ -3679,11 +3679,12 @@ fn collect_expr_bound_names(expr: &Expr, out: &mut BTreeSet<String>) {
 /// every value in `iv` already fits `ty`, so the value (and its linear form) is
 /// unchanged. Returns `None` when `ty` is not an interval-tracked scalar type.
 fn convert_to_ty(iv: Interval, ty: &IrTy) -> Option<(Interval, bool)> {
-    let ty_iv = Interval::from_ir_ty(ty)?;
+    let inner = unwrap_ref_ty(ty);
+    let ty_iv = Interval::from_ir_ty(inner)?;
     if !iv.is_empty() && iv.lo >= ty_iv.lo && iv.hi <= ty_iv.hi {
         return Some((iv, true));
     }
-    if iv.is_empty() || matches!(ty, IrTy::Bool) {
+    if iv.is_empty() || matches!(inner, IrTy::Bool) {
         return Some((ty_iv, false));
     }
     Some((wrap_into(iv, ty_iv).unwrap_or(ty_iv), false))
@@ -3704,7 +3705,7 @@ fn wrap_into(iv: Interval, ty_iv: Interval) -> Option<Interval> {
 }
 
 fn widen_if_wraps(iv: Interval, scalar_ty: &IrTy) -> Option<Interval> {
-    let ty_iv = Interval::from_ir_ty(scalar_ty)?;
+    let ty_iv = Interval::from_ir_ty(unwrap_ref_ty(scalar_ty))?;
     if iv.is_empty() || iv.lo < ty_iv.lo || iv.hi > ty_iv.hi {
         Some(ty_iv)
     } else {

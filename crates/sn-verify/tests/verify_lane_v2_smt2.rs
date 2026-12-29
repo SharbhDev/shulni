@@ -738,3 +738,56 @@ pub fn bug_if_ite_untyped_u8_trunc_div(flag: Bool, a: U8, b: U64) -> U64 ! {} re
     );
     Ok(())
 }
+
+#[test]
+fn emit_smt2_array_of_if_i8_add_uses_64bit_elem_and_const_array_ty() -> Result<(), String> {
+    let src = "\
+const C_I8: I8 = 100
+
+pub fn buggy_arr_if_i8_add_div(flag: Bool, x: I8, y: I8) -> I64 ! {} {
+    let arr = [if flag { x + y } else { x + y }]
+    if arr[0] == 200 {
+        return 100 / 0
+    }
+    1
+}
+
+pub fn arr_const_i8_shift(s: U64) -> U64 ! {} requires s == 16 {
+    let arr = [C_I8]
+    arr[0] >> s
+}
+";
+    let report = emit_source_smt2("arr_i8_const.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    let div = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "buggy_arr_if_i8_add_div" && o.kind == ObligationKind::DivZero)
+        .ok_or("missing DivZero for buggy_arr_if_i8_add_div")?;
+    assert_valid_smt2(&div.script);
+    assert!(
+        div.script.contains("arr_elem") && div.script.contains("(_ BitVec 64)"),
+        "expected 64-bit arr_elem declaration for [I64; 1]:\n{}",
+        div.script
+    );
+    assert!(
+        !div.script
+            .contains("(declare-const arr_elem__v0 (_ BitVec 8))"),
+        "must not narrow if-I8-add array element to 8-bit:\n{}",
+        div.script
+    );
+
+    let shift = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "arr_const_i8_shift" && o.kind == ObligationKind::ShiftRange)
+        .ok_or("missing ShiftRange for arr_const_i8_shift")?;
+    assert_valid_smt2(&shift.script);
+    assert!(
+        shift.script.contains("(_ bv8 64)"),
+        "expected 8-bit shift width from const C_I8 array element:\n{}",
+        shift.script
+    );
+    Ok(())
+}

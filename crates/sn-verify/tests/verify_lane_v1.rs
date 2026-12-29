@@ -2246,8 +2246,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.39");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.36");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.40");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.37");
 
     let src = "\
 @trusted_extern
@@ -5861,5 +5861,70 @@ pub fn safe_const_if_untaken_div_zero(x: U64) -> U64 ! {} {
         VerifyVerdict::Proved,
         "expected V1 to prove safe_const_if_untaken_div_zero, got {safe:#?}"
     );
+    Ok(())
+}
+
+#[test]
+fn v1_mut_ref_scalar_assign_and_compound_wrap_soundness() -> Result<(), String> {
+    let src = "\
+pub fn buggy_mut_ref_u8_assign_wrap_div(x: &mut U8, k: U64) -> U64 ! {} requires k == 256 {
+    x = k
+    100 / x
+}
+
+pub fn buggy_mut_ref_u8_compound_wrap_div(x: &mut U8) -> U64 ! {} requires x == 255 {
+    x += 1
+    100 / x
+}
+
+pub fn buggy_mut_ref_i8_assign_wrap_div(x: &mut I8, k: I64) -> I64 ! {} requires k == 256 {
+    x = k
+    100 / x
+}
+
+pub fn safe_mut_ref_u8_wrap_guard(x: &mut U8, k: U64) -> U64 ! {} requires k == 256 {
+    x = k
+    if x == 256 {
+        return 100 / 0
+    }
+    1
+}
+
+pub fn safe_mut_ref_u8_compound_wrap_guard(x: &mut U8) -> U64 ! {} requires x == 255 {
+    x += 1
+    if x == 256 {
+        return 100 / 0
+    }
+    1
+}
+";
+    let rep = verify_source("v1_mut_ref_wrap.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "buggy_mut_ref_u8_assign_wrap_div",
+        "buggy_mut_ref_u8_compound_wrap_div",
+        "buggy_mut_ref_i8_assign_wrap_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "SOUNDNESS BUG: expected V1 to refute {name}, got {f:#?}"
+        );
+    }
+
+    for name in [
+        "safe_mut_ref_u8_wrap_guard",
+        "safe_mut_ref_u8_compound_wrap_guard",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V1 to prove {name}, got {f:#?}"
+        );
+        assert_eq!(f.refuted, 0, "unexpected refutation on {name}: {f:#?}");
+    }
     Ok(())
 }

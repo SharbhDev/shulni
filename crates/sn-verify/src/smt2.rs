@@ -454,7 +454,17 @@ impl<'a> SmtEmitter<'a> {
         match expr {
             Expr::Int(_, _) => Some(IrTy::U64),
             Expr::Bool(_, _) => Some(IrTy::Bool),
-            Expr::Ident(_, _) => self.resolve_ty(ctx, expr),
+            Expr::Ident(n, _) => self.resolve_ty(ctx, expr).or_else(|| {
+                (!ctx.shadowed_names.contains(n))
+                    .then(|| {
+                        self.module
+                            .consts
+                            .iter()
+                            .find(|c| c.name == *n)
+                            .map(|c| c.ty.clone())
+                    })
+                    .flatten()
+            }),
             Expr::Field { target, name, .. } => self.resolve_ty(ctx, expr).or_else(|| {
                 let tgt = self.resolve_expr_ty(ctx, target)?;
                 let IrTy::Named(sname) = unwrap_ref_ty(&tgt) else {
@@ -2269,9 +2279,6 @@ fn is_narrow_u32_div_rem(op: BinOp, lhs_sort: SmtSort, rhs: &Expr) -> bool {
 }
 
 fn unify_ref_or_int_ty(a: IrTy, b: IrTy) -> Option<IrTy> {
-    if a == b {
-        return Some(a);
-    }
     if let (
         IrTy::Ref {
             is_mut: am,
@@ -2317,7 +2324,7 @@ fn unify_ref_or_int_ty(a: IrTy, b: IrTy) -> Option<IrTy> {
         }
         return Some(a);
     }
-    None
+    (a == b).then_some(a)
 }
 
 fn unify_smt_sorts(a: Option<SmtSort>, b: Option<SmtSort>) -> Option<SmtSort> {
