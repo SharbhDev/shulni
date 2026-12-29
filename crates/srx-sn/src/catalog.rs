@@ -585,6 +585,7 @@ pub const DIAG_SYN_USE_PATH: &str = "SYN_USE_PATH";
 
 pub const DIAG_WASM_ARRAY_TOO_LARGE: &str = "WASM_ARRAY_TOO_LARGE";
 pub const DIAG_WASM_BAD_TRY: &str = "WASM_BAD_TRY";
+pub const DIAG_WASM_EVAL_V1: &str = "WASM_EVAL_V1";
 pub const DIAG_WASM_FLOAT_OP: &str = "WASM_FLOAT_OP";
 pub const DIAG_WASM_FLOAT_TO_INT: &str = "WASM_FLOAT_TO_INT";
 pub const DIAG_WASM_NO_CRYPTO: &str = "WASM_NO_CRYPTO";
@@ -1261,6 +1262,12 @@ pub const DIAG_CODES: &[DiagSpec] = &[
         "wasm",
         FixKind::Mechanical,
         "Try operator cannot be lowered by the wasm32 backend.",
+    ),
+    d(
+        DIAG_WASM_EVAL_V1,
+        "wasm",
+        FixKind::Mechanical,
+        "Module does not satisfy the srx_eval_v1 zero-import MVP contract.",
     ),
     d(
         DIAG_WASM_FLOAT_OP,

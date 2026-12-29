@@ -91,6 +91,7 @@ pub struct WasmOptions {
     pub contract_mode: ContractMode,
     pub host_preset: HostPreset,
     pub emit_debug: bool,
+    pub emit_eval_v1: bool,
 }
 
 /// Initial downward shadow stack pointer (`512 KiB` within `1 MiB` min linear memory).
@@ -248,6 +249,16 @@ impl<'a> ModuleCtx<'a> {
 /// Emits `Backend Tier 2` (`wasm32` / `WASI 0.3`) binary `.wasm`, `.wit`, and `.map.yaml`.
 pub fn emit_wasm(module: &ModuleIr, crate_name: &str) -> Result<WasmArtifacts, Vec<Diagnostic>> {
     emit_wasm_with_options(module, crate_name, WasmOptions::default())
+}
+
+/// Emits a zero-import `srx_eval_v1` linear-memory MVP verifier with synthesized `cabi_realloc`.
+pub fn emit_wasm_eval_v1(
+    module: &ModuleIr,
+    crate_name: &str,
+    mut options: WasmOptions,
+) -> Result<WasmArtifacts, Vec<Diagnostic>> {
+    options.emit_eval_v1 = true;
+    emit_wasm_with_options(module, crate_name, options)
 }
 
 /// Emits `Backend Tier 2` artifacts with explicit contract lowering options.
@@ -436,12 +447,69 @@ pub fn emit_wasm_with_export_prefix(
     };
 
     let import_type_indices: Vec<u32> = imports.iter().map(|(_, _, s)| intern_sig(s)).collect();
-    let def_type_indices: Vec<u32> = def_sigs.iter().map(&mut intern_sig).collect();
+    let mut def_type_indices: Vec<u32> = def_sigs.iter().map(&mut intern_sig).collect();
+
+    if options.emit_eval_v1 {
+        if !imports.is_empty() {
+            return Err(vec![Diagnostic {
+                code: crate::catalog::DIAG_WASM_EVAL_V1.to_owned(),
+                file: module.module_path.clone(),
+                span: Span::single(1, 1),
+                fn_name: String::new(),
+                message: "srx_eval_v1 modules must declare zero host or WASI imports.".to_owned(),
+                fix_kind: FixKind::Mechanical,
+                delta: String::new(),
+            }]);
+        }
+        if module.functions.iter().any(|f| f.name == "cabi_realloc") {
+            return Err(vec![Diagnostic {
+                code: crate::catalog::DIAG_WASM_EVAL_V1.to_owned(),
+                file: module.module_path.clone(),
+                span: Span::single(1, 1),
+                fn_name: "cabi_realloc".to_owned(),
+                message: "srx_eval_v1 reserves 'cabi_realloc' for the synthesized bump allocator."
+                    .to_owned(),
+                fix_kind: FixKind::Mechanical,
+                delta: String::new(),
+            }]);
+        }
+        let eval_pos = module
+            .functions
+            .iter()
+            .position(|f| f.is_pub && f.name == "eval_check");
+        let Some(pos) = eval_pos else {
+            return Err(vec![Diagnostic {
+                code: crate::catalog::DIAG_WASM_EVAL_V1.to_owned(),
+                file: module.module_path.clone(),
+                span: Span::single(1, 1),
+                fn_name: "eval_check".to_owned(),
+                message:
+                    "srx_eval_v1 requires exported pub fn eval_check(ptr: i32, len: i32) -> i32."
+                        .to_owned(),
+                fix_kind: FixKind::Mechanical,
+                delta: String::new(),
+            }]);
+        };
+        let sig = &def_sigs[pos];
+        if sig.params != [ValType::I32, ValType::I32] || sig.results != [ValType::I32] {
+            return Err(vec![Diagnostic {
+                code: crate::catalog::DIAG_WASM_EVAL_V1.to_owned(),
+                file: module.module_path.clone(),
+                span: module.functions[pos].span,
+                fn_name: "eval_check".to_owned(),
+                message: "srx_eval_v1 'eval_check' must lower to signature (i32, i32) -> i32."
+                    .to_owned(),
+                fix_kind: FixKind::Mechanical,
+                delta: String::new(),
+            }]);
+        }
+    }
 
     // Lower every defined function body.
-    let mut code_bodies: Vec<Vec<u8>> = Vec::with_capacity(module.functions.len());
+    let mut code_bodies: Vec<Vec<u8>> =
+        Vec::with_capacity(module.functions.len() + usize::from(options.emit_eval_v1));
     let mut map_entries: Vec<(String, u32, usize, usize, String)> =
-        Vec::with_capacity(module.functions.len());
+        Vec::with_capacity(module.functions.len() + usize::from(options.emit_eval_v1));
     for (idx, f) in module.functions.iter().enumerate() {
         let fn_idx = imports.len() + idx;
         let body_bytes = lower_function(f, &mut ctx, &module.module_path, &mut errs);
@@ -454,6 +522,30 @@ pub fn emit_wasm_with_export_prefix(
             f.body_hash.clone(),
         ));
     }
+
+    let max_mem_pages_for_eval = options.host_preset.max_mem_pages();
+    let realloc_fn_idx = if options.emit_eval_v1 {
+        let realloc_sig = FuncSig {
+            params: vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+            results: vec![ValType::I32],
+        };
+        let t_idx = intern_sig(&realloc_sig);
+        def_type_indices.push(t_idx);
+        let idx = u32::try_from(imports.len() + module.functions.len()).unwrap_or(0);
+        let max_bytes = max_mem_pages_for_eval.saturating_mul(65_536);
+        let max_realloc = options.host_preset.max_realloc_bytes();
+        code_bodies.push(synthesize_cabi_realloc_body(max_realloc, max_bytes));
+        map_entries.push((
+            "cabi_realloc".to_owned(),
+            idx,
+            1,
+            1,
+            "srx_eval_v1_cabi_realloc".to_owned(),
+        ));
+        Some(idx)
+    } else {
+        None
+    };
 
     if !errs.is_empty() {
         return Err(errs);
@@ -534,19 +626,50 @@ pub fn emit_wasm_with_export_prefix(
         write_section(&mut wasm, 5, &sec);
     }
 
-    // Section 6: Global (__stack_pointer: mut i32 = INITIAL_STACK_POINTER)
+    // Section 6: Global (__stack_pointer; plus __heap_cursor and __realloc_total for srx_eval_v1)
     {
         let mut sec = Vec::new();
-        write_uleb128(&mut sec, 1);
-        sec.push(ValType::I32.byte());
-        sec.push(0x01); // mutable
-        sec.push(0x41); // i32.const
-        write_sleb128_i32(&mut sec, INITIAL_STACK_POINTER);
-        sec.push(0x0B); // end
+        if options.emit_eval_v1 {
+            let max_bytes = usize::try_from(options.host_preset.max_mem_pages())
+                .unwrap_or(usize::MAX)
+                .saturating_mul(65_536);
+            let raw_heap = usize::try_from(DATA_SEGMENT_BASE)
+                .unwrap_or(0)
+                .saturating_add(ctx.data_bytes.len());
+            let aligned_heap = raw_heap.checked_next_multiple_of(16).unwrap_or(usize::MAX);
+            if aligned_heap > max_bytes || aligned_heap > i32::MAX as usize {
+                return Err(vec![Diagnostic {
+                    code: crate::catalog::DIAG_WASM_RODATA_TOO_LARGE.to_owned(),
+                    file: module.module_path.clone(),
+                    span: Span::single(1, 1),
+                    fn_name: String::new(),
+                    message: format!(
+                        "srx_eval_v1 initial heap cursor {aligned_heap} exceeds host preset max {max_bytes} bytes."
+                    ),
+                    fix_kind: FixKind::Mechanical,
+                    delta: String::new(),
+                }]);
+            }
+            write_uleb128(&mut sec, 3);
+            for init in [INITIAL_STACK_POINTER, aligned_heap as i32, 0i32] {
+                sec.push(ValType::I32.byte());
+                sec.push(0x01); // mutable
+                sec.push(0x41); // i32.const
+                write_sleb128_i32(&mut sec, init);
+                sec.push(0x0B); // end
+            }
+        } else {
+            write_uleb128(&mut sec, 1);
+            sec.push(ValType::I32.byte());
+            sec.push(0x01); // mutable
+            sec.push(0x41); // i32.const
+            write_sleb128_i32(&mut sec, INITIAL_STACK_POINTER);
+            sec.push(0x0B); // end
+        }
         write_section(&mut wasm, 6, &sec);
     }
 
-    // Section 7: Export ("memory" + pub functions)
+    // Section 7: Export ("memory" + pub functions + optional "cabi_realloc")
     let mut export_name_map: BTreeMap<&str, &str> = BTreeMap::new();
     {
         let pub_fns: Vec<(&FnIr, u32)> = module
@@ -557,6 +680,9 @@ pub fn emit_wasm_with_export_prefix(
             .map(|(i, f)| (f, u32::try_from(imports.len() + i).unwrap_or(0)))
             .collect();
         let mut seen_exports: BTreeSet<&str> = BTreeSet::new();
+        if realloc_fn_idx.is_some() {
+            seen_exports.insert("cabi_realloc");
+        }
         let mut collision_errs: Vec<Diagnostic> = Vec::new();
         let mut resolved_exports: Vec<(&str, u32)> = Vec::with_capacity(pub_fns.len());
         for (f, fn_idx) in pub_fns {
@@ -599,10 +725,11 @@ pub fn emit_wasm_with_export_prefix(
         if !collision_errs.is_empty() {
             return Err(collision_errs);
         }
+        let extra = usize::from(realloc_fn_idx.is_some());
         let mut sec = Vec::new();
         write_uleb128(
             &mut sec,
-            u64::try_from(1 + resolved_exports.len()).unwrap_or(0),
+            u64::try_from(1 + resolved_exports.len() + extra).unwrap_or(0),
         );
         write_str(&mut sec, "memory");
         sec.push(0x02); // memory export
@@ -611,6 +738,11 @@ pub fn emit_wasm_with_export_prefix(
             write_str(&mut sec, export_name);
             sec.push(0x00); // func export
             write_uleb128(&mut sec, u64::from(fn_idx));
+        }
+        if let Some(r_idx) = realloc_fn_idx {
+            write_str(&mut sec, "cabi_realloc");
+            sec.push(0x00); // func export
+            write_uleb128(&mut sec, u64::from(r_idx));
         }
         write_section(&mut wasm, 7, &sec);
     }
@@ -880,6 +1012,112 @@ pub fn validate_wasm_allowlist(bytes: &[u8]) -> Result<WasmAllowlistSummary, Was
         custom_payload_bytes,
         export_count,
     })
+}
+
+/// Synthesizes a pure MVP `wasm32` `cabi_realloc(old_ptr, old_size, align, new_size) -> ptr`.
+///
+/// Uses only MVP opcodes supported by both `wasmtime` and `srx-wasm`'s pure-Rust interpreter.
+/// Expects globals: `1` = `__heap_cursor` (`mut i32`), `2` = `__realloc_total` (`mut i32`).
+fn synthesize_cabi_realloc_body(max_realloc_bytes: u32, max_mem_bytes: u32) -> Vec<u8> {
+    let mut b = Vec::with_capacity(192);
+    // 1 local declaration group: 7 x i32 locals (indices 4..=10).
+    // 4=aligned_ptr, 5=next_cursor, 6=mem_bytes, 7=delta_pages, 8=copy_len, 9=i, 10=new_total.
+    write_uleb128(&mut b, 1);
+    write_uleb128(&mut b, 7);
+    b.push(ValType::I32.byte());
+
+    let push_i32 = |out: &mut Vec<u8>, v: i32| {
+        out.push(0x41);
+        write_sleb128_i32(out, v);
+    };
+    let max_realloc_i32 = i32::try_from(max_realloc_bytes.min(i32::MAX as u32)).unwrap_or(i32::MAX);
+    let max_mem_i32 = i32::try_from(max_mem_bytes.min(i32::MAX as u32)).unwrap_or(i32::MAX);
+
+    // if align <= 0 { unreachable }
+    b.extend_from_slice(&[0x20, 2]);
+    push_i32(&mut b, 0);
+    b.extend_from_slice(&[0x4C, 0x04, 0x40, 0x00, 0x0B]);
+    // if (align & (align - 1)) != 0 { unreachable }
+    b.extend_from_slice(&[0x20, 2, 0x20, 2]);
+    push_i32(&mut b, 1);
+    b.extend_from_slice(&[0x6B, 0x71, 0x04, 0x40, 0x00, 0x0B]);
+    // if old_size < 0 { unreachable }
+    b.extend_from_slice(&[0x20, 1]);
+    push_i32(&mut b, 0);
+    b.extend_from_slice(&[0x48, 0x04, 0x40, 0x00, 0x0B]);
+    // if new_size < 0 { unreachable }
+    b.extend_from_slice(&[0x20, 3]);
+    push_i32(&mut b, 0);
+    b.extend_from_slice(&[0x48, 0x04, 0x40, 0x00, 0x0B]);
+
+    // new_total = global.get 2 + new_size; trap on wrap or > max_realloc_bytes
+    b.extend_from_slice(&[0x23, 2, 0x20, 3, 0x6A, 0x22, 10, 0x23, 2, 0x49]);
+    b.extend_from_slice(&[0x04, 0x40, 0x00, 0x0B]);
+    b.extend_from_slice(&[0x20, 10]);
+    push_i32(&mut b, max_realloc_i32);
+    b.extend_from_slice(&[0x4B, 0x04, 0x40, 0x00, 0x0B]);
+    b.extend_from_slice(&[0x20, 10, 0x24, 2]);
+
+    // aligned_ptr = (global.get 1 + (align - 1)) & !(align - 1); trap on wrap
+    b.extend_from_slice(&[0x23, 1, 0x20, 2]);
+    push_i32(&mut b, 1);
+    b.extend_from_slice(&[0x6B, 0x6A, 0x22, 4, 0x23, 1, 0x49]);
+    b.extend_from_slice(&[0x04, 0x40, 0x00, 0x0B]);
+    b.extend_from_slice(&[0x20, 4, 0x20, 2]);
+    push_i32(&mut b, 1);
+    b.push(0x6B);
+    push_i32(&mut b, -1);
+    b.extend_from_slice(&[0x73, 0x71, 0x21, 4]);
+
+    // next_cursor = aligned_ptr + new_size; trap on wrap or > max_mem_bytes
+    b.extend_from_slice(&[0x20, 4, 0x20, 3, 0x6A, 0x22, 5, 0x20, 4, 0x49]);
+    b.extend_from_slice(&[0x04, 0x40, 0x00, 0x0B]);
+    b.extend_from_slice(&[0x20, 5]);
+    push_i32(&mut b, max_mem_i32);
+    b.extend_from_slice(&[0x4B, 0x04, 0x40, 0x00, 0x0B]);
+
+    // mem_bytes = memory.size(0) << 16; grow if next_cursor > mem_bytes
+    b.extend_from_slice(&[0x3F, 0x00]);
+    push_i32(&mut b, 16);
+    b.extend_from_slice(&[0x74, 0x21, 6]);
+    b.extend_from_slice(&[0x20, 5, 0x20, 6, 0x4B, 0x04, 0x40]);
+    // delta_pages = ((next_cursor - mem_bytes) + 65535) >> 16
+    b.extend_from_slice(&[0x20, 5, 0x20, 6, 0x6B]);
+    push_i32(&mut b, 65_535);
+    b.push(0x6A);
+    push_i32(&mut b, 16);
+    b.extend_from_slice(&[0x76, 0x21, 7]);
+    // if memory.grow(delta_pages) == -1 { unreachable }
+    b.extend_from_slice(&[0x20, 7, 0x40, 0x00]);
+    push_i32(&mut b, -1);
+    b.extend_from_slice(&[0x46, 0x04, 0x40, 0x00, 0x0B]);
+    b.push(0x0B); // end if grow
+
+    // global.set 1 = next_cursor
+    b.extend_from_slice(&[0x20, 5, 0x24, 1]);
+
+    // if old_ptr != 0 { copy_len = min(old_size, new_size); byte-wise copy }
+    b.extend_from_slice(&[0x20, 0, 0x04, 0x40]);
+    b.extend_from_slice(&[
+        0x20, 1, 0x20, 3, 0x49, 0x04, 0x7F, 0x20, 1, 0x05, 0x20, 3, 0x0B,
+    ]);
+    b.extend_from_slice(&[0x21, 8]);
+    push_i32(&mut b, 0);
+    b.extend_from_slice(&[0x21, 9]);
+    b.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]); // block; loop
+    b.extend_from_slice(&[0x20, 9, 0x20, 8, 0x4F, 0x0D, 1]); // if i >= copy_len { br 1 }
+    b.extend_from_slice(&[0x20, 4, 0x20, 9, 0x6A]); // dst
+    b.extend_from_slice(&[0x20, 0, 0x20, 9, 0x6A, 0x2D, 0x00, 0x00]); // load8_u(src)
+    b.extend_from_slice(&[0x3A, 0x00, 0x00]); // store8(dst, byte)
+    b.extend_from_slice(&[0x20, 9]);
+    push_i32(&mut b, 1);
+    b.extend_from_slice(&[0x6A, 0x21, 9]); // i += 1
+    b.extend_from_slice(&[0x0C, 0, 0x0B, 0x0B]); // br 0; end loop; end block
+    b.push(0x0B); // end if old_ptr
+
+    // return aligned_ptr
+    b.extend_from_slice(&[0x20, 4, 0x0B]);
+    b
 }
 
 /// Writes `.wasm`, `.wit`, and `.map.yaml` artifacts under `out_dir`.

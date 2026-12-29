@@ -149,6 +149,7 @@ diag: SYN_PATTERN|syntax|mechanical|true|shipped|Match pattern syntax is invalid
 diag: SYN_USE_PATH|syntax|mechanical|true|shipped|Use import path syntax is invalid.
 diag: WASM_ARRAY_TOO_LARGE|wasm|mechanical|true|shipped|Array allocation exceeds wasm32 emit limit.
 diag: WASM_BAD_TRY|wasm|mechanical|true|shipped|Try operator cannot be lowered by the wasm32 backend.
+diag: WASM_EVAL_V1|wasm|mechanical|true|shipped|Module does not satisfy the srx_eval_v1 zero-import MVP contract.
 diag: WASM_FLOAT_OP|wasm|mechanical|true|shipped|Operator does not accept a float operand in wasm32 emit.
 diag: WASM_FLOAT_TO_INT|wasm|mechanical|true|shipped|Implicit float-to-integer conversion is forbidden in wasm32 emit.
 diag: WASM_NO_CRYPTO|wasm|pqc_unsafe|false|shipped|Legacy or unsafe crypto primitive is forbidden in wasm32 emit.
