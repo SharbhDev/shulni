@@ -863,7 +863,7 @@ crate: sn-base
 summary: \"Bounded bump-arena slices (FrameArena256, ArenaSlice 16 B, SliceError).\"
 apis: [\"arena_new(U32)->FrameArena256\", \"arena_alloc_zeroed(&mut FrameArena256, U32)->Result<ArenaSlice,SliceError>\", \"arena_validate_slice(&FrameArena256, ArenaSlice)->Result<U32,SliceError>\", \"arena_write_byte(&mut FrameArena256, ArenaSlice, U32, U8)->Result<U32,SliceError>\", \"arena_read_byte(&FrameArena256, ArenaSlice, U32)->Result<U8,SliceError>\", \"arena_remaining(&FrameArena256)->U32\", \"arena_reset(&mut FrameArena256)->Unit\"]
 variants: \"SliceError(OutOfMemory|WrongArena|OutOfBounds|SizeOverflow)\"
-invariants: \"Bounds-checked; allocate via arena_alloc_zeroed. Import each item on its own line. Call free fns, never methods. Never call ArenaSlice::new. Pass 4 args to arena_write_byte(&mut a, s, i, b).\"
+invariants: \"Bounds-checked; allocate via arena_alloc_zeroed. Import each named item on its own line. Call free functions, never methods. Never call ArenaSlice::new.\"
 example: |
   use sn_base::slice::FrameArena256
   use sn_base::slice::ArenaSlice
@@ -912,7 +912,7 @@ example: |
 schema_version: 1
 topic: crypto
 crate: sn-base
-summary: \"PQC; never import Secret<T>/Bytes/ct_eq.\"
+summary: \"PQC. Secret<T> and ct_eq stay builtins.\"
 invariants: \"@allow_secret before Secret extern fn. Return Bool or U64.\"
 ",
             );
@@ -2104,6 +2104,10 @@ pub fn suggest_stdlib_item_typo_hint(target_mod: &str, item: &str) -> Option<Str
         ("sn_base::slice", "arena_slice" | "arena_len") => Some(format!(
             "Hint: use 'ArenaSlice' (type), 'arena_alloc_zeroed', or 'arena_remaining' instead of '{item}'."
         )),
+        ("sn_sys::reactor", "yield_io") => Some(
+            "Hint: 'yield_io' is not a stdlib export; declare 'extern fn yield_io() -> Unit ! {Io}' at top level without a 'use' import."
+                .to_owned(),
+        ),
         _ => None,
     }
 }
@@ -2198,6 +2202,10 @@ mod tests {
 
         let ret_ident_hint = suggest_unknown_ident_hint("return").unwrap_or_default();
         assert!(ret_ident_hint.contains("not a 'match' arm expression"));
+
+        let yield_io_hint =
+            suggest_stdlib_item_typo_hint("sn_sys::reactor", "yield_io").unwrap_or_default();
+        assert!(yield_io_hint.contains("extern fn yield_io() -> Unit ! {Io}"));
 
         let static_hint = suggest_unknown_ident_hint("staticmut").unwrap_or_default();
         assert!(static_hint.contains("&mut"));

@@ -9627,11 +9627,9 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
     assert!(!slice_card.contains("trap_add_u64"));
     assert!(!slice_card.contains("SRX_ABI_VERSION"));
     assert!(crypto_card.contains("@allow_secret"));
-    assert!(crypto_card.contains("never import Secret<T>/Bytes/ct_eq"));
     assert!(crypto_card.contains("ct_eq(a, b)"));
     assert!(crypto_card.contains("pub fn nonce() -> U64 ! {Entropy} { rand_u64() }"));
     assert!(crypto_card.contains("-> Bool ! {PqcSign}"));
-    assert!(slice_card.contains("arena_write_byte(&mut a, s, i, b)"));
     let reactor_card = srx_sn::guide::render_guide_card("reactor")?;
     assert!(reactor_card.contains("extern fn yield_io() -> Unit ! {Io}"));
     assert!(reactor_card.contains("unlock(g)"));
