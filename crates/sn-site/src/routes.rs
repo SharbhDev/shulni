@@ -1876,7 +1876,7 @@ fn render_home(
 <div class=\"eyebrow\">LIVE RECEIPTS</div>\
 <h2>Measured G0, G2, and G5</h2>\
 <p class=\"muted\">Host ARM64 <code>G0</code> Shulni lowered <code>p50 +0.00%</code> vs C11 <code>switch</code>. Check <code>p99 = 55.478 ms</code>.</p>\
-<p class=\"muted\">Run 26 <code>14B</code> <code>G2</code> default <code>pass@repair = 68.89%</code> (<code>62/90</code>). Local <code>7B</code> remesure stays open.</p>\
+<p class=\"muted\">Run 26 <code>14B</code> <code>G2</code> default <code>pass@repair = 68.89%</code> (<code>62/90</code>). Local <code>7B</code> remeasure stays open.</p>\
 <p class=\"muted\">RP2350 <code>G5</code> SRAM <code>36,904 / 262,144 B</code> with zero heap symbols. Pi Zero 2 W <code>G14</code> stays unmeasured.</p>\
 </div>\n\
 </section>\n\

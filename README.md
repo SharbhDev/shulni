@@ -92,7 +92,7 @@ gh attestation verify oci://ghcr.io/tantrh/shulni:latest --owner Tantrh
 | Gate | Receipt | Status |
 | :--- | :--- | :--- |
 | `G0` | Host ARM64 Shulni lowered `p50 +0.00%` vs C11 `switch`. Check `p99 = 55.478 ms`. | **PASS** |
-| `G2` | Run 26 `14B` default `pass@repair = 68.89%` (`62/90`). Local `7B` remesure stays open. | **MEASURED** |
+| `G2` | Run 26 `14B` default `pass@repair = 68.89%` (`62/90`). Local `7B` remeasure stays open. | **MEASURED** |
 | `G5` | RP2350 SRAM `36,904 / 262,144 B`. Zero heap symbols. | **PASS** |
 | `G14` | Physical Pi Zero 2 W (`512 MiB` RAM) probe. Host is absent. | **UNMEASURED** |
 
