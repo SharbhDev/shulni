@@ -378,7 +378,7 @@ pub fn has_control_or_invisible(s: &str) -> bool {
 }
 
 pub(crate) fn is_windows_reserved_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name);
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
     let lower = stem.to_ascii_lowercase();
     matches!(
         lower.as_str(),
@@ -386,6 +386,9 @@ pub(crate) fn is_windows_reserved_name(name: &str) -> bool {
             | "prn"
             | "aux"
             | "nul"
+            | "conin$"
+            | "conout$"
+            | "com0"
             | "com1"
             | "com2"
             | "com3"
@@ -395,6 +398,7 @@ pub(crate) fn is_windows_reserved_name(name: &str) -> bool {
             | "com7"
             | "com8"
             | "com9"
+            | "lpt0"
             | "lpt1"
             | "lpt2"
             | "lpt3"
@@ -1711,5 +1715,26 @@ mod tests {
             errs.iter()
                 .any(|e| e.contains("host") && e.contains("collides"))
         );
+    }
+
+    #[test]
+    fn windows_reserved_device_names_cover_conin_conout_zero_ports_and_trailing_spaces() {
+        for bad in [
+            "CONIN$",
+            "conin$.txt",
+            "CONOUT$",
+            "conout$.h",
+            "COM0",
+            "LPT0",
+            "con .txt",
+            "nul   .sn",
+        ] {
+            assert!(
+                is_windows_reserved_name(bad),
+                "expected reserved Windows device name: {bad:?}"
+            );
+        }
+        assert!(!is_windows_reserved_name("console"));
+        assert!(!is_windows_reserved_name("com10"));
     }
 }
