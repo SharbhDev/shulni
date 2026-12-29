@@ -76,8 +76,9 @@ jobs:
           echo "channel=${CHANNEL}" >> "${GITHUB_OUTPUT}"
           echo "Planned Shulni release: ${TAG} (prerelease=${PRERELEASE}, channel=${CHANNEL})"
 
-      - name: Validate docs, plan, agents, gates, and changelog
+      - name: Validate version, docs, plan, agents, gates, and changelog
         run: |
+          cargo xtask version check
           cargo xtask docs check
           cargo xtask plan check
           cargo xtask agents check
@@ -450,20 +451,27 @@ jobs:
   publish-registries:
     needs: [plan, assemble-and-release]
     environment: release
-    if: startsWith(github.ref, 'refs/tags/v') && inputs.draft != true
+    if: startsWith(github.ref, 'refs/tags/v') && inputs.draft != true && (github.event_name == 'push' || inputs.publish_registries == true)
     runs-on: ubuntu-22.04
+    outputs:
+      homebrew: ${{ steps.homebrew.outputs.published }}
+      scoop: ${{ steps.scoop.outputs.published }}
+      scoop_repo: ${{ steps.scoop.outputs.repository }}
     steps:
       - name: Download assembled release bundle
+        id: bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-bundle
           path: release-bundle
 
       - name: Update Homebrew tap
+        id: homebrew
+        if: inputs.skip_macos != true
         env:
           TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'Tantrh/homebrew-tap' }}
+          TAP_REPO: Tantrh/homebrew-tap
           TAG: ${{ needs.plan.outputs.tag }}
           PRERELEASE: ${{ needs.plan.outputs.prerelease }}
         shell: bash
@@ -499,12 +507,15 @@ jobs:
           git add Formula
           if git diff --cached --quiet; then
             echo "Homebrew formula unchanged."
-            exit 0
+          else
+            git commit -m "shulni ${TAG}"
+            git push origin HEAD
           fi
-          git commit -m "shulni ${TAG}"
-          git push origin HEAD
+          echo "published=true" >> "$GITHUB_OUTPUT"
 
       - name: Update Scoop bucket
+        id: scoop
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' && (github.event.repository.private == false || inputs.include_windows == true) }}
         env:
           SCOOP_DEPLOY_KEY: ${{ secrets.SCOOP_BUCKET_DEPLOY_KEY }}
           SCOOP_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
@@ -544,7 +555,90 @@ jobs:
           git add bucket
           if git diff --cached --quiet; then
             echo "Scoop manifest unchanged."
-            exit 0
+          else
+            git commit -m "shulni ${TAG}"
+            git push origin HEAD
           fi
-          git commit -m "shulni ${TAG}"
-          git push origin HEAD
+          echo "published=true" >> "$GITHUB_OUTPUT"
+          echo "repository=${SCOOP_REPO}" >> "$GITHUB_OUTPUT"
+
+  publish-oci:
+    needs: [plan, assemble-and-release]
+    if: startsWith(github.ref, 'refs/tags/v') && inputs.draft != true && github.event.repository.private == false
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/oci.yml
+    with:
+      tag: ${{ needs.plan.outputs.tag }}
+
+  smoke-github-release:
+    needs: [plan, assemble-and-release]
+    if: startsWith(github.ref, 'refs/tags/v') && inputs.draft != true
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install and run the published Linux archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="shulni-${TAG}-x86_64-unknown-linux-gnu.tar.gz"
+          mkdir smoke
+          cd smoke
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$archive" --pattern SHA256SUMS --pattern SHA256SUMS.sig
+          ssh-keygen -Y verify -f ../.srx/allowed_signers -I sarvex@shulni -n file -s SHA256SUMS.sig < SHA256SUMS
+          grep -F "  $archive" SHA256SUMS | sha256sum -c -
+          tar -xzf "$archive"
+          ./bin/srx-sn --help
+
+  smoke-homebrew:
+    needs: [plan, publish-registries]
+    if: ${{ !cancelled() && needs.publish-registries.outputs.homebrew == 'true' }}
+    runs-on: macos-latest
+    steps:
+      - name: Install and run the published Homebrew formula
+        env:
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          package=shulni
+          if [[ "$PRERELEASE" == "true" ]]; then package=shulni-alpha; fi
+          formula="tantrh/tap/$package"
+          brew tap Tantrh/homebrew-tap
+          brew install "$formula"
+          [[ "$(brew list --versions "$formula")" == "$package $VERSION" ]]
+          "$(brew --prefix "$formula")/bin/srx-sn" --help
+
+  smoke-scoop:
+    needs: [plan, publish-registries]
+    if: ${{ !cancelled() && needs.publish-registries.outputs.scoop == 'true' }}
+    runs-on: windows-latest
+    steps:
+      - name: Install and run the published Scoop manifest
+        env:
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          SCOOP_REPO: ${{ needs.publish-registries.outputs.scoop_repo }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $installer = Join-Path $env:RUNNER_TEMP 'install-scoop.ps1'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/ScoopInstaller/Install/e983215f03f87e63e341337fe106fb5fc9c35bd1/install.ps1' -OutFile $installer
+          & $installer -RunAsAdmin
+          $scoop = Join-Path $env:USERPROFILE 'scoop/shims/scoop.ps1'
+          $package = if ($env:PRERELEASE -eq 'true') { 'shulni-alpha' } else { 'shulni' }
+          & $scoop bucket add sharbh "https://github.com/$env:SCOOP_REPO"
+          & $scoop install "sharbh/$package"
+          $path = Join-Path $env:USERPROFILE "scoop/apps/$package/$env:VERSION/srx-sn.exe"
+          & $path --help

@@ -3,6 +3,11 @@ name: oci
 on:
   release:
     types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       tag:
@@ -16,6 +21,8 @@ permissions:
 jobs:
   publish-oci:
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
     permissions:
       contents: read
       packages: write
@@ -49,7 +56,7 @@ jobs:
           VERSION="${TAG#v}"
           VERSION="$(printf '%s' "${VERSION}" | sed -E 's/-r[0-9]+$//')"
           CHANNEL_TAG="latest"
-          if [[ "${TAG}" == *"-r"* || "${VERSION}" == *"-alpha."* ]]; then
+          if [[ "${TAG}" =~ -r[0-9]+$ || "${VERSION}" == *"-alpha."* ]]; then
             CHANNEL_TAG="alpha"
           elif [[ "${VERSION}" == *"-beta."* ]]; then
             CHANNEL_TAG="beta"
@@ -147,3 +154,25 @@ jobs:
           subject-name: ${{ steps.meta.outputs.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+
+  smoke-published:
+    needs: publish-oci
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: read
+    steps:
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Pull and run the published image
+        env:
+          TAG: ${{ needs.publish-oci.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/shulni"
+          docker pull "${image}:${TAG}"
+          docker run --pull never --rm "${image}:${TAG}" --help
