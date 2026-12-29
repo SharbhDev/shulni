@@ -297,6 +297,14 @@ fn find_bearer_prefix(haystack: &str) -> Option<(usize, usize)> {
         return None;
     }
     for i in 0..=bytes.len() - 7 {
+        if i > 0
+            && matches!(
+                bytes[i - 1],
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'
+            )
+        {
+            continue;
+        }
         if bytes[i..i + 6].eq_ignore_ascii_case(b"bearer") && matches!(bytes[i + 6], b' ' | b'\t') {
             let mut end = i + 7;
             while matches!(bytes.get(end), Some(b' ' | b'\t')) {
@@ -308,8 +316,16 @@ fn find_bearer_prefix(haystack: &str) -> Option<(usize, usize)> {
     None
 }
 
-fn match_forbidden_marker(rest: &str) -> Option<(&'static str, usize)> {
-    if starts_with_ignore_ascii_case(rest, "Bearer") {
+fn is_bearer_word_boundary(raw: &str, cursor: usize) -> bool {
+    cursor == 0
+        || !matches!(
+            raw.as_bytes()[cursor - 1],
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'
+        )
+}
+
+fn match_forbidden_marker(rest: &str, allow_bearer: bool) -> Option<(&'static str, usize)> {
+    if allow_bearer && starts_with_ignore_ascii_case(rest, "Bearer") {
         let after = &rest["Bearer".len()..];
         let ws_len = after
             .bytes()
@@ -333,7 +349,9 @@ fn redact_forbidden_marker_spans(input: &str) -> String {
     let mut cursor = 0usize;
     while cursor < input.len() {
         let rest = &input[cursor..];
-        if let Some((marker, marker_len)) = match_forbidden_marker(rest) {
+        if let Some((marker, marker_len)) =
+            match_forbidden_marker(rest, is_bearer_word_boundary(input, cursor))
+        {
             let after = &rest[marker_len..];
             let skip = if marker == "BEGIN PRIVATE KEY" {
                 if let Some(end_idx) = find_ignore_ascii_case(after, "END PRIVATE KEY") {
@@ -1638,6 +1656,14 @@ mod tests {
                 "unexpected scrubbed output for {sample:?}: {scrubbed:?}"
             );
         }
+        assert_eq!(
+            scrub_all_secret_markers("auth_bearer Bearer secret_jwt"),
+            "auth_bearer [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_all_secret_markers("tok_cli_bearer Bearer  multi_tok"),
+            "tok_cli_bearer [REDACTED:K-INV-12]"
+        );
 
         let r1 = j
             .record_step_redacted("emit", "k1", "tok=sk-live12345 ok", None)

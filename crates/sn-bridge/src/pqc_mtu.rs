@@ -623,28 +623,54 @@ fn match_bearer_prefix(rest: &str) -> Option<usize> {
     Some(prefix_len)
 }
 
-/// Returns `true` when `text` contains any unredacted `K-INV-12` canary prefix.
-pub fn contains_secret_canary(text: &str) -> bool {
-    let normalized = normalize_for_canary_scan(text);
+fn is_bearer_word_boundary(raw: &str, cursor: usize) -> bool {
+    cursor == 0
+        || !matches!(
+            raw.as_bytes()[cursor - 1],
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'
+        )
+}
+
+fn contains_secret_canary_plain(text: &str) -> bool {
     if SECRET_CANARY_PREFIXES
         .iter()
-        .any(|p| find_ignore_ascii_case(&normalized, p).is_some())
+        .filter(|p| **p != "Bearer ")
+        .any(|p| find_ignore_ascii_case(text, p).is_some())
     {
         return true;
     }
-    normalized
-        .char_indices()
-        .any(|(idx, _)| match_bearer_prefix(&normalized[idx..]).is_some())
+    text.char_indices().any(|(idx, _)| {
+        is_bearer_word_boundary(text, idx) && match_bearer_prefix(&text[idx..]).is_some()
+    })
 }
 
-/// Scrubs `K-INV-12` canary prefixes and PEM blocks from telemetry strings.
-pub fn scrub_telemetry_record(raw: &str) -> String {
-    let normalized = normalize_for_canary_scan(raw);
-    let mut out = String::with_capacity(normalized.len());
+/// Returns `true` when `text` contains any unredacted `K-INV-12` canary prefix.
+pub fn contains_secret_canary(text: &str) -> bool {
+    if contains_secret_canary_plain(text) {
+        return true;
+    }
+    let normalized = normalize_for_canary_scan(text);
+    contains_secret_canary_plain(&normalized)
+}
+
+fn push_plain(out: &mut String, chunk: &str, strip_plain: bool) {
+    if strip_plain {
+        out.push_str(&normalize_for_canary_scan(chunk));
+    } else {
+        out.push_str(chunk);
+    }
+}
+
+fn scrub_telemetry_pass(raw: &str, strip_plain: bool) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut plain_start = 0usize;
     let mut cursor = 0usize;
-    while cursor < normalized.len() {
-        let rest = &normalized[cursor..];
-        if let Some(bearer_prefix_len) = match_bearer_prefix(rest) {
+    while cursor < raw.len() {
+        let rest = &raw[cursor..];
+        if is_bearer_word_boundary(raw, cursor)
+            && let Some(bearer_prefix_len) = match_bearer_prefix(rest)
+        {
+            push_plain(&mut out, &raw[plain_start..cursor], strip_plain);
             let after_prefix = &rest[bearer_prefix_len..];
             let end_rel = after_prefix
                 .find(|c: char| {
@@ -657,16 +683,18 @@ pub fn scrub_telemetry_record(raw: &str) -> String {
                 .unwrap_or(after_prefix.len());
             out.push_str(TELEMETRY_REDACTED_TAG);
             cursor += bearer_prefix_len + end_rel;
+            plain_start = cursor;
             continue;
         }
         let mut matched: Option<&str> = None;
         for prefix in SECRET_CANARY_PREFIXES {
-            if starts_with_ignore_ascii_case(rest, prefix) {
+            if *prefix != "Bearer " && starts_with_ignore_ascii_case(rest, prefix) {
                 matched = Some(prefix);
                 break;
             }
         }
         if let Some(prefix) = matched {
+            push_plain(&mut out, &raw[plain_start..cursor], strip_plain);
             let after_prefix = &rest[prefix.len()..];
             let skip = if prefix == "-----BEGIN " {
                 if let Some(end_idx) = find_ignore_ascii_case(after_prefix, "-----END ") {
@@ -693,14 +721,21 @@ pub fn scrub_telemetry_record(raw: &str) -> String {
             };
             out.push_str(TELEMETRY_REDACTED_TAG);
             cursor += skip;
+            plain_start = cursor;
         } else if let Some(ch) = rest.chars().next() {
-            out.push(ch);
             cursor += ch.len_utf8();
         } else {
             break;
         }
     }
+    push_plain(&mut out, &raw[plain_start..], strip_plain);
     out
+}
+
+/// Scrubs `K-INV-12` canary prefixes and PEM blocks from telemetry strings.
+pub fn scrub_telemetry_record(raw: &str) -> String {
+    let first = scrub_telemetry_pass(raw, true);
+    scrub_telemetry_pass(&first, false)
 }
 
 #[cfg(test)]
@@ -1001,6 +1036,50 @@ mod pqc_mtu_hardening_tests {
             assert!(!scrubbed.contains('\x1b'));
             assert!(scrubbed.contains(TELEMETRY_REDACTED_TAG));
         }
+    }
+
+    #[test]
+    fn scrub_and_canary_block_csi_esc_clipping_and_bearer_word_boundary() {
+        for sample in [
+            "\x1b[AKIA1234567890ABCDEF",
+            "\u{009B}SRX-PQC-SK1:csi_canary",
+            "\x1bSRX-PQC-SK1:esc_canary",
+            "auth_bearer Bearer secret_jwt",
+        ] {
+            assert!(
+                contains_secret_canary(sample),
+                "expected canary match for {sample:?}"
+            );
+        }
+        for sample in [
+            "\x1b[AKIA1234567890ABCDEF",
+            "\u{009B}SRX-PQC-SK1:csi_canary",
+            "\x1bSRX-PQC-SK1:esc_canary",
+            "\x1b[Bearer tok_csi",
+            "\x1b[31mBearer tok_sgr",
+        ] {
+            assert_eq!(
+                scrub_telemetry_record(sample),
+                TELEMETRY_REDACTED_TAG,
+                "failed scrubbing {sample:?}"
+            );
+        }
+        assert_eq!(
+            scrub_telemetry_record("a\u{009B}SRX-PQC-SK1:tok1 ghp_\x1b[31mtok2"),
+            "a[REDACTED:K-INV-12] [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_telemetry_record("tok_cli_bearer Bearer  multi_cli_tok"),
+            "tok_cli_bearer [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_telemetry_record("auth_bearer Bearer secret_jwt"),
+            "auth_bearer [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_telemetry_record("hdr=Bearer tok_eq"),
+            "hdr=[REDACTED:K-INV-12]"
+        );
     }
 
     fn wrap_client_hello_with_exts(exts: &[u8]) -> Vec<u8> {

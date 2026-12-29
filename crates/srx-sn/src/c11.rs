@@ -4809,6 +4809,14 @@ fn find_bearer_prefix(haystack: &str) -> Option<(usize, usize)> {
         return None;
     }
     for i in 0..=bytes.len() - 7 {
+        if i > 0
+            && matches!(
+                bytes[i - 1],
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'
+            )
+        {
+            continue;
+        }
         if bytes[i..i + 6].eq_ignore_ascii_case(b"bearer") && matches!(bytes[i + 6], b' ' | b'\t') {
             let mut end = i + 7;
             while matches!(bytes.get(end), Some(b' ' | b'\t')) {
@@ -5478,6 +5486,18 @@ mod tests {
         );
         assert_eq!(
             redact_secret_spans("hdr=bearer \t tok_mixed"),
+            "hdr=[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            redact_secret_spans("auth_bearer Bearer secret_jwt"),
+            "auth_bearer [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            redact_secret_spans("tok_cli_bearer Bearer  multi_tok"),
+            "tok_cli_bearer [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            redact_secret_spans("hdr=Bearer tok_eq"),
             "hdr=[REDACTED:K-INV-12]"
         );
         assert!(scrub_source_map_for_diagnostics("Authorization: bearer\tsecret_tok").is_err());
