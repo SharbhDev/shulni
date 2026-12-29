@@ -123,8 +123,15 @@ pub fn sanitize_sarif_uri(raw: &str) -> String {
     let norm = cleaned.replace('\\', "/");
     let has_drive_prefix =
         norm.len() >= 2 && norm.as_bytes()[0].is_ascii_alphabetic() && norm.as_bytes()[1] == b':';
+    let is_file_scheme = norm.len() >= 5 && norm[..5].eq_ignore_ascii_case("file:");
+    let has_uri_scheme = norm.contains("://") || is_file_scheme;
+    let has_home_prefix = norm == "~" || norm.starts_with("~/");
     let has_traversal = norm.split('/').any(|seg| seg == "..");
-    let has_host_prefix = norm.starts_with('/') || has_drive_prefix || has_traversal;
+    let has_host_prefix = norm.starts_with('/')
+        || has_drive_prefix
+        || has_uri_scheme
+        || has_home_prefix
+        || has_traversal;
     let candidate = if has_host_prefix {
         let mut anchored: Option<&str> = None;
         for anchor in ["/stdlib/", "/crates/", "/examples/", "/bench/", "/design/"] {
@@ -139,7 +146,19 @@ pub fn sanitize_sarif_uri(raw: &str) -> String {
         match anchored {
             Some(rel) => rel.to_owned(),
             None => {
-                let tail = if has_drive_prefix { &norm[2..] } else { &norm };
+                let tail = if let Some((_, after_scheme)) = norm.split_once("://") {
+                    after_scheme
+                        .split_once('/')
+                        .map_or("", |(_, path_part)| path_part)
+                } else if is_file_scheme {
+                    &norm[5..]
+                } else if has_drive_prefix {
+                    &norm[2..]
+                } else if has_home_prefix {
+                    norm.strip_prefix("~/").unwrap_or("")
+                } else {
+                    &norm
+                };
                 tail.rsplit('/')
                     .find(|seg| !seg.is_empty() && *seg != "." && *seg != "..")
                     .unwrap_or("module.sn")
@@ -147,11 +166,10 @@ pub fn sanitize_sarif_uri(raw: &str) -> String {
             }
         }
     } else {
-        let mut rest = norm.as_str();
-        while let Some(stripped) = rest.strip_prefix("./") {
-            rest = stripped;
-        }
-        rest.to_owned()
+        norm.split('/')
+            .filter(|seg| !seg.is_empty() && *seg != ".")
+            .collect::<Vec<_>>()
+            .join("/")
     };
     let trimmed = candidate.trim();
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
@@ -523,6 +541,23 @@ mod tests {
             sanitize_sarif_uri("SRX-PQC-\x1b[31mSK1:canary"),
             "[REDACTED:K-INV-12]"
         );
+        assert_eq!(
+            sanitize_sarif_uri("file:///Users/alice/secret/demo.sn"),
+            "demo.sn"
+        );
+        assert_eq!(
+            sanitize_sarif_uri("file:///Users/alice/work/crates/demo/src/lib.sn"),
+            "crates/demo/src/lib.sn"
+        );
+        assert_eq!(sanitize_sarif_uri("file:secret.sn"), "secret.sn");
+        assert_eq!(
+            sanitize_sarif_uri("https://user@internal.corp/repo/app.sn"),
+            "app.sn"
+        );
+        assert_eq!(sanitize_sarif_uri("https://internal.corp"), "module.sn");
+        assert_eq!(sanitize_sarif_uri("~/secret/demo.sn"), "demo.sn");
+        assert_eq!(sanitize_sarif_uri("~"), "module.sn");
+        assert_eq!(sanitize_sarif_uri("./src/./lib.sn"), "src/lib.sn");
     }
 
     #[test]

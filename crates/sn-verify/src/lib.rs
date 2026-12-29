@@ -338,12 +338,14 @@ pub struct FnVerifyReport {
 impl FnVerifyReport {
     /// Emits a single `K-INV-12`-scrubbed JSONL line.
     pub fn to_jsonl(&self) -> String {
+        let safe_handle = sanitize_diagnostic_text(&self.handle);
+        let safe_name = sanitize_diagnostic_text(&self.name);
         let safe_cex = sanitize_diagnostic_text(&self.cex);
         if self.lane == VerifyLane::V2 {
             format!(
                 "{{\"h\":\"{}\",\"fn\":\"{}\",\"lane\":\"v2\",\"solver_rlimit\":{},\"no_trap\":{},\"verdict\":\"{}\",\"proved\":{},\"refuted\":{},\"unknown\":{},\"vacuous\":{},\"verify_ms\":{},\"cache_hit\":{},\"cex\":\"{}\"}}",
-                json_escape(&self.handle),
-                json_escape(&self.name),
+                json_escape(&safe_handle),
+                json_escape(&safe_name),
                 self.solver_rlimit,
                 self.is_no_trap,
                 self.verdict.as_str(),
@@ -358,8 +360,8 @@ impl FnVerifyReport {
         } else {
             format!(
                 "{{\"h\":\"{}\",\"fn\":\"{}\",\"no_trap\":{},\"verdict\":\"{}\",\"proved\":{},\"refuted\":{},\"unknown\":{},\"vacuous\":{},\"verify_ms\":{},\"cache_hit\":{},\"cex\":\"{}\"}}",
-                json_escape(&self.handle),
-                json_escape(&self.name),
+                json_escape(&safe_handle),
+                json_escape(&safe_name),
                 self.is_no_trap,
                 self.verdict.as_str(),
                 self.proved,
@@ -701,8 +703,14 @@ pub(crate) fn json_escape(input: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
+            c if (c as u32) < 0x20 || c == '\u{007F}' || ('\u{0080}'..='\u{009F}').contains(&c) => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c if crate::scrub::is_disallowed_invisible(c) => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    let _ = write!(out, "\\u{unit:04x}");
+                }
             }
             c => out.push(c),
         }
@@ -755,6 +763,35 @@ mod lib_hardening_tests {
         let escaped = json_escape("a\0b\x08c\x1b[31md");
         assert_eq!(escaped, "a\\u0000b\\u0008c\\u001b[31md");
         assert!(escaped.chars().all(|c| (c as u32) >= 0x20));
+        assert_eq!(
+            json_escape("x\u{007F}\u{009B}\u{202E}\u{E0100}y"),
+            "x\\u007f\\u009b\\u202e\\udb40\\udd00y"
+        );
+    }
+
+    #[test]
+    fn fn_verify_report_to_jsonl_sanitizes_handle_and_name() {
+        let rep = FnVerifyReport {
+            handle: "@fn:0\x1b[31m\u{202E}".to_owned(),
+            name: "leak_SRX-PQC-SK1:canary_fn".to_owned(),
+            lane: VerifyLane::V1,
+            solver_rlimit: 0,
+            is_no_trap: false,
+            verdict: VerifyVerdict::Proved,
+            proved: 1,
+            refuted: 0,
+            unknown: 0,
+            vacuous: false,
+            verify_ms: 0,
+            cache_hit: false,
+            cex: String::new(),
+            obligations: Vec::new(),
+        };
+        let line = rep.to_jsonl();
+        assert!(!line.contains('\x1b'));
+        assert!(!line.contains('\u{202E}'));
+        assert!(!line.contains("canary_fn"));
+        assert!(line.contains("[REDACTED:K-INV-12]"));
     }
 
     #[test]
