@@ -90,8 +90,7 @@ fn sanitize_terminal_text(raw: &str) -> String {
         scan_end -= 1;
     }
     let mut truncated = raw.len() > scan_end;
-    let cleaned = sn_lsp::scrub::strip_terminal_escapes(&raw[..scan_end]);
-    let scrubbed = sn_lsp::scrub::scrub_secret_text(&cleaned);
+    let scrubbed = sn_lsp::scrub::scrub_and_strip_terminal_escapes(&raw[..scan_end]);
     let mut out = if scrubbed.len() > MAX_STDERR_SANITIZE_BYTES {
         truncated = true;
         let mut end = MAX_STDERR_SANITIZE_BYTES;
@@ -376,6 +375,17 @@ mod tests {
             clean,
             "[REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12]"
         );
+        for sample in [
+            "\u{009B}SRX-PQC-SK1:csi_canary",
+            "\x1b[AKIA1234567890ABCDEF",
+            "\x1bSRX-PQC-SK1:esc_canary",
+        ] {
+            assert_eq!(
+                sanitize_terminal_text(sample),
+                "[REDACTED:K-INV-12]",
+                "expected redaction for {sample:?}"
+            );
+        }
     }
 
     #[test]

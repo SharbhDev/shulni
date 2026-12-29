@@ -4877,8 +4877,7 @@ fn is_valid_worker_rename_ident(name: &str) -> bool {
 }
 
 fn sanitize_worker_text(raw: &str) -> String {
-    let cleaned = crate::scrub::strip_terminal_escapes(raw);
-    crate::scrub::scrub_secret_text(&cleaned)
+    crate::scrub::scrub_and_strip_terminal_escapes(raw)
 }
 
 fn sanitize_error_token(raw: &str) -> String {
