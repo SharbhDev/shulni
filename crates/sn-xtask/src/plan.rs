@@ -136,7 +136,47 @@ pub fn validate_model(model: &PlanModel) -> Result<(), String> {
             deps.push(dep.as_str());
         }
     }
-    detect_cycles(&adj)
+    detect_cycles(&adj)?;
+    for epic in &model.epics {
+        validate_epic_status(epic, &model.tasks)?;
+    }
+    Ok(())
+}
+
+fn validate_epic_status(epic: &PlanItem, tasks: &[PlanItem]) -> Result<(), String> {
+    let tasks: Vec<_> = tasks
+        .iter()
+        .filter(|task| task.epic == epic.key)
+        .map(|task| task.status.as_str())
+        .collect();
+    if tasks.is_empty() {
+        return Ok(());
+    }
+    let consistent = if tasks.iter().all(|&status| status == "cancelled") {
+        epic.status == "cancelled"
+    } else if tasks
+        .iter()
+        .all(|&status| matches!(status, "done" | "cancelled"))
+    {
+        epic.status == "done"
+    } else if tasks
+        .iter()
+        .any(|&status| matches!(status, "done" | "in_progress" | "in_review" | "blocked"))
+    {
+        matches!(
+            epic.status.as_str(),
+            "in_progress" | "in_review" | "blocked"
+        )
+    } else {
+        matches!(epic.status.as_str(), "backlog" | "todo")
+    };
+    if !consistent {
+        return Err(format!(
+            "Epic '{}' status '{}' contradicts its task states.",
+            epic.key, epic.status
+        ));
+    }
+    Ok(())
 }
 
 pub fn detect_cycles(adj: &BTreeMap<&str, Vec<&str>>) -> Result<(), String> {
@@ -589,6 +629,39 @@ status = \"in_progress\"
 priority = \"P0\"
 ```
 ";
+
+    #[test]
+    fn rejects_epic_status_that_contradicts_its_tasks() -> Result<(), String> {
+        let epic = |status| {
+            parse_item(
+                "./epics/ep1.md",
+                &SAMPLE_EPIC.replace("in_progress", status),
+                "epic",
+            )
+        };
+        let task = |key, status| {
+            parse_item(
+                "./tasks/task.md",
+                &format!(
+                    "{META_MARKER}\n```toml\nkind = \"task\"\nkey = \"{key}\"\n\
+                     title = \"Task\"\nstatus = \"{status}\"\npriority = \"P0\"\nepic = \"EP-1\"\n```"
+                ),
+                "task",
+            )
+        };
+        let model = |epic_status, second_task| -> Result<_, String> {
+            Ok(PlanModel {
+                epics: vec![epic(epic_status)?],
+                tasks: vec![task("T-1", "done")?, task("T-2", second_task)?],
+            })
+        };
+        assert!(validate_model(&model("todo", "in_progress")?).is_err());
+        assert!(validate_model(&model("done", "in_progress")?).is_err());
+        assert!(validate_model(&model("in_progress", "in_progress")?).is_ok());
+        assert!(validate_model(&model("in_progress", "done")?).is_err());
+        assert!(validate_model(&model("done", "cancelled")?).is_ok());
+        Ok(())
+    }
 
     #[test]
     fn reports_only_nonpassing_gate_claims_from_done_tasks() -> Result<(), String> {

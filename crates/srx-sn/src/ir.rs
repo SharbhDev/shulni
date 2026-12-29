@@ -596,6 +596,8 @@ pub struct ModuleIr {
     pub extern_effects: BTreeMap<String, EffectSet>,
     pub dep_edges: Vec<(String, String)>,
     pub scc_summaries: Vec<SccSummary>,
+    /// Number of function visits in the Tarjan traversal.
+    pub scc_function_visits: usize,
     pub ir_cache_hits: usize,
     pub ir_cache_misses: usize,
     pub extern_attrs_hash: String,
@@ -2625,7 +2627,7 @@ pub fn lower_and_check_with_config(
     }
 
     // SN-IR-02: Tarjan SCC check rejecting recursion across effectful functions (G11).
-    let sccs_idx = tarjan_sccs_idx(&functions);
+    let (sccs_idx, scc_function_visits) = tarjan_sccs_idx(&functions);
     let mut fn_idx_map: HashMap<&str, usize> = HashMap::with_capacity(module.functions.len());
     for (idx, f) in module.functions.iter().enumerate() {
         fn_idx_map.insert(f.name.as_str(), idx);
@@ -3018,6 +3020,7 @@ pub fn lower_and_check_with_config(
         extern_effects,
         dep_edges,
         scc_summaries,
+        scc_function_visits,
         ir_cache_hits: 0,
         ir_cache_misses: usize::from(config.enable_ir_cache),
         extern_attrs_hash,
@@ -9208,7 +9211,7 @@ fn check_no_trap_module(
     total_sites
 }
 
-fn tarjan_sccs_idx(functions: &[FnIr]) -> Vec<Vec<usize>> {
+fn tarjan_sccs_idx(functions: &[FnIr]) -> (Vec<Vec<usize>>, usize) {
     struct State<'a> {
         functions: &'a [FnIr],
         adj: Vec<Vec<usize>>,
@@ -9291,7 +9294,7 @@ fn tarjan_sccs_idx(functions: &[FnIr]) -> Vec<Vec<usize>> {
             st.strongconnect(v);
         }
     }
-    st.sccs
+    (st.sccs, st.index)
 }
 
 #[cfg(test)]
