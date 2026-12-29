@@ -292,35 +292,6 @@ impl MeshData {
         self.push_quad(bl0, bl1, tl1, tl0);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn push_cyl_x(&mut self, cx: f32, cy: f32, cz: f32, r: f32, hw: f32, segs: usize) {
-        let rc = self.push_vert([cx + hw, cy, cz], [1.0, 0.0, 0.0], [0.5, 0.5]);
-        let lc = self.push_vert([cx - hw, cy, cz], [-1.0, 0.0, 0.0], [0.5, 0.5]);
-        for i in 0..segs {
-            let a0 = (i as f32) * TAU / (segs as f32);
-            let a1 = ((i + 1) as f32) * TAU / (segs as f32);
-            let (s0, c0) = a0.sin_cos();
-            let (s1, c1) = a1.sin_cos();
-            let n0 = [0.0, c0, s0];
-            let n1 = [0.0, c1, s1];
-            let l0 = [cx - hw, cy + r * c0, cz + r * s0];
-            let r0 = [cx + hw, cy + r * c0, cz + r * s0];
-            let r1 = [cx + hw, cy + r * c1, cz + r * s1];
-            let l1 = [cx - hw, cy + r * c1, cz + r * s1];
-            let i0 = self.push_vert(l0, n0, [0.0, (i as f32) / (segs as f32)]);
-            let i1 = self.push_vert(l1, n1, [0.0, ((i + 1) as f32) / (segs as f32)]);
-            let i2 = self.push_vert(r1, n1, [1.0, ((i + 1) as f32) / (segs as f32)]);
-            let i3 = self.push_vert(r0, n0, [1.0, (i as f32) / (segs as f32)]);
-            self.indices.extend_from_slice(&[i0, i1, i2, i0, i2, i3]);
-            let cr0 = self.push_vert(r0, [1.0, 0.0, 0.0], [0.5 + 0.5 * c0, 0.5 + 0.5 * s0]);
-            let cr1 = self.push_vert(r1, [1.0, 0.0, 0.0], [0.5 + 0.5 * c1, 0.5 + 0.5 * s1]);
-            self.indices.extend_from_slice(&[rc, cr0, cr1]);
-            let cl0 = self.push_vert(l0, [-1.0, 0.0, 0.0], [0.5 + 0.5 * c0, 0.5 + 0.5 * s0]);
-            let cl1 = self.push_vert(l1, [-1.0, 0.0, 0.0], [0.5 + 0.5 * c1, 0.5 + 0.5 * s1]);
-            self.indices.extend_from_slice(&[lc, cl1, cl0]);
-        }
-    }
-
     pub fn encode_upload(&self, out: &mut Vec<u8>) {
         let vc = (self.verts.len() / 8).min(usize::from(u16::MAX));
         let mut valid_indices: Vec<u16> = Vec::with_capacity(self.indices.len());
@@ -574,15 +545,10 @@ fn build_drift_car() -> MeshData {
     for sx in [-0.52_f32, 0.52_f32] {
         m.push_wedge_z(sx, 0.46, 0.74, -1.20, -0.42, 0.07, 0.05, 0.72);
     }
-    // Wide flared wheel arches + cylindrical low-profile wheels & recessed hubs.
+    // Wide flared wheel arches housing animated spinning tires in `drift.rs`.
     for sx in [-0.78_f32, 0.78_f32] {
         m.push_bevel_box(sx, 0.31, 0.98, 0.18, 0.16, 0.43, 0.05);
         m.push_bevel_box(sx, 0.33, -0.96, 0.20, 0.18, 0.45, 0.05);
-    }
-    for sx in [-0.86_f32, 0.86_f32] {
-        for sz in [-0.96_f32, 0.98_f32] {
-            m.push_cyl_x(sx, 0.22, sz, 0.24, 0.13, 14);
-        }
     }
     // Rear diffuser vertical strakes + twin exhaust cans + GT wing.
     m.push_bevel_box(0.0, 0.16, -1.58, 0.70, 0.09, 0.12, 0.02);
