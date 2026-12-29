@@ -13,7 +13,12 @@ const DECOUPLED_CRATES: &[&str] = &[
     "crates/sn-sys",
     "crates/sn-bridge",
 ];
-const OPTIONAL_ORACLE_CRATES: &[&str] = &["crates/sn-lsp", "crates/sn-verify", "crates/sn-island"];
+const OPTIONAL_ORACLE_CRATES: &[&str] = &[
+    "crates/sn-lsp",
+    "crates/sn-verify",
+    "crates/sn-island",
+    "fuzz",
+];
 
 fn strip_hash_comment(line: &str) -> &str {
     let mut in_single = false;
@@ -378,6 +383,7 @@ steps:
         fs::create_dir_all(&wf).map_err(|e| e.to_string())?;
         fs::create_dir_all(dir.join("crates/sn-site")).map_err(|e| e.to_string())?;
         fs::create_dir_all(dir.join("crates/sn-lsp")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(dir.join("fuzz")).map_err(|e| e.to_string())?;
         fs::write(wf.join("ci.yml"), "env:\n  SRX_SN_BACKEND: sn\n").map_err(|e| e.to_string())?;
         fs::write(dir.join("crates/sn-site/Cargo.toml"), "[dependencies]\n")
             .map_err(|e| e.to_string())?;
@@ -386,9 +392,14 @@ steps:
             "[dependencies]\nsrx-sn = { path = \"../srx-sn\", optional = true }\n",
         )
         .map_err(|e| e.to_string())?;
+        fs::write(
+            dir.join("fuzz/Cargo.toml"),
+            "[dependencies]\nsrx-sn = { path = \"../crates/srx-sn\", optional = true }\n",
+        )
+        .map_err(|e| e.to_string())?;
 
         let msg = check_oracle_soak(&dir)?;
-        assert!(msg.contains("1 workflow(s), 2 crate manifest(s)"), "{msg}");
+        assert!(msg.contains("1 workflow(s), 3 crate manifest(s)"), "{msg}");
 
         #[cfg(unix)]
         {

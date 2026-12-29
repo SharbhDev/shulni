@@ -83,6 +83,7 @@ jobs:
       - name: Run sn-island tests
         run: |
           cargo test --manifest-path crates/sn-island/Cargo.toml
+          cargo test --manifest-path crates/sn-island/Cargo.toml --no-default-features
           cargo test --manifest-path crates/sn-island-sys/Cargo.toml
 
       - name: Build sn-arcade WASM and boot.js
@@ -97,7 +98,7 @@ jobs:
           mkdir -p target/island
           cargo build --manifest-path crates/sn-island-sys/Cargo.toml --target wasm32-unknown-unknown --release
           cp crates/sn-island-sys/target/wasm32-unknown-unknown/release/sn_island_sys.wasm target/island/sn_island.wasm
-          cargo run --release --manifest-path crates/sn-island/Cargo.toml --bin sn-island-boot -- --out target/island/boot.js
+          cargo run --release --manifest-path crates/sn-island/Cargo.toml --no-default-features --bin sn-island-boot -- --out target/island/boot.js
 
       - name: Build sn-flagship WASM and boot.js
         run: |

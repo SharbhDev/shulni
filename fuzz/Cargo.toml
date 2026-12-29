@@ -11,16 +11,21 @@ description = "Out-of-workspace cargo-fuzz harnesses for srx-sn, sn-lsp, sn-reg,
 [package.metadata]
 cargo-fuzz = true
 
+[features]
+default = ["rust-compiler-oracle"]
+rust-compiler-oracle = ["dep:srx-sn"]
+
 [dependencies]
 libfuzzer-sys = "0.4"
-srx-sn = { path = "../crates/srx-sn", version = "0.0.1" }
-sn-lsp = { path = "../crates/sn-lsp", version = "0.0.1" }
+srx-sn = { path = "../crates/srx-sn", version = "0.0.1", optional = true }
+sn-lsp = { path = "../crates/sn-lsp", version = "0.0.1", default-features = false }
 sn-reg = { path = "../crates/sn-reg", version = "0.0.1" }
 sn-bridge = { path = "../crates/sn-bridge", version = "0.0.1" }
 
 [[bin]]
 name = "lexer"
 path = "fuzz_targets/lexer.rs"
+required-features = ["rust-compiler-oracle"]
 test = false
 doc = false
 bench = false
@@ -28,6 +33,7 @@ bench = false
 [[bin]]
 name = "parser"
 path = "fuzz_targets/parser.rs"
+required-features = ["rust-compiler-oracle"]
 test = false
 doc = false
 bench = false
@@ -35,6 +41,7 @@ bench = false
 [[bin]]
 name = "ir_check"
 path = "fuzz_targets/ir_check.rs"
+required-features = ["rust-compiler-oracle"]
 test = false
 doc = false
 bench = false
@@ -42,6 +49,7 @@ bench = false
 [[bin]]
 name = "cas_patch"
 path = "fuzz_targets/cas_patch.rs"
+required-features = ["rust-compiler-oracle"]
 test = false
 doc = false
 bench = false
@@ -49,6 +57,7 @@ bench = false
 [[bin]]
 name = "c11_emit"
 path = "fuzz_targets/c11_emit.rs"
+required-features = ["rust-compiler-oracle"]
 test = false
 doc = false
 bench = false
@@ -56,6 +65,7 @@ bench = false
 [[bin]]
 name = "wasm_emit"
 path = "fuzz_targets/wasm_emit.rs"
+required-features = ["rust-compiler-oracle"]
 test = false
 doc = false
 bench = false
