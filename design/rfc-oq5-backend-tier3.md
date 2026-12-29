@@ -30,7 +30,7 @@ Committed `macos-aarch64` receipts in [rfc-ftlc-lessons.md](./rfc-ftlc-lessons.m
 | `sn_base_slice` | `clang_c11_o0` | `83.763` | `301.371` | `385.154` | `1.28x` |
 | `sn_base_lease` | `clang_c11_o0` | `74.085` | `298.310` | `373.267` | `1.25x` |
 
-Furthermore, `-O2` already beats `-O0` on total time in those same `macos-aarch64` receipts. For example, `sn_base_lease` drops from `373.267 ms` (`-O0`) to `111.350 ms` (`-O2`, `3.35x`). `sn_base_slice` drops to `122.696 ms` (`3.14x`). `fixture_10k` `clang_c23_o2` drops to `293.071 ms` (`1.77x`). A decomposed `--iters 20` `macos-aarch64` receipt landed in [rfc-oq5-backend-tier3-bench.md](./rfc-oq5-backend-tier3-bench.md) (`T_emit_c11 = 525.220 ms`, `T_cc_o0 = 154.157 ms`, `T_link_t1 = 37.167 ms`, `T_exec_first = 16.127 ms`, `T_exec_warm = 2.281 ms`, `headroom_ratio = 0.9219`, `informational`). Governing Checkpoint 0 still requires the `Linux aarch64` run.
+Furthermore, `-O2` already beats `-O0` on total time in those same `macos-aarch64` receipts. For example, `sn_base_lease` drops from `373.267 ms` (`-O0`) to `111.350 ms` (`-O2`, `3.35x`). `sn_base_slice` drops to `122.696 ms` (`3.14x`). `fixture_10k` `clang_c23_o2` drops to `293.071 ms` (`1.77x`). A post-`NewlineCursor` `--iters 20` `macos-aarch64` receipt landed in [rfc-oq5-backend-tier3-bench.md](./rfc-oq5-backend-tier3-bench.md) (`T_emit_c11 = 76.541 ms`, `T_cc_o0 = 226.991 ms`, `T_link_t1 = 65.217 ms`, `T_exec_first = 17.185 ms`, `T_exec_warm = 4.569 ms`, `headroom_ratio = 0.7446`, `informational`). Governing Checkpoint 0 still requires the `Linux aarch64` run.
 
 Three permanent Shulni constraints also block a closed-world native emitter:
 

@@ -1,0 +1,71 @@
+name: OQ-5 Phase 0 Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      iters:
+        description: 'Measured iterations per lane'
+        required: true
+        default: '20'
+        type: string
+      warmup:
+        description: 'Warmup iterations per lane'
+        required: true
+        default: '2'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  oq5-linux-aarch64:
+    name: OQ-5 Phase 0 (linux-aarch64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Install clang if missing
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang
+          fi
+          clang --version
+          uname -a
+
+      - name: Run decomposed OQ-5 Phase 0 benchmark
+        shell: bash
+        env:
+          ITERS: ${{ inputs.iters }}
+          WARMUP: ${{ inputs.warmup }}
+        run: |
+          set -euo pipefail
+          case "${ITERS}" in
+            ''|*[!0-9]*|0) echo "Invalid iters: ${ITERS}" >&2; exit 2 ;;
+          esac
+          case "${WARMUP}" in
+            ''|*[!0-9]*) echo "Invalid warmup: ${WARMUP}" >&2; exit 2 ;;
+          esac
+          cargo build -p srx-sn --release
+          cargo run --manifest-path crates/sn-xtask/Cargo.toml -- \
+            bench c11-devloop --measure-link \
+            --iters "${ITERS}" --warmup "${WARMUP}" \
+            --loc 10000 --seed 42 \
+            --srx-sn target/release/srx-sn \
+            --json-out oq5-phase0-linux-aarch64.json
+
+      - name: Upload linux-aarch64 Phase 0 JSON receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: oq5-phase0-linux-aarch64
+          path: oq5-phase0-linux-aarch64.json
+          retention-days: 14
+          if-no-files-found: warn

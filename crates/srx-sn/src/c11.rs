@@ -833,7 +833,7 @@ pub fn emit_c11_with_options(
         }
     }
 
-    let mut proto_and_impls = String::new();
+    let mut proto_and_impls = String::with_capacity(module.functions.len().saturating_mul(256));
     let mut emitted_extern = false;
     if !module.externs.is_empty()
         || module
@@ -886,8 +886,9 @@ pub fn emit_c11_with_options(
 
     let mut used_helpers = UsedHelpers::default();
     let mut fn_spans: Vec<FnSpan<'_>> = Vec::with_capacity(module.functions.len());
+    let mut proto_cursor = NewlineCursor::default();
     for f in &module.functions {
-        let c_start_line = u32::try_from(proto_and_impls.lines().count())
+        let c_start_line = u32::try_from(proto_cursor.line_count(&proto_and_impls))
             .unwrap_or(0)
             .saturating_add(1);
         if options.emit_line_directives {
@@ -917,9 +918,11 @@ pub fn emit_c11_with_options(
             &mut c_typedefs,
             &mut emitted_types,
             &mut proto_and_impls,
+            &mut proto_cursor,
             &mut errs,
         );
-        let c_end_line = u32::try_from(proto_and_impls.lines().count()).unwrap_or(c_start_line);
+        let c_end_line =
+            u32::try_from(proto_cursor.line_count(&proto_and_impls)).unwrap_or(c_start_line);
         fn_spans.push(FnSpan {
             func: f,
             c_symbol: format!("sn_{}", f.name),
@@ -941,7 +944,7 @@ pub fn emit_c11_with_options(
     c_src.push_str(&c_typedefs);
     c_src.push_str(&proto_and_impls);
 
-    let mut map = String::new();
+    let mut map = String::with_capacity(module.functions.len().saturating_mul(256));
     let _ = writeln!(map, "schema_version: 2");
     let _ = writeln!(map, "target: \"c11\"");
     let _ = writeln!(
@@ -1679,6 +1682,33 @@ fn emit_fn_proto(f: &FnIr, mod_ctx: &ModuleCtx<'_>, out: &mut String) {
     let _ = write!(out, ")");
 }
 
+/// Incremental line counter avoiding `O(N^2)` full-buffer rescans during C11 emission.
+#[derive(Default)]
+struct NewlineCursor {
+    scanned_bytes: usize,
+    newlines: usize,
+}
+
+impl NewlineCursor {
+    fn line_count(&mut self, buf: &str) -> usize {
+        if buf.len() < self.scanned_bytes {
+            self.scanned_bytes = 0;
+            self.newlines = 0;
+        }
+        let bytes = buf.as_bytes();
+        self.newlines += bytes[self.scanned_bytes..]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count();
+        self.scanned_bytes = bytes.len();
+        if !buf.is_empty() && !buf.ends_with('\n') {
+            self.newlines + 1
+        } else {
+            self.newlines
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_fn_impl(
     f: &FnIr,
@@ -1692,6 +1722,7 @@ fn emit_fn_impl(
     body_typedefs: &mut String,
     emitted_types: &mut BTreeSet<String>,
     out: &mut String,
+    out_cursor: &mut NewlineCursor,
     errs: &mut Vec<Diagnostic>,
 ) -> (Vec<ContractCSpan>, Vec<TrapSiteEntry>) {
     let mut yield_slots: BTreeMap<(usize, usize, String), (String, IrTy)> = BTreeMap::new();
@@ -1901,7 +1932,7 @@ fn emit_fn_impl(
     }
     errs.extend(ctx.errors);
 
-    let ctx_base_line = u32::try_from(out.lines().count()).unwrap_or(0);
+    let ctx_base_line = u32::try_from(out_cursor.line_count(out)).unwrap_or(0);
     let contract_c_spans: Vec<(usize, usize, u32, u32)> = ctx
         .contract_c_spans
         .into_iter()
@@ -5695,5 +5726,29 @@ pub fn run(x: U32) -> U32 ! {} {\n\
         };
         assert!(format_trap_report(&secret_entry).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn newline_cursor_matches_str_lines_count() {
+        let mut cursor = NewlineCursor::default();
+        let mut buf = String::new();
+        assert_eq!(cursor.line_count(&buf), buf.lines().count());
+
+        buf.push_str("int a;");
+        assert_eq!(cursor.line_count(&buf), buf.lines().count());
+
+        buf.push('\n');
+        assert_eq!(cursor.line_count(&buf), buf.lines().count());
+
+        buf.push_str("int b;\n\nint c;");
+        assert_eq!(cursor.line_count(&buf), buf.lines().count());
+
+        buf.push_str("\r\nint d;\n");
+        assert_eq!(cursor.line_count(&buf), buf.lines().count());
+
+        // Reset to shorter buffer.
+        buf.clear();
+        buf.push_str("x\ny");
+        assert_eq!(cursor.line_count(&buf), buf.lines().count());
     }
 }
