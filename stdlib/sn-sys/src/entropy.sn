@@ -61,7 +61,7 @@ pub fn entropy_is_ready(e: &EntropyHealth) -> Bool ! {} {
 @no_trap
 pub fn entropy_feed_raw_sample(e: &mut EntropyHealth, sample: U8) -> Result<U32, CryptoError> ! {} requires !e.faulted else Err(CryptoError::EntropyFault) {
     if e.rct_has_last && e.rct_last == sample {
-        e.rct_run_len += 1
+        e.rct_run_len = wrap_add(e.rct_run_len, 1)
     } else {
         e.rct_has_last = true
         e.rct_last = sample
@@ -77,9 +77,9 @@ pub fn entropy_feed_raw_sample(e: &mut EntropyHealth, sample: U8) -> Result<U32,
         e.apt_window_count = 1
         e.apt_matches = 1
     } else {
-        e.apt_window_count += 1
+        e.apt_window_count = wrap_add(e.apt_window_count, 1)
         if sample == e.apt_ref {
-            e.apt_matches += 1
+            e.apt_matches = wrap_add(e.apt_matches, 1)
         }
     }
     if e.apt_matches >= e.apt_cutoff {

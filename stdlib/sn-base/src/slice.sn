@@ -78,7 +78,7 @@ pub fn arena_write_byte(a: &mut FrameArena256, s: ArenaSlice, idx: U32, val: U8)
     if idx >= s.len {
         return Err(SliceError::OutOfBounds)
     }
-    let pos = s.offset + idx
+    let pos: U32 = wrap_add(s.offset, idx)
     if pos >= end {
         return Err(SliceError::OutOfBounds)
     }
@@ -91,7 +91,7 @@ pub fn arena_read_byte(a: &FrameArena256, s: ArenaSlice, idx: U32) -> Result<U8,
     if idx >= s.len {
         return Err(SliceError::OutOfBounds)
     }
-    let pos = s.offset + idx
+    let pos: U32 = wrap_add(s.offset, idx)
     if pos >= end {
         return Err(SliceError::OutOfBounds)
     }

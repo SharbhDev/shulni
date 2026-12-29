@@ -51,13 +51,13 @@ fn recovery_write_ts(r: &mut GpuRecoveryState, slot: U32, now_ms: U64) -> U32 ! 
 
 @no_trap
 pub fn recovery_record_reset(r: &mut GpuRecoveryState, now_ms: U64, has_display: Bool, has_tty: Bool, sw_ok: Bool) -> RecoveryOutcome ! {} {
-    r.wal_flushes += 1
+    r.wal_flushes = wrap_add(r.wal_flushes, 1)
     let in_window: U32 = 1
     for i in 0..3 {
         if i < r.count {
             let ts = r.timestamps_ms[i]
             if now_ms >= ts && now_ms - ts <= GPU_RESET_WINDOW_MS {
-                in_window += 1
+                in_window = wrap_add(in_window, 1)
             }
         }
     }

@@ -415,7 +415,7 @@ pub fn sn_cli_run(cmd: U32, arg0: U64, arg1: U64) -> U32 ! {Io} {
             host_emit_status(1, 2)
             return 2
         }
-        let len: U32 = arg0
+        let len: U32 = arg0 & 4294967295
         let res = sn_cli_arena_checksum(len, arg1)
         let ok: Bool = match res {
             Ok(_v) => true,
@@ -444,7 +444,7 @@ pub fn sn_cli_run(cmd: U32, arg0: U64, arg1: U64) -> U32 ! {Io} {
             host_emit_status(2, 2)
             return 2
         }
-        let wire_id: U32 = arg0
+        let wire_id: U32 = arg0 & 4294967295
         let is_mcu: Bool = arg1 != 0
         let rc = sn_cli_pqc_check(wire_id, is_mcu)
         host_emit_kv(4, arg0)
@@ -457,7 +457,7 @@ pub fn sn_cli_run(cmd: U32, arg0: U64, arg1: U64) -> U32 ! {Io} {
             host_emit_status(3, 2)
             return 2
         }
-        let rounds: U32 = arg0
+        let rounds: U32 = arg0 & 4294967295
         let res = sn_cli_ring_bench(rounds, arg1)
         let ok: Bool = match res {
             Ok(_v) => true,

@@ -4,7 +4,7 @@
 //! WebAssembly (no `WasmGC`), deterministic trap parity with `Backend Tier 1` ISO C11 (`G10`).
 
 use crate::backend_common::{
-    is_float_ty, is_signed_int_ty, reject_symlink_dir, scan_fn_for_crypto_token,
+    is_float_ty, is_int_ty, is_signed_int_ty, reject_symlink_dir, scan_fn_for_crypto_token,
     scan_name_for_crypto_token, shift_bit_width, unify_expr_tys, validate_artifact_stem,
     write_regular_atomic,
 };
@@ -144,9 +144,27 @@ struct ModuleCtx<'a> {
     rodata_offsets: BTreeMap<Vec<u8>, u32>,
     data_bytes: Vec<u8>,
     contract_mode: ContractMode,
+    /// Function index of the first checked-arithmetic helper.
+    int_arith_base: u32,
+    /// Checked-arithmetic helpers in index order: `(op, width, i32_abi)`. An `i32_abi` helper takes and returns `i32` values.
+    int_arith_helpers: Vec<(BinOp, IrTy, bool)>,
 }
 
 impl<'a> ModuleCtx<'a> {
+    /// Function index of the checked-arithmetic helper for `(op, w, i32_abi)`; registers it on first use.
+    fn int_arith_helper(&mut self, op: BinOp, w: &IrTy, i32_abi: bool) -> u32 {
+        let pos = self
+            .int_arith_helpers
+            .iter()
+            .position(|(o, t, n)| *o == op && t == w && *n == i32_abi)
+            .unwrap_or_else(|| {
+                self.int_arith_helpers.push((op, w.clone(), i32_abi));
+                self.int_arith_helpers.len() - 1
+            });
+        self.int_arith_base
+            .saturating_add(u32::try_from(pos).unwrap_or(0))
+    }
+
     fn is_composite(&self, ty: &IrTy) -> bool {
         match ty {
             IrTy::Str | IrTy::Bytes | IrTy::Option(_) | IrTy::Result(_, _) | IrTy::Array(_, _) => {
@@ -388,6 +406,8 @@ pub fn emit_wasm_with_export_prefix(
         rodata_offsets: BTreeMap::new(),
         data_bytes: Vec::new(),
         contract_mode: options.contract_mode,
+        int_arith_base: 0,
+        int_arith_helpers: Vec::new(),
     };
 
     // Assign function index space: imports first, then defined functions.
@@ -512,6 +532,11 @@ pub fn emit_wasm_with_export_prefix(
         }
     }
 
+    // Checked-arithmetic helpers follow every defined function in the index space.
+    ctx.int_arith_base =
+        u32::try_from(imports.len() + module.functions.len() + usize::from(options.emit_eval_v1))
+            .unwrap_or(0);
+
     // Lower every defined function body.
     let mut code_bodies: Vec<Vec<u8>> =
         Vec::with_capacity(module.functions.len() + usize::from(options.emit_eval_v1));
@@ -553,6 +578,18 @@ pub fn emit_wasm_with_export_prefix(
     } else {
         None
     };
+
+    // Append the checked-arithmetic helpers that the lowered bodies call.
+    let helper_list = std::mem::take(&mut ctx.int_arith_helpers);
+    for (op, w, i32_abi) in &helper_list {
+        let vt = if *i32_abi { ValType::I32 } else { ValType::I64 };
+        let sig = FuncSig {
+            params: vec![vt, vt],
+            results: vec![vt],
+        };
+        def_type_indices.push(intern_sig(&sig));
+        code_bodies.push(synthesize_int_arith_body(*op, w, *i32_abi));
+    }
 
     if !errs.is_empty() {
         return Err(errs);
@@ -1026,6 +1063,125 @@ pub fn validate_wasm_allowlist(bytes: &[u8]) -> Result<WasmAllowlistSummary, Was
 ///
 /// Uses only MVP opcodes supported by both `wasmtime` and `srx-wasm`'s pure-Rust interpreter.
 /// Expects globals: `1` = `__heap_cursor` (`mut i32`), `2` = `__realloc_total` (`mut i32`).
+/// Wasm opcode for integer `+`, `-`, or `*` on `i64` operands.
+fn int_arith_opcode(op: BinOp) -> u8 {
+    match op {
+        BinOp::Add => 0x7C,
+        BinOp::Sub => 0x7D,
+        _ => 0x7E,
+    }
+}
+
+/// Body of the checked-arithmetic helper `(a, b) -> r` for `(op, w)` (`BinOpTrap`). The values
+/// are `i64`, or `i32` when `i32_abi` (only for `w` of at most 32 bits).
+/// The helper executes `unreachable` when the exact result is outside `w`.
+fn synthesize_int_arith_body(op: BinOp, w: &IrTy, i32_abi: bool) -> Vec<u8> {
+    const GET_A: [u8; 2] = [0x20, 0];
+    const GET_B: [u8; 2] = [0x20, 1];
+    const GET_R: [u8; 2] = [0x20, 2];
+    const TRAP_IF: [u8; 4] = [0x04, 0x40, 0x00, 0x0B];
+    let signed = is_signed_int_ty(w);
+    let bits = shift_bit_width(w);
+    let (lo, hi) = crate::backend_common::int_ty_bounds(w).unwrap_or((0, u64::MAX.into()));
+    let mut b = Vec::with_capacity(48);
+    // 1 local declaration group: 1 x i64 local (index 2 = r).
+    write_uleb128(&mut b, 1);
+    write_uleb128(&mut b, 1);
+    b.push(ValType::I64.byte());
+    let ext: &[u8] = match (i32_abi, signed) {
+        (false, _) => &[],
+        (true, true) => &[0xAC],  // i64.extend_i32_s
+        (true, false) => &[0xAD], // i64.extend_i32_u
+    };
+    b.extend_from_slice(&GET_A);
+    b.extend_from_slice(ext);
+    b.extend_from_slice(&GET_B);
+    b.extend_from_slice(ext);
+    b.push(int_arith_opcode(op));
+    b.extend_from_slice(&[0x21, 2]); // local.set r
+    let push_i64 = |out: &mut Vec<u8>, v: i64| {
+        out.push(0x42);
+        write_sleb128_i64(out, v);
+    };
+    if bits < 64 {
+        // The exact result fits in 64 bits; compare it against the bounds of `w`.
+        b.extend_from_slice(&GET_R);
+        if signed {
+            push_i64(&mut b, i64::try_from(lo).unwrap_or(i64::MIN));
+            b.push(0x53); // i64.lt_s
+            b.extend_from_slice(&GET_R);
+            push_i64(&mut b, i64::try_from(hi).unwrap_or(i64::MAX));
+            b.push(0x55); // i64.gt_s
+            b.push(0x72); // i32.or
+        } else {
+            push_i64(&mut b, i64::try_from(hi).unwrap_or(i64::MAX));
+            b.push(0x56); // i64.gt_u
+        }
+        b.extend_from_slice(&TRAP_IF);
+    } else {
+        match (op, signed) {
+            (BinOp::Add, true) => {
+                // ((a ^ r) & (b ^ r)) < 0
+                b.extend_from_slice(&GET_A);
+                b.extend_from_slice(&GET_R);
+                b.push(0x85);
+                b.extend_from_slice(&GET_B);
+                b.extend_from_slice(&GET_R);
+                b.push(0x85);
+                b.push(0x83);
+                push_i64(&mut b, 0);
+                b.push(0x53);
+                b.extend_from_slice(&TRAP_IF);
+            }
+            (BinOp::Sub, true) => {
+                // ((a ^ b) & (a ^ r)) < 0
+                b.extend_from_slice(&GET_A);
+                b.extend_from_slice(&GET_B);
+                b.push(0x85);
+                b.extend_from_slice(&GET_A);
+                b.extend_from_slice(&GET_R);
+                b.push(0x85);
+                b.push(0x83);
+                push_i64(&mut b, 0);
+                b.push(0x53);
+                b.extend_from_slice(&TRAP_IF);
+            }
+            (BinOp::Add, false) => {
+                b.extend_from_slice(&GET_R);
+                b.extend_from_slice(&GET_A);
+                b.push(0x54); // i64.lt_u
+                b.extend_from_slice(&TRAP_IF);
+            }
+            (BinOp::Sub, false) => {
+                b.extend_from_slice(&GET_A);
+                b.extend_from_slice(&GET_B);
+                b.push(0x54); // i64.lt_u
+                b.extend_from_slice(&TRAP_IF);
+            }
+            _ => {
+                // a != 0 && r / a != b. For signed `-1 * MIN` the division itself traps.
+                b.extend_from_slice(&GET_A);
+                b.push(0x50); // i64.eqz
+                b.push(0x45); // i32.eqz
+                b.extend_from_slice(&[0x04, 0x40]); // if
+                b.extend_from_slice(&GET_R);
+                b.extend_from_slice(&GET_A);
+                b.push(if signed { 0x7F } else { 0x80 }); // i64.div_s / div_u
+                b.extend_from_slice(&GET_B);
+                b.push(0x52); // i64.ne
+                b.extend_from_slice(&TRAP_IF);
+                b.push(0x0B); // end
+            }
+        }
+    }
+    b.extend_from_slice(&GET_R);
+    if i32_abi {
+        b.push(0xA7); // i32.wrap_i64
+    }
+    b.push(0x0B); // end
+    b
+}
+
 fn synthesize_cabi_realloc_body(max_realloc_bytes: u32, max_mem_bytes: u32) -> Vec<u8> {
     let mut b = Vec::with_capacity(192);
     // 1 local declaration group: 7 x i32 locals (indices 4..=10).
@@ -1371,6 +1527,15 @@ struct FnEmitter<'a, 'b> {
     mod_ctx: &'a mut ModuleCtx<'b>,
     file_path: &'b str,
     fn_name: &'b str,
+    /// Integer arithmetic sites that the IR range prover shows cannot overflow.
+    proven: &'b BTreeSet<crate::ir::SpanKey>,
+    /// The current compound assignment statement is a proven site.
+    stmt_proven: bool,
+    /// Position of an `i32.wrap_i64` that narrows an in-range `i64` arithmetic result.
+    /// A widening that directly follows it removes it instead of emitting an extend.
+    narrow_pos: Option<usize>,
+    /// `(start, end, value)` of the last `i64.const`, for narrowing an operand to `i32`.
+    const_pos: Option<(usize, usize, i64)>,
     ret_ty: IrTy,
     sret_local: Option<u32>,
     sp_local: Option<u32>,
@@ -1489,8 +1654,10 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
     }
 
     fn emit_i64_const(&mut self, v: i64) {
+        let start = self.code.len();
         self.code.push(0x42);
         write_sleb128_i64(&mut self.code, v);
+        self.const_pos = Some((start, self.code.len(), v));
     }
 
     fn emit_f32_const(&mut self, v: f32) {
@@ -1860,6 +2027,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         let from_signed = is_signed_int_ty(from);
         match (from_vt, to_vt) {
             (ValType::I32, ValType::I64) => {
+                if self.take_narrow() {
+                    return;
+                }
                 if from_signed {
                     self.code.push(0xAC); // i64.extend_i32_s
                 } else {
@@ -1937,9 +2107,24 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         }
     }
 
+    /// Removes a directly preceding in-range `i32.wrap_i64` (see `narrow_pos`).
+    /// Returns `true` when the `i64` value is back on the stack.
+    fn take_narrow(&mut self) -> bool {
+        let pos = self.narrow_pos.take();
+        if pos.is_some() && pos == self.code.len().checked_sub(1) && self.code.last() == Some(&0xA7)
+        {
+            self.code.pop();
+            return true;
+        }
+        false
+    }
+
     fn emit_widen_to_i64(&mut self, ty: &IrTy) {
         match self.mod_ctx.val_type(ty) {
             Some(ValType::I32) => {
+                if self.take_narrow() {
+                    return;
+                }
                 if is_signed_int_ty(ty) {
                     self.code.push(0xAC); // i64.extend_i32_s
                 } else {
@@ -2232,6 +2417,18 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     f.ret_ty.clone()
                 } else if let Some((en, _)) = self.mod_ctx.tagged_variants.get(callee.as_str()) {
                     IrTy::Named(en.name.clone())
+                } else if let Some(b) = crate::backend_common::int_builtin(callee) {
+                    match (&b, args.as_slice()) {
+                        (crate::backend_common::IntBuiltin::Wrap(_), [l, r]) => {
+                            crate::backend_common::arith_int_ty(
+                                &self.infer_expr_ty(l),
+                                crate::backend_common::is_int_literal_expr(l),
+                                &self.infer_expr_ty(r),
+                                crate::backend_common::is_int_literal_expr(r),
+                            )
+                        }
+                        _ => crate::backend_common::int_builtin_ret_ty(&b, &[]),
+                    }
                 } else {
                     IrTy::U64
                 }
@@ -2300,6 +2497,16 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                         } else {
                             IrTy::F32
                         }
+                    } else if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                        && is_int_ty(&lt)
+                        && is_int_ty(&rt)
+                    {
+                        crate::backend_common::arith_int_ty(
+                            &lt,
+                            crate::backend_common::is_int_literal_expr(lhs),
+                            &rt,
+                            crate::backend_common::is_int_literal_expr(rhs),
+                        )
                     } else if is_signed_int_ty(&lt) || is_signed_int_ty(&rt) {
                         IrTy::I64
                     } else {
@@ -2312,7 +2519,10 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 UnOp::Not => IrTy::Bool,
                 UnOp::Neg => {
                     let inner = self.infer_expr_ty(expr);
-                    if is_float_ty(&inner) {
+                    if is_float_ty(&inner)
+                        || (is_signed_int_ty(&inner)
+                            && !crate::backend_common::is_int_literal_expr(expr))
+                    {
                         inner
                     } else {
                         IrTy::I64
@@ -2397,6 +2607,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         need_value: bool,
         expected_ty: Option<&IrTy>,
     ) -> Option<IrTy> {
+        let saved_proven = self.stmt_proven;
         let len = stmts.len();
         let mut last_ty = None;
         for (idx, st) in stmts.iter().enumerate() {
@@ -2441,8 +2652,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     fields,
                     op,
                     value,
-                    ..
+                    span: stmt_span,
                 } => {
+                    self.stmt_proven = self.proven.contains(&crate::ir::span_key(*stmt_span));
                     let Some(binding) = self.lookup(name) else {
                         let _ = self.lower_expr(value);
                         continue;
@@ -2590,8 +2802,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     index,
                     op,
                     value,
-                    ..
+                    span: stmt_span,
                 } => {
+                    self.stmt_proven = self.proven.contains(&crate::ir::span_key(*stmt_span));
                     let (base_name, field_path) = if fields.is_empty() {
                         if let Some((b, f)) = name.split_once('.') {
                             (b, f.split('.').map(str::to_owned).collect::<Vec<_>>())
@@ -2836,6 +3049,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 }
             }
         }
+        self.stmt_proven = saved_proven;
         last_ty
     }
 
@@ -2853,6 +3067,12 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
     }
 
     fn emit_unsigned_i32_assign_op(&mut self, op: AssignOp, target_ty: &IrTy, value: &Expr) {
+        if matches!(op, AssignOp::Add | AssignOp::Sub | AssignOp::Mul) {
+            let vty = self.lower_expr(value);
+            let rty = self.emit_assign_binop(op, target_ty, &vty);
+            self.emit_coerce(&rty, target_ty);
+            return;
+        }
         let opc = match op {
             AssignOp::Add => 0x6A,    // i32.add
             AssignOp::Sub => 0x6B,    // i32.sub
@@ -2959,6 +3179,48 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         }
     }
 
+    /// Removes a directly preceding `i64.const` and returns its value (see `const_pos`).
+    fn take_i64_const(&mut self) -> Option<i64> {
+        match self.const_pos.take() {
+            Some((start, end, v)) if end == self.code.len() => {
+                self.code.truncate(start);
+                Some(v)
+            }
+            _ => None,
+        }
+    }
+
+    /// Narrows the operand on top of the stack, of type `ty`, to the `i32` value of `w`.
+    /// The operand value lies inside `w` (a typed operand of an `i32` type, or a literal
+    /// that the type checker accepted for `w`).
+    fn narrow_operand_i32(&mut self, ty: &IrTy) {
+        if self.mod_ctx.val_type(ty) == Some(ValType::I32) {
+            return;
+        }
+        if let Some(v) = self.take_i64_const() {
+            // Truncation keeps the low 32 bits, which is the `i32` value of `v` inside `w`.
+            #[allow(clippy::cast_possible_truncation)]
+            self.emit_i32_const(v as i32);
+        } else {
+            self.code.push(0xA7); // i32.wrap_i64
+        }
+    }
+
+    /// Integer `+`, `-`, or `*` at the width of `w` on two `i32` operands (`BinOpTrap`).
+    /// A `proven` site emits the plain `i32` operation; other sites call the shared helper.
+    fn emit_int_arith_i32(&mut self, op: BinOp, w: &IrTy, proven: bool) {
+        if proven {
+            self.code.push(match op {
+                BinOp::Add => 0x6A,
+                BinOp::Sub => 0x6B,
+                _ => 0x6C,
+            });
+        } else {
+            let idx = self.mod_ctx.int_arith_helper(op, w, true);
+            self.emit_call(idx);
+        }
+    }
+
     fn emit_assign_binop(&mut self, op: AssignOp, lhs_ty: &IrTy, rhs_ty: &IrTy) -> IrTy {
         let bin = match op {
             AssignOp::Add => BinOp::Add,
@@ -2973,7 +3235,128 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             AssignOp::Shr => BinOp::Shr,
             AssignOp::Assign => return rhs_ty.clone(),
         };
+        if matches!(bin, BinOp::Add | BinOp::Sub | BinOp::Mul)
+            && is_int_ty(lhs_ty)
+            && is_int_ty(rhs_ty)
+        {
+            let proven = self.stmt_proven;
+            if self.mod_ctx.val_type(lhs_ty) == Some(ValType::I32)
+                && (self.mod_ctx.val_type(rhs_ty) == Some(ValType::I32)
+                    || self
+                        .const_pos
+                        .is_some_and(|(_, end, _)| end == self.code.len()))
+            {
+                self.narrow_operand_i32(rhs_ty);
+                self.emit_int_arith_i32(bin, lhs_ty, proven);
+                return lhs_ty.clone();
+            }
+            let r64 = self.alloc_temp(ValType::I64);
+            self.emit_widen_to_i64(rhs_ty);
+            self.emit_local_set(r64);
+            self.emit_widen_to_i64(lhs_ty);
+            self.emit_local_get(r64);
+            self.free_temp(ValType::I64, r64);
+            let proven = self.stmt_proven;
+            return self.emit_int_arith_i64(bin, lhs_ty, false, proven);
+        }
         self.emit_binop_values(bin, lhs_ty, rhs_ty)
+    }
+
+    fn emit_trap_if(&mut self) {
+        self.code.push(0x04); // if void
+        self.code.push(0x40);
+        self.code.push(0x00); // unreachable
+        self.code.push(0x0B); // end
+    }
+
+    /// Integer `+`, `-`, or `*` at the width of `w` (`BinOpTrap`, or `BinOpWrap` when `wrap`).
+    /// Both operands are `i64` values on the stack (lhs below rhs). The result is an `i64`
+    /// value; the return type is `I64` for a signed `w` and `U64` for an unsigned `w`.
+    /// A trapping form executes `unreachable` when the exact result is outside `w`. A
+    /// `proven` site (no overflow per the IR range prover) emits the plain operation.
+    fn emit_int_arith_i64(&mut self, op: BinOp, w: &IrTy, wrap: bool, proven: bool) -> IrTy {
+        let signed = is_signed_int_ty(w);
+        let bits = shift_bit_width(w);
+        let out_ty = if signed { IrTy::I64 } else { IrTy::U64 };
+        if proven && !wrap {
+            // The IR range prover shows the exact result fits `w`: no check, no wrap.
+            self.code.push(int_arith_opcode(op));
+            return out_ty;
+        }
+        if wrap {
+            self.code.push(int_arith_opcode(op));
+            if bits < 64 {
+                if signed {
+                    let sh = i64::from(64 - bits);
+                    self.emit_i64_const(sh);
+                    self.code.push(0x86); // i64.shl
+                    self.emit_i64_const(sh);
+                    self.code.push(0x87); // i64.shr_s
+                } else {
+                    let hi = crate::backend_common::int_ty_bounds(w)
+                        .map_or(i64::MAX, |b| i64::try_from(b.1).unwrap_or(i64::MAX));
+                    self.emit_i64_const(hi);
+                    self.code.push(0x83); // i64.and
+                }
+            }
+            return out_ty;
+        }
+        // One shared checked helper per (op, width) keeps each site to one call.
+        let idx = self.mod_ctx.int_arith_helper(op, w, false);
+        self.emit_call(idx);
+        out_ty
+    }
+
+    /// Lowers `lhs op rhs` for integer `+`, `-`, or `*` and returns a value of the
+    /// arithmetic type (`specs/sn.md`, Integer Semantics).
+    fn lower_int_arith(
+        &mut self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        wrap: bool,
+        proven: bool,
+    ) -> IrTy {
+        let lit_l = crate::backend_common::is_int_literal_expr(lhs);
+        let lit_r = crate::backend_common::is_int_literal_expr(rhs);
+        if !wrap {
+            let lt_inf = self.infer_expr_ty(lhs);
+            let rt_inf = self.infer_expr_ty(rhs);
+            let w = crate::backend_common::arith_int_ty(&lt_inf, lit_l, &rt_inf, lit_r);
+            let is_i32 = |t: &IrTy| self.mod_ctx.val_type(t) == Some(ValType::I32);
+            if is_i32(&w) && (lit_l || is_i32(&lt_inf)) && (lit_r || is_i32(&rt_inf)) {
+                // Every operand value lies inside `w`: compute in `i32` without widening.
+                let lt = self.lower_expr(lhs);
+                self.narrow_operand_i32(&lt);
+                let rt = self.lower_expr(rhs);
+                self.narrow_operand_i32(&rt);
+                self.emit_int_arith_i32(op, &w, proven);
+                return w;
+            }
+        }
+        let lt = self.lower_expr(lhs);
+        self.emit_widen_to_i64(&lt);
+        let rt = self.lower_expr(rhs);
+        self.emit_widen_to_i64(&rt);
+        let w = crate::backend_common::arith_int_ty(
+            &lt,
+            crate::backend_common::is_int_literal_expr(lhs),
+            &rt,
+            crate::backend_common::is_int_literal_expr(rhs),
+        );
+        let out = self.emit_int_arith_i64(op, &w, wrap, proven);
+        if self.mod_ctx.val_type(&w) == Some(ValType::I32) {
+            // The value is already inside `w`, so a plain wrap narrows it without a mask.
+            self.code.push(0xA7); // i32.wrap_i64
+            self.narrow_pos = Some(self.code.len() - 1);
+        } else {
+            self.emit_coerce(&out, &w);
+        }
+        w
+    }
+
+    fn is_int_arith(&self, lhs: &Expr, rhs: &Expr) -> bool {
+        is_int_ty(&self.infer_expr_ty(lhs)) && is_int_ty(&self.infer_expr_ty(rhs))
     }
 
     fn emit_binop_values(&mut self, op: BinOp, lhs_ty: &IrTy, rhs_ty: &IrTy) -> IrTy {
@@ -3397,7 +3780,13 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 self.emit_i64_const(0);
                 IrTy::U64
             }
-            Expr::Bin { op, lhs, rhs, .. } => match op {
+            Expr::Bin {
+                op, lhs, rhs, span, ..
+            } => match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul if self.is_int_arith(lhs, rhs) => {
+                    let proven = self.proven.contains(&crate::ir::span_key(*span));
+                    self.lower_int_arith(*op, lhs, rhs, false, proven)
+                }
                 BinOp::And => {
                     let lty = self.lower_expr(lhs);
                     self.emit_coerce(&lty, &IrTy::Bool);
@@ -3580,6 +3969,23 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     } else if matches!(ty, IrTy::F32) {
                         self.code.push(0x8C); // f32.neg
                         IrTy::F32
+                    } else if is_signed_int_ty(&ty)
+                        && !crate::backend_common::is_int_literal_expr(expr)
+                    {
+                        // Trap on `-MIN` at the declared width (SubUnderflow, as C11 sn_tneg_s).
+                        let lo = crate::backend_common::int_ty_bounds(&ty).map_or(0, |b| b.0);
+                        let tmp = self.alloc_temp(ValType::I64);
+                        self.emit_widen_to_i64(&ty);
+                        self.emit_local_tee(tmp);
+                        self.emit_i64_const(i64::try_from(lo).unwrap_or(i64::MIN));
+                        self.code.push(0x51); // i64.eq
+                        self.emit_trap_if();
+                        self.emit_i64_const(0);
+                        self.emit_local_get(tmp);
+                        self.free_temp(ValType::I64, tmp);
+                        self.code.push(0x7D); // i64.sub
+                        self.emit_coerce(&IrTy::I64, &ty);
+                        ty
                     } else {
                         let tmp = self.alloc_temp(ValType::I64);
                         self.emit_widen_to_i64(&ty);
@@ -4337,6 +4743,105 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         }
     }
 
+    /// Lowers `wrap_*`, `as_*_wrap`, `try_*`, `as_f32`, and `as_f64` (`specs/sn.md`, Integer Semantics).
+    fn lower_int_builtin(&mut self, b: &crate::backend_common::IntBuiltin, args: &[Expr]) -> IrTy {
+        use crate::backend_common::IntBuiltin;
+        match (b, args) {
+            (IntBuiltin::Wrap(op), [l, r]) => self.lower_int_arith(*op, l, r, true, false),
+            (IntBuiltin::AsFloat(t), [x]) => {
+                let xt = self.lower_expr(x);
+                self.emit_coerce(&xt, t);
+                t.clone()
+            }
+            (IntBuiltin::AsWrap(t), [x]) => {
+                let xt = self.lower_expr(x);
+                self.emit_widen_to_i64(&xt);
+                let bits = shift_bit_width(t);
+                if bits < 64 {
+                    if is_signed_int_ty(t) {
+                        let sh = i64::from(64 - bits);
+                        self.emit_i64_const(sh);
+                        self.code.push(0x86); // i64.shl
+                        self.emit_i64_const(sh);
+                        self.code.push(0x87); // i64.shr_s
+                    } else {
+                        let hi = crate::backend_common::int_ty_bounds(t).map_or(0, |b| b.1);
+                        self.emit_i64_const(i64::try_from(hi).unwrap_or(i64::MAX));
+                        self.code.push(0x83); // i64.and
+                    }
+                }
+                let from = if is_signed_int_ty(t) {
+                    IrTy::I64
+                } else {
+                    IrTy::U64
+                };
+                self.emit_coerce(&from, t);
+                t.clone()
+            }
+            (IntBuiltin::Try(t), [x]) => {
+                let xt = self.lower_expr(x);
+                self.emit_widen_to_i64(&xt);
+                let x64 = self.alloc_temp(ValType::I64);
+                self.emit_local_set(x64);
+                let opt_ty = IrTy::Option(Box::new(t.clone()));
+                let (sz, _) = self.mod_ctx.layout_of(&opt_ty);
+                let addr = self.alloc_stack_addr(&opt_ty);
+                self.emit_memzero(addr, sz);
+                let (lo, hi) = crate::backend_common::int_ty_bounds(t).unwrap_or((0, 0));
+                if is_signed_int_ty(&xt) {
+                    let mut terms = 0;
+                    if lo > i128::from(i64::MIN) {
+                        self.emit_local_get(x64);
+                        self.emit_i64_const(i64::try_from(lo).unwrap_or(i64::MIN));
+                        self.code.push(0x59); // i64.ge_s
+                        terms += 1;
+                    }
+                    if hi < i128::from(i64::MAX) {
+                        self.emit_local_get(x64);
+                        self.emit_i64_const(i64::try_from(hi).unwrap_or(i64::MAX));
+                        self.code.push(0x57); // i64.le_s
+                        terms += 1;
+                    }
+                    match terms {
+                        0 => self.emit_i32_const(1),
+                        2 => self.code.push(0x71), // i32.and
+                        _ => {}
+                    }
+                } else if hi < i128::from(u64::MAX) {
+                    self.emit_local_get(x64);
+                    self.emit_i64_const(u64::try_from(hi).unwrap_or(0) as i64);
+                    self.code.push(0x58); // i64.le_u
+                } else {
+                    self.emit_i32_const(1);
+                }
+                self.code.push(0x04); // if void
+                self.code.push(0x40);
+                self.emit_local_get(addr);
+                self.emit_i32_const(1);
+                self.emit_store(&IrTy::Bool, 0);
+                let (_, al) = self.mod_ctx.layout_of(t);
+                let voff = u32::try_from(align_up(1, al)).unwrap_or(1);
+                self.emit_local_get(addr);
+                self.emit_local_get(x64);
+                let from = if is_signed_int_ty(&xt) {
+                    IrTy::I64
+                } else {
+                    IrTy::U64
+                };
+                self.emit_coerce(&from, t);
+                self.emit_store(t, voff);
+                self.code.push(0x0B); // end
+                self.free_temp(ValType::I64, x64);
+                self.emit_local_get(addr);
+                opt_ty
+            }
+            _ => {
+                self.emit_i64_const(0);
+                IrTy::U64
+            }
+        }
+    }
+
     fn lower_call(&mut self, callee: &str, args: &[Expr], expected_ty: Option<&IrTy>) -> IrTy {
         if (callee == "handle_new" || callee == "Handle::new") && args.len() == 2 {
             let it = self.lower_expr(&args[0]);
@@ -4356,6 +4861,13 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 Some(IrTy::Handle(inner)) => IrTy::Handle(inner.clone()),
                 _ => IrTy::Handle(Box::new(IrTy::U64)),
             };
+        }
+        if !self.mod_ctx.functions.contains_key(callee)
+            && !self.mod_ctx.externs.contains_key(callee)
+            && let Some(b) = crate::backend_common::int_builtin(callee)
+            && args.len() == b.arity()
+        {
+            return self.lower_int_builtin(&b, args);
         }
         if callee == "ct_eq" && args.len() == 2 {
             let t0 = self.lower_expr(&args[0]);
@@ -4660,6 +5172,10 @@ fn lower_function<'a>(
         mod_ctx,
         file_path,
         fn_name: &f.name,
+        proven: &f.proven_arith,
+        stmt_proven: false,
+        narrow_pos: None,
+        const_pos: None,
         ret_ty: f.ret_ty.clone(),
         sret_local,
         sp_local: None,

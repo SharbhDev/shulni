@@ -124,7 +124,7 @@ pub fn lex_is_ident_cont(b: U8) -> Bool ! {} {
 
 @no_trap
 pub fn lex_poly131_step(acc: U64, byte: U8) -> U64 ! {} {
-    acc * 131 + byte
+    wrap_add(wrap_mul(acc, 131), byte)
 }
 
 @no_trap
@@ -327,5 +327,5 @@ fn lex_punct_one(b0: U8) -> LexStepPod ! {} {
 
 @no_trap
 pub fn lex_stream_mix(acc: U64, kind: U32, len: U32, tok_poly: U64) -> U64 ! {} {
-    (acc * 131 + kind * 17 + len + tok_poly) % 2305843009213693951
+    wrap_add(wrap_add(wrap_add(wrap_mul(acc, 131), wrap_mul(kind, 17)), len), tok_poly) % 2305843009213693951
 }

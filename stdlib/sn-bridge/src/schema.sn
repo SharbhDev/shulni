@@ -182,12 +182,12 @@ pub fn align_up_u32(val: U32, align: U32) -> Result<U32, SchemaError> ! {} requi
     if align != 2 && align != 4 && align != 8 {
         return Err(SchemaError::InvalidAlign)
     }
-    let rem = val & align - 1
+    let rem: U32 = val & wrap_sub(align, 1)
     if rem == 0 {
         return Ok(val)
     }
-    let pad = align - rem
-    Ok(val + pad)
+    let pad: U32 = wrap_sub(align, rem)
+    Ok(wrap_add(val, pad))
 }
 
 @no_trap
@@ -200,7 +200,7 @@ pub fn layout_push_field(b: &mut LayoutBuilder, ty: PodTy) -> Result<U32, Schema
     let al = pod_ty_align(ty)
     let sz = pod_ty_size(ty)
     let field_off = align_up_u32(b.offset, al)?
-    if field_off > MAX_LAYOUT_BYTES - sz {
+    if sz > MAX_LAYOUT_BYTES || field_off > MAX_LAYOUT_BYTES - sz {
         return Err(SchemaError::Overflow)
     }
     b.offset = field_off + sz

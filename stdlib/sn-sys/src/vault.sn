@@ -109,7 +109,7 @@ pub fn vault_keygen_handle(v: &mut McuVault8, suite: CryptoSuite, task_id: U32) 
     }
     let idx = handle.index()
     let _w = vault_write_slot(v, idx, suite_wire_id(suite), task_id, handle)?
-    v.active_keys += 1
+    v.active_keys = wrap_add(v.active_keys, 1)
     Ok(handle)
 }
 
@@ -153,7 +153,7 @@ pub fn vault_revoke_slot(v: &mut McuVault8, handle: Handle<U64>) -> Result<U32, 
     if v.active_keys > 0 {
         v.active_keys -= 1
     }
-    v.revoked_count += 1
+    v.revoked_count = wrap_add(v.revoked_count, 1)
     Ok(0)
 }
 

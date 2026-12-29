@@ -86,6 +86,7 @@ use parse::WRAP_NONE
 use parse::WRAP_OPTION
 use parse::WRAP_RESULT
 use parse::WRAP_SECRET
+use parse::wrap_builtin_op
 
 pub const ERR_PUB_SEAM_INCOMPLETE: U32 = 20
 
@@ -1937,6 +1938,24 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                     stk_bh[sp] = cur_bh
                     stk_bsty[sp] = cur_bsty
                     stack[sp + 1] = a.ca_expr[(ca0 + 1) % CALL_ARG_CAP]
+                    stk_bln[sp + 1] = cur_bln
+                    stk_bh[sp + 1] = cur_bh
+                    stk_bsty[sp + 1] = cur_bsty
+                    sp += 2
+                }
+                continue
+            }
+            if a.ex_op[idx % EXPR_CAP] == 0 && wrap_builtin_op(a, a.ex_name_ln[idx % EXPR_CAP], a.ex_name_h[idx % EXPR_CAP]) != 0 {
+                if a.ex_argc[idx % EXPR_CAP] != 2 {
+                    return ERR_ARITY
+                }
+                let caw = a.ex_lhs[idx % EXPR_CAP]
+                if sp + 2 <= 256 {
+                    stack[sp] = a.ca_expr[caw % CALL_ARG_CAP]
+                    stk_bln[sp] = cur_bln
+                    stk_bh[sp] = cur_bh
+                    stk_bsty[sp] = cur_bsty
+                    stack[sp + 1] = a.ca_expr[(caw + 1) % CALL_ARG_CAP]
                     stk_bln[sp + 1] = cur_bln
                     stk_bh[sp + 1] = cur_bh
                     stk_bsty[sp + 1] = cur_bsty

@@ -52,7 +52,6 @@ pub(super) struct FloatCheck<'a> {
     /// Extra facts for the integer narrowing check, one map for each scope.
     pub(super) bindings: Vec<BTreeMap<String, Binding>>,
     pub(super) errs: &'a mut Vec<Diagnostic>,
-    pub(super) warns: &'a mut Vec<Diagnostic>,
 }
 
 fn rejects_float(op: BinOp) -> bool {
@@ -129,6 +128,13 @@ impl<'a> FloatCheck<'a> {
         infer_ir_expr_ty(expr, &self.scopes, self.ty_ctx)
     }
 
+    /// Checks an array index. An index is a bounds-checked site, not a
+    /// conversion, so every integer type is valid; a float index is rejected.
+    fn index(&mut self, index: &Expr) {
+        let expected = is_ir_float(&self.ty(index)).then_some(&IrTy::U64);
+        self.expr(index, expected);
+    }
+
     fn env(&self) -> Env<'_> {
         Env {
             scopes: &self.scopes,
@@ -163,14 +169,110 @@ impl<'a> FloatCheck<'a> {
             Narrowing::Range(message) => {
                 self.diag(crate::catalog::DIAG_IR_INT_RANGE, span, message)
             }
-            Narrowing::Narrow(message) => self.warns.push(make_diag(
-                crate::catalog::DIAG_IR_INT_NARROW,
-                self.file,
+            Narrowing::Narrow(message) => {
+                self.diag(crate::catalog::DIAG_IR_INT_NARROW, span, message)
+            }
+        }
+    }
+
+    /// Reports an implicit integer-to-float conversion of `e` into `to` that can round.
+    fn int_to_float(&mut self, e: &Expr, to: &IrTy) {
+        let Some(v) = self.env().int_val(e) else {
+            return;
+        };
+        if crate::backend_common::int_range_fits_float(v.lo, v.hi, to) {
+            return;
+        }
+        let from =
+            v.ty.as_ref()
+                .map_or_else(|| "an integer literal".to_owned(), |t| format!("{t:?}"));
+        self.diag(
+            crate::catalog::DIAG_IR_INT_TO_FLOAT,
+            e.span(),
+            format!(
+                "Implicit conversion from {from} to {to:?} can round the value. Use a narrower integer type, or convert with as_{}(x).",
+                if matches!(to, IrTy::F32) { "f32" } else { "f64" }
+            ),
+        );
+    }
+
+    /// Reports an integer operand of `+`, `-`, `*`, `/`, or `%` that does not fit the
+    /// integer type in which the operator computes.
+    fn arith_operands(&mut self, lhs: &Expr, rhs: &Expr, span: Span) {
+        let (lt, rt) = (self.ty(lhs), self.ty(rhs));
+        if !is_ir_int(&lt) || !is_ir_int(&rt) {
+            return;
+        }
+        let (ll, rl) = (
+            crate::backend_common::is_int_literal_expr(lhs),
+            crate::backend_common::is_int_literal_expr(rhs),
+        );
+        let w = crate::backend_common::arith_int_ty(&lt, ll, &rt, rl);
+        let Some((wlo, whi)) = crate::backend_common::int_ty_bounds(&w) else {
+            return;
+        };
+        for (operand, lit) in [(lhs, ll), (rhs, rl)] {
+            let Some(v) = self.env().int_val(operand) else {
+                continue;
+            };
+            if v.lo >= wlo && v.hi <= whi {
+                continue;
+            }
+            let message = match (&v.ty, lit) {
+                (Some(from), _) => format!(
+                    "Operand of type {from:?} does not fit the arithmetic type {w:?}. Convert it explicitly, for example with try_{}(x).",
+                    format!("{w:?}").to_ascii_lowercase()
+                ),
+                (None, _) => format!(
+                    "Integer literal operand {}..={} is out of the range of the arithmetic type {w:?} ({wlo}..={whi}).",
+                    v.lo, v.hi
+                ),
+            };
+            let code = if v.ty.is_some() {
+                crate::catalog::DIAG_IR_INT_NARROW
+            } else {
+                crate::catalog::DIAG_IR_INT_RANGE
+            };
+            self.diag(code, span, message);
+        }
+    }
+
+    /// Checks the arguments of an integer builtin call.
+    fn int_builtin_args(
+        &mut self,
+        b: &crate::backend_common::IntBuiltin,
+        callee: &str,
+        args: &[Expr],
+        span: Span,
+    ) {
+        if args.len() != b.arity() {
+            self.diag(
+                crate::catalog::DIAG_IR_CALL_ARITY,
                 span,
-                self.fn_name,
-                message,
-                FixKind::Mechanical,
-            )),
+                format!(
+                    "Builtin '{callee}' takes {} argument(s), got {}.",
+                    b.arity(),
+                    args.len()
+                ),
+            );
+            return;
+        }
+        for a in args {
+            let ty = self.ty(a);
+            if is_ir_float(&ty) {
+                self.float_to_int(&ty, &IrTy::I64, a.span());
+            } else if matches!(ty, IrTy::Bool) {
+                self.bool_to_int(&IrTy::I64, a.span());
+            } else if !is_ir_int(&ty) {
+                self.diag(
+                    crate::catalog::DIAG_IR_FLOAT_TO_INT,
+                    a.span(),
+                    format!("Builtin '{callee}' needs an integer argument, got {ty:?}."),
+                );
+            }
+        }
+        if let (crate::backend_common::IntBuiltin::Wrap(_), [l, r]) = (b, args) {
+            self.arith_operands(l, r, span);
         }
     }
 
@@ -344,7 +446,7 @@ impl<'a> FloatCheck<'a> {
                 value,
                 ..
             } => {
-                self.expr(index, Some(&IrTy::U64));
+                self.index(index);
                 let elem_ty = match self.place_ty(name, fields) {
                     Some(IrTy::Array(elem_ty, _)) => Some(*elem_ty),
                     _ => None,
@@ -393,10 +495,18 @@ impl<'a> FloatCheck<'a> {
     fn expr(&mut self, e: &Expr, expected: Option<&IrTy>) {
         match e {
             Expr::Int(..) | Expr::Bool(..) | Expr::Str(..) | Expr::Ident(..) => {}
-            Expr::Call { callee, args, .. } => {
+            Expr::Call {
+                callee, args, span, ..
+            } => {
                 for (i, a) in args.iter().enumerate() {
                     let arg_ty = self.call_arg_ty(callee, args.len(), i, expected);
                     self.expr(a, arg_ty.as_ref());
+                }
+                if !self.ty_ctx.fn_sigs.contains_key(callee)
+                    && !self.ty_ctx.extern_rets.contains_key(callee)
+                    && let Some(b) = crate::backend_common::int_builtin(callee)
+                {
+                    self.int_builtin_args(&b, callee, args, *span);
                 }
             }
             Expr::MethodCall { receiver, args, .. } => {
@@ -426,7 +536,7 @@ impl<'a> FloatCheck<'a> {
             }
             Expr::Index { target, index, .. } => {
                 self.expr(target, None);
-                self.expr(index, Some(&IrTy::U64));
+                self.index(index);
             }
             Expr::ArrayLit(elems, _) => {
                 let elem_ty = match expected {
@@ -464,6 +574,20 @@ impl<'a> FloatCheck<'a> {
                     let rhs_ty = self.ty(rhs);
                     self.binary_operands(op.as_str(), [&lhs_ty, &rhs_ty], *span);
                 }
+                if matches!(
+                    op,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                ) {
+                    self.arith_operands(lhs, rhs, *span);
+                }
+                if !rejects_float(*op) {
+                    let (lhs_ty, rhs_ty) = (self.ty(lhs), self.ty(rhs));
+                    if is_ir_float(&lhs_ty) && is_ir_int(&rhs_ty) {
+                        self.int_to_float(rhs, &lhs_ty);
+                    } else if is_ir_float(&rhs_ty) && is_ir_int(&lhs_ty) {
+                        self.int_to_float(lhs, &rhs_ty);
+                    }
+                }
             }
             Expr::Unary { op, expr, span } => {
                 self.expr(expr, None);
@@ -479,6 +603,19 @@ impl<'a> FloatCheck<'a> {
                             format!(
                                 "Operator '{}' does not accept a Bool operand. Use 'if' to select an integer value.",
                                 op.as_str()
+                            ),
+                        );
+                    }
+                    UnOp::Neg
+                        if self.env().int_val(expr).is_some_and(|v| {
+                            v.ty.is_some() && !is_signed_ir_int(&operand_ty) && v.lo >= 0
+                        }) =>
+                    {
+                        self.diag(
+                            crate::catalog::DIAG_IR_INT_NARROW,
+                            *span,
+                            format!(
+                                "Unary '-' needs a signed operand; {operand_ty:?} is unsigned. Convert it first, for example with try_i64(x)."
                             ),
                         );
                     }
@@ -539,6 +676,12 @@ impl<'a> FloatCheck<'a> {
             && let Some(fault) = self.env().narrowing(e, target)
         {
             self.narrowing(fault, e.span());
+        }
+        if let Some(target) = expected
+            && is_ir_float(target)
+            && is_ir_int(&self.ty(e))
+        {
+            self.int_to_float(e, target);
         }
     }
 

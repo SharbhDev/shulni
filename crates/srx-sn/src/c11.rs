@@ -110,6 +110,12 @@ struct UsedHelpers {
     shl_u64: bool,
     shr_u64: bool,
     pun_u64: bool,
+    /// Unsigned trapping helpers in use: bit 0 add, bit 1 sub, bit 2 mul.
+    tarith_u: u8,
+    /// Signed trapping helpers in use: bit 0 add, bit 1 sub, bit 2 mul, bit 3 neg.
+    tarith_s: u8,
+    wrap_s: bool,
+    trange_s: bool,
 }
 
 /// Computes a non-zero 24-bit truncated `SHA-256` namespace tag (`0` maps to `1`).
@@ -225,6 +231,8 @@ struct FnLowerCtx<'a, 'b> {
     file_path: &'b str,
     fn_name: &'b str,
     fn_body_hash: &'b str,
+    /// Integer arithmetic sites that the IR range prover shows cannot overflow.
+    proven: &'b BTreeSet<crate::ir::SpanKey>,
     contract_mode: ContractMode,
     trap_sink: TrapSink,
     mod_tag_24: u32,
@@ -1073,6 +1081,9 @@ pub fn emit_c11_with_options(
 fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String) {
     let needs_memcpy = used.memcpy || used.u64_to_i64 || used.pun_u64;
     let needs_trap = used.has_trap_site
+        || used.tarith_u != 0
+        || used.tarith_s != 0
+        || used.trange_s
         || used.div_u64
         || used.rem_u64
         || used.div_i64
@@ -1340,6 +1351,7 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
         }
         let _ = writeln!(c_src);
     }
+    emit_int_arith_helpers(used, trap_sink, c_src);
     if used.pun_u64 {
         let _ = writeln!(
             c_src,
@@ -1352,6 +1364,132 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
         let _ = writeln!(c_src, "    return out;");
         let _ = writeln!(c_src, "}}");
         let _ = writeln!(c_src);
+    }
+}
+
+/// Formats an `int64_t` constant in strict ISO C11 (`INT64_MIN` has no direct literal).
+fn c_i64_lit(v: i128) -> String {
+    if v == i128::from(i64::MIN) {
+        "(-9223372036854775807LL - 1LL)".to_owned()
+    } else {
+        format!("{v}LL")
+    }
+}
+
+/// Emits the width-parameterized integer arithmetic helpers (`BinOpTrap` and `BinOpWrap`).
+/// Every check runs before the operation, so no helper performs a C operation that overflows.
+fn emit_int_arith_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String) {
+    let (site_params, trap) = match trap_sink {
+        TrapSink::Inline => ("", "sn_trap()"),
+        TrapSink::Platform => (
+            ", uint32_t fault_kind_word, uint32_t site_id",
+            "sn_platform_trap(fault_kind_word, site_id)",
+        ),
+    };
+    let mut put = |line: String| {
+        let _ = writeln!(c_src, "{line}");
+    };
+    let u = used.tarith_u;
+    if u & 1 != 0 {
+        put(format!(
+            "static inline uint64_t sn_tadd_u(uint64_t a, uint64_t b, uint64_t max{site_params}) {{"
+        ));
+        put(format!(
+            "    if (b > max || a > max - b) {{ {trap}; return 0u; }}"
+        ));
+        put("    return (uint64_t)(a + b);".to_owned());
+        put("}".to_owned());
+    }
+    if u & 2 != 0 {
+        put(format!(
+            "static inline uint64_t sn_tsub_u(uint64_t a, uint64_t b, uint64_t max{site_params}) {{"
+        ));
+        put("    (void)max;".to_owned());
+        put(format!("    if (a < b) {{ {trap}; return 0u; }}"));
+        put("    return (uint64_t)(a - b);".to_owned());
+        put("}".to_owned());
+    }
+    if u & 4 != 0 {
+        put(format!(
+            "static inline uint64_t sn_tmul_u(uint64_t a, uint64_t b, uint64_t max{site_params}) {{"
+        ));
+        put(format!(
+            "    if (a != 0u && b > max / a) {{ {trap}; return 0u; }}"
+        ));
+        put("    return (uint64_t)(a * b);".to_owned());
+        put("}".to_owned());
+    }
+    if u != 0 {
+        put(String::new());
+    }
+    let s = used.tarith_s;
+    if s & 1 != 0 {
+        put(format!(
+            "static inline int64_t sn_tadd_s(int64_t a, int64_t b, int64_t lo, int64_t hi{site_params}) {{"
+        ));
+        put(format!(
+            "    if ((b > 0 && a > hi - b) || (b < 0 && a < lo - b)) {{ {trap}; return 0; }}"
+        ));
+        put("    return (int64_t)(a + b);".to_owned());
+        put("}".to_owned());
+    }
+    if s & 2 != 0 {
+        put(format!(
+            "static inline int64_t sn_tsub_s(int64_t a, int64_t b, int64_t lo, int64_t hi{site_params}) {{"
+        ));
+        put(format!(
+            "    if ((b < 0 && a > hi + b) || (b > 0 && a < lo + b)) {{ {trap}; return 0; }}"
+        ));
+        put("    return (int64_t)(a - b);".to_owned());
+        put("}".to_owned());
+    }
+    if s & 4 != 0 {
+        put(format!(
+            "static inline int64_t sn_tmul_s(int64_t a, int64_t b, int64_t lo, int64_t hi{site_params}) {{"
+        ));
+        put("    int ovf = 0;".to_owned());
+        put("    if (a > 0) {".to_owned());
+        put("        if (b > 0) { ovf = a > hi / b; } else { ovf = b < lo / a; }".to_owned());
+        put("    } else if (a < 0) {".to_owned());
+        put(
+            "        if (b > 0) { ovf = a < lo / b; } else { ovf = b != 0 && b < hi / a; }"
+                .to_owned(),
+        );
+        put("    }".to_owned());
+        put(format!("    if (ovf) {{ {trap}; return 0; }}"));
+        put("    return (int64_t)(a * b);".to_owned());
+        put("}".to_owned());
+    }
+    if s & 8 != 0 {
+        put(format!(
+            "static inline int64_t sn_tneg_s(int64_t a, int64_t lo{site_params}) {{"
+        ));
+        put(format!("    if (a == lo) {{ {trap}; return 0; }}"));
+        put("    return (int64_t)(-a);".to_owned());
+        put("}".to_owned());
+    }
+    if s != 0 {
+        put(String::new());
+    }
+    if used.trange_s {
+        put(format!(
+            "static inline int64_t sn_trange_s(int64_t v, int64_t hi{site_params}) {{"
+        ));
+        put(format!("    if (v > hi) {{ {trap}; return 0; }}"));
+        put("    return v;".to_owned());
+        put("}".to_owned());
+        put(String::new());
+    }
+    if used.wrap_s {
+        put("static inline int64_t sn_wrap_s(uint64_t v, uint32_t bits) {".to_owned());
+        put("    if (bits < 64u) {".to_owned());
+        put("        uint64_t m = (((uint64_t)1u) << bits) - 1u;".to_owned());
+        put("        v &= m;".to_owned());
+        put("        if (((v >> (bits - 1u)) & 1u) != 0u) { v |= ~m; }".to_owned());
+        put("    }".to_owned());
+        put("    return sn_u64_to_i64(v);".to_owned());
+        put("}".to_owned());
+        put(String::new());
     }
 }
 
@@ -1806,6 +1944,7 @@ fn emit_fn_impl(
         file_path,
         fn_name: &f.name,
         fn_body_hash: &f.body_hash,
+        proven: &f.proven_arith,
         contract_mode,
         trap_sink,
         mod_tag_24,
@@ -2516,7 +2655,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     IrTy::U64
                 }
             }
-            Expr::Call { callee, .. } => {
+            Expr::Call { callee, args, .. } => {
                 if callee == "ct_eq" {
                     IrTy::Bool
                 } else if callee == "handle_new" || callee == "Handle::new" {
@@ -2527,6 +2666,18 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     f.ret_ty.clone()
                 } else if let Some((en, _)) = self.mod_ctx.tagged_variants.get(callee.as_str()) {
                     IrTy::Named(en.name.clone())
+                } else if let Some(b) = crate::backend_common::int_builtin(callee) {
+                    match (&b, args.as_slice()) {
+                        (crate::backend_common::IntBuiltin::Wrap(_), [l, r]) => {
+                            crate::backend_common::arith_int_ty(
+                                &self.infer_expr_ty(l),
+                                crate::backend_common::is_int_literal_expr(l),
+                                &self.infer_expr_ty(r),
+                                crate::backend_common::is_int_literal_expr(r),
+                            )
+                        }
+                        _ => crate::backend_common::int_builtin_ret_ty(&b, &[]),
+                    }
                 } else {
                     IrTy::U64
                 }
@@ -2569,7 +2720,16 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                     let lt = self.infer_expr_ty(lhs);
                     let rt = self.infer_expr_ty(rhs);
-                    unify_expr_tys(lt, rt)
+                    if is_int_ty(&lt) && is_int_ty(&rt) {
+                        crate::backend_common::arith_int_ty(
+                            &lt,
+                            crate::backend_common::is_int_literal_expr(lhs),
+                            &rt,
+                            crate::backend_common::is_int_literal_expr(rhs),
+                        )
+                    } else {
+                        unify_expr_tys(lt, rt)
+                    }
                 }
                 BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
                     let lt = self.infer_expr_ty(lhs);
@@ -2584,7 +2744,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 UnOp::Not => IrTy::Bool,
                 UnOp::Neg => {
                     let inner = self.infer_expr_ty(expr);
-                    if is_float_ty(&inner) {
+                    if is_float_ty(&inner) || is_signed_int_ty(&inner) {
                         inner
                     } else {
                         IrTy::I64
@@ -2710,6 +2870,251 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             body_hash: self.fn_body_hash.to_owned(),
         });
         (fault_kind_word, site_id)
+    }
+
+    /// Lowers integer `+`, `-`, or `*` at the width of `w` (`BinOpTrap` or `BinOpWrap`).
+    /// A trapping form raises `AddOverflow`, `SubUnderflow`, or `MulOverflow` when the
+    /// exact result is outside `w`. A wrapping form reduces the result modulo `2^N`.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_int_arith(
+        &mut self,
+        op: BinOp,
+        w: &IrTy,
+        lhs: &str,
+        rhs: &str,
+        wrap: bool,
+        span: Span,
+        indent: usize,
+    ) -> (String, IrTy) {
+        let tmp = self.fresh_tmp();
+        let signed = is_signed_int_ty(w);
+        let bits = shift_bit_width(w);
+        let (lo, hi) = crate::backend_common::int_ty_bounds(w).unwrap_or((0, u64::MAX.into()));
+        if wrap {
+            let sym = op.as_str();
+            if signed {
+                self.used_helpers.wrap_s = true;
+                self.used_helpers.u64_to_i64 = true;
+                self.writeln(
+                    indent,
+                    &format!(
+                        "int64_t {tmp} = sn_wrap_s((uint64_t)((uint64_t)(int64_t)({lhs}) {sym} (uint64_t)(int64_t)({rhs})), {bits}u);"
+                    ),
+                );
+            } else {
+                let mask = if bits == 64 {
+                    String::new()
+                } else {
+                    format!(" & {hi}ull")
+                };
+                self.writeln(
+                    indent,
+                    &format!(
+                        "uint64_t {tmp} = (uint64_t)(((uint64_t)({lhs}) {sym} (uint64_t)({rhs})){mask});"
+                    ),
+                );
+            }
+            return (tmp, w.clone());
+        }
+        if self.proven.contains(&crate::ir::span_key(span)) {
+            // The IR range prover shows the exact result fits `w`; 64-bit math cannot overflow.
+            let sym = op.as_str();
+            let cty = if signed { "int64_t" } else { "uint64_t" };
+            self.writeln(
+                indent,
+                &format!("{cty} {tmp} = ({cty})({lhs}) {sym} ({cty})({rhs});"),
+            );
+            return (tmp, w.clone());
+        }
+        let (name, fault, bit) = match op {
+            BinOp::Add => ("add", SnFaultKind::AddOverflow, 1u8),
+            BinOp::Sub => ("sub", SnFaultKind::SubUnderflow, 2u8),
+            _ => ("mul", SnFaultKind::MulOverflow, 4u8),
+        };
+        let (fw, sid) = self.alloc_trap_site(fault.as_u8(), span);
+        let site = match self.trap_sink {
+            TrapSink::Inline => String::new(),
+            TrapSink::Platform => format!(", 0x{fw:08X}u, 0x{sid:08X}u"),
+        };
+        if signed {
+            self.used_helpers.tarith_s |= bit;
+            let lo_c = c_i64_lit(lo);
+            let hi_c = c_i64_lit(hi);
+            self.writeln(
+                indent,
+                &format!(
+                    "int64_t {tmp} = sn_t{name}_s((int64_t)({lhs}), (int64_t)({rhs}), {lo_c}, {hi_c}{site});"
+                ),
+            );
+        } else {
+            self.used_helpers.tarith_u |= bit;
+            self.writeln(
+                indent,
+                &format!(
+                    "uint64_t {tmp} = sn_t{name}_u((uint64_t)({lhs}), (uint64_t)({rhs}), {hi}ull{site});"
+                ),
+            );
+        }
+        (tmp, w.clone())
+    }
+
+    /// Lowers integer `/` or `%`; a zero divisor and `MIN / -1` at 64 bits trap.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_div_rem(
+        &mut self,
+        op: BinOp,
+        lval: &str,
+        lty: &IrTy,
+        rval: &str,
+        rty: &IrTy,
+        rhs: &Expr,
+        span: Span,
+        indent: usize,
+    ) -> (String, IrTy) {
+        let tmp = self.fresh_tmp();
+        let is_div = op == BinOp::Div;
+        if is_signed_int_ty(lty) || is_signed_int_ty(rty) {
+            let helper = if is_div {
+                self.used_helpers.div_i64 = true;
+                "sn_div_i64"
+            } else {
+                self.used_helpers.rem_i64 = true;
+                "sn_rem_i64"
+            };
+            let (mw, sid) = self.alloc_trap_site(0, span);
+            let call = match self.trap_sink {
+                TrapSink::Inline => format!("{helper}((int64_t)({lval}), (int64_t)({rval}))"),
+                TrapSink::Platform => format!(
+                    "{helper}((int64_t)({lval}), (int64_t)({rval}), 0x{mw:08X}u, 0x{sid:08X}u)"
+                ),
+            };
+            self.writeln(indent, &format!("int64_t {tmp} = {call};"));
+            return (tmp, IrTy::I64);
+        }
+        let sym = op.as_str();
+        if let Expr::Int(k, _) = rhs
+            && *k > 0
+        {
+            self.writeln(
+                indent,
+                &format!("uint64_t {tmp} = (uint64_t)((uint64_t)({lval}) {sym} {k}ull);"),
+            );
+            return (tmp, IrTy::U64);
+        }
+        let helper = if is_div {
+            self.used_helpers.div_u64 = true;
+            "sn_div_u64"
+        } else {
+            self.used_helpers.rem_u64 = true;
+            "sn_rem_u64"
+        };
+        let (fw, sid) = self.alloc_trap_site(SnFaultKind::DivByZero.as_u8(), span);
+        let call = match self.trap_sink {
+            TrapSink::Inline => format!("{helper}((uint64_t)({lval}), (uint64_t)({rval}))"),
+            TrapSink::Platform => format!(
+                "{helper}((uint64_t)({lval}), (uint64_t)({rval}), 0x{fw:08X}u, 0x{sid:08X}u)"
+            ),
+        };
+        self.writeln(indent, &format!("uint64_t {tmp} = {call};"));
+        (tmp, IrTy::U64)
+    }
+
+    /// Lowers a call to an integer builtin (`wrap_*`, `as_*_wrap`, `try_*`, `as_f32`, `as_f64`).
+    fn lower_int_builtin(
+        &mut self,
+        b: &crate::backend_common::IntBuiltin,
+        args: &[Expr],
+        span: Span,
+        indent: usize,
+    ) -> (String, IrTy) {
+        use crate::backend_common::IntBuiltin;
+        match (b, args) {
+            (IntBuiltin::Wrap(op), [l, r]) => {
+                let (lv, lt) = self.lower_expr(l, indent);
+                let (rv, rt) = self.lower_expr(r, indent);
+                let w = crate::backend_common::arith_int_ty(
+                    &lt,
+                    crate::backend_common::is_int_literal_expr(l),
+                    &rt,
+                    crate::backend_common::is_int_literal_expr(r),
+                );
+                self.emit_int_arith(*op, &w, &lv, &rv, true, span, indent)
+            }
+            (IntBuiltin::AsWrap(t), [x]) => {
+                let (xv, xt) = self.lower_expr(x, indent);
+                let src = if is_signed_int_ty(&xt) {
+                    format!("(uint64_t)(int64_t)({xv})")
+                } else {
+                    format!("(uint64_t)({xv})")
+                };
+                let tmp = self.fresh_tmp();
+                let bits = shift_bit_width(t);
+                if is_signed_int_ty(t) {
+                    self.used_helpers.wrap_s = true;
+                    self.used_helpers.u64_to_i64 = true;
+                    self.writeln(
+                        indent,
+                        &format!("int64_t {tmp} = sn_wrap_s({src}, {bits}u);"),
+                    );
+                } else {
+                    let mask = crate::backend_common::int_ty_bounds(t).map_or(0, |(_, h)| h);
+                    self.writeln(
+                        indent,
+                        &format!("uint64_t {tmp} = (uint64_t)({src} & {mask}ull);"),
+                    );
+                }
+                (tmp, t.clone())
+            }
+            (IntBuiltin::Try(t), [x]) => {
+                let (xv, xt) = self.lower_expr(x, indent);
+                let opt_ty = IrTy::Option(Box::new(t.clone()));
+                self.ensure_body_ty(&opt_ty);
+                let cty = c_type_name(&opt_ty, self.mod_ctx);
+                let (lo, hi) = crate::backend_common::int_ty_bounds(t).unwrap_or((0, 0));
+                let cond = if is_signed_int_ty(&xt) {
+                    let mut parts = Vec::new();
+                    if lo > i128::from(i64::MIN) {
+                        parts.push(format!("(int64_t)({xv}) >= {}", c_i64_lit(lo)));
+                    }
+                    if hi < i128::from(i64::MAX) {
+                        parts.push(format!("(int64_t)({xv}) <= {}", c_i64_lit(hi)));
+                    }
+                    if parts.is_empty() {
+                        "1".to_owned()
+                    } else {
+                        parts.join(" && ")
+                    }
+                } else {
+                    let hi_u = u64::try_from(hi.max(0)).unwrap_or(u64::MAX);
+                    if hi_u == u64::MAX {
+                        "1".to_owned()
+                    } else {
+                        format!("(uint64_t)({xv}) <= {hi_u}ull")
+                    }
+                };
+                let tmp = self.fresh_tmp();
+                let elem = t.c_name();
+                self.writeln(indent, &format!("{cty} {tmp} = SRX_ZERO_INIT;"));
+                self.writeln(indent, &format!("if ({cond}) {{"));
+                self.writeln(indent + 1, &format!("{tmp}.is_some = 1u;"));
+                self.writeln(indent + 1, &format!("{tmp}.value = ({elem})({xv});"));
+                self.writeln(indent, "}");
+                (tmp, opt_ty)
+            }
+            (IntBuiltin::AsFloat(t), [x]) => {
+                let (xv, xt) = self.lower_expr(x, indent);
+                let cty = t.c_name();
+                let src = if is_signed_int_ty(&xt) {
+                    format!("(int64_t)({xv})")
+                } else {
+                    format!("(uint64_t)({xv})")
+                };
+                let tmp = self.fresh_tmp();
+                self.writeln(indent, &format!("{cty} {tmp} = ({cty})({src});"));
+                (tmp, t.clone())
+            }
+            _ => ("0u".to_owned(), IrTy::U64),
+        }
     }
 
     fn trap_stmt(&mut self, fault: SnFaultKind, span: Span) -> String {
@@ -3286,6 +3691,13 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     self.refuse_float_operand(op.as_str(), [target_ty, val_ty]);
                 }
                 let (res_expr, res_ty) = match bin_op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul
+                        if is_int_ty(target_ty) && is_int_ty(val_ty) =>
+                    {
+                        self.emit_int_arith(
+                            bin_op, target_ty, lhs_expr, val_expr, false, span, indent,
+                        )
+                    }
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                         if !matches!(bin_op, BinOp::Rem)
                             && (is_float_ty(target_ty) || is_float_ty(val_ty))
@@ -3606,6 +4018,39 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     if matches!(op, BinOp::Rem) {
                         self.refuse_float_operand(op.as_str(), [&lty, &rty]);
                     }
+                    if is_int_ty(&lty) && is_int_ty(&rty) {
+                        let w = crate::backend_common::arith_int_ty(
+                            &lty,
+                            crate::backend_common::is_int_literal_expr(lhs),
+                            &rty,
+                            crate::backend_common::is_int_literal_expr(rhs),
+                        );
+                        if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+                            return self
+                                .emit_int_arith(*op, &w, &lval, &rval, false, *span, indent);
+                        }
+                        let (q, _) =
+                            self.lower_div_rem(*op, &lval, &lty, &rval, &rty, rhs, *span, indent);
+                        if *op == BinOp::Div && matches!(w, IrTy::I8 | IrTy::I16 | IrTy::I32) {
+                            let hi = crate::backend_common::int_ty_bounds(&w).map_or(0, |b| b.1);
+                            let (fw, sid) =
+                                self.alloc_trap_site(SnFaultKind::DivOverflow.as_u8(), *span);
+                            let site = match self.trap_sink {
+                                TrapSink::Inline => String::new(),
+                                TrapSink::Platform => format!(", 0x{fw:08X}u, 0x{sid:08X}u"),
+                            };
+                            self.used_helpers.trange_s = true;
+                            let tmp = self.fresh_tmp();
+                            self.writeln(
+                                indent,
+                                &format!(
+                                    "int64_t {tmp} = sn_trange_s((int64_t)({q}), {hi}LL{site});"
+                                ),
+                            );
+                            return (tmp, w);
+                        }
+                        return (q, w);
+                    }
                     if !matches!(op, BinOp::Rem) && (is_float_ty(&lty) || is_float_ty(&rty)) {
                         let out_ty = if matches!(lty, IrTy::F64) || matches!(rty, IrTy::F64) {
                             IrTy::F64
@@ -3833,7 +4278,9 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     (tmp, IrTy::Bool)
                 }
             },
-            Expr::Call { callee, args, .. } => {
+            Expr::Call {
+                callee, args, span, ..
+            } => {
                 if (callee == "handle_new" || callee == "Handle::new") && args.len() == 2 {
                     let (i_val, i_ty) = self.lower_expr(&args[0], indent);
                     let (g_val, g_ty) = self.lower_expr(&args[1], indent);
@@ -3851,6 +4298,13 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         _ => IrTy::Handle(Box::new(IrTy::U64)),
                     };
                     return (tmp, ret_ty);
+                }
+                if !self.mod_ctx.functions.contains_key(callee.as_str())
+                    && !self.mod_ctx.externs.contains_key(callee.as_str())
+                    && let Some(b) = crate::backend_common::int_builtin(callee)
+                    && args.len() == b.arity()
+                {
+                    return self.lower_int_builtin(&b, args, *span, indent);
                 }
                 if callee == "ct_eq" && args.len() == 2 {
                     let (a0, a0_ty) = self.lower_expr(&args[0], indent);
@@ -4483,6 +4937,26 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             let cty = ty.c_name();
                             let tmp = self.fresh_tmp();
                             self.writeln(indent, &format!("{cty} {tmp} = ({cty})(-({val}));"));
+                            (tmp, ty)
+                        } else if is_signed_int_ty(&ty)
+                            && !crate::backend_common::is_int_literal_expr(expr)
+                        {
+                            let lo = crate::backend_common::int_ty_bounds(&ty).map_or(0, |b| b.0);
+                            let (fw, sid) = self
+                                .alloc_trap_site(SnFaultKind::SubUnderflow.as_u8(), expr.span());
+                            let site = match self.trap_sink {
+                                TrapSink::Inline => String::new(),
+                                TrapSink::Platform => format!(", 0x{fw:08X}u, 0x{sid:08X}u"),
+                            };
+                            self.used_helpers.tarith_s |= 8;
+                            let tmp = self.fresh_tmp();
+                            let lo_c = c_i64_lit(lo);
+                            self.writeln(
+                                indent,
+                                &format!(
+                                    "int64_t {tmp} = sn_tneg_s((int64_t)({val}), {lo_c}{site});"
+                                ),
+                            );
                             (tmp, ty)
                         } else {
                             let tmp = self.fresh_tmp();

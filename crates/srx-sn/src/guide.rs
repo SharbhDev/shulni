@@ -53,6 +53,7 @@ rules:
   imports_rule: \"Standalone .sn files need no use; builtins (primitives, FrameArena, SlabPool, ct_eq) and effects need no use; import exact sn_base::* or sn_sys::* item paths one per line (e.g. use sn_base::math::trap_add_u64)\"
   methods_rule: \"Use free fns or match; only Handle<T> has .index(), .generation(), and .is_valid()\"
   no_trap_rule: \"Mark @no_trap only when every callee is @no_trap\"
+  int_rule: \"+ - * trap on overflow; use wrap_add/sub/mul for modular math, try_<int> or as_<int>_wrap to narrow\"
   types_rule: \"Declare small local struct/enum helpers when no listed stdlib item matches\"
   forbidden: [async, await, unsafe, macro, dyn, yield, goto, setjmp]
   secrets: \"SN-INV-01: Secret<T> bans Clone, Debug, Eq, indexing; use ct_eq and zeroize; Secret wrappers return Bool or U64; Backend Tier 1 C11 rejects @crypto_leaf\"
@@ -893,18 +894,26 @@ example: |
             .to_owned()
         }
         "math" => {
-            "\
+            let mut out = String::from(
+                "\
 schema_version: 1
 topic: math
 crate: sn-base
 summary: \"Checked trapping and wrapping arithmetic plus TrapKind and SRX_ABI_VERSION.\"
 apis: [\"SRX_ABI_VERSION: U32\", \"U64_MAX: U64\", \"U32_MAX: U32\", \"trap_add_u64(U64,U64)->Result<U64,TrapKind>\", \"trap_sub_u64(U64,U64)\", \"trap_mul_u64(U64,U64)\", \"trap_div_u64(U64,U64)\", \"trap_rem_u64(U64,U64)\", \"wrap_add_u64(U64,U64)->U64\", \"wrap_sub_u64(U64,U64)\", \"wrap_mul_u64(U64,U64)\", \"saturating_add_u32(U32,U32)->U32\", \"saturating_sub_u32(U32,U32)\"]
 variants: \"TrapKind(AddOverflow|SubUnderflow|MulOverflow|DivByZero|DivOverflow)\"
+invariants: \"+ - * trap on overflow at the declared width. Builtins need no use: wrap_* is modular, as_<int>_wrap truncates, try_<int> returns Option, as_f32/as_f64 round. Lossy implicit int conversion is IR_INT_NARROW.\"
+",
+            );
+            out.push_str("int_builtins: [");
+            out.push_str(&crate::backend_common::INT_BUILTIN_NAMES.join(", "));
+            out.push_str(
+                "]
 example: |
-  use sn_base::math::wrap_add_u64
-  pub fn demo(x: U64) -> U64 ! {} { wrap_add_u64(x, 1) }
-"
-            .to_owned()
+  pub fn demo(x: U64) -> U32 ! {} { as_u32_wrap(wrap_mul(x, 3)) }
+",
+            );
+            out
         }
         "crypto" => {
             let mut out = String::from(

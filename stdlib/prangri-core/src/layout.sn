@@ -37,8 +37,7 @@ pub fn split_pane_extent(total: U32, first_fixed: U32, gap: U32) -> SplitResult 
     if used64 >= tot64 {
         return SplitResult { first_extent: total, second_extent: 0 }
     }
-    let used: U32 = used64 & 4294967295
-    SplitResult { first_extent: first_fixed, second_extent: total - used }
+    SplitResult { first_extent: first_fixed, second_extent: tot64 - used64 & 4294967295 }
 }
 
 @no_trap
@@ -73,7 +72,7 @@ fn signal_write_parent(g: &mut SignalGraph16, child: U32, parent: U32) -> Result
 @no_trap
 fn signal_bump_node(g: &mut SignalGraph16, node: U32, next_val: U64) -> Result<U32, LayoutError> ! {} requires node < 16 else Err(LayoutError::InvalidNode) {
     g.values[node] = next_val
-    g.versions[node] += 1
+    g.versions[node] = wrap_add(g.versions[node], 1)
     Ok(g.versions[node])
 }
 
@@ -81,7 +80,7 @@ fn signal_bump_node(g: &mut SignalGraph16, node: U32, next_val: U64) -> Result<U
 pub fn signal_add_node(g: &mut SignalGraph16, init_val: U64) -> Result<U32, LayoutError> ! {} requires g.node_count < 16 else Err(LayoutError::CapacityExceeded) {
     let idx = g.node_count
     let _init = signal_init_slot(g, idx, init_val)?
-    g.node_count += 1
+    g.node_count = wrap_add(g.node_count, 1)
     Ok(idx)
 }
 
@@ -104,7 +103,7 @@ pub fn signal_update_value(g: &mut SignalGraph16, node: U32, next_val: U64) -> R
     let next_ver = signal_bump_node(g, node, next_val)?
     for i in 0..16 {
         if i < g.node_count && g.parents[i] == node {
-            g.versions[i] += 1
+            g.versions[i] = wrap_add(g.versions[i], 1)
         }
     }
     Ok(next_ver)

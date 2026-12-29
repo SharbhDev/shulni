@@ -4373,3 +4373,29 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
     }
     0
 }
+
+pub fn wrap_builtin_op(a: &AstBuf, ln: U32, h: U64) -> U32 ! {} {
+    let op: U32 = 0
+    if ln == 8 {
+        if h == 79365373514378304 {
+            op = TK_PLUS
+        }
+        if h == 79365373514689427 {
+            op = TK_MINUS
+        }
+        if h == 79365373514586471 {
+            op = TK_STAR
+        }
+    }
+    if op == 0 {
+        return 0
+    }
+    let i: U32 = 0
+    while i < a.fn_count && i < FN_CAP {
+        if a.fn_name_ln[i] == ln && a.fn_name_h[i] == h {
+            return 0
+        }
+        i += 1
+    }
+    op
+}

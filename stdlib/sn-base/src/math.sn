@@ -42,17 +42,17 @@ pub fn trap_rem_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} requires b != 
 
 @no_trap
 pub fn wrap_add_u64(a: U64, b: U64) -> U64 ! {} {
-    a + b
+    wrap_add(a, b)
 }
 
 @no_trap
 pub fn wrap_sub_u64(a: U64, b: U64) -> U64 ! {} {
-    a - b
+    wrap_sub(a, b)
 }
 
 @no_trap
 pub fn wrap_mul_u64(a: U64, b: U64) -> U64 ! {} {
-    a * b
+    wrap_mul(a, b)
 }
 
 @no_trap

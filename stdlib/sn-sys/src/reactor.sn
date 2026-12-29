@@ -247,9 +247,9 @@ fn reactor_mark_expired_drains(r: &mut CoreReactor16, now_ns: U64) -> U32 ! {} {
             }
             if st_ok {
                 r.slot_states[idx] = SLOT_ESCALATED_PENDING
-                r.stuck_fd_escalations += 1
-                r.escalated_count += 1
-                marked += 1
+                r.stuck_fd_escalations = wrap_add(r.stuck_fd_escalations, 1)
+                r.escalated_count = wrap_add(r.escalated_count, 1)
+                marked = wrap_add(marked, 1)
             }
         }
     }
@@ -265,7 +265,7 @@ pub fn reactor_submit_io(r: &mut CoreReactor16, fd_id: U32) -> Result<Handle<U64
             Err(e) => e,
         }
         if is_lease_exhausted(err) {
-            r.slab_exhausted_events += 1
+            r.slab_exhausted_events = wrap_add(r.slab_exhausted_events, 1)
         }
         return Err(map_lease_err(err))
     }
@@ -305,7 +305,7 @@ pub fn reactor_cancel_io(r: &mut CoreReactor16, lease: Handle<U64>, now_ns: U64,
             Err(e) => e,
         }
         if is_lease_exhausted(err) {
-            r.slab_exhausted_events += 1
+            r.slab_exhausted_events = wrap_add(r.slab_exhausted_events, 1)
         }
         return Err(map_lease_err(err))
     }
@@ -442,7 +442,7 @@ pub fn reactor_complete_escalated_fd(r: &mut CoreReactor16, fd_id: U32) -> U32 !
                 if r.escalated_count > 0 {
                     r.escalated_count -= 1
                 }
-                released += 1
+                released = wrap_add(released, 1)
             }
         }
     }

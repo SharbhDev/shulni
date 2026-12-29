@@ -21,14 +21,14 @@ pub fn shell_tracker_new() -> GateTracker ! {} {
 pub fn shell_record_gate(t: &mut GateTracker, gate_idx: U32, passed: Bool) -> Result<U32, ShellError> ! {} requires gate_idx < PRANGRI_GATE_COUNT else Err(ShellError::InvalidGateIndex) {
     let bit: U32 = 1 << gate_idx
     if t.pass_mask & bit == 0 {
-        t.recorded_count += 1
+        t.recorded_count = wrap_add(t.recorded_count, 1)
     }
     if passed {
         t.pass_mask = t.pass_mask | bit
     } else {
         let keep: U32 = 4294967295 ^ bit
         t.pass_mask = t.pass_mask & keep
-        t.failed_count += 1
+        t.failed_count = wrap_add(t.failed_count, 1)
         t.hard_fail = true
         return Err(ShellError::HardFailBreached)
     }

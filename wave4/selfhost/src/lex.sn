@@ -203,7 +203,7 @@ pub fn tok_buf_new() -> TokBuf ! {} {
 @no_trap
 pub fn m61_hash_step(acc: U64, byte: U64) -> U64 ! {} {
     let safe = acc % 17601855032165602
-    (safe * 131 + byte) % 2305843009213693951
+    (safe * 131 + byte % 256) % 2305843009213693951
 }
 
 @no_trap

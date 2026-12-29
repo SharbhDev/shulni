@@ -575,6 +575,9 @@ pub struct FnIr {
     pub dep_env_hash: String,
     pub has_yield: bool,
     pub body_callees: Vec<String>,
+    /// Integer `+ - *` sites (`span_key`) that the range prover shows cannot overflow.
+    /// Backends emit plain arithmetic for these sites instead of `BinOpTrap`.
+    pub proven_arith: BTreeSet<SpanKey>,
 }
 
 /// Lowered module IR.
@@ -1551,7 +1554,6 @@ pub fn lower_and_check_with_config(
             scopes: Vec::new(),
             bindings: Vec::new(),
             errs: &mut errs,
-            warns: &mut warnings,
         }
         .check_const(&c.value);
         let empty_secrets = BTreeSet::new();
@@ -2378,7 +2380,6 @@ pub fn lower_and_check_with_config(
             ],
             bindings: vec![BTreeMap::new()],
             errs: &mut errs,
-            warns: &mut warnings,
         }
         .check_body(&f.body);
         names::NameCheck {
@@ -2541,6 +2542,7 @@ pub fn lower_and_check_with_config(
             dep_env_hash: sha256_hex(dep_text.as_bytes()),
             has_yield,
             body_callees: callees,
+            proven_arith: BTreeSet::new(),
         });
     }
 
@@ -2881,7 +2883,7 @@ pub fn lower_and_check_with_config(
     }
 
     let trap_sites_checked = check_no_trap_module(
-        &functions,
+        &mut functions,
         &consts,
         &externs,
         &ty_ctx,
@@ -3553,6 +3555,22 @@ fn infer_ir_expr_ty(
                 ret.clone()
             } else if let Some(en_name) = ty_ctx.tagged_variants.get(callee) {
                 IrTy::Named(en_name.clone())
+            } else if let Some(b) = crate::backend_common::int_builtin(callee) {
+                let arg_tys: Vec<IrTy> = args
+                    .iter()
+                    .map(|a| infer_ir_expr_ty(a, locals_scope, ty_ctx))
+                    .collect();
+                match (&b, args.as_slice()) {
+                    (crate::backend_common::IntBuiltin::Wrap(_), [l, r]) => {
+                        crate::backend_common::arith_int_ty(
+                            &arg_tys[0],
+                            crate::backend_common::is_int_literal_expr(l),
+                            &arg_tys[1],
+                            crate::backend_common::is_int_literal_expr(r),
+                        )
+                    }
+                    _ => crate::backend_common::int_builtin_ret_ty(&b, &arg_tys),
+                }
             } else {
                 IrTy::U64
             }
@@ -3607,7 +3625,16 @@ fn infer_ir_expr_ty(
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                 let lt = infer_ir_expr_ty(lhs, locals_scope, ty_ctx);
                 let rt = infer_ir_expr_ty(rhs, locals_scope, ty_ctx);
-                unify_ir_tys(lt, rt)
+                if is_ir_int(&lt) && is_ir_int(&rt) {
+                    crate::backend_common::arith_int_ty(
+                        &lt,
+                        crate::backend_common::is_int_literal_expr(lhs),
+                        &rt,
+                        crate::backend_common::is_int_literal_expr(rhs),
+                    )
+                } else {
+                    unify_ir_tys(lt, rt)
+                }
             }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
                 let lt = infer_ir_expr_ty(lhs, locals_scope, ty_ctx);
@@ -3622,7 +3649,7 @@ fn infer_ir_expr_ty(
             UnOp::Not => IrTy::Bool,
             UnOp::Neg => {
                 let inner = infer_ir_expr_ty(expr, locals_scope, ty_ctx);
-                if is_ir_float(&inner) {
+                if is_ir_float(&inner) || is_signed_ir_int(&inner) {
                     inner
                 } else {
                     IrTy::I64
@@ -7020,6 +7047,196 @@ fn collect_mutated_roots_expr(expr: &Expr, out: &mut BTreeSet<String>) {
     }
 }
 
+/// Collects identifiers passed directly as call arguments or method receivers.
+fn collect_call_ident_args_expr(expr: &Expr, out: &mut BTreeSet<String>) {
+    let rec = |e: &Expr, out: &mut BTreeSet<String>| collect_call_ident_args_expr(e, out);
+    match expr {
+        Expr::Call { args, .. } => {
+            for a in args {
+                if let Expr::Ident(n, _) = a {
+                    out.insert(n.clone());
+                }
+                rec(a, out);
+            }
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            if let Expr::Ident(n, _) = receiver.as_ref() {
+                out.insert(n.clone());
+            }
+            rec(receiver, out);
+            for a in args {
+                if let Expr::Ident(n, _) = a {
+                    out.insert(n.clone());
+                }
+                rec(a, out);
+            }
+        }
+        Expr::Borrow { target, .. }
+        | Expr::Field { target, .. }
+        | Expr::Unary { expr: target, .. }
+        | Expr::Try(target, _)
+        | Expr::ArrayRepeat { value: target, .. } => rec(target, out),
+        Expr::Index { target, index, .. } => {
+            rec(target, out);
+            rec(index, out);
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            rec(lhs, out);
+            rec(rhs, out);
+        }
+        Expr::ArrayLit(items, _) => {
+            for a in items {
+                rec(a, out);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                rec(v, out);
+            }
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            rec(cond, out);
+            collect_call_ident_args_stmts(then_body, out);
+            collect_call_ident_args_stmts(else_body, out);
+        }
+        Expr::Loop { body, .. } => collect_call_ident_args_stmts(body, out),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            rec(scrutinee, out);
+            for arm in arms {
+                rec(&arm.expr, out);
+            }
+        }
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) | Expr::Ident(_, _) => {}
+    }
+}
+
+fn collect_call_ident_args_stmts(stmts: &[Stmt], out: &mut BTreeSet<String>) {
+    for st in stmts {
+        match st {
+            Stmt::Let { value, .. } | Stmt::Expr(value) | Stmt::Assign { value, .. } => {
+                collect_call_ident_args_expr(value, out);
+            }
+            Stmt::IndexAssign { index, value, .. } => {
+                collect_call_ident_args_expr(index, out);
+                collect_call_ident_args_expr(value, out);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_call_ident_args_expr(cond, out);
+                collect_call_ident_args_stmts(body, out);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_call_ident_args_expr(start, out);
+                collect_call_ident_args_expr(end, out);
+                collect_call_ident_args_stmts(body, out);
+            }
+            Stmt::Return { value: Some(v), .. } => collect_call_ident_args_expr(v, out),
+            Stmt::Return { .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
+        }
+    }
+}
+
+/// Like `collect_mutated_roots_expr`, but records assigned places (`x.f`) instead of roots.
+fn collect_mutated_places_expr(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            collect_mutated_places_expr(cond, out);
+            collect_mutated_places_stmts(then_body, out);
+            collect_mutated_places_stmts(else_body, out);
+        }
+        Expr::Loop { body, .. } => collect_mutated_places_stmts(body, out),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_mutated_places_expr(scrutinee, out);
+            for arm in arms {
+                collect_mutated_places_expr(&arm.expr, out);
+            }
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            collect_mutated_places_expr(lhs, out);
+            collect_mutated_places_expr(rhs, out);
+        }
+        Expr::Call { args, .. } => {
+            for a in args {
+                collect_mutated_places_expr(a, out);
+            }
+        }
+        _ => collect_mutated_roots_expr(expr, out),
+    }
+}
+
+fn collect_mutated_places_stmts(stmts: &[Stmt], out: &mut BTreeSet<String>) {
+    for st in stmts {
+        match st {
+            Stmt::Let { value, .. } | Stmt::Expr(value) => collect_mutated_places_expr(value, out),
+            Stmt::Assign {
+                name,
+                fields,
+                value,
+                ..
+            } => {
+                let mut key = name.clone();
+                for f in fields {
+                    key.push('.');
+                    key.push_str(f);
+                }
+                out.insert(key);
+                collect_mutated_places_expr(value, out);
+            }
+            Stmt::IndexAssign {
+                name,
+                fields,
+                index,
+                value,
+                ..
+            } => {
+                let mut key = name.clone();
+                for f in fields {
+                    key.push('.');
+                    key.push_str(f);
+                }
+                out.insert(key);
+                collect_mutated_places_expr(index, out);
+                collect_mutated_places_expr(value, out);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_mutated_places_expr(cond, out);
+                collect_mutated_places_stmts(body, out);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_mutated_places_expr(start, out);
+                collect_mutated_places_expr(end, out);
+                collect_mutated_places_stmts(body, out);
+            }
+            Stmt::Return { value: Some(v), .. } => collect_mutated_places_expr(v, out),
+            Stmt::Return { .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
+        }
+    }
+}
+
+fn block_diverges(stmts: &[Stmt]) -> bool {
+    matches!(
+        stmts.last(),
+        Some(Stmt::Return { .. } | Stmt::Break(_) | Stmt::Continue(_))
+    )
+}
+
 fn collect_mutated_roots_stmts(stmts: &[Stmt], out: &mut BTreeSet<String>) {
     for st in stmts {
         match st {
@@ -7069,8 +7286,29 @@ struct NoTrapCtx<'a> {
     id_scopes: Vec<BTreeMap<String, BindingId>>,
     ty_scopes: Vec<BTreeMap<String, IrTy>>,
     facts: BTreeMap<BindingId, VarFact>,
+    rel_facts: Vec<(Expr, BinOp, Expr)>,
+    aliases: BTreeMap<String, String>,
+    /// `let q = x / c` definitions: `q` maps to the place `x` and the constant `c`.
+    div_defs: BTreeMap<String, (String, i128)>,
     sites_checked: usize,
     errs: &'a mut Vec<Diagnostic>,
+    /// Arithmetic sites proven in range.
+    proven: BTreeSet<SpanKey>,
+}
+
+/// Total-order key of a source span: `(line, col, end_line, start_byte, end_byte)`.
+pub type SpanKey = (usize, usize, usize, usize, usize);
+
+/// Returns the [`SpanKey`] of `span`.
+#[must_use]
+pub fn span_key(span: Span) -> SpanKey {
+    (
+        span.line,
+        span.col,
+        span.end_line,
+        span.start_byte,
+        span.end_byte,
+    )
 }
 
 impl<'a> NoTrapCtx<'a> {
@@ -7284,6 +7522,602 @@ impl<'a> NoTrapCtx<'a> {
         }
     }
 
+    /// Records each comparison of a `requires ... else` guard for relational proofs.
+    fn seed_rel_facts(&mut self, expr: &Expr) {
+        self.assume(expr, true);
+    }
+
+    /// Adds the comparisons that hold when `cond` evaluates to `truth`.
+    fn assume(&mut self, cond: &Expr, truth: bool) {
+        match cond {
+            Expr::Unary {
+                op: UnOp::Not,
+                expr,
+                ..
+            } => self.assume(expr, !truth),
+            Expr::Bin { op, lhs, rhs, .. } => {
+                match (op, truth) {
+                    (BinOp::And, true) | (BinOp::Or, false) => {
+                        self.assume(lhs, truth);
+                        self.assume(rhs, truth);
+                        return;
+                    }
+                    (BinOp::And | BinOp::Or, _) => return,
+                    _ => {}
+                }
+                let op = if truth {
+                    *op
+                } else {
+                    match op {
+                        BinOp::Lt => BinOp::Ge,
+                        BinOp::Le => BinOp::Gt,
+                        BinOp::Gt => BinOp::Le,
+                        BinOp::Ge => BinOp::Lt,
+                        BinOp::Ne => BinOp::Eq,
+                        BinOp::Eq => BinOp::Ne,
+                        _ => return,
+                    }
+                };
+                if op == BinOp::Ne {
+                    self.assume_ne(lhs, rhs);
+                    self.assume_ne(rhs, lhs);
+                    return;
+                }
+                match op {
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                        self.rel_facts.push(((**lhs).clone(), op, (**rhs).clone()));
+                    }
+                    BinOp::Eq => {
+                        self.rel_facts
+                            .push(((**lhs).clone(), BinOp::Le, (**rhs).clone()));
+                        self.rel_facts
+                            .push(((**lhs).clone(), BinOp::Ge, (**rhs).clone()));
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Records `v != k` as a bound when the constant `k` is an end of the type of `v`.
+    fn assume_ne(&mut self, v: &Expr, k: &Expr) {
+        let Some((klo, khi)) = self.int_range(k) else {
+            return;
+        };
+        if klo != khi || self.path_key(v).is_none() {
+            return;
+        }
+        let ty = infer_ir_expr_ty(v, &self.ty_scopes, self.ty_ctx);
+        let Some((tlo, thi)) = Self::ty_range(&ty) else {
+            return;
+        };
+        if klo == thi {
+            self.rel_facts
+                .push((v.clone(), BinOp::Le, Self::const_expr(thi - 1)));
+        } else if klo == tlo {
+            self.rel_facts
+                .push((v.clone(), BinOp::Ge, Self::const_expr(tlo + 1)));
+        }
+    }
+
+    /// Stable key of a place expression (`x`, `x.f.g`), through `let` aliases.
+    fn path_key(&self, e: &Expr) -> Option<String> {
+        match e {
+            Expr::Ident(n, _) => {
+                if self.const_ints.contains_key(n) && self.lookup_binding(n).is_none() {
+                    return None;
+                }
+                Some(self.aliases.get(n).cloned().unwrap_or_else(|| n.clone()))
+            }
+            Expr::Field { target, name, .. } => Some(format!("{}.{name}", self.path_key(target)?)),
+            _ => None,
+        }
+    }
+
+    fn raw_path_key(e: &Expr) -> Option<String> {
+        match e {
+            Expr::Ident(n, _) => Some(n.clone()),
+            Expr::Field { target, name, .. } => {
+                Some(format!("{}.{name}", Self::raw_path_key(target)?))
+            }
+            _ => None,
+        }
+    }
+
+    fn paths_overlap(a: &str, b: &str) -> bool {
+        a == b
+            || a.strip_prefix(b).is_some_and(|r| r.starts_with('.'))
+            || b.strip_prefix(a).is_some_and(|r| r.starts_with('.'))
+    }
+
+    /// Returns `true` when `e` can read the place `key`.
+    fn expr_mentions_path(&self, e: &Expr, key: &str) -> bool {
+        match e {
+            Expr::Ident(..) | Expr::Field { .. } if Self::raw_path_key(e).is_some() => {
+                Self::raw_path_key(e).is_some_and(|k| Self::paths_overlap(&k, key))
+                    || self
+                        .path_key(e)
+                        .is_some_and(|k| Self::paths_overlap(&k, key))
+            }
+            Expr::Field { target, .. } | Expr::Unary { expr: target, .. } => {
+                self.expr_mentions_path(target, key)
+            }
+            Expr::Bin { lhs, rhs, .. } => {
+                self.expr_mentions_path(lhs, key) || self.expr_mentions_path(rhs, key)
+            }
+            Expr::Index { target, index, .. } => {
+                self.expr_mentions_path(target, key) || self.expr_mentions_path(index, key)
+            }
+            Expr::Int(..) | Expr::Bool(..) | Expr::Str(..) => false,
+            // Any other form can read state through the place; drop it conservatively.
+            _ => true,
+        }
+    }
+
+    fn expr_mentions_root(&self, e: &Expr, root: &str) -> bool {
+        self.expr_mentions_path(e, root)
+    }
+
+    /// Forgets every relational fact and alias that reads the place `key`.
+    fn kill_path(&mut self, key: &str) {
+        let facts = std::mem::take(&mut self.rel_facts);
+        self.rel_facts = facts
+            .into_iter()
+            .filter(|(l, _, r)| {
+                !self.expr_mentions_path(l, key) && !self.expr_mentions_path(r, key)
+            })
+            .collect();
+        self.aliases
+            .retain(|k, v| !Self::paths_overlap(k, key) && !Self::paths_overlap(v, key));
+        self.div_defs
+            .retain(|k, (v, _)| !Self::paths_overlap(k, key) && !Self::paths_overlap(v, key));
+    }
+
+    /// Forgets every relational fact and alias that reads `root`.
+    fn kill_root(&mut self, root: &str) {
+        self.kill_path(root);
+    }
+
+    /// Forgets facts about the place `name.fields`, also through a `let` alias of `name`.
+    fn kill_place(&mut self, name: &str, fields: &[String]) {
+        if fields.is_empty() {
+            self.kill_path(name);
+            return;
+        }
+        let suffix = fields.join(".");
+        if let Some(a) = self.aliases.get(name).cloned() {
+            self.kill_path(&format!("{a}.{suffix}"));
+        }
+        self.kill_path(&format!("{name}.{suffix}"));
+    }
+
+    /// Roots that `stmts` can change: assigned roots, `&mut` borrows, and
+    /// mutable-reference bindings passed to calls.
+    fn kill_roots_of_stmts(&mut self, stmts: &[Stmt]) {
+        let mut roots = BTreeSet::new();
+        collect_mutated_places_stmts(stmts, &mut roots);
+        let mut args = BTreeSet::new();
+        collect_call_ident_args_stmts(stmts, &mut args);
+        for a in args {
+            if matches!(
+                lookup_local_ty(&self.ty_scopes, &a),
+                Some(IrTy::Ref { is_mut: true, .. })
+            ) {
+                roots.insert(a);
+            }
+        }
+        for r in roots {
+            let mut parts = r.split('.').map(str::to_owned);
+            let name = parts.next().unwrap_or_default();
+            let fields: Vec<String> = parts.collect();
+            self.kill_place(&name, &fields);
+        }
+    }
+
+    fn kill_roots_of_expr(&mut self, e: &Expr) {
+        self.kill_roots_of_stmts(std::slice::from_ref(&Stmt::Expr(e.clone())));
+    }
+
+    /// Returns `true` when a fact proves `big >= small`.
+    fn rel_ge(&self, big: &str, small: &str) -> bool {
+        self.rel_facts.iter().any(|(l, op, r)| {
+            let (l, r) = (self.path_key(l), self.path_key(r));
+            match op {
+                BinOp::Ge | BinOp::Gt => l.as_deref() == Some(big) && r.as_deref() == Some(small),
+                BinOp::Le | BinOp::Lt => l.as_deref() == Some(small) && r.as_deref() == Some(big),
+                _ => false,
+            }
+        })
+    }
+
+    /// Returns `true` when a fact proves `x + y <= max`, from `x <= C - y`,
+    /// `y <= C - x`, or `x + y <= C` with `C <= max` (`<` tightens `C` by one).
+    fn rel_sum_le(&self, x: &str, y: &str, max: i128) -> bool {
+        let c_ok = |c: &Expr, strict: bool| {
+            self.int_range(c)
+                .is_some_and(|(_, v)| v - i128::from(strict) <= max)
+        };
+        let pair = |v: &Option<String>, w: &Option<String>| matches!((v.as_deref(), w.as_deref()), (Some(v), Some(w)) if (v == x && w == y) || (v == y && w == x));
+        self.rel_facts.iter().any(|(l, op, r)| {
+            let (bound, sum, strict) = match op {
+                BinOp::Le => (r, l, false),
+                BinOp::Lt => (r, l, true),
+                BinOp::Ge => (l, r, false),
+                BinOp::Gt => (l, r, true),
+                _ => return false,
+            };
+            // `v <= C - w`
+            if let Expr::Bin {
+                op: BinOp::Sub,
+                lhs: c,
+                rhs: w,
+                ..
+            } = bound
+                && pair(&self.path_key(sum), &self.path_key(w))
+            {
+                return c_ok(c, strict);
+            }
+            // `v + w <= C`
+            if let Expr::Bin {
+                op: BinOp::Add,
+                lhs: v,
+                rhs: w,
+                ..
+            } = sum
+                && pair(&self.path_key(v), &self.path_key(w))
+            {
+                return c_ok(bound, strict);
+            }
+            false
+        })
+    }
+
+    /// Returns `true` when a fact proves `x * y <= max` from `x <= C / y` (or the
+    /// mirror form) with non-negative operands and `C <= max`.
+    fn rel_prod_le(&self, x: &str, y: &str, max: i128) -> bool {
+        self.rel_facts.iter().any(|(l, op, r)| {
+            let (bound, v) = match op {
+                BinOp::Le => (r, l),
+                BinOp::Ge => (l, r),
+                _ => return false,
+            };
+            let Expr::Bin {
+                op: BinOp::Div,
+                lhs: c,
+                rhs: w,
+                ..
+            } = bound
+            else {
+                return false;
+            };
+            let (v, w) = (self.path_key(v), self.path_key(w));
+            let pair = matches!((v.as_deref(), w.as_deref()), (Some(v), Some(w)) if (v == x && w == y) || (v == y && w == x));
+            pair && self.int_range(c).is_some_and(|(lo, hi)| lo >= 0 && hi <= max)
+        })
+    }
+
+    /// Tightens `(lo, hi)` for the place `key` with every relational fact about it.
+    fn tighten_by_facts(&self, key: &str, mut lo: i128, mut hi: i128, depth: u8) -> (i128, i128) {
+        if depth == 0 {
+            return (lo, hi);
+        }
+        for (l, op, r) in &self.rel_facts {
+            let (op, other) = if self.path_key(l).as_deref() == Some(key) {
+                (*op, r)
+            } else if self.path_key(r).as_deref() == Some(key) {
+                let flipped = match op {
+                    BinOp::Lt => BinOp::Gt,
+                    BinOp::Le => BinOp::Ge,
+                    BinOp::Gt => BinOp::Lt,
+                    BinOp::Ge => BinOp::Le,
+                    _ => continue,
+                };
+                (flipped, l)
+            } else {
+                continue;
+            };
+            let Some((olo, ohi)) = self.int_range_d(other, depth - 1) else {
+                continue;
+            };
+            match op {
+                BinOp::Lt => hi = hi.min(ohi - 1),
+                BinOp::Le => hi = hi.min(ohi),
+                BinOp::Gt => lo = lo.max(olo + 1),
+                BinOp::Ge => lo = lo.max(olo),
+                _ => {}
+            }
+        }
+        (lo, hi)
+    }
+
+    fn ty_range(ty: &IrTy) -> Option<(i128, i128)> {
+        crate::backend_common::int_ty_bounds(ty)
+    }
+
+    /// Conservative inclusive value range of an integer expression.
+    fn int_range(&self, e: &Expr) -> Option<(i128, i128)> {
+        self.int_range_d(e, 3)
+    }
+
+    fn int_range_d(&self, e: &Expr, depth: u8) -> Option<(i128, i128)> {
+        if let Some(v) = eval_const_int_i128(e, true, self.const_ints)
+            .or_else(|| eval_const_int_i128(e, false, self.const_ints))
+        {
+            return Some((v, v));
+        }
+        let ty = infer_ir_expr_ty(e, &self.ty_scopes, self.ty_ctx);
+        let by_ty = Self::ty_range(&ty);
+        match e {
+            Expr::Ident(name, _) => {
+                let (mut lo, mut hi) = by_ty?;
+                if let Some((fact, _)) = self.lookup_fact(name) {
+                    lo = if fact.ge_zero { lo.max(0) } else { lo };
+                    lo = if fact.gt_zero { lo.max(1) } else { lo };
+                    hi = fact.max_inclusive.map_or(hi, |m| hi.min(i128::from(m)));
+                }
+                let key = self.path_key(e)?;
+                Some(self.tighten_by_facts(&key, lo, hi, depth))
+            }
+            Expr::Field { .. } => {
+                let (lo, hi) = by_ty?;
+                match self.path_key(e) {
+                    Some(key) => Some(self.tighten_by_facts(&key, lo, hi, depth)),
+                    None => Some((lo, hi)),
+                }
+            }
+            Expr::Bin { op, lhs, rhs, .. } => {
+                let (lo, hi) = by_ty?;
+                let l = self.int_range_d(lhs, depth);
+                let r = self.int_range_d(rhs, depth);
+                let out = match (op, l, r) {
+                    (BinOp::BitAnd, Some((llo, lhi)), Some((rlo, rhi))) => {
+                        if llo >= 0 && rlo >= 0 {
+                            Some((0, lhi.min(rhi)))
+                        } else if rlo >= 0 {
+                            Some((0, rhi))
+                        } else if llo >= 0 {
+                            Some((0, lhi))
+                        } else {
+                            None
+                        }
+                    }
+                    (BinOp::Shr, Some((llo, lhi)), Some((rlo, _))) if llo >= 0 && rlo >= 0 => {
+                        Some((0, lhi >> rlo.min(127)))
+                    }
+                    (BinOp::Shl, Some((llo, lhi)), Some((rlo, rhi)))
+                        if llo >= 0 && rlo >= 0 && rhi < 64 && lhi <= (hi >> rhi) =>
+                    {
+                        Some((llo << rlo, lhi << rhi))
+                    }
+                    (BinOp::Rem, Some((llo, lhi)), Some((rlo, rhi))) if llo >= 0 && rlo > 0 => {
+                        Some((0, lhi.min(rhi - 1)))
+                    }
+                    (BinOp::Div, Some((llo, lhi)), Some((rlo, _))) if llo >= 0 && rlo > 0 => {
+                        Some((llo / rlo.max(1), lhi / rlo))
+                    }
+                    (BinOp::Add, Some((a, b)), Some((c, d))) => Some((a + c, b + d)),
+                    (BinOp::Sub, Some((a, b)), Some((c, d))) => Some((a - d, b - c)),
+                    (BinOp::Mul, Some((a, b)), Some((c, d))) => {
+                        let ps = [
+                            a.saturating_mul(c),
+                            a.saturating_mul(d),
+                            b.saturating_mul(c),
+                            b.saturating_mul(d),
+                        ];
+                        Some((
+                            ps.iter().copied().min().unwrap_or(0),
+                            ps.iter().copied().max().unwrap_or(0),
+                        ))
+                    }
+                    _ => None,
+                };
+                // A checked `+ - *` traps outside its type, so its value stays in the type.
+                Some(out.map_or((lo, hi), |(a, b)| (a.max(lo), b.min(hi))))
+            }
+            _ => by_ty,
+        }
+    }
+
+    fn const_expr(v: i128) -> Expr {
+        let sp = Span::single(1, 1);
+        let mag = u64::try_from(v.unsigned_abs()).unwrap_or(u64::MAX);
+        if v >= 0 {
+            Expr::Int(mag, sp)
+        } else {
+            Expr::Unary {
+                op: UnOp::Neg,
+                expr: Box::new(Expr::Int(mag, sp)),
+                span: sp,
+            }
+        }
+    }
+
+    /// Value range of a `let` initializer; an `if` value takes the union of its
+    /// branch values, each under its branch condition.
+    fn let_range(&mut self, e: &Expr) -> Option<(i128, i128)> {
+        let Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } = e
+        else {
+            return self.int_range(e);
+        };
+        if else_body.is_empty() {
+            return self.int_range(e);
+        }
+        let mut acc: Option<(i128, i128)> = None;
+        for (body, truth) in [(then_body, true), (else_body, false)] {
+            if block_diverges(body) {
+                continue;
+            }
+            let [Stmt::Expr(tail)] = body.as_slice() else {
+                return self.int_range(e);
+            };
+            let saved = (self.rel_facts.clone(), self.aliases.clone());
+            self.assume(cond, truth);
+            let r = self.let_range(tail);
+            (self.rel_facts, self.aliases) = saved;
+            let (lo, hi) = r?;
+            acc = Some(acc.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
+        }
+        acc
+    }
+
+    /// Returns `true` when `lhs op rhs` (`+`, `-`, `*`) cannot leave the type `w`.
+    /// Returns `true` when `e` is `(x / c) * c` (or `c * (x / c)`) for the place `x`
+    /// and one positive constant `c`, so that `0 <= x - e <= x`.
+    fn is_floor_multiple_of(&self, e: &Expr, x: &Expr) -> bool {
+        let Expr::Bin {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+            ..
+        } = e
+        else {
+            return false;
+        };
+        let Some(xk) = self.path_key(x) else {
+            return false;
+        };
+        let single = |e: &Expr| match self.int_range(e) {
+            Some((lo, hi)) if lo == hi && lo > 0 => Some(lo),
+            _ => None,
+        };
+        [(lhs, rhs), (rhs, lhs)].into_iter().any(|(q, c)| {
+            if let Expr::Ident(qn, _) = &**q
+                && let Some((k, d)) = self.div_defs.get(qn)
+            {
+                return k == &xk && single(c) == Some(*d);
+            }
+            let Expr::Bin {
+                op: BinOp::Div,
+                lhs: n,
+                rhs: d,
+                ..
+            } = &**q
+            else {
+                return false;
+            };
+            let same_const = matches!((single(c), single(d)), (Some(a), Some(b)) if a == b);
+            same_const && self.path_key(n).as_deref() == Some(xk.as_str())
+        })
+    }
+
+    fn arith_in_range(&self, op: BinOp, lhs: &Expr, rhs: &Expr, w: &IrTy) -> bool {
+        let Some((wlo, whi)) = Self::ty_range(w) else {
+            return true;
+        };
+        if let (Some((a, b)), Some((c, d))) = (self.int_range(lhs), self.int_range(rhs)) {
+            let (lo, hi) = match op {
+                BinOp::Add => (a + c, b + d),
+                BinOp::Sub => (a - d, b - c),
+                _ => {
+                    let ps = [
+                        a.saturating_mul(c),
+                        a.saturating_mul(d),
+                        b.saturating_mul(c),
+                        b.saturating_mul(d),
+                    ];
+                    (
+                        ps.iter().copied().min().unwrap_or(0),
+                        ps.iter().copied().max().unwrap_or(0),
+                    )
+                }
+            };
+            if lo >= wlo && hi <= whi {
+                return true;
+            }
+            if op == BinOp::Sub && a >= 0 && self.is_floor_multiple_of(rhs, lhs) {
+                return true;
+            }
+            let (x, y) = (self.path_key(lhs), self.path_key(rhs));
+            match (op, x.as_deref(), y.as_deref()) {
+                (BinOp::Sub, Some(x), Some(y)) if c >= 0 => {
+                    return self.rel_ge(x, y) && b - c <= whi;
+                }
+                (BinOp::Add, Some(x), Some(y)) if a >= 0 && c >= 0 => {
+                    return self.rel_sum_le(x, y, whi);
+                }
+                (BinOp::Mul, Some(x), Some(y)) if a >= 0 && c >= 0 => {
+                    return self.rel_prod_le(x, y, whi);
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn place_expr(name: &str, fields: &[String], span: Span) -> Expr {
+        let mut e = Expr::Ident(name.to_owned(), span);
+        for f in fields {
+            e = Expr::Field {
+                target: Box::new(e),
+                name: f.clone(),
+                span,
+            };
+        }
+        e
+    }
+
+    /// Checks `target op= value` for `+=`, `-=`, and `*=` on an integer place of type `ty`.
+    fn check_compound_site(
+        &mut self,
+        op: AssignOp,
+        target: &Expr,
+        ty: &IrTy,
+        value: &Expr,
+        span: Span,
+    ) {
+        if Self::ty_range(ty).is_none() {
+            return;
+        }
+        self.sites_checked += 1;
+        let bin = match op {
+            AssignOp::Add => BinOp::Add,
+            AssignOp::Sub => BinOp::Sub,
+            _ => BinOp::Mul,
+        };
+        if self.arith_in_range(bin, target, value, ty) {
+            self.proven.insert(span_key(span));
+        } else {
+            let name = match op {
+                AssignOp::Add => "add",
+                AssignOp::Sub => "sub",
+                _ => "mul",
+            };
+            self.emit_violation(
+                span,
+                format!(
+                    "Compound '{}' can overflow {ty:?} in '@no_trap'; guard it, or use 'x = wrap_{name}(x, y)'.",
+                    op.as_str()
+                ),
+            );
+        }
+    }
+
+    fn check_arith_site(&mut self, op: BinOp, lhs: &Expr, rhs: &Expr, w: &IrTy, span: Span) {
+        self.sites_checked += 1;
+        if self.arith_in_range(op, lhs, rhs, w) {
+            self.proven.insert(span_key(span));
+        } else {
+            let name = match op {
+                BinOp::Add => "add",
+                BinOp::Sub => "sub",
+                _ => "mul",
+            };
+            self.emit_violation(
+                span,
+                format!(
+                    "Integer '{}' can overflow {w:?} in '@no_trap'; guard the operands with 'requires ... else' or use wrap_{name}.",
+                    op.as_str()
+                ),
+            );
+        }
+    }
+
     fn is_safe_div_rem(&self, lhs: &Expr, lhs_ty: &IrTy, rhs: &Expr, rhs_ty: &IrTy) -> bool {
         let is_signed = is_signed_ir_int(lhs_ty) || is_signed_ir_int(rhs_ty);
         if !is_signed {
@@ -7440,6 +8274,20 @@ impl<'a> NoTrapCtx<'a> {
     fn check_expr(&mut self, expr: &Expr) {
         match expr {
             Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) | Expr::Ident(_, _) => {}
+            Expr::Bin {
+                op: op @ (BinOp::And | BinOp::Or),
+                lhs,
+                rhs,
+                ..
+            } => {
+                // The right operand runs only when the left operand decides nothing.
+                self.check_expr(lhs);
+                let saved = (self.rel_facts.clone(), self.aliases.clone());
+                self.assume(lhs, *op == BinOp::And);
+                self.check_expr(rhs);
+                (self.rel_facts, self.aliases) = saved;
+                self.kill_roots_of_expr(rhs);
+            }
             Expr::Bin { op, lhs, rhs, span } => {
                 self.check_expr(lhs);
                 self.check_expr(rhs);
@@ -7452,7 +8300,40 @@ impl<'a> NoTrapCtx<'a> {
                         let lhs_ty = infer_ir_expr_ty(lhs, &self.ty_scopes, self.ty_ctx);
                         self.check_shift_site(&lhs_ty, rhs, *span);
                     }
+                    BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                        let lt = infer_ir_expr_ty(lhs, &self.ty_scopes, self.ty_ctx);
+                        let rt = infer_ir_expr_ty(rhs, &self.ty_scopes, self.ty_ctx);
+                        if is_ir_int(&lt) && is_ir_int(&rt) {
+                            let w = crate::backend_common::arith_int_ty(
+                                &lt,
+                                crate::backend_common::is_int_literal_expr(lhs),
+                                &rt,
+                                crate::backend_common::is_int_literal_expr(rhs),
+                            );
+                            self.check_arith_site(*op, lhs, rhs, &w, *span);
+                        }
+                    }
                     _ => {}
+                }
+            }
+            Expr::Unary {
+                op: UnOp::Neg,
+                expr: inner,
+                span,
+            } => {
+                self.check_expr(inner);
+                let ty = infer_ir_expr_ty(inner, &self.ty_scopes, self.ty_ctx);
+                if is_signed_ir_int(&ty) && !crate::backend_common::is_int_literal_expr(inner) {
+                    self.sites_checked += 1;
+                    let lo = Self::ty_range(&ty).map_or(0, |b| b.0);
+                    if self.int_range(inner).is_none_or(|(a, _)| a <= lo) {
+                        self.emit_violation(
+                            *span,
+                            format!(
+                                "Unary '-' can overflow {ty:?} in '@no_trap'; guard the operand with 'requires ... else' or use wrap_sub(0, x)."
+                            ),
+                        );
+                    }
                 }
             }
             Expr::Unary { expr: inner, .. }
@@ -7517,6 +8398,7 @@ impl<'a> NoTrapCtx<'a> {
                         }
                     }
                 }
+                self.kill_roots_of_expr(expr);
             }
             Expr::MethodCall {
                 receiver,
@@ -7528,6 +8410,7 @@ impl<'a> NoTrapCtx<'a> {
                 for a in args {
                     self.check_expr(a);
                 }
+                self.kill_roots_of_expr(expr);
                 let rty = infer_ir_expr_ty(receiver, &self.ty_scopes, self.ty_ctx);
                 let is_handle_builtin = matches!(rty, IrTy::Handle(_))
                     && matches!(method.as_str(), "index" | "generation" | "is_valid");
@@ -7566,24 +8449,37 @@ impl<'a> NoTrapCtx<'a> {
                 ..
             } => {
                 self.check_expr(cond);
+                let saved = (self.rel_facts.clone(), self.aliases.clone());
+                self.assume(cond, true);
                 self.push_scope();
                 self.check_stmts(then_body);
                 self.pop_scope();
+                (self.rel_facts, self.aliases) = saved.clone();
+                self.assume(cond, false);
                 self.push_scope();
                 self.check_stmts(else_body);
                 self.pop_scope();
+                (self.rel_facts, self.aliases) = saved;
+                self.kill_roots_of_stmts(then_body);
+                self.kill_roots_of_stmts(else_body);
             }
             Expr::Loop { body, .. } => {
+                self.kill_roots_of_stmts(body);
+                let saved = (self.rel_facts.clone(), self.aliases.clone());
                 self.push_scope();
                 self.check_stmts(body);
                 self.pop_scope();
+                (self.rel_facts, self.aliases) = saved;
+                self.kill_roots_of_stmts(body);
             }
             Expr::Match {
                 scrutinee, arms, ..
             } => {
                 self.check_expr(scrutinee);
                 let scr_ty = infer_ir_expr_ty(scrutinee, &self.ty_scopes, self.ty_ctx);
+                let saved = (self.rel_facts.clone(), self.aliases.clone());
                 for arm in arms {
+                    (self.rel_facts, self.aliases) = saved.clone();
                     self.push_scope();
                     if let Some(binding) = &arm.binding {
                         let bty = match (&scr_ty, arm.pat.as_str()) {
@@ -7601,11 +8497,14 @@ impl<'a> NoTrapCtx<'a> {
                             ge_zero: is_unsigned_ir_int(&bty),
                             ..VarFact::default()
                         };
+                        self.kill_root(binding);
                         self.bind(binding, bty, fact);
                     }
                     self.check_expr(&arm.expr);
                     self.pop_scope();
                 }
+                (self.rel_facts, self.aliases) = saved;
+                self.kill_roots_of_expr(expr);
             }
         }
     }
@@ -7614,7 +8513,11 @@ impl<'a> NoTrapCtx<'a> {
         for st in stmts {
             match st {
                 Stmt::Let {
-                    name, ty, value, ..
+                    name,
+                    ty,
+                    value,
+                    span,
+                    ..
                 } => {
                     self.check_expr(value);
                     let binding_ty = ty
@@ -7655,7 +8558,59 @@ impl<'a> NoTrapCtx<'a> {
                             _ => {}
                         }
                     }
+                    if !self.mutated_roots.contains(name)
+                        && is_ir_int(&binding_ty)
+                        && let Some((lo, hi)) = self.int_range(value)
+                        && lo >= 0
+                        && let Ok(hi) = u64::try_from(hi)
+                    {
+                        fact.ge_zero = true;
+                        fact.tighten_max(hi);
+                        if lo > 0 {
+                            fact.gt_zero = true;
+                            fact.non_zero = true;
+                            fact.not_neg_one = true;
+                        }
+                    }
+                    let range = if is_ir_int(&binding_ty) {
+                        self.let_range(value)
+                    } else {
+                        None
+                    };
+                    self.kill_root(name);
+                    let alias = self.path_key(value);
+                    let ty_bounds = Self::ty_range(&binding_ty);
                     self.bind(name, binding_ty, fact);
+                    if let (Some((lo, hi)), Some((tlo, thi))) = (range, ty_bounds) {
+                        let v = Expr::Ident(name.clone(), *span);
+                        if lo > tlo {
+                            self.rel_facts
+                                .push((v.clone(), BinOp::Ge, Self::const_expr(lo)));
+                        }
+                        if hi < thi {
+                            self.rel_facts.push((v, BinOp::Le, Self::const_expr(hi)));
+                        }
+                    }
+                    if let Some(key) = alias
+                        && !self.mutated_roots.contains(name)
+                    {
+                        self.aliases.insert(name.clone(), key);
+                    }
+                    if !self.mutated_roots.contains(name)
+                        && let Expr::Bin {
+                            op: BinOp::Div,
+                            lhs: n,
+                            rhs: d,
+                            ..
+                        } = value
+                        && let Some(k) = self.path_key(n)
+                        && !Self::paths_overlap(&k, name)
+                        && let Some((c, c2)) = self.int_range(d)
+                        && c == c2
+                        && c > 0
+                    {
+                        self.div_defs.insert(name.clone(), (k, c));
+                    }
                 }
                 Stmt::Assign {
                     name,
@@ -7666,6 +8621,7 @@ impl<'a> NoTrapCtx<'a> {
                 } => {
                     self.check_expr(value);
                     let lhs_ty = self.resolve_field_path_ty(name, fields);
+                    let place = Self::place_expr(name, fields, *span);
                     let lhs_dummy = Expr::Ident(name.clone(), *span);
                     match op {
                         AssignOp::Div | AssignOp::Rem => {
@@ -7680,8 +8636,12 @@ impl<'a> NoTrapCtx<'a> {
                         AssignOp::Shl | AssignOp::Shr => {
                             self.check_shift_site(&lhs_ty, value, *span);
                         }
+                        AssignOp::Add | AssignOp::Sub | AssignOp::Mul => {
+                            self.check_compound_site(*op, &place, &lhs_ty, value, *span);
+                        }
                         _ => {}
                     }
+                    self.kill_place(name, fields);
                 }
                 Stmt::IndexAssign {
                     name,
@@ -7719,14 +8679,28 @@ impl<'a> NoTrapCtx<'a> {
                         AssignOp::Shl | AssignOp::Shr => {
                             self.check_shift_site(&elem_ty, value, *span);
                         }
+                        AssignOp::Add | AssignOp::Sub | AssignOp::Mul => {
+                            let place = Expr::Index {
+                                target: Box::new(Self::place_expr(name, fields, *span)),
+                                index: Box::new(index.clone()),
+                                span: *span,
+                            };
+                            self.check_compound_site(*op, &place, &elem_ty, value, *span);
+                        }
                         _ => {}
                     }
+                    self.kill_place(name, fields);
                 }
                 Stmt::While { cond, body, .. } => {
+                    self.kill_roots_of_stmts(body);
                     self.check_expr(cond);
+                    let saved = (self.rel_facts.clone(), self.aliases.clone());
+                    self.assume(cond, true);
                     self.push_scope();
                     self.check_stmts(body);
                     self.pop_scope();
+                    (self.rel_facts, self.aliases) = saved;
+                    self.kill_roots_of_stmts(body);
                 }
                 Stmt::ForRange {
                     var,
@@ -7756,17 +8730,49 @@ impl<'a> NoTrapCtx<'a> {
                             fact.tighten_max(k - 1);
                         }
                     }
+                    self.kill_roots_of_stmts(body);
+                    let saved = (self.rel_facts.clone(), self.aliases.clone());
                     self.push_scope();
+                    self.kill_root(var);
                     self.bind(var, loop_ty, fact);
+                    let mut body_roots = BTreeSet::new();
+                    collect_mutated_roots_stmts(body, &mut body_roots);
+                    if !self.mutated_roots.contains(var)
+                        && body_roots.iter().all(|r| {
+                            !self.expr_mentions_root(start, r) && !self.expr_mentions_root(end, r)
+                        })
+                    {
+                        let v = Expr::Ident(var.clone(), Span::single(1, 1));
+                        self.rel_facts.push((v.clone(), BinOp::Ge, start.clone()));
+                        self.rel_facts.push((v, BinOp::Lt, end.clone()));
+                    }
                     self.check_stmts(body);
                     self.pop_scope();
+                    (self.rel_facts, self.aliases) = saved;
+                    self.kill_roots_of_stmts(body);
                 }
                 Stmt::Return { value, .. } => {
                     if let Some(v) = value {
                         self.check_expr(v);
                     }
                 }
-                Stmt::Expr(e) => self.check_expr(e),
+                Stmt::Expr(e) => {
+                    self.check_expr(e);
+                    if let Expr::If {
+                        cond,
+                        then_body,
+                        else_body,
+                        ..
+                    } = e
+                    {
+                        let (td, ed) = (block_diverges(then_body), block_diverges(else_body));
+                        if td && !ed {
+                            self.assume(cond, false);
+                        } else if ed && !td && !else_body.is_empty() {
+                            self.assume(cond, true);
+                        }
+                    }
+                }
                 Stmt::Break(_) | Stmt::Continue(_) => {}
             }
         }
@@ -7774,7 +8780,7 @@ impl<'a> NoTrapCtx<'a> {
 }
 
 fn check_no_trap_module(
-    functions: &[FnIr],
+    functions: &mut [FnIr],
     consts: &[ConstIr],
     externs: &[ExternIr],
     ty_ctx: &IrTypeCtx,
@@ -7783,7 +8789,7 @@ fn check_no_trap_module(
     errs: &mut Vec<Diagnostic>,
 ) -> usize {
     let mut no_trap_callees = BTreeSet::new();
-    for f in functions {
+    for f in functions.iter() {
         if f.attrs.is_no_trap || is_allowlisted_no_trap_stdlib_fn(&f.origin_module, &f.name) {
             no_trap_callees.insert(f.name.clone());
         }
@@ -7817,10 +8823,12 @@ fn check_no_trap_module(
     }
 
     let mut total_sites = 0usize;
-    for f in functions {
-        if !f.attrs.is_no_trap {
-            continue;
-        }
+    for f in functions.iter_mut() {
+        // Every function runs the range prover so backends can drop proven traps; only
+        // `@no_trap` functions report violations.
+        let report = f.attrs.is_no_trap;
+        let mut scratch: Vec<Diagnostic> = Vec::new();
+        let sink: &mut Vec<Diagnostic> = if report { &mut *errs } else { &mut scratch };
         let mut mutated_roots = BTreeSet::new();
         collect_mutated_roots_stmts(&f.body, &mut mutated_roots);
         let mut ctx = NoTrapCtx {
@@ -7836,8 +8844,12 @@ fn check_no_trap_module(
             id_scopes: vec![BTreeMap::new()],
             ty_scopes: vec![BTreeMap::new()],
             facts: BTreeMap::new(),
+            rel_facts: Vec::new(),
+            aliases: BTreeMap::new(),
+            div_defs: BTreeMap::new(),
             sites_checked: 0,
-            errs,
+            errs: sink,
+            proven: BTreeSet::new(),
         };
         for (pname, pty, _) in &f.params {
             let fact = VarFact {
@@ -7854,10 +8866,16 @@ fn check_no_trap_module(
             if let Some(ref fb) = c.fallback {
                 ctx.check_expr(fb);
                 ctx.seed_requires_facts(&c.expr);
+                ctx.seed_rel_facts(&c.expr);
             }
         }
         ctx.check_stmts(&f.body);
-        total_sites += ctx.sites_checked;
+        if report {
+            total_sites += ctx.sites_checked;
+        }
+        let proven = std::mem::take(&mut ctx.proven);
+        drop(ctx);
+        f.proven_arith = proven;
     }
     total_sites
 }

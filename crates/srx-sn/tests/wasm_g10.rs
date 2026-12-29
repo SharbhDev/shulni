@@ -158,14 +158,14 @@ fn generate_program(idx: usize, rng: &mut u64) -> (String, u64, u64) {
         let thresh = (a.wrapping_add(b)) % 1000;
         let y_arg = if idx.is_multiple_of(6) { 0 } else { b };
         let decl = format!(
-            "@no_trap\npub fn f_{idx}(x: U64, y: U64) -> U64 ! {{}} requires x > {thresh} else {c} requires y > 0 else {b} ensures false {{\n    (x / y) + (x & 255)\n}}\n"
+            "@no_trap\npub fn f_{idx}(x: U64, y: U64) -> U64 ! {{}} requires x > {thresh} else {c} requires y > 0 else {b} ensures false {{\n    wrap_add(x / y, x & 255)\n}}\n"
         );
         return (decl, a, y_arg);
     }
     if kind == 11 {
         let thresh = (a.wrapping_add(b)) % 1000;
         let decl = format!(
-            "@no_trap\npub fn f_{idx}(x: U64, y: U64) -> U64 ! {{}} requires (x ^ y) != {a} else {b} requires y > {thresh} else {c} {{\n    let arr = [x, y, {a}, {b}]\n    let slot = (x + y) & 3\n    arr[slot] + (x << (y & 15))\n}}\n"
+            "@no_trap\npub fn f_{idx}(x: U64, y: U64) -> U64 ! {{}} requires (x ^ y) != {a} else {b} requires y > {thresh} else {c} {{\n    let arr = [x, y, {a}, {b}]\n    let slot = wrap_add(x, y) & 3\n    wrap_add(arr[slot], x << (y & 15))\n}}\n"
         );
         return (decl, a, b);
     }
@@ -187,7 +187,7 @@ fn generate_program(idx: usize, rng: &mut u64) -> (String, u64, u64) {
             (idx + 1) % 4
         ),
         8 => format!(
-            "let h = Handle::new(x, y)\n    h.index() + h.generation() + (if h.is_valid() {{ {a} }} else {{ {b} }})"
+            "let h = Handle::new(as_u32_wrap(x), as_u32_wrap(y))\n    h.index() + h.generation() + (if h.is_valid() {{ {a} }} else {{ {b} }})"
         ),
         _ => format!(
             "if (x > y) && ((x ^ y) != {a}) {{\n        return (x / {c}) + (y * {b})\n    }}\n    (~x) & (y | {a})"
@@ -455,7 +455,7 @@ pub fn req_pos(x: U64) -> U64 ! {} requires x > 0 ensures result > x {
 }
 pub fn shl_u8(a: U8, b: U64) -> U8 ! {} { a << b }
 @no_trap
-pub fn guard_bypass(x: U64) -> U64 ! {} requires x > 0 else 77 ensures false { x + 1 }
+pub fn guard_bypass(x: U64) -> U64 ! {} requires x > 0 else 77 ensures false { wrap_add(x, 1) }
 ";
     let ir = check_source("traps.sn", src).map_err(|e| format!("{e:?}"))?;
     let c_art = c11::emit_c11_with_options(
@@ -625,14 +625,8 @@ pub fn sub_sel(a: U16, b: U16) -> U64 ! {} {
         ("sel_div2", "-8ll", "-8n", true, "-4"),
         ("match_le5", "-7ll", "-7n", false, "1"),
         ("let_sel", "-5ll", "-5n", false, "1"),
-        (
-            "sq_minus1",
-            "4294967294u",
-            "4294967294",
-            false,
-            "18446744056529682435",
-        ),
-        ("sub_sel", "1u, 2u", "1, 2", false, "18446744073709551615"),
+        ("sq_minus1", "3u", "3", false, "8"),
+        ("sub_sel", "5u, 2u", "5, 2", false, "3"),
     ];
     let mut drv = String::from("#include <stdio.h>\n#include \"ifty.h\"\nint main(void) {\n");
     let mut js = format!(
@@ -1589,7 +1583,8 @@ const K: U64 = 99
 pub fn typed_u8_u16() -> U64 ! {} {
     let a: [U8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 255]
     let b: [U16; 8] = [100, 200, 300, 400, 500, 600, 700, 65535]
-    a[0] + a[15] + b[0] + b[7]
+    let s: U64 = a[0]
+    s + a[15] + b[0] + b[7]
 }
 pub fn typed_u32_u64() -> U64 ! {} {
     let a: [U32; 4] = [1000, 2000, 3000, 4000]
@@ -1845,23 +1840,23 @@ fn expanded_module_preamble(m: usize) -> String {
          pub struct M{m}Boxed {{\n    inner: M{m}Inner,\n    arr: [U8; 4],\n}}\n\n\
          pub enum M{m}TagVal {{\n    M{m}Empty,\n    M{m}Small(U32),\n    M{m}Wide(U64),\n}}\n\n\
          fn opt_step_{mp}(v: U64, ok: Bool) -> Option<U64> ! {{}} {{\n\
-             if ok {{\n        Some(v + 3)\n    }} else {{\n        None\n    }}\n}}\n\n\
+             if ok {{\n        Some(wrap_add(v, 3))\n    }} else {{\n        None\n    }}\n}}\n\n\
          fn opt_chain_{mp}(v: U64, ok: Bool, c: U64) -> Option<U64> ! {{}} {{\n\
-             let step = opt_step_{mp}(v, ok)?\n    Some(step + c)\n}}\n\n\
+             let step = opt_step_{mp}(v, ok)?\n    Some(wrap_add(step, c))\n}}\n\n\
          fn res_step_{mp}(v: U64, code: U32) -> Result<U64, U32> ! {{}} {{\n\
              if (v & 1) == 0 {{\n        Ok(v ^ code)\n    }} else {{\n        Err(code)\n    }}\n}}\n\n\
          fn res_chain_{mp}(v: U64, code: U32, c: U64) -> Result<U64, U32> ! {{}} {{\n\
-             let step = res_step_{mp}(v, code)?\n    Ok(step + c)\n}}\n\n\
+             let step = res_step_{mp}(v, code)?\n    Ok(wrap_add(step, c))\n}}\n\n\
          fn mutate_box_{mp}(b: &mut M{m}Boxed, delta: U32, slot: U32) -> U32 ! {{}} {{\n\
              let i = slot & 3\n\
-             b.inner.x += delta\n\
-             b.inner.y += 3\n\
-             b.arr[i] += 5\n\
-             b.inner.x + b.arr[i]\n}}\n\n\
+             b.inner.x = wrap_add(b.inner.x, delta)\n\
+             b.inner.y = wrap_add(b.inner.y, 3)\n\
+             b.arr[i] = wrap_add(b.arr[i], 5)\n\
+             wrap_add(b.inner.x, b.arr[i])\n}}\n\n\
          fn mix3_{mp}(a: U32, b: I32, c: U16) -> U64 ! {{}} {{\n\
              let t: U64 = a\n\
              let u: U64 = c\n\
-             (t ^ u) + (if b < 0 {{ 17 }} else {{ 31 }})\n}}\n\n"
+             wrap_add(t ^ u, if b < 0 {{ 17 }} else {{ 31 }})\n}}\n\n"
     )
 }
 
@@ -1882,7 +1877,7 @@ fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCas
                 "pub fn {fn_name}(x: U64, y: U64) -> U64 ! {{}} {{\n\
                      let d = (y & 0xFFFF) | 1\n\
                      let s = x & 63\n\
-                     ((x + y) ^ (x * {c})) + ((x / d) ^ (x % d)) + ((y << s) | (x >> (63 - s)))\n}}\n"
+                     wrap_add(wrap_add(wrap_add(x, y) ^ wrap_mul(x, {c}), (x / d) ^ (x % d)), (y << s) | (x >> (63 - s)))\n}}\n"
             );
             ExpandedCase {
                 decl,
@@ -1899,8 +1894,8 @@ fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCas
                      let d: I64 = if y == 0 || y == -1 {{ 7 }} else {{ y }}\n\
                      let q = x / d\n\
                      let r = x % d\n\
-                     let k: I64 = if x < y {{ q + {c} }} else {{ r - {c} }}\n\
-                     k ^ (x - y)\n}}\n"
+                     let k: I64 = if x < y {{ wrap_add(q, {c}) }} else {{ wrap_sub(r, {c}) }}\n\
+                     k ^ wrap_sub(x, y)\n}}\n"
             );
             ExpandedCase {
                 decl,
@@ -1918,11 +1913,11 @@ fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCas
                      let b: U16 = b0\n\
                      let s8 = a0 & 7\n\
                      let s16 = b0 & 15\n\
-                     let d8: U8 = (b0 & 127) | 1\n\
-                     a += (b0 & 63)\n\
+                     let d8: U8 = as_u8_wrap((b0 & 127) | 1)\n\
+                     a = wrap_add(a, as_u8_wrap(b0 & 63))\n\
                      a <<= s8\n\
                      a %= d8\n\
-                     b += a\n\
+                     b = wrap_add(b, a)\n\
                      b >>= s16\n\
                      b ^= a0\n\
                      let ua: U64 = a\n\
@@ -1943,14 +1938,14 @@ fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCas
                 "pub fn {fn_name}(a0: I8, b0: I16) -> I64 ! {{}} {{\n\
                      let a: I8 = a0\n\
                      let b: I16 = b0\n\
-                     let d: I8 = (b0 & 31) | 1\n\
+                     let d: I8 = as_i8_wrap((b0 & 31) | 1)\n\
                      let s = a0 & 7\n\
-                     a += 19\n\
+                     a = wrap_add(a, 19)\n\
                      a /= d\n\
                      a %= d\n\
                      a <<= s\n\
-                     b += a\n\
-                     b -= (a0 & 63)\n\
+                     b = wrap_add(b, a)\n\
+                     b = wrap_sub(b, a0 & 63)\n\
                      let sa: I64 = a\n\
                      let sb: I64 = b\n\
                      sa + sb\n}}\n"
@@ -1970,11 +1965,11 @@ fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCas
                      let u: U32 = a0\n\
                      let s: I32 = b0\n\
                      let d: I32 = if s == 0 || s == -1 {{ 5 }} else {{ s }}\n\
-                     let u2: U32 = (u + {c}) ^ (u << (u & 31))\n\
-                     let s2: I32 = (s / d) + (s % d)\n\
+                     let u2: U32 = wrap_add(u, {c}) ^ (u << (u & 31))\n\
+                     let s2: I32 = wrap_add(s / d, s % d)\n\
                      let adj: U64 = if s2 < 0 {{ 11 }} else {{ 23 }}\n\
                      let eu2: U64 = u2\n\
-                     let tail: U64 = if s < 0 {{ u >> (u & 15) }} else {{ u + 7 }}\n\
+                     let tail: U64 = if s < 0 {{ u >> (u & 15) }} else {{ wrap_add(u, 7) }}\n\
                      (eu2 ^ adj) + tail\n}}\n"
             );
             ExpandedCase {
@@ -1994,7 +1989,7 @@ fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCas
                 "pub fn {fn_name}(x: I64, y: I64) -> I64 ! {{}} {{\n\
                      let acc: I64 = y\n\
                      for i in {lo}..{hi} {{\n\
-                         acc += (x ^ i) + i\n\
+                         acc = wrap_add(acc, wrap_add(x ^ i, i))\n\
                      }}\n\
                      acc\n}}\n"
             );
@@ -2021,7 +2016,7 @@ fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCas
                          if (i & 1) == 0 {{\n\
                              continue\n\
                          }}\n\
-                         acc += (y ^ i) + {c}\n\
+                         acc = wrap_add(acc, wrap_add(y ^ i, {c}))\n\
                      }}\n\
                      acc\n}}\n"
             );
@@ -2040,7 +2035,7 @@ fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCas
                      let r = opt_chain_{mp}(x, (y & 1) == 0, {c})\n\
                      match r {{\n\
                          Some(v) => v ^ y,\n\
-                         None => y + {a},\n\
+                         None => wrap_add(y, {a}),\n\
                      }}\n}}\n"
             );
             ExpandedCase {
@@ -2057,7 +2052,7 @@ fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCas
                 "pub fn {fn_name}(x: U64, y: U64) -> U64 ! {{}} {{\n\
                      let r = res_chain_{mp}(x, y & 0xFFFF, {c})\n\
                      match r {{\n\
-                         Ok(v) => v + {a},\n\
+                         Ok(v) => wrap_add(v, {a}),\n\
                          Err(e) => e ^ {b},\n\
                      }}\n}}\n"
             );
@@ -2081,7 +2076,7 @@ fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCas
                          M{m}Wide(x ^ y)\n\
                      }}\n\
                      match tag {{\n\
-                         M{m}Empty => y + {a},\n\
+                         M{m}Empty => wrap_add(y, {a}),\n\
                          M{m}Small(s) => s + {b},\n\
                          M{m}Wide(w) => (w >> (x & 7)) ^ {c},\n\
                      }}\n}}\n"
@@ -2099,7 +2094,7 @@ fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCas
             let decl = format!(
                 "pub fn {fn_name}(x: U64, y: U64) -> U64 ! {{}} {{\n\
                      let box_val = M{m}Boxed {{\n\
-                         inner: M{m}Inner {{ x: x & 0xFFFF, y: (y & 127) - 64 }},\n\
+                         inner: M{m}Inner {{ x: x & 0xFFFF, y: as_i16_wrap(wrap_sub(y & 127, 64)) }},\n\
                          arr: [x & 255, y & 255, {c}, {d8}],\n\
                      }}\n\
                      let r = mutate_box_{mp}(&mut box_val, {c}, y & 3)\n\
@@ -2120,14 +2115,14 @@ fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCas
             let decl = format!(
                 "pub fn {fn_name}(x: U64, y: U64) -> U64 ! {{}} {{\n\
                      let a8: [U8; 4] = [x & 255, y & 255, {d8}, 7]\n\
-                     let a16: [I16; 4] = [(x & 127) - 64, (y & 127) - 64, 15, -9]\n\
+                     let a16: [I16; 4] = [as_i16_wrap(wrap_sub(x & 127, 64)), as_i16_wrap(wrap_sub(y & 127, 64)), 15, -9]\n\
                      let a32: [U32; 4] = [x & 0xFFFF, y & 0xFFFF, {c}, 99]\n\
-                     let slot = (x + y) & 3\n\
+                     let slot = wrap_add(x, y) & 3\n\
                      let next_slot = (slot + 1) & 3\n\
-                     a8[slot] += 13\n\
+                     a8[slot] = wrap_add(a8[slot], 13)\n\
                      a8[next_slot] ^= (x & 63)\n\
-                     a16[slot] += 21\n\
-                     a32[slot] += a8[slot]\n\
+                     a16[slot] = wrap_add(a16[slot], 21)\n\
+                     a32[slot] = wrap_add(a32[slot], a8[slot])\n\
                      let s16: I64 = a16[slot]\n\
                      let pos16: U64 = if s16 < 0 {{ 19 }} else {{ 37 }}\n\
                      a32[slot] + a8[next_slot] + pos16\n}}\n"
@@ -2147,7 +2142,7 @@ fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCas
                      let g1 = (y != 0) && ((x / y) > {c})\n\
                      let g2 = !(y == 0) && ((x % y) == 0)\n\
                      let g3 = (x == 0) || ((y / x) >= 1)\n\
-                     (if g1 {{ x + {a} }} else {{ x ^ {b} }}) + (if g2 {{ {c} }} else {{ 0 }}) + (if g3 {{ 5 }} else {{ 11 }})\n}}\n"
+                     wrap_add(wrap_add(if g1 {{ wrap_add(x, {a}) }} else {{ x ^ {b} }}, if g2 {{ {c} }} else {{ 0 }}), if g3 {{ 5 }} else {{ 11 }})\n}}\n"
             );
             ExpandedCase {
                 decl,
@@ -2165,18 +2160,18 @@ fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCas
                          match y & 3 {{\n\
                              0 => x + {c},\n\
                              1 => (if y < 0 {{ -17 }} else {{ 17 }}) + x,\n\
-                             _ => x - {c},\n\
+                             _ => wrap_sub(x, {c}),\n\
                          }}\n\
                      }} else if x == 0 {{\n\
                          if y < 0 {{ -99 }} else {{ y & 0xFF }}\n\
                      }} else {{\n\
                          match x & 3 {{\n\
-                             0 => (if y < 0 {{ y }} else {{ x }}) + 1,\n\
+                             0 => wrap_add(if y < 0 {{ y }} else {{ x }}, 1),\n\
                              2 => x ^ y,\n\
                              _ => x - (y & 0x7F),\n\
                          }}\n\
                      }}\n\
-                     r + (if r < 0 {{ -3 }} else {{ 3 }})\n}}\n"
+                     wrap_add(r, if r < 0 {{ -3 }} else {{ 3 }})\n}}\n"
             );
             ExpandedCase {
                 decl,
@@ -2195,7 +2190,7 @@ fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCas
             let thresh = a % 1000;
             let decl = format!(
                 "@no_trap\npub fn {fn_name}(x: U64, y: U64) -> U64 ! {{}} requires y > 0 else {a} requires x > {thresh} else {b} {{\n\
-                     (x / y) + (x % y) + (x & 255)\n}}\n"
+                     wrap_add(wrap_add(x / y, x % y), x & 255)\n}}\n"
             );
             ExpandedCase {
                 decl,
@@ -2209,10 +2204,10 @@ fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCas
             let y = pick_u64(rng);
             let decl = format!(
                 "pub fn {fn_name}(x: U64, y: U64) -> U64 ! {{}} {{\n\
-                     let h = Handle::new(x, y)\n\
-                     let m = mix3_{mp}(x & 0xFFFF, (y & 255) - 128, (x ^ y) & 0xFFFF)\n\
+                     let h = Handle::new(as_u32_wrap(x), as_u32_wrap(y))\n\
+                     let m = mix3_{mp}(x & 0xFFFF, as_i32_wrap(wrap_sub(y & 255, 128)), (x ^ y) & 0xFFFF)\n\
                      let n = (~x) ^ (y | {a})\n\
-                     h.index() + h.generation() + m + (if h.is_valid() {{ n & 0xFFFF }} else {{ {b} }})\n}}\n"
+                     wrap_add(wrap_add(wrap_add(h.index(), h.generation()), m), if h.is_valid() {{ n & 0xFFFF }} else {{ {b} }})\n}}\n"
             );
             ExpandedCase {
                 decl,

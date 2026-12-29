@@ -84,6 +84,7 @@ impl NameCheck<'_> {
 
     fn is_callee(&self, name: &str) -> bool {
         BUILTIN_CALLEES.contains(&name)
+            || crate::backend_common::int_builtin(name).is_some()
             || self.ty_ctx.fn_sigs.contains_key(name)
             || self.is_tagged_variant(name)
             || self.is_imported(name)

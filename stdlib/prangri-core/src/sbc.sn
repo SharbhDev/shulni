@@ -69,9 +69,9 @@ pub fn sbc_compute_swapchain(width: U32, height: U32, fmt: SbcFormat) -> Result<
         return Err(SbcError::Exceeds1080pCap)
     }
     let bpp = sbc_format_bpp(fmt)
-    let stride = width * bpp
-    let buf_bytes = stride * height
-    Ok(SwapchainSpec { width: width, height: height, bytes_per_px: bpp, stride_bytes: stride, buffer_bytes: buf_bytes, double_buffer_bytes: buf_bytes * 2 })
+    let stride: U32 = wrap_mul(width, bpp)
+    let buf_bytes: U32 = wrap_mul(stride, height)
+    Ok(SwapchainSpec { width: width, height: height, bytes_per_px: bpp, stride_bytes: stride, buffer_bytes: buf_bytes, double_buffer_bytes: wrap_mul(buf_bytes, 2) })
 }
 
 @no_trap
@@ -123,6 +123,6 @@ pub fn sbc_swap_present(s: &mut FrameSwapState) -> Result<U32, SbcError> ! {} re
     s.front_slot = shown
     s.back_slot = SWAP_SLOT_NONE
     s.in_flight = false
-    s.presents += 1
+    s.presents = wrap_add(s.presents, 1)
     Ok(shown)
 }

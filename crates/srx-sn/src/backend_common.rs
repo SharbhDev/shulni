@@ -550,6 +550,214 @@ pub(crate) fn write_regular_atomic(
     })
 }
 
+/// Inclusive bounds of an integer type as `i128`, or `None` for a non-integer type.
+pub(crate) fn int_ty_bounds(ty: &IrTy) -> Option<(i128, i128)> {
+    Some(match ty {
+        IrTy::U8 => (0, u8::MAX.into()),
+        IrTy::U16 => (0, u16::MAX.into()),
+        IrTy::U32 => (0, u32::MAX.into()),
+        IrTy::U64 => (0, u64::MAX.into()),
+        IrTy::I8 => (i8::MIN.into(), i8::MAX.into()),
+        IrTy::I16 => (i16::MIN.into(), i16::MAX.into()),
+        IrTy::I32 => (i32::MIN.into(), i32::MAX.into()),
+        IrTy::I64 => (i64::MIN.into(), i64::MAX.into()),
+        _ => return None,
+    })
+}
+
+/// Returns `true` when every value of the integer type `from` fits in the integer type `to`.
+pub(crate) fn int_lossless(from: &IrTy, to: &IrTy) -> bool {
+    match (int_ty_bounds(from), int_ty_bounds(to)) {
+        (Some((flo, fhi)), Some((tlo, thi))) => flo >= tlo && fhi <= thi,
+        _ => false,
+    }
+}
+
+/// Returns `true` when an integer value of `from` converts to the float type `to` exactly.
+/// `F32` holds every integer of at most 24 bits; `F64` holds every integer of at most 53 bits.
+pub(crate) fn int_range_fits_float(lo: i128, hi: i128, to: &IrTy) -> bool {
+    let limit: i128 = match to {
+        IrTy::F32 => 1 << 24,
+        IrTy::F64 => 1 << 53,
+        _ => return false,
+    };
+    lo >= -limit && hi <= limit
+}
+
+/// Returns `true` when `e` holds only integer literals and integer operators.
+/// Such a value has no declared type, so it takes the type of the other operand.
+pub(crate) fn is_int_literal_expr(e: &Expr) -> bool {
+    use crate::frontend::{BinOp, UnOp};
+    match e {
+        Expr::Int(..) => true,
+        Expr::Unary {
+            op: UnOp::Neg | UnOp::BitNot,
+            expr,
+            ..
+        } => is_int_literal_expr(expr),
+        Expr::Bin { op, lhs, rhs, .. } => {
+            matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Rem
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr
+            ) && is_int_literal_expr(lhs)
+                && is_int_literal_expr(rhs)
+        }
+        _ => false,
+    }
+}
+
+/// The smallest integer type that holds every value of `a` and of `b`.
+/// `U64` with a signed type has no such type; the result is `I64` and the
+/// `U64` operand fails the lossless conversion check.
+pub(crate) fn int_join_ty(a: &IrTy, b: &IrTy) -> IrTy {
+    if int_lossless(a, b) {
+        return b.clone();
+    }
+    if int_lossless(b, a) {
+        return a.clone();
+    }
+    // Mixed signedness: pick the first signed type that holds both.
+    for cand in [IrTy::I16, IrTy::I32, IrTy::I64] {
+        if int_lossless(a, &cand) && int_lossless(b, &cand) {
+            return cand;
+        }
+    }
+    IrTy::I64
+}
+
+/// The integer type in which `lhs op rhs` computes for `+`, `-`, `*`, `/`, and `%`.
+/// A literal-only operand takes the type of the other operand. Two typed operands
+/// compute in their lossless join type. Two literal-only operands compute in `U64`,
+/// or in `I64` when one operand is signed.
+pub(crate) fn arith_int_ty(lhs: &IrTy, lhs_lit: bool, rhs: &IrTy, rhs_lit: bool) -> IrTy {
+    let (li, ri) = (is_int_ty(lhs), is_int_ty(rhs));
+    match (li, ri) {
+        (true, true) => match (lhs_lit, rhs_lit) {
+            (true, true) => {
+                if is_signed_int_ty(lhs) || is_signed_int_ty(rhs) {
+                    IrTy::I64
+                } else {
+                    IrTy::U64
+                }
+            }
+            (true, false) => rhs.clone(),
+            (false, true) => lhs.clone(),
+            (false, false) => int_join_ty(lhs, rhs),
+        },
+        (true, false) if lhs_lit => rhs.clone(),
+        (false, true) if rhs_lit => lhs.clone(),
+        (true, false) => lhs.clone(),
+        (false, true) => rhs.clone(),
+        (false, false) => lhs.clone(),
+    }
+}
+
+/// Integer builtins for explicit modular arithmetic and explicit conversion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum IntBuiltin {
+    /// `wrap_add`, `wrap_sub`, `wrap_mul`: modular arithmetic at the operand type.
+    Wrap(crate::frontend::BinOp),
+    /// `as_<int>_wrap(x)`: modular conversion to the integer type.
+    AsWrap(IrTy),
+    /// `try_<int>(x) -> Option<T>`: checked conversion to the integer type.
+    Try(IrTy),
+    /// `as_f32(x)`, `as_f64(x)`: explicit rounding integer-to-float conversion.
+    AsFloat(IrTy),
+}
+
+impl IntBuiltin {
+    /// Number of arguments of the builtin.
+    pub(crate) const fn arity(&self) -> usize {
+        match self {
+            Self::Wrap(_) => 2,
+            Self::AsWrap(_) | Self::Try(_) | Self::AsFloat(_) => 1,
+        }
+    }
+}
+
+fn int_ty_from_suffix(s: &str) -> Option<IrTy> {
+    Some(match s {
+        "u8" => IrTy::U8,
+        "u16" => IrTy::U16,
+        "u32" => IrTy::U32,
+        "u64" => IrTy::U64,
+        "i8" => IrTy::I8,
+        "i16" => IrTy::I16,
+        "i32" => IrTy::I32,
+        "i64" => IrTy::I64,
+        _ => return None,
+    })
+}
+
+/// Every integer builtin name, for name resolution and the guide.
+pub(crate) const INT_BUILTIN_NAMES: &[&str] = &[
+    "wrap_add",
+    "wrap_sub",
+    "wrap_mul",
+    "as_u8_wrap",
+    "as_u16_wrap",
+    "as_u32_wrap",
+    "as_u64_wrap",
+    "as_i8_wrap",
+    "as_i16_wrap",
+    "as_i32_wrap",
+    "as_i64_wrap",
+    "try_u8",
+    "try_u16",
+    "try_u32",
+    "try_u64",
+    "try_i8",
+    "try_i16",
+    "try_i32",
+    "try_i64",
+    "as_f32",
+    "as_f64",
+];
+
+/// Decodes an integer builtin callee name.
+pub(crate) fn int_builtin(callee: &str) -> Option<IntBuiltin> {
+    use crate::frontend::BinOp;
+    match callee {
+        "wrap_add" => return Some(IntBuiltin::Wrap(BinOp::Add)),
+        "wrap_sub" => return Some(IntBuiltin::Wrap(BinOp::Sub)),
+        "wrap_mul" => return Some(IntBuiltin::Wrap(BinOp::Mul)),
+        "as_f32" => return Some(IntBuiltin::AsFloat(IrTy::F32)),
+        "as_f64" => return Some(IntBuiltin::AsFloat(IrTy::F64)),
+        _ => {}
+    }
+    if let Some(rest) = callee.strip_prefix("as_")
+        && let Some(sfx) = rest.strip_suffix("_wrap")
+    {
+        return int_ty_from_suffix(sfx).map(IntBuiltin::AsWrap);
+    }
+    callee
+        .strip_prefix("try_")
+        .and_then(int_ty_from_suffix)
+        .map(IntBuiltin::Try)
+}
+
+/// The result type of an integer builtin call with argument types `args`.
+pub(crate) fn int_builtin_ret_ty(b: &IntBuiltin, args: &[IrTy]) -> IrTy {
+    match b {
+        IntBuiltin::Wrap(_) => {
+            let l = args.first().cloned().unwrap_or(IrTy::U64);
+            let r = args.get(1).cloned().unwrap_or(IrTy::U64);
+            arith_int_ty(&l, false, &r, false)
+        }
+        IntBuiltin::AsWrap(t) | IntBuiltin::AsFloat(t) => t.clone(),
+        IntBuiltin::Try(t) => IrTy::Option(Box::new(t.clone())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

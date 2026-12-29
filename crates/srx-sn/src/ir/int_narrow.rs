@@ -29,6 +29,7 @@
 
 use super::int_range::{IntVal, bin_val, int_bounds, typed_join};
 use super::{IrTy, IrTypeCtx, is_ir_int};
+use crate::backend_common::IntBuiltin;
 use crate::frontend::{BinOp, Expr, UnOp};
 use std::collections::BTreeMap;
 
@@ -80,12 +81,30 @@ impl Env<'_> {
                 IrTy::Array(elem, _) => Some(*elem),
                 _ => None,
             },
-            Expr::Call { callee, .. } => self
-                .ty_ctx
-                .fn_rets
-                .get(callee)
-                .or_else(|| self.ty_ctx.extern_rets.get(callee))
-                .cloned(),
+            Expr::Call { callee, args, .. } => {
+                if let Some(ret) = self
+                    .ty_ctx
+                    .fn_rets
+                    .get(callee)
+                    .or_else(|| self.ty_ctx.extern_rets.get(callee))
+                {
+                    return Some(ret.clone());
+                }
+                match (crate::backend_common::int_builtin(callee)?, args.as_slice()) {
+                    (IntBuiltin::Wrap(_), [l, r]) => {
+                        let lv = self.int_val(l)?;
+                        let rv = self.int_val(r)?;
+                        match (lv.ty, rv.ty) {
+                            (Some(a), Some(b)) => Some(crate::backend_common::int_join_ty(&a, &b)),
+                            (Some(a), None) | (None, Some(a)) => Some(a),
+                            (None, None) => None,
+                        }
+                    }
+                    (IntBuiltin::AsWrap(t) | IntBuiltin::AsFloat(t), _) => Some(t),
+                    (IntBuiltin::Try(t), _) => Some(IrTy::Option(Box::new(t))),
+                    _ => None,
+                }
+            }
             Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
             Expr::Try(inner, _) => match self.exact_ty(inner)? {
                 IrTy::Result(ok, _) | IrTy::Option(ok) => Some(*ok),
@@ -96,7 +115,7 @@ impl Env<'_> {
         }
     }
 
-    fn int_val(&self, e: &Expr) -> Option<IntVal> {
+    pub(super) fn int_val(&self, e: &Expr) -> Option<IntVal> {
         match e {
             Expr::Int(n, _) => Some(IntVal::range((*n).into(), (*n).into())),
             Expr::Ident(name, _) => match self.local(name) {

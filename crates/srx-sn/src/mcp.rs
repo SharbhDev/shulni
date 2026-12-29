@@ -2047,7 +2047,7 @@ mod tests {
         let cache = dir.join("cache");
         fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
         let file = dir.join("mod.sn");
-        let src = "@no_trap\npub fn safe_add(a: U64, b: U64) -> U64 ! {} { a + b }\n";
+        let src = "@no_trap\npub fn safe_add(a: U64, b: U64) -> U64 ! {} { wrap_add(a, b) }\n";
         fs::write(&file, src).map_err(|e| e.to_string())?;
         let file_esc = file.display().to_string().replace('\\', "\\\\");
         let cache_esc = cache.display().to_string().replace('\\', "\\\\");

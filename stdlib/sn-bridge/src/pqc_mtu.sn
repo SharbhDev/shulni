@@ -44,7 +44,7 @@ fn div_pos_u32(num: U32, denom: U32) -> U32 ! {} requires denom != 0 else 0 {
 @no_trap
 pub fn segment_count_for_record(record_len: U32, link_mtu: U32) -> Result<U32, MtuError> ! {} requires record_len >= 1 else Err(MtuError::EmptyRecord) requires record_len <= MAX_CLIENT_HELLO_BYTES else Err(MtuError::RecordTooLarge) requires link_mtu > TRANSPORT_HEADER_OVERHEAD else Err(MtuError::MtuTooSmall) {
     let payload = link_mtu - TRANSPORT_HEADER_OVERHEAD
-    let count = div_pos_u32(record_len - 1, payload) + 1
+    let count: U32 = wrap_add(div_pos_u32(record_len - 1, payload), 1)
     if count > MAX_MTU_SEGMENTS {
         return Err(MtuError::TooManySegments)
     }
@@ -63,7 +63,7 @@ pub fn reassembler_push_segment(r: &mut MtuReassembler, seg_len: U32) -> Result<
     if seg_len > remaining {
         return Err(MtuError::SegmentOverflow)
     }
-    r.received_bytes = r.received_bytes + seg_len
+    r.received_bytes = wrap_add(r.received_bytes, seg_len)
     r.segment_count = r.segment_count + 1
     Ok(r.received_bytes)
 }

@@ -12,7 +12,7 @@ imports = []
 [[module]]
 name = "editor"
 path = "src/editor.sn"
-sha256 = "03892c63e848b6dccc27fe7656bc207447645cf50ec28f4d7e51e2e6ae0846c2"
+sha256 = "7a64bd0b8b5d695ab301e9b064610bbcf11cb5fe7bf56a6f554a79dae0257639"
 imports = []
 
 [[module]]
@@ -42,19 +42,19 @@ imports = ["agent", "editor", "kit", "lint", "pty", "sn_sys::spsc", "srxd", "vcs
 [[module]]
 name = "sn_base::lease"
 path = "sn_base/src/lease.sn"
-sha256 = "7a4e1064efa308a465573c78b634f4219364aa092faa1f7efe0a189d53063e7f"
+sha256 = "047dd29667391e2be1ca5c214dd11408a3a167c4413004be282823fc92f16d58"
 imports = []
 
 [[module]]
 name = "sn_base::math"
 path = "sn_base/src/math.sn"
-sha256 = "3dd9276f50283b73b81fe4c5fae97a932ab4750634df979d38878aa63b6d8b80"
+sha256 = "b6db51d225ad0d47e44d0194573144dffebbf6613eb16a566e182efdb56159e7"
 imports = []
 
 [[module]]
 name = "sn_sys::reactor"
 path = "sn_sys/src/reactor.sn"
-sha256 = "d1dbf54ef0d93ff48c46b023bb3edbdf056dbe7b9c03103e6b75d6332dbda4c5"
+sha256 = "ce012846b423172def58d050fceba6f2d72051750b6b903368c0912dab0ba927"
 imports = ["sn_base::lease"]
 
 [[module]]

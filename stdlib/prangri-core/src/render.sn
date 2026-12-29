@@ -51,7 +51,7 @@ pub fn pacer_next_deadline(p: &FramePacer, now_us: U64, dirty: Bool) -> Option<U
     if !p.has_presented {
         return Some(now_us)
     }
-    let next_due = p.last_present_us + iv
+    let next_due: U64 = wrap_add(p.last_present_us, iv)
     if next_due <= now_us {
         return Some(now_us)
     }
@@ -71,8 +71,8 @@ pub fn failover_new() -> FailoverMachine ! {} {
 
 @no_trap
 pub fn failover_on_device_lost(m: &mut FailoverMachine, elapsed_ms: U64) -> WebRenderBackend ! {} {
-    m.losses += 1
-    m.atlas_rebuilds += 1
+    m.losses = wrap_add(m.losses, 1)
+    m.atlas_rebuilds = wrap_add(m.atlas_rebuilds, 1)
     if m.losses == 1 && elapsed_ms <= MAX_REINIT_MS {
         return m.backend
     }

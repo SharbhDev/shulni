@@ -526,6 +526,7 @@ pub const DIAG_IR_FLOAT_OP: &str = "IR_FLOAT_OP";
 pub const DIAG_IR_FLOAT_TO_INT: &str = "IR_FLOAT_TO_INT";
 pub const DIAG_IR_INT_NARROW: &str = "IR_INT_NARROW";
 pub const DIAG_IR_INT_RANGE: &str = "IR_INT_RANGE";
+pub const DIAG_IR_INT_TO_FLOAT: &str = "IR_INT_TO_FLOAT";
 pub const DIAG_IR_LOOP_CTRL: &str = "IR_LOOP_CTRL";
 pub const DIAG_IR_MATCH_EXHAUSTIVE: &str = "IR_MATCH_EXHAUSTIVE";
 pub const DIAG_IR_UNKNOWN_FN: &str = "IR_UNKNOWN_FN";
@@ -957,13 +958,19 @@ pub const DIAG_CODES: &[DiagSpec] = &[
         DIAG_IR_INT_NARROW,
         "ir",
         FixKind::Mechanical,
-        "Integer expression narrows from a wider type.",
+        "Lossy implicit integer conversion (narrowing or sign change) is forbidden.",
     ),
     d(
         DIAG_IR_INT_RANGE,
         "ir",
         FixKind::Mechanical,
         "Integer literal exceeds the target type range.",
+    ),
+    d(
+        DIAG_IR_INT_TO_FLOAT,
+        "ir",
+        FixKind::Mechanical,
+        "Implicit integer-to-float conversion can round the value.",
     ),
     d(
         DIAG_IR_LOOP_CTRL,

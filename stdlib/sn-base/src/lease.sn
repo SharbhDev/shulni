@@ -24,7 +24,7 @@ pub const SLAB_POOL_16_CAP: U32 = 16
 
 @no_trap
 fn next_gen(cur: U32) -> U32 {
-    let next = cur + 1 & 4294967295
+    let next: U32 = wrap_add(cur, 1)
     if next == 0 {
         return 1
     }
@@ -45,7 +45,7 @@ pub fn slab_acquire(pool: &mut SlabPool16) -> Result<Handle<U64>, LeaseError> ! 
                 return Err(LeaseError::InvalidSlot)
             }
             pool.states[idx] = 1
-            pool.live_count += 1
+            pool.live_count = wrap_add(pool.live_count, 1)
             return Ok(Handle::new(idx, gen))
         }
     }
@@ -115,7 +115,7 @@ pub fn slab_begin_drain(pool: &mut SlabPool16, lease: Handle<U64>) -> Result<U32
     if pool.live_count > 0 {
         pool.live_count -= 1
     }
-    pool.draining_count += 1
+    pool.draining_count = wrap_add(pool.draining_count, 1)
     Ok(0)
 }
 

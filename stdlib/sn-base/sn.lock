@@ -24,19 +24,19 @@ imports = ["inline_buf", "slice"]
 [[module]]
 name = "lease"
 path = "src/lease.sn"
-sha256 = "7a4e1064efa308a465573c78b634f4219364aa092faa1f7efe0a189d53063e7f"
+sha256 = "047dd29667391e2be1ca5c214dd11408a3a167c4413004be282823fc92f16d58"
 imports = []
 
 [[module]]
 name = "math"
 path = "src/math.sn"
-sha256 = "3dd9276f50283b73b81fe4c5fae97a932ab4750634df979d38878aa63b6d8b80"
+sha256 = "b6db51d225ad0d47e44d0194573144dffebbf6613eb16a566e182efdb56159e7"
 imports = []
 
 [[module]]
 name = "slice"
 path = "src/slice.sn"
-sha256 = "141747e50a2c328d420c831cb0ba22e55e55c9d8705fa8edb10064e0653ea228"
+sha256 = "147f5b2b1de37f9946eabca839a0f31d688222d4e30836486e20ff93aded1d0c"
 imports = []
 
 [[module]]

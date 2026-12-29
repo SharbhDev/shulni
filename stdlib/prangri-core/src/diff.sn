@@ -52,12 +52,12 @@ pub fn pixel_max_delta(left: &RgbPixel, right: &RgbPixel) -> Result<U32, DiffErr
 
 @no_trap
 fn diff_ratio_ppm(diff_pixels: U64, total: U64) -> Result<U64, DiffError> ! {} requires total > 0 else Err(DiffError::DimensionMismatch) {
-    Ok(diff_pixels * PPM_SCALE / total)
+    Ok(wrap_mul(diff_pixels, PPM_SCALE) / total)
 }
 
 @no_trap
 pub fn diff_evaluate(left_w: U64, left_h: U64, right_w: U64, right_h: U64, diff_pixels: U64, max_delta: U32, cfg: &PixelDiffConfig) -> Result<DiffSummary, DiffError> ! {} requires left_w == right_w && left_h == right_h && left_w > 0 && left_h > 0 else Err(DiffError::DimensionMismatch) {
-    let total = left_w * left_h
+    let total: U64 = wrap_mul(left_w, left_h)
     let ratio = diff_ratio_ppm(diff_pixels, total)?
     let passed = max_delta <= cfg.max_channel_delta && ratio <= cfg.max_diff_ratio_ppm
     Ok(DiffSummary { total_pixels: total, diff_pixels: diff_pixels, max_delta: max_delta, diff_ratio_ppm: ratio, passed: passed })

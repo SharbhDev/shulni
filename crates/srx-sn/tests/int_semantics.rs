@@ -1,0 +1,484 @@
+//! Integer semantics conformance (`specs/sn.md`, Integer Semantics, `SN-P04`).
+//!
+//! * `+`, `-`, `*`, and unary `-` trap on overflow at the declared width of the
+//!   operands in `Backend Tier 1` (ISO C11) and `Backend Tier 2` (`wasm32`).
+//! * `wrap_add`, `wrap_sub`, and `wrap_mul` compute modular results.
+//! * Lossy implicit integer conversions fail with `IR_INT_NARROW`.
+//! * Implicit integer-to-float conversions must be exact (`IR_INT_TO_FLOAT`).
+//! * `@no_trap` rejects unproved `+`, `-`, and `*` (`SN_NO_TRAP_VIOLATION`).
+
+use srx_sn::c11::{self, C11Options};
+use srx_sn::check_source;
+use srx_sn::wasm::{self, WasmOptions};
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn codes(src: &str) -> Vec<String> {
+    match check_source("t.sn", src) {
+        Ok(_) => Vec::new(),
+        Err(diags) => diags.into_iter().map(|d| d.code).collect(),
+    }
+}
+
+fn one_fn(sig: &str, body: &str) -> String {
+    format!("pub fn f({sig} ! {{}} {{\n    {body}\n}}\n")
+}
+
+#[test]
+fn lossy_implicit_int_conversions_are_errors() {
+    for (sig, body) in [
+        ("b: U64) -> U8", "let x: U8 = b\n    x"),
+        ("b: I32) -> U32", "b"),
+        ("b: U32) -> I32", "b"),
+        ("b: I64) -> U64", "b"),
+        ("b: U64) -> I64", "b"),
+        ("b: I16) -> I8", "b"),
+        ("b: U16) -> U8", "b"),
+        ("b: I8) -> U64", "b"),
+    ] {
+        let src = one_fn(sig, body);
+        assert_eq!(codes(&src), ["IR_INT_NARROW"], "{src}");
+    }
+}
+
+#[test]
+fn every_implicit_int_pair_follows_the_lossless_rule() {
+    const TYS: [(&str, i128, i128); 8] = [
+        ("U8", 0, 0xFF),
+        ("U16", 0, 0xFFFF),
+        ("U32", 0, 0xFFFF_FFFF),
+        ("U64", 0, 0xFFFF_FFFF_FFFF_FFFF),
+        ("I8", -0x80, 0x7F),
+        ("I16", -0x8000, 0x7FFF),
+        ("I32", -0x8000_0000, 0x7FFF_FFFF),
+        ("I64", -0x8000_0000_0000_0000, 0x7FFF_FFFF_FFFF_FFFF),
+    ];
+    for (from, flo, fhi) in TYS {
+        for (to, tlo, thi) in TYS {
+            let src = one_fn(&format!("b: {from}) -> {to}"), "b");
+            let lossless = tlo <= flo && fhi <= thi;
+            let want: &[&str] = if lossless { &[] } else { &["IR_INT_NARROW"] };
+            assert_eq!(codes(&src), want, "{from} -> {to}");
+        }
+    }
+}
+
+#[test]
+fn lossless_implicit_int_widening_is_allowed() {
+    for (sig, body) in [
+        ("b: U8) -> U64", "b"),
+        ("b: U8) -> I16", "b"),
+        ("b: U16) -> I32", "b"),
+        ("b: U32) -> I64", "b"),
+        ("b: I8) -> I64", "b"),
+        ("b: I32) -> I64", "b"),
+        ("b: U32) -> U64", "let x: U64 = b\n    x"),
+    ] {
+        let src = one_fn(sig, body);
+        assert!(codes(&src).is_empty(), "{src}: {:?}", codes(&src));
+    }
+}
+
+#[test]
+fn mixed_signedness_operand_without_common_type_is_an_error() {
+    let src = one_fn("a: U64, b: I64) -> I64", "a + b");
+    assert_eq!(codes(&src), ["IR_INT_NARROW"], "{src}");
+    let ok = one_fn("a: U32, b: I32) -> I64", "a + b");
+    assert!(codes(&ok).is_empty(), "{ok}: {:?}", codes(&ok));
+}
+
+#[test]
+fn unary_minus_on_unsigned_is_an_error() {
+    let src = one_fn("a: U32) -> I64", "-a");
+    assert_eq!(codes(&src), ["IR_INT_NARROW"], "{src}");
+}
+
+#[test]
+fn implicit_int_to_float_must_be_exact() {
+    for (sig, body) in [
+        ("b: U8) -> F32", "b"),
+        ("b: I16) -> F32", "b"),
+        ("b: U32) -> F64", "b"),
+        ("b: I32) -> F64", "b"),
+        ("x: F64) -> F64", "x * 2"),
+        ("x: F32, b: U16) -> F32", "x + b"),
+    ] {
+        let src = one_fn(sig, body);
+        assert!(codes(&src).is_empty(), "{src}: {:?}", codes(&src));
+    }
+    for (sig, body) in [
+        ("b: U32) -> F32", "b"),
+        ("b: I32) -> F32", "b"),
+        ("b: U64) -> F64", "b"),
+        ("b: I64) -> F64", "b"),
+        ("x: F64, b: U64) -> F64", "x + b"),
+    ] {
+        let src = one_fn(sig, body);
+        assert_eq!(codes(&src), ["IR_INT_TO_FLOAT"], "{src}");
+    }
+    let explicit = one_fn("b: U64) -> F64", "as_f64(b)");
+    assert!(codes(&explicit).is_empty(), "{:?}", codes(&explicit));
+}
+
+#[test]
+fn explicit_conversion_builtins_check() {
+    for (sig, body) in [
+        ("b: U64) -> U8", "as_u8_wrap(b)"),
+        ("b: I64) -> U64", "as_u64_wrap(b)"),
+        (
+            "b: U64) -> U8",
+            "match try_u8(b) {\n        Some(v) => v,\n        None => 0,\n    }",
+        ),
+        ("b: U8, c: U8) -> U8", "wrap_add(b, c)"),
+        ("b: I16, c: I16) -> I16", "wrap_mul(b, c)"),
+        ("b: U32) -> U32", "wrap_sub(b, 1)"),
+    ] {
+        let src = one_fn(sig, body);
+        assert!(codes(&src).is_empty(), "{src}: {:?}", codes(&src));
+    }
+}
+
+#[test]
+fn no_trap_rejects_unproved_arithmetic() {
+    for body in ["a + b", "a - b", "a * b"] {
+        let src = format!("@no_trap\npub fn f(a: U64, b: U64) -> U64 ! {{}} {{\n    {body}\n}}\n");
+        assert_eq!(codes(&src), ["SN_NO_TRAP_VIOLATION"], "{src}");
+    }
+    // A guard stops proving its fact after the guarded value changes.
+    for (head, body) in [
+        (
+            "(a: U32) -> U32 ! {}",
+            "let x: U32 = a\n    if x >= 256 {\n        return 0\n    }\n    x = a\n    256 - x",
+        ),
+        (
+            "(n: U32) -> U32 ! {}",
+            "let i: U32 = 0\n    while i < n {\n        i += 1\n        i += 1\n    }\n    i",
+        ),
+        ("(a: I32) -> I32 ! {}", "-a"),
+        ("(a: U64) -> U64 ! {}", "let x: U64 = a\n    x += 1\n    x"),
+    ] {
+        let src = format!("@no_trap\npub fn f{head} {{\n    {body}\n}}\n");
+        assert_eq!(codes(&src), ["SN_NO_TRAP_VIOLATION"], "{src}");
+    }
+    for (head, body) in [
+        ("(a: U64, b: U64) -> U64 ! {}", "wrap_add(a, b)"),
+        ("(a: U64, b: U64) -> U64 ! {}", "wrap_mul(a, b)"),
+        (
+            "(a: U64, b: U64) -> U64 ! {} requires a <= 18446744073709551615 - b else 0",
+            "a + b",
+        ),
+        (
+            "(a: U64, b: U64) -> U64 ! {} requires a >= b else 0",
+            "a - b",
+        ),
+        (
+            "(a: U64, b: U64) -> U64 ! {} requires a < 4096 else 0 requires b < 4096 else 0",
+            "a * b + a",
+        ),
+        ("(a: U8, b: U8) -> U16 ! {}", "let x: U16 = a\n    x + b"),
+        ("(a: U64) -> U64 ! {}", "(a & 255) + 1"),
+        ("(a: U64) -> U64 ! {}", "(a >> 8) * 255"),
+        (
+            "(a: U32, b: U32) -> U32 ! {}",
+            "if a > b {\n        a - b\n    } else {\n        b - a\n    }",
+        ),
+        (
+            "(a: U32) -> U32 ! {}",
+            "if a >= 256 {\n        return 0\n    }\n    256 - a",
+        ),
+        (
+            "(n: U32) -> U32 ! {}",
+            "let i: U32 = 0\n    while i < n {\n        i += 1\n    }\n    i",
+        ),
+    ] {
+        let src = format!("@no_trap\npub fn f{head} {{\n    {body}\n}}\n");
+        assert!(codes(&src).is_empty(), "{src}: {:?}", codes(&src));
+    }
+}
+
+const INT_TYS: [(&str, &str, i128, i128); 8] = [
+    ("u8", "U8", 0, u8::MAX as i128),
+    ("u16", "U16", 0, u16::MAX as i128),
+    ("u32", "U32", 0, u32::MAX as i128),
+    ("u64", "U64", 0, u64::MAX as i128),
+    ("i8", "I8", i8::MIN as i128, i8::MAX as i128),
+    ("i16", "I16", i16::MIN as i128, i16::MAX as i128),
+    ("i32", "I32", i32::MIN as i128, i32::MAX as i128),
+    ("i64", "I64", i64::MIN as i128, i64::MAX as i128),
+];
+
+fn arith_module() -> String {
+    let mut src = String::new();
+    for (t, ty, lo, _) in INT_TYS {
+        for (name, body) in [
+            ("add", "a + b"),
+            ("sub", "a - b"),
+            ("mul", "a * b"),
+            ("wadd", "wrap_add(a, b)"),
+            ("wsub", "wrap_sub(a, b)"),
+            ("wmul", "wrap_mul(a, b)"),
+        ] {
+            let _ = writeln!(
+                src,
+                "pub fn {name}_{t}(a: {ty}, b: {ty}) -> {ty} ! {{}} {{\n    {body}\n}}"
+            );
+        }
+        let _ = writeln!(
+            src,
+            "pub fn cadd_{t}(a: {ty}, b: {ty}) -> {ty} ! {{}} {{\n    let x: {ty} = a\n    x += b\n    x\n}}"
+        );
+        // Literal operands, and a site that the range prover shows in range.
+        let _ = writeln!(
+            src,
+            "pub fn cinc_{t}(a: {ty}) -> {ty} ! {{}} {{\n    let x: {ty} = a\n    x += 1\n    x\n}}"
+        );
+        let _ = writeln!(
+            src,
+            "pub fn mul3_{t}(a: {ty}) -> {ty} ! {{}} {{\n    a * 3\n}}"
+        );
+        let _ = writeln!(
+            src,
+            "pub fn masked_{t}(a: {ty}) -> {ty} ! {{}} {{\n    let m: {ty} = a & 15\n    m + 100\n}}"
+        );
+        if lo < 0 {
+            let _ = writeln!(src, "pub fn neg_{t}(a: {ty}) -> {ty} ! {{}} {{\n    -a\n}}");
+        }
+    }
+    src
+}
+
+/// `(function, type index, args, expected result or `None` for a trap)`.
+fn arith_cases() -> Vec<(String, usize, Vec<i128>, Option<i128>)> {
+    let mut cases = Vec::new();
+    for (ti, (t, _, lo, hi)) in INT_TYS.iter().enumerate() {
+        let (lo, hi) = (*lo, *hi);
+        let bits = if lo < 0 { 0 } else { hi.count_ones() };
+        let mut c = |f: &str, args: &[i128], want: Option<i128>| {
+            cases.push((format!("{f}_{t}"), ti, args.to_vec(), want));
+        };
+        c("add", &[hi - 1, 1], Some(hi));
+        c("add", &[hi, 1], None);
+        c("cadd", &[hi, 1], None);
+        c("cadd", &[hi - 2, 2], Some(hi));
+        c("cinc", &[hi], None);
+        c("cinc", &[hi - 1], Some(hi));
+        c("mul3", &[hi], None);
+        c("mul3", &[5], Some(15));
+        c("masked", &[hi], Some(115));
+        c("masked", &[lo], Some(100));
+        c("sub", &[lo, 1], None);
+        c("sub", &[lo + 5, 3], Some(lo + 2));
+        c("mul", &[hi, 2], None);
+        c("mul", &[2, 3], Some(6));
+        c("wadd", &[hi, 1], Some(lo));
+        c("wsub", &[lo, 1], Some(hi));
+        if lo < 0 {
+            c("add", &[lo, -1], None);
+            c("sub", &[hi, -1], None);
+            c("mul", &[lo, -1], None);
+            c("mul", &[-3, 4], Some(-12));
+            c("neg", &[lo], None);
+            c("neg", &[5], Some(-5));
+            c("wmul", &[lo, -1], Some(lo));
+        } else {
+            let _ = bits;
+            c("wmul", &[hi, 2], Some(hi - 1));
+        }
+    }
+    cases
+}
+
+fn c_lit(t: &str, v: i128) -> String {
+    match t {
+        "u64" => format!("{v}ull"),
+        "i64" if v == i128::from(i64::MIN) => "(-9223372036854775807LL - 1LL)".to_owned(),
+        "i64" => format!("{v}ll"),
+        "i32" if v == i128::from(i32::MIN) => "(-2147483647 - 1)".to_owned(),
+        _ => format!("{v}"),
+    }
+}
+
+fn js_lit(t: &str, v: i128) -> String {
+    if t.ends_with("64") {
+        format!("{v}n")
+    } else {
+        format!("{v}")
+    }
+}
+
+fn js_norm(t: &str) -> &'static str {
+    match t {
+        "u64" => "BigInt.asUintN(64, BigInt(r))",
+        "u32" => "BigInt(r >>> 0)",
+        _ => "BigInt(r)",
+    }
+}
+
+struct Tmp(PathBuf);
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn has_node() -> bool {
+    Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn run_c(dir: &Path, abi: &Path, sources: &[&Path]) -> Result<Option<PathBuf>, String> {
+    let Some(tc) = srx_sn::cc_driver::CcToolchain::detect().ok().flatten() else {
+        return Ok(None);
+    };
+    let bin = dir.join(format!("arith{}", tc.exe_suffix()));
+    let ubsan = tc.driver != srx_sn::cc_driver::CcDriver::MsvcCl && !cfg!(windows);
+    let extra: &[&str] = if tc.driver == srx_sn::cc_driver::CcDriver::MsvcCl {
+        &["/wd4702"]
+    } else {
+        &[]
+    };
+    let opts = srx_sn::cc_driver::CompileOpts {
+        opt: "-O2",
+        san: if ubsan {
+            srx_sn::cc_driver::SanMode::Ubsan
+        } else {
+            srx_sn::cc_driver::SanMode::None
+        },
+        extra_flags: extra,
+        ..srx_sn::cc_driver::CompileOpts::default()
+    };
+    let mut cmd = tc.build_command(&[abi], sources, &bin, &opts)?;
+    cmd.current_dir(dir);
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!(
+            "C11 compile failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(Some(bin))
+}
+
+#[test]
+fn overflow_traps_and_wrap_builtins_match_on_c11_and_wasm() -> Result<(), String> {
+    let src = arith_module();
+    let ir = check_source("arith.sn", &src).map_err(|e| format!("{e:?}"))?;
+    let tmp = Tmp(std::env::temp_dir().join(format!("shulni-int-sem-{}", std::process::id())));
+    let out_dir = tmp.0.join("out");
+    let abi_dir = tmp.0.join("abi");
+    let cases = arith_cases();
+
+    let c_art = c11::emit_c11_with_options(&ir, "arith", C11Options::default())
+        .map_err(|e| format!("{e:?}"))?;
+    c11::write_artifacts(&c_art, &out_dir, &abi_dir, "arith")?;
+    let platform = c11::emit_c11_with_options(
+        &ir,
+        "arith",
+        C11Options {
+            trap_sink: c11::TrapSink::Platform,
+            ..C11Options::default()
+        },
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    for kind in [
+        srx_sn::fault::SnFaultKind::AddOverflow,
+        srx_sn::fault::SnFaultKind::SubUnderflow,
+        srx_sn::fault::SnFaultKind::MulOverflow,
+    ] {
+        assert!(
+            platform
+                .source_map_yaml
+                .contains(&format!("fault_kind: {}\n", kind.as_u8())),
+            "source map lacks {} trap sites",
+            kind.as_str()
+        );
+    }
+    let mut drv = String::from(
+        "#include <stdio.h>\n#include <stdlib.h>\n#include \"arith.h\"\nint main(int argc, char **argv) {\n    if (argc < 2) return 9;\n    switch (atoi(argv[1])) {\n",
+    );
+    for (i, (f, ti, args, _)) in cases.iter().enumerate() {
+        let t = INT_TYS[*ti].0;
+        let a: Vec<String> = args.iter().map(|v| c_lit(t, *v)).collect();
+        let fmt = if t.starts_with('u') {
+            "printf(\"%llu\\n\", (unsigned long long)"
+        } else {
+            "printf(\"%lld\\n\", (long long)"
+        };
+        let _ = writeln!(drv, "    case {i}: {fmt}sn_{f}({})); break;", a.join(", "));
+    }
+    drv.push_str("    default: return 8;\n    }\n    return 0;\n}\n");
+    let drv_path = out_dir.join("driver.c");
+    fs::write(&drv_path, drv).map_err(|e| e.to_string())?;
+    let c_path = out_dir.join("arith.c");
+    if let Some(bin) = run_c(&out_dir, &abi_dir, &[&c_path, &drv_path])? {
+        for (i, (f, _, args, want)) in cases.iter().enumerate() {
+            let out = Command::new(&bin)
+                .arg(i.to_string())
+                .output()
+                .map_err(|e| e.to_string())?;
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !stderr.contains("runtime error"),
+                "{f}{args:?}: UBSan report: {stderr}"
+            );
+            let got = out
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+            assert_eq!(
+                got,
+                want.map(|v| v.to_string()),
+                "C11 {f}{args:?} (None = trap)"
+            );
+        }
+    }
+
+    if !has_node() {
+        return Ok(());
+    }
+    let w_art = wasm::emit_wasm_with_options(&ir, "arith", WasmOptions::default())
+        .map_err(|e| format!("{e:?}"))?;
+    wasm::write_wasm_artifacts(&w_art, &out_dir, "arith")?;
+    let wasm_path = out_dir.join("arith.wasm");
+    let mut js = format!(
+        "const fs = require('fs');\nconst e = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('{}'))).exports;\nconst out = [];\n",
+        wasm_path.to_string_lossy().replace('\\', "/")
+    );
+    for (f, ti, args, _) in &cases {
+        let t = INT_TYS[*ti].0;
+        let a: Vec<String> = args.iter().map(|v| js_lit(t, *v)).collect();
+        let _ = writeln!(
+            js,
+            "try {{ const r = e.{f}({}); out.push({}.toString()); }} catch (err) {{ if (!(err instanceof WebAssembly.RuntimeError)) throw err; out.push('trap'); }}",
+            a.join(", "),
+            js_norm(t)
+        );
+    }
+    js.push_str("process.stdout.write(out.join('\\n') + '\\n');\n");
+    let w_out = Command::new("node")
+        .args(["-e", &js])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        w_out.status.success(),
+        "node failed: {}",
+        String::from_utf8_lossy(&w_out.stderr)
+    );
+    let text = String::from_utf8_lossy(&w_out.stdout);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), cases.len());
+    for ((f, _, args, want), line) in cases.iter().zip(lines) {
+        let got = (line != "trap").then(|| line.to_owned());
+        assert_eq!(
+            got,
+            want.map(|v| v.to_string()),
+            "wasm {f}{args:?} (None = trap)"
+        );
+    }
+    Ok(())
+}

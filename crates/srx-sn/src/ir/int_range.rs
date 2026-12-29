@@ -113,15 +113,7 @@ pub(super) fn typed_join(l: &IntVal, r: &IntVal) -> Option<IntVal> {
     match (&l.ty, &r.ty) {
         (Some(a), None) => IntVal::of_ty(a.clone()),
         (None, Some(b)) => IntVal::of_ty(b.clone()),
-        (Some(a), Some(b)) => {
-            let (av, bv) = (IntVal::of_ty(a.clone())?, IntVal::of_ty(b.clone())?);
-            let wider = if av.hi - av.lo >= bv.hi - bv.lo { a } else { b };
-            Some(IntVal {
-                lo: av.lo.min(bv.lo),
-                hi: av.hi.max(bv.hi),
-                ty: Some(wider.clone()),
-            })
-        }
+        (Some(a), Some(b)) => IntVal::of_ty(crate::backend_common::int_join_ty(a, b)),
         (None, None) => None,
     }
 }

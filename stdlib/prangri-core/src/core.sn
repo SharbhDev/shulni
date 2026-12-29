@@ -98,9 +98,9 @@ pub fn overlay_push(s: &mut OverlayStack16, id: U64, layer: OverlayLayer) -> Res
     let idx = s.count
     let rank = layer_rank(layer)
     let _w = overlay_write_at(s, idx, id, rank)?
-    s.count += 1
+    s.count = wrap_add(s.count, 1)
     if rank == 4 {
-        s.safety_modal_count += 1
+        s.safety_modal_count = wrap_add(s.safety_modal_count, 1)
     }
     Ok(idx)
 }
@@ -139,7 +139,7 @@ pub fn a11y_should_flush_stream(c: &mut A11yCoalescer, now_ms: U64) -> Bool ! {}
         c.last_stream_ms = now_ms
         return true
     }
-    c.coalesced_drops += 1
+    c.coalesced_drops = wrap_add(c.coalesced_drops, 1)
     false
 }
 

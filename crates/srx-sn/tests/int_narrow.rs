@@ -1,5 +1,5 @@
 //! Regression tests for implicit integer narrowing: out-of-range literals
-//! (`IR_INT_RANGE`, error) and typed narrowing (`IR_INT_NARROW`, warning).
+//! (`IR_INT_RANGE`, error) and typed narrowing (`IR_INT_NARROW`, error).
 
 use srx_sn::check_source;
 use std::fs;
@@ -94,7 +94,7 @@ fn out_of_range_literal_rejected_ir_int_range_before_emit() -> Result<(), String
 }
 
 #[test]
-fn typed_narrowing_reports_one_ir_int_narrow_warning() -> Result<(), String> {
+fn typed_narrowing_rejected_ir_int_narrow_before_emit() -> Result<(), String> {
     for (name, ret, body) in [
         ("call_arg", "U8", "take(x)"),
         ("annotated_let", "U8", "let s: U8 = x\n    s"),
@@ -117,13 +117,18 @@ fn typed_narrowing_reports_one_ir_int_narrow_warning() -> Result<(), String> {
         ),
     ] {
         let src = src_fn(ret, body);
-        let ir = check_source(&format!("{name}.sn"), &src)
-            .map_err(|errs| format!("{name}: expected check success, got {errs:?}"))?;
-        let codes: Vec<&str> = ir.warnings.iter().map(|w| w.code.as_str()).collect();
-        if codes != ["IR_INT_NARROW"] {
+        let errs = check_source(&format!("{name}.sn"), &src)
+            .err()
+            .ok_or_else(|| format!("{name}: expected check failure, got success"))?;
+        if errs.len() != 1 || errs.iter().any(|d| d.code != "IR_INT_NARROW") {
             return Err(format!(
-                "{name}: expected one IR_INT_NARROW warning, got {codes:?}"
+                "{name}: expected exactly one IR_INT_NARROW, got {errs:?}"
             ));
+        }
+        for subcommand in ["emit-c11", "emit-wasm"] {
+            if cli_emit_writes_output(&format!("narrow_{name}"), &src, subcommand)? {
+                return Err(format!("{name}: {subcommand} produced output"));
+            }
         }
     }
     Ok(())

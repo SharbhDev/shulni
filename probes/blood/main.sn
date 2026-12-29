@@ -33,18 +33,18 @@ pub fn dispatch_batch(rounds: U32, seed: U64) -> U64 ! {Io, Timer} requires roun
 
 @no_trap
 fn mix_add(acc: U64, step: U64) -> U64 ! {} {
-    let v = acc + step * 11400714819323198485 + 1
+    let v: U64 = wrap_add(wrap_add(acc, wrap_mul(step, 11400714819323198485)), 1)
     v ^ v >> 17
 }
 
 @no_trap
 fn mix_rot(acc: U64, step: U64) -> U64 ! {} {
-    let v = acc ^ step + 11400714819323198485
+    let v: U64 = acc ^ wrap_add(step, 11400714819323198485)
     v << 13 | v >> 51
 }
 
 @no_trap
 fn mix_fold(acc: U64, step: U64) -> U64 ! {} {
-    let v = acc + (step ^ 13787848793156543929) * 10723151780598845931
+    let v: U64 = wrap_add(acc, wrap_mul(step ^ 13787848793156543929, 10723151780598845931))
     v ^ v >> 31
 }

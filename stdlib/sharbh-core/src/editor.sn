@@ -34,7 +34,7 @@ pub fn editor_new(initial_bytes: U32, initial_lines: U32) -> EditorBufferState !
 @no_trap
 pub fn editor_apply_edit(b: &mut EditorBufferState, op: EditorEditOp) -> Result<EditorViewport, EditorError> ! {} requires op.start_byte <= op.end_byte && op.end_byte <= b.byte_len else Err(EditorError::InvalidRange) {
     let removed = op.end_byte - op.start_byte
-    let base_len = b.byte_len - removed
+    let base_len: U32 = wrap_sub(b.byte_len, removed)
     if op.insert_len > 4294967295 - base_len {
         return Err(EditorError::BatchTooLarge)
     }

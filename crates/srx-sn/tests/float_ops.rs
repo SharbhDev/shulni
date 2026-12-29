@@ -301,7 +301,7 @@ pub fn ints(a: U64, b: U64, s: I64) -> U64 ! {} {
     if ok {
         return ~sh
     }
-    m + sh
+    wrap_add(as_u64_wrap(m), sh)
 }
 ";
     let module = check_source("ok.sn", src).map_err(|e| format!("{e:?}"))?;

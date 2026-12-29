@@ -91,6 +91,7 @@ use parse::WRAP_NONE
 use parse::WRAP_OPTION
 use parse::WRAP_RESULT
 use parse::WRAP_SECRET
+use parse::wrap_builtin_op
 
 pub struct OutBuf {
     bytes: [U8; 16384],
@@ -2686,6 +2687,46 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                         b_ln[sp + 4] = cur_bln
                         b_h[sp + 4] = cur_bh
                         b_sc[sp + 4] = cur_bsc
+                        sp += 5
+                    }
+                    continue
+                }
+                let wop = if a.ex_op[val % EXPR_CAP] == 0 && a.ex_argc[val % EXPR_CAP] == 2 {
+                    wrap_builtin_op(a, a.ex_name_ln[val % EXPR_CAP], a.ex_name_h[val % EXPR_CAP])
+                } else {
+                    0
+                }
+                if wop != 0 {
+                    let ca_w = a.ex_lhs[val % EXPR_CAP]
+                    let wl = a.ca_expr[ca_w % CALL_ARG_CAP]
+                    let wr = a.ca_expr[(ca_w + 1) % CALL_ARG_CAP]
+                    let wl_s = emit_expr_num_kind(a, a.fn_mod[fi], wl, lvln, lvh, lvsty, lvety, lvsigned, lvfloat, lvcnt) == 1
+                    let wr_s = emit_expr_num_kind(a, a.fn_mod[fi], wr, lvln, lvh, lvsty, lvety, lvsigned, lvfloat, lvcnt) == 1
+                    let wrtag: U32 = 0
+                    if wl_s && a.ex_kind[wr % EXPR_CAP] == EX_INT && a.ex_val[wr % EXPR_CAP] <= 9223372036854775807 {
+                        wrtag = 33
+                    }
+                    let wltag: U32 = 0
+                    if wr_s && a.ex_kind[wl % EXPR_CAP] == EX_INT && a.ex_val[wl % EXPR_CAP] <= 9223372036854775807 {
+                        wltag = 33
+                    }
+                    if sp + 5 <= 768 {
+                        tags[sp] = 1
+                        vals[sp] = 41
+                        tags[sp + 1] = wrtag
+                        vals[sp + 1] = wr
+                        b_ln[sp + 1] = cur_bln
+                        b_h[sp + 1] = cur_bh
+                        b_sc[sp + 1] = cur_bsc
+                        tags[sp + 2] = 2
+                        vals[sp + 2] = wop
+                        tags[sp + 3] = wltag
+                        vals[sp + 3] = wl
+                        b_ln[sp + 3] = cur_bln
+                        b_h[sp + 3] = cur_bh
+                        b_sc[sp + 3] = cur_bsc
+                        tags[sp + 4] = 1
+                        vals[sp + 4] = 40
                         sp += 5
                     }
                     continue

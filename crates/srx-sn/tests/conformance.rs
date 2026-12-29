@@ -634,7 +634,7 @@ fn v_sn_03_ten_thousand_loc_check_runs_without_smt() -> Result<(), String> {
     let mut nt_src = String::with_capacity(280_000);
     for i in 0..2_000usize {
         nt_src.push_str(&format!(
-            "@no_trap\nfn nt{i}(x: U32) -> U32 ! {{}} requires x > 0 else 1 {{\n    let y: U32 = x + 1\n    y\n}}\n"
+            "@no_trap\nfn nt{i}(x: U32) -> U32 ! {{}} requires x > 0 && x < 4294967295 else 1 {{\n    let y: U32 = x + 1\n    y\n}}\n"
         ));
     }
     assert_eq!(nt_src.lines().count(), 10_000);
@@ -934,8 +934,8 @@ pub fn arith(acc: U64, frame: U64) -> U64 ! {} {
     quot
 }
 
-pub fn wrap_add(a: U64, b: U64) -> U64 ! {} {
-    a + b
+pub fn wrap_sum(a: U64, b: U64) -> U64 ! {} {
+    wrap_add(a, b)
 }
 
 pub fn cmp_lt(a: U64, b: U64) -> Bool ! {} {
@@ -1012,8 +1012,8 @@ int main(void) {
     if (sn_arith(10u, 5u) != 36u) { fprintf(stderr, "arith failed\n"); return 1; }
 
     /* Modular U64 wrap-around without UBSan trap. */
-    if (sn_wrap_add(UINT64_MAX, 1u) != 0u) { fprintf(stderr, "wrap_add failed\n"); return 2; }
-    if (sn_wrap_add(UINT64_MAX, 5u) != 4u) { fprintf(stderr, "wrap_add 5 failed\n"); return 3; }
+    if (sn_wrap_sum(UINT64_MAX, 1u) != 0u) { fprintf(stderr, "wrap_add failed\n"); return 2; }
+    if (sn_wrap_sum(UINT64_MAX, 5u) != 4u) { fprintf(stderr, "wrap_add 5 failed\n"); return 3; }
 
     if (sn_cmp_lt(2u, 5u) != 1u || sn_cmp_lt(5u, 2u) != 0u) {
         fprintf(stderr, "cmp_lt failed\n"); return 4;
@@ -1633,7 +1633,7 @@ pub fn rem_op(x: U64, y: U64) -> U64 ! {} {
     x % y
 }
 
-pub fn neg_add(x: U64, y: U64) -> U64 ! {} {
+pub fn neg_add(x: I64, y: I64) -> I64 ! {} {
     -x + y
 }
 
@@ -1687,7 +1687,7 @@ int main(void) {
         fprintf(stderr, "not_and\n"); return 6;
     }
     if (sn_rem_op(17u, 5u) != 2u) { fprintf(stderr, "rem_op\n"); return 7; }
-    if (sn_neg_add(5u, 5u) != 0u) { fprintf(stderr, "neg_add\n"); return 8; }
+    if (sn_neg_add(5, 5) != 0) { fprintf(stderr, "neg_add\n"); return 8; }
     if (sn_is_active(SRX_MODE_ACTIVE) != 1u || sn_is_active(SRX_MODE_IDLE) != 0u) {
         fprintf(stderr, "is_active\n"); return 9;
     }
@@ -4014,7 +4014,7 @@ pub fn fnv1a64_init() -> U64 ! {} {
 
 pub fn fnv1a64_step(hash: U64, byte: U8) -> U64 ! {} {
     let b: U64 = byte
-    (hash ^ b) * FNV1A_PRIME
+    wrap_mul(hash ^ b, FNV1A_PRIME)
 }
 
 pub fn u64_max() -> U64 ! {} {
@@ -4041,7 +4041,7 @@ pub fn newline_paren_math(a: U64) -> U64 ! {} {
     let parsed = parse_module("u64_nl.sn", src).map_err(|e| format!("parse: {e:?}"))?;
     let formatted = format_module(&parsed);
     assert!(
-        formatted.contains("let b: U64 = byte\n    (hash ^ b) * FNV1A_PRIME"),
+        formatted.contains("let x = a\n    (x + 1) * 2"),
         "formatter merged newline paren or dropped precedence parens:\n{formatted}"
     );
     let _module = check_source("u64_nl.sn", &formatted).map_err(|e| format!("check: {e:?}"))?;
@@ -4691,7 +4691,7 @@ fn double_score<T: Measurable>(x: T) -> U64 ! {} {
 }
 
 pub fn run_generics(w: U64, h: U64, r: U64) -> U64 ! {} {
-    let p: Pair<U64, U32> = Pair::<U64, U32> { first: w, second: h }
+    let p: Pair<U64, U32> = Pair::<U64, U32> { first: w, second: as_u32_wrap(h) }
     let s1: Pair<U32, U64> = swap::<U64, U32>(p)
     let s2: Pair<U64, U32> = swap(s1)
     let opt: Option<Pair<U64, U32>> = Some(s2)
@@ -5168,7 +5168,7 @@ pub fn caller(x: U64) -> U64 ! {} {
     // Changing leaf's return type changes leaf.sig_hash and propagates into caller.dep_env_hash.
     let v2 = "\
 pub fn leaf(x: U64) -> U32 ! {} {
-    x + 1
+    as_u32_wrap(x + 1)
 }
 pub fn caller(x: U64) -> U64 ! {} {
     leaf(x)
@@ -5462,7 +5462,7 @@ pub fn fact(n: U64) -> U64 ! {} {
     // Freestanding sn_memcpy emitted when needed and <string.h> guarded inside __STDC_HOSTED__.
     let clean = check_source(
         "clean.sn",
-        "pub fn add_i64(a: I64, b: I64) -> I64 ! {} { a + b }\n",
+        "pub fn add_i64(a: I64, b: I64) -> I64 ! {} { wrap_add(a, b) }\n",
     )
     .map_err(|e| format!("{e:?}"))?;
     let art = emit_c11(&clean, "clean").map_err(|e| format!("{e:?}"))?;
@@ -5712,6 +5712,15 @@ pub fn check_tag(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool ! {} {
         "sn_pun_u64",
         "sn_combine",
         "sn_check_tag",
+        "sn_tadd_u",
+        "sn_tsub_u",
+        "sn_tmul_u",
+        "sn_tadd_s",
+        "sn_tsub_s",
+        "sn_tmul_s",
+        "sn_tneg_s",
+        "sn_trange_s",
+        "sn_wrap_s",
         "srx_sn_ct_eq",
     ];
     for line in syms.lines() {
@@ -6359,7 +6368,7 @@ pub fn mcu_smoke() -> U32 ! {} {
     let _s = spsc_new()
     let _r = reactor_new(2, IdleWaitMode::WfiWfeTickless)
     match trap_add_u64(1, 2) {
-        Ok(v) => v,
+        Ok(v) => v & 4294967295,
         Err(_e) => 0,
     }
 }
@@ -7540,7 +7549,7 @@ pub fn r_call(x: U64) -> Result<U64, ProtoErr> ! {} requires x > 0 else mk_err(1
     // @crypto_leaf @no_trap (without contracts) passes check_source but fails emit_c11.
     let leaf_nt = check_source(
         "leaf_nt.sn",
-        "@crypto_leaf\n@no_trap\npub fn secret_step(x: U64) -> U64 ! {} { x + 1 }\n",
+        "@crypto_leaf\n@no_trap\npub fn secret_step(x: U64) -> U64 ! {} { wrap_add(x, 1) }\n",
     )
     .map_err(|e| format!("{e:?}"))?;
     let c11_err = match srx_sn::c11::emit_c11(&leaf_nt, "leaf_nt") {
@@ -7613,7 +7622,7 @@ extern fn mmio_read(a: U32) -> U32 ! {}
 
 @no_trap
 fn helper(x: U64) -> U64 ! {} {
-    x * 3 + 1 - 2
+    wrap_sub(wrap_add(wrap_mul(x, 3), 1), 2)
 }
 
 @no_trap
@@ -7627,14 +7636,14 @@ pub fn shifts_and_masks(a: U8, b: U64, s: U64, u: U64, buf: [U8; 256]) -> U64 ! 
     let acc: U64 = 0
     for i in 0..4 {
         let _b: U8 = buf[i]
-        acc = acc + 1
+        acc = wrap_add(acc, 1)
     }
     for j in 0..CAP {
         let _b2: U8 = buf[j]
-        acc = acc + 1
+        acc = wrap_add(acc, 1)
     }
     let _r: U32 = mmio_read(1)
-    helper(acc) + (u & 3)
+    wrap_add(helper(acc), u & 3)
 }
 
 @no_trap
@@ -7645,7 +7654,7 @@ pub fn entry_guards(d: U64, idx: U64, buf: [U8; 4], empty: [U8; 0], z: U64) -> R
 {
     let _e: U8 = empty[z]
     let _b: U8 = buf[idx]
-    Ok(100 / d + u_zero() + (100 % d))
+    Ok(wrap_add(wrap_add(100 / d, u_zero()), 100 % d))
 }
 
 @no_trap
@@ -7660,7 +7669,7 @@ pub fn signed_guards(a: I64, d: I64, s: I64, idx: I64, buf: [U8; 4]) -> Result<I
     let _q1: I64 = a / d
     let _q2: I64 = a / s
     let _q3: I64 = 10 / SDIV
-    Ok(_q1 + _q2 + _q3)
+    Ok(wrap_add(wrap_add(_q1, _q2), _q3))
 }
 
 @no_trap
@@ -7747,7 +7756,7 @@ fn phase_b_no_trap_failing_patterns() -> Result<(), String> {
         ),
         (
             "narrow_signed.sn",
-            "@no_trap\npub fn f(u: U64, buf: [U8; 256]) -> U8 ! {} {\n    let idx: I8 = u & 255\n    buf[idx]\n}\n",
+            "@no_trap\npub fn f(u: U64, buf: [U8; 256]) -> U8 ! {} {\n    let idx: I8 = as_i8_wrap(u & 255)\n    buf[idx]\n}\n",
         ),
         (
             "over_wide_mask.sn",
@@ -7841,7 +7850,7 @@ extern fn hw_tick(x: U32) -> U32 ! {}
 @no_trap
 pub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {
     let _t: U32 = hw_tick(1)
-    Ok(x + 1)
+    Ok(wrap_add(x, 1))
 }
 ";
     fs::write(&target, orig).map_err(|e| e.to_string())?;
@@ -7866,7 +7875,7 @@ pub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {
     let drop_nt = dir.join("drop_nt.sn");
     fs::write(
         &drop_nt,
-        "pub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {\n    let _t: U32 = hw_tick(1)\n    Ok(x + 1)\n}\n",
+        "pub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {\n    let _t: U32 = hw_tick(1)\n    Ok(wrap_add(x, 1))\n}\n",
     )
     .map_err(|e| e.to_string())?;
     let out1 = Command::new(bin)
@@ -7914,7 +7923,7 @@ pub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {
     let target_json = target.display().to_string().replace('\\', "\\\\");
     let lease = &sc.functions[0];
     let bad_batch = dir.join("bad_batch.json");
-    let bad_fn = "@no_trap\npub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(9) {\n    let _t: U32 = hw_tick(1)\n    Ok(x + 1)\n}\n";
+    let bad_fn = "@no_trap\npub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(9) {\n    let _t: U32 = hw_tick(1)\n    Ok(wrap_add(x, 1))\n}\n";
     let bad_fn_json = bad_fn.replace('\n', "\\n");
     fs::write(
         &bad_batch,
@@ -7957,7 +7966,7 @@ pub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {
 
     // 3. Batch patch injecting/altering @trusted_extern triggers EXTERN_ATTRS_LOCKED / capability_change.
     let ext_batch = dir.join("ext_batch.json");
-    let ext_fn = "@trusted_extern\nextern fn extra_hw() -> U32 ! {}\n@no_trap\npub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {\n    let _t: U32 = hw_tick(1)\n    Ok(x + 1)\n}\n";
+    let ext_fn = "@trusted_extern\nextern fn extra_hw() -> U32 ! {}\n@no_trap\npub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {\n    let _t: U32 = hw_tick(1)\n    Ok(wrap_add(x, 1))\n}\n";
     let ext_fn_json = ext_fn.replace('\n', "\\n");
     fs::write(
         &ext_batch,
@@ -8008,7 +8017,7 @@ pub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {
 
     // 4. Valid --batch-manifest body refactor with --profile rp2350 commits cleanly with empty stdout.
     let ok_batch = dir.join("ok_batch.json");
-    let ok_fn = "@no_trap\npub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {\n    let _t: U32 = hw_tick(2)\n    Ok(x + 2)\n}\n";
+    let ok_fn = "@no_trap\npub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {\n    let _t: U32 = hw_tick(2)\n    Ok(wrap_add(x, 2))\n}\n";
     let ok_fn_json = ok_fn.replace('\n', "\\n");
     fs::write(
         &ok_batch,
@@ -8049,7 +8058,7 @@ pub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {
     assert!(
         fs::read_to_string(&target)
             .map_err(|e| e.to_string())?
-            .contains("x + 2")
+            .contains("wrap_add(x, 2)")
     );
 
     let _ = fs::remove_dir_all(&dir);
@@ -8188,7 +8197,7 @@ fn phase_d_zero_trap_site_omits_headers_and_helpers_under_werror() -> Result<(),
     let src = "\
 @no_trap
 pub fn wrap_mix(a: U64, b: U64) -> U64 ! {} {
-    (a + b) * 3 - 1
+    wrap_sub(wrap_mul(wrap_add(a, b), 3), 1)
 }
 ";
     let module = check_source("pd_notrap.sn", src).map_err(|e| format!("{e:?}"))?;
@@ -8630,7 +8639,7 @@ pub interface Maker {
 impl Maker for Pair {
     @no_trap
     fn make(x: U64) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 1 }) {
-        Pair { a: x, b: x + 1 }
+        Pair { a: x, b: wrap_add(x, 1) }
     }
 }
 ";

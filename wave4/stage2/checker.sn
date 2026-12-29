@@ -27,7 +27,7 @@ pub enum CheckCode {
 
 @no_trap
 pub fn chk_poly131_step(acc: U64, byte: U8) -> U64 ! {} {
-    acc * 131 + byte
+    wrap_add(wrap_mul(acc, 131), byte)
 }
 
 @no_trap

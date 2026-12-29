@@ -6,25 +6,25 @@ manifest_sha256 = "874ee2b18f3f5c86e22b9b5819273911f92ac69229087ba04d82dbfd6aa25
 [[module]]
 name = "core"
 path = "src/core.sn"
-sha256 = "70557cc192b81526bc420514d17a41d12734eead11c4330c8406c7e0b05f9af0"
+sha256 = "bdc8d3480928a2d46cd301d59ee3a136aa6c7d7d280b7a3c035a5cf663941396"
 imports = []
 
 [[module]]
 name = "diff"
 path = "src/diff.sn"
-sha256 = "964412459c74eda419a79b485e2fd70b83eb3dfa3fbd9dfc2c375a82f6cfaa27"
+sha256 = "c1fad297dbaa3fbe1866ba742e0d46e01b428d67699e8aa33427a051a9d01fa5"
 imports = []
 
 [[module]]
 name = "layout"
 path = "src/layout.sn"
-sha256 = "751ff0df9eb93b1c79ffe97b693c580267c7126043028f04c4c72d4b289d3845"
+sha256 = "52814d4b14ff72d8069645faa6390f45b14651b328f5650d41a0288d812d903b"
 imports = []
 
 [[module]]
 name = "platform"
 path = "src/platform.sn"
-sha256 = "25527e3ca3521659a3b1325e295cd4880ef77e14b56175a340bf49473f644548"
+sha256 = "877870dfca110ae64a33140a987946d3b7507044dc0dfdd289a8a2931819841b"
 imports = []
 
 [[module]]
@@ -36,13 +36,13 @@ imports = ["core", "diff", "layout", "platform", "render", "sbc", "seam", "shell
 [[module]]
 name = "render"
 path = "src/render.sn"
-sha256 = "a3c38d16ce7a2412a266aef9125a657ddab25a5d3330b0eab699c26b205a4631"
+sha256 = "c49ab41a1126af29ca0365178ac7cc6c7d6959fd515a43ee8e554c786d6c906a"
 imports = []
 
 [[module]]
 name = "sbc"
 path = "src/sbc.sn"
-sha256 = "6fc7ecd32ea51178aee5f07f5706cece389598b6738176750c3b9d587a2645ec"
+sha256 = "c5da83a4177d3c20b94fac3c4f019590a0ac2a234faccb104691bad61ef03177"
 imports = ["sn_base::math"]
 
 [[module]]
@@ -54,13 +54,13 @@ imports = []
 [[module]]
 name = "shell"
 path = "src/shell.sn"
-sha256 = "b9c00a480e9d7121ba18f410e220e250119af1ccbbe45109672d1d5f2d3316bb"
+sha256 = "e7387dead5fa1f9d9ca51772df5af889a1fd22e62a5f1eb319e88a5e5cc04d24"
 imports = []
 
 [[module]]
 name = "sn_base::math"
 path = "sn_base/src/math.sn"
-sha256 = "3dd9276f50283b73b81fe4c5fae97a932ab4750634df979d38878aa63b6d8b80"
+sha256 = "b6db51d225ad0d47e44d0194573144dffebbf6613eb16a566e182efdb56159e7"
 imports = []
 
 [[module]]
