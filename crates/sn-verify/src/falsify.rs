@@ -3,7 +3,7 @@
 use crate::scrub::scrub_secret_text;
 use srx_sn::frontend::{AssignOp, BinOp, Expr, Stmt, UnOp};
 use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const STEP_BUDGET: usize = 4_096;
 /// Maximum value nodes that one interpreter run may create or copy.
@@ -310,6 +310,7 @@ struct Interp<'a> {
     func: &'a FnIr,
     consts: &'a BTreeMap<String, i128>,
     var_tys: BTreeMap<String, IrTy>,
+    mut_ref_locals: BTreeSet<String>,
     env: BTreeMap<String, Val>,
     steps: usize,
     cells: usize,
@@ -324,14 +325,23 @@ impl<'a> Interp<'a> {
         env: BTreeMap<String, Val>,
     ) -> Self {
         let mut var_tys = BTreeMap::new();
+        let mut param_names = BTreeSet::new();
         for (pname, pty, _) in &func.params {
             var_tys.insert(pname.clone(), pty.clone());
+            param_names.insert(pname.as_str());
         }
+        let mut_ref_env = crate::analyzer::MutRefEnv::from_fn(func);
+        let mut_ref_locals = mut_ref_env
+            .params
+            .into_iter()
+            .filter(|n| !param_names.contains(n.as_str()))
+            .collect();
         Self {
             module,
             func,
             consts,
             var_tys,
+            mut_ref_locals,
             env,
             steps: 0,
             cells: 0,
@@ -424,41 +434,63 @@ impl<'a> Interp<'a> {
         outcome
     }
 
-    fn resolve_lhs_shift_width(&self, expr: &Expr) -> i128 {
+    fn resolve_lhs_shift_width(&self, expr: &Expr) -> Result<i128, Flow> {
         resolve_expr_ty(&self.var_tys, &self.env, self.module, expr)
             .as_ref()
-            .map_or(64, crate::analyzer::shift_bit_width)
+            .map(crate::analyzer::shift_bit_width)
+            .ok_or(Flow::Abort)
     }
 
-    fn expr_is_signed(&self, expr: &Expr) -> bool {
+    fn expr_is_signed(&self, expr: &Expr) -> Result<bool, Flow> {
         match expr {
+            Expr::Int(_, _) | Expr::Bool(_, _) => Ok(false),
             Expr::Ident(n, _) => {
                 if let Some(ty) = self.var_tys.get(n) {
-                    is_signed_ir_ty(ty)
+                    Ok(is_signed_ir_ty(ty))
                 } else if self.env.contains_key(n) {
-                    false
+                    Err(Flow::Abort)
                 } else if let Some(c) = self.module.consts.iter().find(|c| c.name == *n) {
-                    is_signed_ir_ty(&c.ty)
+                    Ok(is_signed_ir_ty(&c.ty))
+                } else if let Some(&v) = self.consts.get(n) {
+                    Ok(v < 0)
                 } else {
-                    self.consts.get(n).is_some_and(|&v| v < 0)
+                    Err(Flow::Abort)
                 }
             }
             Expr::Field { .. } | Expr::Index { .. } | Expr::If { .. } => {
                 resolve_expr_ty(&self.var_tys, &self.env, self.module, expr)
-                    .is_some_and(|t| is_signed_ir_ty(&t))
+                    .map(|t| is_signed_ir_ty(&t))
+                    .ok_or(Flow::Abort)
             }
-            Expr::Unary { op: UnOp::Neg, .. } => true,
+            Expr::Unary { op: UnOp::Neg, .. } => Ok(true),
             Expr::Unary {
                 op: UnOp::BitNot | UnOp::Not,
                 ..
-            } => false,
+            } => Ok(false),
             Expr::Bin {
                 op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
                 lhs,
                 rhs,
                 ..
-            } => self.expr_is_signed(lhs) || self.expr_is_signed(rhs),
-            _ => false,
+            } => Ok(self.expr_is_signed(lhs)? || self.expr_is_signed(rhs)?),
+            Expr::Bin {
+                op:
+                    BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr
+                    | BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::And
+                    | BinOp::Or,
+                ..
+            } => Ok(false),
+            _ => Err(Flow::Abort),
         }
     }
     fn tick(&mut self) -> bool {
@@ -605,19 +637,19 @@ impl<'a> Interp<'a> {
                 let ri = rv.as_i128().ok_or(Flow::Abort)?;
                 match op {
                     BinOp::Add => {
-                        let signed = self.expr_is_signed(lhs) || self.expr_is_signed(rhs);
+                        let signed = self.expr_is_signed(lhs)? || self.expr_is_signed(rhs)?;
                         Ok(Val::Int(wrap_64_val(li.wrapping_add(ri), signed)))
                     }
                     BinOp::Sub => {
-                        let signed = self.expr_is_signed(lhs) || self.expr_is_signed(rhs);
+                        let signed = self.expr_is_signed(lhs)? || self.expr_is_signed(rhs)?;
                         Ok(Val::Int(wrap_64_val(li.wrapping_sub(ri), signed)))
                     }
                     BinOp::Mul => {
-                        let signed = self.expr_is_signed(lhs) || self.expr_is_signed(rhs);
+                        let signed = self.expr_is_signed(lhs)? || self.expr_is_signed(rhs)?;
                         Ok(Val::Int(wrap_64_val(li.wrapping_mul(ri), signed)))
                     }
                     BinOp::Div => {
-                        let signed = self.expr_is_signed(lhs) || self.expr_is_signed(rhs);
+                        let signed = self.expr_is_signed(lhs)? || self.expr_is_signed(rhs)?;
                         let (dl, dr) = if signed {
                             (wrap_64_val(li, true), wrap_64_val(ri, true))
                         } else {
@@ -642,7 +674,7 @@ impl<'a> Interp<'a> {
                         Ok(Val::Int(dl.checked_div(dr).ok_or(Flow::Abort)?))
                     }
                     BinOp::Rem => {
-                        let signed = self.expr_is_signed(lhs) || self.expr_is_signed(rhs);
+                        let signed = self.expr_is_signed(lhs)? || self.expr_is_signed(rhs)?;
                         let (dl, dr) = if signed {
                             (wrap_64_val(li, true), wrap_64_val(ri, true))
                         } else {
@@ -682,7 +714,7 @@ impl<'a> Interp<'a> {
                         Ok(Val::Int(i128::from(lu ^ ru)))
                     }
                     BinOp::Shl => {
-                        let width = self.resolve_lhs_shift_width(lhs);
+                        let width = self.resolve_lhs_shift_width(lhs)?;
                         if ri < 0 || ri >= width {
                             return Err(Flow::Fault(
                                 "OBL_SHIFT",
@@ -696,7 +728,7 @@ impl<'a> Interp<'a> {
                         Ok(Val::Int(i128::from(lu.wrapping_shl(sh))))
                     }
                     BinOp::Shr => {
-                        let width = self.resolve_lhs_shift_width(lhs);
+                        let width = self.resolve_lhs_shift_width(lhs)?;
                         if ri < 0 || ri >= width {
                             return Err(Flow::Fault(
                                 "OBL_SHIFT",
@@ -710,7 +742,7 @@ impl<'a> Interp<'a> {
                         Ok(Val::Int(i128::from(lu.wrapping_shr(sh))))
                     }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        let cmp_signed = self.expr_is_signed(lhs) || self.expr_is_signed(rhs);
+                        let cmp_signed = self.expr_is_signed(lhs)? || self.expr_is_signed(rhs)?;
                         let (cl, cr) = if cmp_signed {
                             (wrap_64_val(li, true), wrap_64_val(ri, true))
                         } else {
@@ -805,6 +837,15 @@ impl<'a> Interp<'a> {
                     } else {
                         None
                     };
+                    let eff_ty = decl_ty.as_ref().or(inferred_ty.as_ref());
+                    if eff_ty.is_none()
+                        || eff_ty.is_some_and(|t| matches!(t, IrTy::Ref { .. }))
+                        || self.mut_ref_locals.contains(name)
+                    {
+                        result = Err(Flow::Abort);
+                        failed = true;
+                        break;
+                    }
                     if let Some(ir_ty) = decl_ty {
                         if let Val::Int(raw) = v
                             && let Some(casted) = interpret_model_int(raw, &ir_ty)
@@ -891,6 +932,13 @@ impl<'a> Interp<'a> {
                 } else {
                     None
                 };
+                let eff_ty = decl_ty.as_ref().or(inferred_ty.as_ref());
+                if eff_ty.is_none()
+                    || eff_ty.is_some_and(|t| matches!(t, IrTy::Ref { .. }))
+                    || self.mut_ref_locals.contains(name)
+                {
+                    return Err(Flow::Abort);
+                }
                 if let Some(ir_ty) = decl_ty {
                     if let Val::Int(raw) = v
                         && let Some(casted) = interpret_model_int(raw, &ir_ty)
@@ -923,9 +971,9 @@ impl<'a> Interp<'a> {
                 let mut next = match op.to_bin_op() {
                     None => rhs,
                     Some(bop) => {
-                        let width = dst_ty.as_ref().map_or(64, crate::analyzer::shift_bit_width);
-                        let signed = dst_ty.as_ref().is_some_and(is_signed_ir_ty)
-                            || self.expr_is_signed(value);
+                        let dst_ty_ref = dst_ty.as_ref().ok_or(Flow::Abort)?;
+                        let width = crate::analyzer::shift_bit_width(dst_ty_ref);
+                        let signed = is_signed_ir_ty(dst_ty_ref) || self.expr_is_signed(value)?;
                         let cur = get_nested_mut(&mut self.env, name, fields).ok_or(Flow::Abort)?;
                         apply_assign_bin(bop, cur, &rhs, width, signed, span.line, span.col)?
                     }
@@ -974,11 +1022,15 @@ impl<'a> Interp<'a> {
                     .then_some(elem_ty.as_ref())
                     .flatten();
                 let rhs = self.eval_expr_expected(value, exp_ty)?;
-                let width = elem_ty
-                    .as_ref()
-                    .map_or(64, crate::analyzer::shift_bit_width);
-                let signed =
-                    elem_ty.as_ref().is_some_and(is_signed_ir_ty) || self.expr_is_signed(value);
+                let (width, signed) = if op.to_bin_op().is_some() {
+                    let elem_ty_ref = elem_ty.as_ref().ok_or(Flow::Abort)?;
+                    (
+                        crate::analyzer::shift_bit_width(elem_ty_ref),
+                        is_signed_ir_ty(elem_ty_ref) || self.expr_is_signed(value)?,
+                    )
+                } else {
+                    (64, false)
+                };
                 let cur_arr = get_nested_mut(&mut self.env, name, fields).ok_or(Flow::Abort)?;
                 let Val::Arr(items) = cur_arr else {
                     return Err(Flow::Abort);
@@ -1032,7 +1084,7 @@ impl<'a> Interp<'a> {
                 body,
                 ..
             } => {
-                let is_signed = self.expr_is_signed(start) || self.expr_is_signed(end);
+                let is_signed = self.expr_is_signed(start)? || self.expr_is_signed(end)?;
                 let loop_ty = if is_signed { IrTy::I64 } else { IrTy::U64 };
                 let lo_raw = self.eval_expr(start)?.as_i128().ok_or(Flow::Abort)?;
                 let hi_raw = self.eval_expr(end)?.as_i128().ok_or(Flow::Abort)?;
@@ -1165,12 +1217,22 @@ fn resolve_expr_ty(
                 })
                 .flatten()
         }),
-        Expr::Field { .. } => {
-            let path = crate::domain::expr_to_path(expr)?;
-            let mut parts = path.split('.');
-            let root = parts.next()?;
-            let fields: Vec<String> = parts.map(str::to_owned).collect();
-            resolve_path_ty(var_tys, module, root, &fields)
+        Expr::Field { target, name, .. } => {
+            let tgt = resolve_expr_ty(var_tys, env, module, target)?;
+            let IrTy::Named(sname) = crate::analyzer::unwrap_ref_ty(&tgt) else {
+                return None;
+            };
+            let st = module.structs.iter().find(|s| &s.name == sname)?;
+            st.fields
+                .iter()
+                .find(|f| f.name == *name)
+                .map(|f| f.ty.clone())
+        }
+        Expr::Borrow { is_mut, target, .. } => {
+            resolve_expr_ty(var_tys, env, module, target).map(|inner| IrTy::Ref {
+                is_mut: *is_mut,
+                inner: Box::new(inner),
+            })
         }
         Expr::Index { target, .. } => {
             let tgt = resolve_expr_ty(var_tys, env, module, target)?;
@@ -1248,13 +1310,35 @@ fn resolve_expr_ty(
                 )
             };
             let tail_ty = |body: &[Stmt]| -> Option<IrTy> {
-                if body.len() > 1 && body.iter().any(|s| matches!(s, Stmt::Let { .. })) {
+                let Stmt::Expr(e) = body.last()? else {
                     return None;
+                };
+                if body.len() == 1 {
+                    return resolve_arm_ty(var_tys, env, module, e);
                 }
-                match body.last() {
-                    Some(Stmt::Expr(e)) => resolve_arm_ty(var_tys, env, module, e),
-                    _ => None,
+                let mut arm_tys = var_tys.clone();
+                let mut arm_env = env.clone();
+                for stmt in &body[..body.len() - 1] {
+                    if let Stmt::Let {
+                        name, ty, value, ..
+                    } = stmt
+                    {
+                        let let_ty = ty
+                            .as_ref()
+                            .map(IrTy::from_surface)
+                            .or_else(|| resolve_expr_ty(&arm_tys, &arm_env, module, value));
+                        arm_env.insert(name.clone(), Val::Int(0));
+                        match let_ty {
+                            Some(t) => {
+                                arm_tys.insert(name.clone(), t);
+                            }
+                            None => {
+                                arm_tys.remove(name);
+                            }
+                        }
+                    }
                 }
+                resolve_arm_ty(&arm_tys, &arm_env, module, e)
             };
             match (is_exit(then_body), is_exit(else_body)) {
                 (true, true) => None,
@@ -1292,6 +1376,25 @@ fn unify_falsify_ir_tys(a: Option<IrTy>, b: Option<IrTy>) -> Option<IrTy> {
     }
     if matches!(tb, IrTy::Unit) {
         return Some(ta);
+    }
+    if let (
+        IrTy::Ref {
+            is_mut: am,
+            inner: ai,
+        },
+        IrTy::Ref {
+            is_mut: bm,
+            inner: bi,
+        },
+    ) = (&ta, &tb)
+    {
+        return (ai == bi).then(|| IrTy::Ref {
+            is_mut: *am && *bm,
+            inner: ai.clone(),
+        });
+    }
+    if matches!(ta, IrTy::Ref { .. }) || matches!(tb, IrTy::Ref { .. }) {
+        return None;
     }
     if (is_signed_ir_ty(&ta) || is_signed_ir_ty(&tb)) && is_int_ir_ty(&ta) && is_int_ir_ty(&tb) {
         return Some(IrTy::I64);

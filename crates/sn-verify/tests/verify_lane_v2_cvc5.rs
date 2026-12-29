@@ -3573,3 +3573,141 @@ pub fn safe_shadowed_outer_no_alias_mut_div(b: &mut BoxVal, flag: Bool) -> U32 !
     );
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_falsify_ref_alias_no_false_refute_and_arr_struct_field_soundness()
+-> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+pub struct BoxVal {
+    val: U32,
+}
+
+pub struct BoxU8 {
+    x: U8,
+}
+
+pub struct SBox {
+    x: I64,
+}
+
+pub fn safe_mut_arr_alias_write_makes_nonzero(a: &mut [U32; 4], flag: Bool) -> U32 ! {} {
+    let r = if flag { a } else { a }
+    a[0] = 1
+    100 / r[0]
+}
+
+pub fn safe_mut_arr_write_through_alias_makes_nonzero(a: &mut [U32; 4], flag: Bool) -> U32 ! {} {
+    let r = if flag { a } else { a }
+    r[0] = 1
+    100 / a[0]
+}
+
+pub fn safe_box_alias_write_makes_nonzero(b: &mut BoxVal, flag: Bool) -> U32 ! {} {
+    let r = if flag { b } else { b }
+    b.val = 1
+    100 / r.val
+}
+
+pub fn safe_box_write_through_alias_makes_nonzero(b: &mut BoxVal, flag: Bool) -> U32 ! {} {
+    let r = if flag { b } else { b }
+    r.val = 1
+    100 / b.val
+}
+
+pub fn safe_untyped_let_if_signed_cmp_u64(flag: Bool, u: U64) -> U64 ! {} {
+    let x = if flag {
+        let t: I64 = -1
+        t
+    } else {
+        -1
+    }
+    if u == 18446744073709551615 {
+        if x == u {
+            return 1
+        }
+        return 100 / 0
+    }
+    1
+}
+
+pub fn safe_arr_struct_field_signed_cmp(a: [SBox; 2], u: U64) -> U64 ! {} {
+    if a[0].x == -1 && u == 18446744073709551615 {
+        if a[0].x == u {
+            return 1
+        }
+        return 100 / 0
+    }
+    1
+}
+
+pub fn bug_arr_struct_u8_field_shift(a: [BoxU8; 2]) -> U64 ! {} {
+    a[0].x << 8
+}
+
+pub fn bug_arr_struct_u8_let_field_shift(a: [BoxU8; 2]) -> U64 ! {} {
+    let v = a[0].x
+    v << 8
+}
+
+pub fn bug_arr_struct_field_div_zero(a: [BoxVal; 2]) -> U32 ! {} {
+    100 / a[0].val
+}
+";
+    let smt_report = sn_verify::emit_source_smt2(
+        "v2_falsify_field.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("emit_source_smt2 failed: {d:?}"))?;
+    for name in [
+        "bug_arr_struct_u8_field_shift",
+        "bug_arr_struct_u8_let_field_shift",
+        "bug_arr_struct_field_div_zero",
+    ] {
+        assert!(
+            smt_report.obligations.iter().any(|o| o.fn_name == name),
+            "expected at least one QF_BV obligation for {name}, got {:?}",
+            smt_report.obligations
+        );
+    }
+
+    let rep = verify_source("v2_falsify_field.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+    for name in [
+        "safe_mut_arr_alias_write_makes_nonzero",
+        "safe_mut_arr_write_through_alias_makes_nonzero",
+        "safe_box_alias_write_makes_nonzero",
+        "safe_box_write_through_alias_makes_nonzero",
+        "safe_untyped_let_if_signed_cmp_u64",
+        "safe_arr_struct_field_signed_cmp",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "FALSE REFUTATION: V2 refuted safe {name}: {f:#?}"
+        );
+    }
+
+    for name in [
+        "bug_arr_struct_u8_field_shift",
+        "bug_arr_struct_u8_let_field_shift",
+        "bug_arr_struct_field_div_zero",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected V2 to refute {name}, got {f:#?}"
+        );
+    }
+    Ok(())
+}

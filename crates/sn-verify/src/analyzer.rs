@@ -1955,7 +1955,19 @@ impl<'a> Analyzer<'a> {
                     })
                     .flatten()
             }),
-            Expr::Field { .. } => self.resolve_ty(expr),
+            Expr::Field { target, name, .. } => self.resolve_ty(expr).or_else(|| {
+                let tgt = self
+                    .resolve_ty(target)
+                    .or_else(|| self.infer_expr_ty(target))?;
+                let IrTy::Named(sname) = unwrap_ref_ty(&tgt) else {
+                    return None;
+                };
+                let st = self.module.structs.iter().find(|s| &s.name == sname)?;
+                st.fields
+                    .iter()
+                    .find(|f| f.name == *name)
+                    .map(|f| f.ty.clone())
+            }),
             Expr::Borrow { is_mut, target, .. } => self
                 .resolve_ty(target)
                 .or_else(|| self.infer_expr_ty(target))

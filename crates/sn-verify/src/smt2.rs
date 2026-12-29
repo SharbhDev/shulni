@@ -459,7 +459,18 @@ impl<'a> SmtEmitter<'a> {
         match expr {
             Expr::Int(_, _) => Some(IrTy::U64),
             Expr::Bool(_, _) => Some(IrTy::Bool),
-            Expr::Ident(_, _) | Expr::Field { .. } => self.resolve_ty(ctx, expr),
+            Expr::Ident(_, _) => self.resolve_ty(ctx, expr),
+            Expr::Field { target, name, .. } => self.resolve_ty(ctx, expr).or_else(|| {
+                let tgt = self.resolve_expr_ty(ctx, target)?;
+                let IrTy::Named(sname) = unwrap_ref_ty(&tgt) else {
+                    return None;
+                };
+                let st = self.module.structs.iter().find(|s| &s.name == sname)?;
+                st.fields
+                    .iter()
+                    .find(|f| f.name == *name)
+                    .map(|f| f.ty.clone())
+            }),
             Expr::Borrow { is_mut, target, .. } => {
                 self.resolve_expr_ty(ctx, target).map(|inner| IrTy::Ref {
                     is_mut: *is_mut,
@@ -618,11 +629,14 @@ impl<'a> SmtEmitter<'a> {
                 }
             }
             Expr::Field { .. } => {
-                let p = expr_to_path(expr)?;
-                ctx.ssa.get(&p).map(|(_, s)| *s).or_else(|| {
-                    self.resolve_ty(ctx, expr)
-                        .and_then(|t| SmtSort::from_ir_ty(unwrap_ref_ty(&t)))
-                })
+                if let Some(p) = expr_to_path(expr) {
+                    return ctx.ssa.get(&p).map(|(_, s)| *s).or_else(|| {
+                        self.resolve_ty(ctx, expr)
+                            .and_then(|t| SmtSort::from_ir_ty(unwrap_ref_ty(&t)))
+                    });
+                }
+                self.resolve_expr_ty(ctx, expr)
+                    .and_then(|t| SmtSort::from_ir_ty(unwrap_ref_ty(&t)))
             }
             Expr::Call { callee, .. } => {
                 let ret_ty = self
@@ -900,11 +914,23 @@ impl<'a> SmtEmitter<'a> {
                 }
             }
             Expr::Field { .. } => {
-                let p = expr_to_path(expr)?;
-                let (sym, sort) = ctx.ssa.get(&p)?;
+                if let Some(p) = expr_to_path(expr) {
+                    let (sym, sort) = ctx.ssa.get(&p)?;
+                    return Some(EncTerm {
+                        expr: sym.clone(),
+                        sort: *sort,
+                        is_lit: None,
+                    });
+                }
+                if self.expr_has_mutation(expr) {
+                    return None;
+                }
+                let ty = self.resolve_expr_ty(ctx, expr)?;
+                let sort = SmtSort::from_ir_ty(unwrap_ref_ty(&ty))?;
+                let sym = ctx.fresh_anon("field_val", sort);
                 Some(EncTerm {
-                    expr: sym.clone(),
-                    sort: *sort,
+                    expr: sym,
+                    sort,
                     is_lit: None,
                 })
             }

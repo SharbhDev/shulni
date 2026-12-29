@@ -2246,8 +2246,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.34");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.31");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.35");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.32");
 
     let src = "\
 @trusted_extern
@@ -5378,6 +5378,126 @@ pub fn safe_match_imm_borrow_read_only_div(flag: Bool) -> U32 ! {} {
         safe.verdict,
         VerifyVerdict::Proved,
         "expected safe_match_imm_borrow_read_only_div Proved in V1, got {safe:#?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn v1_falsify_ref_alias_no_false_refute_and_arr_struct_field_soundness() -> Result<(), String> {
+    let src = "\
+pub struct BoxVal {
+    val: U32,
+}
+
+pub struct BoxU8 {
+    x: U8,
+}
+
+pub struct SBox {
+    x: I64,
+}
+
+pub fn safe_mut_arr_alias_write_makes_nonzero(a: &mut [U32; 4], flag: Bool) -> U32 ! {} {
+    let r = if flag { a } else { a }
+    a[0] = 1
+    100 / r[0]
+}
+
+pub fn safe_mut_arr_write_through_alias_makes_nonzero(a: &mut [U32; 4], flag: Bool) -> U32 ! {} {
+    let r = if flag { a } else { a }
+    r[0] = 1
+    100 / a[0]
+}
+
+pub fn safe_box_alias_write_makes_nonzero(b: &mut BoxVal, flag: Bool) -> U32 ! {} {
+    let r = if flag { b } else { b }
+    b.val = 1
+    100 / r.val
+}
+
+pub fn safe_box_write_through_alias_makes_nonzero(b: &mut BoxVal, flag: Bool) -> U32 ! {} {
+    let r = if flag { b } else { b }
+    r.val = 1
+    100 / b.val
+}
+
+pub fn safe_untyped_let_if_signed_cmp_u64(flag: Bool, u: U64) -> U64 ! {} {
+    let x = if flag {
+        let t: I64 = -1
+        t
+    } else {
+        -1
+    }
+    if u == 18446744073709551615 {
+        if x == u {
+            return 1
+        }
+        return 100 / 0
+    }
+    1
+}
+
+pub fn safe_arr_struct_field_signed_cmp(a: [SBox; 2], u: U64) -> U64 ! {} {
+    if a[0].x == -1 && u == 18446744073709551615 {
+        if a[0].x == u {
+            return 1
+        }
+        return 100 / 0
+    }
+    1
+}
+
+pub fn bug_arr_struct_u8_field_shift(a: [BoxU8; 2]) -> U64 ! {} {
+    a[0].x << 8
+}
+
+pub fn bug_arr_struct_u8_let_field_shift(a: [BoxU8; 2]) -> U64 ! {} {
+    let v = a[0].x
+    v << 8
+}
+
+pub fn bug_arr_struct_field_div_zero(a: [BoxVal; 2]) -> U32 ! {} {
+    100 / a[0].val
+}
+";
+    let rep = verify_source("v1_falsify_field.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "safe_mut_arr_alias_write_makes_nonzero",
+        "safe_mut_arr_write_through_alias_makes_nonzero",
+        "safe_box_alias_write_makes_nonzero",
+        "safe_box_write_through_alias_makes_nonzero",
+        "safe_untyped_let_if_signed_cmp_u64",
+        "safe_arr_struct_field_signed_cmp",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "FALSE REFUTATION: V1 refuted safe {name}: {f:#?}"
+        );
+    }
+
+    for name in [
+        "bug_arr_struct_u8_field_shift",
+        "bug_arr_struct_u8_let_field_shift",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected V1 to refute {name}, got {f:#?}"
+        );
+    }
+
+    let div_fn = rep
+        .find_fn("bug_arr_struct_field_div_zero")
+        .ok_or_else(|| "missing bug_arr_struct_field_div_zero".to_owned())?;
+    assert_ne!(
+        div_fn.verdict,
+        VerifyVerdict::Proved,
+        "V1 must not prove bug_arr_struct_field_div_zero: {div_fn:#?}"
     );
     Ok(())
 }
