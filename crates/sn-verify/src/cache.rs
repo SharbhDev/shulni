@@ -1,6 +1,6 @@
 //! Opt-in SHA-256 content-addressed provenance cache for `sn-verify`.
 
-use crate::scrub::{scrub_secret_text, strip_terminal_escapes};
+use crate::scrub::{scrub_and_strip_terminal_escapes, scrub_secret_text};
 use crate::sha256::sha256_hex;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -16,8 +16,7 @@ pub const VERIFIER_VERSION: &str = "sn-verify-v1.36";
 pub const VERIFIER_VERSION_V2: &str = "sn-verify-v2.33";
 
 fn sanitize_cex(raw: &str) -> String {
-    let cleaned = strip_terminal_escapes(raw);
-    scrub_secret_text(&cleaned).replace(['\n', '\r', '\t'], " ")
+    scrub_and_strip_terminal_escapes(raw).replace(['\n', '\r', '\t'], " ")
 }
 
 fn is_valid_cache_key(key: &str) -> bool {
@@ -38,7 +37,8 @@ fn is_consistent_cached_verdict(entry: &CachedVerdict) -> bool {
     match entry.verdict.as_str() {
         "proved" => entry.refuted == 0 && entry.unknown == 0,
         "refuted" => entry.refuted > 0,
-        "unknown" | "unsupported" => true,
+        "unknown" => entry.refuted == 0 && entry.unknown > 0,
+        "unsupported" => entry.proved == 0 && entry.refuted == 0 && entry.unknown == 0,
         _ => false,
     }
 }
@@ -466,56 +466,36 @@ mod tests {
         let key = "f".repeat(64);
         let p = dir.join(format!("{key}.v1"));
 
-        let bad_entries = [
-            CachedVerdict {
-                verdict: "unavailable".to_owned(),
-                proved: 0,
-                refuted: 0,
-                unknown: 1,
-                ..sample_verdict()
-            },
-            CachedVerdict {
-                verdict: "proved".to_owned(),
-                proved: 1,
-                refuted: 1,
-                unknown: 0,
-                ..sample_verdict()
-            },
-            CachedVerdict {
-                verdict: "proved".to_owned(),
-                proved: 1,
-                refuted: 0,
-                unknown: 1,
-                ..sample_verdict()
-            },
-            CachedVerdict {
-                verdict: "proved".to_owned(),
-                vacuous: true,
-                ..sample_verdict()
-            },
-            CachedVerdict {
-                verdict: "refuted".to_owned(),
-                proved: 0,
-                refuted: 0,
-                unknown: 0,
-                ..sample_verdict()
-            },
+        let bad_cases = [
+            ("unavailable", 0, 0, 1, false),
+            ("proved", 1, 1, 0, false),
+            ("proved", 1, 0, 1, false),
+            ("proved", 0, 0, 0, true),
+            ("refuted", 0, 0, 0, false),
+            ("refuted", 0, 1, 0, true),
+            ("unknown", 0, 0, 0, false),
+            ("unknown", 0, 1, 1, false),
+            ("unsupported", 1, 0, 0, false),
         ];
-        for bad in bad_entries {
+        for (verdict, proved, refuted, unknown, vacuous) in bad_cases {
+            let entry = CachedVerdict {
+                is_no_trap: false,
+                verdict: verdict.to_owned(),
+                proved,
+                refuted,
+                unknown,
+                vacuous,
+                cex: String::new(),
+            };
             assert!(
-                store(&dir, &key, &bad).is_err(),
-                "store must reject {bad:?}"
+                store(&dir, &key, &entry).is_err(),
+                "store must reject {entry:?}"
             );
-        }
-
-        for raw in [
-            "no_trap=true\nverdict=unavailable\nproved=0\nrefuted=0\nunknown=1\nvacuous=false\ncex=\n",
-            "no_trap=true\nverdict=proved\nproved=0\nrefuted=1\nunknown=0\nvacuous=false\ncex=\n",
-            "no_trap=true\nverdict=proved\nproved=1\nrefuted=0\nunknown=0\nvacuous=true\ncex=\n",
-            "no_trap=false\nverdict=refuted\nproved=0\nrefuted=0\nunknown=0\nvacuous=false\ncex=\n",
-        ] {
+            let raw = format!(
+                "no_trap=false\nverdict={verdict}\nproved={proved}\nrefuted={refuted}\nunknown={unknown}\nvacuous={vacuous}\ncex=\n"
+            );
             fs::write(&p, raw).map_err(|e| e.to_string())?;
-            assert!(load(&dir, &key).is_none(), "load must reject {raw:?}");
+            assert!(load(&dir, &key).is_none(), "load must reject {entry:?}");
         }
 
         let _ = fs::remove_dir_all(&dir);

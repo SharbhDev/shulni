@@ -70,7 +70,15 @@ fn find_bearer_prefix(haystack: &str) -> Option<(usize, usize)> {
     None
 }
 
-fn redact_secret_spans(raw: &str) -> String {
+fn push_plain(out: &mut String, chunk: &str, strip_plain: bool) {
+    if strip_plain {
+        out.push_str(&strip_terminal_escapes(chunk));
+    } else {
+        out.push_str(chunk);
+    }
+}
+
+fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut next_match: Vec<Option<usize>> = SECRET_DIAGNOSTIC_PREFIXES
         .iter()
@@ -119,11 +127,11 @@ fn redact_secret_spans(raw: &str) -> String {
             }
         }
         let Some((abs_start, prefix, prefix_len)) = earliest else {
-            out.push_str(rest);
+            push_plain(&mut out, rest, strip_plain);
             break;
         };
         let rel_start = abs_start - cursor;
-        out.push_str(&rest[..rel_start]);
+        push_plain(&mut out, &rest[..rel_start], strip_plain);
         let after_prefix = &rest[rel_start + prefix_len..];
         let span_end_rel = if prefix == "-----BEGIN " {
             if let Some(end_marker) = after_prefix.find("-----END ") {
@@ -177,6 +185,10 @@ fn skip_st_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, allow_
             break;
         }
     }
+}
+
+fn redact_secret_spans(raw: &str) -> String {
+    redact_secret_spans_impl(raw, false)
 }
 /// Strips 7-bit ANSI and 8-bit C1 terminal escape sequences, `\r`, non-whitespace controls,
 /// and BiDi/invisible formatting characters while preserving `\n` and `\t`.
@@ -250,9 +262,15 @@ pub fn scrub_secret_text(raw: &str) -> String {
     direct
 }
 
+/// Redacts direct and escape/invisible-split `K-INV-12` secrets while stripping terminal escapes.
+pub fn scrub_and_strip_terminal_escapes(raw: &str) -> String {
+    let first = redact_secret_spans_impl(raw, true);
+    redact_secret_spans_impl(&first, false)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::scrub_secret_text;
+    use super::{scrub_and_strip_terminal_escapes, scrub_secret_text};
 
     #[test]
     fn scrubs_direct_and_invisible_split_canaries() {
@@ -383,6 +401,32 @@ mod tests {
                 "a\u{0600}b\u{06DD}c\u{070F}d\u{0890}e\u{08E2}f\u{180B}g\u{1BCA0}h\u{1D173}i"
             ),
             "abcdefghi"
+        );
+    }
+
+    #[test]
+    fn scrub_and_strip_blocks_csi_and_esc_prefixed_secrets() {
+        assert_eq!(
+            scrub_and_strip_terminal_escapes(
+                "f\u{007F}\u{009B}\u{E0100} SRX-PQC-SK1:name_canary_99"
+            ),
+            "f [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_and_strip_terminal_escapes("\u{009B}SRX-PQC-SK1:csi_canary"),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_and_strip_terminal_escapes("\x1b[AKIA1234567890ABCDEF"),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_and_strip_terminal_escapes("\x1bSRX-PQC-SK1:esc_canary"),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_and_strip_terminal_escapes("a\u{009B}SRX-PQC-SK1:tok1 ghp_\x1b[31mtok2"),
+            "a[REDACTED:K-INV-12] [REDACTED:K-INV-12]"
         );
     }
 }

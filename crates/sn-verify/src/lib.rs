@@ -489,6 +489,7 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
                 );
                 if let Some(dir) = &config.cache_dir
                     && let Some(hit) = cache::load_v2(dir, &key)
+                    && hit.is_no_trap == is_no_trap
                 {
                     reports.push(FnVerifyReport {
                         handle,
@@ -589,6 +590,7 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
 
         if let Some(dir) = &config.cache_dir
             && let Some(hit) = cache::load(dir, &key)
+            && hit.is_no_trap == is_no_trap
         {
             reports.push(FnVerifyReport {
                 handle,
@@ -678,8 +680,7 @@ fn elapsed_ms(start: Instant) -> u64 {
 }
 
 pub(crate) fn sanitize_diagnostic_text(raw: &str) -> String {
-    let cleaned = crate::scrub::strip_terminal_escapes(raw);
-    let scrubbed = scrub_secret_text(&cleaned);
+    let scrubbed = crate::scrub::scrub_and_strip_terminal_escapes(raw);
     let mut out = String::with_capacity(scrubbed.len());
     for ch in scrubbed.chars() {
         if matches!(ch, '\n' | '\r' | '\t') {

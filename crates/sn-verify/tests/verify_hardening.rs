@@ -415,3 +415,97 @@ fn sn_verify_binary_sanitizes_stderr_enforces_bounds_and_rejects_non_utf8() -> R
     }
     Ok(())
 }
+
+#[test]
+fn cache_tampering_cannot_bypass_strict_no_trap_or_forge_verdict() -> Result<(), String> {
+    let tmp = TempDir::new("cache-tamper")?;
+    let cache_dir = tmp.path.join("cache");
+    let src = "\
+@trusted_extern
+@no_trap
+extern fn ext(x: U64) -> U64 ! {}
+
+@no_trap
+pub fn unk(x: U64) -> U64 ! {}
+    ensures result > 0
+{
+    ext(x)
+}
+";
+    let cfg = sn_verify::VerifyConfig {
+        cache_dir: Some(cache_dir.clone()),
+        ..sn_verify::VerifyConfig::default()
+    };
+
+    let rep1 = sn_verify::verify_source("tamper.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+    let f1 = rep1.find_fn("unk").ok_or("missing unk")?;
+    assert!(!f1.cache_hit);
+    assert!(f1.is_no_trap);
+    assert_eq!(f1.verdict, VerifyVerdict::Unknown);
+
+    let entries: Vec<PathBuf> = fs::read_dir(&cache_dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok().map(|de| de.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("v1"))
+        .collect();
+    assert_eq!(entries.len(), 1, "expected one .v1 cache entry");
+    let entry_path = &entries[0];
+
+    let rep2 = sn_verify::verify_source("tamper.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+    let f2 = rep2.find_fn("unk").ok_or("missing unk")?;
+    assert!(f2.cache_hit);
+    assert!(f2.is_no_trap);
+    assert!(rep2.has_strict_no_trap_failure());
+
+    // Tamper `no_trap=true` -> `no_trap=false`: cache hit must be rejected and overwritten.
+    let orig = fs::read_to_string(entry_path).map_err(|e| e.to_string())?;
+    let forged_no_trap = orig.replace("no_trap=true", "no_trap=false");
+    assert_ne!(forged_no_trap, orig);
+    fs::write(entry_path, &forged_no_trap).map_err(|e| e.to_string())?;
+
+    let rep3 = sn_verify::verify_source("tamper.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+    let f3 = rep3.find_fn("unk").ok_or("missing unk")?;
+    assert!(!f3.cache_hit, "tampered no_trap=false entry must miss");
+    assert!(f3.is_no_trap);
+    assert!(rep3.has_strict_no_trap_failure());
+    let healed = fs::read_to_string(entry_path).map_err(|e| e.to_string())?;
+    assert!(healed.contains("no_trap=true"));
+
+    // Tamper `verdict=unknown` -> `verdict=proved` while keeping `unknown=1`: must miss.
+    let forged_verdict = healed.replace("verdict=unknown", "verdict=proved");
+    assert_ne!(forged_verdict, healed);
+    fs::write(entry_path, &forged_verdict).map_err(|e| e.to_string())?;
+
+    let rep4 = sn_verify::verify_source("tamper.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+    let f4 = rep4.find_fn("unk").ok_or("missing unk")?;
+    assert!(
+        !f4.cache_hit,
+        "inconsistent verdict=proved/unknown=1 entry must miss"
+    );
+    assert_eq!(f4.verdict, VerifyVerdict::Unknown);
+
+    // `FnVerifyReport::to_jsonl` must strip/escape DEL, C1, astral invisible chars, and secrets in name.
+    let dirty = FnVerifyReport {
+        handle: "@fn:0".to_owned(),
+        name: "f\u{007F}\u{009B}\u{E0100} SRX-PQC-SK1:name_canary_99".to_owned(),
+        lane: VerifyLane::V1,
+        solver_rlimit: 0,
+        is_no_trap: false,
+        verdict: VerifyVerdict::Unknown,
+        proved: 0,
+        refuted: 0,
+        unknown: 1,
+        vacuous: false,
+        verify_ms: 0,
+        cache_hit: false,
+        cex: String::new(),
+        obligations: Vec::new(),
+    };
+    let jsonl = dirty.to_jsonl();
+    assert!(!jsonl.contains("name_canary_99"), "{jsonl}");
+    assert!(jsonl.contains("[REDACTED:K-INV-12]"), "{jsonl}");
+    assert!(!jsonl.contains('\u{007F}'), "{jsonl}");
+    assert!(!jsonl.contains('\u{009B}'), "{jsonl}");
+    assert!(!jsonl.contains('\u{E0100}'), "{jsonl}");
+    Ok(())
+}

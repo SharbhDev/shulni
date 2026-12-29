@@ -8,7 +8,7 @@
 use crate::analyzer::eval_module_consts;
 #[cfg(feature = "in-process-oracle")]
 use crate::falsify;
-use crate::scrub::{is_disallowed_invisible, scrub_secret_text, strip_terminal_escapes};
+use crate::scrub::{is_disallowed_invisible, scrub_and_strip_terminal_escapes, scrub_secret_text};
 #[cfg(feature = "in-process-oracle")]
 use crate::smt2::{emit_function_smt2, emit_requires_sat_smt2};
 #[cfg(feature = "in-process-oracle")]
@@ -158,8 +158,7 @@ pub fn probe_cvc5_version(cvc5_bin: &Path) -> Option<String> {
     }
     let text = String::from_utf8_lossy(&bytes);
     let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
-    let cleaned = strip_terminal_escapes(line);
-    let scrubbed = scrub_secret_text(&cleaned)
+    let scrubbed = scrub_and_strip_terminal_escapes(line)
         .replace(['\t', '\n'], " ")
         .trim()
         .to_owned();

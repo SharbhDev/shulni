@@ -1,7 +1,9 @@
 //! `sn-verify` CLI — Verify Lane V1 static checker and Verify Lane V2 `cvc5` / `emit-smt2`.
 
 use sn_verify::read_regular_sn_file;
-use sn_verify::scrub::{is_disallowed_invisible, scrub_secret_text, strip_terminal_escapes};
+#[cfg(feature = "in-process-oracle")]
+use sn_verify::scrub::scrub_secret_text;
+use sn_verify::scrub::{is_disallowed_invisible, scrub_and_strip_terminal_escapes};
 use sn_verify::{
     DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, SolverAnswer, VerifyLane, detect_live_solver,
     run_smt2_query,
@@ -100,8 +102,7 @@ fn sanitize_terminal_text(raw: &str) -> String {
         scan_end -= 1;
     }
     let mut truncated = raw.len() > scan_end;
-    let cleaned = strip_terminal_escapes(&raw[..scan_end]);
-    let scrubbed = scrub_secret_text(&cleaned);
+    let scrubbed = scrub_and_strip_terminal_escapes(&raw[..scan_end]);
     let mut out = if scrubbed.len() > MAX_STDERR_SANITIZE_BYTES {
         truncated = true;
         let mut end = MAX_STDERR_SANITIZE_BYTES;
@@ -842,7 +843,7 @@ fn dispatch_cli(cmd: &str, opts: CliOptions) -> u8 {
                     println!(
                         "{} {}{tag}{vac}: {} (proved={}, refuted={}, unknown={}, cache_hit={}){}",
                         f.handle,
-                        f.name,
+                        sanitize_terminal_text(&f.name),
                         f.verdict.as_str(),
                         f.proved,
                         f.refuted,
@@ -851,7 +852,7 @@ fn dispatch_cli(cmd: &str, opts: CliOptions) -> u8 {
                         if f.cex.is_empty() {
                             String::new()
                         } else {
-                            format!(" cex={}", f.cex)
+                            format!(" cex={}", sanitize_terminal_text(&f.cex))
                         }
                     );
                 }
