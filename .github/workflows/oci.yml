@@ -42,11 +42,12 @@ jobs:
           else
             TAG="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 20 --json tagName,isDraft --jq '[.[] | select(.isDraft == false and (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$")))] | .[0].tagName // ""')"
           fi
-          if [[ -z "${TAG}" || ! "${TAG}" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)(-r[0-9]+)?$ ]]; then
+          if [[ -z "${TAG}" || ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "ERROR: Invalid or missing release tag '${TAG}'." >&2
             exit 1
           fi
-          VERSION="${BASH_REMATCH[1]}"
+          VERSION="${TAG#v}"
+          VERSION="$(printf '%s' "${VERSION}" | sed -E 's/-r[0-9]+$//')"
           CHANNEL_TAG="latest"
           if [[ "${TAG}" == *"-r"* || "${VERSION}" == *"-alpha."* ]]; then
             CHANNEL_TAG="alpha"
