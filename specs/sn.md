@@ -17,12 +17,15 @@ This document defines the Wave 0 normative contract for `srx-sn`, the bootstrap 
 
 `crates/srx-sn` sits inside `[workspace].members` in root [Cargo.toml](../Cargo.toml). Workspace members share `.workspace = true` metadata where configured.
 
+<!-- srx:sync:start:compiler_license -->
+`srx-sn` inherits `Apache-2.0` from the workspace with `license.workspace = true`.
+<!-- srx:sync:end:compiler_license -->
+
 * **Manifest (`crates/srx-sn/Cargo.toml`):** Set literal fields and lints matching `crates/sn-xtask/Cargo.toml`:
   * `name = "srx-sn"`
   * `version = "0.0.1"` (matches `VERSION`; verified by `sn-xtask`)
   * `edition = "2024"`
   * `rust-version = "1.92.0"`
-  * `license = "MIT"`
   * Zero external runtime crates in Wave 0 (pure Rust `std`).
   * `[lints.rust]`: `unsafe_code = "forbid"`.
   * `[lints.clippy]`: `unwrap_used = "deny"`, `expect_used = "deny"`, `await_holding_lock = "deny"`.

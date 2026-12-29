@@ -129,7 +129,7 @@ fn has_shulni_table_mit_drift(content: &str) -> bool {
     })
 }
 
-const SYNC_TARGETS: &[&str] = &["README.md", "design/gtm.md"];
+const SYNC_TARGETS: &[&str] = &["README.md", "design/gtm.md", "specs/sn.md"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessagingConfig {
@@ -1190,6 +1190,9 @@ fn render_sync_block(
     crates: &[WorkspaceCrateInfo],
 ) -> Option<String> {
     match id {
+        "compiler_license" => Some(format!(
+            "`srx-sn` inherits `{ws_license}` from the workspace with `license.workspace = true`."
+        )),
         "badges" => Some(format!(
             "<p align=\"center\">\n  <a href=\"./LICENSE\"><img src=\"https://img.shields.io/badge/License-{}-059669?style=flat-square\" alt=\"License: {ws_license}\" /></a>\n  <a href=\"./specs/wasm.md\"><img src=\"https://img.shields.io/badge/Backends-ISO_C11_%C2%B7_WASI_0.3-120A16?style=flat-square\" alt=\"Backends: {}\" /></a>\n  <a href=\"./design/roadmap.md\"><img src=\"https://img.shields.io/badge/Status-v{}_%C2%B7_{}-065F46?style=flat-square\" alt=\"Status: v{version} {maturity}\" /></a>\n  <a href=\"./Cargo.toml\"><img src=\"https://img.shields.io/badge/Safety-forbid(unsafe__code)_%C2%B7_SN--INV--01-0F766E?style=flat-square\" alt=\"Safety: forbid unsafe_code and SN-INV-01\" /></a>\n  <a href=\"https://github.com/Tantrh/shulni/actions/workflows/ci.yml\"><img src=\"https://github.com/Tantrh/shulni/actions/workflows/ci.yml/badge.svg\" alt=\"CI status\" /></a>\n</p>",
             badge_escape(ws_license),
@@ -1319,6 +1322,9 @@ fn check_messaging_and_drift(
         }
         let current = read_regular_utf8_capped(&p, MAX_DOC_BYTES)
             .map_err(|e| format!("Failed reading '{rel}': {e}"))?;
+        if *rel == "specs/sn.md" && !current.contains("<!-- srx:sync:start:compiler_license -->") {
+            errors.push(format!("{rel}: missing compiler license sync block."));
+        }
         match apply_sync_blocks(
             &current,
             version,
@@ -1466,6 +1472,17 @@ trinity:
         let out = apply_sync_blocks(input, "0.0.1", &msg, "Apache-2.0", "`Apache-2.0`", &[])?;
         assert!(out.contains("Explicit systems code with zero hidden state."));
         assert!(!out.contains("\nold\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn syncs_compiler_license_from_workspace() -> Result<(), String> {
+        let msg = parse_messaging_yaml(SAMPLE_MSG)?;
+        let input = "<!-- srx:sync:start:compiler_license -->\n`license = \"MIT\"`\n<!-- srx:sync:end:compiler_license -->\n";
+        let out = apply_sync_blocks(input, "0.0.1", &msg, "Apache-2.0", "`Apache-2.0`", &[])?;
+        assert!(out.contains("inherits `Apache-2.0`"));
+        assert!(out.contains("`license.workspace = true`"));
+        assert!(!out.contains("\"MIT\""));
         Ok(())
     }
 
