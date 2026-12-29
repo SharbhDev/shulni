@@ -474,8 +474,11 @@ pub const DIAG_C11_TYPE_MISMATCH: &str = "C11_TYPE_MISMATCH";
 
 pub const DIAG_CAS_EFFECT_LOCKED: &str = "CAS_EFFECT_LOCKED";
 pub const DIAG_CAS_LOCK_SPLICE: &str = "CAS_LOCK_SPLICE";
+pub const DIAG_CAS_OVERLAP: &str = "CAS_OVERLAP";
 pub const DIAG_CAS_SIBLING_DRIFT: &str = "CAS_SIBLING_DRIFT";
 pub const DIAG_CAS_SIGNATURE_LOCKED: &str = "CAS_SIGNATURE_LOCKED";
+pub const DIAG_CAS_SPLIT_REQUIRED: &str = "CAS_SPLIT_REQUIRED";
+pub const DIAG_CAS_STALE_HANDLE: &str = "CAS_STALE_HANDLE";
 
 pub const DIAG_CONTRACT_IMPURE: &str = "CONTRACT_IMPURE";
 pub const DIAG_CONTRACT_LOCKED: &str = "CONTRACT_LOCKED";
@@ -551,7 +554,12 @@ pub const DIAG_MOD_UNRESOLVED: &str = "MOD_UNRESOLVED";
 
 pub const DIAG_PQC_PROFILE: &str = "PQC_PROFILE";
 
+pub const DIAG_SN_ASSURE_TAINT: &str = "SN_ASSURE_TAINT";
+pub const DIAG_SN_ASSURE_UNICODE: &str = "SN_ASSURE_UNICODE";
+pub const DIAG_SN_ASSURE_WASM: &str = "SN_ASSURE_WASM";
 pub const DIAG_SN_CONTRACT_FALLBACK_TYPE: &str = "SN_CONTRACT_FALLBACK_TYPE";
+pub const DIAG_SN_DCE_EXPORT_COLLISION: &str = "SN_DCE_EXPORT_COLLISION";
+pub const DIAG_SN_DCE_UNKNOWN_ROOT: &str = "SN_DCE_UNKNOWN_ROOT";
 pub const DIAG_SN_CONTRACT_UNIT_FALLBACK: &str = "SN_CONTRACT_UNIT_FALLBACK";
 pub const DIAG_SN_INV_01: &str = "SN_INV_01";
 pub const DIAG_SN_IR_01: &str = "SN_IR_01";
@@ -688,6 +696,12 @@ pub const DIAG_CODES: &[DiagSpec] = &[
         "Edit-CAS patch splices across a contract lock boundary.",
     ),
     d(
+        DIAG_CAS_OVERLAP,
+        "cas",
+        FixKind::StaleHandle,
+        "Edit-CAS patch spans overlap; re-read the handles and send one span per handle.",
+    ),
+    d(
         DIAG_CAS_SIBLING_DRIFT,
         "cas",
         FixKind::ContractChange,
@@ -698,6 +712,18 @@ pub const DIAG_CODES: &[DiagSpec] = &[
         "cas",
         FixKind::SignatureWidening,
         "Edit-CAS patch alters a locked function signature.",
+    ),
+    d(
+        DIAG_CAS_SPLIT_REQUIRED,
+        "cas",
+        FixKind::SplitRequired,
+        "Edit-CAS patch exceeds the span limit; split it into smaller patches.",
+    ),
+    d(
+        DIAG_CAS_STALE_HANDLE,
+        "cas",
+        FixKind::StaleHandle,
+        "Edit-CAS handle or epoch is stale; re-read the module before the next patch.",
     ),
     d(
         DIAG_CONTRACT_IMPURE,
@@ -1072,6 +1098,24 @@ pub const DIAG_CODES: &[DiagSpec] = &[
         "Source violates post-quantum cryptography profile rules.",
     ),
     d(
+        DIAG_SN_ASSURE_TAINT,
+        "assure",
+        FixKind::CapabilityChange,
+        "Untrusted input reaches a sensitive sink without sanitize or declassify.",
+    ),
+    d(
+        DIAG_SN_ASSURE_UNICODE,
+        "assure",
+        FixKind::Mechanical,
+        "Source contains a forbidden control or invisible Unicode character.",
+    ),
+    d(
+        DIAG_SN_ASSURE_WASM,
+        "assure",
+        FixKind::Mechanical,
+        "Emitted wasm32 module violates the Backend Tier 2 allowlist policy.",
+    ),
+    d(
         DIAG_SN_CONTRACT_FALLBACK_TYPE,
         "contract",
         FixKind::Mechanical,
@@ -1082,6 +1126,18 @@ pub const DIAG_CODES: &[DiagSpec] = &[
         "contract",
         FixKind::Mechanical,
         "Unit function cannot specify a contract fallback value.",
+    ),
+    d(
+        DIAG_SN_DCE_EXPORT_COLLISION,
+        "dce",
+        FixKind::ContractChange,
+        "Export prefix strip gives an empty, reserved, or duplicate wasm32 export name.",
+    ),
+    d(
+        DIAG_SN_DCE_UNKNOWN_ROOT,
+        "dce",
+        FixKind::ContractChange,
+        "Export root name is not a function in the module.",
     ),
     d(
         DIAG_SN_INV_01,

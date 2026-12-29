@@ -53,8 +53,11 @@ diag: C11_TRAP_SITE_LIMIT|c11|split_required|false|shipped|Function exceeds the 
 diag: C11_TYPE_MISMATCH|c11|mechanical|true|shipped|Expression type does not match target slot in C11 emit.
 diag: CAS_EFFECT_LOCKED|cas|capability_change|false|shipped|Edit-CAS patch alters a locked effect row.
 diag: CAS_LOCK_SPLICE|cas|contract_change|false|shipped|Edit-CAS patch splices across a contract lock boundary.
+diag: CAS_OVERLAP|cas|stale_handle|false|shipped|Edit-CAS patch spans overlap; re-read the handles and send one span per handle.
 diag: CAS_SIBLING_DRIFT|cas|contract_change|false|shipped|Sibling hash changed before edit-CAS commit.
 diag: CAS_SIGNATURE_LOCKED|cas|signature_widening|false|shipped|Edit-CAS patch alters a locked function signature.
+diag: CAS_SPLIT_REQUIRED|cas|split_required|false|shipped|Edit-CAS patch exceeds the span limit; split it into smaller patches.
+diag: CAS_STALE_HANDLE|cas|stale_handle|false|shipped|Edit-CAS handle or epoch is stale; re-read the module before the next patch.
 diag: CONTRACT_IMPURE|contract|mechanical|true|shipped|Contract predicate calls an impure or forbidden operation.
 diag: CONTRACT_LOCKED|contract|contract_change|false|shipped|Edit-CAS patch modifies a locked requires or ensures clause.
 diag: CONTRACT_MUTATED_PARAM|contract|mechanical|true|shipped|Contract references a parameter mutated in the body.
@@ -117,8 +120,13 @@ diag: MOD_PATH_TRAVERSAL|pkg|capability_change|false|shipped|Module or dependenc
 diag: MOD_PRIVATE|pkg|signature_widening|false|shipped|Import references a non-public symbol.
 diag: MOD_UNRESOLVED|pkg|mechanical|true|shipped|Import path could not be resolved to an exported symbol.
 diag: PQC_PROFILE|pqc|pqc_unsafe|false|shipped|Source violates post-quantum cryptography profile rules.
+diag: SN_ASSURE_TAINT|assure|capability_change|false|shipped|Untrusted input reaches a sensitive sink without sanitize or declassify.
+diag: SN_ASSURE_UNICODE|assure|mechanical|true|shipped|Source contains a forbidden control or invisible Unicode character.
+diag: SN_ASSURE_WASM|assure|mechanical|true|shipped|Emitted wasm32 module violates the Backend Tier 2 allowlist policy.
 diag: SN_CONTRACT_FALLBACK_TYPE|contract|mechanical|true|shipped|Contract fallback expression type mismatches function return.
 diag: SN_CONTRACT_UNIT_FALLBACK|contract|mechanical|true|shipped|Unit function cannot specify a contract fallback value.
+diag: SN_DCE_EXPORT_COLLISION|dce|contract_change|false|shipped|Export prefix strip gives an empty, reserved, or duplicate wasm32 export name.
+diag: SN_DCE_UNKNOWN_ROOT|dce|contract_change|false|shipped|Export root name is not a function in the module.
 diag: SN_INV_01|invariant|pqc_unsafe|false|shipped|Invariant forbids unsafe crypto, allocation, or bypass constructs.
 diag: SN_IR_01|effect|signature_widening|false|shipped|Undeclared effect call violates SN-IR-01.
 diag: SN_IR_02|ir|split_required|false|shipped|Unbounded recursion or control flow violates SN-IR-02.

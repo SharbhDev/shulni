@@ -10,10 +10,10 @@ use crate::ir::{IrTy, ModuleIr};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Diagnostic code emitted when an explicit `--export-roots` entry is missing from `ModuleIr`.
-pub const DIAG_DCE_UNKNOWN_ROOT: &str = "SN_DCE_UNKNOWN_ROOT";
+pub const DIAG_DCE_UNKNOWN_ROOT: &str = crate::catalog::DIAG_SN_DCE_UNKNOWN_ROOT;
 
 /// Diagnostic code emitted when `--strip-export-prefix` produces an empty, reserved, or duplicate WASM export name.
-pub const DIAG_DCE_EXPORT_COLLISION: &str = "SN_DCE_EXPORT_COLLISION";
+pub const DIAG_DCE_EXPORT_COLLISION: &str = crate::catalog::DIAG_SN_DCE_EXPORT_COLLISION;
 
 /// Maximum number of explicit export root function names accepted by DCE.
 pub const MAX_EXPORT_ROOTS: usize = 4_096;
