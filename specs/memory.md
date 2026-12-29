@@ -38,3 +38,16 @@ This specification defines memory safety rules for Shulni without garbage collec
 | `SN-MEM-02` | Holding `&mut T` or lock guard across `Yield` (`G12`). |
 | `SN-MEM-03` | Declaring `! {Alloc}` on `RP2350` MCU profile (`G5`). |
 | `SN-MEM-04` | Storing plaintext `Secret<T>` bytes inside `FrameArena` or `SlabPool` (`SN-INV-01`). |
+
+## 5. Static Stack Closure and Recursion (`G5`, `G11`)
+
+`srx-sn budget` computes the worst-case stack depth over the direct call graph of each module. The analysis lives in `crates/srx-sn/src/ir/recursion.rs`.
+
+* **Call path cost:** Each function on a path adds `frame_bytes` plus `8 B` call overhead (`LR` push and `AAPCS` 8-byte alignment).
+* **Worst-case path:** The pass groups functions into Tarjan SCCs and finds the largest path sum over the SCC condensation. The JSON fields are `max_stack_path_bytes` and `max_stack_path`.
+* **Unbounded cycles:** A recursive SCC has no static stack bound. The JSON lists it in `recursive_sccs` and sets `stack_bounded: false`. `max_stack_path_bytes` is then a lower bound.
+* **Budget failure:** An unbounded stack sets `within_rp2350_sram: false`. It also fails any explicit `--max-frame-bytes` or `--max-sram-bytes` limit.
+* **Profile rule:** `SN-IR-02` rejects effectful recursion on all profiles. The `rp2350` profile also rejects pure (`! {}`) recursion with `MCU_REC`. Shulni has no declared recursion bound syntax in `v0.1.0`, so the profile rejects every recursive SCC.
+* **Repair:** Replace the recursive call with a bounded `for` or `while` loop.
+
+`cargo xtask bench sram` applies the same closure to the emitted C11 call graph after the cross compile. It writes the receipt `bench/rp2350/SRAM_RECEIPT.md`. The receipt fails when the C call graph holds a cycle.

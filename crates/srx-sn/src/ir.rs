@@ -13,6 +13,7 @@ mod float_check;
 mod int_narrow;
 mod int_range;
 mod names;
+pub mod recursion;
 mod variant_paths;
 
 /// Typed basic-block index.
@@ -2937,20 +2938,17 @@ pub fn lower_and_check_with_config(
             let span = lead_idx
                 .map(|i| functions[i].span)
                 .unwrap_or_else(|| Span::single(1, 1));
-            let joined = scc
+            let members = scc
                 .iter()
-                .map(|&i| functions[i].name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
+                .map(|&i| functions[i].name.clone())
+                .collect::<Vec<_>>();
             errs.push(make_diag(
                 crate::catalog::DIAG_MCU_REC,
                 &module.file,
                 span,
                 lead,
-                format!(
-                    "Recursion is forbidden on RP2350 McuRp2350 profile in SCC: {joined} (G5)."
-                ),
-                FixKind::Mechanical,
+                recursion::mcu_recursion_message(&members),
+                FixKind::SplitRequired,
             ));
         }
         let mut combined_eff = EffectSet::default();

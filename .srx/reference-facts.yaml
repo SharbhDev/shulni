@@ -110,7 +110,7 @@ diag: LEX_INT_RANGE|lex|mechanical|true|shipped|Integer literal exceeds 64-bit r
 diag: LEX_UNTERM_STR|lex|mechanical|true|shipped|String literal is missing a closing quote.
 diag: MCU_INLINE_CAP|mcu|split_required|false|shipped|MCU function exceeds hard inline stack-frame limit.
 diag: MCU_INLINE_WARN|mcu|split_required|false|shipped|MCU function approaches inline stack-frame warning threshold.
-diag: MCU_REC|mcu|mechanical|true|shipped|Recursion is forbidden on the MCU target profile.
+diag: MCU_REC|mcu|split_required|false|shipped|Recursion is forbidden on the MCU target profile because the stack has no static bound.
 diag: MECH_BUILTIN_USE|inspect|mechanical|true|shipped|Mechanical fix replaces deprecated builtin usage.
 diag: MECH_LET_MUT|inspect|mechanical|true|shipped|Mechanical fix normalizes unnecessary mut binding.
 diag: MECH_UNIT_TYPE|inspect|mechanical|true|shipped|Mechanical fix adds explicit Unit return annotation.

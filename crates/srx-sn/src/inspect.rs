@@ -56,6 +56,14 @@ pub struct FileBudget {
     pub no_trap_fns: usize,
     pub requires_guard_fns: usize,
     pub trap_sites_checked: usize,
+    /// Worst-case stack depth along one call path (`frame + call overhead` per function).
+    pub max_stack_path_bytes: usize,
+    /// Function names on the worst-case call path, root first.
+    pub max_stack_path: Vec<String>,
+    /// Recursive SCCs; any entry makes the stack depth unbounded.
+    pub recursive_sccs: Vec<Vec<String>>,
+    /// `true` when the call graph has no recursive SCC.
+    pub stack_bounded: bool,
 }
 
 /// Aggregated footprint and token budget across one or more `.sn` modules.
@@ -82,6 +90,14 @@ pub struct CorpusBudget {
     pub static_data_bss_bytes: usize,
     pub crypto_arena_bytes: usize,
     pub rp2350_estimated_sram_bytes: usize,
+    /// Largest per-file worst-case call-path stack depth.
+    pub max_stack_path_bytes: usize,
+    /// Worst-case call path of the file with the largest stack depth.
+    pub max_stack_path: Vec<String>,
+    /// Recursive SCCs of all files, sorted.
+    pub recursive_sccs: Vec<Vec<String>>,
+    /// `true` when no file has a recursive SCC.
+    pub stack_bounded: bool,
 }
 
 /// Structured byte-span text replacement attached to a [`RepairItem`].
@@ -284,6 +300,7 @@ pub fn compute_file_budget(module: &ModuleIr, src: &str) -> FileBudget {
             max_fn_name = f.name.clone();
         }
     }
+    let closure = ir::recursion::analyze_module(module);
     FileBudget {
         file: module.module_path.clone(),
         loc: src.lines().count(),
@@ -297,6 +314,10 @@ pub fn compute_file_budget(module: &ModuleIr, src: &str) -> FileBudget {
         no_trap_fns: module.no_trap_fns,
         requires_guard_fns: module.requires_guard_fns,
         trap_sites_checked: module.trap_sites_checked,
+        max_stack_path_bytes: closure.max_stack_path_bytes,
+        max_stack_path: closure.max_stack_path,
+        recursive_sccs: closure.recursive_sccs,
+        stack_bounded: closure.stack_bounded,
     }
 }
 
@@ -323,6 +344,9 @@ pub fn compute_corpus_budget_with_params(
     let mut trap_sites_checked = 0usize;
     let mut core0_frame_bytes = 0usize;
     let mut core1_frame_bytes = 0usize;
+    let mut max_stack_path_bytes = 0usize;
+    let mut max_stack_path: Vec<String> = Vec::new();
+    let mut recursive_sccs: Vec<Vec<String>> = Vec::new();
 
     for (module, src) in entries {
         let fb = compute_file_budget(module, src);
@@ -346,8 +370,16 @@ pub fn compute_corpus_budget_with_params(
             max_fn_frame_bytes = fb.max_fn_frame_bytes;
             max_fn_name = fb.max_fn_name.clone();
         }
+        if fb.max_stack_path_bytes > max_stack_path_bytes {
+            max_stack_path_bytes = fb.max_stack_path_bytes;
+            max_stack_path = fb.max_stack_path.clone();
+        }
+        recursive_sccs.extend(fb.recursive_sccs.iter().cloned());
         files.push(fb);
     }
+    recursive_sccs.sort();
+    recursive_sccs.dedup();
+    let stack_bounded = recursive_sccs.is_empty();
     let combined_sram = total_struct_bytes.saturating_add(total_frame_bytes);
     let rp2350_estimated_sram_bytes = combined_sram
         .saturating_add(core0_frame_bytes)
@@ -369,7 +401,8 @@ pub fn compute_corpus_budget_with_params(
         requires_guard_fns,
         trap_sites_checked,
         rp2350_sram_limit_bytes: RP2350_STATIC_SRAM_BYTES,
-        within_rp2350_sram: rp2350_estimated_sram_bytes <= RP2350_STATIC_SRAM_BYTES,
+        within_rp2350_sram: stack_bounded
+            && rp2350_estimated_sram_bytes <= RP2350_STATIC_SRAM_BYTES,
         advisory: true,
         core0_frame_bytes,
         core1_frame_bytes,
@@ -378,7 +411,47 @@ pub fn compute_corpus_budget_with_params(
         static_data_bss_bytes: params.static_data_bss_bytes,
         crypto_arena_bytes: params.crypto_arena_bytes,
         rp2350_estimated_sram_bytes,
+        max_stack_path_bytes,
+        max_stack_path,
+        recursive_sccs,
+        stack_bounded,
     }
+}
+
+fn write_scc_array(out: &mut String, sccs: &[Vec<String>]) {
+    out.push('[');
+    for (idx, scc) in sccs.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        write_scrubbed_str_array(out, scc);
+    }
+    out.push(']');
+}
+
+fn write_scrubbed_str_array(out: &mut String, items: &[String]) {
+    out.push('[');
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "\"{}\"", json_scrub_escape(item));
+    }
+    out.push(']');
+}
+
+fn write_stack_fields(
+    out: &mut String,
+    bytes: usize,
+    path: &[String],
+    sccs: &[Vec<String>],
+    bounded: bool,
+) {
+    let _ = write!(out, ",\"max_stack_path_bytes\":{bytes},\"max_stack_path\":");
+    write_scrubbed_str_array(out, path);
+    out.push_str(",\"recursive_sccs\":");
+    write_scc_array(out, sccs);
+    let _ = write!(out, ",\"stack_bounded\":{bounded}");
 }
 
 /// Renders aggregated budget metrics as JSON and returns whether optional limits passed.
@@ -392,12 +465,14 @@ pub fn render_budget_json(
         .saturating_add(budget.total_frame_bytes);
     let frame_ok = max_frame_limit.is_none_or(|lim| budget.max_fn_frame_bytes <= lim);
     let sram_ok = max_sram_limit.is_none_or(|lim| combined_sram <= lim);
-    let within_budget = frame_ok && sram_ok;
+    // An unbounded (recursive) stack cannot satisfy any explicit limit.
+    let limits_set = max_frame_limit.is_some() || max_sram_limit.is_some();
+    let within_budget = frame_ok && sram_ok && (!limits_set || budget.stack_bounded);
 
     let mut out = String::new();
     let _ = write!(
         out,
-        "{{\"schema_version\":1,\"abi_version\":1,\"advisory\":{},\"file_count\":{},\"total_loc\":{},\"total_bytes\":{},\"total_estimated_tokens\":{},\"total_struct_bytes\":{},\"total_frame_bytes\":{},\"combined_sram_bytes\":{},\"core0_frame_bytes\":{},\"core1_frame_bytes\":{},\"dual_isr_bytes\":{},\"spsc_ring_bytes\":{},\"static_data_bss_bytes\":{},\"crypto_arena_bytes\":{},\"rp2350_estimated_sram_bytes\":{},\"max_fn_frame_bytes\":{},\"max_fn_name\":\"{}\",\"no_trap_fns\":{},\"requires_guard_fns\":{},\"trap_sites_checked\":{},\"rp2350_sram_limit_bytes\":{},\"within_rp2350_sram\":{},\"within_budget\":{},\"files\":[",
+        "{{\"schema_version\":1,\"abi_version\":1,\"advisory\":{},\"file_count\":{},\"total_loc\":{},\"total_bytes\":{},\"total_estimated_tokens\":{},\"total_struct_bytes\":{},\"total_frame_bytes\":{},\"combined_sram_bytes\":{},\"core0_frame_bytes\":{},\"core1_frame_bytes\":{},\"dual_isr_bytes\":{},\"spsc_ring_bytes\":{},\"static_data_bss_bytes\":{},\"crypto_arena_bytes\":{},\"rp2350_estimated_sram_bytes\":{},\"max_fn_frame_bytes\":{},\"max_fn_name\":\"{}\",\"no_trap_fns\":{},\"requires_guard_fns\":{},\"trap_sites_checked\":{},\"rp2350_sram_limit_bytes\":{},\"within_rp2350_sram\":{},\"within_budget\":{}",
         budget.advisory,
         budget.files.len(),
         budget.total_loc,
@@ -422,13 +497,21 @@ pub fn render_budget_json(
         budget.within_rp2350_sram,
         within_budget
     );
+    write_stack_fields(
+        &mut out,
+        budget.max_stack_path_bytes,
+        &budget.max_stack_path,
+        &budget.recursive_sccs,
+        budget.stack_bounded,
+    );
+    out.push_str(",\"files\":[");
     for (idx, f) in budget.files.iter().enumerate() {
         if idx > 0 {
             out.push(',');
         }
         let _ = write!(
             out,
-            "{{\"file\":\"{}\",\"loc\":{},\"bytes\":{},\"estimated_tokens\":{},\"fn_count\":{},\"struct_bytes\":{},\"total_frame_bytes\":{},\"max_fn_frame_bytes\":{},\"max_fn_name\":\"{}\",\"no_trap_fns\":{},\"requires_guard_fns\":{},\"trap_sites_checked\":{}}}",
+            "{{\"file\":\"{}\",\"loc\":{},\"bytes\":{},\"estimated_tokens\":{},\"fn_count\":{},\"struct_bytes\":{},\"total_frame_bytes\":{},\"max_fn_frame_bytes\":{},\"max_fn_name\":\"{}\",\"no_trap_fns\":{},\"requires_guard_fns\":{},\"trap_sites_checked\":{}",
             json_scrub_escape(&f.file),
             f.loc,
             f.bytes,
@@ -442,6 +525,14 @@ pub fn render_budget_json(
             f.requires_guard_fns,
             f.trap_sites_checked
         );
+        write_stack_fields(
+            &mut out,
+            f.max_stack_path_bytes,
+            &f.max_stack_path,
+            &f.recursive_sccs,
+            f.stack_bounded,
+        );
+        out.push('}');
     }
     out.push_str("]}");
     (out, within_budget)
@@ -1061,6 +1152,59 @@ mod inspect_hardening_tests {
     }
 
     #[test]
+    fn budget_reports_unbounded_stack_for_pure_recursion() -> Result<(), String> {
+        let src = "pub fn r(n: U32) -> U32 ! {} {\n    if n == 0 { 0 } else { r(n - 1) }\n}\n";
+        let module = crate::check_source("r.sn", src).map_err(|e| format!("{e:?}"))?;
+        let budget = compute_corpus_budget(&[(&module, src)]);
+        assert!(!budget.stack_bounded);
+        assert_eq!(budget.recursive_sccs, vec![vec!["r".to_owned()]]);
+        assert!(budget.max_stack_path_bytes > 0);
+        assert!(!budget.within_rp2350_sram);
+        let (json, ok_no_limits) = render_budget_json(&budget, None, None);
+        assert!(ok_no_limits);
+        assert!(json.contains("\"stack_bounded\":false"));
+        assert!(json.contains("\"recursive_sccs\":[[\"r\"]]"));
+        assert!(json.contains("\"max_stack_path_bytes\":"));
+        let (_, ok_with_limit) = render_budget_json(&budget, None, Some(262_144));
+        assert!(
+            !ok_with_limit,
+            "an unbounded stack must fail any SRAM limit"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn budget_sums_frames_along_worst_call_path() -> Result<(), String> {
+        let src = "\
+fn leaf(x: U64) -> U64 ! {} {
+    let a: [U64; 4] = [x, x, x, x]
+    a[0]
+}
+
+pub fn top(x: U64) -> U64 ! {} {
+    let b: [U64; 2] = [x, x]
+    leaf(b[1])
+}
+";
+        let module = crate::check_source("p.sn", src).map_err(|e| format!("{e:?}"))?;
+        let budget = compute_corpus_budget(&[(&module, src)]);
+        assert!(budget.stack_bounded);
+        assert!(budget.recursive_sccs.is_empty());
+        assert_eq!(
+            budget.max_stack_path,
+            vec!["top".to_owned(), "leaf".to_owned()]
+        );
+        let frames: usize = module
+            .functions
+            .iter()
+            .map(|f| f.frame_layout.frame_bytes + crate::ir::recursion::CALL_OVERHEAD_BYTES)
+            .sum();
+        assert_eq!(budget.max_stack_path_bytes, frames);
+        assert!(budget.within_rp2350_sram);
+        Ok(())
+    }
+
+    #[test]
     fn fix_plan_and_budget_json_scrub_secret_tokens_in_file_paths() {
         let secret_path = "dir/ghp_1234567890abcdefghijklmnop/app.sn";
         let plan = render_fix_plan_json(secret_path, &[]);
@@ -1081,6 +1225,10 @@ mod inspect_hardening_tests {
                 no_trap_fns: 0,
                 requires_guard_fns: 0,
                 trap_sites_checked: 0,
+                max_stack_path_bytes: 0,
+                max_stack_path: vec![secret_path.to_owned()],
+                recursive_sccs: Vec::new(),
+                stack_bounded: true,
             }],
             total_loc: 1,
             total_bytes: 10,
@@ -1102,6 +1250,10 @@ mod inspect_hardening_tests {
             static_data_bss_bytes: 0,
             crypto_arena_bytes: MCU_CRYPTO_ARENA_MAX_BYTES,
             rp2350_estimated_sram_bytes: DEFAULT_DUAL_ISR_BYTES + MCU_CRYPTO_ARENA_MAX_BYTES,
+            max_stack_path_bytes: 0,
+            max_stack_path: Vec::new(),
+            recursive_sccs: vec![vec![secret_path.to_owned()]],
+            stack_bounded: false,
         };
         let (json, ok) = render_budget_json(&budget, None, None);
         assert!(ok);

@@ -1041,8 +1041,8 @@ pub const DIAG_CODES: &[DiagSpec] = &[
     d(
         DIAG_MCU_REC,
         "mcu",
-        FixKind::Mechanical,
-        "Recursion is forbidden on the MCU target profile.",
+        FixKind::SplitRequired,
+        "Recursion is forbidden on the MCU target profile because the stack has no static bound.",
     ),
     d(
         DIAG_MECH_BUILTIN_USE,
