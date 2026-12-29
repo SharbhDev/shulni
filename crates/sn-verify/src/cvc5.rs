@@ -240,18 +240,30 @@ fn is_expected_get_model_error(line: &str) -> bool {
 fn parse_solver_output(script: &str, exit_code: Option<i32>, stdout: &str) -> SolverAnswer {
     let mut lines = stdout.lines().map(str::trim).filter(|l| !l.is_empty());
     let first = lines.next().unwrap_or("");
+    let remaining: Vec<&str> = lines.collect();
     if exit_code == Some(0) {
         return match first {
-            "unsat" => SolverAnswer::Unsat,
+            "unsat" => {
+                if remaining.is_empty()
+                    || (script.contains("(get-model)")
+                        && remaining.iter().all(|l| is_expected_get_model_error(l)))
+                {
+                    SolverAnswer::Unsat
+                } else {
+                    SolverAnswer::Unknown
+                }
+            }
             "sat" => SolverAnswer::Sat(parse_smt2_model(stdout)),
             _ => SolverAnswer::Unknown,
         };
     }
-    if exit_code == Some(1) && first == "unsat" && script.contains("(get-model)") {
-        let remaining: Vec<&str> = lines.collect();
-        if !remaining.is_empty() && remaining.into_iter().all(is_expected_get_model_error) {
-            return SolverAnswer::Unsat;
-        }
+    if exit_code == Some(1)
+        && first == "unsat"
+        && script.contains("(get-model)")
+        && !remaining.is_empty()
+        && remaining.into_iter().all(is_expected_get_model_error)
+    {
+        return SolverAnswer::Unsat;
     }
     SolverAnswer::Unknown
 }
@@ -264,6 +276,10 @@ pub fn parse_smt2_model(output: &str) -> BTreeMap<String, i128> {
     while i + 5 < tokens.len() {
         if tokens[i] == "(" && tokens[i + 1] == "define-fun" {
             let raw_name = tokens[i + 2].as_str();
+            if raw_name.starts_with('|') && (raw_name.len() < 2 || !raw_name.ends_with('|')) {
+                i += 1;
+                continue;
+            }
             let name = raw_name
                 .strip_prefix('|')
                 .and_then(|s| s.strip_suffix('|'))
@@ -273,9 +289,11 @@ pub fn parse_smt2_model(output: &str) -> BTreeMap<String, i128> {
                 let mut pos = i + 5;
                 if let Some(after_sort) = skip_sexp(&tokens, pos) {
                     pos = after_sort;
-                    if let Some((val, after_val)) = parse_model_value(&tokens, pos) {
+                    if let Some((val, after_val)) = parse_model_value(&tokens, pos)
+                        && tokens.get(after_val).map(String::as_str) == Some(")")
+                    {
                         out.insert(name.to_owned(), val);
-                        i = after_val;
+                        i = after_val + 1;
                         continue;
                     }
                 }
@@ -290,12 +308,28 @@ fn tokenize_sexp(input: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut cur = String::new();
     let mut in_quoted = false;
+    let mut in_string = false;
     let mut in_comment = false;
+    let mut chars = input.chars().peekable();
 
-    for ch in input.chars() {
+    while let Some(ch) = chars.next() {
         if in_comment {
             if ch == '\n' {
                 in_comment = false;
+            }
+            continue;
+        }
+        if in_string {
+            cur.push(ch);
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    if let Some(escaped) = chars.next() {
+                        cur.push(escaped);
+                    }
+                } else {
+                    in_string = false;
+                    tokens.push(std::mem::take(&mut cur));
+                }
             }
             continue;
         }
@@ -313,6 +347,13 @@ fn tokenize_sexp(input: &str) -> Vec<String> {
                     tokens.push(std::mem::take(&mut cur));
                 }
                 in_comment = true;
+            }
+            '"' => {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+                cur.push('"');
+                in_string = true;
             }
             '|' => {
                 if !cur.is_empty() {
@@ -378,19 +419,29 @@ fn parse_model_value_depth(tokens: &[String], start: usize, depth: usize) -> Opt
         if op == "_" {
             let lit = tokens.get(start + 2)?;
             let bv_digits = lit.strip_prefix("bv")?;
+            let width = tokens.get(start + 3)?.parse::<u32>().ok()?;
+            if width == 0 || width > 128 {
+                return None;
+            }
+            if tokens.get(start + 4).map(String::as_str) != Some(")") {
+                return None;
+            }
             let u = bv_digits.parse::<u128>().ok()?;
-            let close = skip_sexp(tokens, start)?;
-            return Some((i128::from_le_bytes(u.to_le_bytes()), close));
+            return Some((i128::from_le_bytes(u.to_le_bytes()), start + 5));
         }
         if op == "bvneg" {
-            let (inner, _after) = parse_model_value_depth(tokens, start + 2, depth + 1)?;
-            let close = skip_sexp(tokens, start)?;
-            return Some((inner.wrapping_neg(), close));
+            let (inner, after) = parse_model_value_depth(tokens, start + 2, depth + 1)?;
+            if tokens.get(after).map(String::as_str) != Some(")") {
+                return None;
+            }
+            return Some((inner.wrapping_neg(), after + 1));
         }
         if op == "-" {
-            let (inner, _after) = parse_model_value_depth(tokens, start + 2, depth + 1)?;
-            let close = skip_sexp(tokens, start)?;
-            return Some((inner.checked_neg()?, close));
+            let (inner, after) = parse_model_value_depth(tokens, start + 2, depth + 1)?;
+            if tokens.get(after).map(String::as_str) != Some(")") {
+                return None;
+            }
+            return Some((inner.checked_neg()?, after + 1));
         }
         return None;
     }
@@ -796,5 +847,50 @@ mod tests {
                 "run_smt2_query must reject {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn parse_solver_output_rejects_trailing_errors_on_exit_0_and_model_parser_is_strict() {
+        let with_model = "(check-sat)\n(get-model)\n";
+        let without_model = "(check-sat)\n";
+        assert_eq!(
+            parse_solver_output(without_model, Some(0), "unsat\n"),
+            SolverAnswer::Unsat
+        );
+        assert_eq!(
+            parse_solver_output(
+                with_model,
+                Some(0),
+                "unsat\n(error \"line 4: model is not available\")\n"
+            ),
+            SolverAnswer::Unsat
+        );
+        assert_eq!(
+            parse_solver_output(
+                without_model,
+                Some(0),
+                "unsat\n(error \"line 2: unexpected token\")\n"
+            ),
+            SolverAnswer::Unknown
+        );
+        assert_eq!(
+            parse_solver_output(without_model, Some(0), "unsat\nsat\n"),
+            SolverAnswer::Unknown
+        );
+
+        let model = "\
+(
+  (define-fun msg () String \"a);(b\"\"c\")
+  (define-fun good () (_ BitVec 32) (_ bv9 32))
+  (define-fun bad_sub () Int (- 10 3))
+  (define-fun bad_bv () (_ BitVec 32) (_ bv7 0))
+  (define-fun bad_extra () Int 5 extra)
+)
+";
+        let parsed = parse_smt2_model(model);
+        assert_eq!(parsed.get("good"), Some(&9));
+        assert!(!parsed.contains_key("bad_sub"));
+        assert!(!parsed.contains_key("bad_bv"));
+        assert!(!parsed.contains_key("bad_extra"));
     }
 }
