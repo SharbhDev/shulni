@@ -292,6 +292,35 @@ impl MeshData {
         self.push_quad(bl0, bl1, tl1, tl0);
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn push_cyl_x(&mut self, cx: f32, cy: f32, cz: f32, r: f32, hw: f32, segs: usize) {
+        let rc = self.push_vert([cx + hw, cy, cz], [1.0, 0.0, 0.0], [0.5, 0.5]);
+        let lc = self.push_vert([cx - hw, cy, cz], [-1.0, 0.0, 0.0], [0.5, 0.5]);
+        for i in 0..segs {
+            let a0 = (i as f32) * TAU / (segs as f32);
+            let a1 = ((i + 1) as f32) * TAU / (segs as f32);
+            let (s0, c0) = a0.sin_cos();
+            let (s1, c1) = a1.sin_cos();
+            let n0 = [0.0, c0, s0];
+            let n1 = [0.0, c1, s1];
+            let l0 = [cx - hw, cy + r * c0, cz + r * s0];
+            let r0 = [cx + hw, cy + r * c0, cz + r * s0];
+            let r1 = [cx + hw, cy + r * c1, cz + r * s1];
+            let l1 = [cx - hw, cy + r * c1, cz + r * s1];
+            let i0 = self.push_vert(l0, n0, [0.0, (i as f32) / (segs as f32)]);
+            let i1 = self.push_vert(l1, n1, [0.0, ((i + 1) as f32) / (segs as f32)]);
+            let i2 = self.push_vert(r1, n1, [1.0, ((i + 1) as f32) / (segs as f32)]);
+            let i3 = self.push_vert(r0, n0, [1.0, (i as f32) / (segs as f32)]);
+            self.indices.extend_from_slice(&[i0, i1, i2, i0, i2, i3]);
+            let cr0 = self.push_vert(r0, [1.0, 0.0, 0.0], [0.5 + 0.5 * c0, 0.5 + 0.5 * s0]);
+            let cr1 = self.push_vert(r1, [1.0, 0.0, 0.0], [0.5 + 0.5 * c1, 0.5 + 0.5 * s1]);
+            self.indices.extend_from_slice(&[rc, cr0, cr1]);
+            let cl0 = self.push_vert(l0, [-1.0, 0.0, 0.0], [0.5 + 0.5 * c0, 0.5 + 0.5 * s0]);
+            let cl1 = self.push_vert(l1, [-1.0, 0.0, 0.0], [0.5 + 0.5 * c1, 0.5 + 0.5 * s1]);
+            self.indices.extend_from_slice(&[lc, cl1, cl0]);
+        }
+    }
+
     pub fn encode_upload(&self, out: &mut Vec<u8>) {
         let vc = (self.verts.len() / 8).min(usize::from(u16::MAX));
         let mut valid_indices: Vec<u16> = Vec::with_capacity(self.indices.len());
@@ -361,13 +390,29 @@ fn build_train_car() -> MeshData {
     let mut m = MeshData::new(MeshId::TrainCar);
     m.push_bevel_box(0.0, 1.22, -0.25, 1.02, 1.04, 3.65, 0.14);
     m.push_wedge_z(0.0, 0.28, 2.24, 3.4, 4.25, 1.00, 0.72, 1.02);
+    // Lower cowcatcher snowplow bevel & recessed windshield frame.
+    m.push_wedge_z(0.0, 0.08, 0.42, 4.02, 4.46, 0.94, 0.58, 0.12);
+    m.push_bevel_box(0.0, 1.72, 3.74, 0.78, 0.34, 0.08, 0.025);
     m.push_bevel_box(0.0, 0.24, -0.1, 0.94, 0.22, 3.7, 0.05);
+    // Side door & window pilaster frames along both flanks.
+    for sx in [-1.02_f32, 1.02_f32] {
+        for sz in [-2.6_f32, -0.9_f32, 0.8_f32, 2.4_f32] {
+            m.push_bevel_box(sx, 1.18, sz, 0.03, 0.82, 0.09, 0.01);
+        }
+        m.push_bevel_box(sx, 0.78, -0.25, 0.025, 0.08, 3.45, 0.01);
+    }
+    // Ribbed roof HVAC housings and articulated scissor pantograph.
     m.push_bevel_box(0.0, 2.34, -0.2, 0.80, 0.10, 3.1, 0.05);
-    m.push_bevel_box(0.0, 2.48, -1.75, 0.56, 0.11, 0.70, 0.04);
-    m.push_bevel_box(0.0, 2.48, 1.25, 0.56, 0.11, 0.70, 0.04);
-    m.push_box(0.0, 2.66, -0.25, 0.62, 0.03, 0.04);
-    m.push_box(-0.32, 2.52, -0.25, 0.03, 0.14, 0.04);
-    m.push_box(0.32, 2.52, -0.25, 0.03, 0.14, 0.04);
+    for sz in [-1.75_f32, 1.25_f32] {
+        m.push_bevel_box(0.0, 2.48, sz, 0.56, 0.11, 0.70, 0.04);
+        for rx in [-0.30_f32, 0.0_f32, 0.30_f32] {
+            m.push_box(rx, 2.60, sz, 0.06, 0.025, 0.56);
+        }
+    }
+    m.push_box(0.0, 2.74, -0.25, 0.64, 0.03, 0.04);
+    m.push_box(-0.34, 2.58, -0.25, 0.03, 0.18, 0.04);
+    m.push_box(0.34, 2.58, -0.25, 0.03, 0.18, 0.04);
+    m.push_box(0.0, 2.56, -0.45, 0.04, 0.03, 0.42);
     for sx in [-0.74_f32, 0.74_f32] {
         for sz in [-2.35_f32, 2.15_f32] {
             m.push_bevel_box(sx, 0.22, sz, 0.18, 0.20, 0.62, 0.04);
@@ -393,23 +438,33 @@ fn build_ramp() -> MeshData {
 
 fn build_low_barrier() -> MeshData {
     let mut m = MeshData::new(MeshId::LowBarrier);
-    m.push_bevel_box(-0.85, 0.10, 0.0, 0.18, 0.10, 0.24, 0.03);
-    m.push_bevel_box(0.85, 0.10, 0.0, 0.18, 0.10, 0.24, 0.03);
-    m.push_bevel_box(-0.85, 0.56, 0.0, 0.09, 0.48, 0.12, 0.02);
-    m.push_bevel_box(0.85, 0.56, 0.0, 0.09, 0.48, 0.12, 0.02);
-    m.push_bevel_box(0.0, 0.80, 0.0, 1.02, 0.24, 0.15, 0.04);
+    for sx in [-0.85_f32, 0.85_f32] {
+        m.push_bevel_box(sx, 0.11, 0.0, 0.23, 0.11, 0.30, 0.04);
+        m.push_bevel_box(sx, 0.56, 0.0, 0.10, 0.48, 0.13, 0.025);
+        m.push_wedge_z(sx, 0.16, 0.54, 0.12, 0.26, 0.06, 0.04, 0.16);
+        m.push_wedge_z(sx, 0.16, 0.54, -0.12, -0.26, 0.06, 0.04, 0.16);
+        m.push_bevel_box(sx, 1.07, 0.0, 0.08, 0.06, 0.08, 0.02);
+    }
+    m.push_bevel_box(0.0, 0.80, 0.0, 1.04, 0.26, 0.15, 0.045);
+    m.push_bevel_box(0.0, 0.99, 0.12, 0.98, 0.035, 0.04, 0.01);
+    m.push_bevel_box(0.0, 0.61, 0.12, 0.98, 0.035, 0.04, 0.01);
     m.push_bevel_box(0.0, 0.36, 0.0, 0.94, 0.08, 0.11, 0.02);
     m
 }
 
 fn build_high_barrier() -> MeshData {
     let mut m = MeshData::new(MeshId::HighBarrier);
-    m.push_bevel_box(-0.92, 0.12, 0.0, 0.20, 0.12, 0.26, 0.04);
-    m.push_bevel_box(0.92, 0.12, 0.0, 0.20, 0.12, 0.26, 0.04);
-    m.push_bevel_box(-0.92, 1.40, 0.0, 0.11, 1.32, 0.14, 0.03);
-    m.push_bevel_box(0.92, 1.40, 0.0, 0.11, 1.32, 0.14, 0.03);
-    m.push_bevel_box(0.0, 1.98, 0.0, 1.08, 0.72, 0.16, 0.05);
-    m.push_bevel_box(0.0, 2.74, 0.0, 1.12, 0.09, 0.20, 0.02);
+    for sx in [-0.92_f32, 0.92_f32] {
+        m.push_bevel_box(sx, 0.14, 0.0, 0.25, 0.14, 0.34, 0.05);
+        m.push_bevel_box(sx, 1.42, 0.0, 0.12, 1.32, 0.15, 0.03);
+        m.push_wedge_z(sx, 0.20, 0.88, 0.14, 0.30, 0.07, 0.04, 0.20);
+        m.push_wedge_z(sx, 0.20, 0.88, -0.14, -0.30, 0.07, 0.04, 0.20);
+        m.push_bevel_box(sx, 2.86, 0.0, 0.09, 0.07, 0.09, 0.02);
+    }
+    m.push_bevel_box(0.0, 1.98, 0.0, 1.10, 0.72, 0.16, 0.05);
+    m.push_bevel_box(0.0, 2.24, 0.13, 1.04, 0.04, 0.04, 0.01);
+    m.push_bevel_box(0.0, 1.72, 0.13, 1.04, 0.04, 0.04, 0.01);
+    m.push_bevel_box(0.0, 2.74, 0.0, 1.14, 0.10, 0.21, 0.025);
     m
 }
 
@@ -421,7 +476,7 @@ fn build_bevel_cube() -> MeshData {
 
 fn build_capsule_limb() -> MeshData {
     let mut m = MeshData::new(MeshId::CapsuleLimb);
-    m.push_smooth_capsule(0.0, 0.0, 0.0, 0.22, 0.34, 14);
+    m.push_smooth_capsule(0.0, 0.0, 0.0, 0.22, 0.34, 18);
     m
 }
 
@@ -437,7 +492,7 @@ fn build_hoverboard() -> MeshData {
 
 fn build_orb() -> MeshData {
     let mut m = MeshData::new(MeshId::Orb);
-    m.push_uv_sphere(0.0, 0.0, 0.0, 0.42, 12, 20);
+    m.push_uv_sphere(0.0, 0.0, 0.0, 0.42, 16, 28);
     m
 }
 
@@ -494,7 +549,7 @@ fn build_board_frame() -> MeshData {
 
 fn build_ring() -> MeshData {
     let mut m = MeshData::new(MeshId::Ring);
-    m.push_torus(0.0, 0.0, 0.0, 0.50, 0.11, 22, 10);
+    m.push_torus(0.0, 0.0, 0.0, 0.50, 0.11, 32, 14);
     m
 }
 
@@ -502,57 +557,77 @@ fn build_ring() -> MeshData {
 fn build_drift_car() -> MeshData {
     let mut m = MeshData::new(MeshId::DriftCar);
     m.push_bevel_box(0.0, 0.24, 0.0, 0.88, 0.18, 1.56, 0.07);
-    m.push_bevel_box(0.0, 0.10, 1.58, 0.84, 0.04, 0.20, 0.015);
+    // Front chin splitter + aerodynamic side winglets.
+    m.push_bevel_box(0.0, 0.10, 1.58, 0.88, 0.04, 0.22, 0.015);
+    m.push_bevel_box(0.0, 0.28, 0.02, 0.94, 0.05, 1.28, 0.02);
+    for sx in [-0.90_f32, 0.90_f32] {
+        m.push_bevel_box(sx, 0.14, 1.52, 0.04, 0.09, 0.16, 0.01);
+        // Side skirt splitter + wing mirror.
+        m.push_bevel_box(sx, 0.09, 0.0, 0.06, 0.035, 0.88, 0.01);
+        m.push_bevel_box(sx * 0.82, 0.54, 0.34, 0.10, 0.04, 0.07, 0.015);
+    }
     m.push_wedge_z(0.0, 0.28, 0.46, 0.55, 1.66, 0.84, 0.72, 0.24);
     m.push_wedge_z(0.0, 0.30, 0.52, -1.62, -0.58, 0.86, 0.84, 0.48);
     m.push_wedge_z(0.0, 0.42, 0.76, -0.45, 0.65, 0.60, 0.54, 0.50);
     m.push_wedge_z(0.0, 0.42, 0.76, -1.35, -0.45, 0.54, 0.60, 0.76);
-    for sx in [-0.78_f32, 0.78_f32] {
-        m.push_bevel_box(sx, 0.30, 0.98, 0.17, 0.16, 0.42, 0.05);
-        m.push_bevel_box(sx, 0.32, -0.96, 0.19, 0.18, 0.44, 0.05);
+    // Streamlined roof pillar buttresses.
+    for sx in [-0.52_f32, 0.52_f32] {
+        m.push_wedge_z(sx, 0.46, 0.74, -1.20, -0.42, 0.07, 0.05, 0.72);
     }
-    m.push_bevel_box(0.0, 0.16, -1.58, 0.68, 0.09, 0.12, 0.02);
+    // Wide flared wheel arches + cylindrical low-profile wheels & recessed hubs.
+    for sx in [-0.78_f32, 0.78_f32] {
+        m.push_bevel_box(sx, 0.31, 0.98, 0.18, 0.16, 0.43, 0.05);
+        m.push_bevel_box(sx, 0.33, -0.96, 0.20, 0.18, 0.45, 0.05);
+    }
+    for sx in [-0.86_f32, 0.86_f32] {
+        for sz in [-0.96_f32, 0.98_f32] {
+            m.push_cyl_x(sx, 0.22, sz, 0.24, 0.13, 14);
+        }
+    }
+    // Rear diffuser vertical strakes + twin exhaust cans + GT wing.
+    m.push_bevel_box(0.0, 0.16, -1.58, 0.70, 0.09, 0.12, 0.02);
+    for sx in [-0.46_f32, -0.22_f32, 0.22_f32, 0.46_f32] {
+        m.push_box(sx, 0.12, -1.67, 0.02, 0.07, 0.07);
+    }
+    for sx in [-0.34_f32, 0.34_f32] {
+        m.push_bevel_box(sx, 0.16, -1.68, 0.07, 0.06, 0.10, 0.02);
+    }
     m.push_box(-0.46, 0.62, -1.38, 0.04, 0.18, 0.09);
     m.push_box(0.46, 0.62, -1.38, 0.04, 0.18, 0.09);
-    m.push_bevel_box(0.0, 0.80, -1.42, 0.88, 0.035, 0.18, 0.015);
+    m.push_bevel_box(0.0, 0.80, -1.42, 0.90, 0.035, 0.18, 0.015);
     m
 }
 
 /// Sculpted delta-wing space interceptor facing `-Z`.
 fn build_starfighter() -> MeshData {
     let mut m = MeshData::new(MeshId::Starfighter);
-    m.push_wedge_z(0.0, -0.10, 0.16, -0.4, -1.75, 0.30, 0.07, 0.03);
-    m.push_bevel_box(0.0, 0.02, 0.25, 0.32, 0.16, 0.82, 0.06);
-    m.push_quad(
-        [-0.26, 0.02, -0.45],
-        [-1.32, -0.06, 0.72],
-        [-1.20, 0.02, 0.88],
-        [-0.26, 0.06, 0.85],
-    );
-    m.push_quad(
-        [-1.32, -0.06, 0.72],
-        [-0.26, -0.04, -0.45],
-        [-0.26, -0.06, 0.85],
-        [-1.20, -0.04, 0.88],
-    );
-    m.push_quad(
-        [1.32, -0.06, 0.72],
-        [0.26, 0.02, -0.45],
-        [0.26, 0.06, 0.85],
-        [1.20, 0.02, 0.88],
-    );
-    m.push_quad(
-        [0.26, -0.04, -0.45],
-        [1.32, -0.06, 0.72],
-        [1.20, -0.04, 0.88],
-        [0.26, -0.06, 0.85],
-    );
-    for sx in [-1.26_f32, 1.26_f32] {
-        m.push_bevel_box(sx, 0.0, 0.56, 0.07, 0.07, 0.48, 0.02);
+    m.push_wedge_z(0.0, -0.10, 0.18, -0.35, -1.88, 0.32, 0.06, 0.02);
+    m.push_bevel_box(0.0, 0.02, 0.25, 0.34, 0.17, 0.84, 0.06);
+    // Elongated horizontal bubble cockpit fairing along Z.
+    m.push_wedge_z(0.0, 0.16, 0.36, -0.18, -0.96, 0.20, 0.08, 0.18);
+    m.push_wedge_z(0.0, 0.16, 0.36, 0.56, -0.18, 0.12, 0.20, 0.36);
+    // Leading-edge strakes & twin sculpted side air-intake nacelles.
+    for sx in [-0.46_f32, 0.46_f32] {
+        m.push_bevel_box(sx, 0.0, 0.12, 0.15, 0.12, 0.56, 0.04);
+        m.push_wedge_z(sx, -0.06, 0.10, -0.42, -1.05, 0.14, 0.05, 0.04);
     }
-    for sx in [-0.34_f32, 0.34_f32] {
-        m.push_bevel_box(sx, 0.28, 0.72, 0.04, 0.24, 0.30, 0.015);
-        m.push_smooth_capsule(sx * 0.76, -0.02, 0.88, 0.14, 0.16, 10);
+    // Thick beveled swept delta-wing airfoils.
+    for side in [-1.0_f32, 1.0_f32] {
+        for k in 0..4usize {
+            let t = (k as f32) / 3.0;
+            let x = side * (0.48 + t * 0.72);
+            let hz = 0.52 - t * 0.20;
+            let zc = 0.28 + t * 0.32;
+            let hy = 0.055 - t * 0.020;
+            m.push_bevel_box(x, -0.02, zc, 0.16, hy, hz, 0.015);
+        }
+        m.push_bevel_box(side * 1.30, -0.01, 0.56, 0.075, 0.07, 0.50, 0.02);
+    }
+    // Twin canted V-tail fins & rear thruster nozzles.
+    for sx in [-0.36_f32, 0.36_f32] {
+        m.push_wedge_z(sx, 0.14, 0.48, 0.92, 0.34, 0.055, 0.03, 0.22);
+        m.push_bevel_box(sx * 0.78, -0.02, 0.96, 0.15, 0.15, 0.24, 0.045);
+        m.push_bevel_box(sx * 0.78, -0.02, 1.18, 0.12, 0.12, 0.08, 0.025);
     }
     m
 }

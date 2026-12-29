@@ -1108,33 +1108,33 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                 _ => {
                     let (mesh, col, em, mat) = match ob.kind {
                         ObstacleKind::Train => {
-                            (MeshId::TrainCar, train_col, 0.08, MAT_BRUSHED_STEEL)
+                            (MeshId::TrainCar, train_col, 0.0, MAT_BRUSHED_STEEL)
                         }
                         ObstacleKind::Ramp => {
                             (MeshId::Ramp, [0.92, 0.68, 0.20], 0.14, MAT_BRUSHED_STEEL)
                         }
                         ObstacleKind::LowBarrier => {
-                            (MeshId::LowBarrier, [0.16, 0.19, 0.27], 0.10, MAT_CARBON)
+                            (MeshId::LowBarrier, [0.16, 0.19, 0.27], 0.0, MAT_CARBON)
                         }
-                        _ => (MeshId::HighBarrier, [0.16, 0.19, 0.27], 0.10, MAT_CARBON),
+                        _ => (MeshId::HighBarrier, [0.16, 0.19, 0.27], 0.0, MAT_CARBON),
                     };
                     frame.mat_trs(mesh, [x, 0.0, ob.z], [1.0; 3], col, em, mat);
                     if ob.kind == ObstacleKind::LowBarrier {
                         frame.mat_trs(
                             MeshId::BevelCube,
-                            [x, 0.86, ob.z],
-                            [1.96, 0.12, 0.20],
+                            [x, 0.80, ob.z + 0.16],
+                            [1.92, 0.16, 0.06],
                             [1.0, 0.42, 0.16],
-                            1.45,
+                            1.8,
                             MAT_ENERGY,
                         );
                     } else if ob.kind == ObstacleKind::HighBarrier {
                         frame.mat_trs(
                             MeshId::BevelCube,
-                            [x, 2.02, ob.z],
-                            [1.98, 0.14, 0.22],
+                            [x, 1.98, ob.z + 0.17],
+                            [2.02, 0.22, 0.06],
                             [1.0, 0.24, 0.34],
-                            1.45,
+                            1.8,
                             MAT_ENERGY,
                         );
                     }

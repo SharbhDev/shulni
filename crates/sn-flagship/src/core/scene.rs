@@ -205,9 +205,9 @@ impl Default for PostFxParams {
     fn default() -> Self {
         Self {
             bloom_threshold: 1.12,
-            bloom_strength: 0.34,
-            exposure: 1.02,
-            vignette: 0.36,
+            bloom_strength: 0.42,
+            exposure: 1.24,
+            vignette: 0.38,
             flash_intensity: 0.0,
             chroma_aberration: 0.0,
             reduced_motion: false,

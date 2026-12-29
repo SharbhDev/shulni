@@ -32,7 +32,7 @@ const hasF=!!gl.getExtension("EXT_color_buffer_float");
 const hasL=!!gl.getExtension("OES_texture_float_linear");
 const useRgbm=(hasF&&hasL)?0:1;
 let ex=null,mem=null,act=0,opt=matchMedia("(prefers-reduced-motion:reduce)").matches?{OPT_REDUCED_MOTION}:0;
-let muted=false,ac=null,nBuf=null,raf=0,last=0,lost=false,running=false,starting=false,bakeMs=0,dprCap=Math.min(devicePixelRatio||1,1.75),shSz=1024;
+let muted=false,ac=null,nBuf=null,raf=0,last=0,lost=false,running=false,starting=false,bakeMs=0,dprCap=Math.min(devicePixelRatio||1,2.0),shSz=2048;
 const noScr=e=>{{if((starting||running)&&!(D.activeElement&&/INPUT|TEXTAREA|SELECT/.test(D.activeElement.tagName))&&(e.code==="Space"||e.key===" "||e.key==="Spacebar"||e.key==="ArrowUp"||e.key==="ArrowDown"||e.key==="ArrowLeft"||e.key==="ArrowRight")){{e.preventDefault();if(e.type==="keypress")e.stopPropagation();}}}};
 addEventListener("keydown",noScr,{{capture:true,passive:false}});
 addEventListener("keypress",noScr,{{capture:true,passive:false}});
@@ -76,12 +76,13 @@ function allocTargets(){{
 function bake(){{
   const t0=performance.now(),p=progs[0],f=gl.createFramebuffer(),vao=gl.createVertexArray();
   const sz=512,mk=()=>{{const t=mkTex(sz,sz,32856,6408,5121,true);gl.texParameteri(3553,10242,10497);gl.texParameteri(3553,10243,10497);return t;}};
-  texA=mk();texN=mk();texE=mkTex(256,128,32856,6408,5121,true);
+  texA=mk();texN=mk();texE=mkTex(512,256,32856,6408,5121,true);
+  gl.texParameteri(3553,10242,10497);
   gl.useProgram(p);gl.bindVertexArray(vao);gl.bindFramebuffer(36160,f);gl.disable(2929);
   const u=gl.getUniformLocation(p,"uMode");
   const run=(tex,w,h,m)=>{{gl.viewport(0,0,w,h);gl.framebufferTexture2D(36160,36064,3553,tex,0);gl.uniform1f(u,m);gl.drawArrays(4,0,3);}};
-  run(texA,sz,sz,0);run(texN,sz,sz,1);run(texE,256,128,2);
-  gl.bindTexture(3553,texA);gl.generateMipmap(3553);gl.bindTexture(3553,texN);gl.generateMipmap(3553);
+  run(texA,sz,sz,0);run(texN,sz,sz,1);run(texE,512,256,2);
+  for(const t of[texA,texN,texE]){{gl.bindTexture(3553,t);gl.generateMipmap(3553);gl.texParameteri(3553,10241,9987);}}
   gl.bindFramebuffer(36160,null);gl.deleteFramebuffer(f);gl.deleteVertexArray(vao);
   bakeMs=Math.round((performance.now()-t0)*10)/10;
 }}
@@ -270,7 +271,7 @@ function stepFrame(ts){{
   fSamples.push(dt);if(fSamples.length>60){{
     fSamples.sort((a,b)=>a-b);const p90=fSamples[53];fSamples.length=0;
     const t=$("fs-tel-p90");if(t)t.textContent=p90.toFixed(1)+"ms";
-    if(p90>17.5&&dprCap>1.0){{dprCap=Math.max(1.0,dprCap-0.25);shSz=512;fit();}}
+    if(p90>17.5&&dprCap>1.0){{dprCap=Math.max(1.0,dprCap-0.25);shSz=1024;fit();}}
   }}
   pollPad();
   const ip=ex.flagship_input_ptr()>>>0;
