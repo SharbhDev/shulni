@@ -1266,6 +1266,9 @@ impl LspServer {
                     .and_then(Json::as_str)
                     .unwrap_or("");
                 if self.worker.is_some() {
+                    if query.len() > MAX_WORKER_RESOLVE_IDENT_BYTES {
+                        return reply_ok(id, Json::Array(Vec::new()));
+                    }
                     let needle = query.to_ascii_lowercase();
                     let docs_info: Vec<(String, String, u64)> = self
                         .docs
@@ -1764,7 +1767,10 @@ impl LspServer {
                                 );
                             }
                         } else if !map.contains_key("edit")
-                            && let Some(title) = map.get("title").and_then(Json::as_str)
+                            && let Some(title) = map
+                                .get("title")
+                                .and_then(Json::as_str)
+                                .filter(|s| s.len() <= MAX_WORKER_RESOLVE_URI_BYTES)
                         {
                             let want_title = sanitize_worker_text(title);
                             if let Ok(resp) =
@@ -2951,12 +2957,17 @@ impl LspServer {
                                         .iter()
                                         .take(MAX_WORKER_ITEMS)
                                         .filter_map(|l| {
-                                            let m = l.get("module").and_then(Json::as_str)?;
+                                            let m = l.get("module").and_then(Json::as_str).filter(
+                                                |s| {
+                                                    !s.is_empty()
+                                                        && s.len() <= MAX_WORKER_RESOLVE_URI_BYTES
+                                                },
+                                            )?;
                                             let ln1 = l.get("line").and_then(Json::as_i64)?;
                                             if ln1 < 1 {
                                                 return None;
                                             }
-                                            Some((m.to_owned(), (ln1 - 1) as usize))
+                                            Some((m.to_owned(), usize::try_from(ln1 - 1).ok()?))
                                         })
                                         .collect();
                                     doc_links_map.insert(uri.clone(), parsed);
@@ -3012,15 +3023,18 @@ impl LspServer {
                                     {
                                         let sc = index.column(*line0, col_start);
                                         let ec = index.column(*line0, col_end);
+                                        let Some(line_u32) = u32::try_from(*line0).ok() else {
+                                            continue;
+                                        };
                                         file_edits.push((
                                             line_start.saturating_add(col_start),
                                             Json::obj([
                                                 (
                                                     "range",
                                                     lsp_point_range(
-                                                        i64::from(*line0 as u32),
+                                                        i64::from(line_u32),
                                                         i64::from(sc),
-                                                        i64::from(*line0 as u32),
+                                                        i64::from(line_u32),
                                                         i64::from(ec),
                                                     ),
                                                 ),
@@ -3210,13 +3224,13 @@ impl LspServer {
                                                     })?;
                                                 let target_uri =
                                                     workspace::path_to_file_uri(target_path);
-                                                let tooltip = format!(
+                                                let tooltip = sanitize_worker_text(&format!(
                                                     "Open {}",
                                                     target_path
                                                         .file_name()
                                                         .and_then(|n| n.to_str())
                                                         .unwrap_or(&module)
-                                                );
+                                                ));
                                                 Some(Json::obj([
                                                     ("range", range),
                                                     ("target", Json::s(target_uri)),
@@ -4282,7 +4296,14 @@ fn worker_on_type_newline_json(doc: &DocumentState, line0: usize) -> Json {
 }
 
 fn worker_path_matches_module_segments(path: &Path, segs: &[&str]) -> bool {
-    if segs.len() < 2 || segs.iter().any(|s| s.is_empty()) {
+    if segs.len() < 2
+        || segs.len() > 32
+        || segs.iter().any(|s| {
+            s.is_empty()
+                || s.len() > MAX_WORKER_RESOLVE_IDENT_BYTES
+                || !s.bytes().all(worker_is_ident_byte)
+        })
+    {
         return false;
     }
     let mod_stem = format!("{}.sn", segs[segs.len() - 2]);
@@ -4290,9 +4311,20 @@ fn worker_path_matches_module_segments(path: &Path, segs: &[&str]) -> bool {
         return false;
     }
     if segs.len() >= 3 {
-        let hint = segs[segs.len() - 3].replace('_', "-");
-        let raw = path.display().to_string();
-        if !raw.contains(&hint) && !raw.contains(&hint.replace('-', "_")) {
+        let hint = segs[segs.len() - 3];
+        let hint_hyphen = hint.replace('_', "-");
+        let hint_under = hint.replace('-', "_");
+        let Some(parent) = path.parent() else {
+            return false;
+        };
+        let matched = parent.components().any(|comp| {
+            matches!(
+                comp,
+                std::path::Component::Normal(c)
+                    if c.to_str().is_some_and(|s| s == hint_hyphen || s == hint_under)
+            )
+        });
+        if !matched {
             return false;
         }
     }
@@ -4398,15 +4430,18 @@ fn worker_find_qualified_module_edits(
                 {
                     let sc = index.column(line0, start);
                     let ec = index.column(line0, i);
+                    let Ok(line_u32) = u32::try_from(line0) else {
+                        break;
+                    };
                     edits.push((
                         abs_start,
                         Json::obj([
                             (
                                 "range",
                                 lsp_point_range(
-                                    i64::from(line0 as u32),
+                                    i64::from(line_u32),
                                     i64::from(sc),
-                                    i64::from(line0 as u32),
+                                    i64::from(line_u32),
                                     i64::from(ec),
                                 ),
                             ),
@@ -4431,9 +4466,21 @@ fn worker_doc_symbols_to_items(resp: &Json) -> Vec<(String, String, i64, Json)> 
                 .take(MAX_WORKER_ITEMS)
                 .filter_map(|e| {
                     let name = sanitize_worker_text(e.get("name").and_then(Json::as_str)?);
+                    if name.is_empty() {
+                        return None;
+                    }
                     let detail =
                         sanitize_worker_text(e.get("detail").and_then(Json::as_str).unwrap_or(""));
-                    let kind = e.get("kind").and_then(Json::as_i64).unwrap_or(12);
+                    let kind = match e.get("kind") {
+                        None | Some(Json::Null) => 12,
+                        Some(v) => {
+                            let k = v.as_i64()?;
+                            if !(1..=26).contains(&k) {
+                                return None;
+                            }
+                            k
+                        }
+                    };
                     let sl = e
                         .get("line")
                         .and_then(Json::as_i64)
@@ -4654,13 +4701,24 @@ fn worker_code_lens_to_lsp(uri: &str, resp: &Json) -> Json {
                         ),
                     ];
                     if let Some(name) = l.get("name").and_then(Json::as_str) {
-                        let kind = l.get("kind").and_then(Json::as_str).unwrap_or("callers");
+                        const ALLOWED_LENS_KINDS: &[&str] =
+                            &["callers", "implementations", "references"];
+                        let kind = match l.get("kind") {
+                            None | Some(Json::Null) => "callers",
+                            Some(v) => {
+                                let k = v.as_str()?;
+                                if !ALLOWED_LENS_KINDS.contains(&k) {
+                                    return None;
+                                }
+                                k
+                            }
+                        };
                         fields.push((
                             "data",
                             Json::obj([
                                 ("uri", Json::s(uri)),
                                 ("name", Json::s(sanitize_worker_text(name))),
-                                ("kind", Json::s(sanitize_worker_text(kind))),
+                                ("kind", Json::s(kind)),
                             ]),
                         ));
                     }
@@ -6139,5 +6197,89 @@ mod tests {
         assert!(txt.contains('\n'), "expected preserved newline: {txt:?}");
         assert!(txt.contains("[REDACTED:K-INV-12]"), "{txt:?}");
         assert!(!txt.contains("org_canary"));
+    }
+
+    #[test]
+    fn worker_wave_ao_helpers_validate_segments_symbol_kinds_and_lens_data_kind() {
+        assert!(!super::worker_path_matches_module_segments(
+            std::path::Path::new("/home/alice/src/helper.sn"),
+            &["a", "helper", "f"],
+        ));
+        assert!(!super::worker_path_matches_module_segments(
+            std::path::Path::new("/virtual/pkg/helper.sn"),
+            &["..", "helper", "f"],
+        ));
+        let deep_segs: Vec<&str> = (0..33).map(|_| "pkg").collect();
+        assert!(!super::worker_path_matches_module_segments(
+            std::path::Path::new("/virtual/pkg/pkg.sn"),
+            &deep_segs,
+        ));
+        assert!(super::worker_path_matches_module_segments(
+            std::path::Path::new("/virtual/pkg/helper.sn"),
+            &["pkg", "helper", "f"],
+        ));
+        assert!(super::worker_path_matches_module_segments(
+            std::path::Path::new("/virtual/my-pkg/helper.sn"),
+            &["my_pkg", "helper", "f"],
+        ));
+
+        let syms = Json::obj([(
+            "payload",
+            Json::obj([(
+                "symbols",
+                Json::Array(vec![
+                    Json::obj([("name", Json::s("")), ("kind", Json::Number(12))]),
+                    Json::obj([("name", Json::s("bad0")), ("kind", Json::Number(0))]),
+                    Json::obj([("name", Json::s("bad999")), ("kind", Json::Number(999))]),
+                    Json::obj([("name", Json::s("good")), ("kind", Json::Number(12))]),
+                ]),
+            )]),
+        )]);
+        let mapped_syms = super::worker_doc_symbols_to_items(&syms);
+        assert_eq!(mapped_syms.len(), 1);
+        assert_eq!(mapped_syms[0].0, "good");
+
+        let lenses = Json::obj([(
+            "payload",
+            Json::obj([(
+                "lenses",
+                Json::Array(vec![
+                    Json::obj([
+                        ("line", Json::Number(1)),
+                        ("col", Json::Number(1)),
+                        ("end_col", Json::Number(5)),
+                        ("title", Json::s("1 reference")),
+                        ("name", Json::s("f1")),
+                        ("kind", Json::s("evil")),
+                    ]),
+                    Json::obj([
+                        ("line", Json::Number(2)),
+                        ("col", Json::Number(1)),
+                        ("end_col", Json::Number(5)),
+                        ("title", Json::s("1 reference")),
+                        ("name", Json::s("f2")),
+                        ("kind", Json::s("callers")),
+                    ]),
+                    Json::obj([
+                        ("line", Json::Number(3)),
+                        ("col", Json::Number(1)),
+                        ("end_col", Json::Number(5)),
+                        ("title", Json::s("1 implementation")),
+                        ("name", Json::s("f3")),
+                        ("kind", Json::s("implementations")),
+                    ]),
+                    Json::obj([
+                        ("line", Json::Number(4)),
+                        ("col", Json::Number(1)),
+                        ("end_col", Json::Number(5)),
+                        ("title", Json::s("2 references")),
+                        ("name", Json::s("f4")),
+                        ("kind", Json::s("references")),
+                    ]),
+                ]),
+            )]),
+        )]);
+        let mapped_lenses = super::worker_code_lens_to_lsp("file:///a.sn", &lenses);
+        assert_eq!(mapped_lenses.as_array().map(<[_]>::len), Some(3));
     }
 }

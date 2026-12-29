@@ -647,7 +647,11 @@ pub(crate) fn query_organize_imports(text: &str, ast: Option<&Module>) -> Json {
     }
     for &line in &lines[min_line0..=max_line0] {
         let trimmed = line.trim();
-        if !trimmed.is_empty() && !trimmed.starts_with("use ") && !trimmed.starts_with("pub use ") {
+        if line.contains("//")
+            || (!trimmed.is_empty()
+                && !trimmed.starts_with("use ")
+                && !trimmed.starts_with("pub use "))
+        {
             return Json::Null;
         }
     }
@@ -815,6 +819,14 @@ mod tests {
             frontend::parse_module("org.sn", interleaved).map_err(|d| format!("{d:?}"))?;
         assert_eq!(
             query_organize_imports(interleaved, Some(&ast_inter)),
+            Json::Null
+        );
+
+        let inline = "use pkg::zebra::z // keep inline\nuse pkg::alpha::a\npub fn main() -> U32 ! {} { 0 }\n";
+        let ast_inline =
+            frontend::parse_module("org_inline.sn", inline).map_err(|d| format!("{d:?}"))?;
+        assert_eq!(
+            query_organize_imports(inline, Some(&ast_inline)),
             Json::Null
         );
 
