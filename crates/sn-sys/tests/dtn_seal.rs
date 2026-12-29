@@ -1371,3 +1371,107 @@ fn sn_dtn_telemetry_write_summary_badge_into_matches_trinity_and_fails_closed()
     );
     Ok(())
 }
+
+#[test]
+fn sn_dtn_spool_ring_badge_writer_and_wire_anti_entropy_fail_closed() -> Result<(), CryptoError> {
+    use sn_sys::{
+        DTN_TRANSPORT_DISABLED, DTN_TRANSPORT_GATT, DTN_TRANSPORT_L2CAP_COC,
+        SN_DTN_HAVE_HEADER_BYTES, SN_DTN_HAVE_PREFIX_BYTES, SN_DTN_HAVE_WIRE_VERSION,
+        SN_DTN_TELEMETRY_BADGE_MAX_BYTES, SnDtnHaveSummary, SnDtnSpoolRing, SnDtnSpoolSlot,
+    };
+
+    let mut ring: SnDtnSpoolRing<4> = SnDtnSpoolRing::new();
+    let ctrl_id = [0x11u8; 32];
+    let bulk_id = [0x22u8; 32];
+    let tomb_id = [0x33u8; 32];
+    let now_ns = 100i64;
+    assert_eq!(
+        ring.insert(
+            SnDtnSpoolSlot {
+                bundle_id: bulk_id,
+                payload_len: 16_384,
+                hop_count: 0,
+                max_hops: 4,
+                expires_ns: 900,
+                local_origin: true,
+            },
+            now_ns,
+        ),
+        Ok(true)
+    );
+    assert_eq!(
+        ring.insert(
+            SnDtnSpoolSlot {
+                bundle_id: ctrl_id,
+                payload_len: 512,
+                hop_count: 0,
+                max_hops: 4,
+                expires_ns: 950,
+                local_origin: true,
+            },
+            now_ns,
+        ),
+        Ok(true)
+    );
+    assert!(ring.mark_tombstoned(tomb_id));
+
+    let mut buf = [0u8; SN_DTN_TELEMETRY_BADGE_MAX_BYTES];
+    assert_eq!(
+        ring.write_summary_badge_into(DTN_TRANSPORT_DISABLED, &mut buf),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        ring.write_summary_badge_into(9, &mut buf),
+        Err(CryptoError::InvalidDomainTag)
+    );
+    assert_eq!(
+        ring.write_summary_badge_into(DTN_TRANSPORT_L2CAP_COC, &mut buf[..10]),
+        Err(CryptoError::BufferTooSmall)
+    );
+    let n = ring.write_summary_badge_into(DTN_TRANSPORT_GATT, &mut buf)?;
+    assert_eq!(&buf[..n], b"[BLE:GATT] q=2 ctrl=1 bulk=1 tomb=1");
+
+    // Reject truncated, bad-version, and duplicate-prefix HaveSummary wire frames.
+    assert!(
+        ring.next_missing_for_peer_from_wire::<4>(&[1, 0], now_ns)
+            .is_err()
+    );
+    assert!(
+        ring.next_missing_for_peer_from_wire::<4>(&[9, 0, 0], now_ns)
+            .is_err()
+    );
+    let mut dup_wire = [0u8; SN_DTN_HAVE_HEADER_BYTES + 2 * SN_DTN_HAVE_PREFIX_BYTES];
+    dup_wire[0] = SN_DTN_HAVE_WIRE_VERSION;
+    dup_wire[1..3].copy_from_slice(&2u16.to_le_bytes());
+    let p = SnDtnHaveSummary::<4>::prefix_of(&ctrl_id);
+    dup_wire[3..11].copy_from_slice(&p);
+    dup_wire[11..19].copy_from_slice(&p);
+    assert!(
+        ring.next_missing_for_peer_from_wire::<4>(&dup_wire, now_ns)
+            .is_err()
+    );
+
+    let empty_wire = [SN_DTN_HAVE_WIRE_VERSION, 0, 0];
+    assert_eq!(
+        ring.next_missing_for_peer_from_wire::<4>(&empty_wire, -1),
+        Ok(None)
+    );
+    let first = ring
+        .next_missing_for_peer_from_wire::<4>(&empty_wire, now_ns)?
+        .unwrap_or_else(|| panic!("expected control bundle"));
+    assert_eq!(first.bundle_id, ctrl_id);
+    assert_eq!(first.hop_count, 1);
+    assert!(!first.local_origin);
+
+    let mut peer_have: SnDtnHaveSummary<4> = SnDtnHaveSummary::new();
+    assert!(peer_have.push_prefix(p));
+    let mut have_buf = [0u8; 64];
+    let have_len = peer_have.encode_into(&mut have_buf)?;
+    let second = ring
+        .next_missing_for_peer_from_wire::<4>(&have_buf[..have_len], now_ns)?
+        .unwrap_or_else(|| panic!("expected bulk bundle"));
+    assert_eq!(second.bundle_id, bulk_id);
+    assert_eq!(second.hop_count, 1);
+    assert!(!second.local_origin);
+    Ok(())
+}

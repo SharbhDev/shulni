@@ -694,6 +694,28 @@ impl<const CAP: usize> SnDtnSpoolRing<CAP> {
             entry
         })
     }
+
+    /// Formats this ring's fail-closed DTN HUD summary badge directly into `out` without heap allocation.
+    pub fn write_summary_badge_into(
+        &self,
+        transport_mode: u8,
+        out: &mut [u8],
+    ) -> Result<usize, CryptoError> {
+        if transport_mode > DTN_TRANSPORT_L2CAP_COC {
+            return Err(CryptoError::InvalidDomainTag);
+        }
+        self.telemetry(transport_mode).write_summary_badge_into(out)
+    }
+
+    /// Decodes a `v1` binary `HaveSummary` wire frame fail-closed and returns the next prioritized missing bundle.
+    pub fn next_missing_for_peer_from_wire<const MAX: usize>(
+        &self,
+        peer_have_wire: &[u8],
+        now_ns: i64,
+    ) -> Result<Option<SnDtnSpoolSlot>, CryptoError> {
+        let peer_have = SnDtnHaveSummary::<MAX>::decode_from(peer_have_wire)?;
+        Ok(self.next_missing_for_peer(&peer_have, now_ns))
+    }
 }
 
 /// Prefix width in bytes for zero-alloc anti-entropy summaries.
