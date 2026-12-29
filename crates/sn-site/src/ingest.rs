@@ -2,8 +2,8 @@ use crate::compiler;
 use crate::error::SiteError;
 use crate::theme::{ShulniTheme, load_brand_asset_dims, parse_shulni_toml};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read};
+use std::fs;
+use std::io;
 use std::path::Path;
 
 const MAX_INGEST_BYTES: u64 = 4 * 1024 * 1024;
@@ -18,43 +18,7 @@ fn is_real_file(path: &Path) -> bool {
 }
 
 fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, SiteError> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(SiteError::SecurityViolation(format!(
-            "Path '{}' must be a regular non-symlink file.",
-            path.display()
-        )));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let file = opts.open(path)?;
-    let fmeta = file.metadata()?;
-    if !fmeta.file_type().is_file() {
-        return Err(SiteError::SecurityViolation(format!(
-            "Path '{}' is not a regular file.",
-            path.display()
-        )));
-    }
-    if fmeta.len() > max_bytes {
-        return Err(SiteError::BudgetExceeded(format!(
-            "File '{}' exceeds {max_bytes} B read limit.",
-            path.display()
-        )));
-    }
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)?;
-    if (buf.len() as u64) > max_bytes {
-        return Err(SiteError::BudgetExceeded(format!(
-            "File '{}' exceeds {max_bytes} B read limit.",
-            path.display()
-        )));
-    }
+    let buf = crate::read_regular_capped(path, max_bytes)?;
     String::from_utf8(buf).map_err(|e| {
         SiteError::Io(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1713,6 +1677,10 @@ mod tests {
             let link = dir.join("link.yaml");
             assert!(symlink(&file, &link).is_ok());
             assert!(read_regular_utf8_capped(&link, 64).is_err());
+
+            let link_dir = dir.join("link_dir");
+            assert!(symlink(&dir, &link_dir).is_ok());
+            assert!(read_regular_utf8_capped(&link_dir.join("manifest.yaml"), 64).is_err());
         }
         let _ = fs::remove_dir_all(&dir);
     }

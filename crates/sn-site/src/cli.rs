@@ -196,23 +196,38 @@ fn strip_terminal_escapes(input: &str) -> String {
     out
 }
 
+fn match_secret_prefix(rest: &str) -> Option<(&'static str, usize)> {
+    if starts_with_ignore_ascii_case(rest, "Bearer") {
+        let after = &rest["Bearer".len()..];
+        let ws_len = after
+            .bytes()
+            .take_while(|b| *b == b' ' || *b == b'\t')
+            .count();
+        if ws_len > 0 {
+            return Some(("Bearer ", "Bearer".len() + ws_len));
+        }
+    }
+    SECRET_CANARY_PREFIXES
+        .iter()
+        .copied()
+        .filter(|prefix| *prefix != "Bearer ")
+        .find(|prefix| starts_with_ignore_ascii_case(rest, prefix))
+        .map(|prefix| (prefix, prefix.len()))
+}
+
 pub(crate) fn scrub_terminal_text(raw: &str) -> String {
     let normalized = strip_terminal_escapes(raw);
     let mut out = String::with_capacity(normalized.len());
     let mut cursor = 0usize;
     while cursor < normalized.len() {
         let rest = &normalized[cursor..];
-        let matched = SECRET_CANARY_PREFIXES
-            .iter()
-            .copied()
-            .find(|prefix| starts_with_ignore_ascii_case(rest, prefix));
-        if let Some(prefix) = matched {
-            let after_prefix = &rest[prefix.len()..];
+        if let Some((prefix, prefix_len)) = match_secret_prefix(rest) {
+            let after_prefix = &rest[prefix_len..];
             let skip = if prefix == "-----BEGIN " {
                 if let Some(end_idx) = find_ignore_ascii_case(after_prefix, "-----END ") {
                     let tail = &after_prefix[end_idx + "-----END ".len()..];
                     if let Some(close_dashes) = tail.find("-----") {
-                        prefix.len() + end_idx + "-----END ".len() + close_dashes + 5
+                        prefix_len + end_idx + "-----END ".len() + close_dashes + 5
                     } else {
                         rest.len()
                     }
@@ -229,7 +244,7 @@ pub(crate) fn scrub_terminal_text(raw: &str) -> String {
                             )
                     })
                     .unwrap_or(after_prefix.len());
-                prefix.len() + end_rel
+                prefix_len + end_rel
             };
             out.push_str(TELEMETRY_REDACTED_TAG);
             cursor += skip;
@@ -267,7 +282,11 @@ pub fn sanitize_terminal_text(raw: &str) -> String {
 }
 
 pub fn validate_cli_path(label: &str, path: &Path) -> Result<(), SiteError> {
-    let s = path.to_string_lossy();
+    let Some(s) = path.to_str() else {
+        return Err(SiteError::CliUsage(format!(
+            "Path for '{label}' must be valid UTF-8."
+        )));
+    };
     if s.len() > MAX_CLI_ARG_BYTES {
         return Err(SiteError::CliUsage(format!(
             "Path for '{label}' exceeds maximum length of {MAX_CLI_ARG_BYTES} bytes."
@@ -310,9 +329,9 @@ pub fn validate_origin(origin: &str) -> Result<(), SiteError> {
             c == '\0' || c.is_control() || c.is_whitespace() || crate::is_bidi_or_invisible(c)
         })
     {
-        return Err(SiteError::CliUsage(format!(
-            "Invalid origin URL '{origin}'."
-        )));
+        return Err(SiteError::CliUsage(
+            "Invalid origin URL: empty, oversized, or contains disallowed characters.".to_owned(),
+        ));
     }
     let rest = origin
         .strip_prefix("https://")
@@ -401,9 +420,10 @@ pub fn validate_base_path(base_path: &str) -> Result<(), SiteError> {
             c == '\0' || c.is_control() || c.is_whitespace() || crate::is_bidi_or_invisible(c)
         })
     {
-        return Err(SiteError::CliUsage(format!(
-            "Invalid base path '{base_path}'."
-        )));
+        return Err(SiteError::CliUsage(
+            "Invalid base path: must start with '/' without traversal or disallowed characters."
+                .to_owned(),
+        ));
     }
     Ok(())
 }
@@ -680,7 +700,14 @@ fn parse_deploy(args: &[String]) -> Result<Command, SiteError> {
             "--branch" => set_once(&mut branch, next_value(args, &mut i, flag)?, flag)?,
             "--account-id" => set_once(&mut account_id, next_value(args, &mut i, flag)?, flag)?,
             "--commit-hash" => set_once(&mut commit_hash, next_value(args, &mut i, flag)?, flag)?,
-            "--dry-run" => dry_run = true,
+            "--dry-run" => {
+                if dry_run {
+                    return Err(SiteError::CliUsage(
+                        "Duplicate flag '--dry-run'.".to_owned(),
+                    ));
+                }
+                dry_run = true;
+            }
             other => {
                 return Err(SiteError::CliUsage(format!(
                     "Unknown flag '{other}' for deploy."
@@ -880,5 +907,76 @@ mod tests {
         let trunc = sanitize_terminal_text(&long_utf8);
         assert!(trunc.ends_with(" ... [truncated]"));
         assert!(trunc.len() <= MAX_STDERR_SANITIZE_BYTES + " ... [truncated]".len());
+    }
+
+    #[test]
+    fn hardens_bearer_ws_vs_redaction_sanitized_errors_dry_run_and_utf8_paths() -> Result<(), String>
+    {
+        for sample in [
+            "Bearer  cf_two_spaces",
+            "Bearer\tcf_tab_tok",
+            "Bearer \t cf_mixed_tok",
+            "SRX-PQC-\u{FE00}SK1:vs_tok",
+            "ghp_\u{E0100}vs_supp",
+        ] {
+            let scrubbed = sanitize_terminal_text(sample);
+            assert_eq!(scrubbed, "[REDACTED:K-INV-12]", "failed for {sample:?}");
+        }
+
+        let origin_err = validate_origin("https://shulni.dev\x1b[31m\u{202E}\u{FE00}")
+            .err()
+            .ok_or_else(|| "expected origin rejection".to_owned())?
+            .to_string();
+        assert!(!origin_err.contains('\x1b'));
+        assert!(!origin_err.contains('\u{202E}'));
+        assert!(!origin_err.contains('\u{FE00}'));
+
+        let base_err = validate_base_path("/shulni\x1b[31m\u{202E}\u{FE00}")
+            .err()
+            .ok_or_else(|| "expected base_path rejection".to_owned())?
+            .to_string();
+        assert!(!base_err.contains('\x1b'));
+        assert!(!base_err.contains('\u{202E}'));
+        assert!(!base_err.contains('\u{FE00}'));
+
+        assert!(
+            parse_args(&[
+                "deploy".to_owned(),
+                "--dir".to_owned(),
+                "dist".to_owned(),
+                "--project".to_owned(),
+                "proj".to_owned(),
+                "--dry-run".to_owned(),
+                "--dry-run".to_owned(),
+            ])
+            .is_err()
+        );
+        assert!(
+            parse_args(&[
+                "build".to_owned(),
+                "--out".to_owned(),
+                "dist\u{FE00}".to_owned(),
+            ])
+            .is_err()
+        );
+        assert!(
+            parse_args(&[
+                "deploy".to_owned(),
+                "--dir".to_owned(),
+                "dist".to_owned(),
+                "--project".to_owned(),
+                "proj\u{E0100}".to_owned(),
+            ])
+            .is_err()
+        );
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt;
+            let non_utf8 = OsString::from_vec(vec![0xFF, 0xFE]);
+            assert!(validate_cli_path("--dir", Path::new(&non_utf8)).is_err());
+        }
+        Ok(())
     }
 }

@@ -418,9 +418,10 @@ fn walk_bundle_files(
             })?;
             let rel = rel_str.replace('\\', "/");
             if crate::has_control_or_invisible(&rel) {
-                return Err(SiteError::SecurityViolation(format!(
-                    "Deploy bundle path '{rel}' contains disallowed control or invisible characters."
-                )));
+                return Err(SiteError::SecurityViolation(
+                    "Deploy bundle path contains disallowed control or invisible characters."
+                        .to_owned(),
+                ));
             }
             files.push((rel, path));
         }
@@ -673,6 +674,37 @@ impl PagesTransport for HttpsClient {
     }
 }
 
+fn validate_deploy_metadata(opts: &DeployOptions) -> Result<(), SiteError> {
+    if opts.project.trim().is_empty() {
+        return Err(SiteError::CliUsage(
+            "deploy requires non-empty '--project <name>'.".to_owned(),
+        ));
+    }
+    validate_url_path_segment(&opts.project, "--project").map_err(SiteError::CliUsage)?;
+    if opts.branch.trim().is_empty()
+        || opts.branch.len() > crate::cli::MAX_CLI_ARG_BYTES
+        || opts.branch.chars().any(char::is_whitespace)
+        || crate::has_control_or_invisible(&opts.branch)
+    {
+        return Err(SiteError::CliUsage(
+            "deploy requires non-empty '--branch <name>' without whitespace, control, or invisible characters."
+                .to_owned(),
+        ));
+    }
+    if let Some(sha) = &opts.commit_hash
+        && !sha.trim().is_empty()
+        && (sha.len() > crate::cli::MAX_CLI_ARG_BYTES
+            || sha.trim().chars().any(char::is_whitespace)
+            || crate::has_control_or_invisible(sha))
+    {
+        return Err(SiteError::CliUsage(
+            "deploy '--commit-hash' must not exceed max length or contain whitespace, control, or invisible characters."
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn deploy_pages_with_transport(
     opts: &DeployOptions,
     bundle: &DeployBundle,
@@ -684,21 +716,7 @@ fn deploy_pages_with_transport(
     validate_secret_token(api_token, "CLOUDFLARE_API_TOKEN")?;
     validate_url_path_segment(account_id, "CLOUDFLARE_ACCOUNT_ID")
         .map_err(SiteError::DeployFailure)?;
-    validate_url_path_segment(&opts.project, "--project").map_err(SiteError::CliUsage)?;
-    if opts.branch.trim().is_empty() || crate::has_control_or_invisible(&opts.branch) {
-        return Err(SiteError::CliUsage(
-            "deploy requires non-empty '--branch <name>' without control or invisible characters."
-                .to_owned(),
-        ));
-    }
-    if let Some(sha) = &opts.commit_hash
-        && !sha.trim().is_empty()
-        && crate::has_control_or_invisible(sha)
-    {
-        return Err(SiteError::CliUsage(
-            "deploy '--commit-hash' contains control or invisible characters.".to_owned(),
-        ));
-    }
+    validate_deploy_metadata(opts)?;
 
     let total_files = bundle.manifest.len();
     let unique_assets = bundle.assets.len();
@@ -867,32 +885,13 @@ fn deploy_pages_with_transport(
         batch_count: batches.len(),
         has_headers: bundle.headers_path.is_some(),
         has_redirects: bundle.redirects_path.is_some(),
-        deployment_id: cf_result_str(&deploy_obj, "id"),
-        deployment_url: cf_result_str(&deploy_obj, "url"),
+        deployment_id: cf_result_str(&deploy_obj, "id").map(|s| sanitize_error_text(&s, 256)),
+        deployment_url: cf_result_str(&deploy_obj, "url").map(|s| sanitize_error_text(&s, 512)),
     })
 }
 
 pub fn deploy_pages(opts: &DeployOptions) -> Result<DeployReport, SiteError> {
-    if opts.project.trim().is_empty() {
-        return Err(SiteError::CliUsage(
-            "deploy requires non-empty '--project <name>'.".to_owned(),
-        ));
-    }
-    validate_url_path_segment(&opts.project, "--project").map_err(SiteError::CliUsage)?;
-    if opts.branch.trim().is_empty() || crate::has_control_or_invisible(&opts.branch) {
-        return Err(SiteError::CliUsage(
-            "deploy requires non-empty '--branch <name>' without control or invisible characters."
-                .to_owned(),
-        ));
-    }
-    if let Some(sha) = &opts.commit_hash
-        && !sha.trim().is_empty()
-        && crate::has_control_or_invisible(sha)
-    {
-        return Err(SiteError::CliUsage(
-            "deploy '--commit-hash' contains control or invisible characters.".to_owned(),
-        ));
-    }
+    validate_deploy_metadata(opts)?;
 
     let bundle = collect_deploy_bundle(&opts.dir)?;
     let total_files = bundle.manifest.len();
@@ -1299,6 +1298,94 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn validate_deploy_metadata_and_sanitize_remote_response_fields() -> Result<(), SiteError> {
+        struct StubTransport;
+        impl PagesTransport for StubTransport {
+            fn send(&self, _req: &HttpRequest<'_>, context: &str) -> Result<String, SiteError> {
+                let body = match context {
+                    "GET upload-token" => {
+                        r#"{"result":{"jwt":"upload-jwt-999"},"success":true,"errors":[]}"#
+                    }
+                    "POST check-missing" => r#"{"result":[],"success":true,"errors":[]}"#,
+                    "POST upsert-hashes" => r#"{"result":null,"success":true,"errors":[]}"#,
+                    "POST deployments" => {
+                        "{\"result\":{\"id\":\"dep-\\u001b[31m42\\u202e\",\"url\":\"https://dep-42.shulni.pages.dev\\u001b[32m\\ufe00\"},\"success\":true,\"errors\":[]}"
+                    }
+                    _ => r#"{"result":null,"success":true,"errors":[]}"#,
+                };
+                Ok(body.to_owned())
+            }
+        }
+
+        let dir = PathBuf::from("/unused");
+        let base_opts = DeployOptions {
+            dir,
+            project: "shulni-dev".to_owned(),
+            branch: "main".to_owned(),
+            account_id: Some("acct123".to_owned()),
+            commit_hash: Some("deadbeef".to_owned()),
+            dry_run: false,
+        };
+        let bundle = DeployBundle {
+            manifest: BTreeMap::from([("/index.html".to_owned(), "a".repeat(32))]),
+            assets: BTreeMap::new(),
+            headers_path: None,
+            redirects_path: None,
+        };
+
+        let huge_branch = "b".repeat(crate::cli::MAX_CLI_ARG_BYTES + 1);
+        for bad_opts in [
+            DeployOptions {
+                branch: "main evil".to_owned(),
+                ..base_opts.clone()
+            },
+            DeployOptions {
+                branch: huge_branch,
+                ..base_opts.clone()
+            },
+            DeployOptions {
+                branch: "main\u{FE00}".to_owned(),
+                ..base_opts.clone()
+            },
+            DeployOptions {
+                commit_hash: Some("dead beef".to_owned()),
+                ..base_opts.clone()
+            },
+            DeployOptions {
+                commit_hash: Some("dead\u{E0100}beef".to_owned()),
+                ..base_opts.clone()
+            },
+        ] {
+            assert!(
+                deploy_pages_with_transport(
+                    &bad_opts,
+                    &bundle,
+                    "https://api.cloudflare.com/client/v4",
+                    "api-tok-111",
+                    "acct123",
+                    &StubTransport,
+                )
+                .is_err()
+            );
+        }
+
+        let report = deploy_pages_with_transport(
+            &base_opts,
+            &bundle,
+            "https://api.cloudflare.com/client/v4",
+            "api-tok-111",
+            "acct123",
+            &StubTransport,
+        )?;
+        assert_eq!(report.deployment_id.as_deref(), Some("dep-42"));
+        assert_eq!(
+            report.deployment_url.as_deref(),
+            Some("https://dep-42.shulni.pages.dev")
+        );
         Ok(())
     }
 }
