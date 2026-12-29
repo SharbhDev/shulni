@@ -275,6 +275,12 @@ fn is_windows_reserved_stem(name: &str) -> bool {
 fn is_safe_artifact_filename(name: &str) -> bool {
     if name.is_empty()
         || name.starts_with('-')
+        || name.starts_with('.')
+        || name.ends_with('.')
+        || name.starts_with(' ')
+        || name.ends_with(' ')
+        || name.eq_ignore_ascii_case("SHA256SUMS")
+        || name.eq_ignore_ascii_case("SHA256SUMS.sig")
         || name.contains('/')
         || name.contains('\\')
         || name.contains('\0')
@@ -719,9 +725,16 @@ fn cmd_dist(repo_root: &Path, args: &[String]) -> Result<(), String> {
 }
 
 fn validate_archive_entry_path(raw: &str) -> Result<(), String> {
-    let entry = raw.trim();
+    let no_cr = raw.strip_suffix('\r').unwrap_or(raw);
+    let entry = no_cr.trim();
     if entry.is_empty() {
         return Ok(());
+    }
+    if no_cr.ends_with(' ') || no_cr.starts_with(' ') {
+        return Err(format!(
+            "Unsafe leading or trailing space in archive path: '{}'",
+            crate::scrub_terminal_text(entry, 128, false)
+        ));
     }
     if entry.len() > MAX_ARCHIVE_ENTRY_BYTES {
         return Err(format!(
@@ -748,6 +761,11 @@ fn validate_archive_entry_path(raw: &str) -> Result<(), String> {
                 "Unsafe Windows reserved filename in archive: '{safe_entry}'"
             ));
         }
+        if !seg.is_empty() && seg != "." && (seg.ends_with('.') || seg.ends_with(' ')) {
+            return Err(format!(
+                "Unsafe trailing dot or space in archive path: '{safe_entry}'"
+            ));
+        }
     }
     Ok(())
 }
@@ -767,7 +785,7 @@ fn normalize_archive_key(raw: &str) -> Option<String> {
     if norm.is_empty() || norm == "." {
         None
     } else {
-        Some(norm.to_ascii_lowercase())
+        Some(norm.replace('\\', "/").to_ascii_lowercase())
     }
 }
 
@@ -914,6 +932,35 @@ fn validate_zip_entries(archive: &Path) -> Result<(), String> {
     validate_zip_mode_listing(&mlisting, archive)
 }
 
+fn create_private_temp_dir(prefix: &str) -> Result<PathBuf, String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let base = env::temp_dir();
+    let pid = std::process::id();
+    for _ in 0..64u32 {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = base.join(format!("{prefix}-{pid}-{stamp}-{seq}"));
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Cannot create {}: {e}", path.display())),
+        }
+    }
+    Err(format!(
+        "Failed allocating unique private temp dir for '{prefix}'."
+    ))
+}
+
 fn cmd_smoke(args: &[String]) -> Result<(), String> {
     let mut archive: Option<PathBuf> = None;
     let mut i = 0;
@@ -943,15 +990,19 @@ fn cmd_smoke(args: &[String]) -> Result<(), String> {
         return Err("Smoke archive must be a regular non-symlink file.".to_owned());
     }
 
-    let pid = std::process::id();
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = env::temp_dir().join(format!("shulni-smoke-{pid}-{stamp}"));
+    let tmp = create_private_temp_dir("shulni-smoke")?;
     let extract = tmp.join("extract");
-    fs::create_dir_all(&extract)
-        .map_err(|e| format!("Cannot create {}: {e}", extract.display()))?;
+    let mut extract_builder = fs::DirBuilder::new();
+    extract_builder.recursive(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        extract_builder.mode(0o700);
+    }
+    if let Err(e) = extract_builder.create(&extract) {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(format!("Cannot create {}: {e}", extract.display()));
+    }
 
     let res = (|| -> Result<(), String> {
         let is_zip = archive_path
@@ -1427,7 +1478,7 @@ pub fn render_dsse_intoto_provenance(version: &str, subjects: &[(&str, &str)]) -
     )
 }
 
-fn verify_dsse_envelope(raw: &str, expected_digests: &[String]) -> Result<(), String> {
+fn verify_dsse_envelope(raw: &str, expected_subjects: &[(String, String)]) -> Result<(), String> {
     let line = raw.trim();
     if line.contains('\n')
         || !line.starts_with('{')
@@ -1456,11 +1507,15 @@ fn verify_dsse_envelope(raw: &str, expected_digests: &[String]) -> Result<(), St
     if !stmt.contains("\"predicateType\":\"https://slsa.dev/provenance/v1\"") {
         return Err("DSSE statement missing SLSA v1.0 predicateType.".to_owned());
     }
-    for digest in expected_digests {
-        let needle = format!("\"sha256\":\"{digest}\"");
+    for (name, digest) in expected_subjects {
+        let needle = format!(
+            "{{\"name\":\"{}\",\"digest\":{{\"sha256\":\"{}\"}}}}",
+            crate::json_escape(name),
+            digest
+        );
         if !stmt.contains(&needle) {
             return Err(format!(
-                "DSSE provenance missing subject digest '{digest}'."
+                "DSSE provenance missing subject binding for '{name}' ({digest})."
             ));
         }
     }
@@ -1703,7 +1758,7 @@ pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usiz
         .map_err(|e| format!("Cannot read {}: {e}", sums_path.display()))?;
     let mut count = 0usize;
     let mut seen_names = BTreeSet::new();
-    let mut expected_digests = Vec::new();
+    let mut expected_subjects = Vec::new();
     let mut cdx_names = Vec::new();
     let mut dsse_names = Vec::new();
     for (idx, raw) in text.lines().enumerate() {
@@ -1714,7 +1769,10 @@ pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usiz
         let Some((expected, name)) = line.split_once("  ") else {
             return Err(format!("Malformed SHA256SUMS line {}: '{line}'", idx + 1));
         };
-        if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if expected.len() != 64
+            || !expected.bytes().all(|b| b.is_ascii_hexdigit())
+            || !expected.bytes().any(|b| b != b'0')
+        {
             return Err(format!("Invalid SHA-256 digest on line {}", idx + 1));
         }
         if !is_safe_artifact_filename(name) {
@@ -1724,7 +1782,7 @@ pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usiz
                 idx + 1
             ));
         }
-        if !seen_names.insert(name.to_owned()) {
+        if !seen_names.insert(name.to_ascii_lowercase()) {
             return Err(format!(
                 "Duplicate artifact filename '{}' on line {}",
                 name,
@@ -1740,9 +1798,9 @@ pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usiz
             return Err(format!("SHA-256 mismatch for '{name}'"));
         }
         if name.ends_with(".tar.gz") || name.ends_with(".zip") {
-            expected_digests.push(actual.clone());
+            expected_subjects.push((name.to_owned(), actual.clone()));
         } else if name.ends_with(".cdx.json") {
-            expected_digests.push(actual.clone());
+            expected_subjects.push((name.to_owned(), actual.clone()));
             cdx_names.push(name.to_owned());
         } else if name.ends_with(".intoto.jsonl") {
             dsse_names.push(name.to_owned());
@@ -1764,7 +1822,7 @@ pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usiz
     for dsse_name in dsse_names {
         let raw = read_regular_utf8_capped(&out_dir.join(&dsse_name), MAX_RELEASE_META_BYTES)
             .map_err(|e| format!("Cannot read {dsse_name}: {e}"))?;
-        verify_dsse_envelope(&raw, &expected_digests)?;
+        verify_dsse_envelope(&raw, &expected_subjects)?;
     }
     if let Some((allowed, principal)) = signers {
         if principal.is_empty()
@@ -2034,7 +2092,13 @@ mod tests {
         let env_ok = format!(
             "{{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"{valid_stmt}\",\"signatures\":[]}}"
         );
-        assert!(verify_dsse_envelope(&env_ok, &["missing_sbom_sha".to_owned()]).is_err());
+        assert!(
+            verify_dsse_envelope(
+                &env_ok,
+                &[("shulni.cdx.json".to_owned(), "missing_sbom_sha".to_owned())]
+            )
+            .is_err()
+        );
 
         #[cfg(unix)]
         {
@@ -2240,6 +2304,81 @@ mod tests {
             sbom.contains("\"components\": [\n    {\"type\": \"file\""),
             "unexpected components prefix: {sbom}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn archive_listing_rejects_mixed_separators_and_trailing_dot_or_space() {
+        let arch = Path::new("shulni.zip");
+        assert!(validate_archive_listing("bin/srx-sn\nbin\\srx-sn\n", "zip", arch).is_err());
+        assert!(validate_archive_listing("bin/srx-sn.\n", "zip", arch).is_err());
+        assert!(validate_archive_listing("bin/srx-sn \n", "zip", arch).is_err());
+        assert!(validate_archive_listing("bin/srx-sn\n", "zip", arch).is_ok());
+    }
+
+    #[test]
+    fn verify_dir_rejects_case_collisions_self_entries_zero_sha_and_swapped_dsse_subject()
+    -> Result<(), String> {
+        let dir = create_private_temp_dir("sn-xtask-rel-hardening")?;
+        let data_a = b"alpha-archive";
+        let sha_a = crate::sha256::sha256_hex(data_a);
+        let zero_sha = "0".repeat(64);
+        let name_a = "shulni-v0.1.0-aarch64-apple-darwin.tar.gz";
+        let name_b = "shulni-v0.1.0-x86_64-unknown-linux-gnu.tar.gz";
+        let dsse_name = "shulni-v0.1.0.intoto.jsonl";
+
+        fs::write(dir.join(name_a), data_a).map_err(|e| e.to_string())?;
+        fs::write(dir.join(name_b), data_a).map_err(|e| e.to_string())?;
+
+        // Case-colliding artifact filenames rejected.
+        fs::write(
+            dir.join("SHA256SUMS"),
+            format!(
+                "{sha_a}  {name_a}\n{sha_a}  {}\n",
+                name_a.to_ascii_uppercase()
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(verify_dir(&dir, None).is_err());
+
+        // Self-referential SHA256SUMS / SHA256SUMS.sig entries rejected.
+        for self_name in ["SHA256SUMS", "sha256sums", "SHA256SUMS.sig"] {
+            fs::write(dir.join("SHA256SUMS"), format!("{sha_a}  {self_name}\n"))
+                .map_err(|e| e.to_string())?;
+            assert!(
+                verify_dir(&dir, None).is_err(),
+                "expected rejection for {self_name}"
+            );
+        }
+
+        // All-zero SHA-256 digest rejected.
+        fs::write(dir.join("SHA256SUMS"), format!("{zero_sha}  {name_a}\n"))
+            .map_err(|e| e.to_string())?;
+        assert!(verify_dir(&dir, None).is_err());
+
+        // DSSE subject binding rejects swapped artifact name even with valid digest.
+        let swapped_dsse = render_dsse_intoto_provenance("0.1.0", &[(name_b, &sha_a)]);
+        fs::write(dir.join(dsse_name), &swapped_dsse).map_err(|e| e.to_string())?;
+        let dsse_sha = crate::sha256::sha256_hex(swapped_dsse.as_bytes());
+        fs::write(
+            dir.join("SHA256SUMS"),
+            format!("{sha_a}  {name_a}\n{dsse_sha}  {dsse_name}\n"),
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(verify_dir(&dir, None).is_err());
+
+        // Matching canonical subject binding passes.
+        let good_dsse = render_dsse_intoto_provenance("0.1.0", &[(name_a, &sha_a)]);
+        fs::write(dir.join(dsse_name), &good_dsse).map_err(|e| e.to_string())?;
+        let good_dsse_sha = crate::sha256::sha256_hex(good_dsse.as_bytes());
+        fs::write(
+            dir.join("SHA256SUMS"),
+            format!("{sha_a}  {name_a}\n{good_dsse_sha}  {dsse_name}\n"),
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(verify_dir(&dir, None), Ok(2));
+
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 }
