@@ -1003,8 +1003,12 @@ fn sync_frontier_waterline_toml_and_g17_5_multiframe_qr_parity() {
     let dup_toml = format!("{expected_toml}version = 1\n");
     let unknown_toml = format!("{expected_toml}extra_field = \"nope\"\n");
     let bad_ver_toml = expected_toml.replacen("version = 1", "version = 2", 1);
+    let leading_zero_ver_toml = expected_toml.replacen("version = 1", "version = 01", 1);
     let bad_sig_toml = format!("{expected_toml}signature_hex = \"{}\"\n", "d".repeat(64));
     let zero_ts_toml = expected_toml.replacen("1735689600", "0", 1);
+    let leading_zero_ts_toml = expected_toml.replacen("1735689600", "01735689600", 1);
+    let vs16_toml = format!("{expected_toml}# \u{FE0F}vs16\n");
+    let filler_toml = format!("{expected_toml}# \u{3164}filler\n");
     let oversize_toml = format!(
         "{expected_toml}# {}\n",
         "x".repeat(SN_FRONTIER_WATERLINE_MAX_TOML_BYTES)
@@ -1013,8 +1017,12 @@ fn sync_frontier_waterline_toml_and_g17_5_multiframe_qr_parity() {
         dup_toml,
         unknown_toml,
         bad_ver_toml,
+        leading_zero_ver_toml,
         bad_sig_toml,
         zero_ts_toml,
+        leading_zero_ts_toml,
+        vs16_toml,
+        filler_toml,
         oversize_toml,
     ] {
         assert!(

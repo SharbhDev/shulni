@@ -1742,7 +1742,10 @@ impl SnSyncFrontierWaterline {
                             "duplicate version field".to_owned(),
                         ));
                     }
-                    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                    if val.is_empty()
+                        || (val.len() > 1 && val.starts_with('0'))
+                        || !val.bytes().all(|b| b.is_ascii_digit())
+                    {
                         return Err(DepotPolicyError::InvalidGattContract(
                             "invalid SyncFrontier version".to_owned(),
                         ));
@@ -1784,7 +1787,10 @@ impl SnSyncFrontierWaterline {
                             "duplicate created_unix_secs field".to_owned(),
                         ));
                     }
-                    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                    if val.is_empty()
+                        || (val.len() > 1 && val.starts_with('0'))
+                        || !val.bytes().all(|b| b.is_ascii_digit())
+                    {
                         return Err(DepotPolicyError::InvalidGattContract(
                             "invalid SyncFrontier created_unix_secs".to_owned(),
                         ));
