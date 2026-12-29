@@ -1,5 +1,6 @@
 //! Pure-`std` `ADR-0009` oracle-soak and decoupling guard (`cargo xtask gates check-oracle-soak`).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -112,33 +113,156 @@ pub fn scan_workflow_text(rel_path: &str, content: &str, errors: &mut Vec<String
     }
 }
 
-fn is_dependency_section(section: &str) -> bool {
+fn is_dep_kind(s: &str) -> bool {
     matches!(
-        section,
+        s,
         "dependencies" | "dev-dependencies" | "build-dependencies"
-    ) || (section.starts_with("target.")
-        && (section.ends_with(".dependencies")
-            || section.ends_with(".dev-dependencies")
-            || section.ends_with(".build-dependencies")))
+    )
 }
 
-fn is_srx_sn_dep_table(section: &str) -> bool {
-    section
-        .strip_suffix(".srx-sn")
-        .is_some_and(is_dependency_section)
+fn unquote_toml_str(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_matches([' ', '\t']);
+    if let Some(rest) = trimmed.strip_prefix('\'') {
+        let inner = rest.strip_suffix('\'')?;
+        if inner.contains('\'') {
+            return None;
+        }
+        return Some(inner.to_owned());
+    }
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let inner = rest.strip_suffix('"')?;
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next()? {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    other => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        return Some(out);
+    }
+    None
+}
+
+fn unquote_toml_key_segment(raw: &str) -> String {
+    let trimmed = raw.trim_matches([' ', '\t']);
+    unquote_toml_str(trimmed).unwrap_or_else(|| trimmed.to_owned())
+}
+
+fn parse_toml_dotted_keys(raw: &str) -> Vec<String> {
+    let mut segs = Vec::new();
+    let mut start = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (idx, ch) in raw.char_indices() {
+        if in_double && escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '.' if !in_single && !in_double => {
+                segs.push(unquote_toml_key_segment(&raw[start..idx]));
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    segs.push(unquote_toml_key_segment(&raw[start..]));
+    segs
+}
+
+fn split_toml_kv(line: &str) -> Option<(&str, &str)> {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if in_double && escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '=' if !in_single && !in_double => {
+                return Some((&line[..idx], &line[idx + 1..]));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_toml_inline_items(inner: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    let mut start = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut depth = 0usize;
+    for (idx, ch) in inner.char_indices() {
+        if in_double && escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '[' | '{' if !in_single && !in_double => depth = depth.saturating_add(1),
+            ']' | '}' if !in_single && !in_double => depth = depth.saturating_sub(1),
+            ',' if !in_single && !in_double && depth == 0 => {
+                items.push(&inner[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(&inner[start..]);
+    items
+}
+
+fn is_dependency_section_segs(segs: &[String]) -> bool {
+    (segs.len() == 1 && is_dep_kind(&segs[0]))
+        || (segs.len() == 3 && segs[0] == "target" && is_dep_kind(&segs[2]))
+}
+
+fn dep_table_name(segs: &[String]) -> Option<&str> {
+    if segs.len() == 2 && is_dep_kind(&segs[0]) {
+        Some(segs[1].as_str())
+    } else if segs.len() == 4 && segs[0] == "target" && is_dep_kind(&segs[2]) {
+        Some(segs[3].as_str())
+    } else {
+        None
+    }
 }
 
 fn inline_table_has_optional_true(rhs: &str) -> bool {
     let trimmed = rhs.trim();
-    let inner = trimmed
-        .strip_prefix('{')
-        .and_then(|s| s.strip_suffix('}'))
-        .unwrap_or("");
-    for item in inner.split(',') {
-        let Some((k, v)) = item.split_once('=') else {
+    let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+        return false;
+    };
+    for item in split_toml_inline_items(inner) {
+        let Some((k, v)) = split_toml_kv(item) else {
             continue;
         };
-        if k.trim() == "optional" && v.trim() == "true" {
+        let key_segs = parse_toml_dotted_keys(k.trim());
+        if key_segs.len() == 1 && key_segs[0] == "optional" && v.trim() == "true" {
             return true;
         }
     }
@@ -150,18 +274,36 @@ fn value_aliases_srx_sn(rhs: &str) -> bool {
     let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
         return false;
     };
-    for item in inner.split(',') {
-        let Some((k, v)) = item.split_once('=') else {
+    for item in split_toml_inline_items(inner) {
+        let Some((k, v)) = split_toml_kv(item) else {
             continue;
         };
-        if k.trim() == "package" {
-            let val = v.trim().trim_matches('"').trim_matches('\'');
-            if val == "srx-sn" {
-                return true;
-            }
+        let key_segs = parse_toml_dotted_keys(k.trim());
+        if key_segs.len() == 1
+            && key_segs[0] == "package"
+            && unquote_toml_str(v).as_deref() == Some("srx-sn")
+        {
+            return true;
         }
     }
     false
+}
+
+fn push_dep_violation(
+    rel_path: &str,
+    line_no: usize,
+    allow_optional: bool,
+    errors: &mut Vec<String>,
+) {
+    if !allow_optional {
+        errors.push(format!(
+            "{rel_path}:{line_no}: decoupled crate must not depend on 'srx-sn'."
+        ));
+    } else {
+        errors.push(format!(
+            "{rel_path}:{line_no}: srx-sn dependency must set 'optional = true'."
+        ));
+    }
 }
 
 pub fn check_cargo_srx_sn_dep(
@@ -170,23 +312,24 @@ pub fn check_cargo_srx_sn_dep(
     allow_optional: bool,
     errors: &mut Vec<String>,
 ) {
-    let mut section = String::new();
-    let mut active_srx_table_line: Option<usize> = None;
-    let mut active_srx_table_optional = false;
+    let mut in_dep_section = false;
+    let mut active_dep_table: Option<(usize, bool, bool)> = None;
+    let mut dotted_deps: BTreeMap<String, (usize, bool, bool)> = BTreeMap::new();
 
-    let flush_table = |tbl_line: &mut Option<usize>, tbl_opt: &mut bool, errs: &mut Vec<String>| {
-        if let Some(line_no) = tbl_line.take() {
-            if !allow_optional {
-                errs.push(format!(
-                    "{rel_path}:{line_no}: decoupled crate must not depend on 'srx-sn'."
-                ));
-            } else if !*tbl_opt {
-                errs.push(format!(
-                    "{rel_path}:{line_no}: srx-sn dependency must set 'optional = true'."
-                ));
+    let flush_state = |tbl: &mut Option<(usize, bool, bool)>,
+                       dotted: &mut BTreeMap<String, (usize, bool, bool)>,
+                       errs: &mut Vec<String>| {
+        if let Some((line_no, is_srx_sn, is_optional)) = tbl.take()
+            && is_srx_sn
+            && (!allow_optional || !is_optional)
+        {
+            push_dep_violation(rel_path, line_no, allow_optional, errs);
+        }
+        for (_, (line_no, is_srx_sn, is_optional)) in std::mem::take(dotted) {
+            if is_srx_sn && (!allow_optional || !is_optional) {
+                push_dep_violation(rel_path, line_no, allow_optional, errs);
             }
         }
-        *tbl_opt = false;
     };
 
     for (idx, raw_line) in manifest_text.lines().enumerate() {
@@ -196,49 +339,49 @@ pub fn check_cargo_srx_sn_dep(
             continue;
         }
         if let Some(sec) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            flush_table(
-                &mut active_srx_table_line,
-                &mut active_srx_table_optional,
-                errors,
-            );
-            section = sec.trim().to_owned();
-            if is_srx_sn_dep_table(&section) {
-                active_srx_table_line = Some(line_no);
-                active_srx_table_optional = false;
-            }
+            flush_state(&mut active_dep_table, &mut dotted_deps, errors);
+            let segs = parse_toml_dotted_keys(sec.trim());
+            in_dep_section = is_dependency_section_segs(&segs);
+            active_dep_table = dep_table_name(&segs).map(|dep| (line_no, dep == "srx-sn", false));
             continue;
         }
-        let Some((raw_key, raw_val)) = trimmed.split_once('=') else {
+        let Some((raw_key, raw_val)) = split_toml_kv(trimmed) else {
             continue;
         };
-        let key = raw_key.trim();
+        let key_segs = parse_toml_dotted_keys(raw_key.trim());
         let val = raw_val.trim();
-        if active_srx_table_line.is_some() {
-            if key == "optional" && val == "true" {
-                active_srx_table_optional = true;
+        if let Some((_, is_srx_sn, is_optional)) = active_dep_table.as_mut() {
+            if key_segs.len() == 1 {
+                if key_segs[0] == "package" && unquote_toml_str(val).as_deref() == Some("srx-sn") {
+                    *is_srx_sn = true;
+                } else if key_segs[0] == "optional" && val == "true" {
+                    *is_optional = true;
+                }
             }
             continue;
         }
-        if !is_dependency_section(&section) {
+        if !in_dep_section {
             continue;
         }
-        if key == "srx-sn" || value_aliases_srx_sn(val) {
-            if !allow_optional {
-                errors.push(format!(
-                    "{rel_path}:{line_no}: decoupled crate must not depend on 'srx-sn'."
-                ));
-            } else if !inline_table_has_optional_true(val) {
-                errors.push(format!(
-                    "{rel_path}:{line_no}: srx-sn dependency must set 'optional = true'."
-                ));
+        if key_segs.len() == 1 {
+            let dep = &key_segs[0];
+            if (dep == "srx-sn" || value_aliases_srx_sn(val))
+                && (!allow_optional || !inline_table_has_optional_true(val))
+            {
+                push_dep_violation(rel_path, line_no, allow_optional, errors);
+            }
+        } else if key_segs.len() == 2 {
+            let entry = dotted_deps
+                .entry(key_segs[0].clone())
+                .or_insert_with(|| (line_no, key_segs[0] == "srx-sn", false));
+            if key_segs[1] == "package" && unquote_toml_str(val).as_deref() == Some("srx-sn") {
+                entry.1 = true;
+            } else if key_segs[1] == "optional" && val == "true" {
+                entry.2 = true;
             }
         }
     }
-    flush_table(
-        &mut active_srx_table_line,
-        &mut active_srx_table_optional,
-        errors,
-    );
+    flush_state(&mut active_dep_table, &mut dotted_deps, errors);
 }
 
 fn read_regular_utf8_soak(path: &Path, label: &str) -> Result<String, String> {
@@ -252,8 +395,15 @@ pub fn check_oracle_soak(repo_root: &Path) -> Result<String, String> {
     let mut errors = Vec::new();
     let mut workflow_count = 0usize;
 
-    let wf_dir = repo_root.join(".github/workflows");
+    let github_dir = repo_root.join(".github");
+    if let Ok(meta) = fs::symlink_metadata(&github_dir)
+        && meta.file_type().is_symlink()
+    {
+        return Err(".github must not be a symlink.".to_owned());
+    }
+    let wf_dir = github_dir.join("workflows");
     if let Ok(meta) = fs::symlink_metadata(&wf_dir) {
+        crate::compiler::reject_symlink_ancestors(&wf_dir)?;
         if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
             return Err(".github/workflows must be a regular non-symlink directory.".to_owned());
         }
@@ -269,7 +419,7 @@ pub fn check_oracle_soak(repo_root: &Path) -> Result<String, String> {
             let entry = entry.map_err(|e| format!("Failed iterating .github/workflows: {e}"))?;
             let path = entry.path();
             let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-            if matches!(ext, "yml" | "yaml") {
+            if ext.eq_ignore_ascii_case("yml") || ext.eq_ignore_ascii_case("yaml") {
                 wf_paths.push(path);
             }
         }
@@ -289,6 +439,13 @@ pub fn check_oracle_soak(repo_root: &Path) -> Result<String, String> {
     let mut checked_crates = 0usize;
     for (crates, allow_optional) in [(DECOUPLED_CRATES, false), (OPTIONAL_ORACLE_CRATES, true)] {
         for crate_dir in crates {
+            let crate_path = repo_root.join(crate_dir);
+            if let Ok(meta) = fs::symlink_metadata(&crate_path) {
+                if meta.file_type().is_symlink() {
+                    return Err(format!("{crate_dir} must not be a symlink."));
+                }
+                crate::compiler::reject_symlink_ancestors(&crate_path)?;
+            }
             let rel = format!("{crate_dir}/Cargo.toml");
             let path = repo_root.join(&rel);
             if fs::symlink_metadata(&path).is_err() {
@@ -408,9 +565,74 @@ steps:
             fs::write(&target, "env:\n  SRX_SN_BACKEND: sn\n").map_err(|e| e.to_string())?;
             symlink(&target, wf.join("link.yml")).map_err(|e| e.to_string())?;
             assert!(check_oracle_soak(&dir).is_err());
+            fs::remove_file(wf.join("link.yml")).map_err(|e| e.to_string())?;
+
+            // Uppercase workflow extension must still be scanned.
+            fs::write(wf.join("CI.YML"), "env:\n  SRX_SN_BACKEND: rust\n")
+                .map_err(|e| e.to_string())?;
+            assert!(check_oracle_soak(&dir).is_err());
+            fs::remove_file(wf.join("CI.YML")).map_err(|e| e.to_string())?;
+
+            // Symlinked crate directory must be rejected.
+            let outside_crate = dir.join("outside_crate");
+            fs::create_dir_all(&outside_crate).map_err(|e| e.to_string())?;
+            fs::write(outside_crate.join("Cargo.toml"), "[dependencies]\n")
+                .map_err(|e| e.to_string())?;
+            let sn_site = dir.join("crates/sn-site");
+            fs::remove_dir_all(&sn_site).map_err(|e| e.to_string())?;
+            symlink(&outside_crate, &sn_site).map_err(|e| e.to_string())?;
+            assert!(check_oracle_soak(&dir).is_err());
         }
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn cargo_dep_checker_catches_table_aliases_quoted_dotted_keys_and_spoofed_strings() {
+        let cases_bad_both = [
+            "[dependencies.oracle]\npackage = \"srx-sn\"\npath = \"../srx-sn\"\n",
+            "[target.'cfg(unix)'.dependencies.oracle]\npackage = \"srx-sn\"\n",
+            "[dependencies.\"srx-sn\"]\npath = \"../srx-sn\"\n",
+            "[dependencies]\n\"srx-sn\" = { path = \"../srx-sn\" }\n",
+            "[dependencies]\nsrx-sn.path = \"../srx-sn\"\n",
+            "[dependencies]\noracle.package = \"srx-sn\"\n",
+            "[dependencies]\nsrx-sn = { path = \"../srx-sn, optional = true, x\" }\n",
+        ];
+        for manifest in cases_bad_both {
+            let mut errs_decoupled = Vec::new();
+            check_cargo_srx_sn_dep(manifest, "d/Cargo.toml", false, &mut errs_decoupled);
+            assert!(
+                !errs_decoupled.is_empty(),
+                "decoupled must reject:\n{manifest}"
+            );
+            let mut errs_opt = Vec::new();
+            check_cargo_srx_sn_dep(manifest, "o/Cargo.toml", true, &mut errs_opt);
+            assert!(
+                !errs_opt.is_empty(),
+                "optional-only must reject:\n{manifest}"
+            );
+        }
+
+        let cases_ok_opt_bad_decoupled = [
+            "[dependencies.oracle]\npackage = \"srx-sn\"\noptional = true\npath = \"../srx-sn\"\n",
+            "[target.'cfg(unix)'.dependencies.oracle]\npackage = \"srx-sn\"\noptional = true\n",
+            "[dependencies]\nsrx-sn.path = \"../srx-sn\"\nsrx-sn.optional = true\n",
+            "[dependencies]\noracle = { \"package\" = \"srx-sn\", \"optional\" = true }\n",
+        ];
+        for manifest in cases_ok_opt_bad_decoupled {
+            let mut errs_decoupled = Vec::new();
+            check_cargo_srx_sn_dep(manifest, "d/Cargo.toml", false, &mut errs_decoupled);
+            assert!(
+                !errs_decoupled.is_empty(),
+                "decoupled must reject optional:\n{manifest}"
+            );
+            let mut errs_opt = Vec::new();
+            check_cargo_srx_sn_dep(manifest, "o/Cargo.toml", true, &mut errs_opt);
+            assert!(
+                errs_opt.is_empty(),
+                "optional-only must accept:\n{manifest}\ngot: {errs_opt:?}"
+            );
+        }
     }
 }
