@@ -6,9 +6,8 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
-    MAT_ENERGY, MAT_LACQUER, ParticleDraw, SceneFrame, ShockRing, pack_header_flags, push_ring,
-    step_rings,
+    HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER,
+    ParticleDraw, SceneFrame, ShockRing, pack_header_flags, push_ring, step_rings,
 };
 use crate::core::sim::{DriftMutator, FlagshipGame, WorldPack};
 use core::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
@@ -547,7 +546,6 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
     fn build_scene(&self, frame: &mut SceneFrame) {
         let opt = self.world.optics(self.cvd_safe);
         let accent = opt.primary;
-        let rail_rgb = self.world.runner_rail_color();
         let pal = self.world.match3_gem_palette(self.cvd_safe);
 
         let fov = (0.72_f32 + if self.boost_t > 0.0 { 0.08 } else { 0.0 }).min(0.84);
@@ -612,9 +610,9 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
         let road_w = TRACK_HALF_W * 2.0 + 0.16;
         for (i, seg) in self.segs.iter().enumerate() {
             let slab_col = if i == 0 {
-                [0.075, 0.095, 0.14]
+                [0.040, 0.052, 0.082]
             } else {
-                [0.028, 0.036, 0.054]
+                [0.014, 0.018, 0.028]
             };
             let slab_y = -0.06 - ((i % 2) as f32) * 0.004;
             frame.mat_trrs(
@@ -638,15 +636,15 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
                 );
             }
             let (curb_col, curb_em, curb_mat) = if seg.curb_accent {
-                (accent, 0.48, MAT_ENERGY)
+                (accent, 0.72, MAT_ENERGY)
             } else {
-                (rail_rgb, 0.04, MAT_BRUSHED_STEEL)
+                ([0.032, 0.042, 0.064], 0.0, MAT_LACQUER)
             };
             frame.mat_trrs(
                 MeshId::Rail,
                 [seg.l_cx, 0.02, seg.l_cz],
                 [seg.l_yaw, 0.0, 0.0],
-                [0.95, 1.15, (seg.l_len + 0.12) / 8.4],
+                [0.55, 1.15, (seg.l_len + 0.12) / 8.4],
                 curb_col,
                 curb_em,
                 curb_mat,
@@ -655,7 +653,7 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
                 MeshId::Rail,
                 [seg.r_cx, 0.02, seg.r_cz],
                 [seg.r_yaw, 0.0, 0.0],
-                [0.95, 1.15, (seg.r_len + 0.12) / 8.4],
+                [0.55, 1.15, (seg.r_len + 0.12) / 8.4],
                 curb_col,
                 curb_em,
                 curb_mat,
@@ -671,9 +669,9 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
                 [px, 0.95, pz],
                 [s0.yaw + FRAC_PI_4, 0.0, 0.0],
                 [0.55, 2.5, 0.55],
-                rail_rgb,
-                0.20,
-                MAT_BRUSHED_STEEL,
+                [0.028, 0.036, 0.056],
+                0.0,
+                MAT_LACQUER,
             );
         }
         frame.mat_trrs(
@@ -731,15 +729,15 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
                 [mx, h * 0.5 - 0.06, mz],
                 [FRAC_PI_4, 0.0, 0.0],
                 [2.6, h, 2.6],
-                [0.09, 0.12, 0.18],
+                [0.014, 0.018, 0.028],
                 0.0,
-                MAT_CARBON,
+                MAT_LACQUER,
             );
             frame.mat_trrs(
                 MeshId::BevelCube,
                 [mx, h * 0.5 - 0.3, mz],
                 [FRAC_PI_4, 0.0, 0.0],
-                [2.72, h * 0.10, 2.72],
+                [2.70, h * 0.035, 2.70],
                 bcol,
                 1.05,
                 MAT_ENERGY,
@@ -749,7 +747,7 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
                 [mx, h - 0.4, mz],
                 [FRAC_PI_4, 0.0, 0.0],
                 [2.25, 0.20, 2.25],
-                [0.78, 0.84, 0.94],
+                [0.08, 0.10, 0.15],
                 0.0,
                 MAT_CHROME,
             );

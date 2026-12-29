@@ -28,8 +28,8 @@ void main(){
     float grit=n2(vUv*48.0);
     float seam=step(0.968,fract(vUv.x*4.0))+step(0.968,fract(vUv.y*4.0));
     float pud=smoothstep(0.48,0.64,fbm(vUv*4.5+3.1));
-    float rough=mix(clamp(0.58+g*0.24+grit*0.08,0.52,0.88),0.03,pud);
-    vec3 col=mix(vec3(0.06,0.07,0.095)*(0.72+0.56*g)*(0.86+0.24*grit),vec3(0.018,0.022,0.030),min(seam,1.0));
+    float rough=mix(clamp(0.24+g*0.14+grit*0.04,0.18,0.40),0.02,pud);
+    vec3 col=mix(vec3(0.006,0.008,0.013)*(0.76+0.44*g)*(0.90+0.18*grit),vec3(0.002,0.003,0.005),min(seam,1.0));
     o=vec4(col,rough);
   }else if(uMode<1.5){
     float e=0.003;
@@ -42,13 +42,13 @@ void main(){
     float el=(vUv.y-0.5)*3.14159;
     vec3 rd=normalize(vec3(cos(el)*cos(az),sin(el),cos(el)*sin(az)));
     float up=smoothstep(-0.10,0.88,rd.y);
-    vec3 sky=mix(vec3(0.002,0.003,0.006),vec3(0.010,0.022,0.052),up);
-    float hBand=exp(-pow((rd.y-0.01)*16.0,2.0));
-    float key=pow(max(dot(rd,normalize(vec3(-0.42,0.74,0.50))),0.0),72.0);
-    float rim=pow(max(dot(rd,normalize(vec3(0.68,0.28,-0.66))),0.0),32.0);
-    float strip=smoothstep(0.80,0.96,abs(rd.x))*exp(-pow((rd.y-0.46)*10.0,2.0));
-    float topBox=exp(-pow((rd.y-0.88)*10.0,2.0))*smoothstep(0.36,0.88,1.0-abs(rd.x));
-    vec3 hdr=sky+vec3(0.10,0.48,0.88)*hBand+vec3(5.6,6.0,6.6)*key+vec3(3.6,0.36,0.22)*rim+vec3(2.8,3.3,4.0)*strip+vec3(1.6,2.1,2.8)*topBox;
+    vec3 sky=mix(vec3(0.001,0.002,0.005),vec3(0.005,0.011,0.026),up);
+    float hBand=exp(-pow((rd.y-0.01)*18.0,2.0));
+    float key=pow(max(dot(rd,normalize(vec3(-0.42,0.74,0.50))),0.0),128.0);
+    float rim=pow(max(dot(rd,normalize(vec3(0.68,0.28,-0.66))),0.0),48.0);
+    float strip=smoothstep(0.86,0.98,abs(rd.x))*exp(-pow((rd.y-0.38)*14.0,2.0));
+    float topBox=exp(-pow((rd.y-0.88)*12.0,2.0))*smoothstep(0.40,0.88,1.0-abs(rd.x));
+    vec3 hdr=sky+vec3(0.05,0.20,0.38)*hBand+vec3(2.4,2.8,3.4)*key+vec3(1.8,0.22,0.14)*rim+vec3(0.32,0.68,1.0)*strip+vec3(0.03,0.06,0.12)*topBox;
     float mx=max(max(hdr.r,hdr.g),max(hdr.b,1e-4));
     float m=clamp(ceil(mx*255.0/6.0)/255.0,0.0,1.0);
     o=vec4(hdr/(m*6.0+1e-4),m);
@@ -127,15 +127,14 @@ void main(){
       float flY=min(uEye.y-16.0,-5.0);
       float t=clamp((flY-uEye.y)/min(rd.y,-0.015),0.0,260.0);
       vec2 gp=uEye.xz+rd.xz*t;
-      vec2 gf=abs(fract(gp*0.24)-0.5);
-      float seam=smoothstep(0.008,0.001,min(gf.x,gf.y))*smoothstep(-0.015,-0.16,rd.y)*0.18;
+      float wave=fbm(gp*0.055+vec2(uTime*0.03,-uTime*0.02))*0.5+0.5;
       float rAz=atan(rd.z,rd.x)*13.0+12.0;
       float rId=floor(rAz);
       float rSlit=max(step(0.92,fract(rAz)),step(fract(rAz),0.06))*step(0.26,h(vec2(rId,7.7)));
-      vec3 rEc=mix(vec3(0.18,0.82,1.0),vec3(1.0,0.12,0.16),step(0.76,h(vec2(rId,1.7))));
-      float rFade=exp(-abs(rd.y)*14.0)*smoothstep(0.0,-0.02,rd.y);
-      vec3 deck=vec3(0.002,0.003,0.006)+vec3(0.04,0.16,0.28)*seam+rEc*rSlit*rFade*0.22;
-      float vis=exp(-t*0.011)*smoothstep(0.0,-0.12,rd.y);
+      vec3 rEc=mix(vec3(0.16,0.78,1.0),vec3(1.0,0.12,0.16),step(0.76,h(vec2(rId,1.7))));
+      float rFade=exp(-abs(rd.y)*13.0)*smoothstep(0.0,-0.02,rd.y);
+      vec3 deck=vec3(0.001,0.002,0.005)+vec3(0.003,0.008,0.016)*wave*smoothstep(-0.02,-0.25,rd.y)+rEc*rSlit*rFade*0.24;
+      float vis=exp(-t*0.012)*smoothstep(0.0,-0.12,rd.y);
       col=mix(deckFog,deck,vis);
     }
   }else if(uSkyMode<1.5){
@@ -324,10 +323,10 @@ void main(){
     rPud=pud;
     float ro=(rip1*0.042+rip2*0.032)*pud;
     N=normalize(N+vec3(tn.x*0.30+ro,0.0,tn.y*0.30+ro));
-    float tile=smoothstep(0.955,0.992,max(abs(sin(vW.x*1.57)),abs(sin(vW.z*1.57))));
-    base=mix(base*0.64,alb.rgb*0.72,0.46)*mix(1.0,0.34,pud)+vec3(0.015,0.045,0.075)*tile*0.35;
-    rough=mix(rough*0.72,0.02,pud);
-    cc=max(cc,0.48+pud*0.52);
+    float tile=smoothstep(0.968,0.995,max(abs(sin(vW.x*1.57)),abs(sin(vW.z*1.57))));
+    base=mix(base*0.35,alb.rgb*0.30,0.30)*mix(1.0,0.45,pud)+vec3(0.003,0.012,0.024)*tile*0.42;
+    rough=mix(0.18,0.02,pud);
+    cc=max(cc,0.68+pud*0.32);
   }else if(pid==2){
     float br=mix(0.98,0.94+0.06*sin(vW.x*52.0+vW.z*38.0),aa);
     float bn=sin(vW.x*88.0+vW.z*64.0);
@@ -356,15 +355,15 @@ void main(){
     rough=clamp(rough+cw.x*cw.y*0.08*aa,0.08,0.32);
     cc=max(cc,0.88);
   }else if(pid==6){
-    float pl=0.84+0.12*sin(vW.z*4.5-uTime*7.5+vW.x*2.0)+0.06*cos((vW.x-vW.z)*6.5+uTime*5.2);
+    float pl=0.86+0.10*sin(vW.z*4.5-uTime*7.5+vW.x*2.0)+0.05*cos((vW.x-vW.z)*6.5+uTime*5.2);
     float ndvE=max(dot(N,V),0.0);
-    float core=pow(ndvE,1.65);
-    float ef=pow(1.0-ndvE,2.4);
-    emCol=mix(linC*1.28,vec3(1.0,0.99,1.0),core*0.70);
-    base=linC*0.16;
-    rough=0.05;
+    float core=pow(ndvE,2.4);
+    float ef=pow(1.0-ndvE,2.6);
+    emCol=mix(linC*1.32,mix(linC,vec3(1.0),0.52),core*0.48);
+    base=linC*0.14;
+    rough=0.04;
     cc=0.95;
-    em*=pl*(1.40+core*1.10+ef*0.42);
+    em*=pl*(1.12+core*0.62+ef*0.34);
   }else if(pid==7){
     vec2 md=vec2(fract(vUv.x*2.0)-0.5,(vUv.y-0.5)*1.55);
     float r=length(md);
@@ -400,8 +399,8 @@ void main(){
   vec3 L2=normalize(vec3(-L.x,0.45,-L.z));
   float ndl=max(dot(N,L),0.0);
   float sh=shPcf(vSh,ndl);
-  vec3 lit=evalLight(N,V,L,lcL*3.05,base,F0,rough,metal,cc)*sh;
-  lit+=evalLight(N,V,L2,mix(fogL*1.8+vec3(0.04,0.08,0.16),vec3(0.14,0.22,0.38),0.55),base,F0,rough,metal,cc)*(0.22+0.78*sh)*shMask;
+  vec3 lit=evalLight(N,V,L,lcL*1.65,base,F0,rough,metal,cc)*sh;
+  lit+=evalLight(N,V,L2,mix(fogL*1.2+vec3(0.015,0.032,0.068),vec3(0.045,0.082,0.155),0.50),base,F0,rough,metal,cc)*(0.22+0.78*sh)*shMask;
   for(int i=0;i<4;i++){
     float rad=uPtPos[i].w;
     if(rad>0.0){
@@ -421,7 +420,7 @@ void main(){
   vec3 ibl=decEnv(euv,rough*5.2)*mix(0.22,1.35,1.0-rough)*shMask;
   vec3 coatIbl=decEnv(euv,0.35)*cc*pow(max(1.0-ndv,0.0),3.0)*0.32*shMask;
   float ao=(0.42+0.58*smoothstep(-0.08,0.55,vW.y))*mix(0.42,1.0,sh);
-  vec3 hemi=mix(fogL*0.45+vec3(0.008,0.010,0.016),vec3(0.06,0.095,0.17)+lcL*0.09,N.y*0.5+0.5);
+  vec3 hemi=mix(fogL*0.35+vec3(0.003,0.005,0.009),vec3(0.012,0.022,0.044)+lcL*0.04,N.y*0.5+0.5);
   float rimUp=smoothstep(-0.2,0.75,N.y);
   vec3 rimCol=mix(fogL*1.65+vec3(0.04,0.14,0.28),lcL*1.35,rimUp);
   float rim=(pow(max(1.0-ndv,0.0),3.6)*0.22*(1.0-rough*0.55)+cc*pow(max(1.0-ndv,0.0),4.6)*0.18)*shMask;
@@ -429,7 +428,7 @@ void main(){
   float dist=length(uEye-vW);
   float fog=1.0-exp(-uFogD*uFogD*dist*dist);
   float hFog=exp(-max(vW.y+0.8,0.0)*0.42)*0.12*clamp(dist*0.035,0.0,1.0);
-  float fAlpha=pid==1?(1.0-clamp(0.20+rPud*0.42+pow(max(1.0-ndv,0.0),3.0)*0.24,0.16,0.62)):1.0;
+  float fAlpha=pid==1?(1.0-clamp(0.38+rPud*0.34+pow(max(1.0-ndv,0.0),2.6)*0.20,0.34,0.78)):1.0;
   o=vec4(mix(finalL,fogL,clamp(fog+hFog,0.0,0.88)),fAlpha);
 }"#;
 
@@ -535,9 +534,10 @@ void main(){
   float caus=0.22+0.18*sin(dot(N,vec3(4.0,7.0,5.0))+uTime*2.8);
   vec3 prism=0.5+0.5*cos(6.28318*(fres*0.85+dot(N,vec3(0.4,0.7,0.5))+uTime*0.18+vec3(0.0,0.33,0.67)));
   if(vCol.a>1.5){
-    float scan=0.72+0.28*sin(vW.y*58.0-uTime*3.5);
-    float vLine=smoothstep(0.92,0.99,abs(sin((vW.x+vW.z)*5.2)));
-    vec3 wallC=vec3(r,g,b)*0.68+gCol*(0.42*scan+vLine*0.55)+mix(gCol*1.9,vec3(1.0),0.45)*pow(fres,0.8)+spec*0.65;
+    float scan=0.55+0.45*sin(vW.y*68.0-uTime*4.2);
+    float vLine=smoothstep(0.94,0.995,abs(sin((vW.x+vW.z)*4.8)));
+    float rimW=pow(fres,1.25);
+    vec3 wallC=vec3(r,g,b)*0.42+gCol*(0.36*scan+vLine*0.58+rimW*1.15)+spec*0.35;
     o=vec4(wallC,1.0);
   }else{
     vec3 col=refr*0.72+gCol*(0.24+caus)+spec+prism*fres*0.28;
@@ -610,12 +610,12 @@ void main(){
   vec3 c=sc+texture(uBloom,vUv).rgb*uBloomS;
   c*=uExp;
   float hi=max(c.r,max(c.g,c.b));
-  c=mix(c,vec3(hi),smoothstep(1.5,4.8,hi)*0.48);
+  c=mix(c,vec3(hi),smoothstep(2.6,8.0,hi)*0.28);
   c=aces(c);
   c=pow(max(c,0.0),vec3(1.06));
-  c=mix(c*vec3(0.90,0.96,1.06),c*vec3(1.02,1.01,1.00),smoothstep(0.16,0.82,dot(c,vec3(0.299,0.587,0.114))));
+  c=mix(c*vec3(0.84,0.93,1.06),c*vec3(1.02,1.01,1.00),smoothstep(0.16,0.82,dot(c,vec3(0.299,0.587,0.114))));
   float lum=dot(c,vec3(0.299,0.587,0.114));
-  c=mix(vec3(lum),c,1.12);
+  c=mix(vec3(lum),c,1.18);
   c*=1.0-dot(q,q)*uVig*1.55;
   c+=vec3(uFlash*0.24);
   float ign=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));

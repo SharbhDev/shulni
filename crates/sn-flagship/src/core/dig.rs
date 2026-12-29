@@ -6,9 +6,8 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame,
-    ShockRing, Spark, emit_sparks, neon_palette, pack_header_flags, push_ring, step_rings,
-    step_sparks,
+    HudSnapshot, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark, emit_sparks,
+    pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{DigMutator, FlagshipGame, WorldPack};
 
@@ -248,11 +247,16 @@ impl<W: WorldPack> DigGame<W> {
         self.load_sector(0);
     }
 
+    fn palette(&self) -> [[f32; 3]; 4] {
+        let o = self.world.optics(self.cvd_safe);
+        [o.primary, o.secondary, o.hazard, o.iso]
+    }
+
     fn trigger_mutator(&mut self, audio: &mut Vec<u8>) {
         if self.mut_cd > 0.0 || self.mut_t > 0.0 {
             return;
         }
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let pos = [self.px, self.py, 0.0];
         match self.world.dig_mutator() {
             DigMutator::CedarSeismic => {
@@ -289,7 +293,7 @@ impl<W: WorldPack> DigGame<W> {
         }
         self.pump_t = 0.22;
         self.pump_cd = 0.24;
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let omni = self.mut_t > 0.0 && self.world.dig_mutator() == DigMutator::PrismPulse;
         let instant = self.mut_t > 0.0 && self.world.dig_mutator() == DigMutator::SlagDrill;
         let dirs: &[(i32, i32)] = if omni {
@@ -352,7 +356,7 @@ impl<W: WorldPack> DigGame<W> {
     }
 
     fn lose_life(&mut self, audio: &mut Vec<u8>) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         emit_sparks(
             &mut self.sparks,
             &mut self.rng,
@@ -448,7 +452,7 @@ impl<W: WorldPack> FlagshipGame for DigGame<W> {
         }
 
         // Step boulders.
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let mut bi = 0;
         let mut hit_player = false;
         while bi < self.boulders.len() {
@@ -585,13 +589,13 @@ impl<W: WorldPack> FlagshipGame for DigGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         frame.clear();
-        frame.setup_top(self.time_s, 2.0, [0.0, 0.8, 19.6], [0.0, -0.4, 0.0], 0.72);
+        frame.setup_top(self.time_s, 2.0, [0.0, 3.4, 18.4], [0.0, -0.6, 0.0], 0.70);
         frame.set_env(
-            [0.05, 0.05, 0.10],
+            [0.014, 0.018, 0.032],
             0.015,
-            [0.95, 0.90, 0.98],
+            [0.85, 0.90, 1.0],
             [0.2, 0.88, 0.4],
             0.14,
         );
@@ -601,35 +605,48 @@ impl<W: WorldPack> FlagshipGame for DigGame<W> {
             [3.0, 7.0, 14.0],
             [0.0, 0.0, 0.0],
         );
-        frame.push_light([self.px, self.py, 2.5], 6.5, pal[0], 1.5);
+        frame.push_light([self.px, self.py, 2.2], 8.5, pal[0], 2.3);
+        for f in self.foes.iter().take(3) {
+            let fc = if f.ghost {
+                [0.92, 0.94, 1.0]
+            } else if f.kind == FoeKind::Fygar {
+                pal[2]
+            } else {
+                pal[1]
+            };
+            frame.push_light([f.x, f.y, 1.8], 6.2, fc, 1.65);
+        }
 
         // Dark obsidian backwall (vertical BevelCube, not horizontal Slab).
         frame.mat_trs(
             MeshId::BevelCube,
             [0.0, 0.0, -0.68],
             [COLS as f32 + 0.8, ROWS as f32 + 0.8, 0.24],
-            [0.024, 0.032, 0.052],
+            [0.012, 0.016, 0.026],
             0.0,
-            MAT_CARBON,
+            MAT_LACQUER,
         );
-        // Mineral strata blocks colored by depth band.
+        // Volcanic obsidian-basalt strata blocks with glowing mineral veins.
         for r in 1..ROWS {
             let band = ((r - 1) * 4) / (ROWS - 1);
-            let rgb = match band {
-                0 => [0.16, 0.36, 0.32],
-                1 => [0.46, 0.30, 0.12],
-                2 => [0.44, 0.14, 0.18],
-                _ => [0.20, 0.12, 0.34],
-            };
+            let vein = pal[band.min(3)];
             for c in 0..COLS {
                 if !self.carved[idx(c, r)] {
                     frame.mat_trs(
                         MeshId::BevelCube,
                         [cell_x(c), cell_y(r), 0.0],
                         [0.98, 0.98, 0.72],
-                        rgb,
-                        0.02,
-                        MAT_BRUSHED_STEEL,
+                        [0.022, 0.028, 0.044],
+                        0.0,
+                        MAT_LACQUER,
+                    );
+                    frame.mat_trs(
+                        MeshId::BevelCube,
+                        [cell_x(c), cell_y(r), 0.37],
+                        [0.82, 0.08, 0.05],
+                        vein,
+                        0.78,
+                        MAT_ENERGY,
                     );
                 }
             }
@@ -652,7 +669,7 @@ impl<W: WorldPack> FlagshipGame for DigGame<W> {
         }
         // Foes.
         for f in &self.foes {
-            let s = 0.36 + f32::from(f.inflate) * 0.11;
+            let s = 0.46 + f32::from(f.inflate) * 0.12;
             let rgb = if f.ghost {
                 [0.92, 0.94, 1.0]
             } else if f.kind == FoeKind::Fygar {
@@ -668,9 +685,17 @@ impl<W: WorldPack> FlagshipGame for DigGame<W> {
                 },
                 [f.x, f.y, 0.26],
                 [s; 3],
-                rgb,
-                if f.inflate > 0 { 1.5 } else { 0.9 },
+                [0.028, 0.036, 0.056],
+                0.0,
                 MAT_LACQUER,
+            );
+            frame.mat_trs(
+                MeshId::Orb,
+                [f.x, f.y, 0.26 + s * 0.45],
+                [s * 0.56; 3],
+                rgb,
+                if f.inflate > 0 { 1.6 } else { 1.15 },
+                MAT_ENERGY,
             );
             if f.flame_t > 0.25 {
                 frame.mat_trs(
@@ -683,14 +708,22 @@ impl<W: WorldPack> FlagshipGame for DigGame<W> {
                 );
             }
         }
-        // Player rig & harpoon beam.
+        // Player Light-Driller rig & harpoon beam.
         frame.mat_trs(
             MeshId::Turret,
             [self.px, self.py, 0.28],
-            [0.46, 0.46, 0.42],
-            pal[0],
-            0.55,
+            [0.54, 0.54, 0.46],
+            [0.024, 0.032, 0.050],
+            0.0,
             MAT_LACQUER,
+        );
+        frame.mat_trs(
+            MeshId::Orb,
+            [self.px, self.py, 0.52],
+            [0.24, 0.24, 0.24],
+            pal[0],
+            1.45,
+            MAT_ENERGY,
         );
         if self.pump_t > 0.0 {
             let omni = self.mut_t > 0.0 && self.world.dig_mutator() == DigMutator::PrismPulse;

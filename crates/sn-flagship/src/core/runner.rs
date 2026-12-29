@@ -465,6 +465,24 @@ impl<W: WorldPack> RunnerGame<W> {
             MAT_LACQUER,
         );
         bone(
+            MeshId::BevelCube,
+            [lx0, torso_y + 0.05, -0.21],
+            [0.0, pitch, bank],
+            [0.24, 0.06, 0.04],
+            visor,
+            1.45,
+            MAT_ENERGY,
+        );
+        bone(
+            MeshId::BevelCube,
+            [lx0, torso_y + 0.04, 0.38],
+            [0.0, pitch, bank],
+            [0.24, 0.06, 0.04],
+            visor,
+            1.45,
+            MAT_ENERGY,
+        );
+        bone(
             MeshId::Orb,
             [lx0, hy, -0.04],
             [0.0, pitch * 0.6, bank],
@@ -954,7 +972,7 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                 MeshId::Slab,
                 [0.0, 0.0, z],
                 [1.0; 3],
-                [0.032, 0.042, 0.060],
+                [0.014, 0.018, 0.028],
                 0.0,
                 MAT_ASPHALT_WET,
             );
@@ -982,10 +1000,11 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                 );
             }
             if i % 2 == 0 {
+                let opt = self.world.optics(false);
                 let (arch_col, trim_col) = match self.world.runner_mutator() {
-                    RunnerMutator::SwitchTracks => ([0.16, 0.20, 0.28], [0.22, 0.88, 0.82]),
-                    RunnerMutator::FoundryThermal => ([0.24, 0.16, 0.14], [1.0, 0.50, 0.16]),
-                    RunnerMutator::ShatterSkyway => ([0.18, 0.24, 0.32], [0.32, 0.88, 1.0]),
+                    RunnerMutator::SwitchTracks => ([0.028, 0.038, 0.060], opt.primary),
+                    RunnerMutator::FoundryThermal => ([0.042, 0.026, 0.028], opt.primary),
+                    RunnerMutator::ShatterSkyway => ([0.032, 0.044, 0.068], opt.primary),
                 };
                 for sx in [-4.55f32, 4.55] {
                     frame.mat_trs(
@@ -1010,7 +1029,7 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                     [0.0, 4.88, z],
                     [8.8, 0.10, 0.22],
                     trim_col,
-                    1.15,
+                    1.05,
                     MAT_ENERGY,
                 );
             }
@@ -1112,7 +1131,7 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                             (MeshId::TrainCar, train_col, 0.0, MAT_BRUSHED_STEEL)
                         }
                         ObstacleKind::Ramp => {
-                            (MeshId::Ramp, [0.92, 0.68, 0.20], 0.0, MAT_BRUSHED_STEEL)
+                            (MeshId::Ramp, [0.045, 0.058, 0.085], 0.0, MAT_LACQUER)
                         }
                         ObstacleKind::LowBarrier => {
                             (MeshId::LowBarrier, [0.16, 0.19, 0.27], 0.0, MAT_CARBON)
@@ -1120,6 +1139,17 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                         _ => (MeshId::HighBarrier, [0.16, 0.19, 0.27], 0.0, MAT_CARBON),
                     };
                     frame.mat_trs(mesh, [x, 0.0, ob.z], [1.0; 3], col, em, mat);
+                    if ob.kind == ObstacleKind::Ramp {
+                        frame.mat_trrs(
+                            MeshId::BevelCube,
+                            [x, 1.20, ob.z],
+                            [0.0, -0.32, 0.0],
+                            [0.24, 0.08, 6.8],
+                            visor,
+                            1.25,
+                            MAT_ENERGY,
+                        );
+                    }
                     if ob.kind == ObstacleKind::LowBarrier {
                         frame.mat_trs(
                             MeshId::BevelCube,

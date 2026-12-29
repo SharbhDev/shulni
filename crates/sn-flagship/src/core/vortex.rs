@@ -561,16 +561,16 @@ impl<W: WorldPack> FlagshipGame for VortexGame<W> {
                 MeshId::BevelCube,
                 mid,
                 [yaw, pitch, 0.0],
-                [0.12, 0.10, len],
-                [0.035, 0.045, 0.070],
+                [0.14, 0.12, len],
+                [0.020, 0.026, 0.042],
                 0.0,
-                MAT_CARBON,
+                MAT_LACQUER,
             );
             frame.mat_trrs(
                 MeshId::BevelCube,
                 mid,
                 [yaw, pitch, 0.0],
-                [if active { 0.065 } else { 0.035 }, 0.045, len],
+                [if active { 0.075 } else { 0.042 }, 0.042, len],
                 rgb,
                 em,
                 MAT_ENERGY,
@@ -589,9 +589,18 @@ impl<W: WorldPack> FlagshipGame for VortexGame<W> {
                         MeshId::BevelCube,
                         mid,
                         [0.0, 0.0, roll],
-                        [seg_len + 0.06, 0.14, 0.10],
+                        [seg_len + 0.08, 0.16, 0.16],
+                        [0.020, 0.026, 0.042],
+                        0.0,
+                        MAT_LACQUER,
+                    );
+                    frame.mat_trrs(
+                        MeshId::BevelCube,
+                        [mid[0], mid[1], mid[2] + 0.06],
+                        [0.0, 0.0, roll],
+                        [seg_len + 0.04, 0.048, 0.055],
                         pal[0],
-                        0.95,
+                        0.88,
                         MAT_ENERGY,
                     );
                 } else {
@@ -599,10 +608,19 @@ impl<W: WorldPack> FlagshipGame for VortexGame<W> {
                         MeshId::BevelCube,
                         mid,
                         [0.0, 0.0, roll],
-                        [seg_len + 0.06, 0.075, 0.10],
-                        [0.04, 0.05, 0.08],
+                        [seg_len + 0.06, 0.095, 0.12],
+                        [0.020, 0.026, 0.042],
                         0.0,
-                        MAT_CARBON,
+                        MAT_LACQUER,
+                    );
+                    frame.mat_trrs(
+                        MeshId::BevelCube,
+                        [mid[0], mid[1], mid[2] + 0.05],
+                        [0.0, 0.0, roll],
+                        [seg_len + 0.04, 0.025, 0.04],
+                        pal[0],
+                        0.36,
+                        MAT_ENERGY,
                     );
                 }
             }

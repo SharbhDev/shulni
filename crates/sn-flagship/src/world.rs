@@ -238,7 +238,7 @@ impl WorldPack for ShulniWorld {
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
-        [0.09, 0.05, 0.04]
+        [0.032, 0.012, 0.014]
     }
 
     fn runner_light(self) -> [f32; 3] {
@@ -246,15 +246,15 @@ impl WorldPack for ShulniWorld {
     }
 
     fn runner_rail_color(self) -> [f32; 3] {
-        [0.82, 0.62, 0.34]
+        [0.22, 0.16, 0.14]
     }
 
     fn runner_train_color(self) -> [f32; 3] {
-        [0.28, 0.24, 0.30]
+        [0.045, 0.034, 0.040]
     }
 
     fn runner_courier_armor(self) -> [f32; 3] {
-        [0.90, 0.76, 0.56]
+        [0.055, 0.042, 0.048]
     }
 
     fn runner_courier_visor(self) -> [f32; 3] {
