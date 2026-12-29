@@ -152,6 +152,7 @@ fn validate_env_bin(val: &std::ffi::OsStr) -> Result<PathBuf, String> {
         );
     }
     let path = PathBuf::from(s);
+    crate::manifest_local::check_safe_ancestors_nofollow(&path)?;
     if !is_regular_file(&path) {
         return Err(format!(
             "SRX_SN_BIN path '{}' is not an existing regular file.",
@@ -176,6 +177,7 @@ fn resolve_worker_bin(config: &WorkerClientConfig) -> Result<PathBuf, String> {
                     .to_owned(),
             );
         }
+        crate::manifest_local::check_safe_ancestors_nofollow(b)?;
         if !is_regular_file(b) {
             return Err(format!(
                 "Worker binary path '{}' is not an existing regular file.",
@@ -634,7 +636,13 @@ mod tests {
         assert_eq!(resolve_worker_bin(&ok_cfg)?, regular);
 
         let oversized = "a".repeat(MAX_WORKER_PATH_BYTES + 1);
-        for bad in ["bad\u{3164}bin", "bad\u{180E}bin", oversized.as_str()] {
+        for bad in [
+            "bad\u{3164}bin",
+            "bad\u{180E}bin",
+            "bad\u{FE00}bin",
+            "bad\u{E0100}bin",
+            oversized.as_str(),
+        ] {
             assert!(validate_env_bin(OsStr::new(bad)).is_err());
             let bad_cfg = WorkerClientConfig {
                 bin: Some(PathBuf::from(bad)),
@@ -657,6 +665,16 @@ mod tests {
                 ..WorkerClientConfig::default()
             };
             assert!(resolve_worker_bin(&link_cfg).is_err());
+
+            let link_dir = dir.join("link_dir");
+            symlink(&dir, &link_dir).map_err(|e| e.to_string())?;
+            let via_link_dir = link_dir.join("fake_srx_sn");
+            assert!(validate_env_bin(via_link_dir.as_os_str()).is_err());
+            let link_dir_cfg = WorkerClientConfig {
+                bin: Some(via_link_dir),
+                ..WorkerClientConfig::default()
+            };
+            assert!(resolve_worker_bin(&link_dir_cfg).is_err());
 
             let non_utf8 = OsString::from_vec(vec![0xFF, 0xFE]);
             assert!(validate_env_bin(non_utf8.as_os_str()).is_err());

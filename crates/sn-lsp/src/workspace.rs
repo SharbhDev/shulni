@@ -24,6 +24,7 @@ fn is_regular_non_symlink_dir(path: &Path) -> bool {
 }
 
 fn read_regular_text_capped(path: &Path, max_bytes: usize) -> Option<String> {
+    manifest_local::check_safe_ancestors_nofollow(path).ok()?;
     let pre = fs::symlink_metadata(path).ok()?;
     if pre.file_type().is_symlink() || !pre.file_type().is_file() || pre.len() > max_bytes as u64 {
         return None;
@@ -145,18 +146,7 @@ pub fn path_to_file_uri(path: &Path) -> String {
 }
 
 fn is_safe_depot_dir_name(name: &str) -> bool {
-    use std::path::Component;
-
-    if name.is_empty()
-        || name.contains('\0')
-        || name.contains('/')
-        || name.contains('\\')
-        || name.chars().any(char::is_control)
-    {
-        return false;
-    }
-    let mut comps = Path::new(name).components();
-    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+    manifest_local::validate_safe_depot_dir_name(name).is_ok()
 }
 
 /// Walks up at most `MAX_ANCESTOR_DEPTH` ancestors from `doc_path` to locate `sn.toml`.
@@ -255,7 +245,12 @@ fn collect_pkg_recursive(
             }
             candidate
         } else {
-            if dep.path.is_empty() || dep.path.chars().any(char::is_control) {
+            if dep.path.trim().is_empty()
+                || dep
+                    .path
+                    .chars()
+                    .any(|c| c.is_control() || crate::scrub::is_disallowed_invisible(c))
+            {
                 continue;
             }
             let dep_dir = root_dir.join(&dep.path);
@@ -433,6 +428,9 @@ mod tests {
             let link = dir.join("link.sn");
             let _ = std::os::unix::fs::symlink(&file, &link);
             assert!(read_regular_text_capped(&link, 1024).is_none());
+            let link_dir = dir.join("link_dir");
+            let _ = std::os::unix::fs::symlink(&dir, &link_dir);
+            assert!(read_regular_text_capped(&link_dir.join("a.sn"), 1024).is_none());
             let mut collected = BTreeSet::new();
             collect_sn_dir(&dir, 0, &mut collected);
             assert_eq!(collected.len(), 1);
@@ -457,6 +455,12 @@ mod tests {
         assert!(!is_safe_depot_dir_name("../escape"));
         assert!(!is_safe_depot_dir_name("/etc"));
         assert!(!is_safe_depot_dir_name("pkg\0name"));
+        assert!(!is_safe_depot_dir_name("CON"));
+        assert!(!is_safe_depot_dir_name("pkg."));
+        assert!(!is_safe_depot_dir_name("pkg "));
+        assert!(!is_safe_depot_dir_name("C:pkg"));
+        assert!(!is_safe_depot_dir_name("pkg\u{202E}"));
+        assert!(!is_safe_depot_dir_name("pkg\u{FE00}"));
         assert!(is_safe_depot_dir_name("pkg-1.0.0"));
 
         let uri = path_to_file_uri(Path::new("/nonexistent/my dir/a#1?b%2.sn"));

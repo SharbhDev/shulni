@@ -68,8 +68,11 @@ pub fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<String>, String
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_graphic()) {
             return Err("Invalid LSP header name.".to_owned());
         }
-        if val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7F) {
-            return Err("Control character in LSP header value.".to_owned());
+        if val
+            .chars()
+            .any(|c| (c.is_control() && c != '\t') || crate::scrub::is_disallowed_invisible(c))
+        {
+            return Err("Control or invisible character in LSP header value.".to_owned());
         }
         if name.eq_ignore_ascii_case("content-length") {
             if content_length.is_some() {
@@ -77,11 +80,11 @@ pub fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<String>, String
             }
             let val_trimmed = val.trim();
             if val_trimmed.is_empty() || !val_trimmed.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(format!("Invalid Content-Length header '{val_trimmed}'."));
+                return Err("Invalid Content-Length header.".to_owned());
             }
             let len = val_trimmed
                 .parse::<usize>()
-                .map_err(|_| format!("Invalid Content-Length header '{val_trimmed}'."))?;
+                .map_err(|_| "Invalid Content-Length header.".to_owned())?;
             if len == 0 {
                 return Err("Content-Length must be greater than zero.".to_owned());
             }
@@ -194,5 +197,22 @@ mod tests {
 
         let mut out = Vec::new();
         assert!(write_message(&mut out, "").is_err());
+    }
+
+    #[test]
+    fn rejects_c1_bidi_and_vs_in_header_values_and_sanitizes_content_length_error() {
+        for bad in [
+            "X-Val: a\u{009B}31m\r\nContent-Length: 2\r\n\r\n{}".to_owned(),
+            "X-Val: a\u{202E}b\r\nContent-Length: 2\r\n\r\n{}".to_owned(),
+            "X-Val: a\u{FE00}b\r\nContent-Length: 2\r\n\r\n{}".to_owned(),
+        ] {
+            let mut cursor = Cursor::new(bad.into_bytes());
+            assert!(read_message(&mut cursor).is_err());
+        }
+
+        let mut cursor = Cursor::new(b"Content-Length: secret_bad_val\r\n\r\n{}".as_slice());
+        let err = read_message(&mut cursor).err().unwrap_or_default();
+        assert!(err.contains("Invalid Content-Length header."));
+        assert!(!err.contains("secret_bad_val"));
     }
 }

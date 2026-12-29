@@ -9,6 +9,45 @@ const DEPOT_INDEX_FILE: &str = "sn.depot.yaml";
 const MAX_DEPOT_FILE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DEPOT_PACKAGES: usize = 2_048;
 const MAX_MANIFEST_STR_BYTES: usize = 4_096;
+const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
+const MAX_MANIFEST_DEPS: usize = 512;
+
+fn has_disallowed_doc_char(raw: &str) -> bool {
+    raw.chars().any(|ch| {
+        (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+            || crate::scrub::is_disallowed_invisible(ch)
+    })
+}
+
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
 
 fn has_control_or_invisible(raw: &str) -> bool {
     raw.chars()
@@ -49,7 +88,7 @@ fn validate_safe_entry_rel_path(raw: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_safe_depot_dir_name(raw: &str) -> Result<(), String> {
+pub(crate) fn validate_safe_depot_dir_name(raw: &str) -> Result<(), String> {
     if raw.is_empty() || raw.trim().is_empty() {
         return Err("sn.depot.yaml dir_name must not be empty.".to_owned());
     }
@@ -61,7 +100,15 @@ fn validate_safe_depot_dir_name(raw: &str) -> Result<(), String> {
     if has_control_or_invisible(raw) {
         return Err("sn.depot.yaml dir_name contains control or invisible characters.".to_owned());
     }
-    if raw.contains('/') || raw.contains('\\') || raw.contains(':') || raw == "." || raw == ".." {
+    if raw.contains('/')
+        || raw.contains('\\')
+        || raw.contains(':')
+        || raw == "."
+        || raw == ".."
+        || raw.ends_with(' ')
+        || raw.ends_with('.')
+        || is_windows_reserved_device_name(raw)
+    {
         return Err(format!(
             "sn.depot.yaml dir_name '{raw}' must be a single safe path segment."
         ));
@@ -161,6 +208,11 @@ fn strip_toml_comment(line: &str) -> &str {
 
 /// Parses `[package].name`, optional `[package].entry`, and `[dependencies]` from `sn.toml`.
 pub fn parse_manifest(raw: &str) -> Result<LocalManifest, String> {
+    if raw.len() > MAX_MANIFEST_BYTES {
+        return Err(format!(
+            "sn.toml exceeds maximum size ({MAX_MANIFEST_BYTES} bytes)."
+        ));
+    }
     if let Some(bad) = raw.chars().find(|&c| {
         (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
             || crate::scrub::is_disallowed_invisible(c)
@@ -283,6 +335,11 @@ pub fn parse_manifest(raw: &str) -> Result<LocalManifest, String> {
                 if dependencies.contains_key(key) {
                     return Err(format!("Duplicate dependency '{key}' at line {line_no}."));
                 }
+                if dependencies.len() >= MAX_MANIFEST_DEPS {
+                    return Err(format!(
+                        "sn.toml exceeds maximum dependency count ({MAX_MANIFEST_DEPS})."
+                    ));
+                }
                 dependencies.insert(key.to_owned(), LocalDepSpec { path: dep_path });
             }
             _ => {}
@@ -335,14 +392,14 @@ fn unquote_depot_yaml(raw: &str) -> Result<String, String> {
             "sn.depot.yaml value exceeds {MAX_MANIFEST_STR_BYTES} byte cap."
         ));
     }
-    if has_control_or_invisible(&val) {
-        return Err("sn.depot.yaml value contains control or invisible characters.".to_owned());
+    if has_control_or_invisible(&val) || val.contains('\\') {
+        return Err("sn.depot.yaml value contains disallowed characters.".to_owned());
     }
     Ok(val)
 }
 
 fn is_valid_pinned_sha256(hex: &str) -> bool {
-    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn finalize_depot_entry(
@@ -396,12 +453,18 @@ fn finalize_depot_entry(
 
 /// Parses and validates `sn.depot.yaml` schema v1.
 pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
+    if has_disallowed_doc_char(raw) {
+        return Err(
+            "sn.depot.yaml contains disallowed control or invisible characters.".to_owned(),
+        );
+    }
     let mut schema_version = 0u32;
     let mut seen_schema = false;
     let mut root_name = String::new();
     let mut seen_root_name = false;
     let mut root_version = String::new();
     let mut seen_root_version = false;
+    let mut seen_packages_header = false;
     let mut packages = BTreeMap::new();
     let mut seen_dirs = BTreeSet::new();
     let mut cur: Option<DepotPkgEntry> = None;
@@ -412,24 +475,38 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
 
     for line in raw.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "packages:" {
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed == "packages:" {
+            if seen_packages_header || cur.is_some() {
+                return Err(
+                    "Duplicate or misplaced 'packages:' header in sn.depot.yaml.".to_owned(),
+                );
+            }
+            seen_packages_header = true;
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("schema_version:")
             && cur.is_none()
+            && !seen_packages_header
         {
             if seen_schema {
                 return Err("Duplicate schema_version in sn.depot.yaml.".to_owned());
             }
             seen_schema = true;
-            schema_version = rest
-                .trim()
+            let v = rest.trim();
+            if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("Invalid schema_version in sn.depot.yaml.".to_owned());
+            }
+            schema_version = v
                 .parse::<u32>()
-                .map_err(|_| format!("Invalid schema_version '{rest}'."))?;
+                .map_err(|_| "Invalid schema_version in sn.depot.yaml.".to_owned())?;
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("root_name:")
             && cur.is_none()
+            && !seen_packages_header
         {
             if seen_root_name {
                 return Err("Duplicate root_name in sn.depot.yaml.".to_owned());
@@ -440,6 +517,7 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
         }
         if let Some(rest) = trimmed.strip_prefix("root_version:")
             && cur.is_none()
+            && !seen_packages_header
         {
             if seen_root_version {
                 return Err("Duplicate root_version in sn.depot.yaml.".to_owned());
@@ -449,6 +527,9 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("- name:") {
+            if !seen_packages_header {
+                return Err("sn.depot.yaml entry appears before 'packages:' header.".to_owned());
+            }
             if let Some(prev) = cur.take() {
                 finalize_depot_entry(&mut packages, &mut seen_dirs, prev)?;
             }
@@ -521,6 +602,15 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
             "Unsupported sn.depot.yaml schema_version {schema_version}."
         ));
     }
+    if !seen_packages_header {
+        return Err("Missing 'packages:' header in sn.depot.yaml.".to_owned());
+    }
+    if !seen_root_name || root_name.trim().is_empty() {
+        return Err("Missing root_name in sn.depot.yaml.".to_owned());
+    }
+    if !seen_root_version || root_version.trim().is_empty() {
+        return Err("Missing root_version in sn.depot.yaml.".to_owned());
+    }
     if packages.is_empty() {
         return Err("sn.depot.yaml contains zero packages.".to_owned());
     }
@@ -544,7 +634,7 @@ fn is_system_root_symlink(path: &Path) -> bool {
     }
 }
 
-fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
+pub(crate) fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         for ancestor in parent.ancestors() {
             if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
@@ -800,6 +890,63 @@ mod tests {
             assert!(
                 parse_manifest(bad_manifest).is_err(),
                 "expected manifest rejection for {bad_manifest:?}"
+            );
+        }
+
+        let oversized_manifest = format!(
+            "[package]\nname = \"{}\"\n",
+            "a".repeat(super::MAX_MANIFEST_BYTES)
+        );
+        assert!(parse_manifest(&oversized_manifest).is_err());
+
+        let upper_sha = "A".repeat(64);
+        for bad_depot in [
+            format!(
+                "schema_version: +1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\npackages:\nroot_version: \"0.1.0\"\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\\\\x\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep\"\n    sha256: \"{upper_sha}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"CON\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"nul\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep.\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep \"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\n# \u{202E}bidi\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\n# \u{FE00}vs\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+        ] {
+            assert!(
+                parse_depot_index(&bad_depot).is_err(),
+                "expected depot rejection for {bad_depot:?}"
             );
         }
     }
