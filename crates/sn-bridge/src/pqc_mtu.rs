@@ -183,7 +183,7 @@ fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
         }
     }
     while let Some(&c) = chars.peek() {
-        if ('!'..='/').contains(&c) {
+        if (' '..='/').contains(&c) {
             let _ = chars.next();
         } else {
             break;
@@ -226,9 +226,9 @@ fn normalize_for_canary_scan(input: &str) -> String {
                     let _ = chars.next();
                     skip_st_sequence(&mut chars, false);
                 }
-                Some('(' | ')' | '*' | '+' | '#' | '%') => {
+                Some(' '..='/') => {
                     while let Some(&c) = chars.peek() {
-                        if ('!'..='/').contains(&c) {
+                        if (' '..='/').contains(&c) {
                             let _ = chars.next();
                         } else {
                             break;
@@ -509,7 +509,12 @@ pub fn parse_x25519_mlkem768_key_share_records(
         let header = records
             .get(offset..header_end)
             .ok_or(BridgeStatus::SchemaUnsupported)?;
-        if header[0] != 0x16 || header[1] != 0x03 || !matches!(header[2], 0x01 | 0x03) {
+        let minor_ok = if record_count == 0 {
+            matches!(header[2], 0x01 | 0x03)
+        } else {
+            header[2] == 0x03
+        };
+        if header[0] != 0x16 || header[1] != 0x03 || !minor_ok {
             return Err(BridgeStatus::SchemaUnsupported);
         }
         let rec_len = read_u16_be(records, offset + 3).ok_or(BridgeStatus::SchemaUnsupported)?;
@@ -661,6 +666,100 @@ fn push_plain(out: &mut String, chunk: &str, strip_plain: bool) {
     }
 }
 
+fn is_token_delimiter(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            ',' | ';' | ')' | ']' | '}' | '\'' | '"' | '\n' | '\r' | '\t'
+        )
+}
+
+fn skip_ansi_escape_prefix(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.first().copied() != Some(0x1B) {
+        return None;
+    }
+    let mut i = 1usize;
+    match bytes.get(i).copied() {
+        Some(b'[') => {
+            i += 1;
+            while i < bytes.len() && (b'0'..=b'?').contains(&bytes[i]) {
+                i += 1;
+            }
+            while i < bytes.len() && (b' '..=b'/').contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() && (b'@'..=b'~').contains(&bytes[i]) {
+                i += 1;
+            }
+        }
+        Some(b']') => {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == 0x07 {
+                    i += 1;
+                    break;
+                }
+                if bytes[i] == 0xC2 && bytes.get(i + 1) == Some(&0x9C) {
+                    i += 2;
+                    break;
+                }
+                if bytes[i] == 0x1B && bytes.get(i + 1) == Some(&b'\\') {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+        }
+        Some(b'P' | b'X' | b'^' | b'_') => {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == 0xC2 && bytes.get(i + 1) == Some(&0x9C) {
+                    i += 2;
+                    break;
+                }
+                if bytes[i] == 0x1B && bytes.get(i + 1) == Some(&b'\\') {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+        }
+        Some(b' '..=b'/') => {
+            while i < bytes.len() && (b' '..=b'/').contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() && (b'0'..=b'~').contains(&bytes[i]) {
+                i += 1;
+            }
+        }
+        Some(b'0'..=b'~') => {
+            i += 1;
+        }
+        _ => {}
+    }
+    Some(i)
+}
+
+fn find_secret_token_end(after_prefix: &str) -> usize {
+    let mut pos = 0usize;
+    while pos < after_prefix.len() {
+        let rest = &after_prefix[pos..];
+        if let Some(esc_len) = skip_ansi_escape_prefix(rest) {
+            pos += esc_len;
+            continue;
+        }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if is_token_delimiter(ch) {
+            return pos;
+        }
+        pos += ch.len_utf8();
+    }
+    after_prefix.len()
+}
+
 fn scrub_telemetry_pass(raw: &str, strip_plain: bool) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut plain_start = 0usize;
@@ -677,15 +776,7 @@ fn scrub_telemetry_pass(raw: &str, strip_plain: bool) -> String {
             {
                 0
             } else {
-                after_prefix
-                    .find(|c: char| {
-                        c.is_whitespace()
-                            || matches!(
-                                c,
-                                ',' | ';' | ')' | ']' | '}' | '\'' | '"' | '\n' | '\r' | '\t'
-                            )
-                    })
-                    .unwrap_or(after_prefix.len())
+                find_secret_token_end(after_prefix)
             };
             out.push_str(TELEMETRY_REDACTED_TAG);
             cursor += bearer_prefix_len + end_rel;
@@ -714,16 +805,7 @@ fn scrub_telemetry_pass(raw: &str, strip_plain: bool) -> String {
                     rest.len()
                 }
             } else {
-                let end_rel = after_prefix
-                    .find(|c: char| {
-                        c.is_whitespace()
-                            || matches!(
-                                c,
-                                ',' | ';' | ')' | ']' | '}' | '\'' | '"' | '\n' | '\r' | '\t'
-                            )
-                    })
-                    .unwrap_or(after_prefix.len());
-                prefix.len() + end_rel
+                prefix.len() + find_secret_token_end(after_prefix)
             };
             out.push_str(TELEMETRY_REDACTED_TAG);
             cursor += skip;
@@ -1354,5 +1436,38 @@ mod pqc_mtu_hardening_tests {
             scrub_telemetry_record("\u{009B}Bearer csi_bearer_tok"),
             "[REDACTED:K-INV-12]"
         );
+    }
+
+    #[test]
+    fn ecma48_space_intermediates_and_subsequent_fragment_version_enforced()
+    -> Result<(), BridgeStatus> {
+        for (raw, leak) in [
+            ("SRX-PQC-\x1b[1 qSK1:decscusr_secret", "decscusr_secret"),
+            ("SRX-PQC-\x1b FSK1:s7c1t_secret", "s7c1t_secret"),
+            ("ghp_\x1b Gnf_space_secret", "nf_space_secret"),
+            ("sk_\x1b\"plive_nf_quote_secret", "nf_quote_secret"),
+        ] {
+            assert!(contains_secret_canary(raw), "missed canary: {raw:?}");
+            let scrubbed = scrub_telemetry_record(raw);
+            assert!(
+                !contains_secret_canary(&scrubbed) && !scrubbed.contains(leak),
+                "canary leaked in {scrubbed:?} from {raw:?}"
+            );
+            assert!(scrubbed.contains(TELEMETRY_REDACTED_TAG));
+        }
+
+        // Subsequent TLS 1.3 ClientHello fragments must use legacy_record_version 0x0303.
+        let good = [0x42u8; X25519MLKEM768_CLIENT_SHARE_BYTES];
+        let rec = build_x25519_mlkem768_client_hello("api.sharbh.dev", &good, 0);
+        let mut frag = fragment_tls_handshake_records(&rec, 256)?;
+        assert_eq!(parse_x25519_mlkem768_key_share_records(&frag), Ok(good));
+        // Second fragment begins right after header (5) + 256 payload bytes = offset 261.
+        assert_eq!(frag[261..264], [0x16, 0x03, 0x03]);
+        frag[263] = 0x01;
+        assert_eq!(
+            parse_x25519_mlkem768_key_share_records(&frag),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        Ok(())
     }
 }
