@@ -1518,6 +1518,8 @@ fn cmd_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
     let mut contract_mode = c11::ContractMode::Erase;
     let mut host_preset = wasm::HostPreset::default();
     let mut debug_info = false;
+    let mut export_roots: Vec<String> = Vec::new();
+    let mut strip_export_prefix: Option<String> = None;
     let mut paths = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
@@ -1567,6 +1569,66 @@ fn cmd_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
             "--debug-info" => {
                 debug_info = true;
             }
+            "--export-roots" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "emit-wasm --export-roots requires comma-separated fn names.".to_owned(),
+                    ));
+                };
+                export_roots.extend(dce::parse_export_roots(val).map_err(|e| (3, e))?);
+                if export_roots.len() > dce::MAX_EXPORT_ROOTS {
+                    return Err((
+                        3,
+                        format!(
+                            "--export-roots exceeds maximum root count ({}).",
+                            dce::MAX_EXPORT_ROOTS
+                        ),
+                    ));
+                }
+            }
+            other if other.starts_with("--export-roots=") => {
+                let val = other.strip_prefix("--export-roots=").unwrap_or("");
+                export_roots.extend(dce::parse_export_roots(val).map_err(|e| (3, e))?);
+                if export_roots.len() > dce::MAX_EXPORT_ROOTS {
+                    return Err((
+                        3,
+                        format!(
+                            "--export-roots exceeds maximum root count ({}).",
+                            dce::MAX_EXPORT_ROOTS
+                        ),
+                    ));
+                }
+            }
+            "--strip-export-prefix" => {
+                if strip_export_prefix.is_some() {
+                    return Err((
+                        3,
+                        "Duplicate emit-wasm --strip-export-prefix flag.".to_owned(),
+                    ));
+                }
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "emit-wasm --strip-export-prefix requires a prefix value.".to_owned(),
+                    ));
+                };
+                strip_export_prefix =
+                    Some(dce::parse_strip_export_prefix(val).map_err(|e| (3, e))?);
+            }
+            other if other.starts_with("--strip-export-prefix=") => {
+                if strip_export_prefix.is_some() {
+                    return Err((
+                        3,
+                        "Duplicate emit-wasm --strip-export-prefix flag.".to_owned(),
+                    ));
+                }
+                let val = other.strip_prefix("--strip-export-prefix=").unwrap_or("");
+                strip_export_prefix =
+                    Some(dce::parse_strip_export_prefix(val).map_err(|e| (3, e))?);
+            }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown emit-wasm argument '{other}'.")));
             }
@@ -1590,23 +1652,42 @@ fn cmd_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
             .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
         let module = check_source_with_config(&path.display().to_string(), &src, &config)
             .map_err(|_| (1, "Check failed before WASM emit.".to_owned()))?;
+        let module = if export_roots.is_empty() {
+            module
+        } else {
+            dce::prune_unreachable_from_roots(&module, &export_roots).map_err(|errs| {
+                for d in &errs {
+                    eprintln!(
+                        "{}:{}:{}: [{}] {}",
+                        d.file,
+                        d.span.line,
+                        d.span.col,
+                        d.code,
+                        inspect::scrub_secret_text(&d.message)
+                    );
+                }
+                (1, "WASM DCE pruning failed.".to_owned())
+            })?
+        };
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("module");
-        let artifacts = wasm::emit_wasm_with_options(&module, stem, opts).map_err(|errs| {
-            for d in &errs {
-                eprintln!(
-                    "{}:{}:{}: [{}] {}",
-                    d.file,
-                    d.span.line,
-                    d.span.col,
-                    d.code,
-                    inspect::scrub_secret_text(&d.message)
-                );
-            }
-            (1, "WASM emission rejected.".to_owned())
-        })?;
+        let artifacts =
+            wasm::emit_wasm_with_export_prefix(&module, stem, opts, strip_export_prefix.as_deref())
+                .map_err(|errs| {
+                    for d in &errs {
+                        eprintln!(
+                            "{}:{}:{}: [{}] {}",
+                            d.file,
+                            d.span.line,
+                            d.span.col,
+                            d.code,
+                            inspect::scrub_secret_text(&d.message)
+                        );
+                    }
+                    (1, "WASM emission rejected.".to_owned())
+                })?;
         wasm::write_wasm_artifacts(&artifacts, &out_dir, stem).map_err(|e| (3, e))?;
     }
     Ok(())
@@ -1620,6 +1701,7 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
     let mut host_preset = wasm::HostPreset::default();
     let mut debug_info = false;
     let mut export_roots: Vec<String> = Vec::new();
+    let mut strip_export_prefix: Option<String> = None;
     let mut manifest: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
@@ -1703,6 +1785,34 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                     ));
                 }
             }
+            "--strip-export-prefix" => {
+                if strip_export_prefix.is_some() {
+                    return Err((
+                        3,
+                        "Duplicate pkg-emit-wasm --strip-export-prefix flag.".to_owned(),
+                    ));
+                }
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "pkg-emit-wasm --strip-export-prefix requires a prefix value.".to_owned(),
+                    ));
+                };
+                strip_export_prefix =
+                    Some(dce::parse_strip_export_prefix(val).map_err(|e| (3, e))?);
+            }
+            other if other.starts_with("--strip-export-prefix=") => {
+                if strip_export_prefix.is_some() {
+                    return Err((
+                        3,
+                        "Duplicate pkg-emit-wasm --strip-export-prefix flag.".to_owned(),
+                    ));
+                }
+                let val = other.strip_prefix("--strip-export-prefix=").unwrap_or("");
+                strip_export_prefix =
+                    Some(dce::parse_strip_export_prefix(val).map_err(|e| (3, e))?);
+            }
             "--depot" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
@@ -1772,19 +1882,21 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
             (1, "WASM DCE pruning failed.".to_owned())
         })?
     };
-    let artifacts = wasm::emit_wasm_with_options(&ir, &stem, opts).map_err(|errs| {
-        for d in &errs {
-            eprintln!(
-                "{}:{}:{}: [{}] {}",
-                d.file,
-                d.span.line,
-                d.span.col,
-                d.code,
-                inspect::scrub_secret_text(&d.message)
-            );
-        }
-        (1, "WASM emission rejected.".to_owned())
-    })?;
+    let artifacts =
+        wasm::emit_wasm_with_export_prefix(&ir, &stem, opts, strip_export_prefix.as_deref())
+            .map_err(|errs| {
+                for d in &errs {
+                    eprintln!(
+                        "{}:{}:{}: [{}] {}",
+                        d.file,
+                        d.span.line,
+                        d.span.col,
+                        d.code,
+                        inspect::scrub_secret_text(&d.message)
+                    );
+                }
+                (1, "WASM emission rejected.".to_owned())
+            })?;
     wasm::write_wasm_artifacts(&artifacts, &out_dir, &stem).map_err(|e| (3, e))?;
     Ok(())
 }

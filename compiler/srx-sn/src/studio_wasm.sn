@@ -31,6 +31,18 @@ pub const STUDIO_WASM_GZIP_BUDGET: U32 = 204800
 
 pub const STUDIO_REQUIRED_EXPORTS: U32 = 8
 
+pub const STUDIO_IN_PTR: U32 = 786432
+
+pub const STUDIO_OUT_PTR: U32 = 802816
+
+pub const STUDIO_OUT_CAP: U32 = 65536
+
+pub const STUDIO_STATUS_PTR: U32 = 868352
+
+pub const STUDIO_STATUS_CAP: U32 = 4096
+
+pub const STUDIO_LINEAR_MEM_MIN: U32 = 1048576
+
 @no_trap
 pub fn studio_is_disallowed_scalar(cp: U32) -> Bool ! {} {
     if cp <= 31 && cp != 9 && cp != 10 && cp != 13 {
@@ -103,4 +115,44 @@ pub fn studio_wasm_within_budget(gzip_bytes: U32) -> Bool ! {} {
 @no_trap
 pub fn studio_boot_exports_complete(export_count: U32) -> Bool ! {} {
     export_count == STUDIO_REQUIRED_EXPORTS
+}
+
+@no_trap
+pub fn studio_init() -> U32 ! {} {
+    1
+}
+
+@no_trap
+pub fn studio_in_ptr() -> U32 ! {} {
+    STUDIO_IN_PTR
+}
+
+@no_trap
+pub fn studio_in_cap() -> U32 ! {} {
+    STUDIO_MAX_INPUT_BYTES
+}
+
+@no_trap
+pub fn studio_compile(in_len: U32, out_mode: U32) -> U32 ! {} {
+    studio_validate_request(in_len, out_mode)
+}
+
+@no_trap
+pub fn studio_out_ptr() -> U32 ! {} {
+    STUDIO_OUT_PTR
+}
+
+@no_trap
+pub fn studio_out_len() -> U32 ! {} {
+    0
+}
+
+@no_trap
+pub fn studio_status_ptr() -> U32 ! {} {
+    STUDIO_STATUS_PTR
+}
+
+@no_trap
+pub fn studio_status_len() -> U32 ! {} {
+    0
 }

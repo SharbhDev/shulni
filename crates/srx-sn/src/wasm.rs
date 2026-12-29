@@ -256,6 +256,16 @@ pub fn emit_wasm_with_options(
     crate_name: &str,
     options: WasmOptions,
 ) -> Result<WasmArtifacts, Vec<Diagnostic>> {
+    emit_wasm_with_export_prefix(module, crate_name, options, None)
+}
+
+/// Emits `Backend Tier 2` artifacts with explicit options and an optional export-name prefix to strip.
+pub fn emit_wasm_with_export_prefix(
+    module: &ModuleIr,
+    crate_name: &str,
+    options: WasmOptions,
+    strip_export_prefix: Option<&str>,
+) -> Result<WasmArtifacts, Vec<Diagnostic>> {
     let mut errs = Vec::new();
     for ex in &module.externs {
         if let Some(tok) = scan_name_for_crypto_token(&ex.name) {
@@ -537,6 +547,7 @@ pub fn emit_wasm_with_options(
     }
 
     // Section 7: Export ("memory" + pub functions)
+    let mut export_name_map: BTreeMap<&str, &str> = BTreeMap::new();
     {
         let pub_fns: Vec<(&FnIr, u32)> = module
             .functions
@@ -545,13 +556,59 @@ pub fn emit_wasm_with_options(
             .filter(|(_, f)| f.is_pub)
             .map(|(i, f)| (f, u32::try_from(imports.len() + i).unwrap_or(0)))
             .collect();
+        let mut seen_exports: BTreeSet<&str> = BTreeSet::new();
+        let mut collision_errs: Vec<Diagnostic> = Vec::new();
+        let mut resolved_exports: Vec<(&str, u32)> = Vec::with_capacity(pub_fns.len());
+        for (f, fn_idx) in pub_fns {
+            let export_name = strip_export_prefix
+                .and_then(|p| f.name.strip_prefix(p))
+                .unwrap_or(f.name.as_str());
+            if export_name.is_empty() || export_name == "memory" {
+                collision_errs.push(Diagnostic {
+                    code: crate::dce::DIAG_DCE_EXPORT_COLLISION.to_owned(),
+                    file: module.module_path.clone(),
+                    span: f.span,
+                    fn_name: f.name.clone(),
+                    message: format!(
+                        "WASM export name for '{}' resolves to invalid/reserved name '{export_name}'.",
+                        f.name
+                    ),
+                    fix_kind: FixKind::ContractChange,
+                    delta: String::new(),
+                });
+                continue;
+            }
+            if !seen_exports.insert(export_name) {
+                collision_errs.push(Diagnostic {
+                    code: crate::dce::DIAG_DCE_EXPORT_COLLISION.to_owned(),
+                    file: module.module_path.clone(),
+                    span: f.span,
+                    fn_name: f.name.clone(),
+                    message: format!(
+                        "Duplicate WASM export name '{export_name}' after stripping prefix for '{}'.",
+                        f.name
+                    ),
+                    fix_kind: FixKind::ContractChange,
+                    delta: String::new(),
+                });
+                continue;
+            }
+            export_name_map.insert(f.name.as_str(), export_name);
+            resolved_exports.push((export_name, fn_idx));
+        }
+        if !collision_errs.is_empty() {
+            return Err(collision_errs);
+        }
         let mut sec = Vec::new();
-        write_uleb128(&mut sec, u64::try_from(1 + pub_fns.len()).unwrap_or(0));
+        write_uleb128(
+            &mut sec,
+            u64::try_from(1 + resolved_exports.len()).unwrap_or(0),
+        );
         write_str(&mut sec, "memory");
         sec.push(0x02); // memory export
         write_uleb128(&mut sec, 0);
-        for (f, fn_idx) in pub_fns {
-            write_str(&mut sec, &f.name);
+        for (export_name, fn_idx) in resolved_exports {
+            write_str(&mut sec, export_name);
             sec.push(0x00); // func export
             write_uleb128(&mut sec, u64::from(fn_idx));
         }
@@ -631,7 +688,7 @@ pub fn emit_wasm_with_options(
         write_custom(&mut wasm, ".debug_line", &dwarf.debug_line);
     }
 
-    let wit_source = render_wit(module, crate_name, needs_ct_eq);
+    let wit_source = render_wit(module, crate_name, needs_ct_eq, strip_export_prefix);
     let mut map = String::new();
     let _ = writeln!(map, "schema_version: 1");
     let _ = writeln!(map, "target: \"wasm32-wasi-0.3\"");
@@ -659,9 +716,14 @@ pub fn emit_wasm_with_options(
     for (pos, (name, fn_idx, line, col, body_hash)) in map_entries.into_iter().enumerate() {
         let (code_offset, code_len) = code_spans.get(pos).copied().unwrap_or((0, 0));
         let esc_name = crate::inspect::json_escape(&name);
+        let export_name = export_name_map
+            .get(name.as_str())
+            .copied()
+            .unwrap_or(name.as_str());
+        let esc_export = crate::inspect::json_escape(export_name);
         let esc_body_hash = crate::inspect::json_escape(&body_hash);
         let _ = writeln!(map, "  - fn_path: \"{esc_name}\"");
-        let _ = writeln!(map, "    wasm_export: \"{esc_name}\"");
+        let _ = writeln!(map, "    wasm_export: \"{esc_export}\"");
         let _ = writeln!(map, "    wasm_func_index: {fn_idx}");
         let _ = writeln!(map, "    wasm_code_offset: {code_offset}");
         let _ = writeln!(map, "    wasm_code_len: {code_len}");
@@ -760,7 +822,12 @@ fn wit_ty(ty: &IrTy) -> String {
     }
 }
 
-fn render_wit(module: &ModuleIr, crate_name: &str, needs_ct_eq: bool) -> String {
+fn render_wit(
+    module: &ModuleIr,
+    crate_name: &str,
+    needs_ct_eq: bool,
+    strip_export_prefix: Option<&str>,
+) -> String {
     let pkg = kebab_case(crate_name);
     let mut out = String::new();
     let _ = writeln!(out, "// Generated by srx-sn Backend Tier 2 (WASI 0.3).");
@@ -804,10 +871,13 @@ fn render_wit(module: &ModuleIr, crate_name: &str, needs_ct_eq: bool) -> String 
         } else {
             format!(" -> {}", wit_ty(&f.ret_ty))
         };
+        let export_name = strip_export_prefix
+            .and_then(|p| f.name.strip_prefix(p))
+            .unwrap_or(f.name.as_str());
         let _ = writeln!(
             out,
             "  export {}: func({params}){ret};",
-            kebab_case(&f.name)
+            kebab_case(export_name)
         );
     }
     let _ = writeln!(out, "}}");
@@ -4383,6 +4453,54 @@ mod tests {
         let entries = crate::dwarf::parse_wasm_source_map_yaml(&art.source_map_yaml)?;
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].file, weird_path);
+        Ok(())
+    }
+
+    #[test]
+    fn wasm_strip_export_prefix_rewrites_exports_and_rejects_collisions() -> Result<(), String> {
+        let src = "\
+pub fn studio_wasm__studio_init() -> U32 ! {} { 1 }
+pub fn studio_wasm__studio_in_cap() -> U32 ! {} { 16384 }
+";
+        let m = crate::check_source("strip_ok.sn", src).map_err(|e| format!("{e:?}"))?;
+        let art = emit_wasm_with_export_prefix(
+            &m,
+            "strip_ok",
+            WasmOptions::default(),
+            Some("studio_wasm__"),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(
+            art.wit_source
+                .contains("export studio-init: func() -> u32;")
+        );
+        assert!(!art.wit_source.contains("studio-wasm--"));
+        assert!(art.source_map_yaml.contains("wasm_export: \"studio_init\""));
+        assert!(
+            art.source_map_yaml
+                .contains("fn_path: \"studio_wasm__studio_init\"")
+        );
+
+        let dup_src = "\
+pub fn foo__bar() -> U32 ! {} { 1 }
+pub fn bar() -> U32 ! {} { 2 }
+";
+        let dup_m = crate::check_source("dup.sn", dup_src).map_err(|e| format!("{e:?}"))?;
+        let dup_err =
+            emit_wasm_with_export_prefix(&dup_m, "dup", WasmOptions::default(), Some("foo__"));
+        assert!(matches!(
+            dup_err,
+            Err(ref errs) if errs.iter().any(|d| d.code == crate::dce::DIAG_DCE_EXPORT_COLLISION)
+        ));
+
+        let mem_src = "pub fn foo__memory() -> U32 ! {} { 1 }\n";
+        let mem_m = crate::check_source("mem.sn", mem_src).map_err(|e| format!("{e:?}"))?;
+        let mem_err =
+            emit_wasm_with_export_prefix(&mem_m, "mem", WasmOptions::default(), Some("foo__"));
+        assert!(matches!(
+            mem_err,
+            Err(ref errs) if errs.iter().any(|d| d.code == crate::dce::DIAG_DCE_EXPORT_COLLISION)
+        ));
         Ok(())
     }
 }

@@ -181,6 +181,14 @@ uint32_t sn_studio_wasm__studio_validate_request(uint32_t sn_v_in_len, uint32_t 
 srx_studio_wasm__StudioRequestVerdict_t sn_studio_wasm__studio_classify_outcome(uint32_t sn_v_in_len, uint32_t sn_v_out_mode, uint8_t sn_v_has_disallowed, uint8_t sn_v_has_diag, uint8_t sn_v_has_manual_fix);
 uint8_t sn_studio_wasm__studio_wasm_within_budget(uint32_t sn_v_gzip_bytes);
 uint8_t sn_studio_wasm__studio_boot_exports_complete(uint32_t sn_v_export_count);
+uint32_t sn_studio_wasm__studio_init(void);
+uint32_t sn_studio_wasm__studio_in_ptr(void);
+uint32_t sn_studio_wasm__studio_in_cap(void);
+uint32_t sn_studio_wasm__studio_compile(uint32_t sn_v_in_len, uint32_t sn_v_out_mode);
+uint32_t sn_studio_wasm__studio_out_ptr(void);
+uint32_t sn_studio_wasm__studio_out_len(void);
+uint32_t sn_studio_wasm__studio_status_ptr(void);
+uint32_t sn_studio_wasm__studio_status_len(void);
 uint32_t sn_srx_sn_compiler_abi_version(void);
 uint32_t sn_srx_sn_compiler_self_check(void);
 

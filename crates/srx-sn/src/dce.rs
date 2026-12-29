@@ -12,11 +12,41 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 /// Diagnostic code emitted when an explicit `--export-roots` entry is missing from `ModuleIr`.
 pub const DIAG_DCE_UNKNOWN_ROOT: &str = "SN_DCE_UNKNOWN_ROOT";
 
+/// Diagnostic code emitted when `--strip-export-prefix` produces an empty, reserved, or duplicate WASM export name.
+pub const DIAG_DCE_EXPORT_COLLISION: &str = "SN_DCE_EXPORT_COLLISION";
+
 /// Maximum number of explicit export root function names accepted by DCE.
 pub const MAX_EXPORT_ROOTS: usize = 4_096;
 
 /// Maximum UTF-8 byte length of a single export root function name.
 pub const MAX_EXPORT_ROOT_NAME_BYTES: usize = 256;
+
+/// Maximum UTF-8 byte length of a `--strip-export-prefix` value.
+pub const MAX_EXPORT_PREFIX_BYTES: usize = 128;
+
+/// Validates a `--strip-export-prefix` value (non-empty ASCII identifier/underscore prefix).
+pub fn parse_strip_export_prefix(raw: &str) -> Result<String, String> {
+    if raw.is_empty() {
+        return Err("--strip-export-prefix requires a non-empty prefix.".to_owned());
+    }
+    if raw.len() > MAX_EXPORT_PREFIX_BYTES {
+        return Err(format!(
+            "--strip-export-prefix exceeds maximum length ({MAX_EXPORT_PREFIX_BYTES} bytes)."
+        ));
+    }
+    if raw.chars().any(|c| {
+        c.is_control()
+            || crate::backend_common::is_bidi_or_invisible(c)
+            || c.is_whitespace()
+            || !(c.is_ascii_alphanumeric() || c == '_')
+    }) {
+        return Err(
+            "--strip-export-prefix must contain only ASCII alphanumeric or '_' characters."
+                .to_owned(),
+        );
+    }
+    Ok(raw.to_owned())
+}
 
 fn sanitize_root_for_diag(raw: &str) -> String {
     let cleaned = crate::backend_common::sanitize_trap_field(raw);
@@ -768,5 +798,20 @@ pub fn drop_fn() -> U32 ! {} {
         assert!(!kept_fns.contains("drop_fn"));
         assert!(pruned.externs.iter().any(|e| e.name == "host_ext"));
         assert!(pruned.structs.iter().any(|s| s.name == "ExtArg"));
+    }
+
+    #[test]
+    fn parse_strip_export_prefix_accepts_ident_and_rejects_bad_inputs() {
+        assert_eq!(
+            parse_strip_export_prefix("studio_wasm__"),
+            Ok("studio_wasm__".to_owned())
+        );
+        let oversized = "a".repeat(MAX_EXPORT_PREFIX_BYTES + 1);
+        for bad in ["", "a b", "foo-bar", "foo/bar", "bad\u{202E}", &oversized] {
+            assert!(
+                parse_strip_export_prefix(bad).is_err(),
+                "expected error for {bad:?}"
+            );
+        }
     }
 }

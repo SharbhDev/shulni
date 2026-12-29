@@ -37,6 +37,8 @@ pub use stage0_entry::stage0_resolve_backend
 pub use stage0_entry::stage0_status_code
 pub use stage0_entry::stage0_validate_c_std
 pub use stage0_entry::stage0_validate_input_bytes
+pub use studio_wasm::STUDIO_IN_PTR
+pub use studio_wasm::STUDIO_LINEAR_MEM_MIN
 pub use studio_wasm::STUDIO_MAX_INPUT_BYTES
 pub use studio_wasm::STUDIO_MAX_MODE
 pub use studio_wasm::STUDIO_MODE_ABI_H
@@ -45,17 +47,29 @@ pub use studio_wasm::STUDIO_MODE_C11
 pub use studio_wasm::STUDIO_MODE_CAS_YAML
 pub use studio_wasm::STUDIO_MODE_FIX_PLAN_JSON
 pub use studio_wasm::STUDIO_MODE_SUMMARY_JSONL
+pub use studio_wasm::STUDIO_OUT_CAP
+pub use studio_wasm::STUDIO_OUT_PTR
 pub use studio_wasm::STUDIO_RC_BAD_INPUT
 pub use studio_wasm::STUDIO_RC_DIAGNOSTIC
 pub use studio_wasm::STUDIO_RC_OK
 pub use studio_wasm::STUDIO_REQUIRED_EXPORTS
+pub use studio_wasm::STUDIO_STATUS_CAP
+pub use studio_wasm::STUDIO_STATUS_PTR
 pub use studio_wasm::STUDIO_WASM_GZIP_BUDGET
 pub use studio_wasm::StudioRequestVerdict
 pub use studio_wasm::studio_boot_exports_complete
 pub use studio_wasm::studio_classify_outcome
+pub use studio_wasm::studio_compile
+pub use studio_wasm::studio_in_cap
+pub use studio_wasm::studio_in_ptr
+pub use studio_wasm::studio_init
 pub use studio_wasm::studio_is_disallowed_scalar
 pub use studio_wasm::studio_mode_emits_artifact
 pub use studio_wasm::studio_mode_is_valid
+pub use studio_wasm::studio_out_len
+pub use studio_wasm::studio_out_ptr
+pub use studio_wasm::studio_status_len
+pub use studio_wasm::studio_status_ptr
 pub use studio_wasm::studio_validate_request
 pub use studio_wasm::studio_wasm_within_budget
 
@@ -197,6 +211,21 @@ pub fn srx_sn_compiler_self_check() -> U32 ! {} {
     }
     if !studio_boot_exports_complete(8) || studio_boot_exports_complete(7) {
         return 39
+    }
+    if studio_init() != 1 {
+        return 40
+    }
+    if studio_in_cap() != STUDIO_MAX_INPUT_BYTES || studio_in_ptr() != STUDIO_IN_PTR {
+        return 41
+    }
+    if STUDIO_IN_PTR + STUDIO_MAX_INPUT_BYTES > STUDIO_OUT_PTR {
+        return 42
+    }
+    if STUDIO_OUT_PTR + STUDIO_OUT_CAP > STUDIO_STATUS_PTR || STUDIO_STATUS_PTR + STUDIO_STATUS_CAP > STUDIO_LINEAR_MEM_MIN {
+        return 43
+    }
+    if studio_compile(16384, 5) != 1 || studio_compile(16385, 0) != 0 || studio_compile(1, 6) != 0 || studio_out_len() != 0 || studio_status_len() != 0 {
+        return 44
     }
     0
 }

@@ -18,7 +18,7 @@ imports = []
 [[module]]
 name = "srx_sn_compiler"
 path = "src/main.sn"
-sha256 = "e54730ff6e03195ba5586ebcf9ae20830349376377ebfa787491f693c7c64c24"
+sha256 = "fdd1b34ee75fd33124cbc7c337bd0b2002637b0b984e280313e85350097619d2"
 imports = ["guide", "sn_base::math", "stage0_entry", "studio_wasm"]
 
 [[module]]
@@ -30,5 +30,5 @@ imports = []
 [[module]]
 name = "studio_wasm"
 path = "src/studio_wasm.sn"
-sha256 = "9010382cd1f1fc2f8ccb3b1cf0a4430fdec0cbefdcc20b2bfa1394f94e22fbde"
+sha256 = "17a8f546c0e71de24acffbac726f6eee216c19c20da959fc8124653a1d98a8e1"
 imports = []

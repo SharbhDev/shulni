@@ -1034,6 +1034,91 @@ int main(void) {\n\
 }
 
 #[test]
+fn compiler_srx_sn_studio_wasm_emits_eight_flat_exports_within_budget() -> Result<(), String> {
+    let root = repo_root()?;
+    let bin = srx_sn_bin(&root)?;
+    let manifest_path = root.join("compiler/srx-sn/sn.toml");
+    let manifest_str = manifest_path.to_string_lossy().into_owned();
+    let dir = temp_dir("compiler-srx-sn-studio-wasm")?;
+    let out_str = dir.to_string_lossy();
+
+    run_srx_sn(
+        &bin,
+        &[
+            "pkg-emit-wasm",
+            "--profile",
+            "host",
+            "--locked",
+            "--export-roots",
+            "studio_wasm__studio_init,studio_wasm__studio_in_ptr,studio_wasm__studio_in_cap,studio_wasm__studio_compile,studio_wasm__studio_out_ptr,studio_wasm__studio_out_len,studio_wasm__studio_status_ptr,studio_wasm__studio_status_len",
+            "--strip-export-prefix",
+            "studio_wasm__",
+            "--out-dir",
+            &out_str,
+            &manifest_str,
+        ],
+    )?;
+
+    let wasm_path = dir.join("srx_sn_compiler.wasm");
+    let wasm_bytes = fs::read(&wasm_path).map_err(|e| e.to_string())?;
+    assert!(wasm_bytes.starts_with(b"\0asm\x01\0\0\0"));
+    assert!(
+        !wasm_bytes.is_empty() && wasm_bytes.len() <= 204_800,
+        "studio_wasm exceeded 204800 B budget: {} B",
+        wasm_bytes.len()
+    );
+
+    let wit = fs::read_to_string(dir.join("srx_sn_compiler.wit")).map_err(|e| e.to_string())?;
+    assert!(wit.contains("export studio-init: func() -> u32;"), "{wit}");
+    assert!(!wit.contains("studio-wasm--"), "{wit}");
+
+    let map =
+        fs::read_to_string(dir.join("srx_sn_compiler.wasm.map.yaml")).map_err(|e| e.to_string())?;
+    assert!(map.contains("wasm_export: \"studio_init\""), "{map}");
+
+    if check_node_available() {
+        let escaped = wasm_path
+            .display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let js = format!(
+            "const fs=require('fs');const b=fs.readFileSync(\"{escaped}\");\
+if(!WebAssembly.validate(b))process.exit(2);\
+WebAssembly.instantiate(b,{{}}).then(({{instance}})=>{{\
+const ex=instance.exports;\
+const keys=Object.keys(ex).sort().join(',');\
+const want='memory,studio_compile,studio_in_cap,studio_in_ptr,studio_init,studio_out_len,studio_out_ptr,studio_status_len,studio_status_ptr';\
+if(keys!==want)process.exit(3);\
+if(ex.studio_init()!==1)process.exit(4);\
+if(ex.studio_in_cap()!==16384)process.exit(5);\
+if(ex.studio_in_ptr()!==786432)process.exit(6);\
+if(ex.studio_compile(16384,5)!==1)process.exit(7);\
+if(ex.studio_compile(16385,0)!==0)process.exit(8);\
+if(ex.studio_compile(1,6)!==0)process.exit(9);\
+if(ex.studio_out_ptr()!==802816)process.exit(10);\
+if(ex.studio_out_len()!==0)process.exit(11);\
+if(ex.studio_status_ptr()!==868352)process.exit(12);\
+if(ex.studio_status_len()!==0)process.exit(13);\
+}}).catch(()=>process.exit(14));"
+        );
+        let out = Command::new("node")
+            .args(["-e", &js])
+            .output()
+            .map_err(|e| format!("spawn node: {e}"))?;
+        assert!(
+            out.status.success(),
+            "node studio_wasm check failed ({:?}): {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
 fn srx_sn_backend_env_validation_and_deprecation_warning() -> Result<(), String> {
     let root = repo_root()?;
     let bin = srx_sn_bin(&root)?;

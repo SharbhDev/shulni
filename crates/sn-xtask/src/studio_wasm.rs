@@ -15,14 +15,16 @@ const WASM_SECTION_EXPORT: u8 = 7;
 const WASM_KIND_FUNC: u8 = 0x00;
 const WASM_KIND_MEMORY: u8 = 0x02;
 
-const STUDIO_WASM_EXPORT_ROOTS: &[&str] = &[
-    "studio_wasm__studio_is_disallowed_scalar",
-    "studio_wasm__studio_mode_is_valid",
-    "studio_wasm__studio_mode_emits_artifact",
-    "studio_wasm__studio_validate_request",
-    "studio_wasm__studio_classify_outcome",
-    "studio_wasm__studio_wasm_within_budget",
-    "studio_wasm__studio_boot_exports_complete",
+const STUDIO_WASM_EXPORT_PREFIX: &str = "studio_wasm__";
+const STUDIO_WASM_FLAT_EXPORTS: &[&str] = &[
+    "studio_init",
+    "studio_in_ptr",
+    "studio_in_cap",
+    "studio_compile",
+    "studio_out_ptr",
+    "studio_out_len",
+    "studio_status_ptr",
+    "studio_status_len",
 ];
 
 fn read_uleb128_u32(bytes: &[u8], pos: &mut usize) -> Result<u32, String> {
@@ -134,6 +136,8 @@ pub fn run_studio_wasm(
         repo_root.join(out_dir)
     };
     crate::compiler::reject_symlink_ancestors(&out_abs)?;
+    let island_wasm = out_abs.join("sn_island.wasm");
+    crate::compiler::reject_symlink_output_target(&island_wasm)?;
     fs::create_dir_all(&out_abs)
         .map_err(|e| format!("Failed creating '{}': {e}", out_abs.display()))?;
 
@@ -151,7 +155,11 @@ pub fn run_studio_wasm(
     crate::compiler::reject_symlink_output_target(&wasm_path)?;
 
     let srx_sn = crate::verify::resolve_srx_sn_for_probe(repo_root)?;
-    let roots_csv = STUDIO_WASM_EXPORT_ROOTS.join(",");
+    let roots_csv = STUDIO_WASM_FLAT_EXPORTS
+        .iter()
+        .map(|name| format!("{STUDIO_WASM_EXPORT_PREFIX}{name}"))
+        .collect::<Vec<_>>()
+        .join(",");
     crate::compiler::run_checked_cmd(
         Command::new(&srx_sn)
             .args([
@@ -161,6 +169,8 @@ pub fn run_studio_wasm(
                 "--locked",
                 "--export-roots",
                 &roots_csv,
+                "--strip-export-prefix",
+                STUDIO_WASM_EXPORT_PREFIX,
                 "--out-dir",
             ])
             .arg(&out_abs)
@@ -189,7 +199,7 @@ pub fn run_studio_wasm(
     if !has_memory {
         return Err("studio_wasm is missing required 'memory' export.".to_owned());
     }
-    let expected: BTreeSet<&str> = STUDIO_WASM_EXPORT_ROOTS.iter().copied().collect();
+    let expected: BTreeSet<&str> = STUDIO_WASM_FLAT_EXPORTS.iter().copied().collect();
     let mut actual: BTreeSet<&str> = BTreeSet::new();
     for (name, kind) in &exports {
         if name == "memory" && *kind == WASM_KIND_MEMORY {
@@ -208,6 +218,7 @@ pub fn run_studio_wasm(
         ));
     }
 
+    crate::bench::write_atomic_nofollow(&island_wasm, &bytes)?;
     let sha256 = crate::sha256::sha256_hex(&bytes);
     println!("studio_wasm_bytes={}", bytes.len());
     println!("budget_bytes={budget_bytes}");
