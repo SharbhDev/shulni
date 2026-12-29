@@ -2,7 +2,7 @@
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
-* **Status:** Proposed
+* **Status:** Implemented
 * **Date:** `2026-12-29`
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [FTLC Lessons Brief](./rfc-ftlc-lessons.md) | [C23 Backend Design](./c23-backend.md) | [Oracle Retirement Design](./rfc-oracle-retirement.md) | [ADR-0006](../adr/0006-airgap-proximity.md) | [ADR-0009](../adr/0009-oracle-retirement.md) | [ADR-0010 (Superseded)](../adr/0010-c23-backend.md) | [ADR-0011](../adr/0011-c23-cpp23-polyglot-backend.md) | [Architecture](./shulni.md) | [Language Spec](../specs/sn.md) | [Feature Freeze](../features/freeze.md) | [Principles](../principles/README.md) | [Gates Ledger](../.srx/gates.yaml) | [DEFERRED.md](../DEFERRED.md)
@@ -158,7 +158,7 @@ Both `v1` kinds emit standalone `.sn` syntax compatible with unchanged `LLGUIDAN
 
 | Kind | Release | Limits and Emitted `.sn` Contract |
 | :--- | :--- | :--- |
-| `raw_bytes` | `v1` | Requires `1 <= byte_len <= max_rodata_bytes` (rejects `0`-byte files with `ASSET_INVALID_SPEC`). Emits `pub const <NAME>_LEN: U32 = <N>`, `pub const <NAME>_BYTES: [U8; <N>] = [ ... ]` (`16` bytes/line, `0xXX`), and `@no_trap pub fn <name>_byte(idx: U32) -> U8 requires idx < <NAME>_LEN else 0 ! { ... }`. |
+| `raw_bytes` | `v1` | Requires `1 <= byte_len <= max_rodata_bytes` (rejects `0`-byte files with `ASSET_INVALID_SPEC`). Emits `pub const <NAME>_LEN: U32 = <N>`, `pub const <NAME>_BYTES: [U8; <N>] = [ ... ]` (`16` bytes/line, `0xXX`), and `@no_trap pub fn <name>_byte(idx: U32) -> U8 ! {} requires idx < <NAME>_LEN else 0 { ... }`. |
 | `csv` | `v1` | RFC-4180 UTF-8 subset (no BOM, optional trailing newline) with inline header row. Bounds: `1 <= cols <= 32`, `1 <= data_rows <= 4,096` (excluding row 1), field `<= 256 B`, raw file `<= 1,048,576 B`, aligned `.rodata <= max_rodata_bytes`. Supports LF/CRLF, `"..."` quoting, `""` escapes. Unquoted `,` is the delimiter; unquoted `"`, CR, or LF inside fields fail. |
 
 `raw_bytes` and `csv` accessors use `requires ... else ...` guards because `NoTrapCtx` seeds bounds from `requires` clauses rather than `if` branches. An optional `Option<T>` accessor (`SN-FF-021`) avoids silent sentinel aliasing at the cost of a tag word; `v1` uses explicit `requires ... else` defaults while callers can still index `pub const` arrays directly.
@@ -167,7 +167,7 @@ Both `v1` kinds emit standalone `.sn` syntax compatible with unchanged `LLGUIDAN
 
 * Each `<col_name>` is unique, matches `[a-z][a-z0-9_]*`, length `<= 20`, rejects prefixes `sn_`, `srx_`, `_`, rejects crypto tokens, and rejects all `109` `ISO_C_KEYWORDS`.
 * Allowed `<Type>` values: `U32` (decimal, no whitespace/`+`/`0x`/`_`), `I64` (decimal including `-9223372036854775808`, no `+`/`0x`/`_`), `Bool` (lowercase `true` or `false`), and `[U8; K]` (`1 <= K <= 64`, UTF-8 bytes right-padded with `0`, emitted as `[0xXX, ...]`). Unquoted empty fields fail; `""` is empty string only for `[U8; K]`.
-* Emits `pub struct <PascalName>Row`, `pub const <NAME>_ROW_COUNT: U32 = <R>`, `pub const <NAME>_ROWS: [<PascalName>Row; <R>] = [ ... ]`, and `@no_trap pub fn <name>_row(idx: U32) -> <PascalName>Row requires idx < <NAME>_ROW_COUNT else <NAME>_ROWS[0] ! { ... }`.
+* Emits `pub struct <PascalName>Row`, `pub const <NAME>_ROW_COUNT: U32 = <R>`, `pub const <NAME>_ROWS: [<PascalName>Row; <R>] = [ ... ]`, and `@no_trap pub fn <name>_row(idx: U32) -> <PascalName>Row ! {} requires idx < <NAME>_ROW_COUNT else <NAME>_ROWS[0] { ... }`.
 * `<PascalName>` converts snake_case `name` to PascalCase (`boot_lut` -> `BootLut`).
 * Aligned `.rodata` size computes natural C11 field alignment (`Bool`/`U8` = `1`, `U32` = `4`, `I64` = `8`) plus trailing struct padding multiplied by `data_rows`.
 
@@ -298,8 +298,8 @@ Implementation starts only after `G8` (`SN-DEF-008`) and `SN-DEF-007` close. All
 
 ### Phase 3: Lowerers, Emitter, CLI, and Integration Tests
 
-* **`crates/sn-asset-gen/src/raw_bytes.rs` (Create):** Enforce `1 <= len <= max_rodata_bytes`. Emit `<NAME>_LEN`, `<NAME>_BYTES` (`16` bytes/line, `0xXX`), and `@no_trap pub fn <name>_byte(idx: U32) -> U8 requires idx < <NAME>_LEN else 0 ! { ... }`.
-* **`crates/sn-asset-gen/src/csv.rs` (Create):** Parse RFC-4180 UTF-8 subset (no BOM, strict decimal `U32`/`I64`, lowercase `Bool`, `[U8; K]` hex arrays, unique `<col_name>`, `data_rows` `1..=4,096`). Compute aligned C11 struct bytes. Emit `<PascalName>Row`, `<NAME>_ROW_COUNT`, `<NAME>_ROWS`, and `@no_trap pub fn <name>_row(idx: U32) -> <PascalName>Row requires idx < <NAME>_ROW_COUNT else <NAME>_ROWS[0] ! { ... }`.
+* **`crates/sn-asset-gen/src/raw_bytes.rs` (Create):** Enforce `1 <= len <= max_rodata_bytes`. Emit `<NAME>_LEN`, `<NAME>_BYTES` (`16` bytes/line, `0xXX`), and `@no_trap pub fn <name>_byte(idx: U32) -> U8 ! {} requires idx < <NAME>_LEN else 0 { ... }`.
+* **`crates/sn-asset-gen/src/csv.rs` (Create):** Parse RFC-4180 UTF-8 subset (no BOM, strict decimal `U32`/`I64`, lowercase `Bool`, `[U8; K]` hex arrays, unique `<col_name>`, `data_rows` `1..=4,096`). Compute aligned C11 struct bytes. Emit `<PascalName>Row`, `<NAME>_ROW_COUNT`, `<NAME>_ROWS`, and `@no_trap pub fn <name>_row(idx: U32) -> <PascalName>Row ! {} requires idx < <NAME>_ROW_COUNT else <NAME>_ROWS[0] { ... }`.
 * **`crates/sn-asset-gen/src/emit.rs` (Create):** Lower all assets in memory first. Prepend canonical header, run case-insensitive bidi-stripped `@crypto_leaf` check, enforce `max_total_rodata_bytes`, create `src/gen/` after ancestor checks, write atomically, or flag stale/missing/orphan `.sn` files under `--check`.
 * **`crates/sn-asset-gen/src/lib.rs` and `src/main.rs` (Create):** Parse `<manifest-path> [--check]` with UTF-8, control/bidi, duplicate-flag, and stderr-redaction guards. Return exit codes `0`/`1`/`2`/`3`.
 * **`crates/sn-asset-gen/tests/asset_gen.rs` (Create):** Cover CUJ 1–4. Locate `srx-sn` via `SRX_SN_BIN` (built by CI/developer) and `node` for `wasm32` `G10` parity. Skip toolchain-specific checks cleanly with a diagnostic when absent locally.

@@ -1,0 +1,183 @@
+//! Orchestrates in-memory lowering, atomic writes, and `--check` drift/orphan detection.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+use crate::csv::{MAX_CSV_FILE_BYTES, lower_csv};
+use crate::diagnostics::Diagnostic;
+use crate::manifest::{AssetKind, MAX_MANIFEST_BYTES, parse_manifest};
+use crate::raw_bytes::lower_raw_bytes;
+use crate::security::{
+    ensure_safe_dir_all, open_regular_confined, sanitize_stderr_text, scan_k_inv_12,
+    scan_no_crypto_leaf, sha256_lower_hex, write_regular_atomic,
+};
+
+struct GeneratedFile {
+    rel_out: String,
+    bytes: Vec<u8>,
+}
+
+fn collect_sn_files_under_gen(
+    base_dir: &Path,
+    rel_dir: &str,
+    out: &mut Vec<String>,
+) -> Result<(), Diagnostic> {
+    let dir = base_dir.join(rel_dir);
+    let meta = match fs::symlink_metadata(&dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(Diagnostic::path_unsafe(
+                rel_dir,
+                format!("Failed inspecting output directory: {e}"),
+            ));
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(Diagnostic::path_unsafe(
+            rel_dir,
+            "src/gen must be a regular non-symlink directory.",
+        ));
+    }
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(&dir)
+        .map_err(|e| Diagnostic::path_unsafe(rel_dir, format!("Failed reading directory: {e}")))?
+    {
+        let entry = entry.map_err(|e| {
+            Diagnostic::path_unsafe(rel_dir, format!("Failed iterating directory: {e}"))
+        })?;
+        entries.push(entry);
+    }
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let rel_child = format!("{rel_dir}/{name_str}");
+        let ftype = entry.file_type().map_err(|e| {
+            Diagnostic::path_unsafe(&rel_child, format!("Failed reading entry type: {e}"))
+        })?;
+        if ftype.is_symlink() {
+            return Err(Diagnostic::path_unsafe(
+                &rel_child,
+                "Refusing symlink inside src/gen/.",
+            ));
+        }
+        if ftype.is_dir() {
+            collect_sn_files_under_gen(base_dir, &rel_child, out)?;
+        } else if ftype.is_file() && name_str.ends_with(".sn") {
+            out.push(rel_child);
+        }
+    }
+    Ok(())
+}
+
+/// Generates or drift-checks all assets declared in `manifest_path`.
+pub fn run_manifest(manifest_path: &Path, check_only: bool) -> Result<(), Vec<Diagnostic>> {
+    let manifest_label = sanitize_stderr_text(&manifest_path.display().to_string());
+    let manifest_bytes =
+        open_regular_confined(manifest_path, MAX_MANIFEST_BYTES).map_err(|d| vec![d])?;
+    scan_k_inv_12(&manifest_bytes, &manifest_label).map_err(|d| vec![d])?;
+    let manifest_str = std::str::from_utf8(&manifest_bytes).map_err(|_| {
+        vec![Diagnostic::invalid_spec(
+            &manifest_label,
+            "sn.assets.toml must be valid UTF-8.",
+        )]
+    })?;
+    let manifest = parse_manifest(manifest_str, &manifest_label).map_err(|d| vec![d])?;
+    let base_dir = manifest_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+
+    let mut generated = Vec::with_capacity(manifest.assets.len());
+    let mut total_rodata = 0usize;
+    let mut expected_outs = BTreeSet::new();
+
+    for spec in &manifest.assets {
+        let src_path = base_dir.join(&spec.src);
+        let read_cap = match spec.kind {
+            AssetKind::RawBytes => spec.max_rodata_bytes,
+            AssetKind::Csv => MAX_CSV_FILE_BYTES,
+        };
+        let raw = open_regular_confined(&src_path, read_cap).map_err(|d| vec![d])?;
+        scan_k_inv_12(&raw, &spec.src).map_err(|d| vec![d])?;
+        let src_sha = sha256_lower_hex(&raw);
+        let (body, rodata_bytes) = match spec.kind {
+            AssetKind::RawBytes => lower_raw_bytes(spec, &raw).map_err(|d| vec![d])?,
+            AssetKind::Csv => lower_csv(spec, &raw).map_err(|d| vec![d])?,
+        };
+        total_rodata = total_rodata.saturating_add(rodata_bytes);
+        let full = format!(
+            "// sn-asset-gen v1 | name={} | kind={} | src={} | src_sha256={} | rodata_bytes={}\n\n{body}",
+            spec.name,
+            spec.kind.as_str(),
+            spec.src,
+            src_sha,
+            rodata_bytes
+        );
+        scan_no_crypto_leaf(&full, &spec.out).map_err(|d| vec![d])?;
+        expected_outs.insert(spec.out.clone());
+        generated.push(GeneratedFile {
+            rel_out: spec.out.clone(),
+            bytes: full.into_bytes(),
+        });
+    }
+
+    if total_rodata > manifest.max_total_rodata_bytes {
+        return Err(vec![Diagnostic::rodata_cap(
+            &manifest_label,
+            format!(
+                "Cumulative rodata ({total_rodata} B) exceeds max_total_rodata_bytes ({} B).",
+                manifest.max_total_rodata_bytes
+            ),
+        )]);
+    }
+
+    if check_only {
+        let mut errs = Vec::new();
+        for item in &generated {
+            let out_path = base_dir.join(&item.rel_out);
+            match open_regular_confined(&out_path, item.bytes.len().saturating_add(1_048_576)) {
+                Ok(on_disk) if on_disk == item.bytes => {}
+                Ok(_) => errs.push(Diagnostic::stale_output(
+                    &item.rel_out,
+                    "Generated output differs from current source.",
+                )),
+                Err(d) if d.message.contains("No such file") || d.message.contains("NotFound") => {
+                    errs.push(Diagnostic::stale_output(
+                        &item.rel_out,
+                        "Generated output is missing.",
+                    ));
+                }
+                Err(d) => errs.push(Diagnostic::stale_output(
+                    &item.rel_out,
+                    format!("Generated output cannot be verified: {}", d.message),
+                )),
+            }
+        }
+        let mut existing = Vec::new();
+        if let Err(d) = collect_sn_files_under_gen(base_dir, "src/gen", &mut existing) {
+            errs.push(d);
+        } else {
+            for rel in existing {
+                if !expected_outs.contains(&rel) {
+                    errs.push(Diagnostic::stale_output(
+                        rel,
+                        "Orphan .sn file in src/gen/ not declared in sn.assets.toml.",
+                    ));
+                }
+            }
+        }
+        return if errs.is_empty() { Ok(()) } else { Err(errs) };
+    }
+
+    for item in &generated {
+        if let Some(parent_rel) = item.rel_out.rsplit_once('/').map(|(p, _)| p) {
+            ensure_safe_dir_all(base_dir, parent_rel).map_err(|d| vec![d])?;
+        }
+        let out_path = base_dir.join(&item.rel_out);
+        write_regular_atomic(&out_path, &item.bytes, "asset").map_err(|d| vec![d])?;
+    }
+    Ok(())
+}

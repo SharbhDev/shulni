@@ -1160,4 +1160,83 @@ mod lib_hardening_tests {
             "[REDACTED:K-INV-12]"
         );
     }
+
+    fn extract_quoted_slice_items(src: &str, marker: &str, terminator: &str) -> Vec<String> {
+        let Some(start_idx) = src.find(marker) else {
+            panic!("missing marker {marker:?}");
+        };
+        let rest = &src[start_idx + marker.len()..];
+        let Some(end_idx) = rest.find(terminator) else {
+            panic!("missing terminator {terminator:?} after {marker:?}");
+        };
+        let body = &rest[..end_idx];
+        let mut items = Vec::new();
+        let mut chars = body.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '"' {
+                let mut val = String::new();
+                for c in chars.by_ref() {
+                    if c == '"' {
+                        break;
+                    }
+                    val.push(c);
+                }
+                items.push(val);
+            }
+        }
+        items
+    }
+
+    #[test]
+    fn sn_asset_gen_tables_match_c11_and_bridge_canon() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let c11 = fs::read_to_string(root.join("crates/srx-sn/src/c11.rs"))
+            .unwrap_or_else(|e| panic!("failed reading c11.rs: {e}"));
+        let tables = fs::read_to_string(root.join("crates/sn-asset-gen/src/tables.rs"))
+            .unwrap_or_else(|e| panic!("failed reading sn-asset-gen/src/tables.rs: {e}"));
+        let bridge = fs::read_to_string(root.join("crates/sn-bridge/src/schema.rs"))
+            .unwrap_or_else(|e| panic!("failed reading sn-bridge/src/schema.rs: {e}"));
+
+        let c11_kw =
+            extract_quoted_slice_items(&c11, "pub const ISO_C_KEYWORDS: &[&str] = &[", "];");
+        let ag_kw =
+            extract_quoted_slice_items(&tables, "pub const ISO_C_KEYWORDS: &[&str] = &[", "];");
+        assert_eq!(c11_kw.len(), 109, "expected 109 ISO C11/C23/C++23 keywords");
+        assert_eq!(
+            ag_kw, c11_kw,
+            "sn-asset-gen ISO_C_KEYWORDS drifted from crates/srx-sn/src/c11.rs"
+        );
+
+        let bridge_kw = extract_quoted_slice_items(
+            &bridge,
+            "fn is_reserved_codegen_ident(s: &str) -> bool {",
+            ")",
+        );
+        for kw in &c11_kw {
+            assert!(
+                bridge_kw.contains(kw),
+                "sn-bridge is_reserved_codegen_ident missing ISO_C_KEYWORD {kw:?}"
+            );
+        }
+
+        let c11_secrets = extract_quoted_slice_items(
+            &c11,
+            "const SECRET_DIAGNOSTIC_PREFIXES: &[&str] = &[",
+            "];",
+        );
+        let ag_secrets = extract_quoted_slice_items(
+            &tables,
+            "pub const SECRET_DIAGNOSTIC_PREFIXES: &[&str] = &[",
+            "];",
+        );
+        assert_eq!(
+            c11_secrets.len(),
+            21,
+            "expected 21 K-INV-12 secret prefixes"
+        );
+        assert_eq!(
+            ag_secrets, c11_secrets,
+            "sn-asset-gen SECRET_DIAGNOSTIC_PREFIXES drifted from crates/srx-sn/src/c11.rs"
+        );
+    }
 }

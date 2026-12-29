@@ -12,6 +12,7 @@ exclude = [
     "crates/sn-site",
     "crates/sn-xtask",
     "crates/sn-verify",
+    "crates/sn-asset-gen",
     "crates/sn-arcade",
     "crates/sn-arcade-sys",
     "crates/sn-flagship",

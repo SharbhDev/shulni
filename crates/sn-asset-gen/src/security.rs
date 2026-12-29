@@ -1,0 +1,802 @@
+//! Pure-`std` path confinement, safe file I/O, `K-INV-12` scrubbing, and FIPS 180-4 SHA-256.
+
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::diagnostics::Diagnostic;
+use crate::tables::SECRET_DIAGNOSTIC_PREFIXES;
+
+pub const MAX_REL_PATH_BYTES: usize = 256;
+pub const MAX_REL_PATH_DEPTH: usize = 16;
+
+#[cfg(unix)]
+pub(crate) const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64"
+        )
+    ))]
+    {
+        // Linux arch/{arm,arm64,powerpc}/include/uapi/asm/fcntl.h: O_NOFOLLOW = 0100000 (0x8000).
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64"
+        ))
+    ))]
+    {
+        // Linux include/uapi/asm-generic/fcntl.h: O_NOFOLLOW = 0400000 (0x20000).
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+#[cfg(unix)]
+pub(crate) const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        ))
+    ))]
+    {
+        0o4000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        )
+    ))]
+    {
+        0x0080
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+pub const fn is_bidi_or_invisible(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
+}
+
+pub fn has_control_or_invisible(s: &str) -> bool {
+    s.chars().any(|c| c.is_control() || is_bidi_or_invisible(c))
+}
+
+fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while let Some(&c) = chars.peek() {
+        if ('0'..='?').contains(&c) {
+            let _ = chars.next();
+        } else {
+            break;
+        }
+    }
+    while let Some(&c) = chars.peek() {
+        if ('!'..='/').contains(&c) {
+            let _ = chars.next();
+        } else {
+            break;
+        }
+    }
+    if let Some(&c) = chars.peek()
+        && ('@'..='~').contains(&c)
+    {
+        let _ = chars.next();
+    }
+}
+
+fn skip_string_control_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while let Some(c) = chars.next() {
+        if c == '\x07' || c == '\u{009C}' {
+            break;
+        }
+        if c == '\x1b' && chars.peek().copied() == Some('\\') {
+            let _ = chars.next();
+            break;
+        }
+    }
+}
+
+/// Strips ANSI/C1 escape sequences, `\r`, non-whitespace controls, and BiDi/invisible chars.
+pub fn strip_terminal_escapes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    skip_csi_sequence(&mut chars);
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    skip_string_control_sequence(&mut chars);
+                }
+                Some('(' | ')' | '*' | '+' | '#' | '%') => {
+                    let _ = chars.next();
+                    while let Some(&c) = chars.peek() {
+                        if ('!'..='/').contains(&c) {
+                            let _ = chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    let _ = chars.next();
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if ch == '\u{009B}' {
+            skip_csi_sequence(&mut chars);
+            continue;
+        }
+        if matches!(
+            ch,
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}'
+        ) {
+            skip_string_control_sequence(&mut chars);
+            continue;
+        }
+        if ch == '\r' || is_bidi_or_invisible(ch) {
+            continue;
+        }
+        if ch.is_control() && ch != '\n' && ch != '\t' {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+pub fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
+    if rel.is_empty() {
+        return Err("Relative path must not be empty.".to_owned());
+    }
+    if rel.len() > MAX_REL_PATH_BYTES {
+        return Err(format!(
+            "Relative path exceeds {MAX_REL_PATH_BYTES} byte limit."
+        ));
+    }
+    if rel.starts_with('/') || rel.contains('\\') || rel.contains(':') {
+        return Err(format!("Unsafe path rejected: '{rel}'."));
+    }
+    if has_control_or_invisible(rel) {
+        return Err("Control or invisible character rejected in path.".to_owned());
+    }
+    let mut depth = 0usize;
+    for seg in rel.split('/') {
+        depth += 1;
+        if depth > MAX_REL_PATH_DEPTH {
+            return Err(format!("Path exceeds max depth {MAX_REL_PATH_DEPTH}."));
+        }
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(format!("Traversal or empty segment rejected: '{rel}'."));
+        }
+        if seg.ends_with(' ') || seg.ends_with('.') {
+            return Err(format!("Trailing dot or space rejected: '{rel}'."));
+        }
+        if is_windows_reserved_device_name(seg) {
+            return Err(format!("Reserved Windows device name rejected: '{seg}'."));
+        }
+    }
+    Ok(())
+}
+
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+pub fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        for ancestor in parent.ancestors() {
+            if ancestor.as_os_str().is_empty()
+                || ancestor.parent().is_none()
+                || is_system_root_symlink(ancestor)
+            {
+                continue;
+            }
+            match fs::symlink_metadata(ancestor) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                        return Err(format!(
+                            "Refusing to traverse symlink or non-directory '{}'.",
+                            ancestor.display()
+                        ));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    return Err(format!(
+                        "Failed inspecting ancestor '{}': {err}",
+                        ancestor.display()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn open_regular_confined(path: &Path, max_bytes: usize) -> Result<Vec<u8>, Diagnostic> {
+    let label = sanitize_stderr_text(&path.display().to_string());
+    check_safe_ancestors_nofollow(path).map_err(|e| Diagnostic::path_unsafe(&label, e))?;
+    let pre = fs::symlink_metadata(path)
+        .map_err(|e| Diagnostic::path_unsafe(&label, format!("Failed inspecting file: {e}")))?;
+    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+        return Err(Diagnostic::path_unsafe(
+            &label,
+            "Refusing to read symlink or non-regular file.",
+        ));
+    }
+    #[cfg(windows)]
+    {
+        let _ = fs::canonicalize(path).map_err(|e| {
+            Diagnostic::path_unsafe(&label, format!("Failed canonicalizing path: {e}"))
+        })?;
+    }
+    if pre.len() > max_bytes as u64 {
+        return Err(Diagnostic::rodata_cap(
+            &label,
+            format!("File exceeds {max_bytes} byte limit ({} bytes).", pre.len()),
+        ));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| Diagnostic::path_unsafe(&label, format!("Failed opening file: {e}")))?;
+    let post = file
+        .metadata()
+        .map_err(|e| Diagnostic::path_unsafe(&label, format!("Failed stating descriptor: {e}")))?;
+    if !post.file_type().is_file() {
+        return Err(Diagnostic::path_unsafe(
+            &label,
+            "Opened descriptor is not a regular file.",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if pre.dev() != post.dev() || pre.ino() != post.ino() {
+            return Err(Diagnostic::path_unsafe(
+                &label,
+                "File changed identity while opening.",
+            ));
+        }
+    }
+    let cap = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::with_capacity((post.len() as usize).min(max_bytes));
+    file.take(cap)
+        .read_to_end(&mut buf)
+        .map_err(|e| Diagnostic::path_unsafe(&label, format!("Failed reading file: {e}")))?;
+    if buf.len() > max_bytes {
+        return Err(Diagnostic::rodata_cap(
+            &label,
+            format!("File exceeds {max_bytes} byte limit."),
+        ));
+    }
+    Ok(buf)
+}
+
+fn contains_bearer_prefix(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let needle = b"bearer";
+    if bytes.len() <= needle.len() {
+        return false;
+    }
+    for i in 0..(bytes.len() - needle.len()) {
+        if bytes[i..i + needle.len()].eq_ignore_ascii_case(needle)
+            && matches!(bytes[i + needle.len()], b' ' | b'\t')
+        {
+            let prev_is_word =
+                i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            if !prev_is_word {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn contains_secret_prefix(text: &str) -> Option<&'static str> {
+    for &prefix in SECRET_DIAGNOSTIC_PREFIXES {
+        if prefix == "Bearer " {
+            if contains_bearer_prefix(text) {
+                return Some(prefix);
+            }
+        } else if text.contains(prefix) {
+            return Some(prefix);
+        }
+    }
+    None
+}
+
+/// Scans raw ASCII bytes and escape/bidi-stripped text against `K-INV-12` secret prefixes.
+pub fn scan_k_inv_12(bytes: &[u8], path_label: &str) -> Result<(), Diagnostic> {
+    let lossy = String::from_utf8_lossy(bytes);
+    if contains_secret_prefix(&lossy).is_some() {
+        return Err(Diagnostic::secret_leak(
+            path_label,
+            "Forbidden K-INV-12 secret prefix detected ([REDACTED:K-INV-12]).",
+        ));
+    }
+    let cleaned = strip_terminal_escapes(&lossy);
+    if contains_secret_prefix(&cleaned).is_some() {
+        return Err(Diagnostic::secret_leak(
+            path_label,
+            "Forbidden K-INV-12 secret prefix detected ([REDACTED:K-INV-12]).",
+        ));
+    }
+    Ok(())
+}
+
+/// Defense-in-depth scan rejecting `@crypto_leaf` after stripping bidi/invisible chars and casing.
+pub fn scan_no_crypto_leaf(text: &str, path_label: &str) -> Result<(), Diagnostic> {
+    let cleaned = strip_terminal_escapes(text).to_ascii_lowercase();
+    if cleaned.contains("@crypto_leaf") {
+        return Err(Diagnostic::secret_leak(
+            path_label,
+            "Forbidden @crypto_leaf token rejected in generated output (SN-INV-01).",
+        ));
+    }
+    Ok(())
+}
+
+pub fn sanitize_stderr_text(raw: &str) -> String {
+    let cleaned = strip_terminal_escapes(raw);
+    let mut out = String::with_capacity(cleaned.len());
+    for ch in cleaned.chars() {
+        if ch == '\n' {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    if contains_secret_prefix(&out).is_some() {
+        "[REDACTED:K-INV-12]".to_owned()
+    } else {
+        out
+    }
+}
+
+pub fn ensure_safe_dir_all(root: &Path, rel_dir: &str) -> Result<(), Diagnostic> {
+    if rel_dir.is_empty() {
+        return Ok(());
+    }
+    validate_safe_rel_path(rel_dir).map_err(|e| Diagnostic::path_unsafe(rel_dir, e))?;
+    let mut cur = root.to_path_buf();
+    check_safe_ancestors_nofollow(&cur)
+        .map_err(|e| Diagnostic::path_unsafe(cur.display().to_string(), e))?;
+    for seg in rel_dir.split('/') {
+        cur.push(seg);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(Diagnostic::path_unsafe(
+                        cur.display().to_string(),
+                        "Output directory must be a regular non-symlink directory.",
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&cur).map_err(|err| {
+                    Diagnostic::path_unsafe(
+                        cur.display().to_string(),
+                        format!("Failed creating directory: {err}"),
+                    )
+                })?;
+            }
+            Err(e) => {
+                return Err(Diagnostic::path_unsafe(
+                    cur.display().to_string(),
+                    format!("Failed inspecting directory: {e}"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn write_regular_atomic(
+    path: &Path,
+    bytes: &[u8],
+    fallback_stem: &str,
+) -> Result<(), Diagnostic> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let label = sanitize_stderr_text(&path.display().to_string());
+    check_safe_ancestors_nofollow(path).map_err(|e| Diagnostic::path_unsafe(&label, e))?;
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(Diagnostic::path_unsafe(
+            &label,
+            "Target path must be a regular non-symlink file.",
+        ));
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(fallback_stem);
+    let pid = std::process::id();
+    let mut opened = None;
+    for _ in 0..64u32 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{name}.{pid}.{seq}.tmp"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+        }
+        match opts.open(&tmp) {
+            Ok(file) => {
+                opened = Some((tmp, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(Diagnostic::path_unsafe(
+                    &label,
+                    format!("Failed creating temp file: {e}"),
+                ));
+            }
+        }
+    }
+    let Some((tmp, mut file)) = opened else {
+        return Err(Diagnostic::path_unsafe(
+            &label,
+            "Failed allocating unique temp file.",
+        ));
+    };
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(Diagnostic::path_unsafe(
+            &label,
+            format!("Failed writing temp file: {e}"),
+        ));
+    }
+    drop(file);
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(Diagnostic::path_unsafe(
+            &label,
+            format!("Failed renaming temp file into place: {e}"),
+        ));
+    }
+    Ok(())
+}
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+const SHA256_H0: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
+fn sha256_compress(state: &mut [u32; 8], block: &[u8; 64]) {
+    let mut w = [0u32; 64];
+    for (i, slot) in w.iter_mut().take(16).enumerate() {
+        let j = i * 4;
+        *slot = u32::from_be_bytes([block[j], block[j + 1], block[j + 2], block[j + 3]]);
+    }
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[i - 7])
+            .wrapping_add(s1);
+    }
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+    for i in 0..64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let temp1 = h
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(SHA256_K[i])
+            .wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let temp2 = s0.wrapping_add(maj);
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(temp1);
+        d = c;
+        c = b;
+        b = a;
+        a = temp1.wrapping_add(temp2);
+    }
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+    state[4] = state[4].wrapping_add(e);
+    state[5] = state[5].wrapping_add(f);
+    state[6] = state[6].wrapping_add(g);
+    state[7] = state[7].wrapping_add(h);
+}
+
+/// Pure-`std` FIPS 180-4 SHA-256 returning 64 lowercase hex characters.
+pub fn sha256_lower_hex(input: &[u8]) -> String {
+    let mut state = SHA256_H0;
+    let mut block = [0u8; 64];
+    let mut idx = 0usize;
+    for &byte in input {
+        block[idx] = byte;
+        idx += 1;
+        if idx == 64 {
+            sha256_compress(&mut state, &block);
+            idx = 0;
+        }
+    }
+    let bit_len = (input.len() as u64).wrapping_mul(8);
+    block[idx] = 0x80;
+    idx += 1;
+    if idx > 56 {
+        for slot in &mut block[idx..64] {
+            *slot = 0;
+        }
+        sha256_compress(&mut state, &block);
+        idx = 0;
+    }
+    for slot in &mut block[idx..56] {
+        *slot = 0;
+    }
+    block[56..64].copy_from_slice(&bit_len.to_be_bytes());
+    sha256_compress(&mut state, &block);
+
+    let mut out = String::with_capacity(64);
+    for word in state {
+        for b in word.to_be_bytes() {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0F) as usize] as char);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagnostics::DiagCode;
+
+    #[test]
+    fn sha256_matches_fips_180_4_vectors() {
+        assert_eq!(
+            sha256_lower_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_lower_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn rel_path_validation_blocks_traversal_reserved_and_controls() {
+        assert!(validate_safe_rel_path("assets/boot_lut.bin").is_ok());
+        assert!(validate_safe_rel_path("src/gen/routes.sn").is_ok());
+        for bad in [
+            "",
+            "/etc/passwd",
+            "assets/../secret.bin",
+            "assets\\boot.bin",
+            "C:boot.bin",
+            "assets/CON",
+            "assets/nul.txt",
+            "assets/COM1.bin",
+            "assets/bad.",
+            "assets/bad ",
+            "assets/a\u{202E}b.bin",
+            "assets/a\x00b.bin",
+        ] {
+            assert!(
+                validate_safe_rel_path(bad).is_err(),
+                "expected err for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn k_inv_12_catches_raw_and_escape_split_secrets() {
+        assert!(scan_k_inv_12(b"ordinary bearer_token value", "ok.csv").is_ok());
+        let raw = scan_k_inv_12(b"SRX-PQC-SK1:deadbeef", "bad.bin");
+        assert_eq!(raw.err().map(|d| d.code), Some(DiagCode::AssetSecretLeak));
+
+        let split = scan_k_inv_12("gh\u{200B}p_\x1b[31msecret99".as_bytes(), "split.csv");
+        assert_eq!(split.err().map(|d| d.code), Some(DiagCode::AssetSecretLeak));
+
+        let bearer = scan_k_inv_12(b"Authorization: Bearer topsecret123", "hdr.csv");
+        assert_eq!(
+            bearer.err().map(|d| d.code),
+            Some(DiagCode::AssetSecretLeak)
+        );
+
+        let bearer_tab = scan_k_inv_12(b"Authorization: Bearer\ttab_tok", "hdr.csv");
+        assert_eq!(
+            bearer_tab.err().map(|d| d.code),
+            Some(DiagCode::AssetSecretLeak)
+        );
+
+        let red = sanitize_stderr_text("oops SRX-SECRET:hunter2");
+        assert!(!red.contains("hunter2"));
+        assert!(red.contains("[REDACTED:K-INV-12]"));
+    }
+
+    #[test]
+    fn crypto_leaf_scan_blocks_bidi_and_mixed_case() {
+        assert!(scan_no_crypto_leaf("pub const X: U32 = 1", "a.sn").is_ok());
+        assert!(scan_no_crypto_leaf("@CrYp\u{200B}To_LeAf", "b.sn").is_err());
+    }
+
+    #[test]
+    fn open_confined_and_atomic_write_reject_symlinks() -> Result<(), String> {
+        let base = std::env::temp_dir().join(format!("sn-asset-gen-sec-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+        let target = base.join("ok.bin");
+        write_regular_atomic(&target, b"hello", "ok").map_err(|e| e.to_string())?;
+        let read = open_regular_confined(&target, 16).map_err(|e| e.to_string())?;
+        assert_eq!(read, b"hello");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = base.join("link.bin");
+            symlink(&target, &link).map_err(|e| e.to_string())?;
+            let err = open_regular_confined(&link, 16);
+            assert_eq!(err.err().map(|d| d.code), Some(DiagCode::AssetPathUnsafe));
+            assert!(write_regular_atomic(&link, b"x", "link").is_err());
+        }
+        let _ = fs::remove_dir_all(&base);
+        Ok(())
+    }
+}
