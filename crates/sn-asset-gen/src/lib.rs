@@ -14,6 +14,9 @@ use std::path::PathBuf;
 use diagnostics::{EXIT_CLI, EXIT_ERROR, EXIT_OK};
 use security::{has_control_or_invisible, sanitize_stderr_text};
 
+const MAX_CLI_ARGS: usize = 32;
+const MAX_CLI_ARG_BYTES: usize = 4_096;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliArgs {
     pub help: bool,
@@ -22,6 +25,9 @@ pub struct CliArgs {
 }
 
 pub fn parse_args(raw_args: &[OsString]) -> Result<CliArgs, String> {
+    if raw_args.len() > MAX_CLI_ARGS {
+        return Err("Too many CLI arguments.".to_owned());
+    }
     let mut help = false;
     let mut check_only = false;
     let mut manifest_path: Option<PathBuf> = None;
@@ -30,6 +36,9 @@ pub fn parse_args(raw_args: &[OsString]) -> Result<CliArgs, String> {
         let arg = raw
             .to_str()
             .ok_or_else(|| "CLI argument must be valid UTF-8.".to_owned())?;
+        if arg.len() > MAX_CLI_ARG_BYTES {
+            return Err("CLI argument exceeds maximum byte length.".to_owned());
+        }
         if has_control_or_invisible(arg) {
             return Err(
                 "CLI argument contains forbidden control or invisible characters.".to_owned(),
@@ -49,6 +58,9 @@ pub fn parse_args(raw_args: &[OsString]) -> Result<CliArgs, String> {
                 return Err(format!("Unknown flag '{}'.", sanitize_stderr_text(other)));
             }
             path => {
+                if path.trim().is_empty() {
+                    return Err("Manifest path must not be empty.".to_owned());
+                }
                 if manifest_path.is_some() {
                     return Err("Expected exactly one <manifest-path> argument.".to_owned());
                 }
@@ -97,5 +109,32 @@ pub fn run_cli(raw_args: &[OsString]) -> u8 {
             }
             code
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_CLI_ARG_BYTES, MAX_CLI_ARGS, parse_args};
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    #[test]
+    fn parse_args_enforces_bounds_and_rejects_empty_manifest_path() -> Result<(), String> {
+        let too_many: Vec<OsString> = (0..=MAX_CLI_ARGS)
+            .map(|i| OsString::from(format!("a{i}")))
+            .collect();
+        assert!(parse_args(&too_many).is_err());
+
+        let oversized = vec![OsString::from("x".repeat(MAX_CLI_ARG_BYTES + 1))];
+        assert!(parse_args(&oversized).is_err());
+
+        assert!(parse_args(&[OsString::from("")]).is_err());
+        assert!(parse_args(&[OsString::from("   ")]).is_err());
+
+        let ok = parse_args(&[OsString::from("sn.assets.toml"), OsString::from("--check")])?;
+        assert!(!ok.help);
+        assert!(ok.check_only);
+        assert_eq!(ok.manifest_path, Some(PathBuf::from("sn.assets.toml")));
+        Ok(())
     }
 }

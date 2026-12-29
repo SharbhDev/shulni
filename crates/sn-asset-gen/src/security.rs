@@ -170,9 +170,12 @@ fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     }
 }
 
-fn skip_string_control_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+fn skip_string_control_sequence(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    allow_bel: bool,
+) {
     while let Some(c) = chars.next() {
-        if c == '\x07' || c == '\u{009C}' {
+        if (allow_bel && c == '\x07') || c == '\u{009C}' {
             break;
         }
         if c == '\x1b' && chars.peek().copied() == Some('\\') {
@@ -193,9 +196,13 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
                     let _ = chars.next();
                     skip_csi_sequence(&mut chars);
                 }
-                Some(']' | 'P' | 'X' | '^' | '_') => {
+                Some(']') => {
                     let _ = chars.next();
-                    skip_string_control_sequence(&mut chars);
+                    skip_string_control_sequence(&mut chars, true);
+                }
+                Some('P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    skip_string_control_sequence(&mut chars, false);
                 }
                 Some('(' | ')' | '*' | '+' | '#' | '%') => {
                     let _ = chars.next();
@@ -206,12 +213,14 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
                             break;
                         }
                     }
+                    if chars.peek().is_some_and(|c| ('0'..='~').contains(c)) {
+                        let _ = chars.next();
+                    }
+                }
+                Some('0'..='~') => {
                     let _ = chars.next();
                 }
-                Some(_) => {
-                    let _ = chars.next();
-                }
-                None => {}
+                _ => {}
             }
             continue;
         }
@@ -219,11 +228,12 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
             skip_csi_sequence(&mut chars);
             continue;
         }
-        if matches!(
-            ch,
-            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}'
-        ) {
-            skip_string_control_sequence(&mut chars);
+        if ch == '\u{009D}' {
+            skip_string_control_sequence(&mut chars, true);
+            continue;
+        }
+        if matches!(ch, '\u{0090}' | '\u{0098}' | '\u{009E}' | '\u{009F}') {
+            skip_string_control_sequence(&mut chars, false);
             continue;
         }
         if ch == '\r' || is_bidi_or_invisible(ch) {
@@ -311,6 +321,10 @@ fn is_system_root_symlink(path: &Path) -> bool {
         let _ = path;
         false
     }
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
 }
 
 pub fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
@@ -475,6 +489,9 @@ pub fn scan_no_crypto_leaf(text: &str, path_label: &str) -> Result<(), Diagnosti
 }
 
 pub fn sanitize_stderr_text(raw: &str) -> String {
+    if contains_secret_prefix(raw).is_some() {
+        return "[REDACTED:K-INV-12]".to_owned();
+    }
     let cleaned = strip_terminal_escapes(raw);
     let mut out = String::with_capacity(cleaned.len());
     for ch in cleaned.chars() {
@@ -499,6 +516,17 @@ pub fn ensure_safe_dir_all(root: &Path, rel_dir: &str) -> Result<(), Diagnostic>
     let mut cur = root.to_path_buf();
     check_safe_ancestors_nofollow(&cur)
         .map_err(|e| Diagnostic::path_unsafe(cur.display().to_string(), e))?;
+    let root_ok = if is_system_root_symlink(&cur) {
+        fs::metadata(&cur).is_ok_and(|m| m.file_type().is_dir())
+    } else {
+        is_real_dir(&cur)
+    };
+    if !root_ok {
+        return Err(Diagnostic::path_unsafe(
+            cur.display().to_string(),
+            "Output root directory must be a regular non-symlink directory.",
+        ));
+    }
     for seg in rel_dir.split('/') {
         cur.push(seg);
         match fs::symlink_metadata(&cur) {
@@ -511,12 +539,22 @@ pub fn ensure_safe_dir_all(root: &Path, rel_dir: &str) -> Result<(), Diagnostic>
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&cur).map_err(|err| {
-                    Diagnostic::path_unsafe(
+                match fs::create_dir(&cur) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(err) => {
+                        return Err(Diagnostic::path_unsafe(
+                            cur.display().to_string(),
+                            format!("Failed creating directory: {err}"),
+                        ));
+                    }
+                }
+                if !is_real_dir(&cur) {
+                    return Err(Diagnostic::path_unsafe(
                         cur.display().to_string(),
-                        format!("Failed creating directory: {err}"),
-                    )
-                })?;
+                        "Output directory must be a regular non-symlink directory.",
+                    ));
+                }
             }
             Err(e) => {
                 return Err(Diagnostic::path_unsafe(
@@ -537,18 +575,38 @@ pub fn write_regular_atomic(
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let label = sanitize_stderr_text(&path.display().to_string());
     check_safe_ancestors_nofollow(path).map_err(|e| Diagnostic::path_unsafe(&label, e))?;
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
-    {
-        return Err(Diagnostic::path_unsafe(
-            &label,
-            "Target path must be a regular non-symlink file.",
-        ));
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(Diagnostic::path_unsafe(
+                    &label,
+                    "Target path must be a regular non-symlink file.",
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(Diagnostic::path_unsafe(
+                &label,
+                format!("Failed inspecting target path: {e}"),
+            ));
+        }
     }
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    let parent_ok = if is_system_root_symlink(parent) {
+        fs::metadata(parent).is_ok_and(|m| m.file_type().is_dir())
+    } else {
+        is_real_dir(parent)
+    };
+    if !parent_ok {
+        return Err(Diagnostic::path_unsafe(
+            &label,
+            "Parent directory must be a regular non-symlink directory.",
+        ));
+    }
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -563,7 +621,8 @@ pub fn write_regular_atomic(
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt as _;
-            opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+            opts.mode(0o600)
+                .custom_flags(unix_o_nofollow() | unix_o_nonblock());
         }
         match opts.open(&tmp) {
             Ok(file) => {
@@ -585,7 +644,20 @@ pub fn write_regular_atomic(
             "Failed allocating unique temp file.",
         ));
     };
+    let fmeta = file.metadata().map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        Diagnostic::path_unsafe(&label, format!("Failed stating temp file: {e}"))
+    })?;
+    if !fmeta.file_type().is_file() {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(Diagnostic::path_unsafe(
+            &label,
+            "Temp file is not a regular file.",
+        ));
+    }
     if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
         let _ = fs::remove_file(&tmp);
         return Err(Diagnostic::path_unsafe(
             &label,
@@ -593,6 +665,15 @@ pub fn write_regular_atomic(
         ));
     }
     drop(file);
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(Diagnostic::path_unsafe(
+            &label,
+            "Target path must be a regular non-symlink file.",
+        ));
+    }
     if let Err(e) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(Diagnostic::path_unsafe(
@@ -795,6 +876,51 @@ mod tests {
             let err = open_regular_confined(&link, 16);
             assert_eq!(err.err().map(|d| d.code), Some(DiagCode::AssetPathUnsafe));
             assert!(write_regular_atomic(&link, b"x", "link").is_err());
+        }
+        let _ = fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn sanitize_stderr_text_blocks_csi_esc_nf_and_bare_esc_prefix_clipping() {
+        for (raw, leaked) in [
+            ("\u{009B}SRX-PQC-SK1:csi_secret", "csi_secret"),
+            ("\x1b[AKIA1234567890ABCDEF", "1234567890ABCDEF"),
+            ("\x1bSRX-PQC-SK1:esc_secret", "esc_secret"),
+            ("\x1b[31\nsk_live_csi_nl", "sk_live_csi_nl"),
+            ("SRX-PQC-\x1b(BSK1:nf_secret", "nf_secret"),
+            ("\x1b\nsk_live_bare_esc", "sk_live_bare_esc"),
+        ] {
+            let clean = sanitize_stderr_text(raw);
+            assert_eq!(clean, "[REDACTED:K-INV-12]", "raw={raw:?}");
+            assert!(!clean.contains(leaked));
+        }
+        assert_eq!(strip_terminal_escapes("a\x1b\nb\x1b(\nc"), "a\nb\nc");
+    }
+
+    #[test]
+    fn ensure_safe_dir_all_rejects_symlink_root_and_write_atomic_enforces_0o600()
+    -> Result<(), String> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "sn-asset-gen-root-hard-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let real = base.join("real");
+        fs::create_dir_all(&real).map_err(|e| e.to_string())?;
+        let out = real.join("out.bin");
+        write_regular_atomic(&out, b"data", "out").map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let meta = fs::symlink_metadata(&out).map_err(|e| e.to_string())?;
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+            let link_root = base.join("link_root");
+            symlink(&real, &link_root).map_err(|e| e.to_string())?;
+            assert!(ensure_safe_dir_all(&link_root, "src/gen").is_err());
+            assert!(write_regular_atomic(&link_root.join("x.bin"), b"bad", "x").is_err());
         }
         let _ = fs::remove_dir_all(&base);
         Ok(())

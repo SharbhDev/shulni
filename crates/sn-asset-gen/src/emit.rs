@@ -9,9 +9,13 @@ use crate::diagnostics::Diagnostic;
 use crate::manifest::{AssetKind, MAX_MANIFEST_BYTES, parse_manifest};
 use crate::raw_bytes::lower_raw_bytes;
 use crate::security::{
-    ensure_safe_dir_all, open_regular_confined, sanitize_stderr_text, scan_k_inv_12,
-    scan_no_crypto_leaf, sha256_lower_hex, write_regular_atomic,
+    check_safe_ancestors_nofollow, ensure_safe_dir_all, open_regular_confined,
+    sanitize_stderr_text, scan_k_inv_12, scan_no_crypto_leaf, sha256_lower_hex,
+    write_regular_atomic,
 };
+
+const MAX_GEN_WALK_DEPTH: usize = 16;
+const MAX_GEN_WALK_ENTRIES: usize = 4_096;
 
 struct GeneratedFile {
     rel_out: String,
@@ -23,6 +27,25 @@ fn collect_sn_files_under_gen(
     rel_dir: &str,
     out: &mut Vec<String>,
 ) -> Result<(), Diagnostic> {
+    let top_dir = base_dir.join(rel_dir);
+    check_safe_ancestors_nofollow(&top_dir).map_err(|e| Diagnostic::path_unsafe(rel_dir, e))?;
+    let mut seen = 0usize;
+    collect_sn_files_under_gen_bounded(base_dir, rel_dir, 0, &mut seen, out)
+}
+
+fn collect_sn_files_under_gen_bounded(
+    base_dir: &Path,
+    rel_dir: &str,
+    depth: usize,
+    seen: &mut usize,
+    out: &mut Vec<String>,
+) -> Result<(), Diagnostic> {
+    if depth > MAX_GEN_WALK_DEPTH {
+        return Err(Diagnostic::path_unsafe(
+            rel_dir,
+            format!("src/gen directory nesting exceeds {MAX_GEN_WALK_DEPTH} levels."),
+        ));
+    }
     let dir = base_dir.join(rel_dir);
     let meta = match fs::symlink_metadata(&dir) {
         Ok(m) => m,
@@ -44,6 +67,13 @@ fn collect_sn_files_under_gen(
     for entry in fs::read_dir(&dir)
         .map_err(|e| Diagnostic::path_unsafe(rel_dir, format!("Failed reading directory: {e}")))?
     {
+        *seen = seen.saturating_add(1);
+        if *seen > MAX_GEN_WALK_ENTRIES {
+            return Err(Diagnostic::path_unsafe(
+                rel_dir,
+                format!("src/gen entry count exceeds {MAX_GEN_WALK_ENTRIES} limit."),
+            ));
+        }
         let entry = entry.map_err(|e| {
             Diagnostic::path_unsafe(rel_dir, format!("Failed iterating directory: {e}"))
         })?;
@@ -64,7 +94,7 @@ fn collect_sn_files_under_gen(
             ));
         }
         if ftype.is_dir() {
-            collect_sn_files_under_gen(base_dir, &rel_child, out)?;
+            collect_sn_files_under_gen_bounded(base_dir, &rel_child, depth + 1, seen, out)?;
         } else if ftype.is_file() && name_str.ends_with(".sn") {
             out.push(rel_child);
         }
@@ -180,4 +210,49 @@ pub fn run_manifest(manifest_path: &Path, check_only: bool) -> Result<(), Vec<Di
         write_regular_atomic(&out_path, &item.bytes, "asset").map_err(|d| vec![d])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collect_sn_files_under_gen;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn collect_sn_files_under_gen_rejects_symlink_src_ancestor_and_depth_limit()
+    -> Result<(), String> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "sn-asset-gen-walk-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside_gen = base.join("outside/gen");
+            fs::create_dir_all(&outside_gen).map_err(|e| e.to_string())?;
+            fs::write(outside_gen.join("orphan.sn"), "pub const X: U32 = 1\n")
+                .map_err(|e| e.to_string())?;
+            let sym_root = base.join("sym_pkg");
+            fs::create_dir_all(&sym_root).map_err(|e| e.to_string())?;
+            symlink(base.join("outside"), sym_root.join("src")).map_err(|e| e.to_string())?;
+            let mut out = Vec::new();
+            assert!(collect_sn_files_under_gen(&sym_root, "src/gen", &mut out).is_err());
+        }
+
+        let mut deep = base.join("deep/src/gen");
+        for i in 0..18u32 {
+            deep = deep.join(format!("d{i}"));
+        }
+        fs::create_dir_all(&deep).map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        assert!(collect_sn_files_under_gen(&base.join("deep"), "src/gen", &mut out).is_err());
+
+        let _ = fs::remove_dir_all(&base);
+        Ok(())
+    }
 }
