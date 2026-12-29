@@ -1625,4 +1625,29 @@ mod tests {
         assert!(parse_args(&strs(&["emit-seed", "--unknown"])).is_err());
         assert!(parse_args(&strs(&["emit-seed", "--help", "extra"])).is_err());
     }
+
+    #[test]
+    fn ci_workflow_wires_ddc_studio_wasm_oracle_soak_and_zero_cargo_bootstrap() -> Result<(), String>
+    {
+        let ci_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/ci.yml");
+        let content = std::fs::read_to_string(&ci_path)
+            .map_err(|e| format!("read {}: {e}", ci_path.display()))?;
+        for expected in [
+            "cargo xtask gates check-oracle-soak",
+            "cargo xtask compiler ddc --cc-a gcc --cc-b clang --c-std c11 --require-distinct",
+            "cargo xtask compiler studio-wasm",
+            "zero-cargo-bootstrap:",
+            "PATH=\"/usr/bin:/bin\"",
+            "stage0_host_compiler_pkg_c_sha256",
+            "stage0_host_lpce_c_sha256",
+            "sn_srx_sn_compiler_self_check",
+        ] {
+            assert!(
+                content.contains(expected),
+                "missing '{expected}' in .github/workflows/ci.yml"
+            );
+        }
+        Ok(())
+    }
 }

@@ -143,6 +143,24 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo xtask compiler ddc --cc-a gcc --cc-b clang --c-std c11 --require-distinct --out target/ddc --receipt target/ddc-receipt-Linux.txt
 
+      - name: Upload Linux Stage 0 single-file seed (ADR-0009)
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: stage0-seed-Linux
+          path: target/ddc/single_file_seed/stage0_min.c
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload Linux DDC receipt (ADR-0009)
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ddc-receipt-Linux
+          path: target/ddc-receipt-Linux.txt
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Verify DCE-pruned studio_wasm WASM artifact (ADR-0009)
         if: runner.os == 'Linux'
         run: cargo xtask compiler studio-wasm --out target/studio-wasm
@@ -246,6 +264,105 @@ jobs:
 
       - name: Verify cross-OS Stage 2a==2b==2c SHA-256 parity
         run: cargo xtask gates check-bootstrap-receipts target/bootstrap-receipts
+
+  zero-cargo-bootstrap:
+    name: Offline zero-Cargo C11 bootstrap (ADR-0009)
+    needs: [check]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download Linux Stage 0 single-file seed
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: stage0-seed-Linux
+          path: target/stage0-seed
+
+      - name: Download Linux DDC receipt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ddc-receipt-Linux
+          path: target/stage0-seed
+
+      - name: Bootstrap compiler/srx-sn and 4-module wave4/selfhost with zero Cargo (gcc + clang)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="/usr/bin:/bin"
+          if command -v cargo >/dev/null 2>&1 || command -v rustc >/dev/null 2>&1; then
+            echo "ERROR: cargo/rustc must not be available in zero-cargo-bootstrap." >&2
+            exit 1
+          fi
+          RECEIPT="target/stage0-seed/ddc-receipt-Linux.txt"
+          receipt_val() {
+            grep -E "^${1}=" "${RECEIPT}" | head -n 1 | cut -d= -f2-
+          }
+          SEED="target/stage0-seed/stage0_min.c"
+          if [[ -f "bootstrap/stage0/stage0_min.c" ]]; then
+            SEED="bootstrap/stage0/stage0_min.c"
+          else
+            WANT_SEED="$(receipt_val stage0_min_seed_sha256)"
+            GOT_SEED="$(sha256sum "${SEED}" | awk '{print $1}')"
+            if [[ "${GOT_SEED}" != "${WANT_SEED}" ]]; then
+              echo "ERROR: stage0_min.c sha256 mismatch: got=${GOT_SEED} want=${WANT_SEED}" >&2
+              exit 1
+            fi
+          fi
+
+          OUT="target/zero-cargo"
+          mkdir -p "${OUT}"
+          CFLAGS=(-std=c11 -Wall -Wextra -pedantic-errors -Werror -ffp-contract=off -O1)
+          gcc "${CFLAGS[@]}" "${SEED}" -o "${OUT}/stage1_min_gcc"
+          clang "${CFLAGS[@]}" "${SEED}" -o "${OUT}/stage1_min_clang"
+          "${OUT}/stage1_min_gcc" --version
+          "${OUT}/stage1_min_clang" --version
+
+          "${OUT}/stage1_min_gcc" emit-c11 stdlib/sn-base/src/math.sn -o "${OUT}/math_gcc.c"
+          "${OUT}/stage1_min_clang" emit-c11 stdlib/sn-base/src/math.sn -o "${OUT}/math_clang.c"
+          WANT_MATH="$(receipt_val stage2_core_math_c_sha256)"
+          GOT_MATH_GCC="$(sha256sum "${OUT}/math_gcc.c" | awk '{print $1}')"
+          GOT_MATH_CLANG="$(sha256sum "${OUT}/math_clang.c" | awk '{print $1}')"
+          [[ "${GOT_MATH_GCC}" == "${GOT_MATH_CLANG}" && "${GOT_MATH_GCC}" == "${WANT_MATH}" ]]
+
+          {
+            printf 'mod math {\n'; cat stdlib/sn-base/src/math.sn; printf '\n}\n\n'
+            printf 'mod guide {\n'; cat compiler/srx-sn/src/guide.sn; printf '\n}\n\n'
+            printf 'mod stage0_entry {\n'; cat compiler/srx-sn/src/stage0_entry.sn; printf '\n}\n\n'
+            printf 'mod studio_wasm {\n'; cat compiler/srx-sn/src/studio_wasm.sn; printf '\n}\n\n'
+            cat compiler/srx-sn/src/main.sn; printf '\n'
+          } > "${OUT}/compiler_pkg.sn"
+          "${OUT}/stage1_min_gcc" emit-c11 "${OUT}/compiler_pkg.sn" -o "${OUT}/compiler_pkg_gcc.c"
+          "${OUT}/stage1_min_clang" emit-c11 "${OUT}/compiler_pkg.sn" -o "${OUT}/compiler_pkg_clang.c"
+          WANT_PKG="$(receipt_val stage0_host_compiler_pkg_c_sha256)"
+          GOT_PKG_GCC="$(sha256sum "${OUT}/compiler_pkg_gcc.c" | awk '{print $1}')"
+          GOT_PKG_CLANG="$(sha256sum "${OUT}/compiler_pkg_clang.c" | awk '{print $1}')"
+          [[ "${GOT_PKG_GCC}" == "${GOT_PKG_CLANG}" && "${GOT_PKG_GCC}" == "${WANT_PKG}" ]]
+
+          cat <<'EOF' > "${OUT}/pkg_harness.c"
+          #include <stdint.h>
+          uint32_t sn_srx_sn_compiler_self_check(void);
+          int main(void) {
+              return sn_srx_sn_compiler_self_check() == 0u ? 0 : 1;
+          }
+          EOF
+          gcc -std=c11 -Wall -Wextra -pedantic-errors -Werror -ffp-contract=off \
+            "${OUT}/compiler_pkg_gcc.c" "${OUT}/pkg_harness.c" -o "${OUT}/compiler_pkg_exec"
+          "${OUT}/compiler_pkg_exec"
+
+          {
+            printf 'mod lex {\n'; cat wave4/selfhost/src/lex.sn; printf '\n}\n'
+            printf 'mod parse {\n'; cat wave4/selfhost/src/parse.sn; printf '\n}\n'
+            printf 'mod check {\n'; cat wave4/selfhost/src/check.sn; printf '\n}\n'
+            printf 'mod emit {\n'; cat wave4/selfhost/src/emit.sn; printf '\n}\n'
+          } > "${OUT}/lpce_modules.sn"
+          "${OUT}/stage1_min_gcc" emit-c11 "${OUT}/lpce_modules.sn" -o "${OUT}/lpce_gcc.c"
+          "${OUT}/stage1_min_clang" emit-c11 "${OUT}/lpce_modules.sn" -o "${OUT}/lpce_clang.c"
+          WANT_LPCE="$(receipt_val stage0_host_lpce_c_sha256)"
+          GOT_LPCE_GCC="$(sha256sum "${OUT}/lpce_gcc.c" | awk '{print $1}')"
+          GOT_LPCE_CLANG="$(sha256sum "${OUT}/lpce_clang.c" | awk '{print $1}')"
+          [[ "${GOT_LPCE_GCC}" == "${GOT_LPCE_CLANG}" && "${GOT_LPCE_GCC}" == "${WANT_LPCE}" ]]
+          echo "OK: zero-cargo-bootstrap verified (seed=${GOT_SEED:-committed}, pkg=${GOT_PKG_GCC}, lpce=${GOT_LPCE_GCC})."
 
   site-check:
     runs-on: ubuntu-latest
