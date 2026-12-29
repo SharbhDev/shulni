@@ -29,10 +29,15 @@ pub const fn is_disallowed_invisible(ch: char) -> bool {
         ch,
         '\u{00AD}'
             | '\u{034F}'
+            | '\u{0600}'..='\u{0605}'
             | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
             | '\u{115F}'..='\u{1160}'
             | '\u{17B4}'..='\u{17B5}'
-            | '\u{180E}'
+            | '\u{180B}'..='\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
@@ -41,6 +46,8 @@ pub const fn is_disallowed_invisible(ch: char) -> bool {
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
             | '\u{E0000}'..='\u{E007F}'
             | '\u{E0100}'..='\u{E01EF}'
     )
@@ -152,7 +159,7 @@ fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     while chars.peek().is_some_and(|c| ('0'..='?').contains(c)) {
         let _ = chars.next();
     }
-    while chars.peek().is_some_and(|c| (' '..='/').contains(c)) {
+    while chars.peek().is_some_and(|c| ('!'..='/').contains(c)) {
         let _ = chars.next();
     }
     if chars.peek().is_some_and(|c| ('@'..='~').contains(c)) {
@@ -160,6 +167,17 @@ fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     }
 }
 
+fn skip_st_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, allow_bel: bool) {
+    while let Some(next) = chars.next() {
+        if (allow_bel && next == '\x07') || next == '\u{009C}' {
+            break;
+        }
+        if next == '\x1b' && chars.peek().copied() == Some('\\') {
+            let _ = chars.next();
+            break;
+        }
+    }
+}
 /// Strips 7-bit ANSI and 8-bit C1 terminal escape sequences, `\r`, non-whitespace controls,
 /// and BiDi/invisible formatting characters while preserving `\n` and `\t`.
 pub fn strip_terminal_escapes(raw: &str) -> String {
@@ -172,44 +190,41 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
                     let _ = chars.next();
                     skip_csi_sequence(&mut chars);
                 }
-                Some(']' | 'P' | 'X' | '^' | '_') => {
+                Some(']') => {
                     let _ = chars.next();
-                    while let Some(next) = chars.next() {
-                        if next == '\x07' || next == '\u{009C}' {
-                            break;
-                        }
-                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                    skip_st_sequence(&mut chars, true);
+                }
+                Some('P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    skip_st_sequence(&mut chars, false);
+                }
+                Some('(' | ')' | '*' | '+' | '#' | '%') => {
+                    while let Some(&next) = chars.peek() {
+                        if ('!'..='/').contains(&next) {
                             let _ = chars.next();
+                        } else {
                             break;
                         }
                     }
-                }
-                Some(ch) if (' '..='/').contains(&ch) => {
-                    while chars.peek().is_some_and(|n| (' '..='/').contains(n)) {
-                        let _ = chars.next();
-                    }
-                    if chars.peek().is_some_and(|n| ('0'..='~').contains(n)) {
+                    if let Some(&next) = chars.peek()
+                        && ('0'..='~').contains(&next)
+                    {
                         let _ = chars.next();
                     }
                 }
-                Some(_) => {
+                Some('0'..='~') => {
                     let _ = chars.next();
                 }
-                None => {}
+                _ => {}
             },
             '\u{009B}' => {
                 skip_csi_sequence(&mut chars);
             }
-            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
-                while let Some(next) = chars.next() {
-                    if next == '\x07' || next == '\u{009C}' {
-                        break;
-                    }
-                    if next == '\x1b' && chars.peek() == Some(&'\\') {
-                        let _ = chars.next();
-                        break;
-                    }
-                }
+            '\u{009D}' => {
+                skip_st_sequence(&mut chars, true);
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009E}' | '\u{009F}' => {
+                skip_st_sequence(&mut chars, false);
             }
             '\r' => {}
             _ if (c.is_control() && !matches!(c, '\n' | '\t')) || is_disallowed_invisible(c) => {}
@@ -327,5 +342,47 @@ mod tests {
                 "leaked in {scrubbed:?}"
             );
         }
+    }
+
+    #[test]
+    fn scrub_handles_malformed_csi_nf_bare_esc_and_cf_split_secrets() {
+        assert_eq!(
+            scrub_secret_text(&super::strip_terminal_escapes(
+                "\x1b[31\nsk_live_csi_newline"
+            )),
+            "\n[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_secret_text(&super::strip_terminal_escapes(
+                "\u{009B}31 sk_live_c1_space"
+            )),
+            " [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_secret_text("SRX-PQC-\x1b(BSK1:nf_secret"),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_secret_text(&super::strip_terminal_escapes("\x1b\nsk_live_bare_esc")),
+            "\n[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_secret_text("sk_\u{180B}live_mvs"),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_secret_text("ghp_\u{1BCA0}shorthand"),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            super::strip_terminal_escapes("\x1b(B\x1b#8\x1b%G\x1b\n\x1b ok\x1b\x1b[31m!"),
+            "\n ok!"
+        );
+        assert_eq!(
+            super::strip_terminal_escapes(
+                "a\u{0600}b\u{06DD}c\u{070F}d\u{0890}e\u{08E2}f\u{180B}g\u{1BCA0}h\u{1D173}i"
+            ),
+            "abcdefghi"
+        );
     }
 }
