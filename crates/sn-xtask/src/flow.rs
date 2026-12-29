@@ -78,10 +78,17 @@ fn has_unsafe_path_chars(path: &Path) -> bool {
 }
 
 fn sanitize_terminal_snippet(raw: &str, max_chars: usize) -> String {
+    let max_scan = max_chars.saturating_mul(16).max(4_096);
+    let scrubbed = crate::scrub_terminal_text(raw, max_scan, false);
+    let source = if scrubbed.contains("[REDACTED:K-INV-12]") {
+        scrubbed.as_str()
+    } else {
+        raw
+    };
     let mut out = String::new();
     let mut count = 0usize;
     let mut truncated = false;
-    for c in raw.chars() {
+    for c in source.chars() {
         let piece = if is_unsafe_control_or_bidi(c) {
             format!("\\u{{{:04X}}}", c as u32)
         } else {
@@ -530,6 +537,19 @@ mod tests {
         let trunc = sanitize_terminal_snippet(&long, 96);
         assert_eq!(trunc.chars().count(), 99);
         assert!(trunc.ends_with("..."));
+
+        for (sample, leak) in [
+            ("SRX-PQC-SK1:flow_canary", "flow_canary"),
+            ("SRX-PQC-\x1b[31mSK1:flow_split", "flow_split"),
+            ("\u{009B}SRX-PQC-SK1:flow_csi", "flow_csi"),
+            ("Authorization: Bearer Bearer flow_jwt", "flow_jwt"),
+        ] {
+            let clean = sanitize_terminal_snippet(sample, 96);
+            assert!(
+                clean.contains("[REDACTED:K-INV-12]") && !clean.contains(leak),
+                "expected secret redaction for {sample:?}, got {clean:?}"
+            );
+        }
     }
 
     #[test]
