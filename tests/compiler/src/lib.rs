@@ -19,36 +19,102 @@ pub fn repo_root() -> Result<PathBuf, String> {
         .ok_or_else(|| "failed locating repo root from tests/compiler".to_owned())
 }
 
+fn is_regular_non_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+}
+
+fn check_regular_candidate_nofollow(path: &Path, label: &str) -> Result<Option<PathBuf>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "{label} '{}' must be a regular non-symlink file.",
+                    path.display()
+                ));
+            }
+            Ok(Some(path.to_path_buf()))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("failed inspecting '{}': {err}", path.display())),
+    }
+}
+
+fn resolve_srx_sn_candidate(
+    repo_root: &Path,
+    env_bin: Option<&std::ffi::OsStr>,
+    cur_exe: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
+    if let Some(raw) = env_bin {
+        if raw.is_empty() {
+            return Err("SRX_SN_BIN must not be empty".to_owned());
+        }
+        let Some(s) = raw.to_str() else {
+            return Err("SRX_SN_BIN must be valid UTF-8".to_owned());
+        };
+        if s.trim().is_empty() || s.chars().any(char::is_control) {
+            return Err("SRX_SN_BIN must not be blank or contain control characters".to_owned());
+        }
+        let p = PathBuf::from(s);
+        return match check_regular_candidate_nofollow(&p, "SRX_SN_BIN")? {
+            Some(found) => Ok(Some(found)),
+            None => Err(format!(
+                "SRX_SN_BIN '{}' is not an existing regular file",
+                p.display()
+            )),
+        };
+    }
+
+    let exe_name = format!("srx-sn{}", std::env::consts::EXE_SUFFIX);
+    if let Some(found) = check_regular_candidate_nofollow(
+        &repo_root.join("target/bootstrap").join(&exe_name),
+        "Bootstrap srx-sn",
+    )? {
+        return Ok(Some(found));
+    }
+    if let Some(exe) = cur_exe
+        && let Some(profile_dir) = exe.parent().and_then(Path::parent)
+        && let Some(found) =
+            check_regular_candidate_nofollow(&profile_dir.join(&exe_name), "Sibling srx-sn")?
+    {
+        return Ok(Some(found));
+    }
+    for (dir, label) in [
+        ("target/debug", "Debug srx-sn"),
+        ("target/release", "Release srx-sn"),
+    ] {
+        if let Some(found) =
+            check_regular_candidate_nofollow(&repo_root.join(dir).join(&exe_name), label)?
+        {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
 /// Resolves (or builds once) the `srx-sn` CLI binary without linking `crates/srx-sn`.
 pub fn srx_sn_bin(repo_root: &Path) -> Result<PathBuf, String> {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
+    let env_bin = std::env::var_os("SRX_SN_BIN");
+    if env_bin.is_some() {
+        return resolve_srx_sn_candidate(repo_root, env_bin.as_deref(), None)?
+            .ok_or_else(|| "SRX_SN_BIN resolution failed".to_owned());
+    }
     if let Some(cached) = BIN.get() {
         return Ok(cached.clone());
     }
+    let cur_exe = std::env::current_exe().ok();
+    if let Some(found) = resolve_srx_sn_candidate(repo_root, None, cur_exe.as_deref())? {
+        let _ = BIN.set(found.clone());
+        return Ok(found);
+    }
+    if !is_regular_non_symlink(&repo_root.join("crates/srx-sn/Cargo.toml")) {
+        return Err(
+            "srx-sn binary not found (crates/srx-sn retired per ADR-0009; set SRX_SN_BIN or build target/bootstrap/srx-sn via `cargo xtask compiler build`)."
+                .to_owned(),
+        );
+    }
+
     let exe_name = format!("srx-sn{}", std::env::consts::EXE_SUFFIX);
-    if let Some(env_p) = std::env::var_os("SRX_SN_BIN") {
-        let p = PathBuf::from(env_p);
-        if p.is_file() {
-            let _ = BIN.set(p.clone());
-            return Ok(p);
-        }
-    }
-    let mut candidates = Vec::new();
-    if let Ok(cur_exe) = std::env::current_exe()
-        && let Some(profile_dir) = cur_exe.parent().and_then(Path::parent)
-    {
-        candidates.push(profile_dir.join(&exe_name));
-    }
-    candidates.push(repo_root.join("target/debug").join(&exe_name));
-    candidates.push(repo_root.join("target/release").join(&exe_name));
-
-    for cand in candidates {
-        if cand.is_file() {
-            let _ = BIN.set(cand.clone());
-            return Ok(cand);
-        }
-    }
-
     let status = Command::new("cargo")
         .args(["build", "--manifest-path"])
         .arg(repo_root.join("Cargo.toml"))
@@ -59,7 +125,7 @@ pub fn srx_sn_bin(repo_root: &Path) -> Result<PathBuf, String> {
         return Err("cargo build -p srx-sn failed".to_owned());
     }
     let built = repo_root.join("target/debug").join(&exe_name);
-    if !built.is_file() {
+    if !is_regular_non_symlink(&built) {
         return Err(format!(
             "built srx-sn binary missing at {}",
             built.display()
@@ -231,5 +297,48 @@ mod tests {
         assert_eq!(parse_c_std_value(Some("c23")), Ok("c23"));
         assert!(parse_c_std_value(Some("c99")).is_err());
         assert!(parse_c_std_value(Some("c++23")).is_err());
+    }
+
+    #[test]
+    fn resolve_srx_sn_candidate_prefers_bootstrap_validates_env_and_rejects_symlinks()
+    -> Result<(), String> {
+        let root = super::temp_dir("resolve-bin")?;
+        let exe_name = format!("srx-sn{}", std::env::consts::EXE_SUFFIX);
+        let dbg = root.join("target/debug").join(&exe_name);
+        let boot = root.join("target/bootstrap").join(&exe_name);
+        std::fs::create_dir_all(root.join("target/debug")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(root.join("target/bootstrap")).map_err(|e| e.to_string())?;
+        std::fs::write(&dbg, b"dbg").map_err(|e| e.to_string())?;
+
+        assert!(super::resolve_srx_sn_candidate(&root, Some("".as_ref()), None).is_err());
+        assert!(
+            super::resolve_srx_sn_candidate(&root, Some(root.join("missing").as_os_str()), None)
+                .is_err()
+        );
+        assert_eq!(
+            super::resolve_srx_sn_candidate(&root, Some(dbg.as_os_str()), None)?,
+            Some(dbg.clone())
+        );
+        assert_eq!(
+            super::resolve_srx_sn_candidate(&root, None, None)?,
+            Some(dbg.clone())
+        );
+        std::fs::write(&boot, b"boot").map_err(|e| e.to_string())?;
+        assert_eq!(
+            super::resolve_srx_sn_candidate(&root, None, None)?,
+            Some(boot.clone())
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            std::fs::remove_file(&boot).map_err(|e| e.to_string())?;
+            symlink(&dbg, &boot).map_err(|e| e.to_string())?;
+            assert!(super::resolve_srx_sn_candidate(&root, None, None).is_err());
+            assert!(super::resolve_srx_sn_candidate(&root, Some(boot.as_os_str()), None).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
     }
 }
