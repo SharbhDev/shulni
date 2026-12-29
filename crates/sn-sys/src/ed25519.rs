@@ -136,8 +136,9 @@ impl ExtendedPoint {
         loop {
             acc = acc.double();
             let bit = u64::from((scalar[i >> 3] >> (i & 7)) & 1);
-            let sum = acc.add(self);
+            let mut sum = acc.add(self);
             acc = Self::ct_select(bit, acc, sum);
+            sum.zeroize();
             if i == 0 {
                 break;
             }
@@ -151,12 +152,16 @@ impl ExtendedPoint {
         ct_eq_bytes(&eight.to_bytes(), &Self::IDENTITY.to_bytes())
     }
 
-    fn to_bytes(self) -> [u8; 32] {
-        let recip = self.z.invert();
-        let x = self.x.mul(recip);
-        let y = self.y.mul(recip);
+    fn to_bytes(mut self) -> [u8; 32] {
+        let mut recip = self.z.invert();
+        let mut x = self.x.mul(recip);
+        let mut y = self.y.mul(recip);
         let mut out = y.to_bytes();
         out[31] |= x.is_negative() << 7;
+        recip.zeroize();
+        x.zeroize();
+        y.zeroize();
+        self.zeroize();
         out
     }
 
@@ -500,6 +505,29 @@ mod tests {
         order2_sig[..32].copy_from_slice(&order2_pk);
         assert_eq!(
             ed25519_verify(&order2_pk, b"forged", &order2_sig),
+            Err(CryptoError::VerificationFailed)
+        );
+    }
+
+    #[test]
+    fn ed25519_sign_verify_roundtrip_and_rejects_bit_flip() {
+        let seed = [0x5Au8; ED25519_SEED_BYTES];
+        let pk = ed25519_public_key(&seed);
+        let msg = b"shulni ed25519 hardening roundtrip";
+        let sig = ed25519_sign(&seed, msg);
+        assert!(ed25519_verify(&pk, msg, &sig).is_ok());
+
+        let mut bad_msg = *msg;
+        bad_msg[0] ^= 0x01;
+        assert_eq!(
+            ed25519_verify(&pk, &bad_msg, &sig),
+            Err(CryptoError::VerificationFailed)
+        );
+
+        let mut bad_sig = sig;
+        bad_sig[63] ^= 0x01;
+        assert_eq!(
+            ed25519_verify(&pk, msg, &bad_sig),
             Err(CryptoError::VerificationFailed)
         );
     }

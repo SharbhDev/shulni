@@ -136,7 +136,11 @@ fn chacha20_xor(
     initial_counter: u32,
     nonce: &[u8; CHACHA20_NONCE_BYTES],
     data: &mut [u8],
-) {
+) -> Result<(), CryptoError> {
+    let blocks = u64::try_from(data.len().div_ceil(64)).map_err(|_| CryptoError::BufferTooSmall)?;
+    if blocks > 0 && u64::from(initial_counter).saturating_add(blocks - 1) > u64::from(u32::MAX) {
+        return Err(CryptoError::BufferTooSmall);
+    }
     let mut counter = initial_counter;
     let mut pos = 0usize;
     while pos < data.len() {
@@ -147,8 +151,11 @@ fn chacha20_xor(
         }
         zeroize(&mut block);
         pos += take;
-        counter = counter.wrapping_add(1);
+        if pos < data.len() {
+            counter = counter.checked_add(1).ok_or(CryptoError::BufferTooSmall)?;
+        }
     }
+    Ok(())
 }
 
 /// Constant-time radix-$2^{26}$ RFC 8439 `Poly1305` authenticator.
@@ -414,17 +421,22 @@ pub(crate) fn chacha20_poly1305_seal_parts(
     zeroize(&mut otk_block);
 
     out[..plaintext.len()].copy_from_slice(plaintext);
-    chacha20_xor(key, 1, nonce, &mut out[..plaintext.len()]);
+    if let Err(err) = chacha20_xor(key, 1, nonce, &mut out[..plaintext.len()]) {
+        zeroize(&mut otk);
+        zeroize(&mut out[..need]);
+        return Err(err);
+    }
     let tag_res = compute_aead_tag(&otk, aad_prefix, aad_body, &out[..plaintext.len()]);
     zeroize(&mut otk);
-    let tag = match tag_res {
+    let mut tag = match tag_res {
         Ok(t) => t,
         Err(err) => {
-            zeroize(&mut out[..plaintext.len()]);
+            zeroize(&mut out[..need]);
             return Err(err);
         }
     };
     out[plaintext.len()..need].copy_from_slice(&tag);
+    zeroize(&mut tag);
     Ok(need)
 }
 
@@ -459,7 +471,7 @@ pub(crate) fn chacha20_poly1305_open_parts(
 
     let expected_res = compute_aead_tag(&otk, aad_prefix, aad_body, ct);
     zeroize(&mut otk);
-    let expected = match expected_res {
+    let mut expected = match expected_res {
         Ok(t) => t,
         Err(err) => {
             zeroize(out);
@@ -467,12 +479,17 @@ pub(crate) fn chacha20_poly1305_open_parts(
         }
     };
 
-    if !ct_eq_bytes(&expected, tag) {
+    let tag_ok = ct_eq_bytes(&expected, tag);
+    zeroize(&mut expected);
+    if !tag_ok {
         zeroize(out);
         return Err(CryptoError::VerificationFailed);
     }
     out[..ct_len].copy_from_slice(ct);
-    chacha20_xor(key, 1, nonce, &mut out[..ct_len]);
+    if let Err(err) = chacha20_xor(key, 1, nonce, &mut out[..ct_len]) {
+        zeroize(out);
+        return Err(err);
+    }
     Ok(ct_len)
 }
 
@@ -505,6 +522,7 @@ fn derive_xchacha_subkey_and_nonce(
     let mut h_nonce = [0u8; HCHACHA20_NONCE_BYTES];
     h_nonce.copy_from_slice(&nonce[..16]);
     let subkey = hchacha20(key, &h_nonce);
+    zeroize(&mut h_nonce);
     let mut subnonce = [0u8; CHACHA20_NONCE_BYTES];
     subnonce[4..12].copy_from_slice(&nonce[16..24]);
     (subkey, subnonce)
@@ -519,10 +537,11 @@ pub fn xchacha20_poly1305_seal_parts(
     plaintext: &[u8],
     out: &mut [u8],
 ) -> Result<usize, CryptoError> {
-    let (mut subkey, subnonce) = derive_xchacha_subkey_and_nonce(key, nonce);
+    let (mut subkey, mut subnonce) = derive_xchacha_subkey_and_nonce(key, nonce);
     let res =
         chacha20_poly1305_seal_parts(&subkey, &subnonce, aad_prefix, aad_body, plaintext, out);
     zeroize(&mut subkey);
+    zeroize(&mut subnonce);
     res
 }
 
@@ -535,7 +554,7 @@ pub fn xchacha20_poly1305_open_parts(
     ciphertext_and_tag: &[u8],
     out: &mut [u8],
 ) -> Result<usize, CryptoError> {
-    let (mut subkey, subnonce) = derive_xchacha_subkey_and_nonce(key, nonce);
+    let (mut subkey, mut subnonce) = derive_xchacha_subkey_and_nonce(key, nonce);
     let res = chacha20_poly1305_open_parts(
         &subkey,
         &subnonce,
@@ -545,6 +564,7 @@ pub fn xchacha20_poly1305_open_parts(
         out,
     );
     zeroize(&mut subkey);
+    zeroize(&mut subnonce);
     res
 }
 
@@ -643,5 +663,19 @@ mod aead_zeroize_tests {
         );
         assert!(out.iter().all(|&b| b == 0));
         Ok(())
+    }
+
+    #[test]
+    fn chacha20_xor_rejects_u32_counter_wraparound() {
+        let key = [0x11u8; CHACHA20_KEY_BYTES];
+        let nonce = [0x22u8; CHACHA20_NONCE_BYTES];
+        let mut single_block = [0u8; 64];
+        assert!(chacha20_xor(&key, u32::MAX, &nonce, &mut single_block).is_ok());
+
+        let mut two_blocks = [0u8; 65];
+        assert_eq!(
+            chacha20_xor(&key, u32::MAX, &nonce, &mut two_blocks),
+            Err(CryptoError::BufferTooSmall)
+        );
     }
 }
