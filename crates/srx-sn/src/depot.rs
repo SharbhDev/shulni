@@ -499,7 +499,7 @@ fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
         }
     }
     while let Some(&c) = chars.peek() {
-        if ('!'..='/').contains(&c) {
+        if (' '..='/').contains(&c) {
             let _ = chars.next();
         } else {
             break;
@@ -1017,6 +1017,16 @@ fn finalize_depot_entry(
     if entry.dir_name.contains('/') {
         return Err(format!(
             "Depot dir_name must be single segment: '{}'.",
+            entry.dir_name
+        ));
+    }
+    if entry.dir_name.starts_with('-')
+        || entry.dir_name.starts_with('.')
+        || entry.dir_name.ends_with('.')
+        || is_windows_reserved_stem(&entry.dir_name)
+    {
+        return Err(format!(
+            "Unsafe depot dir_name rejected: '{}'.",
             entry.dir_name
         ));
     }
@@ -2600,6 +2610,7 @@ mod tests {
         assert_eq!(sanitize_lane_b_diff("\x1b(B\x1b#8\x1b%Gclean"), "clean");
         assert_eq!(sanitize_lane_b_diff("\x1b\n+ok"), "\n+ok");
         assert_eq!(sanitize_lane_b_diff("\x1b ok"), " ok");
+        assert_eq!(sanitize_lane_b_diff("\x1b[2 qok\u{009B}0 q!"), "ok!");
         assert_eq!(
             sanitize_lane_b_diff(
                 "a\u{0600}b\u{06DD}c\u{070F}d\u{08E2}e\u{180B}f\u{1BCA0}g\u{1D173}h"
@@ -2714,6 +2725,20 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&pkg_dir);
         Ok(())
+    }
+
+    #[test]
+    fn depot_index_rejects_unsafe_dir_names() {
+        let pin = crate::sha256::sha256_hex(b"valid-pin");
+        for bad_dir in [".hidden", "pkg.", "-rf", "CON", "NUL.pkg", "com1"] {
+            let y = format!(
+                "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"{bad_dir}\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+            );
+            assert!(
+                parse_depot_index(&y).is_err(),
+                "expected rejection for dir_name={bad_dir:?}"
+            );
+        }
     }
 
     #[test]
