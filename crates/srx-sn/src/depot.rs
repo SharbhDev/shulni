@@ -481,23 +481,6 @@ pub fn validate_rp2350_offline_image(
 
 const fn is_bidi_or_invisible(ch: char) -> bool {
     crate::backend_common::is_bidi_or_invisible(ch)
-        || matches!(
-            ch,
-            '\u{0600}'..='\u{0605}'
-                | '\u{06DD}'
-                | '\u{070F}'
-                | '\u{0890}'..='\u{0891}'
-                | '\u{08E2}'
-                | '\u{115F}'..='\u{1160}'
-                | '\u{17B4}'..='\u{17B5}'
-                | '\u{180B}'..='\u{180E}'
-                | '\u{206A}'..='\u{206F}'
-                | '\u{3164}'
-                | '\u{FFA0}'
-                | '\u{FFF9}'..='\u{FFFB}'
-                | '\u{1BCA0}'..='\u{1BCA3}'
-                | '\u{1D173}'..='\u{1D17A}'
-        )
 }
 
 fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
@@ -2610,6 +2593,31 @@ mod tests {
             ),
             "abcdefgh"
         );
+    }
+
+    #[test]
+    fn frontier_waterline_rejects_all_eight_cf_invisible_format_ranges() {
+        let head = "a".repeat(40);
+        let crdt = "b".repeat(64);
+        for bad in [
+            '\u{0600}',
+            '\u{06DD}',
+            '\u{070F}',
+            '\u{0890}',
+            '\u{08E2}',
+            '\u{180B}',
+            '\u{1BCA0}',
+            '\u{1D173}',
+        ] {
+            let toml = format!(
+                "version = 1\nworkspace_id = \"ws{bad}1\"\nrepo_head_oid_hex = \"{head}\"\ncrdt_frontier_blake3_hex = \"{crdt}\"\ncreated_unix_secs = 1700000000\n"
+            );
+            assert!(
+                SnSyncFrontierWaterline::from_waterline_toml(&toml).is_err(),
+                "expected rejection for U+{:04X}",
+                bad as u32
+            );
+        }
     }
 
     #[test]

@@ -3283,10 +3283,15 @@ fn is_forbidden_cli_char(c: char) -> bool {
             c,
             '\u{00AD}'
                 | '\u{034F}'
+                | '\u{0600}'..='\u{0605}'
                 | '\u{061C}'
+                | '\u{06DD}'
+                | '\u{070F}'
+                | '\u{0890}'..='\u{0891}'
+                | '\u{08E2}'
                 | '\u{115F}'..='\u{1160}'
                 | '\u{17B4}'..='\u{17B5}'
-                | '\u{180E}'
+                | '\u{180B}'..='\u{180E}'
                 | '\u{200B}'..='\u{200F}'
                 | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{206F}'
@@ -3295,6 +3300,8 @@ fn is_forbidden_cli_char(c: char) -> bool {
                 | '\u{FEFF}'
                 | '\u{FFA0}'
                 | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
                 | '\u{E0000}'..='\u{E007F}'
                 | '\u{E0100}'..='\u{E01EF}'
         )
@@ -3725,5 +3732,25 @@ mod io_hardening_tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn forbidden_cli_char_rejects_all_eight_cf_invisible_format_ranges() {
+        for bad in [
+            '\u{0600}',
+            '\u{06DD}',
+            '\u{070F}',
+            '\u{0890}',
+            '\u{08E2}',
+            '\u{180B}',
+            '\u{1BCA0}',
+            '\u{1D173}',
+        ] {
+            assert!(
+                is_forbidden_cli_char(bad),
+                "expected forbidden: U+{:04X}",
+                bad as u32
+            );
+        }
     }
 }
