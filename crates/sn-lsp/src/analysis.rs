@@ -56,6 +56,7 @@ use std::path::{Path, PathBuf};
 const MAX_ANALYSIS_FILE_BYTES: usize = 8 * 1024 * 1024;
 
 fn read_regular_text_capped(path: &Path, max_bytes: usize) -> Option<String> {
+    manifest_local::check_safe_ancestors_nofollow(path).ok()?;
     let pre = fs::symlink_metadata(path).ok()?;
     if pre.file_type().is_symlink() || !pre.file_type().is_file() || pre.len() > max_bytes as u64 {
         return None;

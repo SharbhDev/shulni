@@ -198,6 +198,11 @@ fn collect_pkg_recursive(
     if visited_manifests.len() >= MAX_WORKSPACE_MANIFESTS {
         return;
     }
+    if manifest_local::check_safe_ancestors_nofollow(manifest_path).is_err()
+        || !is_regular_non_symlink_file(manifest_path)
+    {
+        return;
+    }
     let norm_manifest = normalize_path(manifest_path);
     if !visited_manifests.insert(norm_manifest.clone()) {
         return;
@@ -246,6 +251,10 @@ fn collect_pkg_recursive(
             candidate
         } else {
             if dep.path.trim().is_empty()
+                || dep.path.contains('\\')
+                || dep.path.contains(':')
+                || dep.path.starts_with('/')
+                || Path::new(&dep.path).is_absolute()
                 || dep
                     .path
                     .chars()
@@ -254,7 +263,9 @@ fn collect_pkg_recursive(
                 continue;
             }
             let dep_dir = root_dir.join(&dep.path);
-            if !is_regular_non_symlink_dir(&dep_dir) {
+            if manifest_local::check_safe_ancestors_nofollow(&dep_dir).is_err()
+                || !is_regular_non_symlink_dir(&dep_dir)
+            {
                 continue;
             }
             dep_dir.join("sn.toml")
@@ -483,5 +494,84 @@ mod tests {
         );
         assert_eq!(crate::analysis::uri_to_path("file:///tmp/a%00b.sn"), "");
         assert!(!crate::analysis::uri_to_path("file://éééééééé").is_empty());
+    }
+
+    #[test]
+    fn collect_package_files_blocks_absolute_symlink_ancestor_and_symlink_manifest_deps() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root =
+            std::env::temp_dir().join(format!("sn-lsp-ws-deps-{}-{nanos}", std::process::id()));
+        let app_dir = root.join("app");
+        let good_dep = root.join("good_dep");
+        let outside = root.join("outside");
+        let _ = fs::create_dir_all(app_dir.join("src"));
+        let _ = fs::create_dir_all(good_dep.join("src"));
+        let _ = fs::create_dir_all(outside.join("src"));
+
+        let _ = fs::write(
+            app_dir.join("src/main.sn"),
+            "pub fn main() -> U32 ! {} { 0 }\n",
+        );
+        let _ = fs::write(good_dep.join("sn.toml"), "[package]\nname = \"good_dep\"\n");
+        let _ = fs::write(
+            good_dep.join("src/lib.sn"),
+            "pub fn ok() -> U32 ! {} { 1 }\n",
+        );
+        let _ = fs::write(outside.join("sn.toml"), "[package]\nname = \"outside\"\n");
+        let _ = fs::write(
+            outside.join("src/secret.sn"),
+            "pub fn s() -> U32 ! {} { 2 }\n",
+        );
+
+        #[allow(unused_mut)]
+        let mut deps = format!(
+            "good = {{ path = \"../good_dep\" }}\n\
+             abs_bad = {{ path = \"{}\" }}\n\
+             drive_bad = {{ path = \"C:/bad\" }}\n\
+             bs_bad = {{ path = \"..\\\\good_dep\" }}\n",
+            outside.display().to_string().replace('\\', "/")
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let sym_manifest_dir = root.join("sym_manifest");
+            let _ = fs::create_dir_all(sym_manifest_dir.join("src"));
+            let _ = fs::write(
+                sym_manifest_dir.join("src/hidden.sn"),
+                "pub fn h() -> U32 ! {} { 3 }\n",
+            );
+            let _ = symlink(outside.join("sn.toml"), sym_manifest_dir.join("sn.toml"));
+
+            let via_link = root.join("via_link");
+            let _ = symlink(&outside, &via_link);
+            deps.push_str("sym_man = { path = \"../sym_manifest\" }\n");
+            deps.push_str("sym_anc = { path = \"../via_link\" }\n");
+        }
+
+        let app_manifest = app_dir.join("sn.toml");
+        let _ = fs::write(
+            &app_manifest,
+            format!("[package]\nname = \"app\"\n[dependencies]\n{deps}"),
+        );
+
+        let files = collect_package_files(&app_manifest);
+        assert!(files.contains(&normalize_path(&app_dir.join("src/main.sn"))));
+        assert!(files.contains(&normalize_path(&good_dep.join("src/lib.sn"))));
+        assert!(!files.contains(&normalize_path(&outside.join("src/secret.sn"))));
+        #[cfg(unix)]
+        assert!(!files.contains(&normalize_path(&root.join("sym_manifest/src/hidden.sn"))));
+
+        #[cfg(unix)]
+        {
+            let link_app_manifest = root.join("app_link.toml");
+            let _ = std::os::unix::fs::symlink(&app_manifest, &link_app_manifest);
+            assert!(collect_package_files(&link_app_manifest).is_empty());
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
