@@ -310,7 +310,7 @@ jobs:
           done
           test "$flagship_css_checked" -ge 1
           headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/")
-          echo "$headers" | grep -iq "script-src 'self';"
+          echo "$headers" | grep -iq "script-src 'none';"
           echo "$headers" | grep -iq "img-src 'self'"
           echo "$headers" | grep -iq "media-src 'none'"
           echo "$headers" | grep -iq "font-src 'self'"
@@ -345,7 +345,7 @@ jobs:
             echo "Verified 301 ${base}${inv_path} -> https://tantrh.com/investors/"
           done
           showcase_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/showcase/")
-          echo "$showcase_headers" | grep -iq "script-src 'self';"
+          echo "$showcase_headers" | grep -iq "script-src 'none';"
           for apath in "/learn/studio/" "/learn/effects/" "/learn/arena/" "/learn/secrets/" "/learn/cas/" "/learn/ffi/" "/learn/pqc/" "/learn/forge/" "/learn/crucible/" "/learn/anvil/" "/learn/citadel/" "/learn/piston/" "/learn/turbo/" "/learn/starforge/" "/learn/slagputt/" "/learn/slagcue/" "/learn/slagbowl/" "/learn/slaghockey/" "/learn/slagstack/" "/learn/slagmaze/" "/learn/slagcycle/" "/learn/slagroll/" "/learn/slagcross/" "/learn/slagtank/" "/learn/slaghop/" "/learn/slaginvade/" "/learn/slagbomber/" "/learn/slagmeteor/" "/learn/slagmissile/" "/learn/slaglander/" "/learn/slagviper/" "/learn/slagvortex/" "/learn/slagdig/" "/learn/slagdefend/" "/learn/slagjoust/"; do
             arcade_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}${apath}")
             echo "$arcade_headers" | grep -iq "wasm-unsafe-eval"
