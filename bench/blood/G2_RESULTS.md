@@ -628,11 +628,35 @@ The compiler now lists `CryptoError` variants, shows verify and nonce wrappers o
 * **Run 26b exact diagnostic counts (`14B` `default`):** `30` `[IR_UNKNOWN_IDENT]`, `16` `[IR_CALL_ARITY]`, `7` `[MOD_NOT_FOUND]`, `4` `[IR_UNKNOWN_FN]`, `2` `[IR_BAD_METHOD]`, `2` `[SN_MEM_01]`, `2` `[SYN_EXPECTED]`, `1` `[GEN_UNRESOLVED_TYPE]`, `1` `[IR_BOOL_TO_INT]`, `1` `[IR_UNKNOWN_TYPE]`, `1` `[SN_CONTRACT_FALLBACK_TYPE]`, `1` `[SN_MEM_02]`.
 * **`14B` `edit-xyz`:** `shulni_with_guide_pull` fell `76.67%` to **`73.33%`**. `E-03` and `E-08` stayed `0/3`. `E-10` fell `3/3` to `1/3` at `pass@1` and held `3/3` at `pass@repair`. `shulni_minimal` rose `53.33%` to **`63.33%`**.
 
-## 34. Remaining Follow-Up Actions
+## 34. Run 27: Reactor Guide Card and Return/Yield-IO Diagnostic Hints
 
-* Repair `14B` `T-22` seed `42` `pass@1`. Repair now recovers that seed.
-* Repair `14B` `edit-xyz` `E-03` and `E-08`. Both tasks stayed `0/3`.
-* Repair `14B` `edit-xyz` `E-10` `pass@1`. Repair still recovers all three seeds.
-* Reduce the top `14B` `default` cluster: `30` `[IR_UNKNOWN_IDENT]` and `16` `[IR_CALL_ARITY]`.
-* Remeasure `7B` on `a58461ad` and reduce `12` `[MOD_UNRESOLVED]` and `9` `[CONTRACT_NOT_BOOL]`.
+Run 27 measured commit `94180326` on `llama-server` with `--grammar-sn` and `max_repair_turns = 1`.
+
+* Commit `94180326` built on `a58461ad` and `3e3dde3f`. It updated `guide:reactor` with `invariants` and a top-level `extern fn yield_io() -> Unit ! {Io}`.
+* It added `suggest_unknown_ident_hint("return")` and `suggest_stdlib_item_typo_hint("sn_sys::reactor", "yield_io")`.
+* It reverted negation phrasing on `guide:crypto` and unimported `arena_write_byte` prose on `guide:slice`.
+* **Exact `7B` BPE budgets (`12/12` pass):** `stdlib-index = 1,306 / 2,000`, `crypto-index-slice = 160 / 260`, `guide:base = 351 / 400`, `guide:slice = 372 / 400`, `guide:crypto = 397 / 400`, `guide:reactor = 392 / 400`, `guide:spsc = 261 / 400`, `blood-guide-card = 208 / 400`. All runs had `over_budget_turns = 0`.
+
+| Model / Suite / Arm (`srx-sn`, `--grammar-sn`) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `default` `shulni_with_guide_pull` | `90` | `81.11%` / `81.11%` | `52.56%` / `71.79%` | `48.89%` `[33.33%, 64.44%]` | `64.44%` `[50.00%, 77.78%]` | **`93.33%` / `100.00%`** | `2,574` | `2,101.8 s` |
+| `14B` `edit-xyz` `shulni_with_guide_pull` | `30` | **`100.00%` / `100.00%`** | **`80.00%` / `90.00%`** | **`80.00%`** `[56.67%, 100.00%]` | **`90.00%`** `[73.33%, 100.00%]` | **`100.00%` / `100.00%`** | `2,278` | `432.1 s` |
+| `14B` `edit-xyz` `shulni_minimal` | `30` | `100.00%` / `100.00%` | `46.67%` / `60.00%` | `46.67%` `[20.00%, 76.67%]` | `60.00%` `[36.67%, 83.33%]` | `83.33%` / `83.33%` | `2,469` | `564.9 s` |
+| `7B` `default` `shulni_with_guide_pull` | `90` | `80.00%` / `81.11%` | `35.90%` / `51.28%` | `34.44%` `[18.89%, 51.11%]` | `48.89%` `[33.33%, 64.44%]` | `53.33%` / **`73.33%`** | `2,826` | `1,724.5 s` |
+
+* **Record `14B` `edit-xyz`:** `shulni_with_guide_pull` jumped `73.33%` to **`90.00%`** (`27 / 30`, `+16.67 pp` vs Run 26b, `+13.33 pp` above prior record `76.67%`).
+* `14B` `edit-xyz` `pass@1` jumped `63.33%` to **`80.00%`**. `E-03` rose `0/3` to **`3/3`** at Turn 1. `E-08` rose `0/3` to `1/3`. `E-09` reached `2/3`. `E-10` held `3/3`. `verifier` and `pqc_opacity` hit `100.00%`.
+* **`14B` `default`:** `pqc_opacity` held **`93.33% / 100.00%`** (`15 / 15`) with **`0` `[SN_INV_01]`** and **`0` `[SN_MEM_01]`**. `[IR_CALL_ARITY]` fell `16` to **`10`** (`0` `arena_read_byte`).
+* `14B` `default` `pass@repair` shifted `68.89%` to `64.44%` (`58 / 90`, `+7.77 pp` above `raw_rust`), driven by `T-29` (`1/3`) and `T-30` (`1/3`, two 2048-token truncations).
+* **`7B` `default`:** `pqc_opacity` rose `66.67%` to **`73.33%`** (`11 / 12` positive PQC tasks passed). `[MOD_UNRESOLVED]` fell `12` to **`5`** (`0` `Secret`/`Bytes` imports). `[IR_CALL_ARITY]` fell `7` to **`1`**. `[CONTRACT_NOT_BOOL]` fell `9` to **`3`**.
+* `7B` `default` `pass@repair` shifted `56.67%` to `48.89%` (`44 / 90`) on `a58461ad`'s expanded `STDLIB_INDEX_PREFIX` (`+29` tokens).
+* **Run 27 exact diagnostic counts (`14B` `default`):** `38` `[IR_UNKNOWN_IDENT]` (`10` `requires`, `6` `ensures`, `4` `mut_span`, `4` `SliceError::InvalidData`, `3` `other_span`, `2` `let`, `2` `i`, `1` `sum`, `1` `return`, `1` `break`, `1` `_`, `1` `U8`, `1` `SliceError::InvalidChecksum`), `10` `[IR_CALL_ARITY]` (`7` `arena_write_byte`, `3` `slab_acquire`), `5` `[MOD_NOT_FOUND]`, `4` `[SN_MEM_02]`, `4` `[IR_UNKNOWN_FN]`, `3` `[IR_BAD_METHOD]`, `2` `[SYN_EXPECTED]`, `2` `[IR_UNKNOWN_TYPE]`, `1` `[SN_IR_02]`, `1` `[SN_CONTRACT_FALLBACK_TYPE]`, `1` `[IR_BOOL_TO_INT]`, `1` `[GEN_UNRESOLVED_TYPE]`, `0` `[SN_INV_01]`, `0` `[SN_MEM_01]`.
+* **Run 27 exact diagnostic counts (`7B` `default`):** `20` `[IR_UNKNOWN_FN]`, `14` `[IR_UNKNOWN_IDENT]`, `8` `[IR_BAD_TRY]`, `7` `[SN_MEM_02]`, `7` `[IR_UNKNOWN_TYPE]`, `7` `[CONTRACT_UNBOUND_IDENT]`, `5` `[MOD_UNRESOLVED]`, `3` `[SN_MEM_04]`, `3` `[SN_CONTRACT_FALLBACK_TYPE]`, `3` `[CONTRACT_NOT_BOOL]`, `2` `[SYN_IDENT]`, `2` `[SYN_EXPR]`, `2` `[SYN_EXPECTED]`, `1` `[SYN_FORBIDDEN_KW]`, `1` `[SN_IR_02]`, `1` `[IR_CALL_ARITY]`, `1` `[IR_BOOL_TO_INT]`, `1` `[GEN_UNRESOLVED_TYPE]`.
+
+## 35. Remaining Follow-Up Actions
+
+* Reduce body-placed contracts on `14B` `default` (`10` `requires`, `6` `ensures`).
+* Close `7` 3-argument `arena_write_byte` calls, `3` 2-argument `slab_acquire` calls, and `5` `SliceError::Invalid*` variants on `14B` `default`.
+* Fix `T-29` `staticmut_ring` and `T-30` 2048-token truncation on `14B` `default`.
+* Add hints for `LockGuard::new` and `sn_base::lock` to push `14B` `edit-xyz` `E-08` from `1/3` to `3/3`.
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
