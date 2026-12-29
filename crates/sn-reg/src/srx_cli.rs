@@ -74,6 +74,37 @@ fn is_regular_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
 }
 
+fn is_shulni_workspace_root(dir: &Path) -> bool {
+    is_regular_file(&dir.join("Cargo.toml"))
+        && (is_regular_file(&dir.join("crates/srx-sn/Cargo.toml"))
+            || is_regular_file(&dir.join("compiler/srx-sn/sn.toml")))
+}
+
+fn find_workspace_srx_sn(root: &Path, exe_name: &str) -> Result<Option<PathBuf>, String> {
+    let bootstrap = root.join("target/bootstrap").join(exe_name);
+    if fs::symlink_metadata(&bootstrap).is_ok() {
+        if let Some(parent) = bootstrap.parent().filter(|p| !p.as_os_str().is_empty()) {
+            crate::reject_symlink_dir(parent)?;
+        }
+        if !is_regular_file(&bootstrap) {
+            return Err(format!(
+                "Bootstrap srx-sn binary '{}' must be a regular non-symlink file.",
+                bootstrap.display()
+            ));
+        }
+        return Ok(Some(bootstrap));
+    }
+    let rel = root.join("target/release").join(exe_name);
+    if is_regular_file(&rel) {
+        return Ok(Some(rel));
+    }
+    let dbg = root.join("target/debug").join(exe_name);
+    if is_regular_file(&dbg) {
+        return Ok(Some(dbg));
+    }
+    Ok(None)
+}
+
 fn find_workspace_root() -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(cwd) = env::current_dir() {
@@ -87,9 +118,7 @@ fn find_workspace_root() -> Option<PathBuf> {
     candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
     for start in candidates {
         for anc in start.ancestors() {
-            if is_regular_file(&anc.join("Cargo.toml"))
-                && is_regular_file(&anc.join("crates/srx-sn/Cargo.toml"))
-            {
+            if is_shulni_workspace_root(anc) {
                 return Some(anc.to_path_buf());
             }
         }
@@ -119,13 +148,10 @@ fn resolve_srx_sn_bin() -> Result<PathBuf, String> {
     {
         parent_sib
     } else if let Some(root) = find_workspace_root() {
-        let rel = root.join("target/release").join(&exe_name);
-        let dbg = root.join("target/debug").join(&exe_name);
-        if is_regular_file(&rel) {
-            rel
-        } else if is_regular_file(&dbg) {
-            dbg
-        } else {
+        if let Some(found) = find_workspace_srx_sn(&root, &exe_name)? {
+            found
+        } else if is_regular_file(&root.join("crates/srx-sn/Cargo.toml")) {
+            let dbg = root.join("target/debug").join(&exe_name);
             let status = Command::new("cargo")
                 .args(["build", "--manifest-path"])
                 .arg(root.join("Cargo.toml"))
@@ -142,6 +168,11 @@ fn resolve_srx_sn_bin() -> Result<PathBuf, String> {
                 ));
             }
             dbg
+        } else {
+            return Err(
+                "srx-sn binary not found (crates/srx-sn retired per ADR-0009; set SRX_SN_BIN or place binary in target/bootstrap/srx-sn)."
+                    .to_owned(),
+            );
         }
     } else {
         PathBuf::from("srx-sn")
@@ -292,6 +323,44 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn find_workspace_srx_sn_prefers_bootstrap_in_retired_root_and_rejects_symlinks()
+    -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!(
+            "sn-reg-bootstrap-root-{}-{}",
+            std::process::id(),
+            crate::next_temp_seq()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("compiler/srx-sn")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(root.join("target/bootstrap")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(root.join("target/release")).map_err(|e| e.to_string())?;
+        fs::write(root.join("Cargo.toml"), "[workspace]\n").map_err(|e| e.to_string())?;
+        fs::write(root.join("compiler/srx-sn/sn.toml"), "[package]\n")
+            .map_err(|e| e.to_string())?;
+        assert!(is_shulni_workspace_root(&root));
+
+        let boot_bin = root.join("target/bootstrap/srx-sn");
+        let rel_bin = root.join("target/release/srx-sn");
+        fs::write(&boot_bin, b"boot").map_err(|e| e.to_string())?;
+        fs::write(&rel_bin, b"rel").map_err(|e| e.to_string())?;
+        assert_eq!(
+            find_workspace_srx_sn(&root, "srx-sn")?,
+            Some(boot_bin.clone())
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            fs::remove_file(&boot_bin).map_err(|e| e.to_string())?;
+            symlink(&rel_bin, &boot_bin).map_err(|e| e.to_string())?;
+            assert!(find_workspace_srx_sn(&root, "srx-sn").is_err());
+        }
+
+        let _ = fs::remove_dir_all(&root);
         Ok(())
     }
 }

@@ -82,6 +82,7 @@ jobs:
           cargo xtask plan check
           cargo xtask agents check
           cargo xtask gates check
+          cargo xtask gates check-oracle-soak
           cargo xtask changelog check
 
   build-macos:

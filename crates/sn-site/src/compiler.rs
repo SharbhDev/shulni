@@ -174,17 +174,46 @@ fn validate_srx_sn_backend_var(
     }
 }
 
+fn find_bootstrap_srx_sn(repo_root: &Path, exe_name: &str) -> Result<Option<PathBuf>, SiteError> {
+    let candidate = repo_root.join("target/bootstrap").join(exe_name);
+    if fs::symlink_metadata(&candidate).is_err() {
+        return Ok(None);
+    }
+    if let Some(parent) = candidate.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::reject_symlink_ancestors(parent)?;
+    }
+    if !fs::symlink_metadata(&candidate)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    {
+        return Err(SiteError::CompilerError(format!(
+            "Bootstrap srx-sn path '{}' is not a regular non-symlink file.",
+            candidate.display()
+        )));
+    }
+    Ok(Some(candidate))
+}
+
 /// Resolves or builds the `srx-sn` CLI binary once per process.
 pub fn srx_sn_bin(repo_root: &Path) -> Result<PathBuf, SiteError> {
     static WARNED_RUST_BACKEND: AtomicBool = AtomicBool::new(false);
+    let exe_name = format!("srx-sn{}", env::consts::EXE_SUFFIX);
     let env_bin = env::var_os("SRX_SN_BIN");
-    if validate_srx_sn_backend_var(env::var("SRX_SN_BACKEND"), env_bin.is_some())?
+    let bootstrap_bin = if env_bin.is_none() {
+        find_bootstrap_srx_sn(repo_root, &exe_name)?
+    } else {
+        None
+    };
+    let has_explicit_bin = env_bin.is_some() || bootstrap_bin.is_some();
+    if validate_srx_sn_backend_var(env::var("SRX_SN_BACKEND"), has_explicit_bin)?
         && !WARNED_RUST_BACKEND.swap(true, Ordering::Relaxed)
     {
         eprintln!("warning: SRX_SN_BACKEND=rust is deprecated during ADR-0009 soak.");
     }
     if let Some(env_bin) = env_bin {
         return validate_env_bin(&env_bin);
+    }
+    if let Some(boot) = bootstrap_bin {
+        return Ok(boot);
     }
 
     static BIN: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -194,8 +223,6 @@ pub fn srx_sn_bin(repo_root: &Path) -> Result<PathBuf, SiteError> {
     if let Some(cached) = guard.as_ref() {
         return Ok(cached.clone());
     }
-
-    let exe_name = format!("srx-sn{}", env::consts::EXE_SUFFIX);
 
     if repo_root.join("crates/srx-sn/Cargo.toml").is_file() {
         let target_dir = env::var_os("CARGO_TARGET_DIR")
@@ -1001,6 +1028,35 @@ mod tests {
         let res = validate_env_bin(link_dir.join("srx-sn").as_os_str());
         let _ = fs::remove_dir_all(&base);
         assert!(res.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn find_bootstrap_srx_sn_returns_regular_and_rejects_symlink() -> Result<(), SiteError> {
+        let base = std::env::temp_dir().join(format!("sn-site-boot-bin-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let boot_dir = base.join("target/bootstrap");
+        fs::create_dir_all(&boot_dir)?;
+        assert_eq!(find_bootstrap_srx_sn(&base, "srx-sn")?, None);
+
+        let boot_bin = boot_dir.join("srx-sn");
+        fs::write(&boot_bin, b"stub")?;
+        assert_eq!(
+            find_bootstrap_srx_sn(&base, "srx-sn")?,
+            Some(boot_bin.clone())
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let other = base.join("other");
+            fs::write(&other, b"x")?;
+            fs::remove_file(&boot_bin)?;
+            symlink(&other, &boot_bin)?;
+            assert!(find_bootstrap_srx_sn(&base, "srx-sn").is_err());
+        }
+
+        let _ = fs::remove_dir_all(&base);
         Ok(())
     }
 }

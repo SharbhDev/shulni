@@ -521,6 +521,16 @@ fn create_zip(stage: &Path, out_file: &Path) -> Result<(), String> {
     }
 }
 
+fn dist_build_plan(repo_root: &Path, has_external_srx_sn: bool) -> Vec<&'static str> {
+    let mut pkgs = Vec::new();
+    if !has_external_srx_sn && is_real_file(&repo_root.join("crates/srx-sn/Cargo.toml")) {
+        pkgs.push("srx-sn");
+    }
+    pkgs.push("sn-bridge");
+    pkgs.push("sn-reg");
+    pkgs
+}
+
 fn cmd_dist(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let version = crate::read_version(repo_root)?;
     validate_version(&version)?;
@@ -528,6 +538,7 @@ fn cmd_dist(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let mut seen_triples: BTreeSet<String> = BTreeSet::new();
     let mut profile: Option<String> = None;
     let mut out_dir_opt: Option<PathBuf> = None;
+    let mut srx_sn_bin_opt: Option<PathBuf> = None;
     let mut dry_run = false;
 
     let mut i = 0;
@@ -558,6 +569,13 @@ fn cmd_dist(repo_root: &Path, args: &[String]) -> Result<(), String> {
                 let raw = next_val(args, &mut i, "--out")?;
                 out_dir_opt = Some(validate_path_arg(raw, "--out")?);
             }
+            "--srx-sn-bin" => {
+                if srx_sn_bin_opt.is_some() {
+                    return Err("Duplicate --srx-sn-bin flag.".to_owned());
+                }
+                let raw = next_val(args, &mut i, "--srx-sn-bin")?;
+                srx_sn_bin_opt = Some(validate_path_arg(raw, "--srx-sn-bin")?);
+            }
             "--dry-run" => {
                 if dry_run {
                     return Err("Duplicate --dry-run flag.".to_owned());
@@ -571,15 +589,22 @@ fn cmd_dist(repo_root: &Path, args: &[String]) -> Result<(), String> {
 
     let profile = profile.unwrap_or_else(|| "dist".to_owned());
     let out_dir = out_dir_opt.unwrap_or_else(|| repo_root.join("dist").join(format!("v{version}")));
+    if let Some(ref ext_bin) = srx_sn_bin_opt
+        && !dry_run
+    {
+        ensure_regular_safe(ext_bin, "--srx-sn-bin")?;
+    }
 
     if triples.is_empty() {
         triples.push(host_triple());
     }
     if dry_run {
+        let pkgs = dist_build_plan(repo_root, srx_sn_bin_opt.is_some());
         println!(
-            "[shulni dist v{version}] dry-run profile={profile} out={} triples={}",
+            "[shulni dist v{version}] dry-run profile={profile} out={} triples={} pkgs={} lsp=zero-oracle",
             out_dir.display(),
-            triples.join(", ")
+            triples.join(", "),
+            pkgs.join(",")
         );
         return Ok(());
     }
@@ -587,36 +612,43 @@ fn cmd_dist(repo_root: &Path, args: &[String]) -> Result<(), String> {
     fs::create_dir_all(&out_dir)
         .map_err(|e| format!("Cannot create {}: {e}", out_dir.display()))?;
     let host = host_triple();
+    let oracle_present = is_real_file(&repo_root.join("crates/srx-sn/Cargo.toml"));
+    let build_pkgs = dist_build_plan(repo_root, srx_sn_bin_opt.is_some());
 
     for triple in &triples {
         let is_musl = triple.contains("-linux-musl");
         let is_win = triple.contains("windows");
         let use_zig = is_musl || (triple.contains("-linux-gnu") && triple != &host);
 
-        let mut cmd = Command::new("cargo");
-        cmd.current_dir(repo_root);
-        if use_zig {
-            cmd.arg("zigbuild");
+        let build_verb = if use_zig { "zigbuild" } else { "build" };
+        let build_label = if use_zig {
+            "cargo zigbuild"
         } else {
-            cmd.arg("build");
-        }
+            "cargo build"
+        };
+
+        let mut cmd = Command::new("cargo");
+        cmd.current_dir(repo_root).arg(build_verb);
         if profile == "release" {
             cmd.arg("--release");
         } else {
             cmd.args(["--profile", &profile]);
         }
         cmd.args(["--target", triple]);
-        for pkg in RELEASE_BINS {
+        for pkg in &build_pkgs {
             cmd.args(["-p", pkg]);
         }
-        run_cmd(
-            cmd,
-            if use_zig {
-                "cargo zigbuild"
-            } else {
-                "cargo build"
-            },
-        )?;
+        run_cmd(cmd, build_label)?;
+
+        let mut lsp_cmd = Command::new("cargo");
+        lsp_cmd.current_dir(repo_root).arg(build_verb);
+        if profile == "release" {
+            lsp_cmd.arg("--release");
+        } else {
+            lsp_cmd.args(["--profile", &profile]);
+        }
+        lsp_cmd.args(["--target", triple, "--no-default-features", "-p", "sn-lsp"]);
+        run_cmd(lsp_cmd, build_label)?;
 
         let bin_dir = repo_root.join("target").join(triple).join(&profile);
         let stage = out_dir.join(format!("stage-{triple}"));
@@ -637,7 +669,20 @@ fn cmd_dist(repo_root: &Path, args: &[String]) -> Result<(), String> {
             } else {
                 stage.join("bin").join(&name)
             };
-            copy_exec(&bin_dir.join(&name), &dst, is_win)?;
+            let src = if *bin == "srx-sn" {
+                if let Some(ref ext_bin) = srx_sn_bin_opt {
+                    ext_bin.clone()
+                } else if !oracle_present {
+                    let boot = repo_root.join("target/bootstrap").join(&name);
+                    ensure_regular_safe(&boot, "bootstrap srx-sn (ADR-0009)")?;
+                    boot
+                } else {
+                    bin_dir.join(&name)
+                }
+            } else {
+                bin_dir.join(&name)
+            };
+            copy_exec(&src, &dst, is_win)?;
         }
 
         let stdlib_src = repo_root.join("stdlib");
@@ -2030,5 +2075,47 @@ mod tests {
         let too_many_zip = "-rwxr-xr-x  3.0 unx 1 bx stor 26-Jan-01 00:00 a\n"
             .repeat(MAX_COPY_ENTRIES.saturating_add(9));
         assert!(validate_zip_mode_listing(&too_many_zip, arch).is_err());
+    }
+
+    #[test]
+    fn dist_build_plan_separates_zero_oracle_lsp_and_supports_retired_oracle() -> Result<(), String>
+    {
+        let root = env::temp_dir().join(format!("sn-rel-dist-plan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        fs::write(root.join("VERSION"), "0.0.1\n").map_err(|e| e.to_string())?;
+
+        // Without crates/srx-sn/Cargo.toml: only sn-bridge and sn-reg built alongside --no-default-features sn-lsp.
+        assert_eq!(dist_build_plan(&root, false), vec!["sn-bridge", "sn-reg"]);
+        assert_eq!(dist_build_plan(&root, true), vec!["sn-bridge", "sn-reg"]);
+
+        // With crates/srx-sn/Cargo.toml: srx-sn built unless --srx-sn-bin overrides it.
+        fs::create_dir_all(root.join("crates/srx-sn")).map_err(|e| e.to_string())?;
+        fs::write(root.join("crates/srx-sn/Cargo.toml"), "[package]\n")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            dist_build_plan(&root, false),
+            vec!["srx-sn", "sn-bridge", "sn-reg"]
+        );
+        assert_eq!(dist_build_plan(&root, true), vec!["sn-bridge", "sn-reg"]);
+
+        // --dry-run accepts --srx-sn-bin and rejects duplicates.
+        let ok_args = vec![
+            "--dry-run".to_owned(),
+            "--srx-sn-bin".to_owned(),
+            "target/bootstrap/srx-sn".to_owned(),
+        ];
+        assert!(cmd_dist(&root, &ok_args).is_ok());
+        let dup_args = vec![
+            "--dry-run".to_owned(),
+            "--srx-sn-bin".to_owned(),
+            "a".to_owned(),
+            "--srx-sn-bin".to_owned(),
+            "b".to_owned(),
+        ];
+        assert!(cmd_dist(&root, &dup_args).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
     }
 }
