@@ -199,8 +199,16 @@ pub fn strip_terminal_escapes(input: &str) -> String {
     out
 }
 
-fn match_secret_prefix(rest: &str) -> Option<(&'static str, usize)> {
-    if starts_with_ignore_ascii_case(rest, "Bearer") {
+fn is_bearer_word_boundary(raw: &str, cursor: usize) -> bool {
+    cursor == 0
+        || !matches!(
+            raw.as_bytes()[cursor - 1],
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'
+        )
+}
+
+fn match_secret_prefix(rest: &str, allow_bearer: bool) -> Option<(&'static str, usize)> {
+    if allow_bearer && starts_with_ignore_ascii_case(rest, "Bearer") {
         let after = &rest["Bearer".len()..];
         let ws_len = after
             .bytes()
@@ -225,7 +233,9 @@ fn redact_secrets_impl(input: &str, strip_plain: bool, max_bytes: Option<usize>)
     let mut cursor = 0usize;
     while cursor < input.len() {
         let rest = &input[cursor..];
-        if let Some((prefix, prefix_len)) = match_secret_prefix(rest) {
+        if let Some((prefix, prefix_len)) =
+            match_secret_prefix(rest, is_bearer_word_boundary(input, cursor))
+        {
             let after_prefix = &rest[prefix_len..];
             let skip = if prefix == "-----BEGIN " {
                 if let Some(end_idx) = find_ignore_ascii_case(after_prefix, "-----END ") {
@@ -263,7 +273,12 @@ fn redact_secrets_impl(input: &str, strip_plain: bool, max_bytes: Option<usize>)
                 let mut next_secret = rest.len();
                 let mut pos = ch.len_utf8();
                 while pos < rest.len() {
-                    if match_secret_prefix(&rest[pos..]).is_some() {
+                    if match_secret_prefix(
+                        &rest[pos..],
+                        is_bearer_word_boundary(input, cursor + pos),
+                    )
+                    .is_some()
+                    {
                         next_secret = pos;
                         break;
                     }
@@ -1103,6 +1118,26 @@ mod lib_hardening_tests {
         assert_eq!(
             scrub_terminal_text("a\u{009B}SRX-PQC-SK1:tok1 ghp_\x1b[31mtok2", 256, false),
             "a[REDACTED:K-INV-12] [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_terminal_text("auth_bearer Bearer secret_jwt", 256, false),
+            "auth_bearer [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_terminal_text("tok_cli_bearer Bearer  multi_tok", 256, false),
+            "tok_cli_bearer [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_terminal_text("\x1b[Bearer tok_csi", 256, false),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_terminal_text("\x1b[31mBearer tok_sgr", 256, false),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_terminal_text("hdr=Bearer tok_eq", 256, false),
+            "hdr=[REDACTED:K-INV-12]"
         );
     }
 }
