@@ -173,7 +173,9 @@ pub(crate) fn query_semantic_tokens(text: &str) -> Vec<i64> {
             if b.is_ascii_digit() {
                 let start = i;
                 while i < len
-                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.')
+                    && (bytes[i].is_ascii_alphanumeric()
+                        || bytes[i] == b'_'
+                        || (bytes[i] == b'.' && i + 1 < len && bytes[i + 1].is_ascii_digit()))
                 {
                     i += 1;
                 }
@@ -645,15 +647,21 @@ pub(crate) fn query_organize_imports(text: &str, ast: Option<&Module>) -> Json {
     if max_line0 >= lines.len() {
         return Json::Null;
     }
+    let mut non_empty_lines = 0usize;
     for &line in &lines[min_line0..=max_line0] {
         let trimmed = line.trim();
-        if line.contains("//")
-            || (!trimmed.is_empty()
-                && !trimmed.starts_with("use ")
-                && !trimmed.starts_with("pub use "))
-        {
+        if line.contains("//") || line.contains(';') {
             return Json::Null;
         }
+        if !trimmed.is_empty() {
+            if !trimmed.starts_with("use ") && !trimmed.starts_with("pub use ") {
+                return Json::Null;
+            }
+            non_empty_lines += 1;
+        }
+    }
+    if non_empty_lines != m.uses.len() {
+        return Json::Null;
     }
     let mut uses = m.uses.clone();
     uses.sort_by(|a, b| {
@@ -834,6 +842,28 @@ mod tests {
         assert_eq!(links.len(), 2);
         assert_eq!(links[0].get("module"), Some(&Json::s("pkg::zebra::z")));
         assert_eq!(links[1].get("module"), Some(&Json::s("pkg::alpha::a")));
+        Ok(())
+    }
+
+    #[test]
+    fn semantic_tokens_splits_range_dots_and_organize_imports_skips_semicolon() -> Result<(), String>
+    {
+        let toks = query_semantic_tokens("0..10 3.14");
+        let numbers: Vec<(i64, i64)> = toks
+            .chunks_exact(5)
+            .filter(|t| t[3] == 6)
+            .map(|t| (t[1], t[2]))
+            .collect();
+        // (delta_start, len): "0" at 0 len 1, "10" delta 3 len 2, "3.14" delta 3 len 4.
+        assert_eq!(numbers, vec![(0, 1), (3, 2), (3, 4)]);
+
+        let same_line = "use pkg::zebra::z\nuse pkg::alpha::a; pub fn keep() -> U32 ! {} { 1 }\n";
+        let ast_same =
+            frontend::parse_module("org_semi.sn", same_line).map_err(|d| format!("{d:?}"))?;
+        assert_eq!(
+            query_organize_imports(same_line, Some(&ast_same)),
+            Json::Null
+        );
         Ok(())
     }
 }

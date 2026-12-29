@@ -12,6 +12,8 @@ const MAX_CODE_ACTIONS: usize = 64;
 const MAX_FOLDING_RANGES: usize = 512;
 const MAX_LINKED_RANGES: usize = 64;
 const MAX_SIG_LOOKBACK_BYTES: usize = 512;
+const MAX_BRACE_STACK_DEPTH: usize = 4_096;
+const MAX_PAREN_STACK_DEPTH: usize = 256;
 
 const RESERVED_IDENTIFIERS: &[&str] = &[
     "pub",
@@ -85,36 +87,63 @@ fn is_renameable_ident(sym: &str) -> bool {
     !RESERVED_IDENTIFIERS.contains(&sym)
 }
 
-fn line_declares_or_writes_sym(line: &str, sym: &str) -> bool {
-    let code = line.split("//").next().unwrap_or("").trim();
-    for kw in ["fn ", "struct ", "enum ", "let mut ", "let ", "const "] {
-        if let Some(rest) = code.strip_prefix(kw) {
-            let ident: String = rest
-                .bytes()
-                .take_while(|b| is_ident_byte(*b))
-                .map(char::from)
-                .collect();
-            if ident == sym {
-                return true;
-            }
+fn extract_prev_ident(line: &str, before: usize) -> Option<(&str, usize)> {
+    let bytes = line.as_bytes();
+    let mut end = before;
+    while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && is_ident_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    if start == end {
+        None
+    } else {
+        line.get(start..end).map(|w| (w, start))
+    }
+}
+
+fn is_occurrence_write(line: &str, col1: usize, end_col1: usize) -> bool {
+    if col1 == 0 || end_col1 <= col1 {
+        return false;
+    }
+    let start = col1 - 1;
+    let end = end_col1 - 1;
+    if end > line.len() || !line.is_char_boundary(start) || !line.is_char_boundary(end) {
+        return false;
+    }
+    if let Some((prev_word, prev_start)) = extract_prev_ident(line, start) {
+        if matches!(
+            prev_word,
+            "fn" | "struct" | "enum" | "interface" | "const" | "let"
+        ) {
+            return true;
         }
-        if let Some(pos) = code.find(kw) {
-            let rest = &code[pos + kw.len()..];
-            let ident: String = rest
-                .bytes()
-                .take_while(|b| is_ident_byte(*b))
-                .map(char::from)
-                .collect();
-            if ident == sym {
-                return true;
-            }
+        if prev_word == "mut"
+            && let Some((kw, _)) = extract_prev_ident(line, prev_start)
+            && kw == "let"
+        {
+            return true;
         }
     }
-    let Some(after) = code.strip_prefix(sym) else {
-        return false;
-    };
-    let trimmed = after.trim_start();
-    trimmed.starts_with('=') && !trimmed.starts_with("==")
+    let after = line[end..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+    if after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>") {
+        return true;
+    }
+    matches!(
+        after,
+        s if s.starts_with("+=")
+            || s.starts_with("-=")
+            || s.starts_with("*=")
+            || s.starts_with("/=")
+            || s.starts_with("%=")
+            || s.starts_with("&=")
+            || s.starts_with("|=")
+            || s.starts_with("^=")
+            || s.starts_with("<<=")
+            || s.starts_with(">>=")
+    )
 }
 
 /// Returns read/write document highlights for `sym` (kind 2 = Read, 3 = Write).
@@ -130,11 +159,13 @@ pub(crate) fn query_document_highlights(path: &str, text: &str, sym: Option<&str
             let line1 = loc.get("line").and_then(Json::as_i64)?;
             let col1 = loc.get("col").and_then(Json::as_i64)?;
             let end_col1 = loc.get("end_col").and_then(Json::as_i64)?;
+            let col1_u = usize::try_from(col1).ok()?;
+            let end_col1_u = usize::try_from(end_col1).ok()?;
             let line_text = usize::try_from(line1.saturating_sub(1))
                 .ok()
                 .and_then(|idx| lines.get(idx).copied())
                 .unwrap_or("");
-            let kind = if line_declares_or_writes_sym(line_text, target) {
+            let kind = if is_occurrence_write(line_text, col1_u, end_col1_u) {
                 3
             } else {
                 2
@@ -199,7 +230,9 @@ pub(crate) fn query_folding_ranges(text: &str) -> Vec<Json> {
                 break;
             }
             if b == b'{' {
-                brace_stack.push(line_idx);
+                if brace_stack.len() < MAX_BRACE_STACK_DEPTH {
+                    brace_stack.push(line_idx);
+                }
             } else if b == b'}'
                 && let Some(start_line) = brace_stack.pop()
                 && line_idx > start_line
@@ -264,7 +297,7 @@ pub(crate) fn query_prepare_rename(
     let (Some(target), Some((start, end))) = (sym, word_span) else {
         return Json::obj([("valid", Json::Bool(false))]);
     };
-    if !is_renameable_ident(target) {
+    if start >= end || !is_renameable_ident(target) {
         return Json::obj([("valid", Json::Bool(false))]);
     }
     Json::obj([
@@ -349,6 +382,9 @@ pub(crate) fn query_references(path: &str, text: &str, sym: Option<&str>) -> Vec
     let Some(target) = sym.filter(|s| !s.is_empty()) else {
         return Vec::new();
     };
+    if !target.bytes().all(is_ident_byte) {
+        return Vec::new();
+    }
     let tbytes = target.as_bytes();
     let tlen = tbytes.len();
     let scrubbed_path = scrub(path);
@@ -419,47 +455,75 @@ pub(crate) fn query_signature_help(
     if cursor == 0 {
         return Json::Null;
     }
-    let start = cursor.saturating_sub(MAX_SIG_LOOKBACK_BYTES);
+    let approx_start = cursor.saturating_sub(MAX_SIG_LOOKBACK_BYTES);
+    let min_scan_start = cursor.saturating_sub(MAX_SIG_LOOKBACK_BYTES * 2);
     let bytes = text.as_bytes();
-    let mut i = cursor;
-    let mut depth = 0usize;
-    let mut commas = 0usize;
-    let mut open_pos: Option<usize> = None;
-    let mut in_str = false;
+    let mut scan_start = approx_start;
+    while scan_start > min_scan_start && bytes[scan_start - 1] != b'\n' {
+        scan_start -= 1;
+    }
+    while scan_start > 0 && !text.is_char_boundary(scan_start) {
+        scan_start -= 1;
+    }
 
-    while i > start {
-        i -= 1;
+    let mut i = scan_start;
+    let mut in_str = false;
+    let mut paren_stack: Vec<(usize, usize)> = Vec::new();
+    let mut overflow_depth = 0usize;
+    while i < cursor {
         let b = bytes[i];
-        if b == b'"' {
-            let mut backslashes = 0usize;
-            let mut k = i;
-            while k > start && bytes[k - 1] == b'\\' {
-                backslashes += 1;
-                k -= 1;
+        if in_str {
+            if b == b'\\' && i + 1 < cursor {
+                i += 2;
+                continue;
             }
-            if backslashes.is_multiple_of(2) {
-                in_str = !in_str;
+            if b == b'"' {
+                in_str = false;
             }
+            i += 1;
             continue;
         }
-        if in_str {
+        if b == b'/' && i + 1 < cursor && bytes[i + 1] == b'/' {
+            while i < cursor && bytes[i] != b'\n' {
+                i += 1;
+            }
+            if i >= cursor {
+                return Json::Null;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
             continue;
         }
         match b {
-            b')' => depth += 1,
             b'(' => {
-                if depth == 0 {
-                    open_pos = Some(i);
-                    break;
+                if paren_stack.len() < MAX_PAREN_STACK_DEPTH {
+                    paren_stack.push((i, 0));
+                } else {
+                    overflow_depth = overflow_depth.saturating_add(1);
                 }
-                depth -= 1;
             }
-            b',' if depth == 0 => commas += 1,
+            b',' if overflow_depth == 0 => {
+                if let Some(top) = paren_stack.last_mut() {
+                    top.1 = top.1.saturating_add(1);
+                }
+            }
+            b')' => {
+                if overflow_depth > 0 {
+                    overflow_depth -= 1;
+                } else {
+                    let _ = paren_stack.pop();
+                }
+            }
             _ => {}
         }
+        i += 1;
     }
 
-    let Some(mut end_ident) = open_pos else {
+    let Some((mut end_ident, commas)) = paren_stack.last().copied() else {
         return Json::Null;
     };
     while end_ident > 0 && bytes[end_ident - 1].is_ascii_whitespace() {
@@ -533,9 +597,10 @@ pub(crate) fn query_completion(
     ast: Option<&Module>,
 ) -> Vec<Json> {
     let prefix = text
-        .lines()
+        .split_inclusive('\n')
         .nth(line0)
-        .map(|line| {
+        .map(|part| {
+            let line = part.trim_end_matches(['\r', '\n']);
             let bytes = line.as_bytes();
             let mut end = col0.min(bytes.len());
             while end > 0 && !line.is_char_boundary(end) {
@@ -627,7 +692,7 @@ pub(crate) fn query_code_actions(text: &str) -> Vec<Json> {
             ("start_col", Json::Number(sc1 as i64)),
             ("end_line", Json::Number(el1 as i64)),
             ("end_col", Json::Number(ec1 as i64)),
-            ("replacement", Json::s(replacement.to_owned())),
+            ("replacement", Json::s(scrub(replacement))),
         ]));
     };
 
@@ -794,5 +859,61 @@ pub fn caller(x: U32) -> U32 ! {} { add_pair(x, add_pair(1, 2)) }
             _ => None,
         };
         assert_eq!(ren_len, Some(2));
+    }
+
+    #[test]
+    fn highlights_signature_help_rename_refs_and_folding_edge_cases() -> Result<(), String> {
+        let src_hl = "pub fn f(x: U32) -> U32 ! {} {\n    let y: U32 = y + 1\n    y += 1\n    let a: U32 = 1; let y: U32 = 2\n    foo_fn y\n}\n";
+        let hl = query_document_highlights("a.sn", src_hl, Some("y"));
+        assert_eq!(hl.len(), 5, "unexpected highlights: {hl:?}");
+        assert_eq!(hl[0].get("kind").and_then(Json::as_i64), Some(3));
+        assert_eq!(hl[1].get("kind").and_then(Json::as_i64), Some(2));
+        assert_eq!(hl[2].get("kind").and_then(Json::as_i64), Some(3));
+        assert_eq!(hl[3].get("kind").and_then(Json::as_i64), Some(3));
+        assert_eq!(hl[4].get("kind").and_then(Json::as_i64), Some(2));
+
+        let src_sig = "\
+pub fn add_pair(a: U32, b: U32) -> U32 ! {} { a + b }
+pub fn caller(x: U32) -> U32 ! {} {
+    add_pair( // ignore \" ( ) , in comment
+        x,
+        2
+    )
+}
+";
+        let ast = frontend::parse_module("sig2.sn", src_sig).map_err(|d| format!("{d:?}"))?;
+        let sig_ok = query_signature_help(src_sig, 4, 8, Some(&ast));
+        assert_eq!(
+            sig_ok.get("active_parameter").and_then(Json::as_i64),
+            Some(1),
+            "got {sig_ok:?}"
+        );
+        let sig_comment = query_signature_help(src_sig, 2, 20, Some(&ast));
+        assert_eq!(sig_comment, Json::Null);
+
+        assert_eq!(
+            query_prepare_rename(0, Some("target"), Some((5, 5)))
+                .get("valid")
+                .and_then(Json::as_bool),
+            Some(false)
+        );
+        assert_eq!(
+            query_prepare_rename(0, Some("target"), Some((6, 4)))
+                .get("valid")
+                .and_then(Json::as_bool),
+            Some(false)
+        );
+        assert!(query_references("a.sn", src_hl, Some("bad-name")).is_empty());
+
+        let mut nested = String::new();
+        for _ in 0..(MAX_BRACE_STACK_DEPTH + 100) {
+            nested.push_str("{\n");
+        }
+        for _ in 0..(MAX_BRACE_STACK_DEPTH + 100) {
+            nested.push_str("}\n");
+        }
+        let folds = query_folding_ranges(&nested);
+        assert!(folds.len() <= MAX_FOLDING_RANGES);
+        Ok(())
     }
 }
