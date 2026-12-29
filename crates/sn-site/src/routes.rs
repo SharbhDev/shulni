@@ -10,8 +10,8 @@ use crate::waves::{CompiledWaveModule, WaveBundle};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-const GH_PAGES_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'none'; font-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
-const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'none'; font-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Cross-Origin-Opener-Policy: same-origin\n  Strict-Transport-Security: max-age=31536000\n  Permissions-Policy: bluetooth=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/assets/*\n  Cache-Control: public, max-age=300, must-revalidate\n\n/assets/fonts/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/islands/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/flagship/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/site.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/themes.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/nx.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/arcade.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/flagship.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n";
+const GH_PAGES_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; media-src 'none'; font-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
+const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; media-src 'none'; font-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  Cache-Control: no-cache, must-revalidate\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Cross-Origin-Opener-Policy: same-origin\n  Strict-Transport-Security: max-age=31536000\n  Permissions-Policy: bluetooth=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/assets/*\n  ! Cache-Control\n  Cache-Control: public, max-age=300, must-revalidate\n\n/assets/fonts/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/islands/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/flagship/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/site.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/themes.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/nx.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/arcade.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/flagship.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/build-manifest.json\n  ! Cache-Control\n  Cache-Control: no-cache, must-revalidate\n";
 const WEBSITE_HEADERS_ARCADE_SECTION: &str = "\n/learn/effects/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/arena/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/secrets/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/cas/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/ffi/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/pqc/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_HEADERS_ISLAND_SECTION: &str = "\n/learn/studio/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_HEADERS_FLAGSHIP_SECTION: &str = "\n/learn/forge/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/crucible/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/anvil/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/citadel/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/piston/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/turbo/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/starforge/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagputt/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagcue/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagbowl/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slaghockey/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagstack/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagmaze/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagcycle/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagroll/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagcross/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagtank/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slaghop/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slaginvade/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagbomber/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagmeteor/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagmissile/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slaglander/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagviper/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagvortex/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagdig/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagdefend/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagjoust/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
@@ -273,11 +273,6 @@ fn page_shell_with_meta(
 <input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f3\">\
 <input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f4\">\
 <input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f5\">\n";
-    let prefs_script_tag = format!(
-        "<script src=\"{}\" integrity=\"{}\" crossorigin=\"anonymous\"></script>\n",
-        html_escape(&ctx.resolver.asset("prefs.js")),
-        html_escape(&crate::theme::prefs_js_sri()),
-    );
 
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n\
@@ -321,7 +316,6 @@ fn page_shell_with_meta(
 <input class=\"density-radio\" type=\"radio\" name=\"sn-density\" id=\"density-normal\" checked>\
 <input class=\"density-radio\" type=\"radio\" name=\"sn-density\" id=\"density-comfortable\">\n\
 {}\
-{prefs_script_tag}\
 <div class=\"page-backdrop\" aria-hidden=\"true\"></div>\n\
 <header class=\"site-header\"><div class=\"header-inner\">\n\
 <a class=\"brand-link\" href=\"{}\"><img class=\"brand-mark\" src=\"{}\" alt=\"\" width=\"30\" height=\"30\"><span>SHULNI</span><span class=\"status-pill status-pill--info nav-pill-hide\">v{} &middot; {}</span></a>\n\
@@ -349,7 +343,7 @@ fn page_shell_with_meta(
 </div>\
 <label class=\"cvd-toggle mobile-cvd-btn\" for=\"sn-cvd\" aria-label=\"Color vision palette\">{} Color vision palette (Vision)</label>\
 <div class=\"mobile-fx-block\">\
-<div class=\"density-head\"><strong>Effects</strong></div>\
+<div class=\"density-head\"><strong>Effects</strong> <span class=\"muted\">This page only</span></div>\\
 <div class=\"morph-auto-row\"><label class=\"morph-auto-pill\" for=\"morph-auto\" title=\"Auto adaptive fidelity\">Auto</label><span class=\"morph-auto-meta\">Active: <strong class=\"morph-trigger-val\"></strong></span></div>\
 <div class=\"morph-slider\" role=\"group\" aria-label=\"Morph fidelity level\">\
 <span class=\"morph-thumb\" aria-hidden=\"true\"></span>\
@@ -362,7 +356,7 @@ fn page_shell_with_meta(
 </div>\
 </div>\
 <div class=\"mobile-density-block\">\
-<div class=\"density-head\"><strong>Spacing</strong></div>\
+<div class=\"density-head\"><strong>Spacing</strong> <span class=\"muted\">This page only</span></div>\
 <div class=\"density-slider\" role=\"group\" aria-label=\"Spacing density\">\
 <label class=\"density-opt\" for=\"density-compact\" title=\"Compact spacing\">Compact</label>\
 <label class=\"density-opt\" for=\"density-normal\" title=\"Normal spacing\">Normal</label>\
@@ -372,7 +366,7 @@ fn page_shell_with_meta(
 {}\
 </nav>\n\
 <div id=\"morph-popover\" class=\"morph-popover\" popover=\"auto\" aria-label=\"Morph fidelity level\">\n\
-<div class=\"pop-head\"><strong>Effects</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"morph-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
+<div class=\"pop-head\"><span><strong>Effects</strong> <span class=\"muted\">This page only</span></span><button type=\"button\" class=\"pop-close\" popovertarget=\"morph-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
 <div class=\"morph-auto-row\">\n\
 <label class=\"morph-auto-pill\" for=\"morph-auto\" title=\"Auto adaptive fidelity\">Auto</label>\n\
 <span class=\"morph-auto-meta\">Active: <strong class=\"morph-trigger-val\"></strong></span>\n\
@@ -398,13 +392,13 @@ fn page_shell_with_meta(
 <a class=\"morph-pop-link\" href=\"{}\">Morph Fidelity Showcase &rarr;</a>\n\
 </div>\n\
 <div id=\"density-popover\" class=\"density-popover\" popover=\"auto\" aria-label=\"Spacing density\">\n\
-<div class=\"pop-head\"><strong>Spacing</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"density-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
+<div class=\"pop-head\"><span><strong>Spacing</strong> <span class=\"muted\">This page only</span></span><button type=\"button\" class=\"pop-close\" popovertarget=\"density-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
 <div class=\"density-slider\" role=\"group\" aria-label=\"Spacing density\">\
 <label class=\"density-opt\" for=\"density-compact\" title=\"Compact spacing\">Compact</label>\
 <label class=\"density-opt\" for=\"density-normal\" title=\"Normal spacing\">Normal</label>\
 <label class=\"density-opt\" for=\"density-comfortable\" title=\"Comfortable spacing\">Comfortable</label>\
 </div>\n\
-<p class=\"morph-caption\">Adjust card padding, grid gaps, and vertical section rhythm across all pages.</p>\n\
+<p class=\"morph-caption\">Adjust card padding, grid gaps, and vertical section rhythm on this page only.</p>\n\
 </div>\n\
 {}\
 <main id=\"content\"><div class=\"container\">\n<!--email_off-->\n{body_html}\n<!--/email_off-->\n</div></main>\n\
@@ -1679,7 +1673,7 @@ fn render_shulni_nx_sections(
                     tone: NxTone::Info,
                 },
                 NxBadge {
-                    label: "script-src 'self'",
+                    label: "script-src 'none'",
                     tone: NxTone::Accent,
                 },
             ],
@@ -1742,10 +1736,10 @@ fn render_home(
     };
     let runtime_note = if arcade_enabled {
         format!(
-            "Documentation and core routes run under <code>script-src 'self'</code> with only the SRI-pinned <code>assets/prefs.js</code> helper (&lt;= 1 KiB gzip). {drill_count} arcade routes under <code>/learn/</code> load SRI-pinned WebGL2 WASM."
+            "Documentation and core routes run under <code>script-src 'none'</code> (0 B JS &middot; 0 B telemetry &middot; 0 B third-party JS). {drill_count} arcade routes under <code>/learn/</code> load SRI-pinned WebGL2 WASM."
         )
     } else {
-        "This build runs under <code>script-src 'self'</code> with only the SRI-pinned <code>assets/prefs.js</code> helper (&lt;= 1 KiB gzip)."
+        "This build runs under <code>script-src 'none'</code> (0 B JS &middot; 0 B telemetry &middot; 0 B third-party JS)."
             .to_owned()
     };
 
@@ -4357,7 +4351,7 @@ fn render_learn_katas(data: &SiteData, resolver: &UrlResolver) -> String {
 fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
     let m = &data.messaging;
     let mut s = format!(
-        "# Shulni\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Operator Procedure\nCanonical `.sn` source is the authority. Do not edit emitted C11 bytes.\n\n1. Check one probe: `srx-sn check probes/blood/main.sn`.\n2. Index leases: `srx-sn cas-index --cache-dir target/sn-cache --epoch 0 probes/blood/main.sn`.\n3. Call MCP `search`, then `execute` on one of the six live `shulni_*` tools.\n4. Preview writes with default MCP `shulni_cas_patch` or `shulni_fix`. Copy `preview_source` and `reviewed_digest`.\n5. Commit only when `commit:true` and `reviewed_digest` match the preview.\n6. Check the same probe again. Keep the original file intact until the digest matches.\n7. Run the 60-second repair demo: `cargo xtask demo agent-edit`.\n\n## Runtime\nDocumentation and core routes run under script-src 'self' with only the SRI-pinned assets/prefs.js helper (<= 1 KiB gzip). /learn/studio/ and six arcade routes under /learn/ load SRI-pinned WASM on shulni.dev.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Five-Minute Quickstart]({})\n- [Onboarding Katas]({})\n- [Cookbook: Check and Emit]({})
+        "# Shulni\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Operator Procedure\nCanonical `.sn` source is the authority. Do not edit emitted C11 bytes.\n\n1. Check one probe: `srx-sn check probes/blood/main.sn`.\n2. Index leases: `srx-sn cas-index --cache-dir target/sn-cache --epoch 0 probes/blood/main.sn`.\n3. Call MCP `search`, then `execute` on one of the six live `shulni_*` tools.\n4. Preview writes with default MCP `shulni_cas_patch` or `shulni_fix`. Copy `preview_source` and `reviewed_digest`.\n5. Commit only when `commit:true` and `reviewed_digest` match the preview.\n6. Check the same probe again. Keep the original file intact until the digest matches.\n7. Run the 60-second repair demo: `cargo xtask demo agent-edit`.\n\n## Runtime\nDocumentation and core routes run under script-src 'none' (0 B JS · 0 B telemetry · 0 B third-party JS). /learn/studio/ and six arcade routes under /learn/ load SRI-pinned WASM on shulni.dev.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Five-Minute Quickstart]({})\n- [Onboarding Katas]({})\n- [Cookbook: Check and Emit]({})
 - [Cookbook: Emit Strict ISO C11]({})\n- [Cookbook: Verify Gates and Katas]({})\n- [Cookbook: Blood Probe and Site]({})\n- [Cookbook: Ship Your First Signed PR]({})\n- [Troubleshooting Guide]({})\n- [Live Compiler Studio (WASM)]({})\n- [Morph Fidelity Showcase]({})\n- [Docs Hub]({})\n",
         m.meta_description,
         data.version,
@@ -4624,7 +4618,7 @@ mod feed_tests {
     #[test]
     fn url_resolver_emits_hashed_css_without_query_and_keeps_query_for_non_css() {
         let mut versions = BTreeMap::new();
-        versions.insert("prefs.js".to_owned(), "deadbeef1234".to_owned());
+        versions.insert("arcade/boot.js".to_owned(), "deadbeef1234".to_owned());
         versions.insert(
             "site.0123456789ab.css".to_owned(),
             "0123456789ab".to_owned(),
@@ -4643,8 +4637,8 @@ mod feed_tests {
             "/shulni/assets/site.0123456789ab.css"
         );
         assert_eq!(
-            resolver.asset("prefs.js"),
-            "/shulni/assets/prefs.js?v=deadbeef1234"
+            resolver.asset("arcade/boot.js"),
+            "/shulni/assets/arcade/boot.js?v=deadbeef1234"
         );
     }
 

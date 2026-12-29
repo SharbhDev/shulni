@@ -409,7 +409,7 @@ mod tests {
             cli_commands: 25,
             diagnostics: 113,
             nx_css_sha256: "0".repeat(64),
-            tier1_js_bytes: 512,
+            tier1_js_bytes: 0,
             css_assets: vec![CssAssetManifestEntry {
                 path: "assets/site.0123456789ab.css".to_owned(),
                 raw_bytes: 1000,
@@ -434,7 +434,7 @@ mod tests {
             "\"cli_commands\": 25",
             "\"diagnostics\": 113",
             "\"nx_css_sha256\":",
-            "\"tier1_js_bytes\": 512",
+            "\"tier1_js_bytes\": 0",
             "\"css_assets\": [",
             "\"path\": \"assets/site.0123456789ab.css\"",
             "\"raw_bytes\": 1000",

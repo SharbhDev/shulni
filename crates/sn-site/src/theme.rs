@@ -48,8 +48,6 @@ fn read_dir_bounded(dir: &Path) -> Result<Vec<fs::DirEntry>, SiteError> {
 
 pub const BASE_CSS: &str = include_str!("../assets/base.css");
 pub const NX_CSS: &str = pn_web::NX_COMPONENTS_CSS;
-pub const PREFS_JS_REL: &str = "assets/prefs.js";
-pub const PREFS_JS: &str = "(()=>{try{const s=localStorage,g=[[\"sn-morph\",\"sn_morph\"],[\"sn-mode\",\"sn_theme_v3\"],[\"sn-density\",\"sn_density\"],[\"sn-pal\",\"sn_pal\"]];g.forEach(([n,k])=>{const v=s.getItem(k),e=v&&document.getElementById(v);if(e&&e.name===n)e.checked=true;});const c=document.getElementById(\"sn-cvd\");if(c&&s.getItem(\"sn_vision\")===\"1\")c.checked=true;document.addEventListener(\"change\",ev=>{const t=ev.target;if(!t||!t.id)return;for(const[n,k]of g){if(t.name===n&&t.checked){s.setItem(k,t.id);return;}}if(t.id===\"sn-cvd\")s.setItem(\"sn_vision\",t.checked?\"1\":\"0\");});}catch(_){}})();";
 
 /// Verified MIT-licensed community theme palette entry (dark + light paired).
 pub struct CommunityTheme {
@@ -236,7 +234,7 @@ pub fn community_theme_popover() -> String {
     let opts = community_theme_options_html();
     format!(
         "<div id=\"pal-popover\" class=\"pal-popover\" popover=\"auto\" aria-label=\"Color theme\">\n\
-<div class=\"pop-head\"><strong>Themes</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"pal-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
+<div class=\"pop-head\"><span><strong>Themes</strong> <span class=\"muted\">This page only</span></span><button type=\"button\" class=\"pop-close\" popovertarget=\"pal-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
 <div class=\"pal-default-row\"><label class=\"pal-default-pill\" for=\"pal-default\">Default</label><span class=\"pal-meta\">Active: <strong class=\"pal-val\"></strong></span></div>\n\
 <div class=\"pal-grid\" role=\"group\" aria-label=\"Community themes\">{opts}</div>\n\
 </div>\n"
@@ -247,7 +245,7 @@ pub fn community_theme_mobile_block() -> String {
     let opts = community_theme_options_html();
     format!(
         "<div class=\"mobile-density-block\">\n\
-<div class=\"density-head\"><strong>Themes</strong></div>\n\
+<div class=\"density-head\"><strong>Themes</strong> <span class=\"muted\">This page only</span></div>\n\
 <div class=\"pal-default-row\"><label class=\"pal-default-pill\" for=\"pal-default\">Default</label><span class=\"pal-meta\">Active: <strong class=\"pal-val\"></strong></span></div>\n\
 <div class=\"pal-grid\" role=\"group\" aria-label=\"Community themes\">{opts}</div>\n\
 </div>\n"
@@ -341,10 +339,6 @@ pub fn emit_community_themes_css() -> String {
     out
 }
 
-/// Returns the deterministic SHA-256 SRI hash for `assets/prefs.js`.
-pub fn prefs_js_sri() -> String {
-    crate::sha256_sri(PREFS_JS.as_bytes())
-}
 pub const ARCADE_CSS: &str = include_str!("../assets/arcade.css");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -960,7 +954,6 @@ pub fn write_theme_and_assets(
     emit_immutable_css(&assets_dir, "site", &site_css)?;
     emit_immutable_css(&assets_dir, "themes", &emit_community_themes_css())?;
     emit_immutable_css(&assets_dir, "nx", NX_CSS)?;
-    write_regular_atomic(&assets_dir.join("prefs.js"), PREFS_JS.as_bytes())?;
 
     let brand_src = repo_root.join("brand/assets");
     let brand_dst = assets_dir.join("brand");

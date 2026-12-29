@@ -702,7 +702,7 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
         cli_commands: data.ref_facts.cmds.len(),
         diagnostics: data.ref_facts.diags.len(),
         nx_css_sha256: crate::sha256::sha256_hex(crate::theme::NX_CSS.as_bytes()),
-        tier1_js_bytes: crate::theme::PREFS_JS.len() as u64,
+        tier1_js_bytes: 0,
         css_assets,
         arcade_wasm_gzip_bytes: arcade.as_ref().map(|a| a.wasm_gzip_bytes),
         arcade_boot_js_gzip_bytes: arcade.as_ref().map(|a| a.boot_js_gzip_bytes),

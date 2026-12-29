@@ -70,7 +70,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     })
     .map_err(|e| e.to_string())?;
 
-    assert_eq!(manifest.js_file_count, 1);
+    assert_eq!(manifest.js_file_count, 0);
     assert_eq!(manifest.wasm_file_count, 0);
     assert_eq!(manifest.broken_link_count, 0);
     assert_eq!(manifest.security_header_mode, "http_headers");
@@ -107,10 +107,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "\"nx_css_sha256\": \"{}\"",
         sn_site::sha256::sha256_hex(sn_site::theme::NX_CSS.as_bytes())
     )));
-    assert!(manifest_raw.contains(&format!(
-        "\"tier1_js_bytes\": {}",
-        sn_site::theme::PREFS_JS.len()
-    )));
+    assert!(manifest_raw.contains("\"tier1_js_bytes\": 0"));
     assert!(manifest_raw.contains(&format!("\"path\": \"assets/{site_css_name}\"")));
     assert!(manifest_raw.contains(&format!("\"path\": \"assets/{themes_css_name}\"")));
     let (nx_css_name, nx_css_body) = read_hashed_css(&out, "nx")?;
@@ -137,10 +134,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         manifest.nx_css_sha256,
         sn_site::sha256::sha256_hex(sn_site::theme::NX_CSS.as_bytes())
     );
-    assert_eq!(
-        manifest.tier1_js_bytes,
-        sn_site::theme::PREFS_JS.len() as u64
-    );
+    assert_eq!(manifest.tier1_js_bytes, 0);
     let contracts_html =
         fs::read_to_string(out.join("learn/contracts/index.html")).map_err(|e| e.to_string())?;
     assert!(
@@ -157,9 +151,15 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
             &contracts_html
         )
         .is_ok(),
-        "learn/contracts/index.html must only allow SRI-pinned prefs.js and JSON-LD"
+        "learn/contracts/index.html must only allow inert JSON-LD inside <head>"
     );
     let headers = fs::read_to_string(out.join("_headers")).map_err(|e| e.to_string())?;
+    assert!(headers.contains("script-src 'none'"));
+    assert!(!headers.contains("script-src 'self'"));
+    assert!(headers.contains("Cache-Control: no-cache, must-revalidate"));
+    assert!(headers.contains(
+        "/assets/*\n  ! Cache-Control\n  Cache-Control: public, max-age=300, must-revalidate"
+    ));
     assert!(!headers.contains("https://sharbh.dev"));
     assert!(headers.contains("media-src 'none'"));
     assert!(headers.contains("Cross-Origin-Opener-Policy: same-origin"));
@@ -407,8 +407,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     assert!(!home_html.contains("FAQPage"));
     let sitemap_xml = fs::read_to_string(out.join("sitemap.xml")).map_err(|e| e.to_string())?;
     assert!(sitemap_xml.contains("<lastmod>"));
-    let prefs_js = fs::read_to_string(out.join("assets/prefs.js")).map_err(|e| e.to_string())?;
-    let prefs_ver = sn_site::sha256_hex12(prefs_js.as_bytes());
+    assert!(!out.join("assets/prefs.js").exists());
     assert!(
         home_html.contains(&format!("href=\"/assets/{site_css_name}\"")),
         "index.html missing immutable {site_css_name} link without ?v="
@@ -421,14 +420,8 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         !home_html.contains(&format!("{site_css_name}?v=")),
         "immutable CSS must not append ?v="
     );
-    assert!(
-        home_html.contains(&format!("src=\"/assets/prefs.js?v={prefs_ver}\"")),
-        "non-CSS prefs.js must keep SHA-256 ?v= query string"
-    );
-    for key in ["sn_morph", "sn_theme_v3", "sn_density", "sn_vision"] {
-        assert!(prefs_js.contains(key), "prefs.js missing {key}");
-    }
-    assert!(!prefs_js.contains("srx_"));
+    assert!(!home_html.contains("prefs.js"));
+    assert!(home_html.contains("This page only"));
     for line in site_css.lines() {
         if line.contains("--sn-header-bg:") {
             assert!(
@@ -599,7 +592,7 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
-    assert_eq!(gh_manifest.js_file_count, 1);
+    assert_eq!(gh_manifest.js_file_count, 0);
     assert_eq!(gh_manifest.wasm_file_count, 0);
     let _ = fs::remove_dir_all(&gh_out);
 
@@ -617,7 +610,7 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
-    assert_eq!(manifest.js_file_count, 2);
+    assert_eq!(manifest.js_file_count, 1);
     assert_eq!(manifest.wasm_file_count, 1);
     assert!(manifest.arcade_wasm_gzip_bytes.is_some());
     assert!(manifest.arcade_boot_js_gzip_bytes.is_some());
@@ -988,7 +981,8 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     assert!(mnav_slice.contains("for=\"morph-f5\""));
     assert!(mnav_slice.contains("for=\"density-compact\""));
     assert!(index.contains("morph-pop-link"));
-    assert!(index.contains("assets/prefs.js"));
+    assert!(!index.contains("assets/prefs.js"));
+    assert!(index.contains("This page only"));
     assert!(
         sn_site::verify::verify_tier1_no_executable_scripts(
             std::path::Path::new("index.html"),
@@ -1031,7 +1025,11 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
         assert!(showcase.contains(radio), "missing morph radio {radio}");
     }
     for needle in [
-        "assets/prefs.js",
+        "This page only",
+        "0 B JS",
+        "0 B telemetry",
+        "0 B third-party JS",
+        "script-src 'none'",
         "Three-Zone Optical Graph",
         "540 Hz",
         "zone-0-demo",
@@ -1040,6 +1038,7 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     ] {
         assert!(showcase.contains(needle), "missing {needle}");
     }
+    assert!(!showcase.contains("prefs.js"));
     assert!(!showcase.contains("role=\"radiogroup\""));
     assert!(
         sn_site::verify::verify_tier1_no_executable_scripts(
@@ -1129,7 +1128,7 @@ fn island_studio_airlock_pins_content_addressed_sri_and_blocks_tampering() -> Re
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
-    assert_eq!(def_m.js_file_count, 1);
+    assert_eq!(def_m.js_file_count, 0);
     assert_eq!(def_m.wasm_file_count, 0);
     let def_studio =
         fs::read_to_string(def_out.join("learn/studio/index.html")).map_err(|e| e.to_string())?;
@@ -1172,7 +1171,7 @@ fn island_studio_airlock_pins_content_addressed_sri_and_blocks_tampering() -> Re
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
-    assert_eq!(m.js_file_count, 2);
+    assert_eq!(m.js_file_count, 1);
     assert_eq!(m.wasm_file_count, 1);
     assert!(out.join("assets/islands").join(&wasm_name).is_file());
     assert!(out.join("assets/islands").join(&boot_name).is_file());
@@ -1260,7 +1259,7 @@ fn home_and_readme_surface_verified_capabilities_and_gate_studio_cta() -> Result
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
-    assert_eq!(gh_m.js_file_count, 1);
+    assert_eq!(gh_m.js_file_count, 0);
     assert_eq!(gh_m.wasm_file_count, 0);
     let gh_home = fs::read_to_string(gh_out.join("index.html")).map_err(|e| e.to_string())?;
     assert!(gh_home.contains("6 core workspace crates"));
@@ -1400,7 +1399,7 @@ fn flagship_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
         fonts_dir: None,
     })
     .map_err(|e| e.to_string())?;
-    assert_eq!(m.js_file_count, 2);
+    assert_eq!(m.js_file_count, 1);
     assert_eq!(m.wasm_file_count, 1);
     let (flagship_css_name, _) = read_hashed_css(&out, "flagship")?;
 
@@ -1473,7 +1472,7 @@ fn minimal_opencode_default_f2_and_density_modes_on_shulni_site() -> Result<(), 
         let report =
             sn_site::verify::verify_site_all(&repo, &out, target, base_path, false, false, false)
                 .map_err(|e| format!("{label} verify_site: {e}"))?;
-        assert_eq!(report.js_file_count, 1);
+        assert_eq!(report.js_file_count, 0);
         let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
         assert!(index.contains("name=\"sn-morph\""));
         assert!(index.contains("id=\"morph-auto\" checked"));
