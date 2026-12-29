@@ -1,5 +1,5 @@
 //! Extended query helpers for `srx-sn worker --stdio` (`semantic_tokens`, `inlay_hints`,
-//! `code_lens`, `moniker`, and `type_hierarchy`) (`ADR-0009`).
+//! `code_lens`, `moniker`, `type_hierarchy`, `organize_imports`, and `document_links`) (`ADR-0009`).
 
 use crate::frontend::{Expr, FnDecl, Module, Span, Stmt, Ty};
 use crate::inspect;
@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const MAX_SEMANTIC_TOKEN_INTS: usize = 20_480;
 const MAX_INLAY_HINTS: usize = 256;
 const MAX_CODE_LENSES: usize = 256;
+const MAX_DOCUMENT_LINKS: usize = 256;
 const MAX_TYPE_HIERARCHY_ITEMS: usize = 64;
 const MAX_AST_WALK_DEPTH: usize = 64;
 
@@ -269,6 +270,7 @@ fn collect_inlay_hints_expr(
                         ("line", Json::Number(sp.line.max(1) as i64)),
                         ("col", Json::Number(sp.col.max(1) as i64)),
                         ("label", Json::s(format!("{}:", scrub(&param.name)))),
+                        ("name", Json::s(scrub(&target.name))),
                         ("kind", Json::Number(2)),
                     ]));
                 }
@@ -423,6 +425,7 @@ pub(crate) fn query_inlay_hints(text: &str, ast: Option<&Module>) -> Vec<Json> {
                 ("line", Json::Number(line1 as i64)),
                 ("col", Json::Number(col1 as i64)),
                 ("label", Json::s(format!("  {}", tags.join(" ")))),
+                ("name", Json::s(scrub(&f.name))),
                 ("kind", Json::Number(1)),
             ]));
         }
@@ -501,6 +504,8 @@ pub(crate) fn query_code_lens(_path: &str, text: &str, ast: Option<&Module>) -> 
                 "end_col",
                 Json::Number(col1.saturating_add(f.name.len()) as i64),
             ),
+            ("name", Json::s(scrub(&f.name))),
+            ("kind", Json::s("callers")),
             ("title", Json::s(title)),
             ("command", Json::s("shulni.showReferences")),
         ]));
@@ -622,6 +627,95 @@ pub(crate) fn query_type_hierarchy(path: &str, sym: Option<&str>, ast: Option<&M
     ])
 }
 
+/// Returns a canonical sorted `use`-block edit when the block is clean and unsorted, else `Json::Null`.
+pub(crate) fn query_organize_imports(text: &str, ast: Option<&Module>) -> Json {
+    let Some(m) = ast else {
+        return Json::Null;
+    };
+    if m.uses.is_empty() {
+        return Json::Null;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(min_line0) = m.uses.iter().map(|u| u.span.line.saturating_sub(1)).min() else {
+        return Json::Null;
+    };
+    let Some(max_line0) = m.uses.iter().map(|u| u.span.line.saturating_sub(1)).max() else {
+        return Json::Null;
+    };
+    if max_line0 >= lines.len() {
+        return Json::Null;
+    }
+    for &line in &lines[min_line0..=max_line0] {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with("use ") && !trimmed.starts_with("pub use ") {
+            return Json::Null;
+        }
+    }
+    let mut uses = m.uses.clone();
+    uses.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then_with(|| a.alias.cmp(&b.alias))
+            .then_with(|| a.is_pub.cmp(&b.is_pub))
+    });
+    let mut rendered: Vec<String> = uses
+        .into_iter()
+        .map(|u| {
+            let mut s = String::new();
+            if u.is_pub {
+                s.push_str("pub ");
+            }
+            s.push_str("use ");
+            s.push_str(&u.path.join("::"));
+            if let Some(alias) = u.alias {
+                s.push_str(" as ");
+                s.push_str(&alias);
+            }
+            s
+        })
+        .collect();
+    rendered.dedup();
+    let canonical = rendered.join("\n");
+    let existing = lines[min_line0..=max_line0].join("\n");
+    if canonical == existing {
+        return Json::Null;
+    }
+    Json::obj([
+        ("start_line", Json::Number(min_line0 as i64)),
+        ("start_col", Json::Number(0)),
+        ("end_line", Json::Number(max_line0 as i64)),
+        ("end_col", Json::Number(lines[max_line0].len() as i64)),
+        ("new_text", Json::s(scrub(&canonical))),
+    ])
+}
+
+/// Emits module link entries for multi-segment `use` imports in `ast`.
+pub(crate) fn query_document_links(_text: &str, ast: Option<&Module>) -> Vec<Json> {
+    let Some(m) = ast else {
+        return Vec::new();
+    };
+    let mut links = Vec::new();
+    for u in &m.uses {
+        if links.len() >= MAX_DOCUMENT_LINKS {
+            break;
+        }
+        if u.path.len() < 2 {
+            continue;
+        }
+        let joined = u.path.join("::");
+        let line1 = u.span.line.max(1);
+        let col1 = u.span.col.max(1);
+        let end_col1 = col1.saturating_add(joined.len());
+        links.push(Json::obj([
+            ("module", Json::s(scrub(&joined))),
+            ("line", Json::Number(line1 as i64)),
+            ("col", Json::Number(col1 as i64)),
+            ("end_col", Json::Number(end_col1 as i64)),
+        ]));
+    }
+    links
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -695,6 +789,39 @@ mod tests {
         assert_eq!(lenses.len(), 2);
         assert_eq!(lenses[0].get("title"), Some(&Json::s("2 references")));
         assert_eq!(lenses[1].get("title"), Some(&Json::s("0 references")));
+        Ok(())
+    }
+
+    #[test]
+    fn organize_imports_and_document_links_work() -> Result<(), String> {
+        let unsorted = "use pkg::zebra::z\nuse pkg::alpha::a\npub fn main() -> U32 ! {} { 0 }\n";
+        let ast_unsorted =
+            frontend::parse_module("org.sn", unsorted).map_err(|d| format!("{d:?}"))?;
+        let edit = query_organize_imports(unsorted, Some(&ast_unsorted));
+        assert_eq!(
+            edit.get("new_text"),
+            Some(&Json::s("use pkg::alpha::a\nuse pkg::zebra::z"))
+        );
+
+        let sorted = "use pkg::alpha::a\nuse pkg::zebra::z\npub fn main() -> U32 ! {} { 0 }\n";
+        let ast_sorted = frontend::parse_module("org.sn", sorted).map_err(|d| format!("{d:?}"))?;
+        assert_eq!(
+            query_organize_imports(sorted, Some(&ast_sorted)),
+            Json::Null
+        );
+
+        let interleaved = "use pkg::zebra::z\n// keep comment\nuse pkg::alpha::a\npub fn main() -> U32 ! {} { 0 }\n";
+        let ast_inter =
+            frontend::parse_module("org.sn", interleaved).map_err(|d| format!("{d:?}"))?;
+        assert_eq!(
+            query_organize_imports(interleaved, Some(&ast_inter)),
+            Json::Null
+        );
+
+        let links = query_document_links(unsorted, Some(&ast_unsorted));
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].get("module"), Some(&Json::s("pkg::zebra::z")));
+        assert_eq!(links[1].get("module"), Some(&Json::s("pkg::alpha::a")));
         Ok(())
     }
 }

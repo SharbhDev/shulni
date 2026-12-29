@@ -1096,3 +1096,279 @@ fn lsp_server_delegates_semantic_tokens_inlay_codelens_moniker_and_type_hierarch
     }
     Ok(())
 }
+
+#[test]
+fn lsp_server_delegates_workspace_symbols_on_type_commands_links_will_rename_and_resolves_to_worker()
+-> Result<(), String> {
+    use sn_lsp::json::{self, Json};
+    use sn_lsp::{LspProfile, LspServer};
+
+    let mut server = LspServer::with_worker(
+        LspProfile::HostOsSlab,
+        None,
+        WorkerClientConfig {
+            base_backoff_ms: 0,
+            max_restarts: 3,
+            ..WorkerClientConfig::default()
+        },
+    );
+    let _ = server.handle_message(r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"#);
+
+    let helper_uri = "file:///virtual/pkg/helper.sn";
+    let helper_src = "pub fn helper_fn(count: U32) -> U32 ! {} { count }\n";
+    let main_uri = "file:///virtual/pkg/main.sn";
+    let main_src = "use pkg::zebra::z\nuse pkg::helper::helper_fn\npub fn run() -> U32 ! {} {\nlet x: U32 = helper::helper_fn(1);\nx\n}\n";
+
+    let open_helper = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{helper_uri}","version":1,"text":{}}}}}}}"#,
+        json::to_json_string(&Json::s(helper_src))
+    );
+    let open_main = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{main_uri}","version":1,"text":{}}}}}}}"#,
+        json::to_json_string(&Json::s(main_src))
+    );
+    let _ = server.handle_message(&open_helper);
+    let _ = server.handle_message(&open_main);
+
+    // 1. workspace/symbol + workspaceSymbol/resolve
+    let ws_sym_req =
+        r#"{"jsonrpc":"2.0","id":1,"method":"workspace/symbol","params":{"query":"helper"}}"#;
+    let ws_sym_resp = json::parse_json(&server.handle_message(ws_sym_req)[0])?;
+    let ws_syms = ws_sym_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing workspace/symbol array")?;
+    assert!(
+        ws_syms
+            .iter()
+            .any(|s| s.get("name").and_then(Json::as_str) == Some("helper_fn")),
+        "missing helper_fn in workspace/symbol: {ws_sym_resp:?}"
+    );
+    let ws_resolve_req = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"workspaceSymbol/resolve","params":{}}}"#,
+        json::to_json_string(&ws_syms[0])
+    );
+    let ws_resolve = json::parse_json(&server.handle_message(&ws_resolve_req)[0])?;
+    assert_eq!(
+        ws_resolve
+            .get("result")
+            .and_then(|r| r.get("location"))
+            .and_then(|l| l.get("uri"))
+            .and_then(Json::as_str),
+        Some(helper_uri)
+    );
+
+    // 2. textDocument/onTypeFormatting ("\n" indent and "}" format)
+    let on_type_nl_req = format!(
+        r#"{{"jsonrpc":"2.0","id":3,"method":"textDocument/onTypeFormatting","params":{{"textDocument":{{"uri":"{main_uri}"}},"position":{{"line":3,"character":0}},"ch":"\n"}}}}"#
+    );
+    let on_type_nl = json::parse_json(&server.handle_message(&on_type_nl_req)[0])?;
+    let nl_edits = on_type_nl
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing onTypeFormatting newline edits")?;
+    assert_eq!(nl_edits.len(), 1, "expected indent edit: {on_type_nl:?}");
+    assert_eq!(
+        nl_edits[0].get("newText").and_then(Json::as_str),
+        Some("    ")
+    );
+    let on_type_brace_req = format!(
+        r#"{{"jsonrpc":"2.0","id":4,"method":"textDocument/onTypeFormatting","params":{{"textDocument":{{"uri":"{main_uri}"}},"position":{{"line":5,"character":1}},"ch":"}}"}}}}"#
+    );
+    let on_type_brace = json::parse_json(&server.handle_message(&on_type_brace_req)[0])?;
+    assert!(
+        on_type_brace
+            .get("result")
+            .and_then(Json::as_array)
+            .is_some(),
+        "expected array for brace onTypeFormatting: {on_type_brace:?}"
+    );
+
+    // 3. workspace/executeCommand (sn-lsp.organizeImports & sn-lsp.formatDocument)
+    let org_cmd_req = format!(
+        r#"{{"jsonrpc":"2.0","id":5,"method":"workspace/executeCommand","params":{{"command":"sn-lsp.organizeImports","arguments":["{main_uri}"]}}}}"#
+    );
+    let org_cmd = json::parse_json(&server.handle_message(&org_cmd_req)[0])?;
+    let org_edits = org_cmd
+        .get("result")
+        .and_then(|r| r.get("changes"))
+        .and_then(|c| c.get(main_uri))
+        .and_then(Json::as_array)
+        .ok_or("missing organizeImports edits")?;
+    assert_eq!(
+        org_edits[0].get("newText").and_then(Json::as_str),
+        Some("use pkg::helper::helper_fn\nuse pkg::zebra::z")
+    );
+
+    let fmt_cmd_req = format!(
+        r#"{{"jsonrpc":"2.0","id":6,"method":"workspace/executeCommand","params":{{"command":"sn-lsp.formatDocument","arguments":["{main_uri}"]}}}}"#
+    );
+    let fmt_cmd = json::parse_json(&server.handle_message(&fmt_cmd_req)[0])?;
+    assert!(
+        fmt_cmd.get("result").is_some(),
+        "missing formatDocument result: {fmt_cmd:?}"
+    );
+
+    // 4. codeAction/resolve (source.organizeImports)
+    let ca_res_req = format!(
+        r#"{{"jsonrpc":"2.0","id":7,"method":"codeAction/resolve","params":{{"title":"Organize imports","kind":"source.organizeImports","data":{{"uri":"{main_uri}","kind":"source.organizeImports"}}}}}}"#
+    );
+    let ca_res = json::parse_json(&server.handle_message(&ca_res_req)[0])?;
+    assert!(
+        ca_res
+            .get("result")
+            .and_then(|r| r.get("edit"))
+            .and_then(|e| e.get("changes"))
+            .and_then(|c| c.get(main_uri))
+            .is_some(),
+        "expected resolved organizeImports edit: {ca_res:?}"
+    );
+
+    // 5. completionItem/resolve
+    let comp_res_req = format!(
+        r#"{{"jsonrpc":"2.0","id":8,"method":"completionItem/resolve","params":{{"label":"helper_fn","kind":3,"data":{{"uri":"{helper_uri}"}}}}}}"#
+    );
+    let comp_res = json::parse_json(&server.handle_message(&comp_res_req)[0])?;
+    let comp_doc = comp_res
+        .get("result")
+        .and_then(|r| r.get("documentation"))
+        .and_then(|d| d.get("value"))
+        .and_then(Json::as_str)
+        .unwrap_or("");
+    assert!(
+        comp_doc.contains("helper_fn"),
+        "expected hover doc in completionItem/resolve: {comp_res:?}"
+    );
+
+    // 6. inlayHint/resolve
+    let hint_res_req = format!(
+        r#"{{"jsonrpc":"2.0","id":9,"method":"inlayHint/resolve","params":{{"position":{{"line":0,"character":7}},"label":"count:","kind":2,"data":{{"uri":"{helper_uri}","name":"helper_fn"}}}}}}"#
+    );
+    let hint_res = json::parse_json(&server.handle_message(&hint_res_req)[0])?;
+    let hint_tip = hint_res
+        .get("result")
+        .and_then(|r| r.get("tooltip"))
+        .and_then(|d| d.get("value"))
+        .and_then(Json::as_str)
+        .unwrap_or("");
+    assert!(
+        hint_tip.contains("helper_fn"),
+        "expected hover tooltip in inlayHint/resolve: {hint_res:?}"
+    );
+
+    // 7. textDocument/documentLink + documentLink/resolve
+    let link_req = format!(
+        r#"{{"jsonrpc":"2.0","id":10,"method":"textDocument/documentLink","params":{{"textDocument":{{"uri":"{main_uri}"}}}}}}"#
+    );
+    let link_resp = json::parse_json(&server.handle_message(&link_req)[0])?;
+    let links = link_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing documentLink array")?;
+    assert_eq!(links.len(), 1, "expected 1 resolved link: {link_resp:?}");
+    assert_eq!(
+        links[0].get("target").and_then(Json::as_str),
+        Some(helper_uri)
+    );
+    let link_res_req = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"documentLink/resolve","params":{}}}"#,
+        json::to_json_string(&links[0])
+    );
+    let link_res = json::parse_json(&server.handle_message(&link_res_req)[0])?;
+    let link_tip = link_res
+        .get("result")
+        .and_then(|r| r.get("tooltip"))
+        .and_then(Json::as_str)
+        .unwrap_or("");
+    assert!(
+        link_tip.contains("helper_fn"),
+        "expected enriched tooltip in documentLink/resolve: {link_res:?}"
+    );
+
+    // 8. codeLens/resolve
+    let lens_req = format!(
+        r#"{{"jsonrpc":"2.0","id":12,"method":"textDocument/codeLens","params":{{"textDocument":{{"uri":"{helper_uri}"}}}}}}"#
+    );
+    let lens_resp = json::parse_json(&server.handle_message(&lens_req)[0])?;
+    let lenses = lens_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing codeLens array")?;
+    assert!(!lenses.is_empty(), "expected code lens: {lens_resp:?}");
+    let lens_res_req = format!(
+        r#"{{"jsonrpc":"2.0","id":13,"method":"codeLens/resolve","params":{}}}"#,
+        json::to_json_string(&lenses[0])
+    );
+    let lens_res = json::parse_json(&server.handle_message(&lens_res_req)[0])?;
+    assert_eq!(
+        lens_res
+            .get("result")
+            .and_then(|r| r.get("data"))
+            .and_then(|d| d.get("name"))
+            .and_then(Json::as_str),
+        Some("helper_fn")
+    );
+
+    // 9. workspace/willRenameFiles
+    let rename_files_req = format!(
+        r#"{{"jsonrpc":"2.0","id":14,"method":"workspace/willRenameFiles","params":{{"files":[{{"oldUri":"{helper_uri}","newUri":"file:///virtual/pkg/utils.sn"}}]}}}}"#
+    );
+    let rename_files = json::parse_json(&server.handle_message(&rename_files_req)[0])?;
+    let rf_edits = rename_files
+        .get("result")
+        .and_then(|r| r.get("changes"))
+        .and_then(|c| c.get(main_uri))
+        .and_then(Json::as_array)
+        .ok_or("missing willRenameFiles edits")?;
+    assert_eq!(
+        rf_edits.len(),
+        2,
+        "expected use + qualified helper:: edits: {rename_files:?}"
+    );
+    assert!(
+        rf_edits
+            .iter()
+            .all(|e| e.get("newText").and_then(Json::as_str) == Some("utils"))
+    );
+
+    // 10. Degraded mode fails closed for all handlers.
+    for _ in 0..4 {
+        server.terminate_worker();
+        let _ = server.handle_message(ws_sym_req);
+    }
+    assert!(server.worker_is_degraded());
+    for req in [ws_sym_req, on_type_nl_req.as_str(), link_req.as_str()] {
+        assert_eq!(
+            json::parse_json(&server.handle_message(req)[0])?
+                .get("result")
+                .and_then(Json::as_array)
+                .map(<[_]>::len),
+            Some(0)
+        );
+    }
+    for req in [
+        org_cmd_req.as_str(),
+        fmt_cmd_req.as_str(),
+        rename_files_req.as_str(),
+    ] {
+        assert_eq!(
+            json::parse_json(&server.handle_message(req)[0])?.get("result"),
+            Some(&Json::Null)
+        );
+    }
+    for req in [
+        ca_res_req.as_str(),
+        comp_res_req.as_str(),
+        hint_res_req.as_str(),
+        link_res_req.as_str(),
+        lens_res_req.as_str(),
+        ws_resolve_req.as_str(),
+    ] {
+        let resp = json::parse_json(&server.handle_message(req)[0])?;
+        assert!(
+            resp.get("result").is_some(),
+            "expected safe result: {resp:?}"
+        );
+    }
+    Ok(())
+}

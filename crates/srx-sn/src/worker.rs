@@ -1434,12 +1434,29 @@ fn handle_lsp_query(
         "type_hierarchy" => {
             crate::worker_queries_ext::query_type_hierarchy(path, sym, ast.as_ref())
         }
+        "organize_imports" => Json::obj([
+            ("kind", Json::s("organize_imports")),
+            (
+                "edit",
+                crate::worker_queries_ext::query_organize_imports(&text, ast.as_ref()),
+            ),
+        ]),
+        "document_links" => Json::obj([
+            ("kind", Json::s("document_links")),
+            (
+                "links",
+                Json::Array(crate::worker_queries_ext::query_document_links(
+                    &text,
+                    ast.as_ref(),
+                )),
+            ),
+        ]),
         other => {
             let safe = mcp::sanitize_error_token(other);
             return err_envelope(
                 id,
                 &format!(
-                    "Unknown lsp_query kind '{safe}' (expected hover, type_def, impl, call_hierarchy, selection_range, diagnostics, definition, declaration, document_symbols, formatting, references, signature_help, completion, code_actions, document_highlight, folding_range, linked_editing, prepare_rename, rename, semantic_tokens, inlay_hints, code_lens, moniker, or type_hierarchy)."
+                    "Unknown lsp_query kind '{safe}' (expected hover, type_def, impl, call_hierarchy, selection_range, diagnostics, definition, declaration, document_symbols, formatting, references, signature_help, completion, code_actions, document_highlight, folding_range, linked_editing, prepare_rename, rename, semantic_tokens, inlay_hints, code_lens, moniker, type_hierarchy, organize_imports, or document_links)."
                 ),
             );
         }

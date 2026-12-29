@@ -1265,10 +1265,114 @@ impl LspServer {
                     .and_then(|p| p.get("query"))
                     .and_then(Json::as_str)
                     .unwrap_or("");
+                if self.worker.is_some() {
+                    let needle = query.to_ascii_lowercase();
+                    let docs_info: Vec<(String, String, u64)> = self
+                        .docs
+                        .iter()
+                        .take(MAX_WORKER_ITEMS)
+                        .map(|(u, d)| (u.clone(), d.path.clone(), d.version.max(0) as u64))
+                        .collect();
+                    let mut hits: Vec<(String, String, i64, Json)> = Vec::new();
+                    if let Some(worker) = self.worker.as_mut() {
+                        if worker.is_degraded() {
+                            return reply_ok(id, Json::Array(Vec::new()));
+                        }
+                        for (uri, path, ver) in &docs_info {
+                            if hits.len() >= MAX_WORKER_ITEMS {
+                                break;
+                            }
+                            let Ok(resp) =
+                                worker.lsp_query("document_symbols", path, 0, 0, Some(*ver))
+                            else {
+                                continue;
+                            };
+                            if worker.is_degraded() {
+                                return reply_ok(id, Json::Array(Vec::new()));
+                            }
+                            if resp.get("ok").and_then(Json::as_bool) != Some(true) {
+                                continue;
+                            }
+                            for (name, _detail, kind, range) in worker_doc_symbols_to_items(&resp) {
+                                if needle.is_empty() || name.to_ascii_lowercase().contains(&needle)
+                                {
+                                    hits.push((name, uri.clone(), kind, range));
+                                }
+                            }
+                        }
+                    }
+                    hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                    hits.truncate(MAX_WORKER_ITEMS);
+                    let arr = hits
+                        .into_iter()
+                        .map(|(name, uri, kind, range)| {
+                            Json::obj([
+                                ("name", Json::s(name.clone())),
+                                ("kind", Json::Number(kind)),
+                                (
+                                    "location",
+                                    Json::obj([("uri", Json::s(uri.clone())), ("range", range)]),
+                                ),
+                                (
+                                    "data",
+                                    Json::obj([("uri", Json::s(uri)), ("name", Json::s(name))]),
+                                ),
+                            ])
+                        })
+                        .collect();
+                    return reply_ok(id, Json::Array(arr));
+                }
                 let res = analysis::workspace_symbols_in_scope_json(self.workspace_scope(), query);
                 reply_ok(id, res)
             }
             "workspaceSymbol/resolve" => {
+                if self.worker.is_some() {
+                    let Some(sym) = params else {
+                        return reply_ok(id, Json::Null);
+                    };
+                    let Json::Object(mut map) = sym.clone() else {
+                        return reply_ok(id, sym.clone());
+                    };
+                    let uri = map
+                        .get("data")
+                        .and_then(|d| d.get("uri"))
+                        .or_else(|| map.get("location").and_then(|l| l.get("uri")))
+                        .and_then(Json::as_str)
+                        .filter(|s| !s.is_empty() && s.len() <= MAX_WORKER_RESOLVE_URI_BYTES)
+                        .map(str::to_owned);
+                    let name = map
+                        .get("data")
+                        .and_then(|d| d.get("name"))
+                        .or_else(|| map.get("name"))
+                        .and_then(Json::as_str)
+                        .filter(|s| !s.is_empty() && s.len() <= MAX_WORKER_RESOLVE_IDENT_BYTES)
+                        .map(str::to_owned);
+                    let doc_info = uri.as_deref().and_then(|u| {
+                        self.docs
+                            .get(u)
+                            .map(|d| (u.to_owned(), d.path.clone(), d.version.max(0) as u64))
+                    });
+                    if let (Some((u, path, ver)), Some(target_name), Some(worker)) =
+                        (doc_info, name, self.worker.as_mut())
+                        && !worker.is_degraded()
+                        && let Ok(resp) =
+                            worker.lsp_query("document_symbols", &path, 0, 0, Some(ver))
+                        && !worker.is_degraded()
+                        && resp.get("ok").and_then(Json::as_bool) == Some(true)
+                        && let Some((sym_name, _detail, kind, range)) =
+                            worker_doc_symbols_to_items(&resp)
+                                .into_iter()
+                                .find(|(n, _, _, _)| n == &target_name)
+                    {
+                        map.insert("name".to_owned(), Json::s(sym_name));
+                        map.insert("kind".to_owned(), Json::Number(kind));
+                        map.insert(
+                            "location".to_owned(),
+                            Json::obj([("uri", Json::s(u)), ("range", range)]),
+                        );
+                    }
+                    return reply_ok(id, Json::Object(map));
+                }
                 let scope = self.workspace_scope();
                 let res = params
                     .map(|p| analysis::resolve_workspace_symbol_in_scope_json(p, scope))
@@ -1490,11 +1594,55 @@ impl LspServer {
             "textDocument/onTypeFormatting" => {
                 let ch = params.and_then(|p| p.get("ch")).and_then(Json::as_str);
                 let res = match (extract_uri(params), extract_pos(params), ch) {
-                    (Some(u), Some((line, col)), Some(ch)) => self
-                        .docs
-                        .get(u)
-                        .map(|d| analysis::on_type_formatting_json(d, line, col, ch))
-                        .unwrap_or_else(|| Json::Array(Vec::new())),
+                    (Some(u), Some((line, col)), Some(ch)) => {
+                        if self.worker.is_some() {
+                            if self
+                                .worker
+                                .as_ref()
+                                .is_some_and(WorkerSupervisor::is_degraded)
+                            {
+                                return reply_ok(id, Json::Array(Vec::new()));
+                            }
+                            let Some(doc) = self.docs.get(u) else {
+                                return reply_ok(id, Json::Array(Vec::new()));
+                            };
+                            match ch {
+                                "\n" => {
+                                    return reply_ok(id, worker_on_type_newline_json(doc, line));
+                                }
+                                "}" => {
+                                    let path = doc.path.clone();
+                                    let ver = doc.version.max(0) as u64;
+                                    let end_pos = analysis::document_end_position(
+                                        &doc.text,
+                                        doc.position_encoding,
+                                    );
+                                    if let Some(worker) = self.worker.as_mut()
+                                        && let Ok(resp) =
+                                            worker.lsp_query("formatting", &path, 0, 0, Some(ver))
+                                        && !worker.is_degraded()
+                                        && resp.get("ok").and_then(Json::as_bool) == Some(true)
+                                        && resp
+                                            .get("diagnostics")
+                                            .and_then(Json::as_array)
+                                            .is_none_or(<[_]>::is_empty)
+                                    {
+                                        return reply_ok(
+                                            id,
+                                            worker_formatting_edits_to_lsp(end_pos, &resp)
+                                                .unwrap_or_else(|| Json::Array(Vec::new())),
+                                        );
+                                    }
+                                    return reply_ok(id, Json::Array(Vec::new()));
+                                }
+                                _ => return reply_ok(id, Json::Array(Vec::new())),
+                            }
+                        }
+                        self.docs
+                            .get(u)
+                            .map(|d| analysis::on_type_formatting_json(d, line, col, ch))
+                            .unwrap_or_else(|| Json::Array(Vec::new()))
+                    }
                     _ => Json::Array(Vec::new()),
                 };
                 reply_ok(id, res)
@@ -1573,6 +1721,74 @@ impl LspServer {
                 reply_ok(id, res)
             }
             "codeAction/resolve" => {
+                if self.worker.is_some() {
+                    let Some(action) = params else {
+                        return reply_ok(id, Json::Null);
+                    };
+                    let Json::Object(mut map) = action.clone() else {
+                        return reply_ok(id, action.clone());
+                    };
+                    let uri = map
+                        .get("data")
+                        .and_then(|d| d.get("uri"))
+                        .and_then(Json::as_str)
+                        .filter(|s| !s.is_empty() && s.len() <= MAX_WORKER_RESOLVE_URI_BYTES)
+                        .map(str::to_owned);
+                    let is_organize = map.get("kind").and_then(Json::as_str)
+                        == Some("source.organizeImports")
+                        || map
+                            .get("data")
+                            .and_then(|d| d.get("kind"))
+                            .and_then(Json::as_str)
+                            == Some("source.organizeImports");
+                    let doc_info = uri.as_deref().and_then(|u| {
+                        self.docs
+                            .get(u)
+                            .map(|d| (u.to_owned(), d.path.clone(), d.version.max(0) as u64))
+                    });
+                    if let (Some((u, path, ver)), Some(worker)) = (doc_info, self.worker.as_mut())
+                        && !worker.is_degraded()
+                    {
+                        if is_organize {
+                            if let Ok(resp) =
+                                worker.lsp_query("organize_imports", &path, 0, 0, Some(ver))
+                                && !worker.is_degraded()
+                                && resp.get("ok").and_then(Json::as_bool) == Some(true)
+                                && let Some(edit) = worker_organize_imports_edit_to_lsp(&resp)
+                            {
+                                let mut changes = BTreeMap::new();
+                                changes.insert(u, Json::Array(vec![edit]));
+                                map.insert(
+                                    "edit".to_owned(),
+                                    Json::obj([("changes", Json::Object(changes))]),
+                                );
+                            }
+                        } else if !map.contains_key("edit")
+                            && let Some(title) = map.get("title").and_then(Json::as_str)
+                        {
+                            let want_title = sanitize_worker_text(title);
+                            if let Ok(resp) =
+                                worker.lsp_query("code_actions", &path, 0, 0, Some(ver))
+                                && !worker.is_degraded()
+                                && resp.get("ok").and_then(Json::as_bool) == Some(true)
+                                && let Some(Json::Array(actions)) = worker_code_actions_to_lsp(
+                                    &u,
+                                    0,
+                                    u32::MAX.saturating_sub(1),
+                                    &resp,
+                                )
+                                && let Some(found) = actions.into_iter().find(|a| {
+                                    a.get("title").and_then(Json::as_str)
+                                        == Some(want_title.as_str())
+                                })
+                                && let Some(edit) = found.get("edit")
+                            {
+                                map.insert("edit".to_owned(), edit.clone());
+                            }
+                        }
+                    }
+                    return reply_ok(id, Json::Object(map));
+                }
                 let scope = self.workspace_scope();
                 let res = params
                     .map(|p| analysis::resolve_code_action_in_scope_json(p, scope))
@@ -1592,6 +1808,34 @@ impl LspServer {
                     .filter(|s| is_valid_lsp_uri(s));
                 match cmd {
                     Some("sn-lsp.organizeImports") => {
+                        if self.worker.is_some() {
+                            let doc_info = arg_uri.and_then(|u| {
+                                self.docs.get(u).map(|d| {
+                                    (u.to_owned(), d.path.clone(), d.version.max(0) as u64)
+                                })
+                            });
+                            if let (Some((u, path, ver)), Some(worker)) =
+                                (doc_info, self.worker.as_mut())
+                            {
+                                if worker.is_degraded() {
+                                    return reply_ok(id, Json::Null);
+                                }
+                                if let Ok(resp) =
+                                    worker.lsp_query("organize_imports", &path, 0, 0, Some(ver))
+                                    && !worker.is_degraded()
+                                    && resp.get("ok").and_then(Json::as_bool) == Some(true)
+                                    && let Some(edit) = worker_organize_imports_edit_to_lsp(&resp)
+                                {
+                                    let mut changes = BTreeMap::new();
+                                    changes.insert(u, Json::Array(vec![edit]));
+                                    return reply_ok(
+                                        id,
+                                        Json::obj([("changes", Json::Object(changes))]),
+                                    );
+                                }
+                            }
+                            return reply_ok(id, Json::Null);
+                        }
                         let res = arg_uri
                             .and_then(|u| self.docs.get(u).map(|d| (u, d)))
                             .and_then(|(u, doc)| {
@@ -1604,6 +1848,44 @@ impl LspServer {
                         reply_ok(id, res)
                     }
                     Some("sn-lsp.formatDocument") => {
+                        if self.worker.is_some() {
+                            let doc_info = arg_uri.and_then(|u| {
+                                self.docs.get(u).map(|d| {
+                                    (
+                                        u.to_owned(),
+                                        d.path.clone(),
+                                        d.version.max(0) as u64,
+                                        analysis::document_end_position(
+                                            &d.text,
+                                            d.position_encoding,
+                                        ),
+                                    )
+                                })
+                            });
+                            if let (Some((u, path, ver, end_pos)), Some(worker)) =
+                                (doc_info, self.worker.as_mut())
+                            {
+                                if worker.is_degraded() {
+                                    return reply_ok(id, Json::Null);
+                                }
+                                if let Ok(resp) =
+                                    worker.lsp_query("formatting", &path, 0, 0, Some(ver))
+                                    && !worker.is_degraded()
+                                    && resp.get("ok").and_then(Json::as_bool) == Some(true)
+                                    && let Some(Json::Array(edits)) =
+                                        worker_formatting_edits_to_lsp(end_pos, &resp)
+                                    && !edits.is_empty()
+                                {
+                                    let mut changes = BTreeMap::new();
+                                    changes.insert(u, Json::Array(edits));
+                                    return reply_ok(
+                                        id,
+                                        Json::obj([("changes", Json::Object(changes))]),
+                                    );
+                                }
+                            }
+                            return reply_ok(id, Json::Null);
+                        }
                         let res = arg_uri
                             .and_then(|u| self.docs.get(u).map(|d| (u, d)))
                             .and_then(|(u, doc)| match analysis::formatting_json(doc) {
@@ -1659,7 +1941,7 @@ impl LspServer {
                                             if resp.get("ok").and_then(Json::as_bool)
                                                 == Some(true) =>
                                         {
-                                            Some(worker_completion_to_lsp(&resp))
+                                            Some(worker_completion_to_lsp(u, &resp))
                                         }
                                         _ => None,
                                     }
@@ -1688,6 +1970,64 @@ impl LspServer {
                 reply_ok(id, res)
             }
             "completionItem/resolve" => {
+                if self.worker.is_some() {
+                    let Some(item) = params else {
+                        return reply_ok(id, Json::Null);
+                    };
+                    let Json::Object(mut map) = item.clone() else {
+                        return reply_ok(id, item.clone());
+                    };
+                    let label = map
+                        .get("label")
+                        .and_then(Json::as_str)
+                        .filter(|s| !s.is_empty() && s.len() <= MAX_WORKER_RESOLVE_IDENT_BYTES)
+                        .map(|s| s.strip_prefix('@').unwrap_or(s).to_owned());
+                    let origin_uri = map
+                        .get("data")
+                        .and_then(|d| d.get("uri"))
+                        .and_then(Json::as_str)
+                        .filter(|s| !s.is_empty() && s.len() <= MAX_WORKER_RESOLVE_URI_BYTES)
+                        .map(str::to_owned);
+                    let target = label.and_then(|bare| {
+                        if let Some(ref u) = origin_uri
+                            && let Some(d) = self.docs.get(u)
+                            && let Some((line0, col0)) = worker_find_ident_position(&d.text, &bare)
+                        {
+                            return Some((d.path.clone(), d.version.max(0) as u64, line0, col0));
+                        }
+                        for d in self.docs.values().take(MAX_WORKER_ITEMS) {
+                            if let Some((line0, col0)) = worker_find_ident_position(&d.text, &bare)
+                            {
+                                return Some((
+                                    d.path.clone(),
+                                    d.version.max(0) as u64,
+                                    line0,
+                                    col0,
+                                ));
+                            }
+                        }
+                        None
+                    });
+                    if let (Some((path, ver, line0, col0)), Some(worker)) =
+                        (target, self.worker.as_mut())
+                        && !worker.is_degraded()
+                        && let Ok(resp) = worker.lsp_query("hover", &path, line0, col0, Some(ver))
+                        && !worker.is_degraded()
+                        && resp.get("ok").and_then(Json::as_bool) == Some(true)
+                        && let Some(md) = resp
+                            .get("payload")
+                            .and_then(|p| p.get("contents"))
+                            .and_then(Json::as_str)
+                            .map(sanitize_worker_text)
+                            .filter(|s| !s.is_empty())
+                    {
+                        map.insert(
+                            "documentation".to_owned(),
+                            Json::obj([("kind", Json::s("markdown")), ("value", Json::s(md))]),
+                        );
+                    }
+                    return reply_ok(id, Json::Object(map));
+                }
                 let scope = self.workspace_scope();
                 let res = params
                     .map(|item| analysis::resolve_completion_item_in_scope_json(item, scope))
@@ -1878,7 +2218,10 @@ impl LspServer {
                                 Ok(resp)
                                     if resp.get("ok").and_then(Json::as_bool) == Some(true) =>
                                 {
-                                    return reply_ok(id, worker_inlay_hints_to_lsp(&resp, sl, el));
+                                    return reply_ok(
+                                        id,
+                                        worker_inlay_hints_to_lsp(u, &resp, sl, el),
+                                    );
                                 }
                                 _ => {}
                             }
@@ -2553,6 +2896,171 @@ impl LspServer {
                         }
                     }
                 }
+                if self.worker.is_some() {
+                    let valid_renames: Vec<(PathBuf, String, String)> = pairs
+                        .iter()
+                        .filter_map(|(old_uri, new_uri)| {
+                            let old_raw = analysis::uri_to_path(old_uri);
+                            let new_raw = analysis::uri_to_path(new_uri);
+                            if !old_raw.ends_with(".sn") || !new_raw.ends_with(".sn") {
+                                return None;
+                            }
+                            let old_path = workspace::normalize_path(Path::new(&old_raw));
+                            let new_path = workspace::normalize_path(Path::new(&new_raw));
+                            let old_stem = old_path.file_stem()?.to_str()?.to_owned();
+                            let new_stem = new_path.file_stem()?.to_str()?.to_owned();
+                            if old_stem == new_stem
+                                || !is_valid_worker_rename_ident(&old_stem)
+                                || !is_valid_worker_rename_ident(&new_stem)
+                            {
+                                return None;
+                            }
+                            Some((old_path, old_stem, new_stem))
+                        })
+                        .collect();
+                    if valid_renames.is_empty()
+                        || self
+                            .worker
+                            .as_ref()
+                            .is_some_and(WorkerSupervisor::is_degraded)
+                    {
+                        return reply_ok(id, Json::Null);
+                    }
+                    let docs_info: Vec<(String, String, u64)> = self
+                        .docs
+                        .iter()
+                        .take(MAX_WORKER_ITEMS)
+                        .map(|(u, d)| (u.clone(), d.path.clone(), d.version.max(0) as u64))
+                        .collect();
+                    let mut doc_links_map: BTreeMap<String, Vec<(String, usize)>> = BTreeMap::new();
+                    if let Some(worker) = self.worker.as_mut() {
+                        for (uri, path, ver) in &docs_info {
+                            if let Ok(resp) =
+                                worker.lsp_query("document_links", path, 0, 0, Some(*ver))
+                            {
+                                if worker.is_degraded() {
+                                    return reply_ok(id, Json::Null);
+                                }
+                                if resp.get("ok").and_then(Json::as_bool) == Some(true)
+                                    && let Some(links) = resp
+                                        .get("payload")
+                                        .and_then(|p| p.get("links"))
+                                        .and_then(Json::as_array)
+                                {
+                                    let parsed = links
+                                        .iter()
+                                        .take(MAX_WORKER_ITEMS)
+                                        .filter_map(|l| {
+                                            let m = l.get("module").and_then(Json::as_str)?;
+                                            let ln1 = l.get("line").and_then(Json::as_i64)?;
+                                            if ln1 < 1 {
+                                                return None;
+                                            }
+                                            Some((m.to_owned(), (ln1 - 1) as usize))
+                                        })
+                                        .collect();
+                                    doc_links_map.insert(uri.clone(), parsed);
+                                }
+                            }
+                        }
+                    }
+                    let mut changes: BTreeMap<String, Json> = BTreeMap::new();
+                    let mut total_edits = 0usize;
+                    for (uri, doc) in self.docs.iter().take(MAX_WORKER_ITEMS) {
+                        if total_edits >= MAX_WORKER_ITEMS {
+                            break;
+                        }
+                        let file_path = workspace::normalize_path(Path::new(&doc.path));
+                        let file_manifest = workspace::find_package_manifest(&file_path)
+                            .map(|m| workspace::normalize_path(&m));
+                        let mut seen_spans: BTreeSet<(usize, usize)> = BTreeSet::new();
+                        let mut file_edits: Vec<(usize, Json)> = Vec::new();
+                        let line_starts: Vec<usize> = std::iter::once(0usize)
+                            .chain(doc.text.match_indices('\n').map(|(i, _)| i + 1))
+                            .collect();
+                        let lines: Vec<&str> = doc.text.split('\n').collect();
+                        let index =
+                            crate::text_pos::LineIndex::new(&doc.text, doc.position_encoding);
+                        for (old_norm, old_stem, new_stem) in &valid_renames {
+                            let mut has_matching_use = false;
+                            if let Some(links) = doc_links_map.get(uri) {
+                                for (module, line0) in links {
+                                    let segs: Vec<&str> = module.split("::").collect();
+                                    if !worker_path_matches_module_segments(old_norm, &segs) {
+                                        continue;
+                                    }
+                                    has_matching_use = true;
+                                    let (Some(&line_start), Some(&raw_line)) =
+                                        (line_starts.get(*line0), lines.get(*line0))
+                                    else {
+                                        continue;
+                                    };
+                                    let Some(rel_joined) = raw_line.find(module.as_str()) else {
+                                        continue;
+                                    };
+                                    let prefix_bytes: usize = segs[..segs.len() - 2]
+                                        .iter()
+                                        .map(|s| s.len().saturating_add(2))
+                                        .sum();
+                                    let col_start = rel_joined.saturating_add(prefix_bytes);
+                                    let col_end = col_start.saturating_add(old_stem.len());
+                                    if raw_line.get(col_start..col_end) == Some(old_stem.as_str())
+                                        && seen_spans.insert((
+                                            line_start.saturating_add(col_start),
+                                            line_start.saturating_add(col_end),
+                                        ))
+                                    {
+                                        let sc = index.column(*line0, col_start);
+                                        let ec = index.column(*line0, col_end);
+                                        file_edits.push((
+                                            line_start.saturating_add(col_start),
+                                            Json::obj([
+                                                (
+                                                    "range",
+                                                    lsp_point_range(
+                                                        i64::from(*line0 as u32),
+                                                        i64::from(sc),
+                                                        i64::from(*line0 as u32),
+                                                        i64::from(ec),
+                                                    ),
+                                                ),
+                                                ("newText", Json::s(new_stem.clone())),
+                                            ]),
+                                        ));
+                                    }
+                                }
+                            }
+                            let same_dir = file_path.parent().is_some()
+                                && file_path.parent() == old_norm.parent();
+                            let same_pkg = file_manifest.is_some()
+                                && file_manifest
+                                    == workspace::find_package_manifest(old_norm)
+                                        .map(|m| workspace::normalize_path(&m));
+                            if has_matching_use || same_dir || same_pkg {
+                                file_edits.extend(worker_find_qualified_module_edits(
+                                    doc,
+                                    old_stem,
+                                    new_stem,
+                                    &mut seen_spans,
+                                ));
+                            }
+                        }
+                        if !file_edits.is_empty() {
+                            file_edits.sort_by_key(|(pos, _)| *pos);
+                            let take = MAX_WORKER_ITEMS.saturating_sub(total_edits);
+                            let edits: Vec<Json> =
+                                file_edits.into_iter().take(take).map(|(_, e)| e).collect();
+                            total_edits = total_edits.saturating_add(edits.len());
+                            changes.insert(uri.clone(), Json::Array(edits));
+                        }
+                    }
+                    let out = if changes.is_empty() {
+                        Json::Null
+                    } else {
+                        Json::obj([("changes", Json::Object(changes))])
+                    };
+                    return reply_ok(id, out);
+                }
                 let res = analysis::will_rename_files_in_scope_json(&pairs, self.workspace_scope());
                 reply_ok(id, res)
             }
@@ -2601,6 +3109,57 @@ impl LspServer {
                 reply_ok(id, res)
             }
             "inlayHint/resolve" => {
+                if self.worker.is_some() {
+                    let Some(hint) = params else {
+                        return reply_ok(id, Json::Null);
+                    };
+                    let Json::Object(mut map) = hint.clone() else {
+                        return reply_ok(id, hint.clone());
+                    };
+                    let uri = map
+                        .get("data")
+                        .and_then(|d| d.get("uri"))
+                        .and_then(Json::as_str)
+                        .filter(|s| !s.is_empty() && s.len() <= MAX_WORKER_RESOLVE_URI_BYTES)
+                        .map(str::to_owned);
+                    let name = map
+                        .get("data")
+                        .and_then(|d| d.get("name"))
+                        .and_then(Json::as_str)
+                        .filter(|s| !s.is_empty() && s.len() <= MAX_WORKER_RESOLVE_IDENT_BYTES)
+                        .map(str::to_owned);
+                    let pos_opt = map.get("position").and_then(|p| {
+                        let l = u32::try_from(p.get("line")?.as_i64()?).ok()?;
+                        let c = u32::try_from(p.get("character")?.as_i64()?).ok()?;
+                        Some((l, c))
+                    });
+                    let target = uri.as_deref().and_then(|u| {
+                        let d = self.docs.get(u)?;
+                        let (l, c) = name
+                            .as_deref()
+                            .and_then(|n| worker_find_ident_position(&d.text, n))
+                            .or(pos_opt)?;
+                        Some((d.path.clone(), d.version.max(0) as u64, l, c))
+                    });
+                    if let (Some((path, ver, l, c)), Some(worker)) = (target, self.worker.as_mut())
+                        && !worker.is_degraded()
+                        && let Ok(resp) = worker.lsp_query("hover", &path, l, c, Some(ver))
+                        && !worker.is_degraded()
+                        && resp.get("ok").and_then(Json::as_bool) == Some(true)
+                        && let Some(md) = resp
+                            .get("payload")
+                            .and_then(|p| p.get("contents"))
+                            .and_then(Json::as_str)
+                            .map(sanitize_worker_text)
+                            .filter(|s| !s.is_empty())
+                    {
+                        map.insert(
+                            "tooltip".to_owned(),
+                            Json::obj([("kind", Json::s("markdown")), ("value", Json::s(md))]),
+                        );
+                    }
+                    return reply_ok(id, Json::Object(map));
+                }
                 let scope = self.workspace_scope();
                 let res = params
                     .map(|p| analysis::resolve_inlay_hint_in_scope_json(p, scope))
@@ -2608,6 +3167,78 @@ impl LspServer {
                 reply_ok(id, res)
             }
             "textDocument/documentLink" => {
+                if self.worker.is_some() {
+                    let Some(u) = extract_uri(params) else {
+                        return reply_ok(id, Json::Array(Vec::new()));
+                    };
+                    let doc_info = self
+                        .docs
+                        .get(u)
+                        .map(|d| (d.path.clone(), d.version.max(0) as u64));
+                    let sources = workspace::collect_workspace_sources_with_depot(
+                        None,
+                        self.workspace_scope(),
+                    );
+                    if let (Some((path, ver)), Some(worker)) = (doc_info, self.worker.as_mut()) {
+                        if worker.is_degraded() {
+                            return reply_ok(id, Json::Array(Vec::new()));
+                        }
+                        if let Ok(resp) = worker.lsp_query("document_links", &path, 0, 0, Some(ver))
+                        {
+                            if worker.is_degraded() {
+                                return reply_ok(id, Json::Array(Vec::new()));
+                            }
+                            if resp.get("ok").and_then(Json::as_bool) == Some(true) {
+                                let links = resp
+                                    .get("payload")
+                                    .and_then(|p| p.get("links"))
+                                    .and_then(Json::as_array)
+                                    .map(|arr| {
+                                        arr.iter()
+                                            .take(MAX_WORKER_ITEMS)
+                                            .filter_map(|l| {
+                                                let range = worker_span_to_lsp_range(l)?;
+                                                let module = sanitize_worker_text(
+                                                    l.get("module").and_then(Json::as_str)?,
+                                                );
+                                                let segs: Vec<&str> = module.split("::").collect();
+                                                let (target_path, _) =
+                                                    sources.iter().find(|(p, _)| {
+                                                        worker_path_matches_module_segments(
+                                                            p, &segs,
+                                                        )
+                                                    })?;
+                                                let target_uri =
+                                                    workspace::path_to_file_uri(target_path);
+                                                let tooltip = format!(
+                                                    "Open {}",
+                                                    target_path
+                                                        .file_name()
+                                                        .and_then(|n| n.to_str())
+                                                        .unwrap_or(&module)
+                                                );
+                                                Some(Json::obj([
+                                                    ("range", range),
+                                                    ("target", Json::s(target_uri)),
+                                                    ("tooltip", Json::s(tooltip)),
+                                                    (
+                                                        "data",
+                                                        Json::obj([
+                                                            ("uri", Json::s(u)),
+                                                            ("module", Json::s(module)),
+                                                        ]),
+                                                    ),
+                                                ]))
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                return reply_ok(id, Json::Array(links));
+                            }
+                        }
+                    }
+                    return reply_ok(id, Json::Array(Vec::new()));
+                }
                 let scope = self.workspace_scope();
                 let res = extract_uri(params)
                     .and_then(|u| self.docs.get(u))
@@ -2616,6 +3247,75 @@ impl LspServer {
                 reply_ok(id, res)
             }
             "documentLink/resolve" => {
+                if self.worker.is_some() {
+                    let Some(link) = params else {
+                        return reply_ok(id, Json::Null);
+                    };
+                    let Json::Object(mut map) = link.clone() else {
+                        return reply_ok(id, link.clone());
+                    };
+                    let module = map
+                        .get("data")
+                        .and_then(|d| d.get("module"))
+                        .and_then(Json::as_str)
+                        .filter(|s| !s.is_empty() && s.len() <= MAX_WORKER_RESOLVE_IDENT_BYTES)
+                        .map(str::to_owned);
+                    let sources = workspace::collect_workspace_sources_with_depot(
+                        None,
+                        self.workspace_scope(),
+                    );
+                    if let Some(module) = module {
+                        let segs: Vec<&str> = module.split("::").collect();
+                        if let Some((target_path, _)) = sources
+                            .iter()
+                            .find(|(p, _)| worker_path_matches_module_segments(p, &segs))
+                        {
+                            let target_uri = workspace::path_to_file_uri(target_path);
+                            let open_doc = self
+                                .docs
+                                .get(&target_uri)
+                                .map(|d| (d.path.clone(), d.version.max(0) as u64));
+                            let mut tooltip = format!(
+                                "Open {}",
+                                target_path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or(&module)
+                            );
+                            if let (Some((path, ver)), Some(worker)) =
+                                (open_doc, self.worker.as_mut())
+                                && !worker.is_degraded()
+                                && let Ok(resp) =
+                                    worker.lsp_query("document_symbols", &path, 0, 0, Some(ver))
+                                && !worker.is_degraded()
+                                && resp.get("ok").and_then(Json::as_bool) == Some(true)
+                            {
+                                let syms = worker_doc_symbols_to_items(&resp);
+                                if !syms.is_empty() {
+                                    let names: Vec<String> =
+                                        syms.iter().take(5).map(|(n, _, _, _)| n.clone()).collect();
+                                    tooltip = format!(
+                                        "{tooltip} ({} symbols: {})",
+                                        syms.len(),
+                                        names.join(", ")
+                                    );
+                                }
+                            }
+                            if !self
+                                .worker
+                                .as_ref()
+                                .is_some_and(WorkerSupervisor::is_degraded)
+                            {
+                                map.insert("target".to_owned(), Json::s(target_uri));
+                                map.insert(
+                                    "tooltip".to_owned(),
+                                    Json::s(sanitize_worker_text(&tooltip)),
+                                );
+                            }
+                        }
+                    }
+                    return reply_ok(id, Json::Object(map));
+                }
                 let scope = self.workspace_scope();
                 let res = params
                     .map(|p| analysis::resolve_document_link_in_scope_json(p, scope))
@@ -2641,7 +3341,7 @@ impl LspServer {
                                 Ok(resp)
                                     if resp.get("ok").and_then(Json::as_bool) == Some(true) =>
                                 {
-                                    return reply_ok(id, worker_code_lens_to_lsp(&resp));
+                                    return reply_ok(id, worker_code_lens_to_lsp(u, &resp));
                                 }
                                 _ => {}
                             }
@@ -2657,6 +3357,62 @@ impl LspServer {
                 reply_ok(id, res)
             }
             "codeLens/resolve" => {
+                if self.worker.is_some() {
+                    let Some(lens) = params else {
+                        return reply_ok(id, Json::Null);
+                    };
+                    let Json::Object(map) = lens.clone() else {
+                        return reply_ok(id, lens.clone());
+                    };
+                    let uri = map
+                        .get("data")
+                        .and_then(|d| d.get("uri"))
+                        .and_then(Json::as_str)
+                        .filter(|s| !s.is_empty() && s.len() <= MAX_WORKER_RESOLVE_URI_BYTES)
+                        .map(str::to_owned);
+                    let name = map
+                        .get("data")
+                        .and_then(|d| d.get("name"))
+                        .and_then(Json::as_str)
+                        .filter(|s| !s.is_empty() && s.len() <= MAX_WORKER_RESOLVE_IDENT_BYTES)
+                        .map(str::to_owned);
+                    let req_line = map
+                        .get("range")
+                        .and_then(|r| r.get("start"))
+                        .and_then(|s| s.get("line"))
+                        .and_then(Json::as_i64);
+                    let doc_info = uri.as_deref().and_then(|u| {
+                        self.docs
+                            .get(u)
+                            .map(|d| (u.to_owned(), d.path.clone(), d.version.max(0) as u64))
+                    });
+                    if let (Some((u, path, ver)), Some(target_name), Some(worker)) =
+                        (doc_info, name, self.worker.as_mut())
+                        && !worker.is_degraded()
+                        && let Ok(resp) = worker.lsp_query("code_lens", &path, 0, 0, Some(ver))
+                        && !worker.is_degraded()
+                        && resp.get("ok").and_then(Json::as_bool) == Some(true)
+                        && let Some(items) = worker_code_lens_to_lsp(&u, &resp).as_array()
+                        && let Some(found) = items.iter().find(|it| {
+                            let same_name = it
+                                .get("data")
+                                .and_then(|d| d.get("name"))
+                                .and_then(Json::as_str)
+                                == Some(target_name.as_str());
+                            let same_line = req_line.is_none()
+                                || it
+                                    .get("range")
+                                    .and_then(|r| r.get("start"))
+                                    .and_then(|s| s.get("line"))
+                                    .and_then(Json::as_i64)
+                                    == req_line;
+                            same_name && same_line
+                        })
+                    {
+                        return reply_ok(id, found.clone());
+                    }
+                    return reply_ok(id, Json::Object(map));
+                }
                 let scope = self.workspace_scope();
                 let res = params
                     .map(|p| analysis::resolve_code_lens_in_scope_json(p, scope))
@@ -3418,7 +4174,285 @@ const MAX_WORKER_SELECTION_DEPTH: usize = 64;
 const MAX_WORKER_RENAME_IDENT_BYTES: usize = 256;
 const MAX_WORKER_WORD_PATTERN_BYTES: usize = 256;
 const MAX_LSP_ERROR_TOKEN_BYTES: usize = 128;
+const MAX_ON_TYPE_INDENT_LEVEL: usize = 32;
+const MAX_WORKER_RESOLVE_URI_BYTES: usize = 4_096;
+const MAX_WORKER_RESOLVE_IDENT_BYTES: usize = 256;
 const MAX_WORKER_SEMANTIC_INTS: usize = 20_480;
+
+fn worker_formatting_edits_to_lsp(end_pos: (u32, u32), resp: &Json) -> Option<Json> {
+    let payload = resp.get("payload")?;
+    if payload.get("changed").and_then(Json::as_bool) == Some(false) {
+        return Some(Json::Array(Vec::new()));
+    }
+    let formatted = payload
+        .get("formatted")
+        .and_then(Json::as_str)
+        .filter(|s| s.len() <= MAX_DOCUMENT_BYTES)?;
+    Some(Json::Array(vec![Json::obj([
+        (
+            "range",
+            lsp_point_range(0, 0, i64::from(end_pos.0), i64::from(end_pos.1)),
+        ),
+        ("newText", Json::s(formatted.to_owned())),
+    ])]))
+}
+
+fn worker_organize_imports_edit_to_lsp(resp: &Json) -> Option<Json> {
+    let edit = resp.get("payload").and_then(|p| p.get("edit"))?;
+    let sl = u32::try_from(edit.get("start_line")?.as_i64()?).ok()?;
+    let sc = u32::try_from(edit.get("start_col")?.as_i64()?).ok()?;
+    let el = u32::try_from(edit.get("end_line")?.as_i64()?).ok()?;
+    let ec = u32::try_from(edit.get("end_col")?.as_i64()?).ok()?;
+    if el < sl || (el == sl && ec < sc) {
+        return None;
+    }
+    let raw_text = edit.get("new_text").and_then(Json::as_str)?;
+    if raw_text.len() > MAX_DOCUMENT_BYTES {
+        return None;
+    }
+    Some(Json::obj([
+        (
+            "range",
+            lsp_point_range(i64::from(sl), i64::from(sc), i64::from(el), i64::from(ec)),
+        ),
+        ("newText", Json::s(sanitize_worker_text(raw_text))),
+    ]))
+}
+
+fn worker_on_type_newline_json(doc: &DocumentState, line0: usize) -> Json {
+    let lines: Vec<&str> = doc.text.lines().collect();
+    let Some(&cur_line) = lines.get(line0) else {
+        return Json::Array(Vec::new());
+    };
+    let mut depth = 0usize;
+    for &line in &lines[..line0] {
+        let bytes = line.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                break;
+            }
+            if b == b'"' {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                        continue;
+                    }
+                    let done = bytes[i] == b'"';
+                    i += 1;
+                    if done {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if b == b'{' {
+                depth = depth.saturating_add(1).min(MAX_ON_TYPE_INDENT_LEVEL);
+            } else if b == b'}' {
+                depth = depth.saturating_sub(1);
+            }
+            i += 1;
+        }
+    }
+    if cur_line.trim_start().starts_with('}') {
+        depth = depth.saturating_sub(1);
+    }
+    let desired = "    ".repeat(depth);
+    let ws_bytes = cur_line.len() - cur_line.trim_start_matches([' ', '\t']).len();
+    if cur_line[..ws_bytes] == desired {
+        return Json::Array(Vec::new());
+    }
+    let ws_col =
+        u32::try_from(doc.position_encoding.units(&cur_line[..ws_bytes])).unwrap_or(u32::MAX);
+    let line_u32 = u32::try_from(line0).unwrap_or(u32::MAX);
+    Json::Array(vec![Json::obj([
+        (
+            "range",
+            lsp_point_range(
+                i64::from(line_u32),
+                0,
+                i64::from(line_u32),
+                i64::from(ws_col),
+            ),
+        ),
+        ("newText", Json::s(desired)),
+    ])])
+}
+
+fn worker_path_matches_module_segments(path: &Path, segs: &[&str]) -> bool {
+    if segs.len() < 2 || segs.iter().any(|s| s.is_empty()) {
+        return false;
+    }
+    let mod_stem = format!("{}.sn", segs[segs.len() - 2]);
+    if path.file_name().and_then(|n| n.to_str()) != Some(mod_stem.as_str()) {
+        return false;
+    }
+    if segs.len() >= 3 {
+        let hint = segs[segs.len() - 3].replace('_', "-");
+        let raw = path.display().to_string();
+        if !raw.contains(&hint) && !raw.contains(&hint.replace('-', "_")) {
+            return false;
+        }
+    }
+    true
+}
+
+fn worker_is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn worker_find_ident_position(text: &str, ident: &str) -> Option<(u32, u32)> {
+    if ident.is_empty() || ident.len() > MAX_WORKER_RESOLVE_IDENT_BYTES {
+        return None;
+    }
+    let needle = ident.as_bytes();
+    for (line0, raw_line) in text.lines().enumerate() {
+        let bytes = raw_line.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                break;
+            }
+            if b == b'"' {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                        continue;
+                    }
+                    let done = bytes[i] == b'"';
+                    i += 1;
+                    if done {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if worker_is_ident_byte(b) {
+                let start = i;
+                while i < bytes.len() && worker_is_ident_byte(bytes[i]) {
+                    i += 1;
+                }
+                if &bytes[start..i] == needle {
+                    return Some((u32::try_from(line0).ok()?, u32::try_from(start).ok()?));
+                }
+                continue;
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
+fn worker_find_qualified_module_edits(
+    doc: &DocumentState,
+    old_stem: &str,
+    new_stem: &str,
+    seen_spans: &mut BTreeSet<(usize, usize)>,
+) -> Vec<(usize, Json)> {
+    let needle = old_stem.as_bytes();
+    let index = crate::text_pos::LineIndex::new(&doc.text, doc.position_encoding);
+    let mut edits = Vec::new();
+    let mut offset = 0usize;
+    for (line0, raw_line) in doc.text.split('\n').enumerate() {
+        let line_start = offset;
+        offset = offset.saturating_add(raw_line.len()).saturating_add(1);
+        let bytes = raw_line.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                break;
+            }
+            if b == b'"' {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                        continue;
+                    }
+                    let done = bytes[i] == b'"';
+                    i += 1;
+                    if done {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if worker_is_ident_byte(b) {
+                let start = i;
+                while i < bytes.len() && worker_is_ident_byte(bytes[i]) {
+                    i += 1;
+                }
+                let followed_by_sep = bytes.get(i..i.saturating_add(2)) == Some(b"::");
+                let preceded_by_sep = start >= 2 && bytes.get(start - 2..start) == Some(b"::");
+                let abs_start = line_start.saturating_add(start);
+                let abs_end = line_start.saturating_add(i);
+                if &bytes[start..i] == needle
+                    && followed_by_sep
+                    && !preceded_by_sep
+                    && seen_spans.insert((abs_start, abs_end))
+                {
+                    let sc = index.column(line0, start);
+                    let ec = index.column(line0, i);
+                    edits.push((
+                        abs_start,
+                        Json::obj([
+                            (
+                                "range",
+                                lsp_point_range(
+                                    i64::from(line0 as u32),
+                                    i64::from(sc),
+                                    i64::from(line0 as u32),
+                                    i64::from(ec),
+                                ),
+                            ),
+                            ("newText", Json::s(new_stem.to_owned())),
+                        ]),
+                    ));
+                }
+                continue;
+            }
+            i += 1;
+        }
+    }
+    edits
+}
+
+fn worker_doc_symbols_to_items(resp: &Json) -> Vec<(String, String, i64, Json)> {
+    resp.get("payload")
+        .and_then(|p| p.get("symbols"))
+        .and_then(Json::as_array)
+        .map(|arr| {
+            arr.iter()
+                .take(MAX_WORKER_ITEMS)
+                .filter_map(|e| {
+                    let name = sanitize_worker_text(e.get("name").and_then(Json::as_str)?);
+                    let detail =
+                        sanitize_worker_text(e.get("detail").and_then(Json::as_str).unwrap_or(""));
+                    let kind = e.get("kind").and_then(Json::as_i64).unwrap_or(12);
+                    let sl = e
+                        .get("line")
+                        .and_then(Json::as_i64)
+                        .unwrap_or(1)
+                        .saturating_sub(1)
+                        .max(0);
+                    let sc = e
+                        .get("col")
+                        .and_then(Json::as_i64)
+                        .unwrap_or(1)
+                        .saturating_sub(1)
+                        .max(0);
+                    let ec = sc.saturating_add(name.chars().count() as i64);
+                    Some((name, detail, kind, lsp_point_range(sl, sc, sl, ec)))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
 
 fn worker_semantic_tokens_raw(resp: &Json) -> Option<Vec<u32>> {
     let arr = resp
@@ -3534,7 +4568,7 @@ fn worker_semantic_tokens_range_json(
     Json::obj([("data", Json::Array(data))])
 }
 
-fn worker_inlay_hints_to_lsp(resp: &Json, sl: usize, el: usize) -> Json {
+fn worker_inlay_hints_to_lsp(uri: &str, resp: &Json, sl: usize, el: usize) -> Json {
     let items: Vec<Json> = resp
         .get("payload")
         .and_then(|p| p.get("hints"))
@@ -3563,7 +4597,7 @@ fn worker_inlay_hints_to_lsp(resp: &Json, sl: usize, el: usize) -> Json {
                         .and_then(Json::as_i64)
                         .unwrap_or(1)
                         .clamp(1, 2);
-                    Some(Json::obj([
+                    let mut fields = vec![
                         (
                             "position",
                             Json::obj([
@@ -3573,7 +4607,17 @@ fn worker_inlay_hints_to_lsp(resp: &Json, sl: usize, el: usize) -> Json {
                         ),
                         ("label", Json::s(label)),
                         ("kind", Json::Number(kind)),
-                    ]))
+                    ];
+                    if let Some(name) = h.get("name").and_then(Json::as_str) {
+                        fields.push((
+                            "data",
+                            Json::obj([
+                                ("uri", Json::s(uri)),
+                                ("name", Json::s(sanitize_worker_text(name))),
+                            ]),
+                        ));
+                    }
+                    Some(Json::obj(fields))
                 })
                 .collect()
         })
@@ -3581,7 +4625,7 @@ fn worker_inlay_hints_to_lsp(resp: &Json, sl: usize, el: usize) -> Json {
     Json::Array(items)
 }
 
-fn worker_code_lens_to_lsp(resp: &Json) -> Json {
+fn worker_code_lens_to_lsp(uri: &str, resp: &Json) -> Json {
     const ALLOWED_COMMANDS: &[&str] = &[
         "shulni.showReferences",
         "sn-lsp.showReferences",
@@ -3602,13 +4646,25 @@ fn worker_code_lens_to_lsp(resp: &Json) -> Json {
                         Some(cmd) if ALLOWED_COMMANDS.contains(&cmd) => cmd,
                         Some(_) => return None,
                     };
-                    Some(Json::obj([
+                    let mut fields = vec![
                         ("range", range),
                         (
                             "command",
                             Json::obj([("title", Json::s(title)), ("command", Json::s(command))]),
                         ),
-                    ]))
+                    ];
+                    if let Some(name) = l.get("name").and_then(Json::as_str) {
+                        let kind = l.get("kind").and_then(Json::as_str).unwrap_or("callers");
+                        fields.push((
+                            "data",
+                            Json::obj([
+                                ("uri", Json::s(uri)),
+                                ("name", Json::s(sanitize_worker_text(name))),
+                                ("kind", Json::s(sanitize_worker_text(kind))),
+                            ]),
+                        ));
+                    }
+                    Some(Json::obj(fields))
                 })
                 .collect()
         })
@@ -4190,7 +5246,7 @@ fn worker_code_actions_to_lsp(uri: &str, sl: u32, el: u32, envelope: &Json) -> O
     }
 }
 
-fn worker_completion_to_lsp(envelope: &Json) -> Json {
+fn worker_completion_to_lsp(uri: &str, envelope: &Json) -> Json {
     let items: Vec<Json> = envelope
         .get("payload")
         .and_then(|p| p.get("items"))
@@ -4216,6 +5272,7 @@ fn worker_completion_to_lsp(envelope: &Json) -> Json {
                         ("label", Json::s(label)),
                         ("kind", Json::Number(kind)),
                         ("detail", Json::s(detail)),
+                        ("data", Json::obj([("uri", Json::s(uri))])),
                     ]))
                 })
                 .collect()
@@ -4660,7 +5717,7 @@ mod tests {
             ]));
         }
         let comp_env = Json::obj([("payload", Json::obj([("items", Json::Array(comp_items))]))]);
-        let comp_res = super::worker_completion_to_lsp(&comp_env);
+        let comp_res = super::worker_completion_to_lsp("file:///a.sn", &comp_env);
         let comp_arr = comp_res.as_array().unwrap_or(&[]);
         assert_eq!(comp_arr.len(), super::MAX_WORKER_ITEMS);
         let c0_label = comp_arr[0]
@@ -4923,7 +5980,7 @@ mod tests {
                 ]),
             )]),
         )]);
-        let mapped_lenses = super::worker_code_lens_to_lsp(&lenses);
+        let mapped_lenses = super::worker_code_lens_to_lsp("file:///a.sn", &lenses);
         assert_eq!(mapped_lenses.as_array().map(<[_]>::len), Some(1));
 
         let monikers = Json::obj([(
@@ -4976,7 +6033,7 @@ mod tests {
             )]),
         )]);
         assert_eq!(
-            super::worker_completion_to_lsp(&comp)
+            super::worker_completion_to_lsp("file:///a.sn", &comp)
                 .as_array()
                 .map(<[_]>::len),
             Some(1)
@@ -5013,5 +6070,74 @@ mod tests {
         assert!(!first_code.contains('\x1b'));
         assert!(!first_code.contains('\u{202E}'));
         assert_eq!(d_arr[1].get("code").and_then(Json::as_str), Some("SN_ERR"));
+    }
+
+    #[test]
+    fn worker_on_type_newline_and_organize_imports_helpers_are_safe() {
+        let doc = crate::analysis::analyze_document_with_overlays(
+            "file:///indent.sn",
+            1,
+            "pub fn f() -> U32 ! {} {\n    let s: Str = \"{{{\"; // }}}\n    let x: U32 = 1;\n}\n"
+                .to_owned(),
+            crate::profile::LspProfile::HostOsSlab,
+            None,
+            &std::collections::BTreeMap::new(),
+        );
+        let edits = super::worker_on_type_newline_json(&doc, 2);
+        assert_eq!(edits.as_array().map(<[_]>::len), Some(0));
+
+        let unindented = crate::analysis::analyze_document_with_overlays(
+            "file:///indent2.sn",
+            1,
+            "pub fn f() -> U32 ! {} {\nlet s: Str = \"{\"; // }\n}\n".to_owned(),
+            crate::profile::LspProfile::HostOsSlab,
+            None,
+            &std::collections::BTreeMap::new(),
+        );
+        let add_indent = super::worker_on_type_newline_json(&unindented, 1);
+        let arr = add_indent.as_array().unwrap_or(&[]);
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0].get("newText").and_then(Json::as_str), Some("    "));
+
+        let inverted = Json::obj([(
+            "payload",
+            Json::obj([(
+                "edit",
+                Json::obj([
+                    ("start_line", Json::Number(2)),
+                    ("start_col", Json::Number(0)),
+                    ("end_line", Json::Number(1)),
+                    ("end_col", Json::Number(5)),
+                    ("new_text", Json::s("use a::b")),
+                ]),
+            )]),
+        )]);
+        assert!(super::worker_organize_imports_edit_to_lsp(&inverted).is_none());
+
+        let dirty = Json::obj([(
+            "payload",
+            Json::obj([(
+                "edit",
+                Json::obj([
+                    ("start_line", Json::Number(0)),
+                    ("start_col", Json::Number(0)),
+                    ("end_line", Json::Number(1)),
+                    ("end_col", Json::Number(10)),
+                    (
+                        "new_text",
+                        Json::s("use pkg::a\nuse pkg::b // SRX-PQC-SK1:org_canary"),
+                    ),
+                ]),
+            )]),
+        )]);
+        let mapped = super::worker_organize_imports_edit_to_lsp(&dirty);
+        let txt = mapped
+            .as_ref()
+            .and_then(|e| e.get("newText"))
+            .and_then(Json::as_str)
+            .unwrap_or("");
+        assert!(txt.contains('\n'), "expected preserved newline: {txt:?}");
+        assert!(txt.contains("[REDACTED:K-INV-12]"), "{txt:?}");
+        assert!(!txt.contains("org_canary"));
     }
 }
