@@ -46,3 +46,5 @@ kata: 22-silo-ammo-dispatch|developer|beginner|rustc_test|main.rs|picks_nearest_
 hint: 22-silo-ammo-dispatch|Skip count == 0 silos, compute i64 abs distance, and replace best only when dist < bd.
 kata: 23-fuel-burn-saturating|developer|beginner|rustc_test|main.rs|burns_fuel_saturating_and_reports_thrust|Burn Fuel With Saturating Math|Deduct rate * ticks using saturating math and report thrust only when fuel, rate, and ticks are nonzero.
 hint: 23-fuel-burn-saturating|Return (fuel, false) if any input is 0, else (fuel.saturating_sub(rate.saturating_mul(ticks)), true).
+kata: 24-crystal-node-decay|developer|beginner|rustc_test|main.rs|decays_crystal_hp_and_flags_destruction_once|Decay Fungal Crystal Node|Subtract dmg with saturating_sub and return (rem, hp > 0 && rem == 0).
+hint: 24-crystal-node-decay|Compute let rem = hp.saturating_sub(dmg); then return (rem, hp > 0 && rem == 0).

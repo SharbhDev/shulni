@@ -13,8 +13,8 @@ use crate::core::protocol::{
     GAME_ID_BOMBER, GAME_ID_BOWL, GAME_ID_BREAKER, GAME_ID_CROSS, GAME_ID_CYCLE, GAME_ID_DRIFT,
     GAME_ID_GOLF, GAME_ID_HOCKEY, GAME_ID_HOP, GAME_ID_INVADE, GAME_ID_LANDER, GAME_ID_MAZE,
     GAME_ID_METEOR, GAME_ID_METRO, GAME_ID_MISSILE, GAME_ID_PINBALL, GAME_ID_POOL, GAME_ID_ROLL,
-    GAME_ID_STACK, GAME_ID_STAR, GAME_ID_TANK, GAME_ID_TOWER, GAME_ID_VAULT, HEADER_SIZE,
-    InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST,
+    GAME_ID_STACK, GAME_ID_STAR, GAME_ID_TANK, GAME_ID_TOWER, GAME_ID_VAULT, GAME_ID_VIPER,
+    HEADER_SIZE, InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST,
     OPT_REDUCED_MOTION, OPT_RESTART, RC_INVALID_GAME, RC_OK, RC_OVERFLOW, push_f32, push_mat4,
     push_u32,
 };
@@ -39,6 +39,7 @@ use crate::core::stack::StackGame;
 use crate::core::star::StarGame;
 use crate::core::tank::TankGame;
 use crate::core::tower::TowerGame;
+use crate::core::viper::ViperGame;
 use crate::core::webgl2::shaders::{
     FS_BAKE, FS_BLOOM, FS_COMPOSITE, FS_GEM, FS_PBR, FS_SHADOW, FS_SKY, FS_VFX, VS_FULL, VS_GEM,
     VS_PBR, VS_SHADOW, VS_VFX,
@@ -68,6 +69,7 @@ enum ActiveGame<W: WorldPack> {
     Meteor(Box<MeteorGame<W>>),
     Missile(Box<MissileGame<W>>),
     Lander(Box<LanderGame<W>>),
+    Viper(Box<ViperGame<W>>),
 }
 
 macro_rules! dispatch_game {
@@ -96,6 +98,7 @@ macro_rules! dispatch_game {
             Self::Meteor($g) => $body,
             Self::Missile($g) => $body,
             Self::Lander($g) => $body,
+            Self::Viper($g) => $body,
         }
     };
 }
@@ -199,6 +202,9 @@ impl<W: WorldPack> FlagshipEngine<W> {
             }
             GAME_ID_LANDER => {
                 ActiveGame::Lander(Box::new(LanderGame::new(world, utc_day, 0, safe_flags)))
+            }
+            GAME_ID_VIPER => {
+                ActiveGame::Viper(Box::new(ViperGame::new(world, utc_day, 0, safe_flags)))
             }
             _ => return Err(RC_INVALID_GAME),
         };
@@ -551,7 +557,8 @@ mod tests {
         BomberMutator, BowlMutator, BreakerMutator, CrossMutator, CycleMutator, DriftMutator,
         GolfMutator, HockeyMutator, HopMutator, InvadeMutator, LanderMutator, Match3Mutator,
         MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RollMutator,
-        RunnerMutator, StackMutator, StarMutator, TankMutator, TowerMutator, WorldPack,
+        RunnerMutator, StackMutator, StarMutator, TankMutator, TowerMutator, ViperMutator,
+        WorldPack,
     };
 
     #[derive(Clone, Copy)]
@@ -627,6 +634,9 @@ mod tests {
         fn lander_title(self) -> &'static str {
             "TEST"
         }
+        fn viper_title(self) -> &'static str {
+            "TEST"
+        }
         fn runner_mutator(self) -> RunnerMutator {
             RunnerMutator::SwitchTracks
         }
@@ -695,6 +705,9 @@ mod tests {
         }
         fn lander_mutator(self) -> LanderMutator {
             LanderMutator::CedarHover
+        }
+        fn viper_mutator(self) -> ViperMutator {
+            ViperMutator::CedarSweep
         }
         fn runner_bg_fog(self) -> [f32; 3] {
             [0.1; 3]
@@ -802,6 +815,9 @@ mod tests {
             "start"
         }
         fn lander_caption_start(self) -> &'static str {
+            "start"
+        }
+        fn viper_caption_start(self) -> &'static str {
             "start"
         }
         fn runner_easter_egg_label(self) -> &'static str {

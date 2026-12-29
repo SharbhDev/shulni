@@ -256,6 +256,17 @@ pub enum LanderMutator {
     PrismGlide,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Fungal Viper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViperMutator {
+    /// Sharbh `viper`: `B` sweeps damaged crystals and slows the spider for `3.2s`.
+    CedarSweep,
+    /// Shulni `slagviper`: `B` fires `3.8s` molten piercing bolts through crystals.
+    SlagPierce,
+    /// Prangri `prismviper`: `B` activates `4.0s` twin-beam prism blaster.
+    PrismTwin,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -281,6 +292,7 @@ pub trait WorldPack: Copy {
     fn meteor_title(self) -> &'static str;
     fn missile_title(self) -> &'static str;
     fn lander_title(self) -> &'static str;
+    fn viper_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -304,6 +316,7 @@ pub trait WorldPack: Copy {
     fn meteor_mutator(self) -> MeteorMutator;
     fn missile_mutator(self) -> MissileMutator;
     fn lander_mutator(self) -> LanderMutator;
+    fn viper_mutator(self) -> ViperMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -340,6 +353,7 @@ pub trait WorldPack: Copy {
     fn meteor_caption_start(self) -> &'static str;
     fn missile_caption_start(self) -> &'static str;
     fn lander_caption_start(self) -> &'static str;
+    fn viper_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

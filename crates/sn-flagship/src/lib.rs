@@ -521,4 +521,31 @@ mod tests {
         assert!(g.thrusting());
         assert!(g.mutator_active());
     }
+
+    #[test]
+    fn forge_viper_initializes_fires_mutates_and_renders() {
+        use crate::core::protocol::{GAME_ID_VIPER, IN_BOARD, IN_SWAP, InputState};
+        use crate::core::sim::FlagshipGame;
+        use crate::core::viper::ViperGame;
+        let mut e = match FlagshipEngine::new(ShulniWorld, GAME_ID_VIPER, 20_812, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("viper init failed"),
+        };
+        assert_eq!(e.tick(16_667), RC_OK);
+        assert!(e.render().is_ok_and(|n| n > 1_000));
+
+        let mut g = ViperGame::new(ShulniWorld, 20_812, 0, 0);
+        let mut aud = Vec::new();
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_SWAP | IN_BOARD,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.bolt_count() >= 1);
+        assert!(g.segment_count() >= 10);
+        assert!(g.mutator_active());
+    }
 }
