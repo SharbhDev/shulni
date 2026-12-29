@@ -560,16 +560,12 @@ fn check_safe_ancestors_nofollow(dir: &Path) -> Result<(), String> {
 
 pub(crate) fn sanitize_stderr_snippet(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw);
-    let trimmed = text.trim();
-    let mut end = trimmed.len().min(MAX_STDERR_SNIPPET_BYTES);
-    while end > 0 && !trimmed.is_char_boundary(end) {
-        end -= 1;
-    }
-    trimmed[..end]
+    let scrubbed = crate::scrub_terminal_text(text.trim(), MAX_STDERR_SNIPPET_BYTES, false);
+    scrubbed
         .chars()
         .map(|c| {
-            if crate::is_control_or_invisible(c) {
-                '?'
+            if matches!(c, '\n' | '\t') || crate::is_control_or_invisible(c) {
+                ' '
             } else {
                 c
             }
@@ -1345,5 +1341,24 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
+    }
+
+    #[test]
+    fn sanitize_stderr_snippet_strips_ansi_c1_and_redacts_split_secrets() {
+        use super::{MAX_STDERR_SNIPPET_BYTES, sanitize_stderr_snippet};
+        let raw = format!(
+            "\x1b[31merr\u{009B}2J\u{202E} SRX-PQC-\rSK1:ver_canary_1 Bea\x1b[32mrer ver_jwt_2 SRX-SECRET:ver_sec_3 {}",
+            "x".repeat(MAX_STDERR_SNIPPET_BYTES)
+        );
+        let clean = sanitize_stderr_snippet(raw.as_bytes());
+        assert!(clean.len() <= MAX_STDERR_SNIPPET_BYTES, "{clean}");
+        assert!(clean.contains("[REDACTED:K-INV-12]"), "{clean}");
+        assert!(!clean.contains("ver_canary_1"), "{clean}");
+        assert!(!clean.contains("ver_jwt_2"), "{clean}");
+        assert!(!clean.contains("ver_sec_3"), "{clean}");
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\u{009B}'));
+        assert!(!clean.contains('\u{202E}'));
+        assert!(!clean.contains('\r'));
     }
 }

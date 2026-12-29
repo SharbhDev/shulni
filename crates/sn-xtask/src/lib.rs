@@ -35,7 +35,7 @@ const MAX_VERSION_FILE_BYTES: u64 = 64 * 1024;
 const MAX_WALK_DEPTH: usize = 64;
 const MAX_WALK_ENTRIES: usize = 32_768;
 
-pub(crate) const fn is_invisible_or_bidi(c: char) -> bool {
+pub const fn is_invisible_or_bidi(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
@@ -53,6 +53,174 @@ pub(crate) const fn is_invisible_or_bidi(c: char) -> bool {
             | '\u{FFF9}'..='\u{FFFB}'
             | '\u{E0000}'..='\u{E007F}'
     )
+}
+
+const TELEMETRY_REDACTED_TAG: &str = "[REDACTED:K-INV-12]";
+const SECRET_CANARY_PREFIXES: &[&str] = &[
+    "SRX-PQC-SK1:",
+    "SRX-PQC-WRAP1:",
+    "SRX-SECRET:",
+    "AKIA",
+    "ASIA",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghu_",
+    "ghr_",
+    "github_pat_",
+    "sk-ant-",
+    "sk-proj-",
+    "xoxb-",
+    "xoxp-",
+    "xoxa-",
+    "xoxs-",
+    "sk_live_",
+    "rk_live_",
+    "Bearer ",
+    "-----BEGIN ",
+];
+
+fn starts_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    haystack
+        .get(..needle.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle))
+}
+
+fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    for (idx, _) in haystack.char_indices() {
+        if starts_with_ignore_ascii_case(&haystack[idx..], needle) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+/// Strips 7-bit ANSI and 8-bit C1 terminal escape sequences, `\r`, non-whitespace controls,
+/// and BiDi/invisible formatting characters while preserving `\n` and `\t`.
+pub fn strip_terminal_escapes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' || next == '\u{009C}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek().copied() == Some('\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            },
+            '\u{009B}' => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' || next == '\u{009C}' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek().copied() == Some('\\') {
+                        let _ = chars.next();
+                        break;
+                    }
+                }
+            }
+            '\r' => {}
+            _ if (c.is_control() && !matches!(c, '\n' | '\t')) || is_invisible_or_bidi(c) => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Strips terminal escapes first (blocking escape/C1/CR/invisible-split secrets), redacts
+/// `K-INV-12` secret spans, and truncates safely at a UTF-8 boundary to `max_bytes`.
+pub fn scrub_terminal_text(raw: &str, max_bytes: usize, append_ellipsis: bool) -> String {
+    let max_scan = max_bytes.saturating_mul(8).max(4_096);
+    let mut scan_end = raw.len().min(max_scan);
+    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
+        scan_end -= 1;
+    }
+    let mut truncated = raw.len() > scan_end;
+    let normalized = strip_terminal_escapes(&raw[..scan_end]);
+    let mut out = String::with_capacity(normalized.len().min(max_bytes));
+    let mut cursor = 0usize;
+    while cursor < normalized.len() {
+        let rest = &normalized[cursor..];
+        let matched = SECRET_CANARY_PREFIXES
+            .iter()
+            .copied()
+            .find(|prefix| starts_with_ignore_ascii_case(rest, prefix));
+        if let Some(prefix) = matched {
+            let after_prefix = &rest[prefix.len()..];
+            let skip = if prefix == "-----BEGIN " {
+                if let Some(end_idx) = find_ignore_ascii_case(after_prefix, "-----END ") {
+                    let tail = &after_prefix[end_idx + "-----END ".len()..];
+                    if let Some(close_dashes) = tail.find("-----") {
+                        prefix.len() + end_idx + "-----END ".len() + close_dashes + 5
+                    } else {
+                        rest.len()
+                    }
+                } else {
+                    rest.len()
+                }
+            } else {
+                let end_rel = after_prefix
+                    .find(|c: char| {
+                        c.is_whitespace()
+                            || matches!(
+                                c,
+                                ',' | ';' | ')' | ']' | '}' | '\'' | '"' | '\n' | '\r' | '\t'
+                            )
+                    })
+                    .unwrap_or(after_prefix.len());
+                prefix.len() + end_rel
+            };
+            if out.len().saturating_add(TELEMETRY_REDACTED_TAG.len()) > max_bytes {
+                truncated = true;
+                break;
+            }
+            out.push_str(TELEMETRY_REDACTED_TAG);
+            cursor += skip;
+        } else if let Some(ch) = rest.chars().next() {
+            if out.len().saturating_add(ch.len_utf8()) > max_bytes {
+                truncated = true;
+                break;
+            }
+            out.push(ch);
+            cursor += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if append_ellipsis && truncated {
+        out.push_str(" ... [truncated]");
+    }
+    out
 }
 
 pub(crate) fn is_control_or_invisible(c: char) -> bool {
