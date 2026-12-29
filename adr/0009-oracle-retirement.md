@@ -6,16 +6,16 @@
 * **Standard:** ASD-STE100 Issue 9
 * **Date:** `2026-12-28`
 * **Scope:** Shrink-in-place permanent leaves (`sn-sys`, `sn-bridge`, `sn-verify`), `sn-base`/`srx-sn`/`sn-island*` retirement, pruned `stage0_min.c` 3-CC DDC, 3-op LSP worker, and `exit 4` (`SRX_ERR_ORACLE_RETIRED`).
-* **References:** [Oracle Retirement Design](../design/rfc-oracle-retirement.md) | [Roadmap](../design/roadmap.md) | [ADR-0001](./0001-stage1-c11.md) | [ADR-0010](./0010-c23-backend.md) | [Toolchains](../.srx/c11-toolchains.yaml)
+* **References:** [Oracle Retirement Design](../design/rfc-oracle-retirement.md) | [Roadmap](../design/roadmap.md) | [ADR-0001](./0001-stage1-c11.md) | [ADR-0011](./0011-c23-cpp23-polyglot-backend.md) | [Toolchains](../.srx/c11-toolchains.yaml)
 
 ## Context
 
-Shulni (`sn` / `.sn`) maintains pure-Rust bootstrap crates alongside native `.sn` stdlib packages and `crates/srx-sn/wave4/selfhost/`. Unlike `SharbhDev/prangri` (`ADR-0003`/`ADR-0004`), Shulni compiles itself and houses `-fno-lto` crypto (`SN-INV-01`), `entropy.rs` (`G17.4`), and `catch_unwind` (`G16`) leaves. Shulni needs an explicit retirement contract without blocking `SN-DEF-007` or colliding with `ADR-0010` backend dialect work.
+Shulni (`sn` / `.sn`) maintains pure-Rust bootstrap crates alongside native `.sn` stdlib packages and `crates/srx-sn/wave4/selfhost/`. Unlike `SharbhDev/prangri` (`ADR-0003`/`ADR-0004`), Shulni compiles itself and houses `-fno-lto` crypto (`SN-INV-01`), `entropy.rs` (`G17.4`), and `catch_unwind` (`G16`) leaves. Oracle retirement must not delay `SN-DEF-007` hardware probes or change the Backend Tier 1 dialect.
 
 ## Decision
 
-1. **Separate oracle retirement (`ADR-0009`) from backend dialect (`ADR-0010`):**
-   * Delegate `Backend Tier 1` dialect selection and 3-CC DDC compiler choices to `.srx/c11-toolchains.yaml` and accepted [ADR-0010](./0010-c23-backend.md) ([design/c23-backend.md](../design/c23-backend.md)).
+1. **Separate oracle retirement from the Backend Tier 1 dialect:**
+   * Follow accepted [ADR-0011](./0011-c23-cpp23-polyglot-backend.md) for the dialect. Use the [toolchain manifest](../.srx/c11-toolchains.yaml) for compiler choices.
    * Keep FTLC out-of-band per [design/rfc-ftlc-lessons.md](../design/rfc-ftlc-lessons.md) (`FTLC Track 1`).
 
 2. **Shrink-in-place permanent Rust leaves:**
@@ -32,7 +32,8 @@ Shulni (`sn` / `.sn`) maintains pure-Rust bootstrap crates alongside native `.sn
 4. **Pruned Stage 0 seed and 3-CC DDC:**
    * Commit pruned `bootstrap/stage0/stage0_min.c` (`~8–12k` LOC ISO C emitted from `compiler/srx-sn/src/stage0_entry.sn`) in separate seed-only PRs.
    * Block PRs editing both `stage0_min.c` and `compiler/srx-sn/`.
-   * Verify 3-CC DDC (per `.srx/c11-toolchains.yaml` and [ADR-0010](./0010-c23-backend.md)) over deterministic emitted source (`Stage 2b_src == Stage 2c_src`), standalone zero-`cargo` `cc` offline bootstrap, `G1 <= 100 ms`, `fuzz/` C harnesses, and signed tag `v0.4.0-rust-oracle-eol`.
+   * Verify 3-CC DDC with `.srx/c11-toolchains.yaml` and [ADR-0011](./0011-c23-cpp23-polyglot-backend.md). Compare deterministic source (`Stage 2b_src == Stage 2c_src`).
+   * Verify offline bootstrap with `cc` and no Cargo. Verify `G1 <= 100 ms`, the `fuzz/` C harnesses, and the signed `v0.4.0-rust-oracle-eol` tag.
 
 5. **Bounded IPC and executable-only rollback (`exit 4`):**
    * Reuse `mcp.rs`/`transport.rs` framing (`8 MiB`, `64` headers, depth `64`, `K-INV-12`) for a 3-op `srx-sn worker --stdio` (`50 MiB` LRU, `5 s` timeout, max-`3` restarts).

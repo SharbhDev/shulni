@@ -6,10 +6,12 @@
 * **Status:** Normative (Track B Excluded — Wave 0)
 * **Standard:** ASD-STE100 Issue 9
 * **Owned Crates:** `srx-sn` (excluded Track B)
-* **Frozen ADRs:** [ADR-0001: Backend Tier 1 Strict ISO C11 Backend](../adr/0001-stage1-c11.md) | [Sharbh ADR-0009](https://github.com/SharbhDev/sharbh/blob/main/adr/0009-shulini.md)
+* **Frozen ADRs:** [ADR-0001: Backend Tier 1 ISO C11 Floor](../adr/0001-stage1-c11.md) | [ADR-0011: Polyglot Emission](../adr/0011-c23-cpp23-polyglot-backend.md) | [Sharbh ADR-0009](https://github.com/SharbhDev/sharbh/blob/main/adr/0009-shulini.md)
 * **Cross-References:** [Specs Index](./README.md) | [Core Principles](https://github.com/SharbhDev/sharbh/blob/main/principles/README.md) | [P-11 Language](https://github.com/SharbhDev/sharbh/blob/main/principles/language.md) | [Two-Track Design](../design/shulni.md) | [ADR Index](../adr/README.md) | [Workspace Rules](https://github.com/SharbhDev/sharbh/blob/main/AGENTS.md) | [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/dossiers/llguidance/README.md)
 
-This document defines the Wave 0 normative contract for `srx-sn`, the bootstrap compiler for `Shulni` (`.sn`). It fixes the manifest, grammar subset, typed SSA IR, strict ISO C11 lowering, harness-side `edit-CAS` protocol, CLI contract, and resolved decisions `OQ-1` through `OQ-4`.
+This document defines the Wave 0 contract for `srx-sn`, the Shulni bootstrap compiler. It covers the manifest, grammar, typed SSA IR, `edit-CAS`, CLI, and decisions `OQ-1` to `OQ-4`.
+
+Backend Tier 1 keeps strict ISO C11 as its floor. [ADR-0011](../adr/0011-c23-cpp23-polyglot-backend.md) requires polyglot output in `C11 ∩ C23 ∩ C++23`.
 
 ---
 
@@ -145,11 +147,12 @@ pattern       := "_" | BOOL | INT | path_ident ("(" IDENT ")")?
 
 ---
 
-## 4. Strict ISO C11 Lowering and `ModuleSeam` Contract (`src/c11.rs`)
+## 4. Backend Tier 1 Lowering and `ModuleSeam` Contract (`src/c11.rs`)
 
-`c11.rs` (`sn-emit-core`) is the `Backend Tier 1` portable C11 emitter (`Backend Tier 2` `wasm32` ships in `v0.3.0`).
+`c11.rs` (`sn-emit-core`) is the Backend Tier 1 emitter. Backend Tier 2 targets `wasm32`.
 
-* **ISO C11 compliance (`G9`):** Emit strict ISO C11 (`-std=c11 -pedantic-errors -Werror` on GCC/Clang; `/std:c11 /W4 /WX /permissive- /fp:strict` on MSVC). Emit zero GNU extensions (`&&label`, statement expressions, `__attribute__` outside optional guarded macros) and zero `setjmp`/`longjmp`.
+* **Strict ISO C11 floor (`G9`):** Use `-std=c11 -pedantic-errors -Werror` on GCC and Clang. Use `/std:c11 /W4 /WX /permissive- /fp:strict` on MSVC. Do not emit GNU extensions, `setjmp`, or `longjmp`.
+* **Polyglot output:** Emit Stage 1 `.c` files and ABI headers that compile as strict ISO C11, C23, and C++23. Follow [ADR-0011](../adr/0011-c23-cpp23-polyglot-backend.md) for dialect guards and ABI rules. See [`G9`](../.srx/gates.yaml) and the [toolchain manifest](../.srx/c11-toolchains.yaml) for verification.
 * **Undefined-behavior prevention:** Lower general integer math to unsigned `uintN_t` modular arithmetic with explicit overflow trap checks. Use `memcpy` for type punning. Zero-initialize all locals. Avoid strict-aliasing casts. Pass `-ffp-contract=off` (`/fp:strict` on MSVC) for any FP module that needs cross-OS bit identity.
 * **Hoisted single-shot state machines:** Lower functions with `Yield` terminators into `struct Frame_<fn>` structs. Store live arena slices as `(arena_id, offset, len)` tuples (never raw pointers across yields). Overlap disjoint sibling call sub-frames inside C11 `union` members to bound `RP2350` static SRAM. Chunk `switch` dispatch within ISO C11 §5.2.4.1 limits (`<= 1023` cases, `<= 127` block nesting).
 * **No crypto in `Backend Tier 1` C11 (`G9`, `G17.3`):** Reject functions that access raw `Secret<T>` bytes, `subtle`, `zeroize`, `HostOsSlab`, or `McuStaticVault` internals. Emit only opaque `uint64_t` handle forwarding into external `-fno-lto` `.a` archives.
@@ -159,7 +162,8 @@ pattern       := "_" | BOOL | INT | path_ident ("(" IDENT ")")?
 * **`ModuleSeam` header rules (`G16`):**
   * Emit `#define SRX_ABI_VERSION 1u`. Fail closed on version mismatch.
   * Emit fixed-width `<stdint.h>` POD structs only (no Rust layout assumptions).
-  * Emit C11 `_Static_assert(sizeof(...))` and `_Static_assert(offsetof(...))` checks matched by Rust `size_of` and `offset_of!` tests.
+  * Emit `SRX_STATIC_ASSERT` checks for `sizeof` and `offsetof`. Match them with Rust `size_of` and `offset_of!` tests.
+  * Use `extern "C"` guards for C ABI declarations under C++23.
   * Emit deterministic source maps `(file, line, col, fn_path, body_hash)` for trap demangling in `srx doctor` and `.srxcap`.
 * **Executable `requires ... else <err>` Guards:** Emit `requires ... else <err>` checks at function entry in source order. Run them even under `--contracts=erase`. Skip `ensures` on fallback return. Run them before yielding `Frame_<fn>` dispatch.
 * **Zero-Trap-Site Helper Omission:** Emit `sn_trap`, `sn_platform_trap`, `<stdlib.h>`, and `<string.h>` only when a translation unit needs them.
