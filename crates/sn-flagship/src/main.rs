@@ -119,10 +119,15 @@ fn is_unsafe_cli_char(c: char) -> bool {
             c,
             '\u{00AD}'
                 | '\u{034F}'
+                | '\u{0600}'..='\u{0605}'
                 | '\u{061C}'
+                | '\u{06DD}'
+                | '\u{070F}'
+                | '\u{0890}'..='\u{0891}'
+                | '\u{08E2}'
                 | '\u{115F}'..='\u{1160}'
                 | '\u{17B4}'..='\u{17B5}'
-                | '\u{180E}'
+                | '\u{180B}'..='\u{180E}'
                 | '\u{200B}'..='\u{200F}'
                 | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{206F}'
@@ -131,6 +136,8 @@ fn is_unsafe_cli_char(c: char) -> bool {
                 | '\u{FEFF}'
                 | '\u{FFA0}'
                 | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
                 | '\u{E0000}'..='\u{E007F}'
                 | '\u{E0100}'..='\u{E01EF}'
         )
@@ -240,6 +247,25 @@ fn strip_terminal_escapes(raw: &str) -> String {
     cleaned
 }
 
+fn match_secret_prefix(rest: &str) -> Option<(&'static str, usize)> {
+    if starts_with_ignore_ascii_case(rest, "Bearer") {
+        let after = &rest["Bearer".len()..];
+        let ws_len = after
+            .bytes()
+            .take_while(|b| matches!(*b, b' ' | b'\t'))
+            .count();
+        if ws_len > 0 {
+            return Some(("Bearer ", "Bearer".len() + ws_len));
+        }
+    }
+    SECRET_PREFIXES
+        .iter()
+        .copied()
+        .filter(|prefix| *prefix != "Bearer ")
+        .find(|prefix| starts_with_ignore_ascii_case(rest, prefix))
+        .map(|prefix| (prefix, prefix.len()))
+}
+
 fn sanitize_terminal_text(raw: &str) -> String {
     let mut scan_end = raw.len().min(MAX_STDERR_SCAN_BYTES);
     while scan_end > 0 && !raw.is_char_boundary(scan_end) {
@@ -251,17 +277,13 @@ fn sanitize_terminal_text(raw: &str) -> String {
     let mut cursor = 0usize;
     while cursor < normalized.len() {
         let rest = &normalized[cursor..];
-        let matched = SECRET_PREFIXES
-            .iter()
-            .copied()
-            .find(|prefix| starts_with_ignore_ascii_case(rest, prefix));
-        if let Some(prefix) = matched {
-            let after_prefix = &rest[prefix.len()..];
+        if let Some((prefix, matched_len)) = match_secret_prefix(rest) {
+            let after_prefix = &rest[matched_len..];
             let skip = if prefix == "-----BEGIN " {
                 if let Some(end_idx) = find_ignore_ascii_case(after_prefix, "-----END ") {
                     let tail = &after_prefix[end_idx + "-----END ".len()..];
                     if let Some(close_dashes) = tail.find("-----") {
-                        prefix.len() + end_idx + "-----END ".len() + close_dashes + 5
+                        matched_len + end_idx + "-----END ".len() + close_dashes + 5
                     } else {
                         rest.len()
                     }
@@ -278,7 +300,7 @@ fn sanitize_terminal_text(raw: &str) -> String {
                             )
                     })
                     .unwrap_or(after_prefix.len());
-                prefix.len() + end_rel
+                matched_len + end_rel
             };
             redacted.push_str(REDACTED_TAG);
             cursor += skip;
@@ -338,6 +360,62 @@ fn validate_out_path_arg(raw: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn reject_symlink_dir(dir: &Path) -> io::Result<()> {
+    if is_system_root_symlink(dir) {
+        let meta = fs::metadata(dir)?;
+        if !meta.file_type().is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("refusing non-directory ancestor {}", dir.display()),
+            ));
+        }
+    } else {
+        let meta = fs::symlink_metadata(dir)?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "refusing symlink or non-directory ancestor {}",
+                    dir.display()
+                ),
+            ));
+        }
+    }
+    for ancestor in dir.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+            continue;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(ameta) => {
+                if ameta.file_type().is_symlink() || !ameta.file_type().is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "refusing symlink or non-directory ancestor {}",
+                            ancestor.display()
+                        ),
+                    ));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
 fn ensure_safe_dir_nofollow(dir: &Path) -> io::Result<()> {
     if dir.as_os_str().is_empty() {
         return Ok(());
@@ -346,16 +424,8 @@ fn ensure_safe_dir_nofollow(dir: &Path) -> io::Result<()> {
     let mut cur = dir;
     loop {
         match fs::symlink_metadata(cur) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!(
-                            "refusing symlink or non-directory ancestor {}",
-                            cur.display()
-                        ),
-                    ));
-                }
+            Ok(_) => {
+                reject_symlink_dir(cur)?;
                 break;
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -374,18 +444,9 @@ fn ensure_safe_dir_nofollow(dir: &Path) -> io::Result<()> {
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(err),
         }
-        let meta = fs::symlink_metadata(&sub)?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "refusing symlink or non-directory ancestor {}",
-                    sub.display()
-                ),
-            ));
-        }
+        reject_symlink_dir(&sub)?;
     }
-    Ok(())
+    reject_symlink_dir(dir)
 }
 
 fn check_regular_target_or_missing(path: &Path) -> io::Result<()> {
@@ -690,5 +751,48 @@ mod tests {
         let trunc = sanitize_terminal_text(&long_utf8);
         assert!(trunc.ends_with(" ... [truncated]"));
         assert!(trunc.len() <= MAX_STDERR_SANITIZE_BYTES + " ... [truncated]".len());
+    }
+
+    #[test]
+    fn sanitize_terminal_text_redacts_multi_space_tab_and_lowercase_bearer() {
+        for (sample, secret) in [
+            ("Bearer  tok_two_spaces", "tok_two_spaces"),
+            ("Bearer\ttok_tab", "tok_tab"),
+            ("bearer \t tok_mixed", "tok_mixed"),
+        ] {
+            let clean = sanitize_terminal_text(sample);
+            assert!(clean.contains(REDACTED_TAG), "missing tag in {clean:?}");
+            assert!(!clean.contains(secret), "leaked {secret:?} in {clean:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_nofollow_rejects_existing_dir_under_symlink_ancestor() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base =
+            std::env::temp_dir().join(format!("sn-flagship-exanc-{}-{nanos}", std::process::id()));
+        let outside = base.join("outside");
+        let existing_sub = outside.join("existing_sub");
+        let link = base.join("link");
+        fs::create_dir_all(&existing_sub)?;
+        symlink(&outside, &link)?;
+
+        let existing_target = link.join("existing_sub").join("boot.js");
+        assert!(write_atomic_nofollow(&existing_target, b"escape").is_err());
+        assert!(!existing_sub.join("boot.js").exists());
+
+        let nested_target = link.join("existing_sub").join("new_sub").join("boot.js");
+        assert!(write_atomic_nofollow(&nested_target, b"escape").is_err());
+        assert!(!existing_sub.join("new_sub").exists());
+
+        let _ = fs::remove_dir_all(&base);
+        Ok(())
     }
 }
