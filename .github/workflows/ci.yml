@@ -55,8 +55,8 @@ jobs:
           cargo fmt --manifest-path crates/sn-verify/Cargo.toml -- --check
           cargo clippy --manifest-path crates/sn-verify/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path crates/sn-verify/Cargo.toml
-          cargo clippy --manifest-path crates/sn-verify/Cargo.toml --no-default-features --lib --bin sn-verify -- -D warnings
-          cargo test --manifest-path crates/sn-verify/Cargo.toml --no-default-features --lib --bin sn-verify
+          cargo clippy --manifest-path crates/sn-verify/Cargo.toml --no-default-features --all-targets -- -D warnings
+          cargo test --manifest-path crates/sn-verify/Cargo.toml --no-default-features
           cargo fmt --manifest-path tests/compiler/Cargo.toml -- --check
           cargo clippy --manifest-path tests/compiler/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path tests/compiler/Cargo.toml
@@ -85,7 +85,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run clippy (sn-lsp without in-process-oracle)
-        run: cargo clippy -p sn-lsp --no-default-features --lib --bin sn-lsp --test worker_supervisor -- -D warnings
+        run: cargo clippy -p sn-lsp --no-default-features --all-targets -- -D warnings
 
       - name: Run tests (debug)
         env:
@@ -95,7 +95,7 @@ jobs:
       - name: Run tests (sn-lsp without in-process-oracle)
         run: |
           cargo build -p srx-sn --bin srx-sn
-          cargo test -p sn-lsp --no-default-features --lib --bin sn-lsp --test worker_supervisor
+          cargo test -p sn-lsp --no-default-features
 
       - name: Upload Stage 2 bootstrap receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -178,6 +178,18 @@ jobs:
 
       - name: Run multi-CC ISO C23 DDC proof (GCC 14 vs Clang, ADR-0009/ADR-0011)
         run: cargo xtask compiler ddc --cc-a gcc-14 --cc-b clang --c-std c23 --require-distinct --out target/ddc-c23 --receipt target/ddc-receipt-c23.txt
+
+      - name: Run Clang strict ISO C23 compiler fuzz smoke harnesses (ADR-0009/ADR-0011)
+        env:
+          SRX_SN_CC: clang
+          SRX_SN_C_STD: c23
+        run: cargo test --manifest-path tests/compiler/Cargo.toml --test gates_conformance fuzz_c11_six_compiler_harnesses_compile_and_smoke_under_ubsan
+
+      - name: Run GCC 14 strict ISO C23 compiler fuzz smoke harnesses (ADR-0009/ADR-0011)
+        env:
+          SRX_SN_CC: gcc-14
+          SRX_SN_C_STD: c23
+        run: cargo test --manifest-path tests/compiler/Cargo.toml --test gates_conformance fuzz_c11_six_compiler_harnesses_compile_and_smoke_under_ubsan
 
       - name: Run Clang++ strict ISO C++23 conformance
         env:

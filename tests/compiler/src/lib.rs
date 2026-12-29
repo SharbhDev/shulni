@@ -132,7 +132,27 @@ pub fn detect_c11_cc() -> Option<(String, bool)> {
     None
 }
 
-/// Compiles and links C11 sources under strict ISO C11 (`-pedantic-errors -Werror`, optional UBSan).
+fn parse_c_std_value(raw: Option<&str>) -> Result<&'static str, String> {
+    match raw {
+        None | Some("") | Some("c11") => Ok("c11"),
+        Some("c23") => Ok("c23"),
+        Some(other) => Err(format!(
+            "Unsupported SRX_SN_C_STD '{other}' (expected 'c11' or 'c23')."
+        )),
+    }
+}
+
+fn selected_c_std() -> Result<&'static str, String> {
+    match std::env::var("SRX_SN_C_STD") {
+        Ok(val) => parse_c_std_value(Some(val.trim())),
+        Err(std::env::VarError::NotPresent) => Ok("c11"),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err("SRX_SN_C_STD must be valid UTF-8 ('c11' or 'c23').".to_owned())
+        }
+    }
+}
+
+/// Compiles and links C sources under strict ISO C11/C23 (`-pedantic-errors -Werror`, optional UBSan).
 pub fn compile_and_link_c11(
     cc: &str,
     is_msvc: bool,
@@ -142,9 +162,13 @@ pub fn compile_and_link_c11(
     out_bin: &Path,
     enable_ubsan: bool,
 ) -> Result<(), String> {
+    let c_std = selected_c_std()?;
     let mut cmd = Command::new(cc);
     cmd.current_dir(cwd);
     if is_msvc {
+        if c_std == "c23" {
+            return Err("MSVC cl.exe does not support -std=c23.".to_owned());
+        }
         cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-"])
             .arg(format!("/I{}", abi_dir.display()));
         for src in sources {
@@ -153,11 +177,11 @@ pub fn compile_and_link_c11(
         cmd.arg(format!("/Fe:{}", out_bin.display()));
     } else {
         cmd.args([
-            "-std=c11",
-            "-pedantic-errors",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
+            format!("-std={c_std}"),
+            "-pedantic-errors".to_owned(),
+            "-Wall".to_owned(),
+            "-Wextra".to_owned(),
+            "-Werror".to_owned(),
         ]);
         if enable_ubsan && cfg!(unix) {
             cmd.arg("-fsanitize=undefined");
@@ -171,7 +195,7 @@ pub fn compile_and_link_c11(
     let out = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
     if !out.status.success() {
         return Err(format!(
-            "C11 compile failed ({cc}):\nstdout: {}\nstderr: {}",
+            "{c_std} compile failed ({cc}):\nstdout: {}\nstderr: {}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         ));
@@ -193,4 +217,19 @@ pub fn temp_dir(label: &str) -> Result<PathBuf, String> {
     ));
     fs::create_dir_all(&dir).map_err(|e| format!("create temp dir {}: {e}", dir.display()))?;
     Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_c_std_value;
+
+    #[test]
+    fn parse_c_std_supports_c11_c23_and_rejects_invalid() {
+        assert_eq!(parse_c_std_value(None), Ok("c11"));
+        assert_eq!(parse_c_std_value(Some("")), Ok("c11"));
+        assert_eq!(parse_c_std_value(Some("c11")), Ok("c11"));
+        assert_eq!(parse_c_std_value(Some("c23")), Ok("c23"));
+        assert!(parse_c_std_value(Some("c99")).is_err());
+        assert!(parse_c_std_value(Some("c++23")).is_err());
+    }
 }
