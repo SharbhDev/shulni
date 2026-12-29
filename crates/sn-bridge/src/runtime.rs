@@ -261,7 +261,7 @@ impl<const SLOTS: usize> FoundationHost<SLOTS> {
             return Err(BridgeStatus::InvalidHandle);
         }
         for d in deltas {
-            if d.old_end < d.edit_start || d.new_end < d.edit_start {
+            if d.old_end < d.edit_start || d.new_end < d.edit_start || d.reserved != 0 {
                 return Err(BridgeStatus::SchemaUnsupported);
             }
         }
@@ -323,7 +323,7 @@ impl<const SLOTS: usize> FoundationHost<SLOTS> {
         if hdr.op_count as usize > MAX_BATCH_OPS {
             return Err(BridgeStatus::BatchTooLarge);
         }
-        if hdr.schema_version == 0 {
+        if hdr.schema_version != SRX_ABI_VERSION {
             return Err(BridgeStatus::SchemaUnsupported);
         }
         if self.docs.state_of(handle)? != LeaseState::Live {
@@ -333,7 +333,7 @@ impl<const SLOTS: usize> FoundationHost<SLOTS> {
             .doc_revs
             .get_mut(handle.index() as usize)
             .ok_or(BridgeStatus::InvalidHandle)?;
-        *rev = rev.saturating_add(1);
+        *rev = rev.checked_add(1).ok_or(BridgeStatus::SchemaUnsupported)?;
         Ok(TxCommitResult {
             revision: *rev,
             applied_ops: hdr.op_count,
@@ -369,7 +369,9 @@ impl<const SLOTS: usize> FoundationHost<SLOTS> {
             .stream_bytes
             .get_mut(lease.index() as usize)
             .ok_or(BridgeStatus::InvalidHandle)?;
-        *total = total.saturating_add(u64::from(meta.payload_len));
+        *total = total
+            .checked_add(u64::from(meta.payload_len))
+            .ok_or(BridgeStatus::SchemaUnsupported)?;
         Ok(meta.payload_len)
     }
 
@@ -740,5 +742,80 @@ mod tests {
                 "bad envelope accepted: {bad_env:?}"
             );
         }
+    }
+
+    #[test]
+    fn runtime_rejects_nonzero_parse_delta_reserved_unsupported_tx_version_and_counter_overflow()
+    -> Result<(), BridgeStatus> {
+        let mut host = FoundationHost::<2>::new();
+        let parser = host.open_parser()?;
+        let sentinel = SyntaxSpan {
+            start_byte: 42,
+            end_byte: 43,
+            kind_id: 9,
+            flags: 0,
+        };
+        let mut out_spans = [sentinel; 2];
+        assert_eq!(
+            host.parse_delta_batch(
+                parser,
+                &[
+                    ParseDelta {
+                        edit_start: 0,
+                        old_end: 1,
+                        new_end: 2,
+                        reserved: 0,
+                    },
+                    ParseDelta {
+                        edit_start: 2,
+                        old_end: 3,
+                        new_end: 4,
+                        reserved: 1,
+                    },
+                ],
+                &mut out_spans,
+            ),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        assert_eq!(out_spans[0], sentinel);
+
+        let doc = host.open_doc()?;
+        assert_eq!(
+            host.commit_tx_batch(
+                doc,
+                TxBatchHeader {
+                    tx_id: 1,
+                    op_count: 1,
+                    schema_version: SRX_ABI_VERSION + 1,
+                },
+            ),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        host.doc_revs[doc.index() as usize] = u64::MAX;
+        assert_eq!(
+            host.commit_tx_batch(
+                doc,
+                TxBatchHeader {
+                    tx_id: 2,
+                    op_count: 1,
+                    schema_version: SRX_ABI_VERSION,
+                },
+            ),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        let stream = host.open_stream()?;
+        host.stream_bytes[stream.index() as usize] = u64::MAX - 4;
+        assert_eq!(
+            host.submit_stream_frame(StreamFrameMeta {
+                lease_raw: stream.raw(),
+                stream_id: 1,
+                payload_len: 8,
+                flags: 0,
+                epoch: 0,
+            }),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        Ok(())
     }
 }
