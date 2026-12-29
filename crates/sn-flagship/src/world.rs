@@ -1,10 +1,10 @@
 //! Shulni-specific `WorldPack` (`forge` foundry runner + `crucible` 8x8 Match-3).
 
 use crate::core::sim::{
-    BomberMutator, BowlMutator, BreakerMutator, CrossMutator, CycleMutator, DriftMutator,
-    GolfMutator, HockeyMutator, HopMutator, InvadeMutator, LanderMutator, Match3Mutator,
-    MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RollMutator,
-    RunnerMutator, StackMutator, StarMutator, TankMutator, TowerMutator, ViperMutator,
+    BomberMutator, BowlMutator, BreakerMutator, CrossMutator, CycleMutator, DigMutator,
+    DriftMutator, GolfMutator, HockeyMutator, HopMutator, InvadeMutator, LanderMutator,
+    Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator,
+    RollMutator, RunnerMutator, StackMutator, StarMutator, TankMutator, TowerMutator, ViperMutator,
     VortexMutator, WorldPack,
 };
 
@@ -113,6 +113,10 @@ impl WorldPack for ShulniWorld {
         "FORGE VORTEX"
     }
 
+    fn dig_title(self) -> &'static str {
+        "FORGE DIG"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -211,6 +215,10 @@ impl WorldPack for ShulniWorld {
 
     fn vortex_mutator(self) -> VortexMutator {
         VortexMutator::SlagBeam
+    }
+
+    fn dig_mutator(self) -> DigMutator {
+        DigMutator::SlagDrill
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -381,6 +389,10 @@ impl WorldPack for ShulniWorld {
 
     fn vortex_caption_start(self) -> &'static str {
         "A/D or mouse orbits rim, Space/click fires, B triggers Slag Beam."
+    }
+
+    fn dig_caption_start(self) -> &'static str {
+        "WASD/Arrows tunnel, Space/click pumps harpoon, B triggers Slag Drill."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

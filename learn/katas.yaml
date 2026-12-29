@@ -50,3 +50,5 @@ kata: 24-crystal-node-decay|developer|beginner|rustc_test|main.rs|decays_crystal
 hint: 24-crystal-node-decay|Compute let rem = hp.saturating_sub(dmg); then return (rem, hp > 0 && rem == 0).
 kata: 25-tanker-lane-split|developer|beginner|rustc_test|main.rs|splits_tanker_into_adjacent_wrapped_lanes|Split Tanker Into Adjacent Lanes|Return None if lanes < 3 or lane >= lanes, else return wrapped left and right neighbor lanes.
 hint: 25-tanker-lane-split|Return Some(((lane + lanes - 1) % lanes, (lane + 1) % lanes)) after checking lanes >= 3 && lane < lanes.
+kata: 26-pump-inflate-pop|developer|beginner|rustc_test|main.rs|inflates_and_pops_target_fail_closed|Inflate And Pop Harpoon Target|Return (0, false) if pop_stage == 0, else saturating_add(1) and return (0, true) when next >= pop_stage.
+hint: 26-pump-inflate-pop|Guard pop_stage == 0 first, compute next = stage.saturating_add(1), then compare next >= pop_stage.

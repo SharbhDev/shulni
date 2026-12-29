@@ -310,7 +310,9 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     assert!(home_html.contains("aria-label=\"Color vision palette\""));
     assert!(!home_html.contains("<span>CVD</span>"));
     assert!(home_html.contains("class=\"hero-bg\""));
-    assert!(home_html.contains("rel=\"preload\" as=\"image\" href=\"/assets/brand/foundry-hero.jpg"));
+    assert!(
+        home_html.contains("rel=\"preload\" as=\"image\" href=\"/assets/brand/foundry-hero.jpg")
+    );
     assert!(home_html.contains("brand/icon.jpg"));
     assert!(!home_html.contains("type=\"image/svg+xml\""));
     assert!(home_html.contains("og:locale\" content=\"en_US\""));

@@ -266,7 +266,10 @@ pub fn write_favicons_from_repo(repo_root: &Path, out_dir: &Path) -> Result<(), 
             crate::manifest::ensure_real_dir(&assets_dir)?;
             crate::manifest::write_regular_atomic(&out_dir.join("favicon.ico"), &ico)?;
             crate::manifest::write_regular_atomic(&assets_dir.join("favicon-32x32.png"), &png32)?;
-            crate::manifest::write_regular_atomic(&assets_dir.join("apple-touch-icon.png"), &touch)?;
+            crate::manifest::write_regular_atomic(
+                &assets_dir.join("apple-touch-icon.png"),
+                &touch,
+            )?;
             return Ok(());
         }
     }

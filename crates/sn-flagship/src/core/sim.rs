@@ -278,6 +278,17 @@ pub enum VortexMutator {
     PrismEcho,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Subterranean Dig.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigMutator {
+    /// Sharbh `dig`: `B` triggers `3.0s` seismic stun and loosens boulders.
+    CedarSeismic,
+    /// Shulni `slagdig`: `B` activates `3.6s` turbo drill and instant pop.
+    SlagDrill,
+    /// Prangri `prismdig`: `B` activates `3.8s` 4-way cardinal harpoon.
+    PrismPulse,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -305,6 +316,7 @@ pub trait WorldPack: Copy {
     fn lander_title(self) -> &'static str;
     fn viper_title(self) -> &'static str;
     fn vortex_title(self) -> &'static str;
+    fn dig_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -330,6 +342,7 @@ pub trait WorldPack: Copy {
     fn lander_mutator(self) -> LanderMutator;
     fn viper_mutator(self) -> ViperMutator;
     fn vortex_mutator(self) -> VortexMutator;
+    fn dig_mutator(self) -> DigMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -368,6 +381,7 @@ pub trait WorldPack: Copy {
     fn lander_caption_start(self) -> &'static str;
     fn viper_caption_start(self) -> &'static str;
     fn vortex_caption_start(self) -> &'static str;
+    fn dig_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 
