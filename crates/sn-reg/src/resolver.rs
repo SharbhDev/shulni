@@ -83,6 +83,19 @@ fn semver_key(ver: &str) -> (u64, u64, u64, bool, Vec<PreId>) {
     (major, minor, patch, pre.is_none(), pre_ids)
 }
 
+fn validate_safe_depot_dir_name(raw: &str) -> Result<(), String> {
+    bundle::validate_safe_rel_path(raw)?;
+    if raw.contains('/')
+        || raw.starts_with('-')
+        || raw.starts_with('.')
+        || raw.starts_with(' ')
+        || raw.eq_ignore_ascii_case(DEPOT_FILENAME)
+    {
+        return Err(format!("Unsafe depot dir_name '{raw}'."));
+    }
+    Ok(())
+}
+
 fn dep_dir_name(dep_name: &str, rel_path: &str) -> Result<String, String> {
     let base = rel_path
         .trim_end_matches('/')
@@ -92,17 +105,7 @@ fn dep_dir_name(dep_name: &str, rel_path: &str) -> Result<String, String> {
     let chosen = base
         .map(str::to_owned)
         .unwrap_or_else(|| dep_name.replace('_', "-"));
-    bundle::validate_safe_rel_path(&chosen)?;
-    if chosen.contains('/') {
-        return Err(format!(
-            "Depot dir_name must be single segment: '{chosen}'."
-        ));
-    }
-    if chosen.eq_ignore_ascii_case(DEPOT_FILENAME) {
-        return Err(format!(
-            "Depot dir_name '{chosen}' collides with '{DEPOT_FILENAME}'."
-        ));
-    }
+    validate_safe_depot_dir_name(&chosen)?;
     Ok(chosen)
 }
 
@@ -339,10 +342,7 @@ pub fn verify_depot_with_strict_caps(
 
     for entry in &depot.packages {
         crate::store::validate_sha256_hex(&entry.sha256)?;
-        bundle::validate_safe_rel_path(&entry.dir_name)?;
-        if entry.dir_name.contains('/') || entry.dir_name.eq_ignore_ascii_case(DEPOT_FILENAME) {
-            return Err(format!("Unsafe depot dir_name '{}'.", entry.dir_name));
-        }
+        validate_safe_depot_dir_name(&entry.dir_name)?;
         let pkg_dir = depot_dir.join(&entry.dir_name);
         let pkg_meta = fs::symlink_metadata(&pkg_dir)
             .map_err(|e| format!("Failed inspecting '{}': {e}", pkg_dir.display()))?;
@@ -674,10 +674,12 @@ fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
         } else if let Some(rest) = trimmed.strip_prefix("dir_name:") {
             let val = unquote_yaml(rest)?;
             validate_depot_scalar("dir_name", &val)?;
+            validate_safe_depot_dir_name(&val)?;
             PartialDepotEntry::set_unique(&mut entry.dir_name, "dir_name", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("sha256:") {
             let val = unquote_yaml(rest)?;
             validate_depot_scalar("sha256", &val)?;
+            crate::store::validate_sha256_hex(&val)?;
             PartialDepotEntry::set_unique(&mut entry.sha256, "sha256", val)?;
         } else if let Some(rest) = trimmed.strip_prefix("mcu_ready:") {
             let val = parse_strict_depot_bool("mcu_ready", rest)?;
@@ -1012,6 +1014,41 @@ mod tests {
         assert!(dep_dir_name("a", "../sn.depot.yaml").is_err());
         assert!(dep_dir_name("a", "../SN.DEPOT.YAML").is_err());
         assert_eq!(dep_dir_name("a", "../pkg_a").as_deref(), Ok("pkg_a"));
+    }
+
+    #[test]
+    fn parse_depot_yaml_and_dep_dir_name_reject_unsafe_dir_names_and_bad_sha256() {
+        let sha = "a".repeat(64);
+        assert_eq!(dep_dir_name("a", "a/b").as_deref(), Ok("b"));
+        for bad_dir in ["-evil", ".hidden", " leading", "sn.depot.yaml", "a/b"] {
+            assert!(
+                validate_safe_depot_dir_name(bad_dir).is_err(),
+                "expected validate_safe_depot_dir_name rejection for {bad_dir:?}"
+            );
+            if !bad_dir.contains('/') {
+                assert!(
+                    dep_dir_name("a", bad_dir).is_err(),
+                    "expected dep_dir_name rejection for {bad_dir:?}"
+                );
+            }
+            let yaml = format!(
+                "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"{bad_dir}\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            );
+            assert!(
+                parse_depot_yaml(&yaml).is_err(),
+                "expected parse_depot_yaml rejection for dir_name={bad_dir:?}"
+            );
+        }
+        let upper_sha = "A".repeat(64);
+        for bad_sha in ["abc", &upper_sha] {
+            let yaml = format!(
+                "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{bad_sha}\"\n    mcu_ready: true\n"
+            );
+            assert!(
+                parse_depot_yaml(&yaml).is_err(),
+                "expected parse_depot_yaml rejection for sha256={bad_sha:?}"
+            );
+        }
     }
 
     #[test]
