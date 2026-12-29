@@ -58,3 +58,5 @@ kata: 28-egg-pickup-streak|developer|beginner|rustc_test|main.rs|scores_egg_pick
 hint: 28-egg-pickup-streak|Match streak on 0, 1, 2, 3, and _ => 1_000.
 kata: 29-barrel-jump-bonus|developer|beginner|rustc_test|main.rs|scores_barrel_jump_combo_with_cap|Score Barrel Jump Combo|Return 0, 100, 300, 500, or 800 for barrel jump streak 0, 1, 2, 3, or 4+.
 hint: 29-barrel-jump-bonus|Match streak on 0, 1, 2, 3, and _ => 800.
+kata: 30-hulk-knockback-clamp|developer|beginner|rustc_test|main.rs|applies_hulk_knockback_clamped|Apply Clamped Hulk Knockback|Return None if half_bound_mm <= 0, else add delta_mm to pos_mm via i64 and clamp to [-half_bound_mm, half_bound_mm].
+hint: 30-hulk-knockback-clamp|Convert pos_mm, delta_mm, and half_bound_mm to i64 before adding, clamping, and converting with i32::try_from.

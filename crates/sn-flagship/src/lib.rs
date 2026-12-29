@@ -682,4 +682,31 @@ mod tests {
         assert!(g.barrel_count() >= 1);
         assert!(g.mutator_active());
     }
+
+    #[test]
+    fn forge_blitz_initializes_fires_mutates_and_renders() {
+        use crate::core::blitz::BlitzGame;
+        use crate::core::protocol::{GAME_ID_BLITZ, IN_BOARD, IN_SWAP, InputState};
+        use crate::core::sim::FlagshipGame;
+        let mut e = match FlagshipEngine::new(ShulniWorld, GAME_ID_BLITZ, 20_814, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("blitz init failed"),
+        };
+        assert_eq!(e.tick(16_667), RC_OK);
+        assert!(e.render().is_ok_and(|n| n > 1_000));
+
+        let mut g = BlitzGame::new(ShulniWorld, 20_814, 0, 0);
+        let mut aud = Vec::new();
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_SWAP | IN_BOARD,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.bolt_count() >= 1);
+        assert!(g.foe_count() >= 4);
+        assert!(g.mutator_active());
+    }
 }

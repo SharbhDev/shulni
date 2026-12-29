@@ -322,6 +322,17 @@ pub enum ClimbMutator {
     PrismLift,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Arena Blitz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlitzMutator {
+    /// Sharbh `blitz`: `B` fires `3.6s` nova clear + 3-way plasma spread.
+    CedarNova,
+    /// Shulni `slagblitz`: `B` activates `3.8s` piercing bolts + 2x rescue bonus.
+    SlagSweep,
+    /// Prangri `prismblitz`: `B` summons `3.5s` orbiting blades + speed boost.
+    PrismOrbit,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -353,6 +364,7 @@ pub trait WorldPack: Copy {
     fn defend_title(self) -> &'static str;
     fn joust_title(self) -> &'static str;
     fn climb_title(self) -> &'static str;
+    fn blitz_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -382,6 +394,7 @@ pub trait WorldPack: Copy {
     fn defend_mutator(self) -> DefendMutator;
     fn joust_mutator(self) -> JoustMutator;
     fn climb_mutator(self) -> ClimbMutator;
+    fn blitz_mutator(self) -> BlitzMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -424,6 +437,7 @@ pub trait WorldPack: Copy {
     fn defend_caption_start(self) -> &'static str;
     fn joust_caption_start(self) -> &'static str;
     fn climb_caption_start(self) -> &'static str;
+    fn blitz_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

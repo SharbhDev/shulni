@@ -1,11 +1,11 @@
 //! Shulni-specific `WorldPack` (`forge` foundry runner + `crucible` 8x8 Match-3).
 
 use crate::core::sim::{
-    BomberMutator, BowlMutator, BreakerMutator, ClimbMutator, CrossMutator, CycleMutator,
-    DefendMutator, DigMutator, DriftMutator, GolfMutator, HockeyMutator, HopMutator, InvadeMutator,
-    JoustMutator, LanderMutator, Match3Mutator, MazeMutator, MeteorMutator, MissileMutator,
-    PinballMutator, PoolMutator, RollMutator, RunnerMutator, StackMutator, StarMutator,
-    TankMutator, TowerMutator, ViperMutator, VortexMutator, WorldOptics, WorldPack,
+    BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, ClimbMutator, CrossMutator,
+    CycleMutator, DefendMutator, DigMutator, DriftMutator, GolfMutator, HockeyMutator, HopMutator,
+    InvadeMutator, JoustMutator, LanderMutator, Match3Mutator, MazeMutator, MeteorMutator,
+    MissileMutator, PinballMutator, PoolMutator, RollMutator, RunnerMutator, StackMutator,
+    StarMutator, TankMutator, TowerMutator, ViperMutator, VortexMutator, WorldOptics, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -129,6 +129,10 @@ impl WorldPack for ShulniWorld {
         "FORGE CLIMB"
     }
 
+    fn blitz_title(self) -> &'static str {
+        "FORGE BLITZ"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -243,6 +247,10 @@ impl WorldPack for ShulniWorld {
 
     fn climb_mutator(self) -> ClimbMutator {
         ClimbMutator::SlagShield
+    }
+
+    fn blitz_mutator(self) -> BlitzMutator {
+        BlitzMutator::SlagSweep
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -429,6 +437,10 @@ impl WorldPack for ShulniWorld {
 
     fn climb_caption_start(self) -> &'static str {
         "A/D run girders, W/S climb ladders, Space jumps barrels, B fires Slag Shield."
+    }
+
+    fn blitz_caption_start(self) -> &'static str {
+        "WASD/Arrows move and aim, Space/click fires plasma, B triggers Slag Sweep."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {
