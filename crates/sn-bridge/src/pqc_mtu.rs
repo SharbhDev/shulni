@@ -341,6 +341,16 @@ fn parse_client_hello_handshake_key_share(handshake: &[u8]) -> Result<&[u8], Bri
                     if seen_host_name || host_len == 0 {
                         return Err(BridgeStatus::SchemaUnsupported);
                     }
+                    let host_end = spos
+                        .checked_add(3)
+                        .and_then(|n| n.checked_add(host_len))
+                        .ok_or(BridgeStatus::SchemaUnsupported)?;
+                    let host_bytes = handshake
+                        .get(spos + 3..host_end)
+                        .ok_or(BridgeStatus::SchemaUnsupported)?;
+                    if !host_bytes.iter().all(|&b| (0x21..=0x7E).contains(&b)) {
+                        return Err(BridgeStatus::SchemaUnsupported);
+                    }
                     seen_host_name = true;
                 }
                 spos = spos
@@ -352,6 +362,11 @@ fn parse_client_hello_handshake_key_share(handshake: &[u8]) -> Result<&[u8], Bri
                 }
             }
             if spos != send || !seen_host_name {
+                return Err(BridgeStatus::SchemaUnsupported);
+            }
+        } else if ext_type == 0x0015 {
+            // RFC 7685 §3: every byte in the TLS padding extension must be 0x00.
+            if !handshake[pos..data_end].iter().all(|&b| b == 0) {
                 return Err(BridgeStatus::SchemaUnsupported);
             }
         } else if ext_type == 0x0033 {
@@ -530,6 +545,9 @@ pub fn transfer_client_hello_over_host<const SLOTS: usize>(
     flags: u32,
 ) -> Result<(usize, Vec<u8>), BridgeStatus> {
     let segments = segment_client_hello(payload, mtu)?;
+    if (flags & crate::runtime::FLAG_SECRET_IN_ARENA) != 0 {
+        return Err(BridgeStatus::SecretDenied);
+    }
     let lease = host.open_stream()?;
     let mut reassembled = Vec::with_capacity(payload.len());
 
@@ -574,12 +592,33 @@ fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
     None
 }
 
+fn match_bearer_prefix(rest: &str) -> Option<usize> {
+    if !starts_with_ignore_ascii_case(rest, "bearer") {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    if !matches!(bytes.get(6), Some(b' ' | b'\t')) {
+        return None;
+    }
+    let mut prefix_len = 6usize;
+    while matches!(bytes.get(prefix_len), Some(b' ' | b'\t')) {
+        prefix_len += 1;
+    }
+    Some(prefix_len)
+}
+
 /// Returns `true` when `text` contains any unredacted `K-INV-12` canary prefix.
 pub fn contains_secret_canary(text: &str) -> bool {
     let normalized = normalize_for_canary_scan(text);
-    SECRET_CANARY_PREFIXES
+    if SECRET_CANARY_PREFIXES
         .iter()
         .any(|p| find_ignore_ascii_case(&normalized, p).is_some())
+    {
+        return true;
+    }
+    normalized
+        .char_indices()
+        .any(|(idx, _)| match_bearer_prefix(&normalized[idx..]).is_some())
 }
 
 /// Scrubs `K-INV-12` canary prefixes and PEM blocks from telemetry strings.
@@ -589,6 +628,21 @@ pub fn scrub_telemetry_record(raw: &str) -> String {
     let mut cursor = 0usize;
     while cursor < normalized.len() {
         let rest = &normalized[cursor..];
+        if let Some(bearer_prefix_len) = match_bearer_prefix(rest) {
+            let after_prefix = &rest[bearer_prefix_len..];
+            let end_rel = after_prefix
+                .find(|c: char| {
+                    c.is_whitespace()
+                        || matches!(
+                            c,
+                            ',' | ';' | ')' | ']' | '}' | '\'' | '"' | '\n' | '\r' | '\t'
+                        )
+                })
+                .unwrap_or(after_prefix.len());
+            out.push_str(TELEMETRY_REDACTED_TAG);
+            cursor += bearer_prefix_len + end_rel;
+            continue;
+        }
         let mut matched: Option<&str> = None;
         for prefix in SECRET_CANARY_PREFIXES {
             if starts_with_ignore_ascii_case(rest, prefix) {
@@ -755,6 +809,50 @@ mod pqc_mtu_hardening_tests {
             );
             assert!(scrubbed.contains(TELEMETRY_REDACTED_TAG));
         }
+    }
+
+    #[test]
+    fn scrubs_multi_space_and_tab_bearer_and_enforces_tls_padding_and_sni_chars() {
+        let multi = "auth=Bearer  secret_two_spaces, next=Bearer\tsecret_tab_val";
+        assert!(contains_secret_canary(multi));
+        assert!(contains_secret_canary("Bearer\tjust_tab_secret"));
+        let scrubbed = scrub_telemetry_record(multi);
+        assert!(!scrubbed.contains("secret_two_spaces"));
+        assert!(!scrubbed.contains("secret_tab_val"));
+        assert!(!contains_secret_canary(&scrubbed));
+        assert!(scrubbed.contains(TELEMETRY_REDACTED_TAG));
+
+        // Non-zero byte in TLS padding extension 0x0015 violates RFC 7685 §3.
+        let good = [0x42u8; X25519MLKEM768_CLIENT_SHARE_BYTES];
+        let mut bad_pad = build_x25519_mlkem768_client_hello("api.sharbh.dev", &good, 8);
+        let last_idx = bad_pad.len() - 1;
+        bad_pad[last_idx] = 0x01;
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&bad_pad),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        // Control/whitespace byte inside SNI host_name violates RFC 6066 §3.
+        let bad_sni = build_x25519_mlkem768_client_hello("bad host\0.dev", &good, 0);
+        assert_eq!(
+            parse_x25519_mlkem768_key_share(&bad_sni),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+
+        // Pre-reject FLAG_SECRET_IN_ARENA without consuming stream slots when pool is empty.
+        let mut host = FoundationHost::<1>::new();
+        let occupied = host.open_stream();
+        assert!(occupied.is_ok());
+        let ok_rec = build_x25519_mlkem768_client_hello("api.sharbh.dev", &good, 0);
+        assert_eq!(
+            transfer_client_hello_over_host(
+                &mut host,
+                &ok_rec,
+                IPV6_MIN_MTU,
+                crate::runtime::FLAG_SECRET_IN_ARENA,
+            ),
+            Err(BridgeStatus::SecretDenied)
+        );
     }
 
     #[test]
