@@ -336,6 +336,8 @@ pub fn dtn_xwing_open_into(
 
 /// Maximum payload length routed into the high-priority `Control` pool (`4 KiB`).
 pub const SN_DTN_CONTROL_MAX_BYTES: u32 = 4_096;
+/// Maximum payload length accepted for one queued DTN slot (`1 MiB` L2CAP CoC ceiling).
+pub const SN_DTN_MAX_PAYLOAD_BYTES: u32 = 1_048_576;
 /// Fixed history length for replay/tombstone tracking inside [`SnDtnSpoolRing`].
 pub const SN_DTN_RING_MAX_SEEN: usize = 64;
 /// Maximum allowed hop count for multi-hop blind DTN forwarding.
@@ -464,6 +466,7 @@ impl<const CAP: usize> SnDtnSpoolRing<CAP> {
         if now_ns < 0
             || slot.bundle_id == [0u8; 32]
             || slot.payload_len == 0
+            || slot.payload_len > SN_DTN_MAX_PAYLOAD_BYTES
             || slot.max_hops == 0
             || slot.max_hops > SN_DTN_MAX_HOPS
             || slot.hop_count > slot.max_hops

@@ -1475,3 +1475,37 @@ fn sn_dtn_spool_ring_badge_writer_and_wire_anti_entropy_fail_closed() -> Result<
     assert!(!second.local_origin);
     Ok(())
 }
+
+#[test]
+fn sn_dtn_spool_ring_enforces_max_payload_bytes_cap() {
+    use sn_sys::{SN_DTN_MAX_PAYLOAD_BYTES, SnDtnSpoolRing, SnDtnSpoolSlot};
+
+    let mut ring: SnDtnSpoolRing<2> = SnDtnSpoolRing::new();
+    let ok_slot = SnDtnSpoolSlot {
+        bundle_id: [0x41u8; 32],
+        payload_len: SN_DTN_MAX_PAYLOAD_BYTES,
+        hop_count: 0,
+        max_hops: 2,
+        expires_ns: 500,
+        local_origin: true,
+    };
+    assert!(!ok_slot.is_control());
+    assert_eq!(ring.insert(ok_slot, 10), Ok(true));
+    assert_eq!(ring.len(), 1);
+
+    for bad_len in [SN_DTN_MAX_PAYLOAD_BYTES + 1, u32::MAX] {
+        let too_large = SnDtnSpoolSlot {
+            bundle_id: [0x42u8; 32],
+            payload_len: bad_len,
+            hop_count: 0,
+            max_hops: 2,
+            expires_ns: 500,
+            local_origin: true,
+        };
+        assert_eq!(
+            ring.insert(too_large, 10),
+            Err(CryptoError::VerificationFailed)
+        );
+    }
+    assert_eq!(ring.len(), 1);
+}
