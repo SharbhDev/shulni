@@ -244,3 +244,45 @@ fn cli_emit_wasm_eval_v1_writes_wasm_artifact() -> Result<(), String> {
     assert!(exports.contains_key("eval_check"));
     Ok(())
 }
+
+#[test]
+fn emit_wasm_eval_v1_supports_strip_export_prefix_and_rejects_stripped_cabi_realloc()
+-> Result<(), String> {
+    let ok_src = "\
+pub fn main__eval_check(ptr: I32, len: I32) -> I32 ! {} {
+    return ptr + len;
+}
+";
+    let ir_ok = check_source("prefixed_eval.sn", ok_src).map_err(|e| format!("{e:?}"))?;
+    let opts = WasmOptions {
+        emit_eval_v1: true,
+        ..WasmOptions::default()
+    };
+    let art = wasm::emit_wasm_with_export_prefix(&ir_ok, "prefixed_eval", opts, Some("main__"))
+        .map_err(|e| format!("{e:?}"))?;
+    wasm::validate_wasm_allowlist(&art.wasm_bytes).map_err(|e| format!("{e:?}"))?;
+    let (fn_sigs, imports, globals, exports) = inspect_wasm(&art.wasm_bytes)?;
+    assert_eq!(imports, 0);
+    assert_eq!(globals, 3);
+    let &(eval_kind, eval_idx) = exports.get("eval_check").ok_or("missing eval_check")?;
+    assert_eq!(eval_kind, 0x00);
+    assert_eq!(fn_sigs[eval_idx as usize], (vec![0x7F, 0x7F], vec![0x7F]));
+    assert!(exports.contains_key("cabi_realloc"));
+
+    let collide_src = "\
+pub fn main__eval_check(ptr: I32, len: I32) -> I32 ! {} {
+    return ptr + len;
+}
+pub fn main__cabi_realloc(a: I32, b: I32, c: I32, d: I32) -> I32 ! {} {
+    return a + b + c + d;
+}
+";
+    let ir_col = check_source("prefixed_col.sn", collide_src).map_err(|e| format!("{e:?}"))?;
+    let Err(errs_col) =
+        wasm::emit_wasm_with_export_prefix(&ir_col, "prefixed_col", opts, Some("main__"))
+    else {
+        return Err("expected stripped cabi_realloc rejection".to_owned());
+    };
+    assert!(errs_col.iter().any(|d| d.code == DIAG_WASM_EVAL_V1));
+    Ok(())
+}

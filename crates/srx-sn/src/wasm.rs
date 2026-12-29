@@ -450,6 +450,11 @@ pub fn emit_wasm_with_export_prefix(
     let mut def_type_indices: Vec<u32> = def_sigs.iter().map(&mut intern_sig).collect();
 
     if options.emit_eval_v1 {
+        fn effective_export_name<'a>(raw: &'a str, strip_prefix: Option<&str>) -> &'a str {
+            strip_prefix
+                .and_then(|p| raw.strip_prefix(p))
+                .unwrap_or(raw)
+        }
         if !imports.is_empty() {
             return Err(vec![Diagnostic {
                 code: crate::catalog::DIAG_WASM_EVAL_V1.to_owned(),
@@ -461,7 +466,10 @@ pub fn emit_wasm_with_export_prefix(
                 delta: String::new(),
             }]);
         }
-        if module.functions.iter().any(|f| f.name == "cabi_realloc") {
+        if module.functions.iter().any(|f| {
+            f.name == "cabi_realloc"
+                || effective_export_name(&f.name, strip_export_prefix) == "cabi_realloc"
+        }) {
             return Err(vec![Diagnostic {
                 code: crate::catalog::DIAG_WASM_EVAL_V1.to_owned(),
                 file: module.module_path.clone(),
@@ -473,10 +481,9 @@ pub fn emit_wasm_with_export_prefix(
                 delta: String::new(),
             }]);
         }
-        let eval_pos = module
-            .functions
-            .iter()
-            .position(|f| f.is_pub && f.name == "eval_check");
+        let eval_pos = module.functions.iter().position(|f| {
+            f.is_pub && effective_export_name(&f.name, strip_export_prefix) == "eval_check"
+        });
         let Some(pos) = eval_pos else {
             return Err(vec![Diagnostic {
                 code: crate::catalog::DIAG_WASM_EVAL_V1.to_owned(),
@@ -1041,6 +1048,13 @@ fn synthesize_cabi_realloc_body(max_realloc_bytes: u32, max_mem_bytes: u32) -> V
     b.extend_from_slice(&[0x20, 2, 0x20, 2]);
     push_i32(&mut b, 1);
     b.extend_from_slice(&[0x6B, 0x71, 0x04, 0x40, 0x00, 0x0B]);
+    // if old_ptr < 0 { unreachable }
+    b.extend_from_slice(&[0x20, 0]);
+    push_i32(&mut b, 0);
+    b.extend_from_slice(&[0x48, 0x04, 0x40, 0x00, 0x0B]);
+    // if old_ptr == 0 && old_size != 0 { unreachable }
+    b.extend_from_slice(&[0x20, 0, 0x45, 0x04, 0x40]);
+    b.extend_from_slice(&[0x20, 1, 0x04, 0x40, 0x00, 0x0B, 0x0B]);
     // if old_size < 0 { unreachable }
     b.extend_from_slice(&[0x20, 1]);
     push_i32(&mut b, 0);
@@ -1056,7 +1070,6 @@ fn synthesize_cabi_realloc_body(max_realloc_bytes: u32, max_mem_bytes: u32) -> V
     b.extend_from_slice(&[0x20, 10]);
     push_i32(&mut b, max_realloc_i32);
     b.extend_from_slice(&[0x4B, 0x04, 0x40, 0x00, 0x0B]);
-    b.extend_from_slice(&[0x20, 10, 0x24, 2]);
 
     // aligned_ptr = (global.get 1 + (align - 1)) & !(align - 1); trap on wrap
     b.extend_from_slice(&[0x23, 1, 0x20, 2]);
@@ -1093,7 +1106,8 @@ fn synthesize_cabi_realloc_body(max_realloc_bytes: u32, max_mem_bytes: u32) -> V
     b.extend_from_slice(&[0x46, 0x04, 0x40, 0x00, 0x0B]);
     b.push(0x0B); // end if grow
 
-    // global.set 1 = next_cursor
+    // Commit both globals transactionally only after bounds checks and memory.grow succeed.
+    b.extend_from_slice(&[0x20, 10, 0x24, 2]);
     b.extend_from_slice(&[0x20, 5, 0x24, 1]);
 
     // if old_ptr != 0 { copy_len = min(old_size, new_size); byte-wise copy }
