@@ -440,7 +440,7 @@ fn page_shell_with_meta(
 <li><a href=\"{}\">Brand &amp; Tokens</a></li>\
 <li><a href=\"{}\">Invariant Proofs</a></li>\
 </ul></div>\
-<div class=\"footer-col\"><h4>Sharbh Trika</h4><ul>\
+<div class=\"footer-col\"><h4>Tantrh</h4><ul>\
 <li><a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh</a></li>\
 <li><a href=\"https://sharbh.dev/learn/studio/\" rel=\"noopener noreferrer\">Sharbh Proof Studio</a></li>\
 <li><a href=\"https://shulni.dev/\" rel=\"noopener noreferrer\">Shulni</a></li>\
@@ -1953,7 +1953,7 @@ fn render_home(
 </section>\n\
 <section class=\"home-band\" data-band=\"4\">\n\
 <div>\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA</div><h2>Four Repositories, Clear Boundaries (Sharbh Vyuha)</h2></div><div class=\"btn-row\"><a class=\"btn\" href=\"{}\">Wordmark Lockups</a><a class=\"btn\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh ADE {}</a></div></div>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">TANTRH</div><h2>Four Repositories, Clear Boundaries</h2></div><div class=\"btn-row\"><a class=\"btn\" href=\"{}\">Wordmark Lockups</a><a class=\"btn\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh ADE {}</a></div></div>\n\
 <div class=\"home-brand-showcase\">\
 <figure class=\"media-frame\"><a href=\"{brand_href}\"><img src=\"{foundry_url}\" alt=\"Shulni Hybrid Wave 5 emerald cobra foundry sculpture\" width=\"1344\" height=\"756\" loading=\"lazy\"></a><figcaption class=\"media-caption\"><span>Emerald Foundry &middot; Hybrid Wave 5 + Cobra</span><a href=\"{brand_href}\">Brand Studio &rarr;</a></figcaption></figure>\
 <figure class=\"media-frame media-frame--lockup\"><a href=\"{lockups_href}\"><img class=\"svg-dark\" src=\"{lockup_dark_url}\" alt=\"Shulni horizontal wordmark lockup\" width=\"520\" height=\"128\" loading=\"lazy\"><img class=\"svg-light\" src=\"{lockup_light_url}\" alt=\"Shulni horizontal wordmark lockup\" width=\"520\" height=\"128\" loading=\"lazy\"></a><figcaption class=\"media-caption\"><span>Wordmark Lockup &middot; Light / Dark</span><a href=\"{lockups_href}\">Download SVG &rarr;</a></figcaption></figure>\
@@ -2409,12 +2409,12 @@ fn render_reference_page(data: &SiteData, resolver: &UrlResolver) -> String {
         }
         s.push_str("</tbody></table></div>\n");
     }
-    s.push_str(render_trika_cross_links());
+    s.push_str(render_tantrh_cross_links());
     s
 }
 
-fn render_trika_cross_links() -> &'static str {
-    "<section id=\"trika-portals\">\n\
+fn render_tantrh_cross_links() -> &'static str {
+    "<section id=\"tantrh-portals\">\n\
 <h2>Vyuha Reference and Search Portals</h2>\n\
 <ul>\n\
 <li><a href=\"https://sharbh.dev/reference/\" rel=\"noopener noreferrer\">Sharbh Reference</a> &middot; <a href=\"https://sharbh.dev/docs/search/\" rel=\"noopener noreferrer\">Sharbh Search</a></li>\n\
@@ -2759,7 +2759,7 @@ fn render_search_directory(data: &SiteData, resolver: &UrlResolver) -> String {
         }
         s.push_str("</tbody></table></div>\n");
     }
-    s.push_str(render_trika_cross_links());
+    s.push_str(render_tantrh_cross_links());
     s
 }
 
@@ -3714,8 +3714,8 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
         )
     };
     let tier_label = match slug {
-        "citadel" => "TRIKA TD TRIAD",
-        "piston" => "TRIKA PINBALL TRIAD",
+        "citadel" => "TANTRH TD TRIAD",
+        "piston" => "TANTRH PINBALL TRIAD",
         _ => "3D LAB",
     };
     format!(
@@ -3765,12 +3765,12 @@ fn render_learn_hub(
         "<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">3D LAB &middot; RUNNER</div><h3>FOUNDRY RAIL</h3><p class=\"muted\">3-lane WebGL2 PBR endless runner with thermal updrafts, swinging crane ladles, and 12-bone rig.</p></div><span class=\"card-foot\">Open FOUNDRY RAIL {}</span></a>\n\
 <a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">3D LAB &middot; MATCH-3 (8x8)</div><h3>ALLOY CRUCIBLE</h3><p class=\"muted\">Refractive 8x8 WebGL2 PBR match-3 with brass conveyor row, falling alloy ingots, and special combo chains.</p></div><span class=\"card-foot\">Open ALLOY CRUCIBLE {}</span></a>\n\
 <a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">3D LAB &middot; BRICK-BREAKER (3D)</div><h3>FORGE ANVIL</h3><p class=\"muted\">3D physics WebGL2 PBR brick-breaker with molten slag armor, twin laser bolts, and refractive alloy crystals.</p></div><span class=\"card-foot\">Open FORGE ANVIL {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TRIKA TD TRIAD &middot; TOWER DEFENSE (3D)</div><h3>ALLOY CITADEL</h3><p class=\"muted\">3D Tactical Tower Defense with heated slag moat burn DPS, Relay beacons, and 8 enemy waves.</p></div><span class=\"card-foot\">Open ALLOY CITADEL {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TRIKA PINBALL TRIAD &middot; PINBALL (3D)</div><h3>FORGE PISTON</h3><p class=\"muted\">3D Tactical Pinball with Magma Boost 6s overdrive (+45% bumper score), drop targets, and neon slingshots.</p></div><span class=\"card-foot\">Open FORGE PISTON {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TRIKA DRIFT TRIAD &middot; DRIFT RACER (3D)</div><h3>FORGE TURBO</h3><p class=\"muted\">3D isometric drift racer with Thermal Nitro afterburner (+28% top speed) and ghost pace craft.</p></div><span class=\"card-foot\">Open FORGE TURBO {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TRIKA STAR TRIAD &middot; RAIL-SHOOTER (3D)</div><h3>FORGE NOVA</h3><p class=\"muted\">3D space rail-shooter with Plasma Slag piercing bolts, asteroids, and Dreadnought cores.</p></div><span class=\"card-foot\">Open FORGE NOVA {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TRIKA GOLF TRIAD &middot; MINI-GOLF (3D)</div><h3>FORGE PUTT</h3><p class=\"muted\">3D isometric mini-golf with MagmaBumper rebound hazards and 3 multi-stage holes.</p></div><span class=\"card-foot\">Open FORGE PUTT {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TRIKA CUE TRIAD &middot; BILLIARDS (3D)</div><h3>FORGE CUE</h3><p class=\"muted\">3D isometric billiards with PowerBreak high-energy breaks and 3 multi-stage racks.</p></div><span class=\"card-foot\">Open FORGE CUE {}</span></a>\n\
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH TD TRIAD &middot; TOWER DEFENSE (3D)</div><h3>ALLOY CITADEL</h3><p class=\"muted\">3D Tactical Tower Defense with heated slag moat burn DPS, Relay beacons, and 8 enemy waves.</p></div><span class=\"card-foot\">Open ALLOY CITADEL {}</span></a>\n\
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH PINBALL TRIAD &middot; PINBALL (3D)</div><h3>FORGE PISTON</h3><p class=\"muted\">3D Tactical Pinball with Magma Boost 6s overdrive (+45% bumper score), drop targets, and neon slingshots.</p></div><span class=\"card-foot\">Open FORGE PISTON {}</span></a>\n\
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH DRIFT TRIAD &middot; DRIFT RACER (3D)</div><h3>FORGE TURBO</h3><p class=\"muted\">3D isometric drift racer with Thermal Nitro afterburner (+28% top speed) and ghost pace craft.</p></div><span class=\"card-foot\">Open FORGE TURBO {}</span></a>\n\
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH STAR TRIAD &middot; RAIL-SHOOTER (3D)</div><h3>FORGE NOVA</h3><p class=\"muted\">3D space rail-shooter with Plasma Slag piercing bolts, asteroids, and Dreadnought cores.</p></div><span class=\"card-foot\">Open FORGE NOVA {}</span></a>\n\
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH GOLF TRIAD &middot; MINI-GOLF (3D)</div><h3>FORGE PUTT</h3><p class=\"muted\">3D isometric mini-golf with MagmaBumper rebound hazards and 3 multi-stage holes.</p></div><span class=\"card-foot\">Open FORGE PUTT {}</span></a>\n\
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH CUE TRIAD &middot; BILLIARDS (3D)</div><h3>FORGE CUE</h3><p class=\"muted\">3D isometric billiards with PowerBreak high-energy breaks and 3 multi-stage racks.</p></div><span class=\"card-foot\">Open FORGE CUE {}</span></a>\n\
 <a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">VYUHA BOWL QUARTET &middot; BOWLING (3D)</div><h3>FORGE BOWL</h3><p class=\"muted\">3D ten-pin bowling with Heavy Strike momentum physics and domino pin scatter.</p></div><span class=\"card-foot\">Open FORGE BOWL {}</span></a>\n\
 <a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">VYUHA HOCKEY QUARTET &middot; AIR HOCKEY (3D)</div><h3>FORGE RINK</h3><p class=\"muted\">3D air hockey with Molten Slapshot bursts and first-to-7 arena matches.</p></div><span class=\"card-foot\">Open FORGE RINK {}</span></a>\n\
 <a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">VYUHA STACKER QUARTET &middot; STACKER (3D)</div><h3>FORGE STACK</h3><p class=\"muted\">3D tetromino stacker with Molten Row bonus clears and melt row purge.</p></div><span class=\"card-foot\">Open FORGE STACK {}</span></a>\n\
@@ -4163,7 +4163,7 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
     let wide_items: &[(&str, &str, &str, bool, bool)] = &[
         (
             "trinity-banner.jpg",
-            "Sharbh Trika Banner",
+            "Tantrh Banner",
             "gallery-img--wide",
             true,
             false,
@@ -4381,7 +4381,7 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
 <div class=\"guardrail-card guardrail-card--dont\"><h4>Do Not</h4><ul><li>Do not spell Shulini or Shoolini in product or brand copy.</li><li>Do not rotate, stretch, or add drop shadows to SVG marks.</li><li>Do not place text or UI badges inside raster artwork.</li><li>Do not ship <code>brand/drafts/</code> or <code>brand/social/</code> in public sites.</li></ul></div>\n\
 </div>\n\
 <h2 id=\"origin\">Why the Name Shulni?</h2>\n\
-<div class=\"card prose\"><p><strong>Shulni</strong> (<code>SHOOL-nee</code>) derives from a classical root of focused discipline. In the Sharbh Trika, Shulni is the viewer-left emerald wing: strict ISO C11 output, bounded arenas, and deterministic compilation across every target.</p>\
+<div class=\"card prose\"><p><strong>Shulni</strong> (<code>SHOOL-nee</code>) derives from a classical root of focused discipline. In Tantrh, Shulni is the viewer-left emerald wing: strict ISO C11 output, bounded arenas, and deterministic compilation across every target.</p>\
 <p class=\"muted\">Brand kits: <a href=\"https://sharbh.dev/brand/\" rel=\"noopener noreferrer\">sharbh.dev/brand/</a> &middot; <a href=\"https://prangri.dev/brand/\" rel=\"noopener noreferrer\">prangri.dev/brand/</a> &middot; <a href=\"https://mandrh.dev/brand/\" rel=\"noopener noreferrer\">mandrh.dev/brand/</a>. Exploration drafts and social media packs are excluded from public site builds.</p></div>\n"
     ));
     s
@@ -4450,7 +4450,7 @@ fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
         resolver.canonical("/docs/"),
     );
     s.push_str(&format!(
-        "\n## Sharbh Trika\n\
+        "\n## Tantrh\n\
 - [Tantrh (tantrh.com)](https://tantrh.com/): Company hub ([llms.txt](https://tantrh.com/llms.txt))\n\
 - [Sharbh (sharbh.dev)](https://sharbh.dev/): {}\n\
 - [Sharbh Hub (hub.sharbh.dev)](https://hub.sharbh.dev/)\n\

@@ -286,8 +286,12 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "index.html must not contain stale Active Scaffold label"
     );
     assert!(
-        home_html.contains("Sharbh Trika"),
-        "index.html missing Sharbh Trika branding"
+        home_html.contains("Tantrh"),
+        "index.html missing Tantrh branding"
+    );
+    assert!(
+        !home_html.to_ascii_lowercase().contains("trika"),
+        "index.html must not contain stale trika reference"
     );
     assert!(
         home_html.contains("id=\"live-receipts\""),
@@ -317,19 +321,36 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "index.html must not contain stale Sharbh Trinity label"
     );
     let brand_html = fs::read_to_string(out.join("brand/index.html")).map_err(|e| e.to_string())?;
-    assert!(brand_html.contains("Sharbh Trika"));
+    assert!(brand_html.contains("Tantrh"));
     assert!(!brand_html.contains("Sharbh Trinity"));
+    assert!(
+        !brand_html.to_ascii_lowercase().contains("trika"),
+        "brand/index.html must not contain stale trika reference"
+    );
     let showcase_html =
         fs::read_to_string(out.join("showcase/index.html")).map_err(|e| e.to_string())?;
-    assert!(showcase_html.contains("Trika Portal Parity"));
+    assert!(showcase_html.contains("Tantrh Portal Parity"));
     assert!(!showcase_html.contains("Sharbh Trinity"));
+    assert!(
+        !showcase_html.to_ascii_lowercase().contains("trika"),
+        "showcase/index.html must not contain stale trika reference"
+    );
     let llms_txt = fs::read_to_string(out.join("llms.txt")).map_err(|e| e.to_string())?;
     assert!(llms_txt.contains("## Operator Procedure"));
     assert!(llms_txt.contains("srx-sn check probes/blood/main.sn"));
     assert!(llms_txt.contains("reviewed_digest"));
     assert!(llms_txt.contains("cargo xtask demo agent-edit"));
-    assert!(llms_txt.contains("## Sharbh Trika"));
+    assert!(llms_txt.contains("## Tantrh"));
+    assert!(!llms_txt.contains("Sharbh Trika"));
     assert!(!llms_txt.contains("Sharbh Trinity"));
+    for line in llms_txt.lines() {
+        if !line.contains("/docs/adr/0008-testing/") {
+            assert!(
+                !line.to_ascii_lowercase().contains("trika"),
+                "llms.txt must not contain stale trika reference: {line}"
+            );
+        }
+    }
     for url in ["https://sharbh.dev/", "https://prangri.dev/"] {
         assert!(home_html.contains(url), "index.html missing {url}");
         assert!(llms_txt.contains(url), "llms.txt missing {url}");

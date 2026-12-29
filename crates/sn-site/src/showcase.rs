@@ -154,7 +154,7 @@ pub fn render_showcase_page(docs_href: &str, gates_href: &str) -> String {
 </tbody></table></div>\n\
 </section>\n\
 <section class=\"section\">\n\
-<h2>Trika Portal Parity &amp; References</h2>\n\
+<h2>Tantrh Portal Parity &amp; References</h2>\n\
 <div class=\"btn-row\">\n\
 <a class=\"btn btn-primary\" href=\"{docs}\">Shulni Docs Hub</a>\n\
 <a class=\"btn\" href=\"{gates}\">Gates &amp; G2 Tasks</a>\n\

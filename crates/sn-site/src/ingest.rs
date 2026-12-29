@@ -882,7 +882,7 @@ fn collect_docs(repo_root: &Path) -> Result<Vec<DocPage>, SiteError> {
             "readme",
             "Shulni Overview (README)",
             "Overview",
-            "Repository layout, design pillars, and Trika iconography.",
+            "Repository layout, design pillars, and Tantrh iconography.",
             "README.md",
         ),
         (
@@ -1619,7 +1619,7 @@ fn parse_wallpaper_entry(filename: String) -> WallpaperEntry {
         stem.to_owned()
     };
     let label = match middle.as_str() {
-        "trinity" => "Converging Trika".to_owned(),
+        "trinity" => "Tantrh Ecosystem".to_owned(),
         "sharbh" => "Harmonized Sharbh Hero".to_owned(),
         "shulni" => "Shulni Rising Hero".to_owned(),
         "prangri" => "Prangri Descending Hero".to_owned(),
