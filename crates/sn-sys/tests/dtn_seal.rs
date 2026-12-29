@@ -1509,3 +1509,36 @@ fn sn_dtn_spool_ring_enforces_max_payload_bytes_cap() {
     }
     assert_eq!(ring.len(), 1);
 }
+
+#[test]
+fn sn_dtn_spool_ring_enforces_positive_clock_and_max_ttl_cap() {
+    use sn_sys::{SN_DTN_MAX_TTL_NS, SnDtnHaveSummary, SnDtnSpoolRing, SnDtnSpoolSlot};
+
+    let mut ring: SnDtnSpoolRing<2> = SnDtnSpoolRing::new();
+    let now = 1_000i64;
+    let slot = SnDtnSpoolSlot {
+        bundle_id: [0x51u8; 32],
+        payload_len: 512,
+        hop_count: 0,
+        max_hops: 2,
+        expires_ns: now + SN_DTN_MAX_TTL_NS,
+        local_origin: true,
+    };
+    assert_eq!(ring.insert(slot, 0), Err(CryptoError::VerificationFailed));
+    assert_eq!(ring.insert(slot, -1), Err(CryptoError::VerificationFailed));
+    let over_ttl = SnDtnSpoolSlot {
+        bundle_id: [0x52u8; 32],
+        expires_ns: now + SN_DTN_MAX_TTL_NS + 1,
+        ..slot
+    };
+    assert_eq!(
+        ring.insert(over_ttl, now),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(ring.insert(slot, now), Ok(true));
+    assert_eq!(ring.evict_expired(0), 0);
+    assert_eq!(ring.next_prioritized_for_forward(0), None);
+    let empty_have: SnDtnHaveSummary<4> = SnDtnHaveSummary::new();
+    assert_eq!(ring.next_missing_for_peer(&empty_have, 0), None);
+    assert_eq!(ring.len(), 1);
+}

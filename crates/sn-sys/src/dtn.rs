@@ -342,6 +342,8 @@ pub const SN_DTN_MAX_PAYLOAD_BYTES: u32 = 1_048_576;
 pub const SN_DTN_RING_MAX_SEEN: usize = 64;
 /// Maximum allowed hop count for multi-hop blind DTN forwarding.
 pub const SN_DTN_MAX_HOPS: u8 = 4;
+/// Maximum DTN spool bundle TTL permitted (`7 days`, matching `srx-collab::DTN_MAX_TTL_NS`).
+pub const SN_DTN_MAX_TTL_NS: i64 = 7 * 86_400 * 1_000_000_000;
 
 /// Fixed-size metadata slot held inside [`SnDtnSpoolRing`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -446,7 +448,7 @@ impl<const CAP: usize> SnDtnSpoolRing<CAP> {
 
     /// Clears expired slots (`expires_ns <= now_ns`) and returns how many were removed.
     pub fn evict_expired(&mut self, now_ns: i64) -> usize {
-        if now_ns < 0 {
+        if now_ns <= 0 {
             return 0;
         }
         let mut removed = 0usize;
@@ -463,7 +465,7 @@ impl<const CAP: usize> SnDtnSpoolRing<CAP> {
 
     /// Inserts a validated slot, suppressing replays/tombstones and protecting local-origin slots.
     pub fn insert(&mut self, slot: SnDtnSpoolSlot, now_ns: i64) -> Result<bool, CryptoError> {
-        if now_ns < 0
+        if now_ns <= 0
             || slot.bundle_id == [0u8; 32]
             || slot.payload_len == 0
             || slot.payload_len > SN_DTN_MAX_PAYLOAD_BYTES
@@ -471,6 +473,7 @@ impl<const CAP: usize> SnDtnSpoolRing<CAP> {
             || slot.max_hops > SN_DTN_MAX_HOPS
             || slot.hop_count > slot.max_hops
             || slot.expires_ns <= now_ns
+            || slot.expires_ns.saturating_sub(now_ns) > SN_DTN_MAX_TTL_NS
         {
             return Err(CryptoError::VerificationFailed);
         }
@@ -571,7 +574,7 @@ impl<const CAP: usize> SnDtnSpoolRing<CAP> {
     /// preempting `Bulk` bundles whenever any `Control` bundle is ready.
     #[must_use]
     pub fn next_prioritized_for_forward(&self, now_ns: i64) -> Option<SnDtnSpoolSlot> {
-        if now_ns < 0 {
+        if now_ns <= 0 {
             return None;
         }
         let mut best_ctrl: Option<SnDtnSpoolSlot> = None;
@@ -665,7 +668,7 @@ impl<const CAP: usize> SnDtnSpoolRing<CAP> {
         peer_have: &SnDtnHaveSummary<MAX>,
         now_ns: i64,
     ) -> Option<SnDtnSpoolSlot> {
-        if now_ns < 0 {
+        if now_ns <= 0 {
             return None;
         }
         let mut best_ctrl: Option<SnDtnSpoolSlot> = None;
