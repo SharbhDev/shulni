@@ -410,7 +410,7 @@ pub(crate) const fn unix_o_nofollow() -> i32 {
         target_os = "linux"
     )))]
     {
-        0
+        compile_error!("unsupported unix target: add the fcntl.h O_NOFOLLOW and O_NONBLOCK values")
     }
 }
 
@@ -461,7 +461,7 @@ pub(crate) const fn unix_o_nonblock() -> i32 {
         target_os = "linux"
     )))]
     {
-        0
+        compile_error!("unsupported unix target: add the fcntl.h O_NOFOLLOW and O_NONBLOCK values")
     }
 }
 
@@ -1032,6 +1032,21 @@ mod lib_hardening_tests {
                     continue;
                 }
                 def_count += 1;
+                // Unknown unix targets must fail closed at compile time, never fall back to `0`.
+                // The `*_core.rs` files are cross-repo parity copies with locked SHA-256 digests
+                // owned by Sharbh; they adopt the fallback when the upstream copies change.
+                let parity_locked = ["agents_core.rs", "learn_core.rs", "refcheck_core.rs"]
+                    .iter()
+                    .any(|name| path.ends_with(name));
+                if !parity_locked
+                    && (!prod.contains("compile_error!(\"unsupported unix target")
+                        || prod.contains("\n        0\n    }\n}"))
+                {
+                    return Err(format!(
+                        "{} lacks a compile_error! fallback for unknown unix O_NOFOLLOW targets",
+                        path.display()
+                    ));
+                }
                 if prod.contains("0x1_0000")
                     || prod.contains("0x10000")
                     || prod.contains("0o200000")

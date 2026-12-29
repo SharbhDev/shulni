@@ -97,7 +97,7 @@ pub(crate) const fn unix_o_nofollow() -> i32 {
         target_os = "linux"
     )))]
     {
-        0
+        compile_error!("unsupported unix target: add the fcntl.h O_NOFOLLOW and O_NONBLOCK values")
     }
 }
 
@@ -148,7 +148,7 @@ pub(crate) const fn unix_o_nonblock() -> i32 {
         target_os = "linux"
     )))]
     {
-        0
+        compile_error!("unsupported unix target: add the fcntl.h O_NOFOLLOW and O_NONBLOCK values")
     }
 }
 

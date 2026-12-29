@@ -79,7 +79,7 @@ pub(crate) const fn unix_o_nofollow() -> i32 {
         target_os = "linux"
     )))]
     {
-        0
+        compile_error!("unsupported unix target: add the fcntl.h O_NOFOLLOW and O_NONBLOCK values")
     }
 }
 
@@ -130,7 +130,7 @@ pub(crate) const fn unix_o_nonblock() -> i32 {
         target_os = "linux"
     )))]
     {
-        0
+        compile_error!("unsupported unix target: add the fcntl.h O_NOFOLLOW and O_NONBLOCK values")
     }
 }
 
@@ -179,6 +179,24 @@ pub fn check_source_with_config(
 ) -> Result<ir::ModuleIr, Vec<frontend::Diagnostic>> {
     let ast = frontend::parse_module(file, src)?;
     ir::lower_and_check_with_config(&ast, src, config)
+}
+
+#[cfg(all(test, unix))]
+mod open_flag_tests {
+    #[test]
+    fn unix_open_flags_are_nonzero_on_every_supported_target() {
+        let nofollow = super::unix_o_nofollow();
+        let nonblock = super::unix_o_nonblock();
+        assert_ne!(nofollow, 0, "O_NOFOLLOW must never be 0");
+        assert_ne!(nonblock, 0, "O_NONBLOCK must never be 0");
+        assert_eq!(nofollow & nonblock, 0, "flags must not overlap");
+        #[cfg(target_os = "macos")]
+        assert_eq!((nofollow, nonblock), (0x0100, 0x0004));
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!((nofollow, nonblock), (0o400000, 0o4000));
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        assert_eq!((nofollow, nonblock), (0o100000, 0o4000));
+    }
 }
 
 /// Best-effort map from top-level function name to `@fn:k` handle for error reporting.
