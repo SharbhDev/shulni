@@ -258,16 +258,14 @@ Raw hashes never enter LLM-visible JSONL lines (prevents hash hallucination on `
 
 **Planned, non-normative ([ADR-0009](../adr/0009-oracle-retirement.md), Proposed):** After oracle retirement, the proposal assigns `4` and `SRX_ERR_ORACLE_RETIRED` to requests for the retired Rust backend.
 
-### `crates/srx-xtask/src/sn.rs` Isolation Contract
+### Compiler and Workspace Tools
 
-* Do **not** add `srx-sn` to `dispatch::TOOL_CRATES` (`crates/srx-xtask/src/dispatch.rs:7-15`).
-* Register `pub mod sn;` in `crates/srx-xtask/src/lib.rs` and wire `sn` in `crates/srx-xtask/src/main.rs`.
-* Reuse `crate::sha256::sha256_file` (`crates/srx-xtask/src/sha256.rs:160`) to verify pinned C11 compiler digests.
-* Subcommands:
-  * `sn check` — runs `cargo check --manifest-path crates/srx-sn/Cargo.toml` (and `tokens.sn` parity in Wave 2).
-  * `sn test` — runs `cargo test --manifest-path crates/srx-sn/Cargo.toml` and per-OS C11 conformance tests.
-  * `sn deny` — runs `cargo deny --config deny.toml --manifest-path crates/srx-sn/Cargo.toml check licenses bans sources`. Excludes `srx-pqc-sys` (owned by separate Track A PQC ADR).
-  * `sn probe` / `sn bench` — run Phase 3 fixtures; skip cleanly with exit `0` and notice when physical SBC, `RP2350`, or local GPU hardware is absent on CI.
+Shulni owns `crates/sn-xtask` under [ADR-0005](../adr/0005-trinity-authority.md). The crate does not depend on `srx-sn`.
+
+* Run `cargo check --manifest-path crates/srx-sn/Cargo.toml` to check the Rust bootstrap compiler.
+* Run `cargo test --manifest-path crates/srx-sn/Cargo.toml` to test the compiler and run conformance tests for the host.
+* Run `cargo deny --config deny.toml --manifest-path crates/srx-sn/Cargo.toml check licenses bans sources` for dependency policy checks.
+* Use `cargo xtask compiler` for bootstrap tasks and `cargo xtask bench` for probes. See `crates/sn-xtask/src/main.rs` for command options.
 
 ---
 
@@ -309,15 +307,15 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 | ID | Gate | Command / Check | Pass Threshold |
 | :--- | :---: | :--- | :--- |
 | `V-SN-01` | Track A | `cargo test --workspace` | Exit `0`, zero Track B dependency |
-| `V-SN-02` | `G9` | `SRX_NO_PREBUILT=1 cargo xtask sn deny` | Exit `0`, zero `cbindgen`, zero `z3-sys` |
+| `V-SN-02` | `G9` | `cargo deny --config deny.toml --manifest-path crates/srx-sn/Cargo.toml check licenses bans sources` | Exit `0`, zero `cbindgen`, zero `z3-sys` |
 | `V-SN-03` | `G1` | `srx-sn check` on `10k LOC` fixture | Warm `p99 <= 100 ms`, zero SMT solver |
-| `V-SN-04` | `G9` | `SRX_NO_PREBUILT=1 cargo xtask sn test` | Zero sanitizer hits, zero GNU extensions, zero `setjmp`, zero erased `zeroize` in pre-strip `objdump` |
+| `V-SN-04` | `G9` | `cargo test -p srx-sn --test conformance` | Zero sanitizer hits, zero GNU extensions, zero `setjmp`, zero erased `zeroize` in pre-strip `objdump` |
 | `V-SN-05` | `G11` | `ir` recursion and indirect-call tests | Zero effect recursion, zero unannotated indirect calls |
 | `V-SN-06` | `G12` | `ir` yield-borrow tests | Zero locks or mutable borrows held across `Yield` |
 | `V-SN-07` | `G15` | `cas-patch` race and eviction tests | `100%` stale handles exit `2`; atomic `K <= 4` rollback; `K > 4` rejected; `<= 50 MiB` cap rebuilds cleanly |
 | `V-SN-08` | `G16` | `emit-c11` ABI header test | `#define SRX_ABI_VERSION 1u`, `_Static_assert` matches Rust `size_of`/`offset_of!` |
 | `V-SN-09` | `G17.6` | `SN-INV-01` negative compile tests | Rejects `Clone`, `Debug`, `Eq`, indexing, and plaintext `FrameLayout` on `Secret<T>` |
-| `V-SN-10` | `OQ-1` | `sha256_file` digest check in `sn test` | Matches `.srx/c11-toolchains.yaml` digests on CI |
+| `V-SN-10` | `OQ-1` | Compare compiler digests with `.srx/c11-toolchains.yaml` on pinned runners. | Match each pinned digest. |
 
 ---
 
@@ -373,4 +371,7 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 * **OS-gated `ASAN`:** Pass `ASAN_OPTIONS=detect_leaks=0` on targets without leak detection. Omit `ASAN` on `MSVC`.
 * **Timeout bound:** Cap each differential test case at `10 s`.
 * **`[T1:SHULNI]` reproducer:** On mismatch or timeout, emit one diagnostic block under `20` lines naming `[T1:SHULNI]`, fixture path, target triple, compiler tag, expected versus observed output, and replay command.
-* **Preserved boundaries:** Keep `hook pre-tool`, `.srx/gates.yaml` (`18` core and `7` adoption gates), and `.srx/tasks.yaml` (`30` tasks) unchanged.
+* **Preserved boundaries:** Keep `hook pre-tool`, `.srx/gates.yaml` (`18` primary and `7` PQC gates), and the `30` G2 tasks unchanged.
+
+The G2 benchmark reads [bench/llm/tasks.yaml](../bench/llm/tasks.yaml). This ledger holds the `30` protected benchmark tasks.
+The [release plan](../plan/README.md) counts development tasks separately. Its count does not apply to G2.
