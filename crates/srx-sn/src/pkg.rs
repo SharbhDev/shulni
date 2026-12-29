@@ -11,6 +11,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_MANIFEST_DEPS: usize = 512;
+const MAX_TOML_STR_BYTES: usize = 4_096;
 const MAX_MODULE_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_LOCKFILE_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -233,30 +235,79 @@ fn strip_toml_comment(line: &str) -> &str {
     line
 }
 
+fn parse_toml_unicode4(chars: &mut std::str::Chars<'_>) -> Result<char, String> {
+    let mut hex = String::with_capacity(4);
+    for _ in 0..4 {
+        let ch = chars
+            .next()
+            .ok_or_else(|| "Truncated \\u escape in TOML string.".to_owned())?;
+        hex.push(ch);
+    }
+    let val = u32::from_str_radix(&hex, 16)
+        .map_err(|e| format!("Invalid \\u escape '\\u{hex}' in TOML string: {e}"))?;
+    if (0xD800..=0xDFFF).contains(&val) {
+        return Err(format!(
+            "Surrogate code point '\\u{val:04x}' is not allowed in TOML string."
+        ));
+    }
+    char::from_u32(val)
+        .ok_or_else(|| format!("Invalid Unicode scalar '\\u{val:04x}' in TOML string."))
+}
+
 fn unquote_toml_str(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                match chars.next() {
-                    Some('n') => out.push('\n'),
-                    Some('r') => out.push('\r'),
-                    Some('t') => out.push('\t'),
-                    Some('\\') => out.push('\\'),
-                    Some('"') => out.push('"'),
-                    Some(other) => return Err(format!("Unsupported escape '\\{other}' in TOML.")),
-                    None => return Err("Trailing backslash in TOML string.".to_owned()),
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        Ok(out)
-    } else {
-        Err(format!("Expected quoted string value, found '{trimmed}'."))
+    if !trimmed.starts_with('"') {
+        return Err(format!("Expected quoted string value, found '{trimmed}'."));
     }
+    let mut out = String::with_capacity(trimmed.len());
+    let mut chars = trimmed[1..].chars();
+    let mut closed = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                closed = true;
+                break;
+            }
+            '\\' => match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('b') => out.push('\u{0008}'),
+                Some('f') => out.push('\u{000C}'),
+                Some('u') => {
+                    let ch = parse_toml_unicode4(&mut chars)?;
+                    if ch.is_control() || crate::backend_common::is_bidi_or_invisible(ch) {
+                        return Err(
+                            "Disallowed control or invisible \\u escape in TOML string.".to_owned()
+                        );
+                    }
+                    out.push(ch);
+                }
+                Some(other) => return Err(format!("Unsupported escape '\\{other}' in TOML.")),
+                None => return Err("Trailing backslash in TOML string.".to_owned()),
+            },
+            ch if ch.is_control() || crate::backend_common::is_bidi_or_invisible(ch) => {
+                return Err("Disallowed control or invisible character in TOML string.".to_owned());
+            }
+            ch => out.push(ch),
+        }
+    }
+    if !closed {
+        return Err(format!("Unterminated TOML string '{trimmed}'."));
+    }
+    if !chars.as_str().trim().is_empty() {
+        return Err(format!(
+            "Unexpected trailing characters after TOML string '{trimmed}'."
+        ));
+    }
+    if out.len() > MAX_TOML_STR_BYTES {
+        return Err(format!(
+            "TOML string exceeds {MAX_TOML_STR_BYTES} byte cap."
+        ));
+    }
+    Ok(out)
 }
 
 fn is_valid_pkg_name(name: &str) -> bool {
@@ -295,6 +346,7 @@ fn split_top_level_commas(input: &str) -> Result<Vec<&str>, String> {
     let mut in_quote = false;
     let mut escaped = false;
     let mut bracket_depth = 0usize;
+    let mut brace_depth = 0usize;
     let mut start = 0usize;
     for (idx, ch) in input.char_indices() {
         if in_quote {
@@ -316,7 +368,14 @@ fn split_top_level_commas(input: &str) -> Result<Vec<&str>, String> {
                 }
                 bracket_depth -= 1;
             }
-            ',' if bracket_depth == 0 => {
+            '{' => brace_depth += 1,
+            '}' => {
+                if brace_depth == 0 {
+                    return Err("Unmatched '}' in TOML value.".to_owned());
+                }
+                brace_depth -= 1;
+            }
+            ',' if bracket_depth == 0 && brace_depth == 0 => {
                 parts.push(&input[start..idx]);
                 start = idx + 1;
             }
@@ -328,6 +387,9 @@ fn split_top_level_commas(input: &str) -> Result<Vec<&str>, String> {
     }
     if bracket_depth != 0 {
         return Err("Unclosed '[' in TOML value.".to_owned());
+    }
+    if brace_depth != 0 {
+        return Err("Unclosed '{' in TOML value.".to_owned());
     }
     parts.push(&input[start..]);
     Ok(parts)
@@ -374,6 +436,11 @@ fn parse_allowed_effects(val: &str, line_no: usize) -> Result<EffectSet, String>
 
 /// Parses a `sn.toml` package manifest.
 pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
+    if src.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(format!(
+            "Manifest exceeds maximum size ({MAX_MANIFEST_BYTES} bytes)."
+        ));
+    }
     if let Some(bad) = src.chars().find(|&c| {
         (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
             || crate::backend_common::is_bidi_or_invisible(c)
@@ -449,6 +516,11 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
                 }
                 if dependencies.contains_key(key) {
                     return Err(format!("Duplicate dependency '{key}' at line {line_no}."));
+                }
+                if dependencies.len() >= MAX_MANIFEST_DEPS {
+                    return Err(format!(
+                        "Manifest exceeds maximum dependency count ({MAX_MANIFEST_DEPS})."
+                    ));
                 }
                 let mut dep_path: Option<String> = None;
                 let mut dep_allowed_effects: Option<EffectSet> = None;
@@ -2962,5 +3034,47 @@ mod tests {
                 .with_strict_assurance()
                 .strict_caps
         );
+    }
+
+    #[test]
+    fn parse_manifest_enforces_strict_quotes_braces_and_size_dep_caps() {
+        let valid_u =
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlicense = \"\\u0041pache-2.0\"\n";
+        assert_eq!(
+            parse_manifest(valid_u).ok().and_then(|m| m.license),
+            Some("Apache-2.0".to_owned())
+        );
+
+        for bad in [
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlicense = \"MIT\" + \"Apache-2.0\"\n",
+            "[package]\nname = \"demo\" extra\nversion = \"0.1.0\"\n",
+            "[package]\nname = \"demo\\\"\nversion = \"0.1.0\"\n",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlicense = \"\\u202eMIT\"\n",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlicense = \"\\u0000MIT\"\n",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlicense = \"\\ud800\"\n",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[dependencies]\nd = { path = \"../d\", extra = { a = 1 }\n",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[dependencies]\nd = { path = \"../d\", } }\n",
+        ] {
+            assert!(parse_manifest(bad).is_err(), "expected rejection: {bad:?}");
+        }
+
+        let big_src = format!(
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n# {}\n",
+            "x".repeat(MAX_MANIFEST_BYTES as usize)
+        );
+        assert!(parse_manifest(&big_src).is_err());
+
+        let big_str = format!(
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlicense = \"{}\"\n",
+            "A".repeat(MAX_TOML_STR_BYTES + 1)
+        );
+        assert!(parse_manifest(&big_str).is_err());
+
+        let mut many_deps =
+            String::from("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[dependencies]\n");
+        for i in 0..=MAX_MANIFEST_DEPS {
+            many_deps.push_str(&format!("d{i} = \"../d{i}\"\n"));
+        }
+        assert!(parse_manifest(&many_deps).is_err());
     }
 }
