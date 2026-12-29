@@ -25,9 +25,10 @@ use crate::mldsa65::{
     compsig_keypair_from_seed32, compsig_sign_deterministic, compsig_verify,
 };
 use crate::mlkem768::{
-    MLKEM768_ENCAP_SEED_BYTES, MLKEM768_SEED_BYTES, X25519MLKEM768_CLIENT_SHARE_BYTES,
-    X25519MLKEM768_SERVER_SHARE_BYTES, XWING_CT_BYTES, XWING_ENCAP_SEED_BYTES, XWING_PK_BYTES,
-    XWING_SEED_BYTES, x25519_mlkem768_client_decap, x25519_mlkem768_client_keygen_deterministic,
+    MLKEM768_EK_BYTES, MLKEM768_ENCAP_SEED_BYTES, MLKEM768_SEED_BYTES,
+    X25519MLKEM768_CLIENT_SHARE_BYTES, X25519MLKEM768_SERVER_SHARE_BYTES, XWING_CT_BYTES,
+    XWING_ENCAP_SEED_BYTES, XWING_PK_BYTES, XWING_SEED_BYTES, mlkem768_validate_ek,
+    x25519_mlkem768_client_decap, x25519_mlkem768_client_keygen_deterministic,
     x25519_mlkem768_server_encap_deterministic, xwing_decapsulate, xwing_encapsulate_deterministic,
     xwing_keygen_deterministic,
 };
@@ -408,6 +409,13 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         peer_pk: &[u8; XWING_PK_BYTES],
     ) -> Result<([u8; XWING_CT_BYTES], Secret<SharedSecret>), CryptoError> {
         self.require_ready_free_slot()?;
+        let ek_m: &[u8; MLKEM768_EK_BYTES] = peer_pk[..MLKEM768_EK_BYTES]
+            .try_into()
+            .map_err(|_| CryptoError::VerificationFailed)?;
+        let pk_x = &peer_pk[MLKEM768_EK_BYTES..];
+        if is_all_zero(ek_m) || is_all_zero(pk_x) || !mlkem768_validate_ek(ek_m) {
+            return Err(CryptoError::VerificationFailed);
+        }
         let mut eseed = [0u8; XWING_ENCAP_SEED_BYTES];
         self.fill_conditioned_or_zeroize(&mut eseed)?;
         let enc_res = xwing_encapsulate_deterministic(peer_pk, &eseed);
@@ -424,6 +432,10 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         sk: &Secret<KemDecapKey>,
         ct: &[u8; XWING_CT_BYTES],
     ) -> Result<Secret<SharedSecret>, CryptoError> {
+        let _ = self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::XWingSeed)?;
+        if !self.has_free_slot() {
+            return Err(CryptoError::VaultExhausted);
+        }
         let mut seed = *self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::XWingSeed)?;
         let mut ss = xwing_decapsulate(&seed, ct);
         zeroize_bytes(&mut seed);
@@ -476,6 +488,13 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         info: &[u8],
     ) -> Result<([u8; X25519MLKEM768_SERVER_SHARE_BYTES], Secret<AeadKey>), CryptoError> {
         self.require_ready_free_slot()?;
+        let ek: &[u8; MLKEM768_EK_BYTES] = client_share[..MLKEM768_EK_BYTES]
+            .try_into()
+            .map_err(|_| CryptoError::VerificationFailed)?;
+        let client_x_pk = &client_share[MLKEM768_EK_BYTES..];
+        if is_all_zero(ek) || is_all_zero(client_x_pk) || !mlkem768_validate_ek(ek) {
+            return Err(CryptoError::VerificationFailed);
+        }
         let mut encap_seed = [0u8; MLKEM768_ENCAP_SEED_BYTES];
         self.fill_conditioned_or_zeroize(&mut encap_seed)?;
         let mut server_x_sk = [0u8; X25519_KEY_BYTES];
@@ -510,6 +529,10 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         salt: &[u8],
         info: &[u8],
     ) -> Result<Secret<AeadKey>, CryptoError> {
+        let _ = self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::X25519MlKem768Seed)?;
+        if !self.has_free_slot() {
+            return Err(CryptoError::VaultExhausted);
+        }
         let mut seed =
             *self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::X25519MlKem768Seed)?;
         let (mut mlkem_seed, mut x_sk) = Self::expand_x25519_mlkem768_seed(&seed);
@@ -565,6 +588,10 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         sk: &Secret<KemDecapKey>,
         peer_pk: &[u8; X25519_KEY_BYTES],
     ) -> Result<Secret<SharedSecret>, CryptoError> {
+        let _ = self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::KemDecapKey)?;
+        if !self.has_free_slot() {
+            return Err(CryptoError::VaultExhausted);
+        }
         let mut sk_bytes =
             *self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::KemDecapKey)?;
         let ss_res = x25519_checked(&sk_bytes, peer_pk);
@@ -613,6 +640,10 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         if is_all_zero(mlkem_ss) || is_all_zero(ct_x) || is_all_zero(own_x_pk) {
             return Err(CryptoError::VerificationFailed);
         }
+        let _ = self.get_slot_bytes(x_sk.index(), x_sk.generation(), SlotKind::KemDecapKey)?;
+        if !self.has_free_slot() {
+            return Err(CryptoError::VaultExhausted);
+        }
         let mut sk_bytes =
             *self.get_slot_bytes(x_sk.index(), x_sk.generation(), SlotKind::KemDecapKey)?;
         let ss_x_res = x25519_checked(&sk_bytes, ct_x);
@@ -636,6 +667,10 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         salt: &[u8],
         info: &[u8],
     ) -> Result<Secret<AeadKey>, CryptoError> {
+        let _ = self.get_slot_bytes(shared.index(), shared.generation(), SlotKind::SharedSecret)?;
+        if !self.has_free_slot() {
+            return Err(CryptoError::VaultExhausted);
+        }
         let mut shared_bytes =
             *self.get_slot_bytes(shared.index(), shared.generation(), SlotKind::SharedSecret)?;
         let mut prk = hkdf_sha256_extract(salt, &shared_bytes);
@@ -1607,6 +1642,91 @@ mod tests {
         );
         assert!(env2.iter().all(|&b| b == 0x5A));
         let _ = n_seal;
+        Ok(())
+    }
+
+    #[test]
+    fn vault_prevalidates_peer_kem_keys_without_draining_entropy_and_checks_decap_capacity()
+    -> Result<(), CryptoError> {
+        let mut vault =
+            McuStaticVault::<4>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+        let mut baseline =
+            McuStaticVault::<4>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+        let mut samples = [0u8; STARTUP_HEALTH_SAMPLES];
+        for (i, b) in samples.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(67).wrapping_add(29);
+        }
+        vault.entropy_mut().feed_raw_slice(&samples)?;
+        baseline.entropy_mut().feed_raw_slice(&samples)?;
+
+        let valid_pk = xwing_keygen_deterministic(&[0x31u8; XWING_SEED_BYTES]);
+        let mut zero_ek_pk = valid_pk;
+        zero_ek_pk[..MLKEM768_EK_BYTES].fill(0);
+        let mut zero_x_pk = valid_pk;
+        zero_x_pk[MLKEM768_EK_BYTES..].fill(0);
+        let mut non_canonical_ek_pk = valid_pk;
+        non_canonical_ek_pk[0] = 0xFF;
+        non_canonical_ek_pk[1] = 0xFF;
+
+        for bad_pk in [&zero_ek_pk, &zero_x_pk, &non_canonical_ek_pk] {
+            assert_eq!(
+                vault.xwing_encapsulate(bad_pk).err(),
+                Some(CryptoError::VerificationFailed)
+            );
+            assert_eq!(
+                vault
+                    .x25519_mlkem768_server_encap_to_aead_key(bad_pk, b"s", b"i")
+                    .err(),
+                Some(CryptoError::VerificationFailed)
+            );
+        }
+        assert_eq!(vault.active_slots(), 0);
+
+        // Conditioned entropy stream must remain bit-for-bit identical to baseline.
+        let mut e_vault = [0u8; 32];
+        let mut e_base = [0u8; 32];
+        vault.entropy_mut().fill_conditioned_bytes(&mut e_vault)?;
+        baseline.entropy_mut().fill_conditioned_bytes(&mut e_base)?;
+        assert_eq!(e_vault, e_base);
+
+        // Fill all 4 slots and verify decap/DH/HKDF fail fast with VaultExhausted.
+        let (_xw_pk, xw_sk) = vault.generate_xwing_keypair()?;
+        let (_c_share, c_sk) = vault.generate_x25519_mlkem768_client_share()?;
+        let (x_pk, x_sk) = vault.generate_x25519_keypair()?;
+        let shared = vault.import_shared_secret(&[0x77u8; SLOT_SECRET_BYTES])?;
+        assert_eq!(vault.active_slots(), 4);
+
+        assert_eq!(
+            vault
+                .xwing_decapsulate(&xw_sk, &[0x11u8; XWING_CT_BYTES])
+                .err(),
+            Some(CryptoError::VaultExhausted)
+        );
+        assert_eq!(
+            vault
+                .x25519_mlkem768_client_decap_to_aead_key(
+                    &c_sk,
+                    &[0x11u8; X25519MLKEM768_SERVER_SHARE_BYTES],
+                    b"s",
+                    b"i",
+                )
+                .err(),
+            Some(CryptoError::VaultExhausted)
+        );
+        assert_eq!(
+            vault.x25519_dh(&x_sk, &x_pk).err(),
+            Some(CryptoError::VaultExhausted)
+        );
+        assert_eq!(
+            vault
+                .xwing_decap_x25519_combine(&[0x55u8; XWING_SS_M_BYTES], &x_sk, &x_pk, &x_pk)
+                .err(),
+            Some(CryptoError::VaultExhausted)
+        );
+        assert_eq!(
+            vault.derive_aead_key_from_shared(&shared, b"s", b"i").err(),
+            Some(CryptoError::VaultExhausted)
+        );
         Ok(())
     }
 }
