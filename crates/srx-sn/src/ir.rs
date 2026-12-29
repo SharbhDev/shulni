@@ -1060,7 +1060,7 @@ pub fn lower_and_check_with_config(
                 ex.span,
                 &ex.name,
                 format!(
-                    "Extern function '{}' exposes Secret<T> without '@allow_secret' (SN-INV-01). Hint: place '@allow_secret' immediately before 'extern fn' and return a non-secret 'Bool' from verify wrappers such as 'pqc_verify'.",
+                    "Extern function '{}' exposes Secret<T> without '@allow_secret' (SN-INV-01). Hint: place '@allow_secret' immediately before 'extern fn'; return 'Bool' from verify wrappers such as 'pqc_verify', or a non-secret 'U64'/'Result' from KEM wrappers such as 'kem_encap'.",
                     ex.name
                 ),
                 FixKind::PqcUnsafe,

@@ -2134,7 +2134,7 @@ fn g15_stdlib_index_fits_2000_token_budget_and_ebnf_matches_frontend() -> Result
         "trap_add_u64",
         "Secret<T>",
         "validate_suite_for_profile",
-        "ConditionedEntropy",
+        "EntropyHealth",
         "CoreReactor",
         "BlockFfiPools",
         "SpscRing",
@@ -2150,6 +2150,12 @@ fn g15_stdlib_index_fits_2000_token_budget_and_ebnf_matches_frontend() -> Result
         "ct_eq",
     ] {
         assert!(index.contains(needle), "stdlib index missing '{needle}'");
+    }
+    for rust_only in ["sha256_digest", "ConditionedEntropy", "sha512_digest"] {
+        assert!(
+            !index.contains(rust_only),
+            "stdlib index must omit Rust-only helper '{rust_only}'"
+        );
     }
 
     let crypto_index = srx_sn::guide::render_crypto_index();
@@ -9243,6 +9249,16 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "Rust host helpers",
     );
     check_hint(
+        "rust_only_sha256_digest_call",
+        "pub fn f() -> U32 ! {} { let _d = sha256_digest(0)\n 0 }\n",
+        "do not compute a digest",
+    );
+    check_pkg_hint(
+        "rust_only_sha256_digest_use",
+        "use sn_sys::entropy::sha256_digest\npub fn ok() -> U32 ! {} { 0 }\n",
+        "Rust host helper",
+    );
+    check_hint(
         "match_pat_bare_xwing",
         "pub fn f(x: U32) -> U32 ! {} { match x { XWing => 1, _ => 0 } }\n",
         "variant of 'CryptoSuite'",
@@ -9589,6 +9605,7 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
     assert!(crypto_card.contains("! {Entropy}"));
     assert!(crypto_card.contains("@trusted_extern @no_trap"));
     assert!(crypto_card.contains("pqc_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>"));
+    assert!(crypto_card.contains("kem_encap(h: Secret<Bytes>"));
     let base_card = srx_sn::guide::render_guide_card("base")?;
     assert!(base_card.contains("requires idx < 4 else 0"));
     assert!(base_card.contains("LeaseError::StaleGeneration"));

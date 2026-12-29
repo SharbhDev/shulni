@@ -558,10 +558,32 @@ Repair prompts now keep `2400` code characters and `1800` diagnostic characters.
 * **Run 24 exact diagnostic counts (`14B` `default`):** `21` `[IR_UNKNOWN_IDENT]`, `6` `[SN_INV_01]`, `4` `[IR_CALL_ARITY]`, `2` `[SYN_EXPR]`, `2` `[IR_UNKNOWN_FN]`, `2` `[IR_BAD_METHOD]`, `1` `[SYN_EXPECTED]`, `1` `[MOD_UNRESOLVED]`, `1` `[MOD_NOT_FOUND]`, `1` `[IR_BAD_TRY]`.
 * **`14B` `edit-xyz`:** `shulni_with_guide_pull` rose `66.67%` to **`73.33%`**. `E-10` rose `0/3` to `2/3`. Seeds `43` and `44` passed at Turn 1. Seed `42` still calls `sha256_digest`. `shulni_minimal` held **`40.00%`**.
 
-## 31. Remaining Follow-Up Actions
+## 31. Run 25: `T-23`, `T-24`, and `E-10` Follow-Ups
+
+Run 25 measured the `T-23`, `T-24`, and `E-10` follow-ups on base commit `60576e1`.
+The run used `llama-server 1.2.0` (`build 13368`) with `--grammar-sn` and `max_repair_turns = 1`.
+The compiler now lists `.sn` entropy helpers, omits Rust-only digest names, and shows `kem_encap` plus `CryptoError` on `guide:crypto`.
+
+* Local Ollama has `qwen2.5-coder:14b` only. The `7B` model is absent, so this run leaves `7B` unmeasured.
+* **Exact `14B` BPE budgets (`12/12` pass):** `stdlib-index = 1,277 / 2,000`, `crypto-index-slice = 174 / 260`, `guide:base = 351 / 400`, `guide:slice = 372 / 400`, `guide:crypto = 391 / 400`, `guide:reactor = 384 / 400`, `blood-guide-card = 208 / 400`. All runs had `over_budget_turns = 0`.
+
+| Model / Suite / Arm (`srx-sn`, `--grammar-sn`) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `default` `shulni_with_guide_pull` | `90` | `81.11%` / `81.11%` | `53.85%` / **`74.36%`** | `48.89%` `[35.56%, 63.33%]` | **`66.67%`** `[53.33%, 80.00%]` | **`53.33%` / `86.67%`** | `2,701` | `1,654.6 s` |
+| `14B` `edit-xyz` `shulni_with_guide_pull` | `30` | `96.67%` / `96.67%` | `66.67%` / `76.67%` | `66.67%` `[40.00%, 93.33%]` | **`76.67%`** `[50.00%, 100.00%]` | **`100.00%` / `100.00%`** | `2,433` | `388.2 s` |
+| `14B` `edit-xyz` `shulni_minimal` | `30` | `100.00%` / `96.67%` | `40.00%` / `56.67%` | `40.00%` `[10.00%, 70.00%]` | **`53.33%`** `[26.67%, 80.00%]` | `50.00%` / `66.67%` | `2,425` | `455.5 s` |
+| `7B` `default` `shulni_with_guide_pull` | `0` | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured | n/a | n/a |
+
+* **`14B` `default`:** Combined `pass@repair` fell `68.89%` to **`66.67%`** (`60 / 90`, **`-2.22 pp`** vs Run 24). Combined `pass@1` rose `46.67%` to **`48.89%`**. `compiler_pass_1` rose `47.44%` to **`53.85%`**. `compiler_pass_repair` held **`74.36%`**. `pqc_opacity` `pass@repair` rose `80.00%` to **`86.67%`**.
+* `T-23` stayed `0/3` at `pass@1` and rose `0/3` to `3/3` at `pass@repair`.
+* `T-24` stayed `0/3` at `pass@1`. `pass@repair` fell `3/3` to `2/3`. Seed `43` still omits `@allow_secret` on `pqc_verify`.
+* **Run 25 exact diagnostic counts (`14B` `default`):** `22` `[IR_UNKNOWN_IDENT]`, `14` `[IR_CALL_ARITY]`, `3` `[SN_INV_01]`, `2` `[IR_UNKNOWN_FN]`, `1` `[SYN_EXPR]`, `1` `[MOD_UNRESOLVED]`, `1` `[MOD_NOT_FOUND]`, `1` `[IR_BAD_TRY]`, `1` `[IR_BAD_METHOD]`.
+* **`14B` `edit-xyz`:** `shulni_with_guide_pull` rose `73.33%` to **`76.67%`**. `E-10` rose `2/3` to `3/3`. Seed `42` no longer calls `sha256_digest`. `shulni_minimal` rose `40.00%` to **`53.33%`**.
+
+## 32. Remaining Follow-Up Actions
 
 * Repair `14B` `T-24` `pass@1` so models mark `pqc_verify` with `@allow_secret` on Turn 1.
-* Repair `14B` `T-23` so models mark `kem_encap` with `@allow_secret`.
-* Restore `14B` `edit-xyz` `E-10` from `2/3` toward `3/3`. Seed `42` still calls `sha256_digest`.
+* Repair `14B` `T-24` seed `43` `pass@repair`. The model still omits `@allow_secret` and returns `Secret<T>`.
+* Repair `14B` `T-23` `pass@1`. Repair now recovers all three seeds.
 * Remeasure `7B` after `qwen2.5-coder:7b` is present in local Ollama tags.
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.

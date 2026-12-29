@@ -49,7 +49,7 @@ rules:
   bindings_rule: \"All let bindings are mutable by default: let x: U64 = 0\"
   unit_rule: \"Use empty body or bare return for -> Unit; return Result<U32, E> with Ok(0) for status\"
   contracts_rule: \"Put requires/ensures after ! {...} before { body } using pure expressions without calls; bind result only in ensures\"
-  extern_rule: \"Declare bodyless extern fn; place @allow_secret only on extern fn\"
+  extern_rule: \"Declare bodyless extern fn; Secret<T> params or returns require @allow_secret immediately before extern fn\"
   imports_rule: \"Standalone .sn files need no use; builtins (primitives, FrameArena, SlabPool, ct_eq) and effects need no use; import exact sn_base::* or sn_sys::* item paths one per line (e.g. use sn_base::math::trap_add_u64)\"
   methods_rule: \"Use free fns or match; only Handle<T> has .index(), .generation(), and .is_valid()\"
   no_trap_rule: \"Mark @no_trap only when every callee is @no_trap\"
@@ -65,9 +65,9 @@ helpers:
     - \"crypto: CryptoSuite, TargetProfile(Host|McuRp2350), CryptoError, PqcEnvelopeHeader, validate_suite_for_profile, ct_eq_bytes\"
   sn-sys:
     - \"stdlib/sn-sys\"
-    - \"entropy: ConditionedEntropy, SiliconStepping, Sha256, sha256_digest\"
-    - \"digest: Sha512, sha512_digest, hmac_sha256, hkdf_sha256_extract, hkdf_sha256_expand\"
-    - \"sha3: Sha3_256, Sha3_512, Shake128, Shake256, xwing_combine\"
+    - \"entropy: EntropyHealth, SiliconStepping, entropy_new, entropy_is_ready\"
+    - \"digest: Rust host module; .sn keeps existing hash fields\"
+    - \"sha3: Rust host module; .sn keeps existing hash fields\"
     - \"reactor: CoreReactor16, BlockFfiPools, IdleWaitMode(WfiWfeTickless|EpollKqueueIocpWait), BlockPoolKind(Net|Fs|Db), ReactorError, PERIODIC_IDLE_TIMERS=0, SQPOLL_ENABLED=false\"
     - \"spsc: SpscRing16, RingError(RingFull), SPSC_RING_16_CAP, spsc_new, spsc_push, spsc_pop, spsc_len, spsc_is_empty, spsc_is_full\"
     - \"tier1_excluded: aead, dtn, ed25519, mldsa65, mlkem768, slhdsa, vault (McuStaticVault), x25519 (external -fno-lto)\"
@@ -912,8 +912,8 @@ example: |
 schema_version: 1
 topic: crypto
 crate: sn-base
-summary: \"PQC suite metadata and SN-INV-01 affine Secret<T> guard rails (Secret<T> and ct_eq are builtins; never import them).\"
-invariants: \"@allow_secret applies ONLY to bodyless extern fn; declare extern fn at top level for PqcKem, PqcSign, and Entropy (not PqcSign::*, Entropy::*, Secret::new).\"
+summary: \"PQC suite metadata and SN-INV-01 Secret<T> rails (Secret<T> and ct_eq are builtins; never import them).\"
+invariants: \"Put @allow_secret immediately before every Secret<T> extern fn; declare extern fn at top level for PqcKem, PqcSign, and Entropy.\"
 ",
             );
             for line in CRYPTO_INDEX_LINES {
@@ -923,8 +923,9 @@ invariants: \"@allow_secret applies ONLY to bodyless extern fn; declare extern f
             out.push_str(
                 "\
 example: |
+  use sn_base::crypto::CryptoError
   @allow_secret
-  extern fn kem_op(h: Secret<Bytes>) -> U64 ! {PqcKem}
+  extern fn kem_encap(h: Secret<Bytes>) -> U64 ! {PqcKem}
   @allow_secret
   extern fn pqc_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>) -> Bool ! {PqcSign}
   @trusted_extern @no_trap
@@ -1610,7 +1611,19 @@ pub fn suggest_rust_only_stdlib_hint(item: &str) -> Option<&'static str> {
             "Hint: 'arr_get'/'slice_get' are Rust host helpers; in .sn index fixed arrays directly or use 'sn_base::slice::arena_read_byte'.",
         ),
         "ConditionedEntropy" | "Sha256" | "sha256_digest" => Some(
-            "Hint: this item is a Rust host helper; in .sn use 'sn_sys::entropy::EntropyHealth' and 'entropy_new'.",
+            "Hint: this item is a Rust host helper; in .sn use 'sn_sys::entropy::EntropyHealth' and 'entropy_new'. Keep existing hash fields; do not compute a digest.",
+        ),
+        "Sha512"
+        | "sha512_digest"
+        | "hmac_sha256"
+        | "hkdf_sha256_extract"
+        | "hkdf_sha256_expand"
+        | "Sha3_256"
+        | "Sha3_512"
+        | "Shake128"
+        | "Shake256"
+        | "xwing_combine" => Some(
+            "Hint: this item is a Rust host helper; .sn has no digest or sha3 module. Keep existing hash fields; do not compute a digest.",
         ),
         _ => None,
     }
