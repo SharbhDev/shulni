@@ -4862,30 +4862,6 @@ pub fn scrub_source_map_for_diagnostics(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn find_bearer_prefix_bounded(full: &str, start: usize) -> Option<(usize, usize)> {
-    let bytes = full.as_bytes();
-    if bytes.len() < start + 7 {
-        return None;
-    }
-    for i in start..=bytes.len() - 7 {
-        let is_boundary = i == 0 || {
-            let prev = bytes[i - 1];
-            !prev.is_ascii_alphanumeric() && prev != b'_'
-        };
-        if is_boundary
-            && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer")
-            && matches!(bytes[i + 6], b' ' | b'\t')
-        {
-            let mut end = i + 7;
-            while matches!(bytes.get(end), Some(b' ' | b'\t')) {
-                end += 1;
-            }
-            return Some((i, end - i));
-        }
-    }
-    None
-}
-
 fn push_plain(out: &mut String, chunk: &str, strip_plain: bool) {
     if strip_plain {
         out.push_str(&crate::backend_common::strip_terminal_escapes(chunk));
@@ -4906,11 +4882,7 @@ pub(crate) fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
             }
         })
         .collect();
-    let mut next_bearer: Option<(usize, usize)> = if strip_plain {
-        find_bearer_prefix_bounded(raw, 0)
-    } else {
-        find_bearer_prefix(raw)
-    };
+    let mut next_bearer: Option<(usize, usize)> = find_bearer_prefix(raw);
     let mut cursor = 0usize;
     while cursor < raw.len() {
         let rest = &raw[cursor..];
@@ -4937,11 +4909,7 @@ pub(crate) fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
         if let Some((pos, _)) = next_bearer
             && pos < cursor
         {
-            next_bearer = if strip_plain {
-                find_bearer_prefix_bounded(raw, cursor)
-            } else {
-                find_bearer_prefix(rest).map(|(rel, len)| (cursor + rel, len))
-            };
+            next_bearer = find_bearer_prefix(rest).map(|(rel, len)| (cursor + rel, len));
         }
         if let Some((pos, len)) = next_bearer {
             match earliest {
