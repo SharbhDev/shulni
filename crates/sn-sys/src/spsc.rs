@@ -133,9 +133,9 @@ impl<const CAP: usize> AtomicSpscRing<CAP> {
     /// Returns the approximate number of queued elements.
     #[must_use]
     pub fn len(&self) -> usize {
-        let tail = self.tail.load(Ordering::Acquire);
         let head = self.head.load(Ordering::Acquire);
-        tail.wrapping_sub(head)
+        let tail = self.tail.load(Ordering::Acquire);
+        tail.wrapping_sub(head).min(CAP)
     }
 
     /// Reports whether the ring currently appears empty.
@@ -173,5 +173,51 @@ impl<const CAP: usize> AtomicSpscRing<CAP> {
         let value = self.slots[head & (CAP - 1)].load(Ordering::Relaxed);
         self.head.store(head.wrapping_add(1), Ordering::Release);
         Some(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_spsc_ring_fifo_full_empty_and_bounds() {
+        let ring = AtomicSpscRing::<4>::new();
+        assert!(ring.is_empty());
+        assert!(!ring.is_full());
+        assert_eq!(ring.len(), 0);
+        assert_eq!(ring.try_pop(), None);
+
+        for v in 1..=4u32 {
+            assert_eq!(ring.try_push(v), Ok(()));
+            assert_eq!(ring.len(), v as usize);
+        }
+        assert!(ring.is_full());
+        assert_eq!(ring.try_push(5), Err(RingFull));
+        assert_eq!(ring.len(), 4);
+
+        for v in 1..=4u32 {
+            assert_eq!(ring.try_pop(), Some(v));
+            assert_eq!(ring.len(), 4 - v as usize);
+        }
+        assert!(ring.is_empty());
+        assert!(!ring.is_full());
+        assert_eq!(ring.try_pop(), None);
+    }
+
+    #[test]
+    fn atomic_spsc_ring_len_handles_wrap_around_and_clamps_stale_snapshots() {
+        let ring = AtomicSpscRing::<4>::new();
+        // (usize::MAX - 1) -> usize::MAX -> 0 -> 1 is 3 elements mod 2^W.
+        ring.head.store(usize::MAX - 1, Ordering::Relaxed);
+        ring.tail.store(1, Ordering::Relaxed);
+        assert_eq!(ring.len(), 3);
+        assert!(!ring.is_empty());
+        assert!(!ring.is_full());
+
+        ring.head.store(0, Ordering::Relaxed);
+        ring.tail.store(7, Ordering::Relaxed);
+        assert_eq!(ring.len(), 4);
+        assert!(ring.is_full());
     }
 }
