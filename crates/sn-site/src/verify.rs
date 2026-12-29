@@ -66,27 +66,46 @@ fn is_safe_local_asset_url(url: &str, expected_rel: &str) -> bool {
             || path_part.ends_with(&expected_slash))
 }
 
+fn find_html_tag_end(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) => {
+                if b == q {
+                    quote = None;
+                }
+            }
+            None => match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'>' => return Some(i),
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    None
+}
+
 fn extract_tag_attr(tag: &str, attr: &str) -> Option<String> {
     let bytes = tag.as_bytes();
     let mut i = 0usize;
-    while i < bytes.len()
-        && bytes[i] != b' '
-        && bytes[i] != b'\t'
-        && bytes[i] != b'\n'
-        && bytes[i] != b'\r'
-        && bytes[i] != b'>'
-    {
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b'>' | b'/') {
         i += 1;
     }
+    let mut found: Option<String> = None;
+    let mut after_quoted = false;
     while i < bytes.len() {
-        let saw_ws = bytes[i].is_ascii_whitespace();
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        let saw_sep = bytes[i].is_ascii_whitespace() || bytes[i] == b'/';
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
             i += 1;
         }
-        if i >= bytes.len() || bytes[i] == b'>' || bytes[i] == b'/' {
+        if i >= bytes.len() || bytes[i] == b'>' {
             break;
         }
-        if !saw_ws {
+        if !saw_sep && !after_quoted {
             return None;
         }
         let name_start = i;
@@ -97,10 +116,14 @@ fn extract_tag_attr(tag: &str, attr: &str) -> Option<String> {
             i += 1;
         }
         let name = &tag[name_start..i];
+        after_quoted = false;
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         if i >= bytes.len() || bytes[i] != b'=' {
+            if name.eq_ignore_ascii_case(attr) {
+                return None;
+            }
             continue;
         }
         i += 1;
@@ -119,6 +142,7 @@ fn extract_tag_attr(tag: &str, attr: &str) -> Option<String> {
             }
             let v = &tag[val_start..i];
             i += 1;
+            after_quoted = true;
             v
         } else {
             let val_start = i;
@@ -128,23 +152,26 @@ fn extract_tag_attr(tag: &str, attr: &str) -> Option<String> {
             &tag[val_start..i]
         };
         if name.eq_ignore_ascii_case(attr) {
-            return Some(val.to_owned());
+            if found.is_some() {
+                return None;
+            }
+            found = Some(val.to_owned());
         }
     }
-    None
+    found
 }
 
 fn tag_has_event_handler_attr(tag: &str) -> bool {
     let bytes = tag.as_bytes();
     let mut i = 0usize;
-    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b'>' | b'/') {
         i += 1;
     }
     while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
             i += 1;
         }
-        if i >= bytes.len() || bytes[i] == b'>' || bytes[i] == b'/' {
+        if i >= bytes.len() || bytes[i] == b'>' {
             break;
         }
         let name_start = i;
@@ -1270,8 +1297,7 @@ fn verify_flagship_script_tag(
         )));
     }
     let start = lower.find("<script").unwrap_or(0);
-    let end_open = html[start..]
-        .find('>')
+    let end_open = find_html_tag_end(&html[start..])
         .ok_or_else(|| SiteError::SecurityViolation("Unclosed <script> tag.".to_owned()))?;
     let tag = &html[start..start + end_open + 1];
     let after_open = &html[start + end_open + 1..];
@@ -1285,23 +1311,19 @@ fn verify_flagship_script_tag(
             "Flagship <script> tag must have an empty body.".to_owned(),
         ));
     }
-    for req in [
-        "type=\"module\"",
-        "crossorigin=\"anonymous\"",
-        "data-wasm=\"",
-        "data-wasm-sri=\"sha256-",
-        "integrity=\"sha256-",
-    ] {
-        if !tag.contains(req) {
-            return Err(SiteError::SecurityViolation(format!(
-                "Flagship <script> tag missing '{req}'."
-            )));
-        }
+    if extract_tag_attr(tag, "type").as_deref() != Some("module") {
+        return Err(SiteError::SecurityViolation(
+            "Flagship <script> tag missing 'type=\"module\"'.".to_owned(),
+        ));
     }
-    let gid_attr = format!("data-game-id=\"{expected_gid}\"");
-    if !tag.contains(&gid_attr) {
+    if extract_tag_attr(tag, "crossorigin").as_deref() != Some("anonymous") {
+        return Err(SiteError::SecurityViolation(
+            "Flagship <script> tag missing 'crossorigin=\"anonymous\"'.".to_owned(),
+        ));
+    }
+    if extract_tag_attr(tag, "data-game-id").as_deref() != Some(expected_gid) {
         return Err(SiteError::SecurityViolation(format!(
-            "{rel_out}: flagship <script> tag missing '{gid_attr}'."
+            "{rel_out}: flagship <script> tag missing 'data-game-id=\"{expected_gid}\"'."
         )));
     }
     if tag_has_event_handler_attr(tag) {
@@ -1328,6 +1350,16 @@ fn verify_flagship_script_tag(
     let wasm_sri = extract_tag_attr(tag, "data-wasm-sri").ok_or_else(|| {
         SiteError::SecurityViolation("Missing flagship WASM integrity.".to_owned())
     })?;
+    if !boot_sri.starts_with("sha256-") {
+        return Err(SiteError::SecurityViolation(
+            "Flagship <script> tag missing 'integrity=\"sha256-'.".to_owned(),
+        ));
+    }
+    if !wasm_sri.starts_with("sha256-") {
+        return Err(SiteError::SecurityViolation(
+            "Flagship <script> tag missing 'data-wasm-sri=\"sha256-'.".to_owned(),
+        ));
+    }
     let expected_boot = crate::sha256_sri(&read_regular_bytes_capped(
         &out_dir.join(js_rel),
         MAX_SITE_ASSET_BYTES,
@@ -1364,8 +1396,7 @@ fn verify_island_script_tag(
         )));
     }
     let start = lower.find("<script").unwrap_or(0);
-    let end_open = html[start..]
-        .find('>')
+    let end_open = find_html_tag_end(&html[start..])
         .ok_or_else(|| SiteError::SecurityViolation("Unclosed <script> tag.".to_owned()))?;
     let tag = &html[start..start + end_open + 1];
     let after_open = &html[start + end_open + 1..];
@@ -1379,19 +1410,20 @@ fn verify_island_script_tag(
             "Studio <script> tag must have an empty body.".to_owned(),
         ));
     }
-    for req in [
-        "type=\"module\"",
-        "data-island=\"studio\"",
-        "crossorigin=\"anonymous\"",
-        "data-wasm-url=\"",
-        "data-wasm-integrity=\"sha256-",
-        "integrity=\"sha256-",
-    ] {
-        if !tag.contains(req) {
-            return Err(SiteError::SecurityViolation(format!(
-                "Studio <script> tag missing '{req}'."
-            )));
-        }
+    if extract_tag_attr(tag, "type").as_deref() != Some("module") {
+        return Err(SiteError::SecurityViolation(
+            "Studio <script> tag missing 'type=\"module\"'.".to_owned(),
+        ));
+    }
+    if extract_tag_attr(tag, "data-island").as_deref() != Some("studio") {
+        return Err(SiteError::SecurityViolation(
+            "Studio <script> tag missing 'data-island=\"studio\"'.".to_owned(),
+        ));
+    }
+    if extract_tag_attr(tag, "crossorigin").as_deref() != Some("anonymous") {
+        return Err(SiteError::SecurityViolation(
+            "Studio <script> tag missing 'crossorigin=\"anonymous\"'.".to_owned(),
+        ));
     }
     if tag_has_event_handler_attr(tag) {
         return Err(SiteError::SecurityViolation(format!(
@@ -1416,6 +1448,16 @@ fn verify_island_script_tag(
         .ok_or_else(|| SiteError::SecurityViolation("Missing studio JS integrity.".to_owned()))?;
     let wasm_sri = extract_tag_attr(tag, "data-wasm-integrity")
         .ok_or_else(|| SiteError::SecurityViolation("Missing studio WASM integrity.".to_owned()))?;
+    if !boot_sri.starts_with("sha256-") {
+        return Err(SiteError::SecurityViolation(
+            "Studio <script> tag missing 'integrity=\"sha256-'.".to_owned(),
+        ));
+    }
+    if !wasm_sri.starts_with("sha256-") {
+        return Err(SiteError::SecurityViolation(
+            "Studio <script> tag missing 'data-wasm-integrity=\"sha256-'.".to_owned(),
+        ));
+    }
     let expected_boot = crate::sha256_sri(&read_regular_bytes_capped(
         &out_dir.join(js_rel),
         MAX_SITE_ASSET_BYTES,
@@ -1452,8 +1494,7 @@ fn verify_arcade_script_tag(
         )));
     }
     let start = lower.find("<script").unwrap_or(0);
-    let end_open = html[start..]
-        .find('>')
+    let end_open = find_html_tag_end(&html[start..])
         .ok_or_else(|| SiteError::SecurityViolation("Unclosed <script> tag.".to_owned()))?;
     let tag = &html[start..start + end_open + 1];
     let after_open = &html[start + end_open + 1..];
@@ -1467,18 +1508,21 @@ fn verify_arcade_script_tag(
             "Arcade <script> tag must have an empty body.".to_owned(),
         ));
     }
-    for req in [
-        "type=\"module\"",
-        "crossorigin=\"anonymous\"",
-        "data-wasm-url=\"",
-        "data-wasm-integrity=\"sha256-",
-        "integrity=\"sha256-",
-    ] {
-        if !tag.contains(req) {
-            return Err(SiteError::SecurityViolation(format!(
-                "Arcade <script> tag missing '{req}'."
-            )));
-        }
+    if extract_tag_attr(tag, "type").as_deref() != Some("module") {
+        return Err(SiteError::SecurityViolation(
+            "Arcade <script> tag missing 'type=\"module\"'.".to_owned(),
+        ));
+    }
+    if extract_tag_attr(tag, "crossorigin").as_deref() != Some("anonymous") {
+        return Err(SiteError::SecurityViolation(
+            "Arcade <script> tag missing 'crossorigin=\"anonymous\"'.".to_owned(),
+        ));
+    }
+    if extract_tag_attr(tag, "data-game-id").as_deref() != Some(expected_gid) {
+        return Err(SiteError::SecurityViolation(format!(
+            "{}: missing expected 'data-game-id=\"{expected_gid}\"'.",
+            path.display()
+        )));
     }
     if tag_has_event_handler_attr(tag) {
         return Err(SiteError::SecurityViolation(format!(
@@ -1505,6 +1549,16 @@ fn verify_arcade_script_tag(
     let wasm_sri = extract_tag_attr(tag, "data-wasm-integrity").ok_or_else(|| {
         SiteError::SecurityViolation("Missing sn_arcade.wasm integrity.".to_owned())
     })?;
+    if !boot_sri.starts_with("sha256-") {
+        return Err(SiteError::SecurityViolation(
+            "Arcade <script> tag missing 'integrity=\"sha256-'.".to_owned(),
+        ));
+    }
+    if !wasm_sri.starts_with("sha256-") {
+        return Err(SiteError::SecurityViolation(
+            "Arcade <script> tag missing 'data-wasm-integrity=\"sha256-'.".to_owned(),
+        ));
+    }
     let expected_boot = crate::sha256_sri(&read_regular_bytes_capped(
         &out_dir.join(ARCADE_BOOT_REL),
         MAX_SITE_ASSET_BYTES,
@@ -1516,13 +1570,6 @@ fn verify_arcade_script_tag(
     if boot_sri != expected_boot {
         return Err(SiteError::SecurityViolation(format!(
             "boot.js SRI mismatch: HTML has '{boot_sri}', disk is '{expected_boot}'."
-        )));
-    }
-    let expected_gid_attr = format!("data-game-id=\"{expected_gid}\"");
-    if !tag.contains(&expected_gid_attr) {
-        return Err(SiteError::SecurityViolation(format!(
-            "{}: missing expected '{expected_gid_attr}'.",
-            path.display()
         )));
     }
     if wasm_sri != expected_wasm {
@@ -1737,7 +1784,9 @@ fn check_img_dimensions(path: &Path, html: &str) -> Result<(), SiteError> {
     let mut rest = html;
     while let Some(pos) = rest.find("<img ") {
         let after = &rest[pos + 5..];
-        let Some(gt) = after.find('>') else { break };
+        let Some(gt) = find_html_tag_end(after) else {
+            break;
+        };
         let attrs = &after[..gt];
         if !has_positive_int_attr(attrs, "width=\"") || !has_positive_int_attr(attrs, "height=\"") {
             return Err(SiteError::InvalidManifest(format!(
@@ -2468,6 +2517,24 @@ mod tests {
             format!(
                 r#"<script type="module" onbeforescriptexecute="x" src="/assets/arcade/boot.js" integrity="{js_sri}" crossorigin="anonymous" data-game-id="1" data-wasm-url="/assets/arcade/sn_arcade.wasm" data-wasm-integrity="{wasm_sri}"></script>"#
             ),
+            // HTML5 `/` tag-name delimiter and mid-tag `/` separator must not smuggle event handlers or shadow `src`.
+            format!(
+                r#"<script/onload="x" type="module" src="/assets/arcade/boot.js" integrity="{js_sri}" crossorigin="anonymous" data-game-id="1" data-wasm-url="/assets/arcade/sn_arcade.wasm" data-wasm-integrity="{wasm_sri}"></script>"#
+            ),
+            format!(
+                r#"<script type="module" src="/assets/arcade/boot.js" /onload="x" integrity="{js_sri}" crossorigin="anonymous" data-game-id="1" data-wasm-url="/assets/arcade/sn_arcade.wasm" data-wasm-integrity="{wasm_sri}"></script>"#
+            ),
+            format!(
+                r#"<script/src="https://evil.example/x.js" type="module" src="/assets/arcade/boot.js" integrity="{js_sri}" crossorigin="anonymous" data-game-id="1" data-wasm-url="/assets/arcade/sn_arcade.wasm" data-wasm-integrity="{wasm_sri}"></script>"#
+            ),
+            // Attribute-value substring spoofing must not satisfy required script attributes.
+            format!(
+                r#"<script data-spoof='type="module" crossorigin="anonymous" data-game-id="1"' src="/assets/arcade/boot.js" integrity="{js_sri}" data-wasm-url="/assets/arcade/sn_arcade.wasm" data-wasm-integrity="{wasm_sri}"></script>"#
+            ),
+            // Quoted `>` inside an attribute value must not truncate tag parsing before an event handler.
+            format!(
+                r#"<script type="module" data-note=">" onload="x" src="/assets/arcade/boot.js" integrity="{js_sri}" crossorigin="anonymous" data-game-id="1" data-wasm-url="/assets/arcade/sn_arcade.wasm" data-wasm-integrity="{wasm_sri}"></script>"#
+            ),
         ] {
             assert!(
                 verify_arcade_script_tag(&dir, page, &bad, "1").is_err(),
@@ -2475,26 +2542,66 @@ mod tests {
             );
         }
 
-        let bad_isl = format!(
-            r#"<script type="module" data-island="studio" src="//evil.example/{isl_js}" integrity="{js_sri}" crossorigin="anonymous" data-wasm-url="/{isl_wasm}" data-wasm-integrity="{wasm_sri}"></script>"#
+        let ok_arcade_quoted_gt = format!(
+            r#"<script type="module" data-note="a > b" src="/assets/arcade/boot.js" integrity="{js_sri}" crossorigin="anonymous" data-game-id="1" data-wasm-url="/assets/arcade/sn_arcade.wasm" data-wasm-integrity="{wasm_sri}"></script>"#
         );
+        assert!(verify_arcade_script_tag(&dir, page, &ok_arcade_quoted_gt, "1").is_ok());
+
+        for bad_isl in [
+            format!(
+                r#"<script type="module" data-island="studio" src="//evil.example/{isl_js}" integrity="{js_sri}" crossorigin="anonymous" data-wasm-url="/{isl_wasm}" data-wasm-integrity="{wasm_sri}"></script>"#
+            ),
+            format!(
+                r#"<script data-spoof='type="module" data-island="studio" crossorigin="anonymous"' src="/{isl_js}" integrity="{js_sri}" data-wasm-url="/{isl_wasm}" data-wasm-integrity="{wasm_sri}"></script>"#
+            ),
+            format!(
+                r#"<script/onload="x" type="module" data-island="studio" src="/{isl_js}" integrity="{js_sri}" crossorigin="anonymous" data-wasm-url="/{isl_wasm}" data-wasm-integrity="{wasm_sri}"></script>"#
+            ),
+        ] {
+            assert!(
+                verify_island_script_tag(
+                    &dir,
+                    "learn/studio/index.html",
+                    &bad_isl,
+                    isl_js,
+                    isl_wasm
+                )
+                .is_err(),
+                "island must reject: {bad_isl}"
+            );
+        }
+
+        for bad_flg in [
+            format!(
+                r#"<script type="module" ontoggle="x" src="/{flg_js}" integrity="{js_sri}" crossorigin="anonymous" data-game-id="1" data-wasm="/{flg_wasm}" data-wasm-sri="{wasm_sri}"></script>"#
+            ),
+            format!(
+                r#"<script data-spoof='type="module" crossorigin="anonymous" data-game-id="1"' src="/{flg_js}" integrity="{js_sri}" data-wasm="/{flg_wasm}" data-wasm-sri="{wasm_sri}"></script>"#
+            ),
+            format!(
+                r#"<script type="module" src="/{flg_js}" /onload="x" integrity="{js_sri}" crossorigin="anonymous" data-game-id="1" data-wasm="/{flg_wasm}" data-wasm-sri="{wasm_sri}"></script>"#
+            ),
+        ] {
+            assert!(
+                verify_flagship_script_tag(
+                    &dir,
+                    "learn/forge/index.html",
+                    &bad_flg,
+                    flg_js,
+                    flg_wasm,
+                    "1"
+                )
+                .is_err(),
+                "flagship must reject: {bad_flg}"
+            );
+        }
+
         assert!(
-            verify_island_script_tag(&dir, "learn/studio/index.html", &bad_isl, isl_js, isl_wasm)
-                .is_err()
-        );
-        let bad_flg = format!(
-            r#"<script type="module" ontoggle="x" src="/{flg_js}" integrity="{js_sri}" crossorigin="anonymous" data-game-id="1" data-wasm="/{flg_wasm}" data-wasm-sri="{wasm_sri}"></script>"#
-        );
-        assert!(
-            verify_flagship_script_tag(
-                &dir,
-                "learn/forge/index.html",
-                &bad_flg,
-                flg_js,
-                flg_wasm,
-                "1"
+            check_img_dimensions(
+                page,
+                r#"<img alt="a > b" width="640" height="360" src="/assets/x.webp">"#
             )
-            .is_err()
+            .is_ok()
         );
 
         let _ = fs::remove_dir_all(&dir);
