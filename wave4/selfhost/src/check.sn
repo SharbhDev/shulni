@@ -471,6 +471,31 @@ fn var_struct_ty(ln_arr: &[U32; 64], h_arr: &[U64; 64], sty_arr: &[U32; 64], cnt
     255
 }
 
+fn scrut_wrapped_struct_ty(a: &AstBuf, m: U32, scrut: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vcnt: U32) -> U32 {
+    let sc: U32 = scrut % EXPR_CAP
+    if sc >= EXPR_CAP {
+        return 255
+    }
+    if a.ex_kind[sc] == EX_VAR {
+        return var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[sc], a.ex_name_h[sc])
+    }
+    if a.ex_kind[sc] == EX_CALL {
+        let cal: U32 = 255
+        if a.ex_op[sc] == 2 {
+            let tm = find_mod(a, a.ex_rhs[sc], a.ex_val[sc])
+            if tm != 255 {
+                cal = find_fn_in_mod(a, tm, a.ex_name_ln[sc], a.ex_name_h[sc])
+            }
+        } else {
+            cal = resolve_fn(a, m, a.ex_name_ln[sc], a.ex_name_h[sc])
+        }
+        if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
+            return resolve_struct(a, a.fn_mod[cal % FN_CAP], a.fn_ret_ty_ln[cal % FN_CAP], a.fn_ret_ty_h[cal % FN_CAP])
+        }
+    }
+    255
+}
+
 fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vety: &[U32; 64], vcnt: U32) -> U32 {
     let fchain: [U32; 4] = [0; 4]
     let fsp: U32 = 0
@@ -602,27 +627,7 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], 
                             let ae0: U32 = a.ma_expr[ai0] % EXPR_CAP
                             if ae0 < EXPR_CAP {
                                 if (pk0 == PAT_OK || pk0 == PAT_SOME) && a.ex_kind[ae0] == EX_VAR && a.ma_va_ln[ai0] > 0 && a.ex_name_ln[ae0] == a.ma_va_ln[ai0] && a.ex_name_h[ae0] == a.ma_pat_val[ai0] {
-                                    let sc: U32 = a.ex_lhs[ci] % EXPR_CAP
-                                    if sc < EXPR_CAP {
-                                        if a.ex_kind[sc] == EX_VAR {
-                                            bsi = var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[sc], a.ex_name_h[sc])
-                                        } else {
-                                            if a.ex_kind[sc] == EX_CALL {
-                                                let cal: U32 = 255
-                                                if a.ex_op[sc] == 2 {
-                                                    let tm = find_mod(a, a.ex_rhs[sc], a.ex_val[sc])
-                                                    if tm != 255 {
-                                                        cal = find_fn_in_mod(a, tm, a.ex_name_ln[sc], a.ex_name_h[sc])
-                                                    }
-                                                } else {
-                                                    cal = resolve_fn(a, m, a.ex_name_ln[sc], a.ex_name_h[sc])
-                                                }
-                                                if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
-                                                    bsi = resolve_struct(a, a.fn_mod[cal % FN_CAP], a.fn_ret_ty_ln[cal % FN_CAP], a.fn_ret_ty_h[cal % FN_CAP])
-                                                }
-                                            }
-                                        }
-                                    }
+                                    bsi = scrut_wrapped_struct_ty(a, m, a.ex_lhs[ci], vln, vh, vsty, vcnt)
                                 } else {
                                     if a.ex_kind[ae0] == EX_STRUCT_LIT {
                                         bsi = resolve_struct(a, m, a.ex_name_ln[ae0], a.ex_name_h[ae0])
@@ -1633,6 +1638,11 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             }
             let sw = expr_wrap_ty(a, cur_mod, scrut, vln, vh, vwrap, vcnt)
             let sei = expr_enum_ty(a, cur_mod, scrut, vln, vh, vsty, vety, vcnt)
+            let wrap_bsty: U32 = if sw == WRAP_RESULT || sw == WRAP_OPTION {
+                scrut_wrapped_struct_ty(a, cur_mod, scrut, vln, vh, vsty, vcnt)
+            } else {
+                255
+            }
             let has_wild = false
             let cov_mask: U32 = 0
             let ai: U32 = 0
@@ -1644,7 +1654,11 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                     if pk == PAT_OK || pk == PAT_ERR || pk == PAT_SOME {
                         stk_bln[sp] = a.ma_va_ln[gi]
                         stk_bh[sp] = a.ma_pat_val[gi]
-                        stk_bsty[sp] = 255
+                        stk_bsty[sp] = if pk == PAT_ERR {
+                            255
+                        } else {
+                            wrap_bsty
+                        }
                     } else {
                         stk_bln[sp] = cur_bln
                         stk_bh[sp] = cur_bh
@@ -2599,6 +2613,16 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                 vref[vcnt] = a.p_ref_kind[gp]
                 vwrap[vcnt] = a.p_wrap[gp]
                 vgs[vcnt] = 255
+                if a.fn_gen_ord[fi % FN_CAP] == 0 && a.p_arr_len[gp] == 0 && a.p_wrap[gp] == WRAP_NONE && vsty[vcnt] != 255 {
+                    let psd: U32 = vsty[vcnt] % STRUCT_CAP
+                    if a.sd_gen_ord[psd] != 0 && (a.p_gty_ln[gp] > 0 || a.p_gn[gp] > 0) {
+                        let p_gsi = intern_gs(a, psd, a.p_gty_st[gp], a.p_gty_ln[gp], a.p_gty_h[gp], a.p_gn[gp])
+                        if p_gsi == 255 {
+                            return ERR_PARSE_CAP
+                        }
+                        vgs[vcnt] = p_gsi
+                    }
+                }
                 if a.p_arr_len[gp] == 0 && a.p_wrap[gp] == WRAP_NONE {
                     let psc = scalar_ty_code(a.p_ty_ln[gp], a.p_ty_h[gp])
                     if psc == 10 {
