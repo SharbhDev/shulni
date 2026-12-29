@@ -7,8 +7,8 @@ use crate::core::protocol::{
 };
 use crate::core::scene::{
     HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
-    MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark, emit_sparks, neon_palette,
-    pack_header_flags, push_ring, step_rings, step_sparks,
+    MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark, emit_sparks, pack_header_flags,
+    push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, InvadeMutator, WorldPack};
 use core::f32::consts::PI;
@@ -218,11 +218,16 @@ impl<W: WorldPack> InvadeGame<W> {
         audio.push(AudioCue::GemSwap as u8);
     }
 
+    fn palette(&self) -> [[f32; 3]; 4] {
+        let o = self.world.optics(self.cvd_safe);
+        [o.primary, o.secondary, o.hazard, o.iso]
+    }
+
     fn trigger_mutator(&mut self, audio: &mut Vec<u8>) {
         if self.charge < 100.0 || self.mut_t > 0.0 {
             return;
         }
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         self.charge = 0.0;
         self.mut_t = 4.2;
         match self.world.invade_mutator() {
@@ -264,7 +269,7 @@ impl<W: WorldPack> InvadeGame<W> {
         if self.shield_t > 0.0 {
             return;
         }
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         self.lives -= 1;
         self.shield_t = 1.6;
         self.flash_t = 0.28;
@@ -354,7 +359,7 @@ impl<W: WorldPack> InvadeGame<W> {
     }
 
     fn step_bolts(&mut self, dt_s: f32, audio: &mut Vec<u8>) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let aegis = self.mut_t > 0.0 && self.world.invade_mutator() == InvadeMutator::CedarAegis;
         let bolts = core::mem::take(&mut self.bolts);
         let mut next = Vec::with_capacity(bolts.len());
@@ -670,14 +675,14 @@ impl<W: WorldPack> FlagshipGame for InvadeGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         frame.setup_top(self.time_s, 1.0, [0.0, 11.4, 15.6], [0.0, 0.4, 0.2], 0.62);
         frame.set_env(
             [0.025, 0.032, 0.068],
             0.022,
             self.world.runner_light(),
             [-0.36, 0.88, 0.32],
-            0.35,
+            0.82,
         );
         frame.ortho_light(
             [-11.0, 11.0, -10.0, 10.0, 0.5, 36.0],
@@ -685,6 +690,7 @@ impl<W: WorldPack> FlagshipGame for InvadeGame<W> {
             [0.0, 0.4, 0.0],
         );
         frame.set_fx(self.reduced_motion, self.flash_t * 0.4, false);
+        frame.mirror_floor_y = Some(-0.10);
         frame.push_light([self.player_x, 1.6, PLAYER_Z], 8.5, pal[0], 1.7);
         if let Some(ux) = self.ufo_x {
             frame.push_light([ux, 1.8, -6.9], 7.0, pal[1], 1.4);
@@ -695,8 +701,8 @@ impl<W: WorldPack> FlagshipGame for InvadeGame<W> {
             MeshId::Slab,
             [0.0, -0.10, 0.2],
             [(DECK_HALF_W * 2.0 + 0.8) / 9.6, 1.0, 15.6 / 8.4],
-            [0.055, 0.068, 0.11],
-            0.04,
+            [0.016, 0.022, 0.036],
+            0.0,
             MAT_ASPHALT_WET,
         );
         for sx in [-DECK_HALF_W - 0.2, DECK_HALF_W + 0.2] {
@@ -903,6 +909,12 @@ impl<W: WorldPack> FlagshipGame for InvadeGame<W> {
                 );
             }
         }
+        frame.emit_rain(
+            [0.0, 0.0, 0.2],
+            self.time_s,
+            self.world.optics(self.cvd_safe).rain,
+            self.reduced_motion,
+        );
         frame.emit_rings(&self.rings, 0.48, 0.35, 1.85);
         frame.emit_streaks(&self.sparks, 0.09, 0.42, 1.5);
     }

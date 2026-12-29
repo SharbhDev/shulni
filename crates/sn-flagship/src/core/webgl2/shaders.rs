@@ -617,7 +617,7 @@ void main(){
   float lum=dot(c,vec3(0.299,0.587,0.114));
   c=mix(vec3(lum),c,1.18);
   c*=1.0-dot(q,q)*uVig*1.55;
-  c+=vec3(uFlash*0.24);
+  c+=vec3(0.06,0.10,0.14)*uFlash;
   float ign=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));
   c+=(ign-0.5)*0.010;
   o=vec4(pow(max(c,0.0),vec3(1.0/2.2)),1.0);

@@ -7,8 +7,8 @@ use crate::core::protocol::{
 };
 use crate::core::scene::{
     HudSnapshot, InstanceDraw, MAT_BALL_STRIPE, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
-    MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark, emit_sparks, neon_palette,
-    pack_header_flags, push_ring, step_rings, step_sparks,
+    MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark, emit_sparks, pack_header_flags,
+    push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, HopMutator, WorldPack};
 
@@ -137,7 +137,7 @@ impl<W: WorldPack> HopGame<W> {
         self.tiles[idx] = next;
         if next >= tgt && cur < tgt {
             let p = tile_pos(r, c);
-            let col = neon_palette(self.cvd_safe)[3];
+            let col = self.palette()[3];
             push_ring(
                 &mut self.rings,
                 [p[0], p[1] + 0.38, p[2]],
@@ -153,11 +153,16 @@ impl<W: WorldPack> HopGame<W> {
         self.tiles.iter().filter(|&&v| v >= tgt).count()
     }
 
+    fn palette(&self) -> [[f32; 3]; 4] {
+        let o = self.world.optics(self.cvd_safe);
+        [o.primary, o.secondary, o.hazard, o.iso]
+    }
+
     fn trigger_mutator(&mut self, audio: &mut Vec<u8>) {
         if self.mut_cd > 0.0 {
             return;
         }
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         match self.world.hop_mutator() {
             HopMutator::CedarFreeze => {
                 self.freeze_t = 2.6;
@@ -207,7 +212,7 @@ impl<W: WorldPack> HopGame<W> {
     }
 
     fn hurt(&mut self, audio: &mut Vec<u8>) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let p = tile_pos(self.row, self.col);
         emit_sparks(
             &mut self.sparks,
@@ -308,10 +313,11 @@ impl<W: WorldPack> FlagshipGame for HopGame<W> {
                 self.col = 0;
                 self.hazards.clear();
                 self.score += 200;
+                let rc = self.palette()[0];
                 push_ring(
                     &mut self.rings,
                     [dp[0] - 1.25, dp[1] + 0.32, dp[2]],
-                    neon_palette(self.cvd_safe)[0],
+                    rc,
                     12,
                     self.reduced_motion,
                 );
@@ -324,10 +330,11 @@ impl<W: WorldPack> FlagshipGame for HopGame<W> {
                 self.col = 0;
                 self.hazards.clear();
                 self.score += 200;
+                let rc = self.palette()[0];
                 push_ring(
                     &mut self.rings,
                     [dp[0] + 1.25, dp[1] + 0.32, dp[2]],
-                    neon_palette(self.cvd_safe)[0],
+                    rc,
                     12,
                     self.reduced_motion,
                 );
@@ -405,10 +412,11 @@ impl<W: WorldPack> FlagshipGame for HopGame<W> {
         if self.lit_count() == TILES {
             self.score += 400 + i64::from(self.lives) * 100;
             let ap = tile_pos(0, 0);
+            let rc = self.palette()[3];
             push_ring(
                 &mut self.rings,
                 [ap[0], ap[1] + 0.42, ap[2]],
-                neon_palette(self.cvd_safe)[3],
+                rc,
                 12,
                 self.reduced_motion,
             );
@@ -431,7 +439,7 @@ impl<W: WorldPack> FlagshipGame for HopGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let tgt = self.target();
         frame.setup_top(self.time_s, 1.0, [0.0, 10.6, 14.0], [0.0, 2.35, 0.1], 0.56);
         frame.set_env(

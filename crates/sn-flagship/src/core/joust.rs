@@ -6,9 +6,8 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame,
-    ShockRing, Spark, emit_sparks, neon_palette, pack_header_flags, push_ring, step_rings,
-    step_sparks,
+    HudSnapshot, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark, emit_sparks,
+    pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, JoustMutator, WorldPack};
 
@@ -202,11 +201,16 @@ impl<W: WorldPack> JoustGame<W> {
         self.load_wave(0);
     }
 
+    fn palette(&self) -> [[f32; 3]; 4] {
+        let o = self.world.optics(self.cvd_safe);
+        [o.primary, o.secondary, o.hazard, o.iso]
+    }
+
     fn trigger_mutator(&mut self, audio: &mut Vec<u8>) {
         if self.mut_cd > 0.0 || self.mut_t > 0.0 {
             return;
         }
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let pos = [self.px, self.py, 0.25];
         match self.world.joust_mutator() {
             JoustMutator::CedarLance => {
@@ -250,7 +254,7 @@ impl<W: WorldPack> JoustGame<W> {
         if self.shield_t > 0.0 {
             return;
         }
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         emit_sparks(
             &mut self.sparks,
             &mut self.rng,
@@ -358,7 +362,7 @@ impl<W: WorldPack> FlagshipGame for JoustGame<W> {
         }
 
         // Update rival knights and resolve height-wins lance clashes.
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let cedar_on = self.mut_t > 0.0 && mk == JoustMutator::CedarLance;
         let slag_on = self.mut_t > 0.0 && mk == JoustMutator::SlagThermal;
         let prism_on = self.mut_t > 0.0 && mk == JoustMutator::PrismDive;
@@ -517,7 +521,7 @@ impl<W: WorldPack> FlagshipGame for JoustGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         frame.clear();
         frame.setup_top(self.time_s, 0.34, [0.0, 0.6, 18.6], [0.0, -0.3, 0.0], 0.48);
         frame.set_env(
@@ -534,32 +538,49 @@ impl<W: WorldPack> FlagshipGame for JoustGame<W> {
             [0.0, 0.0, 0.0],
         );
         frame.push_light([self.px, self.py, 2.5], 7.0, pal[0], 1.5);
+        frame.push_light([0.0, LAVA_Y + 0.8, 1.2], 12.0, pal[2], 1.6);
 
-        // Lava floor pit & dark horizon backing.
+        // Obsidian backwall & molten plasma lava trench.
         frame.mat_trs(
-            MeshId::Slab,
-            [0.0, LAVA_Y - 0.55, 0.0],
-            [WORLD_W + 2.0, 0.7, 2.2],
-            [0.98, 0.32, 0.12],
-            1.4,
-            MAT_ENERGY,
+            MeshId::BevelCube,
+            [0.0, 0.0, -1.0],
+            [WORLD_W + 3.0, 13.0, 0.24],
+            [0.012, 0.016, 0.028],
+            0.0,
+            MAT_LACQUER,
         );
         frame.mat_trs(
-            MeshId::Slab,
-            [0.0, 0.0, -1.0],
-            [WORLD_W + 3.0, 13.0, 0.2],
-            [0.05, 0.06, 0.12],
-            0.04,
-            MAT_CARBON,
+            MeshId::BevelCube,
+            [0.0, LAVA_Y - 0.55, 0.0],
+            [WORLD_W + 2.0, 0.7, 1.4],
+            [0.032, 0.010, 0.012],
+            0.0,
+            MAT_LACQUER,
+        );
+        frame.mat_trs(
+            MeshId::BevelCube,
+            [0.0, LAVA_Y - 0.18, 0.0],
+            [WORLD_W + 2.0, 0.09, 1.32],
+            pal[2],
+            1.25,
+            MAT_ENERGY,
         );
         for &(px, py, hw) in &PLATFORMS {
             frame.mat_trs(
                 MeshId::BevelCube,
                 [px, py, 0.0],
                 [hw * 2.0, 0.42, 0.85],
-                [0.20, 0.40, 0.62],
-                0.38,
-                MAT_BRUSHED_STEEL,
+                [0.022, 0.028, 0.044],
+                0.0,
+                MAT_LACQUER,
+            );
+            frame.mat_trs(
+                MeshId::BevelCube,
+                [px, py + 0.22, 0.0],
+                [hw * 2.0, 0.05, 0.88],
+                pal[0],
+                0.95,
+                MAT_ENERGY,
             );
         }
         for k in &self.knights {

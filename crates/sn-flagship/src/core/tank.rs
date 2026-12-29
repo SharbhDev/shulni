@@ -7,8 +7,8 @@ use crate::core::protocol::{
 };
 use crate::core::scene::{
     HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
-    MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark, emit_sparks, neon_palette,
-    pack_header_flags, push_ring, step_rings, step_sparks,
+    MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark, emit_sparks, pack_header_flags,
+    push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, TankMutator, WorldPack};
 
@@ -175,7 +175,8 @@ impl<W: WorldPack> TankGame<W> {
     }
 
     fn palette(&self) -> [[f32; 3]; 4] {
-        neon_palette(self.cvd_safe)
+        let o = self.world.optics(self.cvd_safe);
+        [o.primary, o.secondary, o.hazard, o.iso]
     }
 
     fn spawn_sparks(&mut self, pos: [f32; 3], rgb: [f32; 3], n: usize) {
@@ -541,7 +542,7 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
             0.008,
             self.world.runner_light(),
             [-0.36, 0.88, 0.32],
-            0.35,
+            0.82,
         );
         frame.ortho_light(
             [-11.0, 11.0, -9.0, 9.0, 0.5, 36.0],
@@ -549,6 +550,7 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
             [0.0, 0.0, 0.0],
         );
         frame.set_fx(self.reduced_motion, self.flash_t, false);
+        frame.mirror_floor_y = Some(-0.10);
         frame.push_light([self.px, 1.4, self.pz], 7.5, pal[0], 1.8);
         if let Some(sh) = self.shells.first() {
             frame.push_light(
@@ -572,8 +574,8 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
             MeshId::Slab,
             [0.0, -0.10, 0.0],
             [(HALF_X * 2.0) / 9.6, 1.0, (HALF_Z * 2.0) / 8.4],
-            [0.07, 0.09, 0.14],
-            0.05,
+            [0.016, 0.022, 0.036],
+            0.0,
             MAT_ASPHALT_WET,
         );
         for side in [-1.0_f32, 1.0] {
@@ -581,20 +583,36 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
                 MeshId::BevelCube,
                 [0.0, 0.36, side * (HALF_Z + 0.25)],
                 [HALF_X * 2.0 + 1.0, 0.72, 0.45],
+                [0.022, 0.028, 0.046],
+                0.0,
+                MAT_LACQUER,
+            );
+            frame.mat_trs(
+                MeshId::BevelCube,
+                [0.0, 0.74, side * (HALF_Z + 0.25)],
+                [HALF_X * 2.0 + 1.0, 0.06, 0.48],
                 pal[0],
-                0.35,
-                MAT_BRUSHED_STEEL,
+                0.92,
+                MAT_ENERGY,
             );
             frame.mat_trs(
                 MeshId::BevelCube,
                 [side * (HALF_X + 0.25), 0.36, 0.0],
                 [0.45, 0.72, HALF_Z * 2.0 + 0.4],
+                [0.022, 0.028, 0.046],
+                0.0,
+                MAT_LACQUER,
+            );
+            frame.mat_trs(
+                MeshId::BevelCube,
+                [side * (HALF_X + 0.25), 0.74, 0.0],
+                [0.48, 0.06, HALF_Z * 2.0 + 0.4],
                 pal[0],
-                0.35,
-                MAT_BRUSHED_STEEL,
+                0.92,
+                MAT_ENERGY,
             );
         }
-        // Grounded cover monolith pillars + top neon caps + flush contact shadows.
+        // Grounded obsidian monolith pillars + glowing neon collars + flush contact shadows.
         for &p in &stage_pillars(self.stage) {
             frame.instances.push(InstanceDraw::contact_shadow(
                 [p.0, -0.086, p.1],
@@ -607,16 +625,16 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
                 MeshId::BevelCube,
                 [p.0, 0.44, p.1],
                 [p.2 * 2.0, 1.12, p.3 * 2.0],
-                [0.14, 0.19, 0.27],
-                0.12,
-                MAT_CARBON,
+                [0.020, 0.026, 0.044],
+                0.0,
+                MAT_LACQUER,
             );
             frame.mat_trs(
                 MeshId::BevelCube,
-                [p.0, 1.00, p.1],
-                [p.2 * 1.84, 0.06, p.3 * 1.84],
+                [p.0, 0.78, p.1],
+                [p.2 * 2.04, 0.06, p.3 * 2.04],
                 pal[0],
-                0.55,
+                0.88,
                 MAT_ENERGY,
             );
         }
@@ -740,6 +758,12 @@ impl<W: WorldPack> FlagshipGame for TankGame<W> {
                 );
             }
         }
+        frame.emit_rain(
+            [self.px, 0.0, self.pz],
+            self.time_s,
+            self.world.optics(self.cvd_safe).rain,
+            self.reduced_motion,
+        );
         frame.emit_streaks(&self.sparks, 0.09, 0.42, 1.5);
         frame.emit_rings(&self.rings, 0.44, 0.38, 1.95);
     }

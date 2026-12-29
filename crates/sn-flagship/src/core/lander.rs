@@ -7,8 +7,8 @@ use crate::core::protocol::{
 };
 use crate::core::scene::{
     HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER,
-    SceneFrame, ShockRing, Spark, emit_sparks, neon_palette, pack_header_flags, push_ring,
-    step_rings, step_sparks,
+    SceneFrame, ShockRing, Spark, emit_sparks, pack_header_flags, push_ring, step_rings,
+    step_sparks,
 };
 use crate::core::sim::{FlagshipGame, LanderMutator, WorldPack};
 use core::f32::consts::FRAC_PI_2;
@@ -198,6 +198,11 @@ impl<W: WorldPack> LanderGame<W> {
         self.thrusting = false;
     }
 
+    fn palette(&self) -> [[f32; 3]; 4] {
+        let o = self.world.optics(self.cvd_safe);
+        [o.primary, o.secondary, o.hazard, o.iso]
+    }
+
     fn trigger_mutator(&mut self, audio: &mut Vec<u8>) {
         if self.mut_cd > 0.0 {
             return;
@@ -222,7 +227,7 @@ impl<W: WorldPack> LanderGame<W> {
     }
 
     fn check_touchdown(&mut self, audio: &mut Vec<u8>) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let gy = terrain_y(self.px, &self.pads, self.stage);
         if self.py - LANDER_HALF_H > gy {
             return;
@@ -348,7 +353,7 @@ impl<W: WorldPack> FlagshipGame for LanderGame<W> {
             self.fuel = (self.fuel - 16.0 * dt).max(0.0);
             self.thrusting = true;
             if !self.reduced_motion && self.sparks.len() < MAX_SPARKS {
-                let pal = neon_palette(self.cvd_safe);
+                let pal = self.palette();
                 emit_sparks(
                     &mut self.sparks,
                     &mut self.rng,
@@ -375,7 +380,7 @@ impl<W: WorldPack> FlagshipGame for LanderGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         frame.setup_top(self.time_s, 1.0, [0.0, 5.1, 17.8], [0.0, 4.1, 0.0], 0.62);
         frame.set_env(
             [0.012, 0.016, 0.036],

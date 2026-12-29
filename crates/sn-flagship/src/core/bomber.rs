@@ -7,8 +7,8 @@ use crate::core::protocol::{
 };
 use crate::core::scene::{
     HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
-    MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark, emit_sparks, neon_palette,
-    pack_header_flags, push_ring, step_rings, step_sparks,
+    MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark, emit_sparks, pack_header_flags,
+    push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{BomberMutator, FlagshipGame, WorldPack};
 use core::f32::consts::{FRAC_PI_2, TAU};
@@ -299,11 +299,16 @@ impl<W: WorldPack> BomberGame<W> {
         audio.push(AudioCue::GemSwap as u8);
     }
 
+    fn palette(&self) -> [[f32; 3]; 4] {
+        let o = self.world.optics(self.cvd_safe);
+        [o.primary, o.secondary, o.hazard, o.iso]
+    }
+
     fn trigger_mutator(&mut self, audio: &mut Vec<u8>) {
         if self.charge < 100.0 || self.mut_t > 0.0 {
             return;
         }
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         match self.world.bomber_mutator() {
             BomberMutator::CedarBlast => {
                 self.charge = 0.0;
@@ -345,7 +350,7 @@ impl<W: WorldPack> BomberGame<W> {
     }
 
     fn detonate_batch(&mut self, initial: Vec<Bomb>, bonus_mul: f32, audio: &mut Vec<u8>) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let mut queue = initial;
         let mut chain: i64 = 0;
         let mut head = 0usize;
@@ -508,7 +513,7 @@ impl<W: WorldPack> BomberGame<W> {
     }
 
     fn step_hazards(&mut self, audio: &mut Vec<u8>) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let self_immune =
             self.mut_t > 0.0 && self.world.bomber_mutator() == BomberMutator::CedarBlast;
         let (pr, pc) = world_to_cell(self.px, self.pz);
@@ -690,7 +695,7 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let deck_w = (COLS as f32) * CELL_SIZE + 0.6;
         let deck_d = (ROWS as f32) * CELL_SIZE + 0.6;
         frame.setup_top(self.time_s, 1.0, [0.0, 13.6, 12.2], [0.0, 0.1, 0.35], 0.58);
@@ -699,7 +704,7 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
             0.02,
             self.world.runner_light(),
             [-0.38, 0.90, 0.34],
-            0.32,
+            0.82,
         );
         frame.ortho_light(
             [-10.5, 10.5, -9.5, 9.5, 0.5, 34.0],
@@ -707,6 +712,7 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
             [0.0, 0.2, 0.0],
         );
         frame.set_fx(self.reduced_motion, self.flash_t * 0.42, false);
+        frame.mirror_floor_y = Some(-0.10);
         frame.push_light([self.px, 1.8, self.pz], 7.5, pal[0], 1.5);
         if let Some(f) = self.flames.first() {
             let fw = cell_world(f.r, f.c);
@@ -721,8 +727,8 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
             MeshId::Slab,
             [0.0, -0.10, 0.0],
             [deck_w / 9.6, 1.0, deck_d / 8.4],
-            [0.055, 0.068, 0.11],
-            0.04,
+            [0.016, 0.022, 0.036],
+            0.0,
             MAT_ASPHALT_WET,
         );
         for sx in [-deck_w * 0.5, deck_w * 0.5] {
@@ -1078,6 +1084,12 @@ impl<W: WorldPack> FlagshipGame for BomberGame<W> {
                 MAT_ENERGY,
             );
         }
+        frame.emit_rain(
+            [0.0, 0.0, 0.0],
+            self.time_s,
+            self.world.optics(self.cvd_safe).rain,
+            self.reduced_motion,
+        );
         frame.emit_rings(&self.rings, FLAME_LIFE_S, 0.30, 1.9);
         frame.emit_streaks(&self.sparks, 0.09, 0.42, 1.5);
     }

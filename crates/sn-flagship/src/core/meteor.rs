@@ -7,8 +7,7 @@ use crate::core::protocol::{
 };
 use crate::core::scene::{
     HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame,
-    ShockRing, Spark, emit_sparks, neon_palette, pack_header_flags, push_ring, step_rings,
-    step_sparks,
+    ShockRing, Spark, emit_sparks, pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, MeteorMutator, WorldPack};
 use core::f32::consts::TAU;
@@ -234,11 +233,16 @@ impl<W: WorldPack> MeteorGame<W> {
         audio.push(AudioCue::GemSwap as u8);
     }
 
+    fn palette(&self) -> [[f32; 3]; 4] {
+        let o = self.world.optics(self.cvd_safe);
+        [o.primary, o.secondary, o.hazard, o.iso]
+    }
+
     fn trigger_mutator(&mut self, audio: &mut Vec<u8>) {
         if self.charge < 100.0 || self.mut_t > 0.0 {
             return;
         }
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         self.charge = 0.0;
         match self.world.meteor_mutator() {
             MeteorMutator::CedarPulse => {
@@ -309,7 +313,7 @@ impl<W: WorldPack> MeteorGame<W> {
     }
 
     fn split_meteor(&mut self, m: Meteor, spawned: &mut Vec<Meteor>) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         self.score += meteor_score(m.tier);
         self.charge = (self.charge + 10.0).min(100.0);
         self.flash_t = 0.22;
@@ -397,7 +401,7 @@ impl<W: WorldPack> MeteorGame<W> {
     }
 
     fn step_collisions(&mut self, audio: &mut Vec<u8>) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let bolts = core::mem::take(&mut self.bolts);
         let mut next_b = Vec::with_capacity(bolts.len());
         let mut spawned = Vec::new();
@@ -561,7 +565,7 @@ impl<W: WorldPack> FlagshipGame for MeteorGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         frame.setup_top(self.time_s, 1.0, [0.0, 15.8, 7.6], [0.0, 0.0, 0.0], 0.60);
         frame.set_env(
             [0.014, 0.018, 0.042],

@@ -5,8 +5,8 @@ use crate::core::protocol::{
     OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER,
-    SceneFrame, ShockRing, Spark, pack_header_flags, push_ring, step_rings, step_sparks,
+    HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame,
+    ShockRing, Spark, pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, MazeMutator, WorldPack};
 
@@ -548,16 +548,18 @@ impl<W: WorldPack> FlagshipGame for MazeGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        let accent = self.world.runner_courier_visor();
+        let opt = self.world.optics(self.cvd_safe);
+        let accent = opt.primary;
         frame.setup_top(self.time_s, 1.0, [0.0, 12.6, 8.8], [0.0, 0.0, 0.4], 0.72);
         frame.set_env(
             self.world.runner_bg_fog(),
             0.006,
             self.world.runner_light(),
             [-0.35, 0.85, 0.42],
-            0.0,
+            0.80,
         );
         frame.set_fx(self.reduced_motion, self.flash_t, true);
+        frame.mirror_floor_y = Some(-0.08);
         let (pwx, pwz) = Self::world_xz(self.px, self.pz);
         frame.push_light([pwx, 1.3, pwz], 7.0, accent, 1.7);
         let (g0x, g0z) = Self::world_xz(self.ghosts[0].x, self.ghosts[0].z);
@@ -575,9 +577,9 @@ impl<W: WorldPack> FlagshipGame for MazeGame<W> {
             MeshId::Slab,
             [0.0, -0.08, 0.0],
             [1.45, 1.0, 1.45],
-            [0.06, 0.08, 0.13],
+            [0.016, 0.022, 0.036],
             0.0,
-            MAT_CARBON,
+            MAT_ASPHALT_WET,
         );
 
         for r in 0..H {
@@ -589,16 +591,16 @@ impl<W: WorldPack> FlagshipGame for MazeGame<W> {
                         MeshId::BevelCube,
                         [wx, 0.34, wz],
                         [CELL * 0.94, 0.68, CELL * 0.94],
-                        [0.14, 0.20, 0.30],
-                        0.05,
-                        MAT_BRUSHED_STEEL,
+                        [0.024, 0.032, 0.052],
+                        0.0,
+                        MAT_LACQUER,
                     );
                     frame.mat_trs(
                         MeshId::BevelCube,
-                        [wx, 0.70, wz],
-                        [CELL * 0.76, 0.06, CELL * 0.76],
+                        [wx, 0.56, wz],
+                        [CELL * 0.97, 0.045, CELL * 0.97],
                         accent,
-                        0.52,
+                        0.68,
                         MAT_ENERGY,
                     );
                 } else if self.pellets[i] == 1 {
@@ -783,6 +785,7 @@ impl<W: WorldPack> FlagshipGame for MazeGame<W> {
                 );
             }
         }
+        frame.emit_rain([pwx, 0.0, pwz], self.time_s, opt.rain, self.reduced_motion);
         frame.emit_streaks(&self.sparks, 0.09, 1.0, 1.4);
         frame.emit_rings(&self.rings, 0.44, 0.35, 1.85);
     }

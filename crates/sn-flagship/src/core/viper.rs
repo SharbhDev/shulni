@@ -7,8 +7,7 @@ use crate::core::protocol::{
 };
 use crate::core::scene::{
     HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame,
-    ShockRing, Spark, emit_sparks, neon_palette, pack_header_flags, push_ring, step_rings,
-    step_sparks,
+    ShockRing, Spark, emit_sparks, pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, ViperMutator, WorldPack};
 
@@ -262,11 +261,16 @@ impl<W: WorldPack> ViperGame<W> {
         }
     }
 
+    fn palette(&self) -> [[f32; 3]; 4] {
+        let o = self.world.optics(self.cvd_safe);
+        [o.primary, o.secondary, o.hazard, o.iso]
+    }
+
     fn trigger_mutator(&mut self, audio: &mut Vec<u8>) {
         if self.mut_cd > 0.0 || self.mut_t > 0.0 {
             return;
         }
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         match self.world.viper_mutator() {
             ViperMutator::CedarSweep => {
                 self.mut_t = 3.2;
@@ -404,7 +408,7 @@ impl<W: WorldPack> ViperGame<W> {
     }
 
     fn hit_viper(&mut self, ci: usize, si: usize, audio: &mut Vec<u8>) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let seg = self.chains[ci][si];
         let pos = [col_x(seg.col), 0.45, row_z(seg.row)];
         self.score += if seg.is_head { 100 } else { 20 };
@@ -437,7 +441,7 @@ impl<W: WorldPack> ViperGame<W> {
     }
 
     fn handle_life_loss(&mut self, audio: &mut Vec<u8>) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         emit_sparks(
             &mut self.sparks,
             &mut self.rng,
@@ -530,7 +534,7 @@ impl<W: WorldPack> FlagshipGame for ViperGame<W> {
         }
 
         // Step blaster bolts.
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let mut bi = 0;
         while bi < self.bolts.len() {
             self.bolts[bi].z -= 19.5 * dt;
@@ -705,7 +709,7 @@ impl<W: WorldPack> FlagshipGame for ViperGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         frame.clear();
         frame.setup_top(self.time_s, 0.32, [0.0, 17.5, 13.8], [0.0, 0.0, 1.0], 0.72);
         frame.set_env(

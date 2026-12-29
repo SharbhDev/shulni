@@ -7,8 +7,7 @@ use crate::core::protocol::{
 };
 use crate::core::scene::{
     HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame,
-    ShockRing, Spark, emit_sparks, neon_palette, pack_header_flags, push_ring, step_rings,
-    step_sparks,
+    ShockRing, Spark, emit_sparks, pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{ClimbMutator, FlagshipGame, WorldPack};
 
@@ -240,11 +239,16 @@ impl<W: WorldPack> ClimbGame<W> {
         self.load_stage(0);
     }
 
+    fn palette(&self) -> [[f32; 3]; 4] {
+        let o = self.world.optics(self.cvd_safe);
+        [o.primary, o.secondary, o.hazard, o.iso]
+    }
+
     fn trigger_mutator(&mut self, audio: &mut Vec<u8>) {
         if self.mut_cd > 0.0 || self.mut_t > 0.0 {
             return;
         }
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let pos = [self.px, self.py, 0.35];
         match self.world.climb_mutator() {
             ClimbMutator::CedarHammer => {
@@ -281,7 +285,7 @@ impl<W: WorldPack> ClimbGame<W> {
         if self.shield_t > 0.0 || self.hammer_t > 0.0 {
             return;
         }
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         emit_sparks(
             &mut self.sparks,
             &mut self.rng,
@@ -486,7 +490,7 @@ impl<W: WorldPack> FlagshipGame for ClimbGame<W> {
                 self.hammer_t = 3.5;
                 self.score += 150;
                 audio.push(AudioCue::Pickup as u8);
-                let pal = neon_palette(self.cvd_safe);
+                let pal = self.palette();
                 push_ring(
                     &mut self.rings,
                     [hx, hy, 0.3],
@@ -507,7 +511,7 @@ impl<W: WorldPack> FlagshipGame for ClimbGame<W> {
         }
 
         // Update rolling barrels.
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let hammer_up = self.hammer_t > 0.0;
         let mut bi = 0;
         while bi < self.barrels.len() {
@@ -659,7 +663,7 @@ impl<W: WorldPack> FlagshipGame for ClimbGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         frame.clear();
         frame.setup_top(self.time_s, 0.34, [0.0, 0.7, 19.4], [0.0, 0.1, 0.0], 0.46);
         frame.set_env(

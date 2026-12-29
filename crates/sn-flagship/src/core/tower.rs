@@ -974,7 +974,7 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
             0.011,
             self.world.runner_light(),
             [-0.38, 0.85, 0.35],
-            0.38,
+            0.82,
         );
         if let Some(&(er, ec)) = self.path.last() {
             let ep = tile_world(er, ec);
@@ -997,12 +997,13 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
             [0.0, 0.0, 0.0],
         );
         frame.set_fx(self.reduced_motion, self.flash_t * 0.28, true);
+        frame.mirror_floor_y = Some(-0.14);
 
         frame.mat_trs(
             MeshId::Slab,
             [0.0, -0.14, 0.0],
             [1.05, 1.4, 0.92],
-            self.world.match3_board_color(),
+            [0.016, 0.022, 0.036],
             0.0,
             MAT_ASPHALT_WET,
         );
@@ -1379,6 +1380,12 @@ impl<W: WorldPack> FlagshipGame for TowerGame<W> {
                 MAT_ENERGY,
             );
         }
+        frame.emit_rain(
+            [0.0, 0.0, 0.0],
+            self.time_s,
+            self.world.optics(self.cvd_safe).rain,
+            self.reduced_motion,
+        );
         frame.emit_rings(&self.rings, 0.42, 0.35, 1.9);
         frame.emit_v3(&self.particles, 0.08, 0.38, 1.5);
     }
