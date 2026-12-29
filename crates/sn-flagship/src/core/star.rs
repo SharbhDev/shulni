@@ -718,27 +718,32 @@ impl<W: WorldPack> FlagshipGame for StarGame<W> {
             );
         }
 
-        for (rx, ry) in [(-6.8_f32, -3.5_f32), (6.8, -3.5), (-6.8, 3.8), (6.8, 3.8)] {
-            frame.trs(
+        for (rx, ry) in [(-6.8_f32, -3.5_f32), (6.8, -3.5), (-6.8, 4.5), (6.8, 4.5)] {
+            frame.mat_trs(
                 MeshId::Rail,
                 [rx, ry, -22.0],
                 [0.9, 1.2, 6.8],
                 rail_rgb,
                 0.16,
+                MAT_BRUSHED_STEEL,
             );
         }
 
         for i in 0..6 {
             let gz = -48.0 + (i as f32) * 10.0 + self.scroll_z;
+            if gz > SHIP_Z - 1.4 {
+                continue;
+            }
             let em = if i % 2 == 0 { 0.36 } else { 0.16 };
-            for ry in [-3.5_f32, 3.8_f32] {
-                frame.trrs(
+            for ry in [-3.5_f32, 4.5_f32] {
+                frame.mat_trrs(
                     MeshId::Rail,
                     [0.0, ry, gz],
                     [FRAC_PI_2, 0.0, 0.0],
                     [0.9, 1.0, 1.62],
                     accent,
                     em,
+                    MAT_BRUSHED_STEEL,
                 );
             }
             for rx in [-6.8_f32, 6.8_f32] {

@@ -6,11 +6,12 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame,
-    ShockRing, Spark, emit_sparks, neon_palette, pack_header_flags, push_ring, step_rings,
-    step_sparks,
+    HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER,
+    SceneFrame, ShockRing, Spark, emit_sparks, neon_palette, pack_header_flags, push_ring,
+    step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, LanderMutator, WorldPack};
+use core::f32::consts::FRAC_PI_2;
 
 const HALF_W: f32 = 8.4;
 const MAX_STAGE: u8 = 3;
@@ -390,6 +391,15 @@ impl<W: WorldPack> FlagshipGame for LanderGame<W> {
         );
         frame.set_fx(self.reduced_motion, self.flash_t * 0.38, false);
         frame.push_light([self.px, self.py - 0.4, 1.0], 8.5, pal[0], 1.4);
+        let (st, ct) = self.tilt.sin_cos();
+        if self.thrusting {
+            frame.push_light(
+                [self.px + st * 0.6, self.py - ct * 0.6, 0.8],
+                6.5,
+                pal[1],
+                1.8,
+            );
+        }
         let segs = 28;
         let step = (HALF_W * 2.0) / segs as f32;
         for i in 0..segs {
@@ -411,23 +421,72 @@ impl<W: WorldPack> FlagshipGame for LanderGame<W> {
                 _ => pal[0],
             };
             frame.mat_trs(
-                MeshId::Slab,
+                MeshId::BevelCube,
                 [p.x, p.y + 0.08, 0.0],
                 [p.half_w * 2.0, 0.18, 2.6],
                 pcol,
-                0.95,
+                0.35,
                 MAT_BRUSHED_STEEL,
             );
             frame.mat_trs(
                 MeshId::Ring,
-                [p.x, p.y + 0.22, 0.0],
-                [p.half_w * 0.85, 0.12, p.half_w * 0.85],
+                [p.x, p.y + 0.20, 0.0],
+                [p.half_w * 0.72, 0.10, p.half_w * 0.72],
                 pcol,
                 1.35,
                 MAT_ENERGY,
             );
+            for side in [-1.0_f32, 1.0] {
+                frame.mat_trs(
+                    MeshId::Orb,
+                    [p.x + side * (p.half_w - 0.12), p.y + 0.24, 0.9],
+                    [0.16; 3],
+                    pcol,
+                    1.65,
+                    MAT_ENERGY,
+                );
+            }
         }
-        let (st, ct) = self.tilt.sin_cos();
+        let gy = terrain_y(self.px, &self.pads, self.stage);
+        let alt = (self.py - gy).max(0.0);
+        frame.instances.push(InstanceDraw::contact_shadow(
+            [self.px, gy + 0.16, 0.0],
+            (0.65 - alt * 0.05).clamp(0.24, 0.65),
+            0.55,
+            [0.05, 0.07, 0.12],
+            (0.72 - alt * 0.06).clamp(0.18, 0.72),
+        ));
+        for side in [-0.34_f32, 0.34_f32] {
+            frame.mat_trrs(
+                MeshId::CapsuleLimb,
+                [
+                    self.px + ct * side + st * 0.32,
+                    self.py + st * side - ct * 0.32,
+                    0.0,
+                ],
+                [0.0, 0.0, self.tilt - side * 0.55],
+                [0.10, 0.34, 0.10],
+                [0.22, 0.26, 0.36],
+                0.10,
+                MAT_CARBON,
+            );
+        }
+        frame.mat_trs(
+            MeshId::Orb,
+            [self.px + st * 0.34, self.py - ct * 0.34, 0.0],
+            [0.18; 3],
+            if self.thrusting {
+                pal[1]
+            } else {
+                [0.55, 0.60, 0.70]
+            },
+            if self.thrusting { 1.85 } else { 0.12 },
+            if self.thrusting {
+                MAT_ENERGY
+            } else {
+                MAT_CHROME
+            },
+        );
         frame.mat_trrs(
             MeshId::Starfighter,
             [self.px, self.py, 0.0],
@@ -456,12 +515,13 @@ impl<W: WorldPack> FlagshipGame for LanderGame<W> {
             );
         }
         if self.mut_t > 0.0 {
-            frame.mat_trs(
+            frame.mat_trrs(
                 MeshId::Ring,
                 [self.px, self.py, 0.0],
-                [0.95, 0.95, 0.14],
+                [0.0, FRAC_PI_2, self.time_s * 3.0],
+                [0.98, 0.12, 0.98],
                 pal[0],
-                1.35,
+                1.45,
                 MAT_ENERGY,
             );
         }

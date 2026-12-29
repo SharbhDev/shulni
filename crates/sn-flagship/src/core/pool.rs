@@ -6,8 +6,8 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_BALL_SOLID, MAT_BALL_STRIPE, MAT_CHROME, MAT_ENERGY, MAT_FELT,
-    MAT_WOOD, ParticleDraw, SceneFrame, Spark, pack_header_flags, step_sparks,
+    HudSnapshot, InstanceDraw, MAT_BALL_SOLID, MAT_BALL_STRIPE, MAT_CARBON, MAT_CHROME, MAT_ENERGY,
+    MAT_FELT, MAT_WOOD, ParticleDraw, SceneFrame, Spark, pack_header_flags, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, PoolMutator, WorldPack};
 use core::f32::consts::{FRAC_PI_2, TAU};
@@ -711,12 +711,13 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
         }
 
         for (px, pz) in POCKETS {
-            frame.trs(
+            frame.mat_trs(
                 MeshId::Orb,
                 [px, 0.02, pz],
                 [0.56, 0.05, 0.56],
                 [0.01, 0.01, 0.02],
                 0.0,
+                MAT_CARBON,
             );
             frame.mat_trs(
                 MeshId::Ring,
@@ -837,20 +838,22 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
             };
             for i in 1..=6 {
                 let d = dist * (i as f32) / 6.5;
-                frame.trs(
+                frame.mat_trs(
                     MeshId::Orb,
                     [b0.x + dx * d, 0.18, b0.z + dz * d],
                     [0.12; 3],
                     dot_col,
-                    0.98,
+                    1.25,
+                    MAT_ENERGY,
                 );
             }
-            frame.trs(
+            frame.mat_trs(
                 MeshId::Orb,
                 [hx, 0.14, hz],
                 [0.22, 0.06, 0.22],
                 dot_col,
-                0.98,
+                1.25,
+                MAT_ENERGY,
             );
             if self.spin_lock || self.world.pool_mutator() == PoolMutator::LaserSight {
                 let (rx, rz) = if hit_ball {
@@ -861,12 +864,13 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
                 };
                 for i in 1..=3 {
                     let d = (i as f32) * 0.56;
-                    frame.trs(
+                    frame.mat_trs(
                         MeshId::Orb,
                         [hx + rx * d, 0.16, hz + rz * d],
                         [0.11; 3],
                         [0.98, 0.90, 0.34],
-                        0.98,
+                        1.25,
+                        MAT_ENERGY,
                     );
                 }
             }

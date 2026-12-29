@@ -1114,11 +1114,30 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                             (MeshId::Ramp, [0.92, 0.68, 0.20], 0.14, MAT_BRUSHED_STEEL)
                         }
                         ObstacleKind::LowBarrier => {
-                            (MeshId::LowBarrier, [0.96, 0.34, 0.18], 0.35, MAT_LACQUER)
+                            (MeshId::LowBarrier, [0.16, 0.19, 0.27], 0.10, MAT_CARBON)
                         }
-                        _ => (MeshId::HighBarrier, [0.96, 0.26, 0.32], 0.38, MAT_LACQUER),
+                        _ => (MeshId::HighBarrier, [0.16, 0.19, 0.27], 0.10, MAT_CARBON),
                     };
                     frame.mat_trs(mesh, [x, 0.0, ob.z], [1.0; 3], col, em, mat);
+                    if ob.kind == ObstacleKind::LowBarrier {
+                        frame.mat_trs(
+                            MeshId::BevelCube,
+                            [x, 0.86, ob.z],
+                            [1.96, 0.12, 0.20],
+                            [1.0, 0.42, 0.16],
+                            1.45,
+                            MAT_ENERGY,
+                        );
+                    } else if ob.kind == ObstacleKind::HighBarrier {
+                        frame.mat_trs(
+                            MeshId::BevelCube,
+                            [x, 2.02, ob.z],
+                            [1.98, 0.14, 0.22],
+                            [1.0, 0.24, 0.34],
+                            1.45,
+                            MAT_ENERGY,
+                        );
+                    }
                     if ob.kind == ObstacleKind::Train {
                         frame.instances.push(InstanceDraw::contact_shadow(
                             [x, 0.018, ob.z],

@@ -1,13 +1,14 @@
 //! Pure-Rust 3D Ten-Pin Bowling (`gid = 10`) across the Sharbh Trinity.
 
-use crate::core::math::Mat4;
+use crate::core::math::{Mat4, Vec3};
 use crate::core::protocol::{
     AudioCue, IN_BOARD, IN_JUMP, IN_LEFT, IN_RIGHT, IN_ROLL, IN_STAGE_NEXT, IN_SWAP, InputState,
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
     HudSnapshot, InstanceDraw, MAT_BALL_STRIPE, MAT_BRUSHED_STEEL, MAT_ENERGY, MAT_LACQUER,
-    MAT_WOOD, SceneFrame, pack_header_flags, step_sparks,
+    MAT_WOOD, ParticleDraw, SceneFrame, ShockRing, pack_header_flags, push_ring, step_rings,
+    step_sparks,
 };
 use crate::core::sim::{BowlMutator, FlagshipGame, WorldPack};
 use core::f32::consts::{FRAC_PI_2, TAU};
@@ -68,6 +69,7 @@ pub struct BowlGame<W: WorldPack> {
     victory: bool,
     caption: &'static str,
     particles: Vec<Spark>,
+    rings: Vec<ShockRing>,
 }
 
 fn rack_pins() -> [Pin; 10] {
@@ -156,6 +158,7 @@ impl<W: WorldPack> BowlGame<W> {
             victory: false,
             caption: world.bowl_caption_start(),
             particles: Vec::with_capacity(MAX_PARTICLES),
+            rings: Vec::with_capacity(10),
         };
         g.bx = g.aim_x;
         g
@@ -193,7 +196,14 @@ impl<W: WorldPack> BowlGame<W> {
         audio.push(AudioCue::LaneShift as u8);
     }
 
+    fn ring(&mut self, pos: [f32; 3], rgb: [f32; 3]) {
+        push_ring(&mut self.rings, pos, rgb, 10, self.reduced_motion);
+    }
+
     fn spawn_sparks(&mut self, x: f32, z: f32, rgb: [f32; 3], n: usize) {
+        if n >= 6 {
+            self.ring([x, 0.14, z], rgb);
+        }
         if self.reduced_motion {
             return;
         }
@@ -231,6 +241,7 @@ impl<W: WorldPack> BowlGame<W> {
                 self.pins = rack_pins();
                 self.caption = "STRIKE! Full pin rack reset.";
                 self.flash_t = 0.55;
+                self.ring([0.0, 0.22, HEADPIN_Z], [0.98, 0.82, 0.24]);
                 audio.push(AudioCue::StageClear as u8);
             } else if self.ball_in_frame == 0 {
                 self.ball_in_frame = 1;
@@ -455,6 +466,7 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
         }
 
         step_sparks(&mut self.particles, dt, 7.5);
+        step_rings(&mut self.rings, dt, 0.45);
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
@@ -510,7 +522,7 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
             frame.mat_trs(
                 MeshId::Rail,
                 [s * GUTTER_X, 0.04, -2.0],
-                [1.4, 1.1, 22.8 / 4.2],
+                [1.4, 1.1, 22.8 / 8.4],
                 [0.10, 0.12, 0.16],
                 0.05,
                 MAT_BRUSHED_STEEL,
@@ -518,12 +530,21 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
             frame.mat_trs(
                 MeshId::Rail,
                 [s * (GUTTER_X + 0.34), 0.18, -2.0],
-                [0.7, 1.8, 22.8 / 4.2],
+                [0.7, 1.8, 22.8 / 8.4],
                 accent,
                 0.38,
                 MAT_ENERGY,
             );
         }
+        frame.mat_trrs(
+            MeshId::Rail,
+            [0.0, -0.02, START_Z - 0.65],
+            [FRAC_PI_2, 0.0, 0.0],
+            [0.55, 0.14, (LANE_HW * 2.0) / 8.4],
+            accent,
+            0.95,
+            MAT_ENERGY,
+        );
 
         // Laser/guide dots along the lane.
         let show_guide = !self.rolling
@@ -561,6 +582,15 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
             0.16,
             MAT_BALL_STRIPE,
         );
+        if self.rolling && !self.reduced_motion && self.vz.abs() > 2.0 {
+            frame.particles.push(ParticleDraw::streak(
+                Vec3::new(self.bx, BALL_R, self.bz + 0.12),
+                Vec3::new(-self.vx * 0.18, 0.0, -self.vz * 0.18),
+                0.15,
+                ball_rgb,
+                1.35,
+            ));
+        }
 
         // 10 lacquer pins with neck collar rings, contact shadows, + refractive headpin beacon.
         for p in &self.pins {
@@ -579,13 +609,14 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
                 lane_rgb,
                 0.65,
             ));
-            frame.trrs(
+            frame.mat_trrs(
                 MeshId::CapsuleLimb,
                 [p.x, 0.38, p.z],
                 [0.0, p.tilt, 0.0],
                 [0.18, 0.56, 0.18],
                 pin_rgb,
-                0.22,
+                0.16,
+                MAT_LACQUER,
             );
             frame.mat_trs(
                 MeshId::Ring,
@@ -609,6 +640,7 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
             0.96,
         );
 
+        frame.emit_rings(&self.rings, 0.45, 0.38, 2.1);
         frame.emit_streaks(&self.particles, 0.09, 0.38, 0.96);
     }
 

@@ -6,8 +6,9 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CHROME, MAT_FELT, MAT_GOLF_BALL, MAT_LACQUER,
-    MAT_WOOD, ParticleDraw, SceneFrame, pack_header_flags,
+    HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_FELT,
+    MAT_GOLF_BALL, MAT_LACQUER, MAT_WOOD, ParticleDraw, SceneFrame, ShockRing, pack_header_flags,
+    push_ring, step_rings,
 };
 use crate::core::sim::{FlagshipGame, GolfMutator, WorldPack};
 use core::f32::consts::{FRAC_PI_2, TAU};
@@ -157,6 +158,7 @@ pub struct GolfGame<W: WorldPack> {
     last_actions: u32,
     flash_t: f32,
     particles: Vec<(Vec3, Vec3, f32, [f32; 3])>,
+    rings: Vec<ShockRing>,
     game_over: bool,
     victory: bool,
     cvd_safe: bool,
@@ -197,6 +199,7 @@ impl<W: WorldPack> GolfGame<W> {
             last_actions: 0,
             flash_t: 0.0,
             particles: Vec::with_capacity(MAX_PARTICLES),
+            rings: Vec::with_capacity(12),
             game_over: false,
             victory: false,
             cvd_safe: (flags & OPT_CVD_SAFE) != 0,
@@ -251,7 +254,14 @@ impl<W: WorldPack> GolfGame<W> {
         self.power = 0.68;
     }
 
+    fn ring(&mut self, pos: [f32; 3], rgb: [f32; 3]) {
+        push_ring(&mut self.rings, pos, rgb, 12, self.reduced_motion);
+    }
+
     fn spawn_sparks(&mut self, x: f32, z: f32, rgb: [f32; 3], n: usize) {
+        if n >= 8 {
+            self.ring([x, 0.12, z], rgb);
+        }
         for _ in 0..n {
             if self.particles.len() >= MAX_PARTICLES {
                 return;
@@ -518,6 +528,7 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
         }
 
         crate::core::scene::step_v3(&mut self.particles, dt, 5.8);
+        step_rings(&mut self.rings, dt, 0.42);
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
@@ -581,31 +592,50 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
         }
 
         for b in &self.def.blocks[..self.def.block_n] {
-            frame.trs(
+            frame.mat_trs(
                 MeshId::Rail,
                 [b.cx, 0.0, b.cz],
                 [b.hx / 0.13, 2.4, b.hz / 4.2],
                 rail_rgb,
-                0.18,
+                0.08,
+                MAT_CARBON,
+            );
+            frame.mat_trs(
+                MeshId::Rail,
+                [b.cx, 0.32, b.cz],
+                [b.hx / 0.16, 0.35, b.hz / 4.2],
+                accent,
+                0.85,
+                MAT_ENERGY,
             );
         }
 
         let gate_z =
             self.def.gate_cz + (self.time_s * self.def.gate_spd).sin() * self.def.gate_span;
-        frame.trs(
+        frame.mat_trs(
             MeshId::Rail,
             [self.def.gate_cx, 0.14, gate_z],
             [2.2, 1.9, 1.72 / 8.4],
             pal[2],
-            0.42,
+            0.35,
+            MAT_CHROME,
+        );
+        frame.mat_trs(
+            MeshId::Rail,
+            [self.def.gate_cx, 0.40, gate_z],
+            [1.8, 0.25, 1.65 / 8.4],
+            pal[2],
+            1.20,
+            MAT_ENERGY,
         );
 
-        frame.trs(
+        frame.mat_trs(
             MeshId::Orb,
             [self.def.sx, 0.02, self.def.sz],
             [0.46, 0.06, 0.46],
             accent,
-            0.35,
+            0.75,
+            MAT_ENERGY,
         );
         frame.mat_trs(
             MeshId::Orb,
@@ -660,13 +690,14 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
 
         match self.world.golf_mutator() {
             GolfMutator::GravWell => {
-                frame.trrs(
+                frame.mat_trrs(
                     MeshId::Rail,
                     [self.def.boost_x, 0.03, self.def.boost_z],
                     [self.def.boost_dir_x.atan2(self.def.boost_dir_z), 0.0, 0.0],
                     [3.2, 0.25, 2.1 / 8.4],
                     accent,
-                    0.58,
+                    1.05,
+                    MAT_ENERGY,
                 );
             }
             GolfMutator::MagmaBumper => {
@@ -710,7 +741,7 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
             };
             for i in 1..=6 {
                 let d = (i as f32) * (0.48 + self.power * 0.38);
-                frame.trs(
+                frame.mat_trs(
                     MeshId::Orb,
                     [
                         self.bx + self.aim_yaw.sin() * d,
@@ -719,7 +750,8 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
                     ],
                     [0.12 - (i as f32) * 0.008; 3],
                     dot_col,
-                    0.92,
+                    1.25,
+                    MAT_ENERGY,
                 );
             }
         }
@@ -741,6 +773,15 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
                 0.04,
                 MAT_GOLF_BALL,
             );
+            if !self.reduced_motion && self.ball_speed() > 1.8 {
+                frame.particles.push(ParticleDraw::streak(
+                    Vec3::new(self.bx, BALL_R, self.bz),
+                    Vec3::new(-self.vx * 0.22, 0.0, -self.vz * 0.22),
+                    0.11,
+                    accent,
+                    1.25,
+                ));
+            }
             if self.ball_speed() < 0.08 || self.swing_t > 0.0 {
                 let (dx, dz) = (self.aim_yaw.sin(), self.aim_yaw.cos());
                 let back = if self.swing_t > 0.0 {
@@ -780,6 +821,7 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
             ));
         }
 
+        frame.emit_rings(&self.rings, 0.42, 0.30, 1.55);
         frame.emit_v3(&self.particles, 0.09, 0.36, 1.45);
     }
 
