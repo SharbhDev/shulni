@@ -265,7 +265,7 @@ jobs:
           for attempt in $(seq 1 18); do
             manifest=$(curl -fsSL -H "Cache-Control: no-cache" --retry 5 --retry-delay 2 --retry-all-errors "${base}/build-manifest.json?t=${GITHUB_SHA}-${attempt}")
             if echo "$manifest" | grep -q "\"git_sha\": \"${GITHUB_SHA}\"" \
-              && echo "$manifest" | grep -q '"schema_version": 1' \
+              && echo "$manifest" | grep -q '"schema_version": 2' \
               && echo "$manifest" | grep -q '"pillar": "shulni"'; then
               echo "Verified git_sha=${GITHUB_SHA} on attempt ${attempt}"
               matched=true
@@ -290,11 +290,24 @@ jobs:
             done
             test "$code" -eq 200
           done
+          flagship_css_checked=0
           for css_path in dist/website/assets/flagship.*.css; do
             [ -f "$css_path" ] || continue
             css_file="$(basename "$css_path")"
+            code="000"
+            for route_try in 1 2 3 4 5 6; do
+              code=$(curl -sS --retry 5 --retry-delay 2 --retry-all-errors -o /dev/null -w "%{http_code}" "${base}/assets/${css_file}")
+              echo "${base}/assets/${css_file} -> HTTP ${code} (attempt ${route_try})"
+              if [ "$code" -eq 200 ]; then
+                break
+              fi
+              sleep 5
+            done
+            test "$code" -eq 200
             curl -fsSI -H "Cache-Control: no-cache" --retry 5 --retry-delay 2 --retry-all-errors "${base}/assets/${css_file}?t=${GITHUB_SHA}" | grep -iq "immutable"
+            flagship_css_checked=$((flagship_css_checked + 1))
           done
+          test "$flagship_css_checked" -ge 1
           headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/")
           echo "$headers" | grep -iq "script-src 'self';"
           echo "$headers" | grep -iq "img-src 'self'"
