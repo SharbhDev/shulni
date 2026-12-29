@@ -1829,10 +1829,41 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                 Ok(w) => w,
                 Err(e) => return tool_text_result(&e.to_string(), true),
             };
-            match waterline.to_waterline_toml() {
-                Ok(toml) => tool_text_result(&toml, false),
-                Err(e) => tool_text_result(&e.to_string(), true),
-            }
+            let toml = match waterline.to_waterline_toml() {
+                Ok(t) => t,
+                Err(e) => return tool_text_result(&e.to_string(), true),
+            };
+            let frame_count_u8 = match u8::try_from(owned.len()) {
+                Ok(n) => n,
+                Err(_) => return tool_text_result("frame_count exceeds u8 range.", true),
+            };
+            let summary_line = match waterline.summary_line(frame_count_u8, false, true) {
+                Ok(s) => s,
+                Err(e) => return tool_text_result(&e.to_string(), true),
+            };
+            let created_i64 = match i64::try_from(waterline.created_unix_secs) {
+                Ok(n) => n,
+                Err(_) => {
+                    return tool_text_result("created_unix_secs exceeds JSON integer range.", true);
+                }
+            };
+            let signed = waterline.signature_hex.is_some();
+            tool_text_result(
+                &to_json_string(&Json::obj([
+                    ("workspace_id", Json::s(waterline.workspace_id)),
+                    ("repo_head_oid_hex", Json::s(waterline.repo_head_oid_hex)),
+                    (
+                        "crdt_frontier_blake3_hex",
+                        Json::s(waterline.crdt_frontier_blake3_hex),
+                    ),
+                    ("created_unix_secs", Json::Number(created_i64)),
+                    ("frame_count", Json::Number(i64::from(frame_count_u8))),
+                    ("signed", Json::Bool(signed)),
+                    ("summary_line", Json::s(summary_line)),
+                    ("waterline_toml", Json::s(toml)),
+                ])),
+                false,
+            )
         }
         other => tool_text_result(
             &format!("Unknown tool '{}'.", sanitize_error_token(other)),
@@ -2711,7 +2742,7 @@ mod tests {
         frames.reverse();
         let frames_json = to_json_string(&Json::Array(frames.iter().map(Json::s).collect()));
 
-        // Out-of-order decode via execute facade returns exact canonical TOML.
+        // Out-of-order decode via execute facade returns aligned JSON with canonical TOML.
         let dec_req = format!(
             "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"execute\",\"arguments\":{{\"tool\":\"shulni_frontier_decode\",\"arguments\":{{\"frames\":{frames_json}}}}}}}}}\n"
         );
@@ -2725,8 +2756,20 @@ mod tests {
             })
             .and_then(|i| i.get("text"))
             .and_then(Json::as_str)
-            .ok_or_else(|| "missing decoded TOML text".to_owned())?;
-        assert_eq!(dec_text, waterline_toml);
+            .ok_or_else(|| "missing decoded JSON text".to_owned())?;
+        let dec_payload = parse_json(dec_text)?;
+        assert_eq!(
+            dec_payload.get("waterline_toml").and_then(Json::as_str),
+            Some(waterline_toml.as_str())
+        );
+        assert_eq!(dec_payload.get("signed"), Some(&Json::Bool(true)));
+        assert_eq!(dec_payload.get("frame_count"), Some(&Json::Number(3)));
+        assert!(
+            dec_payload
+                .get("summary_line")
+                .and_then(Json::as_str)
+                .is_some_and(|s| s.starts_with("[QR:3/3 SIG:UNVERIFIED AIRGAP] "))
+        );
 
         // Fail closed on tampered frame and oversized TOML.
         let bad_frame = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"shulni_frontier_decode\",\"arguments\":{\"frames\":[\"SRX-FRONTIER-V1:1/1:ZZZ\"]}}}\n";
