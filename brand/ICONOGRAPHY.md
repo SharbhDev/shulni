@@ -17,13 +17,13 @@ In classical Indian iconography (*Akasha Bhairava Kalpa*, *Shulini Kalpa*, Chola
 | **Emerald feathered eagle wings** | Broad emerald-green feathered wings on Shulni and four companions. | Parallel verified compilation and fast `Tier 0` checks. |
 | **Viewer-left silver crescent moon** | Upright glowing silver-white crescent moon anchored on the helmet-crown (`Kirita-Mukuta`). | Converging verification (left `Shulni`, center `Sharbh`, right `Prangri`). |
 | **Hooded neck cobra (`Naga`)** | Dark hooded cobra coiled around the neck and shoulders. | Guarded trust boundaries and fail-closed `SN-INV-01` secret opacity. |
-| **Eight radial arms (`Ashtabhuja`)** | Four muscular arms per side (`8` hands total) holding distinct arsenals including the `Trishula`. | Simultaneous enforcement across types, effects, regions, ABI, and PQC. |
+| **Eight radial arms (`Ashtabhuja`)** | Four muscular arms per side (`8` hands total) that hold distinct arsenals including the `Trishula`. | Simultaneous enforcement across types, effects, regions, ABI, and PQC. |
 | **Short `Mundamala` & crimson centerpiece** | Rising-Up diagonal ascent, luminous fair-emerald skin, short fine-bead-sized `Mundamala` (*narmund*) garland, bicep `Rudraksha` wraps, gold `Kamarbandh` side chains, crimson-and-gold narrow front centerpiece, four uniform emerald companions, shattered sandstone canyon, and `Jvala-Mala` hellfire. | Minimal, zero-bloat runtime discipline (no GC, no hidden heap). |
 
 ## 2. Hard Prohibitions
 
 * Do not add animal mounts, lions, tigers, or chariots to Trika v2 Shulni hero artwork.
-* Do not add side cloth or hip-wrapping panels to the crimson front V-flap.
+* Do not add side cloth or hip-wrap panels to the crimson front V-flap.
 * Do not place text, logos, watermarks, or UI badges inside raster artwork.
 * Do not rotate the crescent moon downward or sideways on the primary mark.
 * Do not copy, trace, or redistribute third-party copyrighted artwork.
@@ -33,7 +33,7 @@ In classical Indian iconography (*Akasha Bhairava Kalpa*, *Shulini Kalpa*, Chola
 | Asset | Format & Ratio | Role & Clear-Space Rule |
 | :--- | :--- | :--- |
 | `./assets/hero.jpg` | JPEG, `16:9` | Official Shulni hero banner. Full container width, dark frame only. |
-| `./assets/foundry-hero.jpg` | JPEG, `16:9` | Hybrid Wave 5 + Cobra 3D foundry render: emerald-obsidian titanium monolith, frosted glass wings, Trishula on top, crescent moon, crystal cobra, and zero base. |
+| `./assets/foundry-hero.jpg` | JPEG, `1344×756` (`16:9`) | Hybrid Wave 5 + Cobra 3D foundry render: emerald-obsidian titanium monolith, frosted glass wings, Trishula on top, crescent moon, crystal cobra, and zero base. |
 | `./assets/lockup-dark.svg` | SVG, `520×128` | Horizontal crest and `SHULNI` wordmark lockup for dark backgrounds. |
 | `./assets/lockup-light.svg` | SVG, `520×128` | Horizontal crest and `SHULNI` wordmark lockup for light backgrounds. |
 | `./assets/face.jpg` | JPEG, `3:4` | Dark-oil close-up face card portrait. Centered portrait card. |
@@ -41,11 +41,11 @@ In classical Indian iconography (*Akasha Bhairava Kalpa*, *Shulini Kalpa*, Chola
 | `./assets/social-banner.jpg` | JPEG, `16:9` | Social and OpenGraph banner (`1200×630` safe crop). |
 | `./assets/social-preview.png` | PNG, `1280×640` | GitHub repository social preview card and default `shulni.dev` `og:image` / `twitter:image` (Hybrid Wave 5 + Cobra foundry render with matching squircle icon). |
 | `./assets/emblem.jpg` | JPEG, `1:1` | Detailed crest artwork (`96–160 px` with `20%` margin). |
-| `./assets/icon.jpg` | JPEG, `1:1` | Hybrid Wave 5 + Cobra app icon and `shulni.dev` navbar mark (`brand/mark.svg` stays the favicon and vector mark). |
+| `./assets/icon.jpg` | JPEG, `512×512` (`1:1`) | Hybrid Wave 5 + Cobra app icon and `shulni.dev` navbar mark (`brand/assets/mark.svg` stays the favicon and vector mark). |
 | `./assets/mark.svg` | SVG, `256×256` | Geometric mark: left emerald wing blades, right-biased Trishula, upright crescent moon. |
 | `./assets/mono.svg` | SVG, `256×256` | Monochrome `currentColor` tray and CLI badge mark (`20%` clear space, no glow `< 24 px`). |
 
-Platform-sized exports live in [brand/social/README.md](./social/README.md). Desktop, ultrawide, and mobile wallpapers live in [brand/wallpapers/README.md](./wallpapers/README.md). Print-flattened Register A vector masters (`mark-dark.svg`, `mark-light.svg`, `sticker-diecut.svg`) live in [brand/print/README.md](./print/README.md). Archived visual explorations stay in `brand/drafts/` (never linked in production pages).
+Platform-sized exports live in [brand/social/README.md](./social/README.md). Desktop, ultrawide, and mobile wallpapers live in [brand/wallpapers/README.md](./wallpapers/README.md). Print-flattened Register A vector masters (`mark-dark.svg`, `mark-light.svg`, `sticker-diecut.svg`) live in [brand/print/README.md](./print/README.md). [Asset Manifest](./manifest.yaml) locks all `11` Foundry assets: social avatar (`512×512`), banners (`1500×500`, `1584×396`, `2560×1440`, `1200×630`), and wallpapers (`2560×1440`, `3440×1440`, `1290×2796`). Archived visual explorations stay in `brand/drafts/` (never linked in production pages).
 
 ## 4. Diagnostic CLI Glyphs and Text Markers
 
