@@ -43,10 +43,15 @@ pub const fn is_invisible_or_bidi(c: char) -> bool {
         c,
         '\u{00AD}'
             | '\u{034F}'
+            | '\u{0600}'..='\u{0605}'
             | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
             | '\u{115F}'..='\u{1160}'
             | '\u{17B4}'..='\u{17B5}'
-            | '\u{180E}'
+            | '\u{180B}'..='\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
@@ -55,6 +60,8 @@ pub const fn is_invisible_or_bidi(c: char) -> bool {
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
             | '\u{E0000}'..='\u{E007F}'
             | '\u{E0100}'..='\u{E01EF}'
     )
@@ -102,6 +109,40 @@ fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
     None
 }
 
+fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while let Some(&c) = chars.peek() {
+        if ('0'..='?').contains(&c) {
+            let _ = chars.next();
+        } else {
+            break;
+        }
+    }
+    while let Some(&c) = chars.peek() {
+        if ('!'..='/').contains(&c) {
+            let _ = chars.next();
+        } else {
+            break;
+        }
+    }
+    if let Some(&c) = chars.peek()
+        && ('@'..='~').contains(&c)
+    {
+        let _ = chars.next();
+    }
+}
+
+fn skip_st_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, allow_bel: bool) {
+    while let Some(next) = chars.next() {
+        if (allow_bel && next == '\x07') || next == '\u{009C}' {
+            break;
+        }
+        if next == '\x1b' && chars.peek().copied() == Some('\\') {
+            let _ = chars.next();
+            break;
+        }
+    }
+}
+
 /// Strips 7-bit ANSI and 8-bit C1 terminal escape sequences, `\r`, non-whitespace controls,
 /// and BiDi/invisible formatting characters while preserving `\n` and `\t`.
 pub fn strip_terminal_escapes(input: &str) -> String {
@@ -112,46 +153,43 @@ pub fn strip_terminal_escapes(input: &str) -> String {
             '\x1b' => match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    for next in chars.by_ref() {
-                        if ('@'..='~').contains(&next) {
-                            break;
-                        }
-                    }
+                    skip_csi_sequence(&mut chars);
                 }
-                Some(']' | 'P' | 'X' | '^' | '_') => {
+                Some(']') => {
                     let _ = chars.next();
-                    while let Some(next) = chars.next() {
-                        if next == '\x07' || next == '\u{009C}' {
-                            break;
-                        }
-                        if next == '\x1b' && chars.peek().copied() == Some('\\') {
+                    skip_st_sequence(&mut chars, true);
+                }
+                Some('P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    skip_st_sequence(&mut chars, false);
+                }
+                Some('(' | ')' | '*' | '+' | '#' | '%') => {
+                    while let Some(&next) = chars.peek() {
+                        if ('!'..='/').contains(&next) {
                             let _ = chars.next();
+                        } else {
                             break;
                         }
                     }
+                    if let Some(&next) = chars.peek()
+                        && ('0'..='~').contains(&next)
+                    {
+                        let _ = chars.next();
+                    }
                 }
-                Some(_) => {
+                Some('0'..='~') => {
                     let _ = chars.next();
                 }
-                None => {}
+                _ => {}
             },
             '\u{009B}' => {
-                for next in chars.by_ref() {
-                    if ('@'..='~').contains(&next) {
-                        break;
-                    }
-                }
+                skip_csi_sequence(&mut chars);
             }
-            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
-                while let Some(next) = chars.next() {
-                    if next == '\x07' || next == '\u{009C}' {
-                        break;
-                    }
-                    if next == '\x1b' && chars.peek().copied() == Some('\\') {
-                        let _ = chars.next();
-                        break;
-                    }
-                }
+            '\u{009D}' => {
+                skip_st_sequence(&mut chars, true);
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009E}' | '\u{009F}' => {
+                skip_st_sequence(&mut chars, false);
             }
             '\r' => {}
             _ if (c.is_control() && !matches!(c, '\n' | '\t')) || is_invisible_or_bidi(c) => {}
@@ -180,20 +218,13 @@ fn match_secret_prefix(rest: &str) -> Option<(&'static str, usize)> {
         .map(|prefix| (prefix, prefix.len()))
 }
 
-/// Strips terminal escapes first (blocking escape/C1/CR/invisible-split secrets), redacts
-/// `K-INV-12` secret spans, and truncates safely at a UTF-8 boundary to `max_bytes`.
-pub fn scrub_terminal_text(raw: &str, max_bytes: usize, append_ellipsis: bool) -> String {
-    let max_scan = max_bytes.saturating_mul(8).max(4_096);
-    let mut scan_end = raw.len().min(max_scan);
-    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
-        scan_end -= 1;
-    }
-    let mut truncated = raw.len() > scan_end;
-    let normalized = strip_terminal_escapes(&raw[..scan_end]);
-    let mut out = String::with_capacity(normalized.len().min(max_bytes));
+fn redact_secrets_impl(input: &str, strip_plain: bool, max_bytes: Option<usize>) -> (String, bool) {
+    let cap = max_bytes.map_or(input.len(), |m| input.len().min(m));
+    let mut out = String::with_capacity(cap);
+    let mut truncated = false;
     let mut cursor = 0usize;
-    while cursor < normalized.len() {
-        let rest = &normalized[cursor..];
+    while cursor < input.len() {
+        let rest = &input[cursor..];
         if let Some((prefix, prefix_len)) = match_secret_prefix(rest) {
             let after_prefix = &rest[prefix_len..];
             let skip = if prefix == "-----BEGIN " {
@@ -219,24 +250,60 @@ pub fn scrub_terminal_text(raw: &str, max_bytes: usize, append_ellipsis: bool) -
                     .unwrap_or(after_prefix.len());
                 prefix_len + end_rel
             };
-            if out.len().saturating_add(TELEMETRY_REDACTED_TAG.len()) > max_bytes {
+            if let Some(limit) = max_bytes
+                && out.len().saturating_add(TELEMETRY_REDACTED_TAG.len()) > limit
+            {
                 truncated = true;
                 break;
             }
             out.push_str(TELEMETRY_REDACTED_TAG);
             cursor += skip;
         } else if let Some(ch) = rest.chars().next() {
-            if out.len().saturating_add(ch.len_utf8()) > max_bytes {
-                truncated = true;
-                break;
+            if strip_plain {
+                let mut next_secret = rest.len();
+                let mut pos = ch.len_utf8();
+                while pos < rest.len() {
+                    if match_secret_prefix(&rest[pos..]).is_some() {
+                        next_secret = pos;
+                        break;
+                    }
+                    let Some(c) = rest[pos..].chars().next() else {
+                        break;
+                    };
+                    pos += c.len_utf8();
+                }
+                out.push_str(&strip_terminal_escapes(&rest[..next_secret]));
+                cursor += next_secret;
+            } else {
+                if let Some(limit) = max_bytes
+                    && out.len().saturating_add(ch.len_utf8()) > limit
+                {
+                    truncated = true;
+                    break;
+                }
+                out.push(ch);
+                cursor += ch.len_utf8();
             }
-            out.push(ch);
-            cursor += ch.len_utf8();
         } else {
             break;
         }
     }
-    if append_ellipsis && truncated {
+    (out, truncated)
+}
+
+/// Strips terminal escapes first (blocking escape/C1/CR/invisible-split secrets), redacts
+/// `K-INV-12` secret spans without clipping CSI/ESC-prefixed secrets, and truncates safely
+/// at a UTF-8 boundary to `max_bytes`.
+pub fn scrub_terminal_text(raw: &str, max_bytes: usize, append_ellipsis: bool) -> String {
+    let max_scan = max_bytes.saturating_mul(8).max(4_096);
+    let mut scan_end = raw.len().min(max_scan);
+    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
+        scan_end -= 1;
+    }
+    let scan_truncated = raw.len() > scan_end;
+    let (pass1, _) = redact_secrets_impl(&raw[..scan_end], true, None);
+    let (mut out, cap_truncated) = redact_secrets_impl(&pass1, false, Some(max_bytes));
+    if append_ellipsis && (scan_truncated || cap_truncated) {
         out.push_str(" ... [truncated]");
     }
     out
@@ -991,5 +1058,51 @@ mod lib_hardening_tests {
                 "expected redaction for {sample:?}"
             );
         }
+    }
+
+    #[test]
+    fn scrub_terminal_text_handles_malformed_csi_nf_bare_esc_cf_and_prefix_clipping() {
+        assert_eq!(
+            strip_terminal_escapes("\x1b(B\x1b#8\x1b%G\x1b\n\x1b ok\x1b\x1b[31m!"),
+            "\n ok!"
+        );
+        assert_eq!(
+            strip_terminal_escapes(
+                "a\u{0600}b\u{06DD}c\u{070F}d\u{0890}e\u{08E2}f\u{180B}g\u{1BCA0}h\u{1D173}i"
+            ),
+            "abcdefghi"
+        );
+        assert_eq!(
+            scrub_terminal_text("\x1b[31\nsk_live_csi_newline", 256, false),
+            "\n[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_terminal_text("\u{009B}31 sk_live_c1_space", 256, false),
+            " [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_terminal_text("SRX-PQC-\x1b(BSK1:nf_secret", 256, false),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_terminal_text("\x1b\nsk_live_bare_esc", 256, false),
+            "\n[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_terminal_text("\u{009B}SRX-PQC-SK1:csi_canary", 256, false),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_terminal_text("\x1b[AKIA1234567890ABCDEF", 256, false),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_terminal_text("\x1bSRX-PQC-SK1:esc_canary", 256, false),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_terminal_text("a\u{009B}SRX-PQC-SK1:tok1 ghp_\x1b[31mtok2", 256, false),
+            "a[REDACTED:K-INV-12] [REDACTED:K-INV-12]"
+        );
     }
 }
