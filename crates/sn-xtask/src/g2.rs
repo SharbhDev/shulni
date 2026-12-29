@@ -171,6 +171,9 @@ const STDLIB_INDEX_MAX_TOKENS: u64 = 2000;
 const CRYPTO_INDEX_MAX_TOKENS: u64 = 260;
 const GUIDE_CARD_MAX_TOKENS: u64 = 400;
 const TURN_PROMPT_MAX_TOKENS: u64 = 4000;
+const MAX_COMPLETION_TOKENS: u64 = 1024;
+const REPAIR_CODE_CHARS: usize = 2400;
+const REPAIR_DIAG_CHARS: usize = 1800;
 const REVISION_TRIGGER_PP: f64 = 10.0;
 const BOOTSTRAP_RESAMPLES: usize = 2000;
 const HTTP_TIMEOUT_SECS: u64 = 180;
@@ -1366,13 +1369,13 @@ fn build_repair_prompt(
     c_opt: Option<bool>,
     c_msg: &str,
 ) -> String {
-    let prev_snippet: String = prev_code.chars().take(1200).collect();
+    let prev_snippet: String = prev_code.chars().take(REPAIR_CODE_CHARS).collect();
     let mut diag = String::new();
     if !v_ok {
         let _ = write!(diag, "Verifier '{}' failed: {v_msg}. ", task.verifier);
     }
     if let Some(false) = c_opt {
-        let truncated: String = c_msg.chars().take(900).collect();
+        let truncated: String = c_msg.chars().take(REPAIR_DIAG_CHARS).collect();
         let _ = write!(diag, "Compiler diagnostics:\n{truncated}\n");
     }
     let fence = repair_fence_lang(arm, &task.verifier);
@@ -1428,7 +1431,7 @@ fn run_single_trial(
         let (reply, p_tok, e_tok) = match backend {
             Backend::Ollama => {
                 let payload = format!(
-                    "{{\"model\":\"{}\",\"system\":\"{}\",\"prompt\":\"{}\",\"stream\":false,\"options\":{{\"seed\":{seed},\"temperature\":{temp:.2},\"num_predict\":512}}}}",
+                    "{{\"model\":\"{}\",\"system\":\"{}\",\"prompt\":\"{}\",\"stream\":false,\"options\":{{\"seed\":{seed},\"temperature\":{temp:.2},\"num_predict\":{MAX_COMPLETION_TOKENS}}}}}",
                     crate::json_escape(model),
                     crate::json_escape(&sys),
                     crate::json_escape(&user),
@@ -1450,7 +1453,7 @@ fn run_single_trial(
                     String::new()
                 };
                 let payload = format!(
-                    "{{\"model\":\"{}\",\"messages\":[{{\"role\":\"system\",\"content\":\"{}\"}},{{\"role\":\"user\",\"content\":\"{}\"}}],\"seed\":{seed},\"temperature\":{temp:.2},\"max_tokens\":512{grammar_field}}}",
+                    "{{\"model\":\"{}\",\"messages\":[{{\"role\":\"system\",\"content\":\"{}\"}},{{\"role\":\"user\",\"content\":\"{}\"}}],\"seed\":{seed},\"temperature\":{temp:.2},\"max_tokens\":{MAX_COMPLETION_TOKENS}{grammar_field}}}",
                     crate::json_escape(model),
                     crate::json_escape(&sys),
                     crate::json_escape(&user),
@@ -2781,7 +2784,7 @@ mod tests {
             repair_fence_lang(Arm::ShulniWithGuidePull, "unit_roundtrip"),
             "sn"
         );
-        let long_code = "a".repeat(1500);
+        let long_code = "a".repeat(REPAIR_CODE_CHARS + 100);
         let c_task = TaskSpec {
             id: "T-01".to_owned(),
             category: "data_layout".to_owned(),
@@ -2802,8 +2805,8 @@ mod tests {
         assert!(rp.contains("```c\n"));
         assert!(rp.contains("missing sizeof"));
         assert!(rp.contains("boom"));
-        assert!(rp.contains(&"a".repeat(1200)));
-        assert!(!rp.contains(&"a".repeat(1201)));
+        assert!(rp.contains(&"a".repeat(REPAIR_CODE_CHARS)));
+        assert!(!rp.contains(&"a".repeat(REPAIR_CODE_CHARS + 1)));
         Ok(())
     }
 

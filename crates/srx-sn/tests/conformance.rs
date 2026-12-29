@@ -9588,7 +9588,7 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
     assert!(crypto_card.contains("! {PqcSign}"));
     assert!(crypto_card.contains("! {Entropy}"));
     assert!(crypto_card.contains("@trusted_extern @no_trap"));
-    assert!(crypto_card.contains("sig_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>"));
+    assert!(crypto_card.contains("pqc_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>"));
     let base_card = srx_sn::guide::render_guide_card("base")?;
     assert!(base_card.contains("requires idx < 4 else 0"));
     assert!(base_card.contains("LeaseError::StaleGeneration"));
@@ -9598,6 +9598,7 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
     assert!(slice_card.contains("use sn_base::slice::ArenaSlice"));
     assert!(slice_card.contains("use sn_base::slice::SliceError"));
     assert!(slice_card.contains("arena_read_byte(a, s, i)"));
+    assert!(slice_card.contains("Never call ArenaSlice::new"));
     assert!(!slice_card.contains("trap_add_u64"));
     assert!(!slice_card.contains("SRX_ABI_VERSION"));
     assert!(crypto_card.contains("@allow_secret"));
@@ -9612,6 +9613,21 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "sig_verify_hint",
         "pub fn f() -> Bool ! {PqcSign} { sig_verify(0, 0) }\n",
         "@allow_secret extern fn sig_verify",
+    );
+    check_hint(
+        "pqc_verify_hint",
+        "pub fn f() -> Bool ! {PqcSign} { pqc_verify(0, 0) }\n",
+        "@allow_secret extern fn pqc_verify",
+    );
+    check_hint(
+        "bool_as_call_hint",
+        "pub fn f() -> Bool ! {} { Bool() }\n",
+        "type, not a function",
+    );
+    check_pkg_hint(
+        "crypto_verb_import_hint",
+        "use sn_base::crypto::kem_encap\npub fn ok() -> U32 ! {} { 0 }\n",
+        "crypto-index verb",
     );
     check_hint(
         "rand_u64_hint",

@@ -213,7 +213,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         home_html.contains("id=\"live-receipts\""),
         "index.html missing live G0/G2/G5 receipts"
     );
-    assert!(home_html.contains("64.44%"));
+    assert!(home_html.contains("68.89%"));
     assert!(home_html.contains("36,904 / 262,144 B"));
     assert!(home_html.contains("55.478 ms"));
     for needle in [

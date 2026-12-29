@@ -1940,6 +1940,21 @@ fn lookup_export<'a>(
             )
         } else if let Some(hint) = crate::guide::suggest_rust_only_stdlib_hint(item_name) {
             format!("Module '{target_mod}' has no item '{item_name}'. {hint}")
+        } else if let Some(hint) = crate::guide::suggest_unknown_fn_hint(item_name)
+            && matches!(
+                item_name.as_str(),
+                "keygen"
+                    | "kem_encap"
+                    | "kem_decap"
+                    | "sign"
+                    | "verify"
+                    | "seal"
+                    | "open"
+                    | "wrap"
+                    | "unwrap"
+            )
+        {
+            format!("Module '{target_mod}' has no item '{item_name}'. {hint}")
         } else if let Some(path) = crate::guide::suggest_stdlib_import(item_name) {
             format!(
                 "Module '{target_mod}' has no item '{item_name}'. Hint: import it from '{path}'."

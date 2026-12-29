@@ -863,7 +863,7 @@ crate: sn-base
 summary: \"Bounded bump-arena slices (FrameArena256, ArenaSlice 16 B, SliceError).\"
 apis: [\"arena_new(U32)->FrameArena256\", \"arena_alloc_zeroed(&mut FrameArena256, U32)->Result<ArenaSlice,SliceError>\", \"arena_validate_slice(&FrameArena256, ArenaSlice)->Result<U32,SliceError>\", \"arena_write_byte(&mut FrameArena256, ArenaSlice, U32, U8)->Result<U32,SliceError>\", \"arena_read_byte(&FrameArena256, ArenaSlice, U32)->Result<U8,SliceError>\", \"arena_remaining(&FrameArena256)->U32\", \"arena_reset(&mut FrameArena256)->Unit\"]
 variants: \"SliceError(OutOfMemory|WrongArena|OutOfBounds|SizeOverflow)\"
-invariants: \"Bounds-checked; allocate via arena_alloc_zeroed. Import each named item on its own line. Call free functions, never methods.\"
+invariants: \"Bounds-checked; allocate via arena_alloc_zeroed. Import each named item on its own line. Call free functions, never methods. Never call ArenaSlice::new.\"
 example: |
   use sn_base::slice::FrameArena256
   use sn_base::slice::ArenaSlice
@@ -926,7 +926,7 @@ example: |
   @allow_secret
   extern fn kem_op(h: Secret<Bytes>) -> U64 ! {PqcKem}
   @allow_secret
-  extern fn sig_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>) -> Bool ! {PqcSign}
+  extern fn pqc_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>) -> Bool ! {PqcSign}
   @trusted_extern @no_trap
   extern fn rand_u64() -> U64 ! {Entropy}
   pub fn eq(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool ! {} { ct_eq(a, b) }
@@ -1350,6 +1350,12 @@ pub fn suggest_unknown_ident_hint(name: &str) -> Option<String> {
             if name.starts_with("PqcEnvelopeHeader::") {
                 return Some(
                     "Hint: 'PqcEnvelopeHeader' is a struct with no associated constants; import 'sn_base::crypto::PQC_ENVELOPE_HEADER_BYTES' or 'envelope_header_validate'."
+                        .to_owned(),
+                );
+            }
+            if name == "ArenaSlice::new" || name.starts_with("ArenaSlice::") {
+                return Some(
+                    "Hint: 'ArenaSlice' has no constructor; add 'use sn_base::slice::arena_alloc_zeroed' and call 'arena_alloc_zeroed(&mut arena, len)'."
                         .to_owned(),
                 );
             }
@@ -1904,10 +1910,17 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
             "Hint: Shulni has no 'Secret::new'; accept 'Secret<Bytes>' as a parameter or return it from an '@allow_secret extern fn'."
                 .to_owned(),
         ),
-        "sig_verify" => Some(
-            "Hint: 'sig_verify' is not a builtin; declare '@allow_secret extern fn sig_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>) -> Bool ! {PqcSign}' at top level."
+        "sig_verify" | "pqc_verify" => Some(format!(
+            "Hint: '{callee}' is not a builtin; declare '@allow_secret extern fn {callee}(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>) -> Bool ! {{PqcSign}}' at top level."
+        )),
+        "Bool" => Some(
+            "Hint: 'Bool' is a type, not a function; return 'true' or 'false', or compare values with '=='."
                 .to_owned(),
         ),
+        "keygen" | "kem_encap" | "kem_decap" | "sign" | "verify" | "seal" | "open" | "wrap"
+        | "unwrap" => Some(format!(
+            "Hint: '{callee}' is a crypto-index verb, not an 'sn_base::crypto' export; declare an '@allow_secret extern fn' wrapper with the matching '! {{PqcKem}}' or '! {{PqcSign}}' effect."
+        )),
         "rand_u64" => Some(
             "Hint: 'rand_u64' is not a builtin; declare '@trusted_extern @no_trap extern fn rand_u64() -> U64 ! {Entropy}' at top level."
                 .to_owned(),
@@ -2143,6 +2156,18 @@ mod tests {
 
         let bytes_hint = suggest_unknown_fn_hint("Bytes::from").unwrap_or_default();
         assert!(bytes_hint.contains("[U8; N]"));
+
+        let pqc_hint = suggest_unknown_fn_hint("pqc_verify").unwrap_or_default();
+        assert!(pqc_hint.contains("@allow_secret extern fn pqc_verify"));
+
+        let bool_hint = suggest_unknown_fn_hint("Bool").unwrap_or_default();
+        assert!(bool_hint.contains("type, not a function"));
+
+        let kem_hint = suggest_unknown_fn_hint("kem_encap").unwrap_or_default();
+        assert!(kem_hint.contains("crypto-index verb"));
+
+        let slice_hint = suggest_unknown_ident_hint("ArenaSlice::new").unwrap_or_default();
+        assert!(slice_hint.contains("arena_alloc_zeroed"));
 
         let ret_hint = suggest_unknown_fn_hint("returnErr").unwrap_or_default();
         assert!(ret_hint.contains("space after 'return'"));

@@ -535,9 +535,33 @@ Run 23 measured the guide-card follow-ups on base commit `6725f41` plus the rema
 * **Run 23 exact diagnostic counts (`14B` `default`):** `19` `[IR_UNKNOWN_IDENT]`, `15` `[SN_INV_01]`, `4` `[IR_CALL_ARITY]`, `2` `[SYN_EXPECTED]`, `2` `[IR_BAD_METHOD]`, `1` `[SYN_EXPR]`, `1` `[IR_BAD_TRY]`, `1` `[MOD_UNRESOLVED]`, `1` `[MOD_NOT_FOUND]`, `1` `[IR_UNKNOWN_FN]`.
 * **`14B` `edit-xyz`:** `shulni_with_guide_pull` fell `70.00%` to **`66.67%`**. `E-10` fell `1/3` to `0/3`. Seed `42` still invents `ArenaSlice::new`. Seeds `43` and `44` still truncate. `shulni_minimal` held **`40.00%`**.
 
-## 30. Remaining Follow-Up Actions
+## 30. Run 24: `T-24`, `E-10`, and Repair-Budget Follow-Ups
 
-* Repair `14B` `T-24` so models mark `pqc_verify` or `sig_verify` with `@allow_secret` and return a non-secret `Bool`.
-* Restore `14B` `edit-xyz` `E-10` from `0/3` toward `3/3`. Seed `42` still calls `ArenaSlice::new`. Seeds `43` and `44` still truncate.
+Run 24 measured the `T-24` and `E-10` follow-ups on base commit `0cc2b7a`.
+The run used `llama-server 1.2.0` (`build 13368`) with `--grammar-sn` and `max_repair_turns = 1`.
+The harness raised the completion budget from `512` to `1024` tokens.
+Repair prompts now keep `2400` code characters and `1800` diagnostic characters.
+
+* Local Ollama has `qwen2.5-coder:14b` only. The `7B` model is absent, so this run leaves `7B` unmeasured.
+* **Exact `14B` BPE budgets (`12/12` pass):** `stdlib-index = 1,314 / 2,000`, `crypto-index-slice = 174 / 260`, `guide:base = 351 / 400`, `guide:slice = 372 / 400`, `guide:crypto = 394 / 400`, `guide:reactor = 384 / 400`, `blood-guide-card = 208 / 400`. All runs had `over_budget_turns = 0`.
+
+| Model / Suite / Arm (`srx-sn`, `--grammar-sn`) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `default` `shulni_with_guide_pull` | `90` | `83.33%` / `83.33%` | `47.44%` / **`74.36%`** | `46.67%` `[32.22%, 62.22%]` | **`68.89%`** `[54.44%, 82.22%]` | **`60.00%` / `80.00%`** | `2,739` | `1,478.5 s` |
+| `14B` `edit-xyz` `shulni_with_guide_pull` | `30` | `100.00%` / `100.00%` | `73.33%` / `73.33%` | `73.33%` `[46.67%, 96.67%]` | **`73.33%`** `[46.67%, 96.67%]` | **`100.00%` / `100.00%`** | `2,946` | `402.7 s` |
+| `14B` `edit-xyz` `shulni_minimal` | `30` | `100.00%` / `100.00%` | `30.00%` / `40.00%` | `30.00%` `[6.67%, 56.67%]` | **`40.00%`** `[20.00%, 63.33%]` | `33.33%` / `50.00%` | `2,506` | `359.7 s` |
+| `7B` `default` `shulni_with_guide_pull` | `0` | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured | n/a | n/a |
+
+* **`14B` `default`:** Combined `pass@repair` rose `64.44%` to **`68.89%`** (`62 / 90`, **`+4.45 pp`** vs Run 23). Combined `pass@1` held `46.67%`. `compiler_pass_repair` rose `71.79%` to **`74.36%`**. `pqc_opacity` `pass@repair` rose `60.00%` to **`80.00%`**.
+* `T-24` stayed `0/3` at `pass@1` and rose `0/3` to `3/3` at `pass@repair`.
+* `T-23` stayed `0/3` because the model still omitted `@allow_secret` on `kem_encap`.
+* **Run 24 exact diagnostic counts (`14B` `default`):** `21` `[IR_UNKNOWN_IDENT]`, `6` `[SN_INV_01]`, `4` `[IR_CALL_ARITY]`, `2` `[SYN_EXPR]`, `2` `[IR_UNKNOWN_FN]`, `2` `[IR_BAD_METHOD]`, `1` `[SYN_EXPECTED]`, `1` `[MOD_UNRESOLVED]`, `1` `[MOD_NOT_FOUND]`, `1` `[IR_BAD_TRY]`.
+* **`14B` `edit-xyz`:** `shulni_with_guide_pull` rose `66.67%` to **`73.33%`**. `E-10` rose `0/3` to `2/3`. Seeds `43` and `44` passed at Turn 1. Seed `42` still calls `sha256_digest`. `shulni_minimal` held **`40.00%`**.
+
+## 31. Remaining Follow-Up Actions
+
+* Repair `14B` `T-24` `pass@1` so models mark `pqc_verify` with `@allow_secret` on Turn 1.
+* Repair `14B` `T-23` so models mark `kem_encap` with `@allow_secret`.
+* Restore `14B` `edit-xyz` `E-10` from `2/3` toward `3/3`. Seed `42` still calls `sha256_digest`.
 * Remeasure `7B` after `qwen2.5-coder:7b` is present in local Ollama tags.
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
