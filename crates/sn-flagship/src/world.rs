@@ -4,7 +4,8 @@ use crate::core::sim::{
     BomberMutator, BowlMutator, BreakerMutator, CrossMutator, CycleMutator, DriftMutator,
     GolfMutator, HockeyMutator, HopMutator, InvadeMutator, LanderMutator, Match3Mutator,
     MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RollMutator,
-    RunnerMutator, StackMutator, StarMutator, TankMutator, TowerMutator, ViperMutator, WorldPack,
+    RunnerMutator, StackMutator, StarMutator, TankMutator, TowerMutator, ViperMutator,
+    VortexMutator, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -108,6 +109,10 @@ impl WorldPack for ShulniWorld {
         "FORGE VIPER"
     }
 
+    fn vortex_title(self) -> &'static str {
+        "FORGE VORTEX"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -202,6 +207,10 @@ impl WorldPack for ShulniWorld {
 
     fn viper_mutator(self) -> ViperMutator {
         ViperMutator::SlagPierce
+    }
+
+    fn vortex_mutator(self) -> VortexMutator {
+        VortexMutator::SlagBeam
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -368,6 +377,10 @@ impl WorldPack for ShulniWorld {
 
     fn viper_caption_start(self) -> &'static str {
         "Mouse or WASD/Arrows move turret, Space/click fires, B activates Slag Pierce."
+    }
+
+    fn vortex_caption_start(self) -> &'static str {
+        "A/D or mouse orbits rim, Space/click fires, B triggers Slag Beam."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

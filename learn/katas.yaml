@@ -48,3 +48,5 @@ kata: 23-fuel-burn-saturating|developer|beginner|rustc_test|main.rs|burns_fuel_s
 hint: 23-fuel-burn-saturating|Return (fuel, false) if any input is 0, else (fuel.saturating_sub(rate.saturating_mul(ticks)), true).
 kata: 24-crystal-node-decay|developer|beginner|rustc_test|main.rs|decays_crystal_hp_and_flags_destruction_once|Decay Fungal Crystal Node|Subtract dmg with saturating_sub and return (rem, hp > 0 && rem == 0).
 hint: 24-crystal-node-decay|Compute let rem = hp.saturating_sub(dmg); then return (rem, hp > 0 && rem == 0).
+kata: 25-tanker-lane-split|developer|beginner|rustc_test|main.rs|splits_tanker_into_adjacent_wrapped_lanes|Split Tanker Into Adjacent Lanes|Return None if lanes < 3 or lane >= lanes, else return wrapped left and right neighbor lanes.
+hint: 25-tanker-lane-split|Return Some(((lane + lanes - 1) % lanes, (lane + 1) % lanes)) after checking lanes >= 3 && lane < lanes.

@@ -22,7 +22,7 @@ pub fn emit_boot_js() -> String {
 const D=document,$=id=>D.getElementById(id),sc=D.currentScript||D.querySelector('script[data-game-id][data-wasm]');
 if(!sc)return;
 const gid=+(sc.dataset.gameId||1),wasmUrl=sc.dataset.wasm||"",wasmSri=sc.dataset.wasmSri||"";
-const gUp=(gid>=6&&gid<=11)||(gid>=13&&gid<=15)||gid===17||gid>=20,gDn=(gid>=5&&gid<=13)||gid===15||gid===17||gid>=20,gSw=gid===4||(gid>=6&&gid!==13),gSpH=gid===5||gid===6||gid===7||gid===19||gid===21||gid===23||gid===24,gPtrM=(gid>=7&&gid<=11)||gid===17||gid===22||gid===24,gPtrD=gid>=8;
+const gUp=(gid>=6&&gid<=11)||(gid>=13&&gid<=15)||gid===17||gid>=20,gDn=(gid>=5&&gid<=13)||gid===15||gid===17||gid>=20,gSw=gid===4||(gid>=6&&gid!==13),gSpH=gid===5||gid===6||gid===7||gid===19||gid===21||gid===23||gid===24||gid===25,gPtrM=(gid>=7&&gid<=11)||gid===17||gid===22||gid===24||gid===25,gPtrD=gid>=8;
 const cv=$("fs-canvas"),root=$("fs-root");
 if(!cv||!root)return;
 cv.tabIndex=0;
@@ -277,7 +277,7 @@ function stepFrame(ts){{
   const ip=ex.flagship_input_ptr()>>>0;
   if(!ip||ip+64>mem.buffer.byteLength)return;
   const dv=new DataView(mem.buffer,ip,64);
-  const aOut=act|stageReq|(gid===3||gid===5||gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===13||gid===15||gid===17||gid===19||gid===20||gid===21||gid===22||gid===23||gid===24?keysHeld:gid===12?(keysHeld&{IN_ROLL}):0);
+  const aOut=act|stageReq|(gid===3||gid===5||gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===13||gid===15||gid===17||gid===19||gid===20||gid===21||gid===22||gid===23||gid===24||gid===25?keysHeld:gid===12?(keysHeld&{IN_ROLL}):0);
   dv.setUint32(0,aOut,true);dv.setUint32(4,opt,true);
   dv.setFloat32(8,lastPtr[0],true);dv.setFloat32(12,lastPtr[1],true);
   dv.setUint8(16,cellSwap[0]);dv.setUint8(17,cellSwap[1]);dv.setUint8(18,cellSwap[2]);dv.setUint8(19,cellSwap[3]);
@@ -412,7 +412,7 @@ mod tests {
         assert!(js.contains("if(!need(384))return;"));
         assert!(js.contains("if(ex.flagship_init(gid,day,fullW,fullH,opt)!==0)"));
         assert!(js.contains(
-            "gid===13||gid===15||gid===17||gid===19||gid===20||gid===21||gid===22||gid===23||gid===24?keysHeld:gid===12?"
+            "gid===13||gid===15||gid===17||gid===19||gid===20||gid===21||gid===22||gid===23||gid===24||gid===25?keysHeld:gid===12?"
         ));
     }
 }
