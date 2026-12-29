@@ -1,6 +1,7 @@
 //! Pure-Rust convenience wrapper for offline ISO C11/C23 `stage0_min.c` bootstrap builds (`ADR-0009`, `ADR-0011`).
 
 use crate::cc_driver::{CStd, CcDriver, CcToolchain, CompileOpts};
+use crate::compiler_seed::SeedScale;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,6 +25,7 @@ pub enum CompilerAction {
         entry: Option<PathBuf>,
     },
     EmitSeed {
+        scale: SeedScale,
         out: PathBuf,
     },
     Ddc {
@@ -60,7 +62,7 @@ pub fn print_usage() {
     println!(
         "  Compile bootstrap/stage0/stage0_min.c with ISO C11/C23 and emit stage2a.c (ADR-0009 Phase 2, ADR-0011)."
     );
-    println!("       cargo xtask compiler emit-seed [--out <path>]");
+    println!("       cargo xtask compiler emit-seed [--scale <core|host>] [--out <path>]");
     println!(
         "  Assemble a single-file ISO C11/C23 stage0_min.c seed from DCE-pruned wave4/selfhost (ADR-0009)."
     );
@@ -294,11 +296,32 @@ fn parse_ddc_args(args: &[String]) -> Result<CompilerAction, String> {
     })
 }
 
+fn parse_seed_scale_flag(raw: &str) -> Result<SeedScale, String> {
+    let val = validate_token("--scale", raw)?;
+    match val.as_str() {
+        "core" => Ok(SeedScale::Core),
+        "host" => Ok(SeedScale::Host),
+        other => Err(format!(
+            "Invalid --scale '{}' for `compiler emit-seed` (expected 'core' or 'host').",
+            sanitize_arg_for_err(other)
+        )),
+    }
+}
+
 fn parse_emit_seed_args(args: &[String]) -> Result<CompilerAction, String> {
+    let mut scale: Option<SeedScale> = None;
     let mut out: Option<PathBuf> = None;
     let mut i = 1usize;
     while i < args.len() {
         let arg = args[i].as_str();
+        if let Some(val) = arg.strip_prefix("--scale=") {
+            if scale.is_some() {
+                return Err("Duplicate --scale flag for `compiler emit-seed`.".to_owned());
+            }
+            scale = Some(parse_seed_scale_flag(val)?);
+            i += 1;
+            continue;
+        }
         if let Some(val) = arg.strip_prefix("--out=") {
             if out.is_some() {
                 return Err("Duplicate --out flag for `compiler emit-seed`.".to_owned());
@@ -308,6 +331,16 @@ fn parse_emit_seed_args(args: &[String]) -> Result<CompilerAction, String> {
             continue;
         }
         match arg {
+            "--scale" => {
+                if scale.is_some() {
+                    return Err("Duplicate --scale flag for `compiler emit-seed`.".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --scale.".to_owned());
+                };
+                scale = Some(parse_seed_scale_flag(val)?);
+                i += 2;
+            }
             "--out" => {
                 if out.is_some() {
                     return Err("Duplicate --out flag for `compiler emit-seed`.".to_owned());
@@ -333,6 +366,7 @@ fn parse_emit_seed_args(args: &[String]) -> Result<CompilerAction, String> {
         }
     }
     Ok(CompilerAction::EmitSeed {
+        scale: scale.unwrap_or(SeedScale::Core),
         out: out.unwrap_or_else(|| PathBuf::from("target/stage0/stage0_min.c")),
     })
 }
@@ -611,10 +645,15 @@ pub(crate) fn compile_standalone_with_tc(
     tc: &CcToolchain,
     source: &Path,
     output: &Path,
+    opt: &str,
     label: &str,
 ) -> Result<(), String> {
     reject_symlink_output_target(output)?;
-    let mut cmd = tc.build_command(&[], &[source], output, &CompileOpts::default())?;
+    let opts = CompileOpts {
+        opt,
+        ..CompileOpts::default()
+    };
+    let mut cmd = tc.build_command(&[], &[source], output, &opts)?;
     run_checked_cmd(&mut cmd, label)
 }
 
@@ -942,17 +981,18 @@ fn run_ddc(
 
     let stage2_core_math_c_sha256 =
         crate::compiler_ddc::run_stage2_core_ddc(repo_root, &srx_sn, &tc_a, &tc_b, &out_abs)?;
-    let single_seed = crate::compiler_seed::verify_single_file_seed_ddc(
-        repo_root,
-        &srx_sn,
-        &tc_a,
-        &tc_b,
-        &out_abs,
-        &stage2_core_math_c_sha256,
-    )?;
+    let (single_seed, stage0_host_lpce_c_sha256) =
+        crate::compiler_seed::verify_single_file_seed_ddc(
+            repo_root,
+            &srx_sn,
+            &tc_a,
+            &tc_b,
+            &out_abs,
+            &stage2_core_math_c_sha256,
+        )?;
 
     let receipt_text = format!(
-        "ddc_schema_version=1\nc_std={}\ncc_a={}\ncc_b={}\ndistinct_compilers={}\nstage0_pruned_loc={}\nstage0_pruned_c_sha256={}\nstage2b_c_sha256={}\nstage2b_h_sha256={}\nstage2_core_math_c_sha256={}\nstage0_min_seed_loc={}\nstage0_min_seed_sha256={}\nstatus=PASS\n",
+        "ddc_schema_version=1\nc_std={}\ncc_a={}\ncc_b={}\ndistinct_compilers={}\nstage0_pruned_loc={}\nstage0_pruned_c_sha256={}\nstage2b_c_sha256={}\nstage2b_h_sha256={}\nstage2_core_math_c_sha256={}\nstage0_min_seed_loc={}\nstage0_min_seed_sha256={}\nstage0_host_lpce_c_sha256={}\nstatus=PASS\n",
         c_std.as_str(),
         tc_a.bin,
         tc_b.bin,
@@ -964,6 +1004,7 @@ fn run_ddc(
         stage2_core_math_c_sha256,
         single_seed.loc,
         single_seed.sha256,
+        stage0_host_lpce_c_sha256,
     );
     if let Some(ref rpath) = receipt_abs {
         if let Some(parent) = rpath.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -1004,7 +1045,9 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
             out_dir,
             budget_bytes,
         } => crate::studio_wasm::run_studio_wasm(repo_root, &out_dir, budget_bytes),
-        CompilerAction::EmitSeed { out } => crate::compiler_seed::run_emit_seed(repo_root, &out),
+        CompilerAction::EmitSeed { scale, out } => {
+            crate::compiler_seed::run_emit_seed(repo_root, &out, scale)
+        }
         CompilerAction::Build {
             cc,
             c_std,
@@ -1530,18 +1573,27 @@ mod tests {
         assert_eq!(
             parse_args(&strs(&["emit-seed"])),
             Ok(CompilerAction::EmitSeed {
+                scale: super::SeedScale::Core,
                 out: PathBuf::from("target/stage0/stage0_min.c"),
             })
         );
         assert_eq!(
-            parse_args(&strs(&["emit-seed", "--out", "target/s0.c"])),
+            parse_args(&strs(&[
+                "emit-seed",
+                "--scale",
+                "host",
+                "--out",
+                "target/s0.c"
+            ])),
             Ok(CompilerAction::EmitSeed {
+                scale: super::SeedScale::Host,
                 out: PathBuf::from("target/s0.c"),
             })
         );
         assert_eq!(
-            parse_args(&strs(&["emit-seed", "--out=target/s1.c"])),
+            parse_args(&strs(&["emit-seed", "--scale=core", "--out=target/s1.c"])),
             Ok(CompilerAction::EmitSeed {
+                scale: super::SeedScale::Core,
                 out: PathBuf::from("target/s1.c"),
             })
         );
@@ -1551,6 +1603,9 @@ mod tests {
         );
         assert!(parse_args(&strs(&["emit-seed", "--out"])).is_err());
         assert!(parse_args(&strs(&["emit-seed", "--out", "a", "--out=b"])).is_err());
+        assert!(parse_args(&strs(&["emit-seed", "--scale"])).is_err());
+        assert!(parse_args(&strs(&["emit-seed", "--scale", "core", "--scale=host"])).is_err());
+        assert!(parse_args(&strs(&["emit-seed", "--scale", "tiny"])).is_err());
         assert!(parse_args(&strs(&["emit-seed", "--unknown"])).is_err());
         assert!(parse_args(&strs(&["emit-seed", "--help", "extra"])).is_err());
     }
