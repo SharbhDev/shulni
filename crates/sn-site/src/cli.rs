@@ -274,6 +274,13 @@ fn redact_secrets_impl(input: &str, strip_plain: bool) -> String {
                 } else {
                     rest.len()
                 }
+            } else if prefix == "Bearer "
+                && matches!(
+                    match_secret_prefix(after_prefix, true),
+                    Some(("Bearer " | "-----BEGIN ", _))
+                )
+            {
+                prefix_len
             } else {
                 let end_rel = after_prefix
                     .find(|c: char| {
@@ -1105,6 +1112,19 @@ mod tests {
             scrub_terminal_text("hdr=Bearer tok_eq"),
             "hdr=[REDACTED:K-INV-12]"
         );
+        for (sample, leak) in [
+            ("Authorization: Bearer Bearer real_secret", "real_secret"),
+            (
+                "Authorization: Bearer -----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----",
+                "MIIE",
+            ),
+        ] {
+            let out = scrub_terminal_text(sample);
+            assert!(
+                !out.contains(leak) && out.contains("[REDACTED:K-INV-12]"),
+                "leaked {leak:?} in {out:?}"
+            );
+        }
     }
 
     #[test]
