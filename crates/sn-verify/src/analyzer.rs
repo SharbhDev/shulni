@@ -749,24 +749,7 @@ impl<'a> Analyzer<'a> {
     }
 
     fn resolve_ty(&self, expr: &Expr) -> Option<IrTy> {
-        let path = expr_to_path(expr)?;
-        if let Some(ty) = self.var_tys.get(&path) {
-            return Some(ty.clone());
-        }
-        // Fallback: resolve dotted field chains through struct definitions.
-        let mut parts = path.split('.');
-        let root = parts.next()?;
-        let mut cur = self.var_tys.get(root)?.clone();
-        for field in parts {
-            cur = unwrap_ref_ty(&cur).clone();
-            let IrTy::Named(sname) = cur else {
-                return None;
-            };
-            let st = self.module.structs.iter().find(|s| s.name == sname)?;
-            let sf = st.fields.iter().find(|f| f.name == field)?;
-            cur = sf.ty.clone();
-        }
-        Some(cur)
+        resolve_ty_in(self.module, &self.var_tys, expr)
     }
 
     fn resolve_path_ty(&self, root: &str, fields: &[String]) -> Option<IrTy> {
@@ -1045,17 +1028,18 @@ impl<'a> Analyzer<'a> {
             let ret_ty_iv = Interval::from_ir_ty(&self.func.ret_ty);
             if let Some(iv) = ret_ty_iv {
                 r_env.set_ty_bound("result", iv);
-            } else {
-                self.restore_ty_bounds(&mut r_env, "result", &self.func.ret_ty, 0);
-            }
-            if let Some((iv, form)) = ret_eval {
-                match convert_to_ty(iv, &self.func.ret_ty) {
-                    Some((conv_iv, true)) => r_env.set_var("result", conv_iv, form),
-                    Some((conv_iv, false)) => r_env.set_var("result", conv_iv, None),
-                    None => r_env.set_var("result", iv, form),
+                if let Some((ret_iv, form)) = ret_eval {
+                    match convert_to_ty(ret_iv, &self.func.ret_ty) {
+                        Some((conv_iv, true)) => r_env.set_var("result", conv_iv, form),
+                        Some((conv_iv, false)) => r_env.set_var("result", conv_iv, None),
+                        None => r_env.set_var("result", ret_iv, form),
+                    }
+                } else {
+                    r_env.set_var("result", iv, None);
                 }
             } else {
-                r_env.set_var("result", ret_ty_iv.unwrap_or_else(Interval::top), None);
+                r_env.set_var("result", Interval::top(), None);
+                self.restore_ty_bounds(&mut r_env, "result", &self.func.ret_ty, 0);
             }
             Some((saved_tys, was_active))
         } else {
@@ -1332,13 +1316,20 @@ impl<'a> Analyzer<'a> {
                         }
                         env.set_var(&path, next, None);
                     } else {
-                        match self
-                            .resolve_path_ty(name, fields)
-                            .and_then(|t| convert_to_ty(rhs_iv, &t))
-                        {
+                        let target_ty = self.resolve_path_ty(name, fields);
+                        match target_ty.as_ref().and_then(|t| convert_to_ty(rhs_iv, t)) {
                             Some((conv_iv, true)) => env.set_var(&path, conv_iv, rhs_form),
                             Some((conv_iv, false)) => env.set_var(&path, conv_iv, None),
-                            None => env.set_var(&path, rhs_iv, rhs_form),
+                            None => {
+                                if let Some(ref t) = target_ty
+                                    && Interval::from_ir_ty(unwrap_ref_ty(t)).is_none()
+                                {
+                                    env.set_var(&path, Interval::top(), None);
+                                    self.restore_ty_bounds(&mut env, &path, t, 0);
+                                } else {
+                                    env.set_var(&path, rhs_iv, rhs_form);
+                                }
+                            }
                         }
                     }
                     if let Some(targets) = self.mut_ref_env.aliases.get(name).cloned() {
@@ -1941,11 +1932,20 @@ impl<'a> Analyzer<'a> {
     }
 
     fn infer_expr_ty(&self, expr: &Expr) -> Option<IrTy> {
+        self.infer_expr_ty_in(&self.var_tys, &self.active_locals, expr)
+    }
+
+    fn infer_expr_ty_in(
+        &self,
+        var_tys: &BTreeMap<String, IrTy>,
+        active_locals: &BTreeSet<String>,
+        expr: &Expr,
+    ) -> Option<IrTy> {
         match expr {
             Expr::Int(_, _) => Some(IrTy::U64),
             Expr::Bool(_, _) => Some(IrTy::Bool),
-            Expr::Ident(n, _) => self.resolve_ty(expr).or_else(|| {
-                (!self.active_locals.contains(n))
+            Expr::Ident(n, _) => resolve_ty_in(self.module, var_tys, expr).or_else(|| {
+                (!active_locals.contains(n))
                     .then(|| {
                         self.module
                             .consts
@@ -1955,22 +1955,22 @@ impl<'a> Analyzer<'a> {
                     })
                     .flatten()
             }),
-            Expr::Field { target, name, .. } => self.resolve_ty(expr).or_else(|| {
-                let tgt = self
-                    .resolve_ty(target)
-                    .or_else(|| self.infer_expr_ty(target))?;
-                let IrTy::Named(sname) = unwrap_ref_ty(&tgt) else {
-                    return None;
-                };
-                let st = self.module.structs.iter().find(|s| &s.name == sname)?;
-                st.fields
-                    .iter()
-                    .find(|f| f.name == *name)
-                    .map(|f| f.ty.clone())
-            }),
-            Expr::Borrow { is_mut, target, .. } => self
-                .resolve_ty(target)
-                .or_else(|| self.infer_expr_ty(target))
+            Expr::Field { target, name, .. } => {
+                resolve_ty_in(self.module, var_tys, expr).or_else(|| {
+                    let tgt = resolve_ty_in(self.module, var_tys, target)
+                        .or_else(|| self.infer_expr_ty_in(var_tys, active_locals, target))?;
+                    let IrTy::Named(sname) = unwrap_ref_ty(&tgt) else {
+                        return None;
+                    };
+                    let st = self.module.structs.iter().find(|s| &s.name == sname)?;
+                    st.fields
+                        .iter()
+                        .find(|f| f.name == *name)
+                        .map(|f| f.ty.clone())
+                })
+            }
+            Expr::Borrow { is_mut, target, .. } => resolve_ty_in(self.module, var_tys, target)
+                .or_else(|| self.infer_expr_ty_in(var_tys, active_locals, target))
                 .map(|inner| IrTy::Ref {
                     is_mut: *is_mut,
                     inner: Box::new(inner),
@@ -1981,7 +1981,7 @@ impl<'a> Analyzer<'a> {
                 expr: inner,
                 ..
             } => {
-                let inner_ty = self.infer_expr_ty(inner);
+                let inner_ty = self.infer_expr_ty_in(var_tys, active_locals, inner);
                 if matches!(inner_ty, Some(IrTy::F32 | IrTy::F64)) {
                     inner_ty
                 } else {
@@ -1994,10 +1994,10 @@ impl<'a> Analyzer<'a> {
             } => Some(IrTy::U64),
             Expr::ArrayLit(items, _) => items
                 .first()
-                .and_then(|e| self.infer_expr_ty(e))
+                .and_then(|e| self.infer_expr_ty_in(var_tys, active_locals, e))
                 .map(|el| IrTy::Array(Box::new(el), items.len())),
             Expr::ArrayRepeat { value, len, .. } => self
-                .infer_expr_ty(value)
+                .infer_expr_ty_in(var_tys, active_locals, value)
                 .map(|el| IrTy::Array(Box::new(el), *len)),
             Expr::Bin {
                 op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
@@ -2009,8 +2009,10 @@ impl<'a> Analyzer<'a> {
                 rhs,
                 ..
             } => {
-                let lt = self.resolve_ty(lhs).or_else(|| self.infer_expr_ty(lhs));
-                let rt = self.resolve_ty(rhs).or_else(|| self.infer_expr_ty(rhs));
+                let lt = resolve_ty_in(self.module, var_tys, lhs)
+                    .or_else(|| self.infer_expr_ty_in(var_tys, active_locals, lhs));
+                let rt = resolve_ty_in(self.module, var_tys, rhs)
+                    .or_else(|| self.infer_expr_ty_in(var_tys, active_locals, rhs));
                 let any_signed = matches!(
                     lt.as_ref().map(unwrap_ref_ty),
                     Some(IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64)
@@ -2047,9 +2049,8 @@ impl<'a> Analyzer<'a> {
                 ..
             } => Some(IrTy::Bool),
             Expr::Index { target, .. } => {
-                let tgt = self
-                    .resolve_ty(target)
-                    .or_else(|| self.infer_expr_ty(target))?;
+                let tgt = resolve_ty_in(self.module, var_tys, target)
+                    .or_else(|| self.infer_expr_ty_in(var_tys, active_locals, target))?;
                 match unwrap_ref_ty(&tgt) {
                     IrTy::Array(elem, _) => Some((**elem).clone()),
                     _ => None,
@@ -2075,7 +2076,7 @@ impl<'a> Analyzer<'a> {
                     .find(|ex| ex.name == *callee)
                     .map(|ex| ex.ret_ty.clone())
             }
-            Expr::Try(inner, _) => match self.infer_expr_ty(inner)? {
+            Expr::Try(inner, _) => match self.infer_expr_ty_in(var_tys, active_locals, inner)? {
                 IrTy::Result(ok, _) | IrTy::Option(ok) => Some(*ok),
                 _ => None,
             },
@@ -2083,9 +2084,8 @@ impl<'a> Analyzer<'a> {
                 receiver, method, ..
             } => {
                 if matches!(method.as_str(), "index" | "generation")
-                    && self
-                        .resolve_ty(receiver)
-                        .or_else(|| self.infer_expr_ty(receiver))
+                    && resolve_ty_in(self.module, var_tys, receiver)
+                        .or_else(|| self.infer_expr_ty_in(var_tys, active_locals, receiver))
                         .is_some_and(|t| matches!(unwrap_ref_ty(&t), IrTy::Handle(_)))
                 {
                     Some(IrTy::U32)
@@ -2101,24 +2101,25 @@ impl<'a> Analyzer<'a> {
                 if arms.is_empty() {
                     return None;
                 }
-                let scrut_ty = self
-                    .resolve_ty(scrutinee)
-                    .or_else(|| self.infer_expr_ty(scrutinee));
+                let scrut_ty = resolve_ty_in(self.module, var_tys, scrutinee)
+                    .or_else(|| self.infer_expr_ty_in(var_tys, active_locals, scrutinee));
                 let mut acc: Option<IrTy> = None;
                 for (idx, arm) in arms.iter().enumerate() {
                     let arm_ty = if let Some(b) = &arm.binding {
                         let bound_ty = scrut_ty
                             .as_ref()
                             .and_then(|st| match_arm_binding_ty(self.module, st, arm));
-                        if matches!(&arm.expr, Expr::Ident(n, _) if n == b) {
-                            bound_ty
-                        } else if expr_mentions_ident(&arm.expr, b) {
-                            None
-                        } else {
-                            self.infer_arm_ty(&arm.expr)
+                        let dot_prefix = format!("{b}.");
+                        let mut arm_tys = var_tys.clone();
+                        arm_tys.retain(|k, _| k != b && !k.starts_with(&dot_prefix));
+                        let mut arm_locals = active_locals.clone();
+                        arm_locals.insert(b.clone());
+                        if let Some(bt) = bound_ty {
+                            arm_tys.insert(b.clone(), bt);
                         }
+                        self.infer_arm_ty_in(&arm_tys, &arm_locals, &arm.expr)
                     } else {
-                        self.infer_arm_ty(&arm.expr)
+                        self.infer_arm_ty_in(var_tys, active_locals, &arm.expr)
                     };
                     acc = if idx == 0 {
                         arm_ty
@@ -2140,13 +2141,32 @@ impl<'a> Analyzer<'a> {
                 let t_exit = block_always_exits_tail(then_body);
                 let e_exit = block_always_exits_tail(else_body);
                 let tail_ty = |body: &[Stmt]| -> Option<IrTy> {
-                    if body.iter().any(|s| matches!(s, Stmt::Let { .. })) && body.len() > 1 {
+                    let Stmt::Expr(e) = body.last()? else {
                         return None;
+                    };
+                    if body.len() == 1 {
+                        return self.infer_arm_ty_in(var_tys, active_locals, e);
                     }
-                    match body.last() {
-                        Some(Stmt::Expr(e)) => self.infer_arm_ty(e),
-                        _ => None,
+                    let mut arm_tys = var_tys.clone();
+                    let mut arm_locals = active_locals.clone();
+                    for stmt in &body[..body.len() - 1] {
+                        if let Stmt::Let {
+                            name, ty, value, ..
+                        } = stmt
+                        {
+                            let let_ty = ty
+                                .as_ref()
+                                .map(IrTy::from_surface)
+                                .or_else(|| self.infer_expr_ty_in(&arm_tys, &arm_locals, value));
+                            let dot_prefix = format!("{name}.");
+                            arm_tys.retain(|k, _| k != name && !k.starts_with(&dot_prefix));
+                            arm_locals.insert(name.clone());
+                            if let Some(t) = let_ty {
+                                arm_tys.insert(name.clone(), t);
+                            }
+                        }
                     }
+                    self.infer_arm_ty_in(&arm_tys, &arm_locals, e)
                 };
                 match (t_exit, e_exit) {
                     (true, true) => None,
@@ -2159,38 +2179,51 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn infer_c11_raw_ty(&self, expr: &Expr) -> Option<IrTy> {
+    fn infer_c11_raw_ty_in(
+        &self,
+        var_tys: &BTreeMap<String, IrTy>,
+        active_locals: &BTreeSet<String>,
+        expr: &Expr,
+    ) -> Option<IrTy> {
         match expr {
             Expr::Unary {
                 op: UnOp::BitNot,
                 expr: inner,
                 ..
-            } => self.infer_c11_raw_ty(inner),
+            } => self.infer_c11_raw_ty_in(var_tys, active_locals, inner),
             Expr::Bin {
                 op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
                 lhs,
                 rhs,
                 ..
-            } => unify_inferred_ir_tys(self.infer_c11_raw_ty(lhs), self.infer_c11_raw_ty(rhs)),
+            } => unify_inferred_ir_tys(
+                self.infer_c11_raw_ty_in(var_tys, active_locals, lhs),
+                self.infer_c11_raw_ty_in(var_tys, active_locals, rhs),
+            ),
             Expr::Bin {
                 op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
                 lhs,
                 rhs,
                 ..
             } => {
-                let lt = self.infer_c11_raw_ty(lhs);
+                let lt = self.infer_c11_raw_ty_in(var_tys, active_locals, lhs);
                 if matches!(lt, Some(IrTy::Unit)) {
-                    self.infer_c11_raw_ty(rhs)
+                    self.infer_c11_raw_ty_in(var_tys, active_locals, rhs)
                 } else {
                     lt
                 }
             }
-            _ => self.infer_expr_ty(expr),
+            _ => self.infer_expr_ty_in(var_tys, active_locals, expr),
         }
     }
 
-    fn infer_arm_ty(&self, expr: &Expr) -> Option<IrTy> {
-        let ty = self.infer_c11_raw_ty(expr)?;
+    fn infer_arm_ty_in(
+        &self,
+        var_tys: &BTreeMap<String, IrTy>,
+        active_locals: &BTreeSet<String>,
+        expr: &Expr,
+    ) -> Option<IrTy> {
+        let ty = self.infer_c11_raw_ty_in(var_tys, active_locals, expr)?;
         let is_wide_op = matches!(
             expr,
             Expr::Bin {
@@ -2216,6 +2249,27 @@ impl<'a> Analyzer<'a> {
             Some(ty)
         }
     }
+}
+
+fn resolve_ty_in(module: &ModuleIr, var_tys: &BTreeMap<String, IrTy>, expr: &Expr) -> Option<IrTy> {
+    let path = expr_to_path(expr)?;
+    if let Some(ty) = var_tys.get(&path) {
+        return Some(ty.clone());
+    }
+    // Fallback: resolve dotted field chains through struct definitions.
+    let mut parts = path.split('.');
+    let root = parts.next()?;
+    let mut cur = var_tys.get(root)?.clone();
+    for field in parts {
+        cur = unwrap_ref_ty(&cur).clone();
+        let IrTy::Named(sname) = cur else {
+            return None;
+        };
+        let st = module.structs.iter().find(|s| s.name == sname)?;
+        let sf = st.fields.iter().find(|f| f.name == field)?;
+        cur = sf.ty.clone();
+    }
+    Some(cur)
 }
 
 fn handle_idx_key(path: &str) -> String {
@@ -2522,11 +2576,11 @@ fn detect_result_pred(func: &FnIr) -> Option<ResultPredKind> {
     }
 }
 
-pub(crate) fn unwrap_ref_ty(ty: &IrTy) -> &IrTy {
-    match ty {
-        IrTy::Ref { inner, .. } => inner.as_ref(),
-        other => other,
+pub(crate) fn unwrap_ref_ty(mut ty: &IrTy) -> &IrTy {
+    while let IrTy::Ref { inner, .. } = ty {
+        ty = inner.as_ref();
     }
+    ty
 }
 
 fn eval_const_bin(
@@ -2813,6 +2867,26 @@ impl MutRefEnv {
                 &mut imm_edges,
                 &mut changed,
             );
+            for ct in &func.contracts {
+                collect_mut_lets_expr(
+                    &ct.expr,
+                    &mut env,
+                    &mut ref_names,
+                    &mut mut_edges,
+                    &mut imm_edges,
+                    &mut changed,
+                );
+                if let Some(fb) = &ct.fallback {
+                    collect_mut_lets_expr(
+                        fb,
+                        &mut env,
+                        &mut ref_names,
+                        &mut mut_edges,
+                        &mut imm_edges,
+                        &mut changed,
+                    );
+                }
+            }
             if !changed {
                 break;
             }
@@ -2943,6 +3017,53 @@ fn collect_any_borrow_roots(expr: &Expr, ref_names: &BTreeSet<String>, out: &mut
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn record_ref_binding(
+    name: &str,
+    value: &Expr,
+    env: &mut MutRefEnv,
+    ref_names: &mut BTreeSet<String>,
+    mut_edges: &mut BTreeSet<(String, String)>,
+    imm_edges: &mut BTreeSet<(String, String)>,
+    changed: &mut bool,
+) {
+    let mut mut_roots = BTreeSet::new();
+    collect_call_arg_mut_roots(value, env, &mut mut_roots);
+    mut_roots.remove(name);
+    if !mut_roots.is_empty() {
+        if env.params.insert(name.to_owned()) {
+            *changed = true;
+        }
+        if ref_names.insert(name.to_owned()) {
+            *changed = true;
+        }
+        let entry = env.aliases.entry(name.to_owned()).or_default();
+        for r in &mut_roots {
+            if entry.insert(r.clone()) {
+                *changed = true;
+            }
+            if mut_edges.insert((name.to_owned(), r.clone())) {
+                *changed = true;
+            }
+        }
+    }
+    let mut all_roots = BTreeSet::new();
+    collect_any_borrow_roots(value, ref_names, &mut all_roots);
+    all_roots.remove(name);
+    for r in all_roots {
+        if mut_roots.contains(&r) {
+            continue;
+        }
+        if ref_names.insert(name.to_owned()) {
+            *changed = true;
+        }
+        let base = r.split('.').next().unwrap_or(r.as_str()).to_owned();
+        if base != name && imm_edges.insert((base, name.to_owned())) {
+            *changed = true;
+        }
+    }
+}
+
 fn collect_mut_lets_stmts(
     stmts: &[Stmt],
     env: &mut MutRefEnv,
@@ -2955,44 +3076,18 @@ fn collect_mut_lets_stmts(
         match stmt {
             Stmt::Let { name, value, .. } => {
                 collect_mut_lets_expr(value, env, ref_names, mut_edges, imm_edges, changed);
-                let mut mut_roots = BTreeSet::new();
-                collect_call_arg_mut_roots(value, env, &mut mut_roots);
-                mut_roots.remove(name);
-                if !mut_roots.is_empty() {
-                    if env.params.insert(name.clone()) {
-                        *changed = true;
-                    }
-                    if ref_names.insert(name.clone()) {
-                        *changed = true;
-                    }
-                    let entry = env.aliases.entry(name.clone()).or_default();
-                    for r in &mut_roots {
-                        if entry.insert(r.clone()) {
-                            *changed = true;
-                        }
-                        if mut_edges.insert((name.clone(), r.clone())) {
-                            *changed = true;
-                        }
-                    }
-                }
-                let mut all_roots = BTreeSet::new();
-                collect_any_borrow_roots(value, ref_names, &mut all_roots);
-                all_roots.remove(name);
-                for r in all_roots {
-                    if mut_roots.contains(&r) {
-                        continue;
-                    }
-                    if ref_names.insert(name.clone()) {
-                        *changed = true;
-                    }
-                    let base = r.split('.').next().unwrap_or(r.as_str()).to_owned();
-                    if base != *name && imm_edges.insert((base, name.clone())) {
-                        *changed = true;
-                    }
-                }
+                record_ref_binding(name, value, env, ref_names, mut_edges, imm_edges, changed);
             }
-            Stmt::Assign { value, .. } => {
+            Stmt::Assign {
+                name,
+                fields,
+                value,
+                ..
+            } => {
                 collect_mut_lets_expr(value, env, ref_names, mut_edges, imm_edges, changed);
+                if fields.is_empty() {
+                    record_ref_binding(name, value, env, ref_names, mut_edges, imm_edges, changed);
+                }
             }
             Stmt::IndexAssign { index, value, .. } => {
                 collect_mut_lets_expr(index, env, ref_names, mut_edges, imm_edges, changed);

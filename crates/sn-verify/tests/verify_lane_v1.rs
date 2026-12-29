@@ -2246,8 +2246,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.35");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.32");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.36");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.33");
 
     let src = "\
 @trusted_extern
@@ -5499,5 +5499,145 @@ pub fn bug_arr_struct_field_div_zero(a: [BoxVal; 2]) -> U32 ! {} {
         VerifyVerdict::Proved,
         "V1 must not prove bug_arr_struct_field_div_zero: {div_fn:#?}"
     );
+    Ok(())
+}
+
+#[test]
+fn v1_contract_reborrow_alias_and_if_block_let_and_nonscalar_assign_soundness() -> Result<(), String>
+{
+    let src = "\
+pub struct BoxVal {
+    val: U32,
+}
+
+pub struct BoxU8 {
+    x: U8,
+}
+
+fn reset_box(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 0
+    0
+}
+
+pub fn bug_fallback_reborrow_alias_call_div(b: &mut BoxVal, flag: Bool) -> U32 ! {}
+    requires b.val > 0
+    requires flag else (if true {
+        let r = if flag { b } else { b }
+        let _z = reset_box(r)
+        100 / b.val
+    } else { 1 })
+{
+    1
+}
+
+pub fn bug_fallback_match_reborrow_alias_call_div(b: &mut BoxVal, flag: Bool) -> U32 ! {}
+    requires b.val > 0
+    requires flag else (if true {
+        let r = match flag {
+            true => b,
+            false => b,
+        }
+        let _z = reset_box(r)
+        100 / b.val
+    } else { 1 })
+{
+    1
+}
+
+pub fn bug_fallback_imm_borrow_alias_call_div(b: &mut BoxVal, flag: Bool) -> U32 ! {}
+    requires flag else (if true {
+        let r = if flag { &b } else { &b }
+        if r.val > 0 {
+            let _z = reset_box(b)
+            100 / r.val
+        } else { 1 }
+    } else { 1 })
+{
+    1
+}
+
+pub fn bug_if_block_let_u8_shift(flag: Bool, x: U8) -> U64 ! {} {
+    let v = if flag {
+        let t: U8 = x
+        t
+    } else {
+        let t: U8 = x
+        t
+    }
+    v << 8
+}
+
+pub fn safe_if_block_let_u8_shift(flag: Bool, x: U8) -> U64 ! {} {
+    let v = if flag {
+        let t: U8 = x
+        t
+    } else {
+        let t: U8 = x
+        t
+    }
+    v << 3
+}
+
+pub fn safe_struct_reassign_u8_field_guarded_div(a: BoxU8, b: BoxU8) -> U64 ! {} {
+    let s: BoxU8 = a
+    s = b
+    if s.x > 0 {
+        return 100 / s.x
+    }
+    1
+}
+
+pub fn safe_ensures_struct_ret_u8_nonneg(b: BoxU8) -> BoxU8 ! {}
+    ensures result.x >= 0
+{
+    b
+}
+
+pub fn safe_match_binding_u8_shift(opt: Option<U8>) -> U64 ! {} {
+    let v = match opt {
+        Some(x) => x,
+        None => 0,
+    }
+    v << 3
+}
+";
+    let rep = verify_source("v1_contract_alias.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "bug_fallback_reborrow_alias_call_div",
+        "bug_fallback_match_reborrow_alias_call_div",
+        "bug_fallback_imm_borrow_alias_call_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "SOUNDNESS BUG: V1 proved {name}: {f:#?}"
+        );
+    }
+
+    let bug_shift = rep
+        .find_fn("bug_if_block_let_u8_shift")
+        .ok_or_else(|| "missing bug_if_block_let_u8_shift".to_owned())?;
+    assert_eq!(
+        bug_shift.verdict,
+        VerifyVerdict::Refuted,
+        "expected V1 to refute bug_if_block_let_u8_shift, got {bug_shift:#?}"
+    );
+
+    for name in [
+        "safe_if_block_let_u8_shift",
+        "safe_struct_reassign_u8_field_guarded_div",
+        "safe_ensures_struct_ret_u8_nonneg",
+        "safe_match_binding_u8_shift",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V1 to prove {name}, got {f:#?}"
+        );
+    }
     Ok(())
 }

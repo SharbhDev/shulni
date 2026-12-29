@@ -14,7 +14,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 151;
+const CASE_KIND_COUNT: usize = 155;
 
 const PRELUDE_FN_COUNT: usize = 29;
 const PRELUDE: &str = "\
@@ -497,6 +497,10 @@ enum CaseKind {
     BuggyArrStructU8FieldShift,
     BuggyArrStructU8LetFieldShift,
     BuggyArrStructFieldDivZero,
+    BuggyFallbackReborrowAliasCallDiv,
+    BuggyFallbackMatchReborrowAliasCallDiv,
+    BuggyFallbackImmBorrowAliasCallDiv,
+    BuggyIfBlockLetU8Shift,
     BuggyTopLetShadowParamFallthroughEnsures,
 }
 
@@ -618,6 +622,10 @@ impl CaseKind {
                 | Self::BuggyArrStructU8FieldShift
                 | Self::BuggyArrStructU8LetFieldShift
                 | Self::BuggyArrStructFieldDivZero
+                | Self::BuggyFallbackReborrowAliasCallDiv
+                | Self::BuggyFallbackMatchReborrowAliasCallDiv
+                | Self::BuggyFallbackImmBorrowAliasCallDiv
+                | Self::BuggyIfBlockLetU8Shift
                 | Self::BuggyTopLetShadowParamFallthroughEnsures
                 | Self::BuggySmtReservedAndCollidingParamDiv
                 | Self::BuggyCallArgMutEnsuresDiv
@@ -768,7 +776,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::EnsuresAddGuarded,
             )
         }
-        12 => match (idx / 16) % 51 {
+        12 => match (idx / 16) % 55 {
             0 => (
                 format!("pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} {{\n    a / b\n}}\n"),
                 CaseKind::BuggyDiv,
@@ -1064,6 +1072,30 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                     "pub fn {fn_name}(a: [BoxVal; 2]) -> U32 ! {{}} {{\n    100 / a[0].val\n}}\n"
                 ),
                 CaseKind::BuggyArrStructFieldDivZero,
+            ),
+            50 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal, flag: Bool) -> U32 ! {{}} requires b.val > 0 requires flag else (if true {{\n    let r = if flag {{ b }} else {{ b }}\n    let _z = reset_box(r)\n    100 / b.val\n}} else {{ 1 }}) {{\n    1\n}}\n"
+                ),
+                CaseKind::BuggyFallbackReborrowAliasCallDiv,
+            ),
+            51 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal, flag: Bool) -> U32 ! {{}} requires b.val > 0 requires flag else (if true {{\n    let r = match flag {{\n        true => b,\n        false => b,\n    }}\n    let _z = reset_box(r)\n    100 / b.val\n}} else {{ 1 }}) {{\n    1\n}}\n"
+                ),
+                CaseKind::BuggyFallbackMatchReborrowAliasCallDiv,
+            ),
+            52 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal, flag: Bool) -> U32 ! {{}} requires flag else (if true {{\n    let r = if flag {{ &b }} else {{ &b }}\n    if r.val > 0 {{\n        let _z = reset_box(b)\n        100 / r.val\n    }} else {{ 1 }}\n}} else {{ 1 }}) {{\n    1\n}}\n"
+                ),
+                CaseKind::BuggyFallbackImmBorrowAliasCallDiv,
+            ),
+            53 => (
+                format!(
+                    "pub fn {fn_name}(flag: Bool, x: U8) -> U64 ! {{}} {{\n    let v = if flag {{\n        let t: U8 = x\n        t\n    }} else {{\n        let t: U8 = x\n        t\n    }}\n    v << 8\n}}\n"
+                ),
+                CaseKind::BuggyIfBlockLetU8Shift,
             ),
             _ => (
                 format!(
@@ -1974,7 +2006,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 151);
+    debug_assert_eq!(CASE_KIND_COUNT, 155);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,

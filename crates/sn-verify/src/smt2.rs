@@ -492,13 +492,33 @@ impl<'a> SmtEmitter<'a> {
                     )
                 };
                 let tail_ty = |body: &[Stmt]| -> Option<IrTy> {
-                    if body.len() > 1 && body.iter().any(|s| matches!(s, Stmt::Let { .. })) {
+                    let Stmt::Expr(e) = body.last()? else {
                         return None;
+                    };
+                    if body.len() == 1 {
+                        return self.resolve_expr_ty(ctx, e);
                     }
-                    match body.last() {
-                        Some(Stmt::Expr(e)) => self.resolve_expr_ty(ctx, e),
-                        _ => None,
+                    let mut arm_ctx = ctx.clone();
+                    for stmt in &body[..body.len() - 1] {
+                        if let Stmt::Let {
+                            name, ty, value, ..
+                        } = stmt
+                        {
+                            let let_ty = ty
+                                .as_ref()
+                                .map(IrTy::from_surface)
+                                .or_else(|| self.resolve_expr_ty(&arm_ctx, value));
+                            arm_ctx.remove_prefix(name);
+                            arm_ctx.shadowed_names.insert(name.clone());
+                            if let Some(t) = let_ty {
+                                arm_ctx.var_tys.insert(name.clone(), t.clone());
+                                if let Some(sort) = SmtSort::from_ir_ty(unwrap_ref_ty(&t)) {
+                                    arm_ctx.ssa.insert(name.clone(), (name.clone(), sort));
+                                }
+                            }
+                        }
                     }
+                    self.resolve_expr_ty(&arm_ctx, e)
                 };
                 match (is_exit(then_body), is_exit(else_body)) {
                     (true, true) => None,
@@ -753,13 +773,33 @@ impl<'a> SmtEmitter<'a> {
                     )
                 };
                 let tail_sort = |body: &[Stmt]| -> Option<SmtSort> {
-                    if body.len() > 1 && body.iter().any(|s| matches!(s, Stmt::Let { .. })) {
+                    let Stmt::Expr(e) = body.last()? else {
                         return None;
+                    };
+                    if body.len() == 1 {
+                        return self.infer_arm_sort(ctx, e);
                     }
-                    match body.last() {
-                        Some(Stmt::Expr(e)) => self.infer_arm_sort(ctx, e),
-                        _ => None,
+                    let mut arm_ctx = ctx.clone();
+                    for stmt in &body[..body.len() - 1] {
+                        if let Stmt::Let {
+                            name, ty, value, ..
+                        } = stmt
+                        {
+                            let let_ty = ty
+                                .as_ref()
+                                .map(IrTy::from_surface)
+                                .or_else(|| self.resolve_expr_ty(&arm_ctx, value));
+                            arm_ctx.remove_prefix(name);
+                            arm_ctx.shadowed_names.insert(name.clone());
+                            if let Some(t) = let_ty {
+                                arm_ctx.var_tys.insert(name.clone(), t.clone());
+                                if let Some(sort) = SmtSort::from_ir_ty(unwrap_ref_ty(&t)) {
+                                    arm_ctx.ssa.insert(name.clone(), (name.clone(), sort));
+                                }
+                            }
+                        }
                     }
+                    self.infer_arm_sort(&arm_ctx, e)
                 };
                 match (is_exit(then_body), is_exit(else_body)) {
                     (true, true) => None,

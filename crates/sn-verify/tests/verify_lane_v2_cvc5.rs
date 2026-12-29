@@ -1746,8 +1746,26 @@ pub fn if_unknown_let_for_oob(flag: Bool, a: [U64; 5]) -> U64 ! {} {
     )
     .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
     assert!(
-        unk_smt.skipped_unsupported_obligations > 0,
-        "expected skipped obligation for unknown let-branch for-range start"
+        !unk_smt.obligations.is_empty(),
+        "expected signed QF_BV bounds obligation for let-branch for-range start"
+    );
+    let unk_answers: Vec<_> = unk_smt
+        .obligations
+        .iter()
+        .map(|o| {
+            sn_verify::cvc5::run_smt2_query(
+                &solver,
+                &o.script,
+                sn_verify::DEFAULT_RLIMIT,
+                sn_verify::DEFAULT_TIMEOUT_MS,
+            )
+        })
+        .collect();
+    assert!(
+        unk_answers
+            .iter()
+            .any(|a| matches!(a, sn_verify::SolverAnswer::Sat(_))),
+        "expected Sat from live solver for if_unknown_let_for_oob, got {unk_answers:?}"
     );
     Ok(())
 }
@@ -3709,5 +3727,119 @@ pub fn bug_arr_struct_field_div_zero(a: [BoxVal; 2]) -> U32 ! {} {
             "expected V2 to refute {name}, got {f:#?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn v2_live_solver_contract_reborrow_alias_and_if_block_let_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+pub struct BoxVal {
+    val: U32,
+}
+
+fn reset_box(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 0
+    0
+}
+
+pub fn bug_fallback_reborrow_alias_call_div(b: &mut BoxVal, flag: Bool) -> U32 ! {}
+    requires b.val > 0
+    requires flag else (if true {
+        let r = if flag { b } else { b }
+        let _z = reset_box(r)
+        100 / b.val
+    } else { 1 })
+{
+    1
+}
+
+pub fn bug_fallback_match_reborrow_alias_call_div(b: &mut BoxVal, flag: Bool) -> U32 ! {}
+    requires b.val > 0
+    requires flag else (if true {
+        let r = match flag {
+            true => b,
+            false => b,
+        }
+        let _z = reset_box(r)
+        100 / b.val
+    } else { 1 })
+{
+    1
+}
+
+pub fn bug_fallback_imm_borrow_alias_call_div(b: &mut BoxVal, flag: Bool) -> U32 ! {}
+    requires flag else (if true {
+        let r = if flag { &b } else { &b }
+        if r.val > 0 {
+            let _z = reset_box(b)
+            100 / r.val
+        } else { 1 }
+    } else { 1 })
+{
+    1
+}
+
+pub fn bug_if_block_let_u8_shift(flag: Bool, x: U8) -> U64 ! {} {
+    let v = if flag {
+        let t: U8 = x
+        t
+    } else {
+        let t: U8 = x
+        t
+    }
+    v << 8
+}
+
+pub fn safe_if_block_let_u8_shift_v2(flag: Bool, x: U8, y: U8, k: U64) -> U64 ! {} {
+    let v = if flag {
+        let t: U8 = x
+        t
+    } else {
+        let t: U8 = y
+        t
+    }
+    v << (k & 7)
+}
+";
+    let rep = verify_source("v2_contract_alias.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in [
+        "bug_fallback_reborrow_alias_call_div",
+        "bug_fallback_match_reborrow_alias_call_div",
+        "bug_fallback_imm_borrow_alias_call_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "SOUNDNESS BUG: V2 proved {name}: {f:#?}"
+        );
+    }
+
+    let bug_shift = rep
+        .find_fn("bug_if_block_let_u8_shift")
+        .ok_or_else(|| "missing bug_if_block_let_u8_shift".to_owned())?;
+    assert_eq!(
+        bug_shift.verdict,
+        VerifyVerdict::Refuted,
+        "expected V2 to refute bug_if_block_let_u8_shift, got {bug_shift:#?}"
+    );
+
+    let safe_shift = rep
+        .find_fn("safe_if_block_let_u8_shift_v2")
+        .ok_or_else(|| "missing safe_if_block_let_u8_shift_v2".to_owned())?;
+    assert_eq!(
+        safe_shift.verdict,
+        VerifyVerdict::Proved,
+        "expected V2 to prove safe_if_block_let_u8_shift_v2, got {safe_shift:#?}"
+    );
     Ok(())
 }
