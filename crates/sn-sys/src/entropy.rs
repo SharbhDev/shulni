@@ -150,6 +150,7 @@ pub struct ConditionedEntropy {
     counter: u64,
     startup_samples: usize,
     startup_target: usize,
+    reseed_samples: usize,
     bytes_since_reseed: u64,
     power_loss_reseed_required: bool,
     faulted: bool,
@@ -176,6 +177,7 @@ impl ConditionedEntropy {
             counter: 0,
             startup_samples: 0,
             startup_target: stepping.startup_target(),
+            reseed_samples: 0,
             bytes_since_reseed: 0,
             power_loss_reseed_required: true,
             faulted: false,
@@ -204,6 +206,7 @@ impl ConditionedEntropy {
             counter: 0,
             startup_samples: 0,
             startup_target: stepping.startup_target(),
+            reseed_samples: 0,
             bytes_since_reseed: 0,
             power_loss_reseed_required: true,
             faulted: false,
@@ -252,6 +255,7 @@ impl ConditionedEntropy {
         self.faulted = true;
         zeroize_bytes(&mut self.state);
         self.startup_samples = 0;
+        self.reseed_samples = 0;
         self.bytes_since_reseed = 0;
         self.power_loss_reseed_required = true;
     }
@@ -277,9 +281,18 @@ impl ConditionedEntropy {
         self.state = hasher.finalize();
         self.counter = self.counter.wrapping_add(1);
         self.startup_samples = self.startup_samples.saturating_add(1);
-        if self.startup_samples >= self.startup_target {
-            self.power_loss_reseed_required = false;
-            self.bytes_since_reseed = 0;
+        if self.power_loss_reseed_required {
+            if self.startup_samples >= self.startup_target {
+                self.power_loss_reseed_required = false;
+                self.bytes_since_reseed = 0;
+                self.reseed_samples = 0;
+            }
+        } else if self.bytes_since_reseed > 0 {
+            self.reseed_samples = self.reseed_samples.saturating_add(1);
+            if self.reseed_samples >= self.startup_target {
+                self.bytes_since_reseed = 0;
+                self.reseed_samples = 0;
+            }
         }
         Ok(())
     }
@@ -298,6 +311,7 @@ impl ConditionedEntropy {
         self.apt.reset();
         zeroize_bytes(&mut self.state);
         self.startup_samples = 0;
+        self.reseed_samples = 0;
         self.bytes_since_reseed = 0;
         self.power_loss_reseed_required = true;
     }
@@ -309,6 +323,7 @@ impl ConditionedEntropy {
         self.apt.reset();
         zeroize_bytes(&mut self.state);
         self.startup_samples = 0;
+        self.reseed_samples = 0;
         self.bytes_since_reseed = 0;
         self.power_loss_reseed_required = true;
     }
@@ -573,6 +588,7 @@ impl core::fmt::Debug for ConditionedEntropy {
             .field("stepping", &self.stepping)
             .field("startup_samples", &self.startup_samples)
             .field("startup_target", &self.startup_target)
+            .field("reseed_samples", &self.reseed_samples)
             .field("bytes_since_reseed", &self.bytes_since_reseed)
             .field(
                 "power_loss_reseed_required",
@@ -588,6 +604,7 @@ impl Drop for ConditionedEntropy {
         zeroize_bytes(&mut self.state);
         self.counter = 0;
         self.startup_samples = 0;
+        self.reseed_samples = 0;
         self.bytes_since_reseed = 0;
         self.power_loss_reseed_required = true;
     }
@@ -738,6 +755,80 @@ mod tests {
             Err(CryptoError::EntropyFault)
         );
         assert_eq!(dirty, [0u8; 32]);
+        Ok(())
+    }
+
+    #[test]
+    fn reseed_after_budget_exhaustion_requires_full_startup_target_samples()
+    -> Result<(), CryptoError> {
+        // HostOs requires STARTUP_HEALTH_SAMPLES (64) fresh samples to clear MAX_BYTES_PER_RESEED.
+        let mut host = ConditionedEntropy::new(SiliconStepping::HostOs);
+        let mut seq = 0u8;
+        let mut next_sample = || {
+            let v = seq.wrapping_mul(37).wrapping_add(11);
+            seq = seq.wrapping_add(1);
+            v
+        };
+        for _ in 0..STARTUP_HEALTH_SAMPLES {
+            host.feed_raw_sample(next_sample())?;
+        }
+        assert!(host.is_ready());
+
+        let mut chunk = [0u8; 64];
+        for _ in 0..(MAX_BYTES_PER_RESEED / 64) {
+            host.fill_conditioned_bytes(&mut chunk)?;
+        }
+        assert_eq!(
+            host.fill_conditioned_bytes(&mut chunk),
+            Err(CryptoError::EntropyFault)
+        );
+
+        // Feeding 1..(STARTUP_HEALTH_SAMPLES - 1) samples must NOT clear the reseed cap.
+        for _ in 0..(STARTUP_HEALTH_SAMPLES - 1) {
+            host.feed_raw_sample(next_sample())?;
+            let mut probe = [0xCCu8; 16];
+            assert_eq!(
+                host.fill_conditioned_bytes(&mut probe),
+                Err(CryptoError::EntropyFault)
+            );
+            assert_eq!(probe, [0u8; 16]);
+        }
+
+        // The startup_target-th healthy sample completes reseed and restores output.
+        host.feed_raw_sample(next_sample())?;
+        assert_eq!(host.bytes_since_reseed, 0);
+        assert_eq!(host.reseed_samples, 0);
+        host.fill_conditioned_bytes(&mut chunk)?;
+        assert_eq!(host.bytes_since_reseed, 64);
+
+        // RP2350 A2 stepping (PCN 28) requires 2x (128) healthy samples for reseed.
+        let mut a2 = ConditionedEntropy::new(SiliconStepping::Rp2350A2);
+        let a2_target = SiliconStepping::Rp2350A2.startup_target();
+        assert_eq!(a2_target, STARTUP_HEALTH_SAMPLES * 2);
+        for _ in 0..a2_target {
+            a2.feed_raw_sample(next_sample())?;
+        }
+        assert!(a2.is_ready());
+        for _ in 0..(MAX_BYTES_PER_RESEED / 64) {
+            a2.fill_conditioned_bytes(&mut chunk)?;
+        }
+        for _ in 0..STARTUP_HEALTH_SAMPLES {
+            a2.feed_raw_sample(next_sample())?;
+        }
+        assert_eq!(
+            a2.fill_conditioned_bytes(&mut chunk),
+            Err(CryptoError::EntropyFault)
+        );
+        for _ in 0..(STARTUP_HEALTH_SAMPLES - 1) {
+            a2.feed_raw_sample(next_sample())?;
+        }
+        assert_eq!(
+            a2.fill_conditioned_bytes(&mut chunk),
+            Err(CryptoError::EntropyFault)
+        );
+        a2.feed_raw_sample(next_sample())?;
+        a2.fill_conditioned_bytes(&mut chunk)?;
+        assert_eq!(a2.bytes_since_reseed, 64);
         Ok(())
     }
 }
