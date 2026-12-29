@@ -1347,18 +1347,78 @@ fn resolve_expr_ty(
                 (false, false) => unify_falsify_ir_tys(tail_ty(then_body), tail_ty(else_body)),
             }
         }
-        Expr::Call { callee, .. } => module
-            .functions
-            .iter()
-            .find(|f| f.name == *callee)
-            .map(|f| f.ret_ty.clone())
-            .or_else(|| {
-                module
-                    .externs
-                    .iter()
-                    .find(|e| e.name == *callee)
-                    .map(|e| e.ret_ty.clone())
-            }),
+        Expr::MethodCall {
+            receiver, method, ..
+        } => {
+            if matches!(method.as_str(), "index" | "generation")
+                && resolve_expr_ty(var_tys, env, module, receiver)
+                    .is_some_and(|t| matches!(crate::analyzer::unwrap_ref_ty(&t), IrTy::Handle(_)))
+            {
+                Some(IrTy::U32)
+            } else if method == "is_valid" {
+                Some(IrTy::Bool)
+            } else {
+                None
+            }
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            if arms.is_empty() {
+                return None;
+            }
+            let scrut_ty = resolve_expr_ty(var_tys, env, module, scrutinee);
+            let mut acc: Option<IrTy> = None;
+            for (idx, arm) in arms.iter().enumerate() {
+                let arm_ty = if let Some(b) = &arm.binding {
+                    let dot_prefix = format!("{b}.");
+                    let mut arm_tys = var_tys.clone();
+                    arm_tys.retain(|k, _| k != b && !k.starts_with(&dot_prefix));
+                    let mut arm_env = env.clone();
+                    arm_env.insert(b.clone(), Val::Int(0));
+                    if let Some(bt) = scrut_ty
+                        .as_ref()
+                        .and_then(|st| crate::analyzer::match_arm_binding_ty(module, st, arm))
+                    {
+                        arm_tys.insert(b.clone(), bt);
+                    }
+                    resolve_arm_ty(&arm_tys, &arm_env, module, &arm.expr)
+                } else {
+                    resolve_arm_ty(var_tys, env, module, &arm.expr)
+                };
+                acc = if idx == 0 {
+                    arm_ty
+                } else {
+                    unify_falsify_ir_tys(acc, arm_ty)
+                };
+                acc.as_ref()?;
+            }
+            acc
+        }
+        Expr::Call { callee, .. } => {
+            if callee == "Handle::new"
+                || callee.ends_with("::Handle::new")
+                || callee == "handle_new"
+                || callee.ends_with("::handle_new")
+            {
+                return Some(IrTy::Handle(Box::new(IrTy::U64)));
+            }
+            if callee == "ct_eq" {
+                return Some(IrTy::Bool);
+            }
+            module
+                .functions
+                .iter()
+                .find(|f| f.name == *callee)
+                .map(|f| f.ret_ty.clone())
+                .or_else(|| {
+                    module
+                        .externs
+                        .iter()
+                        .find(|e| e.name == *callee)
+                        .map(|e| e.ret_ty.clone())
+                })
+        }
         Expr::Try(inner, _) => match resolve_expr_ty(var_tys, env, module, inner)? {
             IrTy::Result(ok, _) | IrTy::Option(ok) => Some(*ok),
             _ => None,
@@ -2289,6 +2349,73 @@ fn shl_u64_cmp(x: I64) -> U64
         assert!(
             run_one_input(&module, shl_cmp_fn, &consts, &neg_env).is_none(),
             "left shift (-4_i64) << 1 must compare as u64 (18446744073709551608)"
+        );
+    }
+
+    #[test]
+    fn resolve_expr_ty_handles_match_and_handle_methods() {
+        let src = "\
+fn match_u8_shift(opt: Option<U8>) -> U64 {
+    (match opt {
+        Some(v) => v,
+        None => 0,
+    }) << 8
+}
+
+fn handle_index_shift(h: Handle<U64>) -> U64 {
+    h.index() << 32
+}
+
+fn handle_valid(h: Handle<U64>) -> Bool {
+    h.is_valid()
+}
+";
+        let module = srx_sn::check_source_with_profile("test.sn", src, TargetProfile::HostOsSlab)
+            .unwrap_or_else(|diags| panic!("check_source failed: {diags:?}"));
+        let env = BTreeMap::new();
+
+        let match_fn = module
+            .functions
+            .iter()
+            .find(|f| f.name == "match_u8_shift")
+            .unwrap_or_else(|| panic!("missing match_u8_shift"));
+        let match_tys = BTreeMap::from([("opt".to_owned(), IrTy::Option(Box::new(IrTy::U8)))]);
+        let match_expr = match match_fn.body.last() {
+            Some(Stmt::Expr(Expr::Bin { lhs, .. })) => lhs.as_ref(),
+            other => panic!("unexpected match_u8_shift tail: {other:?}"),
+        };
+        assert_eq!(
+            resolve_expr_ty(&match_tys, &env, &module, match_expr),
+            Some(IrTy::U8)
+        );
+
+        let idx_fn = module
+            .functions
+            .iter()
+            .find(|f| f.name == "handle_index_shift")
+            .unwrap_or_else(|| panic!("missing handle_index_shift"));
+        let h_tys = BTreeMap::from([("h".to_owned(), IrTy::Handle(Box::new(IrTy::U64)))]);
+        let idx_expr = match idx_fn.body.last() {
+            Some(Stmt::Expr(Expr::Bin { lhs, .. })) => lhs.as_ref(),
+            other => panic!("unexpected handle_index_shift tail: {other:?}"),
+        };
+        assert_eq!(
+            resolve_expr_ty(&h_tys, &env, &module, idx_expr),
+            Some(IrTy::U32)
+        );
+
+        let valid_fn = module
+            .functions
+            .iter()
+            .find(|f| f.name == "handle_valid")
+            .unwrap_or_else(|| panic!("missing handle_valid"));
+        let valid_expr = match valid_fn.body.last() {
+            Some(Stmt::Expr(e)) => e,
+            other => panic!("unexpected handle_valid tail: {other:?}"),
+        };
+        assert_eq!(
+            resolve_expr_ty(&h_tys, &env, &module, valid_expr),
+            Some(IrTy::Bool)
         );
     }
 }

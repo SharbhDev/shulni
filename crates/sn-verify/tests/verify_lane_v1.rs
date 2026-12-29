@@ -2246,8 +2246,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.36");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.33");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.37");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.34");
 
     let src = "\
 @trusted_extern
@@ -5631,6 +5631,94 @@ pub fn safe_match_binding_u8_shift(opt: Option<U8>) -> U64 ! {} {
         "safe_struct_reassign_u8_field_guarded_div",
         "safe_ensures_struct_ret_u8_nonneg",
         "safe_match_binding_u8_shift",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V1 to prove {name}, got {f:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_falsify_match_methodcall_and_qualified_match_exhaustiveness() -> Result<(), String> {
+    let src = "\
+pub enum Tag {
+    Low(U32),
+    High(U32),
+}
+
+pub fn bug_match_opt_u8_shift(opt: Option<U8>) -> U64 ! {} {
+    (match opt {
+        Some(v) => v,
+        None => 0,
+    }) << 8
+}
+
+pub fn bug_handle_index_shift(h: Handle<U64>) -> U64 ! {} {
+    h.index() << 32
+}
+
+pub fn safe_match_opt_u8_shift(opt: Option<U8>, k: U64) -> U64 ! {} {
+    (match opt {
+        Some(v) => v,
+        None => 0,
+    }) << (k & 7)
+}
+
+pub fn safe_qualified_enum_exhaustive_handle_div(t: Tag) -> U64 ! {} {
+    let h: Handle<U64> = match t {
+        Tag::Low(_) => Handle::new(2, 0),
+        Tag::High(_) => Handle::new(4, 0),
+    }
+    let idx: U32 = h.index()
+    100 / idx
+}
+
+fn check_handle_nonzero(p: Handle<U64>) -> Result<Handle<U64>, U32> ! {} {
+    if p.index() < 4 {
+        return Ok(Handle::new(10, 1))
+    }
+    Err(1)
+}
+
+pub fn safe_result_ok_handle_div(p: Handle<U64>) -> U64 ! {} {
+    let r: Result<Handle<U64>, U32> = check_handle_nonzero(p)
+    let h: Handle<U64> = match r {
+        Ok(x) => x,
+        Err(_) => Handle::new(1, 0),
+    }
+    let idx: U32 = h.index()
+    100 / idx
+}
+";
+    let rep = verify_source("v1_match_qual.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for (name, expected_detail) in [
+        ("bug_match_opt_u8_shift", "width=8"),
+        ("bug_handle_index_shift", "width=32"),
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V1 not to prove {name}, got {f:#?}"
+        );
+        assert!(
+            f.obligations
+                .iter()
+                .any(|o| o.detail.contains(expected_detail)),
+            "expected {expected_detail} in {name} obligations, got {f:#?}"
+        );
+    }
+
+    for name in [
+        "safe_match_opt_u8_shift",
+        "safe_qualified_enum_exhaustive_handle_div",
+        "safe_result_ok_handle_div",
     ] {
         let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
         assert_eq!(

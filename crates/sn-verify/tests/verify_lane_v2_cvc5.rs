@@ -3843,3 +3843,104 @@ pub fn safe_if_block_let_u8_shift_v2(flag: Bool, x: U8, y: U8, k: U64) -> U64 ! 
     );
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_if_let_unary_bin_and_nested_mixed_sort() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+pub fn bug_if_let_neg_div(flag: Bool) -> I64 ! {} {
+    let s = if flag {
+        let t = -5
+        t
+    } else {
+        1
+    }
+    100 / (s + 5)
+}
+
+pub fn safe_if_let_neg_div_v2(flag: Bool, d: I64) -> I64 ! {} requires d > 1 {
+    let s = if flag {
+        let t = -5
+        t
+    } else {
+        1
+    }
+    s / d
+}
+
+pub fn bug_if_let_u8_div_shift(flag: Bool, a: U8) -> U64 ! {} {
+    let s = if flag {
+        let t = a / 2
+        t
+    } else {
+        0
+    }
+    s << 32
+}
+
+pub fn safe_if_let_u8_div_shift_v2(flag: Bool, a: U8, k: U64) -> U64 ! {} {
+    let s = if flag {
+        let t = a / 2
+        t
+    } else {
+        0
+    }
+    s << (k & 31)
+}
+
+pub fn safe_if_nested_let_mixed_shift_v2(c: Bool, d: Bool, a: U8, k: U64) -> U64 ! {} {
+    let s = if c {
+        let t = if d { a } else { 0 }
+        t
+    } else {
+        0
+    }
+    s << (k & 7)
+}
+
+pub fn bug_if_nested_let_mixed_div(c: Bool, d: Bool, a: U8) -> U64 ! {} {
+    let s = if c {
+        let t = if d { a } else { 0 }
+        t
+    } else {
+        1
+    }
+    100 / s
+}
+";
+    let rep = verify_source("v2_if_let_unary_bin.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in [
+        "bug_if_let_neg_div",
+        "bug_if_let_u8_div_shift",
+        "bug_if_nested_let_mixed_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected V2 to refute {name}, got {f:#?}"
+        );
+    }
+
+    for name in [
+        "safe_if_let_neg_div_v2",
+        "safe_if_let_u8_div_shift_v2",
+        "safe_if_nested_let_mixed_shift_v2",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V2 to prove {name}, got {f:#?}"
+        );
+    }
+    Ok(())
+}

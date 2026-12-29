@@ -504,3 +504,92 @@ pub fn sym_collide(xor: U64, rem: U64, a_b: U64, a: PairB) -> U64 ! {} requires 
     }
     Ok(())
 }
+
+#[test]
+fn emit_smt2_if_block_let_unary_bin_and_nested_mixed_sort() -> Result<(), String> {
+    let src = "\
+pub fn bug_if_let_neg_div(flag: Bool) -> I64 ! {} {
+    let s = if flag {
+        let t = -5
+        t
+    } else {
+        1
+    }
+    100 / (s + 5)
+}
+
+pub fn bug_if_let_u8_div_shift(flag: Bool, a: U8) -> U64 ! {} {
+    let s = if flag {
+        let t = a / 2
+        t
+    } else {
+        0
+    }
+    s << 32
+}
+
+pub fn safe_if_let_u8_div_shift_v2(flag: Bool, a: U8, k: U64) -> U64 ! {} {
+    let s = if flag {
+        let t = a / 2
+        t
+    } else {
+        0
+    }
+    s << (k & 31)
+}
+
+pub fn bug_if_nested_let_mixed_div(c: Bool, d: Bool, a: U8) -> U64 ! {} {
+    let s = if c {
+        let t = if d { a } else { 0 }
+        t
+    } else {
+        1
+    }
+    100 / s
+}
+";
+    let report = emit_source_smt2("if_let_unary_bin.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("emit_source_smt2 failed: {d:?}"))?;
+    for (name, kind, expected_decl) in [
+        (
+            "bug_if_let_neg_div",
+            ObligationKind::DivZero,
+            Some("(declare-const s__v0 (_ BitVec 64))"),
+        ),
+        (
+            "bug_if_let_u8_div_shift",
+            ObligationKind::ShiftRange,
+            Some("(declare-const s__v0 (_ BitVec 32))"),
+        ),
+        (
+            "safe_if_let_u8_div_shift_v2",
+            ObligationKind::ShiftRange,
+            None,
+        ),
+        (
+            "bug_if_nested_let_mixed_div",
+            ObligationKind::DivZero,
+            Some("(declare-const s__v0 (_ BitVec 8))"),
+        ),
+    ] {
+        let obl = report
+            .obligations
+            .iter()
+            .find(|o| o.fn_name == name && o.kind == kind)
+            .ok_or_else(|| {
+                format!(
+                    "missing {kind:?} obligation for {name}, got {:?}",
+                    report.obligations
+                )
+            })?;
+        assert_valid_smt2(&obl.script);
+        if let Some(decl) = expected_decl {
+            assert!(
+                obl.script.contains(decl),
+                "expected {decl} in {name} script:\n{}",
+                obl.script
+            );
+        }
+    }
+    Ok(())
+}

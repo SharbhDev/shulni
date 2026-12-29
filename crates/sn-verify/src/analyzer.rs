@@ -688,7 +688,7 @@ impl<'a> Analyzer<'a> {
                     .and_then(|sp| env.vars.get(&ok_handle_idx_key(&sp)).copied());
                 let mut joined: Option<Interval> = None;
                 for arm in arms {
-                    let is_ok = is_result_scrut && arm.pat == "Ok";
+                    let is_ok = is_result_scrut && (arm.pat == "Ok" || arm.pat.ends_with("::Ok"));
                     let arm_iv = if let Some(b) = &arm.binding {
                         let dot_prefix = format!("{b}.");
                         let saved_tys: Vec<(String, IrTy)> = self
@@ -4324,10 +4324,18 @@ pub(crate) fn match_is_exhaustive(module: &ModuleIr, scrut_ty: &IrTy, arms: &[Ma
     }
     match unwrap_ref_ty(scrut_ty) {
         IrTy::Option(_) => {
-            arms.iter().any(|arm| arm.pat == "Some") && arms.iter().any(|arm| arm.pat == "None")
+            arms.iter()
+                .any(|arm| arm.pat == "Some" || arm.pat.ends_with("::Some"))
+                && arms
+                    .iter()
+                    .any(|arm| arm.pat == "None" || arm.pat.ends_with("::None"))
         }
         IrTy::Result(_, _) => {
-            arms.iter().any(|arm| arm.pat == "Ok") && arms.iter().any(|arm| arm.pat == "Err")
+            arms.iter()
+                .any(|arm| arm.pat == "Ok" || arm.pat.ends_with("::Ok"))
+                && arms
+                    .iter()
+                    .any(|arm| arm.pat == "Err" || arm.pat.ends_with("::Err"))
         }
         IrTy::Bool => {
             arms.iter().any(|arm| arm.pat == "true") && arms.iter().any(|arm| arm.pat == "false")
@@ -4338,10 +4346,11 @@ pub(crate) fn match_is_exhaustive(module: &ModuleIr, scrut_ty: &IrTy, arms: &[Ma
             .find(|e| e.name == *en_name)
             .is_some_and(|en| {
                 !en.variants.is_empty()
-                    && en
-                        .variants
-                        .iter()
-                        .all(|v| arms.iter().any(|arm| arm.pat == v.name))
+                    && en.variants.iter().all(|v| {
+                        arms.iter().any(|arm| {
+                            arm.pat.rsplit("::").next().unwrap_or(arm.pat.as_str()) == v.name
+                        })
+                    })
             }),
         _ => false,
     }
