@@ -672,15 +672,21 @@ fn scrub_telemetry_pass(raw: &str, strip_plain: bool) -> String {
         {
             push_plain(&mut out, &raw[plain_start..cursor], strip_plain);
             let after_prefix = &rest[bearer_prefix_len..];
-            let end_rel = after_prefix
-                .find(|c: char| {
-                    c.is_whitespace()
-                        || matches!(
-                            c,
-                            ',' | ';' | ')' | ']' | '}' | '\'' | '"' | '\n' | '\r' | '\t'
-                        )
-                })
-                .unwrap_or(after_prefix.len());
+            let end_rel = if match_bearer_prefix(after_prefix).is_some()
+                || starts_with_ignore_ascii_case(after_prefix, "-----BEGIN ")
+            {
+                0
+            } else {
+                after_prefix
+                    .find(|c: char| {
+                        c.is_whitespace()
+                            || matches!(
+                                c,
+                                ',' | ';' | ')' | ']' | '}' | '\'' | '"' | '\n' | '\r' | '\t'
+                            )
+                    })
+                    .unwrap_or(after_prefix.len())
+            };
             out.push_str(TELEMETRY_REDACTED_TAG);
             cursor += bearer_prefix_len + end_rel;
             plain_start = cursor;
@@ -1313,5 +1319,40 @@ mod pqc_mtu_hardening_tests {
             );
             assert!(scrubbed.contains(TELEMETRY_REDACTED_TAG));
         }
+    }
+
+    #[test]
+    fn csi_and_esc_prefixed_canaries_are_detected_and_redacted_without_clipping() {
+        for (raw, leak) in [
+            ("\u{009B}SRX-PQC-SK1:csi_canary", "csi_canary"),
+            ("\x1b[AKIA1234567890ABCDEF", "1234567890ABCDEF"),
+            ("\x1bSRX-PQC-SK1:esc_canary", "esc_canary"),
+            ("\x1b[31\nsk_live_csi_newline", "sk_live_csi_newline"),
+            ("SRX-PQC-\x1b(BSK1:nf_secret", "nf_secret"),
+        ] {
+            assert!(contains_secret_canary(raw), "missed canary: {raw:?}");
+            let scrubbed = scrub_telemetry_record(raw);
+            assert!(
+                !contains_secret_canary(&scrubbed) && !scrubbed.contains(leak),
+                "canary leaked in {scrubbed:?} from {raw:?}"
+            );
+            assert!(scrubbed.contains(TELEMETRY_REDACTED_TAG));
+        }
+        assert_eq!(
+            scrub_telemetry_record("a\u{009B}SRX-PQC-SK1:tok1 ghp_\x1b[31mtok2"),
+            "a[REDACTED:K-INV-12] [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_telemetry_record(
+                "SRX-PQC-\rSK1:cr_cli_secret Bea\x1b[31mrer tok_cli_bearer Bearer  multi_cli_tok Bearer\ttab_cli_tok"
+            ),
+            "[REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12]"
+        );
+        let chained = scrub_telemetry_record("Authorization: Bearer Bearer real_secret");
+        assert!(!chained.contains("real_secret"), "leaked: {chained:?}");
+        assert_eq!(
+            scrub_telemetry_record("\u{009B}Bearer csi_bearer_tok"),
+            "[REDACTED:K-INV-12]"
+        );
     }
 }

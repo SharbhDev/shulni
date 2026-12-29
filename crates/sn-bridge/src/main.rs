@@ -465,5 +465,17 @@ mod tests {
         assert!(!clean.contains("tab_cli_tok"));
         assert!(!clean.contains('\r'));
         assert!(!clean.contains('\x1b'));
+
+        for sample in [
+            "\u{009B}SRX-PQC-SK1:csi_canary",
+            "\x1b[AKIA1234567890ABCDEF",
+            "\x1bSRX-PQC-SK1:esc_canary",
+        ] {
+            assert_eq!(
+                sanitize_terminal_text(sample),
+                "[REDACTED:K-INV-12]",
+                "expected redaction for {sample:?}"
+            );
+        }
     }
 }
