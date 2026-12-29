@@ -1255,3 +1255,70 @@ fn frontier_waterline_summary_line_matches_cross_trinity_format_and_fails_closed
         Ok("[QR:3/3 SIG:VERIFIED AIRGAP] ws-airgap-27 @ aaaaaaaaaaaa".to_owned())
     );
 }
+
+#[test]
+fn dtn_telemetry_wire_summary_badge_matches_cross_trinity_format_and_fails_closed() {
+    use srx_sn::depot::{SnDtnTelemetryWire, SnDtnTransportMode};
+
+    assert_eq!(SnDtnTelemetryWire::disabled().summary_badge(), None);
+    assert_eq!(
+        SnDtnTelemetryWire {
+            transport: SnDtnTransportMode::Disabled,
+            queued_bundles: 1,
+            control_bundles: 0,
+            bulk_bundles: 0,
+            tombstones: 0,
+        }
+        .summary_badge(),
+        None
+    );
+
+    assert_eq!(
+        SnDtnTelemetryWire {
+            transport: SnDtnTransportMode::Gatt,
+            queued_bundles: 4,
+            control_bundles: 1,
+            bulk_bundles: 2,
+            tombstones: 3,
+        }
+        .summary_badge(),
+        Some("[BLE:GATT] q=4 ctrl=1 bulk=2 tomb=3".to_owned())
+    );
+    assert_eq!(
+        SnDtnTelemetryWire {
+            transport: SnDtnTransportMode::L2capCoc,
+            queued_bundles: 5,
+            control_bundles: 2,
+            bulk_bundles: 3,
+            tombstones: 1,
+        }
+        .summary_badge(),
+        Some("[BLE:L2CAP] q=5 ctrl=2 bulk=3 tomb=1".to_owned())
+    );
+
+    // Invalid queued < control + bulk fails closed.
+    assert_eq!(
+        SnDtnTelemetryWire {
+            transport: SnDtnTransportMode::Gatt,
+            queued_bundles: 2,
+            control_bundles: 2,
+            bulk_bundles: 1,
+            tombstones: 0,
+        }
+        .summary_badge(),
+        None
+    );
+
+    // u32 overflow in control + bulk fails closed.
+    assert_eq!(
+        SnDtnTelemetryWire {
+            transport: SnDtnTransportMode::L2capCoc,
+            queued_bundles: u32::MAX,
+            control_bundles: u32::MAX,
+            bulk_bundles: 1,
+            tombstones: 0,
+        }
+        .summary_badge(),
+        None
+    );
+}

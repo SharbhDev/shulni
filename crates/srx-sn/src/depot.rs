@@ -2060,6 +2060,23 @@ impl SnDtnTelemetryWire {
         val.validate()?;
         Ok(val)
     }
+
+    /// Formats a fail-closed cross-Trinity DTN HUD summary badge matching `srx-kit`, `pn-shell`, and `pn-web`.
+    #[must_use]
+    pub fn summary_badge(&self) -> Option<String> {
+        if self.validate().is_err() {
+            return None;
+        }
+        let label = match self.transport {
+            SnDtnTransportMode::Disabled => return None,
+            SnDtnTransportMode::Gatt => "BLE:GATT",
+            SnDtnTransportMode::L2capCoc => "BLE:L2CAP",
+        };
+        Some(format!(
+            "[{label}] q={} ctrl={} bulk={} tomb={}",
+            self.queued_bundles, self.control_bundles, self.bulk_bundles, self.tombstones
+        ))
+    }
 }
 
 /// Zero-dependency binary wire codec for DTN `HaveSummary` anti-entropy frames (`v1`).
