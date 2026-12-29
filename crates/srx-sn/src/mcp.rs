@@ -1042,8 +1042,7 @@ pub(crate) fn sanitize_error_token(raw: &str) -> String {
     while scan_end > 0 && !raw.is_char_boundary(scan_end) {
         scan_end -= 1;
     }
-    let stripped = crate::backend_common::strip_terminal_escapes(&raw[..scan_end]);
-    let scrubbed = inspect::scrub_secret_text(&stripped);
+    let scrubbed = inspect::scrub_and_strip_terminal_escapes(&raw[..scan_end]);
     let cleaned: String = scrubbed
         .chars()
         .map(|c| {
@@ -2855,6 +2854,14 @@ mod tests {
         assert!(hdr_err.contains("[REDACTED:K-INV-12]"), "got: {hdr_err}");
         assert!(!hdr_err.contains("hdr_canary"), "got: {hdr_err}");
         assert!(!hdr_err.contains('\x1b'), "got: {hdr_err}");
+
+        for sample in [
+            "\u{009B}SRX-PQC-SK1:mcp_csi",
+            "\x1b[AKIA1234567890ABCDEF",
+            "\x1bSRX-PQC-SK1:mcp_esc",
+        ] {
+            assert_eq!(sanitize_error_token(sample), "[REDACTED:K-INV-12]");
+        }
 
         // Path length cap.
         let ok_path = "a".repeat(MAX_MCP_PATH_BYTES);

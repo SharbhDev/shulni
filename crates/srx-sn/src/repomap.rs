@@ -652,8 +652,10 @@ pub fn build_repo_map(inputs: &[PathBuf], seeds: &[PathBuf]) -> Result<RepoMap, 
 }
 
 fn scrub_and_sanitize_text(raw: &str) -> String {
-    let sanitized = backend_common::sanitize_trap_field(raw);
-    inspect::scrub_secret_text(&sanitized)
+    inspect::scrub_and_strip_terminal_escapes(raw)
+        .chars()
+        .filter(|&ch| ch != '\n' && ch != '\t')
+        .collect()
 }
 
 fn render_text_prefix(map: &RepoMap, included_syms: usize, omitted_syms: usize) -> String {
@@ -1034,6 +1036,13 @@ mod tests {
                 rendered.matches("[REDACTED:K-INV-12]").count() >= 3,
                 "expected 3 redactions in: {rendered}"
             );
+        }
+        for sample in [
+            "\u{009B}SRX-PQC-SK1:rmap_csi",
+            "\x1b[AKIA1234567890ABCDEF",
+            "\x1bSRX-PQC-SK1:rmap_esc",
+        ] {
+            assert_eq!(scrub_and_sanitize_text(sample), "[REDACTED:K-INV-12]");
         }
     }
 }

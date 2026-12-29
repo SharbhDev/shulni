@@ -630,6 +630,9 @@ pub fn lookup_wasm_trap_by_symbol(yaml: &str, symbol: &str) -> Result<WasmSource
 
 /// Formats a `K-INV-12`-checked WASM trap report.
 pub fn format_wasm_trap_report(entry: &WasmSourceMapEntry) -> Result<String, String> {
+    crate::c11::scrub_source_map_for_diagnostics(&entry.file)?;
+    crate::c11::scrub_source_map_for_diagnostics(&entry.fn_path)?;
+    crate::c11::scrub_source_map_for_diagnostics(&entry.body_hash)?;
     let report = format!(
         "file={} line={} col={} fn_path={} wasm_func_index={} body_hash={}",
         backend_common::sanitize_trap_field(&entry.file),
@@ -768,6 +771,40 @@ mod tests {
             body_hash: "00".to_owned(),
         };
         assert!(format_wasm_trap_report(&obfuscated).is_err());
+
+        for bad in [
+            "\u{009B}SRX-PQC-SK1:trap_secret",
+            "\x1b[AKIA1234567890ABCDEF",
+            "\x1bSRX-PQC-SK1:esc_secret",
+        ] {
+            assert!(
+                format_wasm_trap_report(&WasmSourceMapEntry {
+                    file: bad.to_owned(),
+                    ..obfuscated.clone()
+                })
+                .is_err(),
+                "expected rejection for file={bad:?}"
+            );
+            assert!(
+                format_wasm_trap_report(&WasmSourceMapEntry {
+                    file: "ok.sn".to_owned(),
+                    fn_path: bad.to_owned(),
+                    ..obfuscated.clone()
+                })
+                .is_err(),
+                "expected rejection for fn_path={bad:?}"
+            );
+            assert!(
+                format_wasm_trap_report(&WasmSourceMapEntry {
+                    file: "ok.sn".to_owned(),
+                    fn_path: "f".to_owned(),
+                    body_hash: bad.to_owned(),
+                    ..obfuscated.clone()
+                })
+                .is_err(),
+                "expected rejection for body_hash={bad:?}"
+            );
+        }
         Ok(())
     }
 }

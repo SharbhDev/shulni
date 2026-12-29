@@ -203,76 +203,6 @@ pub struct JournalRecord {
     pub integrity_sha256: String,
 }
 
-fn is_extended_invisible(ch: char) -> bool {
-    crate::backend_common::is_bidi_or_invisible(ch)
-        || matches!(
-            ch,
-            '\u{115F}'..='\u{1160}'
-                | '\u{17B4}'..='\u{17B5}'
-                | '\u{180E}'
-                | '\u{206A}'..='\u{206F}'
-                | '\u{3164}'
-                | '\u{FFA0}'
-                | '\u{FFF9}'..='\u{FFFB}'
-        )
-}
-
-fn strip_escapes_and_invisible(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\x1b' => match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                Some(']' | 'P' | 'X' | '^' | '_') => {
-                    let _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' || c == '\u{009C}' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-                Some(_) => {
-                    let _ = chars.next();
-                }
-                None => {}
-            },
-            '\u{009B}' => {
-                for c in chars.by_ref() {
-                    if ('@'..='~').contains(&c) {
-                        break;
-                    }
-                }
-            }
-            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
-                while let Some(c) = chars.next() {
-                    if c == '\x07' || c == '\u{009C}' {
-                        break;
-                    }
-                    if c == '\x1b' && chars.peek().copied() == Some('\\') {
-                        let _ = chars.next();
-                        break;
-                    }
-                }
-            }
-            _ if (ch.is_control() && !matches!(ch, '\n' | '\t')) || is_extended_invisible(ch) => {}
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 fn starts_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
     haystack
         .get(..needle.len())
@@ -410,7 +340,7 @@ fn contains_secret_material(text: &str) -> Option<&'static str> {
     if inspect::scrub_secret_text(text) != text {
         return Some("K-INV-12");
     }
-    let stripped = strip_escapes_and_invisible(text);
+    let stripped = crate::backend_common::strip_terminal_escapes(text);
     if find_bearer_prefix(&stripped).is_some() {
         return Some("Bearer ");
     }
@@ -430,7 +360,7 @@ fn contains_secret_material(text: &str) -> Option<&'static str> {
 
 fn scrub_all_secret_markers(input: &str) -> String {
     let direct = redact_forbidden_marker_spans(&inspect::scrub_secret_text(input));
-    let stripped = strip_escapes_and_invisible(&direct);
+    let stripped = crate::backend_common::strip_terminal_escapes(&direct);
     let scrubbed_stripped = redact_forbidden_marker_spans(&inspect::scrub_secret_text(&stripped));
     if scrubbed_stripped != stripped {
         scrubbed_stripped
@@ -1752,5 +1682,34 @@ mod tests {
             ),
             Err(SapError::Syntax(_))
         ));
+    }
+
+    #[test]
+    fn secret_markers_catch_malformed_csi_nf_bare_esc_and_cf_splits() {
+        for sample in [
+            "\x1b[31\nsk_live_csi_newline",
+            "SRX-PQC-\x1b(BSK1:nf_secret",
+            "\x1b\nsk_live_bare_esc",
+            "sk_\u{180B}live_mvs_secret",
+            "-----BEGIN \u{1BCA0}PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----",
+        ] {
+            assert!(
+                contains_secret_material(sample).is_some(),
+                "expected secret detection for {sample:?}"
+            );
+            let scrubbed = scrub_all_secret_markers(sample);
+            assert!(
+                scrubbed.contains("[REDACTED:"),
+                "expected redaction for {sample:?}, got {scrubbed:?}"
+            );
+            assert!(
+                !scrubbed.contains("nf_secret")
+                    && !scrubbed.contains("csi_newline")
+                    && !scrubbed.contains("bare_esc")
+                    && !scrubbed.contains("mvs_secret")
+                    && !scrubbed.contains("MIIE"),
+                "leaked secret in {scrubbed:?} from {sample:?}"
+            );
+        }
     }
 }

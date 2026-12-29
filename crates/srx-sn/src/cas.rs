@@ -23,7 +23,10 @@ const MAX_SIDECAR_FUNCTIONS: usize = 16_384;
 const MAX_YAML_ERROR_SNIPPET_CHARS: usize = 120;
 
 fn sanitize_yaml_error_token(raw: &str) -> String {
-    let scrubbed = inspect::scrub_secret_text(&backend_common::sanitize_trap_field(raw));
+    let scrubbed: String = inspect::scrub_and_strip_terminal_escapes(raw)
+        .chars()
+        .filter(|&ch| ch != '\n' && ch != '\t')
+        .collect();
     let mut out = String::new();
     for (count, ch) in scrubbed.chars().enumerate() {
         if count >= MAX_YAML_ERROR_SNIPPET_CHARS {
@@ -2093,6 +2096,13 @@ mod tests {
             err.contains("[REDACTED:K-INV-12]"),
             "missing redact in: {err}"
         );
+        for sample in [
+            "\u{009B}SRX-PQC-SK1:cas_csi",
+            "\x1b[AKIA1234567890ABCDEF",
+            "\x1bSRX-PQC-SK1:cas_esc",
+        ] {
+            assert_eq!(sanitize_yaml_error_token(sample), "[REDACTED:K-INV-12]");
+        }
 
         // Function count cap enforced.
         assert!(parse_sidecar_yaml_capped(&yaml, 1).is_ok());

@@ -151,6 +151,12 @@ pub fn scrub_secret_text(raw: &str) -> String {
     direct
 }
 
+/// Redacts direct and escape/invisible-split `K-INV-12` secrets while stripping terminal escapes.
+pub fn scrub_and_strip_terminal_escapes(raw: &str) -> String {
+    let first = c11::redact_secret_spans_impl(raw, true);
+    c11::redact_secret_spans_impl(&first, false)
+}
+
 fn write_str_array(out: &mut String, items: &[String]) {
     out.push('[');
     for (idx, item) in items.iter().enumerate() {
@@ -1234,6 +1240,44 @@ pub fn ok() -> U32 ! {} {
         assert_eq!(
             scrub_secret_text("tok=SRX-PQC-\x07SK1:bel_tok"),
             "tok=[REDACTED:K-INV-12]"
+        );
+    }
+
+    #[test]
+    fn scrub_and_strip_blocks_csi_and_esc_prefixed_secrets() {
+        assert_eq!(
+            scrub_and_strip_terminal_escapes("\x1b[31\nsk_live_csi_newline"),
+            "\n[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_and_strip_terminal_escapes("\u{009B}SRX-PQC-SK1:csi_canary"),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_and_strip_terminal_escapes("\x1b[AKIA1234567890ABCDEF"),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_and_strip_terminal_escapes("\x1bSRX-PQC-SK1:esc_canary"),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_and_strip_terminal_escapes("SRX-PQC-\x1b(BSK1:nf_secret"),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_and_strip_terminal_escapes("a\u{009B}SRX-PQC-SK1:tok1 ghp_\x1b[31mtok2"),
+            "a[REDACTED:K-INV-12] [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_and_strip_terminal_escapes(
+                "SRX-PQC-\rSK1:cr_cli_secret Bea\x1b[31mrer tok_cli_bearer Bearer  multi_cli_tok Bearer\ttab_cli_tok"
+            ),
+            "[REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_and_strip_terminal_escapes("\u{009B}Bearer csi_bearer_tok"),
+            "[REDACTED:K-INV-12]"
         );
     }
 }

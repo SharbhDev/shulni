@@ -4862,12 +4862,39 @@ pub fn scrub_source_map_for_diagnostics(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Replaces `K-INV-12` secret spans in `raw` with `"[REDACTED:K-INV-12]"` while keeping context.
-///
-/// The scan is linear in `raw.len()`: each prefix keeps its next absolute match position and
-/// searches again only after `cursor` moves past that position, so no byte is scanned twice for
-/// the same prefix.
-pub fn redact_secret_spans(raw: &str) -> String {
+fn find_bearer_prefix_bounded(full: &str, start: usize) -> Option<(usize, usize)> {
+    let bytes = full.as_bytes();
+    if bytes.len() < start + 7 {
+        return None;
+    }
+    for i in start..=bytes.len() - 7 {
+        let is_boundary = i == 0 || {
+            let prev = bytes[i - 1];
+            !prev.is_ascii_alphanumeric() && prev != b'_'
+        };
+        if is_boundary
+            && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer")
+            && matches!(bytes[i + 6], b' ' | b'\t')
+        {
+            let mut end = i + 7;
+            while matches!(bytes.get(end), Some(b' ' | b'\t')) {
+                end += 1;
+            }
+            return Some((i, end - i));
+        }
+    }
+    None
+}
+
+fn push_plain(out: &mut String, chunk: &str, strip_plain: bool) {
+    if strip_plain {
+        out.push_str(&crate::backend_common::strip_terminal_escapes(chunk));
+    } else {
+        out.push_str(chunk);
+    }
+}
+
+pub(crate) fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut next_match: Vec<Option<usize>> = SECRET_DIAGNOSTIC_PREFIXES
         .iter()
@@ -4879,7 +4906,11 @@ pub fn redact_secret_spans(raw: &str) -> String {
             }
         })
         .collect();
-    let mut next_bearer: Option<(usize, usize)> = find_bearer_prefix(raw);
+    let mut next_bearer: Option<(usize, usize)> = if strip_plain {
+        find_bearer_prefix_bounded(raw, 0)
+    } else {
+        find_bearer_prefix(raw)
+    };
     let mut cursor = 0usize;
     while cursor < raw.len() {
         let rest = &raw[cursor..];
@@ -4906,7 +4937,11 @@ pub fn redact_secret_spans(raw: &str) -> String {
         if let Some((pos, _)) = next_bearer
             && pos < cursor
         {
-            next_bearer = find_bearer_prefix(rest).map(|(rel, len)| (cursor + rel, len));
+            next_bearer = if strip_plain {
+                find_bearer_prefix_bounded(raw, cursor)
+            } else {
+                find_bearer_prefix(rest).map(|(rel, len)| (cursor + rel, len))
+            };
         }
         if let Some((pos, len)) = next_bearer {
             match earliest {
@@ -4916,11 +4951,11 @@ pub fn redact_secret_spans(raw: &str) -> String {
             }
         }
         let Some((abs_start, prefix, prefix_len)) = earliest else {
-            out.push_str(rest);
+            push_plain(&mut out, rest, strip_plain);
             break;
         };
         let rel_start = abs_start - cursor;
-        out.push_str(&rest[..rel_start]);
+        push_plain(&mut out, &rest[..rel_start], strip_plain);
         let after_prefix = &rest[rel_start + prefix_len..];
         let span_end_rel = if prefix == "-----BEGIN " {
             if let Some(end_marker) = after_prefix.find("-----END ") {
@@ -4938,6 +4973,12 @@ pub fn redact_secret_spans(raw: &str) -> String {
             } else {
                 rest.len()
             }
+        } else if strip_plain
+            && prefix == "Bearer "
+            && (find_bearer_prefix(after_prefix).is_some_and(|(p, _)| p == 0)
+                || after_prefix.starts_with("-----BEGIN "))
+        {
+            rel_start + prefix_len
         } else {
             let stop = after_prefix
                 .find(|c: char| {
@@ -4950,6 +4991,15 @@ pub fn redact_secret_spans(raw: &str) -> String {
         cursor += span_end_rel;
     }
     out
+}
+
+/// Replaces `K-INV-12` secret spans in `raw` with `"[REDACTED:K-INV-12]"` while keeping context.
+///
+/// The scan is linear in `raw.len()`: each prefix keeps its next absolute match position and
+/// searches again only after `cursor` moves past that position, so no byte is scanned twice for
+/// the same prefix.
+pub fn redact_secret_spans(raw: &str) -> String {
+    redact_secret_spans_impl(raw, false)
 }
 
 /// Parses an emitted `.map.yaml` source map into structured entries (`G7`).
@@ -5237,6 +5287,9 @@ pub fn lookup_trap_by_c_line(yaml: &str, c_line: u32) -> Result<SourceMapEntry, 
 
 /// Formats a `K-INV-12`-checked trap report for `.srxcap` and `srx doctor` (`G7`).
 pub fn format_trap_report(entry: &SourceMapEntry) -> Result<String, String> {
+    scrub_source_map_for_diagnostics(&entry.file)?;
+    scrub_source_map_for_diagnostics(&entry.fn_path)?;
+    scrub_source_map_for_diagnostics(&entry.body_hash)?;
     let report = format!(
         "file={} line={} col={} fn_path={} body_hash={}",
         crate::backend_common::sanitize_trap_field(&entry.file),
@@ -5745,6 +5798,40 @@ pub fn run(x: U32) -> U32 ! {} {\n\
             ..dirty
         };
         assert!(format_trap_report(&secret_entry).is_err());
+
+        for bad in [
+            "\u{009B}SRX-PQC-SK1:trap_secret",
+            "\x1b[AKIA1234567890ABCDEF",
+            "\x1bSRX-PQC-SK1:esc_secret",
+        ] {
+            assert!(
+                format_trap_report(&SourceMapEntry {
+                    file: bad.to_owned(),
+                    ..secret_entry.clone()
+                })
+                .is_err(),
+                "expected rejection for file={bad:?}"
+            );
+            assert!(
+                format_trap_report(&SourceMapEntry {
+                    file: "ok.sn".to_owned(),
+                    fn_path: bad.to_owned(),
+                    ..secret_entry.clone()
+                })
+                .is_err(),
+                "expected rejection for fn_path={bad:?}"
+            );
+            assert!(
+                format_trap_report(&SourceMapEntry {
+                    file: "ok.sn".to_owned(),
+                    fn_path: "f".to_owned(),
+                    body_hash: bad.to_owned(),
+                    ..secret_entry.clone()
+                })
+                .is_err(),
+                "expected rejection for body_hash={bad:?}"
+            );
+        }
         Ok(())
     }
 

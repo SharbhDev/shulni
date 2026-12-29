@@ -333,11 +333,11 @@ fn collect_utf8_args<I: IntoIterator<Item = std::ffi::OsString>>(
 }
 
 fn sanitize_stderr_msg(raw: &str) -> String {
-    inspect::scrub_secret_text(&depot::sanitize_lane_b_diff(raw))
+    inspect::scrub_and_strip_terminal_escapes(raw)
 }
 
 fn sanitize_single_line_field(raw: &str) -> String {
-    depot::sanitize_lane_b_diff(raw)
+    inspect::scrub_and_strip_terminal_escapes(raw)
         .chars()
         .filter(|&c| !matches!(c, '\n' | '\r' | '\t'))
         .collect()
@@ -3604,6 +3604,14 @@ mod io_hardening_tests {
         assert!(!safe.contains('\u{E0001}'), "raw Tag leaked: {safe}");
         assert!(!safe.contains("secret99"), "secret leaked: {safe}");
         assert!(safe.contains("[REDACTED:K-INV-12]"), "got: {safe}");
+        for sample in [
+            "\u{009B}SRX-PQC-SK1:csi_canary",
+            "\x1b[AKIA1234567890ABCDEF",
+            "\x1bSRX-PQC-SK1:esc_canary",
+        ] {
+            assert_eq!(sanitize_stderr_msg(sample), "[REDACTED:K-INV-12]");
+            assert_eq!(sanitize_single_line_field(sample), "[REDACTED:K-INV-12]");
+        }
 
         #[cfg(unix)]
         {

@@ -49,7 +49,10 @@ pub fn parse_strip_export_prefix(raw: &str) -> Result<String, String> {
 }
 
 fn sanitize_root_for_diag(raw: &str) -> String {
-    let cleaned = crate::backend_common::sanitize_trap_field(raw);
+    let cleaned: String = crate::inspect::scrub_and_strip_terminal_escapes(raw)
+        .chars()
+        .filter(|&ch| ch != '\n' && ch != '\t')
+        .collect();
     let mut end = cleaned.len().min(MAX_EXPORT_ROOT_NAME_BYTES);
     while end > 0 && !cleaned.is_char_boundary(end) {
         end -= 1;
@@ -812,6 +815,13 @@ pub fn drop_fn() -> U32 ! {} {
                 parse_strip_export_prefix(bad).is_err(),
                 "expected error for {bad:?}"
             );
+        }
+        for sample in [
+            "\u{009B}SRX-PQC-SK1:dce_csi",
+            "\x1b[AKIA1234567890ABCDEF",
+            "\x1bSRX-PQC-SK1:dce_esc",
+        ] {
+            assert_eq!(sanitize_root_for_diag(sample), "[REDACTED:K-INV-12]");
         }
     }
 }
