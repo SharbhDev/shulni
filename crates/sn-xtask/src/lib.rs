@@ -29,8 +29,9 @@ pub mod verify;
 
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_VERSION_FILE_BYTES: u64 = 64 * 1024;
 const MAX_WALK_DEPTH: usize = 64;
@@ -79,7 +80,6 @@ const SECRET_CANARY_PREFIXES: &[&str] = &[
     "xoxs-",
     "sk_live_",
     "rk_live_",
-    "Bearer ",
     "-----BEGIN ",
 ];
 
@@ -428,6 +428,137 @@ pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<St
     String::from_utf8(buf).map_err(|e| format!("invalid UTF-8: {e}"))
 }
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+pub(crate) fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "path '{}' must be a regular non-symlink file",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("failed inspecting '{}': {e}", path.display())),
+    }
+}
+
+fn reject_symlink_ancestors(dir: &Path) -> Result<(), String> {
+    for ancestor in dir.ancestors() {
+        if ancestor.as_os_str().is_empty()
+            || ancestor.parent().is_none()
+            || is_system_root_symlink(ancestor)
+        {
+            continue;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(format!(
+                        "directory ancestor '{}' must be a regular non-symlink directory",
+                        ancestor.display()
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("failed inspecting '{}': {e}", ancestor.display())),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    reject_symlink_or_nonfile(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    reject_symlink_ancestors(parent)?;
+    if !is_real_dir(parent) {
+        return Err(format!(
+            "parent directory '{}' must be a regular non-symlink directory",
+            parent.display()
+        ));
+    }
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("xtask");
+    let pid = std::process::id();
+    let mut opened = None;
+    for _ in 0..64u32 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600)
+                .custom_flags(unix_o_nofollow() | unix_o_nonblock());
+        }
+        match opts.open(&tmp) {
+            Ok(file) => {
+                opened = Some((tmp, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!(
+                    "failed creating temp file '{}': {e}",
+                    tmp.display()
+                ));
+            }
+        }
+    }
+    let Some((tmp, mut file)) = opened else {
+        return Err(format!(
+            "failed allocating unique temp file for '{}'",
+            path.display()
+        ));
+    };
+    let write_res = (|| -> Result<(), String> {
+        let fmeta = file
+            .metadata()
+            .map_err(|e| format!("failed stating temp file '{}': {e}", tmp.display()))?;
+        if !fmeta.file_type().is_file() {
+            return Err(format!(
+                "temp file '{}' is not a regular file",
+                tmp.display()
+            ));
+        }
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| format!("failed writing temp file '{}': {e}", tmp.display()))
+    })();
+    drop(file);
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+
+    if let Err(e) = reject_symlink_or_nonfile(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed replacing '{}': {e}", path.display()));
+    }
+    Ok(())
+}
+
 /// Normalize a path string to POSIX forward slashes for cross-OS checks.
 pub fn to_posix(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
@@ -644,6 +775,43 @@ mod lib_hardening_tests {
         let trunc = scrub_terminal_text(&multibyte, 11, true);
         assert!(trunc.ends_with(" ... [truncated]"), "{trunc:?}");
         assert!(trunc.starts_with(&"é".repeat(5)), "{trunc:?}");
+
+        let bearer_dirty = "Bearer   tok_space Bearer\ttok_tab Bea\u{FE0F}rer\ttok_vs";
+        let bearer_clean = scrub_terminal_text(bearer_dirty, 256, false);
+        for forbidden in ["tok_space", "tok_tab", "tok_vs", "\u{FE0F}"] {
+            assert!(
+                !bearer_clean.contains(forbidden),
+                "unexpected {forbidden:?} in {bearer_clean:?}"
+            );
+        }
+        assert_eq!(bearer_clean.matches(TELEMETRY_REDACTED_TAG).count(), 3);
+    }
+
+    #[test]
+    fn write_atomic_nofollow_writes_regular_and_rejects_symlinks_and_ancestors()
+    -> Result<(), String> {
+        let dir = unique_temp_dir("atomic");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let target = dir.join("out.txt");
+        write_atomic_nofollow(&target, b"hello")?;
+        assert_eq!(read_regular_utf8_capped(&target, 64)?, "hello");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link_file = dir.join("link.txt");
+            symlink(&target, &link_file).map_err(|e| e.to_string())?;
+            assert!(write_atomic_nofollow(&link_file, b"nope").is_err());
+
+            let real_sub = dir.join("real_sub");
+            fs::create_dir_all(&real_sub).map_err(|e| e.to_string())?;
+            let link_dir = dir.join("link_dir");
+            symlink(&real_sub, &link_dir).map_err(|e| e.to_string())?;
+            assert!(write_atomic_nofollow(&link_dir.join("out.txt"), b"nope").is_err());
+            assert!(write_atomic_nofollow(&link_dir.join("nested/out.txt"), b"nope").is_err());
+        }
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     #[test]

@@ -1,11 +1,12 @@
 //! `CHANGELOG.d/` fragment validation and deterministic folding into `CHANGELOG.md`.
 
-use crate::{collect_files_with_ext, read_version};
+use crate::{
+    collect_files_with_ext, read_regular_utf8_capped, read_version, reject_symlink_or_nonfile,
+    write_atomic_nofollow,
+};
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const ALLOWED_SECTIONS: &[&str] = &["Added", "Changed", "Fixed", "Removed", "Security"];
 const MAX_CHANGELOG_BYTES: u64 = 4 * 1024 * 1024;
@@ -21,152 +22,6 @@ fn is_real_dir(path: &Path) -> bool {
 
 fn is_forbidden_fragment_char(ch: char) -> bool {
     (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')) || crate::is_invisible_or_bidi(ch)
-}
-
-fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                return Err(format!(
-                    "path '{}' must be a regular non-symlink file",
-                    path.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("failed inspecting '{}': {e}", path.display())),
-    }
-}
-
-fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(format!(
-            "path '{}' must be a regular non-symlink file",
-            path.display()
-        ));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let file = opts.open(path).map_err(|e| e.to_string())?;
-    let fmeta = file.metadata().map_err(|e| e.to_string())?;
-    if !fmeta.file_type().is_file() {
-        return Err(format!("path '{}' is not a regular file", path.display()));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.dev() != fmeta.dev() || meta.ino() != fmeta.ino() {
-            return Err(format!(
-                "path '{}' changed during open (TOCTOU rejected)",
-                path.display()
-            ));
-        }
-    }
-    if fmeta.len() > max_bytes {
-        return Err(format!(
-            "file '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        ));
-    }
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)
-        .map_err(|e| e.to_string())?;
-    if (buf.len() as u64) > max_bytes {
-        return Err(format!(
-            "file '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        ));
-    }
-    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8 in '{}': {e}", path.display()))
-}
-
-fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    reject_symlink_or_nonfile(path)?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    if !is_real_dir(parent) {
-        return Err(format!(
-            "parent directory '{}' must be a regular non-symlink directory",
-            parent.display()
-        ));
-    }
-    let fname = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("changelog");
-    let pid = std::process::id();
-    let mut opened = None;
-    for _ in 0..64u32 {
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600)
-                .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-        }
-        match opts.open(&tmp) {
-            Ok(file) => {
-                opened = Some((tmp, file));
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(format!(
-                    "failed creating temp file '{}': {e}",
-                    tmp.display()
-                ));
-            }
-        }
-    }
-    let Some((tmp, mut file)) = opened else {
-        return Err(format!(
-            "failed allocating unique temp file for '{}'",
-            path.display()
-        ));
-    };
-    let write_res = (|| -> Result<(), String> {
-        let fmeta = file
-            .metadata()
-            .map_err(|e| format!("failed stating temp file '{}': {e}", tmp.display()))?;
-        if !fmeta.file_type().is_file() {
-            return Err(format!(
-                "temp file '{}' is not a regular file",
-                tmp.display()
-            ));
-        }
-        file.write_all(bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|e| format!("failed writing temp file '{}': {e}", tmp.display()))
-    })();
-    drop(file);
-    if let Err(e) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-
-    if let Err(e) = reject_symlink_or_nonfile(path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("failed replacing '{}': {e}", path.display()));
-    }
-    Ok(())
 }
 
 pub fn check(repo_root: &Path) -> Result<(), String> {
@@ -427,6 +282,7 @@ pub fn parse_fragment_sections(body: &str) -> Result<BTreeMap<String, Vec<String
 mod tests {
     use super::*;
     use std::env;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     fn temp_dir(label: &str) -> std::path::PathBuf {
         static SEQ: AtomicU64 = AtomicU64::new(0);
