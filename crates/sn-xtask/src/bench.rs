@@ -1271,25 +1271,7 @@ pub(crate) fn locate_or_build_srx_sn(
             Err(format!("srx-sn binary not found: '{}'", path.display()))
         };
     }
-    let build = Command::new("cargo")
-        .current_dir(repo_root)
-        .args(["build", "--release", "-p", "srx-sn"])
-        .output()
-        .map_err(|e| format!("failed spawning cargo build --release -p srx-sn: {e}"))?;
-    if !build.status.success() {
-        return Err(sanitize_subprocess_snippet(&build.stderr));
-    }
-    let exe = format!("srx-sn{}", std::env::consts::EXE_SUFFIX);
-    let candidates = [
-        repo_root.join("target/release").join(&exe),
-        repo_root.join("crates/srx-sn/target/release").join(&exe),
-    ];
-    for cand in candidates {
-        if cand.is_file() {
-            return Ok(cand);
-        }
-    }
-    Err("failed locating release srx-sn binary".to_owned())
+    crate::verify::resolve_srx_sn_release(repo_root)
 }
 
 fn run_g0_self_test() -> Result<(), String> {

@@ -673,17 +673,70 @@ fn write_regular_bytes_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String>
     crate::bench::write_atomic_nofollow(path, bytes)
 }
 
-pub(crate) fn resolve_srx_sn_for_probe(repo_root: &Path) -> Result<PathBuf, String> {
-    if let Some(env_bin) = std::env::var_os("SRX_SN_BIN") {
-        return validate_env_bin_path(&env_bin, "SRX_SN_BIN");
+fn check_regular_candidate_nofollow(path: &Path, label: &str) -> Result<Option<PathBuf>, String> {
+    match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "{label} '{}' must be a regular non-symlink file.",
+                    path.display()
+                ));
+            }
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                check_safe_ancestors_nofollow(parent)?;
+            }
+            Ok(Some(path.to_path_buf()))
+        }
+        Err(err) => Err(format!("Failed inspecting '{}': {err}", path.display())),
+    }
+}
+
+fn resolve_srx_sn_inner(
+    repo_root: &Path,
+    env_bin: Option<&OsStr>,
+    prefer_release: bool,
+) -> Result<PathBuf, String> {
+    if let Some(raw) = env_bin {
+        return validate_env_bin_path(raw, "SRX_SN_BIN");
     }
     let exe_name = format!("srx-sn{}", std::env::consts::EXE_SUFFIX);
-    let debug_bin = repo_root.join("target/debug").join(&exe_name);
-    if is_regular_non_symlink(&debug_bin) {
-        return Ok(debug_bin);
+    let bootstrap_bin = repo_root.join("target/bootstrap").join(&exe_name);
+    if let Some(found) = check_regular_candidate_nofollow(&bootstrap_bin, "Bootstrap srx-sn")? {
+        return Ok(found);
     }
-    let out = Command::new("cargo")
-        .args(["build", "--quiet", "--manifest-path"])
+    let release_bin = repo_root.join("target/release").join(&exe_name);
+    let debug_bin = repo_root.join("target/debug").join(&exe_name);
+    let ordered = if prefer_release {
+        [
+            (&release_bin, "Release srx-sn"),
+            (&debug_bin, "Debug srx-sn"),
+        ]
+    } else {
+        [
+            (&debug_bin, "Debug srx-sn"),
+            (&release_bin, "Release srx-sn"),
+        ]
+    };
+    for (cand, label) in ordered {
+        if let Some(found) = check_regular_candidate_nofollow(cand, label)? {
+            return Ok(found);
+        }
+    }
+    let oracle_manifest = repo_root.join("crates/srx-sn/Cargo.toml");
+    if !is_regular_non_symlink(&oracle_manifest) {
+        return Err(
+            "srx-sn binary not found (crates/srx-sn retired per ADR-0009; set SRX_SN_BIN or build target/bootstrap/srx-sn via `cargo xtask compiler build`)."
+                .to_owned(),
+        );
+    }
+    let mut cmd = Command::new("cargo");
+    cmd.args(["build", "--quiet"]);
+    if prefer_release {
+        cmd.arg("--release");
+    }
+    let out = cmd
+        .arg("--manifest-path")
         .arg(repo_root.join("Cargo.toml"))
         .args(["-p", "srx-sn", "--bin", "srx-sn"])
         .output()
@@ -695,13 +748,34 @@ pub(crate) fn resolve_srx_sn_for_probe(repo_root: &Path) -> Result<PathBuf, Stri
             sanitize_stderr_snippet(&out.stderr)
         ));
     }
-    if !is_regular_non_symlink(&debug_bin) {
+    let built_bin = if prefer_release {
+        &release_bin
+    } else {
+        &debug_bin
+    };
+    if !is_regular_non_symlink(built_bin) {
         return Err(format!(
             "Built srx-sn missing or non-regular at '{}'.",
-            debug_bin.display()
+            built_bin.display()
         ));
     }
-    Ok(debug_bin)
+    Ok(built_bin.clone())
+}
+
+pub(crate) fn resolve_srx_sn_with_mode(
+    repo_root: &Path,
+    prefer_release: bool,
+) -> Result<PathBuf, String> {
+    let env_bin = std::env::var_os("SRX_SN_BIN");
+    resolve_srx_sn_inner(repo_root, env_bin.as_deref(), prefer_release)
+}
+
+pub(crate) fn resolve_srx_sn_for_probe(repo_root: &Path) -> Result<PathBuf, String> {
+    resolve_srx_sn_with_mode(repo_root, false)
+}
+
+pub(crate) fn resolve_srx_sn_release(repo_root: &Path) -> Result<PathBuf, String> {
+    resolve_srx_sn_with_mode(repo_root, true)
 }
 
 fn resolve_c11_cc_from_token(raw: &OsStr) -> Result<crate::cc_driver::CcToolchain, String> {
@@ -1360,5 +1434,63 @@ mod tests {
         assert!(!clean.contains('\u{009B}'));
         assert!(!clean.contains('\u{202E}'));
         assert!(!clean.contains('\r'));
+    }
+
+    #[test]
+    fn resolve_srx_sn_prefers_bootstrap_and_rejects_symlink_bootstrap() -> Result<(), String> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "sn-verify-resolve-boot-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let exe = format!("srx-sn{}", std::env::consts::EXE_SUFFIX);
+        let boot_dir = root.join("target/bootstrap");
+        let dbg_dir = root.join("target/debug");
+        std::fs::create_dir_all(&boot_dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dbg_dir).map_err(|e| e.to_string())?;
+        let boot_bin = boot_dir.join(&exe);
+        let dbg_bin = dbg_dir.join(&exe);
+        std::fs::write(&boot_bin, b"boot").map_err(|e| e.to_string())?;
+        std::fs::write(&dbg_bin, b"dbg").map_err(|e| e.to_string())?;
+
+        assert_eq!(super::resolve_srx_sn_inner(&root, None, false)?, boot_bin);
+        assert_eq!(super::resolve_srx_sn_inner(&root, None, true)?, boot_bin);
+        assert_eq!(
+            super::resolve_srx_sn_inner(&root, Some(dbg_bin.as_os_str()), false)?,
+            dbg_bin
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            std::fs::remove_file(&boot_bin).map_err(|e| e.to_string())?;
+            symlink(&dbg_bin, &boot_bin).map_err(|e| e.to_string())?;
+            assert!(super::resolve_srx_sn_inner(&root, None, false).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_srx_sn_fails_closed_when_oracle_crate_retired() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "sn-verify-resolve-retired-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let res = super::resolve_srx_sn_inner(&root, None, false);
+        assert!(res.is_err());
+        if let Err(msg) = res {
+            assert!(msg.contains("ADR-0009"), "unexpected error: {msg}");
+        }
     }
 }

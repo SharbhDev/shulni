@@ -995,32 +995,7 @@ fn resolve_srx_sn_bin(repo_root: &Path, explicit: Option<&Path>) -> Result<PathB
     if let Some(p) = explicit {
         return validate_srx_sn_bin(p.as_os_str(), "srx-sn binary");
     }
-    if let Some(env_p) = env::var_os("SRX_SN_BIN") {
-        return validate_srx_sn_bin(&env_p, "SRX_SN_BIN");
-    }
-    let exe = format!("srx-sn{}", std::env::consts::EXE_SUFFIX);
-    let dbg = repo_root.join("target/debug").join(&exe);
-    if is_regular_non_symlink(&dbg) {
-        return Ok(dbg);
-    }
-    let rel = repo_root.join("target/release").join(&exe);
-    if is_regular_non_symlink(&rel) {
-        return Ok(rel);
-    }
-    let status = Command::new("cargo")
-        .args(["build", "--manifest-path"])
-        .arg(repo_root.join("Cargo.toml"))
-        .args(["-p", "srx-sn"])
-        .status()
-        .map_err(|e| format!("Failed invoking cargo build -p srx-sn: {e}"))?;
-    if !status.success() {
-        return Err("Failed building srx-sn binary.".to_owned());
-    }
-    if is_regular_non_symlink(&dbg) {
-        Ok(dbg)
-    } else {
-        Err("Built srx-sn binary not found at target/debug/srx-sn.".to_owned())
-    }
+    crate::verify::resolve_srx_sn_for_probe(repo_root)
 }
 
 fn run_srx_check(bin: &Path, file: &Path) -> Result<(), String> {

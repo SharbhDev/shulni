@@ -1074,38 +1074,66 @@ pub fn load_workspace_crates(
             description,
         });
     }
-    let has_sn_base = crates.iter().any(|c| c.name == "sn-base");
-    let stdlib_sn_base = repo_root.join("stdlib/sn-base/sn.toml");
-    if !has_sn_base && is_real_file(&stdlib_sn_base) {
-        let text = read_regular_utf8_capped(&stdlib_sn_base, MAX_DOC_BYTES)
-            .map_err(|e| format!("Failed reading 'stdlib/sn-base/sn.toml': {e}"))?;
-        let mut pkg_sec = String::new();
-        let mut license = ws_license.clone();
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            if let Some(sec) = trimmed.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
-                pkg_sec = sec.trim().to_owned();
-                continue;
-            }
-            if pkg_sec == "package"
-                && let Some((k, v)) = trimmed.split_once('=')
-                && k.trim() == "license"
-            {
-                license = unquote_yaml_value(v);
-            }
+    if !crates.iter().any(|c| c.name == "sn-base") {
+        let stdlib_sn_base = repo_root.join("stdlib/sn-base/sn.toml");
+        if is_real_file(&stdlib_sn_base) {
+            let license =
+                read_sn_manifest_license(&stdlib_sn_base, "stdlib/sn-base/sn.toml", &ws_license)?;
+            crates.push(WorkspaceCrateInfo {
+                name: "sn-base".to_owned(),
+                rel_path: "stdlib/sn-base".to_owned(),
+                no_std: true,
+                license,
+                description: "Zero-allocation Shulni standard library base package.".to_owned(),
+            });
         }
-        crates.push(WorkspaceCrateInfo {
-            name: "sn-base".to_owned(),
-            rel_path: "stdlib/sn-base".to_owned(),
-            no_std: true,
-            license,
-            description: "Zero-allocation Shulni standard library base package.".to_owned(),
-        });
+    }
+    if !crates.iter().any(|c| c.name == "srx-sn") {
+        let compiler_manifest = repo_root.join("compiler/srx-sn/sn.toml");
+        if is_real_file(&compiler_manifest) {
+            let license = read_sn_manifest_license(
+                &compiler_manifest,
+                "compiler/srx-sn/sn.toml",
+                &ws_license,
+            )?;
+            crates.push(WorkspaceCrateInfo {
+                name: "srx-sn".to_owned(),
+                rel_path: "compiler/srx-sn".to_owned(),
+                no_std: false,
+                license,
+                description: "Self-hosted Shulni compiler package.".to_owned(),
+            });
+        }
     }
     Ok((ws_license, crates))
+}
+
+fn read_sn_manifest_license(
+    path: &Path,
+    rel: &str,
+    default_license: &str,
+) -> Result<String, String> {
+    let text = read_regular_utf8_capped(path, MAX_DOC_BYTES)
+        .map_err(|e| format!("Failed reading '{rel}': {e}"))?;
+    let mut pkg_sec = String::new();
+    let mut license = default_license.to_owned();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(sec) = trimmed.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+            pkg_sec = sec.trim().to_owned();
+            continue;
+        }
+        if pkg_sec == "package"
+            && let Some((k, v)) = trimmed.split_once('=')
+            && k.trim() == "license"
+        {
+            license = unquote_yaml_value(v);
+        }
+    }
+    Ok(license)
 }
 
 fn extract_quoted_strings(line: &str, out: &mut Vec<String>) {
@@ -1743,6 +1771,66 @@ trinity:
                 assert_eq!(c.license, "Apache-2.0 WITH LLVM-exception");
                 assert_eq!(c.rel_path, "stdlib/sn-base");
                 assert!(c.no_std);
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_workspace_crates_falls_back_to_compiler_srx_sn_post_retirement() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-xtask-srx-sn-fb-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(dir.join("crates/sn-demo/src")).is_ok());
+        assert!(fs::create_dir_all(dir.join("stdlib/sn-base")).is_ok());
+        assert!(fs::create_dir_all(dir.join("compiler/srx-sn")).is_ok());
+        assert!(
+            fs::write(
+                dir.join("Cargo.toml"),
+                "[workspace]\nmembers = [\"crates/sn-demo\"]\n[workspace.package]\nlicense = \"Apache-2.0\"\n"
+            )
+            .is_ok()
+        );
+        assert!(
+            fs::write(
+                dir.join("crates/sn-demo/Cargo.toml"),
+                "[package]\nname = \"sn-demo\"\nlicense.workspace = true\n"
+            )
+            .is_ok()
+        );
+        assert!(
+            fs::write(
+                dir.join("stdlib/sn-base/sn.toml"),
+                "[package]\nname = \"sn_base\"\nversion = \"0.4.0\"\nentry = \"src/lib.sn\"\nlicense = \"Apache-2.0 WITH LLVM-exception\"\n"
+            )
+            .is_ok()
+        );
+        assert!(
+            fs::write(
+                dir.join("compiler/srx-sn/sn.toml"),
+                "[package]\nname = \"srx_sn_compiler\"\nversion = \"0.4.0\"\nentry = \"src/main.sn\"\nlicense = \"Apache-2.0\"\n"
+            )
+            .is_ok()
+        );
+        let loaded = load_workspace_crates(&dir);
+        assert!(loaded.is_ok());
+        if let Ok((ws_lic, crates)) = loaded {
+            assert_eq!(ws_lic, "Apache-2.0");
+            assert!(
+                crates
+                    .iter()
+                    .any(|c| c.name == "sn-base" && c.rel_path == "stdlib/sn-base" && c.no_std)
+            );
+            let srx = crates.iter().find(|c| c.name == "srx-sn");
+            assert!(srx.is_some());
+            if let Some(c) = srx {
+                assert_eq!(c.rel_path, "compiler/srx-sn");
+                assert_eq!(c.license, "Apache-2.0");
+                assert!(!c.no_std);
             }
         }
         let _ = fs::remove_dir_all(&dir);

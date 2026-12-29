@@ -146,6 +146,7 @@ fn ensure_real_dir_nofollow(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn is_real_regular_file(path: &Path) -> bool {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
         && check_safe_ancestors_nofollow(parent).is_err()
@@ -284,29 +285,7 @@ fn run_agent_edit(repo_root: &Path) -> Result<(), String> {
 }
 
 fn find_srx_sn(repo_root: &Path) -> Result<PathBuf, String> {
-    let exe = format!("srx-sn{}", std::env::consts::EXE_SUFFIX);
-    let dbg = repo_root.join("target/debug").join(&exe);
-    if is_real_regular_file(&dbg) {
-        return Ok(dbg);
-    }
-    let status = Command::new("cargo")
-        .args([
-            "build",
-            "--manifest-path",
-            &repo_root.join("Cargo.toml").display().to_string(),
-            "-p",
-            "srx-sn",
-        ])
-        .status()
-        .map_err(|e| format!("Failed invoking cargo build -p srx-sn: {e}"))?;
-    if !status.success() {
-        return Err("Failed building srx-sn binary.".to_owned());
-    }
-    if is_real_regular_file(&dbg) {
-        Ok(dbg)
-    } else {
-        Err("Built srx-sn binary not found at target/debug/srx-sn.".to_owned())
-    }
+    crate::verify::resolve_srx_sn_for_probe(repo_root)
 }
 
 fn find_mix_add_handle(cache: &Path) -> Result<String, String> {
