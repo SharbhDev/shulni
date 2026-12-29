@@ -46,3 +46,6 @@ rustc-ice-*.txt
 
 # Local generated rust-analyzer external target directory (never commit host paths)
 .vscode/settings.json
+
+# G15 llguidance benchmark tokenizer cache (pinned upstream download, never commit)
+.srx/llg-cache/

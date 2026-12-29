@@ -1,0 +1,14 @@
+sn-bench-llg (benchmark-only, excluded from the Shulni workspace)
+Copyright 2026 Sarvex Jatasra. Licensed under Apache-2.0.
+
+This benchmark links third-party crates at build time only. It never ships in a
+Shulni artifact. Attribution for licenses outside the root Shulni allowlist:
+
+* foldhash 0.2.0 - Zlib License - Copyright (c) 2024 Orson Peters.
+  https://github.com/orlp/foldhash
+* unicode-ident 1.0.27 - (MIT OR Apache-2.0) AND Unicode-3.0 - Copyright David Tolnay.
+  Unicode data tables: Copyright (c) 1991-2024 Unicode, Inc. (Unicode License V3).
+  https://github.com/dtolnay/unicode-ident
+
+The pinned Qwen/Qwen2.5-Coder-7B-Instruct tokenizer.json (Apache-2.0) downloads at
+run time into the ignored .srx/llg-cache/ directory and is never redistributed.

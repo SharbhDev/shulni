@@ -19,6 +19,7 @@ exclude = [
     "crates/sn-flagship-sys",
     "crates/sn-island",
     "crates/sn-island-sys",
+    "bench/llguidance",
     "fuzz",
     "tests/compiler",
 ]

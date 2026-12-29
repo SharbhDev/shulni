@@ -221,6 +221,9 @@ fn print_bench_usage() {
     println!("  g0 [flags]        Run ARM64 G0 effect-overhead and G1 10k LOC timings");
     println!("  sram [flags]         Evaluate RP2350 static SRAM budget and heap symbols");
     println!(
+        "  llg [flags]          G15 llguidance per-token mask latency receipt (excluded crate)"
+    );
+    println!(
         "  c11-devloop [flags]  Out-of-band C11/C23 dev-loop benchmark (clang/gcc/optional ftlc)"
     );
 }
@@ -239,6 +242,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         "g0" => run_g0(repo_root, rest),
         "sram" => run_sram(rest),
         "c11-devloop" => crate::bench_devloop::run_c11_devloop(repo_root, rest),
+        "llg" => crate::bench_llg::run_llg(repo_root, rest),
         "-h" | "--help" | "help" => {
             print_bench_usage();
             Ok(())

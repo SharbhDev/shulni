@@ -1,0 +1,28 @@
+[package]
+name = "sn-bench-llg"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.92.0"
+license = "Apache-2.0"
+repository = "https://github.com/Tantrh/shulni"
+authors = ["Sarvex ☠ Jatasra <sarvex.jatasra@gmail.com>"]
+description = "Out-of-band G15 benchmark: llguidance per-token mask latency for the srx-sn Lark grammar."
+publish = false
+
+# Excluded from the root workspace (see root Cargo.toml `exclude`). The compiler crates stay
+# zero-dependency; only this benchmark links the MIT `llguidance` stack (spec OQ-4).
+[workspace]
+
+[dependencies]
+llguidance = { version = "=1.11.0", default-features = false, features = ["lark"] }
+toktrie_hf_tokenizers = { version = "=1.11.0" }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[profile.release]
+debug = false

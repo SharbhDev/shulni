@@ -1,0 +1,64 @@
+# sn-bench-llg supply-chain policy: root deny.toml plus two crate-scoped benchmark-only exceptions.
+
+[graph]
+all-features = true
+no-default-features = false
+
+[advisories]
+yanked = "deny"
+ignore = []
+
+[licenses]
+confidence-threshold = 0.8
+unused-allowed-license = "allow"
+
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Unlicense",
+  "CC0-1.0",
+  "Apache-2.0 WITH LLVM-exception",
+]
+
+exceptions = [
+  { crate = "ring", allow = ["MIT", "ISC", "OpenSSL"] },
+  # llguidance core pulls these permissive transitive crates; Sharbh policy scopes them the same way.
+  # Benchmark-only: the excluded crate never links into a shipped Shulni artifact. See NOTICE.
+  { crate = "foldhash", allow = ["Zlib"] },
+  { crate = "unicode-ident", allow = ["Unicode-3.0"] },
+]
+
+[[licenses.clarify]]
+crate = "ring"
+expression = "MIT AND ISC AND OpenSSL"
+license-files = [
+  { path = "LICENSE", hash = 0xbd0eed23 },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+deny = [
+  { crate = "openssl-sys", reason = "OpenSSL is banned in default builds." },
+  { crate = "native-tls", reason = "native-tls is banned in default builds." },
+  { crate = "aws-lc-rs", reason = "aws-lc-rs is banned in default builds." },
+  { crate = "aws-lc-sys", reason = "aws-lc-sys is banned in default builds." },
+  { crate = "cbindgen", reason = "MPL-2.0 license banned; use checked-in headers." },
+  { crate = "uniffi", reason = "MPL-2.0 license banned; use pure extern \"C\" headers." },
+  { crate = "z3-sys", reason = "SN-AF-012 bans bundled SMT solver linkage in srx-sn; sn-verify runs cvc5 out-of-process." },
+  { crate = "z3", reason = "SN-AF-012 bans z3 wrapper crate pulling z3-sys; sn-verify runs cvc5 out-of-process." },
+  { crate = "btleplug", reason = "Shulni ADR-0006 and Sharbh ADR-0018 forbid btleplug." },
+  { crate = "bluer", reason = "Shulni ADR-0006 and Sharbh ADR-0018 forbid bluer." },
+  { crate = "libdbus-sys", reason = "GPL-2.0+ banned; Shulni ADR-0006 forbids libdbus-sys." },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

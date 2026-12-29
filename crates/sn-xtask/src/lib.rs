@@ -5,6 +5,7 @@ pub mod agents;
 pub mod agents_core;
 pub mod bench;
 pub mod bench_devloop;
+pub mod bench_llg;
 pub mod cc_driver;
 pub mod changelog;
 pub mod compiler;
