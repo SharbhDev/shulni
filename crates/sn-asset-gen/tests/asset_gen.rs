@@ -414,6 +414,7 @@ int main(void) {
             String::from_utf8_lossy(&comp_out.stderr)
         );
 
+        let bin_file = format!("{bin_name}{}", std::env::consts::EXE_SUFFIX);
         let link_out = Command::new("clang")
             .current_dir(tmp.path())
             .args([
@@ -422,7 +423,7 @@ int main(void) {
                 "driver.c",
                 &format!("out/{obj_name}"),
                 "-o",
-                &format!("out/{bin_name}"),
+                &format!("out/{bin_file}"),
             ])
             .output()
             .map_err(|e| format!("{label} link failed: {e}"))?;
@@ -432,7 +433,7 @@ int main(void) {
             String::from_utf8_lossy(&link_out.stderr)
         );
 
-        let run_out = Command::new(out_dir.join(bin_name))
+        let run_out = Command::new(out_dir.join(&bin_file))
             .output()
             .map_err(|e| format!("{label} exec failed: {e}"))?;
         assert!(
@@ -501,7 +502,6 @@ max_rodata_bytes = 64
     // 2. Windows reserved name (assets/CON.bin)
     {
         let tmp = TempDir::new("cuj4-win")?;
-        write_file(&tmp.path().join("assets/CON.bin"), &[1, 2, 3])?;
         assert_rejected_no_gen(
             &tmp,
             br#"[[asset]]

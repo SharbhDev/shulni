@@ -239,7 +239,7 @@ Protected counts stay frozen (`.srx/gates.yaml`: `18 + 7`, `.srx/c11-toolchains.
 ### Phase 1: Post-`v0.4.0` Probed Private-TU C23 Extensions (Prerequisites: `G8` and `SN-DEF-007`)
 
 10. **`crates/srx-sn/src/c11.rs` (Modify; `<stdckdint.h>`):** Recognize checked-overflow patterns from `stdlib/sn-base/src/math.sn` inside `c11.rs` only (zero changes to `frontend.rs`, `ir.rs`, `wasm.rs`, `guide.rs`, or `stdlib/sn-base/abi/sn_base.h`). Guard `#include <stdckdint.h>` with `#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L && defined(__has_include) && __has_include(<stdckdint.h>)` and keep the pure-C11 `#else` fallback.
-11. **`crates/srx-sn/src/c11.rs` (Modify; `#embed`, Prerequisite: `sn-asset-gen` Track 4):** For `ModuleIr` static byte assets `>= 4096 B`, emit nested `#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L && defined(__has_embed)` then `#if __has_embed("...") == __STDC_EMBED_FOUND__`, pass explicit `--embed-dir=<dir>` (GCC `15+` / Clang `19+`), reject `..` traversal, and emit plain C11 byte-array initializers in `#else`.
+11. **`crates/srx-sn/src/c11.rs` (Modify; `#embed`, Prerequisite: `sn-asset-gen` Track 4):** For `ModuleIr` static byte assets `>= 4096 B`, emit nested `#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L && defined(__has_embed)` then `#if __has_embed("...") == __STDC_EMBED_FOUND__`, pass explicit `--embed-dir=<dir>` (GCC `15+` / Clang `19+`), reject `..` traversal, and emit plain C11 byte-array initializers in `#else`. See [rfc-sn-asset-gen.md](./rfc-sn-asset-gen.md): standalone `v1` is implemented, and Phase 2A `#embed` waits for Phase 1.5 empirical receipts.
 
 ### Verification Plan
 

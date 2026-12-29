@@ -258,6 +258,22 @@ Raw hashes never enter LLM-visible JSONL lines (prevents hash hallucination on `
 
 **Planned, non-normative ([ADR-0009](../adr/0009-oracle-retirement.md), Proposed):** After oracle retirement, the proposal assigns `4` and `SRX_ERR_ORACLE_RETIRED` to requests for the retired Rust backend.
 
+### Standalone `sn-asset-gen` CLI and Exit Codes
+
+`crates/sn-asset-gen` runs offline before compilation. It reads `sn.assets.toml` and writes plain `.sn` modules into `src/gen/` per [rfc-sn-asset-gen.md](../design/rfc-sn-asset-gen.md).
+
+| Command | Contract |
+| :--- | :--- |
+| `sn-asset-gen <manifest-path>` | Validates `sn.assets.toml` and lowers `raw_bytes` and `csv` assets atomically into `src/gen/*.sn`. |
+| `sn-asset-gen --check <manifest-path>` | Regenerates outputs in memory, compares bytes on disk, and reports orphan `.sn` files in `src/gen/`. |
+
+| Exit Code | Meaning |
+| :--- | :--- |
+| `0` | Pass or up-to-date. |
+| `1` | Stale, missing, or orphan output under `--check`. |
+| `2` | CLI argument error (different from `srx-sn` stale `edit-CAS`). |
+| `3` | Validation, security, cap, or I/O error. |
+
 ### Compiler and Workspace Tools
 
 Shulni owns `crates/sn-xtask` under [ADR-0005](../adr/0005-trinity-authority.md). The crate does not depend on `srx-sn`.
