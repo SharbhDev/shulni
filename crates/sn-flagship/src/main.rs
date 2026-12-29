@@ -190,6 +190,40 @@ fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
     None
 }
 
+fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while let Some(&c) = chars.peek() {
+        if ('0'..='?').contains(&c) {
+            let _ = chars.next();
+        } else {
+            break;
+        }
+    }
+    while let Some(&c) = chars.peek() {
+        if ('!'..='/').contains(&c) {
+            let _ = chars.next();
+        } else {
+            break;
+        }
+    }
+    if let Some(&c) = chars.peek()
+        && ('@'..='~').contains(&c)
+    {
+        let _ = chars.next();
+    }
+}
+
+fn skip_st_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, allow_bel: bool) {
+    while let Some(next) = chars.next() {
+        if (allow_bel && next == '\x07') || next == '\u{009C}' {
+            break;
+        }
+        if next == '\x1b' && chars.peek().copied() == Some('\\') {
+            let _ = chars.next();
+            break;
+        }
+    }
+}
+
 fn strip_terminal_escapes(raw: &str) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
@@ -198,46 +232,43 @@ fn strip_terminal_escapes(raw: &str) -> String {
             '\x1b' => match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    for next in chars.by_ref() {
-                        if ('@'..='~').contains(&next) {
-                            break;
-                        }
-                    }
+                    skip_csi_sequence(&mut chars);
                 }
-                Some(']' | 'P' | 'X' | '^' | '_') => {
+                Some(']') => {
                     let _ = chars.next();
-                    while let Some(next) = chars.next() {
-                        if next == '\x07' || next == '\u{009C}' {
-                            break;
-                        }
-                        if next == '\x1b' && chars.peek().copied() == Some('\\') {
+                    skip_st_sequence(&mut chars, true);
+                }
+                Some('P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    skip_st_sequence(&mut chars, false);
+                }
+                Some('(' | ')' | '*' | '+' | '#' | '%') => {
+                    while let Some(&next) = chars.peek() {
+                        if ('!'..='/').contains(&next) {
                             let _ = chars.next();
+                        } else {
                             break;
                         }
                     }
+                    if let Some(&next) = chars.peek()
+                        && ('0'..='~').contains(&next)
+                    {
+                        let _ = chars.next();
+                    }
                 }
-                Some(_) => {
+                Some('0'..='~') => {
                     let _ = chars.next();
                 }
-                None => {}
+                _ => {}
             },
             '\u{009B}' => {
-                for next in chars.by_ref() {
-                    if ('@'..='~').contains(&next) {
-                        break;
-                    }
-                }
+                skip_csi_sequence(&mut chars);
             }
-            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
-                while let Some(next) = chars.next() {
-                    if next == '\x07' || next == '\u{009C}' {
-                        break;
-                    }
-                    if next == '\x1b' && chars.peek().copied() == Some('\\') {
-                        let _ = chars.next();
-                        break;
-                    }
-                }
+            '\u{009D}' => {
+                skip_st_sequence(&mut chars, true);
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009E}' | '\u{009F}' => {
+                skip_st_sequence(&mut chars, false);
             }
             '\r' => {}
             _ if is_unsafe_cli_char(c) && !matches!(c, '\n' | '\t') => {}
@@ -266,17 +297,11 @@ fn match_secret_prefix(rest: &str) -> Option<(&'static str, usize)> {
         .map(|prefix| (prefix, prefix.len()))
 }
 
-fn sanitize_terminal_text(raw: &str) -> String {
-    let mut scan_end = raw.len().min(MAX_STDERR_SCAN_BYTES);
-    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
-        scan_end -= 1;
-    }
-    let mut truncated = raw.len() > scan_end;
-    let normalized = strip_terminal_escapes(&raw[..scan_end]);
-    let mut redacted = String::with_capacity(normalized.len());
+fn redact_secrets_impl(input: &str, strip_plain: bool) -> String {
+    let mut redacted = String::with_capacity(input.len());
     let mut cursor = 0usize;
-    while cursor < normalized.len() {
-        let rest = &normalized[cursor..];
+    while cursor < input.len() {
+        let rest = &input[cursor..];
         if let Some((prefix, matched_len)) = match_secret_prefix(rest) {
             let after_prefix = &rest[matched_len..];
             let skip = if prefix == "-----BEGIN " {
@@ -305,12 +330,40 @@ fn sanitize_terminal_text(raw: &str) -> String {
             redacted.push_str(REDACTED_TAG);
             cursor += skip;
         } else if let Some(ch) = rest.chars().next() {
-            redacted.push(ch);
-            cursor += ch.len_utf8();
+            if strip_plain {
+                let mut next_secret = rest.len();
+                let mut pos = ch.len_utf8();
+                while pos < rest.len() {
+                    if match_secret_prefix(&rest[pos..]).is_some() {
+                        next_secret = pos;
+                        break;
+                    }
+                    let Some(c) = rest[pos..].chars().next() else {
+                        break;
+                    };
+                    pos += c.len_utf8();
+                }
+                redacted.push_str(&strip_terminal_escapes(&rest[..next_secret]));
+                cursor += next_secret;
+            } else {
+                redacted.push(ch);
+                cursor += ch.len_utf8();
+            }
         } else {
             break;
         }
     }
+    redacted
+}
+
+fn sanitize_terminal_text(raw: &str) -> String {
+    let mut scan_end = raw.len().min(MAX_STDERR_SCAN_BYTES);
+    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
+        scan_end -= 1;
+    }
+    let mut truncated = raw.len() > scan_end;
+    let pass1 = redact_secrets_impl(&raw[..scan_end], true);
+    let redacted = redact_secrets_impl(&pass1, false);
     let mut out = if redacted.len() > MAX_STDERR_SANITIZE_BYTES {
         truncated = true;
         let mut end = MAX_STDERR_SANITIZE_BYTES;
@@ -794,5 +847,45 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
         Ok(())
+    }
+
+    #[test]
+    fn sanitize_terminal_text_handles_malformed_csi_nf_bare_esc_and_prefix_clipping() {
+        assert_eq!(
+            strip_terminal_escapes("\x1b(B\x1b#8\x1b%G\x1b\n\x1b ok\x1b\x1b[31m!"),
+            "\n ok!"
+        );
+        assert_eq!(
+            sanitize_terminal_text("\x1b[31\nsk_live_csi_newline"),
+            "\n[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            sanitize_terminal_text("\u{009B}31 sk_live_c1_space"),
+            " [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            sanitize_terminal_text("SRX-PQC-\x1b(BSK1:nf_secret"),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            sanitize_terminal_text("\x1b\nsk_live_bare_esc"),
+            "\n[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            sanitize_terminal_text("\u{009B}SRX-PQC-SK1:csi_canary"),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            sanitize_terminal_text("\x1b[AKIA1234567890ABCDEF"),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            sanitize_terminal_text("\x1bSRX-PQC-SK1:esc_canary"),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            sanitize_terminal_text("a\u{009B}SRX-PQC-SK1:tok1 ghp_\x1b[31mtok2"),
+            "a[REDACTED:K-INV-12] [REDACTED:K-INV-12]"
+        );
     }
 }
