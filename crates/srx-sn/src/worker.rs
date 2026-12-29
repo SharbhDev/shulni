@@ -78,8 +78,8 @@ impl WorkerDiag {
             code: scrub(&d.code),
             severity,
             file: scrub(&d.file),
-            line: d.span.line.max(1) as u32,
-            col: d.span.col.max(1) as u32,
+            line: u32::try_from(d.span.line.max(1)).unwrap_or(u32::MAX),
+            col: u32::try_from(d.span.col.max(1)).unwrap_or(u32::MAX),
             message: scrub(&d.message),
             fix_kind: d.fix_kind.as_str(),
         }
@@ -1161,13 +1161,21 @@ fn handle_lsp_query(
     if !is_valid_worker_path(path) {
         return err_envelope(id, "lsp_query 'path' is empty or invalid.");
     }
-    let line0 = match params.get("line").and_then(Json::as_i64) {
-        Some(n) if n >= 0 => n as usize,
-        _ => return err_envelope(id, "lsp_query requires non-negative integer 'line'."),
+    let line0 = match params
+        .get("line")
+        .and_then(Json::as_i64)
+        .and_then(|n| usize::try_from(n).ok())
+    {
+        Some(v) => v,
+        None => return err_envelope(id, "lsp_query requires non-negative integer 'line'."),
     };
-    let col0 = match params.get("col").and_then(Json::as_i64) {
-        Some(n) if n >= 0 => n as usize,
-        _ => return err_envelope(id, "lsp_query requires non-negative integer 'col'."),
+    let col0 = match params
+        .get("col")
+        .and_then(Json::as_i64)
+        .and_then(|n| usize::try_from(n).ok())
+    {
+        Some(v) => v,
+        None => return err_envelope(id, "lsp_query requires non-negative integer 'col'."),
     };
     let req_ver = match params.get("version") {
         None | Some(Json::Null) => None,
@@ -1505,6 +1513,18 @@ fn serialize_json(val: &Json) -> String {
     out
 }
 
+fn cap_outgoing_worker_message(id: u64, outgoing: String) -> String {
+    if outgoing.len() <= mcp::MAX_MCP_MESSAGE_BYTES {
+        return outgoing;
+    }
+    let msg = format!(
+        "Worker response of {} bytes exceeds the {} byte message limit.",
+        outgoing.len(),
+        mcp::MAX_MCP_MESSAGE_BYTES
+    );
+    serialize_json(&err_envelope(id, &msg))
+}
+
 /// Runs the bounded 3-op framed stdio worker loop until EOF.
 pub fn serve_stdio<R: BufRead, W: Write>(
     reader: &mut R,
@@ -1517,7 +1537,12 @@ pub fn serve_stdio<R: BufRead, W: Write>(
             Ok(req) => dispatch_request(&req, &mut state, &config),
             Err(msg) => err_envelope(0, &msg),
         };
-        let encoded = serialize_json(&resp);
+        let resp_id = resp
+            .get("id")
+            .and_then(Json::as_i64)
+            .and_then(|n| u64::try_from(n).ok())
+            .unwrap_or(0);
+        let encoded = cap_outgoing_worker_message(resp_id, serialize_json(&resp));
         mcp::write_message(writer, framing, &encoded)?;
         let _ = matches!(framing, Framing::ContentLength);
     }
@@ -1842,6 +1867,24 @@ mod tests {
         assert!(kind_err.contains("[REDACTED:K-INV-12]"), "got: {kind_err}");
         assert!(!kind_err.contains("worker_op_canary_1"));
         assert!(!kind_err.contains('\x1b'));
+        Ok(())
+    }
+
+    #[test]
+    fn cap_outgoing_worker_message_converts_oversized_payload_to_error_envelope()
+    -> Result<(), String> {
+        let big = "x".repeat(mcp::MAX_MCP_MESSAGE_BYTES + 1);
+        let capped = cap_outgoing_worker_message(42, big);
+        assert!(capped.len() <= mcp::MAX_MCP_MESSAGE_BYTES);
+        let parsed = mcp::parse_json(&capped)?;
+        assert_eq!(parsed.get("id").and_then(Json::as_i64), Some(42));
+        assert_eq!(parsed.get("ok").and_then(Json::as_bool), Some(false));
+        let err = parsed
+            .get("payload")
+            .and_then(|p| p.get("error"))
+            .and_then(Json::as_str)
+            .ok_or("missing worker cap error")?;
+        assert!(err.contains("exceeds"), "got: {err}");
         Ok(())
     }
 }

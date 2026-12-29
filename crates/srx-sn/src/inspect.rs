@@ -139,7 +139,7 @@ fn json_scrub_escape(input: &str) -> String {
 pub fn scrub_secret_text(raw: &str) -> String {
     let direct = c11::redact_secret_spans(raw);
     if direct.chars().any(|c| {
-        matches!(c, '\x1b' | '\r' | '\u{0080}'..='\u{009F}')
+        (c.is_control() && !matches!(c, '\n' | '\t'))
             || crate::backend_common::is_bidi_or_invisible(c)
     }) {
         let stripped = crate::backend_common::strip_terminal_escapes(&direct);
@@ -1223,5 +1223,17 @@ pub fn ok() -> U32 ! {} {
             );
         }
         assert_eq!(scrub_secret_text("line1\r\nline2"), "line1\r\nline2");
+        assert_eq!(
+            scrub_secret_text("tok=sk_live\0_nul_tok"),
+            "tok=[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_secret_text("tok=gh\x08p_bs_tok"),
+            "tok=[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_secret_text("tok=SRX-PQC-\x07SK1:bel_tok"),
+            "tok=[REDACTED:K-INV-12]"
+        );
     }
 }

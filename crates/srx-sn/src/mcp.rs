@@ -28,6 +28,7 @@ const MAX_MCP_HEADER_COUNT: usize = 64;
 const MAX_JSON_DEPTH: usize = 64;
 const MAX_JSON_NODES: usize = 250_000;
 const MAX_MCP_SOURCE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MCP_PATH_BYTES: usize = 4_096;
 const MAX_SEARCH_QUERY_BYTES: usize = 1024;
 const MAX_ERROR_TOKEN_BYTES: usize = 128;
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -586,7 +587,10 @@ impl<'a> Parser<'a> {
             }
             let val = self.parse_value(depth)?;
             if map.contains_key(&key) {
-                return Err(format!("Duplicate JSON object key '{key}'."));
+                return Err(format!(
+                    "Duplicate JSON object key '{}'.",
+                    sanitize_error_token(&key)
+                ));
             }
             map.insert(key, val);
             self.skip_ws();
@@ -703,11 +707,17 @@ pub(crate) fn read_message<R: BufRead>(
                 }
                 let trimmed_val = val.trim();
                 if trimmed_val.is_empty() || !trimmed_val.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err(format!("Invalid Content-Length header '{trimmed_val}'."));
+                    return Err(format!(
+                        "Invalid Content-Length header '{}'.",
+                        sanitize_error_token(trimmed_val)
+                    ));
                 }
-                let len = trimmed_val
-                    .parse::<usize>()
-                    .map_err(|_| format!("Invalid Content-Length header '{trimmed_val}'."))?;
+                let len = trimmed_val.parse::<usize>().map_err(|_| {
+                    format!(
+                        "Invalid Content-Length header '{}'.",
+                        sanitize_error_token(trimmed_val)
+                    )
+                })?;
                 if len == 0 || len > MAX_MCP_MESSAGE_BYTES {
                     return Err(format!("Content-Length {len} out of allowed bounds."));
                 }
@@ -1018,9 +1028,9 @@ fn has_control_or_invisible(s: &str) -> bool {
 }
 
 fn validate_mcp_path(key: &str, val: &str) -> Result<(), String> {
-    if val.is_empty() || has_control_or_invisible(val) {
+    if val.is_empty() || val.len() > MAX_MCP_PATH_BYTES || has_control_or_invisible(val) {
         return Err(format!(
-            "Invalid '{key}' argument: empty or contains control/invisible characters."
+            "Invalid '{key}' argument: empty, too long, or contains control/invisible characters."
         ));
     }
     Ok(())
@@ -1824,13 +1834,10 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                 Err(e) => tool_text_result(&e.to_string(), true),
             }
         }
-        other => {
-            let mut end = other.len().min(MAX_ERROR_TOKEN_BYTES);
-            while end > 0 && !other.is_char_boundary(end) {
-                end -= 1;
-            }
-            tool_text_result(&format!("Unknown tool '{}'.", &other[..end]), true)
-        }
+        other => tool_text_result(
+            &format!("Unknown tool '{}'.", sanitize_error_token(other)),
+            true,
+        ),
     }
 }
 
@@ -1926,9 +1933,34 @@ fn handle_request(req: &Json, default_cache_dir: &Path) -> Option<Json> {
             let result = call_tool(tool_name, args, default_cache_dir);
             jsonrpc_ok(id, result)
         }
-        other => jsonrpc_err(id, -32601, &format!("Method not found: '{other}'.")),
+        other => jsonrpc_err(
+            id,
+            -32601,
+            &format!("Method not found: '{}'.", sanitize_error_token(other)),
+        ),
     };
     Some(resp)
+}
+
+fn cap_outgoing_mcp_message(id: Option<&Json>, outgoing: String) -> Option<String> {
+    if outgoing.len() <= MAX_MCP_MESSAGE_BYTES {
+        return Some(outgoing);
+    }
+    let msg = format!(
+        "Response of {} bytes exceeds the {} byte MCP message limit.",
+        outgoing.len(),
+        MAX_MCP_MESSAGE_BYTES
+    );
+    let err = to_json_string(&jsonrpc_err(
+        id.cloned().unwrap_or(Json::Null),
+        -32603,
+        &msg,
+    ));
+    if err.len() <= MAX_MCP_MESSAGE_BYTES {
+        return Some(err);
+    }
+    let null_err = to_json_string(&jsonrpc_err(Json::Null, -32603, &msg));
+    (null_err.len() <= MAX_MCP_MESSAGE_BYTES).then_some(null_err)
 }
 
 /// Runs the pure-Rust MCP JSON-RPC 2.0 server loop over `reader` and `writer`.
@@ -1942,13 +1974,17 @@ pub fn serve_stdio<R: BufRead, W: Write>(
             Ok(v) => v,
             Err(e) => {
                 let err_resp = to_json_string(&jsonrpc_err(Json::Null, -32700, &e));
-                write_message(writer, framing, &err_resp)?;
+                if let Some(bounded) = cap_outgoing_mcp_message(None, err_resp) {
+                    write_message(writer, framing, &bounded)?;
+                }
                 continue;
             }
         };
         if let Some(reply) = handle_request(&msg, default_cache_dir) {
             let encoded = to_json_string(&reply);
-            write_message(writer, framing, &encoded)?;
+            if let Some(bounded) = cap_outgoing_mcp_message(msg.get("id"), encoded) {
+                write_message(writer, framing, &bounded)?;
+            }
         }
     }
     Ok(())
@@ -2243,14 +2279,42 @@ mod tests {
         assert!(!encoded.contains('\u{2028}'));
         assert!(!encoded.contains('\u{E0001}'));
 
+        let serialized_resp = to_json_string(&jsonrpc_ok(
+            Json::Number(1),
+            tool_text_result(payload, false),
+        ));
+        assert!(
+            !serialized_resp.contains('\u{202E}'),
+            "raw BiDi in resp: {serialized_resp}"
+        );
+        assert!(
+            !serialized_resp.contains('\u{E0001}'),
+            "raw Tag in resp: {serialized_resp}"
+        );
+        assert!(
+            serialized_resp.contains("\\u202e"),
+            "missing escaped BiDi: {serialized_resp}"
+        );
+        assert!(
+            serialized_resp.contains("\\udb40\\udc01"),
+            "missing escaped Tag: {serialized_resp}"
+        );
+
         let req = format!(
             "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"{payload}\",\"arguments\":{{}}}}}}\n"
         );
         let out = run_stdio(&req, &dir)?;
+        assert!(out.contains("Unknown tool 'abcdef'."), "got: {out}");
         assert!(!out.contains('\u{202E}'), "raw BiDi in output: {out}");
         assert!(!out.contains('\u{E0001}'), "raw Tag in output: {out}");
-        assert!(out.contains("\\u202e"), "missing escaped BiDi: {out}");
-        assert!(out.contains("\\udb40\\udc01"), "missing escaped Tag: {out}");
+        assert!(
+            !out.contains("\\u202e"),
+            "echoed BiDi escape in output: {out}"
+        );
+        assert!(
+            !out.contains("\\udb40\\udc01"),
+            "echoed Tag escape in output: {out}"
+        );
 
         let rocket = parse_json("\"\\ud83d\\ude80\"")?;
         assert_eq!(rocket.as_str(), Some("🚀"));
@@ -2704,6 +2768,72 @@ mod tests {
             assert!(!out.contains("\\u202e"), "RLO echoed in {out}");
             assert!(!out.contains("\\udb40"), "tag echoed in {out}");
         }
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_sanitizes_errors_bounds_paths_and_caps_outgoing_messages() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("srx-sn-mcp-err-cap-{}", std::process::id()));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+        // Unknown tool & unknown method sanitize ANSI/BiDi/K-INV-12 secrets.
+        let bad_tool_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"SRX-PQC-\\u001b[31mSK1:tool_canary\\u202e\",\"arguments\":{}}}\n";
+        let tool_out = run_stdio(bad_tool_req, &dir)?;
+        assert!(tool_out.contains("[REDACTED:K-INV-12]"), "got: {tool_out}");
+        assert!(!tool_out.contains("tool_canary"), "got: {tool_out}");
+        assert!(!tool_out.contains("\\u001b"), "got: {tool_out}");
+        assert!(!tool_out.contains("\\u202e"), "got: {tool_out}");
+
+        let bad_method_req = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"SRX-PQC-\\u001b[31mSK1:meth_canary\\u202e\"}\n";
+        let meth_out = run_stdio(bad_method_req, &dir)?;
+        assert!(meth_out.contains("[REDACTED:K-INV-12]"), "got: {meth_out}");
+        assert!(!meth_out.contains("meth_canary"), "got: {meth_out}");
+        assert!(!meth_out.contains("\\u001b"), "got: {meth_out}");
+        assert!(!meth_out.contains("\\u202e"), "got: {meth_out}");
+
+        // Duplicate JSON key error sanitizes secret/control chars.
+        let dup_err = parse_json(
+            "{\"SRX-PQC-\\u001b[31mSK1:dup_canary\\u202e\":1,\"SRX-PQC-\\u001b[31mSK1:dup_canary\\u202e\":2}",
+        )
+        .err()
+        .ok_or("expected duplicate key error")?;
+        assert!(dup_err.contains("[REDACTED:K-INV-12]"), "got: {dup_err}");
+        assert!(!dup_err.contains("dup_canary"), "got: {dup_err}");
+        assert!(!dup_err.contains('\x1b'), "got: {dup_err}");
+        assert!(!dup_err.contains('\u{202E}'), "got: {dup_err}");
+
+        // Invalid Content-Length header error sanitizes secret/control chars.
+        let bad_hdr = b"Content-Length: SRX-PQC-\x1b[31mSK1:hdr_canary\r\n\r\n";
+        let mut cur = Cursor::new(&bad_hdr[..]);
+        let hdr_err = read_message(&mut cur)
+            .err()
+            .ok_or("expected invalid Content-Length error")?;
+        assert!(hdr_err.contains("[REDACTED:K-INV-12]"), "got: {hdr_err}");
+        assert!(!hdr_err.contains("hdr_canary"), "got: {hdr_err}");
+        assert!(!hdr_err.contains('\x1b'), "got: {hdr_err}");
+
+        // Path length cap.
+        let ok_path = "a".repeat(MAX_MCP_PATH_BYTES);
+        let over_path = "a".repeat(MAX_MCP_PATH_BYTES + 1);
+        assert!(validate_mcp_path("file", &ok_path).is_ok());
+        assert!(validate_mcp_path("file", &over_path).is_err());
+
+        // Outgoing message cap converts oversized response (and oversized id) to bounded -32603.
+        let big = "x".repeat(MAX_MCP_MESSAGE_BYTES + 1);
+        let capped = cap_outgoing_mcp_message(Some(&Json::Number(7)), big.clone())
+            .ok_or("expected bounded error response")?;
+        assert!(capped.len() <= MAX_MCP_MESSAGE_BYTES);
+        assert!(capped.contains("-32603"), "got: {capped}");
+        assert!(capped.contains("\"id\":7"), "got: {capped}");
+
+        let huge_id = Json::s("i".repeat(MAX_MCP_MESSAGE_BYTES));
+        let capped_null = cap_outgoing_mcp_message(Some(&huge_id), big)
+            .ok_or("expected null-id bounded error response")?;
+        assert!(capped_null.len() <= MAX_MCP_MESSAGE_BYTES);
+        assert!(capped_null.contains("-32603"), "got: {capped_null}");
+        assert!(capped_null.contains("\"id\":null"), "got: {capped_null}");
+
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
