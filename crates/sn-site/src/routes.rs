@@ -293,7 +293,6 @@ fn page_shell_with_meta(
 <meta name=\"twitter:image\" content=\"{}\">\n\
 <link rel=\"alternate\" type=\"application/rss+xml\" title=\"Shulni Changelog\" href=\"{}\">\n\
 <link rel=\"icon\" href=\"{}\" sizes=\"32x32\">\n\
-<link rel=\"icon\" type=\"image/svg+xml\" href=\"{}\">\n\
 <link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"{}\">\n\
 <link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"{}\">\n\
 <link rel=\"stylesheet\" href=\"{}\">\n\
@@ -311,7 +310,7 @@ fn page_shell_with_meta(
 {prefs_script_tag}\
 <div class=\"page-backdrop\" aria-hidden=\"true\"></div>\n\
 <header class=\"site-header\"><div class=\"header-inner\">\n\
-<a class=\"brand-link\" href=\"{}\"><img class=\"brand-mark--dark\" src=\"{}\" alt=\"\" width=\"30\" height=\"30\"><img class=\"brand-mark--light\" src=\"{}\" alt=\"\" width=\"30\" height=\"30\"><span>SHULNI</span><span class=\"status-pill status-pill--info nav-pill-hide\">v{} &middot; {}</span></a>\n\
+<a class=\"brand-link\" href=\"{}\"><img class=\"brand-mark\" src=\"{}\" alt=\"\" width=\"30\" height=\"30\"><span>SHULNI</span><span class=\"status-pill status-pill--info nav-pill-hide\">v{} &middot; {}</span></a>\n\
 <nav class=\"nav-primary\" aria-label=\"Primary\">{nav_links}</nav>\n\
 <div class=\"nav-actions\">\n\
 <button type=\"button\" class=\"morph-trigger\" popovertarget=\"morph-popover\" title=\"Effects\" aria-label=\"Effects\">{}<span class=\"morph-trigger-dot\" aria-hidden=\"true\"></span><span class=\"sr-only\">FX</span></button>\n\
@@ -448,15 +447,13 @@ fn page_shell_with_meta(
         html_escape(&og_image),
         html_escape(&ctx.resolver.href("/rss.xml")),
         html_escape(&ctx.resolver.href("/favicon.ico")),
-        html_escape(&ctx.resolver.asset("brand/mark.svg")),
         html_escape(&ctx.resolver.asset("favicon-32x32.png")),
         html_escape(&ctx.resolver.asset("apple-touch-icon.png")),
         html_escape(&ctx.resolver.asset("site.css")),
         html_escape(&ctx.resolver.asset("themes.css")),
         crate::theme::community_theme_radios(),
         html_escape(&ctx.resolver.href("/")),
-        html_escape(&ctx.resolver.asset("brand/mark.svg")),
-        html_escape(&ctx.resolver.asset("brand/mark-light.svg")),
+        html_escape(&ctx.resolver.asset("brand/icon.jpg")),
         html_escape(ctx.version),
         html_escape(ctx.nav_maturity),
         icon("sparkles"),
@@ -622,7 +619,7 @@ pub fn emit_site(
     );
     let home_json_ld = render_home_json_ld(&data.version, &resolver.canonical("/"));
     let hero_preload = format!(
-        "<link rel=\"preload\" as=\"image\" href=\"{}\" media=\"(min-width: 720px)\">\n",
+        "<link rel=\"preload\" as=\"image\" href=\"{}\">\n",
         html_escape(&resolver.asset("brand/foundry-hero.jpg")),
     );
     let home_extra_head = format!("{hero_preload}{home_json_ld}");
@@ -1719,7 +1716,7 @@ fn render_home(
         "<section class=\"home-band hero-band\" data-band=\"1\">\n\
 <div class=\"hero-bg\" aria-hidden=\"true\"></div>\n\
 <div class=\"hero-center\">\n\
-<img class=\"hero-mark hero-mark--dark\" src=\"{}\" alt=\"Shulni Hybrid Wave 5 + Cobra emblem\" width=\"64\" height=\"64\"><img class=\"hero-mark hero-mark--light\" src=\"{}\" alt=\"Shulni Hybrid Wave 5 + Cobra emblem\" width=\"64\" height=\"64\">\n\
+<img class=\"hero-mark\" src=\"{}\" alt=\"Shulni 3D Foundry emblem\" width=\"72\" height=\"72\">\n\
 <div class=\"hero-badge\"><span class=\"beacon-dot\"></span><span>SHULNI</span><span class=\"hero-sep\" aria-hidden=\"true\">&middot;</span><span>SYSTEMS &amp; UI LANGUAGE</span><span class=\"hero-sep\" aria-hidden=\"true\">&middot;</span><span>v{}</span><span class=\"hero-sep\" aria-hidden=\"true\">&middot;</span><span>{}</span></div>\n\
 <h1 class=\"gradient-text\">{}</h1>\n\
 <p class=\"lead\">{}</p>\n\
@@ -1895,8 +1892,7 @@ fn render_home(
 <span class=\"cli-line\"><span class=\"cli-cmd\">cargo run -p srx-sn -- check probes/blood/main.sn &amp;&amp; cargo run -p srx-sn -- fix --json probes/blood/main.sn</span></span>\n\
 <span class=\"cli-line\"><span class=\"cli-cmd\">cargo xtask verify stdlib --summary &amp;&amp; cargo xtask site check</span></span></code></pre></div>\
 </div></section>\n",
-        html_escape(&resolver.asset("brand/mark.svg")),
-        html_escape(&resolver.asset("brand/mark-light.svg")),
+        html_escape(&resolver.asset("brand/icon.jpg")),
         html_escape(&data.version),
         html_escape(&m.maturity),
         html_escape(&m.hero_h1),

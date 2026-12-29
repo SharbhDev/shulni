@@ -238,6 +238,41 @@ pub fn write_favicons(out_dir: &Path) -> Result<(), SiteError> {
     Ok(())
 }
 
+/// Copies 3D Foundry favicons from `repo_root/brand/assets/` when valid and capped; else falls back to procedural favicons.
+pub fn write_favicons_from_repo(repo_root: &Path, out_dir: &Path) -> Result<(), SiteError> {
+    let brand_dir = repo_root.join("brand/assets");
+    let ico_src = brand_dir.join("favicon.ico");
+    let png32_src = brand_dir.join("favicon-32x32.png");
+    let touch_src = brand_dir.join("apple-touch-icon.png");
+    let png_magic: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
+    let ico_magic: [u8; 6] = [0x00, 0x00, 0x01, 0x00, 0x01, 0x00];
+    if ico_src.is_file() && png32_src.is_file() && touch_src.is_file() {
+        let ico = std::fs::read(&ico_src)?;
+        let png32 = std::fs::read(&png32_src)?;
+        let touch = std::fs::read(&touch_src)?;
+        let sizes_ok = !ico.is_empty()
+            && ico.len() <= FAVICON_HARD_CAP
+            && !png32.is_empty()
+            && png32.len() <= FAVICON_HARD_CAP
+            && !touch.is_empty()
+            && touch.len() <= FAVICON_HARD_CAP;
+        let magic_ok = ico.len() >= 30
+            && ico[..6] == ico_magic
+            && ico[22..30] == png_magic
+            && png32.starts_with(&png_magic)
+            && touch.starts_with(&png_magic);
+        if sizes_ok && magic_ok {
+            let assets_dir = out_dir.join("assets");
+            crate::manifest::ensure_real_dir(&assets_dir)?;
+            crate::manifest::write_regular_atomic(&out_dir.join("favicon.ico"), &ico)?;
+            crate::manifest::write_regular_atomic(&assets_dir.join("favicon-32x32.png"), &png32)?;
+            crate::manifest::write_regular_atomic(&assets_dir.join("apple-touch-icon.png"), &touch)?;
+            return Ok(());
+        }
+    }
+    write_favicons(out_dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
