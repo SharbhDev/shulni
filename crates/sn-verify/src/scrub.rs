@@ -157,6 +157,11 @@ fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
             } else {
                 rest.len()
             }
+        } else if prefix == "Bearer "
+            && (find_bearer_prefix(after_prefix).is_some_and(|(p, _)| p == 0)
+                || after_prefix.starts_with("-----BEGIN "))
+        {
+            rel_start + prefix_len
         } else {
             let stop = after_prefix
                 .find(|c: char| {
@@ -456,5 +461,23 @@ mod tests {
             scrub_and_strip_terminal_escapes("hdr=Bearer tok_eq"),
             "hdr=[REDACTED:K-INV-12]"
         );
+        for (sample, leak) in [
+            ("Authorization: Bearer Bearer real_secret", "real_secret"),
+            (
+                "Authorization: Bearer -----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----",
+                "MIIE",
+            ),
+        ] {
+            let s1 = scrub_secret_text(sample);
+            assert!(
+                !s1.contains(leak) && s1.contains("[REDACTED:K-INV-12]"),
+                "scrub_secret_text leaked {leak:?} in {s1:?}"
+            );
+            let s2 = scrub_and_strip_terminal_escapes(sample);
+            assert!(
+                !s2.contains(leak) && s2.contains("[REDACTED:K-INV-12]"),
+                "scrub_and_strip_terminal_escapes leaked {leak:?} in {s2:?}"
+            );
+        }
     }
 }
