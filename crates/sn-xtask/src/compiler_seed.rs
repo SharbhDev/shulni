@@ -1,6 +1,10 @@
 //! Single-file ISO `C11`/`C23` Stage 0 bootstrap seed generator and DDC verifier (`ADR-0009`).
 
-use crate::cc_driver::{CcDriver, CcToolchain};
+use crate::cc_driver::{CcDriver, CcToolchain, CompileOpts};
+use crate::compiler_seed_scale::{HOST_STAGE2_LIB_SN, read_live_selfhost_sources};
+pub use crate::compiler_seed_scale::{
+    HostScaledSources, SeedScale, bundle_compiler_srx_sn_package, scale_wave4_selfhost_to_host,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,48 +12,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const STAGE0_SEED_EXPORT_ROOT: &str = "stage2_compile";
 const STAGE2_CORE_INCLUDE_LINE: &str = "#include \"stage2_core.h\"";
-
-const HOST_STAGE2_LIB_SN: &str = "\
-use check::check_module
-use emit::OutBuf
-use emit::emit_c11_buf
-use lex::SrcBuf
-use lex::TokBuf
-use lex::lex_all
-use parse::AstBuf
-use parse::parse_module
-
-pub fn stage2_compile(src: &SrcBuf, toks: &mut TokBuf, ast: &mut AstBuf, out: &mut OutBuf) -> U32 ! {} {
-    let le = lex_all(src, toks)
-    if le != 0 {
-        return le
-    }
-    let pe = parse_module(toks, ast)
-    if pe != 0 {
-        return pe
-    }
-    let ce = check_module(ast)
-    if ce != 0 {
-        return ce
-    }
-    emit_c11_buf(src, ast, out)
-}
-";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SeedScale {
-    Core,
-    Host,
-}
-
-impl SeedScale {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Core => "core",
-            Self::Host => "host",
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeedArtifact {
@@ -61,379 +23,10 @@ pub struct SeedArtifact {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HostScaledSources {
-    pub lex: String,
-    pub parse: String,
-    pub check: String,
-    pub emit: String,
-}
-
-fn replace_exact_once(src: &mut String, from: &str, to: &str, label: &str) -> Result<(), String> {
-    let count = src.matches(from).count();
-    if count != 1 {
-        return Err(format!(
-            "Expected exactly 1 match for host-scale '{label}' ('{from}'), found {count}."
-        ));
-    }
-    *src = src.replacen(from, to, 1);
-    Ok(())
-}
-
-fn scale_ast_group(
-    src: &mut String,
-    cap_name: &str,
-    fields: &[(&str, &str, &str)],
-    old_n: usize,
-    new_n: usize,
-) -> Result<(), String> {
-    replace_exact_once(
-        src,
-        &format!("pub const {cap_name}: U32 = {old_n}"),
-        &format!("pub const {cap_name}: U32 = {new_n}"),
-        cap_name,
-    )?;
-    for &(name, ty, init) in fields {
-        replace_exact_once(
-            src,
-            &format!("{name}: [{ty}; {old_n}]"),
-            &format!("{name}: [{ty}; {new_n}]"),
-            name,
-        )?;
-        replace_exact_once(
-            src,
-            &format!("{name}: [{init}; {old_n}]"),
-            &format!("{name}: [{init}; {new_n}]"),
-            name,
-        )?;
-    }
-    Ok(())
-}
-
-type AstFieldSpec = (&'static str, &'static str, &'static str);
-type AstGroupSpec = (&'static str, &'static [AstFieldSpec], usize, usize);
-
-const HOST_AST_GROUPS: &[AstGroupSpec] = &[
-    (
-        "IMP_CAP",
-        &[
-            ("imp_from_mod", "U32", "0"),
-            ("imp_mod_ln", "U32", "0"),
-            ("imp_mod_h", "U64", "0"),
-            ("imp_item_ln", "U32", "0"),
-            ("imp_item_h", "U64", "0"),
-            ("imp_alias_ln", "U32", "0"),
-            ("imp_alias_h", "U64", "0"),
-            ("imp_is_pub", "Bool", "false"),
-        ],
-        32,
-        320,
-    ),
-    (
-        "CONST_CAP",
-        &[
-            ("cn_name_st", "U32", "0"),
-            ("cn_name_ln", "U32", "0"),
-            ("cn_name_h", "U64", "0"),
-            ("cn_mod", "U32", "0"),
-            ("cn_is_pub", "Bool", "false"),
-            ("cn_is_secret", "Bool", "false"),
-            ("cn_val", "U64", "0"),
-            ("cn_signed", "U32", "0"),
-        ],
-        32,
-        256,
-    ),
-    (
-        "FIELD_CAP",
-        &[
-            ("sf_name_st", "U32", "0"),
-            ("sf_name_ln", "U32", "0"),
-            ("sf_name_h", "U64", "0"),
-            ("sf_ty_ln", "U32", "0"),
-            ("sf_ty_h", "U64", "0"),
-            ("sf_arr_len", "U32", "0"),
-            ("sf_is_secret", "Bool", "false"),
-        ],
-        32,
-        256,
-    ),
-    (
-        "INIT_CAP",
-        &[
-            ("si_name_st", "U32", "0"),
-            ("si_name_ln", "U32", "0"),
-            ("si_name_h", "U64", "0"),
-            ("si_expr", "U32", "0"),
-        ],
-        64,
-        256,
-    ),
-    (
-        "FN_CAP",
-        &[
-            ("fn_name_st", "U32", "0"),
-            ("fn_name_ln", "U32", "0"),
-            ("fn_name_h", "U64", "0"),
-            ("fn_mod", "U32", "0"),
-            ("fn_is_pub", "Bool", "false"),
-            ("fn_is_no_trap", "Bool", "false"),
-            ("fn_is_extern", "Bool", "false"),
-            ("fn_is_trusted_extern", "Bool", "false"),
-            ("fn_is_crypto_leaf", "Bool", "false"),
-            ("fn_is_allow_secret", "Bool", "false"),
-            ("fn_has_ret", "Bool", "false"),
-            ("fn_ret_is_unit", "Bool", "false"),
-            ("fn_ret_ty_st", "U32", "0"),
-            ("fn_ret_ty_ln", "U32", "0"),
-            ("fn_ret_ty_h", "U64", "0"),
-            ("fn_ret_wrap", "U32", "0"),
-            ("fn_has_eff", "Bool", "false"),
-            ("fn_eff_mask", "U32", "0"),
-            ("fn_p_st", "U32", "0"),
-            ("fn_p_cnt", "U32", "0"),
-            ("fn_req_st", "U32", "0"),
-            ("fn_req_cnt", "U32", "0"),
-            ("fn_s_st", "U32", "0"),
-            ("fn_s_cnt", "U32", "0"),
-            ("fn_tp_ln", "U32", "0"),
-            ("fn_tp_h", "U64", "0"),
-            ("fn_tp_bnd_ln", "U32", "0"),
-            ("fn_tp_bnd_h", "U64", "0"),
-            ("fn_cp_ln", "U32", "0"),
-            ("fn_cp_h", "U64", "0"),
-            ("fn_gen_ord", "U32", "0"),
-            ("fn_impl_if", "U32", "255"),
-            ("fn_impl_ty_st", "U32", "0"),
-            ("fn_impl_ty_ln", "U32", "0"),
-            ("fn_impl_ty_h", "U64", "0"),
-        ],
-        32,
-        256,
-    ),
-    (
-        "PARAM_CAP",
-        &[
-            ("p_name_st", "U32", "0"),
-            ("p_name_ln", "U32", "0"),
-            ("p_name_h", "U64", "0"),
-            ("p_ty_st", "U32", "0"),
-            ("p_ty_ln", "U32", "0"),
-            ("p_ty_h", "U64", "0"),
-            ("p_ref_kind", "U32", "0"),
-            ("p_wrap", "U32", "0"),
-            ("p_arr_len", "U32", "0"),
-            ("p_gty_st", "U32", "0"),
-            ("p_gty_ln", "U32", "0"),
-            ("p_gty_h", "U64", "0"),
-            ("p_gn", "U32", "0"),
-        ],
-        64,
-        768,
-    ),
-    (
-        "MATCH_ARM_CAP",
-        &[
-            ("ma_pat_kind", "U32", "0"),
-            ("ma_pat_val", "U64", "0"),
-            ("ma_en_st", "U32", "0"),
-            ("ma_en_ln", "U32", "0"),
-            ("ma_en_h", "U64", "0"),
-            ("ma_va_st", "U32", "0"),
-            ("ma_va_ln", "U32", "0"),
-            ("ma_bind_st", "U32", "0"),
-            ("ma_bind_ln", "U32", "0"),
-            ("ma_bind_h", "U64", "0"),
-            ("ma_expr", "U32", "0"),
-        ],
-        32,
-        64,
-    ),
-    (
-        "STMT_CAP",
-        &[
-            ("st_kind", "U32", "0"),
-            ("st_name_st", "U32", "0"),
-            ("st_name_ln", "U32", "0"),
-            ("st_name_h", "U64", "0"),
-            ("st_ty_st", "U32", "0"),
-            ("st_ty_ln", "U32", "0"),
-            ("st_ty_h", "U64", "0"),
-            ("st_wrap", "U32", "0"),
-            ("st_arr_len", "U32", "0"),
-            ("st_expr", "U32", "0"),
-            ("st_expr2", "U32", "0"),
-        ],
-        256,
-        12288,
-    ),
-    (
-        "EXPR_CAP",
-        &[
-            ("ex_kind", "U32", "0"),
-            ("ex_op", "U32", "0"),
-            ("ex_lhs", "U32", "0"),
-            ("ex_rhs", "U32", "0"),
-            ("ex_name_st", "U32", "0"),
-            ("ex_name_ln", "U32", "0"),
-            ("ex_name_h", "U64", "0"),
-            ("ex_val", "U64", "0"),
-            ("ex_argc", "U32", "0"),
-        ],
-        512,
-        49152,
-    ),
-    ("CALL_ARG_CAP", &[("ca_expr", "U32", "0")], 256, 12288),
-    (
-        "TC_CAP",
-        &[
-            ("tc_ex", "U32", "0"),
-            ("tc_ord", "U32", "0"),
-            ("tc_ty_st", "U32", "0"),
-            ("tc_ty_ln", "U32", "0"),
-            ("tc_ty_h", "U64", "0"),
-            ("tc_n", "U32", "0"),
-            ("tc_gfi", "U32", "255"),
-        ],
-        32,
-        128,
-    ),
-    (
-        "GEN_STRUCT_CAP",
-        &[
-            ("gs_sd", "U32", "0"),
-            ("gs_ty_st", "U32", "0"),
-            ("gs_ty_ln", "U32", "0"),
-            ("gs_ty_h", "U64", "0"),
-            ("gs_n", "U32", "0"),
-        ],
-        16,
-        64,
-    ),
-    (
-        "GEN_FN_CAP",
-        &[
-            ("gf_fn", "U32", "0"),
-            ("gf_ty_st", "U32", "0"),
-            ("gf_ty_ln", "U32", "0"),
-            ("gf_ty_h", "U64", "0"),
-            ("gf_n", "U32", "0"),
-        ],
-        32,
-        128,
-    ),
-];
-
-/// Scales live `wave4/selfhost` sources deterministically to host compiler capacities
-/// (`SRC_CAP=589824`, `TOK_CAP=98304`, `OUT_CAP=1048576`).
-pub fn scale_wave4_selfhost_to_host(
-    lex_src: &str,
-    parse_src: &str,
-    check_src: &str,
-    emit_src: &str,
-) -> Result<HostScaledSources, String> {
-    let mut host_lex = lex_src.to_owned();
-    replace_exact_once(
-        &mut host_lex,
-        "pub const SRC_CAP: U32 = 4096",
-        "pub const SRC_CAP: U32 = 589824",
-        "SRC_CAP",
-    )?;
-    replace_exact_once(
-        &mut host_lex,
-        "bytes: [U8; 4096]",
-        "bytes: [U8; 589824]",
-        "SrcBuf.bytes",
-    )?;
-    replace_exact_once(
-        &mut host_lex,
-        "bytes: [0; 4096]",
-        "bytes: [0; 589824]",
-        "src_new",
-    )?;
-    replace_exact_once(
-        &mut host_lex,
-        "pub const TOK_CAP: U32 = 1024",
-        "pub const TOK_CAP: U32 = 98304",
-        "TOK_CAP",
-    )?;
-    for &(name, ty) in &[
-        ("kinds", "U32"),
-        ("starts", "U32"),
-        ("lens", "U32"),
-        ("hashes", "U64"),
-        ("vals", "U64"),
-    ] {
-        replace_exact_once(
-            &mut host_lex,
-            &format!("{name}: [{ty}; 1024]"),
-            &format!("{name}: [{ty}; 98304]"),
-            name,
-        )?;
-        replace_exact_once(
-            &mut host_lex,
-            &format!("{name}: [0; 1024]"),
-            &format!("{name}: [0; 98304]"),
-            name,
-        )?;
-    }
-
-    let mut host_parse = parse_src.to_owned();
-    for &(cap_name, fields, old_n, new_n) in HOST_AST_GROUPS {
-        scale_ast_group(&mut host_parse, cap_name, fields, old_n, new_n)?;
-    }
-
-    let mut host_emit = emit_src.to_owned();
-    replace_exact_once(
-        &mut host_emit,
-        "pub const OUT_CAP: U32 = 16384",
-        "pub const OUT_CAP: U32 = 1048576",
-        "OUT_CAP",
-    )?;
-    replace_exact_once(
-        &mut host_emit,
-        "bytes: [U8; 16384]",
-        "bytes: [U8; 1048576]",
-        "OutBuf.bytes",
-    )?;
-    replace_exact_once(
-        &mut host_emit,
-        "bytes: [0; 16384]",
-        "bytes: [0; 1048576]",
-        "out_new",
-    )?;
-
-    Ok(HostScaledSources {
-        lex: host_lex,
-        parse: host_parse,
-        check: check_src.to_owned(),
-        emit: host_emit,
-    })
-}
-
-fn read_live_selfhost_sources(
-    repo_root: &Path,
-) -> Result<(String, String, String, String), String> {
-    let src_dir = repo_root.join("wave4/selfhost/src");
-    crate::compiler::reject_symlink_ancestors(&src_dir)?;
-    let read_mod = |name: &str| -> Result<String, String> {
-        let path = src_dir.join(name);
-        if !crate::compiler::is_regular_non_symlink(&path) {
-            return Err(format!(
-                "Missing or non-regular selfhost source '{}'.",
-                path.display()
-            ));
-        }
-        let bytes =
-            crate::read_regular_bytes_capped(&path, crate::compiler::MAX_DDC_ARTIFACT_BYTES)
-                .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
-        String::from_utf8(bytes).map_err(|e| format!("{name} is not valid UTF-8: {e}"))
-    };
-    Ok((
-        read_mod("lex.sn")?,
-        read_mod("parse.sn")?,
-        read_mod("check.sn")?,
-        read_mod("emit.sn")?,
-    ))
+pub(crate) struct SingleFileSeedDdcReport {
+    pub artifact: SeedArtifact,
+    pub lpce_c_sha256: String,
+    pub compiler_pkg_c_sha256: String,
 }
 
 /// Returns the standalone strict ISO `C11 ∩ C23` CLI driver appended to `stage0_min.c`.
@@ -718,7 +311,7 @@ pub(crate) fn verify_single_file_seed_ddc(
     tc_b: &CcToolchain,
     out_abs: &Path,
     expected_math_sha256: &str,
-) -> Result<(SeedArtifact, String), String> {
+) -> Result<SingleFileSeedDdcReport, String> {
     let (_, math_sn) = crate::compiler_ddc::validate_stage2_core_inputs(repo_root)?;
     let seed_dir = out_abs.join("single_file_seed");
     crate::compiler::reject_symlink_ancestors(&seed_dir)?;
@@ -839,7 +432,80 @@ pub(crate) fn verify_single_file_seed_ddc(
             "Single-file host stage0_min.c DDC mismatch on lpce_modules.sn: cc_a={lpce_hash_a} cc_b={lpce_hash_b}"
         ));
     }
-    Ok((artifact, lpce_hash_a))
+
+    let compiler_pkg_src = bundle_compiler_srx_sn_package(repo_root)?;
+    let pkg_in = seed_dir.join("compiler_pkg.sn");
+    let pkg_a_c = seed_dir.join("compiler_pkg_a.c");
+    let pkg_b_c = seed_dir.join("compiler_pkg_b.c");
+    let pkg_harness_c = seed_dir.join("compiler_pkg_harness.c");
+    let pkg_exec = seed_dir.join(crate::compiler::exe_name("compiler_pkg_exec"));
+    for p in [&pkg_in, &pkg_a_c, &pkg_b_c, &pkg_harness_c, &pkg_exec] {
+        crate::compiler::reject_symlink_output_target(p)?;
+    }
+    crate::bench::write_atomic_nofollow(&pkg_in, compiler_pkg_src.as_bytes())?;
+    crate::compiler::run_checked_cmd(
+        Command::new(&bin_a)
+            .arg("emit-c11")
+            .arg(&pkg_in)
+            .arg("-o")
+            .arg(&pkg_a_c),
+        "stage1_min_a emit-c11 compiler_pkg.sn",
+    )?;
+    crate::compiler::run_checked_cmd(
+        Command::new(&bin_b)
+            .arg("emit-c11")
+            .arg(&pkg_in)
+            .arg("-o")
+            .arg(&pkg_b_c),
+        "stage1_min_b emit-c11 compiler_pkg.sn",
+    )?;
+
+    let pkg_bytes_a =
+        crate::read_regular_bytes_capped(&pkg_a_c, crate::compiler::MAX_DDC_ARTIFACT_BYTES)
+            .map_err(|e| format!("Failed reading '{}': {e}", pkg_a_c.display()))?;
+    let pkg_bytes_b =
+        crate::read_regular_bytes_capped(&pkg_b_c, crate::compiler::MAX_DDC_ARTIFACT_BYTES)
+            .map_err(|e| format!("Failed reading '{}': {e}", pkg_b_c.display()))?;
+    if pkg_bytes_a.is_empty() || pkg_bytes_b.is_empty() {
+        return Err("Single-file host stage0_min.c emitted empty compiler_pkg.c.".to_owned());
+    }
+    let pkg_hash_a = crate::sha256::sha256_hex(&pkg_bytes_a);
+    let pkg_hash_b = crate::sha256::sha256_hex(&pkg_bytes_b);
+    if pkg_hash_a != pkg_hash_b {
+        return Err(format!(
+            "Single-file host stage0_min.c DDC mismatch on compiler_pkg.sn: cc_a={pkg_hash_a} cc_b={pkg_hash_b}"
+        ));
+    }
+
+    crate::bench::write_atomic_nofollow(
+        &pkg_harness_c,
+        b"#include <stdint.h>\nuint32_t sn_srx_sn_compiler_self_check(void);\nint main(void) {\n    return sn_srx_sn_compiler_self_check() == 0u ? 0 : 1;\n}\n",
+    )?;
+    let extra_flags: &[&str] = if tc_a.driver == CcDriver::MsvcCl {
+        &["/wd4244"]
+    } else {
+        &[]
+    };
+    let mut exec_cc = tc_a.build_command(
+        &[],
+        &[pkg_a_c.as_path(), pkg_harness_c.as_path()],
+        &pkg_exec,
+        &CompileOpts {
+            extra_flags,
+            ..CompileOpts::default()
+        },
+    )?;
+    crate::compiler::run_checked_cmd(&mut exec_cc, "compile self-compiled compiler_pkg.c")?;
+    crate::compiler::run_checked_cmd(
+        &mut Command::new(&pkg_exec),
+        "run self-compiled compiler_pkg_exec",
+    )?;
+
+    Ok(SingleFileSeedDdcReport {
+        artifact,
+        lpce_c_sha256: lpce_hash_a,
+        compiler_pkg_c_sha256: pkg_hash_a,
+    })
 }
 
 #[cfg(test)]
@@ -895,31 +561,6 @@ mod tests {
             .is_err()
         );
         let _ = fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn replace_exact_once_rejects_missing_and_duplicate() {
-        let mut s = "alpha beta".to_owned();
-        assert!(super::replace_exact_once(&mut s, "gamma", "delta", "missing").is_err());
-        let mut dup = "alpha alpha".to_owned();
-        assert!(super::replace_exact_once(&mut dup, "alpha", "beta", "dup").is_err());
-        assert!(super::replace_exact_once(&mut s, "alpha", "omega", "ok").is_ok());
-        assert_eq!(s, "omega beta");
-    }
-
-    #[test]
-    fn scale_wave4_selfhost_to_host_transforms_live_sources_cleanly() -> Result<(), String> {
-        use std::path::Path;
-        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let (lex, parse, check, emit) = super::read_live_selfhost_sources(&repo_root)?;
-        let scaled = super::scale_wave4_selfhost_to_host(&lex, &parse, &check, &emit)?;
-        assert!(scaled.lex.contains("pub const SRC_CAP: U32 = 589824"));
-        assert!(scaled.lex.contains("pub const TOK_CAP: U32 = 98304"));
-        assert!(scaled.parse.contains("pub const FN_CAP: U32 = 256"));
-        assert!(scaled.parse.contains("pub const EXPR_CAP: U32 = 49152"));
-        assert!(scaled.emit.contains("pub const OUT_CAP: U32 = 1048576"));
-        assert_eq!(scaled.check, check);
         Ok(())
     }
 }

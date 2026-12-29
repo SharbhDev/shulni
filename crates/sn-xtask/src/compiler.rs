@@ -981,18 +981,17 @@ fn run_ddc(
 
     let stage2_core_math_c_sha256 =
         crate::compiler_ddc::run_stage2_core_ddc(repo_root, &srx_sn, &tc_a, &tc_b, &out_abs)?;
-    let (single_seed, stage0_host_lpce_c_sha256) =
-        crate::compiler_seed::verify_single_file_seed_ddc(
-            repo_root,
-            &srx_sn,
-            &tc_a,
-            &tc_b,
-            &out_abs,
-            &stage2_core_math_c_sha256,
-        )?;
+    let seed_report = crate::compiler_seed::verify_single_file_seed_ddc(
+        repo_root,
+        &srx_sn,
+        &tc_a,
+        &tc_b,
+        &out_abs,
+        &stage2_core_math_c_sha256,
+    )?;
 
     let receipt_text = format!(
-        "ddc_schema_version=1\nc_std={}\ncc_a={}\ncc_b={}\ndistinct_compilers={}\nstage0_pruned_loc={}\nstage0_pruned_c_sha256={}\nstage2b_c_sha256={}\nstage2b_h_sha256={}\nstage2_core_math_c_sha256={}\nstage0_min_seed_loc={}\nstage0_min_seed_sha256={}\nstage0_host_lpce_c_sha256={}\nstatus=PASS\n",
+        "ddc_schema_version=1\nc_std={}\ncc_a={}\ncc_b={}\ndistinct_compilers={}\nstage0_pruned_loc={}\nstage0_pruned_c_sha256={}\nstage2b_c_sha256={}\nstage2b_h_sha256={}\nstage2_core_math_c_sha256={}\nstage0_min_seed_loc={}\nstage0_min_seed_sha256={}\nstage0_host_lpce_c_sha256={}\nstage0_host_compiler_pkg_c_sha256={}\nstatus=PASS\n",
         c_std.as_str(),
         tc_a.bin,
         tc_b.bin,
@@ -1002,9 +1001,10 @@ fn run_ddc(
         h_2b_a_c,
         h_2b_a_h,
         stage2_core_math_c_sha256,
-        single_seed.loc,
-        single_seed.sha256,
-        stage0_host_lpce_c_sha256,
+        seed_report.artifact.loc,
+        seed_report.artifact.sha256,
+        seed_report.lpce_c_sha256,
+        seed_report.compiler_pkg_c_sha256,
     );
     if let Some(ref rpath) = receipt_abs {
         if let Some(parent) = rpath.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -1055,6 +1055,7 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
             seed,
             entry,
         } => {
+            let default_entry = entry.is_none();
             let seed = match seed {
                 Some(p) if p.is_absolute() => p,
                 Some(p) => repo_root.join(p),
@@ -1114,8 +1115,23 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
             } else {
                 "emit-c11"
             };
+            let emit_input = if default_entry
+                && crate::compiler_seed_scale::can_bundle_compiler_pkg(repo_root)
+            {
+                let bundle_path = out_abs.join("compiler_bundle.sn");
+                reject_symlink_output_target(&bundle_path)?;
+                let bundle_src =
+                    crate::compiler_seed_scale::bundle_compiler_srx_sn_package(repo_root)?;
+                crate::bench::write_atomic_nofollow(&bundle_path, bundle_src.as_bytes())?;
+                bundle_path
+            } else {
+                entry
+            };
             let mut emit = Command::new(&stage1_bin);
-            emit.arg(emit_cmd).arg(&entry).arg("-o").arg(&stage2a_c);
+            emit.arg(emit_cmd)
+                .arg(&emit_input)
+                .arg("-o")
+                .arg(&stage2a_c);
             run_checked_cmd(&mut emit, &format!("stage1_min {emit_cmd}"))?;
             println!(
                 "Built '{}' ({}) and emitted '{}'.",
