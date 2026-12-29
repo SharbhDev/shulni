@@ -9211,7 +9211,7 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
     check_hint(
         "extern_allow_secret_hint",
         "extern fn bad_kem(s: Secret<Bytes>) -> U64 ! {PqcKem}\npub fn ok() -> U32 ! {} { 0 }\n",
-        "place '@allow_secret' immediately before 'extern fn'",
+        "@allow_secret extern fn bad_kem(...)",
     );
     check_hint(
         "const_generic_hint",
@@ -9604,8 +9604,11 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
     assert!(crypto_card.contains("! {PqcSign}"));
     assert!(crypto_card.contains("! {Entropy}"));
     assert!(crypto_card.contains("@trusted_extern @no_trap"));
-    assert!(crypto_card.contains("pqc_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>"));
-    assert!(crypto_card.contains("kem_encap(h: Secret<Bytes>"));
+    assert!(crypto_card.contains("@allow_secret extern fn kem_encap(h: Secret<Bytes>)"));
+    assert!(crypto_card.contains(
+        "@allow_secret extern fn pqc_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>)"
+    ));
+    assert!(crypto_card.contains("pub fn verify("));
     let base_card = srx_sn::guide::render_guide_card("base")?;
     assert!(base_card.contains("requires idx < 4 else 0"));
     assert!(base_card.contains("LeaseError::StaleGeneration"));

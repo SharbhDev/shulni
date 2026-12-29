@@ -912,8 +912,8 @@ example: |
 schema_version: 1
 topic: crypto
 crate: sn-base
-summary: \"PQC suite metadata and SN-INV-01 Secret<T> rails (Secret<T> and ct_eq are builtins; never import them).\"
-invariants: \"Put @allow_secret immediately before every Secret<T> extern fn; declare extern fn at top level for PqcKem, PqcSign, and Entropy.\"
+summary: \"SN-INV-01; Secret<T>, ct_eq builtins.\"
+invariants: \"@allow_secret extern fn; wrappers return Bool/U64.\"
 ",
             );
             for line in CRYPTO_INDEX_LINES {
@@ -924,12 +924,10 @@ invariants: \"Put @allow_secret immediately before every Secret<T> extern fn; de
                 "\
 example: |
   use sn_base::crypto::CryptoError
-  @allow_secret
-  extern fn kem_encap(h: Secret<Bytes>) -> U64 ! {PqcKem}
-  @allow_secret
-  extern fn pqc_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>) -> Bool ! {PqcSign}
-  @trusted_extern @no_trap
-  extern fn rand_u64() -> U64 ! {Entropy}
+  @allow_secret extern fn kem_encap(h: Secret<Bytes>) -> U64 ! {PqcKem}
+  @allow_secret extern fn pqc_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>) -> Bool ! {PqcSign}
+  @trusted_extern @no_trap extern fn rand_u64() -> U64 ! {Entropy}
+  pub fn verify(p: Secret<Bytes>, m: U64, s: Secret<Bytes>) -> Bool ! {PqcSign} { pqc_verify(p, m, s) }
   pub fn eq(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool ! {} { ct_eq(a, b) }
 ",
             );
