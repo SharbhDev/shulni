@@ -211,19 +211,25 @@ impl<const SLOTS: usize> FoundationHost<SLOTS> {
         if self.buffers.state_of(handle)? != LeaseState::Live {
             return Err(BridgeStatus::InvalidHandle);
         }
+        let current_len = *self
+            .buffer_lens
+            .get(handle.index() as usize)
+            .ok_or(BridgeStatus::InvalidHandle)?;
+        let mut sim_len = current_len;
         for op in ops {
-            if op.start_byte > op.end_byte {
+            if op.start_byte > op.end_byte || op.end_byte > sim_len {
                 return Err(BridgeStatus::SchemaUnsupported);
             }
+            let removed = op.end_byte - op.start_byte;
+            sim_len = (sim_len - removed)
+                .checked_add(op.text_len)
+                .ok_or(BridgeStatus::SchemaUnsupported)?;
         }
         let slot = self
             .buffer_lens
             .get_mut(handle.index() as usize)
             .ok_or(BridgeStatus::InvalidHandle)?;
-        for op in ops {
-            let removed = op.end_byte.saturating_sub(op.start_byte);
-            *slot = slot.saturating_sub(removed).saturating_add(op.text_len);
-        }
+        *slot = sim_len;
         Ok(ViewportSlice {
             first_line: 0,
             line_count: u32::try_from(ops.len()).unwrap_or(0),
@@ -350,6 +356,9 @@ impl<const SLOTS: usize> FoundationHost<SLOTS> {
     pub fn submit_stream_frame(&mut self, meta: StreamFrameMeta) -> Result<u32, BridgeStatus> {
         if (meta.flags & FLAG_SECRET_IN_ARENA) != 0 {
             return Err(BridgeStatus::SecretDenied);
+        }
+        if meta.flags != 0 {
+            return Err(BridgeStatus::SchemaUnsupported);
         }
         let lease = BufLease::from_raw(meta.lease_raw).ok_or(BridgeStatus::InvalidHandle)?;
         let state = self.streams.state_of(lease)?;
@@ -597,6 +606,54 @@ mod tests {
         );
         let vp = host.apply_edit_batch(buf, &[])?;
         assert_eq!(vp.byte_len, 10);
+
+        // Out-of-bounds end_byte and u32 length overflow must fail transactionally.
+        assert_eq!(
+            host.apply_edit_batch(
+                buf,
+                &[
+                    BufferEditOp {
+                        start_byte: 0,
+                        end_byte: 0,
+                        text_offset: 0,
+                        text_len: 4,
+                    },
+                    BufferEditOp {
+                        start_byte: 0,
+                        end_byte: 15,
+                        text_offset: 0,
+                        text_len: 1,
+                    },
+                ],
+            ),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        assert_eq!(
+            host.apply_edit_batch(
+                buf,
+                &[BufferEditOp {
+                    start_byte: 0,
+                    end_byte: 0,
+                    text_offset: 0,
+                    text_len: u32::MAX,
+                }],
+            ),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
+        assert_eq!(host.apply_edit_batch(buf, &[])?.byte_len, 10);
+
+        // Unknown/reserved StreamFrameMeta flag bits must fail closed.
+        let stream = host.open_stream()?;
+        assert_eq!(
+            host.submit_stream_frame(StreamFrameMeta {
+                lease_raw: stream.raw(),
+                stream_id: 1,
+                payload_len: 16,
+                flags: 1 << 1,
+                epoch: 0,
+            }),
+            Err(BridgeStatus::SchemaUnsupported)
+        );
 
         let parser = host.open_parser()?;
         let sentinel = SyntaxSpan {
