@@ -170,6 +170,15 @@ fn enforces_rp2350_offline_memory_budgets() {
 fn sanitizes_lane_b_sn_diffs() {
     let raw = "\x1b[31m+fn main()\x1b[0m\t{}\n\x1b]0;spoof\x07\x1b]8;;https://evil\x1b\\ok\u{202E}rlo\u{200B}zw\x00\u{0085}sn";
     assert_eq!(sanitize_lane_b_diff(raw), "+fn main()\t{}\nokrlozwsn");
+    assert_eq!(sanitize_lane_b_diff("\x1b[31\n+added"), "\n+added");
+    assert_eq!(sanitize_lane_b_diff("\u{009B}31\n+added"), "\n+added");
+    assert_eq!(sanitize_lane_b_diff("\x1b(B\x1b#8\x1b%Gclean"), "clean");
+    assert_eq!(sanitize_lane_b_diff("\x1b\n+ok"), "\n+ok");
+    assert_eq!(sanitize_lane_b_diff("\x1b ok"), " ok");
+    assert_eq!(
+        sanitize_lane_b_diff("a\u{0600}b\u{06DD}c\u{070F}d\u{08E2}e\u{180B}f\u{1BCA0}g\u{1D173}h"),
+        "abcdefgh"
+    );
 }
 
 #[test]

@@ -483,14 +483,55 @@ const fn is_bidi_or_invisible(ch: char) -> bool {
     crate::backend_common::is_bidi_or_invisible(ch)
         || matches!(
             ch,
-            '\u{115F}'..='\u{1160}'
+            '\u{0600}'..='\u{0605}'
+                | '\u{06DD}'
+                | '\u{070F}'
+                | '\u{0890}'..='\u{0891}'
+                | '\u{08E2}'
+                | '\u{115F}'..='\u{1160}'
                 | '\u{17B4}'..='\u{17B5}'
-                | '\u{180E}'
+                | '\u{180B}'..='\u{180E}'
                 | '\u{206A}'..='\u{206F}'
                 | '\u{3164}'
                 | '\u{FFA0}'
                 | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
         )
+}
+
+fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while let Some(&c) = chars.peek() {
+        if ('0'..='?').contains(&c) {
+            let _ = chars.next();
+        } else {
+            break;
+        }
+    }
+    while let Some(&c) = chars.peek() {
+        if ('!'..='/').contains(&c) {
+            let _ = chars.next();
+        } else {
+            break;
+        }
+    }
+    if let Some(&c) = chars.peek()
+        && ('@'..='~').contains(&c)
+    {
+        let _ = chars.next();
+    }
+}
+
+fn skip_st_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, allow_bel: bool) {
+    while let Some(c) = chars.next() {
+        if (allow_bel && c == '\x07') || c == '\u{009C}' {
+            break;
+        }
+        if c == '\x1b' && chars.peek().copied() == Some('\\') {
+            let _ = chars.next();
+            break;
+        }
+    }
 }
 
 /// Strips ANSI/C1 CSI/OSC/DCS/PM/APC/SOS escapes, C0/C1 control chars (except `\n` and `\t`), and BiDi/invisible/Tag chars.
@@ -502,46 +543,43 @@ pub fn sanitize_lane_b_diff(input: &str) -> String {
             '\x1b' => match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
+                    skip_csi_sequence(&mut chars);
                 }
-                Some(']' | 'P' | '^' | '_' | 'X') => {
+                Some(']') => {
                     let _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' || c == '\u{009C}' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
+                    skip_st_sequence(&mut chars, true);
+                }
+                Some('P' | '^' | '_' | 'X') => {
+                    let _ = chars.next();
+                    skip_st_sequence(&mut chars, false);
+                }
+                Some('(' | ')' | '*' | '+' | '#' | '%') => {
+                    while let Some(&c) = chars.peek() {
+                        if ('!'..='/').contains(&c) {
                             let _ = chars.next();
+                        } else {
                             break;
                         }
                     }
+                    if let Some(&c) = chars.peek()
+                        && ('0'..='~').contains(&c)
+                    {
+                        let _ = chars.next();
+                    }
                 }
-                Some(_) => {
+                Some('0'..='~') => {
                     let _ = chars.next();
                 }
-                None => {}
+                _ => {}
             },
             '\u{009B}' => {
-                for c in chars.by_ref() {
-                    if ('@'..='~').contains(&c) {
-                        break;
-                    }
-                }
+                skip_csi_sequence(&mut chars);
             }
-            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
-                while let Some(c) = chars.next() {
-                    if c == '\x07' || c == '\u{009C}' {
-                        break;
-                    }
-                    if c == '\x1b' && chars.peek().copied() == Some('\\') {
-                        let _ = chars.next();
-                        break;
-                    }
-                }
+            '\u{009D}' => {
+                skip_st_sequence(&mut chars, true);
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009E}' | '\u{009F}' => {
+                skip_st_sequence(&mut chars, false);
             }
             _ => {
                 let code = ch as u32;
@@ -2557,6 +2595,21 @@ mod tests {
     fn sanitize_lane_b_diff_strips_c1_sequences_and_fillers() {
         let raw = "a\u{009B}31mb\u{009D}52;c;ab\u{009C}c\x1b]0;title\u{009C}d\u{3164}e\x1bMf";
         assert_eq!(sanitize_lane_b_diff(raw), "abcdef");
+    }
+
+    #[test]
+    fn sanitize_lane_b_diff_handles_malformed_csi_nf_bare_esc_and_invisible_parity() {
+        assert_eq!(sanitize_lane_b_diff("\x1b[31\n+added"), "\n+added");
+        assert_eq!(sanitize_lane_b_diff("\u{009B}31\n+added"), "\n+added");
+        assert_eq!(sanitize_lane_b_diff("\x1b(B\x1b#8\x1b%Gclean"), "clean");
+        assert_eq!(sanitize_lane_b_diff("\x1b\n+ok"), "\n+ok");
+        assert_eq!(sanitize_lane_b_diff("\x1b ok"), " ok");
+        assert_eq!(
+            sanitize_lane_b_diff(
+                "a\u{0600}b\u{06DD}c\u{070F}d\u{08E2}e\u{180B}f\u{1BCA0}g\u{1D173}h"
+            ),
+            "abcdefgh"
+        );
     }
 
     #[test]
