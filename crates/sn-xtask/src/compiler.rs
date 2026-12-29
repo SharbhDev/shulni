@@ -143,7 +143,8 @@ fn parse_c_std_ddc(raw: &str) -> Result<CStd, String> {
     let parsed = CStd::parse(Some(&val))?;
     if !matches!(parsed, CStd::C11 | CStd::C23) {
         return Err(format!(
-            "Invalid --c-std '{val}' for `compiler ddc` (expected 'c11' or 'c23')."
+            "Invalid --c-std '{}' for `compiler ddc` (expected 'c11' or 'c23').",
+            sanitize_arg_for_err(&val)
         ));
     }
     Ok(parsed)
@@ -425,6 +426,16 @@ pub(crate) fn reject_symlink_output_target(path: &Path) -> Result<(), String> {
     }
 }
 
+fn sanitize_compiler_version_line(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let line = text.lines().next().unwrap_or("").trim();
+    crate::scrub_terminal_text(line, MAX_VERSION_LINE_CHARS * 4, false)
+        .chars()
+        .filter(|&c| !matches!(c, '\n' | '\t') && !crate::is_control_or_invisible(c))
+        .take(MAX_VERSION_LINE_CHARS)
+        .collect()
+}
+
 fn query_compiler_version(tc: &CcToolchain) -> String {
     let flag = if matches!(tc.driver, CcDriver::MsvcCl | CcDriver::ClangCl) {
         "/?"
@@ -442,12 +453,7 @@ fn query_compiler_version(tc: &CcToolchain) -> String {
     } else {
         out.stderr
     };
-    let text = String::from_utf8_lossy(&raw);
-    let line = text.lines().next().unwrap_or("").trim();
-    line.chars()
-        .filter(|&c| !crate::is_control_or_invisible(c))
-        .take(MAX_VERSION_LINE_CHARS)
-        .collect()
+    sanitize_compiler_version_line(&raw)
 }
 
 fn toolchains_are_distinct(bin_a: &str, ver_a: &str, bin_b: &str, ver_b: &str) -> bool {
@@ -1236,5 +1242,28 @@ mod tests {
             .is_err()
         );
         assert!(parse_args(&strs(&["studio-wasm", "--unknown"])).is_err());
+    }
+
+    #[test]
+    fn ddc_sanitizes_version_lines_and_c1_secret_args() {
+        assert_eq!(
+            super::sanitize_compiler_version_line(b"Apple clang version 21.0.0\nline2"),
+            "Apple clang version 21.0.0"
+        );
+        let dirty_ver = super::sanitize_compiler_version_line(
+            "\x1b[31mclang\u{009B}2J\u{202E} SRX-PQC-\rSK1:ver_tok_1".as_bytes(),
+        );
+        assert!(dirty_ver.contains("[REDACTED:K-INV-12]"), "{dirty_ver}");
+        assert!(!dirty_ver.contains("ver_tok_1"), "{dirty_ver}");
+        assert!(!dirty_ver.contains('\x1b'));
+        assert!(!dirty_ver.contains('\u{009B}'));
+        assert!(!dirty_ver.contains('\u{202E}'));
+
+        let err = parse_args(&strs(&["ddc", "--bad-\x1b[31mSRX-PQC-SK1:ddc_canary_1"]))
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("[REDACTED:K-INV-12]"), "{err}");
+        assert!(!err.contains("ddc_canary_1"), "{err}");
+        assert!(!err.contains('\x1b'));
     }
 }
