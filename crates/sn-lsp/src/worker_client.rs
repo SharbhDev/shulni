@@ -116,25 +116,39 @@ fn is_shulni_workspace_root(dir: &Path) -> bool {
             || is_regular_file(&dir.join("compiler/srx-sn/sn.toml")))
 }
 
-fn find_workspace_worker_bin(root: &Path, exe_name: &str) -> Result<Option<PathBuf>, String> {
-    let bootstrap = root.join("target/bootstrap").join(exe_name);
-    if fs::symlink_metadata(&bootstrap).is_ok() {
-        crate::manifest_local::check_safe_ancestors_nofollow(&bootstrap)?;
-        if !is_regular_file(&bootstrap) {
+fn check_workspace_worker_candidate(
+    candidate: &Path,
+    label: &str,
+) -> Result<Option<PathBuf>, String> {
+    if fs::symlink_metadata(candidate).is_ok() {
+        crate::manifest_local::check_safe_ancestors_nofollow(candidate)?;
+        if !is_regular_file(candidate) {
             return Err(format!(
-                "Bootstrap worker binary '{}' must be a regular non-symlink file.",
-                bootstrap.display()
+                "{label} worker binary '{}' must be a regular non-symlink file.",
+                candidate.display()
             ));
         }
-        return Ok(Some(bootstrap));
+        return Ok(Some(candidate.to_path_buf()));
     }
-    let rel = root.join("target/release").join(exe_name);
-    if is_regular_file(&rel) {
-        return Ok(Some(rel));
+    if candidate
+        .parent()
+        .is_some_and(|p| fs::symlink_metadata(p).is_ok())
+    {
+        crate::manifest_local::check_safe_ancestors_nofollow(candidate)?;
     }
-    let dbg = root.join("target/debug").join(exe_name);
-    if is_regular_file(&dbg) {
-        return Ok(Some(dbg));
+    Ok(None)
+}
+
+fn find_workspace_worker_bin(root: &Path, exe_name: &str) -> Result<Option<PathBuf>, String> {
+    for (rel, label) in [
+        ("target/bootstrap", "Bootstrap"),
+        ("target/release", "Release"),
+        ("target/debug", "Debug"),
+    ] {
+        let candidate = root.join(rel).join(exe_name);
+        if let Some(found) = check_workspace_worker_candidate(&candidate, label)? {
+            return Ok(Some(found));
+        }
     }
     Ok(None)
 }
@@ -219,6 +233,7 @@ fn resolve_worker_bin(config: &WorkerClientConfig) -> Result<PathBuf, String> {
     let exe_name = format!("srx-sn{}", env::consts::EXE_SUFFIX);
     if let Ok(cur) = env::current_exe() {
         if let Some(sibling) = cur.parent().map(|p| p.join(&exe_name))
+            && crate::manifest_local::check_safe_ancestors_nofollow(&sibling).is_ok()
             && is_regular_file(&sibling)
         {
             return Ok(sibling);
@@ -227,6 +242,7 @@ fn resolve_worker_bin(config: &WorkerClientConfig) -> Result<PathBuf, String> {
             .parent()
             .and_then(|p| p.parent())
             .map(|p| p.join(&exe_name))
+            && crate::manifest_local::check_safe_ancestors_nofollow(&parent_sib).is_ok()
             && is_regular_file(&parent_sib)
         {
             return Ok(parent_sib);
@@ -342,6 +358,8 @@ impl WorkerSupervisor {
         let mut cmd = Command::new(&bin);
         if self.config.extra_args.is_empty() {
             if self.config.profile.trim().is_empty()
+                || self.config.profile.starts_with('-')
+                || self.config.profile.chars().any(char::is_whitespace)
                 || self.config.profile.len() > MAX_WORKER_PATH_BYTES
                 || has_control_or_invisible(&self.config.profile)
             {
@@ -369,6 +387,15 @@ impl WorkerSupervisor {
                     || has_control_or_invisible(s)
                 {
                     return Err("Worker depot path is empty, oversized, or invalid.".to_owned());
+                }
+                crate::manifest_local::check_safe_ancestors_nofollow(depot)?;
+                if let Ok(meta) = fs::symlink_metadata(depot)
+                    && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+                {
+                    return Err(format!(
+                        "Worker depot path '{}' must be a regular non-symlink directory.",
+                        depot.display()
+                    ));
                 }
                 let depot_arg = if depot.is_relative() && s.starts_with('-') {
                     Path::new(".").join(depot).into_os_string()
@@ -744,6 +771,71 @@ mod tests {
             symlink(&rel_bin, &boot_bin).map_err(|e| e.to_string())?;
             assert!(find_workspace_worker_bin(&root, "srx-sn").is_err());
         }
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_workspace_worker_bin_and_spawn_child_reject_symlinks_and_bad_profile()
+    -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = env::temp_dir().join(format!(
+            "sn-lsp-worker-hardening-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let outside = root.join("outside");
+        let real_bin = outside.join("srx-sn");
+        fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+        fs::write(&real_bin, b"stub").map_err(|e| e.to_string())?;
+
+        // Symlinked target/release/srx-sn rejected.
+        let ws1 = root.join("ws1");
+        fs::create_dir_all(ws1.join("target/release")).map_err(|e| e.to_string())?;
+        symlink(&real_bin, ws1.join("target/release/srx-sn")).map_err(|e| e.to_string())?;
+        assert!(find_workspace_worker_bin(&ws1, "srx-sn").is_err());
+
+        // Symlinked target/release directory ancestor rejected (even with fallback target/debug).
+        let ws2 = root.join("ws2");
+        fs::create_dir_all(ws2.join("target/debug")).map_err(|e| e.to_string())?;
+        fs::write(ws2.join("target/debug/srx-sn"), b"dbg").map_err(|e| e.to_string())?;
+        symlink(&outside, ws2.join("target/release")).map_err(|e| e.to_string())?;
+        assert!(find_workspace_worker_bin(&ws2, "srx-sn").is_err());
+
+        // Symlinked target/debug directory ancestor rejected.
+        let ws3 = root.join("ws3");
+        fs::create_dir_all(ws3.join("target")).map_err(|e| e.to_string())?;
+        symlink(&outside, ws3.join("target/debug")).map_err(|e| e.to_string())?;
+        assert!(find_workspace_worker_bin(&ws3, "srx-sn").is_err());
+
+        // spawn_child rejects leading-dash / whitespace profile and symlinked depot_dir.
+        for bad_profile in ["--evil", "host mcu"] {
+            let mut sup = WorkerSupervisor::new(WorkerClientConfig {
+                bin: Some(real_bin.clone()),
+                profile: bad_profile.to_owned(),
+                ..WorkerClientConfig::default()
+            });
+            assert!(
+                sup.spawn_child().is_err(),
+                "expected spawn_child error for profile={bad_profile:?}"
+            );
+        }
+        let depot_link = root.join("depot_link");
+        symlink(&outside, &depot_link).map_err(|e| e.to_string())?;
+        let mut sup = WorkerSupervisor::new(WorkerClientConfig {
+            bin: Some(real_bin),
+            depot_dir: Some(depot_link),
+            ..WorkerClientConfig::default()
+        });
+        assert!(sup.spawn_child().is_err());
 
         let _ = fs::remove_dir_all(&root);
         Ok(())
