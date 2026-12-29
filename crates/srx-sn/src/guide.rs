@@ -863,7 +863,7 @@ crate: sn-base
 summary: \"Bounded bump-arena slices (FrameArena256, ArenaSlice 16 B, SliceError).\"
 apis: [\"arena_new(U32)->FrameArena256\", \"arena_alloc_zeroed(&mut FrameArena256, U32)->Result<ArenaSlice,SliceError>\", \"arena_validate_slice(&FrameArena256, ArenaSlice)->Result<U32,SliceError>\", \"arena_write_byte(&mut FrameArena256, ArenaSlice, U32, U8)->Result<U32,SliceError>\", \"arena_read_byte(&FrameArena256, ArenaSlice, U32)->Result<U8,SliceError>\", \"arena_remaining(&FrameArena256)->U32\", \"arena_reset(&mut FrameArena256)->Unit\"]
 variants: \"SliceError(OutOfMemory|WrongArena|OutOfBounds|SizeOverflow)\"
-invariants: \"Bounds-checked; allocate via arena_alloc_zeroed. Import each named item on its own line. Call free functions, never methods. Never call ArenaSlice::new.\"
+invariants: \"Bounds-checked; allocate via arena_alloc_zeroed. Import each item on its own line. Call free fns, never methods. Never call ArenaSlice::new. Pass 4 args to arena_write_byte(&mut a, s, i, b).\"
 example: |
   use sn_base::slice::FrameArena256
   use sn_base::slice::ArenaSlice
@@ -912,7 +912,7 @@ example: |
 schema_version: 1
 topic: crypto
 crate: sn-base
-summary: \"PQC. Secret<T> and ct_eq stay builtins.\"
+summary: \"PQC; never import Secret<T>/Bytes/ct_eq.\"
 invariants: \"@allow_secret before Secret extern fn. Return Bool or U64.\"
 ",
             );
@@ -973,11 +973,12 @@ topic: reactor
 crate: sn-sys
 summary: \"Tickless CoreReactor16 and partitioned Net/Fs/Db BlockFfiPools (G12).\"
 apis: [\"PERIODIC_IDLE_TIMERS:U32\", \"SQPOLL_ENABLED:Bool\", \"block_pools_new(U32,U32,U32)->BlockFfiPools\", \"block_pools_acquire(&mut P,BlockPoolKind)->Result<U32,ReactorError>\", \"block_pools_release(&mut P,BlockPoolKind)\", \"reactor_new(U32,IdleWaitMode)->CoreReactor16\", \"reactor_submit_io(&mut CoreReactor16, U32)->Result<Handle<U64>,ReactorError>\", \"reactor_cancel_io(&mut R,Handle<U64>,U64,U64)\", \"reactor_complete_io(&mut R,Handle<U64>)\", \"reactor_sweep_stuck_drains(&mut R,U64,&mut [U32;16])->U32\"]
-extra: \"reactor_sweep_stuck_drains_capped(+max), reactor_complete_escalated_fd(fd), reactor_escalated_count(), reactor_has_unreported_escalations()->Bool\"
+invariants: \"extern fn top-level; @no_trap needs @trusted_extern; ! {Io} takes owned/Handle<T>; unlock(g) before yield_io().\"
 variants: \"P=BlockFfiPools; R=CoreReactor16; IdleWaitMode(WfiWfeTickless|EpollKqueueIocpWait); BlockPoolKind(Net|Fs|Db)\"
 example: |
   use sn_sys::reactor::IdleWaitMode
   use sn_sys::reactor::reactor_new
+  extern fn yield_io() -> Unit ! {Io}
   pub fn demo() -> U32 ! {} { let _r = reactor_new(1, IdleWaitMode::WfiWfeTickless); 0 }
 "
             .to_owned()
@@ -1306,6 +1307,10 @@ pub fn suggest_unknown_ident_hint(name: &str) -> Option<String> {
         ),
         "break" | "continue" => Some(
             "Hint: 'break'/'continue' are statements inside 'loop'/'while'/'for', not 'match' arm expressions; use a flag or 'if' inside the loop."
+                .to_owned(),
+        ),
+        "return" => Some(
+            "Hint: 'return' is a statement, not a 'match' arm expression; return the arm value directly or assign to a 'let' variable and return after 'match'."
                 .to_owned(),
         ),
         "let" => Some(
@@ -2190,6 +2195,9 @@ mod tests {
 
         let ret_hint = suggest_unknown_fn_hint("returnErr").unwrap_or_default();
         assert!(ret_hint.contains("space after 'return'"));
+
+        let ret_ident_hint = suggest_unknown_ident_hint("return").unwrap_or_default();
+        assert!(ret_ident_hint.contains("not a 'match' arm expression"));
 
         let static_hint = suggest_unknown_ident_hint("staticmut").unwrap_or_default();
         assert!(static_hint.contains("&mut"));
