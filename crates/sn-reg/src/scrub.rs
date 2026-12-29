@@ -179,6 +179,40 @@ pub fn scrub_secret_text(raw: &str) -> String {
     direct
 }
 
+fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while let Some(&c) = chars.peek() {
+        if ('0'..='?').contains(&c) {
+            let _ = chars.next();
+        } else {
+            break;
+        }
+    }
+    while let Some(&c) = chars.peek() {
+        if ('!'..='/').contains(&c) {
+            let _ = chars.next();
+        } else {
+            break;
+        }
+    }
+    if let Some(&c) = chars.peek()
+        && ('@'..='~').contains(&c)
+    {
+        let _ = chars.next();
+    }
+}
+
+fn skip_st_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, allow_bel: bool) {
+    while let Some(next) = chars.next() {
+        if (allow_bel && next == '\x07') || next == '\u{009C}' {
+            break;
+        }
+        if next == '\x1b' && chars.peek().copied() == Some('\\') {
+            let _ = chars.next();
+            break;
+        }
+    }
+}
+
 /// Strips 7-bit ANSI and 8-bit C1 terminal escape sequences, `\r`, disallowed controls,
 /// and invisible/BiDi/format characters while preserving `\n` and `\t`.
 pub fn strip_terminal_escapes(raw: &str) -> String {
@@ -189,46 +223,43 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
             '\x1b' => match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    for next in chars.by_ref() {
-                        if ('@'..='~').contains(&next) {
-                            break;
-                        }
-                    }
+                    skip_csi_sequence(&mut chars);
                 }
-                Some(']' | 'P' | 'X' | '^' | '_') => {
+                Some(']') => {
                     let _ = chars.next();
-                    while let Some(next) = chars.next() {
-                        if next == '\x07' || next == '\u{009C}' {
-                            break;
-                        }
-                        if next == '\x1b' && chars.peek().copied() == Some('\\') {
+                    skip_st_sequence(&mut chars, true);
+                }
+                Some('P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                    skip_st_sequence(&mut chars, false);
+                }
+                Some('(' | ')' | '*' | '+' | '#' | '%') => {
+                    while let Some(&c) = chars.peek() {
+                        if ('!'..='/').contains(&c) {
                             let _ = chars.next();
+                        } else {
                             break;
                         }
                     }
+                    if let Some(&c) = chars.peek()
+                        && ('0'..='~').contains(&c)
+                    {
+                        let _ = chars.next();
+                    }
                 }
-                Some(_) => {
+                Some('0'..='~') => {
                     let _ = chars.next();
                 }
-                None => {}
+                _ => {}
             },
             '\u{009B}' => {
-                for next in chars.by_ref() {
-                    if ('@'..='~').contains(&next) {
-                        break;
-                    }
-                }
+                skip_csi_sequence(&mut chars);
             }
-            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
-                while let Some(next) = chars.next() {
-                    if next == '\x07' || next == '\u{009C}' {
-                        break;
-                    }
-                    if next == '\x1b' && chars.peek().copied() == Some('\\') {
-                        let _ = chars.next();
-                        break;
-                    }
-                }
+            '\u{009D}' => {
+                skip_st_sequence(&mut chars, true);
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009E}' | '\u{009F}' => {
+                skip_st_sequence(&mut chars, false);
             }
             '\r' => {}
             _ if (ch.is_control() && !matches!(ch, '\n' | '\t'))
@@ -350,6 +381,47 @@ mod tests {
             "Bearer\treg_tab",
             "bearer \t reg_mix",
             "Bea\x1b[31mrer\treg_esc_tab",
+        ] {
+            assert!(
+                check_no_secret_patterns(sample).is_err(),
+                "expected rejection for {sample:?}"
+            );
+            assert_eq!(
+                scrub_secret_text(sample),
+                "[REDACTED:K-INV-12]",
+                "expected redaction for {sample:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scrub_handles_malformed_csi_nf_bare_esc_and_cf_split_secrets() {
+        assert_eq!(
+            strip_terminal_escapes("\x1b(B\x1b#8\x1b%G\x1b\n\x1b ok\x1b\x1b[31m!"),
+            "\n ok!"
+        );
+        assert_eq!(
+            strip_terminal_escapes(
+                "a\u{0600}b\u{06DD}c\u{070F}d\u{0890}e\u{08E2}f\u{180B}g\u{1BCA0}h\u{1D173}i"
+            ),
+            "abcdefghi"
+        );
+        assert_eq!(
+            sanitize_error_output("\x1b[31\nsk_live_csi_newline", 4096),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            sanitize_error_output("\u{009B}31 sk_live_c1_space", 4096),
+            "[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            sanitize_error_output("\x1b\nsk_live_bare_esc", 4096),
+            "[REDACTED:K-INV-12]"
+        );
+        for sample in [
+            "SRX-PQC-\x1b(BSK1:nf_secret",
+            "sk_\u{180B}live_mvs",
+            "ghp_\u{1BCA0}shorthand",
         ] {
             assert!(
                 check_no_secret_patterns(sample).is_err(),
