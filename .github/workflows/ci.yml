@@ -117,9 +117,20 @@ jobs:
         if: runner.os == 'Linux'
         env:
           SRX_SN_CC: gcc
+          SRX_SN_STAGE2_RECEIPT_PATH: ${{ github.workspace }}/target/bootstrap-Linux-gcc.txt
         run: |
           cargo test --release -p srx-sn --test conformance -- --skip ten_thousand_loc
           cargo test --release -p srx-sn --test conformance ten_thousand_loc -- --test-threads=1
+          cargo test --release -p srx-sn --test selfhost_stage2 selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1
+
+      - name: Upload Linux GCC Stage 2 bootstrap receipt
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bootstrap-receipt-Linux-gcc
+          path: target/bootstrap-Linux-gcc.txt
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Check ADR-0009 seed-poisoning guard (PR)
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
@@ -163,6 +174,9 @@ jobs:
           SRX_SN_CC: gcc-14
           SRX_SN_C_STD: c23
         run: cargo test --release -p srx-sn --test conformance -- --skip ten_thousand_loc
+
+      - name: Run multi-CC ISO C23 DDC proof (GCC 14 vs Clang, ADR-0009/ADR-0011)
+        run: cargo xtask compiler ddc --cc-a gcc-14 --cc-b clang --c-std c23 --require-distinct --out target/ddc-c23 --receipt target/ddc-receipt-c23.txt
 
       - name: Run Clang++ strict ISO C++23 conformance
         env:

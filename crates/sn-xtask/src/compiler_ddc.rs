@@ -2,7 +2,7 @@
 
 use crate::cc_driver::CcToolchain;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn stage2_core_driver_c_source() -> &'static str {
@@ -52,6 +52,26 @@ fn stage2_core_driver_c_source() -> &'static str {
     )
 }
 
+pub(crate) fn validate_stage2_core_inputs(repo_root: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let manifest = repo_root.join("wave4/selfhost/sn.toml");
+    let math_sn = repo_root.join("stdlib/sn-base/src/math.sn");
+    for (label, path) in [
+        ("wave4/selfhost/sn.toml", &manifest),
+        ("stdlib/sn-base/src/math.sn", &math_sn),
+    ] {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            crate::compiler::reject_symlink_ancestors(parent)?;
+        }
+        if !crate::compiler::is_regular_non_symlink(path) {
+            return Err(format!(
+                "Missing or non-regular stage2_core DDC input '{label}' at '{}'.",
+                path.display()
+            ));
+        }
+    }
+    Ok((manifest, math_sn))
+}
+
 /// Emits `wave4/selfhost` (`stage2_core`) to C, compiles and runs the 108-sample parity
 /// suite plus `stdlib/sn-base/src/math.sn` on both toolchains, and verifies SHA-256 parity.
 pub(crate) fn run_stage2_core_ddc(
@@ -61,13 +81,18 @@ pub(crate) fn run_stage2_core_ddc(
     tc_b: &CcToolchain,
     out_abs: &Path,
 ) -> Result<String, String> {
+    let (manifest, math_sn) = validate_stage2_core_inputs(repo_root)?;
     let core_dir = out_abs.join("stage2_core");
     let core_abi = core_dir.join("abi");
     crate::compiler::reject_symlink_ancestors(&core_abi)?;
     fs::create_dir_all(&core_abi)
         .map_err(|e| format!("Failed creating '{}': {e}", core_abi.display()))?;
 
-    let manifest = repo_root.join("wave4/selfhost/sn.toml");
+    let core_c = core_dir.join("stage2_core.c");
+    let core_h = core_abi.join("stage2_core.h");
+    crate::compiler::reject_symlink_output_target(&core_c)?;
+    crate::compiler::reject_symlink_output_target(&core_h)?;
+
     crate::compiler::run_checked_cmd(
         Command::new(srx_sn)
             .args(["pkg-emit-c11", "--profile", "host", "--locked", "--out-dir"])
@@ -78,7 +103,6 @@ pub(crate) fn run_stage2_core_ddc(
         "srx-sn pkg-emit-c11 stage2_core",
     )?;
 
-    let core_c = core_dir.join("stage2_core.c");
     let driver_c = core_dir.join("stage2_core_driver.c");
     crate::compiler::reject_symlink_output_target(&driver_c)?;
     crate::bench::write_atomic_nofollow(&driver_c, stage2_core_driver_c_source().as_bytes())?;
@@ -100,7 +124,6 @@ pub(crate) fn run_stage2_core_ddc(
         "compile stage2_core (cc_b)",
     )?;
 
-    let math_sn = repo_root.join("stdlib/sn-base/src/math.sn");
     let math_a_c = core_dir.join("math_a.c");
     let math_b_c = core_dir.join("math_b.c");
     crate::compiler::reject_symlink_output_target(&math_a_c)?;
@@ -115,9 +138,11 @@ pub(crate) fn run_stage2_core_ddc(
     )?;
 
     let bytes_a =
-        fs::read(&math_a_c).map_err(|e| format!("Failed reading '{}': {e}", math_a_c.display()))?;
+        crate::read_regular_bytes_capped(&math_a_c, crate::compiler::MAX_DDC_ARTIFACT_BYTES)
+            .map_err(|e| format!("Failed reading '{}': {e}", math_a_c.display()))?;
     let bytes_b =
-        fs::read(&math_b_c).map_err(|e| format!("Failed reading '{}': {e}", math_b_c.display()))?;
+        crate::read_regular_bytes_capped(&math_b_c, crate::compiler::MAX_DDC_ARTIFACT_BYTES)
+            .map_err(|e| format!("Failed reading '{}': {e}", math_b_c.display()))?;
     let hash_a = crate::sha256::sha256_hex(&bytes_a);
     let hash_b = crate::sha256::sha256_hex(&bytes_b);
     if hash_a != hash_b {
@@ -126,4 +151,44 @@ pub(crate) fn run_stage2_core_ddc(
         ));
     }
     Ok(hash_a)
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn validate_stage2_core_inputs_rejects_symlinks() -> Result<(), String> {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!(
+            "sn-xtask-stage2-core-inputs-sym-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let manifest_dir = dir.join("wave4/selfhost");
+        let math_dir = dir.join("stdlib/sn-base/src");
+        fs::create_dir_all(&manifest_dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&math_dir).map_err(|e| e.to_string())?;
+        let manifest = manifest_dir.join("sn.toml");
+        let math_sn = math_dir.join("math.sn");
+        fs::write(&manifest, b"").map_err(|e| e.to_string())?;
+        fs::write(&math_sn, b"").map_err(|e| e.to_string())?;
+        assert!(super::validate_stage2_core_inputs(&dir).is_ok());
+
+        let target = dir.join("target.txt");
+        fs::write(&target, b"").map_err(|e| e.to_string())?;
+        fs::remove_file(&manifest).map_err(|e| e.to_string())?;
+        symlink(&target, &manifest).map_err(|e| e.to_string())?;
+        assert!(super::validate_stage2_core_inputs(&dir).is_err());
+
+        fs::remove_file(&manifest).map_err(|e| e.to_string())?;
+        fs::write(&manifest, b"").map_err(|e| e.to_string())?;
+        fs::remove_file(&math_sn).map_err(|e| e.to_string())?;
+        symlink(&target, &math_sn).map_err(|e| e.to_string())?;
+        assert!(super::validate_stage2_core_inputs(&dir).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

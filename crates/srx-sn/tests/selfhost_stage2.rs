@@ -35,6 +35,31 @@ fn detect_c11_cc() -> Option<(String, bool)> {
     Some((tc.bin, tc.driver == srx_sn::cc_driver::CcDriver::MsvcCl))
 }
 
+fn receipt_compiler_token(cc: &str, is_msvc: bool) -> String {
+    if is_msvc {
+        return "msvc".to_owned();
+    }
+    let name = std::path::Path::new(cc)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(cc);
+    let stem = name
+        .strip_suffix(".exe")
+        .or_else(|| name.strip_suffix(".EXE"))
+        .unwrap_or(name);
+    let filtered: String = stem
+        .to_ascii_lowercase()
+        .bytes()
+        .filter(|&b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        .map(char::from)
+        .collect();
+    if filtered.is_empty() {
+        "cc".to_owned()
+    } else {
+        filtered
+    }
+}
+
 fn compile_c11(
     cc: &str,
     is_msvc: bool,
@@ -4663,8 +4688,9 @@ int main(int argc, char **argv) {
         {
             fs::create_dir_all(parent).map_err(|e| format!("create receipt dir: {e}"))?;
         }
+        let compiler_tok = receipt_compiler_token(&cc, is_msvc);
         let receipt = format!(
-            "schema_version=1\nos={}\narch={}\nstage2b_sha256={stage2b_sha}\nstage2c_sha256={stage2c_sha}\nunscaled_2a_sha256={unscaled_2a_sha}\nunscaled_2b_sha256={unscaled_2b_sha}\n",
+            "schema_version=2\nos={}\narch={}\ncompiler={compiler_tok}\nstage2b_sha256={stage2b_sha}\nstage2c_sha256={stage2c_sha}\nunscaled_2a_sha256={unscaled_2a_sha}\nunscaled_2b_sha256={unscaled_2b_sha}\n",
             std::env::consts::OS,
             std::env::consts::ARCH
         );

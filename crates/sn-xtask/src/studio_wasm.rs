@@ -137,8 +137,20 @@ pub fn run_studio_wasm(
     fs::create_dir_all(&out_abs)
         .map_err(|e| format!("Failed creating '{}': {e}", out_abs.display()))?;
 
-    let srx_sn = crate::verify::resolve_srx_sn_for_probe(repo_root)?;
     let manifest = repo_root.join("compiler/srx-sn/sn.toml");
+    if let Some(parent) = manifest.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::compiler::reject_symlink_ancestors(parent)?;
+    }
+    if !crate::compiler::is_regular_non_symlink(&manifest) {
+        return Err(format!(
+            "Missing or non-regular compiler/srx-sn/sn.toml at '{}'.",
+            manifest.display()
+        ));
+    }
+    let wasm_path = out_abs.join("srx_sn_compiler.wasm");
+    crate::compiler::reject_symlink_output_target(&wasm_path)?;
+
+    let srx_sn = crate::verify::resolve_srx_sn_for_probe(repo_root)?;
     let roots_csv = STUDIO_WASM_EXPORT_ROOTS.join(",");
     crate::compiler::run_checked_cmd(
         Command::new(&srx_sn)
@@ -156,9 +168,9 @@ pub fn run_studio_wasm(
         "srx-sn pkg-emit-wasm studio_wasm",
     )?;
 
-    let wasm_path = out_abs.join("srx_sn_compiler.wasm");
-    let bytes = fs::read(&wasm_path)
-        .map_err(|e| format!("Failed reading '{}': {e}", wasm_path.display()))?;
+    let bytes =
+        crate::read_regular_bytes_capped(&wasm_path, crate::compiler::MAX_DDC_ARTIFACT_BYTES)
+            .map_err(|e| format!("Failed reading '{}': {e}", wasm_path.display()))?;
     if bytes.is_empty() {
         return Err("Emitted studio_wasm artifact is empty.".to_owned());
     }
@@ -267,6 +279,37 @@ mod tests {
 
         assert!(run_studio_wasm(&dir, &real_out, 0).is_err());
         assert!(run_studio_wasm(&dir, &link_out, 204_800).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn studio_wasm_rejects_symlink_manifest_and_wasm_target() -> Result<(), String> {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!(
+            "sn-xtask-studio-wasm-target-sym-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let manifest_dir = dir.join("compiler/srx-sn");
+        let out_dir = dir.join("out");
+        let dummy = dir.join("dummy");
+        fs::create_dir_all(&manifest_dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+        fs::write(&dummy, b"x").map_err(|e| e.to_string())?;
+
+        let manifest = manifest_dir.join("sn.toml");
+        symlink(&dummy, &manifest).map_err(|e| e.to_string())?;
+        assert!(run_studio_wasm(&dir, &out_dir, 204_800).is_err());
+
+        fs::remove_file(&manifest).map_err(|e| e.to_string())?;
+        fs::write(&manifest, b"").map_err(|e| e.to_string())?;
+        symlink(&dummy, out_dir.join("srx_sn_compiler.wasm")).map_err(|e| e.to_string())?;
+        assert!(run_studio_wasm(&dir, &out_dir, 204_800).is_err());
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

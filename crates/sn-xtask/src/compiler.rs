@@ -7,7 +7,7 @@ use std::process::Command;
 
 const STAGE0_EXPORT_ROOTS: &str = "stage0_entry__stage0_includes_subsystem,stage0_entry__stage0_validate_input_bytes,stage0_entry__stage0_validate_c_std,stage0_entry__stage0_status_code,stage0_entry__stage0_ddc_all_match,stage0_entry__stage0_ddc_quorum_ok,stage0_entry__stage0_resolve_backend,stage0_entry__stage0_backend_exit_code";
 const MAX_VERSION_LINE_CHARS: usize = 160;
-const MAX_DDC_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_DDC_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
 
 fn sanitize_arg_for_err(raw: &str) -> String {
     crate::verify::sanitize_stderr_snippet(raw.as_bytes())
@@ -370,7 +370,7 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
     })
 }
 
-fn is_regular_non_symlink(path: &Path) -> bool {
+pub(crate) fn is_regular_non_symlink(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
 }
 
