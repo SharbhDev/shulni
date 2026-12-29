@@ -14,7 +14,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 132;
+const CASE_KIND_COUNT: usize = 137;
 
 const PRELUDE_FN_COUNT: usize = 29;
 const PRELUDE: &str = "\
@@ -487,6 +487,11 @@ enum CaseKind {
     BuggyLetIfMutAliasDiv,
     BuggyBinConstVacuousRequiresDiv,
     BuggyWrapConstU8Div,
+    BuggyNonExhaustiveIntMatchHandleDiv,
+    BuggyNonExhaustiveBoolMatchHandleDiv,
+    BuggyEnsuresDivZero,
+    BuggyEnsuresBoundsOob,
+    BuggyEnsuresShiftOob,
     BuggyTopLetShadowParamFallthroughEnsures,
 }
 
@@ -589,6 +594,11 @@ impl CaseKind {
                 | Self::BuggyLetIfMutAliasDiv
                 | Self::BuggyBinConstVacuousRequiresDiv
                 | Self::BuggyWrapConstU8Div
+                | Self::BuggyNonExhaustiveIntMatchHandleDiv
+                | Self::BuggyNonExhaustiveBoolMatchHandleDiv
+                | Self::BuggyEnsuresDivZero
+                | Self::BuggyEnsuresBoundsOob
+                | Self::BuggyEnsuresShiftOob
                 | Self::BuggyTopLetShadowParamFallthroughEnsures
                 | Self::BuggySmtReservedAndCollidingParamDiv
                 | Self::BuggyCallArgMutEnsuresDiv
@@ -739,7 +749,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::EnsuresAddGuarded,
             )
         }
-        12 => match (idx / 16) % 32 {
+        12 => match (idx / 16) % 37 {
             0 => (
                 format!("pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} {{\n    a / b\n}}\n"),
                 CaseKind::BuggyDiv,
@@ -923,6 +933,36 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                     "pub fn {fn_name}(x: U64) -> U64 ! {{}} {{\n    x / CONST_U8_WRAP_ZERO\n}}\n"
                 ),
                 CaseKind::BuggyWrapConstU8Div,
+            ),
+            31 => (
+                format!(
+                    "pub fn {fn_name}(x: U64) -> U64 ! {{}} {{\n    let h: Handle<U64> = match x {{\n        1 => Handle::new(1, 0),\n    }}\n    let idx: U32 = h.index()\n    100 / idx\n}}\n"
+                ),
+                CaseKind::BuggyNonExhaustiveIntMatchHandleDiv,
+            ),
+            32 => (
+                format!(
+                    "pub fn {fn_name}(flag: Bool) -> U64 ! {{}} {{\n    let h: Handle<U64> = match flag {{\n        true => Handle::new(1, 0),\n    }}\n    let idx: U32 = h.index()\n    100 / idx\n}}\n"
+                ),
+                CaseKind::BuggyNonExhaustiveBoolMatchHandleDiv,
+            ),
+            33 => (
+                format!(
+                    "pub fn {fn_name}(x: U64) -> U64 ! {{}} ensures ((100 / x) == 0) || true {{\n    1\n}}\n"
+                ),
+                CaseKind::BuggyEnsuresDivZero,
+            ),
+            34 => (
+                format!(
+                    "pub fn {fn_name}(a: [U64; 4], i: U64) -> U64 ! {{}} ensures (a[i] == 0) || true {{\n    1\n}}\n"
+                ),
+                CaseKind::BuggyEnsuresBoundsOob,
+            ),
+            35 => (
+                format!(
+                    "pub fn {fn_name}(s: U32) -> U64 ! {{}} ensures ((1 << s) == 0) || true {{\n    1\n}}\n"
+                ),
+                CaseKind::BuggyEnsuresShiftOob,
             ),
             _ => (
                 format!(
@@ -1833,7 +1873,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 132);
+    debug_assert_eq!(CASE_KIND_COUNT, 137);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,

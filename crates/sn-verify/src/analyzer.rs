@@ -164,12 +164,23 @@ impl<'a> Analyzer<'a> {
                     if let Some(root) = m.split('.').next() {
                         prior_mut_roots.insert(root.to_owned());
                     }
+                    self.rebind_mutated_prefix(&mut plain_env, m);
                 }
-            } else if !self.expr_has_mutation(&ct.expr)
-                && (prior_mut_roots.is_empty()
-                    || !expr_mentions_any_ident(&ct.expr, &prior_mut_roots))
-            {
-                plain_env.refine_cond(&ct.expr, true, &self.consts);
+            } else {
+                let mut cond_muts = BTreeSet::new();
+                collect_expr_mutated(&ct.expr, &self.mut_ref_env, &mut cond_muts);
+                if !cond_muts.is_empty() {
+                    for m in &cond_muts {
+                        if let Some(root) = m.split('.').next() {
+                            prior_mut_roots.insert(root.to_owned());
+                        }
+                        self.rebind_mutated_prefix(&mut plain_env, m);
+                    }
+                } else if prior_mut_roots.is_empty()
+                    || !expr_mentions_any_ident(&ct.expr, &prior_mut_roots)
+                {
+                    plain_env.refine_cond(&ct.expr, true, &self.consts);
+                }
             }
         }
         plain_env.unreachable
@@ -211,11 +222,21 @@ impl<'a> Analyzer<'a> {
                 for m in &cond_muts {
                     self.rebind_mutated_prefix(&mut env, m);
                 }
-            } else if !self.expr_has_mutation(&ct.expr)
-                && (prior_mut_roots.is_empty()
-                    || !expr_mentions_any_ident(&ct.expr, &prior_mut_roots))
-            {
-                env.refine_cond(&ct.expr, true, &self.consts);
+            } else {
+                let mut cond_muts = BTreeSet::new();
+                collect_expr_mutated(&ct.expr, &self.mut_ref_env, &mut cond_muts);
+                if !cond_muts.is_empty() {
+                    for m in &cond_muts {
+                        if let Some(root) = m.split('.').next() {
+                            prior_mut_roots.insert(root.to_owned());
+                        }
+                        self.rebind_mutated_prefix(&mut env, m);
+                    }
+                } else if prior_mut_roots.is_empty()
+                    || !expr_mentions_any_ident(&ct.expr, &prior_mut_roots)
+                {
+                    env.refine_cond(&ct.expr, true, &self.consts);
+                }
             }
         }
         env
@@ -618,7 +639,7 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn eval_handle_idx_interval(&self, env: &RelEnv, expr: &Expr) -> Option<Interval> {
+    fn eval_handle_idx_interval(&mut self, env: &RelEnv, expr: &Expr) -> Option<Interval> {
         let u32_iv = Interval::new(0, i128::from(u32::MAX));
         match expr {
             Expr::Call { callee, args, .. }
@@ -655,28 +676,70 @@ impl<'a> Analyzer<'a> {
                 if arms.is_empty() {
                     return None;
                 }
+                let scrut_ty = self
+                    .resolve_ty(scrutinee)
+                    .or_else(|| self.infer_expr_ty(scrutinee));
+                let is_result_scrut =
+                    matches!(scrut_ty.as_ref().map(unwrap_ref_ty), Some(IrTy::Result(..)));
+                let exhaustive = scrut_ty
+                    .as_ref()
+                    .is_some_and(|st| match_is_exhaustive(self.module, st, arms));
                 let ok_iv = expr_to_path(scrutinee)
                     .and_then(|sp| env.vars.get(&ok_handle_idx_key(&sp)).copied());
                 let mut joined: Option<Interval> = None;
                 for arm in arms {
-                    let is_ok = arm.pat == "Ok" || arm.pat.ends_with("::Ok");
+                    let is_ok = is_result_scrut && arm.pat == "Ok";
                     let arm_iv = if let Some(b) = &arm.binding {
+                        let dot_prefix = format!("{b}.");
+                        let saved_tys: Vec<(String, IrTy)> = self
+                            .var_tys
+                            .iter()
+                            .filter(|(k, _)| *k == b || k.starts_with(&dot_prefix))
+                            .map(|(k, t)| (k.clone(), t.clone()))
+                            .collect();
+                        self.var_tys
+                            .retain(|k, _| k != b && !k.starts_with(&dot_prefix));
                         let mut arm_env = env.clone();
                         arm_env.clear_ty_bounds(b);
                         arm_env.invalidate_var(b);
-                        arm_env.set_var(b, Interval::top(), None);
+                        if let Some(b_ty) = scrut_ty
+                            .as_ref()
+                            .and_then(|st| match_arm_binding_ty(self.module, st, arm))
+                        {
+                            self.var_tys.insert(b.clone(), b_ty.clone());
+                            self.restore_ty_bounds(&mut arm_env, b, &b_ty, 0);
+                        } else {
+                            arm_env.set_var(b, Interval::top(), None);
+                        }
                         if is_ok && let Some(hiv) = ok_iv {
                             let hk = handle_idx_key(b);
                             arm_env.set_ty_bound(&hk, u32_iv);
                             arm_env.set_var(&hk, hiv, None);
                         }
-                        self.eval_handle_idx_interval(&arm_env, &arm.expr)
+                        let was_active = self.active_locals.insert(b.clone());
+                        let res = self.eval_handle_idx_interval(&arm_env, &arm.expr);
+                        if !was_active {
+                            self.active_locals.remove(b);
+                        }
+                        self.var_tys
+                            .retain(|k, _| k != b && !k.starts_with(&dot_prefix));
+                        for (k, ty) in saved_tys {
+                            self.var_tys.insert(k, ty);
+                        }
+                        res
                     } else {
                         self.eval_handle_idx_interval(env, &arm.expr)
                     }?;
                     joined = Some(match joined {
                         None => arm_iv,
                         Some(prev) => prev.join(arm_iv),
+                    });
+                }
+                if !exhaustive {
+                    let zero = Interval::singleton(0);
+                    joined = Some(match joined {
+                        None => zero,
+                        Some(prev) => prev.join(zero),
                     });
                 }
                 joined
@@ -965,12 +1028,25 @@ impl<'a> Analyzer<'a> {
             .filter(|re| !self.expr_has_mutation(re))
             .map(|re| env.eval_interval(re, &self.consts));
         let mut r_env = env.clone();
-        if self.func.ret_ty != IrTy::Unit {
+        let saved_result = if self.func.ret_ty != IrTy::Unit {
+            let saved_tys: Vec<(String, IrTy)> = self
+                .var_tys
+                .iter()
+                .filter(|(k, _)| k.as_str() == "result" || k.starts_with("result."))
+                .map(|(k, t)| (k.clone(), t.clone()))
+                .collect();
+            self.var_tys
+                .retain(|k, _| k != "result" && !k.starts_with("result."));
+            self.var_tys
+                .insert("result".to_owned(), self.func.ret_ty.clone());
+            let was_active = self.active_locals.insert("result".to_owned());
             r_env.clear_ty_bounds("result");
             r_env.invalidate_var("result");
             let ret_ty_iv = Interval::from_ir_ty(&self.func.ret_ty);
             if let Some(iv) = ret_ty_iv {
                 r_env.set_ty_bound("result", iv);
+            } else {
+                self.restore_ty_bounds(&mut r_env, "result", &self.func.ret_ty, 0);
             }
             if let Some((iv, form)) = ret_eval {
                 match convert_to_ty(iv, &self.func.ret_ty) {
@@ -981,10 +1057,15 @@ impl<'a> Analyzer<'a> {
             } else {
                 r_env.set_var("result", ret_ty_iv.unwrap_or_else(Interval::top), None);
             }
-        }
+            Some((saved_tys, was_active))
+        } else {
+            None
+        };
         for ct in &self.func.contracts {
             if ct.kind == ContractKind::Ensures {
-                let proved = r_env.proves_cond(&ct.expr, &self.consts);
+                let mutates = self.expr_has_mutation(&ct.expr);
+                let _ = self.eval_expr(&mut r_env, &ct.expr);
+                let proved = !mutates && r_env.proves_cond(&ct.expr, &self.consts);
                 self.obligations.push(ObligationReport {
                     kind: ObligationKind::Ensures,
                     line: ct.span.line,
@@ -996,6 +1077,16 @@ impl<'a> Analyzer<'a> {
                     },
                     detail: "postcondition check".to_owned(),
                 });
+            }
+        }
+        if let Some((saved_tys, was_active)) = saved_result {
+            if !was_active {
+                self.active_locals.remove("result");
+            }
+            self.var_tys
+                .retain(|k, _| k != "result" && !k.starts_with("result."));
+            for (k, ty) in saved_tys {
+                self.var_tys.insert(k, ty);
             }
         }
     }
@@ -3931,6 +4022,35 @@ pub(crate) fn analyze_function_with_summaries(
 pub fn analyze_function(module: &ModuleIr, func: &FnIr) -> FnAnalysis {
     let summaries = build_module_summaries(module);
     analyze_function_with_summaries(module, func, &summaries)
+}
+
+pub(crate) fn match_is_exhaustive(module: &ModuleIr, scrut_ty: &IrTy, arms: &[MatchArm]) -> bool {
+    if arms.iter().any(|arm| arm.pat == "_") {
+        return true;
+    }
+    match unwrap_ref_ty(scrut_ty) {
+        IrTy::Option(_) => {
+            arms.iter().any(|arm| arm.pat == "Some") && arms.iter().any(|arm| arm.pat == "None")
+        }
+        IrTy::Result(_, _) => {
+            arms.iter().any(|arm| arm.pat == "Ok") && arms.iter().any(|arm| arm.pat == "Err")
+        }
+        IrTy::Bool => {
+            arms.iter().any(|arm| arm.pat == "true") && arms.iter().any(|arm| arm.pat == "false")
+        }
+        IrTy::Named(en_name) => module
+            .enums
+            .iter()
+            .find(|e| e.name == *en_name)
+            .is_some_and(|en| {
+                !en.variants.is_empty()
+                    && en
+                        .variants
+                        .iter()
+                        .all(|v| arms.iter().any(|arm| arm.pat == v.name))
+            }),
+        _ => false,
+    }
 }
 
 pub(crate) fn match_arm_binding_ty(

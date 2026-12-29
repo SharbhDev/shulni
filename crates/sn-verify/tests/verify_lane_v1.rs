@@ -2246,8 +2246,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.31");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.28");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.32");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.29");
 
     let src = "\
 @trusted_extern
@@ -4982,6 +4982,136 @@ pub fn safe_if_mut_unrelated_box(flag: Bool, a: &mut BoxVal, b: &mut BoxVal) -> 
             f.verdict,
             VerifyVerdict::Proved,
             "expected {name} Proved, got {f:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_non_exhaustive_match_handle_and_ensures_trap_soundness() -> Result<(), String> {
+    let src = "\
+fn check_param_return_big_handle(p: Handle<U64>) -> Result<Handle<U64>, U32> ! {} {
+    let idx: U32 = p.index()
+    if idx < 4 {
+        return Ok(Handle::new(10, 1))
+    }
+    Err(1)
+}
+
+pub fn non_exhaustive_int_match_handle_div(x: U64) -> U64 ! {} {
+    let h: Handle<U64> = match x {
+        1 => Handle::new(1, 0),
+    }
+    let idx: U32 = h.index()
+    100 / idx
+}
+
+pub fn non_exhaustive_bool_match_handle_div(flag: Bool) -> U64 ! {} {
+    let h: Handle<U64> = match flag {
+        true => Handle::new(1, 0),
+    }
+    let idx: U32 = h.index()
+    100 / idx
+}
+
+pub fn ensures_div_zero(x: U64) -> U64 ! {} ensures ((100 / x) == 0) || true {
+    1
+}
+
+pub fn ensures_bounds_oob(a: [U64; 4], i: U64) -> U64 ! {} ensures (a[i] == 0) || true {
+    1
+}
+
+pub fn ensures_shift_oob(s: U32) -> U64 ! {} ensures ((1 << s) == 0) || true {
+    1
+}
+
+pub fn ensures_result_div_zero(x: U64) -> U64 ! {} ensures ((100 / result) == 0) || true {
+    x
+}
+
+pub fn ensures_result_bounds_oob(a: [U64; 4], i: U64) -> [U64; 4] ! {} ensures (result[i] == 0) || true {
+    a
+}
+
+pub fn safe_exhaustive_match_handle_div(p: Handle<U64>) -> U64 ! {} {
+    let r: Result<Handle<U64>, U32> = check_param_return_big_handle(p)
+    let h: Handle<U64> = match r {
+        Ok(x) => x,
+        Err(_) => Handle::new(1, 0),
+    }
+    let idx: U32 = h.index()
+    100 / idx
+}
+
+pub fn safe_exhaustive_bool_match_handle_div(flag: Bool) -> U64 ! {} {
+    let h: Handle<U64> = match flag {
+        true => Handle::new(1, 0),
+        false => Handle::new(2, 0),
+    }
+    let idx: U32 = h.index()
+    100 / idx
+}
+
+pub fn safe_ensures_div_guarded(x: U64) -> U64 ! {} requires x >= 1 ensures ((100 / x) == 0) || true {
+    1
+}
+
+pub fn safe_ensures_bounds_guarded(a: [U64; 4], i: U64) -> U64 ! {} requires i < 4 ensures (a[i] == 0) || true {
+    1
+}
+
+pub fn safe_ensures_shift_guarded(s: U32) -> U64 ! {} requires s < 64 ensures ((1 << s) == 0) || true {
+    1
+}
+
+pub fn safe_ensures_result_div_guarded(x: U64) -> U64 ! {} requires x >= 1 ensures ((100 / result) == 0) || true {
+    x
+}
+";
+    let rep = verify_source("v1_contracts_match.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "non_exhaustive_int_match_handle_div",
+        "non_exhaustive_bool_match_handle_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "SOUNDNESS BUG: V1 proved {name}: {f:#?}"
+        );
+    }
+
+    for name in [
+        "ensures_div_zero",
+        "ensures_bounds_oob",
+        "ensures_shift_oob",
+        "ensures_result_div_zero",
+        "ensures_result_bounds_oob",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted in V1, got {f:#?}"
+        );
+    }
+
+    for name in [
+        "safe_exhaustive_match_handle_div",
+        "safe_exhaustive_bool_match_handle_div",
+        "safe_ensures_div_guarded",
+        "safe_ensures_bounds_guarded",
+        "safe_ensures_shift_guarded",
+        "safe_ensures_result_div_guarded",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved in V1, got {f:#?}"
         );
     }
     Ok(())

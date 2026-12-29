@@ -3153,3 +3153,130 @@ pub fn safe_if_mut_unrelated_box(flag: Bool, a: &mut BoxVal, b: &mut BoxVal) -> 
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_non_exhaustive_match_handle_and_ensures_trap_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+fn check_param_return_big_handle(p: Handle<U64>) -> Result<Handle<U64>, U32> ! {} {
+    let idx: U32 = p.index()
+    if idx < 4 {
+        return Ok(Handle::new(10, 1))
+    }
+    Err(1)
+}
+
+pub fn non_exhaustive_int_match_handle_div(x: U64) -> U64 ! {} {
+    let h: Handle<U64> = match x {
+        1 => Handle::new(1, 0),
+    }
+    let idx: U32 = h.index()
+    100 / idx
+}
+
+pub fn non_exhaustive_bool_match_handle_div(flag: Bool) -> U64 ! {} {
+    let h: Handle<U64> = match flag {
+        true => Handle::new(1, 0),
+    }
+    let idx: U32 = h.index()
+    100 / idx
+}
+
+pub fn ensures_div_zero(x: U64) -> U64 ! {} ensures ((100 / x) == 0) || true {
+    1
+}
+
+pub fn ensures_bounds_oob(a: [U64; 4], i: U64) -> U64 ! {} ensures (a[i] == 0) || true {
+    1
+}
+
+pub fn ensures_shift_oob(s: U32) -> U64 ! {} ensures ((1 << s) == 0) || true {
+    1
+}
+
+pub fn ensures_result_div_zero(x: U64) -> U64 ! {} ensures ((100 / result) == 0) || true {
+    x
+}
+
+pub fn ensures_result_bounds_oob(a: [U64; 4], i: U64) -> [U64; 4] ! {} ensures (result[i] == 0) || true {
+    a
+}
+
+pub fn safe_exhaustive_match_handle_div(p: Handle<U64>) -> U64 ! {} {
+    let r: Result<Handle<U64>, U32> = check_param_return_big_handle(p)
+    let h: Handle<U64> = match r {
+        Ok(x) => x,
+        Err(_) => Handle::new(1, 0),
+    }
+    let idx: U32 = h.index()
+    100 / idx
+}
+
+pub fn safe_exhaustive_bool_match_handle_div(flag: Bool) -> U64 ! {} {
+    let h: Handle<U64> = match flag {
+        true => Handle::new(1, 0),
+        false => Handle::new(2, 0),
+    }
+    let idx: U32 = h.index()
+    100 / idx
+}
+
+pub fn safe_ensures_div_guarded(x: U64) -> U64 ! {} requires x >= 1 ensures ((100 / x) == 0) || true {
+    1
+}
+
+pub fn safe_ensures_bounds_guarded(a: [U64; 4], i: U64) -> U64 ! {} requires i < 4 ensures (a[i] == 0) || true {
+    1
+}
+
+pub fn safe_ensures_shift_guarded(s: U32) -> U64 ! {} requires s < 64 ensures ((1 << s) == 0) || true {
+    1
+}
+
+pub fn safe_ensures_result_div_guarded(x: U64) -> U64 ! {} requires x >= 1 ensures ((100 / result) == 0) || true {
+    x
+}
+";
+    let rep = verify_source("v2_contracts_match.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in [
+        "non_exhaustive_int_match_handle_div",
+        "non_exhaustive_bool_match_handle_div",
+        "ensures_div_zero",
+        "ensures_bounds_oob",
+        "ensures_shift_oob",
+        "ensures_result_div_zero",
+        "ensures_result_bounds_oob",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "SOUNDNESS BUG: V2 proved {name}: {f:#?}"
+        );
+    }
+
+    for name in [
+        "safe_exhaustive_match_handle_div",
+        "safe_exhaustive_bool_match_handle_div",
+        "safe_ensures_div_guarded",
+        "safe_ensures_bounds_guarded",
+        "safe_ensures_shift_guarded",
+        "safe_ensures_result_div_guarded",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved in V2, got {f:#?}"
+        );
+    }
+    Ok(())
+}

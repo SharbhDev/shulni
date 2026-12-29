@@ -1134,6 +1134,9 @@ impl<'a> SmtEmitter<'a> {
             };
             r_ctx.remove_prefix("result");
             r_ctx.shadowed_names.insert("result".to_owned());
+            r_ctx
+                .var_tys
+                .insert("result".to_owned(), self.func.ret_ty.clone());
             if let Some((coerced, ret_sort)) = coerced_ret {
                 let sym = r_ctx.fresh_sym("result", ret_sort);
                 r_ctx.asserts.push(format!("(= {sym} {coerced})"));
@@ -1144,7 +1147,13 @@ impl<'a> SmtEmitter<'a> {
             if ct.kind != ContractKind::Ensures {
                 continue;
             }
+            let mutates = self.expr_has_mutation(&ct.expr);
+            self.walk_expr(&mut r_ctx, &ct.expr);
             if !self.should_emit(ObligationKind::Ensures, ct.span.line, ct.span.col) {
+                continue;
+            }
+            if mutates {
+                self.record_skipped(ObligationKind::Ensures, ct.span.line, ct.span.col);
                 continue;
             }
             match self.encode_expr(&mut r_ctx, &ct.expr) {
@@ -1748,13 +1757,23 @@ impl<'a> SmtEmitter<'a> {
                 if let Some(g) = g_smt {
                     ctx.asserts.push(g);
                 }
-            } else if !self.expr_has_mutation(&ct.expr)
-                && (prior_mut_roots.is_empty()
+            } else {
+                let mut cond_muts = BTreeSet::new();
+                collect_expr_mutated(&ct.expr, &self.mut_ref_env, &mut cond_muts);
+                if !cond_muts.is_empty() {
+                    for m in &cond_muts {
+                        if let Some(root) = m.split('.').next() {
+                            prior_mut_roots.insert(root.to_owned());
+                        }
+                        ctx.havoc_prefix(m);
+                    }
+                } else if (prior_mut_roots.is_empty()
                     || !expr_mentions_any_ident(&ct.expr, &prior_mut_roots))
-                && let Some(req_t) = self.encode_expr(&mut ctx, &ct.expr)
-                && req_t.sort == SmtSort::Bool
-            {
-                ctx.asserts.push(req_t.expr);
+                    && let Some(req_t) = self.encode_expr(&mut ctx, &ct.expr)
+                    && req_t.sort == SmtSort::Bool
+                {
+                    ctx.asserts.push(req_t.expr);
+                }
             }
         }
         let _ = self.walk_stmts_inner(&self.func.body, &mut ctx, true, true);
