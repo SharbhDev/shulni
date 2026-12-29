@@ -310,8 +310,40 @@ fn unquote_toml_str(raw: &str) -> Result<String, String> {
     Ok(out)
 }
 
+fn is_windows_reserved_stem(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn is_valid_pkg_name(name: &str) -> bool {
     !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with('-')
+        && !is_windows_reserved_stem(name)
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -2955,6 +2987,26 @@ mod tests {
 
         let good = "[package]\nname = \"demo\"\nversion = \"0.1.0-alpha.1+build.7\"\nlicense = \"Apache-2.0 WITH LLVM-exception\"\nentry = \"src/lib.sn\"\n";
         assert!(parse_manifest(good).is_ok());
+    }
+
+    #[test]
+    fn parse_manifest_rejects_leading_dash_oversized_and_reserved_pkg_names() {
+        let too_long = "a".repeat(129);
+        for bad in ["-bad", "CON", "nul", "com1", "LPT9", too_long.as_str()] {
+            let pkg_toml = format!("[package]\nname = \"{bad}\"\nversion = \"0.1.0\"\n");
+            assert!(
+                parse_manifest(&pkg_toml).is_err(),
+                "expected [package].name rejection for {bad:?}"
+            );
+            let dep_toml = format!(
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[dependencies]\n{bad} = {{ path = \"../dep\" }}\n"
+            );
+            assert!(
+                parse_manifest(&dep_toml).is_err(),
+                "expected [dependencies] key rejection for {bad:?}"
+            );
+        }
+        assert!(parse_manifest("[package]\nname = \"demo-pkg_1\"\nversion = \"0.1.0\"\n").is_ok());
     }
 
     #[test]
