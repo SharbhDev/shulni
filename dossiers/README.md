@@ -1,6 +1,6 @@
 # Shulni Peer Language Dossier Catalog (`24` Tier-1 Dossiers)
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Active Catalog
 * **Standard:** ASD-STE100 Issue 9

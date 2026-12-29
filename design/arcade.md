@@ -1,6 +1,6 @@
 # Shulni Procedural 3D Developer Arcade (`sn-arcade`)
 
-* **Author:** Sarvex ☠ Jatasra
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Date:** 2026-12-23
 * **Version:** `0.0.1`
 * **Status:** Implemented

@@ -1,6 +1,6 @@
 # Normative Specification: Three-Stratum Memory Model (`specs/memory.md`)
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Normative (`v0.2.0` Enforced — `t-v02-borrows-handles`)
 * **Standard:** ASD-STE100 Issue 9

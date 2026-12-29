@@ -1,6 +1,6 @@
 # ADR-0006: Air-Gap Offline Artifacts and Proximity Mesh Boundaries
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Accepted
 * **Standard:** ASD-STE100 Issue 9

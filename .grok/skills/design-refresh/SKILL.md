@@ -5,7 +5,7 @@ description: Audit Shulni language dossiers across all 6 analytical frameworks, 
 
 # Shulni Dossier Refresh Workflow
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Active Canon
 * **Standard:** ASD-STE100 Issue 9

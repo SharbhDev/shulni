@@ -1,6 +1,6 @@
 # Normative Specification: `ModuleSeam` and `FoundationBridge` ABI (`specs/abi.md`)
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Normative (`G16` Active)
 * **Standard:** ASD-STE100 Issue 9

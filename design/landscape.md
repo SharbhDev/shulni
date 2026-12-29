@@ -1,6 +1,6 @@
 # Shulni Competitive Language Landscape Matrix
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Active Landscape
 * **Standard:** ASD-STE100 Issue 9

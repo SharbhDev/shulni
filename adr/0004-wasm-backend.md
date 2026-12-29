@@ -1,6 +1,6 @@
 # ADR-0004: Backend Tier 2 (`wasm32`/`WASI 0.3`) and `OQ-5` Native Evaluation
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Accepted
 * **Standard:** ASD-STE100 Issue 9

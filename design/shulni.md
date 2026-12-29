@@ -1,6 +1,6 @@
 # Shulni Language and Compiler Architecture (`sn` / `.sn`)
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Active Architecture
 * **Standard:** ASD-STE100 Issue 9

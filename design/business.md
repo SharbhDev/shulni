@@ -1,6 +1,6 @@
 # Shulni Business Model and Commercial Boundary
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Date:** 2026-12-23
 * **Version:** `0.0.1`
 * **Status:** Proposed (Pre-Revenue)

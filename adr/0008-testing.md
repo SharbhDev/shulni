@@ -1,6 +1,6 @@
 # ADR-0008: Trika TDD Adoption and Differential Verification
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Proposed
 * **Standard:** ASD-STE100 Issue 9

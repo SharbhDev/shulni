@@ -1,6 +1,6 @@
 # ADR-0010: Backend Tier 1 Minimal `C11 ∩ C23` Segmented Core
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Superseded by [ADR-0011](./0011-c23-cpp23-polyglot-backend.md)
 * **Standard:** ASD-STE100 Issue 9

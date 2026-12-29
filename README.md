@@ -6,7 +6,7 @@
   </picture>
 </p>
 
-<p align="center"><sub>Author: Sarvex Jatasra · Version: `0.0.1` · Status: Active Canon · Standard: ASD-STE100 Issue 9</sub></p>
+<p align="center"><sub>Author: Sarvex ☠ Jatasra (`sarvex@tantrh.com`) · Version: `0.0.1` · Status: Active Canon · Standard: ASD-STE100 Issue 9</sub></p>
 
 <!-- srx:sync:start:one_liner -->
 <p align="center">

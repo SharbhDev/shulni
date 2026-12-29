@@ -13,7 +13,7 @@ diagnostics:
 ---
 # Cookbook: Check Blood Probe, Budgets, and Site
 
-* **Author:** Sarvex Jatasra
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Active Canon
 * **Standard:** ASD-STE100 Issue 9

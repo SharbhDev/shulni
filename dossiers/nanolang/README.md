@@ -1,6 +1,6 @@
 # NanoLang (`jordanhubbard/nanolang`)
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Active Tier-1 Dossier
 * **Standard:** ASD-STE100 Issue 9

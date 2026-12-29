@@ -1,6 +1,6 @@
 # ADR-0011: Backend Tier 1 Full ISO `C11 ∩ C23 ∩ C++23` Polyglot Emission
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Accepted
 * **Standard:** ASD-STE100 Issue 9

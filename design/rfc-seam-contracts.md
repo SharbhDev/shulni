@@ -1,6 +1,6 @@
 # Shulni Seam Contracts (`requires ... else`), `@no_trap`, and Fault Telemetry
 
-*   **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+*   **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 *   **Version:** `0.0.1`
 *   **Status:** Implemented
 *   **Date:** `2026-12-23`

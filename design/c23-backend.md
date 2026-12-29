@@ -1,6 +1,6 @@
 # Shulni Backend Tier 1 Polyglot `C11 ∩ C23 ∩ C++23` Design (`ADR-0011`)
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Accepted
 * **Date:** `2026-12-28`

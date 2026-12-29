@@ -1,6 +1,6 @@
 # SN-P12: Canonical Plain Text and Controlled Diagnostics
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Normative
 * **Standard:** ASD-STE100 Issue 9

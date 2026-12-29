@@ -1,6 +1,6 @@
 # Shulni Deferred Enforcement Register (`DEFERRED.md`)
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Active Shrink-Only Baseline
 * **Standard:** ASD-STE100 Issue 9

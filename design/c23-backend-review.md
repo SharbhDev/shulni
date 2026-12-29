@@ -1,6 +1,6 @@
 # Consolidated 5-Stage Goldfish Review Report: `design/c23-backend.md`
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Resolved (reconciled to `C11 ∩ C23` segmented core)
 * **Date:** `2026-12-28`

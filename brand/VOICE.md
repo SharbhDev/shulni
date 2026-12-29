@@ -1,6 +1,6 @@
 # Shulni Verbal Identity Kit
 
-* **Author:** Sarvex Jatasra
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Date:** 2026-12-23
 * **Version:** `0.0.1`
 * **Status:** Active
@@ -43,7 +43,7 @@ Sharbh (`sr`/`srx`, Act-1 core), Shulni (`sn`/`.sn`, systems language), Prangri 
 * **Pronunciation:** `SHOOL-nee` (`/ˈʃuːlniː/`), `SHAHRB`, `PRAHN-gree`, `MAHN-dr`.
 * **Spelling:** Write `Sharbh`, `Shulni` (not `Shulini` or `Shoolini`), `Prangri`, and `Mandrh` (not `Mandr`, `Mandri`, or `Mandru`).
 * **Prefixes:** Keep `srx`, `sn`, `pn`, and `mn` out of brand-layer copy. Follow [TRADEMARKS.md](../TRADEMARKS.md).
-* **Author string:** Use plain ASCII `Sarvex Jatasra` in public, legal, and brand docs. Keep `Sarvex ☠ Jatasra` for Git commits only.
+* **Author string:** Use plain ASCII `Sarvex Jatasra` in public bylines and legal notices. Follow [AGENTS.md](../AGENTS.md) for authored document headers.
 * **License wording:** Short slots state `Apache-2.0.` only. Full-length slots note that `sn-base` adds `LLVM-exception` (not an LLVM backend).
 * **Origin notes:** Archival imagery rules stay in [Iconography](./ICONOGRAPHY.md) (`viewer-left`, emerald wing in `trinity-banner.jpg`).
 * **Style:** Follow `ASD-STE100 Issue 9` (no contractions, no filler verbs, no promotional adjectives, no mythic terms in headlines).

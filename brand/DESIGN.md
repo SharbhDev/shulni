@@ -12,7 +12,7 @@ spacing_unit_px: 4
 ---
 # Shulni Visual Design System (`./brand/`)
 
-* **Author:** Sarvex Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Active Specification
 * **Standard:** ASD-STE100 Issue 9

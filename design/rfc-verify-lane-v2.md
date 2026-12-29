@@ -1,6 +1,6 @@
 # Verify Lane V2: Optional Out-of-Process `cvc5` (`QF_BV`) Proof Replay
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Proposed
 * **Date:** `2026-12-24`

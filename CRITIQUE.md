@@ -1,6 +1,6 @@
 # Shulni Veteran Critique
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Draft Review
 * **Date:** `2026-12-28`

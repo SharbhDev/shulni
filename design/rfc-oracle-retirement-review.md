@@ -1,6 +1,6 @@
 # Consolidated Goldfish Review Report: Shulni Oracle Retirement Design
 
-* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
 * **Status:** Resolved
 * **Date:** `2026-12-28`

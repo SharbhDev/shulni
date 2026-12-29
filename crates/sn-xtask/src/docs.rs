@@ -67,6 +67,7 @@ const REQUIRED_ROOT_CONFIGS: &[&str] = &[
 ];
 
 const ROOT_DOCS: &[&str] = &["README.md", "AGENTS.md", "CONTRIBUTING.md", "DEFERRED.md"];
+const DOC_AUTHOR: &str = "Sarvex ☠ Jatasra (`sarvex@tantrh.com`)";
 
 const BANNED_FILLER_VERBS: &[&str] = &[
     "utilize",
@@ -261,6 +262,7 @@ pub fn check_with_options(repo_root: &Path, strict: bool) -> Result<(), String> 
             validate_dossier_frameworks(&rel, &content, strict, &mut errors);
         }
     }
+    check_other_doc_authors(repo_root, &mut errors)?;
 
     if is_real_file(&repo_root.join("fuzz/Cargo.toml")) {
         let fuzz_cargo =
@@ -313,13 +315,12 @@ pub fn validate_markdown_doc(
     let is_plan_item = rel.starts_with("plan/epics/") || rel.starts_with("plan/tasks/");
     let is_agents_readme = rel == ".agents/README.md";
     let is_changelog_fragment = rel.starts_with("CHANGELOG.d/") && rel != "CHANGELOG.d/README.md";
-    if !is_plan_item && !is_agents_readme && !is_changelog_fragment {
+    let requires_header = !is_plan_item && !is_agents_readme && !is_changelog_fragment;
+    check_author(rel, content, requires_header, errors);
+    if requires_header {
         let head = strip_front_matter(content);
         let header_window: String = head.lines().take(24).collect::<Vec<_>>().join("\n");
         let expected_ver = format!("`{version}`");
-        if !header_window.contains("Author:") {
-            errors.push(format!("{rel}: missing 'Author:' header field."));
-        }
         if !header_window.contains("Version:") || !header_window.contains(&expected_ver) {
             errors.push(format!(
                 "{rel}: missing 'Version:' header matching {expected_ver}."
@@ -362,6 +363,63 @@ pub fn validate_markdown_doc(
         check_bare_arxiv(rel, line_no, &prose, errors);
         check_relative_links(repo_root, path, rel, line_no, &prose, errors);
     }
+}
+
+fn check_author(rel: &str, content: &str, required: bool, errors: &mut Vec<String>) {
+    let mut authors = strip_front_matter(content)
+        .lines()
+        .take(24)
+        .filter_map(|line| {
+            let line = line.trim();
+            let field = line
+                .strip_prefix("* ")
+                .or_else(|| line.strip_prefix("- "))
+                .unwrap_or(line)
+                .trim_start();
+            if let Some(author) = field
+                .strip_prefix("**Author:**")
+                .or_else(|| field.strip_prefix("Author:"))
+            {
+                return Some(author.trim());
+            }
+            let (author, _) = line
+                .strip_prefix("<p align=\"center\"><sub>Author:")?
+                .split_once(" · Version:")?;
+            Some(author.trim())
+        });
+    match (authors.next(), authors.next()) {
+        (None, None) if !required => {}
+        (Some(DOC_AUTHOR), None) => {}
+        _ => errors.push(format!("{rel}: set one Author header to {DOC_AUTHOR}.")),
+    }
+}
+
+fn check_other_doc_authors(repo_root: &Path, errors: &mut Vec<String>) -> Result<(), String> {
+    let mut paths = read_dir_bounded(repo_root, "repository root", MAX_DIR_ENTRIES)?
+        .into_iter()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+        .filter(|path| {
+            !path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| ROOT_DOCS.contains(&name))
+        })
+        .filter(|path| is_real_file(path))
+        .collect::<Vec<_>>();
+    for dir in [".agents", "bench", "tools"] {
+        paths.extend(collect_files_with_ext(&repo_root.join(dir), "md")?);
+    }
+    for path in paths {
+        let rel = path
+            .strip_prefix(repo_root)
+            .map(to_posix)
+            .unwrap_or_else(|_| to_posix(&path));
+        let content = read_regular_utf8_capped(&path, MAX_DOC_BYTES)
+            .map_err(|e| format!("Failed reading '{rel}': {e}"))?;
+        check_author(&rel, &content, false, errors);
+    }
+    Ok(())
 }
 
 fn strip_front_matter(content: &str) -> &str {
@@ -1484,6 +1542,32 @@ trinity:
         assert!(out.contains("`license.workspace = true`"));
         assert!(!out.contains("\"MIT\""));
         Ok(())
+    }
+
+    #[test]
+    fn rejects_stale_author_in_markdown_and_inline_header() {
+        for author in [
+            "* **Author:** Sarvex Jatasra",
+            r#"<p align="center"><sub>Author: Sarvex Jatasra · Version: `0.0.1`</sub></p>"#,
+        ] {
+            let doc = format!(
+                "# Sample\n\n{author}\n* **Version:** `0.0.1`\n* **Status:** Active\n* **Standard:** ASD-STE100 Issue 9\n"
+            );
+            let mut errors = Vec::new();
+            validate_markdown_doc(
+                Path::new("."),
+                Path::new("README.md"),
+                "README.md",
+                &doc,
+                "0.0.1",
+                &mut errors,
+            );
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.contains("sarvex@tantrh.com"))
+            );
+        }
     }
 
     #[test]
