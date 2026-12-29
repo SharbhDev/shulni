@@ -342,16 +342,7 @@ fn cc_supports_ubsan(tc: &srx_sn::cc_driver::CcToolchain, tmp: &Path) -> bool {
 
 /// Detects `cvc5` or `z3` on `PATH` for optional stratified `QF_BV` cross-checking.
 pub fn detect_live_solver() -> Option<PathBuf> {
-    for bin in ["cvc5", "z3"] {
-        if Command::new(bin)
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
-        {
-            return Some(PathBuf::from(bin));
-        }
-    }
-    None
+    crate::cvc5::detect_live_solver()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

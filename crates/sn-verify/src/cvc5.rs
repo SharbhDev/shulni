@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 #[cfg(feature = "in-process-oracle")]
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -171,6 +171,17 @@ pub fn probe_cvc5_version(cvc5_bin: &Path) -> Option<String> {
         end -= 1;
     }
     Some(scrubbed[..end].to_owned())
+}
+
+/// Detects an available out-of-process `cvc5` or `z3` binary on `PATH` using bounded version probing.
+pub fn detect_live_solver() -> Option<PathBuf> {
+    for bin in ["cvc5", "z3"] {
+        let path = PathBuf::from(bin);
+        if probe_cvc5_version(&path).is_some() {
+            return Some(path);
+        }
+    }
+    None
 }
 
 fn is_z3_binary(bin: &Path) -> bool {

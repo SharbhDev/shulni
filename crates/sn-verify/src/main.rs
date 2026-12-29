@@ -1,9 +1,11 @@
 //! `sn-verify` CLI — Verify Lane V1 static checker and Verify Lane V2 `cvc5` / `emit-smt2`.
 
-#[cfg(any(test, feature = "in-process-oracle"))]
 use sn_verify::read_regular_sn_file;
 use sn_verify::scrub::{is_disallowed_invisible, scrub_secret_text, strip_terminal_escapes};
-use sn_verify::{DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, VerifyLane};
+use sn_verify::{
+    DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, SolverAnswer, VerifyLane, detect_live_solver,
+    run_smt2_query,
+};
 #[cfg(feature = "in-process-oracle")]
 use sn_verify::{
     SoundnessConfig, VerifyConfig, emit_package_smt2, emit_source_smt2, run_differential_soundness,
@@ -198,13 +200,16 @@ fn run_args(args: &[String]) -> u8 {
     }
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         eprintln!(
-            "usage: sn-verify <check <file.sn> | pkg-check <sn.toml> | emit-smt2 <file.sn|sn.toml> --out-dir <dir> | soundness [--count <n>]> [--lane=v1|v2] [--cvc5 <path>] [--rlimit <n>] [--timeout-ms <ms>] [--solver-samples <n>] [--no-solver] [--json] [--sarif] [--summary] [--cache-dir <dir>] [--strict-no-trap] [--all]"
+            "usage: sn-verify <check <file.sn> | pkg-check <sn.toml> | emit-smt2 <file.sn|sn.toml> --out-dir <dir> | solve-smt2 <file.smt2>... | soundness [--count <n>]> [--lane=v1|v2] [--cvc5 <path>] [--rlimit <n>] [--timeout-ms <ms>] [--solver-samples <n>] [--no-solver] [--json] [--sarif] [--summary] [--cache-dir <dir>] [--strict-no-trap] [--all]"
         );
         return 2;
     }
 
     let cmd = args[0].as_str();
-    if !matches!(cmd, "check" | "pkg-check" | "emit-smt2" | "soundness") {
+    if !matches!(
+        cmd,
+        "check" | "pkg-check" | "emit-smt2" | "solve-smt2" | "soundness"
+    ) {
         eprint_error(&format!("unknown subcommand '{cmd}'"));
         return 2;
     }
@@ -426,7 +431,130 @@ fn run_args(args: &[String]) -> u8 {
     if let Some(code) = check_backend_env() {
         return code;
     }
+    if cmd == "solve-smt2" {
+        return run_solve_smt2(&opts);
+    }
     dispatch_cli(cmd, opts)
+}
+
+fn escape_json_str(raw: &str) -> String {
+    let clean = sanitize_terminal_text(raw);
+    let mut out = String::with_capacity(clean.len() + 2);
+    out.push('"');
+    for ch in clean.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn format_solve_smt2_line(file: &str, answer: &SolverAnswer, json: bool) -> String {
+    if json {
+        let f_json = escape_json_str(file);
+        match answer {
+            SolverAnswer::Unsat => format!("{{\"file\":{f_json},\"status\":\"unsat\"}}"),
+            SolverAnswer::Sat(model) => {
+                let pairs = model
+                    .iter()
+                    .map(|(k, v)| format!("{}:{v}", escape_json_str(k)))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("{{\"file\":{f_json},\"status\":\"sat\",\"model\":{{{pairs}}}}}")
+            }
+            SolverAnswer::Unknown => format!("{{\"file\":{f_json},\"status\":\"unknown\"}}"),
+            SolverAnswer::Timeout => format!("{{\"file\":{f_json},\"status\":\"timeout\"}}"),
+            SolverAnswer::Unavailable(msg) => {
+                let d_json = escape_json_str(msg);
+                format!("{{\"file\":{f_json},\"status\":\"unavailable\",\"detail\":{d_json}}}")
+            }
+        }
+    } else {
+        let clean_file = sanitize_terminal_text(file);
+        match answer {
+            SolverAnswer::Unsat => format!("{clean_file}: unsat"),
+            SolverAnswer::Sat(model) => {
+                if model.is_empty() {
+                    format!("{clean_file}: sat")
+                } else {
+                    let pairs = model
+                        .iter()
+                        .map(|(k, v)| format!("{}={v}", sanitize_terminal_text(k)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("{clean_file}: sat ({pairs})")
+                }
+            }
+            SolverAnswer::Unknown => format!("{clean_file}: unknown"),
+            SolverAnswer::Timeout => format!("{clean_file}: timeout"),
+            SolverAnswer::Unavailable(msg) => {
+                format!(
+                    "{clean_file}: unavailable ({})",
+                    sanitize_terminal_text(msg)
+                )
+            }
+        }
+    }
+}
+
+fn run_solve_smt2(opts: &CliOptions) -> u8 {
+    if opts.targets.is_empty() {
+        eprint_error("missing input path");
+        return 2;
+    }
+    if opts.sarif {
+        eprint_error("--sarif is not supported with solve-smt2");
+        return 2;
+    }
+    if opts.no_solver {
+        eprint_error("solve-smt2 cannot be combined with --no-solver");
+        return 2;
+    }
+    let Some(solver_bin) = opts.cvc5_path.clone().or_else(detect_live_solver) else {
+        eprint_error("no SMT solver found (install cvc5 or z3, or pass --cvc5 <path>)");
+        return 2;
+    };
+    let mut any_not_unsat = false;
+    let mut any_unavailable = false;
+    for target in &opts.targets {
+        let script = match read_regular_sn_file(target) {
+            Ok(s) => s,
+            Err(err) => {
+                eprint_error(&err);
+                return 2;
+            }
+        };
+        let ans = run_smt2_query(&solver_bin, &script, opts.rlimit, opts.timeout_ms);
+        println!(
+            "{}",
+            format_solve_smt2_line(&target.display().to_string(), &ans, opts.json)
+        );
+        match ans {
+            SolverAnswer::Unsat => {}
+            SolverAnswer::Sat(_) | SolverAnswer::Unknown | SolverAnswer::Timeout => {
+                any_not_unsat = true;
+            }
+            SolverAnswer::Unavailable(_) => {
+                any_unavailable = true;
+            }
+        }
+    }
+    if any_unavailable {
+        2
+    } else if any_not_unsat {
+        1
+    } else {
+        0
+    }
 }
 
 #[cfg_attr(not(feature = "in-process-oracle"), allow(dead_code))]
@@ -459,7 +587,7 @@ fn dispatch_cli(cmd: &str, opts: CliOptions) -> u8 {
         return 2;
     }
     eprint_error(
-        "in-process Rust oracle disabled; build with --features in-process-oracle or run with SRX_BACKEND_SN_VERIFY=sn",
+        "in-process Rust oracle disabled (use `solve-smt2`, build with --features in-process-oracle, or run `SRX_BACKEND_SN_VERIFY=sn cargo xtask verify ...`)",
     );
     2
 }
@@ -861,5 +989,109 @@ mod tests {
                 Err((2, _))
             ));
         }
+    }
+
+    #[test]
+    fn solve_smt2_formatting_scrubs_secrets_and_escapes_json() {
+        let mut model = std::collections::BTreeMap::new();
+        model.insert("x\x1b[31mSRX-PQC-SK1:tok".to_owned(), 7_i128);
+
+        let u_txt = format_solve_smt2_line("a.smt2", &SolverAnswer::Unsat, false);
+        let u_json = format_solve_smt2_line("a\"b\n.smt2", &SolverAnswer::Unsat, true);
+        assert_eq!(u_txt, "a.smt2: unsat");
+        assert_eq!(u_json, "{\"file\":\"a\\\"b\\n.smt2\",\"status\":\"unsat\"}");
+
+        let s_txt = format_solve_smt2_line("a.smt2", &SolverAnswer::Sat(model.clone()), false);
+        let s_json = format_solve_smt2_line("a.smt2", &SolverAnswer::Sat(model), true);
+        assert!(s_txt.contains("[REDACTED:K-INV-12]=7"), "{s_txt}");
+        assert!(!s_txt.contains("tok"), "{s_txt}");
+        assert!(s_json.contains("\"status\":\"sat\""), "{s_json}");
+        assert!(s_json.contains("[REDACTED:K-INV-12]\":7"), "{s_json}");
+        assert!(!s_json.contains("tok"), "{s_json}");
+
+        let unk_json = format_solve_smt2_line("a.smt2", &SolverAnswer::Unknown, true);
+        assert_eq!(unk_json, "{\"file\":\"a.smt2\",\"status\":\"unknown\"}");
+        let to_txt = format_solve_smt2_line("a.smt2", &SolverAnswer::Timeout, false);
+        assert_eq!(to_txt, "a.smt2: timeout");
+        let unav = format_solve_smt2_line(
+            "a.smt2",
+            &SolverAnswer::Unavailable("err SRX-PQC-SK1:sec".to_owned()),
+            true,
+        );
+        assert!(unav.contains("[REDACTED:K-INV-12]"), "{unav}");
+        assert!(!unav.contains("sec"), "{unav}");
+    }
+
+    #[test]
+    fn solve_smt2_cli_validates_flags_missing_file_and_unavailable_solver() -> Result<(), String> {
+        let mk = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(run_args(&mk(&["solve-smt2"])), 2);
+        assert_eq!(run_args(&mk(&["solve-smt2", "a.smt2", "--no-solver"])), 2);
+        assert_eq!(run_args(&mk(&["solve-smt2", "a.smt2", "--sarif"])), 2);
+
+        let dir = unique_temp_dir("solve-smt2");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let unsat_file = dir.join("unsat.smt2");
+        let sat_file = dir.join("sat.smt2");
+        fs::write(
+            &unsat_file,
+            "(set-logic QF_BV)\n(declare-const x (_ BitVec 8))\n(assert (not (= x x)))\n(check-sat)\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            &sat_file,
+            "(set-logic QF_BV)\n(declare-const x (_ BitVec 8))\n(assert (= x #x07))\n(check-sat)\n(get-model)\n",
+        )
+        .map_err(|e| e.to_string())?;
+
+        let missing_solver = dir.join("no-such-solver").display().to_string();
+        let unsat_str = unsat_file.display().to_string();
+        let sat_str = sat_file.display().to_string();
+        assert_eq!(
+            run_args(&mk(&["solve-smt2", &unsat_str, "--cvc5", &missing_solver])),
+            2
+        );
+        assert_eq!(
+            run_args(&mk(&[
+                "solve-smt2",
+                &dir.join("missing.smt2").display().to_string(),
+                "--cvc5",
+                &missing_solver
+            ])),
+            2
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = dir.join("link.smt2");
+            symlink(&unsat_file, &link).map_err(|e| e.to_string())?;
+            let link_str = link.display().to_string();
+            assert_eq!(
+                run_args(&mk(&["solve-smt2", &link_str, "--cvc5", &missing_solver])),
+                2
+            );
+        }
+
+        if let Some(solver) = detect_live_solver() {
+            let solver_str = solver.display().to_string();
+            assert_eq!(
+                run_args(&mk(&["solve-smt2", &unsat_str, "--cvc5", &solver_str])),
+                0
+            );
+            assert_eq!(
+                run_args(&mk(&[
+                    "solve-smt2",
+                    &sat_str,
+                    "--cvc5",
+                    &solver_str,
+                    "--json"
+                ])),
+                1
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

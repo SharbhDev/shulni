@@ -321,6 +321,12 @@ jobs:
           cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target website --verify-target gh-pages
           cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target website --verify-target gh-pages --arcade-dir target/arcade --island-dir target/island --flagship-dir target/flagship
 
+      - name: Verify pure-Shulni studio_wasm island with sn-site (ADR-0009)
+        run: |
+          cargo xtask compiler studio-wasm --out target/studio-wasm-site
+          cargo run --release --manifest-path crates/sn-island/Cargo.toml --no-default-features --bin sn-island-boot -- --out target/studio-wasm-site/boot.js
+          cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target website --verify-target gh-pages --island-dir target/studio-wasm-site
+
   supply-chain:
     runs-on: ubuntu-latest
     steps:

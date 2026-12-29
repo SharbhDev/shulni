@@ -21,6 +21,7 @@ pub mod types;
 
 pub use cvc5::{
     DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, MAX_RLIMIT, MAX_TIMEOUT_MS, SolverAnswer, clamp_timeout_ms,
+    detect_live_solver, probe_cvc5_version, run_smt2_query,
 };
 pub use report::{VerifySummary, to_sarif, to_sarif_multi};
 #[cfg(feature = "in-process-oracle")]
