@@ -496,8 +496,59 @@ impl<'a> SmtEmitter<'a> {
                     (false, false) => {
                         let tt = tail_ty(then_body)?;
                         let et = tail_ty(else_body)?;
-                        (tt == et).then_some(tt)
+                        unify_ref_or_eq_ty(tt, et)
                     }
+                }
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                if arms.is_empty() {
+                    return None;
+                }
+                let scrut_ty = self.resolve_expr_ty(ctx, scrutinee);
+                let mut acc: Option<IrTy> = None;
+                for (idx, arm) in arms.iter().enumerate() {
+                    let arm_ty = if let Some(b) = &arm.binding {
+                        let mut arm_ctx = ctx.clone();
+                        arm_ctx.remove_prefix(b);
+                        arm_ctx.shadowed_names.insert(b.clone());
+                        if let Some(b_ty) = scrut_ty
+                            .as_ref()
+                            .and_then(|st| match_arm_binding_ty(self.module, st, arm))
+                        {
+                            arm_ctx.var_tys.insert(b.clone(), b_ty.clone());
+                            if let Some(sort) = SmtSort::from_ir_ty(unwrap_ref_ty(&b_ty)) {
+                                arm_ctx.ssa.insert(b.clone(), (b.clone(), sort));
+                            }
+                        }
+                        self.resolve_expr_ty(&arm_ctx, &arm.expr)
+                    } else {
+                        self.resolve_expr_ty(ctx, &arm.expr)
+                    };
+                    acc = if idx == 0 {
+                        arm_ty
+                    } else {
+                        unify_ref_or_eq_ty(acc?, arm_ty?)
+                    };
+                    acc.as_ref()?;
+                }
+                acc
+            }
+            Expr::MethodCall {
+                receiver, method, ..
+            } => {
+                if matches!(method.as_str(), "index" | "generation")
+                    && self
+                        .resolve_ty(ctx, receiver)
+                        .or_else(|| self.resolve_expr_ty(ctx, receiver))
+                        .is_some_and(|t| matches!(unwrap_ref_ty(&t), IrTy::Handle(_)))
+                {
+                    Some(IrTy::U32)
+                } else if method == "is_valid" {
+                    Some(IrTy::Bool)
+                } else {
+                    None
                 }
             }
             Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
@@ -515,19 +566,30 @@ impl<'a> SmtEmitter<'a> {
                     _ => None,
                 }
             }
-            Expr::Call { callee, .. } => self
-                .module
-                .functions
-                .iter()
-                .find(|f| f.name == *callee)
-                .map(|f| f.ret_ty.clone())
-                .or_else(|| {
-                    self.module
-                        .externs
-                        .iter()
-                        .find(|e| e.name == *callee)
-                        .map(|e| e.ret_ty.clone())
-                }),
+            Expr::Call { callee, .. } => {
+                if callee == "Handle::new"
+                    || callee.ends_with("::Handle::new")
+                    || callee == "handle_new"
+                    || callee.ends_with("::handle_new")
+                {
+                    return Some(IrTy::Handle(Box::new(IrTy::U64)));
+                }
+                if callee == "ct_eq" {
+                    return Some(IrTy::Bool);
+                }
+                self.module
+                    .functions
+                    .iter()
+                    .find(|f| f.name == *callee)
+                    .map(|f| f.ret_ty.clone())
+                    .or_else(|| {
+                        self.module
+                            .externs
+                            .iter()
+                            .find(|e| e.name == *callee)
+                            .map(|e| e.ret_ty.clone())
+                    })
+            }
             Expr::Try(inner, _) => match self.resolve_expr_ty(ctx, inner)? {
                 IrTy::Result(ok, _) | IrTy::Option(ok) => Some(*ok),
                 _ => None,
@@ -1181,6 +1243,8 @@ impl<'a> SmtEmitter<'a> {
                 let sym = r_ctx.fresh_sym("result", ret_sort);
                 r_ctx.asserts.push(format!("(= {sym} {coerced})"));
                 r_ctx.ssa.insert("result".to_owned(), (sym, ret_sort));
+            } else if SmtSort::from_ir_ty(&self.func.ret_ty).is_none() {
+                self.declare_fresh_ty(&mut r_ctx, "result", &self.func.ret_ty, 0);
             }
         }
         for ct in &self.func.contracts {
@@ -1744,7 +1808,9 @@ impl<'a> SmtEmitter<'a> {
         if finish_on_fallthrough && !always_exits {
             self.emit_zero_return_ensures(ctx);
         }
-        if !always_exits {
+        if !always_exits && !shadowed_outer.is_empty() {
+            let mut block_mutated = BTreeSet::new();
+            collect_mutated(stmts, &self.mut_ref_env, &mut block_mutated);
             for (name, (ssa_saved, ty_saved, was_shadowed)) in shadowed_outer {
                 ctx.remove_prefix(&name);
                 for (k, v) in ssa_saved {
@@ -1754,9 +1820,12 @@ impl<'a> SmtEmitter<'a> {
                     ctx.var_tys.insert(k, t);
                 }
                 if was_shadowed {
-                    ctx.shadowed_names.insert(name);
+                    ctx.shadowed_names.insert(name.clone());
                 } else {
                     ctx.shadowed_names.remove(&name);
+                }
+                if path_is_mutated(&name, &block_mutated) {
+                    ctx.havoc_prefix(&name);
                 }
             }
         }
@@ -1929,6 +1998,28 @@ fn is_narrow_u32_div_rem(op: BinOp, lhs_sort: SmtSort, rhs: &Expr) -> bool {
     matches!(op, BinOp::Div | BinOp::Rem)
         && matches!(lhs_sort, SmtSort::Bv { bits, signed: false } if bits <= 32)
         && matches!(rhs, Expr::Int(k, _) if *k > 0 && *k <= u64::from(u32::MAX))
+}
+
+fn unify_ref_or_eq_ty(a: IrTy, b: IrTy) -> Option<IrTy> {
+    if a == b {
+        return Some(a);
+    }
+    match (a, b) {
+        (
+            IrTy::Ref {
+                is_mut: am,
+                inner: ai,
+            },
+            IrTy::Ref {
+                is_mut: bm,
+                inner: bi,
+            },
+        ) if ai == bi => Some(IrTy::Ref {
+            is_mut: am && bm,
+            inner: ai,
+        }),
+        _ => None,
+    }
 }
 
 fn unify_smt_sorts(a: Option<SmtSort>, b: Option<SmtSort>) -> Option<SmtSort> {

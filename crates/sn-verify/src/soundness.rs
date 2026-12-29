@@ -14,7 +14,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 142;
+const CASE_KIND_COUNT: usize = 148;
 
 const PRELUDE_FN_COUNT: usize = 29;
 const PRELUDE: &str = "\
@@ -488,6 +488,12 @@ enum CaseKind {
     BuggyLetIfSiblingMutAliasDiv,
     BuggyLetIfImmBorrowAliasWriteDiv,
     BuggyLetIfImmBorrowAliasCallDiv,
+    BuggyShadowedOuterAliasWriteDiv,
+    BuggyShadowedOuterAliasCallDiv,
+    BuggyShadowedOuterAliasEnsures,
+    BuggyLetMatchMutAliasReverseWriteDiv,
+    BuggyLetMatchImmBorrowAliasWriteDiv,
+    BuggyEnsuresStructRetDivZero,
     BuggyTopLetShadowParamFallthroughEnsures,
 }
 
@@ -600,6 +606,12 @@ impl CaseKind {
                 | Self::BuggyLetIfSiblingMutAliasDiv
                 | Self::BuggyLetIfImmBorrowAliasWriteDiv
                 | Self::BuggyLetIfImmBorrowAliasCallDiv
+                | Self::BuggyShadowedOuterAliasWriteDiv
+                | Self::BuggyShadowedOuterAliasCallDiv
+                | Self::BuggyShadowedOuterAliasEnsures
+                | Self::BuggyLetMatchMutAliasReverseWriteDiv
+                | Self::BuggyLetMatchImmBorrowAliasWriteDiv
+                | Self::BuggyEnsuresStructRetDivZero
                 | Self::BuggyTopLetShadowParamFallthroughEnsures
                 | Self::BuggySmtReservedAndCollidingParamDiv
                 | Self::BuggyCallArgMutEnsuresDiv
@@ -750,7 +762,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::EnsuresAddGuarded,
             )
         }
-        12 => match (idx / 16) % 42 {
+        12 => match (idx / 16) % 48 {
             0 => (
                 format!("pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} {{\n    a / b\n}}\n"),
                 CaseKind::BuggyDiv,
@@ -994,6 +1006,42 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                     "pub fn {fn_name}(flag: Bool) -> U32 ! {{}} {{\n    let local: BoxVal = BoxVal {{ val: 5 }}\n    let r = if flag {{ &local }} else {{ &local }}\n    if r.val > 0 {{\n        let _z = reset_box(&mut local)\n        return 100 / r.val\n    }}\n    1\n}}\n"
                 ),
                 CaseKind::BuggyLetIfImmBorrowAliasCallDiv,
+            ),
+            41 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal, flag: Bool) -> U32 ! {{}} {{\n    let r = if flag {{ b }} else {{ b }}\n    if b.val > 0 {{\n        if flag {{\n            let b: U32 = 1\n            r.val = 0\n        }} else {{\n            return 1\n        }}\n        return 100 / b.val\n    }}\n    1\n}}\n"
+                ),
+                CaseKind::BuggyShadowedOuterAliasWriteDiv,
+            ),
+            42 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal, flag: Bool) -> U32 ! {{}} {{\n    let r = if flag {{ b }} else {{ b }}\n    if b.val > 0 {{\n        if flag {{\n            let b: U32 = 1\n            let _z = reset_box(r)\n        }} else {{\n            return 1\n        }}\n        return 100 / b.val\n    }}\n    1\n}}\n"
+                ),
+                CaseKind::BuggyShadowedOuterAliasCallDiv,
+            ),
+            43 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal, flag: Bool) -> U32 ! {{}} requires b.val > 0 ensures b.val > 0 {{\n    let r = if flag {{ b }} else {{ b }}\n    if flag {{\n        let b: U32 = 1\n        r.val = 0\n    }} else {{\n        return 1\n    }}\n    1\n}}\n"
+                ),
+                CaseKind::BuggyShadowedOuterAliasEnsures,
+            ),
+            44 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal, flag: Bool) -> U32 ! {{}} {{\n    let r = match flag {{\n        true => b,\n        false => b,\n    }}\n    if r.val > 0 {{\n        b.val = 0\n        return 100 / r.val\n    }}\n    1\n}}\n"
+                ),
+                CaseKind::BuggyLetMatchMutAliasReverseWriteDiv,
+            ),
+            45 => (
+                format!(
+                    "pub fn {fn_name}(flag: Bool) -> U32 ! {{}} {{\n    let local: BoxVal = BoxVal {{ val: 5 }}\n    let r = match flag {{\n        true => &local,\n        false => &local,\n    }}\n    if r.val > 0 {{\n        local.val = 0\n        return 100 / r.val\n    }}\n    1\n}}\n"
+                ),
+                CaseKind::BuggyLetMatchImmBorrowAliasWriteDiv,
+            ),
+            46 => (
+                format!(
+                    "pub fn {fn_name}(b: BoxVal) -> BoxVal ! {{}} ensures ((100 / result.val) > 0) || true {{\n    b\n}}\n"
+                ),
+                CaseKind::BuggyEnsuresStructRetDivZero,
             ),
             _ => (
                 format!(
@@ -1904,7 +1952,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 142);
+    debug_assert_eq!(CASE_KIND_COUNT, 148);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,

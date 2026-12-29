@@ -12,8 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MAX_CACHE_BYTES: u64 = 16 * 1024;
 static CACHE_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-pub const VERIFIER_VERSION: &str = "sn-verify-v1.33";
-pub const VERIFIER_VERSION_V2: &str = "sn-verify-v2.30";
+pub const VERIFIER_VERSION: &str = "sn-verify-v1.34";
+pub const VERIFIER_VERSION_V2: &str = "sn-verify-v2.31";
 
 fn sanitize_cex(raw: &str) -> String {
     let cleaned = strip_terminal_escapes(raw);

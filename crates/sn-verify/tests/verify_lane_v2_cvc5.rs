@@ -3425,3 +3425,151 @@ pub fn safe_unrelated_box_write_keeps_alias(a: &mut BoxVal, b: &mut BoxVal, flag
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_shadowed_outer_alias_and_match_ref_and_struct_ensures_soundness()
+-> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+pub struct BoxVal {
+    val: U32,
+}
+
+fn reset_box(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 0
+    0
+}
+
+pub fn bug_shadowed_outer_alias_write_div(b: &mut BoxVal, flag: Bool) -> U32 ! {} {
+    let r = if flag { b } else { b }
+    if b.val > 0 {
+        if flag {
+            let b: U32 = 1
+            r.val = 0
+        } else {
+            return 1
+        }
+        return 100 / b.val
+    }
+    1
+}
+
+pub fn bug_shadowed_outer_alias_call_div(b: &mut BoxVal, flag: Bool) -> U32 ! {} {
+    let r = if flag { b } else { b }
+    if b.val > 0 {
+        if flag {
+            let b: U32 = 1
+            let _z = reset_box(r)
+        } else {
+            return 1
+        }
+        return 100 / b.val
+    }
+    1
+}
+
+pub fn bug_shadowed_outer_alias_ensures(b: &mut BoxVal, flag: Bool) -> U32 ! {} requires b.val > 0 ensures b.val > 0 {
+    let r = if flag { b } else { b }
+    if flag {
+        let b: U32 = 1
+        r.val = 0
+    } else {
+        return 1
+    }
+    1
+}
+
+pub fn bug_let_match_mut_alias_reverse_write_div(b: &mut BoxVal, flag: Bool) -> U32 ! {} {
+    let r = match flag {
+        true => b,
+        false => b,
+    }
+    if r.val > 0 {
+        b.val = 0
+        return 100 / r.val
+    }
+    1
+}
+
+pub fn bug_let_match_imm_borrow_alias_write_div(flag: Bool) -> U32 ! {} {
+    let local: BoxVal = BoxVal { val: 5 }
+    let r = match flag {
+        true => &local,
+        false => &local,
+    }
+    if r.val > 0 {
+        local.val = 0
+        return 100 / r.val
+    }
+    1
+}
+
+pub fn bug_ensures_struct_ret_div_zero(b: BoxVal) -> BoxVal ! {} ensures ((100 / result.val) > 0) || true {
+    b
+}
+
+pub fn safe_shadowed_outer_no_alias_mut_div(b: &mut BoxVal, flag: Bool) -> U32 ! {} {
+    if b.val > 0 {
+        if flag {
+            let b: U32 = 1
+        } else {
+            return 1
+        }
+        return 100 / b.val
+    }
+    1
+}
+";
+    let smt_report = sn_verify::emit_source_smt2(
+        "v2_shadow_alias_match.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("emit_source_smt2 failed: {d:?}"))?;
+    for name in [
+        "bug_let_match_mut_alias_reverse_write_div",
+        "bug_let_match_imm_borrow_alias_write_div",
+        "bug_ensures_struct_ret_div_zero",
+    ] {
+        assert!(
+            smt_report.obligations.iter().any(|o| o.fn_name == name),
+            "expected at least one QF_BV obligation for {name}, got {:?}",
+            smt_report.obligations
+        );
+    }
+
+    let rep = verify_source("v2_shadow_alias_match.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+    for name in [
+        "bug_shadowed_outer_alias_write_div",
+        "bug_shadowed_outer_alias_call_div",
+        "bug_shadowed_outer_alias_ensures",
+        "bug_let_match_mut_alias_reverse_write_div",
+        "bug_let_match_imm_borrow_alias_write_div",
+        "bug_ensures_struct_ret_div_zero",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "SOUNDNESS BUG: V2 proved {name}: {f:#?}"
+        );
+    }
+
+    let safe = rep
+        .find_fn("safe_shadowed_outer_no_alias_mut_div")
+        .ok_or("missing safe_shadowed_outer_no_alias_mut_div")?;
+    assert_eq!(
+        safe.verdict,
+        VerifyVerdict::Proved,
+        "expected safe_shadowed_outer_no_alias_mut_div Proved in V2, got {safe:#?}"
+    );
+    Ok(())
+}

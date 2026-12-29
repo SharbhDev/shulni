@@ -2246,8 +2246,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.33");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.30");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.34");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.31");
 
     let src = "\
 @trusted_extern
@@ -5252,5 +5252,132 @@ pub fn safe_unrelated_box_write_keeps_alias(a: &mut BoxVal, b: &mut BoxVal, flag
             "expected {name} Proved in V1, got {f:#?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn v1_shadowed_outer_alias_and_match_ref_and_struct_ensures_soundness() -> Result<(), String> {
+    let src = "\
+pub struct BoxVal {
+    val: U32,
+}
+
+fn reset_box(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 0
+    0
+}
+
+fn peek_box(b: &BoxVal) -> U32 ! {} {
+    b.val
+}
+
+pub fn bug_shadowed_outer_alias_write_div(b: &mut BoxVal, flag: Bool) -> U32 ! {} {
+    let r = if flag { b } else { b }
+    if b.val > 0 {
+        if flag {
+            let b: U32 = 1
+            r.val = 0
+        } else {
+            return 1
+        }
+        return 100 / b.val
+    }
+    1
+}
+
+pub fn bug_shadowed_outer_alias_call_div(b: &mut BoxVal, flag: Bool) -> U32 ! {} {
+    let r = if flag { b } else { b }
+    if b.val > 0 {
+        if flag {
+            let b: U32 = 1
+            let _z = reset_box(r)
+        } else {
+            return 1
+        }
+        return 100 / b.val
+    }
+    1
+}
+
+pub fn bug_shadowed_outer_alias_ensures(b: &mut BoxVal, flag: Bool) -> U32 ! {} requires b.val > 0 ensures b.val > 0 {
+    let r = if flag { b } else { b }
+    if flag {
+        let b: U32 = 1
+        r.val = 0
+    } else {
+        return 1
+    }
+    1
+}
+
+pub fn bug_let_match_mut_alias_reverse_write_div(b: &mut BoxVal, flag: Bool) -> U32 ! {} {
+    let r = match flag {
+        true => b,
+        false => b,
+    }
+    if r.val > 0 {
+        b.val = 0
+        return 100 / r.val
+    }
+    1
+}
+
+pub fn bug_let_match_imm_borrow_alias_write_div(flag: Bool) -> U32 ! {} {
+    let local: BoxVal = BoxVal { val: 5 }
+    let r = match flag {
+        true => &local,
+        false => &local,
+    }
+    if r.val > 0 {
+        local.val = 0
+        return 100 / r.val
+    }
+    1
+}
+
+pub fn bug_ensures_struct_ret_div_zero(b: BoxVal) -> BoxVal ! {} ensures ((100 / result.val) > 0) || true {
+    b
+}
+
+pub fn safe_match_imm_borrow_read_only_div(flag: Bool) -> U32 ! {} {
+    let local: BoxVal = BoxVal { val: 5 }
+    let r = match flag {
+        true => &local,
+        false => &local,
+    }
+    if local.val > 0 {
+        let _x = peek_box(r)
+        return 100 / local.val
+    }
+    1
+}
+";
+    let rep = verify_source("v1_shadow_alias_match.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "bug_shadowed_outer_alias_write_div",
+        "bug_shadowed_outer_alias_call_div",
+        "bug_shadowed_outer_alias_ensures",
+        "bug_let_match_mut_alias_reverse_write_div",
+        "bug_let_match_imm_borrow_alias_write_div",
+        "bug_ensures_struct_ret_div_zero",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "SOUNDNESS BUG: V1 proved {name}: {f:#?}"
+        );
+    }
+
+    let safe = rep
+        .find_fn("safe_match_imm_borrow_read_only_div")
+        .ok_or("missing safe_match_imm_borrow_read_only_div")?;
+    assert_eq!(
+        safe.verdict,
+        VerifyVerdict::Proved,
+        "expected safe_match_imm_borrow_read_only_div Proved in V1, got {safe:#?}"
+    );
     Ok(())
 }
