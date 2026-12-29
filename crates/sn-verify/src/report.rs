@@ -372,6 +372,96 @@ pub fn to_sarif(report: &ModuleVerifyReport, artifact_uri: &str) -> String {
     to_sarif_multi(&[(report, artifact_uri)])
 }
 
+/// Predicate URI matching Sharbh `SRX-ASSURE-06` detached DSSE `SARIF 2.1.0` statements.
+pub const SHARBH_SARIF_PREDICATE_V1: &str = "https://sharbh.dev/attest/sarif/v1";
+
+/// Attestation metadata bound to an exported `sn-verify` `SARIF 2.1.0` bundle (`SN-ASSURE-04`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SarifAttestationMeta {
+    pub target_tree_oid: String,
+    pub expires_at_unix_secs: u64,
+    pub replay_nonce: String,
+}
+
+fn is_lower_hex_range(s: &str, min_len: usize, max_len: usize) -> bool {
+    (min_len..=max_len).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl SarifAttestationMeta {
+    /// Validates OID length (`40`/`64` hex), non-zero expiry, and nonce (`32..=64` hex).
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let oid_ok = matches!(self.target_tree_oid.len(), 40 | 64)
+            && is_lower_hex_range(&self.target_tree_oid, 40, 64);
+        if !oid_ok {
+            return Err("target_tree_oid must be 40 or 64 lowercase hex characters");
+        }
+        if self.expires_at_unix_secs == 0 {
+            return Err("expires_at_unix_secs must be non-zero");
+        }
+        if !is_lower_hex_range(&self.replay_nonce, 32, 64) {
+            return Err("replay_nonce must be 32..=64 lowercase hex characters");
+        }
+        Ok(())
+    }
+}
+
+/// Signed-ready `SARIF 2.1.0` bundle aligned with `SHARBH_SARIF_PREDICATE_V1` (`SN-ASSURE-04`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttestedSarifBundle {
+    pub predicate_type: &'static str,
+    pub tool_driver_name: &'static str,
+    pub report_sha256_hex: String,
+    pub target_tree_oid: String,
+    pub expires_at_unix_secs: u64,
+    pub replay_nonce: String,
+    pub sarif_json: String,
+}
+
+impl AttestedSarifBundle {
+    /// Emits canonical statement JSON ready for detached Ed25519 DSSE signing.
+    pub fn to_statement_json(&self) -> String {
+        format!(
+            "{{\"expiresAtUnixSecs\":{},\"predicateType\":\"{}\",\"replayNonce\":\"{}\",\"reportSha256\":\"{}\",\"targetTreeOid\":\"{}\",\"toolDriver\":\"{}\"}}",
+            self.expires_at_unix_secs,
+            json_escape(self.predicate_type),
+            json_escape(&self.replay_nonce),
+            json_escape(&self.report_sha256_hex),
+            json_escape(&self.target_tree_oid),
+            json_escape(self.tool_driver_name),
+        )
+    }
+}
+
+/// Renders one or more reports into an [`AttestedSarifBundle`] with SHA-256 digest and metadata.
+pub fn to_attested_sarif_multi(
+    items: &[(&ModuleVerifyReport, &str)],
+    meta: &SarifAttestationMeta,
+) -> Result<AttestedSarifBundle, &'static str> {
+    meta.validate()?;
+    let sarif_json = to_sarif_multi(items);
+    let report_sha256_hex = crate::sha256::sha256_hex(sarif_json.as_bytes());
+    Ok(AttestedSarifBundle {
+        predicate_type: SHARBH_SARIF_PREDICATE_V1,
+        tool_driver_name: "sn-verify",
+        report_sha256_hex,
+        target_tree_oid: meta.target_tree_oid.clone(),
+        expires_at_unix_secs: meta.expires_at_unix_secs,
+        replay_nonce: meta.replay_nonce.clone(),
+        sarif_json,
+    })
+}
+
+/// Renders a single report into an [`AttestedSarifBundle`].
+pub fn to_attested_sarif(
+    report: &ModuleVerifyReport,
+    artifact_uri: &str,
+    meta: &SarifAttestationMeta,
+) -> Result<AttestedSarifBundle, &'static str> {
+    to_attested_sarif_multi(&[(report, artifact_uri)], meta)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,5 +523,47 @@ mod tests {
             sanitize_sarif_uri("SRX-PQC-\x1b[31mSK1:canary"),
             "[REDACTED:K-INV-12]"
         );
+    }
+
+    #[test]
+    fn sn_assure_04_attested_sarif_metadata_and_validation() -> Result<(), &'static str> {
+        let rep = ModuleVerifyReport {
+            functions: Vec::new(),
+            trusted_extern_fns: 0,
+            crypto_leaf_fns: 0,
+            assumed_requires_fns: 0,
+        };
+        let meta = SarifAttestationMeta {
+            target_tree_oid: "a".repeat(40),
+            expires_at_unix_secs: 1_900_000_000,
+            replay_nonce: "b".repeat(32),
+        };
+        let bundle = to_attested_sarif(&rep, "crates/demo/src/lib.sn", &meta)?;
+        assert_eq!(bundle.predicate_type, SHARBH_SARIF_PREDICATE_V1);
+        assert_eq!(bundle.tool_driver_name, "sn-verify");
+        assert_eq!(bundle.report_sha256_hex.len(), 64);
+        assert!(bundle.sarif_json.contains("\"name\":\"sn-verify\""));
+        let stmt = bundle.to_statement_json();
+        assert!(stmt.contains(SHARBH_SARIF_PREDICATE_V1));
+        assert!(stmt.contains(&bundle.report_sha256_hex));
+
+        let bad_oid = SarifAttestationMeta {
+            target_tree_oid: "UPPER".to_owned(),
+            ..meta.clone()
+        };
+        assert!(to_attested_sarif(&rep, "lib.sn", &bad_oid).is_err());
+
+        let zero_exp = SarifAttestationMeta {
+            expires_at_unix_secs: 0,
+            ..meta.clone()
+        };
+        assert!(to_attested_sarif(&rep, "lib.sn", &zero_exp).is_err());
+
+        let bad_nonce = SarifAttestationMeta {
+            replay_nonce: "short".to_owned(),
+            ..meta
+        };
+        assert!(to_attested_sarif(&rep, "lib.sn", &bad_nonce).is_err());
+        Ok(())
     }
 }

@@ -10,6 +10,7 @@ pub mod cvc5;
 pub mod domain;
 #[cfg(feature = "in-process-oracle")]
 pub mod falsify;
+pub mod liveness;
 pub mod report;
 pub mod scrub;
 pub mod sha256;
@@ -23,7 +24,13 @@ pub use cvc5::{
     DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, MAX_RLIMIT, MAX_TIMEOUT_MS, SolverAnswer, clamp_timeout_ms,
     detect_live_solver, probe_cvc5_version, run_smt2_query,
 };
-pub use report::{VerifySummary, to_sarif, to_sarif_multi};
+pub use liveness::{
+    EXIT_DETECTOR_INERT, LivenessError, LivenessFixtureResult, LivenessReport, run_liveness_suite,
+};
+pub use report::{
+    AttestedSarifBundle, SHARBH_SARIF_PREDICATE_V1, SarifAttestationMeta, VerifySummary,
+    to_attested_sarif, to_attested_sarif_multi, to_sarif, to_sarif_multi,
+};
 #[cfg(feature = "in-process-oracle")]
 pub use smt2::{
     Smt2EmitReport, Smt2Obligation, emit_module_smt2, emit_package_smt2, emit_source_smt2,

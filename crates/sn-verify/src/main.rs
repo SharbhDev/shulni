@@ -200,12 +200,42 @@ fn run_args(args: &[String]) -> u8 {
     }
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         eprintln!(
-            "usage: sn-verify <check <file.sn> | pkg-check <sn.toml> | emit-smt2 <file.sn|sn.toml> --out-dir <dir> | solve-smt2 <file.smt2>... | soundness [--count <n>]> [--lane=v1|v2] [--cvc5 <path>] [--rlimit <n>] [--timeout-ms <ms>] [--solver-samples <n>] [--no-solver] [--json] [--sarif] [--summary] [--cache-dir <dir>] [--strict-no-trap] [--all]"
+            "usage: sn-verify <check <file.sn> | pkg-check <sn.toml> | emit-smt2 <file.sn|sn.toml> --out-dir <dir> | solve-smt2 <file.smt2>... | soundness [--count <n>] | self-test [--json]> [--lane=v1|v2] [--cvc5 <path>] [--rlimit <n>] [--timeout-ms <ms>] [--solver-samples <n>] [--no-solver] [--json] [--sarif] [--summary] [--cache-dir <dir>] [--strict-no-trap] [--all]"
         );
         return 2;
     }
 
     let cmd = args[0].as_str();
+    if cmd == "self-test" {
+        if args.len() > 2 || (args.len() == 2 && args[1] != "--json") {
+            eprint_error("usage: sn-verify self-test [--json]");
+            return 2;
+        }
+        let want_json = args.len() == 2;
+        return match sn_verify::run_liveness_suite() {
+            Ok(report) => {
+                if want_json {
+                    println!("{}", report.to_json());
+                } else {
+                    println!(
+                        "self-test: {} ({} fixtures, digest={})",
+                        if report.all_passed { "pass" } else { "fail" },
+                        report.fixtures.len(),
+                        report.digest_sha256
+                    );
+                }
+                if report.all_passed {
+                    0
+                } else {
+                    sn_verify::EXIT_DETECTOR_INERT
+                }
+            }
+            Err(err) => {
+                eprint_error(&format!("{err}"));
+                sn_verify::EXIT_DETECTOR_INERT
+            }
+        };
+    }
     if !matches!(
         cmd,
         "check" | "pkg-check" | "emit-smt2" | "solve-smt2" | "soundness"
@@ -879,6 +909,8 @@ mod tests {
         assert_eq!(run_args(&mk(&["check", ""])), 2);
         assert_eq!(run_args(&mk(&["check", "a.sn", "--sarif", "--json"])), 2);
         assert_eq!(run_args(&mk(&["check", "a.sn", "--sarif", "--summary"])), 2);
+        assert_eq!(run_args(&mk(&["self-test", "--json"])), 0);
+        assert_eq!(run_args(&mk(&["self-test", "--bogus"])), 2);
     }
 
     #[test]
