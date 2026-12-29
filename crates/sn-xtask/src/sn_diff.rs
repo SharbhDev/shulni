@@ -1115,7 +1115,12 @@ fn compile_diff_obj(
         Ok(())
     } else {
         let err = String::from_utf8_lossy(&out.stderr);
-        Err(err.lines().next().unwrap_or("compile error").to_owned())
+        let clean = scrub_k_inv_12(err.lines().next().unwrap_or("compile error"), 240);
+        Err(if clean.is_empty() {
+            "compile error".to_owned()
+        } else {
+            clean
+        })
     }
 }
 
@@ -1148,7 +1153,12 @@ fn link_diff_bin(
         Ok(())
     } else {
         let err = String::from_utf8_lossy(&out.stderr);
-        Err(err.lines().next().unwrap_or("link error").to_owned())
+        let clean = scrub_k_inv_12(err.lines().next().unwrap_or("link error"), 240);
+        Err(if clean.is_empty() {
+            "link error".to_owned()
+        } else {
+            clean
+        })
     }
 }
 
@@ -3068,63 +3078,8 @@ fn emit_type_helpers(
 // K-INV-12 scrubbing and JSON escaping
 // ---------------------------------------------------------------------------
 
-fn strip_ansi_escapes(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\x1b' => match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                Some(']' | 'P' | 'X' | '^' | '_') => {
-                    let _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' || c == '\u{009C}' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-                Some(_) => {
-                    let _ = chars.next();
-                }
-                None => {}
-            },
-            '\u{009B}' => {
-                for c in chars.by_ref() {
-                    if ('@'..='~').contains(&c) {
-                        break;
-                    }
-                }
-            }
-            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
-                while let Some(c) = chars.next() {
-                    if c == '\x07' || c == '\u{009C}' {
-                        break;
-                    }
-                    if c == '\x1b' && chars.peek().copied() == Some('\\') {
-                        let _ = chars.next();
-                        break;
-                    }
-                }
-            }
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 fn scrub_k_inv_12(raw: &str, max_len: usize) -> String {
-    let stripped = strip_ansi_escapes(raw);
+    let stripped = crate::strip_terminal_escapes(raw);
     let single_line: String = stripped
         .chars()
         .filter_map(|c| {
@@ -3539,6 +3494,15 @@ pub fn guarded_pair(x: U32) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 0 
             scrubbed,
             "<redacted> <redacted> <redacted> <redacted> <redacted>"
         );
+        let vs_raw = "SRX-PQC-\u{FE0F}SK1:diff_vs Bea\u{E0100}rer diff_vs_jwt";
+        let vs_scrubbed = scrub_k_inv_12(vs_raw, 400);
+        for forbidden in ["\u{FE0F}", "\u{E0100}", "diff_vs", "diff_vs_jwt"] {
+            assert!(
+                !vs_scrubbed.contains(forbidden),
+                "leaked {forbidden:?} in {vs_scrubbed:?}"
+            );
+        }
+        assert_eq!(vs_scrubbed, "<redacted> <redacted>");
         Ok(())
     }
 

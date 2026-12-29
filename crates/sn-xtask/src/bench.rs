@@ -23,6 +23,30 @@ const MAX_SU_DIR_ENTRIES: usize = 4096;
 const MAX_FIXTURE_LOC: usize = 1_000_000;
 const MAX_G0_CHECK_ITERS: usize = 100_000;
 const MAX_G0_CHECK_WARMUP: usize = 10_000;
+const MAX_BENCH_STDERR_BYTES: usize = 2_048;
+const MAX_CMD_FIRST_LINE_BYTES: usize = 256;
+
+fn sanitize_subprocess_snippet(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    crate::scrub_terminal_text(text.trim(), MAX_BENCH_STDERR_BYTES, true)
+}
+
+fn sanitize_cmd_first_line(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let Some(first) = text.lines().next() else {
+        return "unknown".to_owned();
+    };
+    let clean: String = crate::scrub_terminal_text(first.trim(), MAX_CMD_FIRST_LINE_BYTES, false)
+        .chars()
+        .map(|c| if matches!(c, '\n' | '\t') { ' ' } else { c })
+        .collect();
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        "unknown".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
 
 pub(crate) fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
@@ -590,12 +614,11 @@ fn run_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
                 .map_err(|e| format!("failed spawning '{}': {e}", bin.display()))?;
             if !out.status.success() {
                 ok = false;
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                let trimmed = stderr.trim();
-                detail = if trimmed.is_empty() {
+                let clean = sanitize_subprocess_snippet(&out.stderr);
+                detail = if clean.is_empty() {
                     "srx-sn check failed".to_owned()
                 } else {
-                    trimmed.to_owned()
+                    clean
                 };
             }
         }
@@ -1041,7 +1064,7 @@ fn eval_rp2350_sram_json(
         .output()
         .map_err(|e| format!("failed spawning arm-none-eabi-gcc: {e}"))?;
     if !cc_out.status.success() {
-        return Err(String::from_utf8_lossy(&cc_out.stderr).trim().to_owned());
+        return Err(sanitize_subprocess_snippet(&cc_out.stderr));
     }
 
     let nm_out = Command::new(&nm)
@@ -1049,7 +1072,7 @@ fn eval_rp2350_sram_json(
         .output()
         .map_err(|e| format!("failed spawning arm-none-eabi-nm: {e}"))?;
     if !nm_out.status.success() {
-        return Err(String::from_utf8_lossy(&nm_out.stderr).trim().to_owned());
+        return Err(sanitize_subprocess_snippet(&nm_out.stderr));
     }
     let nm_text = String::from_utf8_lossy(&nm_out.stdout);
 
@@ -1234,12 +1257,7 @@ pub(crate) fn run_cmd_first_line(program: &str, args: &[&str]) -> String {
     if !out.status.success() {
         return "unknown".to_owned();
     }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()
-        .map(|ln| ln.trim().to_owned())
-        .filter(|ln| !ln.is_empty())
-        .unwrap_or_else(|| "unknown".to_owned())
+    sanitize_cmd_first_line(&out.stdout)
 }
 
 pub(crate) fn locate_or_build_srx_sn(
@@ -1259,7 +1277,7 @@ pub(crate) fn locate_or_build_srx_sn(
         .output()
         .map_err(|e| format!("failed spawning cargo build --release -p srx-sn: {e}"))?;
     if !build.status.success() {
-        return Err(String::from_utf8_lossy(&build.stderr).trim().to_owned());
+        return Err(sanitize_subprocess_snippet(&build.stderr));
     }
     let exe = format!("srx-sn{}", std::env::consts::EXE_SUFFIX);
     let candidates = [
@@ -1426,7 +1444,7 @@ fn run_g0(repo_root: &Path, args: &[String]) -> Result<(), String> {
         .output()
         .map_err(|e| format!("failed running srx-sn emit-c11: {e}"))?;
     if !emit_out.status.success() {
-        return Err(String::from_utf8_lossy(&emit_out.stderr).trim().to_owned());
+        return Err(sanitize_subprocess_snippet(&emit_out.stderr));
     }
 
     let g0_json = if let Some(ref tc) = tc {
@@ -1453,17 +1471,20 @@ fn run_g0(repo_root: &Path, args: &[String]) -> Result<(), String> {
             .output()
             .map_err(|e| format!("failed spawning {}: {e}", tc.bin))?;
         if !cc_out.status.success() {
-            return Err(String::from_utf8_lossy(&cc_out.stderr).trim().to_owned());
+            return Err(sanitize_subprocess_snippet(&cc_out.stderr));
         }
         let run_out = Command::new(&driver_bin)
             .output()
             .map_err(|e| format!("failed running blood_bench: {e}"))?;
         if !run_out.status.success() {
-            return Err(String::from_utf8_lossy(&run_out.stderr).trim().to_owned());
+            return Err(sanitize_subprocess_snippet(&run_out.stderr));
         }
         let stdout = String::from_utf8_lossy(&run_out.stdout);
         let Some(p) = parse_blood_parity_line(&stdout) else {
-            return Err(format!("unexpected bench output: {stdout}"));
+            return Err(format!(
+                "unexpected bench output: {}",
+                sanitize_subprocess_snippet(&run_out.stdout)
+            ));
         };
         format!(
             "{{\"status\": \"ok\", \"checksum\": {}, \"rounds\": {}, \"iters\": {}, \
@@ -1504,7 +1525,7 @@ fn run_g0(repo_root: &Path, args: &[String]) -> Result<(), String> {
             .output()
             .map_err(|e| format!("failed spawning srx-sn check warmup: {e}"))?;
         if !w.status.success() {
-            return Err(String::from_utf8_lossy(&w.stderr).trim().to_owned());
+            return Err(sanitize_subprocess_snippet(&w.stderr));
         }
     }
 
@@ -1518,7 +1539,7 @@ fn run_g0(repo_root: &Path, args: &[String]) -> Result<(), String> {
             .map_err(|e| format!("failed spawning srx-sn check: {e}"))?;
         let elapsed = t0.elapsed().as_nanos();
         if !c.status.success() {
-            return Err(String::from_utf8_lossy(&c.stderr).trim().to_owned());
+            return Err(sanitize_subprocess_snippet(&c.stderr));
         }
         samples_ns.push(elapsed);
     }
@@ -1742,5 +1763,45 @@ mod tests {
         };
         assert!(!path.exists());
         Ok(())
+    }
+
+    #[test]
+    fn bench_sanitizers_strip_escapes_redact_split_secrets_and_bound_output() {
+        let dirty = concat!(
+            "\x1b[31merr\u{009B}2J\x1b]0;title\x07\u{202E}\u{FE0F} ",
+            "SRX-PQC-\rSK1:bench_cr ",
+            "Bea\x1b[31mrer bench_jwt ",
+            "SRX-SECRET:bench_sec",
+        );
+        let clean = sanitize_subprocess_snippet(dirty.as_bytes());
+        for forbidden in [
+            "\x1b",
+            "\u{009B}",
+            "title",
+            "\u{202E}",
+            "\u{FE0F}",
+            "\r",
+            "bench_cr",
+            "bench_jwt",
+            "bench_sec",
+        ] {
+            assert!(
+                !clean.contains(forbidden),
+                "unexpected {forbidden:?} in {clean:?}"
+            );
+        }
+        assert_eq!(clean.matches("[REDACTED:K-INV-12]").count(), 3);
+
+        let long_utf8 = "é".repeat(MAX_BENCH_STDERR_BYTES);
+        let trunc = sanitize_subprocess_snippet(long_utf8.as_bytes());
+        assert!(trunc.ends_with(" ... [truncated]"), "{trunc:?}");
+
+        assert_eq!(
+            sanitize_cmd_first_line("\x1b[31m\u{202E}\u{FE0F}".as_bytes()),
+            "unknown"
+        );
+        assert_eq!(sanitize_cmd_first_line(b""), "unknown");
+        let ver = sanitize_cmd_first_line(b"rustc 1.92.0\t\x1b[32mok\x1b[0m\nsecond line");
+        assert_eq!(ver, "rustc 1.92.0 ok");
     }
 }
