@@ -889,6 +889,19 @@ pub fn strip_css_comments_and_blank_lines(css: &str) -> String {
     out
 }
 
+const MAX_CSS_STEM_LEN: usize = 64;
+
+/// Validates an immutable CSS asset stem (`[a-z0-9][a-z0-9_-]*`, length `1..=64`).
+pub(crate) fn is_valid_css_stem(stem: &str) -> bool {
+    let bytes = stem.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= MAX_CSS_STEM_LEN
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
 /// Parses a top-level `<stem>.<12-lowercase-hex>.css` filename into `(stem, sha12)`.
 pub(crate) fn parse_hashed_css_name(filename: &str) -> Option<(&str, &str)> {
     if filename.contains('/') || filename.contains('\\') {
@@ -896,7 +909,7 @@ pub(crate) fn parse_hashed_css_name(filename: &str) -> Option<(&str, &str)> {
     }
     let without_ext = filename.strip_suffix(".css")?;
     let (stem, hash) = without_ext.rsplit_once('.')?;
-    if stem.is_empty()
+    if !is_valid_css_stem(stem)
         || hash.len() != 12
         || !hash
             .bytes()
@@ -913,6 +926,11 @@ pub(crate) fn emit_immutable_css(
     stem: &str,
     css: &str,
 ) -> Result<String, SiteError> {
+    if !is_valid_css_stem(stem) {
+        return Err(SiteError::SecurityViolation(format!(
+            "invalid immutable CSS stem '{stem}'"
+        )));
+    }
     let sha12 = crate::sha256_hex12(css.as_bytes());
     let name = format!("{stem}.{sha12}.css");
     write_regular_atomic(&assets_dir.join(&name), css.as_bytes())?;
@@ -1566,16 +1584,39 @@ mod hardening_tests {
             parse_hashed_css_name("site.0123456789ab.css"),
             Some(("site", "0123456789ab"))
         );
+        assert_eq!(
+            parse_hashed_css_name("my-theme_2.0123456789ab.css"),
+            Some(("my-theme_2", "0123456789ab"))
+        );
+        let too_long = format!("{}.0123456789ab.css", "a".repeat(65));
         for bad in [
             "site.css",
             ".0123456789ab.css",
+            "..0123456789ab.css",
+            ".hidden.0123456789ab.css",
+            "site.extra.0123456789ab.css",
+            "-site.0123456789ab.css",
+            "Site.0123456789ab.css",
+            "site name.0123456789ab.css",
+            "site\u{202E}.0123456789ab.css",
+            "site\u{FE0F}.0123456789ab.css",
             "site.0123456789AB.css",
             "site.0123456789a.css",
             "site.0123456789abc.css",
             "sub/site.0123456789ab.css",
             "site.0123456789ab.js",
+            too_long.as_str(),
         ] {
             assert_eq!(parse_hashed_css_name(bad), None, "must reject {bad}");
         }
+
+        let dir = unique_temp_dir("emit-bad-stem");
+        for bad_stem in ["../evil", "Site"] {
+            assert!(matches!(
+                emit_immutable_css(&dir, bad_stem, "body{}"),
+                Err(SiteError::SecurityViolation(_))
+            ));
+        }
+        assert!(!dir.exists());
     }
 }

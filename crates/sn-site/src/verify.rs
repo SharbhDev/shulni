@@ -2058,11 +2058,20 @@ fn verify_top_level_css_assets(
             for entry in entries {
                 let path = entry.path();
                 let meta = fs::symlink_metadata(&path)?;
-                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                if meta.file_type().is_symlink() {
+                    return Err(SiteError::SecurityViolation(format!(
+                        "Asset entry '{}' must not be a symlink.",
+                        path.display()
+                    )));
+                }
+                if !meta.file_type().is_file() {
                     continue;
                 }
                 let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                    continue;
+                    return Err(SiteError::SecurityViolation(format!(
+                        "Asset filename '{}' must be valid UTF-8.",
+                        path.display()
+                    )));
                 };
                 if !name.to_ascii_lowercase().ends_with(".css") {
                     continue;
@@ -2072,7 +2081,7 @@ fn verify_top_level_css_assets(
                         "Top-level CSS asset 'assets/{name}' must use immutable <stem>.<sha12>.css naming."
                     )));
                 };
-                if !seen_stems.insert(stem.to_owned()) {
+                if !seen_stems.insert(stem.to_ascii_lowercase()) {
                     return Err(SiteError::SecurityViolation(format!(
                         "Duplicate immutable CSS stem '{stem}' under assets/."
                     )));
@@ -2223,6 +2232,81 @@ mod p0_tests {
         assert!(check_zone1_terms(p, "<p>Ugra-Shulini wing</p>").is_err());
         assert!(check_zone1_terms(p, "<p><code>Dakshinacara</code></p>").is_ok());
         assert!(check_zone1_terms(p, "<p>viewer-left emerald wing</p>").is_ok());
+    }
+
+    #[test]
+    fn verify_top_level_css_assets_rejects_symlinks_bad_names_mismatches_and_duplicate_stems() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-site-css-hardening-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let assets = dir.join("assets");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(&assets).is_ok());
+
+        let css_a = b"body{color:#000}\n";
+        let hash_a = crate::sha256_hex12(css_a);
+        let ok_file = assets.join(format!("site.{hash_a}.css"));
+        assert!(fs::write(&ok_file, css_a).is_ok());
+        assert!(verify_top_level_css_assets(&dir, false, false).is_ok());
+
+        // Unhashed CSS file must be rejected.
+        let unhashed = assets.join("site.css");
+        assert!(fs::write(&unhashed, css_a).is_ok());
+        assert!(matches!(
+            verify_top_level_css_assets(&dir, false, false),
+            Err(SiteError::SecurityViolation(_))
+        ));
+        let _ = fs::remove_file(&unhashed);
+
+        // Content-address mismatch must be rejected.
+        let mismatch = assets.join("site.000000000000.css");
+        assert!(fs::write(&mismatch, css_a).is_ok());
+        assert!(matches!(
+            verify_top_level_css_assets(&dir, false, false),
+            Err(SiteError::SecurityViolation(_))
+        ));
+        let _ = fs::remove_file(&mismatch);
+
+        // Duplicate immutable stem with distinct content/hash must be rejected.
+        let css_b = b"body{color:#111}\n";
+        let hash_b = crate::sha256_hex12(css_b);
+        let dup_stem = assets.join(format!("site.{hash_b}.css"));
+        assert!(fs::write(&dup_stem, css_b).is_ok());
+        assert!(matches!(
+            verify_top_level_css_assets(&dir, false, false),
+            Err(SiteError::SecurityViolation(_))
+        ));
+        let _ = fs::remove_file(&dup_stem);
+
+        // Uppercase stem must be rejected.
+        let upper = assets.join(format!("Site.{hash_b}.css"));
+        assert!(fs::write(&upper, css_b).is_ok());
+        assert!(matches!(
+            verify_top_level_css_assets(&dir, false, false),
+            Err(SiteError::SecurityViolation(_))
+        ));
+        let _ = fs::remove_file(&upper);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = dir.join("outside.css");
+            assert!(fs::write(&outside, css_b).is_ok());
+            let link = assets.join(format!("other.{hash_b}.css"));
+            assert!(symlink(&outside, &link).is_ok());
+            assert!(matches!(
+                verify_top_level_css_assets(&dir, false, false),
+                Err(SiteError::SecurityViolation(_))
+            ));
+            let _ = fs::remove_file(&link);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

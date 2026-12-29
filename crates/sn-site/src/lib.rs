@@ -749,7 +749,10 @@ fn compute_css_assets_and_names(
             continue;
         }
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
+            return Err(SiteError::SecurityViolation(format!(
+                "asset filename '{}' must be valid UTF-8",
+                path.display()
+            )));
         };
         if !name.to_ascii_lowercase().ends_with(".css") {
             continue;
@@ -759,7 +762,10 @@ fn compute_css_assets_and_names(
                 "top-level CSS asset 'assets/{name}' must use immutable <stem>.<sha12>.css naming"
             )));
         };
-        if seen_stems.insert(stem.to_owned(), name.clone()).is_some() {
+        if seen_stems
+            .insert(stem.to_ascii_lowercase(), name.clone())
+            .is_some()
+        {
             return Err(SiteError::SecurityViolation(format!(
                 "duplicate immutable CSS stem '{stem}' under assets/"
             )));
