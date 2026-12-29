@@ -580,9 +580,33 @@ The compiler now lists `.sn` entropy helpers, omits Rust-only digest names, and 
 * **Run 25 exact diagnostic counts (`14B` `default`):** `22` `[IR_UNKNOWN_IDENT]`, `14` `[IR_CALL_ARITY]`, `3` `[SN_INV_01]`, `2` `[IR_UNKNOWN_FN]`, `1` `[SYN_EXPR]`, `1` `[MOD_UNRESOLVED]`, `1` `[MOD_NOT_FOUND]`, `1` `[IR_BAD_TRY]`, `1` `[IR_BAD_METHOD]`.
 * **`14B` `edit-xyz`:** `shulni_with_guide_pull` rose `73.33%` to **`76.67%`**. `E-10` rose `2/3` to `3/3`. Seed `42` no longer calls `sha256_digest`. `shulni_minimal` rose `40.00%` to **`53.33%`**.
 
-## 32. Run 26: `T-23`, `T-24`, and `T-25` Follow-Ups
+## 32. Run 26a: Inline `@allow_secret` Wrapper on `guide:crypto` and `7B` Remeasure
 
-Run 26 measured the `T-23`, `T-24`, and `T-25` follow-ups on base commit `d43a858`.
+Run 26a measured commit `6115dc08` on `llama-server` with `--grammar-sn` and `max_repair_turns = 1`.
+
+* Commit `6115dc08` inlined `@allow_secret extern fn` and `@trusted_extern @no_trap extern fn` on `guide:crypto`.
+* It added a non-secret `pub fn verify` wrapper returning `Bool ! {PqcSign}`.
+* It updated the `SN_INV_01` extern diagnostic hint in `ir.rs` to show `'@allow_secret extern fn <name>(...)'`.
+* **Exact `7B` BPE budgets (`12/12` pass):** `stdlib-index = 1,277 / 2,000`, `crypto-index-slice = 174 / 260`, `guide:base = 351 / 400`, `guide:slice = 372 / 400`, `guide:crypto = 389 / 400`, `guide:reactor = 384 / 400`, `guide:spsc = 261 / 400`, `blood-guide-card = 208 / 400`. All runs had `over_budget_turns = 0`.
+
+| Model / Suite / Arm (`srx-sn`, `--grammar-sn`) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `default` `shulni_with_guide_pull` | `90` | `82.22%` / `82.22%` | **`56.41%` / `75.64%`** | **`51.11%`** `[37.78%, 64.44%]` | **`67.78%`** `[53.33%, 81.11%]` | **`66.67%` / `93.33%`** | `2,703` | `2,320.7 s` |
+| `14B` `edit-xyz` `shulni_with_guide_pull` | `30` | `96.67%` / `96.67%` | `66.67%` / `76.67%` | `66.67%` `[40.00%, 93.33%]` | **`76.67%`** `[50.00%, 100.00%]` | **`100.00%` / `100.00%`** | `2,439` | `937.0 s` |
+| `14B` `edit-xyz` `shulni_minimal` | `30` | `100.00%` / `100.00%` | `40.00%` / **`56.67%`** | `40.00%` `[10.00%, 70.00%]` | **`56.67%`** `[30.00%, 83.33%]` | `50.00%` / **`83.33%`** | `2,439` | `475.5 s` |
+| `7B` `default` `shulni_with_guide_pull` | `90` | `83.33%` / `84.44%` | `38.46%` / **`60.26%`** | `40.00%` `[23.33%, 56.67%]` | **`56.67%`** `[40.00%, 72.22%]` | `60.00%` / `66.67%` | `3,291` | `880.8 s` |
+
+* **`14B` `default` records:** Combined `pass@1` rose `48.89%` to **`51.11%`** (`+2.22 pp`). `pass@repair` rose `66.67%` to **`67.78%`** (`61 / 90`, `+11.11 pp` vs `raw_rust` `56.67%`).
+* `compiler_pass_1` hit **`56.41%`** and `compiler_pass_repair` hit **`75.64%`**. `pqc_opacity` rose `53.33% / 86.67%` to **`66.67% / 93.33%`** (`14 / 15`).
+* **`[SN_INV_01]` dropped `3` to `0` on `14B` `default`.** `T-23` rose `0/3` to `2/3` at Turn 1 (`3/3` repair). `T-24` rose `0/3` to `1/3` at Turn 1 (`3/3` repair).
+* **`14B` `edit-xyz`:** `shulni_with_guide_pull` held **`76.67%`** (`E-10 = 3/3`, `pqc_opacity = 100.00%`). `shulni_minimal` rose `53.33%` to **`56.67%`** (`pqc_opacity = 83.33%`).
+* **Record `7B` `default`:** Combined `pass@repair` rose `55.56%` to **`56.67%`** (`51 / 90`, tying `14B` `raw_rust`). `compiler_pass_repair` rose `55.13%` to **`60.26%`**. `T-23`, `T-24`, and `T-25` all passed `3/3` at Turn 1.
+* **Run 26a exact diagnostic counts (`14B` `default`):** `26` `[IR_UNKNOWN_IDENT]`, `14` `[IR_CALL_ARITY]`, `6` `[IR_BOOL_TO_INT]`, `2` `[MOD_UNRESOLVED]`, `2` `[IR_UNKNOWN_FN]`, `1` `[SYN_EXPR]`, `1` `[MOD_NOT_FOUND]`, `1` `[IR_BAD_TRY]`, `1` `[IR_BAD_METHOD]`, `0` `[SN_INV_01]`.
+* **Run 26a exact diagnostic counts (`7B` `default`):** `12` `[MOD_UNRESOLVED]`, `10` `[IR_UNKNOWN_FN]`, `9` `[CONTRACT_NOT_BOOL]`, `8` `[IR_UNKNOWN_TYPE]`, `7` `[SN_CONTRACT_FALLBACK_TYPE]`, `7` `[IR_CALL_ARITY]`, `5` `[IR_UNKNOWN_IDENT]`, `3` `[SYN_IDENT]`, `3` `[SN_MEM_02]`, `3` `[MOD_NOT_FOUND]`, `3` `[CONTRACT_UNBOUND_IDENT]`, `1` `[IR_BAD_TRY]`, `0` `[SN_MEM_01]`.
+
+## 33. Run 26b: `T-23`, `T-24`, and `T-25` Follow-Ups
+
+Run 26b measured the `T-23`, `T-24`, and `T-25` follow-ups on base commit `d43a858`.
 The run used `llama-server 1.2.0` (`build 13368`) with `--grammar-sn` and `max_repair_turns = 1`.
 The compiler now lists `CryptoError` variants, shows verify and nonce wrappers on `guide:crypto`, and hints Entropy repairs.
 
@@ -601,13 +625,14 @@ The compiler now lists `CryptoError` variants, shows verify and nonce wrappers o
 * `T-24` rose `0/3` to `3/3` at `pass@1`.
 * `T-25` held `3/3` at `pass@1`.
 * `T-22` seed `42` still fails Turn 1 and recovers on repair.
-* **Run 26 exact diagnostic counts (`14B` `default`):** `30` `[IR_UNKNOWN_IDENT]`, `16` `[IR_CALL_ARITY]`, `7` `[MOD_NOT_FOUND]`, `4` `[IR_UNKNOWN_FN]`, `2` `[IR_BAD_METHOD]`, `2` `[SN_MEM_01]`, `2` `[SYN_EXPECTED]`, `1` `[GEN_UNRESOLVED_TYPE]`, `1` `[IR_BOOL_TO_INT]`, `1` `[IR_UNKNOWN_TYPE]`, `1` `[SN_CONTRACT_FALLBACK_TYPE]`, `1` `[SN_MEM_02]`.
+* **Run 26b exact diagnostic counts (`14B` `default`):** `30` `[IR_UNKNOWN_IDENT]`, `16` `[IR_CALL_ARITY]`, `7` `[MOD_NOT_FOUND]`, `4` `[IR_UNKNOWN_FN]`, `2` `[IR_BAD_METHOD]`, `2` `[SN_MEM_01]`, `2` `[SYN_EXPECTED]`, `1` `[GEN_UNRESOLVED_TYPE]`, `1` `[IR_BOOL_TO_INT]`, `1` `[IR_UNKNOWN_TYPE]`, `1` `[SN_CONTRACT_FALLBACK_TYPE]`, `1` `[SN_MEM_02]`.
 * **`14B` `edit-xyz`:** `shulni_with_guide_pull` fell `76.67%` to **`73.33%`**. `E-03` and `E-08` stayed `0/3`. `E-10` fell `3/3` to `1/3` at `pass@1` and held `3/3` at `pass@repair`. `shulni_minimal` rose `53.33%` to **`63.33%`**.
 
-## 33. Remaining Follow-Up Actions
+## 34. Remaining Follow-Up Actions
 
 * Repair `14B` `T-22` seed `42` `pass@1`. Repair now recovers that seed.
 * Repair `14B` `edit-xyz` `E-03` and `E-08`. Both tasks stayed `0/3`.
 * Repair `14B` `edit-xyz` `E-10` `pass@1`. Repair still recovers all three seeds.
-* Remeasure `7B` after `qwen2.5-coder:7b` is present in local Ollama tags.
+* Reduce the top `14B` `default` cluster: `30` `[IR_UNKNOWN_IDENT]` and `16` `[IR_CALL_ARITY]`.
+* Remeasure `7B` on `a58461ad` and reduce `12` `[MOD_UNRESOLVED]` and `9` `[CONTRACT_NOT_BOOL]`.
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
