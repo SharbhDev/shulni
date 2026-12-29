@@ -68,6 +68,7 @@ pub enum VerifyAction {
         solver_samples: Option<usize>,
         no_solver: bool,
     },
+    SelfTest,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,6 +95,9 @@ pub fn print_usage() {
     println!("  soundness [--count <n>] [--solver-samples <n>] [--no-solver]");
     println!(
         "                          Run batched C11+UBSan differential soundness gate (default: 500)"
+    );
+    println!(
+        "  self-test               Run SN-ASSURE-06 verifier liveness self-test (exit 1 on inert detector)"
     );
     println!("  --lane=v1|v2            Select verification lane (default: v1)");
     println!("  --cvc5 <path>           Path to optional out-of-process cvc5 binary");
@@ -429,6 +433,31 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 solver_samples,
                 no_solver,
             }
+        }
+        "self-test" => {
+            if sarif
+                || summary
+                || cache_dir.is_some()
+                || strict_no_trap
+                || lane.is_some()
+                || cvc5.is_some()
+                || rlimit.is_some()
+                || timeout_ms.is_some()
+                || out_dir.is_some()
+                || all
+                || count.is_some()
+                || solver_samples.is_some()
+                || no_solver
+            {
+                return Err("Incompatible flag for 'verify self-test'.".to_owned());
+            }
+            if let Some(extra) = target {
+                return Err(format!(
+                    "Unexpected path argument '{}' for 'verify self-test'.",
+                    extra.display()
+                ));
+            }
+            VerifyAction::SelfTest
         }
         other => return Err(format!("Unknown verify subcommand: '{other}'.")),
     };
@@ -1100,6 +1129,27 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
                 ))
             }
         }
+        VerifyAction::SelfTest => {
+            let manifest = build_sn_verify(repo_root)?;
+            let mut cmd = Command::new("cargo");
+            cmd.args(["run", "--quiet", "--manifest-path"])
+                .arg(&manifest)
+                .args(["--", "self-test"]);
+            if parsed.json {
+                cmd.arg("--json");
+            }
+            let status = cmd
+                .status()
+                .map_err(|e| format!("Failed spawning sn-verify self-test: {e}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "DetectorInert: sn-verify self-test failed with exit {:?}.",
+                    status.code()
+                ))
+            }
+        }
     }
 }
 
@@ -1492,5 +1542,21 @@ mod tests {
         if let Err(msg) = res {
             assert!(msg.contains("ADR-0009"), "unexpected error: {msg}");
         }
+    }
+
+    #[test]
+    fn parse_args_accepts_self_test_and_rejects_incompatible_flags() -> Result<(), String> {
+        let ok = parse_args(&["self-test".to_owned(), "--json".to_owned()])?;
+        assert_eq!(ok.action, VerifyAction::SelfTest);
+        assert!(ok.json);
+
+        let ok_plain = parse_args(&["self-test".to_owned()])?;
+        assert_eq!(ok_plain.action, VerifyAction::SelfTest);
+        assert!(!ok_plain.json);
+
+        assert!(parse_args(&["self-test".to_owned(), "--sarif".to_owned()]).is_err());
+        assert!(parse_args(&["self-test".to_owned(), "--lane=v2".to_owned()]).is_err());
+        assert!(parse_args(&["self-test".to_owned(), "extra.sn".to_owned()]).is_err());
+        Ok(())
     }
 }

@@ -41,7 +41,7 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 | [rfc-rust-to-shulni-migration-review.md](./rfc-rust-to-shulni-migration-review.md) | Resolved | Goldfish annotated review and resolution report (`egm-resolve`) for `rfc-rust-to-shulni-migration.md`. |
 | [rfc-oracle-retirement.md](./rfc-oracle-retirement.md) | Proposed | Formal `egm-draft` design for `ADR-0009`: shrink-in-place leaves (`sn-sys`/`sn-bridge`/`sn-verify`), pruned `stage0_min.c` 3-CC DDC, and retirement contract aligned with `c23-backend.md`. |
 | [rfc-oracle-retirement-review.md](./rfc-oracle-retirement-review.md) | Resolved | Consolidated 5-stage Goldfish review report (`egm-review`) for `rfc-oracle-retirement.md` (`8` Blockers, `7` Majors, `3` Nits). |
-| [assurance.md](./assurance.md) | Draft | Preventive compiler and verifier assurance (`SN-ASSURE-01..06`): ingress guard, taint lattice, strict caps, signed SARIF, Wasm allowlist, and liveness. |
+| [assurance.md](./assurance.md) | Implemented | Preventive compiler and verifier assurance (`SN-ASSURE-01..06`): ingress guard, taint lattice, strict caps, signed SARIF, Wasm allowlist, and liveness. |
 
 ## Related Directories
 

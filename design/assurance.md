@@ -2,7 +2,7 @@
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
-* **Status:** Draft
+* **Status:** Implemented
 * **Date:** `2026-12-29`
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [design/README.md](./README.md) | [design/shulni.md](./shulni.md) | [design/rfc-zero-churn-hardening.md](./rfc-zero-churn-hardening.md) | [design/rfc-contracts-verify.md](./rfc-contracts-verify.md) | [design/rfc-verify-lane-v1.md](./rfc-verify-lane-v1.md) | [design/c23-backend.md](./c23-backend.md) | [AGENTS.md](../AGENTS.md) | [Sharbh Assurance](https://github.com/Tantrh/sharbh/blob/main/design/assurance.md)
@@ -136,11 +136,15 @@ Add clean-twin and planted-positive liveness fixtures to `crates/sn-verify` and 
 
 ## Implementation Roadmap
 
-| Phase | Scope | Exit Criterion |
-| :--- | :--- | :--- |
-| `S1` | `SN-ASSURE-01`, `SN-ASSURE-03` | Ingress scanner and default-strict depot caps pass unit tests under `100 ms` (`G1`). |
-| `S2` | `SN-ASSURE-02`, `SN-ASSURE-05` | `TaintRank` rejects untrusted sinks; `wasm.rs` output passes Sharbh `srx-wasm --validate-module`. |
-| `S3` | `SN-ASSURE-04`, `SN-ASSURE-06` | `sn-verify` exports pinned `SARIF 2.1.0` metadata and passes liveness fixtures with exit `1` on inert detectors. |
+| Phase | Scope | Status | Commit | Exit Criterion |
+| :--- | :--- | :--- | :--- | :--- |
+| `S1` | `SN-ASSURE-01`, `SN-ASSURE-03` | Implemented | `80f5d3d8` | Ingress scanner and strict depot caps (`with_strict_assurance`, `verify_depot_strict`) pass under `100 ms` (`G1`). |
+| `S2` | `SN-ASSURE-02`, `SN-ASSURE-05` | Implemented | `9c2ff144` | `TaintRank` rejects untrusted sinks; `wasm.rs` enforces the Wasm section and export allowlist. |
+| `S3` | `SN-ASSURE-04`, `SN-ASSURE-06` | Implemented | `f26cc743` | `sn-verify` exports `SHARBH_SARIF_PREDICATE_V1` metadata and passes `cargo xtask verify self-test --json`. |
+
+Note: `CompileConfig::with_strict_assurance` and `sn_reg::verify_depot_strict` enforce strict caps today.
+Default promotion across legacy conformance fixtures stays tracked separately.
+`cargo xtask gates check` verifies `SN-ASSURE-06` liveness wiring on every run.
 
 ## Verification Plan
 

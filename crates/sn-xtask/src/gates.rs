@@ -172,10 +172,48 @@ pub fn check(repo_root: &Path) -> Result<(), String> {
     }
 
     check_zero_entitlement_boundary(repo_root)?;
+    check_assurance_liveness_wiring(repo_root)?;
 
     println!(
-        "OK: gates check passed ({primary} primary + {pqc} PQC gates, {tc_count} toolchains, {task_count} G2 tasks, zero-entitlement boundary)."
+        "OK: gates check passed ({primary} primary + {pqc} PQC gates, {tc_count} toolchains, {task_count} G2 tasks, zero-entitlement boundary, SN-ASSURE-06 liveness wiring)."
     );
+    Ok(())
+}
+
+/// Verifies `SN-ASSURE-06` verifier liveness fixtures and `SN-ASSURE-04` SARIF symbols remain wired.
+pub fn check_assurance_liveness_wiring(repo_root: &Path) -> Result<(), String> {
+    const REQUIREMENTS: &[(&str, &[&str])] = &[
+        (
+            "crates/sn-verify/src/liveness.rs",
+            &["EXIT_DETECTOR_INERT", "DetectorInert", "run_liveness_suite"],
+        ),
+        (
+            "crates/sn-verify/src/main.rs",
+            &["\"self-test\"", "run_liveness_suite"],
+        ),
+        (
+            "crates/sn-verify/src/report.rs",
+            &["SHARBH_SARIF_PREDICATE_V1", "to_attested_sarif"],
+        ),
+    ];
+
+    for (rel, needles) in REQUIREMENTS {
+        let path = repo_root.join(rel);
+        if !is_real_file(&path) {
+            return Err(format!(
+                "DetectorInert: SN-ASSURE-06 required file missing at {rel}."
+            ));
+        }
+        let text = read_regular_utf8_capped(&path, MAX_GATE_FILE_BYTES)
+            .map_err(|e| format!("DetectorInert: SN-ASSURE-06 failed reading {rel}: {e}"))?;
+        for needle in *needles {
+            if !text.contains(needle) {
+                return Err(format!(
+                    "DetectorInert: SN-ASSURE-06 {rel} missing required symbol {needle}."
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1416,5 +1454,31 @@ mod zero_entitlement_tests {
         };
         assert!(!err.contains('\x1b'), "ESC leaked in {err:?}");
         assert!(!err.contains('\u{202E}'), "RLO leaked in {err:?}");
+    }
+
+    #[test]
+    fn assurance_liveness_wiring_passes_repo_and_flags_missing_fixture()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(std::path::Path::parent)
+            .ok_or("missing repo root")?;
+        assert!(super::check_assurance_liveness_wiring(repo_root).is_ok());
+
+        let dir = std::env::temp_dir().join(format!(
+            "sn-assure-06-wire-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let err = match super::check_assurance_liveness_wiring(&dir) {
+            Ok(()) => return Err("expected DetectorInert error".into()),
+            Err(e) => e,
+        };
+        assert!(err.starts_with("DetectorInert: SN-ASSURE-06"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }
