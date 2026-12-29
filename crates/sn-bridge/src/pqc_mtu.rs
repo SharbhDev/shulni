@@ -174,6 +174,40 @@ fn is_all_zero(bytes: &[u8]) -> bool {
     core::hint::black_box(acc) == 0
 }
 
+fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while let Some(&c) = chars.peek() {
+        if ('0'..='?').contains(&c) {
+            let _ = chars.next();
+        } else {
+            break;
+        }
+    }
+    while let Some(&c) = chars.peek() {
+        if ('!'..='/').contains(&c) {
+            let _ = chars.next();
+        } else {
+            break;
+        }
+    }
+    if let Some(&c) = chars.peek()
+        && ('@'..='~').contains(&c)
+    {
+        let _ = chars.next();
+    }
+}
+
+fn skip_st_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, allow_bel: bool) {
+    while let Some(c) = chars.next() {
+        if (allow_bel && c == '\x07') || c == '\u{009C}' {
+            break;
+        }
+        if c == '\x1b' && chars.peek().copied() == Some('\\') {
+            let _ = chars.next();
+            break;
+        }
+    }
+}
+
 fn normalize_for_canary_scan(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
@@ -182,65 +216,47 @@ fn normalize_for_canary_scan(input: &str) -> String {
             match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
+                    skip_csi_sequence(&mut chars);
                 }
                 Some(']') => {
                     let _ = chars.next();
-                    let mut prev_esc = false;
-                    for c in chars.by_ref() {
-                        if c == '\x07' || c == '\u{009c}' || (prev_esc && c == '\\') {
-                            break;
-                        }
-                        prev_esc = c == '\x1b';
-                    }
+                    skip_st_sequence(&mut chars, true);
                 }
                 Some('P' | 'X' | '^' | '_') => {
                     let _ = chars.next();
-                    let mut prev_esc = false;
-                    for c in chars.by_ref() {
-                        if c == '\u{009c}' || (prev_esc && c == '\\') {
+                    skip_st_sequence(&mut chars, false);
+                }
+                Some('(' | ')' | '*' | '+' | '#' | '%') => {
+                    while let Some(&c) = chars.peek() {
+                        if ('!'..='/').contains(&c) {
+                            let _ = chars.next();
+                        } else {
                             break;
                         }
-                        prev_esc = c == '\x1b';
+                    }
+                    if let Some(&c) = chars.peek()
+                        && ('0'..='~').contains(&c)
+                    {
+                        let _ = chars.next();
                     }
                 }
-                Some(_) => {
+                Some('0'..='~') => {
                     let _ = chars.next();
                 }
-                None => {}
+                _ => {}
             }
             continue;
         }
-        if ch == '\u{009b}' {
-            for c in chars.by_ref() {
-                if ('@'..='~').contains(&c) {
-                    break;
-                }
-            }
+        if ch == '\u{009B}' {
+            skip_csi_sequence(&mut chars);
             continue;
         }
-        if ch == '\u{009d}' {
-            let mut prev_esc = false;
-            for c in chars.by_ref() {
-                if c == '\x07' || c == '\u{009c}' || (prev_esc && c == '\\') {
-                    break;
-                }
-                prev_esc = c == '\x1b';
-            }
+        if ch == '\u{009D}' {
+            skip_st_sequence(&mut chars, true);
             continue;
         }
-        if matches!(ch, '\u{0090}' | '\u{0098}' | '\u{009e}' | '\u{009f}') {
-            let mut prev_esc = false;
-            for c in chars.by_ref() {
-                if c == '\u{009c}' || (prev_esc && c == '\\') {
-                    break;
-                }
-                prev_esc = c == '\x1b';
-            }
+        if matches!(ch, '\u{0090}' | '\u{0098}' | '\u{009E}' | '\u{009F}') {
+            skip_st_sequence(&mut chars, false);
             continue;
         }
         if is_invisible_or_format(ch) || (ch.is_control() && !matches!(ch, '\n' | '\t')) {
@@ -1196,5 +1212,27 @@ mod pqc_mtu_hardening_tests {
             );
         }
         assert_eq!(scrubbed.matches(TELEMETRY_REDACTED_TAG).count(), 2);
+    }
+
+    #[test]
+    fn malformed_csi_nf_bare_esc_and_cf_cannot_bypass_canary_or_scrub() {
+        for (raw, leak) in [
+            ("\x1b[31\nsk_live_csi_nl", "sk_live_csi_nl"),
+            ("\u{009B}31 sk_live_c1_sp", "sk_live_c1_sp"),
+            ("SRX-PQC-\x1b(BSK1:nf_secret", "nf_secret"),
+            ("\x1b\nsk_live_bare_esc", "sk_live_bare_esc"),
+            ("\x1b\x1b[31mghp_double_esc", "ghp_double_esc"),
+            ("sk_\u{180B}live_mvs_secret", "mvs_secret"),
+            ("ghp_\u{1BCA0}shorthand_secret", "shorthand_secret"),
+            ("AK\u{1D173}IAIOSFODNN7EXAMPLE", "IOSFODNN7EXAMPLE"),
+        ] {
+            assert!(contains_secret_canary(raw), "missed canary: {raw:?}");
+            let scrubbed = scrub_telemetry_record(raw);
+            assert!(
+                !contains_secret_canary(&scrubbed) && !scrubbed.contains(leak),
+                "canary leaked in {scrubbed:?} from {raw:?}"
+            );
+            assert!(scrubbed.contains(TELEMETRY_REDACTED_TAG));
+        }
     }
 }

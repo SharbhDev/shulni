@@ -429,7 +429,11 @@ fn emit_c11_header(spec: &BridgeSeamSpec) -> String {
     let needs_slice_t = spec
         .structs
         .iter()
-        .any(|s| s.fields.iter().any(|f| f.ty == schema::PodTy::ArenaSlice));
+        .any(|s| s.fields.iter().any(|f| f.ty == schema::PodTy::ArenaSlice))
+        || spec.ops.iter().any(|op| {
+            op.ret_c.contains("srx_slice_t")
+                || op.params.iter().any(|p| p.c_ty.contains("srx_slice_t"))
+        });
     if needs_slice_t {
         let _ = writeln!(out, "#ifndef SRX_SLICE_T_DEFINED");
         let _ = writeln!(out, "#define SRX_SLICE_T_DEFINED");
@@ -800,6 +804,41 @@ mod tests {
         assert!(write_emitted_seam(&seam, &link.join("existing_sub").join("deep")).is_err());
         assert!(!existing_sub.join("deep").exists());
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn emit_c11_header_defines_srx_slice_t_when_used_only_in_op_signature()
+    -> Result<(), Vec<String>> {
+        let spec = schema::BridgeSeamSpec {
+            kind: schema::BridgeCrate::Ropey,
+            seam_name: "slice_op_only",
+            handle_type: "SliceHandle",
+            prohibited_note: "none",
+            structs: vec![schema::PodStructSpec {
+                name: "SliceMeta",
+                fields: vec![schema::PodField {
+                    name: "flags",
+                    ty: schema::PodTy::U32,
+                }],
+            }],
+            ops: vec![schema::BridgeOpSpec {
+                name: "slice_submit_span",
+                params: vec![schema::BridgeParam {
+                    name: "span",
+                    sn_ty: "Bytes",
+                    c_ty: "srx_slice_t",
+                    rust_ty: "sn_base::ArenaSlice",
+                }],
+                ret_sn: "U32",
+                ret_c: "uint32_t",
+                ret_rust: "u32",
+                effects: vec!["Alloc"],
+                is_batched: true,
+            }],
+        };
+        let emitted = emit_seam(&spec)?;
+        assert!(emitted.c11_header.contains("typedef struct srx_slice {"));
         Ok(())
     }
 }

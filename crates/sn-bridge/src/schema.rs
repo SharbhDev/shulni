@@ -346,10 +346,15 @@ pub const fn is_invisible_or_format(c: char) -> bool {
         c,
         '\u{00AD}'
             | '\u{034F}'
+            | '\u{0600}'..='\u{0605}'
             | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
             | '\u{115F}'..='\u{1160}'
             | '\u{17B4}'..='\u{17B5}'
-            | '\u{180E}'
+            | '\u{180B}'..='\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{2029}'
             | '\u{202A}'..='\u{202E}'
@@ -359,6 +364,8 @@ pub const fn is_invisible_or_format(c: char) -> bool {
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
             | '\u{E0000}'..='\u{E007F}'
             | '\u{E0100}'..='\u{E01EF}'
     )
@@ -742,6 +749,11 @@ pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
             } else if is_reserved_codegen_ident(p.name) {
                 errs.push(format!(
                     "Parameter '{}.{}' in seam '{}' uses a reserved C11/C23/C++23/Rust keyword.",
+                    op.name, p.name, spec.seam_name
+                ));
+            } else if matches!(p.name, "caller_abi" | "host") {
+                errs.push(format!(
+                    "Parameter '{}.{}' in seam '{}' collides with generated host wrapper parameter.",
                     op.name, p.name, spec.seam_name
                 ));
             }
@@ -1632,5 +1644,72 @@ mod tests {
                 "missing C23/C++23 keyword error for {needle}: {errs:?}"
             );
         }
+    }
+
+    #[test]
+    fn validate_seam_spec_rejects_cf_format_chars_and_host_param_collisions() {
+        for ch in [
+            '\u{0600}',
+            '\u{06DD}',
+            '\u{070F}',
+            '\u{0890}',
+            '\u{08E2}',
+            '\u{180B}',
+            '\u{1BCA0}',
+            '\u{1D173}',
+        ] {
+            assert!(
+                is_invisible_or_format(ch),
+                "expected Cf parity for U+{:04X}",
+                ch as u32
+            );
+        }
+        assert!(contains_secret_generic("Sec\u{1BCA0}ret<U32>"));
+        assert!(has_control_or_invisible("Handle\u{180B}Id"));
+
+        let bad = BridgeSeamSpec {
+            kind: BridgeCrate::Ropey,
+            seam_name: "param_collision_demo",
+            handle_type: "DemoHandle",
+            prohibited_note: "none",
+            structs: vec![PodStructSpec {
+                name: "DemoPod",
+                fields: vec![PodField {
+                    name: "val",
+                    ty: PodTy::U32,
+                }],
+            }],
+            ops: vec![BridgeOpSpec {
+                name: "demo_dispatch",
+                params: vec![
+                    BridgeParam {
+                        name: "caller_abi",
+                        sn_ty: "U32",
+                        c_ty: "uint32_t",
+                        rust_ty: "u32",
+                    },
+                    BridgeParam {
+                        name: "host",
+                        sn_ty: "U32",
+                        c_ty: "uint32_t",
+                        rust_ty: "u32",
+                    },
+                ],
+                ret_sn: "U32",
+                ret_c: "uint32_t",
+                ret_rust: "u32",
+                effects: vec![],
+                is_batched: true,
+            }],
+        };
+        let errs = validate_seam_spec(&bad).err().unwrap_or_default();
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("caller_abi") && e.contains("collides"))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("host") && e.contains("collides"))
+        );
     }
 }
