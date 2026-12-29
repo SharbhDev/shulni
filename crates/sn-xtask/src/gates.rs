@@ -1,5 +1,6 @@
 //! Validates `.srx/gates.yaml`, `.srx/c11-toolchains.yaml`, and `bench/llm/tasks.yaml`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::path::Path;
@@ -8,7 +9,7 @@ const EXPECTED_PRIMARY_GATES: usize = 18;
 const EXPECTED_PQC_SUBGATES: usize = 7;
 const EXPECTED_TOOLCHAINS: usize = 6;
 const EXPECTED_G2_TASKS: usize = 30;
-const VALID_STATUSES: &[&str] = &["planned", "scaffold", "harness_ready", "pass", "blocked"];
+const VALID_STATUSES: &[&str] = &["planned", "scaffold", "harness_ready", "passed", "blocked"];
 const MAX_GATE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_GATE_SCAN_ENTRIES: usize = 16_384;
 
@@ -118,29 +119,28 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, Strin
     String::from_utf8(buf).map_err(|e| format!("invalid UTF-8: {e}"))
 }
 
+fn read_gate_ledger(repo_root: &Path) -> Result<String, String> {
+    read_regular_utf8_capped(&repo_root.join(".srx/gates.yaml"), MAX_GATE_FILE_BYTES)
+        .map_err(|e| format!("Failed reading .srx/gates.yaml: {e}"))
+}
+
+pub fn passed_gate_ids(repo_root: &Path) -> Result<BTreeSet<String>, String> {
+    let raw = read_gate_ledger(repo_root)?;
+    Ok(parse_gate_rows(&raw)?
+        .into_iter()
+        .filter(|row| row.field("status") == "passed")
+        .map(|row| row.id.to_owned())
+        .collect())
+}
+
 pub fn check(repo_root: &Path) -> Result<(), String> {
-    let gates_raw =
-        read_regular_utf8_capped(&repo_root.join(".srx/gates.yaml"), MAX_GATE_FILE_BYTES)
-            .map_err(|e| format!("Failed reading .srx/gates.yaml: {e}"))?;
-    let (primary, pqc, bad_statuses, missing_evidence) = inspect_gates(&gates_raw, repo_root);
+    let gates_raw = read_gate_ledger(repo_root)?;
+    let (primary, pqc) = inspect_gates(&gates_raw, repo_root)?;
     if primary != EXPECTED_PRIMARY_GATES || pqc != EXPECTED_PQC_SUBGATES {
         return Err(format!(
             ".srx/gates.yaml expected {EXPECTED_PRIMARY_GATES} primary + {EXPECTED_PQC_SUBGATES} PQC sub-gates, got {primary} + {pqc}."
         ));
     }
-    if !bad_statuses.is_empty() {
-        return Err(format!(
-            ".srx/gates.yaml has invalid status value(s): {}",
-            bad_statuses.join(", ")
-        ));
-    }
-    if !missing_evidence.is_empty() {
-        return Err(format!(
-            ".srx/gates.yaml references missing local evidence path(s): {}",
-            missing_evidence.join(", ")
-        ));
-    }
-
     let tc_raw = read_regular_utf8_capped(
         &repo_root.join(".srx/c11-toolchains.yaml"),
         MAX_GATE_FILE_BYTES,
@@ -348,45 +348,147 @@ fn walk_zero_entitlement_rs(
     }
 }
 
-fn inspect_gates(raw: &str, repo_root: &Path) -> (usize, usize, Vec<String>, Vec<String>) {
-    let mut section = "";
-    let mut primary = 0usize;
-    let mut pqc = 0usize;
-    let mut bad_statuses = Vec::new();
-    let mut missing_evidence = Vec::new();
+struct GateRow<'a> {
+    id: &'a str,
+    pqc: bool,
+    fields: BTreeMap<&'a str, &'a str>,
+}
+
+impl<'a> GateRow<'a> {
+    fn field(&self, key: &str) -> &'a str {
+        self.fields.get(key).copied().unwrap_or_default()
+    }
+}
+
+fn gate_scalar(raw: &str) -> &str {
+    let value = raw.trim();
+    if value.starts_with('#') {
+        return "";
+    }
+    value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+        .unwrap_or(value)
+        .trim()
+}
+
+fn parse_gate_rows(raw: &str) -> Result<Vec<GateRow<'_>>, String> {
+    let mut pqc = None;
+    let mut rows: Vec<GateRow<'_>> = Vec::new();
+    let mut ids = BTreeSet::new();
 
     for line in raw.lines() {
         let trimmed = line.trim();
-        if trimmed == "gates:" {
-            section = "primary";
+        if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if trimmed == "pqc_subgates:" {
-            section = "pqc";
+        if line == trimmed {
+            pqc = match trimmed {
+                "gates:" => Some(false),
+                "pqc_subgates:" => Some(true),
+                _ => None,
+            };
             continue;
         }
-        if trimmed.starts_with("- id:") {
-            if section == "primary" {
-                primary += 1;
-            } else if section == "pqc" {
-                pqc += 1;
+        if let Some(id) = line.strip_prefix("  - id:") {
+            let id = gate_scalar(id);
+            let pqc = pqc.ok_or("Gate row outside a ledger section.")?;
+            if id.is_empty() || !ids.insert(id) {
+                return Err(format!(
+                    ".srx/gates.yaml has an empty or duplicate gate ID: {id:?}."
+                ));
             }
-        } else if let Some(val) = trimmed.strip_prefix("status:") {
-            let st = val.trim().trim_matches('"').trim_matches('\'');
-            if !VALID_STATUSES.contains(&st) {
-                bad_statuses.push(st.to_owned());
-            }
-        } else if let Some(val) = trimmed.strip_prefix("evidence:") {
-            let ev = val.trim().trim_matches('"').trim_matches('\'');
-            if !ev.starts_with("http://") && !ev.starts_with("https://") {
-                let rel = ev.split(" (").next().unwrap_or(ev).trim();
-                if !rel.is_empty() && !is_safe_repo_evidence_path(repo_root, rel) {
-                    missing_evidence.push(rel.to_owned());
-                }
-            }
+            rows.push(GateRow {
+                id,
+                pqc,
+                fields: BTreeMap::new(),
+            });
+            continue;
+        }
+        let row = rows.last_mut().filter(|row| Some(row.pqc) == pqc);
+        let field = line
+            .strip_prefix("    ")
+            .filter(|s| !s.starts_with(char::is_whitespace))
+            .and_then(|s| s.split_once(':'));
+        let (Some(row), Some((key, value))) = (row, field) else {
+            return Err(".srx/gates.yaml must use flat gate records.".to_owned());
+        };
+        if row.fields.insert(key.trim(), gate_scalar(value)).is_some() {
+            return Err(format!(
+                "{}: duplicate gate field '{}'.",
+                row.id,
+                key.trim()
+            ));
         }
     }
-    (primary, pqc, bad_statuses, missing_evidence)
+    Ok(rows)
+}
+
+fn inspect_gates(raw: &str, repo_root: &Path) -> Result<(usize, usize), String> {
+    let rows = parse_gate_rows(raw)?;
+    for row in &rows {
+        let status = row.field("status");
+        if !VALID_STATUSES.contains(&status) {
+            return Err(format!("{}: invalid gate status {status:?}.", row.id));
+        }
+        let evidence = row.field("evidence");
+        if !evidence.is_empty()
+            && !evidence.starts_with("https://")
+            && !evidence.starts_with("http://")
+        {
+            let rel = evidence.split(" (").next().unwrap_or(evidence).trim();
+            if !is_safe_repo_evidence_path(repo_root, rel) {
+                return Err(format!("{}: missing local evidence path {rel:?}.", row.id));
+            }
+        }
+        if status == "passed" {
+            check_passed_receipt(row, repo_root)?;
+        }
+    }
+    let pqc = rows.iter().filter(|row| row.pqc).count();
+    Ok((rows.len() - pqc, pqc))
+}
+
+fn check_passed_receipt(row: &GateRow<'_>, repo_root: &Path) -> Result<(), String> {
+    for key in ["receipt", "commit", "date", "measured"] {
+        let value = row.field(key);
+        if value.is_empty() || value.chars().any(crate::is_control_or_invisible) {
+            return Err(format!(
+                "{}: passed gate requires a nonempty {key} field.",
+                row.id
+            ));
+        }
+    }
+    let receipt = row.field("receipt");
+    if !is_safe_repo_evidence_path(repo_root, receipt) || !is_real_file(&repo_root.join(receipt)) {
+        return Err(format!(
+            "{}: missing local receipt file {receipt:?}.",
+            row.id
+        ));
+    }
+    let output = std::process::Command::new("git")
+        .args([
+            "--literal-pathspecs",
+            "ls-tree",
+            "--full-tree",
+            "HEAD",
+            "--",
+            receipt,
+        ])
+        .current_dir(repo_root)
+        .output()
+        .map_err(|err| format!("{}: failed to check receipt in Git: {err}.", row.id))?;
+    if !output.status.success()
+        || !(output.stdout.starts_with(b"100644 blob ")
+            || output.stdout.starts_with(b"100755 blob "))
+    {
+        return Err(format!(
+            "{}: receipt {receipt:?} must be committed in HEAD.",
+            row.id
+        ));
+    }
+    Ok(())
 }
 
 const MAX_BOOTSTRAP_RECEIPT_BYTES: u64 = 65_536;
@@ -974,6 +1076,79 @@ mod zero_entitlement_tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
+    fn passed_gate_requires_a_committed_receipt_and_all_metadata() -> Result<(), String> {
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let raw = "\
+gates:
+  - id: G0
+    status: passed
+    receipt: bench/blood/RESULTS.md
+    commit: 314bb16
+    date: 2026-12-25
+    measured: +0.00% vs C11 switch (limit 10%)
+  - id: G1
+    status: harness_ready
+";
+        assert!(super::inspect_gates(raw, &repo).is_ok());
+        for (original, invalid) in [
+            ("bench/blood/RESULTS.md", "bench/blood/missing.md"),
+            ("bench/blood/RESULTS.md", "bench/blood"),
+            ("bench/blood/RESULTS.md", "../bench/blood/RESULTS.md"),
+            ("commit: 314bb16", "commit: \"\""),
+            ("date: 2026-12-25", "# date: 2026-12-25"),
+            ("measured: +0.00% vs C11 switch (limit 10%)", "measured: ''"),
+            (
+                "status: passed",
+                "status: passed\n    status: harness_ready",
+            ),
+        ] {
+            assert!(
+                super::inspect_gates(&raw.replace(original, invalid), &repo).is_err(),
+                "{invalid}"
+            );
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "sn-uncommitted-receipt-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_nanos(),
+        ));
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .map(|out| out.status.success())
+                .map_err(|e| e.to_string())
+        };
+        fs::create_dir(&dir).map_err(|e| e.to_string())?;
+        assert!(git(&["init", "-q"])?);
+        assert!(git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "Fixture",
+        ])?);
+        fs::write(dir.join("untracked.md"), "measurement").map_err(|e| e.to_string())?;
+        let untracked = raw.replace("bench/blood/RESULTS.md", "untracked.md");
+        assert!(super::inspect_gates(&untracked, &dir).is_err());
+        assert!(git(&["add", "--", "untracked.md"])?);
+        assert!(super::inspect_gates(&untracked, &dir).is_err());
+        fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[test]
     fn enforces_zero_entitlement_boundary() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!(
             "sn-ze-test-{}-{}",
@@ -1181,27 +1356,24 @@ mod zero_entitlement_tests {
         fs::create_dir_all(dir.join("ok_dir"))?;
         fs::write(dir.join("ok_dir/file.txt"), "ok\n")?;
 
-        let raw_abs = "gates:\n  - id: G0\n    status: \"pass\"\n    evidence: \"/etc/passwd\"\n";
-        let (_, _, _, miss_abs) = inspect_gates(raw_abs, &dir);
-        assert_eq!(miss_abs, vec!["/etc/passwd"]);
+        let raw_abs =
+            "gates:\n  - id: G0\n    status: harness_ready\n    evidence: \"/etc/passwd\"\n";
+        assert!(inspect_gates(raw_abs, &dir).is_err());
 
-        let raw_trav = "gates:\n  - id: G0\n    status: \"pass\"\n    evidence: \"ok_dir/../ok_dir/file.txt\"\n";
-        let (_, _, _, miss_trav) = inspect_gates(raw_trav, &dir);
-        assert_eq!(miss_trav, vec!["ok_dir/../ok_dir/file.txt"]);
+        let raw_trav = "gates:\n  - id: G0\n    status: harness_ready\n    evidence: \"ok_dir/../ok_dir/file.txt\"\n";
+        assert!(inspect_gates(raw_trav, &dir).is_err());
 
         let raw_ok =
-            "gates:\n  - id: G0\n    status: \"pass\"\n    evidence: \"ok_dir/file.txt\"\n";
-        let (_, _, _, miss_ok) = inspect_gates(raw_ok, &dir);
-        assert!(miss_ok.is_empty());
+            "gates:\n  - id: G0\n    status: harness_ready\n    evidence: \"ok_dir/file.txt\"\n";
+        assert_eq!(inspect_gates(raw_ok, &dir)?, (1, 0));
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
             symlink(dir.join("ok_dir/file.txt"), dir.join("ev_link.txt"))?;
             let raw_sym =
-                "gates:\n  - id: G0\n    status: \"pass\"\n    evidence: \"ev_link.txt\"\n";
-            let (_, _, _, miss_sym) = inspect_gates(raw_sym, &dir);
-            assert_eq!(miss_sym, vec!["ev_link.txt"]);
+                "gates:\n  - id: G0\n    status: harness_ready\n    evidence: \"ev_link.txt\"\n";
+            assert!(inspect_gates(raw_sym, &dir).is_err());
         }
 
         let _ = fs::remove_dir_all(&dir);

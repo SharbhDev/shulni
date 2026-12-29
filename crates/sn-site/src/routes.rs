@@ -2496,8 +2496,21 @@ fn render_gates_page(data: &SiteData, resolver: &UrlResolver) -> String {
     s
 }
 
+#[cfg(test)]
+#[test]
+fn gate_row_renders_passed_status() -> Result<(), crate::SiteError> {
+    let ledger = crate::ingest::parse_gates_yaml(
+        "gates:\n  - id: G0\n    status: passed\n    evidence: bench/results.md\n",
+    )?;
+    let row = render_gate_row(&ledger.primary[0]);
+    assert!(row.contains(">Passed</span>"));
+    assert!(row.contains("bench/results.md"));
+    Ok(())
+}
+
 fn render_gate_row(g: &crate::ingest::GateEntry) -> String {
     let (pill_cls, label) = match g.status.as_str() {
+        "passed" => ("status-pill--ok", "Passed"),
         "harness_ready" => ("status-pill--ok", "Harness Ready"),
         "scaffold" => ("status-pill--warn", "Scaffold"),
         _ => ("status-pill--info", "Planned"),

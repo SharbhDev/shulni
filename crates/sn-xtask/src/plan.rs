@@ -223,12 +223,39 @@ pub fn check(repo_root: &Path) -> Result<(), String> {
     if current != expected {
         return Err("plan/README.md is out of sync. Run `cargo xtask plan sync`.".to_owned());
     }
+    if model
+        .tasks
+        .iter()
+        .any(|task| task.status == "done" && !task.satisfies_gates.is_empty())
+    {
+        let passed = crate::gates::passed_gate_ids(repo_root)?;
+        for (task, gate) in nonpassing_gate_claims(&model, &passed) {
+            eprintln!("WARN: Done task {task} contributes to gate {gate}, which has not passed.");
+        }
+    }
     println!(
         "OK: plan check passed ({} epics, {} tasks, zero cycles).",
         model.epics.len(),
         model.tasks.len()
     );
     Ok(())
+}
+
+fn nonpassing_gate_claims<'a>(
+    model: &'a PlanModel,
+    passed: &BTreeSet<String>,
+) -> Vec<(&'a str, &'a str)> {
+    model
+        .tasks
+        .iter()
+        .filter(|task| task.status == "done")
+        .flat_map(|task| {
+            task.satisfies_gates
+                .iter()
+                .filter(|gate| !passed.contains(gate.as_str()))
+                .map(|gate| (task.key.as_str(), gate.as_str()))
+        })
+        .collect()
 }
 
 fn replace_block(text: &str, id: &str, body: &str) -> Result<String, String> {
@@ -562,6 +589,30 @@ status = \"in_progress\"
 priority = \"P0\"
 ```
 ";
+
+    #[test]
+    fn reports_only_nonpassing_gate_claims_from_done_tasks() -> Result<(), String> {
+        let task = |key, status| {
+            parse_item(
+                "./tasks/task.md",
+                &format!(
+                    "{META_MARKER}\n```toml\nkind = \"task\"\nkey = \"{key}\"\n\
+                     title = \"Task\"\nstatus = \"{status}\"\npriority = \"P0\"\n\
+                     epic = \"EP-1\"\n[ext]\nsatisfies_gates = [\"G0\", \"G1\"]\n```"
+                ),
+                "task",
+            )
+        };
+        let model = PlanModel {
+            epics: vec![parse_item("./epics/ep1.md", SAMPLE_EPIC, "epic")?],
+            tasks: vec![task("T-1", "done")?, task("T-2", "in_progress")?],
+        };
+        assert_eq!(
+            nonpassing_gate_claims(&model, &BTreeSet::from(["G0".to_owned()])),
+            vec![("T-1", "G1")],
+        );
+        Ok(())
+    }
 
     #[test]
     fn sync_and_check_roundtrip_and_oversize_rejection() {
