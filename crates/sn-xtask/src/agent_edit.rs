@@ -156,19 +156,10 @@ fn is_real_regular_file(path: &Path) -> bool {
 }
 
 fn sanitize_token(raw: &str, max_bytes: usize) -> String {
-    let mut end = raw.len().min(max_bytes);
-    while end > 0 && !raw.is_char_boundary(end) {
-        end -= 1;
-    }
-    raw[..end]
+    let scrubbed = crate::scrub_terminal_text(raw, max_bytes, false);
+    scrubbed
         .chars()
-        .map(|c| {
-            if crate::is_control_or_invisible(c) {
-                '?'
-            } else {
-                c
-            }
-        })
+        .map(|c| if matches!(c, '\n' | '\t') { ' ' } else { c })
         .collect()
 }
 
@@ -440,8 +431,45 @@ mod tests {
             .err()
             .unwrap_or_default();
         assert!(!err.contains('\x1b'), "raw ESC leaked: {err}");
+        assert!(!err.contains("[31m"), "ANSI params leaked: {err}");
         assert!(!err.contains('\u{202E}'), "raw BiDi leaked: {err}");
-        assert!(err.contains('?'), "expected sanitized placeholder: {err}");
+        assert!(err.contains("badcmd"), "expected stripped token: {err}");
+    }
+
+    #[test]
+    fn sanitize_token_strips_ansi_c1_vs_and_redacts_split_secrets() {
+        let dirty = concat!(
+            "\x1b[31mpre\u{009B}2J\x1b]0;title\x07\u{202E}\u{FE0F} ",
+            "SRX-PQC-\rSK1:ae_canary ",
+            "Bea\x1b[32mrer ae_jwt ",
+            "ghp_ae_tok\nline2\ttabbed",
+        );
+        let clean = sanitize_token(dirty, 256);
+        for forbidden in [
+            "\x1b",
+            "[31m",
+            "\u{009B}",
+            "title",
+            "\u{202E}",
+            "\u{FE0F}",
+            "\r",
+            "\n",
+            "\t",
+            "ae_canary",
+            "ae_jwt",
+            "ae_tok",
+        ] {
+            assert!(
+                !clean.contains(forbidden),
+                "unexpected {forbidden:?} in {clean:?}"
+            );
+        }
+        assert!(clean.contains("[REDACTED:K-INV-12]"), "{clean:?}");
+        assert!(clean.contains("line2 tabbed"), "{clean:?}");
+
+        let multibyte = "é".repeat(20);
+        let trunc = sanitize_token(&multibyte, 9);
+        assert_eq!(trunc, "é".repeat(4));
     }
 
     #[test]

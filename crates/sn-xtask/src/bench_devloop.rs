@@ -32,30 +32,6 @@ const DEFAULT_DEVLOOP_SEED: u64 = 42;
 const FTLC_SPEEDUP_KILL_FLOOR: f64 = 2.0;
 const MAX_STDERR_CHARS: usize = 400;
 const MAX_DEVLOOP_ARG_BYTES: usize = 4_096;
-const TELEMETRY_REDACTED_TAG: &str = "[REDACTED:K-INV-12]";
-const SECRET_CANARY_PREFIXES: &[&str] = &[
-    "SRX-PQC-SK1:",
-    "SRX-PQC-WRAP1:",
-    "SRX-SECRET:",
-    "AKIA",
-    "ASIA",
-    "ghp_",
-    "gho_",
-    "ghs_",
-    "ghu_",
-    "ghr_",
-    "github_pat_",
-    "sk-ant-",
-    "sk-proj-",
-    "sk_live_",
-    "rk_live_",
-    "xoxb-",
-    "xoxp-",
-    "xoxa-",
-    "xoxs-",
-    "Bearer ",
-    "-----BEGIN ",
-];
 
 const SN_BASE_PKG_DRIVER_C: &str = r#"
 #include <inttypes.h>
@@ -254,132 +230,14 @@ struct LaneOutcome {
     detail: Option<String>,
 }
 
-fn starts_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
-    haystack
-        .get(..needle.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle))
-}
-
-fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return None;
-    }
-    for (idx, _) in haystack.char_indices() {
-        if starts_with_ignore_ascii_case(&haystack[idx..], needle) {
-            return Some(idx);
-        }
-    }
-    None
-}
-
-fn strip_ansi_and_c1(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\x1b' => match chars.peek().copied() {
-                Some('[') => {
-                    let _ = chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                Some(']' | 'P' | 'X' | '^' | '_') => {
-                    let _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' || c == '\u{009C}' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
-                            let _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-                Some(_) => {
-                    let _ = chars.next();
-                }
-                None => {}
-            },
-            '\u{009B}' => {
-                for c in chars.by_ref() {
-                    if ('@'..='~').contains(&c) {
-                        break;
-                    }
-                }
-            }
-            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
-                while let Some(c) = chars.next() {
-                    if c == '\x07' || c == '\u{009C}' {
-                        break;
-                    }
-                    if c == '\x1b' && chars.peek().copied() == Some('\\') {
-                        let _ = chars.next();
-                        break;
-                    }
-                }
-            }
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-fn scrub_secret_spans(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut cursor = 0usize;
-    while cursor < input.len() {
-        let rest = &input[cursor..];
-        let matched = SECRET_CANARY_PREFIXES
-            .iter()
-            .copied()
-            .find(|prefix| starts_with_ignore_ascii_case(rest, prefix));
-        if let Some(prefix) = matched {
-            let after = &rest[prefix.len()..];
-            let skip = if prefix == "-----BEGIN " {
-                if let Some(end_idx) = find_ignore_ascii_case(after, "-----END ") {
-                    let tail = &after[end_idx + "-----END ".len()..];
-                    if let Some(close_dashes) = tail.find("-----") {
-                        prefix.len() + end_idx + "-----END ".len() + close_dashes + 5
-                    } else {
-                        rest.len()
-                    }
-                } else {
-                    rest.len()
-                }
-            } else {
-                let end_rel = after
-                    .find(|c: char| {
-                        c.is_whitespace()
-                            || matches!(
-                                c,
-                                ',' | ';' | ')' | ']' | '}' | '\'' | '"' | '\n' | '\r' | '\t'
-                            )
-                    })
-                    .unwrap_or(after.len());
-                prefix.len() + end_rel
-            };
-            out.push_str(TELEMETRY_REDACTED_TAG);
-            cursor += skip;
-        } else if let Some(ch) = rest.chars().next() {
-            out.push(ch);
-            cursor += ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    out
-}
-
 fn truncate_and_sanitize(raw: &str) -> String {
-    let stripped = strip_ansi_and_c1(raw);
-    let scrubbed = scrub_secret_spans(&stripped);
+    let max_bytes = MAX_STDERR_CHARS.saturating_mul(4).saturating_add(64);
+    let scrubbed = crate::scrub_terminal_text(raw, max_bytes, false);
     let mut out = String::new();
+    let mut char_truncated = false;
     for (idx, ch) in scrubbed.trim().chars().enumerate() {
         if idx >= MAX_STDERR_CHARS {
-            out.push_str("...");
+            char_truncated = true;
             break;
         }
         if crate::is_control_or_invisible(ch) {
@@ -387,6 +245,9 @@ fn truncate_and_sanitize(raw: &str) -> String {
         } else {
             out.push(ch);
         }
+    }
+    if char_truncated || scrubbed.len() >= max_bytes {
+        out.push_str("...");
     }
     out
 }
@@ -1481,5 +1342,26 @@ mod tests {
             assert!(validate_ftlc_bin(&link_dir.join("ftlc")).is_err());
         }
         Ok(())
+    }
+
+    #[test]
+    fn devloop_truncate_and_sanitize_blocks_cr_zwsp_vs_split_secrets() {
+        let clean = truncate_and_sanitize(
+            "SRX-PQC-\rSK1:cr_devloop SRX-PQC-\u{200B}SK1:zwsp_devloop Bea\u{FE0F}rer vs_devloop",
+        );
+        for forbidden in [
+            "\r",
+            "\u{200B}",
+            "\u{FE0F}",
+            "cr_devloop",
+            "zwsp_devloop",
+            "vs_devloop",
+        ] {
+            assert!(
+                !clean.contains(forbidden),
+                "unexpected {forbidden:?} in {clean:?}"
+            );
+        }
+        assert_eq!(clean.matches("[REDACTED:K-INV-12]").count(), 3);
     }
 }

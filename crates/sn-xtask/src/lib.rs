@@ -591,6 +591,46 @@ mod lib_hardening_tests {
     }
 
     #[test]
+    fn scrub_terminal_text_strips_escapes_vs_and_redacts_split_secrets() {
+        let dirty = concat!(
+            "\x1b[31merr\x1b[0m \x1b]0;title\x07 \x1bPdcs\x1b\\",
+            "\u{009B}2J \u{009D}0;t\u{009C} \u{202E}bidi \u{200B}zw ",
+            "\u{FE0F}vs \u{E0100}ivs ",
+            "SRX-PQC-\u{FE0F}SK1:vs_canary ",
+            "SRX-PQC-\rSK1:cr_canary ",
+            "Bea\u{E0100}rer jwt_canary ",
+            "SRX-SECRET:sec_canary",
+        );
+        let clean = scrub_terminal_text(dirty, 512, false);
+        for forbidden in [
+            "\x1b",
+            "\u{009B}",
+            "\u{009D}",
+            "\u{009C}",
+            "\r",
+            "\u{202E}",
+            "\u{200B}",
+            "\u{FE0F}",
+            "\u{E0100}",
+            "vs_canary",
+            "cr_canary",
+            "jwt_canary",
+            "sec_canary",
+        ] {
+            assert!(
+                !clean.contains(forbidden),
+                "unexpected {forbidden:?} in {clean:?}"
+            );
+        }
+        assert_eq!(clean.matches(TELEMETRY_REDACTED_TAG).count(), 4);
+
+        let multibyte = "é".repeat(40);
+        let trunc = scrub_terminal_text(&multibyte, 11, true);
+        assert!(trunc.ends_with(" ... [truncated]"), "{trunc:?}");
+        assert!(trunc.starts_with(&"é".repeat(5)), "{trunc:?}");
+    }
+
+    #[test]
     fn workspace_o_nofollow_definitions_are_linux_arm64_safe() -> Result<(), String> {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let crates_dir = manifest_dir
