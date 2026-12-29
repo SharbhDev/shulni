@@ -2246,8 +2246,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.32");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.29");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.33");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.30");
 
     let src = "\
 @trusted_extern
@@ -5106,6 +5106,144 @@ pub fn safe_ensures_result_div_guarded(x: U64) -> U64 ! {} requires x >= 1 ensur
         "safe_ensures_bounds_guarded",
         "safe_ensures_shift_guarded",
         "safe_ensures_result_div_guarded",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved in V1, got {f:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_symmetric_mut_and_imm_borrow_alias_soundness() -> Result<(), String> {
+    let src = "\
+pub struct BoxVal {
+    val: U32,
+}
+
+fn reset_box(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 0
+    0
+}
+
+fn peek_box(b: &BoxVal) -> U32 ! {} {
+    b.val
+}
+
+pub fn let_if_mut_alias_reverse_write_div(b: &mut BoxVal, flag: Bool) -> U32 ! {} {
+    let r = if flag { b } else { b }
+    if r.val > 0 {
+        b.val = 0
+        return 100 / r.val
+    }
+    1
+}
+
+pub fn let_if_mut_alias_reverse_call_div(b: &mut BoxVal, flag: Bool) -> U32 ! {} {
+    let r = if flag { b } else { b }
+    if r.val > 0 {
+        let _z = reset_box(b)
+        return 100 / r.val
+    }
+    1
+}
+
+pub fn let_if_sibling_mut_alias_div(b: &mut BoxVal, flag: Bool) -> U32 ! {} {
+    let r1 = if flag { b } else { b }
+    let r2 = if flag { b } else { b }
+    if r1.val > 0 {
+        r2.val = 0
+        return 100 / r1.val
+    }
+    1
+}
+
+pub fn let_if_imm_borrow_alias_write_div(flag: Bool) -> U32 ! {} {
+    let local: BoxVal = BoxVal { val: 5 }
+    let r = if flag { &local } else { &local }
+    if r.val > 0 {
+        local.val = 0
+        return 100 / r.val
+    }
+    1
+}
+
+pub fn let_if_imm_borrow_alias_call_div(flag: Bool) -> U32 ! {} {
+    let local: BoxVal = BoxVal { val: 5 }
+    let r = if flag { &local } else { &local }
+    if r.val > 0 {
+        let _z = reset_box(&mut local)
+        return 100 / r.val
+    }
+    1
+}
+
+pub fn let_if_local_mut_alias_reverse_write_div(flag: Bool) -> U32 ! {} {
+    let local: BoxVal = BoxVal { val: 5 }
+    let r = if flag { &mut local } else { &mut local }
+    if r.val > 0 {
+        local.val = 0
+        return 100 / r.val
+    }
+    1
+}
+
+pub fn let_if_mut_and_imm_alias_div(flag: Bool) -> U32 ! {} {
+    let local: BoxVal = BoxVal { val: 5 }
+    let r_mut = if flag { &mut local } else { &mut local }
+    let r_imm = if flag { &local } else { &local }
+    if r_imm.val > 0 {
+        r_mut.val = 0
+        return 100 / r_imm.val
+    }
+    1
+}
+
+pub fn safe_imm_borrow_read_only_call(flag: Bool) -> U32 ! {} {
+    let local: BoxVal = BoxVal { val: 5 }
+    let r = if flag { &local } else { &local }
+    if local.val > 0 {
+        let _x = peek_box(r)
+        return 100 / local.val
+    }
+    1
+}
+
+pub fn safe_unrelated_box_write_keeps_alias(a: &mut BoxVal, b: &mut BoxVal, flag: Bool) -> U32 ! {} {
+    let r = if flag { b } else { b }
+    if r.val > 0 {
+        a.val = 0
+        return 100 / r.val
+    }
+    1
+}
+";
+    let rep = verify_source("v1_alias_closure.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "let_if_mut_alias_reverse_write_div",
+        "let_if_mut_alias_reverse_call_div",
+        "let_if_sibling_mut_alias_div",
+        "let_if_imm_borrow_alias_write_div",
+        "let_if_imm_borrow_alias_call_div",
+        "let_if_local_mut_alias_reverse_write_div",
+        "let_if_mut_and_imm_alias_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "SOUNDNESS BUG: V1 proved {name}: {f:#?}"
+        );
+    }
+
+    for name in [
+        "safe_imm_borrow_read_only_call",
+        "safe_unrelated_box_write_keeps_alias",
     ] {
         let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
         assert_eq!(

@@ -460,6 +460,46 @@ impl<'a> SmtEmitter<'a> {
             Expr::Int(_, _) => Some(IrTy::U64),
             Expr::Bool(_, _) => Some(IrTy::Bool),
             Expr::Ident(_, _) | Expr::Field { .. } => self.resolve_ty(ctx, expr),
+            Expr::Borrow { is_mut, target, .. } => {
+                self.resolve_expr_ty(ctx, target).map(|inner| IrTy::Ref {
+                    is_mut: *is_mut,
+                    inner: Box::new(inner),
+                })
+            }
+            Expr::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                if else_body.is_empty() {
+                    return None;
+                }
+                let is_exit = |body: &[Stmt]| {
+                    matches!(
+                        body.last(),
+                        Some(Stmt::Return { .. } | Stmt::Break(_) | Stmt::Continue(_))
+                    )
+                };
+                let tail_ty = |body: &[Stmt]| -> Option<IrTy> {
+                    if body.len() > 1 && body.iter().any(|s| matches!(s, Stmt::Let { .. })) {
+                        return None;
+                    }
+                    match body.last() {
+                        Some(Stmt::Expr(e)) => self.resolve_expr_ty(ctx, e),
+                        _ => None,
+                    }
+                };
+                match (is_exit(then_body), is_exit(else_body)) {
+                    (true, true) => None,
+                    (true, false) => tail_ty(else_body),
+                    (false, true) => tail_ty(then_body),
+                    (false, false) => {
+                        let tt = tail_ty(then_body)?;
+                        let et = tail_ty(else_body)?;
+                        (tt == et).then_some(tt)
+                    }
+                }
+            }
             Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
             Expr::ArrayLit(items, _) => items
                 .first()
@@ -1432,6 +1472,8 @@ impl<'a> SmtEmitter<'a> {
                             ctx.asserts.push(format!("(= {sym} {coerced})"));
                         }
                         ctx.ssa.insert(name.clone(), (sym, sort));
+                    } else if let Some(ir_ty) = declared_ty.as_ref().or(inferred_ty.as_ref()) {
+                        self.declare_fresh_ty(ctx, name, ir_ty, 0);
                     }
                 }
                 Stmt::Assign {
@@ -2118,13 +2160,25 @@ pub(crate) fn emit_requires_sat_smt2(module: &ModuleIr, func: &FnIr) -> Option<S
                 if let Some(root) = m.split('.').next() {
                     prior_mut_roots.insert(root.to_owned());
                 }
+                ctx.havoc_prefix(m);
             }
-        } else if !emitter.expr_has_mutation(&ct.expr)
-            && (prior_mut_roots.is_empty() || !expr_mentions_any_ident(&ct.expr, &prior_mut_roots))
-            && let Some(req_t) = emitter.encode_expr(&mut ctx, &ct.expr)
-            && req_t.sort == SmtSort::Bool
-        {
-            ctx.asserts.push(req_t.expr);
+        } else {
+            let mut cond_muts = BTreeSet::new();
+            collect_expr_mutated(&ct.expr, &emitter.mut_ref_env, &mut cond_muts);
+            if !cond_muts.is_empty() {
+                for m in &cond_muts {
+                    if let Some(root) = m.split('.').next() {
+                        prior_mut_roots.insert(root.to_owned());
+                    }
+                    ctx.havoc_prefix(m);
+                }
+            } else if (prior_mut_roots.is_empty()
+                || !expr_mentions_any_ident(&ct.expr, &prior_mut_roots))
+                && let Some(req_t) = emitter.encode_expr(&mut ctx, &ct.expr)
+                && req_t.sort == SmtSort::Bool
+            {
+                ctx.asserts.push(req_t.expr);
+            }
         }
     }
     if ctx.asserts.is_empty() {

@@ -1956,6 +1956,13 @@ impl<'a> Analyzer<'a> {
                     .flatten()
             }),
             Expr::Field { .. } => self.resolve_ty(expr),
+            Expr::Borrow { is_mut, target, .. } => self
+                .resolve_ty(target)
+                .or_else(|| self.infer_expr_ty(target))
+                .map(|inner| IrTy::Ref {
+                    is_mut: *is_mut,
+                    inner: Box::new(inner),
+                }),
             Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
             Expr::Unary {
                 op: UnOp::Neg,
@@ -2776,106 +2783,284 @@ impl MutRefEnv {
                 .collect(),
             aliases: BTreeMap::new(),
         };
+        let mut ref_names: BTreeSet<String> = func
+            .params
+            .iter()
+            .filter(|(_, ty, _)| matches!(ty, IrTy::Ref { .. }))
+            .map(|(name, _, _)| name.clone())
+            .collect();
+        let mut mut_edges: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut imm_edges: BTreeSet<(String, String)> = BTreeSet::new();
         for _ in 0..16 {
             let mut changed = false;
-            collect_mut_lets_stmts(&func.body, &mut env, &mut changed);
+            collect_mut_lets_stmts(
+                &func.body,
+                &mut env,
+                &mut ref_names,
+                &mut mut_edges,
+                &mut imm_edges,
+                &mut changed,
+            );
             if !changed {
                 break;
             }
+        }
+        // 1. Seed both directions of every `&mut` alias edge.
+        for (local, target) in &mut_edges {
+            if local != target {
+                env.aliases
+                    .entry(local.clone())
+                    .or_default()
+                    .insert(target.clone());
+            }
+            let base = target.split('.').next().unwrap_or(target.as_str());
+            if base != local {
+                env.aliases
+                    .entry(local.clone())
+                    .or_default()
+                    .insert(base.to_owned());
+                env.aliases
+                    .entry(base.to_owned())
+                    .or_default()
+                    .insert(local.clone());
+            }
+        }
+        // 2. Transitive closure over `&mut` alias edges (forward, reverse, sibling).
+        for _ in 0..16 {
+            let mut changed = false;
+            let snapshot: Vec<(String, BTreeSet<String>)> = env
+                .aliases
+                .iter()
+                .map(|(k, ts)| (k.clone(), ts.clone()))
+                .collect();
+            for (x, ys) in snapshot {
+                let mut to_add = Vec::new();
+                for y in &ys {
+                    if let Some(zs) = env.aliases.get(y) {
+                        for z in zs {
+                            if z != &x && !ys.contains(z) {
+                                to_add.push(z.clone());
+                            }
+                        }
+                    }
+                }
+                if !to_add.is_empty() {
+                    let entry = env.aliases.entry(x).or_default();
+                    for z in to_add {
+                        if entry.insert(z) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        // 3. Propagate directed invalidation for immutable `&T` borrows and chains.
+        for _ in 0..16 {
+            let mut changed = false;
+            for (src, dst) in &imm_edges {
+                if src != dst
+                    && env
+                        .aliases
+                        .entry(src.clone())
+                        .or_default()
+                        .insert(dst.clone())
+                {
+                    changed = true;
+                }
+                let snapshot: Vec<(String, BTreeSet<String>)> = env
+                    .aliases
+                    .iter()
+                    .map(|(k, ts)| (k.clone(), ts.clone()))
+                    .collect();
+                for (k, targets) in snapshot {
+                    if k != *dst
+                        && targets.iter().any(|t| {
+                            t == src
+                                || t.strip_prefix(src.as_str())
+                                    .is_some_and(|rest| rest.starts_with('.'))
+                        })
+                        && env.aliases.entry(k).or_default().insert(dst.clone())
+                    {
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for (k, ts) in &mut env.aliases {
+            ts.remove(k);
         }
         env
     }
 }
 
-fn collect_mut_lets_stmts(stmts: &[Stmt], env: &mut MutRefEnv, changed: &mut bool) {
+fn collect_any_borrow_roots(expr: &Expr, ref_names: &BTreeSet<String>, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Borrow { target, .. } => {
+            if let Some(p) = borrow_mut_root(target) {
+                out.insert(p);
+            }
+        }
+        Expr::Ident(name, _) if ref_names.contains(name) => {
+            out.insert(name.clone());
+        }
+        Expr::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            if let Some(Stmt::Expr(tail)) = then_body.last() {
+                collect_any_borrow_roots(tail, ref_names, out);
+            }
+            if let Some(Stmt::Expr(tail)) = else_body.last() {
+                collect_any_borrow_roots(tail, ref_names, out);
+            }
+        }
+        Expr::Match { arms, .. } => {
+            for arm in arms {
+                collect_any_borrow_roots(&arm.expr, ref_names, out);
+            }
+        }
+        Expr::Try(inner, _) => collect_any_borrow_roots(inner, ref_names, out),
+        _ => {}
+    }
+}
+
+fn collect_mut_lets_stmts(
+    stmts: &[Stmt],
+    env: &mut MutRefEnv,
+    ref_names: &mut BTreeSet<String>,
+    mut_edges: &mut BTreeSet<(String, String)>,
+    imm_edges: &mut BTreeSet<(String, String)>,
+    changed: &mut bool,
+) {
     for stmt in stmts {
         match stmt {
             Stmt::Let { name, value, .. } => {
-                collect_mut_lets_expr(value, env, changed);
-                let mut roots = BTreeSet::new();
-                collect_call_arg_mut_roots(value, env, &mut roots);
-                roots.remove(name);
-                if !roots.is_empty() {
+                collect_mut_lets_expr(value, env, ref_names, mut_edges, imm_edges, changed);
+                let mut mut_roots = BTreeSet::new();
+                collect_call_arg_mut_roots(value, env, &mut mut_roots);
+                mut_roots.remove(name);
+                if !mut_roots.is_empty() {
                     if env.params.insert(name.clone()) {
                         *changed = true;
                     }
+                    if ref_names.insert(name.clone()) {
+                        *changed = true;
+                    }
                     let entry = env.aliases.entry(name.clone()).or_default();
-                    for r in roots {
-                        if entry.insert(r) {
+                    for r in &mut_roots {
+                        if entry.insert(r.clone()) {
+                            *changed = true;
+                        }
+                        if mut_edges.insert((name.clone(), r.clone())) {
                             *changed = true;
                         }
                     }
                 }
+                let mut all_roots = BTreeSet::new();
+                collect_any_borrow_roots(value, ref_names, &mut all_roots);
+                all_roots.remove(name);
+                for r in all_roots {
+                    if mut_roots.contains(&r) {
+                        continue;
+                    }
+                    if ref_names.insert(name.clone()) {
+                        *changed = true;
+                    }
+                    let base = r.split('.').next().unwrap_or(r.as_str()).to_owned();
+                    if base != *name && imm_edges.insert((base, name.clone())) {
+                        *changed = true;
+                    }
+                }
             }
-            Stmt::Assign { value, .. } => collect_mut_lets_expr(value, env, changed),
+            Stmt::Assign { value, .. } => {
+                collect_mut_lets_expr(value, env, ref_names, mut_edges, imm_edges, changed);
+            }
             Stmt::IndexAssign { index, value, .. } => {
-                collect_mut_lets_expr(index, env, changed);
-                collect_mut_lets_expr(value, env, changed);
+                collect_mut_lets_expr(index, env, ref_names, mut_edges, imm_edges, changed);
+                collect_mut_lets_expr(value, env, ref_names, mut_edges, imm_edges, changed);
             }
             Stmt::Return { value, .. } => {
                 if let Some(v) = value {
-                    collect_mut_lets_expr(v, env, changed);
+                    collect_mut_lets_expr(v, env, ref_names, mut_edges, imm_edges, changed);
                 }
             }
             Stmt::ForRange {
                 start, end, body, ..
             } => {
-                collect_mut_lets_expr(start, env, changed);
-                collect_mut_lets_expr(end, env, changed);
-                collect_mut_lets_stmts(body, env, changed);
+                collect_mut_lets_expr(start, env, ref_names, mut_edges, imm_edges, changed);
+                collect_mut_lets_expr(end, env, ref_names, mut_edges, imm_edges, changed);
+                collect_mut_lets_stmts(body, env, ref_names, mut_edges, imm_edges, changed);
             }
             Stmt::While { cond, body, .. } => {
-                collect_mut_lets_expr(cond, env, changed);
-                collect_mut_lets_stmts(body, env, changed);
+                collect_mut_lets_expr(cond, env, ref_names, mut_edges, imm_edges, changed);
+                collect_mut_lets_stmts(body, env, ref_names, mut_edges, imm_edges, changed);
             }
-            Stmt::Expr(e) => collect_mut_lets_expr(e, env, changed),
+            Stmt::Expr(e) => {
+                collect_mut_lets_expr(e, env, ref_names, mut_edges, imm_edges, changed);
+            }
             Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }
 }
 
-fn collect_mut_lets_expr(expr: &Expr, env: &mut MutRefEnv, changed: &mut bool) {
+fn collect_mut_lets_expr(
+    expr: &Expr,
+    env: &mut MutRefEnv,
+    ref_names: &mut BTreeSet<String>,
+    mut_edges: &mut BTreeSet<(String, String)>,
+    imm_edges: &mut BTreeSet<(String, String)>,
+    changed: &mut bool,
+) {
     match expr {
         Expr::Bin { lhs, rhs, .. } => {
-            collect_mut_lets_expr(lhs, env, changed);
-            collect_mut_lets_expr(rhs, env, changed);
+            collect_mut_lets_expr(lhs, env, ref_names, mut_edges, imm_edges, changed);
+            collect_mut_lets_expr(rhs, env, ref_names, mut_edges, imm_edges, changed);
         }
         Expr::Unary { expr: inner, .. }
         | Expr::Field { target: inner, .. }
         | Expr::Borrow { target: inner, .. }
         | Expr::Try(inner, _)
-        | Expr::ArrayRepeat { value: inner, .. } => collect_mut_lets_expr(inner, env, changed),
+        | Expr::ArrayRepeat { value: inner, .. } => {
+            collect_mut_lets_expr(inner, env, ref_names, mut_edges, imm_edges, changed);
+        }
         Expr::Index { target, index, .. } => {
-            collect_mut_lets_expr(target, env, changed);
-            collect_mut_lets_expr(index, env, changed);
+            collect_mut_lets_expr(target, env, ref_names, mut_edges, imm_edges, changed);
+            collect_mut_lets_expr(index, env, ref_names, mut_edges, imm_edges, changed);
         }
         Expr::Call { args, .. } => {
             for a in args {
-                collect_mut_lets_expr(a, env, changed);
+                collect_mut_lets_expr(a, env, ref_names, mut_edges, imm_edges, changed);
             }
         }
         Expr::MethodCall { receiver, args, .. } => {
-            collect_mut_lets_expr(receiver, env, changed);
+            collect_mut_lets_expr(receiver, env, ref_names, mut_edges, imm_edges, changed);
             for a in args {
-                collect_mut_lets_expr(a, env, changed);
+                collect_mut_lets_expr(a, env, ref_names, mut_edges, imm_edges, changed);
             }
         }
         Expr::ArrayLit(items, _) => {
             for it in items {
-                collect_mut_lets_expr(it, env, changed);
+                collect_mut_lets_expr(it, env, ref_names, mut_edges, imm_edges, changed);
             }
         }
         Expr::StructLit { fields, .. } => {
             for (_, fe) in fields {
-                collect_mut_lets_expr(fe, env, changed);
+                collect_mut_lets_expr(fe, env, ref_names, mut_edges, imm_edges, changed);
             }
         }
         Expr::Match {
             scrutinee, arms, ..
         } => {
-            collect_mut_lets_expr(scrutinee, env, changed);
+            collect_mut_lets_expr(scrutinee, env, ref_names, mut_edges, imm_edges, changed);
             for arm in arms {
-                collect_mut_lets_expr(&arm.expr, env, changed);
+                collect_mut_lets_expr(&arm.expr, env, ref_names, mut_edges, imm_edges, changed);
             }
         }
         Expr::If {
@@ -2884,11 +3069,13 @@ fn collect_mut_lets_expr(expr: &Expr, env: &mut MutRefEnv, changed: &mut bool) {
             else_body,
             ..
         } => {
-            collect_mut_lets_expr(cond, env, changed);
-            collect_mut_lets_stmts(then_body, env, changed);
-            collect_mut_lets_stmts(else_body, env, changed);
+            collect_mut_lets_expr(cond, env, ref_names, mut_edges, imm_edges, changed);
+            collect_mut_lets_stmts(then_body, env, ref_names, mut_edges, imm_edges, changed);
+            collect_mut_lets_stmts(else_body, env, ref_names, mut_edges, imm_edges, changed);
         }
-        Expr::Loop { body, .. } => collect_mut_lets_stmts(body, env, changed),
+        Expr::Loop { body, .. } => {
+            collect_mut_lets_stmts(body, env, ref_names, mut_edges, imm_edges, changed);
+        }
         _ => {}
     }
 }
