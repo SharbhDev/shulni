@@ -89,7 +89,11 @@ fn set_out_dir_arg(out_dir: &mut Option<PathBuf>, val: &str) -> Result<(), Strin
             "--out-dir exceeds maximum length of {MAX_CLI_ARG_BYTES} bytes."
         ));
     }
-    if val.trim().is_empty() || val.starts_with('-') || schema::has_control_or_invisible(val) {
+    if val.trim().is_empty()
+        || val.trim() != val
+        || val.starts_with('-')
+        || schema::has_control_or_invisible(val)
+    {
         return Err("--out-dir requires a valid non-empty directory path.".to_owned());
     }
     *out_dir = Some(PathBuf::from(val));
@@ -371,6 +375,8 @@ mod tests {
         assert!(parse_cli_args(&args(&["emit", "--out-dir=/tmp/\0out"])).is_err());
         assert!(parse_cli_args(&args(&["emit", "--out-dir", "--seam", "all"])).is_err());
         assert!(parse_cli_args(&args(&["emit", "--out-dir", "   "])).is_err());
+        assert!(parse_cli_args(&args(&["emit", "--out-dir", " /tmp/out"])).is_err());
+        assert!(parse_cli_args(&args(&["emit", "--out-dir", "/tmp/out "])).is_err());
         assert!(
             parse_cli_args(&args(&["emit", "--seam", "   ", "--out-dir", "/tmp/out"])).is_err()
         );
@@ -449,11 +455,14 @@ mod tests {
 
     #[test]
     fn sanitize_terminal_text_blocks_cr_split_and_bearer_secrets() {
-        let clean =
-            sanitize_terminal_text("SRX-PQC-\rSK1:cr_cli_secret Bea\x1b[31mrer tok_cli_bearer");
+        let clean = sanitize_terminal_text(
+            "SRX-PQC-\rSK1:cr_cli_secret Bea\x1b[31mrer tok_cli_bearer Bearer  multi_cli_tok Bearer\ttab_cli_tok",
+        );
         assert!(clean.contains("[REDACTED:K-INV-12]"));
         assert!(!clean.contains("cr_cli_secret"));
         assert!(!clean.contains("tok_cli_bearer"));
+        assert!(!clean.contains("multi_cli_tok"));
+        assert!(!clean.contains("tab_cli_tok"));
         assert!(!clean.contains('\r'));
         assert!(!clean.contains('\x1b'));
     }
