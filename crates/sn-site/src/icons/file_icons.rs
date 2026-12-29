@@ -2859,22 +2859,6 @@ pub fn total_file_vector_bytes() -> usize {
     FILE_ICON_SPECS.iter().map(|spec| spec.vector.len()).sum()
 }
 
-const fn is_invisible_format_spoof(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200D}'
-            | '\u{2028}'..='\u{2029}'
-            | '\u{2060}'..='\u{2065}'
-            | '\u{206A}'..='\u{206F}'
-            | '\u{3164}'
-            | '\u{FEFF}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
-}
-
 fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
     let hb = haystack.as_bytes();
     let nb = needle.as_bytes();
@@ -3073,7 +3057,7 @@ pub fn resolve_file_icon(path: &str, is_dir: bool) -> ResolvedFileIcon {
     }
     if path
         .chars()
-        .any(|c| c.is_control() || is_bidi_control(c) || is_invisible_format_spoof(c))
+        .any(|c| c.is_control() || is_bidi_control(c) || crate::is_bidi_or_invisible(c))
     {
         return ResolvedFileIcon {
             icon: fallback,
@@ -3222,7 +3206,9 @@ mod file_icon_spoof_tests {
             "lib\u{2060}.rs",
             "lib\u{206A}.rs",
             "app\u{3164}.rs",
+            "main\u{FE0F}.rs",
             "deploy\u{E0001}.yml",
+            "deploy\u{E0100}.yml",
         ];
         for path in spoofed_files {
             let resolved = resolve_file_icon(path, false);

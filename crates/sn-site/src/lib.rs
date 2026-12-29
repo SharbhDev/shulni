@@ -832,4 +832,13 @@ mod hardening_tests {
         assert!(write_regular_atomic(&nested.join("out.txt"), b"nope").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn bidi_or_invisible_rejects_variation_selectors() {
+        assert!(is_bidi_or_invisible('\u{FE00}'));
+        assert!(is_bidi_or_invisible('\u{FE0F}'));
+        assert!(is_bidi_or_invisible('\u{E0100}'));
+        assert!(has_control_or_invisible("a\u{FE0F}b"));
+        assert!(has_control_or_invisible("a\u{E0100}b"));
+    }
 }

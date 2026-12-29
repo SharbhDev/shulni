@@ -132,6 +132,7 @@ fn is_unsafe_cli_char(c: char) -> bool {
                 | '\u{FFA0}'
                 | '\u{FFF9}'..='\u{FFFB}'
                 | '\u{E0000}'..='\u{E007F}'
+                | '\u{E0100}'..='\u{E01EF}'
         )
 }
 
@@ -667,6 +668,8 @@ mod tests {
 
         let oversized = "a".repeat(MAX_CLI_ARG_BYTES + 1);
         assert!(validate_out_path_arg(&oversized).is_err());
+        assert!(is_unsafe_cli_char('\u{E0100}'));
+        assert!(validate_out_path_arg("out\u{E0100}.html").is_err());
 
         let raw = "a\x1b[31m\x1b]0;t\x07\u{009B}2J\u{009D}0;c1\u{009C}\r\n\t\u{202E}SRX-PQC-\x1b[31mSK1:s1 SRX-PQC-\u{009B}31mSK1:s2 SRX-PQC-\rSK1:s3 Bea\rrer tok_jwt -----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----";
         let clean = sanitize_terminal_text(raw);
