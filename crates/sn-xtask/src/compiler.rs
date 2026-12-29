@@ -28,6 +28,10 @@ pub enum CompilerAction {
         receipt: Option<PathBuf>,
         require_distinct: bool,
     },
+    StudioWasm {
+        out_dir: PathBuf,
+        budget_bytes: usize,
+    },
 }
 
 const MAX_TOKEN_BYTES: usize = 4_096;
@@ -54,6 +58,84 @@ pub fn print_usage() {
     println!(
         "  Verify dual-CC Stage 0 seed pruning and Stage 2a -> 2b == 2c SHA-256 DDC (ADR-0009)."
     );
+    println!("       cargo xtask compiler studio-wasm [--out <dir>] [--budget-bytes <n>]");
+    println!("  Emit DCE-pruned studio_wasm WASM and verify exact exports and budget (ADR-0009).");
+}
+
+fn parse_budget_bytes(raw: &str) -> Result<usize, String> {
+    let val = validate_token("--budget-bytes", raw)?;
+    let parsed = val
+        .parse::<usize>()
+        .map_err(|_| format!("Invalid --budget-bytes '{val}' (expected positive integer)."))?;
+    if parsed == 0 {
+        return Err("--budget-bytes must be greater than zero.".to_owned());
+    }
+    Ok(parsed)
+}
+
+fn parse_studio_wasm_args(args: &[String]) -> Result<CompilerAction, String> {
+    let mut out_dir: Option<PathBuf> = None;
+    let mut budget_bytes: Option<usize> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if let Some(val) = arg.strip_prefix("--out=") {
+            if out_dir.is_some() {
+                return Err("Duplicate --out flag for `compiler studio-wasm`.".to_owned());
+            }
+            out_dir = Some(PathBuf::from(validate_token("--out", val)?));
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--budget-bytes=") {
+            if budget_bytes.is_some() {
+                return Err("Duplicate --budget-bytes flag for `compiler studio-wasm`.".to_owned());
+            }
+            budget_bytes = Some(parse_budget_bytes(val)?);
+            i += 1;
+            continue;
+        }
+        match arg {
+            "--out" => {
+                if out_dir.is_some() {
+                    return Err("Duplicate --out flag for `compiler studio-wasm`.".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --out.".to_owned());
+                };
+                out_dir = Some(PathBuf::from(validate_token("--out", val)?));
+                i += 2;
+            }
+            "--budget-bytes" => {
+                if budget_bytes.is_some() {
+                    return Err(
+                        "Duplicate --budget-bytes flag for `compiler studio-wasm`.".to_owned()
+                    );
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --budget-bytes.".to_owned());
+                };
+                budget_bytes = Some(parse_budget_bytes(val)?);
+                i += 2;
+            }
+            "-h" | "--help" => {
+                if args.len() != 2 {
+                    return Err("Unexpected arguments alongside --help.".to_owned());
+                }
+                return Ok(CompilerAction::Help);
+            }
+            other => {
+                return Err(format!(
+                    "Unknown argument '{}' for `compiler studio-wasm`.",
+                    sanitize_arg_for_err(other)
+                ));
+            }
+        }
+    }
+    Ok(CompilerAction::StudioWasm {
+        out_dir: out_dir.unwrap_or_else(|| PathBuf::from("target/studio-wasm")),
+        budget_bytes: budget_bytes.unwrap_or(crate::studio_wasm::DEFAULT_STUDIO_WASM_BUDGET_BYTES),
+    })
 }
 
 fn parse_c_std_ddc(raw: &str) -> Result<CStd, String> {
@@ -201,7 +283,9 @@ fn parse_ddc_args(args: &[String]) -> Result<CompilerAction, String> {
 
 pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
     let Some(first) = args.first().map(String::as_str) else {
-        return Err("Missing compiler subcommand (expected `build` or `ddc`).".to_owned());
+        return Err(
+            "Missing compiler subcommand (expected `build`, `ddc`, or `studio-wasm`).".to_owned(),
+        );
     };
     if matches!(first, "-h" | "--help" | "help") {
         if args.len() > 1 {
@@ -211,6 +295,9 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
     }
     if first == "ddc" {
         return parse_ddc_args(args);
+    }
+    if first == "studio-wasm" {
+        return parse_studio_wasm_args(args);
     }
     if first != "build" {
         return Err(format!(
@@ -298,7 +385,7 @@ fn is_system_root_symlink(path: &Path) -> bool {
     }
 }
 
-fn reject_symlink_ancestors(dir: &Path) -> Result<(), String> {
+pub(crate) fn reject_symlink_ancestors(dir: &Path) -> Result<(), String> {
     for ancestor in dir.ancestors() {
         if ancestor.as_os_str().is_empty()
             || ancestor.parent().is_none()
@@ -322,7 +409,7 @@ fn reject_symlink_ancestors(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn reject_symlink_output_target(path: &Path) -> Result<(), String> {
+pub(crate) fn reject_symlink_output_target(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -369,7 +456,7 @@ fn toolchains_are_distinct(bin_a: &str, ver_a: &str, bin_b: &str, ver_b: &str) -
     bin_a != bin_b && !norm_a.is_empty() && !norm_b.is_empty() && norm_a != norm_b
 }
 
-fn run_checked_cmd(cmd: &mut Command, label: &str) -> Result<(), String> {
+pub(crate) fn run_checked_cmd(cmd: &mut Command, label: &str) -> Result<(), String> {
     let out = cmd
         .output()
         .map_err(|e| format!("Failed spawning {label}: {e}"))?;
@@ -383,7 +470,7 @@ fn run_checked_cmd(cmd: &mut Command, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn compile_with_tc(
+pub(crate) fn compile_with_tc(
     tc: &CcToolchain,
     include_dir: &Path,
     sources: &[&Path],
@@ -440,7 +527,7 @@ fn resolve_ddc_toolchains(
     Ok((tc_a, tc_b, distinct))
 }
 
-fn exe_name(stem: &str) -> String {
+pub(crate) fn exe_name(stem: &str) -> String {
     format!("{stem}{}", std::env::consts::EXE_SUFFIX)
 }
 
@@ -717,8 +804,11 @@ fn run_ddc(
         ));
     }
 
+    let stage2_core_math_c_sha256 =
+        crate::compiler_ddc::run_stage2_core_ddc(repo_root, &srx_sn, &tc_a, &tc_b, &out_abs)?;
+
     let receipt_text = format!(
-        "ddc_schema_version=1\nc_std={}\ncc_a={}\ncc_b={}\ndistinct_compilers={}\nstage0_pruned_loc={}\nstage0_pruned_c_sha256={}\nstage2b_c_sha256={}\nstage2b_h_sha256={}\nstatus=PASS\n",
+        "ddc_schema_version=1\nc_std={}\ncc_a={}\ncc_b={}\ndistinct_compilers={}\nstage0_pruned_loc={}\nstage0_pruned_c_sha256={}\nstage2b_c_sha256={}\nstage2b_h_sha256={}\nstage2_core_math_c_sha256={}\nstatus=PASS\n",
         c_std.as_str(),
         tc_a.bin,
         tc_b.bin,
@@ -727,6 +817,7 @@ fn run_ddc(
         stage0_pruned_c_sha256,
         h_2b_a_c,
         h_2b_a_h,
+        stage2_core_math_c_sha256,
     );
     if let Some(ref rpath) = receipt_abs {
         if let Some(parent) = rpath.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -763,6 +854,10 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
             receipt.as_deref(),
             require_distinct,
         ),
+        CompilerAction::StudioWasm {
+            out_dir,
+            budget_bytes,
+        } => crate::studio_wasm::run_studio_wasm(repo_root, &out_dir, budget_bytes),
         CompilerAction::Build { cc, out_dir } => {
             let seed = repo_root.join("bootstrap/stage0/stage0_min.c");
             let entry = repo_root.join("compiler/srx-sn/src/main.sn");
@@ -1049,7 +1144,12 @@ mod tests {
     #[test]
     fn compiler_parse_args_sanitizes_unknown_tokens() {
         let dirty = "\x1b[31m\u{202E}bad-tok";
-        for args in [vec![dirty], vec!["build", dirty], vec!["ddc", dirty]] {
+        for args in [
+            vec![dirty],
+            vec!["build", dirty],
+            vec!["ddc", dirty],
+            vec!["studio-wasm", dirty],
+        ] {
             let err = match parse_args(&strs(&args)) {
                 Ok(_) => panic!("expected parse error for {args:?}"),
                 Err(e) => e,
@@ -1096,5 +1196,45 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn parses_compiler_studio_wasm_args_and_rejects_bad_flags() {
+        assert_eq!(
+            parse_args(&strs(&["studio-wasm"])),
+            Ok(CompilerAction::StudioWasm {
+                out_dir: PathBuf::from("target/studio-wasm"),
+                budget_bytes: crate::studio_wasm::DEFAULT_STUDIO_WASM_BUDGET_BYTES,
+            })
+        );
+        assert_eq!(
+            parse_args(&strs(&[
+                "studio-wasm",
+                "--out",
+                "out/sw",
+                "--budget-bytes=16384",
+            ])),
+            Ok(CompilerAction::StudioWasm {
+                out_dir: PathBuf::from("out/sw"),
+                budget_bytes: 16_384,
+            })
+        );
+        assert_eq!(
+            parse_args(&strs(&["studio-wasm", "--help"])),
+            Ok(CompilerAction::Help)
+        );
+        assert!(parse_args(&strs(&["studio-wasm", "--budget-bytes", "0"])).is_err());
+        assert!(parse_args(&strs(&["studio-wasm", "--budget-bytes", "abc"])).is_err());
+        assert!(parse_args(&strs(&["studio-wasm", "--out", "a", "--out=b"])).is_err());
+        assert!(
+            parse_args(&strs(&[
+                "studio-wasm",
+                "--budget-bytes=1",
+                "--budget-bytes",
+                "2"
+            ]))
+            .is_err()
+        );
+        assert!(parse_args(&strs(&["studio-wasm", "--unknown"])).is_err());
     }
 }

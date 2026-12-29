@@ -528,8 +528,10 @@ fn print_usage() {
         "  compiler ddc [--cc-a <cc>] [--cc-b <cc>] [--c-std <c11|c23>] [--out <dir>] [--receipt <path>] [--require-distinct]"
     );
     println!(
-        "                          Verify dual-CC Stage 0 seed and Stage 2a->2b==2c SHA-256 DDC"
+        "                          Verify dual-CC Stage 0 seed, Stage 2a->2b==2c, and stage2_core DDC"
     );
+    println!("  compiler studio-wasm [--out <dir>] [--budget-bytes <n>]");
+    println!("                          Verify DCE-pruned studio_wasm exports and size budget");
     println!(
         "  site check              Verify sn-site dual-target static builds (website and gh-pages)"
     );

@@ -20,3 +20,4 @@ Commit pruned `bootstrap/stage0/stage0_min.c` (`~8–12k` LOC ISO C from `compil
 
 * **Prep slice (done):** Added 6 strict ISO C11/C23 libFuzzer and UBSan smoke harnesses under `fuzz/c11/` (`lexer`, `parser`, `ir_check`, `cas_patch`, `c11_emit`, `wasm_emit`) verified by `gates_conformance::fuzz_c11_six_compiler_harnesses_compile_and_smoke_under_ubsan`.
 * **Prep slice 2 (done):** Added `cargo xtask compiler ddc` verifying dual-CC DCE-pruned `stage0_entry` compilation and `Stage 2a -> 2b == 2c` SHA-256 DDC over `wave4/stage2/lexer.sn`. Wired Linux `GCC` vs `Clang` `--require-distinct` DDC and PR `gates check-seed-guard` into `.github/workflows/ci.yml`.
+* **Prep slice 3 (done):** Added `crates/sn-xtask/src/compiler_ddc.rs` extending `cargo xtask compiler ddc` with full 5-module `wave4/selfhost` (`stage2_core`) dual-CC compilation, 108-sample parity suite execution, and SHA-256 DDC over `stdlib/sn-base/src/math.sn`.

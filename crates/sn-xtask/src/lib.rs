@@ -8,6 +8,7 @@ pub mod bench_devloop;
 pub mod cc_driver;
 pub mod changelog;
 pub mod compiler;
+pub mod compiler_ddc;
 pub mod docs;
 pub mod flow;
 pub mod g2;
@@ -22,6 +23,7 @@ pub mod release;
 pub mod sha256;
 pub mod site;
 pub mod sn_diff;
+pub mod studio_wasm;
 pub mod verify;
 
 use std::fmt::Write as _;

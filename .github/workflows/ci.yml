@@ -131,6 +131,10 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo xtask compiler ddc --cc-a gcc --cc-b clang --c-std c11 --require-distinct --out target/ddc --receipt target/ddc-receipt-Linux.txt
 
+      - name: Verify DCE-pruned studio_wasm WASM artifact (ADR-0009)
+        if: runner.os == 'Linux'
+        run: cargo xtask compiler studio-wasm --out target/studio-wasm
+
   c23-check:
     name: Non-blocking ISO C23 and C++23 conformance (ADR-0011)
     runs-on: ubuntu-latest
