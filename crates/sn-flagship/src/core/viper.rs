@@ -6,8 +6,9 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame,
-    ShockRing, Spark, emit_sparks, pack_header_flags, push_ring, step_rings, step_sparks,
+    HudSnapshot, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CHROME, MAT_ENERGY, MAT_LACQUER,
+    SceneFrame, ShockRing, Spark, emit_sparks, pack_header_flags, push_ring, step_rings,
+    step_sparks,
 };
 use crate::core::sim::{FlagshipGame, ViperMutator, WorldPack};
 
@@ -717,9 +718,10 @@ impl<W: WorldPack> FlagshipGame for ViperGame<W> {
             0.014,
             [0.95, 0.92, 1.0],
             [0.22, 0.92, 0.32],
-            0.18,
+            0.82,
         );
         frame.set_fx(self.reduced_motion, self.flash_t, false);
+        frame.mirror_floor_y = Some(-0.22);
         frame.ortho_light(
             [-10.0, 10.0, -10.0, 10.0, 1.0, 36.0],
             [4.0, 18.0, 8.0],
@@ -734,15 +736,19 @@ impl<W: WorldPack> FlagshipGame for ViperGame<W> {
         frame.mat_trs(
             MeshId::Slab,
             [0.0, -0.22, 0.0],
-            [HALF_W * 2.0 + 1.0, 0.34, ROWS as f32 * CELL + 0.8],
-            [0.06, 0.08, 0.14],
-            0.04,
-            MAT_CARBON,
+            [
+                (HALF_W * 2.0 + 1.0) / 9.6,
+                1.0,
+                (ROWS as f32 * CELL + 0.8) / 8.4,
+            ],
+            [0.016, 0.022, 0.036],
+            0.0,
+            MAT_ASPHALT_WET,
         );
         frame.mat_trs(
             MeshId::Rail,
             [-HALF_W - 0.25, 0.12, 0.0],
-            [0.28, 0.36, ROWS as f32 * CELL + 0.8],
+            [0.28, 0.36, (ROWS as f32 * CELL + 0.8) / 4.2],
             pal[0],
             0.35,
             MAT_BRUSHED_STEEL,
@@ -750,17 +756,17 @@ impl<W: WorldPack> FlagshipGame for ViperGame<W> {
         frame.mat_trs(
             MeshId::Rail,
             [HALF_W + 0.25, 0.12, 0.0],
-            [0.28, 0.36, ROWS as f32 * CELL + 0.8],
+            [0.28, 0.36, (ROWS as f32 * CELL + 0.8) / 4.2],
             pal[0],
             0.35,
             MAT_BRUSHED_STEEL,
         );
         frame.mat_trs(
-            MeshId::Rail,
-            [0.0, 0.03, row_z(PLAYER_MIN_ROW) - 0.5],
-            [HALF_W * 2.0, 0.06, 0.08],
+            MeshId::BevelCube,
+            [0.0, 0.02, row_z(PLAYER_MIN_ROW) - 0.5],
+            [HALF_W * 2.0, 0.04, 0.08],
             pal[2],
-            0.55,
+            0.85,
             MAT_ENERGY,
         );
 
@@ -925,6 +931,12 @@ impl<W: WorldPack> FlagshipGame for ViperGame<W> {
 
         frame.emit_rings(&self.rings, 0.35, 0.32, 1.8);
         frame.emit_streaks(&self.sparks, 0.08, 0.42, 1.4);
+        frame.emit_rain(
+            [0.0, 0.0, 0.0],
+            self.time_s,
+            self.world.optics(self.cvd_safe).rain,
+            self.reduced_motion,
+        );
     }
 
     fn hud(&self) -> HudSnapshot {

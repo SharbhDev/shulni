@@ -6,7 +6,7 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_BALL_STRIPE, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
+    HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BALL_STRIPE, MAT_BRUSHED_STEEL, MAT_CHROME,
     MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark, pack_header_flags, push_ring,
     step_rings, step_sparks,
 };
@@ -549,6 +549,7 @@ impl<W: WorldPack> FlagshipGame for RollGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
+        let opt = self.world.optics(self.cvd_safe);
         let pal = self.palette();
         let def = self.stage_def();
         frame.setup_top(
@@ -563,7 +564,7 @@ impl<W: WorldPack> FlagshipGame for RollGame<W> {
             0.011,
             self.world.runner_light(),
             [-0.36, 0.85, 0.42],
-            0.35,
+            0.82,
         );
         frame.ortho_light(
             [-12.0, 12.0, -12.0, 12.0, 0.5, 42.0],
@@ -571,28 +572,24 @@ impl<W: WorldPack> FlagshipGame for RollGame<W> {
             [self.x, 0.0, self.z - 4.0],
         );
         frame.set_fx(self.reduced_motion, self.flash_t, false);
+        frame.mirror_floor_y = Some(-0.14);
         frame.push_light([self.x, self.y + 1.4, self.z], 9.0, pal[0], 2.0);
         frame.push_light([def.goal.0, 1.8, def.goal.1], 11.0, pal[3], 2.2);
 
         // Skyway deck slabs.
         for s in def.slabs {
             let cx = s.center_x(self.time_s);
-            let mat = if s.amp_x > 0.0 {
-                MAT_BRUSHED_STEEL
-            } else {
-                MAT_CARBON
-            };
             frame.mat_trs(
                 MeshId::Slab,
                 [cx, -0.14, s.cz],
                 [(s.hx * 2.0) / 9.6, 1.0, (s.hz * 2.0) / 8.4],
                 if s.amp_x > 0.0 {
-                    [0.14, 0.20, 0.30]
+                    [0.032, 0.044, 0.070]
                 } else {
-                    [0.06, 0.08, 0.14]
+                    [0.016, 0.022, 0.036]
                 },
-                0.08,
-                mat,
+                0.0,
+                MAT_ASPHALT_WET,
             );
             for side in [-1.0_f32, 1.0_f32] {
                 frame.mat_trs(
@@ -725,6 +722,12 @@ impl<W: WorldPack> FlagshipGame for RollGame<W> {
         }
         frame.emit_streaks(&self.sparks, 0.09, 0.42, 1.5);
         frame.emit_rings(&self.rings, 0.44, 0.45, 2.0);
+        frame.emit_rain(
+            [self.x, 0.0, self.z],
+            self.time_s,
+            opt.rain,
+            self.reduced_motion,
+        );
     }
 
     fn hud(&self) -> HudSnapshot {

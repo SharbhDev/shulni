@@ -6,8 +6,9 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame,
-    ShockRing, Spark, pack_header_flags, push_ring, step_rings, step_sparks,
+    HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CHROME, MAT_ENERGY,
+    MAT_LACQUER, SceneFrame, ShockRing, Spark, pack_header_flags, push_ring, step_rings,
+    step_sparks,
 };
 use crate::core::sim::{FlagshipGame, HockeyMutator, WorldPack};
 
@@ -464,16 +465,13 @@ impl<W: WorldPack> FlagshipGame for HockeyGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
+        let opt = self.world.optics(self.cvd_safe);
         let accent = match self.world.hockey_mutator() {
-            HockeyMutator::LaserDash => [0.14, 0.88, 1.0],
-            HockeyMutator::MoltenSlapshot => [1.0, 0.46, 0.14],
-            HockeyMutator::RefractSplit => [0.76, 0.38, 1.0],
+            HockeyMutator::LaserDash => opt.primary,
+            HockeyMutator::MoltenSlapshot => opt.secondary,
+            HockeyMutator::RefractSplit => opt.iso,
         };
-        let ice = if self.cvd_safe {
-            [0.74, 0.82, 0.90]
-        } else {
-            [0.64, 0.80, 0.92]
-        };
+        let ice = [0.018, 0.030, 0.052];
         frame.setup_top(
             self.time_s,
             2.0,
@@ -486,7 +484,7 @@ impl<W: WorldPack> FlagshipGame for HockeyGame<W> {
             0.011,
             self.world.runner_light(),
             [-0.30, 0.90, 0.32],
-            0.56,
+            0.80,
         );
         frame.ortho_light(
             [-5.5, 5.5, -7.5, 7.5, 0.5, 28.0],
@@ -494,18 +492,19 @@ impl<W: WorldPack> FlagshipGame for HockeyGame<W> {
             [0.0, 0.0, 0.0],
         );
         frame.set_fx(self.reduced_motion, self.flash_t * 0.3, false);
+        frame.mirror_floor_y = Some(-0.06);
         frame.push_light([self.px, 0.65, self.pz], 5.5, accent, 1.3);
         frame.push_light([self.mx, 0.7, self.mz], 4.0, accent, 0.9);
         frame.push_light([self.ax, 0.7, self.az], 4.0, [1.0, 0.32, 0.24], 0.85);
 
-        // Ice rink slab + steel frame.
+        // Obsidian ice rink slab + steel frame.
         frame.mat_trs(
             MeshId::Slab,
             [0.0, -0.06, 0.0],
             [RINK_HW * 2.0 / 9.6, 1.0, RINK_HL * 2.0 / 8.4],
             ice,
-            0.08,
-            MAT_LACQUER,
+            0.0,
+            MAT_ASPHALT_WET,
         );
         // Center line and face-off circle.
         frame.mat_trs(

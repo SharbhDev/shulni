@@ -6,9 +6,8 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame,
-    ShockRing, Spark, emit_sparks, neon_palette, pack_header_flags, push_ring, step_rings,
-    step_sparks,
+    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing,
+    Spark, emit_sparks, pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{BlitzMutator, FlagshipGame, WorldPack};
 
@@ -234,11 +233,16 @@ impl<W: WorldPack> BlitzGame<W> {
         self.load_wave(0);
     }
 
+    fn palette(&self) -> [[f32; 3]; 4] {
+        let o = self.world.optics(self.cvd_safe);
+        [o.primary, o.secondary, o.hazard, o.iso]
+    }
+
     fn trigger_mutator(&mut self, audio: &mut Vec<u8>) {
         if self.mut_cd > 0.0 || self.mut_t > 0.0 {
             return;
         }
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let pos = [self.px, self.py, 0.35];
         match self.world.blitz_mutator() {
             BlitzMutator::CedarNova => {
@@ -275,7 +279,7 @@ impl<W: WorldPack> BlitzGame<W> {
         if self.shield_t > 0.0 {
             return;
         }
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         emit_sparks(
             &mut self.sparks,
             &mut self.rng,
@@ -409,7 +413,7 @@ impl<W: WorldPack> FlagshipGame for BlitzGame<W> {
         }
 
         // Advance bolts and resolve hits.
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let mut bi = 0;
         while bi < self.bolts.len() {
             let mut b = self.bolts[bi];
@@ -578,9 +582,9 @@ impl<W: WorldPack> FlagshipGame for BlitzGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         frame.clear();
-        frame.setup_top(self.time_s, 0.32, [0.0, 0.3, 18.8], [0.0, 0.0, 0.0], 0.48);
+        frame.setup_top(self.time_s, 1.0, [0.0, 0.0, 23.6], [0.0, 0.0, 0.0], 0.56);
         frame.set_env(
             [0.03, 0.04, 0.10],
             0.011,
@@ -596,31 +600,72 @@ impl<W: WorldPack> FlagshipGame for BlitzGame<W> {
         );
         frame.push_light([self.px, self.py, 2.6], 7.8, pal[0], 1.6);
 
-        // Obsidian arena floor and neon perimeter walls.
+        // Obsidian arena floor and dark perimeter walls with glowing neon trim.
         frame.mat_trs(
-            MeshId::Slab,
+            MeshId::BevelCube,
             [0.0, 0.0, -0.5],
             [HALF_W * 2.0 + 0.6, HALF_H * 2.0 + 0.6, 0.2],
-            [0.04, 0.05, 0.11],
-            0.05,
-            MAT_CARBON,
+            [0.022, 0.030, 0.050],
+            0.0,
+            MAT_LACQUER,
+        );
+        // Subtle tactical obsidian deck light-lines.
+        frame.mat_trs(
+            MeshId::BevelCube,
+            [0.0, 0.0, -0.37],
+            [HALF_W * 1.94, 0.05, 0.04],
+            pal[0],
+            0.38,
+            MAT_ENERGY,
+        );
+        frame.mat_trs(
+            MeshId::BevelCube,
+            [0.0, 0.0, -0.37],
+            [0.05, HALF_H * 1.94, 0.04],
+            pal[0],
+            0.38,
+            MAT_ENERGY,
         );
         for side in [-1.0f32, 1.0f32] {
             frame.mat_trs(
                 MeshId::BevelCube,
+                [side * HALF_W * 0.5, 0.0, -0.37],
+                [0.04, HALF_H * 1.94, 0.04],
+                pal[0],
+                0.38,
+                MAT_ENERGY,
+            );
+            frame.mat_trs(
+                MeshId::BevelCube,
                 [side * HALF_W, 0.0, 0.15],
                 [0.28, HALF_H * 2.0 + 0.4, 0.55],
+                [0.014, 0.018, 0.030],
+                0.0,
+                MAT_LACQUER,
+            );
+            frame.mat_trs(
+                MeshId::BevelCube,
+                [side * (HALF_W - 0.12), 0.0, 0.44],
+                [0.12, HALF_H * 2.0 + 0.4, 0.12],
                 pal[0],
-                0.85,
-                MAT_BRUSHED_STEEL,
+                1.15,
+                MAT_ENERGY,
             );
             frame.mat_trs(
                 MeshId::BevelCube,
                 [0.0, side * HALF_H, 0.15],
                 [HALF_W * 2.0 + 0.4, 0.28, 0.55],
+                [0.014, 0.018, 0.030],
+                0.0,
+                MAT_LACQUER,
+            );
+            frame.mat_trs(
+                MeshId::BevelCube,
+                [0.0, side * (HALF_H - 0.12), 0.44],
+                [HALF_W * 2.0 + 0.4, 0.12, 0.12],
                 pal[0],
-                0.85,
-                MAT_BRUSHED_STEEL,
+                1.15,
+                MAT_ENERGY,
             );
         }
 

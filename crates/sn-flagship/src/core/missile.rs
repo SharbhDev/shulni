@@ -6,8 +6,8 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame,
-    ShockRing, Spark, emit_sparks, pack_header_flags, push_ring, step_rings, step_sparks,
+    HudSnapshot, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark, emit_sparks,
+    pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, MissileMutator, WorldPack};
 
@@ -516,14 +516,14 @@ impl<W: WorldPack> FlagshipGame for MissileGame<W> {
         if let Some(bl) = self.blooms.first() {
             frame.push_light([bl.x, bl.y, 1.5], 10.5, pal[1], 1.9);
         }
-        // Terraced skyline ground slab.
+        // Terraced obsidian skyline ground base.
         frame.mat_trs(
-            MeshId::Slab,
+            MeshId::BevelCube,
             [0.0, -0.35, 0.0],
-            [HALF_W * 2.2, 0.7, 3.2],
-            [0.07, 0.09, 0.14],
-            0.08,
-            MAT_CARBON,
+            [HALF_W * 2.2, 0.7, 2.0],
+            [0.018, 0.024, 0.040],
+            0.0,
+            MAT_LACQUER,
         );
         let dome_on = self.mut_t > 0.0 && self.world.missile_mutator() == MissileMutator::CedarDome;
         for (i, &cx) in CITY_XS.iter().enumerate() {
@@ -532,9 +532,17 @@ impl<W: WorldPack> FlagshipGame for MissileGame<W> {
                     MeshId::BevelCube,
                     [cx, 0.42, 0.0],
                     [0.92, 0.84, 0.84],
+                    [0.016, 0.022, 0.036],
+                    0.0,
+                    MAT_LACQUER,
+                );
+                frame.mat_trs(
+                    MeshId::BevelCube,
+                    [cx, 0.56, 0.0],
+                    [0.96, 0.06, 0.88],
                     pal[0],
-                    0.55,
-                    MAT_BRUSHED_STEEL,
+                    0.92,
+                    MAT_ENERGY,
                 );
                 if dome_on {
                     frame.mat_trs(

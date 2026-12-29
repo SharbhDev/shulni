@@ -6,8 +6,9 @@ use crate::core::protocol::{
     OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER,
-    ParticleDraw, SceneFrame, ShockRing, pack_header_flags, push_ring, step_rings,
+    HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
+    MAT_ENERGY, MAT_LACQUER, ParticleDraw, SceneFrame, ShockRing, pack_header_flags, push_ring,
+    step_rings,
 };
 use crate::core::sim::{FlagshipGame, PinballMutator, WorldPack};
 
@@ -926,9 +927,10 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
 
     fn build_scene(&self, frame: &mut SceneFrame) {
         let diag = core::f32::consts::FRAC_PI_4;
+        let opt = self.world.optics(self.cvd_safe);
         let pal = self.world.match3_gem_palette(self.cvd_safe);
         let rail_rgb = self.world.runner_rail_color();
-        let accent = self.world.runner_courier_visor();
+        let accent = opt.primary;
 
         frame.setup_top(self.time_s, 2.0, [0.0, 10.2, 8.8], [0.0, 0.0, 0.35], 0.72);
         frame.set_env(
@@ -936,7 +938,7 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
             0.008,
             self.world.runner_light(),
             [-0.34, 0.86, 0.38],
-            0.0,
+            0.82,
         );
         if let Some(b) = self.balls.first() {
             frame.push_light([b.x, 1.2, b.z], 8.5, accent, 1.9);
@@ -948,14 +950,15 @@ impl<W: WorldPack> FlagshipGame for PinballGame<W> {
             [0.0, 0.0, 0.0],
         );
         frame.set_fx(self.reduced_motion, self.flash_t * 0.28, true);
+        frame.mirror_floor_y = Some(-0.14);
 
         frame.mat_trs(
             MeshId::Slab,
             [0.0, -0.14, 0.0],
             [0.72, 1.4, 1.22],
-            [0.09, 0.12, 0.19],
+            [0.016, 0.022, 0.036],
             0.0,
-            MAT_CARBON,
+            MAT_ASPHALT_WET,
         );
         frame.mat_trs(
             MeshId::Rail,

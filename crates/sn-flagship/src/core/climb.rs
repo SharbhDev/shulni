@@ -6,8 +6,8 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame,
-    ShockRing, Spark, emit_sparks, pack_header_flags, push_ring, step_rings, step_sparks,
+    HudSnapshot, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark, emit_sparks,
+    pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{ClimbMutator, FlagshipGame, WorldPack};
 
@@ -665,7 +665,7 @@ impl<W: WorldPack> FlagshipGame for ClimbGame<W> {
     fn build_scene(&self, frame: &mut SceneFrame) {
         let pal = self.palette();
         frame.clear();
-        frame.setup_top(self.time_s, 0.34, [0.0, 0.7, 19.4], [0.0, 0.1, 0.0], 0.46);
+        frame.setup_top(self.time_s, 1.0, [0.0, 0.3, 23.0], [0.0, 0.2, 0.0], 0.54);
         frame.set_env(
             [0.03, 0.04, 0.10],
             0.011,
@@ -684,33 +684,41 @@ impl<W: WorldPack> FlagshipGame for ClimbGame<W> {
 
         // Backdrop obsidian wall.
         frame.mat_trs(
-            MeshId::Slab,
+            MeshId::BevelCube,
             [0.0, 0.2, -1.2],
-            [24.0, 13.5, 0.2],
-            [0.04, 0.05, 0.10],
-            0.03,
-            MAT_CARBON,
+            [24.0, 13.5, 0.24],
+            [0.012, 0.016, 0.028],
+            0.0,
+            MAT_LACQUER,
         );
 
-        // 5 segmented steel girders approximating the slope profile.
+        // 5 segmented obsidian girders with slim glowing neon top edges.
         for (tier, &(_, _, half_span)) in GIRDERS.iter().enumerate() {
             let segs = 10;
             let seg_w = (half_span * 2.0) / segs as f32;
+            let edge_col = if tier == TIER_COUNT - 1 {
+                pal[0]
+            } else {
+                pal[2]
+            };
             for s in 0..segs {
                 let x = -half_span + (s as f32 + 0.5) * seg_w;
                 let y = girder_y(tier, x);
-                let col = if tier == TIER_COUNT - 1 {
-                    [0.26, 0.56, 0.78]
-                } else {
-                    [0.62, 0.20, 0.34]
-                };
                 frame.mat_trs(
                     MeshId::BevelCube,
                     [x, y, 0.0],
                     [seg_w + 0.04, 0.36, 0.92],
-                    col,
-                    0.35,
-                    MAT_BRUSHED_STEEL,
+                    [0.016, 0.022, 0.036],
+                    0.0,
+                    MAT_LACQUER,
+                );
+                frame.mat_trs(
+                    MeshId::BevelCube,
+                    [x, y + 0.19, 0.0],
+                    [seg_w + 0.04, 0.05, 0.94],
+                    edge_col,
+                    0.90,
+                    MAT_ENERGY,
                 );
             }
         }
@@ -756,14 +764,22 @@ impl<W: WorldPack> FlagshipGame for ClimbGame<W> {
             }
         }
 
-        // Oil drum, Sentinel Boss, and Summit Beacon Core.
+        // Plasma drum, Sentinel Boss, and Summit Beacon Core.
         frame.mat_trs(
-            MeshId::TrainCar,
+            MeshId::BevelCube,
             [DRUM_POS.0, DRUM_POS.1, 0.24],
-            [0.9, 0.95, 0.9],
+            [0.72, 1.05, 0.72],
+            [0.02, 0.028, 0.045],
+            0.0,
+            MAT_LACQUER,
+        );
+        frame.mat_trs(
+            MeshId::BevelCube,
+            [DRUM_POS.0, DRUM_POS.1 + 0.18, 0.24],
+            [0.78, 0.14, 0.78],
             pal[1],
-            0.7,
-            MAT_CHROME,
+            1.15,
+            MAT_ENERGY,
         );
         frame.mat_trs(
             MeshId::Turret,
