@@ -390,8 +390,13 @@ pub fn to_sarif(report: &ModuleVerifyReport, artifact_uri: &str) -> String {
     to_sarif_multi(&[(report, artifact_uri)])
 }
 
+/// Canonical `in-toto` statement v1 type URI expected by Sharbh `srx-verify`.
+pub const IN_TOTO_STATEMENT_V1: &str = "https://in-toto.io/Statement/v1";
+
 /// Predicate URI matching Sharbh `SRX-ASSURE-06` detached DSSE `SARIF 2.1.0` statements.
-pub const SHARBH_SARIF_PREDICATE_V1: &str = "https://sharbh.dev/attest/sarif/v1";
+pub const SHARBH_SARIF_PREDICATE_V1: &str = "https://sharbh.dev/attestation/sarif/v1";
+
+const MAX_EXPIRES_AT_UNIX_SECS: u64 = (i64::MAX as u64) / 1_000_000_000;
 
 /// Attestation metadata bound to an exported `sn-verify` `SARIF 2.1.0` bundle (`SN-ASSURE-04`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -407,16 +412,39 @@ fn is_lower_hex_range(s: &str, min_len: usize, max_len: usize) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
+}
+
+fn decode_oid_for_sharbh_json(hex: &str) -> Result<(u8, [u8; 32]), &'static str> {
+    let algo = match hex.len() {
+        40 => 1u8,
+        64 => 2u8,
+        _ => return Err("target_tree_oid must be 40 or 64 lowercase hex characters"),
+    };
+    let raw = hex.as_bytes();
+    let byte_len = raw.len() / 2;
+    let mut out = [0u8; 32];
+    for (idx, slot) in out.iter_mut().take(byte_len).enumerate() {
+        let hi = hex_nibble(raw[idx * 2])
+            .ok_or("target_tree_oid must be 40 or 64 lowercase hex characters")?;
+        let lo = hex_nibble(raw[idx * 2 + 1])
+            .ok_or("target_tree_oid must be 40 or 64 lowercase hex characters")?;
+        *slot = (hi << 4) | lo;
+    }
+    Ok((algo, out))
+}
+
 impl SarifAttestationMeta {
-    /// Validates OID length (`40`/`64` hex), non-zero expiry, and nonce (`32..=64` hex).
+    /// Validates OID length (`40`/`64` hex), non-zero bounded expiry, and nonce (`32..=64` hex).
     pub fn validate(&self) -> Result<(), &'static str> {
-        let oid_ok = matches!(self.target_tree_oid.len(), 40 | 64)
-            && is_lower_hex_range(&self.target_tree_oid, 40, 64);
-        if !oid_ok {
-            return Err("target_tree_oid must be 40 or 64 lowercase hex characters");
-        }
-        if self.expires_at_unix_secs == 0 {
-            return Err("expires_at_unix_secs must be non-zero");
+        let _ = decode_oid_for_sharbh_json(&self.target_tree_oid)?;
+        if self.expires_at_unix_secs == 0 || self.expires_at_unix_secs > MAX_EXPIRES_AT_UNIX_SECS {
+            return Err("expires_at_unix_secs must be in 1..=i64::MAX/1e9");
         }
         if !is_lower_hex_range(&self.replay_nonce, 32, 64) {
             return Err("replay_nonce must be 32..=64 lowercase hex characters");
@@ -438,16 +466,24 @@ pub struct AttestedSarifBundle {
 }
 
 impl AttestedSarifBundle {
-    /// Emits canonical statement JSON ready for detached Ed25519 DSSE signing.
+    /// Emits canonical `in-toto Statement/v1` JSON matching Sharbh `srx-verify::SarifInTotoStatement`.
     pub fn to_statement_json(&self) -> String {
+        let (algo, oid_bytes) =
+            decode_oid_for_sharbh_json(&self.target_tree_oid).unwrap_or((1u8, [0u8; 32]));
+        let mut bytes_csv = String::with_capacity(128);
+        for (idx, b) in oid_bytes.iter().enumerate() {
+            if idx > 0 {
+                bytes_csv.push(',');
+            }
+            bytes_csv.push_str(&b.to_string());
+        }
+        let expires_ns = self.expires_at_unix_secs.saturating_mul(1_000_000_000);
         format!(
-            "{{\"expiresAtUnixSecs\":{},\"predicateType\":\"{}\",\"replayNonce\":\"{}\",\"reportSha256\":\"{}\",\"targetTreeOid\":\"{}\",\"toolDriver\":\"{}\"}}",
-            self.expires_at_unix_secs,
-            json_escape(self.predicate_type),
-            json_escape(&self.replay_nonce),
+            "{{\"_type\":\"{IN_TOTO_STATEMENT_V1}\",\"subject\":[{{\"name\":\"sarif-report\",\"digest\":{{\"sha256\":\"{}\"}}}}],\"predicateType\":\"{}\",\"predicate\":{{\"scanner_tool_id\":\"{}\",\"target_tree_oid\":{{\"algo\":{algo},\"bytes\":[{bytes_csv}]}},\"expires_ns\":{expires_ns},\"replay_nonce\":\"{}\"}}}}",
             json_escape(&self.report_sha256_hex),
-            json_escape(&self.target_tree_oid),
+            json_escape(self.predicate_type),
             json_escape(self.tool_driver_name),
+            json_escape(&self.replay_nonce),
         )
     }
 }
@@ -574,13 +610,43 @@ mod tests {
             replay_nonce: "b".repeat(32),
         };
         let bundle = to_attested_sarif(&rep, "crates/demo/src/lib.sn", &meta)?;
+        assert_eq!(
+            SHARBH_SARIF_PREDICATE_V1,
+            "https://sharbh.dev/attestation/sarif/v1"
+        );
         assert_eq!(bundle.predicate_type, SHARBH_SARIF_PREDICATE_V1);
         assert_eq!(bundle.tool_driver_name, "sn-verify");
         assert_eq!(bundle.report_sha256_hex.len(), 64);
         assert!(bundle.sarif_json.contains("\"name\":\"sn-verify\""));
         let stmt = bundle.to_statement_json();
-        assert!(stmt.contains(SHARBH_SARIF_PREDICATE_V1));
+        assert!(stmt.contains("\"_type\":\"https://in-toto.io/Statement/v1\""));
+        assert!(stmt.contains("\"subject\":[{\"name\":\"sarif-report\",\"digest\":{\"sha256\":\""));
+        assert!(stmt.contains("\"predicateType\":\"https://sharbh.dev/attestation/sarif/v1\""));
+        assert!(stmt.contains("\"scanner_tool_id\":\"sn-verify\""));
+        assert!(stmt.contains(
+            "\"target_tree_oid\":{\"algo\":1,\"bytes\":[170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,0,0,0,0,0,0,0,0,0,0,0,0]}"
+        ));
+        assert!(stmt.contains("\"expires_ns\":1900000000000000000"));
+        assert!(stmt.contains(&format!("\"replay_nonce\":\"{}\"", "b".repeat(32))));
         assert!(stmt.contains(&bundle.report_sha256_hex));
+
+        let sha256_meta = SarifAttestationMeta {
+            target_tree_oid: "c".repeat(64),
+            expires_at_unix_secs: 1_900_000_000,
+            replay_nonce: "d".repeat(32),
+        };
+        let sha256_bundle = to_attested_sarif(&rep, "crates/demo/src/lib.sn", &sha256_meta)?;
+        assert!(
+            sha256_bundle
+                .to_statement_json()
+                .contains("\"algo\":2,\"bytes\":[204,204,")
+        );
+
+        let overflow_exp = SarifAttestationMeta {
+            expires_at_unix_secs: u64::MAX,
+            ..meta.clone()
+        };
+        assert!(to_attested_sarif(&rep, "lib.sn", &overflow_exp).is_err());
 
         let bad_oid = SarifAttestationMeta {
             target_tree_oid: "UPPER".to_owned(),
