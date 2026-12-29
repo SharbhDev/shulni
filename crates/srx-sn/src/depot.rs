@@ -179,7 +179,7 @@ pub const SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS: usize =
 pub const SN_FRONTIER_QR_MAX_FRAMES: u8 = 8;
 /// Maximum total wire bytes for one optical QR frame (`prefix + "8/8:" + base45`).
 pub const SN_FRONTIER_QR_MAX_FRAME_BYTES: usize =
-    SN_FRONTIER_QR_PREFIX.len() + 4 + SN_FRONTIER_QR_MAX_BASE45_CHARS;
+    SN_FRONTIER_QR_PREFIX.len() + 4 + SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS;
 /// Detached `G17.5` composite signature length (`ML-DSA-65 + Ed25519`) in bytes.
 pub const SN_DEPOT_COMPSIG_BYTES: usize = 3_405;
 /// Maximum accepted byte length for a serialized `SyncFrontierWaterline` TOML document (`16 KiB`).

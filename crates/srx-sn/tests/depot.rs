@@ -550,8 +550,19 @@ fn validates_xwing_rp2350_vault_budget_and_optical_frontier_qr_frames() {
     ));
     // Reject leading zero, plus sign, and frame exceeding SN_FRONTIER_QR_MAX_FRAME_BYTES.
     use srx_sn::depot::{
-        SN_FRONTIER_QR_MAX_BASE45_CHARS, SN_FRONTIER_QR_MAX_FRAME_BYTES, SN_FRONTIER_QR_PREFIX,
+        SN_FRONTIER_QR_HEADER_BYTES, SN_FRONTIER_QR_MAX_BASE45_CHARS,
+        SN_FRONTIER_QR_MAX_FRAME_BYTES, SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS,
+        SN_FRONTIER_QR_PREFIX,
     };
+    assert_eq!(
+        SN_FRONTIER_QR_MAX_FRAME_BYTES,
+        SN_FRONTIER_QR_MAX_BASE45_CHARS
+    );
+    assert_eq!(SN_FRONTIER_QR_MAX_FRAME_BYTES, 4_296);
+    assert_eq!(
+        SN_FRONTIER_QR_HEADER_BYTES + SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS,
+        SN_FRONTIER_QR_MAX_FRAME_BYTES
+    );
     for bad in ["SRX-FRONTIER-V1:01/2:BB8", "SRX-FRONTIER-V1:+1/2:BB8"] {
         assert!(matches!(
             validate_optical_frontier_qr_frame(bad),

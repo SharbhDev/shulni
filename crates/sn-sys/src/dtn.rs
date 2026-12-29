@@ -1322,7 +1322,7 @@ pub const SN_FRONTIER_QR_MAX_TOTAL_BYTES: usize =
 pub const SN_FRONTIER_QR_MAX_BINARY_BYTES: usize = 2_953;
 /// Maximum total wire bytes for one optical QR frame (`prefix + "8/8:" + base45`).
 pub const SN_FRONTIER_QR_MAX_FRAME_BYTES: usize =
-    SN_FRONTIER_QR_PREFIX.len() + 4 + SN_FRONTIER_QR_MAX_BASE45_CHARS;
+    SN_FRONTIER_QR_PREFIX.len() + 4 + SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS;
 
 /// Returns the number of `2_850`-byte QR V40-L optical frames required for `payload_len` bytes.
 pub const fn sn_optical_qr_frame_count(payload_len: usize) -> Result<u8, CryptoError> {

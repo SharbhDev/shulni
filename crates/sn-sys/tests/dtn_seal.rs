@@ -711,8 +711,9 @@ fn sn_base45_rfc9285_vectors_dtn_frames_and_fail_closed() {
 fn sn_optical_qr_frame_encode_decode_roundtrip_and_fail_closed() {
     use sn_sys::{
         SN_DTN_BEACON_WIRE_BYTES, SN_DTN_TOMBSTONE_WIRE_BYTES, SN_FRONTIER_QR_MAX_BASE45_CHARS,
-        SN_FRONTIER_QR_MAX_FRAME_BYTES, SN_FRONTIER_QR_PREFIX, SnDtnDeliveryTombstone,
-        SnDtnDiscoveryEpoch, sn_optical_qr_decode_frame_into, sn_optical_qr_encode_frame_into,
+        SN_FRONTIER_QR_MAX_FRAME_BYTES, SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS,
+        SN_FRONTIER_QR_PREFIX, SnDtnDeliveryTombstone, SnDtnDiscoveryEpoch,
+        sn_optical_qr_decode_frame_into, sn_optical_qr_encode_frame_into,
     };
 
     let mut frame = [0u8; 512];
@@ -810,7 +811,11 @@ fn sn_optical_qr_frame_encode_decode_roundtrip_and_fail_closed() {
     let mut oversize = [b'0'; SN_FRONTIER_QR_MAX_FRAME_BYTES + 1];
     oversize[..SN_FRONTIER_QR_PREFIX.len()].copy_from_slice(SN_FRONTIER_QR_PREFIX);
     oversize[SN_FRONTIER_QR_PREFIX.len()..SN_FRONTIER_QR_PREFIX.len() + 4].copy_from_slice(b"1/1:");
-    assert_eq!(oversize.len() - 20, SN_FRONTIER_QR_MAX_BASE45_CHARS + 1);
+    assert_eq!(oversize.len(), SN_FRONTIER_QR_MAX_BASE45_CHARS + 1);
+    assert_eq!(
+        oversize.len() - 20,
+        SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS + 1
+    );
     assert_eq!(
         sn_optical_qr_decode_frame_into(&oversize, &mut out),
         Err(CryptoError::VerificationFailed)
@@ -986,14 +991,23 @@ fn sn_dtn_envelope_padding_buckets_and_fail_closed() {
 #[test]
 fn sn_optical_qr_v40l_multiframe_g17_5_chunk_parity_and_cap() {
     use sn_sys::{
-        SN_FRONTIER_QR_MAX_BASE45_CHARS, SN_FRONTIER_QR_MAX_CHUNK_BYTES,
-        SN_FRONTIER_QR_MAX_FRAME_BYTES, SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS,
-        SN_FRONTIER_QR_PREFIX, SnOpticalQrAssembler, sn_optical_qr_decode_frame_into,
-        sn_optical_qr_encode_frame_into,
+        SN_FRONTIER_QR_HEADER_BYTES, SN_FRONTIER_QR_MAX_BASE45_CHARS,
+        SN_FRONTIER_QR_MAX_CHUNK_BYTES, SN_FRONTIER_QR_MAX_FRAME_BYTES,
+        SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS, SN_FRONTIER_QR_PREFIX, SnOpticalQrAssembler,
+        sn_optical_qr_decode_frame_into, sn_optical_qr_encode_frame_into,
     };
 
     assert_eq!(SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS, 4_276);
     assert_eq!(SN_FRONTIER_QR_MAX_CHUNK_BYTES, 2_850);
+    assert_eq!(
+        SN_FRONTIER_QR_MAX_FRAME_BYTES,
+        SN_FRONTIER_QR_MAX_BASE45_CHARS
+    );
+    assert_eq!(SN_FRONTIER_QR_MAX_FRAME_BYTES, 4_296);
+    assert_eq!(
+        SN_FRONTIER_QR_HEADER_BYTES + SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS,
+        SN_FRONTIER_QR_MAX_FRAME_BYTES
+    );
 
     let mut payload = [0u8; 7_000];
     for (i, b) in payload.iter_mut().enumerate() {
@@ -1037,7 +1051,7 @@ fn sn_optical_qr_v40l_multiframe_g17_5_chunk_parity_and_cap() {
     let header_len = prefix_len + 4;
     let over_payload_len = SN_FRONTIER_QR_MAX_PAYLOAD_BASE45_CHARS + 2; // 4_278 (divisible by 3)
     assert_eq!(over_payload_len % 3, 0);
-    let mut over_frame = [b'0'; SN_FRONTIER_QR_MAX_FRAME_BYTES];
+    let mut over_frame = [b'0'; SN_FRONTIER_QR_MAX_FRAME_BYTES + 2];
     over_frame[..prefix_len].copy_from_slice(SN_FRONTIER_QR_PREFIX);
     over_frame[prefix_len..header_len].copy_from_slice(b"1/1:");
     let mut scratch = [0u8; 4_096];
