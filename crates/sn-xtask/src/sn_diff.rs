@@ -3054,7 +3054,8 @@ fn emit_type_helpers(
 // ---------------------------------------------------------------------------
 
 fn scrub_k_inv_12(raw: &str, max_len: usize) -> String {
-    let stripped = crate::strip_terminal_escapes(raw);
+    let max_scan = max_len.saturating_mul(16).max(65_536);
+    let stripped = crate::scrub_terminal_text(raw, max_scan, false);
     let single_line: String = stripped
         .chars()
         .filter_map(|c| {
@@ -3101,6 +3102,7 @@ fn scrub_k_inv_12(raw: &str, max_len: usize) -> String {
             "xoxa-",
             "xoxs-",
             "-----begin",
+            "[redacted:k-inv-12]",
         ]
         .iter()
         .any(|p| lower.contains(p));
@@ -3478,6 +3480,31 @@ pub fn guarded_pair(x: U32) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 0 
             );
         }
         assert_eq!(vs_scrubbed, "<redacted> <redacted>");
+
+        let clip_raw = "\u{009B}SRX-PQC-SK1:csi_canary \x1b[AKIA1234567890ABCDEF \x1bSRX-PQC-SK1:esc_canary \x1b[31\nsk_live_csi_newline SRX-PQC-\x1b(BSK1:nf_secret \x1b\nsk_live_bare_esc";
+        let clip_scrubbed = scrub_k_inv_12(clip_raw, 400);
+        for forbidden in [
+            "csi_canary",
+            "1234567890ABCDEF",
+            "esc_canary",
+            "sk_live_csi_newline",
+            "nf_secret",
+            "sk_live_bare_esc",
+        ] {
+            assert!(
+                !clip_scrubbed.contains(forbidden),
+                "leaked {forbidden:?} in {clip_scrubbed:?}"
+            );
+        }
+        assert_eq!(
+            clip_scrubbed,
+            "<redacted> <redacted> <redacted> <redacted> <redacted> <redacted>"
+        );
+        let chained = scrub_k_inv_12(
+            "SRX-PQC-\rSK1:cr_cli_secret Bea\x1b[31mrer tok_cli_bearer Bearer  multi_cli_tok Bearer\ttab_cli_tok",
+            400,
+        );
+        assert_eq!(chained, "<redacted> <redacted> <redacted> <redacted>");
         Ok(())
     }
 

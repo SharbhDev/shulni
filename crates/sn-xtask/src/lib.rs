@@ -249,6 +249,13 @@ fn redact_secrets_impl(input: &str, strip_plain: bool, max_bytes: Option<usize>)
                 } else {
                     rest.len()
                 }
+            } else if prefix == "Bearer "
+                && matches!(
+                    match_secret_prefix(after_prefix, true),
+                    Some(("Bearer " | "-----BEGIN ", _))
+                )
+            {
+                prefix_len
             } else {
                 let end_rel = after_prefix
                     .find(|c: char| {
@@ -1139,6 +1146,18 @@ mod lib_hardening_tests {
         assert_eq!(
             scrub_terminal_text("hdr=Bearer tok_eq", 256, false),
             "hdr=[REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_terminal_text(
+                "SRX-PQC-\rSK1:cr_cli_secret Bea\x1b[31mrer tok_cli_bearer Bearer  multi_cli_tok Bearer\ttab_cli_tok",
+                256,
+                false
+            ),
+            "[REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12] [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_terminal_text("\u{009B}Bearer csi_bearer_tok", 256, false),
+            "[REDACTED:K-INV-12]"
         );
     }
 }
