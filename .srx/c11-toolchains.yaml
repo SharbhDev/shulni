@@ -1,5 +1,5 @@
-# Pinned Stage 1 ISO C11 toolchain manifest (OQ-1, specs/sn.md §7).
-# Replace "unpinned-host-dev" with CI-pinned SHA-256 binary digests when locking runners.
+# Backend Tier 1 toolchains (OQ-1, specs/sn.md §7). Flags specify the strict ISO C11 floor.
+# CI also checks the ADR-0011 host polyglot set. See the c-toolchains-* receipts.
 
 schema_version: 1
 
@@ -10,7 +10,8 @@ targets:
     flags: ["-std=c11", "-pedantic-errors", "-Werror", "-ffp-contract=off"]
     sanitizers: ["undefined", "address", "thread"]
     objdump: "llvm-objdump"
-    sha256: "unpinned-host-dev"
+    ci_receipt: pending
+    reason: "Record the selected Apple Clang binary on macos-15 and macos-15-intel."
 
   - target: "x86_64-unknown-linux-gnu"
     cc: "clang"
@@ -18,7 +19,13 @@ targets:
     flags: ["-std=c11", "-pedantic-errors", "-Werror", "-ffp-contract=off"]
     sanitizers: ["undefined", "address", "thread", "memory"]
     objdump: "objdump"
-    sha256: "unpinned-host-dev"
+    ci_receipt: pending
+    reason: "Confirm the Ubuntu 26.04 compiler binaries with the ubuntu-latest receipt."
+    # Unconfirmed x86_64 archive digests. clang++ resolves to the same LLVM binary.
+    clang_candidate_sha256: "412bbe8c60571a1eb06f48fde89635033621caeb01a9b4ee76d46711bae8e932"
+    gcc_candidate_sha256: "b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88"
+    gcc_14_candidate_sha256: "99ad017f50ef4d7f0a1e8286edf79b23af3c8fc8233fd5706e47f108c794bdea"
+    gpp_14_candidate_sha256: "97095a6c20919e1e8634b0e434190741453a8a80c029c7441414645154fc9661"
 
   - target: "aarch64-unknown-linux-gnu"
     cc: "gcc"
@@ -26,7 +33,8 @@ targets:
     flags: ["-std=c11", "-pedantic-errors", "-Werror", "-ffp-contract=off"]
     sanitizers: ["undefined", "address", "thread"]
     objdump: "objdump"
-    sha256: "unpinned-host-dev"
+    pinned: false
+    reason: "CI does not run an AArch64 Linux job."
 
   - target: "x86_64-pc-windows-msvc"
     cc: "cl"
@@ -34,7 +42,8 @@ targets:
     flags: ["/std:c11", "/W4", "/WX", "/permissive-", "/fp:strict"]
     sanitizers: []
     objdump: "dumpbin"
-    sha256: "unpinned-host-dev"
+    ci_receipt: pending
+    reason: "Record cl.exe from the developer command prompt on windows-latest."
 
   - target: "thumbv8m.main-none-eabi"
     cc: "arm-none-eabi-gcc"
@@ -42,7 +51,8 @@ targets:
     flags: ["-std=c11", "-pedantic-errors", "-Werror", "-ffreestanding", "-fstack-usage"]
     sanitizers: []
     objdump: "arm-none-eabi-objdump"
-    sha256: "unpinned-host-dev"
+    pinned: false
+    reason: "CI does not install the ARM bare-metal GCC toolchain."
 
   - target: "riscv32imac-unknown-none-elf"
     cc: "riscv32-unknown-elf-gcc"
@@ -50,4 +60,5 @@ targets:
     flags: ["-std=c11", "-pedantic-errors", "-Werror", "-ffreestanding", "-fstack-usage"]
     sanitizers: []
     objdump: "riscv32-unknown-elf-objdump"
-    sha256: "unpinned-host-dev"
+    pinned: false
+    reason: "CI does not install the RISC-V bare-metal GCC toolchain."

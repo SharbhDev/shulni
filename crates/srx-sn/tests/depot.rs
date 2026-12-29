@@ -24,19 +24,33 @@ use srx_sn::depot::{
 use srx_sn::sha256::sha256_hex;
 
 #[test]
-fn parses_c11_toolchain_manifest_and_rejects_unpinned_sentinel() {
+fn c11_toolchain_candidates_do_not_count_as_pins() {
     let manifest = include_str!("../../../.srx/c11-toolchains.yaml");
+    let entries = manifest
+        .lines()
+        .filter(|line| line.trim_start().starts_with("- target:"))
+        .count();
+    assert_eq!(entries, 6);
     let pins = parse_c11_toolchain_pins(manifest);
-    assert_eq!(pins.len(), 6);
+    let confirmed = manifest
+        .lines()
+        .filter(|line| line.trim_start().starts_with("sha256:"))
+        .count();
+    assert_eq!(pins.len(), confirmed);
     for (target, sha) in &pins {
         assert!(!target.is_empty());
-        assert_eq!(sha, UNPINNED_DIGEST_SENTINEL);
-        assert!(!is_valid_pinned_sha256(sha));
-        assert_eq!(
-            classify_offline_artifact(DepotArtifactKind::C11Toolchain, b"cc-bin", Some(sha)),
-            QuarantineLane::Hardened
-        );
+        assert!(is_valid_pinned_sha256(sha));
     }
+    let candidate = sha256_hex(b"cc-bin");
+    let yaml = format!(
+        "- target: \"linux\"\n  ci_receipt: pending\n  clang_candidate_sha256: \"{candidate}\"\n"
+    );
+    assert!(parse_c11_toolchain_pins(&yaml).is_empty());
+    assert_eq!(
+        classify_offline_artifact(DepotArtifactKind::C11Toolchain, b"cc-bin", None),
+        QuarantineLane::Hardened
+    );
+    assert!(!is_valid_pinned_sha256(UNPINNED_DIGEST_SENTINEL));
     assert!(!is_valid_pinned_sha256(&"0".repeat(64)));
     assert!(!is_valid_pinned_sha256("abcd"));
 }

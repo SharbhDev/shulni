@@ -239,6 +239,25 @@ jobs:
       - name: Install gcc-14 and g++-14 for ISO C23/C++23 checks
         run: sudo apt-get update && sudo apt-get install -y gcc-14 g++-14
 
+      - name: Record Ubuntu C compiler identities
+        shell: bash
+        run: |
+          mkdir -p target/c-toolchains
+          for cc in gcc clang gcc-14 clang++ g++-14; do
+            {
+              printf 'runner=ubuntu-latest\nimage=%s\narch=%s\ncompiler=%s\n' "$ImageVersion" "$RUNNER_ARCH" "$cc"
+              "$cc" --version
+              sha256sum "$(command -v "$cc")"
+            } > "target/c-toolchains/$cc.txt"
+          done
+
+      - name: Upload Ubuntu C compiler identities
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: c-toolchains-ubuntu-latest
+          path: target/c-toolchains/*.txt
+          if-no-files-found: error
+
       - name: Run Clang strict ISO C23 conformance
         env:
           SRX_SN_CC: clang
@@ -290,6 +309,28 @@ jobs:
 
       - name: Configure MSVC developer command prompt
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Record MSVC compiler identity
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force target/c-toolchains | Out-Null
+          $cl = (Get-Command cl.exe -CommandType Application).Source
+          $receipt = "target/c-toolchains/cl.txt"
+          @("runner=windows-latest", "image=$env:ImageVersion", "arch=$env:RUNNER_ARCH",
+            "compiler=$cl", "sha256=$((Get-FileHash -Algorithm SHA256 -LiteralPath $cl).Hash.ToLowerInvariant())") |
+            Set-Content $receipt
+          # MSVC prints its version with /Bv, not --version. Compile a C file so /Bv succeeds.
+          "int main(void) { return 0; }" | Set-Content -Encoding ascii target/c-toolchains/version.c
+          & $cl /nologo /Bv /c target/c-toolchains/version.c /Fotarget/c-toolchains/version.obj 2>&1 |
+            Add-Content $receipt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload MSVC compiler identity
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: c-toolchains-windows-latest
+          path: target/c-toolchains/cl.txt
+          if-no-files-found: error
 
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -384,6 +425,28 @@ jobs:
           path: target/sanitizer-receipts/*.txt
           if-no-files-found: error
           retention-days: 7
+
+  c-toolchain-macos:
+    name: Apple Clang identity (macos-15-intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 5
+    steps:
+      - name: Record selected Apple Clang identity
+        shell: bash
+        run: |
+          cc="$(xcrun --find clang)"
+          {
+            printf 'runner=macos-15-intel\nimage=%s\narch=%s\ncompiler=%s\n' "$ImageVersion" "$RUNNER_ARCH" "$cc"
+            "$cc" --version
+            shasum -a 256 "$cc"
+          } > clang.txt
+
+      - name: Upload Apple Clang identity
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: c-toolchains-macos-15-intel
+          path: clang.txt
+          if-no-files-found: error
 
   bootstrap-3os-parity:
     name: Stage 2a==2b==2c 3-OS SHA-256 parity (G8)

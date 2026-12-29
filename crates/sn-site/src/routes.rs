@@ -2330,7 +2330,7 @@ fn render_reference_page(data: &SiteData, resolver: &UrlResolver) -> String {
     }
     s.push_str(&format!(
         "</div>\n<h2>Stage 1 ISO C11 Toolchains (<code>.srx/c11-toolchains.yaml</code>)</h2>\n\
-<div class=\"alert alert-warning\"><span class=\"alert-head\">{} <strong>Digest Status:</strong></span> Entries marked <code>Unpinned (Dev)</code> currently carry <code>sha256: unpinned-host-dev</code> until CI runners lock release compiler digests.</div>\n\
+<div class=\"alert alert-warning\"><span class=\"alert-head\">{} <strong>Digest Status:</strong></span> The manifest gives a reason when a runner receipt is pending or CI does not use a toolchain.</div>\n\
 <div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Target</th><th>Compiler</th><th>Flags</th><th>Sanitizers</th><th>Digest Status</th></tr></thead><tbody>\n",
         icon("shield-alert")
     ));
@@ -2338,7 +2338,7 @@ fn render_reference_page(data: &SiteData, resolver: &UrlResolver) -> String {
         let status = if tc.is_pinned {
             "<span class=\"status-pill status-pill--ok\">Pinned</span>".to_owned()
         } else {
-            "<span class=\"status-pill status-pill--warn\">Unpinned (Dev)</span>".to_owned()
+            "<span class=\"status-pill status-pill--warn\">No confirmed pin</span>".to_owned()
         };
         let sans = if tc.sanitizers.is_empty() {
             "none".to_owned()

@@ -146,10 +146,8 @@ pub fn check(repo_root: &Path) -> Result<(), String> {
         MAX_GATE_FILE_BYTES,
     )
     .map_err(|e| format!("Failed reading .srx/c11-toolchains.yaml: {e}"))?;
-    let tc_count = tc_raw
-        .lines()
-        .filter(|l| l.trim_start().starts_with("- target:"))
-        .count();
+    let tc_count =
+        inspect_toolchains(&tc_raw).map_err(|e| format!(".srx/c11-toolchains.yaml: {e}"))?;
     if tc_count != EXPECTED_TOOLCHAINS {
         return Err(format!(
             ".srx/c11-toolchains.yaml expected {EXPECTED_TOOLCHAINS} targets, got {tc_count}."
@@ -517,6 +515,84 @@ fn is_lower_sha256_hex(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn inspect_toolchains(raw: &str) -> Result<usize, String> {
+    if raw.contains("unpinned-host-dev") {
+        return Err("Replace unpinned-host-dev with a SHA-256 pin or a reason.".to_owned());
+    }
+    let mut targets = std::collections::BTreeMap::<&str, ToolchainPin<'_>>::new();
+    let mut entry = None;
+    for line in raw.lines().map(str::trim) {
+        if let Some(target) = line.strip_prefix("- target:") {
+            let target = toolchain_scalar(target);
+            if target.is_empty() || targets.contains_key(target) {
+                return Err("Empty or duplicate toolchain target.".to_owned());
+            }
+            entry = Some(targets.entry(target).or_default());
+        } else if let (Some(pin), Some((key, value))) = (entry.as_deref_mut(), line.split_once(':'))
+        {
+            pin.record(key, toolchain_scalar(value))?;
+        }
+    }
+    for (target, pin) in &targets {
+        if !pin.valid() {
+            return Err(format!(
+                "{target} needs a SHA-256 pin, or an explicit status and reason."
+            ));
+        }
+    }
+    Ok(targets.len())
+}
+
+fn toolchain_scalar(value: &str) -> &str {
+    let value = value.trim();
+    value
+        .strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .unwrap_or(value)
+        .trim()
+}
+
+#[derive(Default)]
+struct ToolchainPin<'a> {
+    sha256: Option<&'a str>,
+    pinned: Option<&'a str>,
+    receipt: Option<&'a str>,
+    reason: Option<&'a str>,
+}
+
+impl<'a> ToolchainPin<'a> {
+    fn record(&mut self, key: &str, value: &'a str) -> Result<(), String> {
+        let slot = match key {
+            "sha256" => &mut self.sha256,
+            "pinned" => &mut self.pinned,
+            "ci_receipt" => &mut self.receipt,
+            "reason" => &mut self.reason,
+            key if key.ends_with("_sha256") => {
+                return if is_lower_sha256_hex(value) {
+                    Ok(())
+                } else {
+                    Err(format!("Invalid SHA-256 value for {key}."))
+                };
+            }
+            _ => return Ok(()),
+        };
+        if slot.replace(value).is_some() {
+            return Err(format!("Duplicate toolchain field {key}."));
+        }
+        Ok(())
+    }
+
+    fn valid(&self) -> bool {
+        match (self.sha256, self.pinned, self.receipt) {
+            (Some(digest), None | Some("true"), None) => is_lower_sha256_hex(digest),
+            (None, Some("false"), None) | (None, None, Some("pending")) => {
+                self.reason.is_some_and(|reason| !reason.is_empty())
+            }
+            _ => false,
+        }
+    }
 }
 
 fn is_bootstrap_receipt_name(path: &Path) -> bool {
@@ -1067,6 +1143,42 @@ pub fn run_seed_guard(repo_root: &Path, args: &[String]) -> Result<String, Strin
         "Seed-poisoning guard OK ({} changed path(s)).",
         paths.len()
     ))
+}
+
+#[cfg(test)]
+mod toolchain_tests {
+    use super::inspect_toolchains;
+
+    #[test]
+    fn toolchain_digest_needs_sha256_or_an_explicit_reason() {
+        let entry = |metadata| format!("targets:\n  - target: linux\n{metadata}\n");
+        let digest = "0123456789abcdef".repeat(4);
+        assert_eq!(
+            inspect_toolchains(&entry(format!("    sha256: \"{digest}\""))),
+            Ok(1)
+        );
+        for metadata in [
+            "",
+            "    sha256: unpinned-host-dev",
+            "    sha256: no-valid-digest",
+            "    pinned: false",
+            "    pinned: false\n    reason: \"\"",
+        ] {
+            assert!(inspect_toolchains(&entry(metadata.to_owned())).is_err());
+        }
+        assert_eq!(
+            inspect_toolchains(&entry(
+                "    pinned: false\n    reason: \"CI does not use this compiler.\"".to_owned()
+            )),
+            Ok(1)
+        );
+        assert_eq!(
+            inspect_toolchains(&entry(format!(
+                "    ci_receipt: pending\n    reason: \"No runner receipt.\"\n    clang_candidate_sha256: \"{digest}\""
+            ))),
+            Ok(1)
+        );
+    }
 }
 
 #[cfg(test)]
