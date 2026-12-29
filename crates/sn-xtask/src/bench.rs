@@ -51,7 +51,7 @@ pub(crate) fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
     crate::reject_symlink_or_nonfile(path)
 }
 
-fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
     crate::read_regular_utf8_capped(path, max_bytes)
 }
 
@@ -240,6 +240,9 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         "bpe" => run_bpe(repo_root, rest),
         "fixtures" => run_fixtures(rest),
         "g0" => run_g0(repo_root, rest),
+        "sram" if rest.iter().any(|a| a == "--receipt") => {
+            crate::sram_receipt::run(repo_root, rest)
+        }
         "sram" => run_sram(rest),
         "c11-devloop" => crate::bench_devloop::run_c11_devloop(repo_root, rest),
         "llg" => crate::bench_llg::run_llg(repo_root, rest),
@@ -1012,7 +1015,7 @@ fn run_sram(args: &[String]) -> Result<(), String> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Usage: cargo xtask bench sram [--self-test] [--c-file <path>] [--abi-dir <dir>] [--spsc-ring-bytes <n>]"
+                    "Usage: cargo xtask bench sram [--self-test] [--c-file <path>] [--abi-dir <dir>] [--spsc-ring-bytes <n>]\n       cargo xtask bench sram --receipt <path.md> [--srx-sn <bin>]"
                 );
                 return Ok(());
             }

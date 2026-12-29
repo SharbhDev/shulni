@@ -27,6 +27,7 @@ pub mod release;
 pub mod sha256;
 pub mod site;
 pub mod sn_diff;
+pub mod sram_receipt;
 pub mod studio_wasm;
 pub mod verify;
 pub mod version;
