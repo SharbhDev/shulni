@@ -148,6 +148,18 @@ fn redact_secret_spans(raw: &str) -> String {
     out
 }
 
+fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while chars.peek().is_some_and(|c| ('0'..='?').contains(c)) {
+        let _ = chars.next();
+    }
+    while chars.peek().is_some_and(|c| (' '..='/').contains(c)) {
+        let _ = chars.next();
+    }
+    if chars.peek().is_some_and(|c| ('@'..='~').contains(c)) {
+        let _ = chars.next();
+    }
+}
+
 /// Strips 7-bit ANSI and 8-bit C1 terminal escape sequences, `\r`, non-whitespace controls,
 /// and BiDi/invisible formatting characters while preserving `\n` and `\t`.
 pub fn strip_terminal_escapes(raw: &str) -> String {
@@ -158,11 +170,7 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
             '\x1b' => match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    for next in chars.by_ref() {
-                        if ('@'..='~').contains(&next) {
-                            break;
-                        }
-                    }
+                    skip_csi_sequence(&mut chars);
                 }
                 Some(']' | 'P' | 'X' | '^' | '_') => {
                     let _ = chars.next();
@@ -176,17 +184,21 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
                         }
                     }
                 }
+                Some(ch) if (' '..='/').contains(&ch) => {
+                    while chars.peek().is_some_and(|n| (' '..='/').contains(n)) {
+                        let _ = chars.next();
+                    }
+                    if chars.peek().is_some_and(|n| ('0'..='~').contains(n)) {
+                        let _ = chars.next();
+                    }
+                }
                 Some(_) => {
                     let _ = chars.next();
                 }
                 None => {}
             },
             '\u{009B}' => {
-                for next in chars.by_ref() {
-                    if ('@'..='~').contains(&next) {
-                        break;
-                    }
-                }
+                skip_csi_sequence(&mut chars);
             }
             '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
                 while let Some(next) = chars.next() {
@@ -291,5 +303,29 @@ mod tests {
             "[REDACTED:K-INV-12]"
         );
         assert_eq!(scrub_secret_text("gh\x08p_bs_tok"), "[REDACTED:K-INV-12]");
+    }
+
+    #[test]
+    fn strip_terminal_escapes_handles_nf_escapes_and_malformed_csi_without_eating_secret_prefix() {
+        for sample in [
+            "SRX-PQC-\x1b(BSK1:nf_canary_1",
+            "SRX-PQC-\x1b)0SK1:nf_canary_2",
+            "SRX-PQC-\x1b%GSK1:nf_canary_3",
+            "SRX-PQC-\x1b[31\0SK1:malformed_csi_1",
+            "SRX-PQC-\u{009B}31\0SK1:malformed_c1_csi",
+            "ok \x1b[31\nSRX-PQC-SK1:after_truncated_csi",
+        ] {
+            let scrubbed = scrub_secret_text(sample);
+            assert!(
+                scrubbed.contains("[REDACTED:K-INV-12]"),
+                "expected redaction for {sample:?}, got {scrubbed:?}"
+            );
+            assert!(!scrubbed.contains("canary"), "leaked in {scrubbed:?}");
+            assert!(!scrubbed.contains("malformed"), "leaked in {scrubbed:?}");
+            assert!(
+                !scrubbed.contains("after_truncated_csi"),
+                "leaked in {scrubbed:?}"
+            );
+        }
     }
 }
