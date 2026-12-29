@@ -448,7 +448,7 @@ fn validate_depot_scalar(field: &str, value: &str) -> Result<(), String> {
             "sn.depot.yaml field '{field}' exceeds {MAX_DEPOT_SCALAR_BYTES} byte cap."
         ));
     }
-    if has_control_or_invisible(value) || value.contains('"') {
+    if has_control_or_invisible(value) || value.contains('"') || value.contains('\\') {
         return Err(format!(
             "Invalid character rejected in sn.depot.yaml field '{field}'."
         ));
@@ -661,6 +661,9 @@ fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
     let root_name = root_name.ok_or_else(|| "Missing root_name in sn.depot.yaml.".to_owned())?;
     let root_version =
         root_version.ok_or_else(|| "Missing root_version in sn.depot.yaml.".to_owned())?;
+    if !seen_packages_header {
+        return Err("Missing 'packages:' header in sn.depot.yaml.".to_owned());
+    }
     Ok(DepotManifest {
         schema_version,
         root_name,
@@ -937,5 +940,31 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn parse_depot_yaml_rejects_backslash_and_missing_packages_header() {
+        let sha = "a".repeat(64);
+        assert!(validate_depot_scalar("root_name", "a\\b").is_err());
+        assert!(
+            parse_depot_yaml("schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\n")
+                .is_err()
+        );
+        for bad in [
+            format!(
+                "schema_version: 1\nroot_name: \"a\\b\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\\b\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\\b\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            ),
+        ] {
+            assert!(
+                parse_depot_yaml(&bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
     }
 }

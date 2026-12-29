@@ -128,9 +128,7 @@ fn unquote_toml_str(raw: &str) -> Result<String, String> {
                 None => return Err("Trailing backslash in TOML string.".to_owned()),
             },
             ch if ch.is_control() || crate::is_disallowed_invisible(ch) => {
-                return Err(format!(
-                    "Disallowed control or invisible character in TOML string '{trimmed}'."
-                ));
+                return Err("Disallowed control or invisible character in TOML string.".to_owned());
             }
             ch => out.push(ch),
         }
@@ -171,7 +169,7 @@ fn is_valid_version(v: &str) -> bool {
 }
 
 fn is_safe_dep_path(raw: &str) -> bool {
-    !(raw.is_empty()
+    !(raw.trim().is_empty()
         || raw.len() > 1_024
         || raw.starts_with('/')
         || raw.contains('\\')
@@ -804,5 +802,19 @@ mod tests {
         }
         let quote_dep = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n[dependencies]\nd = \"../a\\\"b\"\n";
         assert!(parse_manifest(quote_dep).is_err());
+    }
+
+    #[test]
+    fn rejects_whitespace_dep_path_and_sanitizes_control_error() -> Result<(), String> {
+        let ws_dep = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n[dependencies]\nd = \"   \"\n";
+        assert!(parse_manifest(ws_dep).is_err());
+
+        for (input, forbidden) in [("\"\u{202E}\"", '\u{202E}'), ("\"\x1b\"", '\x1b')] {
+            let err = unquote_toml_str(input)
+                .err()
+                .ok_or_else(|| "expected control/invisible error".to_owned())?;
+            assert!(!err.contains(forbidden));
+        }
+        Ok(())
     }
 }

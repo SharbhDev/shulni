@@ -107,6 +107,11 @@ impl RegistryStore {
     }
 
     fn save_index(&self, mut entries: Vec<RegistryEntry>) -> Result<(), String> {
+        if entries.len() > MAX_INDEX_ENTRIES {
+            return Err(format!(
+                "index.yaml exceeds maximum entry count ({MAX_INDEX_ENTRIES})."
+            ));
+        }
         for e in &entries {
             validate_yaml_scalar("name", &e.name, false)?;
             validate_yaml_scalar("version", &e.version, false)?;
@@ -322,7 +327,7 @@ fn validate_yaml_scalar(field: &str, value: &str, allow_empty: bool) -> Result<(
             "index.yaml field '{field}' exceeds {MAX_INDEX_SCALAR_BYTES} byte cap."
         ));
     }
-    if has_control_or_invisible(value) || value.contains('"') {
+    if has_control_or_invisible(value) || value.contains('"') || value.contains('\\') {
         return Err(format!(
             "Invalid character rejected in index.yaml field '{field}'."
         ));
@@ -575,6 +580,9 @@ fn parse_index_yaml(yaml: &str) -> Result<Vec<RegistryEntry>, String> {
     if schema_version != Some(1) {
         return Err("Missing index.yaml schema_version: expected 1.".to_owned());
     }
+    if !seen_entries_header {
+        return Err("Missing 'entries:' header in index.yaml.".to_owned());
+    }
     Ok(entries)
 }
 
@@ -792,5 +800,20 @@ entries:
                 "expected rejection for {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn parse_index_yaml_rejects_backslash_and_missing_entries_header() {
+        let digest = "a".repeat(64);
+        assert!(validate_yaml_scalar("name", "foo\\", false).is_err());
+        assert!(parse_index_yaml("schema_version: 1\n").is_err());
+        let bad_name = format!(
+            "schema_version: 1\nentries:\n  - name: \"foo\\\"\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+        );
+        assert!(parse_index_yaml(&bad_name).is_err());
+        let bad_ver = format!(
+            "schema_version: 1\nentries:\n  - name: \"foo\"\n    version: \"1.0\\0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+        );
+        assert!(parse_index_yaml(&bad_ver).is_err());
     }
 }

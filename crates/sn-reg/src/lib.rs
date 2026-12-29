@@ -56,7 +56,8 @@ pub(crate) const fn is_disallowed_invisible(ch: char) -> bool {
     )
 }
 
-pub(crate) fn has_control_or_invisible(s: &str) -> bool {
+/// Returns true if `s` contains any Unicode control or disallowed invisible character.
+pub fn has_control_or_invisible(s: &str) -> bool {
     s.chars()
         .any(|ch| ch.is_control() || is_disallowed_invisible(ch))
 }

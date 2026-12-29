@@ -28,6 +28,9 @@ fn validate_explicit_bin_path(raw: &OsStr) -> Result<PathBuf, String> {
         );
     }
     let path = PathBuf::from(s);
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::reject_symlink_dir(parent)?;
+    }
     if !is_regular_file(&path) {
         return Err(format!(
             "SRX_SN_BIN path '{}' is not an existing regular file.",
@@ -41,10 +44,10 @@ fn safe_cli_path_arg(path: &Path) -> Result<OsString, String> {
     if let Some(s) = path.to_str() {
         if s.trim().is_empty() || s.len() > MAX_CLI_PATH_BYTES || crate::has_control_or_invisible(s)
         {
-            return Err(format!(
-                "CLI path argument '{}' is empty, oversized, or contains disallowed characters.",
-                path.display()
-            ));
+            return Err(
+                "CLI path argument is empty, oversized, or contains disallowed characters."
+                    .to_owned(),
+            );
         }
         if path.is_relative() && s.starts_with('-') {
             return Ok(Path::new(".").join(path).into_os_string());
@@ -223,8 +226,14 @@ mod tests {
         assert!(safe_cli_path_arg(Path::new("   ")).is_err());
         let oversized = "a".repeat(MAX_CLI_PATH_BYTES + 1);
         assert!(safe_cli_path_arg(Path::new(&oversized)).is_err());
-        assert!(safe_cli_path_arg(Path::new("bad\u{202E}sn.toml")).is_err());
-        assert!(safe_cli_path_arg(Path::new("bad\x1bsn.toml")).is_err());
+        let bidi_err = safe_cli_path_arg(Path::new("bad\u{202E}sn.toml"))
+            .err()
+            .ok_or_else(|| "expected bidi error".to_owned())?;
+        assert!(!bidi_err.contains('\u{202E}'));
+        let esc_err = safe_cli_path_arg(Path::new("bad\x1bsn.toml"))
+            .err()
+            .ok_or_else(|| "expected esc error".to_owned())?;
+        assert!(!esc_err.contains('\x1b'));
         Ok(())
     }
 
@@ -273,6 +282,10 @@ mod tests {
             let link = dir.join("link_srx_sn");
             symlink(&bin, &link).map_err(|e| e.to_string())?;
             assert!(validate_explicit_bin_path(link.as_os_str()).is_err());
+
+            let link_dir = dir.join("link_dir");
+            symlink(&dir, &link_dir).map_err(|e| e.to_string())?;
+            assert!(validate_explicit_bin_path(link_dir.join("fake_srx_sn").as_os_str()).is_err());
 
             let non_utf8 = OsString::from_vec(vec![0xFF, 0xFE]);
             assert!(validate_explicit_bin_path(non_utf8.as_os_str()).is_err());

@@ -75,31 +75,6 @@ fn parse_profile(raw: &str) -> Result<TargetProfile, String> {
     }
 }
 
-fn is_invisible_or_control(ch: char) -> bool {
-    ch.is_control()
-        || matches!(
-            ch,
-            '\u{00AD}'
-                | '\u{034F}'
-                | '\u{061C}'
-                | '\u{115F}'..='\u{1160}'
-                | '\u{17B4}'..='\u{17B5}'
-                | '\u{180E}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{3164}'
-                | '\u{FEFF}'
-                | '\u{FFA0}'
-                | '\u{FFF9}'..='\u{FFFB}'
-                | '\u{E0000}'..='\u{E007F}'
-        )
-}
-
-fn has_control_or_invisible(s: &str) -> bool {
-    s.chars().any(is_invisible_or_control)
-}
-
 fn sanitize_terminal_text(raw: &str) -> String {
     let mut scan_end = raw.len().min(MAX_STDERR_SCAN_BYTES);
     while scan_end > 0 && !raw.is_char_boundary(scan_end) {
@@ -133,7 +108,7 @@ fn validate_cli_arg(label: &str, value: &str) -> Result<(), String> {
             "{label} exceeds maximum length of {MAX_CLI_ARG_BYTES} bytes."
         ));
     }
-    if has_control_or_invisible(value) {
+    if sn_reg::has_control_or_invisible(value) {
         return Err(format!(
             "Control or invisible character rejected in {label}."
         ));
@@ -760,6 +735,17 @@ mod tests {
             .is_err()
         );
         assert!(parse_cli_args(&args(&["verify-depot", "--dir=dep\x07ot"])).is_err());
+        assert!(parse_cli_args(&args(&["list", "--registry", "reg\u{FE00}bad"])).is_err());
+        assert!(
+            parse_cli_args(&args(&[
+                "fetch",
+                "--registry=reg",
+                "pkg\u{E0100}",
+                "1.0.0",
+                "--out=out",
+            ]))
+            .is_err()
+        );
     }
 
     #[test]

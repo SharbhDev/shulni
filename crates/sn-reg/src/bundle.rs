@@ -20,6 +20,8 @@ const MAX_PACKAGE_FILE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_BUNDLE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_BUNDLE_PATH_BYTES: usize = 1_024;
 const MAX_BUNDLE_PATH_DEPTH: usize = 64;
+const MAX_BUNDLE_HEADER_LINE_BYTES: usize = 8_192;
+const MAX_BUNDLE_HEADER_VALUE_BYTES: usize = 4_096;
 
 /// One deterministic file stored inside an `SN-BUNDLE-V1` archive.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,9 +103,7 @@ pub fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
         return Err(format!("Unsafe bundle path rejected: '{rel}'."));
     }
     if has_control_or_invisible(rel) {
-        return Err(format!(
-            "Control or invisible character in bundle path: '{rel}'."
-        ));
+        return Err("Control or invisible character rejected in bundle path.".to_owned());
     }
     let mut depth = 0usize;
     for seg in rel.split('/') {
@@ -136,9 +136,14 @@ fn validate_bundle_header_value(field: &str, value: &str, allow_empty: bool) -> 
     if !allow_empty && value.is_empty() {
         return Err(format!("Bundle header field '{field}' must not be empty."));
     }
-    if has_control_or_invisible(value) {
+    if value.len() > MAX_BUNDLE_HEADER_VALUE_BYTES {
         return Err(format!(
-            "Control or invisible character rejected in bundle header field '{field}'."
+            "Bundle header field '{field}' exceeds {MAX_BUNDLE_HEADER_VALUE_BYTES} byte cap."
+        ));
+    }
+    if has_control_or_invisible(value) || value.contains('"') || value.contains('\\') {
+        return Err(format!(
+            "Invalid character rejected in bundle header field '{field}'."
         ));
     }
     Ok(())
@@ -300,7 +305,9 @@ pub fn pack_package(manifest_path: &Path, profile: TargetProfile) -> Result<Pack
     let mut module_count = 0u32;
     for entry in &lock.modules {
         validate_safe_rel_path(&entry.path)?;
-        if entry.path == "sn.toml" || entry.path == "sn.lock" || file_map.contains_key(&entry.path)
+        if entry.path.eq_ignore_ascii_case("sn.toml")
+            || entry.path.eq_ignore_ascii_case("sn.lock")
+            || file_map.contains_key(&entry.path)
         {
             return Err(format!(
                 "Invalid or duplicate module path '{}' in sn.lock.",
@@ -404,10 +411,17 @@ fn read_line_utf8<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<&'a str, Strin
     let rest = bytes
         .get(*pos..)
         .ok_or_else(|| "Unexpected EOF in bundle.".to_owned())?;
-    let rel_nl = rest
+    let scan_len = rest.len().min(MAX_BUNDLE_HEADER_LINE_BYTES + 1);
+    let rel_nl = rest[..scan_len]
         .iter()
         .position(|&b| b == b'\n')
-        .ok_or_else(|| "Missing newline in bundle header.".to_owned())?;
+        .ok_or_else(|| {
+            if rest.len() > MAX_BUNDLE_HEADER_LINE_BYTES {
+                format!("Bundle header line exceeds {MAX_BUNDLE_HEADER_LINE_BYTES} byte cap.")
+            } else {
+                "Missing newline in bundle header.".to_owned()
+            }
+        })?;
     let line = std::str::from_utf8(&rest[..rel_nl])
         .map_err(|e| format!("Invalid UTF-8 in bundle header: {e}"))?;
     *pos += rel_nl + 1;
@@ -883,5 +897,37 @@ mod tests {
         );
         let h_len = sha256_hex(len_plus.as_bytes());
         assert!(parse_and_verify_bundle(len_plus.as_bytes(), &h_len).is_err());
+    }
+
+    #[test]
+    fn rejects_oversized_header_line_bad_header_chars_and_sanitizes_path_error()
+    -> Result<(), String> {
+        let long_line = format!(
+            "{BUNDLE_MAGIC}\nname={}\nversion=0.1.0\n",
+            "a".repeat(MAX_BUNDLE_HEADER_LINE_BYTES)
+        );
+        let h_long = sha256_hex(long_line.as_bytes());
+        assert!(parse_and_verify_bundle(long_line.as_bytes(), &h_long).is_err());
+
+        let payload = b"pub fn ok() -> U32 ! {} { 1 }\n".to_vec();
+        let p_hash = sha256_hex(&payload);
+        let one_file = || {
+            vec![BundleFile {
+                rel_path: "src/lib.sn".to_owned(),
+                sha256: p_hash.clone(),
+                bytes: payload.clone(),
+            }]
+        };
+        let long_val = "v".repeat(MAX_BUNDLE_HEADER_VALUE_BYTES + 1);
+        assert!(encode_bundle("a\"b", "0.1.0", "0", "0", true, 1, one_file()).is_err());
+        assert!(encode_bundle("a\\b", "0.1.0", "0", "0", true, 1, one_file()).is_err());
+        assert!(encode_bundle(&long_val, "0.1.0", "0", "0", true, 1, one_file()).is_err());
+
+        let path_err = validate_safe_rel_path("src/a\x1bb\u{202E}.sn")
+            .err()
+            .ok_or_else(|| "expected control/invisible path rejection".to_owned())?;
+        assert!(!path_err.contains('\x1b'));
+        assert!(!path_err.contains('\u{202E}'));
+        Ok(())
     }
 }
