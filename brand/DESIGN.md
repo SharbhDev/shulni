@@ -29,7 +29,7 @@ Shulni aligns its emblem artwork and editorial UI around **Emerald Obsidian** (d
 | **Mythic Emblem Register** | Emerald wing (`#059669`), Verification seal (`#4ADE80`), Silver crescent (`#F8FAFC`), Trishula steel (`#94A3B8`) | Artwork (`hero.jpg`, `face.jpg`, `trinity-banner.jpg`, `emblem.jpg`, `icon.jpg`, `mark.svg`), badges, and `status_pass` / verified check seals. |
 | **Editorial UI Register** | `shulni-dark` canvas (`#08241A`), accent (`#10B981`), info (`#5EEAD4`); `shulni-light` canvas (`#EFFDF6`), accent (`#065F46`), info (`#0D645E`) | Low-fatigue editor surfaces, documentation portals, and syntax colors from `brand/themes/shulni.toml`. |
 
-**Source rule:** `brand/themes/shulni.toml` stays strictly flat TOML 1.0 and drives `shulni.dev` and `tantrh.github.io/shulni`. Shulni mythic and CLI diagnostic tokens live separately in [tokens.toml](./tokens.toml). [Asset Manifest](./manifest.yaml) locks `brand/assets/foundry-hero.jpg` (`1344×756`), `brand/assets/social-preview.png` (`1280×640`), and all `11` Foundry assets.
+**Source rule:** `brand/themes/shulni.toml` stays strictly flat TOML 1.0 and drives `shulni.dev` and `tantrh.github.io/shulni`. Shulni mythic and CLI diagnostic tokens live separately in [tokens.toml](./tokens.toml). [Asset Manifest](./manifest.yaml) locks `brand/assets/foundry-hero.jpg` (`1344×756`), `brand/assets/social-preview.png` (`1280×640`), 3D Foundry favicons, and all `14` Foundry assets.
 
 ## 2. Token Layers
 

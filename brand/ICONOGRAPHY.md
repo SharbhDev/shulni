@@ -41,11 +41,11 @@ In classical Indian iconography (*Akasha Bhairava Kalpa*, *Shulini Kalpa*, Chola
 | `./assets/social-banner.jpg` | JPEG, `16:9` | Social and OpenGraph banner (`1200×630` safe crop). |
 | `./assets/social-preview.png` | PNG, `1280×640` | GitHub repository social preview card and default `shulni.dev` `og:image` / `twitter:image` (Hybrid Wave 5 + Cobra foundry render with matching squircle icon). |
 | `./assets/emblem.jpg` | JPEG, `1:1` | Detailed crest artwork (`96–160 px` with `20%` margin). |
-| `./assets/icon.jpg` | JPEG, `512×512` (`1:1`) | Hybrid Wave 5 + Cobra app icon and `shulni.dev` navbar mark (`brand/assets/mark.svg` stays the favicon and vector mark). |
+| `./assets/icon.jpg` | JPEG, `512×512` (`1:1`) | Hybrid Wave 5 + Cobra app icon, `shulni.dev` navbar (`30×30`) and hero (`72×72` desktop, `52×52` mobile) mark, and source for derived favicons (`favicon.ico`, `favicon-32x32.png`, `apple-touch-icon.png`). `brand/assets/mark.svg` stays the Register A vector and print mark. |
 | `./assets/mark.svg` | SVG, `256×256` | Geometric mark: left emerald wing blades, right-biased Trishula, upright crescent moon. |
 | `./assets/mono.svg` | SVG, `256×256` | Monochrome `currentColor` tray and CLI badge mark (`20%` clear space, no glow `< 24 px`). |
 
-Platform-sized exports live in [brand/social/README.md](./social/README.md). Desktop, ultrawide, and mobile wallpapers live in [brand/wallpapers/README.md](./wallpapers/README.md). Print-flattened Register A vector masters (`mark-dark.svg`, `mark-light.svg`, `sticker-diecut.svg`) live in [brand/print/README.md](./print/README.md). [Asset Manifest](./manifest.yaml) locks all `11` Foundry assets: social avatar (`512×512`), banners (`1500×500`, `1584×396`, `2560×1440`, `1200×630`), and wallpapers (`2560×1440`, `3440×1440`, `1290×2796`). Archived visual explorations stay in `brand/drafts/` (never linked in production pages).
+Platform-sized exports live in [brand/social/README.md](./social/README.md). Desktop, ultrawide, and mobile wallpapers live in [brand/wallpapers/README.md](./wallpapers/README.md). Print-flattened Register A vector masters (`mark-dark.svg`, `mark-light.svg`, `sticker-diecut.svg`) live in [brand/print/README.md](./print/README.md). [Asset Manifest](./manifest.yaml) locks all `14` Foundry assets: master (`1344×756`, also the unified desktop and mobile `shulni.dev` backdrop), icon (`512×512`), favicons (`32×32` PNG and ICO, `180×180` touch icon), social preview (`1280×640`), social avatar (`512×512`), banners (`1500×500`, `1584×396`, `2560×1440`, `1200×630`), and wallpapers (`2560×1440`, `3440×1440`, `1290×2796`). Archived visual explorations stay in `brand/drafts/` (never linked in production pages).
 
 ## 4. Diagnostic CLI Glyphs and Text Markers
 
