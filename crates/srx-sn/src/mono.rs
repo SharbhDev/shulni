@@ -35,7 +35,10 @@ fn mono_diag(code: &str, file: &str, span: Span, msg: String, fix_kind: FixKind)
 }
 
 fn is_builtin_generic(name: &str) -> bool {
-    matches!(name, "Option" | "Result" | "Secret" | "Handle")
+    matches!(
+        name,
+        "Option" | "Result" | "Secret" | "Handle" | "Untrusted"
+    )
 }
 
 fn mangle_ident(raw: &str) -> String {
@@ -71,6 +74,7 @@ pub fn mangle_ty(ty: &Ty) -> String {
                 }
                 "Secret" if arg_parts.len() == 1 => format!("secret_{}", arg_parts[0]),
                 "Handle" if arg_parts.len() == 1 => format!("handle_{}", arg_parts[0]),
+                "Untrusted" if arg_parts.len() == 1 => arg_parts[0].clone(),
                 other => format!("{}__{}", mangle_ident(other), arg_parts.join("__")),
             }
         }

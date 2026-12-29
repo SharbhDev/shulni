@@ -173,10 +173,14 @@ impl IrTy {
                 "Str" => Self::Str,
                 "Bytes" => Self::Bytes,
                 "Secret" => Self::SecretHandle,
+                "UntrustedInput" => Self::U64,
                 "LockGuard" => Self::LockGuard,
                 other => Self::Named(other.to_owned()),
             },
             Ty::Generic(n, _) if n == "Secret" => Self::SecretHandle,
+            Ty::Generic(n, args) if n == "Untrusted" && args.len() == 1 => {
+                Self::from_surface(&args[0])
+            }
             Ty::Generic(n, args) if n == "Handle" && args.len() == 1 => {
                 Self::Handle(Box::new(Self::from_surface(&args[0])))
             }
@@ -2885,6 +2889,7 @@ pub fn lower_and_check_with_config(
         &module.file,
         &mut errs,
     );
+    check_taint_sinks(module, &functions, &externs, &mut errs);
     let no_trap_fns = functions.iter().filter(|f| f.attrs.is_no_trap).count();
     let requires_guard_fns = functions
         .iter()
@@ -2919,6 +2924,506 @@ pub fn lower_and_check_with_config(
         trap_sites_checked,
         warnings,
     })
+}
+
+/// Compile-time taint lattice for `SN-ASSURE-02` (zero heap, zero `'a` lifetimes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TaintRank {
+    UntrustedInput = 0,
+    Sanitized = 1,
+    Trusted = 2,
+}
+
+impl TaintRank {
+    /// Returns the least-trusted rank across two inputs (`min`).
+    pub const fn join(self, other: Self) -> Self {
+        if (self as u8) <= (other as u8) {
+            self
+        } else {
+            other
+        }
+    }
+
+    /// Reports whether values of this rank may enter `! { Io, BlockFfi }` or `extern fn` sinks.
+    pub const fn allows_sensitive_sink(self) -> bool {
+        !matches!(self, Self::UntrustedInput)
+    }
+}
+
+fn is_untrusted_surface_ty(ty: &Ty) -> bool {
+    match ty {
+        Ty::Generic(n, _) => n == "Untrusted",
+        Ty::Named(n) => n == "Untrusted" || n == "UntrustedInput",
+        _ => false,
+    }
+}
+
+fn is_taint_sanitizer(callee: &str) -> bool {
+    matches!(callee, "sanitize" | "declassify")
+        || callee.ends_with("::sanitize")
+        || callee.ends_with("::declassify")
+}
+
+fn module_mentions_untrusted(module: &Module) -> bool {
+    fn stmts_have(stmts: &[Stmt]) -> bool {
+        stmts.iter().any(|s| match s {
+            Stmt::Let { ty: Some(t), .. } => is_untrusted_surface_ty(t),
+            Stmt::While { body, .. } | Stmt::ForRange { body, .. } => stmts_have(body),
+            Stmt::Expr(Expr::If {
+                then_body,
+                else_body,
+                ..
+            }) => stmts_have(then_body) || stmts_have(else_body),
+            Stmt::Expr(Expr::Loop { body, .. }) => stmts_have(body),
+            _ => false,
+        })
+    }
+    module.functions.iter().any(|f| {
+        f.params.iter().any(|p| is_untrusted_surface_ty(&p.ty))
+            || is_untrusted_surface_ty(&f.ret_ty)
+            || stmts_have(&f.body)
+    })
+}
+
+fn check_taint_sinks(
+    module: &Module,
+    functions: &[FnIr],
+    externs: &[ExternIr],
+    errs: &mut Vec<Diagnostic>,
+) {
+    if !module_mentions_untrusted(module) {
+        return;
+    }
+    let extern_names: BTreeSet<&str> = externs.iter().map(|e| e.name.as_str()).collect();
+    let sensitive_fns: BTreeSet<&str> = functions
+        .iter()
+        .filter(|f| {
+            let eff = EffectSet(f.declared_effects.0 | f.inferred_effects.0);
+            eff.contains(Effect::Io) || eff.contains(Effect::BlockFfi)
+        })
+        .map(|f| f.name.as_str())
+        .collect();
+    let untrusted_ret_fns: BTreeSet<&str> = module
+        .functions
+        .iter()
+        .filter(|f| is_untrusted_surface_ty(&f.ret_ty))
+        .map(|f| f.name.as_str())
+        .collect();
+
+    for f in &module.functions {
+        let mut env: BTreeMap<String, TaintRank> = f
+            .params
+            .iter()
+            .map(|p| {
+                let rank = if is_untrusted_surface_ty(&p.ty) {
+                    TaintRank::UntrustedInput
+                } else {
+                    TaintRank::Trusted
+                };
+                (p.name.clone(), rank)
+            })
+            .collect();
+        check_taint_stmts(
+            &f.body,
+            &mut env,
+            &extern_names,
+            &sensitive_fns,
+            &untrusted_ret_fns,
+            &module.file,
+            &f.name,
+            errs,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_taint_stmts(
+    stmts: &[Stmt],
+    env: &mut BTreeMap<String, TaintRank>,
+    externs: &BTreeSet<&str>,
+    sensitive: &BTreeSet<&str>,
+    untrusted_rets: &BTreeSet<&str>,
+    file: &str,
+    fn_name: &str,
+    errs: &mut Vec<Diagnostic>,
+) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
+                let val_r = eval_taint_expr(
+                    value,
+                    env,
+                    externs,
+                    sensitive,
+                    untrusted_rets,
+                    file,
+                    fn_name,
+                    errs,
+                );
+                let r = if ty.as_ref().is_some_and(is_untrusted_surface_ty) {
+                    TaintRank::UntrustedInput
+                } else {
+                    val_r
+                };
+                env.insert(name.clone(), r);
+            }
+            Stmt::Assign { name, value, .. } => {
+                let r = eval_taint_expr(
+                    value,
+                    env,
+                    externs,
+                    sensitive,
+                    untrusted_rets,
+                    file,
+                    fn_name,
+                    errs,
+                );
+                let next = env.get(name).copied().unwrap_or(TaintRank::Trusted).join(r);
+                env.insert(name.clone(), next);
+            }
+            Stmt::IndexAssign {
+                name, index, value, ..
+            } => {
+                let ir = eval_taint_expr(
+                    index,
+                    env,
+                    externs,
+                    sensitive,
+                    untrusted_rets,
+                    file,
+                    fn_name,
+                    errs,
+                );
+                let vr = eval_taint_expr(
+                    value,
+                    env,
+                    externs,
+                    sensitive,
+                    untrusted_rets,
+                    file,
+                    fn_name,
+                    errs,
+                );
+                let next = env
+                    .get(name)
+                    .copied()
+                    .unwrap_or(TaintRank::Trusted)
+                    .join(ir)
+                    .join(vr);
+                env.insert(name.clone(), next);
+            }
+            Stmt::While { cond, body, .. } => {
+                let _ = eval_taint_expr(
+                    cond,
+                    env,
+                    externs,
+                    sensitive,
+                    untrusted_rets,
+                    file,
+                    fn_name,
+                    errs,
+                );
+                check_taint_stmts(
+                    body,
+                    env,
+                    externs,
+                    sensitive,
+                    untrusted_rets,
+                    file,
+                    fn_name,
+                    errs,
+                );
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                let sr = eval_taint_expr(
+                    start,
+                    env,
+                    externs,
+                    sensitive,
+                    untrusted_rets,
+                    file,
+                    fn_name,
+                    errs,
+                );
+                let er = eval_taint_expr(
+                    end,
+                    env,
+                    externs,
+                    sensitive,
+                    untrusted_rets,
+                    file,
+                    fn_name,
+                    errs,
+                );
+                env.insert(var.clone(), sr.join(er));
+                check_taint_stmts(
+                    body,
+                    env,
+                    externs,
+                    sensitive,
+                    untrusted_rets,
+                    file,
+                    fn_name,
+                    errs,
+                );
+            }
+            Stmt::Return { value: Some(e), .. } | Stmt::Expr(e) => {
+                let _ = eval_taint_expr(
+                    e,
+                    env,
+                    externs,
+                    sensitive,
+                    untrusted_rets,
+                    file,
+                    fn_name,
+                    errs,
+                );
+            }
+            Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_taint_expr(
+    expr: &Expr,
+    env: &mut BTreeMap<String, TaintRank>,
+    externs: &BTreeSet<&str>,
+    sensitive: &BTreeSet<&str>,
+    untrusted_rets: &BTreeSet<&str>,
+    file: &str,
+    fn_name: &str,
+    errs: &mut Vec<Diagnostic>,
+) -> TaintRank {
+    match expr {
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) => TaintRank::Trusted,
+        Expr::Ident(n, _) => env.get(n).copied().unwrap_or(TaintRank::Trusted),
+        Expr::Call {
+            callee, args, span, ..
+        } => {
+            let arg_rank = args.iter().fold(TaintRank::Trusted, |acc, a| {
+                acc.join(eval_taint_expr(
+                    a,
+                    env,
+                    externs,
+                    sensitive,
+                    untrusted_rets,
+                    file,
+                    fn_name,
+                    errs,
+                ))
+            });
+            if is_taint_sanitizer(callee) {
+                return TaintRank::Sanitized;
+            }
+            if (externs.contains(callee.as_str()) || sensitive.contains(callee.as_str()))
+                && !arg_rank.allows_sensitive_sink()
+            {
+                errs.push(make_diag(
+                    "SN_ASSURE_TAINT",
+                    file,
+                    *span,
+                    fn_name,
+                    format!(
+                        "UntrustedInput passed to sensitive sink '{callee}'; wrap with sanitize(...) or declassify(...)."
+                    ),
+                    FixKind::CapabilityChange,
+                ));
+            }
+            if untrusted_rets.contains(callee.as_str()) {
+                TaintRank::UntrustedInput
+            } else {
+                arg_rank
+            }
+        }
+        Expr::MethodCall { receiver, args, .. } => args.iter().fold(
+            eval_taint_expr(
+                receiver,
+                env,
+                externs,
+                sensitive,
+                untrusted_rets,
+                file,
+                fn_name,
+                errs,
+            ),
+            |acc, a| {
+                acc.join(eval_taint_expr(
+                    a,
+                    env,
+                    externs,
+                    sensitive,
+                    untrusted_rets,
+                    file,
+                    fn_name,
+                    errs,
+                ))
+            },
+        ),
+        Expr::Field { target, .. }
+        | Expr::Unary { expr: target, .. }
+        | Expr::Borrow { target, .. }
+        | Expr::Try(target, _)
+        | Expr::ArrayRepeat { value: target, .. } => eval_taint_expr(
+            target,
+            env,
+            externs,
+            sensitive,
+            untrusted_rets,
+            file,
+            fn_name,
+            errs,
+        ),
+        Expr::Index { target, index, .. } => eval_taint_expr(
+            target,
+            env,
+            externs,
+            sensitive,
+            untrusted_rets,
+            file,
+            fn_name,
+            errs,
+        )
+        .join(eval_taint_expr(
+            index,
+            env,
+            externs,
+            sensitive,
+            untrusted_rets,
+            file,
+            fn_name,
+            errs,
+        )),
+        Expr::Bin { lhs, rhs, .. } => eval_taint_expr(
+            lhs,
+            env,
+            externs,
+            sensitive,
+            untrusted_rets,
+            file,
+            fn_name,
+            errs,
+        )
+        .join(eval_taint_expr(
+            rhs,
+            env,
+            externs,
+            sensitive,
+            untrusted_rets,
+            file,
+            fn_name,
+            errs,
+        )),
+        Expr::ArrayLit(elems, _) => elems.iter().fold(TaintRank::Trusted, |acc, e| {
+            acc.join(eval_taint_expr(
+                e,
+                env,
+                externs,
+                sensitive,
+                untrusted_rets,
+                file,
+                fn_name,
+                errs,
+            ))
+        }),
+        Expr::StructLit { fields, .. } => fields.iter().fold(TaintRank::Trusted, |acc, (_, v)| {
+            acc.join(eval_taint_expr(
+                v,
+                env,
+                externs,
+                sensitive,
+                untrusted_rets,
+                file,
+                fn_name,
+                errs,
+            ))
+        }),
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            let cr = eval_taint_expr(
+                cond,
+                env,
+                externs,
+                sensitive,
+                untrusted_rets,
+                file,
+                fn_name,
+                errs,
+            );
+            check_taint_stmts(
+                then_body,
+                env,
+                externs,
+                sensitive,
+                untrusted_rets,
+                file,
+                fn_name,
+                errs,
+            );
+            check_taint_stmts(
+                else_body,
+                env,
+                externs,
+                sensitive,
+                untrusted_rets,
+                file,
+                fn_name,
+                errs,
+            );
+            cr
+        }
+        Expr::Loop { body, .. } => {
+            check_taint_stmts(
+                body,
+                env,
+                externs,
+                sensitive,
+                untrusted_rets,
+                file,
+                fn_name,
+                errs,
+            );
+            TaintRank::Trusted
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            let sr = eval_taint_expr(
+                scrutinee,
+                env,
+                externs,
+                sensitive,
+                untrusted_rets,
+                file,
+                fn_name,
+                errs,
+            );
+            arms.iter().fold(sr, |acc, arm| {
+                acc.join(eval_taint_expr(
+                    &arm.expr,
+                    env,
+                    externs,
+                    sensitive,
+                    untrusted_rets,
+                    file,
+                    fn_name,
+                    errs,
+                ))
+            })
+        }
+    }
 }
 
 fn span_of_expr(e: &Expr) -> Span {
@@ -4752,6 +5257,8 @@ fn collect_known_types(module: &Module) -> BTreeSet<String> {
         "Str",
         "Bytes",
         "Secret",
+        "Untrusted",
+        "UntrustedInput",
         "LockGuard",
         "Handle",
         "Option",
@@ -7636,5 +8143,47 @@ mod tests {
             req_err.iter().any(|d| d.code == "SN_INV_01"),
             "expected SN_INV_01, got: {req_err:?}"
         );
+    }
+
+    #[test]
+    fn sn_assure_02_taint_rank_blocks_untrusted_io_and_extern_allows_sanitize() {
+        assert_eq!(
+            TaintRank::UntrustedInput.join(TaintRank::Trusted),
+            TaintRank::UntrustedInput
+        );
+        assert_eq!(
+            TaintRank::Sanitized.join(TaintRank::Trusted),
+            TaintRank::Sanitized
+        );
+        assert!(!TaintRank::UntrustedInput.allows_sensitive_sink());
+        assert!(TaintRank::Sanitized.allows_sensitive_sink());
+
+        let bad_io = concat!(
+            "pub fn sink(v: U64) -> U64 ! { Io } { v }\n",
+            "pub fn entry(x: Untrusted<U64>) -> U64 ! { Io } { sink(x) }\n",
+        );
+        let io_err = lower_src(bad_io).err().unwrap_or_default();
+        assert!(
+            io_err.iter().any(|d| d.code == "SN_ASSURE_TAINT"),
+            "{io_err:?}"
+        );
+
+        let bad_ext = concat!(
+            "extern fn raw_call(v: U64) -> U64 ! {};\n",
+            "pub fn entry(x: Untrusted<U64>) -> U64 ! {} { raw_call(x) }\n",
+        );
+        let ext_err = lower_src(bad_ext).err().unwrap_or_default();
+        assert!(
+            ext_err.iter().any(|d| d.code == "SN_ASSURE_TAINT"),
+            "{ext_err:?}"
+        );
+
+        let ok_sanitized = concat!(
+            "pub fn sanitize(v: Untrusted<U64>) -> U64 ! {} { v }\n",
+            "pub fn sink(v: U64) -> U64 ! { Io } { v }\n",
+            "pub fn entry(x: Untrusted<U64>) -> U64 ! { Io } { sink(sanitize(x)) }\n",
+        );
+        let ok_res = lower_src(ok_sanitized);
+        assert!(ok_res.is_ok(), "unexpected error: {:?}", ok_res.err());
     }
 }

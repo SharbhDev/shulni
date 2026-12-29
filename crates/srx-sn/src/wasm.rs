@@ -732,10 +732,153 @@ pub fn emit_wasm_with_export_prefix(
         let _ = writeln!(map, "    body_hash: \"{esc_body_hash}\"");
     }
 
+    if let Err(err) = validate_wasm_allowlist(&wasm) {
+        return Err(vec![Diagnostic {
+            code: "SN_ASSURE_WASM".to_owned(),
+            file: module.module_path.clone(),
+            span: Span::single(1, 1),
+            fn_name: String::new(),
+            message: format!("Emitted Wasm violated allowlist policy: {err:?}."),
+            fix_kind: FixKind::Mechanical,
+            delta: String::new(),
+        }]);
+    }
+
     Ok(WasmArtifacts {
         wasm_bytes: wasm,
         wit_source,
         source_map_yaml: map,
+    })
+}
+
+/// Maximum custom sections allowed in emitted `Backend Tier 2` Wasm (`SN-ASSURE-05`).
+pub const MAX_WASM_CUSTOM_SECTIONS: usize = 16;
+/// Maximum combined custom-section payload bytes (`64 KiB`, `SN-ASSURE-05`).
+pub const MAX_WASM_CUSTOM_PAYLOAD_BYTES: usize = 64 * 1024;
+/// Maximum exports allowed in emitted `Backend Tier 2` Wasm (`SN-ASSURE-05`).
+pub const MAX_WASM_EXPORTS: usize = 256;
+
+/// Summary of a validated Wasm binary module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WasmAllowlistSummary {
+    pub section_count: usize,
+    pub custom_section_count: usize,
+    pub custom_payload_bytes: usize,
+    pub export_count: usize,
+}
+
+/// Fail-closed validation errors for [`validate_wasm_allowlist`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WasmAllowlistError {
+    BadMagicOrVersion,
+    Truncated,
+    InvalidLeb128,
+    ForbiddenSectionId(u8),
+    NonCanonicalSectionOrder,
+    TooManyCustomSections,
+    CustomPayloadTooLarge,
+    TooManyExports,
+    ForbiddenExportKind(u8),
+    InvalidMemoryExport,
+}
+
+fn read_uleb128_u32(bytes: &[u8], pos: &mut usize) -> Result<u32, WasmAllowlistError> {
+    let mut val = 0u32;
+    let mut shift = 0u32;
+    for _ in 0..5 {
+        let Some(&b) = bytes.get(*pos) else {
+            return Err(WasmAllowlistError::Truncated);
+        };
+        *pos += 1;
+        if shift == 28 && (b & 0xF0) != 0 {
+            return Err(WasmAllowlistError::InvalidLeb128);
+        }
+        val |= u32::from(b & 0x7F) << shift;
+        if (b & 0x80) == 0 {
+            return Ok(val);
+        }
+        shift += 7;
+    }
+    Err(WasmAllowlistError::InvalidLeb128)
+}
+
+/// Validates MVP Wasm section ordering, custom caps, and export allowlist (`SN-ASSURE-05`).
+pub fn validate_wasm_allowlist(bytes: &[u8]) -> Result<WasmAllowlistSummary, WasmAllowlistError> {
+    if bytes.len() < 8 || &bytes[0..8] != b"\0asm\x01\x00\x00\x00" {
+        return Err(WasmAllowlistError::BadMagicOrVersion);
+    }
+    let mut pos = 8usize;
+    let mut last_std_id = 0u8;
+    let mut section_count = 0usize;
+    let mut custom_section_count = 0usize;
+    let mut custom_payload_bytes = 0usize;
+    let mut export_count = 0usize;
+
+    while pos < bytes.len() {
+        let id = bytes[pos];
+        pos += 1;
+        let len = read_uleb128_u32(bytes, &mut pos)? as usize;
+        let Some(end) = pos.checked_add(len) else {
+            return Err(WasmAllowlistError::Truncated);
+        };
+        if end > bytes.len() {
+            return Err(WasmAllowlistError::Truncated);
+        }
+        let payload = &bytes[pos..end];
+        if id == 0 {
+            custom_section_count += 1;
+            if custom_section_count > MAX_WASM_CUSTOM_SECTIONS {
+                return Err(WasmAllowlistError::TooManyCustomSections);
+            }
+            custom_payload_bytes = custom_payload_bytes.saturating_add(len);
+            if custom_payload_bytes > MAX_WASM_CUSTOM_PAYLOAD_BYTES {
+                return Err(WasmAllowlistError::CustomPayloadTooLarge);
+            }
+        } else {
+            if !matches!(id, 1 | 2 | 3 | 5 | 6 | 7 | 10 | 11) {
+                return Err(WasmAllowlistError::ForbiddenSectionId(id));
+            }
+            if id <= last_std_id {
+                return Err(WasmAllowlistError::NonCanonicalSectionOrder);
+            }
+            last_std_id = id;
+            if id == 7 {
+                let mut epos = 0usize;
+                let count = read_uleb128_u32(payload, &mut epos)? as usize;
+                if count > MAX_WASM_EXPORTS {
+                    return Err(WasmAllowlistError::TooManyExports);
+                }
+                for _ in 0..count {
+                    let nlen = read_uleb128_u32(payload, &mut epos)? as usize;
+                    let Some(nend) = epos.checked_add(nlen) else {
+                        return Err(WasmAllowlistError::Truncated);
+                    };
+                    if nend >= payload.len() {
+                        return Err(WasmAllowlistError::Truncated);
+                    }
+                    let name = &payload[epos..nend];
+                    let kind = payload[nend];
+                    epos = nend + 1;
+                    let idx = read_uleb128_u32(payload, &mut epos)?;
+                    match kind {
+                        0x00 => {}
+                        0x02 if name == b"memory" && idx == 0 => {}
+                        0x02 => return Err(WasmAllowlistError::InvalidMemoryExport),
+                        other => return Err(WasmAllowlistError::ForbiddenExportKind(other)),
+                    }
+                }
+                export_count = export_count.saturating_add(count);
+            }
+        }
+        pos = end;
+        section_count += 1;
+    }
+
+    Ok(WasmAllowlistSummary {
+        section_count,
+        custom_section_count,
+        custom_payload_bytes,
+        export_count,
     })
 }
 
@@ -4501,6 +4644,80 @@ pub fn bar() -> U32 ! {} { 2 }
             mem_err,
             Err(ref errs) if errs.iter().any(|d| d.code == crate::dce::DIAG_DCE_EXPORT_COLLISION)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn sn_assure_05_wasm_allowlist_validates_emitted_and_rejects_violations() -> Result<(), String>
+    {
+        let src = "pub fn ok(x: U32) -> U32 ! {} { x }\n";
+        let m = crate::check_source("allow.sn", src).map_err(|e| format!("{e:?}"))?;
+        let plain = emit_wasm(&m, "allow").map_err(|e| format!("{e:?}"))?;
+        let summary = validate_wasm_allowlist(&plain.wasm_bytes).map_err(|e| format!("{e:?}"))?;
+        assert!(summary.section_count >= 4);
+        assert_eq!(summary.custom_section_count, 0);
+
+        let dbg = emit_wasm_with_options(
+            &m,
+            "allow_dbg",
+            WasmOptions {
+                emit_debug: true,
+                ..WasmOptions::default()
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let dbg_sum = validate_wasm_allowlist(&dbg.wasm_bytes).map_err(|e| format!("{e:?}"))?;
+        assert!(dbg_sum.custom_section_count > 0 && dbg_sum.custom_section_count <= 16);
+
+        let mut bad_order = b"\0asm\x01\x00\x00\x00".to_vec();
+        write_section(&mut bad_order, 3, &[]);
+        write_section(&mut bad_order, 1, &[]);
+        assert_eq!(
+            validate_wasm_allowlist(&bad_order),
+            Err(WasmAllowlistError::NonCanonicalSectionOrder)
+        );
+
+        let mut too_many = b"\0asm\x01\x00\x00\x00".to_vec();
+        for _ in 0..=MAX_WASM_CUSTOM_SECTIONS {
+            write_section(&mut too_many, 0, &[1, b'x']);
+        }
+        assert_eq!(
+            validate_wasm_allowlist(&too_many),
+            Err(WasmAllowlistError::TooManyCustomSections)
+        );
+
+        let mut too_big = b"\0asm\x01\x00\x00\x00".to_vec();
+        let big = vec![0u8; MAX_WASM_CUSTOM_PAYLOAD_BYTES + 1];
+        write_section(&mut too_big, 0, &big);
+        assert_eq!(
+            validate_wasm_allowlist(&too_big),
+            Err(WasmAllowlistError::CustomPayloadTooLarge)
+        );
+
+        let mut forbidden = b"\0asm\x01\x00\x00\x00".to_vec();
+        write_section(&mut forbidden, 4, &[]);
+        assert_eq!(
+            validate_wasm_allowlist(&forbidden),
+            Err(WasmAllowlistError::ForbiddenSectionId(4))
+        );
+
+        let mut bad_global = b"\0asm\x01\x00\x00\x00".to_vec();
+        write_section(&mut bad_global, 7, &[1, 1, b'g', 0x03, 0]);
+        assert_eq!(
+            validate_wasm_allowlist(&bad_global),
+            Err(WasmAllowlistError::ForbiddenExportKind(0x03))
+        );
+
+        let mut bad_mem = b"\0asm\x01\x00\x00\x00".to_vec();
+        write_section(
+            &mut bad_mem,
+            7,
+            &[1, 6, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 1],
+        );
+        assert_eq!(
+            validate_wasm_allowlist(&bad_mem),
+            Err(WasmAllowlistError::InvalidMemoryExport)
+        );
         Ok(())
     }
 }
