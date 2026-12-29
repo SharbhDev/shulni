@@ -1,6 +1,6 @@
 //! Out-of-band FTLC Track 1 C11/C23/C++23 dev-loop benchmark (`design/rfc-ftlc-lessons.md`).
 //!
-//! Pure-Rust `std`-only runner comparing `clang -std=c11 -O0/-O2`, `clang -std=c23 -O0/-O2`,
+//! Pure-Rust `std`-only runner comparing `clang -std=c11 -O0/-O1/-O2`, `clang -std=c23 -O0/-O2`,
 //! `clang++ -std=c++23 -O0/-O2`, `gcc -O2`, and optional explicit `--ftlc-bin` /
 //! `SRX_BENCH_FTLC_BIN` (`-std=c11`, `-std=c23`, `-std=c++23`) across pure-`.sn`,
 //! non-crypto `TrapSink::Inline` units. Verifies every run's exit status and stdout SHA-256
@@ -30,8 +30,7 @@ const DEFAULT_DEVLOOP_WARMUP: usize = 1;
 const DEFAULT_DEVLOOP_LOC: usize = 10_000;
 const DEFAULT_DEVLOOP_SEED: u64 = 42;
 const FTLC_SPEEDUP_KILL_FLOOR: f64 = 2.0;
-const OQ5_MIN_C11_O0_MS: f64 = 120.0;
-const OQ5_MAX_LINK_RATIO: f64 = 0.50;
+const OQ5_MIN_HEADROOM_RATIO: f64 = 0.50;
 const OQ5_PHASE2_DIRECT_EXEC_RATIO: f64 = 0.25;
 const MAX_STDERR_CHARS: usize = 400;
 const MAX_DEVLOOP_ARG_BYTES: usize = 4_096;
@@ -196,6 +195,7 @@ int main(void) {
 pub(crate) struct DevloopArgs {
     pub(crate) help: bool,
     pub(crate) self_test: bool,
+    pub(crate) measure_link: bool,
     pub(crate) iters: usize,
     pub(crate) warmup: usize,
     pub(crate) loc: usize,
@@ -216,10 +216,61 @@ pub(crate) struct KillGateVerdict {
 pub(crate) struct Oq5Phase0Verdict {
     pub(crate) verdict: &'static str,
     pub(crate) reason: &'static str,
-    pub(crate) t_c11_o0_ms: Option<f64>,
-    pub(crate) t_link_ms: Option<f64>,
-    pub(crate) t_link_ratio: Option<f64>,
+    pub(crate) emit_plus_cc_p50_ms: Option<f64>,
+    pub(crate) link_p50_ms: Option<f64>,
+    pub(crate) total_p50_ms: Option<f64>,
+    pub(crate) headroom_ratio: Option<f64>,
+    pub(crate) link_ratio: Option<f64>,
     pub(crate) phase2_direct_exec_eligible: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PercentileTriplet {
+    p50_ms: f64,
+    p95_ms: f64,
+    p99_ms: f64,
+}
+
+impl PercentileTriplet {
+    fn from_ns(samples: &[u128]) -> Self {
+        Self {
+            p50_ms: percentile_ns(samples, 50),
+            p95_ms: percentile_ns(samples, 95),
+            p99_ms: percentile_ns(samples, 99),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct DecomposedPhase0Inputs<'a> {
+    srx_sn_bin: &'a Path,
+    clang_bin: &'a str,
+    fixture_sn: &'a Path,
+    driver_c: &'a Path,
+    work_dir: &'a Path,
+    oracle_sha256: &'a str,
+    warmup: usize,
+    iters: usize,
+}
+
+#[derive(Debug, Clone)]
+struct DecomposedPhase0Outcome {
+    emit_c11: PercentileTriplet,
+    cc_o0: PercentileTriplet,
+    emit_plus_cc: PercentileTriplet,
+    link_t1: PercentileTriplet,
+    exec_first: PercentileTriplet,
+    exec_warm: PercentileTriplet,
+    total_first: PercentileTriplet,
+    total_warm: PercentileTriplet,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Phase0RefLanes {
+    clang_c11_o1_total_p50_ms: Option<f64>,
+    clang_c11_o1_run_p50_ms: Option<f64>,
+    clang_c11_o2_total_p50_ms: Option<f64>,
+    clang_c11_o2_run_p50_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -332,6 +383,7 @@ pub(crate) fn parse_devloop_args(
     let mut parsed = DevloopArgs {
         help: false,
         self_test: false,
+        measure_link: false,
         iters: DEFAULT_DEVLOOP_ITERS,
         warmup: DEFAULT_DEVLOOP_WARMUP,
         loc: DEFAULT_DEVLOOP_LOC,
@@ -354,6 +406,12 @@ pub(crate) fn parse_devloop_args(
                     return Err("Duplicate c11-devloop flag: '--self-test'".to_owned());
                 }
                 parsed.self_test = true;
+            }
+            "--measure-link" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate c11-devloop flag: '--measure-link'".to_owned());
+                }
+                parsed.measure_link = true;
             }
             "--iters" => {
                 if !seen.insert(flag) {
@@ -502,46 +560,55 @@ pub(crate) fn evaluate_ftlc_kill_gate(
     }
 }
 
-/// Evaluates the `OQ-5` Phase 0 pre-codegen gate (`design/rfc-oq5-backend-tier3.md`).
-pub(crate) fn evaluate_oq5_phase0_gate(t_c11_o0_ms: f64, t_link_ms: f64) -> Oq5Phase0Verdict {
-    if !t_c11_o0_ms.is_finite() || t_c11_o0_ms <= 0.0 || !t_link_ms.is_finite() || t_link_ms < 0.0 {
+/// Evaluates the `OQ-5` Phase 0 pre-codegen headroom gate (`design/rfc-oq5-backend-tier3.md`).
+pub(crate) fn evaluate_oq5_phase0_gate(
+    emit_plus_cc_p50_ms: f64,
+    link_p50_ms: f64,
+    total_p50_ms: f64,
+) -> Oq5Phase0Verdict {
+    if !emit_plus_cc_p50_ms.is_finite()
+        || !link_p50_ms.is_finite()
+        || !total_p50_ms.is_finite()
+        || emit_plus_cc_p50_ms < 0.0
+        || link_p50_ms < 0.0
+        || total_p50_ms <= 0.0
+        || emit_plus_cc_p50_ms > total_p50_ms
+        || link_p50_ms > total_p50_ms
+    {
         return Oq5Phase0Verdict {
             verdict: "no_go",
             reason: "invalid_non_finite_timing",
-            t_c11_o0_ms: None,
-            t_link_ms: None,
-            t_link_ratio: None,
+            emit_plus_cc_p50_ms: None,
+            link_p50_ms: None,
+            total_p50_ms: None,
+            headroom_ratio: None,
+            link_ratio: None,
             phase2_direct_exec_eligible: false,
         };
     }
-    let ratio = t_link_ms / t_c11_o0_ms;
-    let phase2_direct_exec_eligible = ratio >= OQ5_PHASE2_DIRECT_EXEC_RATIO;
-    if t_c11_o0_ms <= OQ5_MIN_C11_O0_MS {
+    let headroom_ratio = emit_plus_cc_p50_ms / total_p50_ms;
+    let link_ratio = link_p50_ms / total_p50_ms;
+    let phase2_direct_exec_eligible = link_ratio >= OQ5_PHASE2_DIRECT_EXEC_RATIO;
+    if headroom_ratio <= OQ5_MIN_HEADROOM_RATIO {
         return Oq5Phase0Verdict {
             verdict: "no_go",
-            reason: "c11_o0_already_fast_le_120ms",
-            t_c11_o0_ms: Some(t_c11_o0_ms),
-            t_link_ms: Some(t_link_ms),
-            t_link_ratio: Some(ratio),
-            phase2_direct_exec_eligible,
-        };
-    }
-    if ratio >= OQ5_MAX_LINK_RATIO {
-        return Oq5Phase0Verdict {
-            verdict: "no_go",
-            reason: "link_floor_ge_50pct_blocks_2x",
-            t_c11_o0_ms: Some(t_c11_o0_ms),
-            t_link_ms: Some(t_link_ms),
-            t_link_ratio: Some(ratio),
+            reason: "headroom_le_50pct_blocks_2x",
+            emit_plus_cc_p50_ms: Some(emit_plus_cc_p50_ms),
+            link_p50_ms: Some(link_p50_ms),
+            total_p50_ms: Some(total_p50_ms),
+            headroom_ratio: Some(headroom_ratio),
+            link_ratio: Some(link_ratio),
             phase2_direct_exec_eligible,
         };
     }
     Oq5Phase0Verdict {
         verdict: "go",
-        reason: "meets_oq5_phase0_thresholds",
-        t_c11_o0_ms: Some(t_c11_o0_ms),
-        t_link_ms: Some(t_link_ms),
-        t_link_ratio: Some(ratio),
+        reason: "meets_oq5_phase0_headroom",
+        emit_plus_cc_p50_ms: Some(emit_plus_cc_p50_ms),
+        link_p50_ms: Some(link_p50_ms),
+        total_p50_ms: Some(total_p50_ms),
+        headroom_ratio: Some(headroom_ratio),
+        link_ratio: Some(link_ratio),
         phase2_direct_exec_eligible,
     }
 }
@@ -560,19 +627,28 @@ fn format_opt_ratio_json(val: Option<f64>) -> String {
     }
 }
 
+fn format_triplet_fields_json(prefix: &str, t: PercentileTriplet) -> String {
+    format!(
+        "\"{prefix}_p50_ms\": {:.3}, \"{prefix}_p95_ms\": {:.3}, \"{prefix}_p99_ms\": {:.3}",
+        t.p50_ms, t.p95_ms, t.p99_ms
+    )
+}
+
 fn format_oq5_verdict_json(v: &Oq5Phase0Verdict) -> String {
     format!(
         "{{\"verdict\": {}, \"reason\": {}, \
-         \"t_c11_o0_ms\": {}, \"t_link_ms\": {}, \"t_link_ratio\": {}, \
-         \"min_c11_o0_ms\": {:.1}, \"max_link_ratio\": {:.2}, \
+         \"emit_plus_cc_p50_ms\": {}, \"link_p50_ms\": {}, \"total_p50_ms\": {}, \
+         \"headroom_ratio\": {}, \"link_ratio\": {}, \
+         \"min_headroom_ratio\": {:.2}, \
          \"phase2_direct_exec_ratio\": {:.2}, \"phase2_direct_exec_eligible\": {}}}",
         json_str(v.verdict),
         json_str(v.reason),
-        format_opt_f64_json(v.t_c11_o0_ms),
-        format_opt_f64_json(v.t_link_ms),
-        format_opt_ratio_json(v.t_link_ratio),
-        OQ5_MIN_C11_O0_MS,
-        OQ5_MAX_LINK_RATIO,
+        format_opt_f64_json(v.emit_plus_cc_p50_ms),
+        format_opt_f64_json(v.link_p50_ms),
+        format_opt_f64_json(v.total_p50_ms),
+        format_opt_ratio_json(v.headroom_ratio),
+        format_opt_ratio_json(v.link_ratio),
+        OQ5_MIN_HEADROOM_RATIO,
         OQ5_PHASE2_DIRECT_EXEC_RATIO,
         v.phase2_direct_exec_eligible
     )
@@ -824,44 +900,168 @@ fn measure_link_floor_lane(inputs: &LinkFloorInputs<'_>) -> Result<LaneOutcome, 
     })
 }
 
+fn run_binary_timed(bin_path: &Path, oracle_sha256: &str, label: &str) -> Result<u128, String> {
+    let t0 = Instant::now();
+    let run_out = Command::new(bin_path)
+        .output()
+        .map_err(|e| format!("spawn '{}': {e}", bin_path.display()))?;
+    let run_ns = t0.elapsed().as_nanos();
+    if !run_out.status.success() {
+        return Err(format!(
+            "{label} exit {:?}: {}",
+            run_out.status.code(),
+            truncate_and_sanitize(&String::from_utf8_lossy(&run_out.stderr))
+        ));
+    }
+    let got = crate::sha256::sha256_hex(&run_out.stdout);
+    if got != oracle_sha256 {
+        return Err(format!(
+            "{label} checksum mismatch: expected {oracle_sha256}, got {got}"
+        ));
+    }
+    Ok(run_ns)
+}
+
+fn measure_oq5_decomposed_c11_o0(
+    inputs: &DecomposedPhase0Inputs<'_>,
+) -> Result<DecomposedPhase0Outcome, String> {
+    let prep_out = inputs.work_dir.join("prep_out");
+    let prep_abi = inputs.work_dir.join("prep_abi");
+    let iter_out = inputs.work_dir.join("iter_out");
+    let iter_abi = inputs.work_dir.join("iter_abi");
+    let unit_c = iter_out.join("fixture_10k.c");
+    let unit_o = inputs.work_dir.join("fixture_10k.o");
+    let driver_o = inputs.work_dir.join("driver.o");
+    let bin_path = inputs
+        .work_dir
+        .join(format!("decomposed_bin{}", std::env::consts::EXE_SUFFIX));
+
+    // Pre-emit fixture_10k.h and pre-compile driver.c once before timed iterations.
+    emit_unit(
+        inputs.srx_sn_bin,
+        inputs.fixture_sn,
+        &prep_out,
+        &prep_abi,
+        false,
+    )?;
+    compile_to_object(inputs.clang_bin, &prep_abi, inputs.driver_c, &driver_o)?;
+
+    let mut emit_ns = Vec::with_capacity(inputs.iters);
+    let mut cc_o0_ns = Vec::with_capacity(inputs.iters);
+    let mut emit_plus_cc_ns = Vec::with_capacity(inputs.iters);
+    let mut link_ns = Vec::with_capacity(inputs.iters);
+    let mut exec_first_ns = Vec::with_capacity(inputs.iters);
+    let mut exec_warm_ns = Vec::with_capacity(inputs.iters);
+    let mut total_first_ns = Vec::with_capacity(inputs.iters);
+    let mut total_warm_ns = Vec::with_capacity(inputs.iters);
+
+    let total_passes = inputs.warmup.saturating_add(inputs.iters);
+    for idx in 0..total_passes {
+        let _ = fs::remove_file(&unit_c);
+        let _ = fs::remove_file(&unit_o);
+        let _ = fs::remove_file(&bin_path);
+
+        let t_emit = Instant::now();
+        emit_unit(
+            inputs.srx_sn_bin,
+            inputs.fixture_sn,
+            &iter_out,
+            &iter_abi,
+            false,
+        )?;
+        let e_ns = t_emit.elapsed().as_nanos();
+
+        let t_cc = Instant::now();
+        compile_to_object(inputs.clang_bin, &iter_abi, &unit_c, &unit_o)?;
+        let c_ns = t_cc.elapsed().as_nanos();
+
+        let t_link = Instant::now();
+        let ld_out = Command::new(inputs.clang_bin)
+            .arg(&unit_o)
+            .arg(&driver_o)
+            .arg("-o")
+            .arg(&bin_path)
+            .output()
+            .map_err(|e| format!("spawn '{}' link: {e}", inputs.clang_bin))?;
+        let l_ns = t_link.elapsed().as_nanos();
+        if !ld_out.status.success() {
+            return Err(format!(
+                "oq5 decomposed link failed: {}",
+                truncate_and_sanitize(&String::from_utf8_lossy(&ld_out.stderr))
+            ));
+        }
+
+        let r_first_ns = run_binary_timed(&bin_path, inputs.oracle_sha256, "oq5 exec_first")?;
+        let r_warm_ns = run_binary_timed(&bin_path, inputs.oracle_sha256, "oq5 exec_warm")?;
+
+        if idx >= inputs.warmup {
+            let ec_ns = e_ns.saturating_add(c_ns);
+            emit_ns.push(e_ns);
+            cc_o0_ns.push(c_ns);
+            emit_plus_cc_ns.push(ec_ns);
+            link_ns.push(l_ns);
+            exec_first_ns.push(r_first_ns);
+            exec_warm_ns.push(r_warm_ns);
+            total_first_ns.push(ec_ns.saturating_add(l_ns).saturating_add(r_first_ns));
+            total_warm_ns.push(ec_ns.saturating_add(l_ns).saturating_add(r_warm_ns));
+        }
+    }
+
+    Ok(DecomposedPhase0Outcome {
+        emit_c11: PercentileTriplet::from_ns(&emit_ns),
+        cc_o0: PercentileTriplet::from_ns(&cc_o0_ns),
+        emit_plus_cc: PercentileTriplet::from_ns(&emit_plus_cc_ns),
+        link_t1: PercentileTriplet::from_ns(&link_ns),
+        exec_first: PercentileTriplet::from_ns(&exec_first_ns),
+        exec_warm: PercentileTriplet::from_ns(&exec_warm_ns),
+        total_first: PercentileTriplet::from_ns(&total_first_ns),
+        total_warm: PercentileTriplet::from_ns(&total_warm_ns),
+    })
+}
+
 fn format_oq5_phase0_json(
-    c11_o0: Option<&LaneOutcome>,
-    link_floor: Option<&LaneOutcome>,
+    decomposed: Option<&DecomposedPhase0Outcome>,
+    refs: Phase0RefLanes,
+    measure_link: bool,
 ) -> String {
-    let (Some(c11), Some(lnk)) = (c11_o0, link_floor) else {
-        return "{\"verdict\": \"unmeasured\"}".to_owned();
+    if !measure_link {
+        return "{\"verdict\": \"unmeasured\", \"reason\": \"measure_link_not_enabled\"}"
+            .to_owned();
+    }
+    let Some(d) = decomposed else {
+        return "{\"verdict\": \"unmeasured\", \"reason\": \"fixture_10k_missing\"}".to_owned();
     };
-    let c11_compile_p50 = c11.compile_p50_ms.unwrap_or(f64::NAN);
-    let c11_total_p50 = c11.total_p50_ms.unwrap_or(f64::NAN);
-    let link_p50 = lnk.compile_p50_ms.unwrap_or(f64::NAN);
-    let link_total_p50 = lnk.total_p50_ms.unwrap_or(f64::NAN);
-    let compile_run_gate = evaluate_oq5_phase0_gate(c11_total_p50, link_p50);
-    let compile_only_gate = evaluate_oq5_phase0_gate(c11_compile_p50, link_p50);
-    let link_plus_run_gate = evaluate_oq5_phase0_gate(c11_total_p50, link_total_p50);
+    let checkpoint0_first_exec = evaluate_oq5_phase0_gate(
+        d.emit_plus_cc.p50_ms,
+        d.link_t1.p50_ms,
+        d.total_first.p50_ms,
+    );
+    let warm_exec_ref =
+        evaluate_oq5_phase0_gate(d.emit_plus_cc.p50_ms, d.link_t1.p50_ms, d.total_warm.p50_ms);
+    let governs_v1 = cfg!(all(target_os = "linux", target_arch = "aarch64"));
     format!(
         "{{\n    \"fixture_unit\": \"fixture_10k\",\n    \
-         \"t_c11_o0_compile_p50_ms\": {}, \"t_c11_o0_compile_p95_ms\": {}, \"t_c11_o0_compile_p99_ms\": {},\n    \
-         \"t_c11_o0_total_p50_ms\": {}, \"t_c11_o0_total_p95_ms\": {}, \"t_c11_o0_total_p99_ms\": {},\n    \
-         \"t_link_p50_ms\": {}, \"t_link_p95_ms\": {}, \"t_link_p99_ms\": {},\n    \
-         \"t_link_total_p50_ms\": {}, \"t_link_total_p95_ms\": {}, \"t_link_total_p99_ms\": {},\n    \
-         \"compile_run_gate\": {},\n    \
-         \"compile_only_gate\": {},\n    \
-         \"link_plus_run_gate\": {}\n  }}",
-        format_opt_f64_json(c11.compile_p50_ms),
-        format_opt_f64_json(c11.compile_p95_ms),
-        format_opt_f64_json(c11.compile_p99_ms),
-        format_opt_f64_json(c11.total_p50_ms),
-        format_opt_f64_json(c11.total_p95_ms),
-        format_opt_f64_json(c11.total_p99_ms),
-        format_opt_f64_json(lnk.compile_p50_ms),
-        format_opt_f64_json(lnk.compile_p95_ms),
-        format_opt_f64_json(lnk.compile_p99_ms),
-        format_opt_f64_json(lnk.total_p50_ms),
-        format_opt_f64_json(lnk.total_p95_ms),
-        format_opt_f64_json(lnk.total_p99_ms),
-        format_oq5_verdict_json(&compile_run_gate),
-        format_oq5_verdict_json(&compile_only_gate),
-        format_oq5_verdict_json(&link_plus_run_gate)
+         \"driver_c_precompiled\": true,\n    \
+         \"platform_governs_v1\": {governs_v1},\n    \
+         {},\n    {},\n    {},\n    {},\n    {},\n    {},\n    {},\n    {},\n    \
+         \"clang_c11_o1_total_p50_ms\": {}, \"clang_c11_o1_run_p50_ms\": {},\n    \
+         \"clang_c11_o2_total_p50_ms\": {}, \"clang_c11_o2_run_p50_ms\": {},\n    \
+         \"checkpoint0_first_exec_gate\": {},\n    \
+         \"warm_exec_reference_gate\": {}\n  }}",
+        format_triplet_fields_json("t_emit_c11", d.emit_c11),
+        format_triplet_fields_json("t_cc_o0", d.cc_o0),
+        format_triplet_fields_json("t_emit_plus_cc", d.emit_plus_cc),
+        format_triplet_fields_json("t_link_t1", d.link_t1),
+        format_triplet_fields_json("t_exec_first", d.exec_first),
+        format_triplet_fields_json("t_exec_warm", d.exec_warm),
+        format_triplet_fields_json("t_total_first", d.total_first),
+        format_triplet_fields_json("t_total_warm", d.total_warm),
+        format_opt_f64_json(refs.clang_c11_o1_total_p50_ms),
+        format_opt_f64_json(refs.clang_c11_o1_run_p50_ms),
+        format_opt_f64_json(refs.clang_c11_o2_total_p50_ms),
+        format_opt_f64_json(refs.clang_c11_o2_run_p50_ms),
+        format_oq5_verdict_json(&checkpoint0_first_exec),
+        format_oq5_verdict_json(&warm_exec_ref)
     )
 }
 
@@ -1068,20 +1268,26 @@ fn run_devloop_self_test() -> Result<(), String> {
             "self-test failed: expected unmeasured, got {unm:?}"
         ));
     }
-    let oq5_go = evaluate_oq5_phase0_gate(300.0, 50.0);
+    let oq5_go = evaluate_oq5_phase0_gate(200.0, 40.0, 300.0);
     if oq5_go.verdict != "go" || oq5_go.phase2_direct_exec_eligible {
         return Err(format!("self-test failed: expected oq5 go, got {oq5_go:?}"));
     }
-    let oq5_fast = evaluate_oq5_phase0_gate(120.0, 20.0);
-    if oq5_fast.verdict != "no_go" || oq5_fast.reason != "c11_o0_already_fast_le_120ms" {
+    let oq5_direct = evaluate_oq5_phase0_gate(180.0, 90.0, 300.0);
+    if oq5_direct.verdict != "go" || !oq5_direct.phase2_direct_exec_eligible {
         return Err(format!(
-            "self-test failed: expected oq5 fast no_go, got {oq5_fast:?}"
+            "self-test failed: expected oq5 go+direct, got {oq5_direct:?}"
         ));
     }
-    let oq5_link = evaluate_oq5_phase0_gate(300.0, 150.0);
-    if oq5_link.verdict != "no_go" || oq5_link.reason != "link_floor_ge_50pct_blocks_2x" {
+    let oq5_exact = evaluate_oq5_phase0_gate(150.0, 50.0, 300.0);
+    if oq5_exact.verdict != "no_go" || oq5_exact.reason != "headroom_le_50pct_blocks_2x" {
         return Err(format!(
-            "self-test failed: expected oq5 link no_go, got {oq5_link:?}"
+            "self-test failed: expected oq5 exact 50pct no_go, got {oq5_exact:?}"
+        ));
+    }
+    let oq5_low = evaluate_oq5_phase0_gate(120.0, 40.0, 300.0);
+    if oq5_low.verdict != "no_go" || oq5_low.reason != "headroom_le_50pct_blocks_2x" {
+        return Err(format!(
+            "self-test failed: expected oq5 low headroom no_go, got {oq5_low:?}"
         ));
     }
     Ok(())
@@ -1099,7 +1305,7 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
     let cfg = parse_devloop_args(repo_root, args, env_ftlc.as_deref())?;
     if cfg.help {
         println!(
-            "Usage: cargo xtask bench c11-devloop [--self-test] [--iters <n>] [--warmup <n>] [--loc <n>] [--seed <n>] [--ftlc-bin <path>] [--srx-sn <bin>] [--json-out <path>]"
+            "Usage: cargo xtask bench c11-devloop [--self-test] [--measure-link] [--iters <n>] [--warmup <n>] [--loc <n>] [--seed <n>] [--ftlc-bin <path>] [--srx-sn <bin>] [--json-out <path>]"
         );
         return Ok(());
     }
@@ -1185,6 +1391,21 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
             args: vec![
                 "-std=c11".to_owned(),
                 "-O0".to_owned(),
+                "-Wall".to_owned(),
+                "-Wextra".to_owned(),
+                "-pedantic-errors".to_owned(),
+                "-Werror".to_owned(),
+                "-ffp-contract=off".to_owned(),
+            ],
+            use_cpp_ext: false,
+            optional_ftlc: false,
+        },
+        LaneSpec {
+            id: "clang_c11_o1",
+            bin: clang_bin.clone(),
+            args: vec![
+                "-std=c11".to_owned(),
+                "-O1".to_owned(),
                 "-Wall".to_owned(),
                 "-Wextra".to_owned(),
                 "-pedantic-errors".to_owned(),
@@ -1340,8 +1561,13 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
 
     let mut unit_reports = Vec::with_capacity(units.len());
     let mut clang_o0_fixture_p50_ms: f64 = 0.0;
-    let mut clang_o0_fixture_outcome: Option<LaneOutcome> = None;
-    let mut os_link_fixture_outcome: Option<LaneOutcome> = None;
+    let mut oq5_decomposed_outcome: Option<DecomposedPhase0Outcome> = None;
+    let mut oq5_ref_lanes = Phase0RefLanes {
+        clang_c11_o1_total_p50_ms: None,
+        clang_c11_o1_run_p50_ms: None,
+        clang_c11_o2_total_p50_ms: None,
+        clang_c11_o2_run_p50_ms: None,
+    };
     let mut ftlc_c11_fixture_p50_ms: Option<f64> = None;
     let mut ftlc_c23_fixture_p50_ms: Option<f64> = None;
     let mut ftlc_cpp23_fixture_p50_ms: Option<f64> = None;
@@ -1394,7 +1620,14 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
                 match spec.id {
                     "clang_c11_o0" => {
                         clang_o0_fixture_p50_ms = outcome.total_p50_ms.unwrap_or(0.0);
-                        clang_o0_fixture_outcome = Some(outcome.clone());
+                    }
+                    "clang_c11_o1" => {
+                        oq5_ref_lanes.clang_c11_o1_total_p50_ms = outcome.total_p50_ms;
+                        oq5_ref_lanes.clang_c11_o1_run_p50_ms = outcome.run_p50_ms;
+                    }
+                    "clang_c11_o2" => {
+                        oq5_ref_lanes.clang_c11_o2_total_p50_ms = outcome.total_p50_ms;
+                        oq5_ref_lanes.clang_c11_o2_run_p50_ms = outcome.run_p50_ms;
                     }
                     "ftlc_c11" => ftlc_c11_fixture_p50_ms = outcome.total_p50_ms,
                     "ftlc_c23" => ftlc_c23_fixture_p50_ms = outcome.total_p50_ms,
@@ -1432,26 +1665,43 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
             lane_entries.push("      \"ftlc_cpp23\": {\"status\": \"unmeasured\"}".to_owned());
         }
 
-        let link_inputs = LinkFloorInputs {
-            clang_bin: &clang_bin,
-            abi_dir: &abi_dir,
-            unit_c: &unit_c,
-            driver_c: &driver_c,
-            unit_o: &unit_dir.join(format!("{stem}.o")),
-            driver_o: &unit_dir.join("driver.o"),
-            bin_path: &unit_dir.join(format!("os_link_c11_o0{}", std::env::consts::EXE_SUFFIX)),
-            oracle_sha256: &oracle_sha256,
-            warmup: cfg.warmup,
-            iters: cfg.iters,
-        };
-        let link_outcome = measure_link_floor_lane(&link_inputs)?;
-        if *name == "fixture_10k" {
-            os_link_fixture_outcome = Some(link_outcome.clone());
+        if cfg.measure_link {
+            let link_inputs = LinkFloorInputs {
+                clang_bin: &clang_bin,
+                abi_dir: &abi_dir,
+                unit_c: &unit_c,
+                driver_c: &driver_c,
+                unit_o: &unit_dir.join(format!("{stem}.o")),
+                driver_o: &unit_dir.join("driver.o"),
+                bin_path: &unit_dir.join(format!("os_link_c11_o0{}", std::env::consts::EXE_SUFFIX)),
+                oracle_sha256: &oracle_sha256,
+                warmup: cfg.warmup,
+                iters: cfg.iters,
+            };
+            let link_outcome = measure_link_floor_lane(&link_inputs)?;
+            lane_entries.push(format!(
+                "      \"os_link_c11_o0\": {}",
+                format_lane_json(&link_outcome)
+            ));
+            if *name == "fixture_10k" {
+                let decomp_dir = unit_dir.join("oq5_decomposed");
+                fs::create_dir_all(&decomp_dir)
+                    .map_err(|e| format!("create '{}': {e}", decomp_dir.display()))?;
+                let decomp_inputs = DecomposedPhase0Inputs {
+                    srx_sn_bin: &srx_sn_bin,
+                    clang_bin: &clang_bin,
+                    fixture_sn: src_path,
+                    driver_c: &driver_c,
+                    work_dir: &decomp_dir,
+                    oracle_sha256: &oracle_sha256,
+                    warmup: cfg.warmup,
+                    iters: cfg.iters,
+                };
+                oq5_decomposed_outcome = Some(measure_oq5_decomposed_c11_o0(&decomp_inputs)?);
+            }
+        } else {
+            lane_entries.push("      \"os_link_c11_o0\": {\"status\": \"unmeasured\"}".to_owned());
         }
-        lane_entries.push(format!(
-            "      \"os_link_c11_o0\": {}",
-            format_lane_json(&link_outcome)
-        ));
 
         unit_reports.push(format!(
             "    {}: {{\n      \"oracle_sha256\": {},\n      \"oracle_line\": {},\n      \"lanes\": {{\n{}\n      }}\n    }}",
@@ -1540,8 +1790,9 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
         report,
         "  \"oq5_phase0\": {}",
         format_oq5_phase0_json(
-            clang_o0_fixture_outcome.as_ref(),
-            os_link_fixture_outcome.as_ref()
+            oq5_decomposed_outcome.as_ref(),
+            oq5_ref_lanes,
+            cfg.measure_link
         )
     );
     let _ = write!(report, "}}");
@@ -1625,6 +1876,19 @@ mod tests {
             env_ok.and_then(|c| c.ftlc_bin),
             Some(PathBuf::from("/opt/bin/ftlc"))
         );
+
+        let ml_default = parse_devloop_args(root, &[], None).ok();
+        assert_eq!(ml_default.map(|c| c.measure_link), Some(false));
+        let ml_ok = parse_devloop_args(root, &["--measure-link".to_owned()], None).ok();
+        assert_eq!(ml_ok.map(|c| c.measure_link), Some(true));
+        assert!(
+            parse_devloop_args(
+                root,
+                &["--measure-link".to_owned(), "--measure-link".to_owned()],
+                None
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1704,48 +1968,59 @@ mod tests {
 
     #[test]
     fn oq5_phase0_gate_covers_go_direct_exec_no_go_and_non_finite() {
-        let go_no_direct = evaluate_oq5_phase0_gate(300.0, 50.0);
+        let go_no_direct = evaluate_oq5_phase0_gate(200.0, 40.0, 300.0);
         assert_eq!(go_no_direct.verdict, "go");
-        assert_eq!(go_no_direct.reason, "meets_oq5_phase0_thresholds");
+        assert_eq!(go_no_direct.reason, "meets_oq5_phase0_headroom");
         assert!(!go_no_direct.phase2_direct_exec_eligible);
         assert!(
             go_no_direct
-                .t_link_ratio
-                .is_some_and(|r| (r - (50.0 / 300.0)).abs() < 1e-9)
+                .headroom_ratio
+                .is_some_and(|r| (r - (200.0 / 300.0)).abs() < 1e-9)
+        );
+        assert!(
+            go_no_direct
+                .link_ratio
+                .is_some_and(|r| (r - (40.0 / 300.0)).abs() < 1e-9)
         );
 
-        let go_direct = evaluate_oq5_phase0_gate(300.0, 90.0);
+        let go_direct = evaluate_oq5_phase0_gate(180.0, 90.0, 300.0);
         assert_eq!(go_direct.verdict, "go");
-        assert_eq!(go_direct.reason, "meets_oq5_phase0_thresholds");
+        assert_eq!(go_direct.reason, "meets_oq5_phase0_headroom");
         assert!(go_direct.phase2_direct_exec_eligible);
 
-        let fast_c11 = evaluate_oq5_phase0_gate(120.0, 20.0);
-        assert_eq!(fast_c11.verdict, "no_go");
-        assert_eq!(fast_c11.reason, "c11_o0_already_fast_le_120ms");
-        assert!(!fast_c11.phase2_direct_exec_eligible);
+        let exact_half = evaluate_oq5_phase0_gate(150.0, 50.0, 300.0);
+        assert_eq!(exact_half.verdict, "no_go");
+        assert_eq!(exact_half.reason, "headroom_le_50pct_blocks_2x");
+        assert!(!exact_half.phase2_direct_exec_eligible);
 
-        let heavy_link = evaluate_oq5_phase0_gate(300.0, 150.0);
-        assert_eq!(heavy_link.verdict, "no_go");
-        assert_eq!(heavy_link.reason, "link_floor_ge_50pct_blocks_2x");
-        assert!(heavy_link.phase2_direct_exec_eligible);
+        let low_headroom = evaluate_oq5_phase0_gate(120.0, 80.0, 300.0);
+        assert_eq!(low_headroom.verdict, "no_go");
+        assert_eq!(low_headroom.reason, "headroom_le_50pct_blocks_2x");
+        assert!(low_headroom.phase2_direct_exec_eligible);
 
-        for (c11, link) in [
-            (f64::NAN, 20.0),
-            (f64::INFINITY, 20.0),
-            (0.0, 20.0),
-            (-10.0, 20.0),
-            (300.0, f64::NAN),
-            (300.0, f64::INFINITY),
-            (300.0, -1.0),
+        for (emit_cc, link, total) in [
+            (f64::NAN, 20.0, 300.0),
+            (f64::INFINITY, 20.0, 300.0),
+            (-1.0, 20.0, 300.0),
+            (200.0, f64::NAN, 300.0),
+            (200.0, f64::INFINITY, 300.0),
+            (200.0, -1.0, 300.0),
+            (200.0, 20.0, 0.0),
+            (200.0, 20.0, -10.0),
+            (200.0, 20.0, f64::NAN),
+            (301.0, 20.0, 300.0),
+            (200.0, 301.0, 300.0),
         ] {
-            let v = evaluate_oq5_phase0_gate(c11, link);
+            let v = evaluate_oq5_phase0_gate(emit_cc, link, total);
             assert_eq!(v.verdict, "no_go");
             assert_eq!(v.reason, "invalid_non_finite_timing");
             assert!(!v.phase2_direct_exec_eligible);
             let j = format_oq5_verdict_json(&v);
-            assert!(j.contains("\"t_c11_o0_ms\": null"));
-            assert!(j.contains("\"t_link_ms\": null"));
-            assert!(j.contains("\"t_link_ratio\": null"));
+            assert!(j.contains("\"emit_plus_cc_p50_ms\": null"));
+            assert!(j.contains("\"link_p50_ms\": null"));
+            assert!(j.contains("\"total_p50_ms\": null"));
+            assert!(j.contains("\"headroom_ratio\": null"));
+            assert!(j.contains("\"link_ratio\": null"));
             assert!(!j.contains("NaN"));
             assert!(!j.contains("inf"));
         }
