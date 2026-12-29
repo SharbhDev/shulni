@@ -467,8 +467,7 @@ fn run_args(args: &[String]) -> u8 {
     dispatch_cli(cmd, opts)
 }
 
-fn escape_json_str(raw: &str) -> String {
-    let clean = sanitize_terminal_text(raw);
+fn escape_json_sanitized(clean: &str) -> String {
     let mut out = String::with_capacity(clean.len() + 2);
     out.push('"');
     for ch in clean.chars() {
@@ -478,13 +477,47 @@ fn escape_json_str(raw: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
+            c if (c as u32) < 0x20 || c == '\u{007F}' || ('\u{0080}'..='\u{009F}').contains(&c) => {
                 out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c if is_disallowed_invisible(c) => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
             }
             c => out.push(c),
         }
     }
     out.push('"');
+    out
+}
+
+fn escape_json_str(raw: &str) -> String {
+    escape_json_sanitized(&sanitize_terminal_text(raw))
+}
+
+fn deduplicated_model_entries(
+    model: &std::collections::BTreeMap<String, i128>,
+) -> std::collections::BTreeMap<String, i128> {
+    use std::collections::btree_map::Entry;
+    let mut out = std::collections::BTreeMap::new();
+    for (raw_k, &val) in model {
+        let base = sanitize_terminal_text(raw_k);
+        if let Entry::Vacant(e) = out.entry(base.clone()) {
+            e.insert(val);
+            continue;
+        }
+        let mut suffix = 2usize;
+        loop {
+            let candidate = format!("{base}#{suffix}");
+            if let Entry::Vacant(e) = out.entry(candidate) {
+                e.insert(val);
+                break;
+            }
+            suffix += 1;
+        }
+    }
     out
 }
 
@@ -494,9 +527,10 @@ fn format_solve_smt2_line(file: &str, answer: &SolverAnswer, json: bool) -> Stri
         match answer {
             SolverAnswer::Unsat => format!("{{\"file\":{f_json},\"status\":\"unsat\"}}"),
             SolverAnswer::Sat(model) => {
-                let pairs = model
+                let dedup = deduplicated_model_entries(model);
+                let pairs = dedup
                     .iter()
-                    .map(|(k, v)| format!("{}:{v}", escape_json_str(k)))
+                    .map(|(k, v)| format!("{}:{v}", escape_json_sanitized(k)))
                     .collect::<Vec<_>>()
                     .join(",");
                 format!("{{\"file\":{f_json},\"status\":\"sat\",\"model\":{{{pairs}}}}}")
@@ -516,9 +550,10 @@ fn format_solve_smt2_line(file: &str, answer: &SolverAnswer, json: bool) -> Stri
                 if model.is_empty() {
                     format!("{clean_file}: sat")
                 } else {
-                    let pairs = model
+                    let dedup = deduplicated_model_entries(model);
+                    let pairs = dedup
                         .iter()
-                        .map(|(k, v)| format!("{}={v}", sanitize_terminal_text(k)))
+                        .map(|(k, v)| format!("{k}={v}"))
                         .collect::<Vec<_>>()
                         .join(", ");
                     format!("{clean_file}: sat ({pairs})")
@@ -1052,6 +1087,45 @@ mod tests {
         );
         assert!(unav.contains("[REDACTED:K-INV-12]"), "{unav}");
         assert!(!unav.contains("sec"), "{unav}");
+    }
+
+    #[test]
+    fn format_solve_smt2_line_deduplicates_colliding_sanitized_model_keys() {
+        let mut model = std::collections::BTreeMap::new();
+        model.insert("x".to_owned(), 1_i128);
+        model.insert("x\u{200B}".to_owned(), 2_i128);
+        model.insert("x#2".to_owned(), 99_i128);
+        model.insert("SRX-PQC-SK1:a".to_owned(), 10_i128);
+        model.insert("SRX-PQC-SK1:b".to_owned(), 20_i128);
+
+        let out = format_solve_smt2_line("a.smt2", &SolverAnswer::Sat(model), true);
+        assert!(out.contains("\"x\":1"), "{out}");
+        assert!(out.contains("\"x#2\":99"), "{out}");
+        assert!(out.contains("\"x#3\":2"), "{out}");
+        assert!(out.contains("\"[REDACTED:K-INV-12]\":10"), "{out}");
+        assert!(out.contains("\"[REDACTED:K-INV-12]#2\":20"), "{out}");
+        assert!(!out.contains(":a"), "{out}");
+        assert!(!out.contains(":b"), "{out}");
+        assert_eq!(out.matches("\"x\":").count(), 1, "{out}");
+        assert_eq!(out.matches("\"x#2\":").count(), 1, "{out}");
+        assert_eq!(out.matches("\"x#3\":").count(), 1, "{out}");
+        assert_eq!(out.matches("\"[REDACTED:K-INV-12]\":").count(), 1, "{out}");
+        assert_eq!(
+            out.matches("\"[REDACTED:K-INV-12]#2\":").count(),
+            1,
+            "{out}"
+        );
+
+        let mut long_model = std::collections::BTreeMap::new();
+        let prefix = "k".repeat(MAX_STDERR_SANITIZE_BYTES + 10);
+        long_model.insert(format!("{prefix}A"), 1_i128);
+        long_model.insert(format!("{prefix}B"), 2_i128);
+        let long_out = format_solve_smt2_line("a.smt2", &SolverAnswer::Sat(long_model), true);
+        assert!(long_out.contains(" ... [truncated]\":1"), "{long_out}");
+        assert!(long_out.contains(" ... [truncated]#2\":2"), "{long_out}");
+
+        let escaped = escape_json_sanitized("a\u{007F}\u{009B}\u{202E}\u{E0100}b");
+        assert_eq!(escaped, "\"a\\u007f\\u009b\\u202e\\udb40\\udd00b\"");
     }
 
     #[test]
