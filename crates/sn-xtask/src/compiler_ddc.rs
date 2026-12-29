@@ -1,7 +1,6 @@
 //! Full 5-module `wave4/selfhost` (`stage2_core`) dual-CC DDC helper (`ADR-0009`).
 
 use crate::cc_driver::CcToolchain;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -84,9 +83,7 @@ pub(crate) fn run_stage2_core_ddc(
     let (manifest, math_sn) = validate_stage2_core_inputs(repo_root)?;
     let core_dir = out_abs.join("stage2_core");
     let core_abi = core_dir.join("abi");
-    crate::compiler::reject_symlink_ancestors(&core_abi)?;
-    fs::create_dir_all(&core_abi)
-        .map_err(|e| format!("Failed creating '{}': {e}", core_abi.display()))?;
+    crate::ensure_safe_dir_nofollow(&core_abi)?;
 
     let core_c = core_dir.join("stage2_core.c");
     let core_h = core_abi.join("stage2_core.h");
@@ -105,7 +102,7 @@ pub(crate) fn run_stage2_core_ddc(
 
     let driver_c = core_dir.join("stage2_core_driver.c");
     crate::compiler::reject_symlink_output_target(&driver_c)?;
-    crate::bench::write_atomic_nofollow(&driver_c, stage2_core_driver_c_source().as_bytes())?;
+    crate::write_atomic_nofollow(&driver_c, stage2_core_driver_c_source().as_bytes())?;
 
     let bin_a = core_dir.join(crate::compiler::exe_name("stage2_core_a"));
     let bin_b = core_dir.join(crate::compiler::exe_name("stage2_core_b"));

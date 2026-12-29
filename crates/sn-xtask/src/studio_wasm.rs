@@ -1,7 +1,6 @@
 //! Pure-`std` WebAssembly export inspector and budget gate for DCE-pruned `studio_wasm` (`ADR-0009`).
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::Path;
 use std::process::Command;
 
@@ -141,8 +140,7 @@ pub fn run_studio_wasm(
     crate::compiler::reject_symlink_ancestors(&out_abs)?;
     let island_wasm = out_abs.join("sn_island.wasm");
     crate::compiler::reject_symlink_output_target(&island_wasm)?;
-    fs::create_dir_all(&out_abs)
-        .map_err(|e| format!("Failed creating '{}': {e}", out_abs.display()))?;
+    crate::ensure_safe_dir_nofollow(&out_abs)?;
 
     let manifest = repo_root.join("compiler/srx-sn/sn.toml");
     if let Some(parent) = manifest.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -221,7 +219,7 @@ pub fn run_studio_wasm(
         ));
     }
 
-    crate::bench::write_atomic_nofollow(&island_wasm, &bytes)?;
+    crate::write_atomic_nofollow(&island_wasm, &bytes)?;
     let sha256 = crate::sha256::sha256_hex(&bytes);
     println!("studio_wasm_bytes={}", bytes.len());
     println!("budget_bytes={budget_bytes}");

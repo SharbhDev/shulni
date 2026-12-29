@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fmt::Write as _;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,49 +16,7 @@ const MAX_DIFF_SAMPLES: usize = 1_000_000;
 const MAX_DIFF_TIMEOUT_MS: u64 = 600_000;
 
 fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(format!(
-            "path '{}' must be a regular non-symlink file",
-            path.display()
-        ));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let file = opts.open(path).map_err(|e| e.to_string())?;
-    let fmeta = file.metadata().map_err(|e| e.to_string())?;
-    if !fmeta.file_type().is_file() {
-        return Err(format!("path '{}' is not a regular file", path.display()));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.dev() != fmeta.dev() || meta.ino() != fmeta.ino() {
-            return Err(format!("path '{}' changed during open", path.display()));
-        }
-    }
-    if fmeta.len() > max_bytes {
-        return Err(format!(
-            "file '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        ));
-    }
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)
-        .map_err(|e| e.to_string())?;
-    if (buf.len() as u64) > max_bytes {
-        return Err(format!(
-            "file '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        ));
-    }
-    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8 in '{}': {e}", path.display()))
+    crate::read_regular_utf8_capped(path, max_bytes)
 }
 
 const DEFAULT_SEED: u64 = 0x5EED_5401;
@@ -785,7 +742,7 @@ fn execute_diff(repo_root: &Path, args: &DiffArgs, start: Instant) -> Verdict {
         }
     };
     let driver_c = tmp.path.join("driver.c");
-    if let Err(e) = fs::write(&driver_c, driver_src) {
+    if let Err(e) = crate::write_atomic_nofollow(&driver_c, driver_src.as_bytes()) {
         return make_verdict(
             &handle,
             &fn_name,
@@ -1047,7 +1004,7 @@ fn probe_sanitizers(tc: &crate::cc_driver::CcToolchain, work_dir: &Path) -> bool
     }
     let probe_c = work_dir.join("_san_probe.c");
     let probe_bin = work_dir.join(format!("_san_probe{}", std::env::consts::EXE_SUFFIX));
-    if fs::write(&probe_c, "int main(void) { return 0; }\n").is_err() {
+    if crate::write_atomic_nofollow(&probe_c, b"int main(void) { return 0; }\n").is_err() {
         return false;
     }
     let opts = crate::cc_driver::CompileOpts {
@@ -3214,6 +3171,32 @@ pub fn guarded_pair(x: U32) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 0 
             assert!(read_regular_utf8_capped(&link, 64).is_err());
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_regular_utf8_capped_rejects_symlink_ancestor() -> Result<(), String> {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-xtask-diff-anc-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let real_dir = dir.join("real");
+        let link_dir = dir.join("link");
+        fs::create_dir_all(&real_dir).map_err(|e| e.to_string())?;
+        fs::write(real_dir.join("a.sn"), "pub fn f() -> U64 ! {} { 1 }\n")
+            .map_err(|e| e.to_string())?;
+        symlink(&real_dir, &link_dir).map_err(|e| e.to_string())?;
+
+        assert!(read_regular_utf8_capped(&link_dir.join("a.sn"), 64).is_err());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     #[test]

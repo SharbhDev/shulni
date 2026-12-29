@@ -5,10 +5,11 @@ use crate::compiler_seed_scale::{HOST_STAGE2_LIB_SN, read_live_selfhost_sources}
 pub use crate::compiler_seed_scale::{
     HostScaledSources, SeedScale, bundle_compiler_srx_sn_package, scale_wave4_selfhost_to_host,
 };
-use std::fs;
+use std::fs::{self, DirBuilder};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const STAGE0_SEED_EXPORT_ROOT: &str = "stage2_compile";
 const STAGE2_CORE_INCLUDE_LINE: &str = "#include \"stage2_core.h\"";
@@ -133,13 +134,49 @@ pub fn assemble_stage0_seed_c(header_h: &str, body_c: &str) -> Result<String, St
     Ok(out)
 }
 
-fn temp_stage_dir() -> PathBuf {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    std::env::temp_dir().join(format!(
-        "sn-xtask-stage0-seed-{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ))
+struct StageDirGuard {
+    path: PathBuf,
+}
+
+impl StageDirGuard {
+    fn create() -> Result<Self, String> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        crate::reject_symlink_ancestors(&base)?;
+        let pid = std::process::id();
+        for _ in 0..64u32 {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or(Duration::ZERO)
+                .as_nanos();
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = base.join(format!("sn-xtask-stage0-seed-{pid}-{nanos}-{seq}"));
+            let mut builder = DirBuilder::new();
+            builder.recursive(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(format!(
+                        "Failed creating stage dir '{}': {e}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        Err("Failed creating unique stage directory for stage0 seed.".to_owned())
+    }
+}
+
+impl Drop for StageDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
 }
 
 pub(crate) fn emit_seed_with_bin(
@@ -160,17 +197,14 @@ pub(crate) fn emit_seed_with_bin(
 
     let (manifest, _) = crate::compiler_ddc::validate_stage2_core_inputs(repo_root)?;
     if let Some(parent) = out_abs.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed creating '{}': {e}", parent.display()))?;
+        crate::ensure_safe_dir_nofollow(parent)?;
     }
 
-    let stage_dir = temp_stage_dir();
-    let emit_out = stage_dir.join("out");
+    let stage_dir = StageDirGuard::create()?;
+    let emit_out = stage_dir.path.join("out");
     let stage_abi = emit_out.join("abi");
     let emit_res = (|| -> Result<String, String> {
-        crate::compiler::reject_symlink_ancestors(&stage_abi)?;
-        fs::create_dir_all(&stage_abi)
-            .map_err(|e| format!("Failed creating '{}': {e}", stage_abi.display()))?;
+        crate::ensure_safe_dir_nofollow(&stage_abi)?;
 
         let core_c = emit_out.join("stage2_core.c");
         let core_h = stage_abi.join("stage2_core.h");
@@ -210,32 +244,25 @@ pub(crate) fn emit_seed_with_bin(
                     read_live_selfhost_sources(repo_root)?;
                 let scaled =
                     scale_wave4_selfhost_to_host(&lex_src, &parse_src, &check_src, &emit_src)?;
-                let pkg_dir = stage_dir.join("pkg");
+                let pkg_dir = stage_dir.path.join("pkg");
                 let pkg_src_dir = pkg_dir.join("src");
-                fs::create_dir_all(&pkg_src_dir)
-                    .map_err(|e| format!("Failed creating '{}': {e}", pkg_src_dir.display()))?;
+                crate::ensure_safe_dir_nofollow(&pkg_src_dir)?;
                 let host_manifest = pkg_dir.join("sn.toml");
-                crate::bench::write_atomic_nofollow(
+                crate::write_atomic_nofollow(
                     &host_manifest,
                     b"[package]\nname = \"stage2_core\"\nversion = \"0.4.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\n",
                 )?;
-                crate::bench::write_atomic_nofollow(
-                    &pkg_src_dir.join("lex.sn"),
-                    scaled.lex.as_bytes(),
-                )?;
-                crate::bench::write_atomic_nofollow(
+                crate::write_atomic_nofollow(&pkg_src_dir.join("lex.sn"), scaled.lex.as_bytes())?;
+                crate::write_atomic_nofollow(
                     &pkg_src_dir.join("parse.sn"),
                     scaled.parse.as_bytes(),
                 )?;
-                crate::bench::write_atomic_nofollow(
+                crate::write_atomic_nofollow(
                     &pkg_src_dir.join("check.sn"),
                     scaled.check.as_bytes(),
                 )?;
-                crate::bench::write_atomic_nofollow(
-                    &pkg_src_dir.join("emit.sn"),
-                    scaled.emit.as_bytes(),
-                )?;
-                crate::bench::write_atomic_nofollow(
+                crate::write_atomic_nofollow(&pkg_src_dir.join("emit.sn"), scaled.emit.as_bytes())?;
+                crate::write_atomic_nofollow(
                     &pkg_src_dir.join("lib.sn"),
                     HOST_STAGE2_LIB_SN.as_bytes(),
                 )?;
@@ -272,10 +299,10 @@ pub(crate) fn emit_seed_with_bin(
             .map_err(|e| format!("stage2_core.c is not valid UTF-8: {e}"))?;
         assemble_stage0_seed_c(&h_text, &c_text)
     })();
-    let _ = fs::remove_dir_all(&stage_dir);
+    drop(stage_dir);
 
     let seed_c = emit_res?;
-    crate::bench::write_atomic_nofollow(&out_abs, seed_c.as_bytes())?;
+    crate::write_atomic_nofollow(&out_abs, seed_c.as_bytes())?;
     let loc = seed_c.lines().count();
     let bytes = seed_c.len();
     let sha256 = crate::sha256::sha256_hex(seed_c.as_bytes());
@@ -314,9 +341,7 @@ pub(crate) fn verify_single_file_seed_ddc(
 ) -> Result<SingleFileSeedDdcReport, String> {
     let (_, math_sn) = crate::compiler_ddc::validate_stage2_core_inputs(repo_root)?;
     let seed_dir = out_abs.join("single_file_seed");
-    crate::compiler::reject_symlink_ancestors(&seed_dir)?;
-    fs::create_dir_all(&seed_dir)
-        .map_err(|e| format!("Failed creating '{}': {e}", seed_dir.display()))?;
+    crate::ensure_safe_dir_nofollow(&seed_dir)?;
 
     let seed_c = seed_dir.join("stage0_min.c");
     let artifact = emit_seed_with_bin(repo_root, srx_sn, &seed_c, SeedScale::Host)?;
@@ -398,7 +423,7 @@ pub(crate) fn verify_single_file_seed_ddc(
     crate::compiler::reject_symlink_output_target(&lpce_in)?;
     crate::compiler::reject_symlink_output_target(&lpce_a_c)?;
     crate::compiler::reject_symlink_output_target(&lpce_b_c)?;
-    crate::bench::write_atomic_nofollow(&lpce_in, lpce_src.as_bytes())?;
+    crate::write_atomic_nofollow(&lpce_in, lpce_src.as_bytes())?;
     crate::compiler::run_checked_cmd(
         Command::new(&bin_a)
             .arg("emit-c11")
@@ -442,7 +467,7 @@ pub(crate) fn verify_single_file_seed_ddc(
     for p in [&pkg_in, &pkg_a_c, &pkg_b_c, &pkg_harness_c, &pkg_exec] {
         crate::compiler::reject_symlink_output_target(p)?;
     }
-    crate::bench::write_atomic_nofollow(&pkg_in, compiler_pkg_src.as_bytes())?;
+    crate::write_atomic_nofollow(&pkg_in, compiler_pkg_src.as_bytes())?;
     crate::compiler::run_checked_cmd(
         Command::new(&bin_a)
             .arg("emit-c11")
@@ -477,7 +502,7 @@ pub(crate) fn verify_single_file_seed_ddc(
         ));
     }
 
-    crate::bench::write_atomic_nofollow(
+    crate::write_atomic_nofollow(
         &pkg_harness_c,
         b"#include <stdint.h>\nuint32_t sn_srx_sn_compiler_self_check(void);\nint main(void) {\n    return sn_srx_sn_compiler_self_check() == 0u ? 0 : 1;\n}\n",
     )?;
@@ -556,6 +581,57 @@ mod tests {
                 &dir,
                 Path::new("/nonexistent/srx-sn"),
                 &link,
+                super::SeedScale::Core
+            )
+            .is_err()
+        );
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn stage_dir_guard_creates_private_dir_and_cleans_up_on_drop() -> Result<(), String> {
+        use std::fs;
+
+        let guard = super::StageDirGuard::create()?;
+        let path = guard.path.clone();
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        assert!(!meta.file_type().is_symlink() && meta.file_type().is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        }
+        drop(guard);
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn emit_seed_rejects_symlink_parent_dir() -> Result<(), String> {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        use std::path::Path;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-xtask-seed-parent-sym-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let real_parent = dir.join("real_parent");
+        let link_parent = dir.join("link_parent");
+        fs::create_dir_all(&real_parent).map_err(|e| e.to_string())?;
+        symlink(&real_parent, &link_parent).map_err(|e| e.to_string())?;
+
+        assert!(
+            super::emit_seed_with_bin(
+                &dir,
+                Path::new("/nonexistent/srx-sn"),
+                &link_parent.join("stage0_min.c"),
                 super::SeedScale::Core
             )
             .is_err()

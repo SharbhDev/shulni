@@ -527,56 +527,12 @@ pub(crate) fn is_regular_non_symlink(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
 }
 
-fn is_system_root_symlink(path: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = path;
-        false
-    }
-}
-
 pub(crate) fn reject_symlink_ancestors(dir: &Path) -> Result<(), String> {
-    for ancestor in dir.ancestors() {
-        if ancestor.as_os_str().is_empty()
-            || ancestor.parent().is_none()
-            || is_system_root_symlink(ancestor)
-        {
-            continue;
-        }
-        match fs::symlink_metadata(ancestor) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                    return Err(format!(
-                        "Refusing to write to symlink or non-directory '{}'.",
-                        ancestor.display()
-                    ));
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("Failed inspecting '{}': {e}", ancestor.display())),
-        }
-    }
-    Ok(())
+    crate::reject_symlink_ancestors(dir)
 }
 
 pub(crate) fn reject_symlink_output_target(path: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                return Err(format!(
-                    "Refusing to overwrite symlink or non-regular file '{}'.",
-                    path.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Failed inspecting '{}': {e}", path.display())),
-    }
+    crate::reject_symlink_or_nonfile(path)
 }
 
 fn sanitize_compiler_version_line(raw: &[u8]) -> String {
@@ -790,8 +746,7 @@ fn run_ddc(
     for d in [
         &seed_abi, &s2a_abi, &s2b_a_abi, &s2b_b_abi, &s2c_a_abi, &s2c_b_abi,
     ] {
-        reject_symlink_ancestors(d)?;
-        fs::create_dir_all(d).map_err(|e| format!("Failed creating '{}': {e}", d.display()))?;
+        crate::ensure_safe_dir_nofollow(d)?;
     }
 
     // Check 1: DCE-pruned compiler/srx-sn stage0_entry seed on both toolchains.
@@ -822,7 +777,7 @@ fn run_ddc(
 
     let seed_driver = seed_dir.join("seed_driver.c");
     reject_symlink_output_target(&seed_driver)?;
-    crate::bench::write_atomic_nofollow(&seed_driver, seed_driver_c_source().as_bytes())?;
+    crate::write_atomic_nofollow(&seed_driver, seed_driver_c_source().as_bytes())?;
 
     let seed_bin_a = seed_dir.join(exe_name("seed_a"));
     let seed_bin_b = seed_dir.join(exe_name("seed_b"));
@@ -1008,12 +963,10 @@ fn run_ddc(
     );
     if let Some(ref rpath) = receipt_abs {
         if let Some(parent) = rpath.parent().filter(|p| !p.as_os_str().is_empty()) {
-            reject_symlink_ancestors(parent)?;
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed creating '{}': {e}", parent.display()))?;
+            crate::ensure_safe_dir_nofollow(parent)?;
         }
         reject_symlink_output_target(rpath)?;
-        crate::bench::write_atomic_nofollow(rpath, receipt_text.as_bytes())?;
+        crate::write_atomic_nofollow(rpath, receipt_text.as_bytes())?;
     }
     print!("{receipt_text}");
     Ok(())
@@ -1089,9 +1042,7 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
             } else {
                 repo_root.join(out_dir)
             };
-            reject_symlink_ancestors(&out_abs)?;
-            fs::create_dir_all(&out_abs)
-                .map_err(|e| format!("Failed creating '{}': {e}", out_abs.display()))?;
+            crate::ensure_safe_dir_nofollow(&out_abs)?;
 
             let stage1_bin = out_abs.join(exe_name("stage1_min"));
             let stage2a_c = out_abs.join("stage2a.c");
@@ -1122,7 +1073,7 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
                 reject_symlink_output_target(&bundle_path)?;
                 let bundle_src =
                     crate::compiler_seed_scale::bundle_compiler_srx_sn_package(repo_root)?;
-                crate::bench::write_atomic_nofollow(&bundle_path, bundle_src.as_bytes())?;
+                crate::write_atomic_nofollow(&bundle_path, bundle_src.as_bytes())?;
                 bundle_path
             } else {
                 entry
