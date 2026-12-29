@@ -580,10 +580,34 @@ The compiler now lists `.sn` entropy helpers, omits Rust-only digest names, and 
 * **Run 25 exact diagnostic counts (`14B` `default`):** `22` `[IR_UNKNOWN_IDENT]`, `14` `[IR_CALL_ARITY]`, `3` `[SN_INV_01]`, `2` `[IR_UNKNOWN_FN]`, `1` `[SYN_EXPR]`, `1` `[MOD_UNRESOLVED]`, `1` `[MOD_NOT_FOUND]`, `1` `[IR_BAD_TRY]`, `1` `[IR_BAD_METHOD]`.
 * **`14B` `edit-xyz`:** `shulni_with_guide_pull` rose `73.33%` to **`76.67%`**. `E-10` rose `2/3` to `3/3`. Seed `42` no longer calls `sha256_digest`. `shulni_minimal` rose `40.00%` to **`53.33%`**.
 
-## 32. Remaining Follow-Up Actions
+## 32. Run 26: `T-23`, `T-24`, and `T-25` Follow-Ups
 
-* Repair `14B` `T-24` `pass@1` so models mark `pqc_verify` with `@allow_secret` on Turn 1.
-* Repair `14B` `T-24` seed `43` `pass@repair`. The model still omits `@allow_secret` and returns `Secret<T>`.
-* Repair `14B` `T-23` `pass@1`. Repair now recovers all three seeds.
+Run 26 measured the `T-23`, `T-24`, and `T-25` follow-ups on base commit `d43a858`.
+The run used `llama-server 1.2.0` (`build 13368`) with `--grammar-sn` and `max_repair_turns = 1`.
+The compiler now lists `CryptoError` variants, shows verify and nonce wrappers on `guide:crypto`, and hints Entropy repairs.
+
+* Local Ollama has `qwen2.5-coder:14b` only. The `7B` model is absent, so this run leaves `7B` unmeasured.
+* **Exact `14B` BPE budgets (`12/12` pass):** `stdlib-index = 1,306 / 2,000`, `crypto-index-slice = 160 / 260`, `guide:base = 351 / 400`, `guide:slice = 372 / 400`, `guide:crypto = 397 / 400`, `guide:reactor = 384 / 400`, `blood-guide-card = 208 / 400`. All runs had `over_budget_turns = 0`.
+
+| Model / Suite / Arm (`srx-sn`, `--grammar-sn`) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `default` `shulni_with_guide_pull` | `90` | `82.22%` / `82.22%` | `51.28%` / **`74.36%`** | `48.89%` `[33.33%, 64.44%]` | **`68.89%`** `[53.33%, 82.22%]` | **`93.33%` / `100.00%`** | `2,728` | `1,695.7 s` |
+| `14B` `edit-xyz` `shulni_with_guide_pull` | `30` | `93.33%` / `93.33%` | `63.33%` / `73.33%` | `63.33%` `[33.33%, 90.00%]` | **`73.33%`** `[43.33%, 100.00%]` | **`100.00%` / `100.00%`** | `2,471` | `309.5 s` |
+| `14B` `edit-xyz` `shulni_minimal` | `30` | `100.00%` / `100.00%` | `46.67%` / `63.33%` | `46.67%` `[20.00%, 76.67%]` | **`63.33%`** `[40.00%, 83.33%]` | `83.33%` / `83.33%` | `2,456` | `294.9 s` |
+| `7B` `default` `shulni_with_guide_pull` | `0` | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured | n/a | n/a |
+
+* **`14B` `default`:** Combined `pass@repair` rose `66.67%` to **`68.89%`** (`62 / 90`, **`+2.22 pp`** vs Run 25). Combined `pass@1` held `48.89%`. `compiler_pass_1` fell `53.85%` to **`51.28%`**. `compiler_pass_repair` held **`74.36%`**. `pqc_opacity` `pass@1` rose `53.33%` to **`93.33%`**. `pqc_opacity` `pass@repair` rose `86.67%` to **`100.00%`**.
+* `T-23` rose `0/3` to `3/3` at `pass@1`.
+* `T-24` rose `0/3` to `3/3` at `pass@1`.
+* `T-25` held `3/3` at `pass@1`.
+* `T-22` seed `42` still fails Turn 1 and recovers on repair.
+* **Run 26 exact diagnostic counts (`14B` `default`):** `30` `[IR_UNKNOWN_IDENT]`, `16` `[IR_CALL_ARITY]`, `7` `[MOD_NOT_FOUND]`, `4` `[IR_UNKNOWN_FN]`, `2` `[IR_BAD_METHOD]`, `2` `[SN_MEM_01]`, `2` `[SYN_EXPECTED]`, `1` `[GEN_UNRESOLVED_TYPE]`, `1` `[IR_BOOL_TO_INT]`, `1` `[IR_UNKNOWN_TYPE]`, `1` `[SN_CONTRACT_FALLBACK_TYPE]`, `1` `[SN_MEM_02]`.
+* **`14B` `edit-xyz`:** `shulni_with_guide_pull` fell `76.67%` to **`73.33%`**. `E-03` and `E-08` stayed `0/3`. `E-10` fell `3/3` to `1/3` at `pass@1` and held `3/3` at `pass@repair`. `shulni_minimal` rose `53.33%` to **`63.33%`**.
+
+## 33. Remaining Follow-Up Actions
+
+* Repair `14B` `T-22` seed `42` `pass@1`. Repair now recovers that seed.
+* Repair `14B` `edit-xyz` `E-03` and `E-08`. Both tasks stayed `0/3`.
+* Repair `14B` `edit-xyz` `E-10` `pass@1`. Repair still recovers all three seeds.
 * Remeasure `7B` after `qwen2.5-coder:7b` is present in local Ollama tags.
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.

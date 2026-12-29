@@ -2135,6 +2135,7 @@ fn g15_stdlib_index_fits_2000_token_budget_and_ebnf_matches_frontend() -> Result
         "Secret<T>",
         "validate_suite_for_profile",
         "EntropyHealth",
+        "VerificationFailed",
         "CoreReactor",
         "BlockFfiPools",
         "SpscRing",
@@ -9211,7 +9212,7 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
     check_hint(
         "extern_allow_secret_hint",
         "extern fn bad_kem(s: Secret<Bytes>) -> U64 ! {PqcKem}\npub fn ok() -> U32 ! {} { 0 }\n",
-        "@allow_secret extern fn bad_kem(...)",
+        "write '@allow_secret' on the line immediately before 'extern fn'",
     );
     check_hint(
         "const_generic_hint",
@@ -9608,7 +9609,11 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
     assert!(crypto_card.contains(
         "@allow_secret extern fn pqc_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>)"
     ));
-    assert!(crypto_card.contains("pub fn verify("));
+    assert!(crypto_card.contains(
+        "pub fn verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>) -> Bool ! {PqcSign}"
+    ));
+    let index = srx_sn::guide::render_stdlib_index();
+    assert!(index.contains("VerificationFailed"));
     let base_card = srx_sn::guide::render_guide_card("base")?;
     assert!(base_card.contains("requires idx < 4 else 0"));
     assert!(base_card.contains("LeaseError::StaleGeneration"));
@@ -9623,6 +9628,7 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
     assert!(!slice_card.contains("SRX_ABI_VERSION"));
     assert!(crypto_card.contains("@allow_secret"));
     assert!(crypto_card.contains("ct_eq(a, b)"));
+    assert!(crypto_card.contains("pub fn nonce() -> U64 ! {Entropy} { rand_u64() }"));
     assert!(crypto_card.contains("-> Bool ! {PqcSign}"));
     check_hint(
         "secret_new_hint",
@@ -9639,6 +9645,11 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "pub fn f() -> Bool ! {PqcSign} { pqc_verify(0, 0) }\n",
         "@allow_secret extern fn pqc_verify",
     );
+    check_pkg_hint(
+        "crypto_error_invalid_signature_hint",
+        "use sn_base::crypto::CryptoError\npub fn f() -> Result<U32, CryptoError> ! {} { Err(CryptoError::InvalidSignature) }\n",
+        "CryptoError::VerificationFailed",
+    );
     check_hint(
         "bool_as_call_hint",
         "pub fn f() -> Bool ! {} { Bool() }\n",
@@ -9653,6 +9664,21 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "rand_u64_hint",
         "pub fn f() -> U64 ! {Entropy} { rand_u64() }\n",
         "@trusted_extern @no_trap extern fn rand_u64",
+    );
+    check_hint(
+        "silicon_stepping_default_hint",
+        "pub fn f() -> U32 ! {} { SiliconStepping::default() }\n",
+        "SiliconStepping::HostOs",
+    );
+    check_pkg_hint(
+        "entropy_new_arity_hint",
+        "use sn_sys::entropy::entropy_new\npub fn f() -> U32 ! {} { let _e = entropy_new()\n 0 }\n",
+        "rand_u64",
+    );
+    check_hint(
+        "contract_unbound_nonce_hint",
+        "pub fn f() -> U64 ! {} ensures nonce > 0 { 1 }\n",
+        "return 'rand_u64()'",
     );
     check_hint(
         "trap_add_u32_hint",

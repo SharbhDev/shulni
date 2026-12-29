@@ -27,9 +27,9 @@ pub const FORBIDDEN_KEYWORDS: [&str; 8] = [
 const CRYPTO_INDEX_LINES: &[&str] = &[
     "sn-base-crypto:",
     "  suite: [X25519MlKem768, XWing, MlDsa65Ed25519Sha512, SlhDsaVerifyOnly, XChaCha20Poly1305, Aes256GcmSivHostOnly]",
-    "  guard: \"SN-INV-01 Secret<T> affine u64 no Clone/Debug/Eq; validate_suite_for_profile bans Aes256GcmSivHostOnly on RP2350\"",
+    "  guard: \"SN-INV-01 Secret<T> affine; bans Aes256GcmSivHostOnly on RP2350\"",
     "  verbs: [keygen, kem_encap, kem_decap, sign, verify, seal, open, wrap, unwrap, ct_eq]",
-    "  note: \"seal omits caller nonce; Backend Tier 1 C11 rejects @crypto_leaf\"",
+    "  note: \"seal omits nonce; Backend Tier 1 C11 rejects @crypto_leaf\"",
 ];
 
 const STDLIB_INDEX_PREFIX: &str = "\
@@ -55,14 +55,14 @@ rules:
   no_trap_rule: \"Mark @no_trap only when every callee is @no_trap\"
   types_rule: \"Declare small local struct/enum helpers when no listed stdlib item matches\"
   forbidden: [async, await, unsafe, macro, dyn, yield, goto, setjmp]
-  secrets: \"SN-INV-01: Secret<T> bans Clone, Debug, Eq, indexing; use ct_eq and zeroize; Backend Tier 1 C11 rejects @crypto_leaf\"
+  secrets: \"SN-INV-01: Secret<T> bans Clone, Debug, Eq, indexing; use ct_eq and zeroize; Secret wrappers return Bool or U64; Backend Tier 1 C11 rejects @crypto_leaf\"
 helpers:
   sn-base:
     - \"stdlib/sn-base\"
     - \"slice: ArenaSlice, FrameArena256, SliceError(OutOfMemory|WrongArena|OutOfBounds|SizeOverflow), arr_get, slice_get, arena_new, arena_alloc_zeroed, arena_read_byte, arena_write_byte, arena_reset\"
     - \"lease: SlabPool16, LeaseError(SlabExhausted|StaleGeneration|InvalidSlot|NotLive|NotDraining), LeaseState(Free|Live|Draining), slab_new, slab_acquire, slab_begin_drain, slab_complete_drain, slab_release_live\"
     - \"math: SRX_ABI_VERSION, U64_MAX, U32_MAX, TrapKind(AddOverflow|SubUnderflow|MulOverflow|DivByZero|DivOverflow), trap_add_u64, trap_sub_u64, trap_mul_u64, trap_div_u64, trap_rem_u64, wrap_add_u64, wrap_sub_u64, wrap_mul_u64\"
-    - \"crypto: CryptoSuite, TargetProfile(Host|McuRp2350), CryptoError, PqcEnvelopeHeader, validate_suite_for_profile, ct_eq_bytes\"
+    - \"crypto: CryptoSuite, TargetProfile(Host|McuRp2350), CryptoError(InvalidDomainTag|BufferTooSmall|VerificationFailed|EntropyFault|VaultExhausted|McuSuiteForbidden|DowngradeRejected|InvalidHandle|InvalidEnvelopeVersion), PqcEnvelopeHeader, validate_suite_for_profile, ct_eq_bytes\"
   sn-sys:
     - \"stdlib/sn-sys\"
     - \"entropy: EntropyHealth, SiliconStepping, entropy_new, entropy_is_ready\"
@@ -912,8 +912,8 @@ example: |
 schema_version: 1
 topic: crypto
 crate: sn-base
-summary: \"SN-INV-01; Secret<T>, ct_eq builtins.\"
-invariants: \"@allow_secret extern fn; wrappers return Bool/U64.\"
+summary: \"PQC. Secret<T> and ct_eq stay builtins.\"
+invariants: \"@allow_secret before Secret extern fn. Return Bool or U64.\"
 ",
             );
             for line in CRYPTO_INDEX_LINES {
@@ -926,9 +926,11 @@ example: |
   use sn_base::crypto::CryptoError
   @allow_secret extern fn kem_encap(h: Secret<Bytes>) -> U64 ! {PqcKem}
   @allow_secret extern fn pqc_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>) -> Bool ! {PqcSign}
-  @trusted_extern @no_trap extern fn rand_u64() -> U64 ! {Entropy}
-  pub fn verify(p: Secret<Bytes>, m: U64, s: Secret<Bytes>) -> Bool ! {PqcSign} { pqc_verify(p, m, s) }
+  pub fn verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>) -> Bool ! {PqcSign} { pqc_verify(pk, msg, sig) }
   pub fn eq(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool ! {} { ct_eq(a, b) }
+  @trusted_extern @no_trap
+  extern fn rand_u64() -> U64 ! {Entropy}
+  pub fn nonce() -> U64 ! {Entropy} { rand_u64() }
 ",
             );
             out
@@ -1372,6 +1374,8 @@ pub fn suggest_unknown_ident_hint(name: &str) -> Option<String> {
                 {
                     let extra = if enum_head == "LeaseState" && member == "Stale" {
                         " For stale handles use 'LeaseError::StaleGeneration' via 'use sn_base::lease::LeaseError'."
+                    } else if enum_head == "CryptoError" {
+                        " Use 'CryptoError::VerificationFailed' for verify or encap failure."
                     } else {
                         ""
                     };
@@ -1896,6 +1900,10 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
         ),
         "Bytes::new" | "Bytes::from" => Some(
             "Hint: accept Bytes as a parameter or use a fixed array '[U8; N]'.".to_owned(),
+        ),
+        "SiliconStepping::default" => Some(
+            "Hint: 'SiliconStepping' has no 'default'; add 'use sn_sys::entropy::SiliconStepping' and pass 'SiliconStepping::HostOs'."
+                .to_owned(),
         ),
         "println" | "print" | "eprintln" => Some(
             "Hint: Shulni has no 'println'; return values or declare an 'extern fn' with '! {Io}'."

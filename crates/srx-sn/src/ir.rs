@@ -1060,8 +1060,8 @@ pub fn lower_and_check_with_config(
                 ex.span,
                 &ex.name,
                 format!(
-                    "Extern function '{}' exposes Secret<T> without '@allow_secret' (SN-INV-01). Hint: write '@allow_secret extern fn {}(...)' at top level; return 'Bool' from verify wrappers such as 'pqc_verify', or a non-secret 'U64'/'Result' from KEM wrappers such as 'kem_encap'.",
-                    ex.name, ex.name
+                    "Extern function '{}' exposes Secret<T> without '@allow_secret' (SN-INV-01). Hint: write '@allow_secret' on the line immediately before 'extern fn'; return 'Bool' from verify wrappers such as 'pqc_verify', or a non-secret 'U64' from KEM wrappers such as 'kem_encap'.",
+                    ex.name
                 ),
                 FixKind::PqcUnsafe,
             ));
@@ -4272,16 +4272,20 @@ fn check_expr(
                         .map(|(ty, _)| format_ir_ty_surface(ty))
                         .collect::<Vec<_>>()
                         .join(", ");
+                    let mut msg = format!(
+                        "Call to '{callee}' expected {} argument(s), found {}. Expected signature: {short_callee}({sig}).",
+                        sig_params.len(),
+                        args.len()
+                    );
+                    if short_callee == "entropy_new" {
+                        msg.push_str(" Hint: pass 'SiliconStepping::HostOs', or declare '@trusted_extern @no_trap extern fn rand_u64() -> U64 ! {Entropy}' for a fresh nonce.");
+                    }
                     errs.push(make_diag(
                         crate::catalog::DIAG_IR_CALL_ARITY,
                         file,
                         *span,
                         fn_name,
-                        format!(
-                            "Call to '{callee}' expected {} argument(s), found {}. Expected signature: {short_callee}({sig}).",
-                            sig_params.len(),
-                            args.len()
-                        ),
+                        msg,
                         FixKind::Mechanical,
                     ));
                 } else {
@@ -6013,11 +6017,16 @@ fn validate_contract_ir_expr(
                     || ty_ctx.tagged_variants.contains_key(id)
                     || is_enum_variant;
                 if !resolved {
-                    let msg = match crate::guide::suggest_unknown_ident_hint(id) {
-                        Some(hint) => {
-                            format!("Unbound identifier '{id}' in contract predicate. {hint}")
+                    let msg = if id == "nonce" {
+                        "Unbound identifier 'nonce' in contract predicate. Hint: bind 'nonce' with 'let nonce = ...' or drop the contract; an Entropy nonce can return 'rand_u64()'."
+                            .to_owned()
+                    } else {
+                        match crate::guide::suggest_unknown_ident_hint(id) {
+                            Some(hint) => {
+                                format!("Unbound identifier '{id}' in contract predicate. {hint}")
+                            }
+                            None => format!("Unbound identifier '{id}' in contract predicate."),
                         }
-                        None => format!("Unbound identifier '{id}' in contract predicate."),
                     };
                     errs.push(make_diag(
                         crate::catalog::DIAG_CONTRACT_UNBOUND_IDENT,
