@@ -1651,7 +1651,10 @@ impl SnSyncFrontierWaterline {
             || self.workspace_id == "."
             || self.workspace_id == ".."
             || self.workspace_id.starts_with('-')
+            || self.workspace_id.starts_with('.')
+            || self.workspace_id.ends_with('.')
             || self.workspace_id.contains("..")
+            || is_windows_reserved_stem(&self.workspace_id)
             || !self
                 .workspace_id
                 .bytes()
@@ -1666,6 +1669,7 @@ impl SnSyncFrontierWaterline {
                 .repo_head_oid_hex
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit())
+            || !self.repo_head_oid_hex.bytes().any(|b| b != b'0')
         {
             return Err(DepotPolicyError::InvalidGattContract(
                 "invalid SyncFrontier repo_head_oid_hex".to_owned(),
@@ -1676,6 +1680,7 @@ impl SnSyncFrontierWaterline {
                 .crdt_frontier_blake3_hex
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit())
+            || !self.crdt_frontier_blake3_hex.bytes().any(|b| b != b'0')
         {
             return Err(DepotPolicyError::InvalidGattContract(
                 "invalid SyncFrontier crdt_frontier_blake3_hex".to_owned(),
@@ -1688,7 +1693,8 @@ impl SnSyncFrontierWaterline {
         }
         if let Some(ref sig_hex) = self.signature_hex
             && ((sig_hex.len() != 128 && sig_hex.len() != SN_DEPOT_COMPSIG_BYTES * 2)
-                || !sig_hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                || !sig_hex.bytes().all(|b| b.is_ascii_hexdigit())
+                || !sig_hex.bytes().any(|b| b != b'0'))
         {
             return Err(DepotPolicyError::InvalidGattContract(
                 "invalid SyncFrontier signature_hex length or encoding".to_owned(),
@@ -2741,7 +2747,17 @@ mod tests {
             );
         }
 
-        for bad_ws in [".", "..", "-ws", "a..b"] {
+        for bad_ws in [
+            ".",
+            "..",
+            "-ws",
+            "a..b",
+            ".hidden",
+            "ws.",
+            "CON",
+            "NUL.toml",
+            "lpt1.sync",
+        ] {
             let wl = SnSyncFrontierWaterline {
                 version: 1,
                 workspace_id: bad_ws.to_owned(),
@@ -2754,6 +2770,39 @@ mod tests {
                 wl.validate().is_err(),
                 "expected workspace_id rejection for {bad_ws:?}"
             );
+        }
+
+        let valid_wl = SnSyncFrontierWaterline {
+            version: 1,
+            workspace_id: "org.proj_1".to_owned(),
+            repo_head_oid_hex: head.clone(),
+            crdt_frontier_blake3_hex: crdt.clone(),
+            created_unix_secs: 1_735_689_600,
+            signature_hex: None,
+        };
+        assert!(valid_wl.validate().is_ok());
+
+        for zero_head in ["0".repeat(40), "0".repeat(64)] {
+            let wl = SnSyncFrontierWaterline {
+                repo_head_oid_hex: zero_head,
+                ..valid_wl.clone()
+            };
+            assert!(wl.validate().is_err());
+        }
+        assert!(
+            SnSyncFrontierWaterline {
+                crdt_frontier_blake3_hex: "0".repeat(64),
+                ..valid_wl.clone()
+            }
+            .validate()
+            .is_err()
+        );
+        for zero_sig in ["0".repeat(128), "0".repeat(SN_DEPOT_COMPSIG_BYTES * 2)] {
+            let wl = SnSyncFrontierWaterline {
+                signature_hex: Some(zero_sig),
+                ..valid_wl.clone()
+            };
+            assert!(wl.validate().is_err());
         }
     }
 
