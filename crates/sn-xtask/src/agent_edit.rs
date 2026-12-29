@@ -297,21 +297,29 @@ fn find_mix_add_handle(cache: &Path) -> Result<String, String> {
             leases.display()
         ));
     }
-    let entries = fs::read_dir(&leases).map_err(|e| format!("Failed reading leases: {e}"))?;
-    for (idx, entry) in entries.enumerate() {
-        if idx >= MAX_LEASE_ENTRIES {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(&leases).map_err(|e| format!("Failed reading leases: {e}"))? {
+        if entries.len() >= MAX_LEASE_ENTRIES {
             return Err(format!(
                 "demo: leases directory exceeds {MAX_LEASE_ENTRIES} entries."
             ));
         }
-        let entry = entry.map_err(|e| format!("Failed reading lease entry: {e}"))?;
-        let ft = entry
-            .file_type()
-            .map_err(|e| format!("Failed inspecting lease entry: {e}"))?;
-        if ft.is_symlink() || !ft.is_file() {
+        entries.push(entry.map_err(|e| format!("Failed reading lease entry: {e}"))?);
+    }
+    entries.sort_by_key(fs::DirEntry::file_name);
+    for entry in entries {
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|e| format!("Failed inspecting lease entry '{}': {e}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "demo: refusing symlinked lease entry '{}'.",
+                path.display()
+            ));
+        }
+        if !meta.file_type().is_file() {
             continue;
         }
-        let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("yaml") {
             continue;
         }
@@ -478,6 +486,12 @@ mod tests {
             write_file(&outside, ok_yaml.as_bytes())?;
             symlink(&outside, leases.join("link.yaml")).map_err(|e| e.to_string())?;
             assert!(find_mix_add_handle(&dir).is_err());
+
+            // Symlinked lease entry must still fail closed even alongside a valid ok.yaml.
+            write_file(&leases.join("ok.yaml"), ok_yaml.as_bytes())?;
+            assert!(find_mix_add_handle(&dir).is_err());
+            let _ = fs::remove_file(leases.join("link.yaml"));
+            let _ = fs::remove_file(leases.join("ok.yaml"));
 
             let link_cache = dir.join("link_cache");
             let real_leases = dir.join("real_leases");

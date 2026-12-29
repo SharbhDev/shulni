@@ -57,7 +57,8 @@ impl CStd {
             "c23" => Ok(Self::C23),
             "c++23" | "cpp23" => Ok(Self::Cpp23),
             other => Err(format!(
-                "Invalid SRX_SN_C_STD='{other}'; expected 'c11', 'c23', or 'c++23'."
+                "Invalid SRX_SN_C_STD='{}'; expected 'c11', 'c23', or 'c++23'.",
+                crate::scrub_terminal_text(other, 64, false)
             )),
         }
     }
@@ -158,9 +159,10 @@ fn validate_cc_path(path: &Path, label: &str) -> Result<(), String> {
     if path.as_os_str().is_empty() || path.as_os_str().len() > MAX_CC_ARG_BYTES {
         return Err(format!("Invalid {label}: empty or exceeds max length."));
     }
-    if let Some(s) = path.to_str()
-        && (s.trim().is_empty() || s.chars().any(crate::is_control_or_invisible))
-    {
+    let Some(s) = path.to_str() else {
+        return Err(format!("Invalid {label}: path must be valid UTF-8."));
+    };
+    if s.trim().is_empty() || s.chars().any(crate::is_control_or_invisible) {
         return Err(format!(
             "Invalid {label}: whitespace-only or contains control or invisible chars."
         ));
@@ -738,5 +740,37 @@ mod tests {
         assert!(msvc_args.contains(&"/std:c++23".to_owned()));
         assert!(!msvc_args.contains(&"/std:c++23preview".to_owned()));
         Ok(())
+    }
+
+    #[test]
+    fn c_std_parse_scrubs_secrets_and_bounds_error_and_rejects_non_utf8_paths() {
+        let err_secret = match CStd::parse(Some("SRX-PQC-SK1:cc_secret")) {
+            Ok(v) => panic!("expected error, got {v:?}"),
+            Err(e) => e,
+        };
+        assert!(err_secret.contains("[REDACTED:K-INV-12]"), "{err_secret}");
+        assert!(!err_secret.contains("cc_secret"), "{err_secret}");
+
+        let long_std = "x".repeat(500);
+        let err_long = match CStd::parse(Some(&long_std)) {
+            Ok(v) => panic!("expected error, got {v:?}"),
+            Err(e) => e,
+        };
+        assert!(err_long.len() < 160, "error too long: {}", err_long.len());
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+            let gnu = match CcToolchain::from_parts("clang", CStd::C11) {
+                Ok(t) => t,
+                Err(e) => panic!("unexpected toolchain error: {e}"),
+            };
+            let bad_path = Path::new(OsStr::from_bytes(b"bad\xff.c"));
+            assert!(
+                gnu.build_command(&[], &[bad_path], Path::new("out"), &CompileOpts::default())
+                    .is_err()
+            );
+        }
     }
 }

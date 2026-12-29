@@ -101,6 +101,9 @@ pub fn parse_wasm_exports(bytes: &[u8]) -> Result<Vec<(String, u8)>, String> {
                     return Err("Truncated WASM export descriptor kind.".to_owned());
                 }
                 let kind = bytes[sp];
+                if kind > 0x03 {
+                    return Err(format!("Invalid WASM export descriptor kind 0x{kind:02x}."));
+                }
                 sp += 1;
                 let _idx = read_uleb128_u32(bytes, &mut sp)?;
                 if sp > sec_end {
@@ -272,6 +275,14 @@ mod tests {
             0x00, 0x00,
         ];
         assert!(parse_wasm_exports(&bad_utf8).is_err());
+        let bad_kind = minimal_wasm_with_exports(&[("bad_k", 0x04, 0)]);
+        assert!(parse_wasm_exports(&bad_kind).is_err());
+        let bad_kind_ff = minimal_wasm_with_exports(&[("bad_ff", 0xFF, 0)]);
+        assert!(parse_wasm_exports(&bad_kind_ff).is_err());
+        let dup_name = minimal_wasm_with_exports(&[("dup", 0x00, 0), ("dup", 0x00, 1)]);
+        assert!(parse_wasm_exports(&dup_name).is_err());
+        let bad_bidi = minimal_wasm_with_exports(&[("fn\u{202E}", 0x00, 0)]);
+        assert!(parse_wasm_exports(&bad_bidi).is_err());
     }
 
     #[cfg(unix)]
