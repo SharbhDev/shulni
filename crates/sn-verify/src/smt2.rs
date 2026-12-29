@@ -16,14 +16,9 @@ use crate::scrub::scrub_secret_text;
 use srx_sn::frontend::{BinOp, Diagnostic, Expr, Stmt, UnOp};
 use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr, TargetProfile};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_STRUCT_DEPTH: usize = 8;
-static SMT2_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// One exported `SMT-LIB 2.6` (`QF_BV`) obligation query.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2671,13 +2666,8 @@ fn is_safe_smt2_filename(name: &str) -> bool {
 /// Writes emitted `.smt2` scripts into `out_dir` in deterministic order.
 pub fn write_smt2_report(report: &Smt2EmitReport, out_dir: &Path) -> Result<Vec<PathBuf>, String> {
     crate::ensure_safe_dir_nofollow(out_dir, "smt2 out dir")?;
-    let pid = std::process::id();
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
     let mut written = Vec::with_capacity(report.obligations.len());
-    for (idx, obl) in report.obligations.iter().enumerate() {
+    for obl in &report.obligations {
         if !is_safe_smt2_filename(&obl.filename) {
             return Err(scrub_secret_text(&format!(
                 "unsafe smt2 output filename: '{}'",
@@ -2685,56 +2675,7 @@ pub fn write_smt2_report(report: &Smt2EmitReport, out_dir: &Path) -> Result<Vec<
             )));
         }
         let path = out_dir.join(&obl.filename);
-        if let Ok(meta) = fs::symlink_metadata(&path)
-            && (meta.file_type().is_symlink() || !meta.file_type().is_file())
-        {
-            return Err("smt2 output target must be a regular file, not a symlink".to_owned());
-        }
-        let seq = SMT2_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = out_dir.join(format!("{}.{pid}.{nanos}.{idx}.{seq}.tmp", obl.filename));
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600)
-                .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-        }
-        let mut file = opts
-            .open(&tmp)
-            .map_err(|e| scrub_secret_text(&format!("failed creating smt2 temp file: {e}")))?;
-        let fmeta = file.metadata().map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            scrub_secret_text(&format!("failed stating smt2 temp file: {e}"))
-        })?;
-        if !fmeta.file_type().is_file() {
-            drop(file);
-            let _ = fs::remove_file(&tmp);
-            return Err("smt2 temp file must be a regular file".to_owned());
-        }
-        if let Err(e) = file
-            .write_all(obl.script.as_bytes())
-            .and_then(|()| file.sync_all())
-        {
-            drop(file);
-            let _ = fs::remove_file(&tmp);
-            return Err(scrub_secret_text(&format!(
-                "failed writing smt2 temp file: {e}"
-            )));
-        }
-        drop(file);
-        if let Ok(meta) = fs::symlink_metadata(&path)
-            && (meta.file_type().is_symlink() || !meta.file_type().is_file())
-        {
-            let _ = fs::remove_file(&tmp);
-            return Err("smt2 output target must be a regular file, not a symlink".to_owned());
-        }
-        if let Err(e) = fs::rename(&tmp, &path) {
-            let _ = fs::remove_file(&tmp);
-            return Err(scrub_secret_text(&format!(
-                "failed renaming smt2 output file: {e}"
-            )));
-        }
+        crate::write_atomic_nofollow(&path, obl.script.as_bytes(), "smt2 output")?;
         written.push(path);
     }
     written.sort();
@@ -2744,6 +2685,9 @@ pub fn write_smt2_report(report: &Smt2EmitReport, out_dir: &Path) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn unique_temp_dir(tag: &str) -> PathBuf {
         static TEST_SEQ: AtomicU64 = AtomicU64::new(0);

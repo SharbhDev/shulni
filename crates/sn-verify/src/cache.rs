@@ -1,16 +1,13 @@
 //! Opt-in SHA-256 content-addressed provenance cache for `sn-verify`.
 
-use crate::scrub::{scrub_and_strip_terminal_escapes, scrub_secret_text};
+use crate::scrub::scrub_and_strip_terminal_escapes;
 use crate::sha256::sha256_hex;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_CACHE_BYTES: u64 = 16 * 1024;
-static CACHE_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const VERIFIER_VERSION: &str = "sn-verify-v1.39";
 pub const VERIFIER_VERSION_V2: &str = "sn-verify-v2.36";
@@ -228,70 +225,15 @@ fn store_ext(cache_dir: &Path, key: &str, ext: &str, entry: &CachedVerdict) -> R
     }
     crate::ensure_safe_dir_nofollow(cache_dir, "cache directory")?;
     let dst = cache_dir.join(format!("{key}.{ext}"));
-    if let Ok(meta) = fs::symlink_metadata(&dst)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
-    {
-        return Err("cache target must be a regular file, not a symlink".to_owned());
-    }
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = CACHE_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = cache_dir.join(format!(
-        "{key}.{ext}.{}.{nanos}.{seq}.tmp",
-        std::process::id()
-    ));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600)
-            .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let mut file = opts
-        .open(&tmp)
-        .map_err(|e| scrub_secret_text(&format!("failed creating cache temp file: {e}")))?;
-    let fmeta = file.metadata().map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        scrub_secret_text(&format!("failed stating cache temp file: {e}"))
-    })?;
-    if !fmeta.file_type().is_file() {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err("cache temp file must be a regular file".to_owned());
-    }
-    if let Err(e) = file
-        .write_all(body.as_bytes())
-        .and_then(|()| file.sync_all())
-    {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(scrub_secret_text(&format!(
-            "failed writing cache temp file: {e}"
-        )));
-    }
-    drop(file);
-    if let Ok(meta) = fs::symlink_metadata(&dst)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
-    {
-        let _ = fs::remove_file(&tmp);
-        return Err("cache target must be a regular file, not a symlink".to_owned());
-    }
-    if let Err(e) = fs::rename(&tmp, &dst) {
-        let _ = fs::remove_file(&tmp);
-        return Err(scrub_secret_text(&format!(
-            "failed renaming cache file: {e}"
-        )));
-    }
-    Ok(())
+    crate::write_atomic_nofollow(&dst, body.as_bytes(), "cache")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn unique_temp_dir(tag: &str) -> PathBuf {
         static TEST_SEQ: AtomicU64 = AtomicU64::new(0);

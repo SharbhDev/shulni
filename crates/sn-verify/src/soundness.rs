@@ -8,9 +8,10 @@ use crate::{VerifyConfig, VerifyLane, VerifyVerdict, verify_source};
 use srx_sn::c11::{C11Options, ContractMode, emit_c11_with_options};
 use srx_sn::ir::TargetProfile;
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, DirBuilder};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
@@ -299,16 +300,42 @@ struct TempDir {
 
 impl TempDir {
     fn new(tag: &str) -> Result<Self, String> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or(Duration::ZERO)
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "shulni-sn-soundness-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-        Ok(Self { path })
+        static SOUNDNESS_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+        if tag.is_empty()
+            || !tag
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err("invalid soundness temp directory tag".to_owned());
+        }
+        let base = std::env::temp_dir();
+        crate::check_safe_ancestors_nofollow(&base, "soundness temp base")?;
+        let pid = std::process::id();
+        for _ in 0..64u32 {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or(Duration::ZERO)
+                .as_nanos();
+            let seq = SOUNDNESS_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = base.join(format!("shulni-sn-soundness-{tag}-{pid}-{nanos}-{seq}"));
+            let mut builder = DirBuilder::new();
+            builder.recursive(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(crate::scrub::scrub_secret_text(&format!(
+                        "failed creating soundness temp dir: {e}"
+                    )));
+                }
+            }
+        }
+        Err("failed allocating unique soundness temp directory".to_owned())
     }
 }
 
@@ -328,7 +355,13 @@ fn cc_supports_ubsan(tc: &srx_sn::cc_driver::CcToolchain, tmp: &Path) -> bool {
     }
     let probe_c = tmp.join("ub_probe.c");
     let probe_bin = tmp.join(format!("ub_probe{}", tc.exe_suffix()));
-    if fs::write(&probe_c, "int main(void){return 0;}\n").is_err() {
+    if crate::write_atomic_nofollow(
+        &probe_c,
+        b"int main(void){return 0;}\n",
+        "soundness ubsan probe",
+    )
+    .is_err()
+    {
         return false;
     }
     let opts = srx_sn::cc_driver::CompileOpts {
@@ -1937,13 +1970,24 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
             let tmp = TempDir::new(&format!("batch-{batch_idx}"))?;
             let c_path = tmp.path.join("proved_batch.c");
             let h_path = tmp.path.join("proved_batch.h");
-            fs::write(&c_path, &c11_out.c_source).map_err(|e| e.to_string())?;
-            fs::write(&h_path, &c11_out.header_source).map_err(|e| e.to_string())?;
-            let shim_path = c11_out.trap_shim_c.as_ref().map(|shim| {
-                let p = tmp.path.join("sn_trap_shim.c");
-                let _ = fs::write(&p, shim);
-                p
-            });
+            crate::write_atomic_nofollow(
+                &c_path,
+                c11_out.c_source.as_bytes(),
+                "soundness C source",
+            )?;
+            crate::write_atomic_nofollow(
+                &h_path,
+                c11_out.header_source.as_bytes(),
+                "soundness C header",
+            )?;
+            let shim_path = match c11_out.trap_shim_c.as_ref() {
+                Some(shim) => {
+                    let p = tmp.path.join("sn_trap_shim.c");
+                    crate::write_atomic_nofollow(&p, shim.as_bytes(), "soundness trap shim")?;
+                    Some(p)
+                }
+                None => None,
+            };
 
             let mut drv = String::new();
             drv.push_str(
@@ -1956,7 +2000,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
             }
             drv.push_str("    (void)sink;\n    printf(\"SOUNDNESS_OK\\n\");\n    return 0;\n}\n");
             let drv_path = tmp.path.join("driver.c");
-            fs::write(&drv_path, drv).map_err(|e| e.to_string())?;
+            crate::write_atomic_nofollow(&drv_path, drv.as_bytes(), "soundness C driver")?;
 
             let bin_path = tmp
                 .path
@@ -2020,4 +2064,28 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
         disagreements: 0,
         elapsed_ms,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TempDir;
+    use std::fs;
+
+    #[test]
+    fn temp_dir_creates_private_0o700_dir_and_rejects_bad_tag() -> Result<(), String> {
+        assert!(TempDir::new("../escape").is_err());
+        assert!(TempDir::new("").is_err());
+        let tmp = TempDir::new("unit-test")?;
+        let path = tmp.path.clone();
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        assert!(!meta.file_type().is_symlink() && meta.file_type().is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        }
+        drop(tmp);
+        assert!(!path.exists());
+        Ok(())
+    }
 }

@@ -153,12 +153,12 @@ use srx_sn::frontend::Diagnostic;
 #[cfg(feature = "in-process-oracle")]
 use srx_sn::ir::{ModuleIr, TargetProfile};
 use std::fs::{self, OpenOptions};
-use std::io::Read;
-use std::path::Path;
-#[cfg(feature = "in-process-oracle")]
-use std::path::PathBuf;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "in-process-oracle")]
 use std::time::Instant;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 fn is_system_root_symlink(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
@@ -170,6 +170,10 @@ fn is_system_root_symlink(path: &Path) -> bool {
         let _ = path;
         false
     }
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
 }
 
 /// Rejects any existing symlink or non-directory ancestor along `dir`.
@@ -197,24 +201,176 @@ pub fn check_safe_ancestors_nofollow(dir: &Path, label: &str) -> Result<(), Stri
     Ok(())
 }
 
-/// Verifies ancestor symlinks before creating `dir` and confirms `dir` is a non-symlink directory.
+/// Verifies ancestor symlinks and creates `dir` step-by-step without following symlinks.
 pub fn ensure_safe_dir_nofollow(dir: &Path, label: &str) -> Result<(), String> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let mut to_create: Vec<PathBuf> = Vec::new();
+    let mut cur = dir;
+    loop {
+        match fs::symlink_metadata(cur) {
+            Ok(_) => {
+                check_safe_ancestors_nofollow(cur, label)?;
+                let dir_ok = if is_system_root_symlink(cur) {
+                    fs::metadata(cur)
+                        .map_err(|e| scrub_secret_text(&format!("failed inspecting {label}: {e}")))?
+                        .file_type()
+                        .is_dir()
+                } else {
+                    is_real_dir(cur)
+                };
+                if !dir_ok {
+                    return Err(format!("{label} must be a real directory, not a symlink"));
+                }
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                to_create.push(cur.to_path_buf());
+                match cur.parent() {
+                    Some(parent) if !parent.as_os_str().is_empty() && parent != cur => {
+                        cur = parent;
+                    }
+                    _ => break,
+                }
+            }
+            Err(err) => {
+                return Err(scrub_secret_text(&format!(
+                    "failed inspecting {label}: {err}"
+                )));
+            }
+        }
+    }
+    for sub in to_create.into_iter().rev() {
+        match fs::create_dir(&sub) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(scrub_secret_text(&format!(
+                    "failed creating {label}: {err}"
+                )));
+            }
+        }
+        check_safe_ancestors_nofollow(&sub, label)?;
+        if !is_real_dir(&sub) {
+            return Err(format!("{label} must be a real directory, not a symlink"));
+        }
+    }
     check_safe_ancestors_nofollow(dir, label)?;
-    match fs::symlink_metadata(dir) {
+    let final_ok = if is_system_root_symlink(dir) {
+        fs::metadata(dir)
+            .map_err(|e| scrub_secret_text(&format!("failed inspecting {label}: {e}")))?
+            .file_type()
+            .is_dir()
+    } else {
+        is_real_dir(dir)
+    };
+    if !final_ok {
+        return Err(format!("{label} must be a real directory, not a symlink"));
+    }
+    Ok(())
+}
+
+/// Atomically writes `bytes` to `path` via a unique `0o600` `O_NOFOLLOW | O_NONBLOCK` temp file
+/// in the same verified non-symlink parent directory, rejecting symlink targets and ancestors.
+pub(crate) fn write_atomic_nofollow(path: &Path, bytes: &[u8], label: &str) -> Result<(), String> {
+    static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    match fs::symlink_metadata(path) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err(format!("{label} must be a real directory, not a symlink"));
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!(
+                    "{label} target must be a regular file, not a symlink"
+                ));
             }
         }
-        Err(_) => {
-            fs::create_dir_all(dir)
-                .map_err(|e| scrub_secret_text(&format!("failed creating {label}: {e}")))?;
-            let meta = fs::symlink_metadata(dir)
-                .map_err(|e| scrub_secret_text(&format!("failed inspecting {label}: {e}")))?;
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err(format!("{label} must be a real directory, not a symlink"));
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(scrub_secret_text(&format!(
+                "failed inspecting {label} target: {e}"
+            )));
+        }
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    check_safe_ancestors_nofollow(parent, label)?;
+    let parent_ok = if is_system_root_symlink(parent) {
+        fs::metadata(parent).is_ok_and(|m| m.file_type().is_dir())
+    } else {
+        is_real_dir(parent)
+    };
+    if !parent_ok {
+        return Err(format!(
+            "{label} parent must be a real directory, not a symlink"
+        ));
+    }
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("verify");
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut opened = None;
+    for _ in 0..64u32 {
+        let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{fname}.{pid}.{nanos}.{seq}.tmp"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600)
+                .custom_flags(unix_o_nofollow() | unix_o_nonblock());
+        }
+        match opts.open(&tmp) {
+            Ok(file) => {
+                opened = Some((tmp, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(scrub_secret_text(&format!(
+                    "failed creating {label} temp file: {e}"
+                )));
             }
         }
+    }
+    let Some((tmp, mut file)) = opened else {
+        return Err(format!("failed allocating unique {label} temp file"));
+    };
+    let write_res = (|| -> Result<(), String> {
+        let fmeta = file
+            .metadata()
+            .map_err(|e| scrub_secret_text(&format!("failed stating {label} temp file: {e}")))?;
+        if !fmeta.file_type().is_file() {
+            return Err(format!("{label} temp file must be a regular file"));
+        }
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| scrub_secret_text(&format!("failed writing {label} temp file: {e}")))
+    })();
+    drop(file);
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "{label} target must be a regular file, not a symlink"
+        ));
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(scrub_secret_text(&format!(
+            "failed renaming {label} file: {e}"
+        )));
     }
     Ok(())
 }
@@ -804,5 +960,62 @@ mod lib_hardening_tests {
         assert!(!clean.contains("tok2"));
         assert!(!clean.contains('\u{FFF9}'));
         assert!(!clean.contains('\u{FFFB}'));
+    }
+
+    #[test]
+    fn ensure_safe_dir_nofollow_creates_nested_and_rejects_symlinks() -> Result<(), String> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "sn-verify-dir-hard-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let nested = root.join("a/b/c");
+        ensure_safe_dir_nofollow(&nested, "test dir")?;
+        assert!(is_real_dir(&nested));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link_dir = root.join("link");
+            symlink(&nested, &link_dir).map_err(|e| e.to_string())?;
+            assert!(ensure_safe_dir_nofollow(&link_dir, "link dir").is_err());
+            assert!(ensure_safe_dir_nofollow(&link_dir.join("sub/leaf"), "nested link").is_err());
+        }
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn write_atomic_nofollow_writes_regular_and_rejects_symlinks_and_ancestors()
+    -> Result<(), String> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "sn-verify-write-hard-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let real_dir = root.join("real");
+        ensure_safe_dir_nofollow(&real_dir, "real dir")?;
+        let target = real_dir.join("out.txt");
+        write_atomic_nofollow(&target, b"hello", "unit")?;
+        assert_eq!(fs::read(&target).map_err(|e| e.to_string())?, b"hello");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let meta = fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+            let link_file = real_dir.join("link.txt");
+            symlink(&target, &link_file).map_err(|e| e.to_string())?;
+            assert!(write_atomic_nofollow(&link_file, b"bad", "unit").is_err());
+            let link_dir = root.join("link_dir");
+            symlink(&real_dir, &link_dir).map_err(|e| e.to_string())?;
+            assert!(write_atomic_nofollow(&link_dir.join("via_link.txt"), b"bad", "unit").is_err());
+        }
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
     }
 }
