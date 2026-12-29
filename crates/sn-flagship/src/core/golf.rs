@@ -533,7 +533,6 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
 
     fn build_scene(&self, frame: &mut SceneFrame) {
         let accent = self.world.runner_courier_visor();
-        let rail_rgb = self.world.runner_rail_color();
         let pal = self.world.match3_gem_palette(self.cvd_safe);
         let turf = match self.world.golf_mutator() {
             GolfMutator::GravWell => [0.08, 0.24, 0.22],
@@ -596,8 +595,8 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
                 MeshId::Rail,
                 [b.cx, 0.0, b.cz],
                 [b.hx / 0.13, 2.4, b.hz / 4.2],
-                rail_rgb,
-                0.08,
+                [0.16, 0.20, 0.28],
+                0.0,
                 MAT_CARBON,
             );
             frame.mat_trs(
@@ -617,7 +616,7 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
             [self.def.gate_cx, 0.14, gate_z],
             [2.2, 1.9, 1.72 / 8.4],
             pal[2],
-            0.35,
+            0.06,
             MAT_CHROME,
         );
         frame.mat_trs(

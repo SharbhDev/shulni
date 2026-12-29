@@ -1111,7 +1111,7 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                             (MeshId::TrainCar, train_col, 0.0, MAT_BRUSHED_STEEL)
                         }
                         ObstacleKind::Ramp => {
-                            (MeshId::Ramp, [0.92, 0.68, 0.20], 0.14, MAT_BRUSHED_STEEL)
+                            (MeshId::Ramp, [0.92, 0.68, 0.20], 0.0, MAT_BRUSHED_STEEL)
                         }
                         ObstacleKind::LowBarrier => {
                             (MeshId::LowBarrier, [0.16, 0.19, 0.27], 0.0, MAT_CARBON)

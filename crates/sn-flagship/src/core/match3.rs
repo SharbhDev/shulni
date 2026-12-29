@@ -959,14 +959,14 @@ impl<W: WorldPack> FlagshipGame for Match3Game<W> {
                         [x, y, -0.06],
                         [1.06 * pulse, 1.06 * pulse, 0.12],
                         [0.98, 0.88, 0.36],
-                        1.65,
+                        0.55,
                         MAT_ENERGY,
                     );
                     frame.particles.push(ParticleDraw::ring(
                         Vec3::new(x, y, 0.14),
                         0.72 * pulse,
                         [1.0, 0.92, 0.42],
-                        1.75,
+                        0.85,
                     ));
                 }
                 let id = self.idx(r, c);

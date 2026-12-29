@@ -611,16 +611,30 @@ fn build_starfighter() -> MeshData {
         m.push_bevel_box(sx, 0.0, 0.12, 0.15, 0.12, 0.56, 0.04);
         m.push_wedge_z(sx, -0.06, 0.10, -0.42, -1.05, 0.14, 0.05, 0.04);
     }
-    // Thick beveled swept delta-wing airfoils.
+    // Continuous swept delta-wing airfoils with outward-facing CCW normals.
     for side in [-1.0_f32, 1.0_f32] {
-        for k in 0..4usize {
-            let t = (k as f32) / 3.0;
-            let x = side * (0.48 + t * 0.72);
-            let hz = 0.52 - t * 0.20;
-            let zc = 0.28 + t * 0.32;
-            let hy = 0.055 - t * 0.020;
-            m.push_bevel_box(x, -0.02, zc, 0.16, hy, hz, 0.015);
-        }
+        let mut q = |a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]| {
+            if side > 0.0 {
+                m.push_quad(a, b, c, d);
+            } else {
+                m.push_quad(d, c, b, a);
+            }
+        };
+        let (x0, x1) = (side * 0.30, side * 1.28);
+        let (rlt, rlb) = ([x0, 0.04, -0.48], [x0, 0.00, -0.48]);
+        let (rct, rcb) = ([x0, 0.085, 0.16], [x0, -0.045, 0.16]);
+        let (rtt, rtb) = ([x0, 0.035, 0.84], [x0, 0.005, 0.84]);
+        let (tlt, tlb) = ([x1, -0.005, 0.36], [x1, -0.035, 0.36]);
+        let (tct, tcb) = ([x1, 0.005, 0.62], [x1, -0.045, 0.62]);
+        let (ttt, ttb) = ([x1, -0.005, 0.90], [x1, -0.035, 0.90]);
+        q(rlt, rct, tct, tlt);
+        q(rct, rtt, ttt, tct);
+        q(tlb, tcb, rcb, rlb);
+        q(tcb, ttb, rtb, rcb);
+        q(rlb, rlt, tlt, tlb);
+        q(rtt, rtb, ttb, ttt);
+        q(tlt, tct, tcb, tlb);
+        q(tct, ttt, ttb, tcb);
         m.push_bevel_box(side * 1.30, -0.01, 0.56, 0.075, 0.07, 0.50, 0.02);
     }
     // Twin canted V-tail fins & rear thruster nozzles.

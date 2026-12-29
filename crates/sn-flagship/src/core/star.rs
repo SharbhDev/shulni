@@ -790,7 +790,7 @@ impl<W: WorldPack> FlagshipGame for StarGame<W> {
             } else {
                 self.world.runner_courier_armor()
             },
-            if od { 0.35 } else { 0.06 },
+            if od { 0.35 } else { 0.0 },
             MAT_BRUSHED_STEEL,
         );
         for side in [-0.30_f32, 0.30_f32] {
