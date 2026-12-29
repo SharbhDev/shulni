@@ -745,18 +745,51 @@ pub fn check_bootstrap_receipts(dir: &Path, min_os: usize) -> Result<String, Str
     Ok(msg)
 }
 
+const MAX_GIT_REF_BYTES: usize = 256;
+const MAX_SEED_GUARD_PATHS: usize = 16_384;
+
+fn normalize_repo_rel_path(raw: &str) -> Result<String, String> {
+    if raw.chars().any(crate::is_control_or_invisible) {
+        return Err(
+            "Invalid path containing control or invisible characters in seed guard.".to_owned(),
+        );
+    }
+    let replaced = raw.trim().replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in replaced.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return Err(
+                        "Invalid relative path with parent escape in seed guard.".to_owned()
+                    );
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    Ok(parts.join("/"))
+}
+
 /// Rejects any change set editing both `bootstrap/stage0/stage0_min.c` and `compiler/srx-sn/` (`ADR-0009`).
 pub fn check_seed_guard_paths(paths: &[String]) -> Result<(), String> {
+    if paths.len() > MAX_SEED_GUARD_PATHS {
+        return Err(format!(
+            "Seed-poisoning guard path list exceeds limit ({MAX_SEED_GUARD_PATHS})."
+        ));
+    }
     let mut touches_seed = false;
     let mut touches_compiler = false;
     for raw in paths {
-        let mut norm = raw.trim().replace('\\', "/");
-        while let Some(stripped) = norm.strip_prefix("./") {
-            norm = stripped.to_owned();
+        let norm = normalize_repo_rel_path(raw)?;
+        if norm.is_empty() {
+            continue;
         }
-        if norm == "bootstrap/stage0/stage0_min.c" {
+        let lower = norm.to_ascii_lowercase();
+        if lower == "bootstrap/stage0/stage0_min.c" {
             touches_seed = true;
-        } else if norm.starts_with("compiler/srx-sn/") {
+        } else if lower == "compiler/srx-sn" || lower.starts_with("compiler/srx-sn/") {
             touches_compiler = true;
         }
     }
@@ -770,7 +803,14 @@ pub fn check_seed_guard_paths(paths: &[String]) -> Result<(), String> {
 }
 
 fn validate_git_ref(flag: &str, raw: &str) -> Result<String, String> {
-    if raw.is_empty() || raw.starts_with('-') || raw.chars().any(crate::is_control_or_invisible) {
+    if raw.is_empty()
+        || raw.len() > MAX_GIT_REF_BYTES
+        || raw.starts_with('-')
+        || raw.contains("..")
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || crate::is_control_or_invisible(c))
+    {
         return Err(format!("Invalid {flag} git ref."));
     }
     Ok(raw.to_owned())
@@ -787,6 +827,9 @@ pub fn run_seed_guard(repo_root: &Path, args: &[String]) -> Result<String, Strin
         if let Some(val) = arg.strip_prefix("--paths=") {
             if paths_arg.is_some() {
                 return Err("Duplicate --paths flag for `gates check-seed-guard`.".to_owned());
+            }
+            if val.chars().any(crate::is_control_or_invisible) {
+                return Err("Invalid --paths value for `gates check-seed-guard`.".to_owned());
             }
             paths_arg = Some(val.to_owned());
             i += 1;
@@ -816,6 +859,9 @@ pub fn run_seed_guard(repo_root: &Path, args: &[String]) -> Result<String, Strin
                 let Some(val) = args.get(i + 1) else {
                     return Err("Missing value for --paths.".to_owned());
                 };
+                if val.chars().any(crate::is_control_or_invisible) {
+                    return Err("Invalid --paths value for `gates check-seed-guard`.".to_owned());
+                }
                 paths_arg = Some(val.clone());
                 i += 2;
             }
@@ -841,7 +887,8 @@ pub fn run_seed_guard(repo_root: &Path, args: &[String]) -> Result<String, Strin
             }
             other => {
                 return Err(format!(
-                    "Unknown argument '{other}' for `gates check-seed-guard`."
+                    "Unknown argument '{}' for `gates check-seed-guard`.",
+                    crate::verify::sanitize_stderr_snippet(other.as_bytes())
                 ));
             }
         }
@@ -861,15 +908,21 @@ pub fn run_seed_guard(repo_root: &Path, args: &[String]) -> Result<String, Strin
         let head = head_ref.unwrap_or_else(|| "HEAD".to_owned());
         let range = format!("{base}..{head}");
         let output = std::process::Command::new("git")
-            .args(["diff", "--name-only", &range])
+            .args([
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--name-only",
+                &range,
+                "--",
+            ])
             .current_dir(repo_root)
             .output()
             .map_err(|e| format!("Failed running git diff for seed guard: {e}"))?;
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!(
                 "git diff --name-only {range} failed: {}",
-                stderr.trim()
+                crate::verify::sanitize_stderr_snippet(&output.stderr)
             ));
         }
         String::from_utf8_lossy(&output.stdout)
@@ -1323,5 +1376,56 @@ mod zero_entitlement_tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn seed_guard_blocks_normalization_case_dotdot_and_bad_refs() {
+        use super::{check_seed_guard_paths, run_seed_guard};
+        use std::path::Path;
+
+        for bad_set in [
+            vec![
+                "bootstrap//stage0/stage0_min.c".to_owned(),
+                "compiler/srx-sn/src/main.sn".to_owned(),
+            ],
+            vec![
+                "bootstrap/foo/../stage0/stage0_min.c".to_owned(),
+                "compiler/./srx-sn/src/main.sn".to_owned(),
+            ],
+            vec![
+                "/Bootstrap/Stage0/Stage0_Min.c".to_owned(),
+                "COMPILER/srx-sn/sn.toml".to_owned(),
+            ],
+            vec!["../bootstrap/stage0/stage0_min.c".to_owned()],
+            vec!["bootstrap/stage0/stage0_min.c\u{202E}".to_owned()],
+        ] {
+            assert!(
+                check_seed_guard_paths(&bad_set).is_err(),
+                "expected error for {bad_set:?}"
+            );
+        }
+
+        let root = Path::new(".");
+        let overlong = "a".repeat(super::MAX_GIT_REF_BYTES + 1);
+        for args in [
+            vec!["--base".to_owned(), "HEAD..HEAD".to_owned()],
+            vec!["--head".to_owned(), "HEAD main".to_owned()],
+            vec!["--base".to_owned(), overlong],
+            vec!["--paths".to_owned(), "a.rs\u{202E}".to_owned()],
+            vec!["--paths=\x1b[31ma.rs".to_owned()],
+        ] {
+            assert!(
+                run_seed_guard(root, &args).is_err(),
+                "expected err for {args:?}"
+            );
+        }
+
+        let bad_flag = "\x1b[31m\u{202E}--bogus".to_owned();
+        let err = match run_seed_guard(root, &[bad_flag]) {
+            Ok(_) => panic!("expected unknown flag error"),
+            Err(e) => e,
+        };
+        assert!(!err.contains('\x1b'), "ESC leaked in {err:?}");
+        assert!(!err.contains('\u{202E}'), "RLO leaked in {err:?}");
     }
 }

@@ -189,7 +189,7 @@ pub(crate) fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
 }
 
-pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+pub(crate) fn read_regular_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(format!(
@@ -232,6 +232,11 @@ pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<St
             path.display()
         ));
     }
+    Ok(buf)
+}
+
+pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let buf = read_regular_bytes_capped(path, max_bytes)?;
     String::from_utf8(buf).map_err(|e| format!("invalid UTF-8: {e}"))
 }
 

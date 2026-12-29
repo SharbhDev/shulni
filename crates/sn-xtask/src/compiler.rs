@@ -7,6 +7,11 @@ use std::process::Command;
 
 const STAGE0_EXPORT_ROOTS: &str = "stage0_entry__stage0_includes_subsystem,stage0_entry__stage0_validate_input_bytes,stage0_entry__stage0_validate_c_std,stage0_entry__stage0_status_code,stage0_entry__stage0_ddc_all_match,stage0_entry__stage0_ddc_quorum_ok,stage0_entry__stage0_resolve_backend,stage0_entry__stage0_backend_exit_code";
 const MAX_VERSION_LINE_CHARS: usize = 160;
+const MAX_DDC_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
+
+fn sanitize_arg_for_err(raw: &str) -> String {
+    crate::verify::sanitize_stderr_snippet(raw.as_bytes())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompilerAction {
@@ -177,7 +182,10 @@ fn parse_ddc_args(args: &[String]) -> Result<CompilerAction, String> {
                 return Ok(CompilerAction::Help);
             }
             other => {
-                return Err(format!("Unknown argument '{other}' for `compiler ddc`."));
+                return Err(format!(
+                    "Unknown argument '{}' for `compiler ddc`.",
+                    sanitize_arg_for_err(other)
+                ));
             }
         }
     }
@@ -205,7 +213,10 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
         return parse_ddc_args(args);
     }
     if first != "build" {
-        return Err(format!("Unknown compiler subcommand: '{first}'."));
+        return Err(format!(
+            "Unknown compiler subcommand: '{}'.",
+            sanitize_arg_for_err(first)
+        ));
     }
 
     let mut cc: Option<String> = None;
@@ -257,7 +268,10 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
                 return Ok(CompilerAction::Help);
             }
             other => {
-                return Err(format!("Unknown argument '{other}' for `compiler build`."));
+                return Err(format!(
+                    "Unknown argument '{}' for `compiler build`.",
+                    sanitize_arg_for_err(other)
+                ));
             }
         }
     }
@@ -333,6 +347,9 @@ fn query_compiler_version(tc: &CcToolchain) -> String {
     let Ok(out) = Command::new(&tc.bin).arg(flag).output() else {
         return String::new();
     };
+    if !out.status.success() && !matches!(tc.driver, CcDriver::MsvcCl | CcDriver::ClangCl) {
+        return String::new();
+    }
     let raw = if !out.stdout.is_empty() {
         out.stdout
     } else {
@@ -386,9 +403,12 @@ fn resolve_ddc_toolchains(
 ) -> Result<(CcToolchain, CcToolchain, bool), String> {
     let tc_a = match cc_a {
         Some(bin) => CcToolchain::from_parts(bin.to_owned(), c_std)?,
-        None => CcToolchain::detect()?.ok_or("No C compiler detected for compiler ddc.")?,
+        None => {
+            let detected =
+                CcToolchain::detect()?.ok_or("No C compiler detected for compiler ddc.")?;
+            CcToolchain::from_parts(detected.bin, c_std)?
+        }
     };
-    let tc_a = CcToolchain::from_parts(tc_a.bin, c_std)?;
     let tc_b = match cc_b {
         Some(bin) => CcToolchain::from_parts(bin.to_owned(), c_std)?,
         None => {
@@ -441,6 +461,25 @@ fn seed_driver_c_source() -> &'static str {
     )
 }
 
+fn validate_ddc_inputs(repo_root: &Path) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    let compiler_manifest = repo_root.join("compiler/srx-sn/sn.toml");
+    let lexer_sn = repo_root.join("wave4/stage2/lexer.sn");
+    let driver_c = repo_root.join("wave4/stage2/stage2_driver.c");
+    for (label, path) in [
+        ("compiler manifest", &compiler_manifest),
+        ("Stage 2 lexer source", &lexer_sn),
+        ("Stage 2 driver source", &driver_c),
+    ] {
+        if !is_regular_non_symlink(path) {
+            return Err(format!(
+                "Missing or symlinked {label} '{}' for `compiler ddc`.",
+                path.display()
+            ));
+        }
+    }
+    Ok((compiler_manifest, lexer_sn, driver_c))
+}
+
 fn run_ddc(
     repo_root: &Path,
     cc_a: Option<&str>,
@@ -470,6 +509,7 @@ fn run_ddc(
         reject_symlink_output_target(rpath)?;
     }
 
+    let (compiler_manifest, lexer_sn, driver_c) = validate_ddc_inputs(repo_root)?;
     let (tc_a, tc_b, distinct) = resolve_ddc_toolchains(cc_a, cc_b, c_std, require_distinct)?;
     let srx_sn = crate::verify::resolve_srx_sn_for_probe(repo_root)?;
 
@@ -493,7 +533,8 @@ fn run_ddc(
     }
 
     // Check 1: DCE-pruned compiler/srx-sn stage0_entry seed on both toolchains.
-    let compiler_manifest = repo_root.join("compiler/srx-sn/sn.toml");
+    let seed_c = seed_dir.join("srx_sn_compiler.c");
+    reject_symlink_output_target(&seed_c)?;
     run_checked_cmd(
         Command::new(&srx_sn)
             .args([
@@ -511,9 +552,8 @@ fn run_ddc(
             .arg(&compiler_manifest),
         "srx-sn pkg-emit-c11 stage0_entry",
     )?;
-    let seed_c = seed_dir.join("srx_sn_compiler.c");
-    let seed_c_bytes =
-        fs::read(&seed_c).map_err(|e| format!("Failed reading '{}': {e}", seed_c.display()))?;
+    let seed_c_bytes = crate::read_regular_bytes_capped(&seed_c, MAX_DDC_ARTIFACT_BYTES)
+        .map_err(|e| format!("Failed reading '{}': {e}", seed_c.display()))?;
     let seed_c_text = String::from_utf8_lossy(&seed_c_bytes);
     let stage0_pruned_loc = seed_c_text.lines().count();
     let stage0_pruned_c_sha256 = crate::sha256::sha256_hex(&seed_c_bytes);
@@ -542,8 +582,10 @@ fn run_ddc(
     run_checked_cmd(&mut Command::new(&seed_bin_b), "run stage0_seed (cc_b)")?;
 
     // Check 2: Two-stage multi-CC DDC (Stage 2a -> Stage 2b -> Stage 2c) on wave4/stage2/lexer.sn.
-    let lexer_sn = repo_root.join("wave4/stage2/lexer.sn");
-    let driver_c = repo_root.join("wave4/stage2/stage2_driver.c");
+    let s2a_c = s2a_dir.join("lexer.c");
+    let s2a_h = s2a_abi.join("lexer.h");
+    reject_symlink_output_target(&s2a_c)?;
+    reject_symlink_output_target(&s2a_h)?;
     run_checked_cmd(
         Command::new(&srx_sn)
             .args(["emit-c11", "--out-dir"])
@@ -553,8 +595,6 @@ fn run_ddc(
             .arg(&lexer_sn),
         "srx-sn emit-c11 lexer.sn",
     )?;
-    let s2a_c = s2a_dir.join("lexer.c");
-    let s2a_h = s2a_abi.join("lexer.h");
     let s2a_bin_a = s2a_dir.join(exe_name("stage2a_a"));
     let s2a_bin_b = s2a_dir.join(exe_name("stage2a_b"));
     compile_with_tc(
@@ -584,6 +624,9 @@ fn run_ddc(
     let s2b_a_h = s2b_a_abi.join("lexer.h");
     let s2b_b_c = s2b_b_dir.join("lexer.c");
     let s2b_b_h = s2b_b_abi.join("lexer.h");
+    for out_path in [&s2b_a_c, &s2b_a_h, &s2b_b_c, &s2b_b_h] {
+        reject_symlink_output_target(out_path)?;
+    }
     run_checked_cmd(
         Command::new(&s2a_bin_a)
             .arg("--bootstrap-emit")
@@ -626,6 +669,9 @@ fn run_ddc(
     let s2c_a_h = s2c_a_abi.join("lexer.h");
     let s2c_b_c = s2c_b_dir.join("lexer.c");
     let s2c_b_h = s2c_b_abi.join("lexer.h");
+    for out_path in [&s2c_a_c, &s2c_a_h, &s2c_b_c, &s2c_b_h] {
+        reject_symlink_output_target(out_path)?;
+    }
     run_checked_cmd(
         Command::new(&s2b_bin_a)
             .arg("--bootstrap-emit")
@@ -648,7 +694,8 @@ fn run_ddc(
     )?;
 
     let hash_file = |p: &Path| -> Result<String, String> {
-        let bytes = fs::read(p).map_err(|e| format!("Failed reading '{}': {e}", p.display()))?;
+        let bytes = crate::read_regular_bytes_capped(p, MAX_DDC_ARTIFACT_BYTES)
+            .map_err(|e| format!("Failed reading '{}': {e}", p.display()))?;
         Ok(crate::sha256::sha256_hex(&bytes))
     };
     let h_2b_a_c = hash_file(&s2b_a_c)?;
@@ -683,9 +730,11 @@ fn run_ddc(
     );
     if let Some(ref rpath) = receipt_abs {
         if let Some(parent) = rpath.parent().filter(|p| !p.as_os_str().is_empty()) {
+            reject_symlink_ancestors(parent)?;
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed creating '{}': {e}", parent.display()))?;
         }
+        reject_symlink_output_target(rpath)?;
         crate::bench::write_atomic_nofollow(rpath, receipt_text.as_bytes())?;
     }
     print!("{receipt_text}");
@@ -992,6 +1041,58 @@ mod tests {
             )
             .is_err()
         );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn compiler_parse_args_sanitizes_unknown_tokens() {
+        let dirty = "\x1b[31m\u{202E}bad-tok";
+        for args in [vec![dirty], vec!["build", dirty], vec!["ddc", dirty]] {
+            let err = match parse_args(&strs(&args)) {
+                Ok(_) => panic!("expected parse error for {args:?}"),
+                Err(e) => e,
+            };
+            assert!(!err.contains('\x1b'), "ESC leaked in {err:?}");
+            assert!(!err.contains('\u{202E}'), "RLO leaked in {err:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_ddc_inputs_rejects_symlink_inputs() -> Result<(), String> {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!(
+            "sn-xtask-compiler-inputs-sym-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let manifest_dir = dir.join("compiler/srx-sn");
+        let wave_dir = dir.join("wave4/stage2");
+        fs::create_dir_all(&manifest_dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&wave_dir).map_err(|e| e.to_string())?;
+        let real_manifest = manifest_dir.join("sn.toml");
+        let real_lexer = wave_dir.join("lexer.sn");
+        let real_driver = wave_dir.join("stage2_driver.c");
+        fs::write(&real_manifest, b"").map_err(|e| e.to_string())?;
+        fs::write(&real_lexer, b"").map_err(|e| e.to_string())?;
+        fs::write(&real_driver, b"").map_err(|e| e.to_string())?;
+        assert!(super::validate_ddc_inputs(&dir).is_ok());
+
+        let target = dir.join("target.txt");
+        fs::write(&target, b"").map_err(|e| e.to_string())?;
+        fs::remove_file(&real_manifest).map_err(|e| e.to_string())?;
+        symlink(&target, &real_manifest).map_err(|e| e.to_string())?;
+        assert!(super::validate_ddc_inputs(&dir).is_err());
+
+        fs::remove_file(&real_manifest).map_err(|e| e.to_string())?;
+        fs::write(&real_manifest, b"").map_err(|e| e.to_string())?;
+        fs::remove_file(&real_lexer).map_err(|e| e.to_string())?;
+        symlink(&target, &real_lexer).map_err(|e| e.to_string())?;
+        assert!(super::validate_ddc_inputs(&dir).is_err());
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
