@@ -19,6 +19,8 @@ pub mod smt2;
 #[cfg(feature = "in-process-oracle")]
 pub mod soundness;
 pub mod types;
+pub mod worker_bridge;
+mod worker_json;
 
 pub use cvc5::{
     DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, MAX_RLIMIT, MAX_TIMEOUT_MS, SolverAnswer, clamp_timeout_ms,
@@ -39,6 +41,9 @@ pub use smt2::{
 #[cfg(feature = "in-process-oracle")]
 pub use soundness::{SoundnessConfig, SoundnessReport, run_differential_soundness};
 pub use types::{FnAnalysis, ObligationKind, ObligationReport, ObligationStatus, VerifyVerdict};
+pub use worker_bridge::{
+    VerifyWorkerOp, VerifyWorkerRequest, invoke_verify_worker, resolve_verify_worker_bin,
+};
 
 /// Maximum `.sn` source file byte size accepted by [`read_regular_sn_file`] (`4 MiB`).
 pub const MAX_SN_FILE_BYTES: u64 = 4 * 1024 * 1024;

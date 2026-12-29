@@ -5,20 +5,19 @@ use sn_verify::read_regular_sn_file;
 use sn_verify::scrub::scrub_secret_text;
 use sn_verify::scrub::{is_disallowed_invisible, scrub_and_strip_terminal_escapes};
 use sn_verify::{
-    DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, SolverAnswer, VerifyLane, detect_live_solver,
-    run_smt2_query,
+    DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, SolverAnswer, VerifyLane, VerifyWorkerOp,
+    VerifyWorkerRequest, detect_live_solver, invoke_verify_worker, resolve_verify_worker_bin,
+    run_smt2_query, to_sarif_multi,
 };
 #[cfg(feature = "in-process-oracle")]
 use sn_verify::{
     SoundnessConfig, VerifyConfig, emit_package_smt2, emit_source_smt2, run_differential_soundness,
-    soundness, to_sarif_multi, verify_package, verify_source, write_smt2_report,
+    soundness, verify_package, verify_source, write_smt2_report,
 };
 use std::env;
 #[cfg(feature = "in-process-oracle")]
 use std::ffi::OsStr;
-#[cfg(feature = "in-process-oracle")]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 fn parse_lane(raw: &str) -> Option<VerifyLane> {
@@ -201,12 +200,22 @@ fn run_args(args: &[String]) -> u8 {
     }
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         eprintln!(
-            "usage: sn-verify <check <file.sn> | pkg-check <sn.toml> | emit-smt2 <file.sn|sn.toml> --out-dir <dir> | solve-smt2 <file.smt2>... | soundness [--count <n>] | self-test [--json]> [--lane=v1|v2] [--cvc5 <path>] [--rlimit <n>] [--timeout-ms <ms>] [--solver-samples <n>] [--no-solver] [--json] [--sarif] [--summary] [--cache-dir <dir>] [--strict-no-trap] [--all]"
+            "usage: sn-verify <check <file.sn> | pkg-check <sn.toml> | emit-smt2 <file.sn|sn.toml> --out-dir <dir> | solve-smt2 <file.smt2>... | soundness [--count <n>] | self-test [--json] | worker --stdio> [--lane=v1|v2] [--cvc5 <path>] [--worker-bin <path>] [--rlimit <n>] [--timeout-ms <ms>] [--solver-samples <n>] [--no-solver] [--json] [--sarif] [--summary] [--cache-dir <dir>] [--strict-no-trap] [--all]"
         );
         return 2;
     }
 
     let cmd = args[0].as_str();
+    if cmd == "worker" {
+        if args.len() != 2 || args[1] != "--stdio" {
+            eprint_error("usage: sn-verify worker --stdio");
+            return 2;
+        }
+        if let Some(code) = check_backend_env() {
+            return code;
+        }
+        return run_worker_stdio();
+    }
     if cmd == "self-test" {
         if args.len() > 2 || (args.len() == 2 && args[1] != "--json") {
             eprint_error("usage: sn-verify self-test [--json]");
@@ -258,6 +267,7 @@ fn run_args(args: &[String]) -> u8 {
     let mut cache_dir: Option<PathBuf> = None;
     let mut lane_opt: Option<VerifyLane> = None;
     let mut cvc5_path: Option<PathBuf> = None;
+    let mut worker_bin: Option<PathBuf> = None;
     let mut rlimit_opt: Option<u64> = None;
     let mut timeout_ms_opt: Option<u64> = None;
     let mut i = 1usize;
@@ -407,6 +417,17 @@ fn run_args(args: &[String]) -> u8 {
                     return 2;
                 }
             }
+            "--worker-bin" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    eprint_error("missing value for --worker-bin");
+                    return 2;
+                };
+                if let Err(err) = set_once_path(&mut worker_bin, val, "--worker-bin") {
+                    eprint_error(&err);
+                    return 2;
+                }
+            }
             "--out-dir" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
@@ -456,6 +477,7 @@ fn run_args(args: &[String]) -> u8 {
         cache_dir,
         lane: lane_opt.unwrap_or(VerifyLane::V1),
         cvc5_path,
+        worker_bin,
         rlimit: rlimit_opt.unwrap_or(DEFAULT_RLIMIT),
         timeout_ms: timeout_ms_opt.unwrap_or(DEFAULT_TIMEOUT_MS),
     };
@@ -638,8 +660,175 @@ struct CliOptions {
     cache_dir: Option<PathBuf>,
     lane: VerifyLane,
     cvc5_path: Option<PathBuf>,
+    worker_bin: Option<PathBuf>,
     rlimit: u64,
     timeout_ms: u64,
+}
+
+#[cfg_attr(not(feature = "in-process-oracle"), allow(dead_code))]
+const MAX_WORKER_REQUESTS: usize = 1024;
+
+#[cfg(not(feature = "in-process-oracle"))]
+fn run_worker_stdio() -> u8 {
+    eprint_error(
+        "sn-verify worker --stdio requires an oracle-enabled or canonical tools/sn-verify worker binary (ADR-0009).",
+    );
+    2
+}
+
+#[cfg(feature = "in-process-oracle")]
+fn run_worker_stdio() -> u8 {
+    use sn_verify::worker_bridge::{
+        decode_verify_request, encode_verify_response, read_framed_message, write_framed_message,
+    };
+    use std::io::BufReader;
+
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut reader = BufReader::new(stdin.lock());
+    let mut writer = stdout.lock();
+
+    for _ in 0..MAX_WORKER_REQUESTS {
+        let frame = match read_framed_message(&mut reader) {
+            Ok(Some(msg)) => msg,
+            Ok(None) => return 0,
+            Err(err) => {
+                let _ = write_framed_message(&mut writer, &encode_verify_response(&Err(err)));
+                return 2;
+            }
+        };
+        let res = match decode_verify_request(&frame) {
+            Ok(req) => {
+                let config = VerifyConfig {
+                    cache_dir: req.cache_dir,
+                    strict_no_trap: req.strict_no_trap,
+                    lane: req.lane,
+                    cvc5_path: req.cvc5_path,
+                    rlimit: req.rlimit,
+                    timeout_ms: req.timeout_ms,
+                    ..VerifyConfig::default()
+                };
+                match req.op {
+                    VerifyWorkerOp::Check => run_check(&req.path, &config),
+                    VerifyWorkerOp::PkgCheck => {
+                        verify_package(&req.path, &config).map_err(|diags| {
+                            scrub_secret_text(
+                                &diags
+                                    .into_iter()
+                                    .map(|d| d.message)
+                                    .collect::<Vec<_>>()
+                                    .join("; "),
+                            )
+                        })
+                    }
+                }
+            }
+            Err(err) => Err(err),
+        };
+        if let Err(err) = write_framed_message(&mut writer, &encode_verify_response(&res)) {
+            eprint_error(&err);
+            return 2;
+        }
+    }
+    0
+}
+
+fn render_and_exit_reports(
+    results: &[(String, sn_verify::ModuleVerifyReport)],
+    strict_no_trap: bool,
+    sarif: bool,
+    summary: bool,
+    json: bool,
+) -> u8 {
+    let any_failed = results
+        .iter()
+        .any(|(_, rep)| rep.has_refuted() || (strict_no_trap && rep.has_strict_no_trap_failure()));
+
+    if sarif {
+        let refs: Vec<(&sn_verify::ModuleVerifyReport, &str)> = results
+            .iter()
+            .map(|(label, rep)| (rep, label.as_str()))
+            .collect();
+        println!("{}", to_sarif_multi(&refs));
+    } else if summary {
+        for (label, report) in results {
+            let sum = report.summary();
+            if json {
+                println!("{}", sum.to_json(label));
+            } else {
+                println!("{}", sum.to_text(label));
+            }
+        }
+    } else {
+        for (_, report) in results {
+            for f in &report.functions {
+                if json {
+                    println!("{}", f.to_jsonl());
+                } else {
+                    let tag = if f.is_no_trap { " [no_trap]" } else { "" };
+                    let vac = if f.vacuous { " [vacuous]" } else { "" };
+                    println!(
+                        "{} {}{tag}{vac}: {} (proved={}, refuted={}, unknown={}, cache_hit={}){}",
+                        f.handle,
+                        sanitize_terminal_text(&f.name),
+                        f.verdict.as_str(),
+                        f.proved,
+                        f.refuted,
+                        f.unknown,
+                        f.cache_hit,
+                        if f.cex.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" cex={}", sanitize_terminal_text(&f.cex))
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    if any_failed { 1 } else { 0 }
+}
+
+fn run_via_worker_bridge(cmd: &str, worker_bin: &Path, opts: &CliOptions) -> u8 {
+    let op = match cmd {
+        "check" => VerifyWorkerOp::Check,
+        "pkg-check" => VerifyWorkerOp::PkgCheck,
+        other => {
+            eprint_error(&format!("unknown subcommand '{other}'"));
+            return 2;
+        }
+    };
+    let rpc_timeout_ms = opts.timeout_ms.saturating_mul(15).max(30_000);
+    let mut results: Vec<(String, sn_verify::ModuleVerifyReport)> =
+        Vec::with_capacity(opts.targets.len());
+    for target_path in &opts.targets {
+        let req = VerifyWorkerRequest {
+            op,
+            path: target_path.clone(),
+            lane: opts.lane,
+            strict_no_trap: opts.strict_no_trap,
+            rlimit: opts.rlimit,
+            timeout_ms: opts.timeout_ms,
+            cache_dir: opts.cache_dir.clone(),
+            cvc5_path: opts.cvc5_path.clone(),
+        };
+        let report = match invoke_verify_worker(worker_bin, &req, rpc_timeout_ms) {
+            Ok(r) => r,
+            Err(msg) => {
+                eprint_error(&msg);
+                return 2;
+            }
+        };
+        results.push((target_path.display().to_string(), report));
+    }
+    render_and_exit_reports(
+        &results,
+        opts.strict_no_trap,
+        opts.sarif,
+        opts.summary,
+        opts.json,
+    )
 }
 
 #[cfg(not(feature = "in-process-oracle"))]
@@ -652,6 +841,21 @@ fn dispatch_cli(cmd: &str, opts: CliOptions) -> u8 {
         eprint_error("missing input path");
         return 2;
     }
+    if matches!(cmd, "check" | "pkg-check") {
+        return match resolve_verify_worker_bin(opts.worker_bin.as_deref()) {
+            Ok(Some(worker)) => run_via_worker_bridge(cmd, &worker, &opts),
+            Ok(None) => {
+                eprint_error(
+                    "no verify worker found (pass --worker-bin <path>, set SRX_VERIFY_WORKER_BIN, use `solve-smt2`, or run `SRX_BACKEND_SN_VERIFY=sn cargo xtask verify ...`)",
+                );
+                2
+            }
+            Err(err) => {
+                eprint_error(&err);
+                2
+            }
+        };
+    }
     eprint_error(
         "in-process Rust oracle disabled (use `solve-smt2`, build with --features in-process-oracle, or run `SRX_BACKEND_SN_VERIFY=sn cargo xtask verify ...`)",
     );
@@ -660,6 +864,26 @@ fn dispatch_cli(cmd: &str, opts: CliOptions) -> u8 {
 
 #[cfg(feature = "in-process-oracle")]
 fn dispatch_cli(cmd: &str, opts: CliOptions) -> u8 {
+    let has_worker_override = opts.worker_bin.is_some()
+        || env::var_os("SRX_VERIFY_WORKER_BIN").is_some_and(|v| !v.is_empty());
+    if matches!(cmd, "check" | "pkg-check") && has_worker_override {
+        if opts.targets.is_empty() {
+            eprint_error("missing input path");
+            return 2;
+        }
+        return match resolve_verify_worker_bin(opts.worker_bin.as_deref()) {
+            Ok(Some(worker)) => run_via_worker_bridge(cmd, &worker, &opts),
+            Ok(None) => {
+                eprint_error("configured verify worker binary not found");
+                2
+            }
+            Err(err) => {
+                eprint_error(&err);
+                2
+            }
+        };
+    }
+
     let CliOptions {
         targets,
         out_dir,
@@ -674,6 +898,7 @@ fn dispatch_cli(cmd: &str, opts: CliOptions) -> u8 {
         cache_dir,
         lane,
         cvc5_path,
+        worker_bin: _,
         rlimit,
         timeout_ms,
     } = opts;
@@ -786,7 +1011,6 @@ fn dispatch_cli(cmd: &str, opts: CliOptions) -> u8 {
 
     let mut results: Vec<(String, sn_verify::ModuleVerifyReport)> =
         Vec::with_capacity(targets.len());
-    let mut any_failed = false;
     for target_path in &targets {
         let report = match cmd {
             "check" => run_check(target_path, &config),
@@ -811,56 +1035,10 @@ fn dispatch_cli(cmd: &str, opts: CliOptions) -> u8 {
                 return 2;
             }
         };
-        if report.has_refuted() || (config.strict_no_trap && report.has_strict_no_trap_failure()) {
-            any_failed = true;
-        }
         results.push((target_path.display().to_string(), report));
     }
 
-    if sarif {
-        let refs: Vec<(&sn_verify::ModuleVerifyReport, &str)> = results
-            .iter()
-            .map(|(label, rep)| (rep, label.as_str()))
-            .collect();
-        println!("{}", to_sarif_multi(&refs));
-    } else if summary {
-        for (label, report) in &results {
-            let sum = report.summary();
-            if json {
-                println!("{}", sum.to_json(label));
-            } else {
-                println!("{}", sum.to_text(label));
-            }
-        }
-    } else {
-        for (_, report) in &results {
-            for f in &report.functions {
-                if json {
-                    println!("{}", f.to_jsonl());
-                } else {
-                    let tag = if f.is_no_trap { " [no_trap]" } else { "" };
-                    let vac = if f.vacuous { " [vacuous]" } else { "" };
-                    println!(
-                        "{} {}{tag}{vac}: {} (proved={}, refuted={}, unknown={}, cache_hit={}){}",
-                        f.handle,
-                        sanitize_terminal_text(&f.name),
-                        f.verdict.as_str(),
-                        f.proved,
-                        f.refuted,
-                        f.unknown,
-                        f.cache_hit,
-                        if f.cex.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" cex={}", sanitize_terminal_text(&f.cex))
-                        }
-                    );
-                }
-            }
-        }
-    }
-
-    if any_failed { 1 } else { 0 }
+    render_and_exit_reports(&results, config.strict_no_trap, sarif, summary, json)
 }
 
 #[cfg(feature = "in-process-oracle")]
@@ -945,6 +1123,22 @@ mod tests {
         assert_eq!(run_args(&mk(&["check", ""])), 2);
         assert_eq!(run_args(&mk(&["check", "a.sn", "--sarif", "--json"])), 2);
         assert_eq!(run_args(&mk(&["check", "a.sn", "--sarif", "--summary"])), 2);
+        assert_eq!(run_args(&mk(&["check", "a.sn", "--worker-bin", ""])), 2);
+        assert_eq!(
+            run_args(&mk(&[
+                "check",
+                "a.sn",
+                "--worker-bin",
+                "w1",
+                "--worker-bin",
+                "w2"
+            ])),
+            2
+        );
+        assert_eq!(run_args(&mk(&["check", "a.sn", "--worker-bin"])), 2);
+        assert_eq!(run_args(&mk(&["worker"])), 2);
+        assert_eq!(run_args(&mk(&["worker", "--bogus"])), 2);
+        assert_eq!(run_args(&mk(&["worker", "--stdio", "--extra"])), 2);
         assert_eq!(run_args(&mk(&["self-test", "--json"])), 0);
         assert_eq!(run_args(&mk(&["self-test", "--bogus"])), 2);
     }
