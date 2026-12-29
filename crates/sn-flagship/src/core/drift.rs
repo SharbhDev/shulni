@@ -801,7 +801,7 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
             [visual_yaw, pitch_ang, roll_ang],
             [car_s; 3],
             body_col,
-            if boost { 0.35 } else { 0.0 },
+            if boost { 0.35 } else { 0.04 },
             MAT_LACQUER,
         );
         frame.mat_trrs(

@@ -52,3 +52,5 @@ kata: 25-tanker-lane-split|developer|beginner|rustc_test|main.rs|splits_tanker_i
 hint: 25-tanker-lane-split|Return Some(((lane + lanes - 1) % lanes, (lane + 1) % lanes)) after checking lanes >= 3 && lane < lanes.
 kata: 26-pump-inflate-pop|developer|beginner|rustc_test|main.rs|inflates_and_pops_target_fail_closed|Inflate And Pop Harpoon Target|Return (0, false) if pop_stage == 0, else saturating_add(1) and return (0, true) when next >= pop_stage.
 hint: 26-pump-inflate-pop|Guard pop_stage == 0 first, compute next = stage.saturating_add(1), then compare next >= pop_stage.
+kata: 27-colonist-drop-bonus|developer|beginner|rustc_test|main.rs|computes_colonist_rescue_bonus_with_cap|Compute Colonist Rescue Bonus|Add 500 for mid-air catch, 500 for safe landing, and 100 per intact colonist capped at 10.
+hint: 27-colonist-drop-bonus|Sum conditional 500 bonuses plus intact_colonists.min(10) * 100.

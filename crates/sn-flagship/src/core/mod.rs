@@ -5,6 +5,7 @@ pub mod bowl;
 pub mod breaker;
 pub mod cross;
 pub mod cycle;
+pub mod defend;
 pub mod dig;
 pub mod drift;
 pub mod golf;

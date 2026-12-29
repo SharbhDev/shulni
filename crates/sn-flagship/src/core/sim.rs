@@ -289,6 +289,17 @@ pub enum DigMutator {
     PrismPulse,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Horizon Defender.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefendMutator {
+    /// Sharbh `defend`: `B` triggers Smart Bomb clearing visible foes + `2.6s` shield.
+    CedarSmart,
+    /// Shulni `slagdefend`: `B` activates `3.8s` twin-rail piercing plasma beam.
+    SlagBeam,
+    /// Prangri `prismdefend`: `B` activates `3.6s` dual bi-beam and overboost thruster.
+    PrismWarp,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -317,6 +328,7 @@ pub trait WorldPack: Copy {
     fn viper_title(self) -> &'static str;
     fn vortex_title(self) -> &'static str;
     fn dig_title(self) -> &'static str;
+    fn defend_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -343,6 +355,7 @@ pub trait WorldPack: Copy {
     fn viper_mutator(self) -> ViperMutator;
     fn vortex_mutator(self) -> VortexMutator;
     fn dig_mutator(self) -> DigMutator;
+    fn defend_mutator(self) -> DefendMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -382,6 +395,7 @@ pub trait WorldPack: Copy {
     fn viper_caption_start(self) -> &'static str;
     fn vortex_caption_start(self) -> &'static str;
     fn dig_caption_start(self) -> &'static str;
+    fn defend_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

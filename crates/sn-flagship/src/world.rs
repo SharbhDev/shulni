@@ -1,8 +1,8 @@
 //! Shulni-specific `WorldPack` (`forge` foundry runner + `crucible` 8x8 Match-3).
 
 use crate::core::sim::{
-    BomberMutator, BowlMutator, BreakerMutator, CrossMutator, CycleMutator, DigMutator,
-    DriftMutator, GolfMutator, HockeyMutator, HopMutator, InvadeMutator, LanderMutator,
+    BomberMutator, BowlMutator, BreakerMutator, CrossMutator, CycleMutator, DefendMutator,
+    DigMutator, DriftMutator, GolfMutator, HockeyMutator, HopMutator, InvadeMutator, LanderMutator,
     Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator,
     RollMutator, RunnerMutator, StackMutator, StarMutator, TankMutator, TowerMutator, ViperMutator,
     VortexMutator, WorldPack,
@@ -117,6 +117,10 @@ impl WorldPack for ShulniWorld {
         "FORGE DIG"
     }
 
+    fn defend_title(self) -> &'static str {
+        "FORGE DEFEND"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -219,6 +223,10 @@ impl WorldPack for ShulniWorld {
 
     fn dig_mutator(self) -> DigMutator {
         DigMutator::SlagDrill
+    }
+
+    fn defend_mutator(self) -> DefendMutator {
+        DefendMutator::SlagBeam
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -393,6 +401,10 @@ impl WorldPack for ShulniWorld {
 
     fn dig_caption_start(self) -> &'static str {
         "WASD/Arrows tunnel, Space/click pumps harpoon, B triggers Slag Drill."
+    }
+
+    fn defend_caption_start(self) -> &'static str {
+        "A/D thrust, W/S altitude, Space/click fires plasma, B activates Slag Beam."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {
