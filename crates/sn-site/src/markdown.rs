@@ -686,6 +686,28 @@ fn sanitize_raw_html(
     )
 }
 
+fn find_tag_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) => {
+                if b == q {
+                    quote = None;
+                }
+            }
+            None => match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'>' => return Some(i),
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    None
+}
+
 fn sanitize_raw_html_line(
     raw: &str,
     source_dir: Option<&str>,
@@ -702,12 +724,40 @@ fn sanitize_raw_html_line(
         return String::new();
     }
     let lower = trimmed.to_ascii_lowercase();
+    let is_single_tag =
+        trimmed.starts_with('<') && find_tag_end(trimmed.as_bytes(), 1) == Some(trimmed.len() - 1);
     // Normalize `<p align="...">` from README.md so no raw HTML tags leak visually.
-    if lower.starts_with("<p align=\"left\"") && lower.ends_with('>') {
+    if is_single_tag && lower.starts_with("<p align=\"left\"") {
         return "<div class=\"md-align-left\">".to_owned();
     }
-    if lower.starts_with("<p align=\"center\"") && lower.ends_with('>') {
+    if is_single_tag && lower.starts_with("<p align=\"center\"") {
         return "<div class=\"md-align-center\">".to_owned();
+    }
+    for (prefix, class_name) in [
+        ("<p align=\"left\">", "md-align-left"),
+        ("<p align=\"center\">", "md-align-center"),
+    ] {
+        if lower.starts_with(prefix)
+            && lower.ends_with("</p>")
+            && trimmed.len() >= prefix.len() + "</p>".len()
+        {
+            let inner = trimmed[prefix.len()..trimmed.len() - "</p>".len()].trim();
+            if inner.contains('<') {
+                if let Some(safe) = sanitize_inline_hero_line(
+                    inner,
+                    source_dir,
+                    base_path,
+                    route_map,
+                    asset_versions,
+                    brand_dims,
+                ) {
+                    return format!("<div class=\"{class_name}\">{safe}</div>\n");
+                }
+            } else {
+                let escaped = protect_emails(&html_escape(&inner.replace("&nbsp;", "\u{00a0}")));
+                return format!("<div class=\"{class_name}\">{escaped}</div>\n");
+            }
+        }
     }
     if lower == "</p>" {
         return "</div>\n".to_owned();
@@ -732,18 +782,19 @@ fn sanitize_raw_html_line(
         }
         _ => {}
     }
-    if lower.starts_with("<source ") && lower.ends_with('>') {
+    if is_single_tag && lower.starts_with("<source ") {
         if let Some(srcset) = extract_attr(trimmed, "srcset")
             && let Some((_, local)) = rewrite_brand_asset(&srcset, base_path, asset_versions)
         {
             let media = extract_attr(trimmed, "media")
+                .filter(|m| !crate::has_control_or_invisible(m))
                 .map(|m| format!(" media=\"{}\"", html_escape(&m)))
                 .unwrap_or_default();
             return format!("<source{media} srcset=\"{}\">", html_escape(&local));
         }
         return String::new();
     }
-    if lower.starts_with("<img ") && lower.ends_with('>') {
+    if is_single_tag && lower.starts_with("<img ") {
         if let Some(src) = extract_attr(trimmed, "src") {
             let alt = extract_attr(trimmed, "alt").unwrap_or_default();
             let explicit_w = extract_attr(trimmed, "width")
@@ -793,7 +844,7 @@ fn sanitize_inline_hero_line(
             )));
         }
         let after_lt = &rest[lt..];
-        let gt = after_lt.find('>')?;
+        let gt = find_tag_end(after_lt.as_bytes(), 1)?;
         let tag = &after_lt[..=gt];
         let tag_lower = tag.to_ascii_lowercase();
         match tag_lower.as_str() {
@@ -847,7 +898,7 @@ fn sanitize_inline_hero_line(
 fn extract_attr(tag: &str, attr: &str) -> Option<String> {
     let bytes = tag.as_bytes();
     let mut i = 0usize;
-    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b'>' | b'/') {
         i += 1;
     }
     while i < bytes.len() {
@@ -908,7 +959,10 @@ fn extract_attr(tag: &str, attr: &str) -> Option<String> {
 
 #[cfg(test)]
 mod href_hardening_tests {
-    use super::{extract_attr, rewrite_brand_asset, sanitize_href, sanitize_inline_hero_line};
+    use super::{
+        extract_attr, rewrite_brand_asset, sanitize_href, sanitize_inline_hero_line,
+        sanitize_raw_html_line,
+    };
     use std::collections::BTreeMap;
 
     #[test]
@@ -1000,5 +1054,84 @@ mod href_hardening_tests {
         ] {
             assert_eq!(rewrite_brand_asset(bad, "", &versions), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn sanitize_raw_html_enforces_single_tag_bounds_quote_aware_gt_and_media_hygiene() {
+        let routes = BTreeMap::new();
+        let versions = BTreeMap::new();
+        let dims = BTreeMap::new();
+
+        // Multi-tag smuggling on <p align>, <source>, and <img ...><script> must be escaped.
+        for smuggled in [
+            r#"<p align="left"><script>alert(1)</script>"#,
+            r#"<p align="center"><script>alert(1)</script></p>"#,
+            r#"<source srcset="brand/assets/mark.svg"><script>alert(1)</script>"#,
+            r#"<img src="brand/assets/mark.svg" alt="ok"><script>alert(1)</script>"#,
+        ] {
+            let out = sanitize_raw_html_line(smuggled, None, "", &routes, &versions, &dims);
+            assert!(
+                !out.contains("<script>"),
+                "unquoted script leaked for {smuggled:?}: {out:?}"
+            );
+            assert!(
+                out.contains("&lt;script&gt;"),
+                "expected escaped script for {smuggled:?}: {out:?}"
+            );
+        }
+
+        // Single-line `<p align="center"><sub>...</sub></p>` preserves sanitized inline content
+        // inside a properly closed div instead of leaking escaped tags or dropping content.
+        let single_line_p = sanitize_raw_html_line(
+            r#"<p align="center"><sub>Version: <code>0.0.1</code> · <a href="https://shulni.dev">docs</a></sub></p>"#,
+            None,
+            "",
+            &routes,
+            &versions,
+            &dims,
+        );
+        assert_eq!(
+            single_line_p,
+            "<div class=\"md-align-center\"><sub>Version: <code>0.0.1</code> · <a href=\"https://shulni.dev\" rel=\"noopener noreferrer\">docs</a></sub></div>\n"
+        );
+
+        // Control/invisible chars in <source media="..."> must be dropped.
+        let bad_media = sanitize_raw_html_line(
+            "<source srcset=\"brand/assets/mark.svg\" media=\"(prefers-color-scheme: dark)\u{202E}\">",
+            None,
+            "",
+            &routes,
+            &versions,
+            &dims,
+        );
+        assert_eq!(bad_media, r#"<source srcset="/assets/brand/mark.svg">"#);
+
+        // Quote-embedded '>' inside inline hero attributes must not split the tag prematurely.
+        let quoted = sanitize_inline_hero_line(
+            r#"<a title="1 > 2" href="https://shulni.dev">ok</a>"#,
+            None,
+            "",
+            &routes,
+            &versions,
+            &dims,
+        );
+        assert_eq!(
+            quoted.as_deref(),
+            Some(r#"<a href="https://shulni.dev" rel="noopener noreferrer">ok</a>"#)
+        );
+
+        // Multi-tag safe line starting with <img> preserves the trailing <a> via hero sanitizer.
+        let multi = sanitize_raw_html_line(
+            r#"<img src="brand/assets/mark.svg" alt="m"> <a href="https://shulni.dev">docs</a>"#,
+            None,
+            "",
+            &routes,
+            &versions,
+            &dims,
+        );
+        assert!(multi.contains(r#"<img src="/assets/brand/mark.svg""#));
+        assert!(
+            multi.contains(r#"<a href="https://shulni.dev" rel="noopener noreferrer">docs</a>"#)
+        );
     }
 }
