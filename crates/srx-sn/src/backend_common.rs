@@ -179,10 +179,15 @@ pub(crate) const fn is_bidi_or_invisible(ch: char) -> bool {
         ch,
         '\u{00AD}'
             | '\u{034F}'
+            | '\u{0600}'..='\u{0605}'
             | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
             | '\u{115F}'..='\u{1160}'
             | '\u{17B4}'..='\u{17B5}'
-            | '\u{180E}'
+            | '\u{180B}'..='\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
@@ -191,6 +196,8 @@ pub(crate) const fn is_bidi_or_invisible(ch: char) -> bool {
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
             | '\u{E0000}'..='\u{E007F}'
             | '\u{E0100}'..='\u{E01EF}'
     )
@@ -198,14 +205,21 @@ pub(crate) const fn is_bidi_or_invisible(ch: char) -> bool {
 
 fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     while let Some(&c) = chars.peek() {
-        if ('\x20'..='\x3f').contains(&c) {
+        if ('0'..='?').contains(&c) {
+            let _ = chars.next();
+        } else {
+            break;
+        }
+    }
+    while let Some(&c) = chars.peek() {
+        if ('!'..='/').contains(&c) {
             let _ = chars.next();
         } else {
             break;
         }
     }
     if let Some(&c) = chars.peek()
-        && ('\x40'..='\x7e').contains(&c)
+        && ('@'..='~').contains(&c)
     {
         let _ = chars.next();
     }
@@ -239,10 +253,24 @@ pub(crate) fn strip_terminal_escapes(raw: &str) -> String {
                     let _ = chars.next();
                     skip_string_control_sequence(&mut chars);
                 }
-                Some(_) => {
+                Some('(' | ')' | '*' | '+' | '#' | '%') => {
+                    while let Some(&c) = chars.peek() {
+                        if ('!'..='/').contains(&c) {
+                            let _ = chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    if let Some(&c) = chars.peek()
+                        && ('0'..='~').contains(&c)
+                    {
+                        let _ = chars.next();
+                    }
+                }
+                Some('0'..='~') => {
                     let _ = chars.next();
                 }
-                None => {}
+                _ => {}
             }
             continue;
         }
@@ -706,6 +734,23 @@ mod tests {
     fn sanitize_trap_field_strips_ansi_sequences_controls_and_bidi() {
         let raw = "a\x1b[31m\x1b[1;32mb\x1b]0;title\x07c\x1bPignored\x1b\\d\x1bXsos\x1b\\e\x1b^pm\x07f\x1b_apc\x1b\\g\x1b=h\n\r\t\u{00AD}\u{034F}\u{202E}\u{E0001}i";
         assert_eq!(sanitize_trap_field(raw), "abcdefghi");
+    }
+
+    #[test]
+    fn strip_terminal_escapes_handles_malformed_csi_nf_bare_esc_and_cf_parity() {
+        assert_eq!(strip_terminal_escapes("\x1b[31\n+added"), "\n+added");
+        assert_eq!(strip_terminal_escapes("\x1b[31 sk_live"), " sk_live");
+        assert_eq!(strip_terminal_escapes("\u{009B}31\n+added"), "\n+added");
+        assert_eq!(strip_terminal_escapes("\x1b(B\x1b#8\x1b%Gclean"), "clean");
+        assert_eq!(strip_terminal_escapes("\x1b\n+ok"), "\n+ok");
+        assert_eq!(strip_terminal_escapes("\x1b ok"), " ok");
+        assert_eq!(strip_terminal_escapes("\x1b\x1b[31mok"), "ok");
+        assert_eq!(
+            strip_terminal_escapes(
+                "a\u{0600}b\u{06DD}c\u{070F}d\u{0890}e\u{08E2}f\u{180B}g\u{1BCA0}h\u{1D173}i"
+            ),
+            "abcdefghi"
+        );
     }
 
     #[test]
