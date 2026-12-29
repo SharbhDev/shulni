@@ -460,9 +460,6 @@ impl CcToolchain {
                         cmd.arg(src);
                     }
                 }
-                if in_cpp_mode {
-                    cmd.args(["-x", "none"]);
-                }
                 cmd.arg("-o").arg(output);
             }
             CcDriver::ClangCl => {
@@ -972,11 +969,8 @@ mod tests {
             .iter()
             .position(|a| a == "-o")
             .ok_or_else(|| "missing -o flag".to_owned())?;
-        assert!(o_pos >= 5);
-        assert_eq!(
-            &cpp_args[o_pos - 5..o_pos],
-            &["-x", "c++", "mod.c", "-x", "none"]
-        );
+        assert!(o_pos >= 3);
+        assert_eq!(&cpp_args[o_pos - 3..o_pos], &["-x", "c++", "mod.c"]);
 
         assert_eq!(format_msvc_obj_dir_flag(Path::new("build")), "/Fo:build/");
         assert_eq!(format_msvc_obj_dir_flag(Path::new("/")), "/Fo:/");
