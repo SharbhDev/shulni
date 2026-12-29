@@ -895,7 +895,8 @@ pub const MAX_WASM_CUSTOM_SECTIONS: usize = 16;
 /// Maximum combined custom-section payload bytes (`64 KiB`, `SN-ASSURE-05`).
 pub const MAX_WASM_CUSTOM_PAYLOAD_BYTES: usize = 64 * 1024;
 /// Maximum exports allowed in emitted `Backend Tier 2` Wasm (`SN-ASSURE-05`).
-pub const MAX_WASM_EXPORTS: usize = 256;
+/// `G10` differential modules export `500` functions plus `memory`.
+pub const MAX_WASM_EXPORTS: usize = 4_096;
 
 /// Summary of a validated Wasm binary module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4944,6 +4945,15 @@ pub fn bar() -> U32 ! {} { 2 }
         assert_eq!(
             validate_wasm_allowlist(&too_big),
             Err(WasmAllowlistError::CustomPayloadTooLarge)
+        );
+
+        let mut too_many_exports = b"\0asm\x01\x00\x00\x00".to_vec();
+        let mut export_payload = Vec::new();
+        write_uleb128(&mut export_payload, (MAX_WASM_EXPORTS as u64) + 1);
+        write_section(&mut too_many_exports, 7, &export_payload);
+        assert_eq!(
+            validate_wasm_allowlist(&too_many_exports),
+            Err(WasmAllowlistError::TooManyExports)
         );
 
         let mut forbidden = b"\0asm\x01\x00\x00\x00".to_vec();
