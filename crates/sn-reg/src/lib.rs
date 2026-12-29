@@ -17,7 +17,8 @@ pub use bundle::{
     verify_and_unpack_bundle,
 };
 pub use resolver::{
-    DepotEntry, DepotManifest, resolve_closure, verify_depot, verify_depot_with_strict_caps,
+    DepotEntry, DepotManifest, resolve_closure, verify_depot, verify_depot_strict,
+    verify_depot_with_strict_caps,
 };
 pub use store::{AuditReport, RegistryEntry, RegistryStore};
 
@@ -46,10 +47,12 @@ pub(crate) const fn is_disallowed_invisible(ch: char) -> bool {
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
             | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
             | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
     )
 }
 

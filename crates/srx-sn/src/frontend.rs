@@ -734,6 +734,19 @@ pub fn lex_token_count(file: &str, src: &str) -> Result<usize, Vec<Diagnostic>> 
 }
 
 fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
+    if let Some((byte_off, line, col, ch)) = crate::depot::find_forbidden_source_unicode(src) {
+        return Err(vec![diag(
+            "SN_ASSURE_UNICODE",
+            file,
+            Span::with_bytes(line, col, line, byte_off, byte_off + ch.len_utf8()),
+            "",
+            &format!(
+                "Forbidden control or invisible Unicode character U+{:04X}.",
+                ch as u32
+            ),
+            FixKind::Mechanical,
+        )]);
+    }
     let bytes = src.as_bytes();
     let mut i = 0usize;
     let mut line = 1usize;

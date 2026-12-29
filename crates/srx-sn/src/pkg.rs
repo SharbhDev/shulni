@@ -374,7 +374,17 @@ fn parse_allowed_effects(val: &str, line_no: usize) -> Result<EffectSet, String>
 
 /// Parses a `sn.toml` package manifest.
 pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
+    if let Some(bad) = src.chars().find(|&c| {
+        (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            || crate::backend_common::is_bidi_or_invisible(c)
+    }) {
+        return Err(format!(
+            "Manifest contains forbidden control or invisible Unicode character U+{:04X}.",
+            bad as u32
+        ));
+    }
     let mut section = String::new();
+    let mut seen_sections: BTreeSet<String> = BTreeSet::new();
     let mut seen_pkg_keys: BTreeSet<String> = BTreeSet::new();
     let mut name: Option<String> = None;
     let mut version: Option<String> = None;
@@ -394,6 +404,11 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
             let sec_name = sec.trim();
             if sec_name != "package" && sec_name != "dependencies" {
                 return Err(format!("Unknown section '[{sec_name}]' at line {line_no}."));
+            }
+            if !seen_sections.insert(sec_name.to_owned()) {
+                return Err(format!(
+                    "Duplicate section '[{sec_name}]' at line {line_no}."
+                ));
             }
             section = sec_name.to_owned();
             continue;
@@ -2580,6 +2595,7 @@ fn check_package_capabilities(
             .allow_extern
             .or(if strict_caps { Some(false) } else { None });
         if edge_effects.is_some() || edge_extern.is_some() {
+            let before = errs.len();
             check_ceiling_for_pkg(
                 &ctx,
                 &edge.dep_pkg,
@@ -2589,6 +2605,18 @@ fn check_package_capabilities(
                 true,
                 &mut errs,
             );
+            if strict_caps && (edge.allowed_effects.is_none() || edge.allow_extern.is_none()) {
+                let hint = format!(
+                    "Declare explicit allowed_effects and allow_extern for dependency '{}' in '{}'.",
+                    edge.dep_pkg,
+                    edge.importer_manifest_path.display()
+                );
+                for diag in &mut errs[before..] {
+                    if diag.delta.is_empty() {
+                        diag.delta = hint.clone();
+                    }
+                }
+            }
         }
     }
 
@@ -2897,5 +2925,27 @@ mod tests {
         assert_eq!(lockfile_digest_or_none(&link_dir), "none");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sn_assure_01_manifest_rejects_dup_section_and_vs() {
+        let dup_pkg = "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[package]\n";
+        assert!(parse_manifest(dup_pkg).is_err());
+
+        let dup_deps =
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\n[dependencies]\n";
+        assert!(parse_manifest(dup_deps).is_err());
+
+        let with_vs = "[package]\nname = \"a\"\nversion = \"0.1.0\"\n# \u{FE0F} vs\n";
+        assert!(parse_manifest(with_vs).is_err());
+
+        let with_tag = "[package]\nname = \"a\"\nversion = \"0.1.0\"\n# \u{E0041}\n";
+        assert!(parse_manifest(with_tag).is_err());
+
+        assert!(
+            crate::CompileConfig::default()
+                .with_strict_assurance()
+                .strict_caps
+        );
     }
 }

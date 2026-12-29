@@ -272,6 +272,11 @@ pub fn verify_depot(depot_dir: &Path) -> Result<DepotManifest, String> {
     verify_depot_with_strict_caps(depot_dir, false)
 }
 
+/// Verifies every materialized package in `depot_dir` with strict root-anchored capability caps.
+pub fn verify_depot_strict(depot_dir: &Path) -> Result<DepotManifest, String> {
+    verify_depot_with_strict_caps(depot_dir, true)
+}
+
 /// Verifies every materialized package in `depot_dir` and checks root-anchored capability ceilings.
 pub fn verify_depot_with_strict_caps(
     depot_dir: &Path,
@@ -873,5 +878,64 @@ mod tests {
                 "expected rejection for {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn sn_assure_01_03_variation_selector_and_verify_depot_strict() -> Result<(), String> {
+        let sha = "a".repeat(64);
+        let vs_yaml = format!(
+            "schema_version: 1\nroot_name: \"a\u{FE00}b\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_yaml(&vs_yaml).is_err());
+
+        let vs_ext_yaml = format!(
+            "schema_version: 1\nroot_name: \"a\u{E0100}b\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_yaml(&vs_ext_yaml).is_err());
+
+        let dir = unique_temp_dir("strict-depot");
+        let pkg_dir = dir.join("app");
+        let dep_dir = dir.join("dep");
+        fs::create_dir_all(pkg_dir.join("src")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(dep_dir.join("src")).map_err(|e| e.to_string())?;
+        fs::write(
+            dep_dir.join("sn.toml"),
+            "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            dep_dir.join("src/lib.sn"),
+            "pub fn ping() -> U32 ! { Io } { 1 }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        srx_cli::pkg_lock(&dep_dir.join("sn.toml"))?;
+        let dep_packed = bundle::pack_package(&dep_dir.join("sn.toml"), TargetProfile::HostOsSlab)?;
+
+        fs::write(
+            pkg_dir.join("sn.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\ndep = \"../dep\"\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            pkg_dir.join("src/lib.sn"),
+            "use dep::ping\npub fn main() -> U32 ! { Io } { ping() }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        srx_cli::pkg_lock(&pkg_dir.join("sn.toml"))?;
+        let app_packed = bundle::pack_package(&pkg_dir.join("sn.toml"), TargetProfile::HostOsSlab)?;
+
+        let depot_yaml = format!(
+            "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"app\"\n    version: \"0.1.0\"\n    dir_name: \"app\"\n    sha256: \"{}\"\n    mcu_ready: {}\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep\"\n    sha256: \"{}\"\n    mcu_ready: {}\n",
+            app_packed.bundle_sha256,
+            app_packed.mcu_ready,
+            dep_packed.bundle_sha256,
+            dep_packed.mcu_ready,
+        );
+        fs::write(dir.join(DEPOT_FILENAME), depot_yaml).map_err(|e| e.to_string())?;
+        assert!(verify_depot(&dir).is_ok());
+        assert!(verify_depot_strict(&dir).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

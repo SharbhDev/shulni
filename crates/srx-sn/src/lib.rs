@@ -145,6 +145,14 @@ pub struct CompileConfig {
     pub workspace_root: Option<PathBuf>,
 }
 
+impl CompileConfig {
+    /// Enables strict assurance defaults (`strict_caps = true`) for `SN-ASSURE-03`.
+    pub fn with_strict_assurance(mut self) -> Self {
+        self.strict_caps = true;
+        self
+    }
+}
+
 /// Compiles one `.sn` source buffer through `frontend` and `ir` validation.
 pub fn check_source(file: &str, src: &str) -> Result<ir::ModuleIr, Vec<frontend::Diagnostic>> {
     check_source_with_config(file, src, &CompileConfig::default())

@@ -777,6 +777,111 @@ fn parse_strict_u32(raw: &str) -> Option<u32> {
     t.parse::<u32>().ok()
 }
 
+/// Character policy for Shulni source Unicode screening (`SN-ASSURE-01`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnicodeScanMode {
+    /// Code, comments, identifiers, and manifest syntax: rejects controls, BiDi, Tags, and VS.
+    StrictIdentifier,
+    /// Quoted string literals: permits `ZWJ` (`U+200D`), `VS16` (`U+FE0F`), `\n`, `\r`, and `\t`.
+    ContentLiteral,
+}
+
+/// Reports whether `ch` is forbidden under `mode`.
+pub fn is_forbidden_unicode(ch: char, mode: UnicodeScanMode) -> bool {
+    if matches!(mode, UnicodeScanMode::ContentLiteral)
+        && matches!(ch, '\n' | '\r' | '\t' | '\u{200D}' | '\u{FE0F}')
+    {
+        return false;
+    }
+    ch.is_control() || is_bidi_or_invisible(ch)
+}
+
+/// Scans Shulni source text for forbidden control, BiDi, Tag, or Variation Selector codepoints.
+/// Returns `(byte_offset, line, col, ch)` for the first violation.
+pub fn find_forbidden_source_unicode(src: &str) -> Option<(usize, usize, usize, char)> {
+    if src.is_ascii() {
+        let mut line = 1usize;
+        let mut col = 1usize;
+        for (idx, &b) in src.as_bytes().iter().enumerate() {
+            if b == b'\n' {
+                line += 1;
+                col = 1;
+                continue;
+            }
+            if (b < 0x20 && b != b'\t' && b != b'\r') || b == 0x7F {
+                return Some((idx, line, col, b as char));
+            }
+            col += 1;
+        }
+        return None;
+    }
+
+    let mut line = 1usize;
+    let mut col = 1usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut in_line_comment = false;
+    let mut prev_slash = false;
+
+    for (idx, ch) in src.char_indices() {
+        if in_line_comment {
+            if ch == '\n' {
+                in_line_comment = false;
+                line += 1;
+                col = 1;
+                continue;
+            }
+            if ch != '\r'
+                && ch != '\t'
+                && is_forbidden_unicode(ch, UnicodeScanMode::StrictIdentifier)
+            {
+                return Some((idx, line, col, ch));
+            }
+            col += ch.len_utf8();
+            continue;
+        }
+        if in_string {
+            if is_forbidden_unicode(ch, UnicodeScanMode::ContentLiteral) {
+                return Some((idx, line, col, ch));
+            }
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            if ch == '\n' {
+                line += 1;
+                col = 1;
+            } else {
+                col += ch.len_utf8();
+            }
+            continue;
+        }
+        if ch == '\n' {
+            prev_slash = false;
+            line += 1;
+            col = 1;
+            continue;
+        }
+        if ch != '\r' && ch != '\t' && is_forbidden_unicode(ch, UnicodeScanMode::StrictIdentifier) {
+            return Some((idx, line, col, ch));
+        }
+        if ch == '"' {
+            prev_slash = false;
+            in_string = true;
+        } else if ch == '/' && prev_slash {
+            prev_slash = false;
+            in_line_comment = true;
+        } else {
+            prev_slash = ch == '/';
+        }
+        col += ch.len_utf8();
+    }
+    None
+}
+
 pub(crate) fn has_control_or_invisible(raw: &str) -> bool {
     raw.chars()
         .any(|c| c.is_control() || is_bidi_or_invisible(c))
@@ -2557,5 +2662,34 @@ mod tests {
                 "expected workspace_id rejection for {bad_ws:?}"
             );
         }
+    }
+
+    #[test]
+    fn sn_assure_01_rejects_bidi_tags_vs_and_allows_zwj_vs16_in_strings() {
+        assert_eq!(
+            find_forbidden_source_unicode("pub fn ok() -> U32 { 42 }\n"),
+            None
+        );
+        assert!(find_forbidden_source_unicode("pub fn bad() -> U32 {\x07 1 }").is_some());
+        for bad in [
+            "pub fn b() -> U32 { /* \u{202E} */ 1 }",
+            "pub fn b() -> U32 { // \u{E0041} tag\n 1 }",
+            "pub fn b() -> U32 { let s = \"hi\u{202E}\"; 1 }",
+            "pub fn b() -> U32 { let s = \"hi\u{FE00}\"; 1 }",
+            "pub fn b() -> U32 { let s = \"hi\u{E0100}\"; 1 }",
+            "pub fn b\u{FE0F}() -> U32 { 1 }",
+        ] {
+            assert!(
+                find_forbidden_source_unicode(bad).is_some(),
+                "expected rejection for {bad:?}"
+            );
+            assert!(
+                crate::check_source("test.sn", bad).is_err(),
+                "expected lexer rejection for {bad:?}"
+            );
+        }
+        let emoji_src = "pub fn greet() -> Str { \"ok\u{200D}\u{FE0F}\" }\n";
+        assert_eq!(find_forbidden_source_unicode(emoji_src), None);
+        assert!(crate::frontend::lex_token_count("emoji.sn", emoji_src).is_ok());
     }
 }
