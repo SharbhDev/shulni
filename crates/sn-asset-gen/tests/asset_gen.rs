@@ -648,3 +648,54 @@ max_rodata_bytes = 64
 
     Ok(())
 }
+
+#[test]
+fn check_reports_missing_as_stale_and_symlink_output_as_path_unsafe() -> Result<(), String> {
+    let tmp = TempDir::new("check-modes")?;
+    let manifest = tmp.path().join("sn.assets.toml");
+    write_file(&tmp.path().join("assets/lut.bin"), &[1, 2, 3, 4])?;
+    write_file(
+        &manifest,
+        br#"[[asset]]
+name = "lut"
+kind = "raw_bytes"
+src = "assets/lut.bin"
+out = "src/gen/lut.sn"
+max_rodata_bytes = 64
+"#,
+    )?;
+    let m_str = manifest.to_string_lossy().into_owned();
+
+    // Missing output must report EXIT_STALE with "Generated output is missing." on all OSes.
+    let missing = run_bin(&["--check", &m_str])?;
+    assert_eq!(missing.status.code(), Some(i32::from(EXIT_STALE)));
+    let missing_err = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        missing_err.contains("ASSET_STALE_OUTPUT")
+            && missing_err.contains("Generated output is missing."),
+        "unexpected missing stderr: {missing_err}"
+    );
+
+    #[cfg(unix)]
+    {
+        let gen_dir = tmp.path().join("src/gen");
+        fs::create_dir_all(&gen_dir).map_err(|e| format!("mkdir failed: {e}"))?;
+        let outside = tmp.path().join("outside.sn");
+        write_file(&outside, b"pub const X: U32 = 1\n")?;
+        std::os::unix::fs::symlink(&outside, gen_dir.join("lut.sn"))
+            .map_err(|e| format!("symlink failed: {e}"))?;
+        let sym_chk = run_bin(&["--check", &m_str])?;
+        assert_eq!(
+            sym_chk.status.code(),
+            Some(i32::from(EXIT_ERROR)),
+            "symlink output must exit 3, stderr={}",
+            String::from_utf8_lossy(&sym_chk.stderr)
+        );
+        let sym_err = String::from_utf8_lossy(&sym_chk.stderr);
+        assert!(
+            sym_err.contains("ASSET_PATH_UNSAFE"),
+            "unexpected symlink stderr: {sym_err}"
+        );
+    }
+    Ok(())
+}

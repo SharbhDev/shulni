@@ -193,7 +193,7 @@ fn parse_unquoted_field(
 }
 
 fn parse_col_type(raw: &str, path: &str) -> Result<ColType, Diagnostic> {
-    if raw.contains("Secret") {
+    if raw.contains("Secret") || raw.to_ascii_lowercase().starts_with("secret<") {
         return Err(Diagnostic::secret_leak(
             path,
             "Secret<T> columns are forbidden in static CSV assets (SN-INV-01).",
@@ -293,7 +293,7 @@ fn format_cell(field: &CsvField, ty: ColType, path: &str) -> Result<String, Diag
     }
     match ty {
         ColType::U32 => {
-            if !field.value.bytes().all(|b| b.is_ascii_digit()) {
+            if field.value.is_empty() || !field.value.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(Diagnostic::invalid_spec(
                     path,
                     format!("Invalid U32 CSV cell '{}'.", field.value),
@@ -517,6 +517,23 @@ mod tests {
                 .err()
                 .map(|d| d.code),
             Some(DiagCode::AssetRodataCap)
+        );
+        assert_eq!(
+            lower_csv(&spec(256), b"tok:secret<U32>\n1\n")
+                .err()
+                .map(|d| d.code),
+            Some(DiagCode::AssetSecretLeak)
+        );
+        let empty_u32 = lower_csv(&spec(256), b"id:U32\n\"\"\n").err();
+        assert_eq!(
+            empty_u32.as_ref().map(|d| d.code),
+            Some(DiagCode::AssetInvalidSpec)
+        );
+        assert!(
+            empty_u32
+                .as_ref()
+                .is_some_and(|d| d.message.contains("Invalid U32 CSV cell")),
+            "unexpected diagnostic: {empty_u32:?}"
         );
     }
 }
